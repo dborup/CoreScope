@@ -398,7 +398,7 @@
         <summary>Hvad er forskellen på "set" og "hørt"?</summary>
         <div class="faq-a">
           <ul>
-            <li><strong>Set</strong> (last seen) er sidste gang, noden sendte et advert, altså sit navn og sin position.</li>
+            <li><strong>Set</strong> (last seen) er sidste gang, noden sendte et advert (sit navn og sin position), eller MeshView sikkert kunne genkende den i en pakkes rute.</li>
             <li><strong>Hørt</strong> (last heard) er sidste gang, noden blev hørt overhovedet, også når den bare sendte en besked eller videresendte en pakke.</li>
           </ul>
           <p>En repeater kan derfor være hørt for få minutter siden, selvom dens sidste advert er mange timer gammelt.</p>
@@ -427,7 +427,7 @@
       <details class="faq-item" id="repeater-forsvinder">
         <summary>Min repeater forsvinder fra kortet en gang imellem. Hvorfor?</summary>
         <div class="faq-a">
-          <p>MeshView kan kun vise det, en observer hører. Står din repeater langt fra den nærmeste observer, bliver den kun hørt, når forholdene er gode. Så bliver den grå på kortet, og har ingen observer hørt den i 7 dage, forsvinder den. En observer tæt på løser det.</p>
+          <p>MeshView kan kun vise det, en observer hører. Står din repeater langt fra den nærmeste observer, bliver den kun hørt, når forholdene er gode. Har ingen observer hørt et advert fra den eller genkendt den i en pakkes rute i 7 dage, forsvinder den fra kortet, indtil den bliver hørt igen. En observer tæt på løser det.</p>
         </div>
       </details>
       <details class="faq-item" id="scope">
@@ -501,6 +501,7 @@
             <li>Pakker, også kanalbeskeder, gemmes i 30 dage.</li>
             <li>En node, der hverken har sendt et advert eller er genkendt i en pakkes rute i 7 dage, forsvinder fra kort og lister. Dens navn, nøgle og sidste position gemmes stadig i listen over inaktive noder, og dens nodeside kan stadig åbnes.</li>
             <li>En observer, der ikke har sendt data i 7 dage, vises ikke længere, men den gemmes stadig.</li>
+            <li>Når en node skifter navn eller flytter mere end 1 km, gemmes det gamle og det nye navn eller den gamle og den nye position under Node Changes. Det slettes ikke automatisk.</li>
             <li>Ping Scores gemmer navnet på den, der satte en ping i gang, så rekorderne kan bevares.</li>
           </ul>
           <p>Vil du have data om din node slettet, så skriv til <a href="mailto:kontakt@meshview.dk">kontakt@meshview.dk</a> med nodens public key.</p>
@@ -518,8 +519,8 @@
       <details class="faq-item" id="skjul-node">
         <summary>Hvordan skjuler jeg min node?</summary>
         <div class="faq-a">
-          <p>Omdøb noden, så navnet starter med <code>🚫</code>, og send et advert. Så forsvinder den fra MeshViews kort, nodeliste og søgning. Noden virker stadig i netværket som normalt.</p>
-          <p>At skjule er ikke det samme som at slette. Pakker, som noden har sendt, også dens adverts med navn og position, kan stadig ses på pakkesiden, til de udløber efter 30 dage. Det gælder også adverts, den sender efter omdøbningen. Vil du ikke vise din position, så fjern den fra noden, før du sender et nyt advert.</p>
+          <p>Omdøb noden, så navnet starter med <code>🚫</code>, og send et advert. Så forsvinder den fra MeshViews nodekort, nodeliste og søgning. Noden virker stadig i netværket som normalt.</p>
+          <p>At skjule er ikke det samme som at slette. Det, noden sender, kan stadig ses: dens adverts med navn og position ligger på pakkesiden, til de udløber efter 30 dage, og nye adverts vises også på Live-siden, mens de bliver hørt. Det gælder også adverts, den sender efter omdøbningen. Vil du ikke vise din position, så fjern den fra noden, før du sender et nyt advert.</p>
           <p>Vil du have dine data slettet, så skriv til <a href="mailto:kontakt@meshview.dk">kontakt@meshview.dk</a>.</p>
         </div>
       </details>

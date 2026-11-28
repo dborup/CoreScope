@@ -1,6 +1,6 @@
 # MeshView informationssider
 
-Lokale kilder til de fire selvstændige sider. Ikke CoreScopes `public/` og ikke automatisk deployet.
+Lokale kilder til de seks selvstændige sider. Ikke CoreScopes `public/` og ikke automatisk deployet.
 
 | Fil | Offentlig rute |
 | --- | --- |
@@ -61,7 +61,7 @@ matchende side i `docs/user-guide/`.
 Hvert spørgsmål er et `<details class="faq-item" id="…">` i en gruppe. `id` er
 det dybe link (fx `/faq#skjul-node`), som åbner svaret; ændr ikke et id, der
 allerede er linket til. Svarene om data og privatliv skal passe med serverens
-indstillinger (`retention`, `hiddenNamePrefixes`, kanalnøgler); ret dem, når
+indstillinger (`retention` inkl. `nodeChangeDays` og `inactiveNodeDays`, `healthThresholds`, `hiddenNamePrefixes`, kanalnøgler); ret dem, når
 indstillingerne ændres.
 
 ## Fonts

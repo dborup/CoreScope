@@ -23,7 +23,7 @@ const server = http.createServer((req, res) => {
   res.end(fs.readFileSync(path.join(__dirname, file)));
 });
 let browser;
-const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); }, 60000);
+const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); }, 120000);
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;

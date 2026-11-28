@@ -68,6 +68,28 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   await page.locator('#observer').evaluate(d => { d.open = false; });
   await page.locator('#roller a[href="#observer"]').tap();
   await page.waitForFunction(() => document.getElementById('observer').open, null, { timeout: 2000 });
+  // A link to an answer that is already open leaves it open (no toggle).
+  await page.locator('#roller a[href="#observer"]').tap();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#observer').evaluate(d => d.open), true, 'a link to an open answer keeps it open');
+  // Mouse and keyboard reopen it too, not only touch.
+  await page.locator('#observer').evaluate(d => { d.open = false; });
+  await page.locator('#roller a[href="#observer"]').click();
+  await page.waitForFunction(() => document.getElementById('observer').open, null, { timeout: 2000 });
+  await page.locator('#observer').evaluate(d => { d.open = false; });
+  await page.locator('#roller a[href="#observer"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('observer').open, null, { timeout: 2000 });
+  // Reduced motion: a re-tap jumps to the answer at once (no smooth scroll), and it lands below the nav.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#observer').evaluate(d => { d.open = false; });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator('#roller').evaluate(d => { d.open = true; });
+  await page.locator('#roller a[href="#observer"]').tap();
+  const landed = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(document.getElementById('observer').getBoundingClientRect().top))));
+  const navH = await page.locator('nav').evaluate(n => n.getBoundingClientRect().height);
+  assert(landed >= navH - 2 && landed <= navH + 40, `re-tapped answer lands below the ${navH} px nav at once (top ${landed})`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // Facts fixed after review: repeaters get the longer grace period, hidden is not deleted,
   // and hashtag channels are readable by anyone who knows the name.
@@ -80,17 +102,27 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   assert(/i 7 dage, forsvinder helt fra kortet/.test(grey), 'nodes leave the map after 7 days');
   const hide = await text('skjul-node');
   assert(/ikke det samme som at slette/.test(hide) && !/fjerner/.test(hide), 'hiding is not presented as removal');
-  assert(/adverts med navn og position, kan stadig ses på pakkesiden, til de udløber efter 30 dage/.test(hide), 'hidden nodes stay visible on the packets page for 30 days');
+  assert(/adverts med navn og position ligger på pakkesiden, til de udløber efter 30 dage/.test(hide), 'hidden nodes stay visible on the packets page for 30 days');
+  assert(/nye adverts vises også på Live-siden/.test(hide), 'hidden nodes still show on the Live page');
+  assert(/forsvinder den fra MeshViews nodekort, nodeliste og søgning/.test(hide) && !/slettes helt/.test(hide), 'hiding is scoped to the node map, list and search');
+  assert(/Direkte beskeder mellem to noder er krypteret, og MeshView kan ikke læse dem/.test(await text('beskeder')), 'DMs are not readable');
   const msgs = await text('beskeder');
   assert(/alle, der kender navnet, kan derfor læse med/i.test(msgs), 'hashtag channel keys come from the name');
   assert(/privat kanal med din egen nøgle\. Den kan MeshView ikke læse/.test(msgs), 'a private channel with its own key is not readable');
   const data = await text('hvilke-data');
   assert(/Pakker, også kanalbeskeder, gemmes i 30 dage/.test(data), 'packet retention');
   assert(/navn, nøgle og sidste position gemmes stadig/.test(data) && /Ping Scores gemmer navnet/.test(data), 'says what is kept');
+  assert(/En observer, der ikke har sendt data i 7 dage, vises ikke længere/.test(data), 'observer hide threshold');
+  assert(/Node Changes\. Det slettes ikke automatisk/.test(data), 'name and position history is kept (nodeChangeDays 0)');
+  assert(/genkende den i en pakkes rute/.test(await text('set-hoert')), 'last seen also moves on a recognised hop');
+  const gone = await text('repeater-forsvinder');
+  assert(/i 7 dage, forsvinder den fra kortet/.test(gone) && !/grå/.test(gone), 'repeater removal matches #graa-noder (removed before it greys)');
   assert(/ikke kun preset-navnet/.test(await text('radio-indstillinger')) && /coding rate 8/.test(await text('radio-indstillinger')), 'radio values incl. coding rate');
   // Observer server address matches the observer guide.
   const guideServer = fs.readFileSync(path.join(__dirname, 'observer.html'), 'utf8').match(/wss:\/\/[^\s<"]+/)[0];
-  assert((await page.locator('details.faq-item').evaluateAll(ds => ds.map(d => d.textContent).join(' '))).includes(guideServer), 'FAQ names the same observer server as /observer');
+  const faqText = await page.locator('details.faq-item').evaluateAll(ds => ds.map(d => d.textContent).join(' '));
+  const esc = guideServer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert(new RegExp(esc + '(?![\\w/:.-])').test(faqText), 'FAQ names exactly the same observer server as /observer');
 
   // Reduced motion turns smooth scrolling off.
   await page.emulateMedia({ reducedMotion: 'reduce' });
