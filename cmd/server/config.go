@@ -456,10 +456,11 @@ type Config struct {
 type CustomizerConfig struct {
 	DisabledTabs []string `json:"disabledTabs"`
 	// OneByteHopsDefault (#912 M2) is the 1-byte hop mode (show, mark or
-	// hide) of a visitor who has not picked one; "" means mark. Only
-	// applyOneByteHopsDefault sets it, from the canonical key: the struct
-	// decode skips it, so a value of the wrong type warns instead of
-	// rejecting the whole file.
+	// hide) of a visitor who has not picked one; "" means the operator set
+	// none, and the browser keeps its built-in (Show on Live, Mark
+	// elsewhere). Only applyOneByteHopsDefault sets it, from the canonical
+	// key: the struct decode skips it, so a value of the wrong type warns
+	// instead of rejecting the whole file.
 	OneByteHopsDefault string `json:"-"`
 }
 
@@ -1292,8 +1293,8 @@ func (c *Config) applyMaxHopDist(keys *configkey.Doc, logf func(string, ...inter
 var oneByteHopsModes = map[string]bool{"show": true, "mark": true, "hide": true}
 
 // applyOneByteHopsDefault (#912 M2) takes customizer.oneByteHopsDefault from
-// the exact-case key only (#884). An absent key leaves it unset (mark); any
-// other value than show, mark or hide logs one warning and gives mark.
+// the exact-case key only (#884). An absent key leaves it unset; any other
+// value than show, mark or hide logs one warning and gives mark.
 func (c *Config) applyOneByteHopsDefault(keys *configkey.Doc, logf func(string, ...interface{})) {
 	raw := keys.Get("customizer", "oneByteHopsDefault")
 	if raw == nil {
@@ -1310,11 +1311,13 @@ func (c *Config) applyOneByteHopsDefault(keys *configkey.Doc, logf func(string, 
 	c.Customizer.OneByteHopsDefault = v
 }
 
-// OneByteHopsDefault is the effective operator default for the 1-byte hop
-// mode, as /api/config/client serves it: mark unless configured.
+// OneByteHopsDefault is the operator default for the 1-byte hop mode, as
+// /api/config/client serves it: "" unless configured. The plan of #912 M2
+// keeps an unconfigured instance as before (CS-VM1 review R2), so the server
+// sends no effective default of its own.
 func (c *Config) OneByteHopsDefault() string {
-	if c.Customizer == nil || c.Customizer.OneByteHopsDefault == "" {
-		return "mark"
+	if c.Customizer == nil {
+		return ""
 	}
 	return c.Customizer.OneByteHopsDefault
 }

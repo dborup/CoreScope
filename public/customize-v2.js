@@ -3284,37 +3284,42 @@
   // Reads and writes through hop-filter.js (MC_get1ByteHopsMode /
   // MC_set1ByteHopsMode), which owns the storage key, the default (the
   // operator's customizer.oneByteHopsDefault, else mark, #912 M2) and the
-  // migration of the #1633 boolean key. Every change fires
+  // migration of the #1633 boolean key. Without an operator default the
+  // field reads as before M2: Mark is the "(default)" and the hint says Live
+  // shows every hop (CS-VM1 review R2). Every change fires
   // `mc-hide-1byte-hops-changed`; map.js (which redraws the route view) and
   // packets.js subscribe and re-render in place (PR #1689 r1 adv #4, #673).
   // Analytics rebuilds on its next tab activation.
-  // "Use server default" (MC_clear1ByteHopsMode) is offered while the visitor
-  // has a stored choice, so they can follow the operator again (PR #1001
-  // review F1); _syncHide1ByteHopsField keeps an open panel in step.
+  // "Use server default" (MC_clear1ByteHopsMode; "Use default" without one)
+  // is offered while the visitor has a stored choice, so they can follow the
+  // operator again (PR #1001 review F1); _syncHide1ByteHopsField keeps an
+  // open panel in step.
   var HOP_MODE_LABELS = { show: 'Show', mark: 'Mark uncertain hops', hide: 'Hide' };
   function _hopModeState() {
     return {
       mode: typeof window.MC_get1ByteHopsMode === 'function' ? window.MC_get1ByteHopsMode() : 'mark',
-      dflt: typeof window.MC_get1ByteHopsDefault === 'function' ? window.MC_get1ByteHopsDefault() : 'mark',
+      dflt: typeof window.MC_get1ByteHopsDefault === 'function' ? window.MC_get1ByteHopsDefault() : null,
       choice: typeof window.MC_getStored1ByteHopsMode === 'function' ? window.MC_getStored1ByteHopsMode() : null
     };
   }
   function _hopModeLabel(value, dflt) {
-    return HOP_MODE_LABELS[value] + (dflt === value ? ' (server default)' : '');
+    if (dflt) return HOP_MODE_LABELS[value] + (dflt === value ? ' (server default)' : '');
+    return HOP_MODE_LABELS[value] + (value === 'mark' ? ' (default)' : '');
   }
+  function _hopResetLabel(dflt) { return dflt ? '↺ Use server default' : '↺ Use default'; }
   function _renderHide1ByteHopsToggle() {
     var st = _hopModeState();
     var opt = function (value) {
       return '<option value="' + value + '"' + (st.mode === value ? ' selected' : '') + '>' + _hopModeLabel(value, st.dflt) + '</option>';
     };
     return '<p class="cust-section-title" style="font-size:14px;margin:16px 0 8px">Path Display</p>' +
-      '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">1-byte path-hash prefixes (firmware default) collide often: several nodes share each one, so a 1-byte hop on a route is a best guess. Mark flags the uncertain hops on the map route; Hide leaves 1-byte hops out everywhere without changing what\'s stored.</p>' +
+      '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">1-byte path-hash prefixes (firmware default) collide often: several nodes share each one, so a 1-byte hop on a route is a best guess. Mark flags the uncertain hops on the map route; Hide leaves 1-byte hops out everywhere without changing what\'s stored.<span id="cv2-hide-1byte-hops-live-note"' + (st.dflt ? ' hidden' : '') + '> Until you pick a mode here, the Live map shows every hop unmarked.</span></p>' +
       '<div class="cust-field">' +
         '<label for="cv2-hide-1byte-hops" style="display:block;margin-bottom:4px">Short (1-byte) path-hash hops</label>' +
         '<select id="cv2-hide-1byte-hops" data-cv2-hide-1byte-hops style="width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--input-bg);color:var(--text)">' +
           opt('show') + opt('mark') + opt('hide') +
         '</select>' +
-        '<button type="button" id="cv2-hide-1byte-hops-reset" class="cust-dl-btn" data-cv2-hide-1byte-hops-reset style="margin-top:6px;padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer"' + (st.choice ? '' : ' hidden') + '>↺ Use server default</button>' +
+        '<button type="button" id="cv2-hide-1byte-hops-reset" class="cust-dl-btn" data-cv2-hide-1byte-hops-reset style="margin-top:6px;padding:6px 12px;border-radius:6px;font-size:13px;cursor:pointer"' + (st.choice ? '' : ' hidden') + '>' + _hopResetLabel(st.dflt) + '</button>' +
       '</div>';
   }
 
@@ -3329,7 +3334,12 @@
     }
     sel.value = st.mode;
     var reset = document.getElementById('cv2-hide-1byte-hops-reset');
-    if (reset) reset.hidden = !st.choice;
+    if (reset) {
+      reset.hidden = !st.choice;
+      reset.textContent = _hopResetLabel(st.dflt);
+    }
+    var note = document.getElementById('cv2-hide-1byte-hops-live-note');
+    if (note) note.hidden = !!st.dflt;
   }
   try {
     window.addEventListener('mc-hide-1byte-hops-changed', _syncHide1ByteHopsField);

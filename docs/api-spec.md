@@ -3066,7 +3066,7 @@ Client-side configuration values.
   "estimatedPositions": { "enabled": boolean }, // default: true; operator policy
   "customizer": {
     "disabledTabs":       string[],      // default: []
-    "oneByteHopsDefault": "show" | "mark" | "hide" // default: "mark"; #912 M2
+    "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
   }
 }
 ```

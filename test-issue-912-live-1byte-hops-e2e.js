@@ -11,8 +11,10 @@
  *
  *   1. 1440x900, the mode switched through the customizer's own select and no
  *      reload between modes (mc-hide-1byte-hops-changed):
- *      - no stored mode (cold start): Live uses the operator default served
- *        on /api/config/client (#912 M2; mark on a server without the key);
+ *      - no stored mode (cold start) on a server without
+ *        customizer.oneByteHopsDefault: the server serves no default, and
+ *        Live draws Show while other pages keep Mark, as before #912 M2
+ *        (CS-VM1 review R2; red where the server serves mark for no key);
  *      - Show: a vertex sits on B and no segment is marked (control); a pure
  *        1-byte path is drawn;
  *      - Hide: no polyline vertex sits on B, and A→C is drawn dashed and
@@ -210,16 +212,22 @@ async function pickMode(page, mode, phone) {
       const pureOneByte = [{ node: B, bytes: 1 }];
       let id = 0;
 
-      await step('no stored mode (cold start): Live uses the served operator default', async () => {
-        const served = (await (await h.page.request.get(BASE + '/api/config/client')).json()).customizer.oneByteHopsDefault;
+      // This suite runs against a server with no customizer.oneByteHopsDefault
+      // in its config (CI: no config.json).
+      await step('no stored mode (cold start), no operator default: no default served, Show on Live, Mark elsewhere', async () => {
+        const cust = (await (await h.page.request.get(BASE + '/api/config/client')).json()).customizer;
         const st = await h.page.evaluate(() => ({ stored: localStorage.getItem('meshcore-1byte-hops-mode'),
-          global: window.MC_get1ByteHopsMode(), live: window._liveOneByteHopsMode() }));
+          global: window.MC_get1ByteHopsMode(), live: window._liveOneByteHopsMode(), dflt: window.MC_get1ByteHopsDefault() }));
         assert(st.stored === null, 'precondition: no stored mode, got ' + st.stored);
-        assert(['show', 'mark', 'hide'].includes(served), 'the server sends an effective default, got ' + served);
-        assert(st.live === served && st.global === served, 'Live and other pages follow ' + served + ': ' + JSON.stringify(st));
         const polys = await send(h.page, ++id, A, route);
-        assert(hasVertex(polys, B) === (served !== 'hide'), served + ': a vertex on B ' + JSON.stringify(polys));
-        assert(uncertain(segment(polys, A, B)) === (served === 'mark'), served + ': A→B marked ' + JSON.stringify(polys));
+        const got = {
+          served: cust && 'oneByteHopsDefault' in cust ? cust.oneByteHopsDefault : null,
+          live: st.live, global: st.global, dflt: st.dflt,
+          vertexOnB: hasVertex(polys, B), abDrawn: !!segment(polys, A, B), anyDashed: polys.some(uncertain),
+        };
+        const want = { served: null, live: 'show', global: 'mark', dflt: null, vertexOnB: true, abDrawn: true, anyDashed: false };
+        assert(JSON.stringify(got) === JSON.stringify(want),
+          'as before M2 (R2): got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want));
       });
 
       await step('Show (control): the 1-byte hop is drawn, nothing is marked', async () => {

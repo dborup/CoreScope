@@ -20,7 +20,9 @@
   //   mark — (default) visible, uncertain hops marked in the map route view;
   //   hide — the #1633 behaviour: 1-byte hops left out everywhere.
   // #912 M2 — the mode is the visitor's stored choice, else the operator's
-  // default (customizer.oneByteHopsDefault on /api/config/client), else mark.
+  // default (customizer.oneByteHopsDefault on /api/config/client), else the
+  // caller's built-in: mark, Show on Live. The server sends a default only
+  // when the operator configured one (CS-VM1 review R2).
   // Every explicit choice is stored, so a pick equal to today's default still
   // wins when the operator changes it; a visitor who never chose has no key
   // and follows the operator; clear1ByteHopsMode() takes a visitor back to
@@ -35,14 +37,15 @@
   // pass as a mode (#677 review).
   function isMode(m) { return MODES.indexOf(m) !== -1; }
 
-  // The operator default, or null. roles.js hands it over once the client
-  // config arrives; a config that arrived before this file ran is read here.
+  // The operator default, or null when none is configured. roles.js hands it
+  // over once the client config arrives; a config that arrived before this
+  // file ran is read here.
   var operatorDefault = null;
   if (typeof window !== 'undefined' && window.MC_CUSTOMIZER_CFG && isMode(window.MC_CUSTOMIZER_CFG.oneByteHopsDefault)) {
     operatorDefault = window.MC_CUSTOMIZER_CFG.oneByteHopsDefault;
   }
 
-  function get1ByteHopsDefault() { return operatorDefault || DEFAULT_MODE; }
+  function get1ByteHopsDefault() { return operatorDefault; }
 
   // The visitor's stored choice, or null when they never chose or went back
   // to the default (#912 M1/M2). Junk is dropped and the #1633 key migrates

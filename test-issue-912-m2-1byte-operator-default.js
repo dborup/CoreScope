@@ -21,6 +21,9 @@
  *     load-time default.
  * CS-VM1 review: N1 the way back for a pick equal to the default, N2 clear
  * without an operator default, and the caller's fallback (Live: Show).
+ * CS-VM1 review round 3, R2: with no operator default MC_get1ByteHopsDefault()
+ * is null and the customizer reads as before M2 (Mark "(default)", the Live
+ * hint, "Use default").
  */
 'use strict';
 const fs = require('fs');
@@ -62,10 +65,10 @@ function sandbox(store, pre) {
 console.log('\n=== #912 M2 operator default for the 1-byte hop mode ===');
 
 // ── Resolution order ────────────────────────────────────────────────────
-test('no stored choice, no operator default: mark', () => {
+test('no stored choice, no operator default: mark, and no default to report', () => {
   const w = sandbox({});
   assert(w.MC_get1ByteHopsMode() === 'mark', 'got ' + w.MC_get1ByteHopsMode());
-  assert(w.MC_get1ByteHopsDefault() === 'mark', 'default ' + w.MC_get1ByteHopsDefault());
+  assert(w.MC_get1ByteHopsDefault() === null, 'default ' + w.MC_get1ByteHopsDefault());
 });
 
 test('no stored choice: the operator default applies', () => {
@@ -93,7 +96,7 @@ test('an invalid operator default is ignored: mark', () => {
     const w = sandbox({});
     w.MC_set1ByteHopsDefault(junk);
     assert(w.MC_get1ByteHopsMode() === 'mark', JSON.stringify(junk) + ' read as ' + w.MC_get1ByteHopsMode());
-    assert(w.MC_get1ByteHopsDefault() === 'mark', JSON.stringify(junk) + ' default ' + w.MC_get1ByteHopsDefault());
+    assert(w.MC_get1ByteHopsDefault() === null, JSON.stringify(junk) + ' default ' + w.MC_get1ByteHopsDefault());
   }
 });
 
@@ -204,6 +207,28 @@ test('the customizer select labels the server default and selects the effective 
   }
 });
 
+test('R2 without an operator default the customizer reads as before M2', () => {
+  // Master: "Mark uncertain hops (default)" and the hint that Live shows
+  // every hop until a pick; no "(server default)" anywhere.
+  for (const stored of [null, 'hide']) {
+    const p = customizerPage(stored ? { [MODE_KEY]: stored } : {});
+    const { html, sel, note } = p.mount();
+    const labels = sel.options.map(o => o.textContent);
+    assert(JSON.stringify(labels) === '["Show","Mark uncertain hops (default)","Hide"]', 'labels ' + JSON.stringify(labels));
+    assert(!/server default\)/.test(html), 'no server default to label: ' + JSON.stringify(labels));
+    assert(sel.value === (stored || 'mark'), 'selected ' + sel.value);
+    assert(note && !note.hidden && /Until you pick a mode here, the Live map shows every hop unmarked\./.test(html), 'the Live hint must be shown');
+    if (stored) assert(p.resetText() === '↺ Use default', 'reset text ' + p.resetText());
+  }
+  // With a configured default the Live hint goes: Live follows it.
+  const c = customizerPage({});
+  c.ctx.window.MC_set1ByteHopsDefault('mark');
+  const m = c.mount();
+  assert(m.note && m.note.hidden, 'a configured default hides the Live hint');
+  assert(JSON.stringify(m.sel.options.map(o => o.textContent)) === '["Show","Mark uncertain hops (server default)","Hide"]',
+    'labels ' + JSON.stringify(m.sel.options.map(o => o.textContent)));
+});
+
 // ── Review of PR #1001 (F1–F3, F5) ─────────────────────────────────────
 // F1: a visitor who picked a mode has a way back to following the operator
 // default. F2: that way back (and Reset All) tells the open page. F3: an open
@@ -273,17 +298,19 @@ test('F3 a changed operator default fires mc-1byte-hops-default-changed, also be
   w.MC_set1ByteHopsDefault('hide');
   w.MC_set1ByteHopsDefault('hide');
   w.MC_set1ByteHopsDefault('junk');
-  assert(JSON.stringify(defaultChanges(w)) === '["hide","mark"]', 'default events ' + JSON.stringify(defaultChanges(w)));
+  assert(JSON.stringify(defaultChanges(w)) === '["hide",null]', 'default events ' + JSON.stringify(defaultChanges(w)));
   assert(w.__changes().length === 0, 'the stored pick hides the mode change: ' + JSON.stringify(w.__changes()));
   const m = sandbox({});
+  m.MC_set1ByteHopsDefault(undefined);
+  assert(defaultChanges(m).length === 0, 'none → none fired ' + JSON.stringify(defaultChanges(m)));
   m.MC_set1ByteHopsDefault('mark');
-  assert(defaultChanges(m).length === 0, 'mark → mark fired ' + JSON.stringify(defaultChanges(m)));
+  assert(JSON.stringify(defaultChanges(m)) === '["mark"]', 'none → mark is a change: ' + JSON.stringify(defaultChanges(m)));
 });
 
 test('F5 an early MC_CUSTOMIZER_CFG with a junk default is ignored: mark', () => {
   for (const junk of ['bogus', 'constructor', '__proto__', 'Hide', 3]) {
     const w = sandbox({}, (c) => { c.MC_CUSTOMIZER_CFG = { disabledTabs: [], oneByteHopsDefault: junk }; });
-    assert(w.MC_get1ByteHopsDefault() === 'mark', JSON.stringify(junk) + ': default ' + w.MC_get1ByteHopsDefault());
+    assert(w.MC_get1ByteHopsDefault() === null, JSON.stringify(junk) + ': default ' + w.MC_get1ByteHopsDefault());
     assert(w.MC_get1ByteHopsMode() === 'mark', JSON.stringify(junk) + ': mode ' + w.MC_get1ByteHopsMode());
   }
 });
@@ -323,10 +350,12 @@ function customizerPage(stored) {
       sel.options.push({ value: o[1], textContent: o[3] });
       if (o[2]) sel.value = o[1];
     }
-    const btn = html.match(/<button[^>]*id="cv2-hide-1byte-hops-reset"[^>]*>/);
+    const btn = html.match(/<button[^>]*id="cv2-hide-1byte-hops-reset"[^>]*>([^<]*)</);
+    const note = html.match(/<span id="cv2-hide-1byte-hops-live-note"[^>]*>/);
     els['cv2-hide-1byte-hops'] = sel;
-    els['cv2-hide-1byte-hops-reset'] = btn ? { hidden: / hidden[ >]/.test(btn[0]) } : null;
-    return { html, sel, btn: els['cv2-hide-1byte-hops-reset'] };
+    els['cv2-hide-1byte-hops-reset'] = btn ? { hidden: / hidden[ >]/.test(btn[0]), textContent: btn[1] } : null;
+    els['cv2-hide-1byte-hops-live-note'] = note ? { hidden: / hidden[ >]/.test(note[0]) } : null;
+    return { html, sel, btn: els['cv2-hide-1byte-hops-reset'], note: els['cv2-hide-1byte-hops-live-note'] };
   };
   p.shown = () => {
     const sel = els['cv2-hide-1byte-hops'];
@@ -334,8 +363,10 @@ function customizerPage(stored) {
       value: sel.value,
       defaults: sel.options.filter(o => /\(server default\)/.test(o.textContent)).map(o => o.value),
       reset: els['cv2-hide-1byte-hops-reset'] && !els['cv2-hide-1byte-hops-reset'].hidden,
+      note: !!els['cv2-hide-1byte-hops-live-note'] && !els['cv2-hide-1byte-hops-live-note'].hidden,
     };
   };
+  p.resetText = () => els['cv2-hide-1byte-hops-reset'] && els['cv2-hide-1byte-hops-reset'].textContent;
   return p;
 }
 
@@ -371,14 +402,16 @@ test('F3 an open customizer follows a client config that lands after it rendered
   // A visitor who follows the default: the selection and the label move.
   const p = customizerPage({});
   p.mount();
-  assert(JSON.stringify(p.shown()) === '{"value":"mark","defaults":["mark"],"reset":false}', 'before ' + JSON.stringify(p.shown()));
+  assert(JSON.stringify(p.shown()) === '{"value":"mark","defaults":[],"reset":false,"note":true}', 'before ' + JSON.stringify(p.shown()));
   p.ctx.window.MC_set1ByteHopsDefault('hide');
-  assert(JSON.stringify(p.shown()) === '{"value":"hide","defaults":["hide"],"reset":false}', 'after ' + JSON.stringify(p.shown()));
+  assert(JSON.stringify(p.shown()) === '{"value":"hide","defaults":["hide"],"reset":false,"note":false}', 'after ' + JSON.stringify(p.shown()));
   // A stored pick: the selection stays, the label still moves.
   const s = customizerPage({ [MODE_KEY]: 'show' });
   s.mount();
+  assert(s.resetText() === '↺ Use default', 'no operator default yet: ' + s.resetText());
   s.ctx.window.MC_set1ByteHopsDefault('hide');
-  assert(JSON.stringify(s.shown()) === '{"value":"show","defaults":["hide"],"reset":true}', 'stored ' + JSON.stringify(s.shown()));
+  assert(JSON.stringify(s.shown()) === '{"value":"show","defaults":["hide"],"reset":true,"note":false}', 'stored ' + JSON.stringify(s.shown()));
+  assert(s.resetText() === '↺ Use server default', 'with an operator default: ' + s.resetText());
 });
 
 test('F1 the reset button and a pick keep the open select in step', () => {
@@ -386,9 +419,9 @@ test('F1 the reset button and a pick keep the open select in step', () => {
   p.ctx.window.MC_set1ByteHopsDefault('hide');
   p.mount();
   p.ctx.window.MC_set1ByteHopsMode('show');
-  assert(JSON.stringify(p.shown()) === '{"value":"show","defaults":["hide"],"reset":true}', 'after a pick ' + JSON.stringify(p.shown()));
+  assert(JSON.stringify(p.shown()) === '{"value":"show","defaults":["hide"],"reset":true,"note":false}', 'after a pick ' + JSON.stringify(p.shown()));
   p.ctx.window.MC_clear1ByteHopsMode();
-  assert(JSON.stringify(p.shown()) === '{"value":"hide","defaults":["hide"],"reset":false}', 'after the reset ' + JSON.stringify(p.shown()));
+  assert(JSON.stringify(p.shown()) === '{"value":"hide","defaults":["hide"],"reset":false,"note":false}', 'after the reset ' + JSON.stringify(p.shown()));
 });
 
 console.log(`\n#912 M2: ${passed} passed, ${failed} failed`);

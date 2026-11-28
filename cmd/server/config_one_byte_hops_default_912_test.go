@@ -12,9 +12,10 @@ import (
 
 // #912 M2 — customizer.oneByteHopsDefault: the operator's default for the
 // 1-byte hop mode (show / mark / hide). It is read from the exact-case key
-// only (#884); an unknown value logs one warning and falls back to mark, and
-// an absent key behaves as before (mark). /api/config/client always serves
-// the effective value in its customizer block.
+// only (#884); an unknown value logs one warning and falls back to mark. An
+// absent key is served as no default at all, so the browser keeps its
+// built-in, Show on Live and Mark elsewhere, as before M2 (the plan's "if the
+// key is absent, the behaviour is as today", CS-VM1 review R2).
 
 func loadOneByteHopsDefault(t *testing.T, cfgJSON string) (*Config, string) {
 	t.Helper()
@@ -37,8 +38,8 @@ func TestOneByteHopsDefaultValidation912(t *testing.T) {
 		want string
 		warn bool
 	}{
-		{"absent block", `{}`, "mark", false},
-		{"absent key", `{"customizer": {"disabledTabs": ["export"]}}`, "mark", false},
+		{"absent block", `{}`, "", false},
+		{"absent key", `{"customizer": {"disabledTabs": ["export"]}}`, "", false},
 		{"show", `{"customizer": {"oneByteHopsDefault": "show"}}`, "show", false},
 		{"mark", `{"customizer": {"oneByteHopsDefault": "mark"}}`, "mark", false},
 		{"hide", `{"customizer": {"oneByteHopsDefault": "hide"}}`, "hide", false},
@@ -79,7 +80,7 @@ func TestOneByteHopsDefaultBadTypeKeepsTheFile912(t *testing.T) {
 }
 
 // #884: a case variant is not the canonical key, so it is ignored (with the
-// configkey warning) and the default stays mark.
+// configkey warning) and no default is set.
 func TestOneByteHopsDefaultCanonicalKeyOnly912(t *testing.T) {
 	for _, j := range []string{
 		`{"customizer": {"OneByteHopsDefault": "hide"}}`,
@@ -87,8 +88,8 @@ func TestOneByteHopsDefaultCanonicalKeyOnly912(t *testing.T) {
 		`{"Customizer": {"oneByteHopsDefault": "hide"}}`,
 	} {
 		cfg, _ := loadOneByteHopsDefault(t, j)
-		if got := cfg.OneByteHopsDefault(); got != "mark" {
-			t.Fatalf("%s: OneByteHopsDefault() = %q, want mark", j, got)
+		if got := cfg.OneByteHopsDefault(); got != "" {
+			t.Fatalf("%s: OneByteHopsDefault() = %q, want none", j, got)
 		}
 	}
 	// The exact key still wins next to a variant.
@@ -104,19 +105,26 @@ func TestOneByteHopsDefaultIsANamedField912(t *testing.T) {
 		t.Fatalf("CustomizerConfig.OneByteHopsDefault must be a string field, got %v (found=%v)", f.Type, ok)
 	}
 	f, ok = reflect.TypeOf(CustomizerClientConfig{}).FieldByName("OneByteHopsDefault")
-	if !ok || f.Type.Kind() != reflect.String || f.Tag.Get("json") != "oneByteHopsDefault" {
-		t.Fatalf("CustomizerClientConfig.OneByteHopsDefault must be a string tagged oneByteHopsDefault, got %v %q", f.Type, f.Tag)
+	// omitempty: no configured default, no key on the wire (R2).
+	if !ok || f.Type.Kind() != reflect.String || f.Tag.Get("json") != "oneByteHopsDefault,omitempty" {
+		t.Fatalf("CustomizerClientConfig.OneByteHopsDefault must be a string tagged oneByteHopsDefault,omitempty, got %v %q", f.Type, f.Tag)
 	}
 }
 
+// A configured mode is served; without one the key is left out of the
+// customizer block, so Live keeps Show and other pages Mark (R2). Red with a
+// server that serves mark when the key is absent.
 func TestClientConfigOneByteHopsDefaultShape912(t *testing.T) {
 	for _, c := range []struct {
 		cfg  string
-		want string
+		want string // "" = the key must be absent
 	}{
-		{`{}`, "mark"},
+		{`{}`, ""},
+		{`{"customizer": {"disabledTabs": ["export"]}}`, ""},
+		{`{"customizer": {"OneByteHopsDefault": "hide"}}`, ""},
 		{`{"customizer": {"oneByteHopsDefault": "hide"}}`, "hide"},
 		{`{"customizer": {"oneByteHopsDefault": "show", "disabledTabs": ["export"]}}`, "show"},
+		{`{"customizer": {"oneByteHopsDefault": "mark"}}`, "mark"},
 		{`{"customizer": {"oneByteHopsDefault": "nope"}}`, "mark"},
 	} {
 		body, _ := clientConfigFor(t, c.cfg)
@@ -126,13 +134,19 @@ func TestClientConfigOneByteHopsDefaultShape912(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatal(err)
 		}
-		raw, ok := got.Customizer["oneByteHopsDefault"]
-		if !ok {
-			t.Fatalf("cfg %s: customizer.oneByteHopsDefault missing from %s", c.cfg, body)
+		if got.Customizer == nil {
+			t.Fatalf("cfg %s: no customizer block in %s", c.cfg, body)
 		}
-		var v string
-		if err := json.Unmarshal(raw, &v); err != nil || v != c.want {
-			t.Fatalf("cfg %s: customizer.oneByteHopsDefault = %s, want %q", c.cfg, raw, c.want)
+		raw, ok := got.Customizer["oneByteHopsDefault"]
+		if c.want == "" {
+			if ok {
+				t.Fatalf("cfg %s: no default configured, but customizer.oneByteHopsDefault = %s", c.cfg, raw)
+			}
+		} else {
+			var v string
+			if !ok || json.Unmarshal(raw, &v) != nil || v != c.want {
+				t.Fatalf("cfg %s: customizer.oneByteHopsDefault = %s (present %v), want %q", c.cfg, raw, ok, c.want)
+			}
 		}
 		if _, ok := got.Customizer["disabledTabs"]; !ok {
 			t.Fatalf("cfg %s: customizer.disabledTabs must stay in the block", c.cfg)

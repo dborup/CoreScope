@@ -2,7 +2,8 @@
  * E2E (#912 M2) — the operator chooses the default 1-byte hop mode.
  *
  * The server's own /api/config/client carries customizer.oneByteHopsDefault
- * (mark when config.json has no key). The other steps answer that request
+ * only when config.json sets it; this suite runs against a server without
+ * the key, which serves none (CS-VM1 review R2). The other steps answer that request
  * with the server's real body plus oneByteHopsDefault "hide", and check on
  * the 22-hop 1-byte fixture route (packet 57224a4a01c9c682, observation 147,
  * as #674's suite uses) that:
@@ -131,12 +132,22 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   console.log(`\n#912 M2 E2E against ${BASE}\n`);
 
-  await step('the server serves customizer.oneByteHopsDefault (mark when config.json has none)', async () => {
-    const { ctx, page } = await open('#/home');
+  await step('without the key in config.json the server serves no default; the customizer reads as before M2', async () => {
+    const { ctx, page, errors } = await open('#/home');
     try {
       const cust = await page.evaluate(async () => (await (await fetch('/api/config/client')).json()).customizer);
-      assert(cust && ['show', 'mark', 'hide'].includes(cust.oneByteHopsDefault), JSON.stringify(cust));
+      assert(cust && !('oneByteHopsDefault' in cust), 'no default configured, none served: ' + JSON.stringify(cust));
       assert(Array.isArray(cust.disabledTabs), 'disabledTabs must stay: ' + JSON.stringify(cust));
+      await openCustomizerDisplay(page);
+      const f = await page.evaluate(() => ({
+        dflt: window.MC_get1ByteHopsDefault(),
+        labels: [...document.getElementById('cv2-hide-1byte-hops').options].map(o => o.textContent),
+        note: !document.getElementById('cv2-hide-1byte-hops-live-note').hidden,
+      }));
+      assert(f.dflt === null, 'no operator default: ' + f.dflt);
+      assert(JSON.stringify(f.labels) === '["Show","Mark uncertain hops (default)","Hide"]', 'labels ' + JSON.stringify(f.labels));
+      assert(f.note, 'the hint must say Live shows every hop until a pick');
+      assert(errors.length === 0, 'page errors: ' + errors.join(' | '));
     } finally { await ctx.close(); }
   });
 
@@ -251,8 +262,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
       try {
         await openCustomizerDisplay(page);
-        assert(await page.evaluate(() => window.MC_get1ByteHopsDefault()) === 'mark', 'the config must still be held');
-        await waitSelectState(page, { value: pick || 'mark', defaults: ['mark'], reset: !!pick });
+        assert(await page.evaluate(() => window.MC_get1ByteHopsDefault()) === null, 'the config must still be held');
+        await waitSelectState(page, { value: pick || 'mark', defaults: [], reset: !!pick });
         releaseConfig();
         await page.evaluate(() => window.MeshConfigReady);
         await waitSelectState(page, { value: pick || 'hide', defaults: ['hide'], reset: !!pick });
