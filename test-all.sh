@@ -122,6 +122,7 @@ run test-live-heard-filter.js
 run test-live-scope-color.js
 run test-881-live-moments.js
 run test-881-m3-customizer-moments.js
+run test-882-m2-scope-customizer.js
 run test-883-kiosk-params.js
 run test-883-kiosk-tour.js
 run test-883-kiosk-numbers.js
@@ -295,6 +296,7 @@ run test-area-filter.js
 run test-scope-member-filter.js
 run test-dagi-filter.js
 run test-issue-740-m3b-dagi-packets-map.js
+run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js
 run test-issue-1356-map-a11y.js
 run test-issue-1360-pill-letter-count.js
