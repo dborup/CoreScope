@@ -8,6 +8,13 @@
  * are stubbed; the app socket is replaced by page.routeWebSocket; reduced
  * motion.
  *
+ *   0. Desktop layout (review PR#1022 F1/F2): at 1024x500 and 1440x900
+ *      with 16 region groups (the #670 sizes), and at 1440x900 with the
+ *      fixture's own config, the button sits in the node-filter row and
+ *      adds no height: with and without it, #liveHeader and
+ *      #liveControlsBody are as tall, and every control before it keeps its
+ *      box (a taller row would re-centre them). Controls after it may flow
+ *      along their line; the step logs which.
  *   1. Desktop 1440x900: the button is in the Live controls (behind the
  *      gear) and at least 44 px; it opens a labelled modal dialog with the
  *      configured areas (sorted by label) and the preset's tour, seconds
@@ -15,7 +22,9 @@
  *      Area filter's cached one).
  *   2. Ticking builds the link in tick order with the seconds (pulled into
  *      the kiosk's bounds), the theme and Moments off.
- *   3. "Copy link" puts exactly that URL on the clipboard.
+ *   3. "Copy link" puts exactly that URL on the clipboard; with the focus
+ *      on it, Live's `f` shortcut does nothing (no fullscreen behind the
+ *      modal, review F3).
  *   4. The QR code is drawn on demand, inside the viewport.
  *   5. Escape closes it and gives the focus back to the button.
  *   6. "Start here" lands in kiosk with the chosen tour: body.kiosk, two
@@ -25,7 +34,10 @@
  *   8. 375x560 phone with touch, light and dark, real taps: gear → TV mode
  *      → two areas → Start here lands in kiosk with that tour; the dialog
  *      fits the viewport, every target is at least 44 px, no sideways
- *      scroll, the panel uses the theme's card colour.
+ *      scroll, the panel uses the theme's card colour. Each tap lands on
+ *      the control itself (nothing covers its centre).
+ *   9. The same at 375x560, light, cold from Home: the bottom-nav Live tab,
+ *      then the gear, TV mode, an area and Start here (review F5).
  *
  * Usage: BASE_URL=http://localhost:13581 node test-998-live-tv-mode-e2e.js
  */
@@ -57,8 +69,14 @@ async function open(browser, o) {
   const ctx = await browser.newContext(Object.assign({ viewport: o.viewport || { width: 1440, height: 900 }, reducedMotion: 'reduce' },
     o.touch ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}, o.colorScheme ? { colorScheme: o.colorScheme } : {}));
   const h = { ctx, errors: [], areas: 0, polygons: 0, other: [] };
-  await ctx.route(/\/api\/config\/areas(\?|$)/, (r) => { h.areas++; return r.fulfill({ json: AREAS.map((a) => ({ key: a.key, label: a.label })) }); });
-  await ctx.route(/\/api\/config\/areas\/polygons(\?|$)/, (r) => { h.polygons++; return r.fulfill({ json: AREAS }); });
+  if (!o.fixtureAreas) {
+    await ctx.route(/\/api\/config\/areas(\?|$)/, (r) => { h.areas++; return r.fulfill({ json: AREAS.map((a) => ({ key: a.key, label: a.label })) }); });
+    await ctx.route(/\/api\/config\/areas\/polygons(\?|$)/, (r) => { h.polygons++; return r.fulfill({ json: AREAS }); });
+  }
+  if (o.groups) {
+    const groups = Array.from({ length: o.groups }, (_, i) => ({ name: 'Region group ' + (i + 1), codes: ['SJC'] }));
+    await ctx.route(/\/api\/config\/regions\/groups(\?|$)/, (r) => r.fulfill({ json: groups }));
+  }
   await ctx.route(/\/api\/nodes\/network-status(\?|$)/, (r) => r.fulfill({ json: { total: 400, active: 318, degraded: 2, silent: 80, roleCounts: {} } }));
   await ctx.route(/\/api\/analytics\/areas(\?|$)/, (r) => r.fulfill({ json: { density: [] } }));
   await ctx.route(/\/api\/config\/client(\?|$)/, async (route) => {
@@ -84,8 +102,11 @@ async function open(browser, o) {
   h.liveReady = async () => {
     await page.waitForFunction(() => window._liveGetMap && window._liveGetMap(), null, { timeout: 20000 });
     await page.evaluate(() => window.MeshConfigReady);
-    // The Area filter has its (cached) config.
-    await page.waitForFunction(() => document.querySelector('#liveAreaFilter .region-dropdown-trigger'), null, { timeout: 20000 });
+    // The Area filter has its (cached) config; the fixture's own has no areas.
+    if (!o.fixtureAreas) await page.waitForFunction(() => document.querySelector('#liveAreaFilter .region-dropdown-trigger'), null, { timeout: 20000 });
+    if (o.groups) await page.waitForFunction((n) => document.querySelectorAll('#liveControlsBody .region-quick-pick').length === n, o.groups, { timeout: 20000 });
+    // The controls have settled on collapsed or expanded (#1532).
+    await page.waitForFunction(() => /is-(collapsed|expanded)/.test(document.getElementById('liveControls').className), null, { timeout: 20000 });
   };
   h.gotoLive = async () => {
     await page.goto(BASE + '/?r=' + Date.now() + '#/live', { waitUntil: 'domcontentloaded' });
@@ -117,6 +138,39 @@ async function open(browser, o) {
   return h;
 }
 
+// The panel with and without the button, measured in one frame (no fit
+// tracker runs between): the heights and each control's box.
+function layoutWithAndWithout(page) {
+  return page.evaluate(() => {
+    const btn = document.getElementById('liveTvModeBtn');
+    const body = document.getElementById('liveControlsBody');
+    const header = document.getElementById('liveHeader');
+    const geo = () => {
+      const tops = {};
+      body.querySelectorAll('[id]').forEach((el) => {
+        if (el === btn || !el.getClientRects().length) return;
+        const b = el.getBoundingClientRect();
+        tops[el.id] = [b.left, b.top, b.width, b.height].map(Math.round).join(',');
+      });
+      return { header: Math.round(header.getBoundingClientRect().height), body: Math.round(body.getBoundingClientRect().height),
+        scroll: body.scrollHeight, tops };
+    };
+    const row = btn.parentElement;
+    const r = btn.getBoundingClientRect(), rr = row.getBoundingClientRect();
+    const inRow = !!row.querySelector('.live-node-filter-wrap') && r.top >= rr.top && r.bottom <= rr.bottom;
+    const withBtn = geo();
+    btn.style.display = 'none';
+    const without = geo();
+    btn.style.display = '';
+    const moved = Object.keys(without.tops).filter((k) => without.tops[k] !== withBtn.tops[k]);
+    const before = (id) => !!(document.getElementById(id).compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return { inRow, btnH: Math.round(r.height), rowH: Math.round(rr.height), withBtn: { header: withBtn.header, body: withBtn.body, scroll: withBtn.scroll },
+      without: { header: without.header, body: without.body, scroll: without.scroll },
+      movedBefore: moved.filter(before), movedAfter: moved.filter((id) => !before(id)),
+      capped: document.getElementById('liveControls').classList.contains('is-capped') };
+  });
+}
+
 async function openControls(page) {
   if (!(await page.isVisible('#liveTvModeBtn'))) await page.click('#liveControlsToggle');
   await page.waitForSelector('#liveTvModeBtn', { state: 'visible', timeout: 5000 });
@@ -126,6 +180,22 @@ async function openControls(page) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   try {
     console.log('\n=== #998 Live TV mode E2E ===');
+    for (const [w, ht, groups] of [[1024, 500, 16], [1440, 900, 16], [1440, 900, 0]]) {
+      const tag = w + 'x' + ht + (groups ? ', ' + groups + ' region groups' : ', the fixture config');
+      await step(tag + ': the button sits in the node-filter row and adds no height; the controls before it keep their place', async () => {
+        const h = await open(browser, { viewport: { width: w, height: ht }, groups, fixtureAreas: !groups });
+        await h.gotoLive();
+        await openControls(h.page);
+        const l = await layoutWithAndWithout(h.page);
+        assert(l.inRow && l.btnH >= 44 && l.btnH <= l.rowH, 'button ' + l.btnH + ' px in a ' + l.rowH + ' px row, in the node-filter row ' + l.inRow);
+        assert(JSON.stringify(l.withBtn) === JSON.stringify(l.without), 'with ' + JSON.stringify(l.withBtn) + ', without ' + JSON.stringify(l.without));
+        assert(!l.movedBefore.length, 'moved before the button: ' + l.movedBefore.join(', '));
+        if (l.movedAfter.length) console.log('    (flow after the button: ' + l.movedAfter.join(', ') + ')');
+        assert(!l.capped, 'capped');
+        assert(!h.errors.length, h.errors.join('; '));
+        await h.ctx.close();
+      });
+    }
     {
       const h = await open(browser, { preset: PRESET });
       const p = h.page;
@@ -184,6 +254,14 @@ async function openControls(page) {
         await p.waitForFunction(() => /copied/i.test(document.querySelector('.live-tv-status').textContent), null, { timeout: 5000 });
         const clip = await p.evaluate(() => navigator.clipboard.readText());
         assert(clip === BASE + '/' + expected, 'clipboard ' + clip);
+      });
+
+      await step('with the focus on Copy link, the f shortcut does not toggle Live fullscreen behind the dialog', async () => {
+        assert(await p.evaluate(() => document.activeElement && document.activeElement.classList.contains('live-tv-copy')), 'focus not on Copy link');
+        await p.keyboard.press('f');
+        await p.waitForTimeout(200);
+        const s = await p.evaluate(() => ({ fs: document.body.classList.contains('live-fullscreen'), open: !!document.querySelector('[data-live-tv-dialog]') }));
+        assert(!s.fs && s.open, JSON.stringify(s));
       });
 
       await step('the QR code is drawn on demand, inside the viewport', async () => {
@@ -249,12 +327,15 @@ async function openControls(page) {
       await h.ctx.close();
     });
 
-    for (const scheme of ['light', 'dark']) {
-      await step('375x560 phone, ' + scheme + ', real taps: gear → TV mode → two areas → Start here lands in kiosk', async () => {
+    const phone = [['light', 'deep link'], ['dark', 'deep link'], ['light', 'cold from Home']];
+    for (const [scheme, from] of phone) {
+      const cold = from === 'cold from Home';
+      await step('375x560 phone, ' + scheme + ', ' + from + ', real taps: ' + (cold ? 'bottom-nav Live → ' : '') +
+        'gear → TV mode → two areas → Start here lands in kiosk', async () => {
         const h = await open(browser, { viewport: { width: 375, height: 560 }, touch: true, colorScheme: scheme });
         const p = h.page;
-        await h.gotoLive();
-        assert(await p.evaluate(() => document.documentElement.getAttribute('data-theme')) === scheme, 'theme');
+        // A tap is on screen, at least 44 px, and lands on the control
+        // itself: nothing (the bottom nav, the top bar) covers its centre.
         const tap = async (sel) => {
           const loc = p.locator(sel);
           await loc.waitFor({ state: 'visible', timeout: 10000 });
@@ -262,10 +343,23 @@ async function openControls(page) {
           const b = await loc.boundingBox();
           assert(b && b.x >= 0 && b.x + b.width <= 375 && b.y >= 0 && b.y + b.height <= 560, sel + ' off screen ' + JSON.stringify(b));
           assert(b.height >= 44, sel + ' ' + b.height + ' px tall');
-          await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+          const x = b.x + b.width / 2, y = b.y + b.height / 2;
+          const hit = await loc.evaluate((el, [x, y]) => { const t = document.elementFromPoint(x, y); return !!t && el.contains(t); }, [x, y]);
+          assert(hit, sel + ' covered at its centre');
+          await p.touchscreen.tap(x, y);
           await p.waitForTimeout(550); // two taps a finger apart (tests/e2e-tap.js)
           return b;
         };
+        if (cold) {
+          await p.goto(BASE + '/?r=' + Date.now() + '#/', { waitUntil: 'domcontentloaded' });
+          assert(!(await p.$('.live-page')), 'Home is Live');
+          await tap('[data-bottom-nav-tab="live"]');
+          await h.liveReady();
+          assert(/^#\/live\b/.test(await p.evaluate(() => location.hash)), 'not on Live');
+        } else {
+          await h.gotoLive();
+        }
+        assert(await p.evaluate(() => document.documentElement.getAttribute('data-theme')) === scheme, 'theme');
         await tap('#liveControlsToggle');
         await tap('#liveTvModeBtn');
         await p.waitForSelector('[data-live-tv-dialog] .live-tv-panel', { state: 'visible', timeout: 5000 });
@@ -286,7 +380,7 @@ async function openControls(page) {
         assert(fit.sw <= fit.iw, 'sideways scroll ' + fit.sw);
         assert(fit.bg === fit.card, 'panel ' + fit.bg + ' card ' + fit.card);
         assert(!fit.small.length, 'under 44 px: ' + JSON.stringify(fit.small));
-        await p.screenshot({ path: SHOT('phone-' + scheme) || undefined }).catch(() => {});
+        if (!cold) await p.screenshot({ path: SHOT('phone-' + scheme) || undefined }).catch(() => {});
         await tap('.live-tv-area:has([data-area="BBB"]) .live-tv-area-row');
         await tap('.live-tv-area:has([data-area="CCC"]) .live-tv-area-row');
         const d = await h.dialog();

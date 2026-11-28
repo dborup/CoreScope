@@ -322,7 +322,7 @@
     function onKey(e) {
       if (e.key === 'Escape') { if (e.preventDefault) e.preventDefault(); close(); return; }
       if (e.key !== 'Tab') return;
-      var live = focusables.filter(function (f) { return !f.disabled && f.parentNode && !(qrBox && f === qrBox); });
+      var live = focusables.filter(function (f) { return !f.disabled && f.parentNode; });
       if (!live.length) return;
       var a = doc.activeElement;
       if (e.shiftKey && (a === live[0] || !overlay.contains(a))) { e.preventDefault(); live[live.length - 1].focus(); }

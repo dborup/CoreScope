@@ -1984,6 +1984,9 @@
                 <button id="liveNodeFilterClear" class="vcr-btn" title="Clear node filter" style="display:none">×</button>
               </div>
               <div id="liveNodeFilterCount" class="live-filter-count hidden"></div>
+              <!-- #998: in the node-filter row, whose 48px hit area already
+                   sets its height, so the 44px button adds no row (#670). -->
+              <button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode</button>
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
@@ -2006,10 +2009,6 @@
               <label class="audio-slider-label">Voice <select id="audioVoiceSelect" class="audio-voice-select"></select></label>
               <label class="audio-slider-label">BPM <input type="range" id="audioBpmSlider" min="40" max="300" value="120" class="audio-slider"><span id="audioBpmVal">120</span></label>
               <label class="audio-slider-label">Vol <input type="range" id="audioVolSlider" min="0" max="100" value="30" class="audio-slider"><span id="audioVolVal">30</span></label>
-            </div>
-            <!-- #998: after every other control, so none of them moves. -->
-            <div class="live-toggles live-tv-toggles">
-              <button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode</button>
             </div>
           </div>
         </div>
@@ -3019,6 +3018,8 @@
           return;
         }
         if (e.altKey || e.ctrlKey || e.metaKey) return;
+        // #998: the TV mode dialog is modal, so its keys stay out of Live.
+        if (tvDialog) return;
         var isF = (e.key === 'f' || e.key === 'F' || e.key.toLowerCase() === 'f');
         if (!isF) return;
         var t = e.target;

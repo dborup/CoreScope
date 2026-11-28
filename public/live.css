@@ -2493,11 +2493,11 @@ select.live-heard-select {
 }
 .live-scope-legend--menu .legend-list { font-size: 12px; }
 
-/* #998 — Live's TV mode: the button in the controls (the gear menu) and the
- * dialog that builds the kiosk link (live-tv-mode.js). Theme tokens only;
- * every target is at least 44 px; at 375x560 the panel scrolls inside. */
-.live-tv-toggles { display: flex; }
-.live-tv-btn { min-height: 44px; min-width: 44px; font: inherit; font-size: 13px; }
+/* #998 — Live's TV mode: the button in the controls' node-filter row (the
+ * gear menu) and the dialog that builds the kiosk link (live-tv-mode.js).
+ * Theme tokens only; every target is at least 44 px; at 375x560 the panel
+ * scrolls inside. */
+.live-tv-btn { min-height: 44px; min-width: 44px; padding: 2px 8px; font: inherit; }
 .live-tv-overlay {
   position: fixed; inset: 0; z-index: var(--z-modal);
   display: flex; align-items: center; justify-content: center;

@@ -390,14 +390,50 @@ test('AreaFilter.list(): one /api/config/areas request for any number of callers
 
 const live = fs.readFileSync(path.join(__dirname, 'public/live.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+test('dialog: Tab keeps the focus inside, also when it is outside the dialog (wraps at both ends)', () => {
+  const h = openDialog({ moments: false });
+  const order = [h.one('live-tv-close'), ...h.boxes(), h.one('live-tv-every'), h.one('live-tv-theme'),
+    h.one('live-tv-start'), h.one('live-tv-copy'), h.one('live-tv-qr-btn')];
+  let to = null;
+  order.forEach((el) => { el.focus = () => { to = el; }; });
+  const tab = (from, shift) => {
+    to = null;
+    h.doc.activeElement = from;
+    const e = { key: 'Tab', shiftKey: !!shift, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    h.doc.fire('keydown', e);
+    return to;
+  };
+  const first = order[0], last = order[order.length - 1];
+  assert.strictEqual(tab(last), first, 'Tab on the last');
+  assert.strictEqual(tab(first, true), last, 'Shift+Tab on the first');
+  assert.strictEqual(tab(order[2]), null, 'Tab in the middle is the browser\'s');
+  // Focus outside the dialog (a click on the page behind, or on the
+  // dialog's text in some browsers): Tab goes to the first, Shift+Tab to the last.
+  const outside = h.doc.createElement('button');
+  h.doc.body.appendChild(outside);
+  assert.strictEqual(tab(outside), first, 'Tab from outside');
+  assert.strictEqual(tab(outside, true), last, 'Shift+Tab from outside');
+  h.ctl.close();
+});
+
 const tv = fs.readFileSync(path.join(__dirname, 'public/live-tv-mode.js'), 'utf8');
 
-test('live.js: the TV mode button is in the Live controls (the gear menu), after every other control', () => {
+test('live.js: the TV mode button is in the node-filter row of the Live controls (the gear menu), not a row of its own', () => {
   const body = live.slice(live.indexOf('id="liveControlsBody"'), live.indexOf('<!-- /#liveHeader -->'));
-  const at = body.indexOf('id="liveTvModeBtn"');
-  assert.ok(at > 0, 'no button in #liveControlsBody');
-  assert.ok(at > body.indexOf('id="audioControls"'), 'not appended last');
-  assert.ok(/<button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode<\/button>/.test(body));
+  assert.ok(body.indexOf('id="liveTvModeBtn"') > 0, 'no button in #liveControlsBody');
+  // The node-filter row: its `.live-toggles` div, up to the region filter
+  // that follows it. Its 48px hit area sets the row's height, so a 44px
+  // button there adds none (review PR#1022 F1/F2, #670).
+  const rowStart = body.lastIndexOf('<div class="live-toggles">', body.indexOf('class="live-node-filter-wrap"'));
+  const row = body.slice(rowStart, body.indexOf('id="liveRegionFilter"'));
+  assert.ok(rowStart > 0 && row.indexOf('id="liveTvModeBtn"') > row.indexOf('id="liveNodeFilterCount"'), 'not after the node filter in its row');
+  assert.ok(/<button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode<\/button>/.test(row));
+  const css = fs.readFileSync(path.join(__dirname, 'public/live.css'), 'utf8');
+  assert.ok(!/live-tv-toggles/.test(live + css), 'a row of its own');
+  const px = (re) => { const m = css.replace(/\/\*[\s\S]*?\*\//g, '').match(re); assert.ok(m, String(re)); return Number(m[1]); };
+  const hit = px(/\.live-toggles \.live-node-filter-hitarea\s*\{[^}]*min-height:\s*(\d+)px/);
+  const btn = px(/\.live-tv-btn\s*\{[^}]*min-height:\s*(\d+)px/);
+  assert.ok(btn >= 44 && btn <= hit, 'button ' + btn + ' px, row ' + hit + ' px');
 });
 
 test('live.js: it opens LiveTvMode with the cached areas, the preset and the kiosk rule; destroy() closes it', () => {
@@ -415,6 +451,15 @@ test('live.js: it opens LiveTvMode with the cached areas, the preset and the kio
   assert.ok(/getElementById\('liveTvModeBtn'\)/.test(tvWire) && /openTvMode\(btn\)/.test(tvWire), tvWire);
   const init = live.slice(live.indexOf('  async function init(app)'), live.indexOf("    map = L.map('liveMap'"));
   assert.ok(!/getElementById\('liveTvModeBtn'\)/.test(init), 'init() reaches for the button itself');
+});
+
+test('live.js: the Live f shortcut does nothing while the TV mode dialog is open (review PR#1022 F3)', () => {
+  const at = live.indexOf('_fullscreenKeyHandler = function (e) {');
+  assert.ok(at > 0, 'no fullscreen key handler');
+  const fn = live.slice(at, live.indexOf("window.addEventListener('keydown', _fullscreenKeyHandler)", at));
+  const guard = fn.search(/if \(tvDialog\) return;/);
+  assert.ok(guard > 0, 'no guard for the open dialog');
+  assert.ok(guard < fn.indexOf('toggleFullscreen()'), 'guard after the toggle');
 });
 
 test('index.html loads live-tv-mode.js after live-kiosk.js and before live.js', () => {
