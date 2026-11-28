@@ -1712,6 +1712,7 @@
         if (window.DagiFilter) await DagiFilter.ready();
         const dq = window.DagiFilter ? DagiFilter.queryString() : '';
         let dagiHidden = 0;
+        let serverCounts = null;
 
         // B1 fix: use local accumulator; only assign _allNodes on full success.
         const accumulated = [];
@@ -1728,7 +1729,7 @@
           if (offset === 0 && dq && data && data.dagi) dagiHidden = Number(data.dagi.unpositionedHidden) || 0;
           if (!data || !Array.isArray(data.nodes)) break;
           accumulated.push.apply(accumulated, data.nodes);
-          counts = data.counts || counts || {};
+          if (data.counts) serverCounts = data.counts;
           if (firstTotal === null && typeof data.total === 'number') firstTotal = data.total;
           // M2: progress feedback between pages
           if (nodesBody && offset > 0) {
@@ -1749,7 +1750,10 @@
         _allNodes = Array.from(seen.values());
         _allNodesKey = nodesQueryKey(rp, ap, dq.slice(1));
         _dagiHidden = dagiHidden;
-        // m3: counts from first response only (subsequent pages may differ)
+        // #996: the server's counts are whole-table, so under an Area or DAGI
+        // filter the pills count the rows every page brought (one O(n) pass
+        // per fetch, no extra request). Unscoped, the server counts stay.
+        counts = (ap || dq) ? roleCountsOf(_allNodes) : (serverCounts || counts || {});
         await skewPromise;
       }
 
@@ -1794,12 +1798,7 @@
       else if (geoScope === 'foreign') filtered = filtered.filter(n => !nodePassesGeoFilter(n.lat, n.lon, window.MC_GEO_FILTER));
       nodes = filtered;
 
-      // Defensive filter: hide nodes with obviously corrupted data
-      nodes = nodes.filter(n => {
-        if (n.public_key && n.public_key.length < 16) return false;
-        if (!n.name && !n.advert_count) return false;
-        return true;
-      });
+      nodes = nodes.filter(isListableNode);
 
       // Ensure claimed nodes are always present even if not in current page
       const myNodes = JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]');
@@ -1846,6 +1845,25 @@
     const n = window.NodesExport.buildContacts(nodes).contacts.length;
     btn.disabled = n === 0;
     btn.textContent = n ? 'Export JSON (' + n + ')' : 'Export JSON';
+  }
+
+  // Defensive filter: hide nodes with obviously corrupted data.
+  function isListableNode(n) {
+    if (n.public_key && n.public_key.length < 16) return false;
+    if (!n.name && !n.advert_count) return false;
+    return true;
+  }
+
+  // Role pill counts of a node list, keyed like the server's `counts`, over
+  // the rows the list would show (#996).
+  const PILL_KEYS = { repeater: 'repeaters', room: 'rooms', companion: 'companions', sensor: 'sensors' };
+  function roleCountsOf(list) {
+    const out = { repeaters: 0, rooms: 0, companions: 0, sensors: 0 };
+    for (let i = 0; i < list.length; i++) {
+      const k = PILL_KEYS[(list[i].role || '').toLowerCase()];
+      if (k && isListableNode(list[i])) out[k]++;
+    }
+    return out;
   }
 
   function renderCounts() {

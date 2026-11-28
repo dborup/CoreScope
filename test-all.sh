@@ -59,6 +59,7 @@ run test-nav-stats-throttle-491.js
 run test-geo-filter.js
 run test-fetch-all-nodes-pagination.js
 run test-nodes-geo-scope-filter.js
+run test-issue-996-role-pill-counts.js
 run test-nodes-export.js
 run test-nodes-export-wiring.js
 run test-nodes-export-order.js
