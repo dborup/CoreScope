@@ -1562,6 +1562,9 @@ type ObserverResp struct {
 	// field). UI tri-state badge renders nothing when nil so legacy
 	// rows don't masquerade as confirmed repeaters (PR #1624 MAJOR-2).
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// #1017: the hardware catalogue key the reported model matches, absent
+	// when none does. A pre-fill for the owner's claim, never a claim.
+	Hardware string `json:"hardware,omitempty"`
 }
 
 type ObserverListResponse struct {

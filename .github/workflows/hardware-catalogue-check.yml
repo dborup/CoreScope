@@ -1,0 +1,37 @@
+name: Hardware catalogue check
+
+# #1017: once a week, compare the official MeshCore flasher device list with
+# the vendored snapshot the hardware catalogue is generated from, and fail on
+# a difference. The update itself stays a manual generator run whose diff is
+# reviewed in a PR (internal/channelregistry/hardware/README.md).
+#
+# Cheap and read-only: one fetch, no browser, no npm, no writes.
+# Fork guard: the scheduled run happens only upstream; anyone can run it by hand.
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flasher-list:
+    name: "Flasher list matches the vendored catalogue"
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'Kpa-clawbot/CoreScope'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.1'
+          cache: false # the module has no dependencies, so there is no go.sum
+
+      - name: Compare the flasher list with the vendored snapshot
+        working-directory: internal/channelregistry
+        run: go run ./hardware/gen -check -flasher https://flasher.meshcore.io/config.json

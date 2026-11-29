@@ -186,7 +186,9 @@ func (r *antennaClaimRunner) restore(pubkey string, pc pendingClaim) {
 // proveAntennaClaim records the proof of a pending claim. A clear-only claim
 // takes effect at once (the owner withdraws their own data, owner decision
 // 4). A flagged claim (needs_review) always waits for an administrator: one
-// approval decides the whole claim. A claim that sets details is approved
+// approval decides the whole claim. So does a claim with a free-text
+// hardware model under `other` (#1017, owner decision 4 of 2026-11-29),
+// read from the row, so a command that arrived without the flag waits too. A claim that sets details is approved
 // automatically only with auto.details (#1007; by default it waits, #898 N3:
 // contactPublic is free text that must not go public unreviewed), any other
 // claim only with auto.proven; otherwise it waits as proven. The policy is
@@ -205,7 +207,8 @@ func (s *Store) proveAntennaClaim(ctx context.Context, id, hash string, lat, lon
 		setsDetails bool
 		needsReview bool
 	)
-	err = tx.QueryRowContext(ctx, `SELECT pubkey, `+antennaclaim.ClearOnlySQL+`, COALESCE(details_op = 'set', 0), needs_review
+	err = tx.QueryRowContext(ctx, `SELECT pubkey, `+antennaclaim.ClearOnlySQL+`, COALESCE(details_op = 'set', 0),
+		needs_review OR hardware_model IS NOT NULL
 		FROM node_antenna_claims WHERE request_id = ? AND status = 'pending' AND expires_at >= ?`, id, nowMs).Scan(&pubkey, &clearOnly, &setsDetails, &needsReview)
 	if err == sql.ErrNoRows {
 		return "", nil
@@ -323,11 +326,13 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 		d                           antennaclaim.DetailsInput
 		antennaType, installation   sql.NullString
 		contactPublic, contactAdmin sql.NullString
+		hardware, hardwareModel     sql.NullString
 		powerMask                   sql.NullInt64
 	)
 	if cmd.Details != nil {
 		d = *cmd.Details
 		antennaType, installation = nullString(d.AntennaType), nullString(d.Installation)
+		hardware, hardwareModel = nullString(d.Hardware), nullString(d.HardwareModel)
 		contactPublic, contactAdmin = nullString(d.ContactPublic), nullString(d.ContactAdmin)
 		if m, ok := antennaclaim.PowerMask(d.Power); ok {
 			powerMask = sql.NullInt64{Int64: int64(m), Valid: true}
@@ -335,10 +340,10 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO node_antenna_claims
 		(request_id, pubkey, height_m, height_op, details_op, antenna_type, gain_dbi, power_mask, installation, contact_public,
-		 code, status, needs_review, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+		 hardware, hardware_model, code, status, needs_review, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
 		cmd.RequestID, cmd.PubKey, cmd.HeightM, nullString(parts.Height), nullString(parts.Details),
-		antennaType, d.GainDBi, powerMask, installation, contactPublic,
+		antennaType, d.GainDBi, powerMask, installation, contactPublic, hardware, hardwareModel,
 		cmd.Code, cmd.NeedsReview, created, created+l.RequestTTL.Milliseconds()); err != nil {
 		return "", err
 	}
