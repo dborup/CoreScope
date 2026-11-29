@@ -37,6 +37,10 @@ What it does:
      lists it with an empty scope only (no real scope assigned yet). If that
      key is already taken by an area with other scopes, the region is skipped
      with a warning, never merged.
+     Exception: an existing area whose key equals normalize_key(region) AND
+     whose regionScopes contains exactly that region's scope counts as linked;
+     its polygon is kept updated (same sanity check), regionScopes untouched.
+     Same key with a different or missing scope is still skipped, as above.
   4. Areas in KNOWN_GAPS are left alone and reported each run. Their meshguide
      counterpart (e.g. dk-sdk for DK_SJ) is still added as its own, separate
      new area in step 3: it is a real meshguide region, just not confirmed to
@@ -56,6 +60,7 @@ running server reads config only at startup, so restart it afterwards.
 """
 import argparse
 import contextlib
+import copy
 import fcntl
 import io
 import json
@@ -72,7 +77,7 @@ DEFAULT_BASE = "https://meshguide.dk"
 USER_AGENT = "CoreScope-meshguide-sync (+https://github.com/dborup/CoreScope)"
 
 # Hand-verified area-key -> meshguide scope mappings (checked against
-# meshguide's regions.json/cities.json on 2026-11-29: all 14 scopes exist).
+# meshguide's regions.json/cities.json on 2026-11-29: all 15 scopes exist).
 CROSSWALK = {
     "DK": "dk",
     "JYL": "dk-jylland",
@@ -88,15 +93,13 @@ CROSSWALK = {
     "DK_NSJ": "dk-nordsjaelland",
     "DK_LF": "dk-lo-fa",
     "RNN": "dk-bhm",
+    "DK_VJ": "dk-vj",  # same place "Vestjylland"; owner decision 2026-11-29
 }
 
 # Areas deliberately NOT linked, and why; printed each run. The meshguide
 # region named here is still added as its own new area (step 3).
 KNOWN_GAPS = {
-    "DK_VJ": 'meshguide now has dk-vj "Vestjylland", but its outline has not been compared with our DK_VJ, so it is not confirmed to be the same place -- not linked',
     "DK_SJ": 'meshguide\'s dk-sdk is "Syddanmark" (a broader region than Sonderjylland) -- not linked; dk-sdk is added as its own area',
-    "CPH": 'meshguide has dk-kbh "Kobenhavn"; not confirmed identical to Storkobenhavn -- not linked; dk-kbh is added as its own area',
-    "SE_SKA": 'meshguide\'s se12 is "SydSverige" -- close but not confirmed identical to Skane -- not linked; se12 is added as its own area',
 }
 
 
@@ -242,7 +245,22 @@ def sync(cfg, regions, cities):
     linked_scopes = set(CROSSWALK.values())
     existing_scopes = {s for v in areas.values() for s in v.get("regionScopes", [])}
     for scope, region in regions.items():
-        if scope in linked_scopes or scope in existing_scopes:  # exact
+        if scope in linked_scopes:
+            continue
+        key_area = areas.get(normalize_key(scope))
+        if key_area is not None and scope in key_area.get("regionScopes", []):
+            # same key AND that exact scope: it is the same place, keep its
+            # polygon updated (with the sanity check); regionScopes untouched
+            polygon, problem = polygon_from_geometry(region.get("geometry"))
+            if problem:
+                warnings.append(f'meshguide polygon for "{scope}" rejected ({problem}) -- {normalize_key(scope)} keeps its own geometry')
+            elif polygon and (key_area.get("polygon") != polygon or any(k in key_area for k in ("latMin", "latMax", "lonMin", "lonMax"))):
+                key_area["polygon"] = polygon
+                for k in ("latMin", "latMax", "lonMin", "lonMax"):
+                    key_area.pop(k, None)
+                changed.append(f"updated polygon of {normalize_key(scope)} ({key_area.get('label')}) from meshguide {scope}")
+            continue
+        if scope in existing_scopes:  # exact
             continue
         scopes = region_scopes(scope, cities)
         if scopes is None:
@@ -386,6 +404,9 @@ def self_test():
         "hornslet": {"name": "Hornslet", "geometry": _sq(10, 56)},
         "dk-virum-sorgenfri": {"name": "Virum-Sorgenfri", "geometry": _sq(12, 55)},
         "dk-kbh": {"name": "Kobenhavn", "geometry": _sq(12, 55)},
+        "dk-diff": {"name": "Diff", "geometry": _sq(7, 55)},
+        "dk-nosc": {"name": "NoScope", "geometry": _sq(7, 56)},
+        "dk-badsame": {"name": "BadSame", "geometry": {"type": "Polygon", "coordinates": [[[10, 56], [10, 200], [11, 57]]]}},
         "dk-x": {"name": "X", "geometry": _sq(9, 55)},
         "DK-X": {"name": "X upper", "geometry": _sq(9, 55)},
         "dk-thin": {"name": "Thin", "geometry": {"type": "Polygon", "coordinates": [[[9, 55], [9, 56], [9, 55]]]}},
@@ -404,6 +425,11 @@ def self_test():
             "FYN": {"label": "Fyn", "latMin": 1, "latMax": 2, "lonMin": 3, "lonMax": 4},
             "AAR": {"label": "Aarhus", "polygon": [[56, 10], [56, 11], [57, 11]]},
             "DK_VJ": {"label": "Vestjylland", "polygon": [[1, 1], [1, 2], [2, 2]]},
+            "DK_SJ": {"label": "Sonderjylland", "polygon": [[3, 3], [3, 4], [4, 4]]},
+            "DK_KBH": {"label": "Kbh", "regionScopes": ["dk-kbh"], "latMin": 1, "latMax": 2, "lonMin": 3, "lonMax": 4},
+            "DK_DIFF": {"label": "Diff", "regionScopes": ["other"], "polygon": [[5, 5], [5, 6], [6, 6]]},
+            "DK_NOSC": {"label": "NoScope", "polygon": [[5, 5], [5, 6], [6, 6]]},
+            "DK_BADSAME": {"label": "BadSame", "regionScopes": ["dk-badsame"], "polygon": [[5, 5], [5, 6], [6, 6]]},
             "LOCAL": {"label": "Mine", "regionScopes": ["x"], "regionScope": "legacy"},
             "OLD": {"label": "Old", "regionScope": "x"},
             "MYRANDERS": {"label": "Randers (upper)", "regionScopes": ["DK-Randers"]},
@@ -423,11 +449,26 @@ def self_test():
           == ["dk-virum-sorgenfri", "dk-nordsjaelland"]
           and a.get("DK_KBH", {}).get("regionScopes") == ["dk-kbh"],
           (a.get("DK_VIRUM_SORGENFRI"), a.get("DK_KBH")))
-    check("known-gap-left-alone", a["DK_VJ"] == base["areas"]["DK_VJ"]
-          and any(w.startswith("DK_VJ:") for w in warnings))
+    check("known-gap-left-alone", a["DK_SJ"] == base["areas"]["DK_SJ"]
+          and any(w.startswith("DK_SJ:") for w in warnings)
+          and not any(w.startswith("DK_VJ:") for w in warnings), warnings)
+    check("vestjylland-linked", a["DK_VJ"]["regionScopes"] == ["dk-vj"]
+          and a["DK_VJ"]["polygon"] == polygon_from_geometry(_sq(8, 56))[0]
+          and "latMin" not in a["DK_VJ"], a["DK_VJ"])
+    check("same-key-same-scope-updated", a["DK_KBH"]["polygon"] == polygon_from_geometry(_sq(12, 55))[0]
+          and a["DK_KBH"]["regionScopes"] == ["dk-kbh"] and "latMin" not in a["DK_KBH"], a["DK_KBH"])
+    check("same-key-other-scope-skipped", a["DK_DIFF"] == base["areas"]["DK_DIFF"]
+          and a["DK_NOSC"] == base["areas"]["DK_NOSC"]
+          and any('"dk-diff" maps to area key DK_DIFF' in w for w in warnings)
+          and any('"dk-nosc" maps to area key DK_NOSC' in w for w in warnings), warnings)
+    check("same-key-bad-polygon-kept", a["DK_BADSAME"] == base["areas"]["DK_BADSAME"]
+          and any('"dk-badsame" rejected' in w for w in warnings), warnings)
+    again = copy.deepcopy(cfg)
+    ch2, _ = sync(again, regions, cities)
+    check("same-key-idempotent", again == cfg and not any("updated polygon" in c for c in ch2), ch2)
     check("key-collision-warned", a.get("DK_X", {}).get("regionScopes") == ["dk-x"]
           and any('"DK-X" maps to area key DK_X' in w for w in warnings)
-          and any('"dk-vj" maps to area key DK_VJ' in w for w in warnings), warnings)
+          , warnings)
     check("bad-polygon-rejected", a["AAR"]["polygon"] == base["areas"]["AAR"]["polygon"]
           and a["AAR"]["regionScopes"] == ["dk-aarhus"] and "DK_THIN" not in a
           and any('"dk-aarhus" rejected (lat/lon out of range)' in w for w in warnings)
