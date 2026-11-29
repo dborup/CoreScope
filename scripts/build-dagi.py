@@ -90,10 +90,10 @@ QUANTUM = 1e-5  # degrees per output unit
 OWNER = "Klimadatastyrelsen"
 DATASET_NAME = "DAGI"
 DATASET_TITLE = "Danmarks Administrative Geografiske Inddeling"
-DATASET_URL = "https://dataforsyningen.dk/data/3901"
+# No DAGI dataset page exists on dataforsyningen.dk (#1031), so none is linked.
 LICENSE_NAME = "CC BY 4.0"
 LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
-TERMS_URL = "https://dataforsyningen.dk/Vilkaar"
+TERMS_URL = "https://dataforsyningen.dk/terms"
 DERIVED_NOTE = "data bearbejdet"
 DANISH_MONTHS = ("januar", "februar", "marts", "april", "maj", "juni", "juli",
                  "august", "september", "oktober", "november", "december")
@@ -818,7 +818,6 @@ def build(src_dir, out_dir, downloaded, tolerance, log):
             "credit": credit(downloaded),
             "owner": OWNER,
             "dataset": "%s (%s)" % (DATASET_NAME, DATASET_TITLE),
-            "datasetUrl": DATASET_URL,
             "license": LICENSE_NAME,
             "licenseUrl": LICENSE_URL,
             "termsUrl": TERMS_URL,

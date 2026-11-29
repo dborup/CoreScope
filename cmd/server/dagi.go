@@ -94,7 +94,6 @@ type dagiAssetFile struct {
 	Credit     string             `json:"credit"`
 	Owner      string             `json:"owner"`
 	Dataset    string             `json:"dataset"`
-	DatasetURL string             `json:"datasetUrl"`
 	License    string             `json:"license"`
 	LicenseURL string             `json:"licenseUrl"`
 	TermsURL   string             `json:"termsUrl"`
@@ -194,7 +193,6 @@ type dagiIndex struct {
 type DagiSource struct {
 	Owner      string `json:"owner"`
 	Dataset    string `json:"dataset"`
-	DatasetURL string `json:"datasetUrl"`
 	License    string `json:"license"`
 	LicenseURL string `json:"licenseUrl"`
 	TermsURL   string `json:"termsUrl"`
@@ -235,7 +233,7 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 		}
 		if l == 0 {
 			idx.credit, first = file.Credit, file.Source
-			idx.source = DagiSource{Owner: file.Owner, Dataset: file.Dataset, DatasetURL: file.DatasetURL,
+			idx.source = DagiSource{Owner: file.Owner, Dataset: file.Dataset,
 				License: file.License, LicenseURL: file.LicenseURL, TermsURL: file.TermsURL,
 				Generation: file.Source.Generation, Downloaded: file.Source.Downloaded}
 		} else if file.Credit != idx.credit || file.Source.Generation != first.Generation ||

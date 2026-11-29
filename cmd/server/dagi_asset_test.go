@@ -19,10 +19,10 @@ import (
 // dagiAssetSHA256 pins the generated files. Regenerating them with
 // scripts/build-dagi.py is the only way they change; update these then.
 var dagiAssetSHA256 = map[DagiLayer]string{
-	DagiKommune:    "0e924c9d3593d01a5096785740bc33484c3806f0a996e0139745826e8895f33e",
-	DagiLandsdel:   "2306f181f479dee897de93628bb19e4b309adb1e892e2c832a8c9af9b510a9dc",
-	DagiRegion:     "e17bbca24185bb529c51df90cc1481bece046951f4a470c141dbe2a8248402d6",
-	DagiPostnummer: "1e1a544ffb6845eddb08aa442dd44f998a93318858f8d8ebc7df214f1533c4fa",
+	DagiKommune:    "93b2c20950304ca48c7f500606281cd7508bcf031203148ecc384edea863d5a9",
+	DagiLandsdel:   "5bdd1f303855b592c7d761a55cee6ef1c239d9d45b9f01ada8036b6ca770d781",
+	DagiRegion:     "68f89cb01343201f8952644e7a405d48042c1f1de28093c91e1d6dad124092fb",
+	DagiPostnummer: "c8369a40deea217df66396629048d2b12259cabceaa3d2b519335a84306bc31e",
 }
 
 // The #740 budget: per layer at most 400 KB raw and 150 KB gzipped on the
@@ -100,10 +100,19 @@ func TestDagiAssetCredit(t *testing.T) {
 		}
 		if f.Owner != "Klimadatastyrelsen" || f.License != "CC BY 4.0" ||
 			f.LicenseURL != "https://creativecommons.org/licenses/by/4.0/" ||
-			f.DatasetURL != "https://dataforsyningen.dk/data/3901" || f.TermsURL != "https://dataforsyningen.dk/Vilkaar" ||
+			f.TermsURL != "https://dataforsyningen.dk/terms" ||
 			!strings.HasPrefix(f.Dataset, "DAGI") {
-			t.Errorf("%s: owner %q dataset %q %q licence %q %q terms %q", l, f.Owner, f.Dataset, f.DatasetURL, f.License, f.LicenseURL, f.TermsURL)
+			t.Errorf("%s: owner %q dataset %q licence %q %q terms %q", l, f.Owner, f.Dataset, f.License, f.LicenseURL, f.TermsURL)
 		}
+	}
+	// #1031: the old terms (/Vilkaar) and dataset (/data/3901) pages are 404; no
+	// dataset page exists on dataforsyningen.dk, so none is linked.
+	raw, err := dagiAssets.ReadFile("dagi/dagi-kommune.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("datasetUrl")) || bytes.Contains(raw, []byte("/data/3901")) || bytes.Contains(raw, []byte("/Vilkaar")) {
+		t.Errorf("the asset still carries a dead dataset or terms link")
 	}
 	if idx := dagiTestIndex(t); idx.credit != credit {
 		t.Errorf("index credit = %q", idx.credit)
