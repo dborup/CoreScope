@@ -63,13 +63,37 @@ func (db *DB) LoadObserverReports(blacklisted func(id string) bool) (ObserverRep
 	if err != nil {
 		return nil, err
 	}
+	return observerReportsOf(observers), nil
+}
+
+// observerReportsOf is the reports of an observer list already read.
+func observerReportsOf(observers []Observer) ObserverReports {
 	out := make(ObserverReports, len(observers))
 	for _, o := range observers {
 		if o.LastSeen != nil {
 			out.add(o.ID, *o.LastSeen)
 		}
 	}
-	return out, nil
+	return out
+}
+
+// observerRoster is the observers' names by normalised key (#1030 M2: an
+// area's listed observers); an id that is no full key is left out, as in
+// the reports.
+func observerRoster(observers []Observer) map[string]string {
+	out := make(map[string]string, len(observers))
+	for _, o := range observers {
+		k, ok := normalizeObserverKey(o.ID)
+		if !ok {
+			continue
+		}
+		name := ""
+		if o.Name != nil {
+			name = *o.Name
+		}
+		out[k] = name
+	}
+	return out
 }
 
 // parseHealthTimestamp parses a nodes/observers last_seen in the two

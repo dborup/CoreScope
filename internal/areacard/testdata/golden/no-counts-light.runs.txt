@@ -1,0 +1,7 @@
+layer   22px regular x= 744 y= 56 w= 100 Kommune
+title   40px bold    x= 744 y=224 w= 347 Lemvig Kommune
+kind    22px regular x= 744 y=258 w= 314 Kommune in Region Midtjylland
+note    20px regular x= 744 y=356 w= 359 The mesh nodes in this area on the map
+site    22px bold    x=1039 y=594 w= 137 meshview.dk
+credit  17px regular x=  24 y=582 w= 714 Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet
+credit  15px regular x=  24 y=604 w= 162 Made with Natural Earth

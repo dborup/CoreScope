@@ -90,6 +90,9 @@ func (s *Server) registerShareRoutes(router *mux.Router, doc *indexDoc) {
 	if s.packetCards != nil {
 		s.packetCards.site = doc.og.publicHost()
 	}
+	if s.areaCards != nil {
+		s.areaCards.site = doc.og.publicHost()
+	}
 	router.HandleFunc(sharePath, s.handleShareProfile(doc)).Methods("GET", "HEAD")
 	router.HandleFunc(sharePath+"/", handleShareSlash).Methods("GET", "HEAD")
 }

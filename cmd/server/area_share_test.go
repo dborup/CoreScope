@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -15,7 +16,9 @@ import (
 )
 
 // #1030 M1 — /p share links for DAGI areas (area_share.go): the route,
-// its Open Graph tags and the handoff. No card and no counts yet.
+// its Open Graph tags and the handoff. Since M2 the page carries the card
+// (area_card_test.go has the card and its counts); this env has no packet
+// store, so no counts.
 
 type areaShareEnv struct {
 	srv    *Server
@@ -36,6 +39,7 @@ func newAreaShareEnv(t testing.TB, enabled bool, brand map[string]string, edit f
 		edit(cfg)
 	}
 	srv := &Server{cfg: cfg}
+	srv.initAreaCards() // as NewServer does (#1030 M2)
 	doc := newIndexDoc(sharePublicDir, newOGMeta(brandPick(brand), sharePublicDir, nil))
 	router := mux.NewRouter()
 	srv.registerShareRoutes(router, doc)
@@ -164,12 +168,20 @@ func TestAreaShare_EachLayer(t *testing.T) {
 			if _, ok := metaContent(body, "robots"); !ok {
 				t.Error("no robots noindex")
 			}
-			// No card yet: the site image, without alt text.
-			if _, ok := metaContent(body, "og:image:alt"); ok {
-				t.Error("M1 has no card, but og:image:alt is set")
+			// #1030 M2: the area's card, 1200×630, with alt text naming
+			// the area and the credit (no counts without a store).
+			layer, code, _ := strings.Cut(strings.TrimPrefix(c.url, "/p?"), "=")
+			if layer == "dkregion" {
+				layer = "region"
 			}
-			if img := mustMeta(t, body, "og:image"); !strings.Contains(img, "/og-image.png") {
-				t.Errorf("og:image %q is not the site image", img)
+			if img := mustMeta(t, body, "og:image"); !regexp.MustCompile(`^http://example\.test/api/dagi/` + layer + `/` + code + `/card\.png\?v=[0-9a-f]{12}$`).MatchString(img) {
+				t.Errorf("og:image %q is not the area card", img)
+			}
+			if mustMeta(t, body, "og:image:width") != "1200" || mustMeta(t, body, "og:image:height") != "630" {
+				t.Error("og:image dimensions")
+			}
+			if alt := mustMeta(t, body, "og:image:alt"); !strings.HasPrefix(alt, "Map of ") || !strings.Contains(alt, "Klimadatastyrelsen") {
+				t.Errorf("og:image:alt %q", alt)
 			}
 			for _, k := range []string{"og:description", "twitter:description"} {
 				if d := mustMeta(t, body, k); utf8.RuneCountInString(d) > ogDescriptionMaxRunes {

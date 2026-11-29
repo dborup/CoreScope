@@ -12,7 +12,8 @@ package main
 //     snapshot (dagi_membership.go): nodes count by their own position,
 //     through the same members sets the DAGI filter on /api/nodes uses, so
 //     an area's node count is the Nodes page total for that filter;
-//   - the observer roster once (LoadObserverReports), for classifyNodeHealth;
+//   - the observer roster once (GetListedObservers), for classifyNodeHealth
+//     and, #1030 M2, an area's listed observers;
 //   - one bulk inactive_nodes lookup for the new-node candidates (the New
 //     Nodes "returning key" rule);
 //   - one pass over the last 24 h of transmissions under s.mu.RLock, from a
@@ -33,6 +34,12 @@ package main
 // Memory is fixed by the asset: one row per slot (two 24-int32 hour series
 // and at most five repeaters). The transient maps of a pass are bounded by
 // the node count.
+//
+// #1030 M2 adds, for the area share card, the active count per role and an
+// area's observer total: the observers with an observation in the window
+// (Observers) plus the other listed, visible observers in the area. The
+// share reads them through publishedDagiAreaStats, which never starts a
+// pass.
 //
 // Config for the customizer later (AGENTS.md rule 8, #1002 M4): the 24 h
 // window, the 7-day "new" age and the top 5; the recompute interval is
@@ -116,6 +123,11 @@ type dagiAreaCounts struct {
 	heardHopSum, heardHopN, relayedHopSum, relayedHopN       int
 	heardPerHour, relayedPerHour                             [dagiAreaHours]int32
 	busiest                                                  []DagiAreaRepeater
+
+	// #1030 M2: active per role, and every listed observer in the area
+	// (observers, plus the listed ones with no observation in the window).
+	activeRepeaters, activeRooms, activeCompanions, activeSensors int
+	observersTotal                                                int
 }
 
 // dagiAreaStats is one published pass; never changed after.
@@ -226,6 +238,8 @@ type dagiAreaBuilder struct {
 	seenObs  map[*dagiAreaNode]bool
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
+
+	listed map[*dagiAreaNode]bool // #1030 M2: visible listed observers
 }
 
 // dagiAreaInput is what a pass reads besides the transmissions.
@@ -235,7 +249,9 @@ type dagiAreaInput struct {
 	nodes []nodeInfo
 	cfg   *Config
 	obs   ObserverReports
-	now   time.Time
+	// roster is the listed observers' names by lower-case key (#1030 M2).
+	roster map[string]string
+	now    time.Time
 	// returning reports which of the keys have an inactive_nodes row (a key
 	// seen before, pruned and back): not new. nil: none.
 	returning func(keys []string) map[string]bool
@@ -247,7 +263,7 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		cfg: in.cfg, table: t, rows: make([]dagiAreaCounts, len(t.slots)),
 		nodes: map[string]*dagiAreaNode{}, observer: map[string]*dagiAreaNode{},
 		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
-		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{},
+		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
 		from: in.now.Add(-dagiAreaWindow),
 	}
 	byPK := make(map[string]*nodeInfo, len(in.nodes))
@@ -294,21 +310,32 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 	for pk, an := range b.nodes {
 		role := normalizeRole(an.n.Role)
 		health := classifyNodeHealthAt(role, pk, an.n.LastSeen.UnixMilli(), !an.n.LastSeen.IsZero(), nowMs, th, in.obs)
+		if name, ok := in.roster[pk]; ok && !identityHidden(in.cfg, pk, an.n.Name, name) {
+			b.listed[an] = true
+		}
 		for _, si := range an.slots {
 			if si < 0 {
 				continue
 			}
 			c := &b.rows[si]
 			c.nodes++
+			up := 0
+			if health == "active" {
+				up = 1
+			}
 			switch role {
 			case "repeater":
 				c.repeaters++
+				c.activeRepeaters += up
 			case "room", "room_server":
 				c.rooms++
+				c.activeRooms += up
 			case "companion":
 				c.companions++
+				c.activeCompanions += up
 			case "sensor":
 				c.sensors++
+				c.activeSensors += up
 			default:
 				c.otherRoles++
 			}
@@ -449,6 +476,17 @@ func (b *dagiAreaBuilder) finish() []dagiAreaCounts {
 		for _, si := range an.slots {
 			if si >= 0 {
 				b.rows[si].observers++
+				b.rows[si].observersTotal++
+			}
+		}
+	}
+	for an := range b.listed {
+		if b.seenObs[an] {
+			continue
+		}
+		for _, si := range an.slots {
+			if si >= 0 {
+				b.rows[si].observersTotal++
 			}
 		}
 	}
@@ -520,12 +558,13 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	nodes, _ := s.getCachedNodesAndPM()
 	snap := s.dagiSnapshot()
 	var obs ObserverReports
+	var roster map[string]string
 	if s.db != nil {
-		if o, err := s.db.LoadObserverReports(cfg.IsObserverBlacklisted); err == nil {
-			obs = o
+		if listed, err := s.db.GetListedObservers(cfg.IsObserverBlacklisted); err == nil {
+			obs, roster = observerReportsOf(listed), observerRoster(listed)
 		}
 	}
-	b := newDagiAreaBuilder(dagiAreaInput{idx: m.idx, snap: snap, nodes: nodes, cfg: cfg, obs: obs, now: now,
+	b := newDagiAreaBuilder(dagiAreaInput{idx: m.idx, snap: snap, nodes: nodes, cfg: cfg, obs: obs, roster: roster, now: now,
 		returning: func(keys []string) map[string]bool {
 			r, _ := s.db.inactiveNodeKeys(keys)
 			return r
