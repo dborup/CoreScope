@@ -1,6 +1,6 @@
 # Your owner account
 
-Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. There is no password and no e-mail: your companion is your account.
+Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters and room servers you run to your account. There is no password and no e-mail: your companion is your account.
 
 The site's operator must switch this on (`accounts.enabled`, see [Configuration → Owner accounts](configuration.md#owner-accounts)). If **Account** on the Home page is missing, it is off.
 
@@ -32,6 +32,33 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 - An account holds up to 200 nodes (the operator may set another limit). Home shows 24 cards at a time; **Show more** adds the next 24.
 - My nodes is a watch list: adding a node proves nothing about who owns it, and it does not let you change its data. Setting a node's antenna height or station details still works per node: see [Setting your node's antenna height](antenna-height-claims.md).
 
+## Linking your nodes
+
+Signed in, you can prove that you control a repeater or room server and link it to your account (**Nodes you own** on the account page, `#/account?tab=links`). A link proves control, not ownership: whoever can rename a node and make it advert can link it, so keep your node's admin password private (see below).
+
+1. Add the node to **My nodes** first (search on Home → My Mesh). Only repeaters and room servers can be linked; a companion is an identity, not a node to own.
+2. **Link a node.** Tick one or more nodes and tap **Get one code**. One code covers up to 20 nodes (the operator may set another limit).
+3. **For each node**, run the two commands the page shows on the node itself, over USB or with remote admin in the MeshCore app:
+   - `set name <the suggested name>`: your node's name with the code appended. The page counts the bytes: a node that shares its position has 23 bytes for its name on air, one that does not has 31. The node refuses names with `[ ] \ : , ? *`.
+   - `advert`: a flood advert.
+4. **Waiting.** Each node gets its own chip: *Waiting for its advert*, then *Linked* once an observer heard the advert with the code. The code works for 24 hours. Only a new advert counts, and only one that is newer than the last advert heard from the node, so a late copy of an old advert never links anything.
+5. **Give each node its old name back** with `set name`, and a few seconds later send one more `advert`. Until then other sites keep showing the name with the code.
+
+Still using the factory admin password `password`? Anyone in radio range can then log in to your node and link it too. Change it with the node's `password <new>` command.
+
+### Several owners
+
+A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
+
+- A new owner never removes one. When someone links a node you own, you get a **notice** on the account page (and a "new" mark on Home's account line). Other owners are shown only as *Co-owner A*, *Co-owner B*, in the order they joined: never their name, key or account.
+- **No owner can remove another.** You can **Leave** a node yourself at any time; only the site's administrator can remove someone else.
+- **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
+- A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
+
+### What is public
+
+Nothing, unless you choose it: tick **Show "N verified owners" on the node page** on the node's card. Once at least one owner has, the node page shows how many verified owners the node has, never who they are.
+
 ## Privacy
 
 - Nobody else can see that your companion has an account, or which nodes are on your list. The companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
@@ -42,7 +69,7 @@ Signed in, **My Mesh** on Home shows your account's list. Add a node with the se
 
 - **Sign out** ends the session in this browser.
 - **Sign out everywhere** ends every session of the account, on every device, within a few seconds. Use it if you lost a phone or signed in on a shared computer. It always works, however many changes the account made before, and the page says it is done only once the server confirms it; if it could not be applied, the page says so. A sign-in code you proved but did not finish using cannot be used after it either.
-- **Delete account** deletes the account and its list. Station data you set for your nodes is not touched (it is not part of the account).
+- **Delete account** deletes the account, its list and its node links; the other owners of your nodes get a notice that a co-owner left. Station data you set for your nodes is not touched (it is not part of the account).
 - An account nobody signs in to for 24 months is deleted automatically.
 - A session lasts 30 days and is renewed while you use it, but you must sign in again with your companion at least every 90 days.
 

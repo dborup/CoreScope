@@ -1,0 +1,347 @@
+/**
+ * E2E (#1018 M2a): link repeaters and room servers to the owner account by
+ * hand, the owner card with its anonymous co-owners, objections, the
+ * public opt-in, notices, leaving, the node page's owner count and the
+ * administrator's Node Owners list, against a running server with the CI
+ * fixture.
+ *
+ * The CI server runs with accounts off, so the /api/account* and
+ * /api/admin/account-links routes are answered by Playwright in the shapes
+ * of cmd/server/accounts_links.go; nothing is written anywhere. Real taps
+ * (tapWhenSettled) at 375x560 in light and dark, and one desktop pass at
+ * 1280x800.
+ *
+ * Asserts:
+ *   1. cold start on Home: the entry says who is signed in and that there
+ *      is a new notice; one tap opens #/account?tab=notices;
+ *   2. the owner card: "Verified owner", the roster "2 co-owners (1
+ *      verified, 1 self-reported)", other owners only as Co-owner A/B, the
+ *      self-reported one labelled "Admin login (self-reported)", Object only
+ *      where the server allows it;
+ *   3. linking: only repeaters and rooms from My nodes are offered (not the
+ *      companion, not the node already owned); "Get one code for 2 nodes"
+ *      posts {pubkeys}; each node gets its own `set name …` and `advert`
+ *      within its budget; the code never reaches the URL; the chips follow
+ *      queued → pending/linked → refused, then the page says every node is
+ *      decided and forgets the pending link;
+ *   4. objection: reason and note posted as {linkId, reason, note}; the card
+ *      then shows the open objection with Withdraw;
+ *   5. the public opt-in posts {showPublic: true}; Mark all read posts the
+ *      newest notice id; Leave asks once more, then sends DELETE;
+ *   6. controls at least 44 px, nothing scrolls sideways;
+ *   7. the node page shows "2 verified owners" when the server says so, and
+ *      nothing when it says 0;
+ *   8. Tools → Node owners: the key form, the full companion key, the
+ *      objection with its note, Dismiss posted and confirmed by the request
+ *      status.
+ *
+ * Usage:
+ *   BASE_URL=http://localhost:13700 node test-1018-m2a-links-e2e.js
+ * Optional: SCREENSHOT_DIR=<dir> writes the PR screenshots.
+ */
+'use strict';
+const { chromium } = require('playwright');
+const path = require('path');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13700';
+const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
+const ID_PK = 'a1b2c3d4' + 'e5'.repeat(28);
+const HILL = '11'.repeat(32);
+const CLUB = '22'.repeat(32);
+const RIDGE = '33'.repeat(32);
+const PHONE = '44'.repeat(32);
+const BATCH = 'abcdef0123456789';
+const CODE = '7KX9QM';
+const L = (i) => String(i).padStart(32, '0');
+const ADMIN_KEY = 'e2e-admin-key-strong-enough';
+const OTHER_COMPANION = 'b0'.repeat(32);
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+const pathOf = (u) => new URL(u).pathname;
+
+function accountBody(rec) {
+  const links = rec.left ? [] : [{
+    pubkey: HILL, name: 'Hilltop', role: 'repeater', linkId: L(1), tier: 'verified', method: 'manual', linkedAt: Date.UTC(2026, 10, 1),
+    showPublic: rec.showPublic, objectionOpen: false,
+    coOwners: [
+      { label: 'Co-owner A', linkId: L(2), tier: 'verified', linkedAt: Date.UTC(2026, 9, 1), canObject: false },
+      { label: 'Co-owner B', linkId: L(3), tier: 'self_reported', linkedAt: Date.UTC(2026, 10, 28), canObject: !rec.objected,
+        myObjection: rec.objected ? L(90) : undefined },
+    ],
+  }];
+  return {
+    identityPrefix: ID_PK.slice(0, 8), identityName: 'Anna T-Echo', signedInAt: Date.now(),
+    myNodes: [
+      { pubkey: HILL, name: 'Hilltop', role: 'repeater', addedAt: 1 },
+      { pubkey: CLUB, name: 'Club room', role: 'room', addedAt: 2 },
+      { pubkey: RIDGE, name: 'Ridge', role: 'repeater', addedAt: 3 },
+      { pubkey: PHONE, name: 'Anna T-Echo', role: 'companion', addedAt: 4 },
+    ],
+    limits: { maxMyNodes: 200, maxOwnersPerNode: 5, maxNodesPerCode: 20, maxLinkedNodes: 200, objectionDays: 30 },
+    links,
+    notices: [
+      { id: L(80), kind: 'co_owner_added', pubkey: HILL, nodeName: 'Hilltop', tier: 'self_reported', createdAt: Date.UTC(2026, 10, 28), read: rec.read },
+      { id: L(81), kind: 'co_owner_left', pubkey: HILL, nodeName: 'Hilltop', createdAt: Date.UTC(2026, 10, 2), read: true },
+    ],
+    unreadNotices: rec.read ? 0 : 1,
+  };
+}
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  console.log(`\n=== #1018 M2a node links against ${BASE} ===\n`);
+
+  async function newCtx(theme, viewport, owners) {
+    const mobile = viewport.width < 600;
+    const ctx = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
+    await ctx.addInitScript((t) => {
+      try {
+        if (!sessionStorage.getItem('e2e-init')) {
+          sessionStorage.setItem('e2e-init', '1');
+          localStorage.setItem('meshcore-theme', t);
+          localStorage.setItem('meshcore-user-level', 'experienced');
+          for (const h of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) localStorage.setItem('meshcore-gesture-hints-' + h, 'seen');
+        }
+      } catch (_) {}
+    }, theme);
+    const rec = { posts: [], polls: 0, showPublic: false, objected: false, read: false, left: false, adminHeaders: [], decided: 0, decidePolls: 0 };
+    const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    await ctx.route((u) => {
+      const p = pathOf(u);
+      return p.startsWith('/api/account') || p.startsWith('/api/admin/account-links') || p.startsWith('/api/admin/link-objections') || /^\/api\/nodes\/[0-9a-f]{64}\/owners$/.test(p);
+    }, (r) => {
+      const req = r.request();
+      const p = pathOf(req.url());
+      const m = req.method();
+      const body = req.postData() ? JSON.parse(req.postData()) : null;
+      if (m !== 'GET') rec.posts.push({ m, p, body });
+      if (/\/owners$/.test(p)) return json(r, 200, { verifiedOwners: owners[p.split('/')[3]] || 0 });
+      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+      if (p === '/api/account' && m === 'GET') return json(r, 200, accountBody(rec));
+      if (p === '/api/account/links' && m === 'POST') {
+        return json(r, 202, { requestId: BATCH, code: CODE, expiresAt: Date.now() + 86400000, nodes: body.pubkeys.map((pk) => ({
+          pubkey: pk, name: pk === CLUB ? 'Club room' : 'Ridge', nameBudgetBytes: 23, suggestedName: (pk === CLUB ? 'Club room ' : 'Ridge ') + CODE })) });
+      }
+      if (p === '/api/account/links/requests/' + BATCH) {
+        rec.polls++;
+        if (rec.polls === 1) return json(r, 200, { status: 'queued', nodes: [] });
+        if (rec.polls === 2) return json(r, 200, { status: 'pending', nodes: [{ pubkey: CLUB, status: 'linked' }, { pubkey: RIDGE, status: 'pending' }] });
+        return json(r, 200, { status: 'pending', nodes: [{ pubkey: CLUB, status: 'linked' }, { pubkey: RIDGE, status: 'refused', refusal: 'cap' }] });
+      }
+      if (p === '/api/account/objections' && m === 'POST') { rec.objected = true; return json(r, 202, { requestId: 'f000000000000002' }); }
+      if (p === '/api/account/links/' + HILL + '/visibility') { rec.showPublic = body.showPublic; return json(r, 202, { requestId: 'f000000000000003' }); }
+      if (p === '/api/account/notices/read') { rec.read = true; return json(r, 202, { requestId: 'f000000000000004' }); }
+      if (p === '/api/account/links/' + HILL && m === 'DELETE') { rec.left = true; return json(r, 202, { requestId: 'f000000000000005' }); }
+      if (p === '/api/admin/account-links') {
+        rec.adminHeaders.push(req.headers()['x-api-key'] || '');
+        if (req.headers()['x-api-key'] !== ADMIN_KEY) return json(r, 401, { error: 'unauthorized' });
+        return json(r, 200, { links: [{
+          linkId: L(3), pubkey: HILL, nodeName: 'Hilltop', role: 'repeater', accountId: '8b'.repeat(16), displayName: 'Bo',
+          companionPubkey: OTHER_COMPANION, tier: 'self_reported', method: 'admin_login', status: 'active', createdAt: Date.UTC(2026, 10, 28),
+          showPublic: false, reportedPerms: 3, reportedFw: 1,
+          objections: rec.decided ? [] : [{ id: L(90), byAccountId: '9a'.repeat(16), byCompanionPubkey: ID_PK, reason: 'default_password',
+            note: 'I run this repeater', status: 'open', createdAt: Date.UTC(2026, 10, 29) }],
+        }] });
+      }
+      if (p === '/api/admin/link-objections/' + L(90) + '/decide') { rec.decided++; return json(r, 202, { requestId: 'f000000000000006' }); }
+      if (p === '/api/account/requests/f000000000000006') {
+        rec.decidePolls++;
+        return json(r, 200, { status: rec.decidePolls < 2 ? 'queued' : 'done' });
+      }
+      return json(r, 404, { error: 'Not found' });
+    });
+    return { ctx, rec };
+  }
+
+  async function noSideScroll(page) {
+    const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert(w <= 1, 'the page scrolls sideways by ' + w + ' px');
+  }
+  async function smallControls(page, scope) {
+    return page.evaluate((sel) => [...document.querySelectorAll(sel + ' button, ' + sel + ' a, ' + sel + ' label.acct-check, ' + sel + ' label.acct-radio')]
+      .filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44)
+      .map((b) => (b.textContent || b.getAttribute('aria-label') || b.tagName).trim().slice(0, 40)), scope);
+  }
+  async function shot(page, name) {
+    if (!SHOT_DIR) return;
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(SHOT_DIR, name + '.png') });
+  }
+
+  // A repeater from the fixture for the node page.
+  let fixtureRepeater = '';
+  try {
+    const res = await fetch(BASE + '/api/nodes?role=repeater&limit=1');
+    const data = await res.json();
+    fixtureRepeater = (data.nodes && data.nodes[0] && data.nodes[0].public_key) || '';
+  } catch (_) {}
+
+  for (const theme of ['light', 'dark']) {
+    const { ctx, rec } = await newCtx(theme, { width: 375, height: 560 }, {});
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+
+    await step(`375x560 ${theme}: cold start on Home, the entry shows the new notice`, async () => {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      const entry = page.locator('[data-testid="home-account"]');
+      await entry.waitFor({ timeout: 15000 });
+      const text = await entry.textContent();
+      assert(/Signed in as Anna T-Echo/.test(text) && /1 new/.test(text), 'Home entry: ' + text);
+      await tapWhenSettled(page, '[data-testid="home-account"]');
+      await page.waitForSelector('[data-testid="account-notices"]', { timeout: 10000 });
+      assert(/#\/account\?tab=notices/.test(page.url()), 'the entry opens the notices: ' + page.url());
+      const n = page.locator('[data-testid="account-notice"]').first();
+      assert(/new co-owner was added to Hilltop.*admin login \(self-reported\)/i.test(await n.textContent()), 'notice: ' + await n.textContent());
+      await shot(page, `links-1-notices-${theme}`);
+      await noSideScroll(page);
+    });
+
+    await step(`375x560 ${theme}: the owner card names other owners only as Co-owner A/B`, async () => {
+      const card = page.locator('[data-testid="account-owner-card"]');
+      await card.waitFor({ timeout: 5000 });
+      const text = await card.textContent();
+      assert(/Verified owner/.test(text) && /2 co-owners \(1 verified, 1 self-reported\)/.test(text), 'card: ' + text);
+      assert(/Co-owner A/.test(text) && /Co-owner B · Admin login \(self-reported\)/.test(text), 'roster: ' + text);
+      assert(!text.includes(OTHER_COMPANION.slice(0, 8)) && !text.includes('Bo'), 'another owner named');
+      const objects = page.locator('[data-testid="account-object"]');
+      assert(await objects.count() === 1, 'Object only where allowed: ' + await objects.count());
+      await page.goto(BASE + '/#/account?tab=links&node=' + HILL, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="account-owner-card"]', { timeout: 10000 });
+      await shot(page, `links-2-owner-card-${theme}`);
+    });
+
+    await step(`375x560 ${theme}: link two nodes with one code, by hand`, async () => {
+      const picks = page.locator('.acct-pick-node');
+      const names = (await picks.allTextContents()).map((s) => s.trim());
+      assert(names.length === 2 && /Club room/.test(names[0]) && /Ridge/.test(names[1]), 'only repeaters and rooms not yet owned: ' + names.join(' | '));
+      const go = page.locator('[data-testid="account-link-get-code"]');
+      assert(await go.isDisabled(), 'the button waits for a choice');
+      await tapWhenSettled(page, '.acct-pick-node:has-text("Club room")');
+      await tapWhenSettled(page, '.acct-pick-node:has-text("Ridge")');
+      assert(/for 2 nodes/.test(await go.textContent()), 'button: ' + await go.textContent());
+      await shot(page, `links-3-pick-${theme}`);
+      await tapWhenSettled(page, '[data-testid="account-link-get-code"]');
+      await page.waitForSelector('[data-testid="account-link-code"]', { timeout: 10000 });
+      const post = rec.posts.find((x) => x.p === '/api/account/links');
+      assert(post && post.body.pubkeys.join() === [CLUB, RIDGE].join(), 'posted {pubkeys}: ' + JSON.stringify(post));
+      assert((await page.locator('[data-testid="account-link-code-value"]').textContent()) === CODE, 'the code');
+      const cmds = await page.locator('[data-testid="account-link-cmd"]').allTextContents();
+      assert(cmds.join('|') === `set name Club room ${CODE}|advert|set name Ridge ${CODE}|advert`, 'commands: ' + cmds.join('|'));
+      assert(!page.url().includes(CODE) && !page.url().includes(BATCH), 'nothing of the code in the URL: ' + page.url());
+      await shot(page, `links-4-code-${theme}`);
+      await noSideScroll(page);
+      await page.waitForFunction(() => /Every node is decided/.test((document.querySelector('[data-testid="account-link-status"]') || {}).textContent || ''), null, { timeout: 30000 });
+      const chips = await page.locator('[data-testid="account-link-chip"]').allTextContents();
+      assert(chips[0] === 'Linked' && /maximum number of owners/.test(chips[1]), 'chips: ' + chips.join(' | '));
+      assert(await page.evaluate(() => sessionStorage.getItem('meshcore-account-link')) === null, 'the pending link is forgotten');
+      const small = await smallControls(page, '[data-testid="account-links"]');
+      assert(!small.length, 'controls under 44 px: ' + small.join(', '));
+      await shot(page, `links-5-decided-${theme}`);
+      await tapWhenSettled(page, '[data-testid="account-link-done"]');
+      await page.waitForSelector('[data-testid="account-link-get-code"]', { timeout: 10000 });
+    });
+
+    await step(`375x560 ${theme}: object to a co-owner, with a reason and a note`, async () => {
+      await tapWhenSettled(page, '[data-testid="account-object"]');
+      await page.waitForSelector('[data-testid="account-object-form"]', { timeout: 5000 });
+      await tapWhenSettled(page, '.acct-radio:has-text("factory admin password")');
+      await tapWhenSettled(page, '.acct-note-input');
+      await page.keyboard.type('I run this repeater');
+      await shot(page, `links-6-object-${theme}`);
+      await tapWhenSettled(page, '[data-testid="account-object-send"]');
+      await page.waitForSelector('[data-testid="account-withdraw"]', { timeout: 10000 });
+      const post = rec.posts.find((x) => x.p === '/api/account/objections');
+      assert(post && post.body.linkId === L(3) && post.body.reason === 'default_password' && post.body.note === 'I run this repeater', 'objection: ' + JSON.stringify(post));
+      assert(/Objection open/.test(await page.locator('[data-testid="account-coowner"]').nth(1).textContent()), 'the card shows the open objection');
+    });
+
+    await step(`375x560 ${theme}: opt in, mark notices read, leave`, async () => {
+      await tapWhenSettled(page, '.acct-check:has([data-testid="account-show-public"])');
+      await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 5000 });
+      assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true), 'visibility posted');
+      await tapWhenSettled(page, '[data-testid="account-notices-read"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 5000 });
+      assert(rec.posts.some((x) => x.p === '/api/account/notices/read' && x.body.noticeId === L(80)), 'the newest notice id posted');
+      await tapWhenSettled(page, '[data-testid="account-leave"]');
+      assert(/Confirm leave/.test(await page.locator('[data-testid="account-leave"]').textContent()), 'Leave asks once more');
+      assert(!rec.posts.some((x) => x.m === 'DELETE'), 'nothing sent before the confirmation');
+      await tapWhenSettled(page, '[data-testid="account-leave"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="account-owner-card"]'), null, { timeout: 5000 });
+      assert(rec.posts.some((x) => x.m === 'DELETE' && x.p === '/api/account/links/' + HILL), 'DELETE sent');
+      await noSideScroll(page);
+      assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    });
+    await ctx.close();
+  }
+
+  await step('node page: "2 verified owners" when the server says so, nothing at 0', async () => {
+    assert(fixtureRepeater, 'the fixture has a repeater');
+    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { [fixtureRepeater]: 2 });
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/nodes/' + fixtureRepeater, { waitUntil: 'domcontentloaded' });
+    const line = page.locator('[data-testid="node-verified-owners"]');
+    await line.waitFor({ timeout: 20000 });
+    assert(/^2 verified owners/.test(await line.textContent()), 'line: ' + await line.textContent());
+    await page.evaluate(() => document.getElementById('node-owners').scrollIntoView({ block: 'center' }));
+    await shot(page, 'links-7-node-page');
+    await ctx.close();
+    const zero = await newCtx('light', { width: 375, height: 560 }, {});
+    const p0 = await zero.ctx.newPage();
+    await p0.goto(BASE + '/#/nodes/' + fixtureRepeater, { waitUntil: 'domcontentloaded' });
+    await p0.waitForSelector('#node-owners', { state: 'attached', timeout: 20000 });
+    await p0.waitForTimeout(1500);
+    assert(await p0.locator('[data-testid="node-verified-owners"]').count() === 0 && await p0.locator('#node-owners').isHidden(), 'nothing shown at 0');
+    await zero.ctx.close();
+  });
+
+  await step('1280x800: Tools → Node owners, the objection and Dismiss', async () => {
+    const { ctx, rec } = await newCtx('light', { width: 1280, height: 800 }, {});
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(BASE + '/#/tools', { waitUntil: 'domcontentloaded' });
+    await page.click('a[href="#/tools/node-owners"]');
+    await page.waitForSelector('[data-testid="owners-admin-key"]', { timeout: 10000 });
+    await page.fill('[data-testid="owners-admin-key"]', ADMIN_KEY);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[data-testid="owners-admin-row"]', { timeout: 10000 });
+    assert(rec.adminHeaders.includes(ADMIN_KEY), 'sent with X-API-Key');
+    assert((await page.locator('[data-testid="owners-admin-companion"]').textContent()) === OTHER_COMPANION, 'the full companion key');
+    const obj = await page.locator('[data-testid="owners-admin-objection"]').textContent();
+    assert(/factory admin password/.test(obj) && /I run this repeater/.test(obj) && obj.includes(ID_PK), 'objection: ' + obj);
+    await shot(page, 'links-8-admin');
+    await page.click('[data-testid="owners-admin-dismiss"]');
+    await page.waitForFunction(() => /Done: dismissed/.test((document.getElementById('ownersAdminStatus') || {}).textContent || ''), null, { timeout: 20000 });
+    assert(rec.posts.some((x) => x.p === '/api/admin/link-objections/' + L(90) + '/decide' && x.body.decision === 'dismissed'), 'dismiss posted');
+    assert(rec.decidePolls >= 2, 'waited for the request status: ' + rec.decidePolls);
+    assert(await page.locator('[data-testid="owners-admin-objection"]').count() === 0, 'the list refreshed');
+    assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  });
+
+  await step('1280x800: the account page keeps the 480 px card', async () => {
+    const { ctx } = await newCtx('light', { width: 1280, height: 800 }, {});
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-owner-card"]', { timeout: 15000 });
+    const w = await page.evaluate(() => document.querySelector('[data-testid="account-signed-in"]').getBoundingClientRect().width);
+    assert(w <= 481, 'card width ' + w);
+    await shot(page, 'links-9-desktop');
+    await ctx.close();
+  });
+
+  await browser.close();
+  console.log(`\n${passed} passed, ${failed} failed\n`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

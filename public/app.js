@@ -1464,6 +1464,7 @@ registerPage('tools-landing', {
             '<a href="#/tools/trace/" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Trace Viewer</h3><p>View detailed packet traces by hash.</p></a>' +
             '<a href="#/tools/observer-neighbors" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Observer Neighbors</h3><p>Every observer\'s firmware-reported direct neighbors, network-wide in one searchable list.</p></a>' +
             '<a href="#/tools/antenna-claims" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-ruler"/></svg> Antenna Height Claims</h3><p>Admin: review antenna heights that node owners proved by putting a code in the node\'s name.</p></a>' +
+            '<a href="#/tools/node-owners" class="tools-card"><h3><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> Node Owners</h3><p>Admin: the accounts linked to each repeater and room server, and the objections their co-owners raised.</p></a>' +
           '</div>' +
         '</div>' +
         '<div class="tools-section">' +
@@ -1576,6 +1577,9 @@ function navigate() {
     } else if (routeParam === 'antenna-claims') {
       basePage = 'antenna-claims-tool';
       routeParam = null;
+    } else if (routeParam === 'node-owners') {
+      basePage = 'node-owners-tool';
+      routeParam = null;
     } else if (!routeParam) {
       // Default tools landing shows menu with both entries.
       basePage = 'tools-landing';
@@ -1588,7 +1592,7 @@ function navigate() {
 
   // Update nav active state
   document.querySelectorAll('.nav-link[data-route]').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'tools-landing')));
+    el.classList.toggle('active', el.dataset.route === basePage || (el.dataset.route === 'tools' && (basePage === 'traces' || basePage === 'path-inspector' || basePage === 'observer-neighbors-tool' || basePage === 'new-nodes-tool' || basePage === 'node-changes-tool' || basePage === 'network-digest-tool' || basePage === 'position-gaps-tool' || basePage === 'gps-sanity-tool' || basePage === 'antenna-claims-tool' || basePage === 'node-owners-tool' || basePage === 'tools-landing')));
   });
   // Update "More" button to show active state if a low-priority page is selected
   var moreBtn = document.getElementById('navMoreBtn');

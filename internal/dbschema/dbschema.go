@@ -1470,7 +1470,9 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // The ingestor is their only writer; the server reads them and treats a
 // missing table as "accounts unavailable". identity_pubkey (the companion)
 // is never served publicly. No IP address or user agent is stored.
-var AccountTables = []string{"accounts", "account_proofs", "account_my_nodes"}
+// #1018 M2a adds the node links, the notices to co-owners and the
+// objections to the administrator.
+var AccountTables = []string{"accounts", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections"}
 
 // accountDDL creates the account tables. account_proofs holds one row per
 // sign-in code (kind 'login'; M2 adds 'link'): proven_gen is the account's
@@ -1502,8 +1504,11 @@ var accountDDL = []string{
 		proof_hash TEXT NULL,
 		proven_gen INTEGER NULL,
 		redeemed_at INTEGER NULL,
+		batch_id TEXT NULL,
+		refusal TEXT NULL CHECK(refusal IS NULL OR refusal IN ('cap','rate')),
 		CHECK((status = 'proven') = (proven_at IS NOT NULL)),
-		CHECK(kind != 'login' OR status != 'proven' OR account_id IS NOT NULL)
+		CHECK(kind != 'login' OR status != 'proven' OR account_id IS NOT NULL),
+		CHECK(kind != 'link' OR account_id IS NOT NULL)
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_account_proofs_pubkey_status ON account_proofs(pubkey, status)`,
 	`CREATE INDEX IF NOT EXISTS idx_account_proofs_status_expires ON account_proofs(status, expires_at)`,
@@ -1514,6 +1519,61 @@ var accountDDL = []string{
 		added_at INTEGER NOT NULL,
 		PRIMARY KEY (account_id, pubkey)
 	) WITHOUT ROWID`,
+	// #1018 M2a. A node has several owners (owner decision 2026-11-29):
+	// one active link per account and node, the cap counted by the
+	// ingestor in the proof's transaction (a CHECK cannot count rows).
+	// tier 'verified' is a signed advert with the account's code
+	// (proof_hash); 'self_reported' is the admin-login tier (M2c), which
+	// has none.
+	`CREATE TABLE IF NOT EXISTS account_node_links (
+		link_id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		tier TEXT NOT NULL CHECK(tier IN ('verified','self_reported')),
+		method TEXT NOT NULL CHECK(method IN ('manual','browser','admin_login')),
+		status TEXT NOT NULL CHECK(status IN ('active','left','removed','evicted','upgraded')),
+		proof_id TEXT NULL,
+		proof_hash TEXT NULL,
+		reported_perms INTEGER NULL,
+		reported_fw INTEGER NULL,
+		created_at INTEGER NOT NULL,
+		ended_at INTEGER NULL,
+		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
+		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
+		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
+		CHECK((status = 'active') = (ended_at IS NULL))
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_links_one_active ON account_node_links(account_id, pubkey) WHERE status = 'active'`,
+	`CREATE INDEX IF NOT EXISTS idx_links_node_active ON account_node_links(pubkey) WHERE status = 'active'`,
+	`CREATE INDEX IF NOT EXISTS idx_links_account ON account_node_links(account_id, status)`,
+	`CREATE INDEX IF NOT EXISTS idx_links_created ON account_node_links(created_at)`,
+	// Notices name the other owner's link, never their account.
+	`CREATE TABLE IF NOT EXISTS account_notices (
+		notice_id TEXT PRIMARY KEY,
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		kind TEXT NOT NULL CHECK(kind IN ('co_owner_added','co_owner_left','link_removed_by_admin',
+			'evicted_at_cap','objection_opened','objection_decided')),
+		pubkey TEXT NOT NULL,
+		link_id TEXT NULL,
+		tier TEXT NULL,
+		outcome TEXT NULL CHECK(outcome IS NULL OR outcome IN ('upheld','dismissed')),
+		created_at INTEGER NOT NULL,
+		read_at INTEGER NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_notices_account ON account_notices(account_id, created_at)`,
+	// The note is shown to the administrator only.
+	`CREATE TABLE IF NOT EXISTS link_objections (
+		objection_id TEXT PRIMARY KEY,
+		link_id TEXT NOT NULL REFERENCES account_node_links(link_id) ON DELETE CASCADE,
+		by_account TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		reason TEXT NOT NULL CHECK(reason IN ('not_an_owner','default_password','other')),
+		note TEXT NULL CHECK(note IS NULL OR length(note) <= 200),
+		status TEXT NOT NULL CHECK(status IN ('open','upheld','dismissed','withdrawn')),
+		created_at INTEGER NOT NULL,
+		decided_at INTEGER NULL
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_objection ON link_objections(link_id, by_account) WHERE status = 'open'`,
+	`CREATE INDEX IF NOT EXISTS idx_objections_by ON link_objections(by_account, status)`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for
@@ -1526,18 +1586,25 @@ func EnsureAccounts(rw *sql.DB) error {
 	}
 	// Tables created before the proof columns existed (the #1018 M1 branch
 	// on a test instance) get them added.
-	for _, col := range []string{"proven_gen", "redeemed_at"} {
-		has, err := TableHasColumn(rw, "account_proofs", col)
+	// The #1018 M2a link columns are added to an M1 table the same way.
+	for _, col := range []struct{ name, def string }{
+		{"proven_gen", "INTEGER NULL"},
+		{"redeemed_at", "INTEGER NULL"},
+		{"batch_id", "TEXT NULL"},
+		{"refusal", "TEXT NULL CHECK(refusal IS NULL OR refusal IN ('cap','rate'))"},
+	} {
+		has, err := TableHasColumn(rw, "account_proofs", col.name)
 		if err != nil {
 			return err
 		}
 		if !has {
-			if _, err := rw.Exec("ALTER TABLE account_proofs ADD COLUMN " + col + " INTEGER NULL"); err != nil {
+			if _, err := rw.Exec("ALTER TABLE account_proofs ADD COLUMN " + col.name + " " + col.def); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
+	return err
 }
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:

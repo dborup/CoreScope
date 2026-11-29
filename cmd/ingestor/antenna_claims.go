@@ -68,6 +68,10 @@ type pendingClaim struct {
 	clearOnly bool
 }
 
+func (pc pendingClaim) pendingID() string       { return pc.id }
+func (pc pendingClaim) pendingCode() string     { return pc.code }
+func (pc pendingClaim) pendingExpiresAt() int64 { return pc.expiresAt }
+
 // autoApproval is which proven, unflagged claims are approved without an
 // administrator: proven covers claims that set no station details
 // (autoApproveProven), details the claims that do (autoApproveDetails with
@@ -87,7 +91,7 @@ type antennaClaimRunner struct {
 	// pending maps a public key to its pending claims: at most
 	// MaxPendingPerNode each and MaxPending in all, both enforced when a
 	// claim is inserted. Rebuilt from the table after every change.
-	pending map[string][]pendingClaim
+	pending pendingCodes[pendingClaim]
 	loaded  bool
 }
 
@@ -101,18 +105,14 @@ func newAntennaClaimRunner(store *Store, cfg *antennaclaim.Config) *antennaClaim
 		limits:  cfg.Limits(),
 		auto:    autoApproval{proven: cfg.AutoApprove(), details: cfg.AutoApproveDetailsOn()},
 		now:     time.Now,
-		pending: map[string][]pendingClaim{},
+		pending: pendingCodes[pendingClaim]{},
 	}
 }
 
 func (r *antennaClaimRunner) pendingCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n := 0
-	for _, l := range r.pending {
-		n += len(l)
-	}
-	return n
+	return r.pending.size()
 }
 
 // match finds and removes the pending claim of pubkey whose code is a whole
@@ -124,22 +124,7 @@ func (r *antennaClaimRunner) match(pubkey, name string, budget int, hasPos bool)
 	nowMs := r.now().UnixMilli()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list := r.pending[pubkey]
-	for i, pc := range list {
-		if pc.expiresAt < nowMs || (!pc.clearOnly && !hasPos) {
-			continue
-		}
-		if antennaclaim.ContainsCode(name, budget, pc.code) {
-			rest := append(list[:i:i], list[i+1:]...)
-			if len(rest) == 0 {
-				delete(r.pending, pubkey)
-			} else {
-				r.pending[pubkey] = rest
-			}
-			return pc, true
-		}
-	}
-	return pendingClaim{}, false
+	return r.pending.take(pubkey, name, budget, nowMs, func(pc pendingClaim) bool { return pc.clearOnly || hasPos })
 }
 
 // observeAdvert is the ingest hook, called for every advert after it was
@@ -175,12 +160,7 @@ func (r *antennaClaimRunner) observeAdvert(p *Payload, hash string, isNew bool) 
 func (r *antennaClaimRunner) restore(pubkey string, pc pendingClaim) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, have := range r.pending[pubkey] {
-		if have.id == pc.id {
-			return
-		}
-	}
-	r.pending[pubkey] = append(r.pending[pubkey], pc)
+	r.pending.put(pubkey, pc)
 }
 
 // proveAntennaClaim records the proof of a pending claim. A clear-only claim
@@ -513,14 +493,7 @@ func (r *antennaClaimRunner) RunOnce(ctx context.Context) {
 func (r *antennaClaimRunner) hasExpired(nowMs int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, l := range r.pending {
-		for _, pc := range l {
-			if pc.expiresAt < nowMs {
-				return true
-			}
-		}
-	}
-	return false
+	return r.pending.anyExpired(nowMs)
 }
 
 // reload rebuilds the pending map from the table, bounded by MaxPending.
@@ -533,7 +506,7 @@ func (r *antennaClaimRunner) reload(ctx context.Context, nowMs int64) {
 		return
 	}
 	defer rows.Close()
-	next := map[string][]pendingClaim{}
+	next := pendingCodes[pendingClaim]{}
 	for rows.Next() {
 		var pc pendingClaim
 		var pubkey string

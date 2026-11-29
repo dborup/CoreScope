@@ -146,6 +146,7 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-antenna-claims.js
 run test-1018-account.js
+run test-1018-m2a-links.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 

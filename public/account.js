@@ -1,4 +1,4 @@
-/* === CoreScope — account.js (#1018 M1) === */
+/* === CoreScope — account.js (#1018 M1, M2a) === */
 'use strict';
 
 // Owner account: sign in with your companion, and the synced My nodes list.
@@ -9,7 +9,9 @@
 // page redeems the proven sign-in for an HttpOnly session cookie the page
 // itself never sees. Signed in it is the account: who is signed in, the
 // one-time offer to add this browser's saved nodes, the list, the display
-// name, sign out, sign out everywhere and delete.
+// name, sign out, sign out everywhere and delete. Below the list are the
+// nodes the account owns and its notices (#1018 M2a, account-links.js);
+// #/account?tab=links[&node=<pubkey>] and ?tab=notices scroll to them.
 //
 // The list itself lives in MyNodes (my-nodes.js). boot() runs once per page
 // load: with accounts on it reads GET /api/account and hands the list to
@@ -211,8 +213,10 @@
       if (!el.isConnected || !state.config || !state.config.enabled) return;
       if (state.account) {
         var who = state.account.displayName || state.account.identityName || 'your companion';
-        el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
-          '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' + esc('Signed in as ' + who) + '</a>';
+        var unread = Number(state.account.unreadNotices) || 0;
+        el.innerHTML = '<a class="home-account-link" href="#/account' + (unread ? '?tab=notices' : '') + '" data-testid="home-account">' +
+          '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' + esc('Signed in as ' + who) +
+          (unread ? ' <span class="acct-unread" data-testid="home-account-unread">' + esc(unread + ' new') + '</span>' : '') + '</a>';
       } else {
         el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
           '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' +
@@ -236,6 +240,7 @@
     if (!view) return;
     view.alive = false;
     if (view.poller) view.poller.cancel();
+    if (view.linkPoller) view.linkPoller.cancel();
     if (view.hintTimer) clearTimeout(view.hintTimer);
     view = null;
   }
@@ -451,6 +456,7 @@
         (rows ? '<ul class="acct-nodes" data-testid="account-nodes">' + rows + '</ul>'
               : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
         '<p><a href="#/home">Open My Mesh →</a></p>' +
+        '<div class="acct-links-host" id="acctLinksHost"></div>' +
         '<h2 class="acct-h2">Display name</h2>' +
         '<form class="acct-row acct-profile"><label class="acct-sr" for="acctName">Display name</label>' +
           '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional, not shown publicly">' +
@@ -464,6 +470,37 @@
         '<div class="acct-confirm" id="acctConfirm" hidden></div>' +
       '</section>';
     wireAccount(el, max);
+    renderLinks(el);
+  }
+
+  // renderLinks fills the owned nodes and notices (account-links.js).
+  function renderLinks(el) {
+    var host = el.querySelector('#acctLinksHost');
+    if (!host || !root.AccountLinks || !view) return;
+    var v = view;
+    if (v.linkPoller) { v.linkPoller.cancel(); v.linkPoller = null; }
+    root.AccountLinks.render(host, {
+      call: call,
+      account: state.account,
+      refresh: function () {
+        refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
+      },
+      poll: function (id, onUpdate) {
+        var AC = root.AntennaClaims;
+        if (v.linkPoller) v.linkPoller.cancel();
+        v.linkPoller = AC.createStatusPoller({
+          settings: AC.DEFAULT_SETTINGS,
+          isAlive: function () { return v.alive; },
+          fetchStatus: function (rid) { return call('GET', '/account/links/requests/' + encodeURIComponent(rid)); },
+          keepGoing: function (st) { return !root.AccountLinks.batchDone(st); },
+          onUpdate: onUpdate,
+          onGiveUp: function () { onUpdate({ status: 'pending', nodes: [] }); }
+        });
+        v.linkPoller.start(id);
+      },
+      stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); }
+    });
+    root.AccountLinks.scrollToTab(el);
   }
 
   function wireAccount(el, max) {
@@ -613,6 +650,7 @@
 
   root.Account = {
     boot: boot,
+    enabled: function () { return !!(state.config && state.config.enabled); },
     mountEntry: mountEntry,
     utf8Bytes: utf8Bytes,
     utf8Prefix: utf8Prefix,

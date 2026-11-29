@@ -97,3 +97,53 @@
 .acct-btn-danger { color: var(--danger); border-color: var(--danger); }
 .acct-card .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
 .acct-card .btn-primary:hover:not(:disabled) { filter: brightness(0.9); }
+
+/* #1018 M2a — nodes the account owns (account-links.js), the notices, the
+ * node page's owner count and the admin's Node Owners list. */
+.acct-section { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
+.acct-h3 { font-size: 15px; margin: 12px 0 6px; }
+.acct-links-list, .acct-coowners, .acct-notices, .acct-link-rows { list-style: none; margin: 8px 0; padding: 0; }
+.acct-owner-card { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.acct-owner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.acct-owner-name { font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; overflow-wrap: anywhere; }
+.acct-tier, .acct-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--text);
+}
+.acct-tier[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
+.acct-tier[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+.acct-chip[data-kind="success"] { border-color: var(--status-green-text); color: var(--status-green-text); }
+.acct-chip[data-kind="warn"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+.acct-chip[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
+.acct-owner-meta { font-size: 13px; margin: 4px 0; }
+.acct-owner-warn { font-size: 13px; margin: 4px 0; color: var(--status-amber-text); }
+.acct-coowner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px; padding: 4px 0; }
+.acct-coowner-label { font-weight: 600; }
+.acct-check, .acct-radio { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; }
+.acct-check input, .acct-radio input { width: 20px; height: 20px; flex: none; }
+.acct-fieldset { border: 0; margin: 8px 0; padding: 0; min-width: 0; }
+.acct-fieldset legend { font-weight: 600; font-size: 14px; margin-bottom: 4px; padding: 0; }
+.acct-note-input { min-height: 64px; resize: vertical; }
+.acct-object-form { margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-1); flex-basis: 100%; }
+.acct-link-row { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.acct-link-node { display: block; overflow-wrap: anywhere; }
+.acct-notice { padding: 6px 0; font-size: 14px; border-bottom: 1px solid var(--border); }
+.acct-notice-unread { font-weight: 600; }
+.acct-notice-link { min-height: 44px; display: inline-flex; align-items: center; }
+.acct-unread {
+  display: inline-block;
+  padding: 0 6px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-strong);
+  color: var(--text-on-accent);
+}
+.node-owners-line { margin: 0; font-size: 14px; }
+.owners-key { overflow-wrap: anywhere; word-break: break-all; }
+.owners-objection { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--status-amber-text); font-size: 14px; overflow-wrap: anywhere; }
+.owners-note { font-style: italic; margin: 4px 0; }

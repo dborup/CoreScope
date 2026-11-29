@@ -43,6 +43,7 @@
     "MyMeshObservers": "readonly",
     "MyNodes": "readonly",
     "Account": "readonly",
+    "AccountLinks": "readonly",
     "ObserverAirtime": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",

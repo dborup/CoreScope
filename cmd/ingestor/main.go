@@ -1126,8 +1126,9 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			// than the newest applied one changes name/role/position. A
 			// failed insert leaves isNew unknown, so the timestamp alone
 			// decides then.
-			if _, err := store.UpsertAdvertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp, decoded.Payload.Timestamp, isNew || err != nil); err != nil {
-				log.Printf("MQTT [%s] node upsert error: %v", tag, err)
+			decision, uerr := store.UpsertAdvertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp, decoded.Payload.Timestamp, isNew || err != nil)
+			if uerr != nil {
+				log.Printf("MQTT [%s] node upsert error: %v", tag, uerr)
 			}
 			if foreign {
 				if err := store.MarkNodeForeign(decoded.Payload.PubKey); err != nil {
@@ -1140,6 +1141,10 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 			// #1018 M1: a new, verified companion advert may prove a
 			// sign-in.
 			store.accounts.observeAdvert(&decoded.Payload, pktData.Hash, isNew && err == nil)
+			// #1018 M2a: a stored repeater or room advert that the node
+			// write applied (#1050: new, and newer than the last applied
+			// one) may prove a node link.
+			store.accounts.observeLinkAdvert(&decoded.Payload, pktData.Hash, isNew && err == nil && uerr == nil && decision.applied())
 			if isNew {
 				if err := store.IncrementAdvertCount(decoded.Payload.PubKey); err != nil {
 					log.Printf("MQTT [%s] advert count error: %v", tag, err)

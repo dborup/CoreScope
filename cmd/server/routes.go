@@ -432,6 +432,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
+	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
+	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")
+	r.Handle("/api/admin/link-objections/{id}/decide", s.requireAPIKey(http.HandlerFunc(s.handleAdminObjectionDecide))).Methods("POST")
 	// Admin decisions on OTA-observed region scopes use an ingestor-owned
 	// queue; no SQLite write occurs in this process.
 	r.Handle("/api/admin/region-scopes", s.requireAPIKey(http.HandlerFunc(s.handleRegionScopeDecisions))).Methods("GET")
@@ -530,6 +533,15 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
+	// Node links (#1018 M2a).
+	r.HandleFunc("/api/account/links", s.handleAccountLinks).Methods("POST")
+	r.HandleFunc("/api/account/links/requests/{requestId}", s.handleAccountLinkStatus).Methods("GET")
+	r.HandleFunc("/api/account/links/{pubkey}", s.handleAccountLinkLeave).Methods("DELETE")
+	r.HandleFunc("/api/account/links/{pubkey}/visibility", s.handleAccountLinkVisibility).Methods("POST")
+	r.HandleFunc("/api/account/notices/read", s.handleAccountNoticesRead).Methods("POST")
+	r.HandleFunc("/api/account/objections", s.handleAccountObject).Methods("POST")
+	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
+	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")

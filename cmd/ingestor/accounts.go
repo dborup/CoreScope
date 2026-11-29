@@ -67,6 +67,10 @@ type pendingLogin struct {
 	expiresAt int64 // Unix ms
 }
 
+func (pl pendingLogin) pendingID() string       { return pl.id }
+func (pl pendingLogin) pendingCode() string     { return pl.code }
+func (pl pendingLogin) pendingExpiresAt() int64 { return pl.expiresAt }
+
 type accountRunner struct {
 	store  *Store
 	queue  *channelregistry.Queue
@@ -77,8 +81,12 @@ type accountRunner struct {
 	// pending maps a companion key to its pending sign-ins: at most
 	// MaxPendingPerKey each and MaxPendingLogins in all, both enforced at
 	// insert. Rebuilt from the table after every change.
-	pending map[string][]pendingLogin
-	loaded  bool
+	pending pendingCodes[pendingLogin]
+	// links maps a node key to its pending link codes (#1018 M2a): at most
+	// MaxPendingLinksPerNode each and MaxPendingLinks in all, enforced at
+	// insert; rebuilt with pending.
+	links  pendingCodes[pendingLink]
+	loaded bool
 }
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
@@ -87,7 +95,8 @@ func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
 		queue:   channelregistry.NewQueue(account.QueueDir(store.path)),
 		limits:  cfg.Limits(),
 		now:     time.Now,
-		pending: map[string][]pendingLogin{},
+		pending: pendingCodes[pendingLogin]{},
+		links:   pendingCodes[pendingLink]{},
 	}
 }
 
@@ -148,33 +157,13 @@ func (r *accountRunner) match(pubkey, name string, budget int) (pendingLogin, bo
 	nowMs := r.now().UnixMilli()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list := r.pending[pubkey]
-	for i, pl := range list {
-		if pl.expiresAt < nowMs {
-			continue
-		}
-		if antennaclaim.ContainsCode(name, budget, pl.code) {
-			rest := append(list[:i:i], list[i+1:]...)
-			if len(rest) == 0 {
-				delete(r.pending, pubkey)
-			} else {
-				r.pending[pubkey] = rest
-			}
-			return pl, true
-		}
-	}
-	return pendingLogin{}, false
+	return r.pending.take(pubkey, name, budget, nowMs, nil)
 }
 
 func (r *accountRunner) restore(pubkey string, pl pendingLogin) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, have := range r.pending[pubkey] {
-		if have.id == pl.id {
-			return
-		}
-	}
-	r.pending[pubkey] = append(r.pending[pubkey], pl)
+	r.pending.put(pubkey, pl)
 }
 
 // proveLogin records the proof of a pending sign-in and creates the account
@@ -275,16 +264,8 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		return err
 	}
 	defer tx.Rollback()
-	var gen int64
-	err = tx.QueryRowContext(ctx, `SELECT session_gen FROM accounts WHERE account_id = ?`, cmd.AccountID).Scan(&gen)
-	if err == sql.ErrNoRows {
-		return errAccountNotFound
-	}
-	if err != nil {
+	if err := checkGen(ctx, tx, cmd); err != nil {
 		return err
-	}
-	if gen != cmd.Gen {
-		return errSessionEnded
 	}
 	aid := cmd.AccountID
 	switch cmd.Op {
@@ -337,8 +318,18 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET session_gen = session_gen + 1 WHERE account_id = ?`, aid); err != nil {
 			return err
 		}
+		// A link code asked for under the old generation is a queued
+		// write too: it ends with the sessions (#1018 M2a).
+		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'expired'
+			WHERE account_id = ? AND kind = 'link' AND status = 'pending'`, aid); err != nil {
+			return err
+		}
 	case account.OpDelete:
-		if err := deleteAccounts(ctx, tx, `account_id = ?`, aid); err != nil {
+		if err := deleteAccounts(ctx, tx, nowMs, `account_id = ?`, aid); err != nil {
+			return err
+		}
+	case account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
+		if err := applyLinkWrite(ctx, tx, cmd, l, nowMs); err != nil {
 			return err
 		}
 	default:
@@ -358,10 +349,14 @@ func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode,
 }
 
 // deleteAccounts removes the accounts matching where (on accounts) with
-// their lists and proofs, inside tx. The deletes are explicit rather than
-// left to ON DELETE CASCADE alone. Returns the number of accounts removed.
-func deleteAccounts(ctx context.Context, tx *sql.Tx, where string, args ...interface{}) error {
+// their lists, proofs, node links, notices and objections, inside tx; the
+// other owners of their nodes are told (#1018 M2a). The deletes are
+// explicit rather than left to ON DELETE CASCADE alone.
+func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, args ...interface{}) error {
 	sel := `SELECT account_id FROM accounts WHERE ` + where
+	if err := deleteAccountLinks(ctx, tx, sel, nowMs, args...); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_my_nodes WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
@@ -382,7 +377,7 @@ func (s *Store) expireLogins(ctx context.Context, nowMs int64) error {
 // code ran out, and the accounts without a sign-in since inactiveCutoffMs
 // (24 months by default, owner decision 9), with their lists. One
 // transaction. Returns the number of accounts removed.
-func (s *Store) PruneAccounts(ctx context.Context, proofCutoffMs, inactiveCutoffMs int64) (int64, error) {
+func (s *Store) PruneAccounts(ctx context.Context, nowMs, proofCutoffMs, inactiveCutoffMs int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -396,9 +391,12 @@ func (s *Store) PruneAccounts(ctx context.Context, proofCutoffMs, inactiveCutoff
 		return 0, err
 	}
 	if n > 0 {
-		if err := deleteAccounts(ctx, tx, `last_login_at < ?`, inactiveCutoffMs); err != nil {
+		if err := deleteAccounts(ctx, tx, nowMs, `last_login_at < ?`, inactiveCutoffMs); err != nil {
 			return 0, err
 		}
+	}
+	if err := pruneLinks(ctx, tx, nowMs); err != nil {
+		return 0, err
 	}
 	return n, tx.Commit()
 }
@@ -442,18 +440,11 @@ func (r *accountRunner) RunOnce(ctx context.Context) {
 func (r *accountRunner) hasExpired(nowMs int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, l := range r.pending {
-		for _, pl := range l {
-			if pl.expiresAt < nowMs {
-				return true
-			}
-		}
-	}
-	return false
+	return r.pending.anyExpired(nowMs) || r.links.anyExpired(nowMs)
 }
 
-// reload rebuilds the pending map from the table, bounded by
-// MaxPendingLogins.
+// reload rebuilds the pending maps from the table, bounded by
+// MaxPendingLogins and MaxPendingLinks.
 func (r *accountRunner) reload(ctx context.Context, nowMs int64) {
 	rows, err := r.store.db.QueryContext(ctx, `SELECT request_id, pubkey, code, expires_at FROM account_proofs
 		WHERE kind = 'login' AND status = 'pending' AND expires_at >= ?
@@ -463,7 +454,7 @@ func (r *accountRunner) reload(ctx context.Context, nowMs int64) {
 		return
 	}
 	defer rows.Close()
-	next := map[string][]pendingLogin{}
+	next := pendingCodes[pendingLogin]{}
 	for rows.Next() {
 		var pl pendingLogin
 		var pubkey string
@@ -477,8 +468,13 @@ func (r *accountRunner) reload(ctx context.Context, nowMs int64) {
 		log.Printf("[accounts] loading pending sign-ins failed: %v", err)
 		return
 	}
+	links, err := r.reloadLinks(ctx, nowMs)
+	if err != nil {
+		log.Printf("[accounts] loading pending link codes failed: %v", err)
+		return
+	}
 	r.mu.Lock()
-	r.pending, r.loaded = next, true
+	r.pending, r.links, r.loaded = next, links, true
 	r.mu.Unlock()
 }
 
@@ -503,16 +499,26 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 	if cmd.CreatedAt > 0 && nowMs-cmd.CreatedAt > ttl.Milliseconds() {
 		return fail(errAccountReqExpired)
 	}
-	if cmd.Op == account.OpLogin {
-		status, err := r.store.insertLogin(ctx, cmd, r.limits, nowMs)
+	switch {
+	case cmd.Op == account.OpLogin || cmd.Op == account.OpLink:
+		insert := r.store.insertLogin
+		if cmd.Op == account.OpLink {
+			insert = r.store.insertLinks
+		}
+		status, err := insert(ctx, cmd, r.limits, nowMs)
 		if err != nil {
 			return fail(err)
 		}
 		res.Status = status
 		return res
-	}
-	if err := r.store.applyAccountWrite(ctx, cmd, r.limits, nowMs); err != nil {
-		return fail(err)
+	case account.IsAdminOp(cmd.Op):
+		if err := r.store.applyAdminLink(ctx, cmd, nowMs); err != nil {
+			return fail(err)
+		}
+	default:
+		if err := r.store.applyAccountWrite(ctx, cmd, r.limits, nowMs); err != nil {
+			return fail(err)
+		}
 	}
 	res.Status = account.RequestDone
 	return res
@@ -524,7 +530,7 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, account.ErrInvalidCommand):
+		errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)
@@ -536,7 +542,7 @@ func (r *accountRunner) Prune(ctx context.Context) {
 	now := r.now()
 	proofCutoff := now.Add(-account.ProofRetention).UnixMilli()
 	inactiveCutoff := now.Add(-r.limits.InactiveAfter).UnixMilli()
-	if n, err := r.store.PruneAccounts(ctx, proofCutoff, inactiveCutoff); err != nil {
+	if n, err := r.store.PruneAccounts(ctx, now.UnixMilli(), proofCutoff, inactiveCutoff); err != nil {
 		log.Printf("[accounts] retention failed: %v", err)
 	} else if n > 0 {
 		log.Printf("[accounts] retention removed %d inactive account(s)", n)

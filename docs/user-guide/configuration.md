@@ -255,6 +255,12 @@ An approved height ranks below a per-node height in `radio.antennaHeightsM` and 
 | `maxPendingPerKey` | `8` | Unproven sign-ins per companion. |
 | `maxQueuedRequests` | `256` | Requests waiting for the ingestor in `account-requests/` next to the database. |
 | `inactiveMonths` | `24` | Accounts without a sign-in for this long are deleted with their list (owner decision 9). At most 120. |
+| `maxOwnersPerNode` | `5` | Owners one repeater or room server can have (#1018 M2a), verified and self-reported together. A new owner never removes a verified one: at the cap a verified proof replaces the newest self-reported owner, or is refused when there is none. At most 20. |
+| `objectionDays` | `30` | How long after a new owner joins a node its earlier verified owners can object to the administrator. At most 365. |
+| `maxNodesPerCode` | `20` | Nodes one link code covers. It is also how many link codes one account can have waiting for adverts. At most 50. |
+| `maxLinkedNodes` | `200` | Nodes one account owns, with its waiting link codes. At most 1000. |
+| `linkCodesPerHourPerAccount` | `30` | Link codes one account can ask for per hour. Leaving a node is never counted. |
+| `newOwnersPerNodePerDay` | `3` | Owners one node can gain in 24 hours; a proof over it is refused, so nobody fills the cap with fresh companions in one go. At most 20. |
 
 A value outside its range falls back to its default, except `sessionDays` and `sessionMaxDays`, which are clamped to the 90-day cap.
 
@@ -262,7 +268,9 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 
 **The key file.** The ingestor creates `account-session.key` (32 random bytes, mode 0600) next to the database. The server only reads it and refuses one that other users can read. It is never logged or served, and `GET /api/backup` does not include it (the backup is the database alone). Replacing it and restarting both processes signs every account out. Until it exists, `GET /api/account/config` reports `available: false` and sign-in answers 503.
 
-**What is stored.** `accounts` (a random account id, the companion's public key, an optional display name, the session generation, the first and last sign-in times), `account_proofs` (one row per sign-in code, deleted a day after it ran out) and `account_my_nodes` (the list). No IP address or user agent. The companion key is never served publicly; the account itself sees its first 8 characters.
+**What is stored.** `accounts` (a random account id, the companion's public key, an optional display name, the session generation, the first and last sign-in times), `account_proofs` (one row per sign-in or link code, deleted a day after it ran out) and `account_my_nodes` (the list). No IP address or user agent. The companion key is never served publicly; the account itself sees its first 8 characters.
+
+**Node links (#1018 M2a).** An owner links a repeater or room server from `#/account?tab=links`: one code covers up to `maxNodesPerCode` nodes, and each node is proven by its own advert carrying the code, exactly as a sign-in is (a new, signature-valid advert that is newer than the last one applied for the node, so a late copy of an old advert never proves anything). A code lives 24 hours; each node can have at most 4 waiting codes, all accounts together. `account_node_links` holds the links (who, which node, when, the proof advert's hash, and when and why a link ended), `account_notices` the notices to the other owners (at most 200 per account, deleted after 180 days) and `link_objections` the objections (the note is shown to the administrator only). Ended links and decided objections are kept 180 days for the administrator. The public node page shows "N verified owners" only after one of them opted in, and never who they are. The administrator's view is **Tools → Node owners** (`GET /api/admin/account-links`, `X-API-Key`): each link with the account id, the display name and the full companion key, and the open objections, with **Remove** and **Uphold** / **Dismiss**.
 
 **Customizer.** None of these are visitor preferences; they stay operator settings in `config.json` (rule 8: a later milestone may expose display-only values).
 

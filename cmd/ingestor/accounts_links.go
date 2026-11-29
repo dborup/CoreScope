@@ -1,0 +1,662 @@
+package main
+
+// Node links (#1018 M2a) — the writer side: link codes, their proof at
+// advert ingest, co-owners and the cap, notices, objections and the
+// administrator's decisions. The rules shared with the server are in
+// internal/channelregistry/account (links.go).
+//
+// Proof: the M1 sign-in rule, for repeater and room adverts. A link code is
+// proven by an advert of the node that is new, has a verified signature, is
+// newer than the last advert applied for that node (#1050: the node write
+// decided to apply it, so a late copy of an older advert never proves), and
+// whose on-air name carries the code as a whole token. Like a sign-in the
+// lookup is O(1) by the advert's key in a bounded map.
+//
+// Co-owners: a proof adds an owner in one transaction with the cap check,
+// the per-node daily limit, the eviction of the newest self-reported link at
+// the cap, and the notices to the other owners. No op an account sends ends
+// another account's link: OpLeave ends the sender's own link to a node, and
+// only the administrator's ops remove one.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"strings"
+
+	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+)
+
+// User-facing outcomes of the link ops.
+var (
+	errTooManyLinks       = errors.New("too many link codes are waiting, please try again later")
+	errTooManyAcctLinks   = errors.New("your account already has the maximum number of link codes waiting")
+	errTooManyNodeLinks   = errors.New("this node already has the maximum number of link codes waiting")
+	errTooManyLinkedNodes = errors.New("your account has reached its maximum number of linked nodes")
+	errNotLinkable        = errors.New("only a repeater or room server that has been heard here can be linked")
+	errAlreadyOwner       = errors.New("you are already a verified owner of this node")
+	errNodeFull           = errors.New("this node already has the maximum number of owners")
+	errNotVerifiedOwner   = errors.New("you are not a verified owner of this node")
+	errCannotObject       = errors.New("you cannot object to this owner")
+	errTooManyObjections  = errors.New("you have the maximum number of open objections")
+	errAlreadyObjected    = errors.New("you already have an open objection to this owner")
+	errObjectionNotOpen   = errors.New("the objection is not open")
+	errLinkNotActive      = errors.New("the link is not active")
+)
+
+func isLinkOutcome(err error) bool {
+	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
+		errAlreadyOwner, errNodeFull, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
+		errObjectionNotOpen, errLinkNotActive} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingLink is one node waiting for its link advert.
+type pendingLink struct {
+	id        string // account_proofs.request_id
+	code      string
+	expiresAt int64 // Unix ms
+}
+
+func (pl pendingLink) pendingID() string       { return pl.id }
+func (pl pendingLink) pendingCode() string     { return pl.code }
+func (pl pendingLink) pendingExpiresAt() int64 { return pl.expiresAt }
+
+// observeLinkAdvert is the node-link ingest hook, called for every advert
+// after the node write. applied is the #1050 decision for this advert (new,
+// and newer than the last one applied for the node) and that it was stored.
+// Cost on the hot path: a nil check, the advert's type and, for a repeater
+// or room advert, one O(1) map lookup and a scan of that node's few codes
+// (at most MaxPendingLinksPerNode) over at most 32 bytes.
+func (r *accountRunner) observeLinkAdvert(p *Payload, hash string, applied bool) {
+	if r == nil || !applied || p == nil || p.SignatureValid == nil || !*p.SignatureValid || p.Flags == nil ||
+		!(p.Flags.Repeater || p.Flags.Room) {
+		return
+	}
+	pubkey := strings.ToLower(p.PubKey)
+	budget := antennaclaim.NameBudget(p.Flags.HasLocation, p.Flags.HasFeat1, p.Flags.HasFeat2)
+	nowMs := r.now().UnixMilli()
+	r.mu.Lock()
+	pl, ok := r.links.take(pubkey, p.Name, budget, nowMs, nil)
+	r.mu.Unlock()
+	if !ok {
+		return
+	}
+	outcome, err := r.store.proveLink(context.Background(), pl.id, pubkey, hash, r.limits, nowMs)
+	if err != nil {
+		r.mu.Lock()
+		r.links.put(pubkey, pl)
+		r.mu.Unlock()
+		log.Printf("[accounts] proving link %s failed: %v", pl.id, err)
+		return
+	}
+	if outcome != "" {
+		log.Printf("[accounts] link %s for %s…: %s", pl.id, pubkey[:16], outcome)
+	}
+}
+
+// proveLink records the proof of a pending link code and, in the same
+// transaction, adds the owner: the cap (evicting the newest self-reported
+// link of another account at it), the per-node daily limit, the upgrade of
+// the account's own self-reported link, and the notices. A proof that
+// cannot add the owner is still used up, with its refusal recorded.
+// Returns "" when the code was no longer pending.
+func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l account.Limits, nowMs int64) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var aid, stored string
+	err = tx.QueryRowContext(ctx, `SELECT account_id, pubkey FROM account_proofs
+		WHERE request_id = ? AND kind = 'link' AND status = 'pending' AND expires_at >= ?`, proofID, nowMs).Scan(&aid, &stored)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if stored != pubkey { // the map and the table disagree: never cross keys
+		return "", nil
+	}
+	finish := func(refusal string) (string, error) {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'proven', proven_at = ?, proof_hash = ?, refusal = ?
+			WHERE request_id = ?`, nowMs, hash, nullString(refusal), proofID); err != nil {
+			return "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", err
+		}
+		if refusal != "" {
+			return "refused (" + refusal + ")", nil
+		}
+		return "linked", nil
+	}
+	var ownID, ownTier string
+	err = tx.QueryRowContext(ctx, `SELECT link_id, tier FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+		aid, pubkey).Scan(&ownID, &ownTier)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	if ownTier == account.TierVerified {
+		return finish("") // proven again: already an owner
+	}
+	var recent int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT account_id) FROM account_node_links
+		WHERE pubkey = ? AND account_id != ? AND created_at > ?`, pubkey, aid, nowMs-dayMs).Scan(&recent); err != nil {
+		return "", err
+	}
+	if recent >= l.NewOwnersPerNodePerDay {
+		return finish(account.RefusalRate)
+	}
+	total, selfReported, err := activeOwners(ctx, tx, pubkey)
+	if err != nil {
+		return "", err
+	}
+	if ownID != "" { // its own self-reported link becomes this one
+		total--
+		selfReported--
+	}
+	if total >= l.MaxOwnersPerNode {
+		if selfReported <= 0 {
+			return finish(account.RefusalCap)
+		}
+		if err := evictNewestSelfReported(ctx, tx, pubkey, aid, nowMs); err != nil {
+			return "", err
+		}
+	}
+	if ownID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'upgraded', ended_at = ?, ended_by = 'upgrade'
+			WHERE link_id = ?`, nowMs, ownID); err != nil {
+			return "", err
+		}
+	}
+	linkID, err := account.NewID()
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_node_links
+		(link_id, account_id, pubkey, tier, method, status, proof_id, proof_hash, created_at)
+		VALUES (?, ?, ?, 'verified', 'manual', 'active', ?, ?, ?)`, linkID, aid, pubkey, proofID, hash, nowMs); err != nil {
+		return "", err
+	}
+	if err := noticeOtherOwners(ctx, tx, pubkey, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierVerified}, nowMs); err != nil {
+		return "", err
+	}
+	return finish("")
+}
+
+const dayMs = 24 * 3600 * 1000
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
+}
+
+func activeOwners(ctx context.Context, q queryer, pubkey string) (total, selfReported int, err error) {
+	err = q.QueryRowContext(ctx, account.ActiveOwnersSQL, pubkey).Scan(&total, &selfReported)
+	return
+}
+
+// evictNewestSelfReported ends the newest active self-reported link of
+// another account to pubkey (a verified proof at the cap) and tells that
+// account.
+func evictNewestSelfReported(ctx context.Context, tx *sql.Tx, pubkey, prover string, nowMs int64) error {
+	var linkID, owner string
+	if err := tx.QueryRowContext(ctx, `SELECT link_id, account_id FROM account_node_links
+		WHERE pubkey = ? AND status = 'active' AND tier = 'self_reported' AND account_id != ?
+		ORDER BY created_at DESC, link_id DESC LIMIT 1`, pubkey, prover).Scan(&linkID, &owner); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'evicted', ended_at = ?, ended_by = 'verified_at_cap'
+		WHERE link_id = ?`, nowMs, linkID); err != nil {
+		return err
+	}
+	return addNotice(ctx, tx, notice{account: owner, kind: account.NoticeEvictedAtCap, pubkey: pubkey, linkID: linkID, tier: account.TierSelfReported}, nowMs)
+}
+
+// notice is one account_notices row to write.
+type notice struct {
+	account, kind, pubkey, linkID, tier, outcome string
+}
+
+// addNotice writes n and keeps the account's newest MaxNoticesPerAccount.
+func addNotice(ctx context.Context, tx *sql.Tx, n notice, nowMs int64) error {
+	id, err := account.NewID()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_notices (notice_id, account_id, kind, pubkey, link_id, tier, outcome, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, n.account, n.kind, n.pubkey, nullString(n.linkID), nullString(n.tier), nullString(n.outcome), nowMs); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM account_notices WHERE account_id = ?1 AND notice_id NOT IN
+		(SELECT notice_id FROM account_notices WHERE account_id = ?1 ORDER BY created_at DESC, notice_id DESC LIMIT ?2)`,
+		n.account, account.MaxNoticesPerAccount)
+	return err
+}
+
+// noticeOtherOwners writes n to every account with an active link to
+// pubkey other than except.
+func noticeOtherOwners(ctx context.Context, tx *sql.Tx, pubkey, except string, n notice, nowMs int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT account_id FROM account_node_links WHERE pubkey = ? AND status = 'active' AND account_id != ?`,
+		pubkey, except)
+	if err != nil {
+		return err
+	}
+	var owners []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			rows.Close()
+			return err
+		}
+		owners = append(owners, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	n.pubkey = pubkey
+	for _, a := range owners {
+		n.account = a
+		if err := addNotice(ctx, tx, n, nowMs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertLinks stores a link command: one pending proof per node, sharing
+// the code and the batch id (the command's request id). A replayed command
+// reports pending. Every bound is checked for the whole command, so a
+// command is applied in full or refused.
+func (s *Store) insertLinks(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if err := checkGen(ctx, tx, cmd); err != nil {
+		return "", err
+	}
+	var have int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE batch_id = ?`, cmd.RequestID).Scan(&have); err != nil {
+		return "", err
+	}
+	if have > 0 {
+		return account.StatusPending, nil
+	}
+	n := len(cmd.PubKeys)
+	if len(cmd.PubKeys) > l.MaxNodesPerCode {
+		return "", errTooManyAcctLinks
+	}
+	var all, mine, owned int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(account_id = ?), 0) FROM account_proofs
+		WHERE kind = 'link' AND status = 'pending' AND expires_at >= ?`, cmd.AccountID, nowMs).Scan(&all, &mine); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_links WHERE account_id = ? AND status = 'active'`,
+		cmd.AccountID).Scan(&owned); err != nil {
+		return "", err
+	}
+	switch {
+	case all+n > l.MaxPendingLinks:
+		return "", errTooManyLinks
+	case mine+n > l.MaxPendingLinksPerAcct:
+		return "", errTooManyAcctLinks
+	case owned+mine+n > l.MaxLinkedNodes:
+		return "", errTooManyLinkedNodes
+	}
+	for _, pk := range cmd.PubKeys {
+		if err := linkable(ctx, tx, cmd.AccountID, pk, l, nowMs); err != nil {
+			return "", err
+		}
+	}
+	created := cmd.CreatedAt
+	if created <= 0 {
+		created = nowMs
+	}
+	for _, pk := range cmd.PubKeys {
+		id, err := account.NewID()
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
+			(request_id, kind, account_id, pubkey, code, status, created_at, expires_at, batch_id)
+			VALUES (?, 'link', ?, ?, ?, 'pending', ?, ?, ?)`,
+			id, cmd.AccountID, pk, cmd.Code, created, created+l.LinkTTL.Milliseconds(), cmd.RequestID); err != nil {
+			return "", err
+		}
+	}
+	return account.StatusPending, tx.Commit()
+}
+
+// linkable checks one node of a link command: a repeater or room heard
+// here, with a free pending slot, not already the account's verified node,
+// and with room for an owner (or a self-reported link of another account to
+// give way at the cap).
+func linkable(ctx context.Context, tx *sql.Tx, aid, pk string, l account.Limits, nowMs int64) error {
+	var role sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, pk).Scan(&role)
+	if err == sql.ErrNoRows || (err == nil && role.String != "repeater" && role.String != "room") {
+		return errNotLinkable
+	}
+	if err != nil {
+		return err
+	}
+	var waiting int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'link' AND status = 'pending' AND expires_at >= ?`,
+		pk, nowMs).Scan(&waiting); err != nil {
+		return err
+	}
+	if waiting >= l.MaxPendingLinksPerNode {
+		return errTooManyNodeLinks
+	}
+	var ownTier string
+	if err := tx.QueryRowContext(ctx, `SELECT tier FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+		aid, pk).Scan(&ownTier); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if ownTier == account.TierVerified {
+		return errAlreadyOwner
+	}
+	total, selfReported, err := activeOwners(ctx, tx, pk)
+	if err != nil {
+		return err
+	}
+	if ownTier == account.TierSelfReported {
+		total--
+		selfReported--
+	}
+	if total >= l.MaxOwnersPerNode && selfReported <= 0 {
+		return errNodeFull
+	}
+	return nil
+}
+
+// checkGen refuses a command for an account that is gone or whose session
+// generation moved on.
+func checkGen(ctx context.Context, q queryer, cmd account.Command) error {
+	var gen int64
+	err := q.QueryRowContext(ctx, `SELECT session_gen FROM accounts WHERE account_id = ?`, cmd.AccountID).Scan(&gen)
+	if err == sql.ErrNoRows {
+		return errAccountNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if gen != cmd.Gen {
+		return errSessionEnded
+	}
+	return nil
+}
+
+// applyLinkWrite applies an account's link op inside tx (the account and
+// its generation are checked). Every statement is scoped to the sender's
+// account: none of them ends another account's link.
+func applyLinkWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
+	aid := cmd.AccountID
+	switch cmd.Op {
+	case account.OpLeave:
+		var linkID string
+		err := tx.QueryRowContext(ctx, `SELECT link_id FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+			aid, cmd.PubKey).Scan(&linkID)
+		if err == sql.ErrNoRows {
+			return nil // nothing to leave
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'left', ended_at = ?, ended_by = 'owner'
+			WHERE link_id = ? AND account_id = ?`, nowMs, linkID, aid); err != nil {
+			return err
+		}
+		return noticeOtherOwners(ctx, tx, cmd.PubKey, aid, notice{kind: account.NoticeCoOwnerLeft, linkID: linkID}, nowMs)
+	case account.OpLinkVisibility:
+		res, err := tx.ExecContext(ctx, `UPDATE account_node_links SET show_public = ?
+			WHERE account_id = ? AND pubkey = ? AND status = 'active' AND tier = 'verified'`, boolInt(*cmd.ShowPublic), aid, cmd.PubKey)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errNotVerifiedOwner
+		}
+		return nil
+	case account.OpNoticesRead:
+		_, err := tx.ExecContext(ctx, `UPDATE account_notices SET read_at = ?1 WHERE account_id = ?2 AND read_at IS NULL
+			AND created_at <= (SELECT created_at FROM account_notices WHERE notice_id = ?3 AND account_id = ?2)`, nowMs, aid, cmd.NoticeID)
+		return err
+	case account.OpObject:
+		var pk string
+		err := tx.QueryRowContext(ctx, account.ObjectableLinkSQL, cmd.LinkID, aid, nowMs, l.ObjectionWindow.Milliseconds()).Scan(&pk)
+		if err == sql.ErrNoRows {
+			return errCannotObject
+		}
+		if err != nil {
+			return err
+		}
+		var open, same int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(link_id = ?), 0) FROM link_objections
+			WHERE by_account = ? AND status = 'open'`, cmd.LinkID, aid).Scan(&open, &same); err != nil {
+			return err
+		}
+		if same > 0 {
+			return errAlreadyObjected
+		}
+		if open >= account.MaxOpenObjectionsPerAccount {
+			return errTooManyObjections
+		}
+		id, err := account.NewID()
+		if err != nil {
+			return err
+		}
+		var note interface{}
+		if cmd.Note != nil {
+			note = *cmd.Note
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO link_objections (objection_id, link_id, by_account, reason, note, status, created_at)
+			VALUES (?, ?, ?, ?, ?, 'open', ?)`, id, cmd.LinkID, aid, cmd.Reason, note, nowMs); err != nil {
+			return err
+		}
+		var objected string
+		if err := tx.QueryRowContext(ctx, `SELECT account_id FROM account_node_links WHERE link_id = ?`, cmd.LinkID).Scan(&objected); err != nil {
+			return err
+		}
+		return addNotice(ctx, tx, notice{account: objected, kind: account.NoticeObjectionOpened, pubkey: pk, linkID: cmd.LinkID}, nowMs)
+	case account.OpObjectionWithdraw:
+		res, err := tx.ExecContext(ctx, `UPDATE link_objections SET status = 'withdrawn', decided_at = ?
+			WHERE objection_id = ? AND by_account = ? AND status = 'open'`, nowMs, cmd.ObjectionID, aid)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errObjectionNotOpen
+		}
+		return nil
+	}
+	return account.ErrInvalidCommand
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// applyAdminLink applies an administrator op in one transaction.
+func (s *Store) applyAdminLink(ctx context.Context, cmd account.Command, nowMs int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	switch cmd.Op {
+	case account.OpAdminLinkRemove:
+		if err := adminRemoveLink(ctx, tx, cmd.LinkID, nowMs); err != nil {
+			return err
+		}
+	case account.OpAdminObjectionDecide:
+		var linkID, by string
+		err := tx.QueryRowContext(ctx, `SELECT link_id, by_account FROM link_objections WHERE objection_id = ? AND status = 'open'`,
+			cmd.ObjectionID).Scan(&linkID, &by)
+		if err == sql.ErrNoRows {
+			return errObjectionNotOpen
+		}
+		if err != nil {
+			return err
+		}
+		var active int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_links WHERE link_id = ? AND status = 'active'`, linkID).Scan(&active); err != nil {
+			return err
+		}
+		if cmd.Decision == account.ObjectionUpheld && active > 0 {
+			// Removing the link upholds every open objection to it,
+			// this one included, and tells each objector.
+			if err := adminRemoveLink(ctx, tx, linkID, nowMs); err != nil {
+				return err
+			}
+			break
+		}
+		if err := decideObjections(ctx, tx, `objection_id = ?`, cmd.ObjectionID, cmd.Decision, nowMs); err != nil {
+			return err
+		}
+	default:
+		return account.ErrInvalidCommand
+	}
+	return tx.Commit()
+}
+
+// adminRemoveLink ends an active link (ended_by admin), upholds its open
+// objections and tells the owner, the objectors and the other owners.
+func adminRemoveLink(ctx context.Context, tx *sql.Tx, linkID string, nowMs int64) error {
+	var owner, pk string
+	err := tx.QueryRowContext(ctx, `SELECT account_id, pubkey FROM account_node_links WHERE link_id = ? AND status = 'active'`, linkID).Scan(&owner, &pk)
+	if err == sql.ErrNoRows {
+		return errLinkNotActive
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE account_node_links SET status = 'removed', ended_at = ?, ended_by = 'admin' WHERE link_id = ?`,
+		nowMs, linkID); err != nil {
+		return err
+	}
+	if err := addNotice(ctx, tx, notice{account: owner, kind: account.NoticeLinkRemovedByAdmin, pubkey: pk, linkID: linkID}, nowMs); err != nil {
+		return err
+	}
+	if err := decideObjections(ctx, tx, `link_id = ?`, linkID, account.ObjectionUpheld, nowMs); err != nil {
+		return err
+	}
+	return noticeOtherOwners(ctx, tx, pk, owner, notice{kind: account.NoticeCoOwnerLeft, linkID: linkID}, nowMs)
+}
+
+// decideObjections closes the open objections matching where (one column
+// = arg) with decision and tells each objector.
+func decideObjections(ctx context.Context, tx *sql.Tx, where, arg, decision string, nowMs int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT o.objection_id, o.by_account, l.pubkey, o.link_id FROM link_objections o
+		JOIN account_node_links l ON l.link_id = o.link_id WHERE o.status = 'open' AND o.`+where, arg)
+	if err != nil {
+		return err
+	}
+	type decided struct{ id, by, pk, link string }
+	var list []decided
+	for rows.Next() {
+		var d decided
+		if err := rows.Scan(&d.id, &d.by, &d.pk, &d.link); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, d := range list {
+		if _, err := tx.ExecContext(ctx, `UPDATE link_objections SET status = ?, decided_at = ? WHERE objection_id = ?`, decision, nowMs, d.id); err != nil {
+			return err
+		}
+		if err := addNotice(ctx, tx, notice{account: d.by, kind: account.NoticeObjectionDecided, pubkey: d.pk, linkID: d.link, outcome: decision}, nowMs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteAccountLinks removes the links, notices and objections of the
+// accounts selected by sel (a SELECT of account ids), inside tx, after
+// telling the other owners of their active links that a co-owner left.
+func deleteAccountLinks(ctx context.Context, tx *sql.Tx, sel string, nowMs int64, args ...interface{}) error {
+	// One notice per other owner and node; the ids are random like every
+	// other notice's.
+	notify := `INSERT INTO account_notices (notice_id, account_id, kind, pubkey, link_id, created_at)
+		SELECT lower(hex(randomblob(16))), o.account_id, 'co_owner_left', l.pubkey, l.link_id, ?
+		FROM account_node_links l JOIN account_node_links o ON o.pubkey = l.pubkey AND o.status = 'active'
+		WHERE l.status = 'active' AND l.account_id IN (` + sel + `) AND o.account_id NOT IN (` + sel + `)`
+	if _, err := tx.ExecContext(ctx, notify, append(append([]interface{}{nowMs}, args...), args...)...); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM link_objections WHERE by_account IN (` + sel + `)`,
+		`DELETE FROM link_objections WHERE link_id IN (SELECT link_id FROM account_node_links WHERE account_id IN (` + sel + `))`,
+		`DELETE FROM account_notices WHERE account_id IN (` + sel + `)`,
+		`DELETE FROM account_node_links WHERE account_id IN (` + sel + `)`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pruneLinks applies the node-link retention inside tx: notices older than
+// NoticeRetentionDays, and ended links and decided objections older than
+// LinkHistoryRetentionDays. Active links and open objections are kept.
+func pruneLinks(ctx context.Context, tx *sql.Tx, nowMs int64) error {
+	noticeCutoff := nowMs - account.NoticeRetentionDays*dayMs
+	historyCutoff := nowMs - account.LinkHistoryRetentionDays*dayMs
+	for _, q := range []struct {
+		sql    string
+		cutoff int64
+	}{
+		{`DELETE FROM account_notices WHERE created_at < ?`, noticeCutoff},
+		{`DELETE FROM link_objections WHERE status != 'open' AND decided_at < ?`, historyCutoff},
+		{`DELETE FROM link_objections WHERE link_id IN (SELECT link_id FROM account_node_links WHERE status != 'active' AND ended_at < ?)`, historyCutoff},
+		{`DELETE FROM account_node_links WHERE status != 'active' AND ended_at < ?`, historyCutoff},
+	} {
+		if _, err := tx.ExecContext(ctx, q.sql, q.cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reloadLinks reads the pending link codes, bounded by MaxPendingLinks.
+func (r *accountRunner) reloadLinks(ctx context.Context, nowMs int64) (pendingCodes[pendingLink], error) {
+	rows, err := r.store.db.QueryContext(ctx, `SELECT request_id, pubkey, code, expires_at FROM account_proofs
+		WHERE kind = 'link' AND status = 'pending' AND expires_at >= ?
+		ORDER BY created_at LIMIT ?`, nowMs, r.limits.MaxPendingLinks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	next := pendingCodes[pendingLink]{}
+	for rows.Next() {
+		var pl pendingLink
+		var pubkey string
+		if err := rows.Scan(&pl.id, &pubkey, &pl.code, &pl.expiresAt); err != nil {
+			return nil, err
+		}
+		next[pubkey] = append(next[pubkey], pl)
+	}
+	return next, rows.Err()
+}
