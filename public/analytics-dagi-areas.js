@@ -25,7 +25,6 @@
   var PROMPT = 'Pick a kommune, landsdel, region or postnummer with the Danish area filter above to see its numbers.';
   var OFF = 'Danish areas (DAGI) are off on this server.';
   var FAILED = 'Could not load the area overview. Try again in a moment.';
-  var COASTAL = 'Postnumre along the coast include sea in their DAGI area, so their density per 100 km² reads low.';
   var NO_BUSIEST = 'No repeater in this area relayed a resolved packet in the last 24 h.';
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -98,7 +97,7 @@
   }
 
   /** The national notes under the card. */
-  function notices(resp, entry) {
+  function notices(resp) {
     var out = [];
     var t = (resp && resp.totals) || {};
     if (t.unpositioned > 0) {
@@ -107,7 +106,6 @@
     if (t.outsideDenmark > 0) {
       out.push(plural(t.outsideDenmark, 'node is', 'nodes are') + ' outside Denmark (abroad or at sea) and in no area.');
     }
-    if (entry && entry.layer === 'postnummer') out.push(COASTAL);
     if (resp && resp.partialWindow) {
       out.push('The server holds ' + fmtDec(resp.coveredHours, 1) + ' h of traffic, not 24 h: the packet numbers and per-hour rates cover those hours.');
     }
@@ -181,8 +179,13 @@
       return box;
     }
     var ol = make(doc, 'ol', 'analytics-dagi-busiest-list');
-    list.forEach(function (r) {
+    list.forEach(function (r, i) {
       var li = make(doc, 'li');
+      // The rank is drawn here: a flex li draws no list marker. The ol
+      // already tells a screen reader the position.
+      var rank = make(doc, 'span', 'analytics-dagi-busiest-rank', (i + 1) + '.');
+      rank.setAttribute('aria-hidden', 'true');
+      li.appendChild(rank);
       var a = make(doc, 'a', 'analytics-dagi-busiest-name', r.name || String(r.publicKey || '').slice(0, 8));
       a.href = '#/nodes/' + encodeURIComponent(String(r.publicKey || ''));
       li.appendChild(a);
@@ -263,7 +266,7 @@
             if (_abort === ctrl) _abort = null;
             var frag = make(doc, 'div', 'analytics-dagi-result');
             frag.appendChild(buildOverview(doc, entry, resp));
-            var lines = notices(resp, entry);
+            var lines = notices(resp);
             if (lines.length) frag.appendChild(buildNotices(doc, lines));
             show(frag);
             credit();

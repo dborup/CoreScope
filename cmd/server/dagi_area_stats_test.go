@@ -38,7 +38,7 @@ const (
 	n1002AarDead  = 6  // repeater, 0751, silent (100 h); its observer report credits it active
 	n1002KbhK     = 7  // repeater, 0101, postnummer group 1050
 	n1002FrbC     = 8  // sensor, 0147, postnummer group 1800
-	n1002Sea      = 9  // positioned at sea: postnummer 6960 only, outside Denmark
+	n1002Sea      = 9  // positioned at sea: no kommune and no postnummer (#1032 clips postnumre to land), outside Denmark
 	n1002HvSande  = 10 // repeater, 0760 / 6960
 	n1002NoGPS    = 11 // unpositioned
 	n1002Abroad   = 12 // Flensburg
@@ -48,6 +48,8 @@ const (
 	n1002ObsName  = 16 // visible node whose observer name is hidden, 0147: its observations attribute nothing
 	n1002Chr      = 17 // Christiansø, 0411
 	n1002BlackNo  = 18 // blacklisted, no position: not in the unpositioned count
+	n1002BlackDE  = 19 // blacklisted, Flensburg: not in the outside-Denmark count
+	n1002PrefSea  = 20 // hidden name prefix, at sea: not in the outside-Denmark count
 )
 
 var seed1002 = []node1002{
@@ -69,11 +71,13 @@ var seed1002 = []node1002{
 	{n1002ObsName, "Frb observer", "repeater", 55.6790, 12.5400, time.Minute, 400 * 24 * time.Hour},
 	{n1002Chr, "Christiansø", "repeater", 55.3205, 15.1870, time.Minute, 400 * 24 * time.Hour},
 	{n1002BlackNo, "Black no GPS", "repeater", nil, nil, time.Minute, 400 * 24 * time.Hour},
+	{n1002BlackDE, "Black Flensburg", "repeater", 54.7840, 9.4340, time.Minute, 400 * 24 * time.Hour},
+	{n1002PrefSea, "zzHidden sea", "repeater", 56.0010, 7.0010, time.Minute, 400 * 24 * time.Hour},
 }
 
 func cfg1002() *Config {
 	return &Config{
-		NodeBlacklist:      []string{pk1002(n1002Black), pk1002(n1002BlackNo)},
+		NodeBlacklist:      []string{pk1002(n1002Black), pk1002(n1002BlackNo), pk1002(n1002BlackDE)},
 		HiddenNamePrefixes: []string{"zzHidden"},
 		ObserverBlacklist:  []string{pk1002(n1002ObsBlack)},
 	}
@@ -186,7 +190,7 @@ func TestDagiAreaSeedPlaces(t *testing.T) {
 	idx := dagiTestIndex(t)
 	want := map[int][2]string{ // node → kommune, postnummer ("" none)
 		n1002AarC: {"0751", "8000"}, n1002AarN: {"0751", "8200"}, n1002KbhK: {"0101", ""}, n1002FrbC: {"0147", ""},
-		n1002Sea: {"", "6960"}, n1002HvSande: {"0760", "6960"}, n1002Abroad: {"", ""}, n1002Chr: {"0411", ""},
+		n1002Sea: {"", ""}, n1002HvSande: {"0760", "6960"}, n1002Abroad: {"", ""}, n1002Chr: {"0411", ""},
 		n1002ObsName: {"0147", ""},
 	}
 	for _, n := range seed1002 {
@@ -204,6 +208,14 @@ func TestDagiAreaSeedPlaces(t *testing.T) {
 		}
 		if got != w {
 			t.Errorf("%s: kommune/postnummer %v, want %v", n.name, got, w)
+		}
+	}
+	// The positions at sea and abroad are in no area of any layer.
+	for _, n := range []int{n1002Sea, n1002PrefSea, n1002Abroad, n1002BlackDE} {
+		sn := seed1002[n-1]
+		p := idx.place(idx.locate(sn.lat.(float64), sn.lon.(float64)))
+		if p.Kommune != nil || p.Postnummer != nil {
+			t.Errorf("%s: kommune %v postnummer %v, want none", sn.name, p.Kommune, p.Postnummer)
 		}
 	}
 }
@@ -248,7 +260,7 @@ func TestDagiAreaNodeCounts(t *testing.T) {
 }
 
 // A street-postcode member selects its group and counts there; the sea node
-// has no postnummer count; Christiansø counts in its region and landsdel and
+// is in no postnummer (#1032); Christiansø counts in its region and landsdel and
 // has no density.
 func TestDagiAreaSemantics(t *testing.T) {
 	w := newWorld1002(t, cfg1002())
@@ -257,7 +269,7 @@ func TestDagiAreaSemantics(t *testing.T) {
 		t.Errorf("1050 group via 1051: %+v", g.Row)
 	}
 	if got := w.overview("postnr=6960").Row.Nodes; got != 1 {
-		t.Errorf("6960 nodes %d, want 1: the node at sea is in no kommune", got)
+		t.Errorf("6960 nodes %d, want 1 (Hvide Sande): the node at sea is in no postnummer", got)
 	}
 	chr := w.overview("kommune=0411").Row
 	if !chr.OutsideKommune || chr.Nodes != 1 || chr.RepeatersPer100Km2 != nil {
@@ -267,9 +279,12 @@ func TestDagiAreaSemantics(t *testing.T) {
 		t.Errorf("Hovedstaden nodes %d, want 4", got)
 	}
 	tot := g.Totals
-	// Visible: every seed node but Black, zzHidden and Black no GPS.
-	if tot.Nodes != len(seed1002)-3 || tot.Unpositioned != 1 || tot.OutsideDenmark != 2 {
-		t.Errorf("totals %+v, want nodes %d, unpositioned 1, outside 2", tot, len(seed1002)-3)
+	// Visible: every seed node but Black, zzHidden, Black no GPS, Black
+	// Flensburg and zzHidden sea. Outside Denmark: the visible sea node and
+	// Flensburg only; the blacklisted node in Flensburg and the hidden-prefix
+	// one at sea are left out (rules 1 and 5).
+	if tot.Nodes != len(seed1002)-5 || tot.Unpositioned != 1 || tot.OutsideDenmark != 2 {
+		t.Errorf("totals %+v, want nodes %d, unpositioned 1, outside 2", tot, len(seed1002)-5)
 	}
 }
 
@@ -372,6 +387,27 @@ func TestDagiAreaBusiestTopFive(t *testing.T) {
 	}
 	if b := w2.overview("kommune=0751").BusiestRepeaters; len(b) != 5 || b[0].Name != "zzHidden Aarhus" || b[4].Name != "Aarhus stale" {
 		t.Errorf("top five %+v", b)
+	}
+}
+
+// Equal relay counts rank by name, then by key (dagiRepeaterLess).
+func TestDagiAreaBusiestTieBreak(t *testing.T) {
+	w := newWorld1002(t, cfg1002())
+	for _, n := range []int{n1002AarStale, n1002AarN, n1002AarC} {
+		w.addTx(time.Minute, 1, nil, n)
+		w.addTx(2*time.Minute, 1, nil, n)
+	}
+	names := []string{}
+	for _, r := range w.overview("kommune=0751").BusiestRepeaters {
+		names = append(names, r.Name)
+	}
+	if got := strings.Join(names, ","); got != "Aarhus C,Aarhus N,Aarhus stale" {
+		t.Errorf("tie by name: %s", got)
+	}
+	a := DagiAreaRepeater{Name: "Same", PublicKey: "aa", Relayed: 2}
+	b := DagiAreaRepeater{Name: "Same", PublicKey: "bb", Relayed: 2}
+	if !dagiRepeaterLess(a, b) || dagiRepeaterLess(b, a) {
+		t.Error("tie by name and count: the lower key ranks first")
 	}
 }
 

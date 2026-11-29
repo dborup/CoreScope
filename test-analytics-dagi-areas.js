@@ -125,6 +125,10 @@ test('the card: title, meta, every number, quiet = degraded + silent', async () 
   const a = w.find('analytics-dagi-busiest-name')[0];
   assert.strictEqual(a.textContent, 'AAR-Rptr-01');
   assert.strictEqual(a.href, '#/nodes/' + 'ab'.repeat(32));
+  const rank = w.find('analytics-dagi-busiest-rank');
+  assert.strictEqual(rank.length, 1);
+  assert.strictEqual(rank[0].textContent, '1.', 'a visible rank: the flex li draws no list marker');
+  assert.strictEqual(rank[0].getAttribute('aria-hidden'), 'true');
 });
 
 test('nulls read as a dash: no density (Christiansø), no hops', async () => {
@@ -161,16 +165,14 @@ test('no busiest repeaters: says so', async () => {
   assert.ok(w.text().includes('No repeater in this area relayed'));
 });
 
-test('notices: unpositioned and outside counts, coastal note on postnumre only, partial window', () => {
+test('notices: unpositioned and outside counts, no coastal note (postnumre are land-only since #1032), partial window', () => {
   const raw = world().mod._test.notices;
-  const n = (a, b) => JSON.parse(JSON.stringify(raw(a, b))); // vm-realm arrays as plain data
-  const k = { layer: 'kommune' }, p = { layer: 'postnummer' };
-  assert.deepStrictEqual(n({ totals: { unpositioned: 1, outsideDenmark: 1 } }, k), [
+  const n = (a) => JSON.parse(JSON.stringify(raw(a))); // vm-realm arrays as plain data
+  assert.deepStrictEqual(n({ totals: { unpositioned: 1, outsideDenmark: 1 } }), [
     '1 node has no position, so no area includes it.', '1 node is outside Denmark (abroad or at sea) and in no area.']);
-  assert.deepStrictEqual(n({ totals: { unpositioned: 1200, outsideDenmark: 0 } }, k), ['1,200 nodes have no position, so no area includes them.']);
-  assert.strictEqual(n({ totals: {} }, k).length, 0);
-  assert.ok(/include sea/.test(n({ totals: {} }, p)[0]));
-  assert.ok(/holds 6.0 h of traffic/.test(n({ totals: {}, partialWindow: true, coveredHours: 6 }, k)[0]));
+  assert.deepStrictEqual(n({ totals: { unpositioned: 1200, outsideDenmark: 0 } }), ['1,200 nodes have no position, so no area includes them.']);
+  assert.strictEqual(n({ totals: {} }).length, 0, 'no note at all (no coastal note: postnummer areas are land since #1032)');
+  assert.ok(/holds 6.0 h of traffic/.test(n({ totals: {}, partialWindow: true, coveredHours: 6 })[0]));
 });
 
 test('per hour divides by the covered hours (a partial window)', async () => {

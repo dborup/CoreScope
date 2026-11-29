@@ -147,7 +147,7 @@ type DagiAreaRow struct {
 	Name           string `json:"name"`
 	OutsideKommune bool   `json:"outsideKommune,omitempty"`
 	Group          bool   `json:"group,omitempty"`
-	// AreaKm2 is DAGI's areaM2 as is: a coastal postnummer includes sea.
+	// AreaKm2 is the asset's areaM2: land only, postnumre too (#1032).
 	AreaKm2    float64 `json:"areaKm2"`
 	Nodes      int     `json:"nodes"`
 	Repeaters  int     `json:"repeaters"`

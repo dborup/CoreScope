@@ -135,7 +135,7 @@ What the numbers mean:
 - **Packets heard**: packets heard in the last 24 hours by at least one observer in the area. A packet heard by three observers in the area counts once.
 - **Packets relayed**: packets in the last 24 hours with at least one relay hop, resolved to a full key, on a node in the area.
 - **Avg hops, heard** and **Avg hops, relayed**: the mean path length of those two sets of packets. The relayed number uses the relay-based rule the Topology tab uses, so the two can differ.
-- **Repeaters / 100 km²**: repeaters divided by DAGI's area. Postnumre along the coast include sea in that area, so their density reads low. Christiansø (0.35 km²) has no density.
+- **Repeaters / 100 km²**: repeaters divided by the area's land area. Postnumre are clipped to the coast like the kommuner, so their area is land only. Christiansø (0.35 km²) has no density.
 - **Busiest repeaters**: the five repeaters in the area that relayed the most packets in the last 24 hours.
 
 The numbers cover the whole network and the last 24 hours: the Region and time-window filters do not apply to this tab, and it says so. If the server holds less than 24 hours of traffic, the tab says how many hours the packet numbers cover. Nodes without a position, and nodes outside Denmark, are in no area; the tab counts them below the card.

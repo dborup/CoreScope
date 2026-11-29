@@ -18,7 +18,8 @@
  *     Nodes card equals /api/nodes?kommune=0751; no sideways scroll.
  *  2. Phone deep link #/analytics?tab=dagi-areas&kommune=0751 with an
  *     answered overview: every stat card, the two sparklines, the busiest
- *     list (a real tap opens the node page), the notices and the credit,
+ *     list (ranks drawn, 44 px rows, a real tap opens the node page), the
+ *     notices and the credit, which scrolls clear of the bottom nav,
  *     with no sideways scroll and the cards two per row.
  *  3. Unknown code: #/analytics?tab=dagi-areas&kommune=9999 sends nothing
  *     with 9999, drops it from the URL and shows the prompt.
@@ -145,7 +146,8 @@ function answer() {
     const { ctx, page, areaReqs } = await cold({ width: 375, height: 560 }, true, 'light');
     const fixtureNode = (await (await page.request.get(BASE + '/api/nodes?limit=1&role=repeater')).json()).nodes[0];
     const body = answer();
-    body.busiestRepeaters = [{ publicKey: fixtureNode.public_key, name: fixtureNode.name || 'repeater', relayed: 1204 }];
+    body.busiestRepeaters = [{ publicKey: fixtureNode.public_key, name: fixtureNode.name || 'repeater', relayed: 1204 },
+      { publicKey: 'cd'.repeat(32), name: 'Second repeater', relayed: 980 }];
     await ctx.route(/\/api\/analytics\/dagi-area\?/, (route) => route.fulfill({ json: body }));
     await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0751', { waitUntil: 'domcontentloaded' });
     await cardShown(page);
@@ -166,7 +168,30 @@ function answer() {
     await shot(page, 'phone-light-3-card');
     await page.evaluate(() => document.querySelector('.analytics-dagi-busiest').scrollIntoView({ block: 'center' }));
     await shot(page, 'phone-light-4-busiest');
-    await tapWhenSettled(page, '.analytics-dagi-busiest-name', { minHeight: 24 });
+    // Ranks are drawn (a flex li draws no marker) and each name is a 44 px row.
+    const rows = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-busiest-list li')).map((li) => {
+      const r = li.querySelector('.analytics-dagi-busiest-rank'), a = li.querySelector('.analytics-dagi-busiest-name');
+      const rb = r && r.getBoundingClientRect();
+      return { rank: r ? r.textContent : '', rankShown: !!rb && rb.width > 0 && rb.height > 0, nameH: a.getBoundingClientRect().height };
+    }));
+    assert(rows.map((r) => r.rank).join() === '1.,2.' && rows.every((r) => r.rankShown), 'ranks: ' + JSON.stringify(rows));
+    assert(rows.every((r) => r.nameH >= 44), 'busiest tap rows under 44 px: ' + JSON.stringify(rows));
+    // Scrolled to the end, the DAGI credit (the CC BY attribution) and its
+    // links sit above the fixed bottom nav, not under it.
+    await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+    await page.waitForTimeout(100);
+    const clear = await page.evaluate(() => {
+      const c = document.querySelector('.analytics-dagi-areas .dagi-credit').getBoundingClientRect();
+      const nav = document.querySelector('.bottom-nav').getBoundingClientRect();
+      const link = document.querySelector('.analytics-dagi-areas .dagi-credit-link');
+      const lb = link.getBoundingClientRect();
+      const hit = document.elementFromPoint(lb.left + lb.width / 2, lb.top + lb.height / 2);
+      return { creditBottom: c.bottom, navTop: nav.top, linkHit: link === hit || link.contains(hit) };
+    });
+    assert(clear.creditBottom <= clear.navTop && clear.linkHit, 'DAGI credit under the bottom nav: ' + JSON.stringify(clear));
+    await shot(page, 'phone-light-5-credit');
+    await page.evaluate(() => document.querySelector('.analytics-dagi-busiest').scrollIntoView({ block: 'center' }));
+    await tapWhenSettled(page, '.analytics-dagi-busiest-name', { minHeight: 44 });
     await page.waitForFunction((pk) => location.hash.indexOf('#/nodes/' + pk) === 0, fixtureNode.public_key);
     await ctx.close();
   });
