@@ -1,0 +1,13 @@
+{
+  "staticPath": "/firmware",
+  "role": {"repeater": {"title": "Repeater"}},
+  "maker": {"heltec": {"name": "Heltec"}, "rak": {"name": "RAK Wireless"}},
+  "device": [
+    {"maker": "heltec", "name": "Heltec v3", "type": "esp32", "icon": "/img/lora.svg",
+     "firmware": [{"role": "companionBle"}, {"role": "repeater"}, {"role": "repeater"}]},
+    {"maker": "rak", "name": "RAK WisBlock / WisMesh (RAK 4631)", "type": "nrf52", "erase": true,
+     "firmware": [{"role": "roomServer"}]},
+    {"maker": "acme", "name": "Acme Pager S3", "type": "esp32",
+     "firmware": [{"role": "gui"}]}
+  ]
+}

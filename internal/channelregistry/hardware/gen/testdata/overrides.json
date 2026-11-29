@@ -1,0 +1,8 @@
+{
+  "makers": {"acme": "Acme"},
+  "devices": {
+    "Heltec v3": {"key": "heltec-v3", "variant": "heltec_v3", "mcu": "esp32-s3", "radio": "SX1262", "aliases": ["Heltec V3"]},
+    "RAK WisBlock / WisMesh (RAK 4631)": {"key": "rak-4631", "variant": "rak4631", "mcu": "nrf52840", "radio": "SX1262"},
+    "Acme Pager S3": {"key": "acme-pager-s3"}
+  }
+}

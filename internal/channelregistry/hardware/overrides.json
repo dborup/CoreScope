@@ -1,0 +1,419 @@
+{
+  "makers": {
+    "gat-iot": "GAT-IoT",
+    "Ikoka": "Ikoka",
+    "keepteen": "Keepteen",
+    "uniteng": "UnitEng",
+    "muziworks": "Muzi Works"
+  },
+  "devices": {
+    "Heltec v2": {
+      "key": "heltec-v2",
+      "variant": "heltec_v2",
+      "mcu": "esp32",
+      "radio": "SX1276"
+    },
+    "Heltec v3": {
+      "key": "heltec-v3",
+      "variant": "heltec_v3",
+      "mcu": "esp32-s3",
+      "radio": "SX1262",
+      "aliases": [
+        "Heltec V3"
+      ]
+    },
+    "Heltec WSL3": {
+      "key": "heltec-wsl3",
+      "variant": "heltec_v3",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec v4": {
+      "key": "heltec-v4",
+      "variant": "heltec_v4",
+      "mcu": "esp32-s3",
+      "radio": "SX1262",
+      "aliases": [
+        "Heltec V4 OLED",
+        "Heltec V4.3 OLED"
+      ]
+    },
+    "Heltec v4 + Expansion Kit (Touch)": {
+      "key": "heltec-v4-expkit",
+      "variant": "heltec_v4",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec v4 R8": {
+      "key": "heltec-v4-r8",
+      "variant": "heltec_v4_r8",
+      "mcu": "esp32-s3",
+      "radio": "SX1262",
+      "aliases": [
+        "Heltec V4 R8 OLED"
+      ]
+    },
+    "Heltec v4 R8 + Expansion Kit (Touch)": {
+      "key": "heltec-v4-r8-expkit",
+      "variant": "heltec_v4_r8",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec Vision Master E213": {
+      "key": "heltec-vm-e213",
+      "variant": "heltec_e213",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec Vision Master E290": {
+      "key": "heltec-vm-e290",
+      "variant": "heltec_e290",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec Wireless Tracker": {
+      "key": "heltec-wireless-tracker",
+      "variant": "heltec_tracker",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Heltec Wireless Tracker v2": {
+      "key": "heltec-wireless-tracker-v2",
+      "variant": "heltec_tracker_v2",
+      "mcu": "esp32-s3",
+      "radio": "SX1262",
+      "aliases": [
+        "Heltec Tracker V2"
+      ]
+    },
+    "Heltec Heltec Wireless Paper": {
+      "key": "heltec-wireless-paper",
+      "name": "Heltec Wireless Paper",
+      "variant": "heltec_wireless_paper",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Deck": {
+      "key": "lilygo-t-deck",
+      "variant": "lilygo_tdeck",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "LilyGo T3 S3 (SX126x)": {
+      "key": "lilygo-t3-s3-sx126x",
+      "variant": "lilygo_t3s3"
+    },
+    "LilyGo T3 S3 (SX127x)": {
+      "key": "lilygo-t3-s3-sx127x",
+      "variant": "lilygo_t3s3_sx1276"
+    },
+    "LilyGo T-Beam (SX1262)": {
+      "key": "lilygo-t-beam-sx1262",
+      "variant": "lilygo_tbeam_SX1262",
+      "mcu": "esp32",
+      "aliases": [
+        "LilyGo T-Beam"
+      ]
+    },
+    "LilyGo T-Beam 1.2 (SX1276)": {
+      "key": "lilygo-t-beam-sx1276",
+      "variant": "lilygo_tbeam_SX1276",
+      "mcu": "esp32"
+    },
+    "LilyGo T-Beam 1W": {
+      "key": "lilygo-t-beam-1w",
+      "variant": "lilygo_tbeam_1w",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Beam Supreme (SX1262)": {
+      "key": "lilygo-t-beam-supreme",
+      "variant": "lilygo_tbeam_supreme_SX1262",
+      "mcu": "esp32-s3"
+    },
+    "LilyGo LoRa32 V2.1_1.6": {
+      "key": "lilygo-lora32-v2-1",
+      "variant": "lilygo_tlora_v2_1",
+      "mcu": "esp32",
+      "radio": "SX1276",
+      "aliases": [
+        "LILYGO T-LoRa V2.1-1.6"
+      ]
+    },
+    "RAK WisBlock 3112": {
+      "key": "rak-3112",
+      "variant": "rak3112",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Seeed Studio Xiao C3": {
+      "key": "seeed-xiao-c3",
+      "variant": "xiao_c3",
+      "radio": "SX1262"
+    },
+    "Seeed Studio Xiao S3 WIO": {
+      "key": "seeed-xiao-s3-wio",
+      "variant": "xiao_s3_wio",
+      "radio": "SX1262",
+      "aliases": [
+        "Xiao S3 WIO"
+      ]
+    },
+    "Elecrow ThinkNode M2": {
+      "key": "elecrow-thinknode-m2",
+      "variant": "thinknode_m2",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Elecrow ThinkNode M5": {
+      "key": "elecrow-thinknode-m5",
+      "variant": "thinknode_m5",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "Elecrow ThinkNode M7": {
+      "key": "elecrow-thinknode-m7",
+      "variant": "thinknode_m7",
+      "mcu": "esp32-s3",
+      "radio": "LR1110"
+    },
+    "UnitEng Station G2": {
+      "key": "uniteng-station-g2",
+      "variant": "station_g2",
+      "mcu": "esp32-s3",
+      "radio": "SX1262",
+      "aliases": [
+        "Station G2"
+      ]
+    },
+    "UnitEng/BQ Voyage Station G3": {
+      "key": "uniteng-station-g3",
+      "variant": "station_g3_esp32",
+      "mcu": "esp32-s3",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Deck Max": {
+      "key": "lilygo-t-deck-max"
+    },
+    "LilyGo T-Deck Pro": {
+      "key": "lilygo-t-deck-pro"
+    },
+    "LilyGo T-Deck Pro v1.1": {
+      "key": "lilygo-t-deck-pro-v1-1"
+    },
+    "LilyGo T5 E-Paper S3 Pro (H752-XX)": {
+      "key": "lilygo-t5-epaper-s3-pro"
+    },
+    "LilyGo T-Lora Pager": {
+      "key": "lilygo-t-lora-pager"
+    },
+    "LilyGo T-Display Pro": {
+      "key": "lilygo-t-display-pro"
+    },
+    "LilyGo T-Watch S3 Plus": {
+      "key": "lilygo-t-watch-s3-plus"
+    },
+    "LilyGo T-Watch Ultra": {
+      "key": "lilygo-t-watch-ultra"
+    },
+    "Seeed Studio Wio Tracker L2 Pro": {
+      "key": "seeed-wio-tracker-l2-pro"
+    },
+    "Elecrow ThinkNode M9": {
+      "key": "elecrow-thinknode-m9",
+      "variant": "thinknode_m9",
+      "mcu": "esp32-s3",
+      "radio": "LR1110"
+    },
+    "Heltec Mesh Node T096": {
+      "key": "heltec-t096",
+      "variant": "heltec_t096",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Heltec Mesh Node T1": {
+      "key": "heltec-t1",
+      "variant": "heltec_t1",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Heltec T114": {
+      "key": "heltec-t114",
+      "variant": "heltec_t114",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Heltec MeshPocket": {
+      "key": "heltec-meshpocket",
+      "variant": "mesh_pocket",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Heltec MeshSolar / MeshTower": {
+      "key": "heltec-mesh-solar",
+      "variant": "heltec_mesh_solar",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Heltec MeshTower V2": {
+      "key": "heltec-meshtower-v2",
+      "variant": "heltec_tower_v2",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Echo": {
+      "key": "lilygo-t-echo",
+      "variant": "lilygo_techo",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Echo Lite": {
+      "key": "lilygo-t-echo-lite",
+      "variant": "lilygo_techo_lite",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "LilyGo T-Echo Card": {
+      "key": "lilygo-t-echo-card",
+      "variant": "lilygo_techo_card",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "GAT-IoT GAT562 Tracker": {
+      "key": "gat562-tracker",
+      "variant": "gat562_mesh_tracker_pro",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "GAT-IoT GAT562 30s": {
+      "key": "gat562-30s",
+      "variant": "gat562_30s_mesh_kit",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Ikoka Stick": {
+      "key": "ikoka-stick",
+      "variant": "ikoka_stick_nrf",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Ikoka Nano": {
+      "key": "ikoka-nano",
+      "variant": "ikoka_nano_nrf",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Keepteen LT1": {
+      "key": "keepteen-lt1",
+      "variant": "keepteen_lt1",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "RAK WisBlock / WisMesh (RAK 4631)": {
+      "key": "rak-4631",
+      "variant": "rak4631",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "RAK WisMesh 1W Booster (3401 + 13302)": {
+      "key": "rak-3401-1w",
+      "variant": "rak3401",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "RAK WisMesh Tag": {
+      "key": "rak-wismesh-tag",
+      "variant": "rak_wismesh_tag",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Seeed Studio Wio Tracker L1 Pro": {
+      "key": "seeed-wio-tracker-l1-pro",
+      "variant": "wio-tracker-l1",
+      "mcu": "nrf52840",
+      "radio": "SX1262",
+      "aliases": [
+        "Seeed Wio Tracker L1"
+      ]
+    },
+    "Seeed Studio Wio Tracker L1 EINK": {
+      "key": "seeed-wio-tracker-l1-eink",
+      "variant": "wio-tracker-l1-eink",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Seeed Studio SenseCAP Solar Node P1": {
+      "key": "seeed-sensecap-solar-p1",
+      "variant": "sensecap_solar",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Seeed Studio SenseCAP T1000-E": {
+      "key": "seeed-sensecap-t1000e",
+      "variant": "t1000-e",
+      "mcu": "nrf52840",
+      "radio": "LR1110"
+    },
+    "Seeed Studio SenseCAP MeshTracker X1": {
+      "key": "seeed-sensecap-meshtracker-x1",
+      "variant": "meshtracker_x1",
+      "mcu": "nrf52840",
+      "radio": "LR2021"
+    },
+    "Seeed Studio Xiao nRF52 WIO": {
+      "key": "seeed-xiao-nrf52-wio",
+      "variant": "xiao_nrf52",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Elecrow ThinkNode M1": {
+      "key": "elecrow-thinknode-m1",
+      "variant": "thinknode_m1",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Elecrow ThinkNode M3": {
+      "key": "elecrow-thinknode-m3",
+      "variant": "thinknode_m3",
+      "mcu": "nrf52840",
+      "radio": "LR1110"
+    },
+    "Elecrow ThinkNode M4": {
+      "key": "elecrow-thinknode-m4",
+      "variant": "thinknode_m4",
+      "mcu": "nrf52840",
+      "radio": "LR1110"
+    },
+    "Elecrow ThinkNode M6": {
+      "key": "elecrow-thinknode-m6",
+      "variant": "thinknode_m6",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "UnitEng Nano G2 Ultra": {
+      "key": "uniteng-nano-g2-ultra",
+      "variant": "nano_g2_ultra",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "Muzi Works R1 Neo": {
+      "key": "muzi-r1-neo",
+      "variant": "muziworks_r1_neo",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "ProMicro nrf52 (faketec)": {
+      "key": "promicro-nrf52",
+      "variant": "promicro",
+      "mcu": "nrf52840",
+      "radio": "SX1262"
+    },
+    "RPI Pico W (rp2040) + WaveShare SX1262": {
+      "key": "rpi-pico-w-rp2040",
+      "variant": "rpi_picow"
+    },
+    "RPI Pico W (rp2350) + WaveShare SX1262": {
+      "key": "rpi-pico-w-rp2350"
+    }
+  }
+}

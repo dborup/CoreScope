@@ -221,9 +221,15 @@ func dagiHashes(idx ...int) []string {
 	return out
 }
 
+// dagiAllHashes is every packet /api/packets serves without a filter: all
+// of the seed's but the adverts of its blacklisted and hidden-name nodes,
+// which are not served at all (#1023).
 func dagiAllHashes() []string {
 	out := []string{}
 	for i := 0; i <= len(dagiSeedNodes); i++ {
+		if i < len(dagiSeedNodes) && nodeListHidden(dagiSeedConfig(), dagiSeedNodes[i].pk, dagiSeedNodes[i].name) {
+			continue
+		}
 		out = append(out, dagiHash(i))
 	}
 	sort.Strings(out)
@@ -566,9 +572,18 @@ func TestDagiConfigEndpointShape(t *testing.T) {
 	if !got.Enabled || got.Credit != idx.credit || got.Credit == "" {
 		t.Errorf("enabled %v credit %q", got.Enabled, got.Credit)
 	}
-	if got.Source.License != "CC BY 4.0" || got.Source.TermsURL != "https://dataforsyningen.dk/Vilkaar" ||
+	if got.Source.License != "CC BY 4.0" || got.Source.TermsURL != "https://dataforsyningen.dk/terms" ||
+		got.Source.LicenseURL != "https://creativecommons.org/licenses/by/4.0/" ||
 		got.Source.Generation != 271 || got.Source.Downloaded != "2026-11-26" || got.Source.Owner != "Klimadatastyrelsen" {
 		t.Errorf("source %+v", got.Source)
+	}
+	// #1031: no dataset page exists on dataforsyningen.dk, so none is offered.
+	var rawSrc map[string]json.RawMessage
+	if err := json.Unmarshal(raw["source"], &rawSrc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rawSrc["datasetUrl"]; ok {
+		t.Errorf("source still has datasetUrl: %s", raw["source"])
 	}
 	if len(got.Layers) != 4 {
 		t.Fatalf("%d layers", len(got.Layers))

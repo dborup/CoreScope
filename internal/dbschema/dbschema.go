@@ -147,6 +147,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimParts(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims parts: %w", err)
 	}
+	if err := ensureAntennaClaimHardware(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_antenna_claims hardware: %w", err)
+	}
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
 	}
@@ -216,8 +219,8 @@ func (e *NotReadyError) Transient() bool {
 	}
 	for _, m := range e.Missing {
 		switch {
-		case m == AntennaClaimPartsItem:
-			// The ingestor runs it at start-up, in one transaction.
+		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem:
+			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
 			// Added by the same Apply, right before the table.
@@ -427,6 +430,17 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 			mustCol("node_antenna_claims", c.name)
 		}
 		mustTable("node_claim_admin_contacts")
+		// #1017: the hardware columns, once the ingestor has added them.
+		hw, err := migrationRecorded(tx, AntennaClaimHardwareMigration)
+		if err != nil {
+			probeFailed(AntennaClaimHardwareItem, err)
+		} else if !hw {
+			missing = append(missing, AntennaClaimHardwareItem)
+		} else {
+			for _, c := range antennaClaimHardwareColumns {
+				mustCol("node_antenna_claims", c.name)
+			}
+		}
 		var partless bool
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM node_antenna_claims WHERE height_op IS NULL AND details_op IS NULL)`).Scan(&partless); err != nil {
 			probeFailed("node_antenna_claims parts", err)
@@ -1463,7 +1477,10 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureNodeAntennaClaimsTable(rw); err != nil {
 		return err
 	}
-	return ensureAntennaClaimParts(rw, func(string, ...interface{}) {})
+	if err := ensureAntennaClaimParts(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	return ensureAntennaClaimHardware(rw, func(string, ...interface{}) {})
 }
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
@@ -1634,5 +1651,63 @@ func ensureAntennaClaimParts(rw *sql.DB, logf Logger) error {
 		return err
 	}
 	logf("[dbschema] node_antenna_claims: added %d #898 column(s), backfilled %d claim(s)", added, backfilled)
+	return nil
+}
+
+// AntennaClaimHardwareMigration records the #1017 M1 hardware columns.
+const AntennaClaimHardwareMigration = "antenna_claim_hardware_v1"
+
+// AntennaClaimHardwareItem is AssertReady's item for a claims table the
+// ingestor has not given the hardware columns yet: transient.
+const AntennaClaimHardwareItem = "migration:" + AntennaClaimHardwareMigration
+
+// antennaClaimHardwareColumns are the #1017 M1 columns, in the order they are
+// added (hardware_model's CHECK names hardware). hardware is a catalogue key
+// and is checked for its shape only: membership is antennaclaim.Validate's
+// job, so a catalogue update never needs a table rebuild. hardware_model is
+// the free-text model name, only under 'other'. Both exist only on a details
+// set; an older row reads NULL in both.
+var antennaClaimHardwareColumns = []struct{ name, ddl string }{
+	{"hardware", `hardware TEXT NULL CHECK(hardware IS NULL OR (details_op IS 'set' AND length(hardware) BETWEEN 1 AND 40 AND hardware NOT GLOB '*[^a-z0-9-]*'))`},
+	{"hardware_model", `hardware_model TEXT NULL CHECK(hardware_model IS NULL OR (details_op IS 'set' AND hardware IS 'other' AND length(hardware_model) BETWEEN 1 AND 32))`},
+}
+
+// ensureAntennaClaimHardware adds the #1017 columns in one transaction and
+// records AntennaClaimHardwareMigration. Each column is guarded by
+// tableHasColumn, so it is idempotent and also repairs a table that was
+// rebuilt under a recorded migration.
+func ensureAntennaClaimHardware(rw *sql.DB, logf Logger) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	added := 0
+	for _, c := range antennaClaimHardwareColumns {
+		has, err := tableHasColumn(tx, "node_antenna_claims", c.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		// PREFLIGHT: async=false reason="ADD COLUMN on node_antenna_claims only; a CHECKed ADD COLUMN reads that table once, which the claim caps keep to a few thousand rows; never transmissions"
+		if _, err := tx.Exec(`ALTER TABLE node_antenna_claims ADD COLUMN ` + c.ddl); err != nil {
+			return fmt.Errorf("add %s: %w", c.name, err)
+		}
+		added++
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`, AntennaClaimHardwareMigration); err != nil {
+		return fmt.Errorf("record %s: %w", AntennaClaimHardwareMigration, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if added > 0 {
+		logf("[dbschema] node_antenna_claims: added %d #1017 hardware column(s)", added)
+	}
 	return nil
 }

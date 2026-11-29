@@ -321,6 +321,12 @@ func (s *PacketStore) LoadChunked(chunkSize int) error {
 	s.loadComplete.Store(false)
 	s.loadProgressRows.Store(0)
 
+	// #1023: the hidden keys before the first chunk is served, and the
+	// full set once the load is done (deferred: runs after the final
+	// unlock). Between the two, chunk transmissions are checked one by one.
+	s.rebuildHiddenIdentities()
+	defer s.rebuildHiddenIdentities()
+
 	// On any return — error OR success — unblock listeners that gate on
 	// the readiness signal so an empty/failed DB does not deadlock the
 	// caller. Note: loadComplete is set on the success path only (see
@@ -643,6 +649,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			s.mergeRouteMaskOrQueue(tx, routeMask)
 			s.packets = append(s.packets, tx)
 			s.byTxID[txID] = tx
+			s.hiddenCoverGen++ // #1023
 			if txID > s.maxTxID {
 				s.maxTxID = txID
 			}

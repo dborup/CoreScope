@@ -148,7 +148,7 @@ The control sits on every Analytics tab. The tabs whose numbers come from the an
 
 ### Credit
 
-The boundaries and names are DAGI data: "Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet". The picker's footer shows this credit with links to the [licence](https://creativecommons.org/licenses/by/4.0/) and the [terms](https://dataforsyningen.dk/Vilkaar), and the Map's attribution shows it while an outline is drawn.
+The boundaries and names are DAGI data: "Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet". The picker's footer shows this credit with links to the [licence](https://creativecommons.org/licenses/by/4.0/) and the [terms](https://dataforsyningen.dk/terms), and the Map's attribution shows it while an outline is drawn.
 
 ## Area Map tool
 

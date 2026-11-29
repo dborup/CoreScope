@@ -222,7 +222,7 @@ The switches `enabled`, `detailsEnabled`, `autoApproveProven` and `autoApproveDe
 With `detailsEnabled`, a claim can carry station details next to the height, under one code. Owners follow [Station details](antenna-height-claims.md#station-details). What an operator needs to know:
 
 - **Review.** An administrator approves or rejects the whole claim in the admin queue. A claim that sets details is never approved by `autoApproveProven`, because the public contact is free text. A claim that only removes the height or the details takes effect at once after its advert.
-- **Auto-approval of details (opt-in).** With `autoApproveDetails` (and `detailsEnabled`), a proven claim that sets details is approved at its advert, without an administrator, all fields included. A flagged claim (a height far from the surface estimate, or a gain outside 0–15 dBi) still waits, whole. The admin queue lists these claims as approved by `auto`, and an administrator can revoke them as usual. Claims proven before the switch was turned on stay in the queue. Changing the switch needs an ingestor restart.
+- **Auto-approval of details (opt-in).** With `autoApproveDetails` (and `detailsEnabled`), a proven claim that sets details is approved at its advert, without an administrator, all fields included. A flagged claim (a height far from the surface estimate, a gain outside 0–15 dBi, or a free-text hardware model under `other`, #1017) still waits, whole. The admin queue lists these claims as approved by `auto`, and an administrator can revoke them as usual. Claims proven before the switch was turned on stay in the queue. Changing the switch needs an ingestor restart.
 
   > **Warning:** with `autoApproveDetails` on, the public contact (`contactPublic`) is free text that anyone who controls a node can publish on that node's page without review. Revoking the claim is the only remedy.
 
@@ -370,6 +370,22 @@ Can also be configured live via the **🗺️ GeoFilter** tab in the Customizer 
 
 See [Geographic Filtering](geofilter.md) for the full guide.
 
+## Hidden nodes
+
+```json
+"hiddenNamePrefixes": ["🚫"],
+"nodeBlacklist": [],
+"observerBlacklist": []
+```
+
+A node is hidden from this dashboard when its key is in `nodeBlacklist` or `observerBlacklist`, or when its current name starts with one of the `hiddenNamePrefixes` (default `🚫`). An owner hides their own node by renaming it to start with the prefix and sending an advert.
+
+A hidden node is left out of the node list, search and node page. Its adverts and ANON_REQ packets are left out of every packet view (#1023): the Packets page (list, grouped, `?node=` and `?nodes=`), the packet detail with its path and traces (they answer like an unknown packet), the batch observations, node health, observer analytics, the audio lab and the Live feed and map (WebSocket). This includes the adverts it sent before the rename. These packets carry the node's public key, and an advert also its name and position. The first advert with the hidden name is hidden at once, before the node list catches up.
+
+Hiding follows the node's current name. When the owner renames it back, all its adverts are shown again, also the ones from the hidden period. A rename back can take up to about 30 seconds to show.
+
+Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. For now, a hidden node can still be named as a relay hop in other packets and in some analytics views.
+
 ## Areas
 
 ```json
@@ -390,6 +406,23 @@ GPS-based display filter. When configured, a pill bar appears in the dashboard l
 Each entry supports a `polygon` (array of `[lat, lon]` pairs) or a bounding box (`latMin`/`latMax`/`lonMin`/`lonMax`). Remove the block to disable the area filter UI.
 
 See [Area Filter](area-filter.md) for the full guide including the visual builder tool.
+
+### Optional: sync areas from meshguide.dk
+
+`ops/meshguide-sync/sync_areas.py` is an optional ops tool for deployments that use [meshguide.dk](https://meshguide.dk)'s region data (meshview.dk does). CoreScope works the same without it; it is never part of the binary and nothing calls it. Run it by hand or from cron:
+
+```sh
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json --dry-run   # report only
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json             # write
+```
+
+It fetches meshguide's `regions.json` and `cities.json` (User-Agent names CoreScope), links the hand-verified `CROSSWALK` areas to their meshguide scope (`regionScopes`) with meshguide's polygon, and adds meshguide regions you do not have as new areas. It only adds: no area or scope is removed or renamed, and scope names are compared exactly (case-sensitive, since a scope key is the SHA-256 of the exact name).
+
+meshguide has two concepts, and a new area gets both. A `regions.json` polygon is a region a repeater should *know*: meshguide's configurator hit-tests the polygons, so a repeater in Virum gets `dk-virum-sorgenfri` in its region list. A `cities.json` entry gives the scope a city chat *sends* with (Virum-Sorgenfri sends with `dk-nordsjaelland`). CoreScope can only observe the scope packets are sent with, so the new area `DK_VIRUM_SORGENFRI` gets `regionScopes: ["dk-virum-sorgenfri", "dk-nordsjaelland"]`: the polygon's own scope, plus the city's scope when `cities.json` has a city for that region (same key, or the region key without its `dk-` prefix) and the scope differs. Regions that `cities.json` lists with an empty scope only are not added yet.
+
+Areas in `KNOWN_GAPS` (`DK_VJ`, `DK_SJ`, `CPH`, `SE_SKA`) are left alone and reported each run. Their meshguide counterpart (`dk-sdk`, `dk-kbh`, `se12`) is still added as its own new area, since it is a real meshguide region that is just not confirmed to be the same place; the two may overlap on the map. A new area whose key (the upper-cased scope, e.g. `DK_VJ` for `dk-vj`) is already taken is skipped with a warning, never merged. meshguide polygons with fewer than 3 distinct points or lat/lon out of range are rejected with a warning; an existing area then keeps its own geometry.
+
+Each write run locks `config.json` (a second, overlapping run exits non-zero), writes a `.bak-<UTC timestamp with microseconds>` backup with the config's own permissions (a 0600 config gives a 0600 backup), and rewrites the config in place (same inode, so a bind-mounted file keeps working) from a fully serialised copy, putting the original back if the write fails. A failed fetch or wrong-shaped JSON exits non-zero without touching the config. Backups are not pruned. The server must be restarted afterwards. `--self-test` runs built-in checks without network.
 
 ## Home page
 
