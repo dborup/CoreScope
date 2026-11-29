@@ -40,7 +40,7 @@ var dagiSeedNodes = []struct {
 	{pkDagi("3"), "Kbh K", 55.6804, 12.5857, 2},             // 0101, Byen København, 1084, 1050 (street group)
 	{pkDagi("4"), "Frederiksberg C", 55.68003, 12.54256, 2}, // 0147, 1084, 1800 group
 	{pkDagi("5"), "Odense", 55.3959, 10.3883, 1},            // 0461, Fyn, 1083, 5000
-	{pkDagi("6"), "Off Hvide Sande", 56.0, 7.0, 1},          // only postnummer 6960 (sea)
+	{pkDagi("6"), "Off Hvide Sande", 56.0, 7.0, 1},          // at sea: no layer
 	{pkDagi("7"), "Hvide Sande", 56.0045, 8.1294, 1},        // 0760, 6960
 	{pkDagi("8"), "No GPS", nil, nil, 1},                    // unpositioned
 	{pkDagi("9"), "Zero", 0.0, 0.0, 1},                      // unpositioned (0/0)
@@ -239,7 +239,7 @@ func TestDagiSeedPlaces(t *testing.T) {
 		{"0101", dagiLandsdelByenKbh, "1084", "1050"},
 		{"0147", dagiLandsdelByenKbh, "1084", ""}, // postnummer: a Frederiksberg C street code, checked below
 		{"0461", dagiLandsdelFyn, "1083", "5000"},
-		{"", "", "", "6960"},
+		{},
 		{"0760", dagiLandsdelVestjylland, "1082", "6960"},
 	}
 	for i, w := range want {
@@ -416,13 +416,14 @@ func TestDagiGroupStreetPostcodesRule(t *testing.T) {
 	}
 }
 
-// The postnummer filter matches a node only when it is also in a kommune:
-// the sea node keeps 6960 as its place, but not in the filter.
+// The postnummer filter matches a node only when it is also in a kommune.
+// Since postnummer is clipped to land the sea node has no postnummer at
+// all, so the filter holds only the land node either way.
 func TestDagiMembershipPostnrNeedsKommune(t *testing.T) {
 	m := newDagiMembership(dagiTestIndex(t))
 	m.Refresh([]nodeInfo{dagiTestNode("sea", 56.0, 7.0), dagiTestNode("land", 56.0045, 8.1294)})
 	snap := m.Snapshot()
-	if p, ok := snap.Place("sea"); !ok || p.Postnummer == nil || p.Postnummer.Code != "6960" || p.Kommune != nil {
+	if p, ok := snap.Place("sea"); !ok || p.Postnummer != nil || p.Kommune != nil {
 		t.Errorf("Place(sea) = %+v, %v", dagiCodesOf(p), ok)
 	}
 	if snap.Contains(DagiPostnummer, "6960", "sea") || !snap.Contains(DagiPostnummer, "6960", "land") {

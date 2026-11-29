@@ -76,9 +76,10 @@ type DagiArea struct {
 }
 
 // DagiPlace is the DAGI membership of one point. A nil layer means the point
-// is in no feature of it: abroad, at sea, or without a position. Postnummer
-// polygons reach into the sea (as DAGI draws them), so a point offshore can
-// have a postnummer and no kommune. The pointers are shared and read-only.
+// is in no feature of it: abroad, at sea, or without a position. Every layer
+// is land: postnummer too, which DAGI draws out into the sea but the asset
+// clips to the kommune coast (scripts/build-dagi.py), so a point offshore
+// has no layer at all. The pointers are shared and read-only.
 type DagiPlace struct {
 	Kommune    *DagiArea `json:"kommune,omitempty"`
 	Landsdel   *DagiArea `json:"landsdel,omitempty"`

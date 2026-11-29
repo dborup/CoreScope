@@ -32,8 +32,9 @@ func TestDagiMembershipRefreshOnePass(t *testing.T) {
 		!m.Contains(DagiLandsdel, dagiLandsdelByenKbh, "kbh") {
 		t.Error("Contains disagrees with Place")
 	}
-	// At sea: a postnummer, no kommune. Abroad: in the cache, in no set.
-	if p, ok := m.Place("sea"); !ok || dagiCodesOf(p) != (dagiCodes{"", "", "", "6960"}) {
+	// At sea: no layer (postnummer is clipped to land). Abroad: the same.
+	// Both are in the cache, in no set.
+	if p, ok := m.Place("sea"); !ok || dagiCodesOf(p) != (dagiCodes{}) {
 		t.Errorf("Place(sea) = %+v, %v", dagiCodesOf(p), ok)
 	}
 	if p, ok := m.Place("flensburg"); !ok || dagiCodesOf(p) != (dagiCodes{}) {
