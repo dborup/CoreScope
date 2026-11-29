@@ -11,6 +11,8 @@
  *     the DAGI trigger, a bottom sheet nothing covers, search "aar", tap
  *     Aarhus: kommune=0751 in the URL and on /api/packets, one member-set
  *     request, the ADVERT note; ✕ clears the param, the note and the filter.
+ *     The header mirrors (Filters, pause) are never replaced while on
+ *     Packets, so a tap cannot land on a button that is being swapped.
  *  2. Phone 375x560, light and dark, cold start, real taps, Map: the controls,
  *     the trigger, a sheet above the bottom nav, search, tap Aarhus: one
  *     outline, one polygon request, the map fitted to Aarhus; a zoom asks for
@@ -155,6 +157,16 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   for (const theme of ['light', 'dark']) {
     await step(`Packets, 375x560 ${theme}, cold start, real taps: pick Aarhus, then clear it`, async () => {
       const { ctx, page, reqs } = await cold({ width: 375, height: 560 }, true, theme);
+      // The CI flake ("[data-e2e=filters] never settled ... no box"): the
+      // header mirrors were replaced ~150 ms after Packets was ready, so the
+      // marked Filters button was gone before the tap. Count every mirror
+      // the page takes away from the header while it stays on Packets.
+      await ctx.addInitScript(() => {
+        window.__mirrorsReplaced = 0;
+        new MutationObserver((ms) => ms.forEach((m) => {
+          if (m.target.id === 'navPageActions') window.__mirrorsReplaced += m.removedNodes.length;
+        })).observe(document, { childList: true, subtree: true });
+      });
       await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
       await packetsLoaded(page);
       await page.waitForSelector('#packetsDagiFilter .dagi-trigger', { state: 'attached' });
@@ -199,6 +211,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(await page.evaluate(() => document.getElementById('packetsDagiNotice').hidden), 'note left after ✕');
       assert((await label(page, '#packetsDagiFilter')) === 'Denmark: All');
       assert(reqs.members.length === 1, 'a clear fetched a member set');
+      const replaced = await page.evaluate(() => window.__mirrorsReplaced);
+      assert(replaced === 0, replaced + ' header mirror(s) were replaced on Packets, under a possible tap');
       await ctx.close();
     });
 
