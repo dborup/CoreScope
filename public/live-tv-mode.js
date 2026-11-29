@@ -355,8 +355,11 @@
         qrShown = !qrShown;
         qrBox.hidden = !qrShown;
         qrBtn.setAttribute('aria-expanded', String(qrShown));
-        if (qrShown) drawQr(fullUrl());
-        else while (qrBox.firstChild) qrBox.removeChild(qrBox.firstChild);
+        if (qrShown) {
+          drawQr(fullUrl());
+          // On a phone the code opens below the fold of the panel.
+          if (qrBox.scrollIntoView) qrBox.scrollIntoView({ block: 'nearest' });
+        } else while (qrBox.firstChild) qrBox.removeChild(qrBox.firstChild);
       });
     }
     doc.addEventListener('keydown', onKey);
