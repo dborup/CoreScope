@@ -1200,7 +1200,7 @@
 
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card" id="node-antenna" hidden></div>' : ''}`;
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}`;
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1256,6 +1256,8 @@
       // re-render of the same node keeps the owner's flow where it was.
       if (window.AntennaClaims) antennaClaimView = window.AntennaClaims.mountOwnerSection(document.getElementById('node-antenna'), n, antennaClaimView);
       else destroyAntennaClaimView();
+      // #1018 M2a: "N verified owners", once an owner opted in.
+      if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
 
       bindNodeAdverts(document.getElementById('node-packets'));
 

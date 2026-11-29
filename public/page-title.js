@@ -37,6 +37,7 @@
     'network-digest-tool': 'Network Digest',
     'position-gaps-tool': 'Position Gaps',
     'gps-sanity-tool': 'GPS Sanity',
+    'node-owners-tool': 'Node Owners',
     compare: 'Compare',
     'audio-lab': 'Audio Lab',
     privacy: 'Privacy',

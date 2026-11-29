@@ -177,10 +177,11 @@ type MyNode struct {
 
 // Command is one queued request. OpLogin carries PubKey, Code and
 // RedeemHash, and no account. OpRedeem carries the proof's request id as
-// ProofID. Every other op carries AccountID and Gen, the
-// session generation of the token that asked for it: the ingestor refuses a
-// command whose Gen is no longer the account's, so nothing queued before a
-// sign-out-everywhere or a delete applies after it.
+// ProofID. An administrator op (IsAdminOp) carries no account. Every other
+// op carries AccountID and Gen, the session generation of the token that
+// asked for it: the ingestor refuses a command whose Gen is no longer the
+// account's, so nothing queued before a sign-out-everywhere or a delete
+// applies after it. Each op accepts only its own fields (opFields).
 type Command struct {
 	RequestID   string   `json:"requestId"`
 	Op          string   `json:"op"`
@@ -192,57 +193,131 @@ type Command struct {
 	ProofID     string   `json:"proofId,omitempty"`
 	Nodes       []MyNode `json:"nodes,omitempty"`
 	DisplayName *string  `json:"displayName,omitempty"`
+	// M2a node links.
+	PubKeys     []string `json:"pubkeys,omitempty"`     // OpLink
+	LinkID      string   `json:"linkId,omitempty"`      // OpObject, OpAdminLinkRemove
+	ObjectionID string   `json:"objectionId,omitempty"` // OpObjectionWithdraw, OpAdminObjectionDecide
+	NoticeID    string   `json:"noticeId,omitempty"`    // OpNoticesRead
+	Reason      string   `json:"reason,omitempty"`      // OpObject
+	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
+	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
+	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
 	CreatedAt   int64    `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
 var ErrInvalidCommand = errors.New("invalid account command")
 
+// cmdField is one optional field of a Command, for opFields.
+type cmdField uint16
+
+const (
+	fPubKey cmdField = 1 << iota
+	fCode
+	fRedeemHash
+	fProofID
+	fNodes
+	fDisplayName
+	fPubKeys
+	fLinkID
+	fObjectionID
+	fNoticeID
+	fReason
+	fNote
+	fShowPublic
+	fDecision
+)
+
+func (c Command) fields() cmdField {
+	var f cmdField
+	set := func(on bool, b cmdField) {
+		if on {
+			f |= b
+		}
+	}
+	set(c.PubKey != "", fPubKey)
+	set(c.Code != "", fCode)
+	set(c.RedeemHash != "", fRedeemHash)
+	set(c.ProofID != "", fProofID)
+	set(len(c.Nodes) > 0, fNodes)
+	set(c.DisplayName != nil, fDisplayName)
+	set(len(c.PubKeys) > 0, fPubKeys)
+	set(c.LinkID != "", fLinkID)
+	set(c.ObjectionID != "", fObjectionID)
+	set(c.NoticeID != "", fNoticeID)
+	set(c.Reason != "", fReason)
+	set(c.Note != nil, fNote)
+	set(c.ShowPublic != nil, fShowPublic)
+	set(c.Decision != "", fDecision)
+	return f
+}
+
+// opFields is the fields each op may carry; any other set field refuses
+// the command.
+var opFields = map[string]cmdField{
+	OpLogin:                fPubKey | fCode | fRedeemHash,
+	OpMyNodesSet:           fNodes,
+	OpMyNodeAdd:            fNodes,
+	OpMyNodeRemove:         fPubKey,
+	OpProfileSet:           fDisplayName,
+	OpSignOutAll:           0,
+	OpDelete:               0,
+	OpRedeem:               fProofID,
+	OpLink:                 fCode | fPubKeys,
+	OpLeave:                fPubKey,
+	OpLinkVisibility:       fPubKey | fShowPublic,
+	OpNoticesRead:          fNoticeID,
+	OpObject:               fLinkID | fReason | fNote,
+	OpObjectionWithdraw:    fObjectionID,
+	OpAdminLinkRemove:      fLinkID,
+	OpAdminObjectionDecide: fObjectionID | fDecision,
+}
+
 // Validate checks c against the shared rules. The ingestor runs it again on
 // every file it reads: it never trusts the queue.
 func (c Command) Validate() error {
-	if !validRequestID(c.RequestID) {
+	allowed, known := opFields[c.Op]
+	if !known || !validRequestID(c.RequestID) || c.fields()&^allowed != 0 {
 		return ErrInvalidCommand
 	}
-	if c.Op == OpLogin {
-		if c.AccountID != "" || c.Gen != 0 || !antennaclaim.ValidPubKey(c.PubKey) ||
-			!antennaclaim.ValidCode(c.Code) || !validHash(c.RedeemHash) || len(c.Nodes) > 0 || c.DisplayName != nil || c.ProofID != "" {
+	switch {
+	case c.Op == OpLogin || IsAdminOp(c.Op):
+		if c.AccountID != "" || c.Gen != 0 {
 			return ErrInvalidCommand
 		}
-		return nil
-	}
-	if !ValidAccountID(c.AccountID) || c.Gen < 1 || c.Code != "" || c.RedeemHash != "" {
+	case !ValidAccountID(c.AccountID) || c.Gen < 1:
 		return ErrInvalidCommand
 	}
-	if (c.Op == OpRedeem) != (c.ProofID != "") {
-		return ErrInvalidCommand
-	}
+	ok := true
 	switch c.Op {
+	case OpLogin:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidCode(c.Code) && validHash(c.RedeemHash)
 	case OpMyNodesSet:
-		if c.PubKey != "" || c.DisplayName != nil || validNodes(c.Nodes) != nil {
-			return ErrInvalidCommand
-		}
+		ok = validNodes(c.Nodes) == nil
 	case OpMyNodeAdd:
-		if c.PubKey != "" || c.DisplayName != nil || len(c.Nodes) != 1 || validNodes(c.Nodes) != nil {
-			return ErrInvalidCommand
-		}
-	case OpMyNodeRemove:
-		if !antennaclaim.ValidPubKey(c.PubKey) || len(c.Nodes) > 0 || c.DisplayName != nil {
-			return ErrInvalidCommand
-		}
+		ok = len(c.Nodes) == 1 && validNodes(c.Nodes) == nil
+	case OpMyNodeRemove, OpLeave:
+		ok = antennaclaim.ValidPubKey(c.PubKey)
 	case OpProfileSet:
-		if c.DisplayName == nil || (*c.DisplayName != "" && !ValidDisplayName(*c.DisplayName)) || c.PubKey != "" || len(c.Nodes) > 0 {
-			return ErrInvalidCommand
-		}
+		ok = c.DisplayName != nil && (*c.DisplayName == "" || ValidDisplayName(*c.DisplayName))
 	case OpRedeem:
-		if !validRequestID(c.ProofID) || c.PubKey != "" || len(c.Nodes) > 0 || c.DisplayName != nil {
-			return ErrInvalidCommand
-		}
-	case OpSignOutAll, OpDelete:
-		if c.PubKey != "" || len(c.Nodes) > 0 || c.DisplayName != nil {
-			return ErrInvalidCommand
-		}
-	default:
+		ok = validRequestID(c.ProofID)
+	case OpLink:
+		ok = antennaclaim.ValidCode(c.Code) && validLinkKeys(c.PubKeys)
+	case OpLinkVisibility:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil
+	case OpNoticesRead:
+		ok = ValidAccountID(c.NoticeID)
+	case OpObject:
+		ok = ValidAccountID(c.LinkID) && ValidObjectionReason(c.Reason) && (c.Note == nil || ValidObjectionNote(*c.Note))
+	case OpObjectionWithdraw:
+		ok = ValidAccountID(c.ObjectionID)
+	case OpAdminLinkRemove:
+		ok = ValidAccountID(c.LinkID)
+	case OpAdminObjectionDecide:
+		ok = ValidAccountID(c.ObjectionID) && (c.Decision == ObjectionUpheld || c.Decision == ObjectionDismissed)
+	}
+	if !ok {
 		return ErrInvalidCommand
 	}
 	return nil
@@ -326,6 +401,13 @@ type Config struct {
 	MaxPendingPerKey     int   `json:"maxPendingPerKey,omitempty"`
 	MaxQueuedRequests    int   `json:"maxQueuedRequests,omitempty"`
 	InactiveMonths       int   `json:"inactiveMonths,omitempty"`
+	// Node links (#1018 M2a).
+	MaxOwnersPerNode        int `json:"maxOwnersPerNode,omitempty"`
+	ObjectionDays           int `json:"objectionDays,omitempty"`
+	MaxNodesPerCode         int `json:"maxNodesPerCode,omitempty"`
+	MaxLinkedNodes          int `json:"maxLinkedNodes,omitempty"`
+	LinkCodesPerHourPerAcct int `json:"linkCodesPerHourPerAccount,omitempty"`
+	NewOwnersPerNodePerDay  int `json:"newOwnersPerNodePerDay,omitempty"`
 }
 
 // Requested reports whether the operator switched accounts on. Callers must
@@ -359,6 +441,17 @@ type Limits struct {
 	MaxResults           int
 	ResultTTL            time.Duration
 	InactiveAfter        time.Duration
+	// Node links (#1018 M2a).
+	MaxOwnersPerNode        int           // active links per node, both tiers
+	ObjectionWindow         time.Duration // how long after a new link its co-owners may object
+	MaxNodesPerCode         int           // nodes one link code covers
+	MaxLinkedNodes          int           // one account's active links plus pending link codes
+	LinkCodesPerHourPerAcct int           // link codes one account may ask for per hour
+	NewOwnersPerNodePerDay  int           // owners a node may gain in 24 h
+	LinkTTL                 time.Duration // a link code's lifetime
+	MaxPendingLinksPerAcct  int           // one account's unproven link codes: one full code
+	MaxPendingLinksPerNode  int           // one node's unproven link codes, all accounts
+	MaxPendingLinks         int           // unproven link codes in all
 }
 
 // Limits resolves the configured limits. Safe on a nil *Config.
@@ -386,6 +479,16 @@ func (c *Config) Limits() Limits {
 		InactiveAfter:        time.Duration(bounded(in.InactiveMonths, MaxInactiveMonths, DefaultInactiveMonths)) * daysPerMonthApprx * 24 * time.Hour,
 	}
 	l.MaxResults = l.MaxQueuedRequests * maxResultFactor
+	l.MaxOwnersPerNode = bounded(in.MaxOwnersPerNode, HardMaxOwnersPerNode, DefaultMaxOwnersPerNode)
+	l.ObjectionWindow = time.Duration(bounded(in.ObjectionDays, MaxObjectionDays, DefaultObjectionDays)) * 24 * time.Hour
+	l.MaxNodesPerCode = bounded(in.MaxNodesPerCode, HardMaxNodesPerCode, DefaultMaxNodesPerCode)
+	l.MaxLinkedNodes = bounded(in.MaxLinkedNodes, HardMaxLinkedNodes, DefaultMaxLinkedNodes)
+	l.LinkCodesPerHourPerAcct = bounded(in.LinkCodesPerHourPerAcct, 10000, DefaultLinkCodesPerHourPerAcct)
+	l.NewOwnersPerNodePerDay = bounded(in.NewOwnersPerNodePerDay, HardMaxOwnersPerNode, DefaultNewOwnersPerNodePerDay)
+	l.LinkTTL = LinkCodeHours * time.Hour
+	l.MaxPendingLinksPerAcct = l.MaxNodesPerCode
+	l.MaxPendingLinksPerNode = MaxPendingLinksPerNode
+	l.MaxPendingLinks = MaxPendingLinks
 	return l
 }
 

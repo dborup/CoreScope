@@ -63,6 +63,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry"
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/dbschema"
 )
 
 const (
@@ -138,7 +139,11 @@ type AccountNode struct {
 
 // AccountLimits are the limits the page shows and enforces early.
 type AccountLimits struct {
-	MaxMyNodes int `json:"maxMyNodes"`
+	MaxMyNodes       int `json:"maxMyNodes"`
+	MaxOwnersPerNode int `json:"maxOwnersPerNode"`
+	MaxNodesPerCode  int `json:"maxNodesPerCode"`
+	MaxLinkedNodes   int `json:"maxLinkedNodes"`
+	ObjectionDays    int `json:"objectionDays"`
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
@@ -150,6 +155,11 @@ type AccountResponse struct {
 	SignedInAt     int64         `json:"signedInAt"`
 	MyNodes        []AccountNode `json:"myNodes"`
 	Limits         AccountLimits `json:"limits"`
+	// Node links (#1018 M2a): the nodes the account owns, with their
+	// anonymous co-owner rosters, and its newest notices.
+	Links         []AccountLink   `json:"links"`
+	Notices       []AccountNotice `json:"notices"`
+	UnreadNotices int             `json:"unreadNotices"`
 }
 
 // AccountMyNodesRequest is POST /api/account/my-nodes: op "set" replaces the
@@ -183,6 +193,7 @@ type accountService struct {
 	writes     submissionWindow // global account-write cap
 	acctWrites *ipRateLimiter   // per-account write cap, keyed by account id
 	ipLimiter  *ipRateLimiter   // per-IP sign-ins; a no-op without trustedProxies
+	linkCodes  *ipRateLimiter   // per-account link codes (#1018 M2a), keyed by account id
 	trusted    []*net.IPNet     // webSocket.trustedProxies: who may send X-Forwarded-Host
 
 	// claimMu guards redeemed and revocations, the two in-memory claims.
@@ -194,10 +205,18 @@ type accountService struct {
 	// revocations maps op|account|generation to its queued request id,
 	// kept while that request is queued. Bounded by revocationCap.
 	revocations map[string]string
+	// linkOwners maps a queued link command's id to its account, so its
+	// status is answered to that account only. Bounded (rememberLinkOwner).
+	linkOwners map[string]string
+	// linkOwnerOrder holds linkOwners' ids oldest first, for the eviction.
+	linkOwnerOrder []string
 
 	keyMu        sync.Mutex
 	key          []byte
 	keyCheckedAt time.Time
+
+	// publicOwners is the public "N verified owners" snapshot (#1018 M2a).
+	publicOwners claimSnapshot[publicOwnerCount]
 }
 
 func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
@@ -210,9 +229,11 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 		trusted = cfg.WSTrustedProxies()
 	}
 	svc := &accountService{limits: ac.Limits(), db: db, now: time.Now, trusted: parseCIDRListQuiet(trusted),
-		redeemed: map[string]int64{}, revocations: map[string]string{}}
+		redeemed: map[string]int64{}, revocations: map[string]string{}, linkOwners: map[string]string{}}
 	svc.acctWrites = newKeyedRateLimiter(svc.limits.WritesPerHourPerAcct, time.Hour)
 	svc.acctWrites.now = func() time.Time { return svc.now() }
+	svc.linkCodes = newKeyedRateLimiter(svc.limits.LinkCodesPerHourPerAcct, time.Hour)
+	svc.linkCodes.now = func() time.Time { return svc.now() }
 	if dbPath != "" {
 		svc.queue = channelregistry.NewQueue(account.QueueDir(dbPath))
 		svc.readKey = func() ([]byte, error) { return account.ReadKey(dbPath) }
@@ -274,7 +295,7 @@ func isMissingAccountTable(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	for _, t := range []string{"accounts", "account_proofs", "account_my_nodes"} {
+	for _, t := range dbschema.AccountTables {
 		if strings.Contains(msg, "no such table: "+t) {
 			return true
 		}
@@ -795,7 +816,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		IdentityPrefix: sess.identityPubKey[:identityPrefixLen],
 		SignedInAt:     sess.claims.AuthAt,
 		MyNodes:        []AccountNode{},
-		Limits:         AccountLimits{MaxMyNodes: a.limits.MaxMyNodes},
+		Limits: AccountLimits{MaxMyNodes: a.limits.MaxMyNodes, MaxOwnersPerNode: a.limits.MaxOwnersPerNode,
+			MaxNodesPerCode: a.limits.MaxNodesPerCode, MaxLinkedNodes: a.limits.MaxLinkedNodes,
+			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour))},
 	}
 	var nm sql.NullString
 	if err := a.db.QueryRowContext(ctx, `SELECT name FROM nodes WHERE public_key = ?`, sess.identityPubKey).Scan(&nm); err != nil && err != sql.ErrNoRows {
@@ -831,15 +854,18 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 			resp.MyNodes = append(resp.MyNodes, n)
 		}
 	}
-	return resp, nil
+	return resp, s.readLinks(ctx, sess, &resp)
 }
 
 // accountWrite is the shared front of every account write: the gate, the
 // CSRF check, the session, the per-account and global write windows and the
 // queue. build fills the op-specific fields; a false return means it
 // answered already. endSession clears this browser's cookie once the write
-// is queued. A revocation skips the windows (queueRevocation).
-func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, endSession bool, build func(*account.Command) bool) (accountSession, bool) {
+// is queued. A revocation or a leave skips the windows (queueRevocation,
+// account.SkipsWriteBudget). respond builds the 202 body (nil: the request
+// id).
+func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, endSession bool, build func(*account.Command) bool,
+	respond func(account.Command) interface{}) (accountSession, bool) {
 	a := s.accountsSvc()
 	noStore(w)
 	if !sameOriginWrite(r, withBody, a.trusted) {
@@ -854,7 +880,7 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 	if !build(&cmd) {
 		return sess, false
 	}
-	if account.IsRevocation(cmd.Op) {
+	if account.SkipsWriteBudget(cmd.Op) {
 		id, ok := a.queueRevocation(w, cmd)
 		if !ok {
 			return sess, false
@@ -863,12 +889,19 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 	} else if !a.queueWrite(w, cmd) {
 		return sess, false
 	}
+	if cmd.Op == account.OpLink {
+		a.rememberLinkOwner(cmd.RequestID, cmd.AccountID)
+	}
 	if endSession {
 		clearSessionCookie(w)
 	}
+	var body interface{} = AccountAcceptedResponse{RequestID: cmd.RequestID}
+	if respond != nil {
+		body = respond(cmd)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(AccountAcceptedResponse{RequestID: cmd.RequestID})
+	json.NewEncoder(w).Encode(body)
 	return sess, true
 }
 
@@ -899,14 +932,16 @@ func (a *accountService) queueWrite(w http.ResponseWriter, cmd account.Command) 
 // revocation, and the queue holds at most this many with its headroom.
 func (a *accountService) revocationCap() int { return 2 * a.limits.MaxQueuedRequests }
 
-// queueRevocation queues a sign-out everywhere or a delete without a write
-// budget. A repeat for the same account, generation and op while the first
-// is still queued returns the first's request id: a stolen session can
-// neither be refused nor fill the queue. A first that finished or failed is
-// forgotten, so a retry queues afresh. The lock is held over the queue file
-// checks so two at once cannot both queue; revocations are rare.
+// queueRevocation queues a sign-out everywhere, a delete or a leave without
+// a write budget. A repeat for the same account, generation, op and node
+// while the first is still queued returns the first's request id: a stolen
+// session can neither be refused nor fill the queue (a leave needs a link
+// to the node, so it is bounded by the account's links). A first that
+// finished or failed is forgotten, so a retry queues afresh. The lock is
+// held over the queue file checks so two at once cannot both queue;
+// revocations are rare.
 func (a *accountService) queueRevocation(w http.ResponseWriter, cmd account.Command) (string, bool) {
-	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10)
+	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if id, ok := a.revocations[key]; ok {
@@ -970,7 +1005,7 @@ func (s *Server) handleAccountMyNodes(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		return true
-	})
+	}, nil)
 }
 
 // POST /api/account/profile
@@ -988,7 +1023,7 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd.Op, cmd.DisplayName = account.OpProfileSet, &name
 		return true
-	})
+	}, nil)
 }
 
 // POST /api/account/sign-out-all: every session of the account ends once
@@ -1007,5 +1042,5 @@ func (s *Server) accountWriteEndingSession(w http.ResponseWriter, r *http.Reques
 	s.accountWrite(w, r, false, true, func(cmd *account.Command) bool {
 		cmd.Op = op
 		return true
-	})
+	}, nil)
 }

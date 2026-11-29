@@ -16,6 +16,13 @@
  * The size checks run on the settled box only, so a control that settles
  * too small or wider than the viewport still fails, with its box.
  *
+ * A control that is still pressed is not settled either (review PR#1062
+ * F1). After a tap, the control stays :active for a while, and `.btn:active`
+ * scales it to 0.97, so a second tap on the same button (Leave, then
+ * Confirm leave) read a 42.68 px box for a 44 px button. The helper waits
+ * until the control is no longer :active and its box holds still again, so
+ * the size checks see the control as it rests.
+ *
  * Two taps in a row are spaced like a finger (#898 M2, review PR#908 F1).
  * Centring puts consecutive controls at the same point, and Chromium's
  * touch emulation turns a second tap within ~30 px and ~300 ms of the
@@ -50,15 +57,16 @@ async function probe(loc) {
   try {
     await loc.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }), null, { timeout: 1000 });
     const b = await loc.boundingBox({ timeout: 1000 });
-    if (!b || !(b.width > 0) || !(b.height > 0)) return { box: b || null, hit: null, onTarget: false };
+    if (!b || !(b.width > 0) || !(b.height > 0)) return { box: b || null, hit: null, onTarget: false, pressed: false };
     const x = b.x + b.width / 2, y = b.y + b.height / 2;
     const at = await loc.evaluate((e, p) => {
       const t = document.elementFromPoint(p.x, p.y);
-      if (!t) return { onTarget: false, hit: null };
+      const pressed = e.matches(':active');
+      if (!t) return { onTarget: false, hit: null, pressed };
       const name = t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + (typeof t.className === 'string' && t.className ? '.' + t.className.trim().split(/\s+/).join('.') : '');
-      return { onTarget: t === e || e.contains(t), hit: name };
+      return { onTarget: t === e || e.contains(t), hit: name, pressed };
     }, { x, y }, { timeout: 1000 });
-    return { box: b, hit: at.hit, onTarget: at.onTarget };
+    return { box: b, hit: at.hit, onTarget: at.onTarget, pressed: at.pressed };
   } catch (_) {
     return null;
   }
@@ -79,7 +87,8 @@ async function tapWhenSettled(page, sel, opts) {
   let prev = null, last = null;
   for (;;) {
     last = await probe(loc);
-    const b = last && last.box;
+    // A pressed control is still scaled by its :active style: not settled.
+    const b = last && !last.pressed ? last.box : null;
     if (b && last.onTarget && sameBox(prev, b)) {
       if (!(b.height >= minHeight && b.x >= 0 && b.x + b.width <= vw + 0.5)) {
         throw new Error(sel + ' box ' + JSON.stringify(b) + ' (needs a height of at least ' + minHeight + ' px inside the ' + vw + ' px viewport)');
@@ -101,7 +110,7 @@ async function tapWhenSettled(page, sel, opts) {
     await new Promise(r => setTimeout(r, intervalMs));
   }
   throw new Error(sel + ' never settled under a tap within ' + timeoutMs + ' ms; last read: ' +
-    (last ? JSON.stringify({ box: last.box, hit: last.hit }) : 'no box'));
+    (last ? JSON.stringify({ box: last.box, hit: last.hit, pressed: last.pressed }) : 'no box'));
 }
 
 module.exports = { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX };

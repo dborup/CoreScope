@@ -215,9 +215,10 @@ func nodeTableWritePattern(verb, trailer string) *regexp.Regexp {
 // (transmissions, observations, observers, dropped_packets) and the tables
 // hung off them, in the shapes nodeTableWritePattern covers, plus the owner
 // antenna-height claims (#789 M2a) and their admin contacts (#898), and the
-// owner-account tables (#1018 M1), which only the ingestor writes.
+// owner-account tables (#1018 M1, and the node links, notices and
+// objections of M2a), which only the ingestor writes.
 func txTableWritePattern(verb string) *regexp.Regexp {
-	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_proofs|account_my_nodes)[\"`\\]]?"
+	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_proofs|account_my_nodes|account_node_links|account_notices|link_objections)[\"`\\]]?"
 	return regexp.MustCompile(`(?i)` + verb + `\s+` + table + `\b`)
 }
 
@@ -317,6 +318,15 @@ func TestServerHasNoPacketTableWritesIsSensitive(t *testing.T) {
 		`INSERT INTO account_proofs (request_id) VALUES (?)`,
 		`INSERT OR IGNORE INTO account_my_nodes (account_id, pubkey) VALUES (?, ?)`,
 		`DELETE FROM account_my_nodes WHERE account_id = ?`,
+		`INSERT INTO account_node_links (link_id) VALUES (?)`,
+		`UPDATE account_node_links SET status = 'removed'`,
+		`DELETE FROM account_node_links WHERE account_id = ?`,
+		`INSERT INTO account_notices (notice_id) VALUES (?)`,
+		`UPDATE account_notices SET read_at = ?`,
+		`DELETE FROM account_notices WHERE created_at < ?`,
+		`INSERT INTO link_objections (objection_id) VALUES (?)`,
+		`UPDATE link_objections SET status = 'upheld'`,
+		`DELETE FROM link_objections WHERE link_id = ?`,
 	} {
 		if !matches(stmt) {
 			t.Errorf("the guard does not match %q", stmt)
@@ -332,6 +342,9 @@ func TestServerHasNoPacketTableWritesIsSensitive(t *testing.T) {
 		`SELECT session_gen FROM accounts WHERE account_id = ?`,
 		`FROM account_my_nodes m LEFT JOIN nodes n ON n.public_key = m.pubkey`,
 		`FROM account_proofs p LEFT JOIN accounts a ON a.account_id = p.account_id`,
+		`FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey`,
+		`SELECT COUNT(*) FROM link_objections WHERE objection_id = ?`,
+		`FROM account_notices x LEFT JOIN nodes n ON n.public_key = x.pubkey`,
 		`tx_inserted`,
 	} {
 		if matches(stmt) {

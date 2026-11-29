@@ -1,4 +1,4 @@
-/* === CoreScope — account.js (#1018 M1) === */
+/* === CoreScope — account.js (#1018 M1, M2a) === */
 'use strict';
 
 // Owner account: sign in with your companion, and the synced My nodes list.
@@ -9,12 +9,18 @@
 // page redeems the proven sign-in for an HttpOnly session cookie the page
 // itself never sees. Signed in it is the account: who is signed in, the
 // one-time offer to add this browser's saved nodes, the list, the display
-// name, sign out, sign out everywhere and delete.
+// name, sign out, sign out everywhere and delete. Below the list are the
+// nodes the account owns and its notices (#1018 M2a, account-links.js);
+// #/account?tab=links[&node=<pubkey>] and ?tab=notices scroll to them.
 //
 // The list itself lives in MyNodes (my-nodes.js). boot() runs once per page
 // load: with accounts on it reads GET /api/account and hands the list to
-// MyNodes, which every other page reads; MyNodes' writer sends each change to
-// POST /api/account/my-nodes.
+// MyNodes, which every other page reads; every change (MyNodes' writer and
+// the migration's "Add all") goes to POST /api/account/my-nodes through
+// sendMyNodes. Once the ingestor has applied the last queued
+// change, and each time the Account page opens, the account is read again,
+// so the link picker (which needs the server's roles) follows the list
+// without a reload (review PR#1062 F4, F5).
 //
 // The pending sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
@@ -146,7 +152,7 @@
     });
   }
 
-  var state = { config: null, account: null, boot: null };
+  var state = { config: null, account: null, boot: null, booted: false };
 
   // boot reads the config and, with accounts on, the account; it resolves
   // once MyNodes holds the right list. Once per page load.
@@ -159,14 +165,16 @@
     }, function () {
       state.config = {};
       return null; // offline or an older server: keep what MyNodes has
-    });
+    }).then(function (r) { state.booted = true; return r; });
     return state.boot;
   }
 
   function refreshAccount() {
     return call('GET', '/account').then(function (acc) {
       state.account = acc;
-      MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes);
+      // While a My nodes change is queued the server's list is behind this
+      // browser's: keep MyNodes, the re-read after the last one adopts it.
+      if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes);
       MyNodes.setWriter(writer);
       return acc;
     }, function (err) {
@@ -186,10 +194,77 @@
   function writeFailed(err) {
     if (err && err.status === 401) signedOut();
   }
+  // sendMyNodes is the only sender of POST /api/account/my-nodes (add,
+  // remove and the migration's set): each 202 goes to trackWrite, so the
+  // account is read again once the ingestor has applied it and the link
+  // picker follows (review PR#1062 F4/F5). It resolves with the 202 and
+  // rejects with the error, after writeFailed.
+  function sendMyNodes(body) {
+    return call('POST', '/account/my-nodes', body).then(function (res) {
+      trackWrite(res);
+      return res;
+    }, function (err) {
+      writeFailed(err);
+      throw err;
+    });
+  }
+  function ignore() {}
   var writer = {
-    add: function (entry) { call('POST', '/account/my-nodes', { op: 'add', nodes: [toServerNode(entry)] }).catch(writeFailed); },
-    remove: function (pubkey) { call('POST', '/account/my-nodes', { op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(writeFailed); }
+    add: function (entry) { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }).catch(ignore); },
+    remove: function (pubkey) { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); }
   };
+
+  // openWrites counts the My nodes changes the ingestor has not applied
+  // yet. trackWrite follows one (res is the 202's {requestId}); after the
+  // last one the account is read again (syncAccount). The poller ends on
+  // its own after pollMaxAttempts, or once the account is signed out.
+  var openWrites = 0;
+  function trackWrite(res) {
+    var id = res && res.requestId;
+    var AC = root.AntennaClaims, AL = root.AccountLinks;
+    if (!id || !AC || !AL) return;
+    openWrites++;
+    var settled = false;
+    function settle() {
+      if (settled) return;
+      settled = true;
+      openWrites--;
+      if (!openWrites) syncAccount(false);
+    }
+    AC.createStatusPoller({
+      settings: AC.DEFAULT_SETTINGS,
+      isAlive: function () { if (!state.account) settle(); return !!state.account; },
+      fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
+      keepGoing: function (st) { return !AL.writeOutcome(st).done; },
+      onUpdate: function (st) { if (AL.writeOutcome(st).done) settle(); },
+      onGiveUp: settle
+    }).start(id);
+  }
+
+  // syncAccount reads the account again and, with the Account page open,
+  // draws what changed: on opening the page (full) everything when the
+  // account differs; after a My nodes change only the links section, and
+  // only when the nodes it offers changed (or it said "Saving…"), so an
+  // open form survives.
+  function syncAccount(full) {
+    if (!state.account || openWrites) return;
+    var v = view;
+    var before = JSON.stringify(state.account);
+    var offered = linkSignature();
+    refreshAccount().then(function () {
+      if (!v || view !== v || !v.alive || !state.account || openWrites) return;
+      var el = page();
+      if (!el || !el.querySelector('#acctLinksHost')) return;
+      if (full) { if (JSON.stringify(state.account) !== before) renderAccount(); }
+      else if (linkSignature() !== offered || v.linksSyncing) renderLinks(el);
+    });
+  }
+
+  function linkSignature() {
+    var AL = root.AccountLinks;
+    if (!AL || !state.account) return '';
+    return AL.linkable(state.account.myNodes, state.account.links, MyNodes.keys()).map(function (n) { return n.pubkey; }).join(',');
+  }
 
   function readPending() {
     try { return JSON.parse(root.sessionStorage.getItem(PENDING_KEY)); } catch (e) { return null; }
@@ -211,8 +286,10 @@
       if (!el.isConnected || !state.config || !state.config.enabled) return;
       if (state.account) {
         var who = state.account.displayName || state.account.identityName || 'your companion';
-        el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
-          '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' + esc('Signed in as ' + who) + '</a>';
+        var unread = Number(state.account.unreadNotices) || 0;
+        el.innerHTML = '<a class="home-account-link" href="#/account' + (unread ? '?tab=notices' : '') + '" data-testid="home-account">' +
+          '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' + esc('Signed in as ' + who) +
+          (unread ? ' <span class="acct-unread" data-testid="home-account-unread">' + esc(unread + ' new') + '</span>' : '') + '</a>';
       } else {
         el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
           '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' +
@@ -229,13 +306,21 @@
     destroy();
     view = { container: container, alive: true, poller: null, hintTimer: null };
     container.innerHTML = '<div class="acct-page" data-testid="account-page"><p class="acct-muted">Loading…</p></div>';
-    boot().then(function () { if (view && view.container === container) render(param); });
+    // Booted earlier in this page load (SPA navigation): the account may
+    // have changed since, so read it again once the page is drawn.
+    var booted = state.booted;
+    boot().then(function () {
+      if (!view || view.container !== container) return;
+      render(param);
+      if (booted) syncAccount(true);
+    });
   }
 
   function destroy() {
     if (!view) return;
     view.alive = false;
     if (view.poller) view.poller.cancel();
+    if (view.linkPoller) view.linkPoller.cancel();
     if (view.hintTimer) clearTimeout(view.hintTimer);
     view = null;
   }
@@ -451,6 +536,7 @@
         (rows ? '<ul class="acct-nodes" data-testid="account-nodes">' + rows + '</ul>'
               : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
         '<p><a href="#/home">Open My Mesh →</a></p>' +
+        '<div class="acct-links-host" id="acctLinksHost"></div>' +
         '<h2 class="acct-h2">Display name</h2>' +
         '<form class="acct-row acct-profile"><label class="acct-sr" for="acctName">Display name</label>' +
           '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional, not shown publicly">' +
@@ -464,6 +550,59 @@
         '<div class="acct-confirm" id="acctConfirm" hidden></div>' +
       '</section>';
     wireAccount(el, max);
+    renderLinks(el);
+  }
+
+  // renderLinks fills the owned nodes and notices (account-links.js).
+  function renderLinks(el) {
+    var host = el.querySelector('#acctLinksHost');
+    if (!host || !root.AccountLinks || !view) return;
+    var v = view;
+    if (v.linkPoller) { v.linkPoller.cancel(); v.linkPoller = null; }
+    var flash = v.linkFlash || null;
+    v.linkFlash = null;
+    v.linksSyncing = openWrites > 0;
+    root.AccountLinks.render(host, {
+      call: call,
+      account: state.account,
+      myNodeKeys: MyNodes.keys(),
+      myNodesSyncing: v.linksSyncing,
+      flash: flash,
+      refresh: function (outcome) {
+        v.linkFlash = outcome || null;
+        refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
+      },
+      poll: function (id, onUpdate) {
+        var AC = root.AntennaClaims;
+        if (v.linkPoller) v.linkPoller.cancel();
+        v.linkPoller = AC.createStatusPoller({
+          settings: AC.DEFAULT_SETTINGS,
+          isAlive: function () { return v.alive; },
+          fetchStatus: function (rid) { return call('GET', '/account/links/requests/' + encodeURIComponent(rid)); },
+          keepGoing: function (st) { return !root.AccountLinks.batchDone(st); },
+          onUpdate: onUpdate,
+          onGiveUp: function () { onUpdate({ status: 'pending', nodes: [] }); }
+        });
+        v.linkPoller.start(id);
+      },
+      stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
+      // waitApplied polls a queued write's status until the ingestor has
+      // applied or refused it, then calls onDone with the last status. One
+      // poller per write, ended with the page (isAlive).
+      waitApplied: function (id, onDone) {
+        var AL = root.AccountLinks, AC = root.AntennaClaims;
+        if (!id) { onDone(null); return; }
+        AC.createStatusPoller({
+          settings: AC.DEFAULT_SETTINGS,
+          isAlive: function () { return v.alive; },
+          fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
+          keepGoing: function (st) { return !AL.writeOutcome(st).done; },
+          onUpdate: function (st) { if (AL.writeOutcome(st).done) onDone(st); },
+          onGiveUp: function () { onDone({ status: 'timeout' }); }
+        }).start(id);
+      }
+    });
+    root.AccountLinks.scrollToTab(el);
   }
 
   function wireAccount(el, max) {
@@ -471,14 +610,13 @@
     if (mig) mig.addEventListener('click', function () {
       var merged = MyNodes.mergedForMigration(max);
       mig.disabled = true;
-      call('POST', '/account/my-nodes', { op: 'set', nodes: merged.map(toServerNode) }).then(function () {
+      sendMyNodes({ op: 'set', nodes: merged.map(toServerNode) }).then(function () {
         MyNodes.setAccount(state.account.identityPrefix, merged, max);
         MyNodes.dismissMigration();
         renderAccount();
         showStatus({ text: 'Added. Your list is saved to your account.', kind: 'success' });
-      }, function (e) {
+      }, function () {
         mig.disabled = false;
-        writeFailed(e);
         showStatus({ text: 'The nodes could not be added. Try again.', kind: 'error' });
       });
     });
@@ -613,6 +751,7 @@
 
   root.Account = {
     boot: boot,
+    enabled: function () { return !!(state.config && state.config.enabled); },
     mountEntry: mountEntry,
     utf8Bytes: utf8Bytes,
     utf8Prefix: utf8Prefix,
