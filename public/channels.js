@@ -159,6 +159,45 @@
   //     ordering convention is oldest→newest, and survivors arrived
   //     AFTER the REST snapshot, so end-of-array is the correct slot.
   var MAX_WS_SURVIVOR_MS = 5 * 60 * 1000; // 5 minutes
+  // #1044: the header says which period its count covers ("Public — 7,681
+  // messages since 30 Oct"). Pure: config and timezone are passed in.
+  function channelHeaderInfo(name, count, oldestIso, suffix, packetDays, timezone) {
+    var text = name + ' \u2014 ' + Number(count || 0).toLocaleString() + ' messages';
+    var d = oldestIso ? new Date(oldestIso) : null;
+    if (d && isFinite(d.getTime())) {
+      var o = { day: 'numeric', month: 'short' };
+      if (timezone === 'utc') o.timeZone = 'UTC';
+      text += ' since ' + d.toLocaleDateString([], o);
+    }
+    var days = Number(packetDays);
+    var title = days > 0
+      ? 'Messages are kept for ' + days + (days === 1 ? ' day' : ' days') + ' on this site'
+      : '';
+    return { text: text + (suffix || ''), title: title };
+  }
+
+  // Earliest message timestamp (ISO strings sort lexically); null when none.
+  function oldestTimestamp(msgs) {
+    var oldest = null;
+    for (var i = 0; i < msgs.length; i++) {
+      var t = msgs[i] && msgs[i].timestamp;
+      if (t && (oldest === null || t < oldest)) oldest = t;
+    }
+    return oldest;
+  }
+
+  // The one place a channel header is written, so the normal, live, cached
+  // and decrypted paths cannot drift apart.
+  function setChannelHeader(headerEl, name, count, oldestIso, suffix) {
+    var textEl = headerEl && headerEl.querySelector('.ch-header-text');
+    if (!textEl) return;
+    var days = window.MC_PACKET_RETENTION_DAYS || 0;
+    var tz = typeof getTimestampTimezone === 'function' ? getTimestampTimezone() : 'local';
+    var info = channelHeaderInfo(name, count, oldestIso, suffix, days, tz);
+    textEl.textContent = info.text;
+    textEl.title = info.title; // '' clears it
+  }
+
   function mergeWsAppendedIntoRest(currentMsgs, restMsgs) {
     if (!Array.isArray(restMsgs)) return [];
     if (!Array.isArray(currentMsgs)) currentMsgs = [];
@@ -2011,7 +2050,7 @@
         var ch2 = channels.find(function (c) { return c.hash === selectedHash; });
         var header = document.getElementById('chHeader');
         if (header && ch2) {
-          header.querySelector('.ch-header-text').textContent = (ch2.name || 'Channel ' + selectedHash) + ' — ' + messages.length + ' messages';
+          setChannelHeader(header, ch2.name || 'Channel ' + selectedHash, messages.length, ch2.oldestMessage || oldestTimestamp(messages), '');
         }
         var msgEl = document.getElementById('chMessages');
         if (msgEl && autoScroll) scrollToBottom();
@@ -2707,7 +2746,7 @@
     // user-supplied label or "Private Channel".
     const name = ch ? channelDisplayName(ch) : `Channel ${formatHashHex(hash)}`;
     const header = document.getElementById('chHeader');
-    header.querySelector('.ch-header-text').textContent = `${name} — ${ch?.messageCount || 0} messages`;
+    setChannelHeader(header, name, ch?.messageCount || 0, ch?.oldestMessage, '');
 
     const msgEl = document.getElementById('chMessages');
 
@@ -2725,7 +2764,7 @@
           // stomping them, same as the other two sites below.
           messages = mergeWsAppendedIntoRest(messages, cachedMsgs || []);
           if (messages.length > 0) {
-            header.querySelector('.ch-header-text').textContent = name + ' — ' + messages.length + ' messages (cached)';
+            setChannelHeader(header, name, messages.length, oldestTimestamp(messages), ' (cached)');
             renderMessages();
             scrollToBottom();
           }
@@ -2748,7 +2787,7 @@
       if (messages.length === 0) {
         msgEl.innerHTML = '<div class="ch-empty">No encrypted messages found for this channel</div>';
       } else {
-        header.querySelector('.ch-header-text').textContent = `${name} — ${messages.length} messages (decrypted)`;
+        setChannelHeader(header, name, messages.length, oldestTimestamp(messages), ' (decrypted)');
         renderMessages();
         scrollToBottom();
       }
@@ -3013,6 +3052,8 @@
   }
 
   window._channelsRenderMessagesForTest = renderMessages;
+  window._channelsHeaderInfoForTest = channelHeaderInfo;
+  window._channelsOldestTimestampForTest = oldestTimestamp;
   window._channelsPingBotReplyForTest = pingBotReply;
   window._channelsSetStateForTest = function (state) {
     if (!state) return;

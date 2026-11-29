@@ -949,6 +949,9 @@
     // #881 — Live moments; absent unless the server's moments.enabled is on.
     window.MC_MOMENTS_CFG = (cfg.moments && cfg.moments.enabled === true) ? cfg.moments : null;
     window.MC_OPERATOR_DISPLAY = operatorDisplayDefaults(cfg);
+    // #1044 — how long packets are kept (days, 0 = no limit); the Channels
+    // header tooltip says so.
+    window.MC_PACKET_RETENTION_DAYS = (cfg.retention && Number(cfg.retention.packetDays) > 0) ? Number(cfg.retention.packetDays) : 0;
     // #968 M1 — the operator kiosk preset (config.json "kiosk", resolved by
     // the server); it fills what a #/live?kiosk=1 link does not say. null
     // when the server has none (undefined until this fetch resolves).
