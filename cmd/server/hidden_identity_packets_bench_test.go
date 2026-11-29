@@ -77,19 +77,33 @@ func hidBenchStore(tb testing.TB, n, nodes, hidden int, mode string) *PacketStor
 	return s
 }
 
+// hidBenchModes configure one store of 30K packets from 2K nodes, 50 of
+// them named 🚫, so the modes differ in the predicate only: no hiding
+// configured (the master path), a prefix nobody uses, and 🚫 (50 hidden).
 var hidBenchModes = []struct {
-	name   string
-	mode   string
-	hidden int
+	name     string
+	prefixes []string
 }{
-	{"off", "off", 0},
-	{"prefix-none-hidden", "prefix", 0},
-	{"prefix-50-hidden", "prefix", 50},
+	{"off", nil},
+	{"prefix-none-hidden", []string{"⛔"}},
+	{"prefix-50-hidden", []string{"🚫"}},
+}
+
+// hidBenchConfigure applies a mode to s and rebuilds its hidden set.
+func hidBenchConfigure(s *PacketStore, prefixes []string) {
+	s.config = nil
+	if prefixes != nil {
+		cfg := &Config{}
+		cfg.SetHiddenNamePrefixes(prefixes)
+		s.config = cfg
+	}
+	s.rebuildHiddenIdentities()
 }
 
 func BenchmarkHiddenFilterPackets30K(b *testing.B) {
+	s := hidBenchStore(b, 30000, 2000, 50, "off")
 	for _, m := range hidBenchModes {
-		s := hidBenchStore(b, 30000, 2000, m.hidden, m.mode)
+		hidBenchConfigure(s, m.prefixes)
 		b.Run(m.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
@@ -105,12 +119,13 @@ func BenchmarkHiddenFilterPackets30K(b *testing.B) {
 }
 
 func BenchmarkHiddenBroadcast30K(b *testing.B) {
+	s := hidBenchStore(b, 30000, 2000, 50, "off")
+	ids := make([]int, 30000)
+	for i := range ids {
+		ids[i] = i + 1
+	}
 	for _, m := range hidBenchModes {
-		s := hidBenchStore(b, 30000, 2000, m.hidden, m.mode)
-		ids := make([]int, 30000)
-		for i := range ids {
-			ids[i] = i + 1
-		}
+		hidBenchConfigure(s, m.prefixes)
 		b.Run(m.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
@@ -141,8 +156,9 @@ func BenchmarkHiddenRebuild30K(b *testing.B) {
 // few measurements and a small constant slack is allowed.
 func TestHiddenFilterPacketsNoExtraAllocs(t *testing.T) {
 	const slack = 3
-	allocs := func(mode string, hidden int) (float64, int) {
-		s := hidBenchStore(t, 30000, 2000, hidden, mode)
+	s := hidBenchStore(t, 30000, 2000, 50, "off")
+	allocs := func(prefixes []string) (float64, int) {
+		hidBenchConfigure(s, prefixes)
 		var n int
 		least := -1.0
 		for trial := 0; trial < 3; trial++ {
@@ -157,9 +173,9 @@ func TestHiddenFilterPacketsNoExtraAllocs(t *testing.T) {
 		}
 		return least, n
 	}
-	off, nOff := allocs("off", 0)
-	none, nNone := allocs("prefix", 0)
-	hid, nHid := allocs("prefix", 50)
+	off, nOff := allocs(hidBenchModes[0].prefixes)
+	none, nNone := allocs(hidBenchModes[1].prefixes)
+	hid, nHid := allocs(hidBenchModes[2].prefixes)
 	if none > off+slack || nNone != nOff {
 		t.Errorf("nothing hidden: %v allocs / %d packets, no config: %v / %d", none, nNone, off, nOff)
 	}

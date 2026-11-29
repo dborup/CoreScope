@@ -4303,7 +4303,13 @@ func (s *PacketStore) filterPackets(q PacketQuery) []*StoreTx {
 func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*StoreTx {
 	// #1023: hidden identities' adverts and ANON_REQs are left out of every
 	// path below; nil (one pointer test per packet) when nothing is hidden.
+	// The scan below tests hidden.hidesTx inline over these copies.
 	hidden := s.hiddenPredicateLocked()
+	var hiddenTx txIDSet
+	hiddenFrom := 0
+	if hidden != nil {
+		hiddenTx, hiddenFrom = hidden.snap.tx, hidden.from
+	}
 	// Fast path: single-key index lookups
 	if q.Hash != "" && q.Type == nil && q.ExcludeTypes == 0 && q.Route == nil && q.Observer == "" &&
 		q.Region == "" && q.Area == "" && q.Node == "" && q.Channel == "" && q.Since == "" && q.Until == "" {
@@ -4390,7 +4396,7 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 		if tx.Hash == "" || tx.FirstSeen == "" {
 			return false
 		}
-		if hidden != nil && hidden.hidesTx(tx) {
+		if hidden != nil && (hiddenTx.has(tx.ID) || (tx.ID > hiddenFrom && hidden.hidesUncovered(tx))) {
 			return false
 		}
 		if hasType && (tx.PayloadType == nil || *tx.PayloadType != filterType) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -45,7 +46,7 @@ const hiddenIdentityTTL = 30 * time.Second
 type hiddenIdentitySnapshot struct {
 	off      bool                // no hiding configured when built
 	pk       map[string]struct{} // lower-case sender keys of hidden identities
-	tx       map[int]struct{}    // store IDs of their ADVERT and ANON_REQ transmissions
+	tx       txIDSet             // store IDs of their ADVERT and ANON_REQ transmissions
 	maxTxID  int                 // highest store ID the snapshot was built over
 	coverGen uint64              // s.hiddenCoverGen when built
 	vis      visibilityGen
@@ -147,40 +148,54 @@ func (s *PacketStore) rebuildHiddenLocked() {
 	snap.maxTxID, snap.coverGen = s.maxTxID, s.hiddenCoverGen
 	s.mu.RUnlock()
 
-	// A sender whose newest advert in the store has a hidden name is hidden
-	// even while its nodes row still has the old name.
-	if len(cfg.EnforcedHiddenNamePrefixes()) > 0 {
-		newestHidden := map[string]int{}
-		for _, tx := range adverts {
-			if k, name := txSender(tx); k != "" && tx.ID > newestHidden[k] && cfg.IsNameHidden(name) {
-				newestHidden[k] = tx.ID
+	// One pass reads each transmission's sender. A sender whose newest
+	// advert in the store has a hidden name is hidden even while its nodes
+	// row still has the old name: its newest hidden-name advert is newer
+	// than its newest plain one.
+	type sent struct {
+		id          int
+		key         string
+		plainAdvert bool
+	}
+	senders := make([]sent, 0, len(adverts)+len(anon))
+	newestHidden := map[string]int{}
+	checkNames := len(cfg.EnforcedHiddenNamePrefixes()) > 0
+	for _, tx := range adverts {
+		k, name := txSender(tx)
+		if k == "" {
+			continue
+		}
+		hiddenName := checkNames && cfg.IsNameHidden(name)
+		if hiddenName && tx.ID > newestHidden[k] {
+			newestHidden[k] = tx.ID
+		}
+		senders = append(senders, sent{tx.ID, k, !hiddenName})
+	}
+	for _, tx := range anon {
+		if k, _ := txSender(tx); k != "" {
+			senders = append(senders, sent{tx.ID, k, false})
+		}
+	}
+	if len(newestHidden) > 0 {
+		for _, e := range senders {
+			if id, ok := newestHidden[e.key]; ok && e.plainAdvert && e.id > id {
+				delete(newestHidden, e.key) // renamed back since
 			}
 		}
-		if len(newestHidden) > 0 {
-			for _, tx := range adverts {
-				k, name := txSender(tx)
-				if id, ok := newestHidden[k]; ok && tx.ID > id && !cfg.IsNameHidden(name) {
-					delete(newestHidden, k) // renamed back since
-				}
-			}
-			for k := range newestHidden {
-				pk[k] = struct{}{}
-			}
+		for k := range newestHidden {
+			pk[k] = struct{}{}
 		}
 	}
 
-	txs := make(map[int]struct{})
+	var ids []int
 	if len(pk) > 0 {
-		for _, list := range [][]*StoreTx{adverts, anon} {
-			for _, tx := range list {
-				if k, _ := txSender(tx); k != "" {
-					if _, ok := pk[k]; ok {
-						txs[tx.ID] = struct{}{}
-					}
-				}
+		for _, e := range senders {
+			if _, ok := pk[e.key]; ok {
+				ids = append(ids, e.id)
 			}
 		}
 	}
+	txs := txIDSet{}.with(ids)
 	snap.pk, snap.tx = pk, txs
 	s.publishHiddenLocked(snap, true)
 }
@@ -190,7 +205,7 @@ func (s *PacketStore) rebuildHiddenLocked() {
 func (s *PacketStore) publishHiddenLocked(snap *hiddenIdentitySnapshot, compare bool) {
 	prev := s.hiddenSnap.Load()
 	snap.epoch = s.hiddenEpoch
-	if prev == nil || (compare && !(sameKeys(prev.pk, snap.pk) && sameKeys(prev.tx, snap.tx))) {
+	if prev == nil || (compare && !(sameKeys(prev.pk, snap.pk) && prev.tx.equal(snap.tx))) {
 		s.hiddenEpoch++
 		snap.epoch = s.hiddenEpoch
 	}
@@ -207,6 +222,59 @@ func sameKeys[K comparable](a, b map[K]struct{}) bool {
 		}
 	}
 	return true
+}
+
+// txIDSet is hiddenTx: a bitset of transmission IDs over a word-aligned
+// window [base, base+64*len(words)), so a served packet costs a range check
+// and a bit test, with no hashing. The window spans the hidden
+// transmissions' IDs only, which lie within the store's ID range. A set is
+// never changed once published; with returns a new one.
+type txIDSet struct {
+	base  int
+	words []uint64
+	n     int // members
+}
+
+func (s txIDSet) has(id int) bool {
+	i := id - s.base
+	return i >= 0 && i < len(s.words)<<6 && s.words[i>>6]&(1<<(uint(i)&63)) != 0
+}
+
+// with returns s plus ids.
+func (s txIDSet) with(ids []int) txIDSet {
+	if len(ids) == 0 {
+		return s
+	}
+	lo, hi := ids[0], ids[0]
+	for _, id := range ids {
+		lo, hi = min(lo, id), max(hi, id)
+	}
+	if s.n > 0 {
+		lo, hi = min(lo, s.base), max(hi, s.base+len(s.words)<<6-1)
+	}
+	base := lo &^ 63
+	out := txIDSet{base: base, words: make([]uint64, (hi-base)>>6+1), n: s.n}
+	if s.n > 0 {
+		copy(out.words[(s.base-base)>>6:], s.words)
+	}
+	for _, id := range ids {
+		i := id - base
+		if w, bit := i>>6, uint64(1)<<(uint(i)&63); out.words[w]&bit == 0 {
+			out.words[w] |= bit
+			out.n++
+		}
+	}
+	return out
+}
+
+func (s txIDSet) equal(o txIDSet) bool {
+	if s.n != o.n {
+		return false
+	}
+	if s.n == 0 {
+		return true
+	}
+	return s.base == o.base && slices.Equal(s.words, o.words)
 }
 
 // txSender is the lower-case sender key of an ADVERT (and its name) or an
@@ -291,13 +359,7 @@ func (s *PacketStore) refreshHiddenIdentities() {
 		}
 	}
 	if len(added) > 0 {
-		next.tx = make(map[int]struct{}, len(prev.tx)+len(added))
-		for id := range prev.tx {
-			next.tx[id] = struct{}{}
-		}
-		for _, id := range added {
-			next.tx[id] = struct{}{}
-		}
+		next.tx = prev.tx.with(added)
 	}
 	s.publishHiddenLocked(&next, len(added) > 0)
 }
@@ -333,9 +395,11 @@ func txTailAbove(list []*StoreTx, id int) []*StoreTx {
 type hiddenPredicate struct {
 	snap *hiddenIdentitySnapshot
 	cfg  *Config
-	// stale: the snapshot misses bulk-loaded transmissions or a config
-	// change, so every transmission not in tx is checked on its own.
-	stale bool
+	// from: transmissions with a higher ID are not covered by the snapshot
+	// and are checked on their own. It is the snapshot's maxTxID, or
+	// math.MinInt when the snapshot is stale (it misses bulk-loaded
+	// transmissions or a config change).
+	from int
 }
 
 // hiddenPredicateLocked returns the predicate for the store's transmissions,
@@ -348,13 +412,17 @@ func (s *PacketStore) hiddenPredicateLocked() *hiddenPredicate {
 		if !hidingConfigured(cfg) {
 			return nil
 		}
-		return &hiddenPredicate{snap: &hiddenIdentitySnapshot{}, cfg: cfg, stale: true}
+		return &hiddenPredicate{snap: &hiddenIdentitySnapshot{}, cfg: cfg, from: math.MinInt}
 	}
 	stale := snap.coverGen != s.hiddenCoverGen || snap.vis != currentVisibilityGen(cfg)
-	if !stale && (snap.off || (len(snap.tx) == 0 && snap.maxTxID >= s.maxTxID)) {
+	if !stale && (snap.off || (snap.tx.n == 0 && snap.maxTxID >= s.maxTxID)) {
 		return nil
 	}
-	return &hiddenPredicate{snap: snap, cfg: cfg, stale: stale}
+	p := &hiddenPredicate{snap: snap, cfg: cfg, from: snap.maxTxID}
+	if stale {
+		p.from = math.MinInt
+	}
+	return p
 }
 
 // hiddenRowPredicate returns the predicate for rows read from SQLite, which
@@ -368,18 +436,22 @@ func (s *PacketStore) hiddenRowPredicate() *hiddenPredicate {
 	if len(snap.pk) == 0 && !hidingConfigured(cfg) {
 		return nil
 	}
-	return &hiddenPredicate{snap: snap, cfg: cfg}
+	return &hiddenPredicate{snap: snap, cfg: cfg, from: math.MinInt}
 }
 
-// hidesTx reports whether tx must not be served.
+// hidesTx reports whether tx must not be served: a transmission the
+// snapshot covers costs one bit test. The packet filter's loop spells the
+// same test out over local copies of tx and from, which the compiler
+// inlines; this method is too large to be.
 func (p *hiddenPredicate) hidesTx(tx *StoreTx) bool {
-	if p == nil || tx == nil {
-		return false
-	}
-	if _, ok := p.snap.tx[tx.ID]; ok {
-		return true
-	}
-	if (!p.stale && tx.ID <= p.snap.maxTxID) || tx.PayloadType == nil {
+	return p != nil && tx != nil && (p.snap.tx.has(tx.ID) || (tx.ID > p.from && p.hidesUncovered(tx)))
+}
+
+// hidesUncovered checks a transmission the snapshot was not built over on
+// its own: its sender against hiddenPK and the live config, and an advert's
+// own name.
+func (p *hiddenPredicate) hidesUncovered(tx *StoreTx) bool {
+	if tx.PayloadType == nil {
 		return false
 	}
 	key, name := txSender(tx)
@@ -494,7 +566,12 @@ func (s *PacketStore) hiddenTxIDs(ids []int) map[int]struct{} {
 	}
 	var out map[int]struct{}
 	for _, id := range ids {
-		if tx := s.byTxID[id]; tx == nil || p.hidesTx(tx) {
+		hidden := p.snap.tx.has(id)
+		if !hidden && id > p.from {
+			tx := s.byTxID[id]
+			hidden = tx == nil || p.hidesTx(tx)
+		}
+		if hidden {
 			if out == nil {
 				out = make(map[int]struct{})
 			}
@@ -537,7 +614,7 @@ func dbHiddenPredicate(db *DB, cfg *Config) (*hiddenPredicate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hiddenPredicate{snap: &hiddenIdentitySnapshot{pk: pk}, cfg: cfg}, nil
+	return &hiddenPredicate{snap: &hiddenIdentitySnapshot{pk: pk}, cfg: cfg, from: math.MinInt}, nil
 }
 
 // packetHashHidden reports whether the transmission with this hash is a

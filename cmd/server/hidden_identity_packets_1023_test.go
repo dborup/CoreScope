@@ -689,3 +689,47 @@ func TestHiddenIdentityPackets1023_ChunkedLoadKeysFirst(t *testing.T) {
 		t.Error("the hidden key is not in the set while the first chunk loads")
 	}
 }
+
+// TestHiddenTxIDSet: the bitset behind hiddenTx holds exactly its members —
+// IDs can be zero or negative (the CI fixture has both) — and grows when a
+// poll adds newer ones, without changing the set it was made from.
+func TestHiddenTxIDSet(t *testing.T) {
+	var empty txIDSet
+	if empty.has(0) || empty.has(-5) || empty.n != 0 {
+		t.Fatal("the empty set has members")
+	}
+	if e2 := empty.with(nil); !e2.equal(empty) || e2.n != 0 {
+		t.Fatal("adding nothing changed the set")
+	}
+	a := empty.with([]int{-1000000, 0, 63, 64, 130})
+	b := a.with([]int{5000, 130})
+	for _, c := range []struct {
+		set  txIDSet
+		in   []int
+		out  []int
+		size int
+	}{
+		{a, []int{-1000000, 0, 63, 64, 130}, []int{-999999, 1, 62, 65, 129, 131, 5000}, 5},
+		{b, []int{-1000000, 0, 63, 64, 130, 5000}, []int{1, 131, 4999, 5001, 1 << 40}, 6},
+	} {
+		for _, id := range c.in {
+			if !c.set.has(id) {
+				t.Errorf("member %d missing", id)
+			}
+		}
+		for _, id := range c.out {
+			if c.set.has(id) {
+				t.Errorf("non-member %d present", id)
+			}
+		}
+		if c.set.n != c.size {
+			t.Errorf("size %d want %d", c.set.n, c.size)
+		}
+	}
+	if a.has(5000) {
+		t.Error("with changed the set it was made from")
+	}
+	if !b.equal(empty.with([]int{5000, 130, 64, 63, 0, -1000000})) || a.equal(b) {
+		t.Error("equal does not compare members")
+	}
+}
