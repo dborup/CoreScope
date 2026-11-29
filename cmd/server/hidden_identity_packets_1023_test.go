@@ -311,7 +311,13 @@ func TestHiddenIdentityPackets1023_WebSocket(t *testing.T) {
 			now := time.Now()
 			insertHidTx(t, f.srv.db, "a1d0000000000011", 4, hidAdvertJSON(name), now)
 			insertHidTx(t, f.srv.db, "a1d0000000000012", 7, hidAnonJSON(), now)
-			insertHidObs(t, f.srv.db, f.ids[hidHashOld], now) // observation-only broadcast
+			// A new observation of the older hidden advert, by the other
+			// observer so ingest does not dedupe it: an observation-only
+			// broadcast.
+			if _, err := f.srv.db.conn.Exec(`INSERT INTO observations (transmission_id, observer_idx, snr, rssi, path_json, timestamp)
+				VALUES (?, 2, 7.5, -93, '["bb"]', ?)`, f.ids[hidHashOld], now.Unix()); err != nil {
+				t.Fatal(err)
+			}
 			insertHidTx(t, f.srv.db, "b1d0000000000001", 4,
 				`{"type":"ADVERT","pubKey":"aabbccdd11223344","name":"TestRepeater","lat":37.5,"lon":-122.0}`, now)
 			got := ws.tick()
