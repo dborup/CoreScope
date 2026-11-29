@@ -604,6 +604,18 @@ func deleteAccountLinks(ctx context.Context, tx *sql.Tx, sel string, nowMs int64
 	if _, err := tx.ExecContext(ctx, notify, append(append([]interface{}{nowMs}, args...), args...)...); err != nil {
 		return err
 	}
+	// The notified accounts keep their newest MaxNoticesPerAccount notices,
+	// as addNotice does for one (review PR#1062 N2): one statement for all
+	// of them, before the links that name them are deleted.
+	trim := `DELETE FROM account_notices WHERE notice_id IN (SELECT notice_id FROM (
+		SELECT notice_id, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY created_at DESC, notice_id DESC) AS rn
+		FROM account_notices WHERE account_id IN (SELECT o.account_id
+			FROM account_node_links l JOIN account_node_links o ON o.pubkey = l.pubkey AND o.status = 'active'
+			WHERE l.status = 'active' AND l.account_id IN (` + sel + `) AND o.account_id NOT IN (` + sel + `))
+	) WHERE rn > ?)`
+	if _, err := tx.ExecContext(ctx, trim, append(append(append([]interface{}{}, args...), args...), account.MaxNoticesPerAccount)...); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`DELETE FROM link_objections WHERE by_account IN (` + sel + `)`,
 		`DELETE FROM link_objections WHERE link_id IN (SELECT link_id FROM account_node_links WHERE account_id IN (` + sel + `))`,

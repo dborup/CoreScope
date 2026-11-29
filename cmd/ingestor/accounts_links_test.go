@@ -731,6 +731,37 @@ func TestLinks1018_DeleteRemovesLinks(t *testing.T) {
 	}
 }
 
+// The co_owner_left notices a delete writes keep the notified owner within
+// MaxNoticesPerAccount, newest kept (review PR#1062 N2: the bulk insert
+// skipped addNotice's trim, so an owner went past the cap until their next
+// notice).
+func TestLinks1018_DeleteKeepsTheOtherOwnersNoticeCap(t *testing.T) {
+	r := newLinkRig(t, nil)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.heard(1, advRepeater)
+	r.linked(a, 0)
+	r.linked(b, 0)
+	r.linked(a, 1)
+	r.linked(b, 1)
+	r.store.db.Exec(`DELETE FROM account_notices`)
+	for i := 0; i < account.MaxNoticesPerAccount; i++ {
+		if _, err := r.store.db.Exec(`INSERT INTO account_notices (notice_id, account_id, kind, pubkey, created_at) VALUES (?, ?, 'co_owner_left', ?, ?)`,
+			fmt.Sprintf("%032x", 0xd000+i), b, r.nodes[0].pk, 1000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := r.cmd(account.Command{Op: account.OpDelete, AccountID: a}); res.Status != account.RequestDone {
+		t.Fatalf("delete: %+v", res)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM account_notices WHERE account_id = ?`, b); n != account.MaxNoticesPerAccount {
+		t.Fatalf("%d notices, want the cap %d", n, account.MaxNoticesPerAccount)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM account_notices WHERE account_id = ? AND created_at > 1000000`, b); n != 2 {
+		t.Fatalf("%d new notices kept, want both (one per node)", n)
+	}
+}
+
 // Retention: notices after 180 days, ended links and decided objections
 // after 180 days; active links stay.
 func TestLinks1018_Prune(t *testing.T) {
