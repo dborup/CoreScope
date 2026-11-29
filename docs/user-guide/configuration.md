@@ -391,6 +391,17 @@ Each entry supports a `polygon` (array of `[lat, lon]` pairs) or a bounding box 
 
 See [Area Filter](area-filter.md) for the full guide including the visual builder tool.
 
+### Optional: sync areas from meshguide.dk
+
+`ops/meshguide-sync/sync_areas.py` is an optional ops tool for deployments that use [meshguide.dk](https://meshguide.dk)'s region data (meshview.dk does). CoreScope works the same without it; it is never part of the binary and nothing calls it. Run it by hand or from cron:
+
+```sh
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json --dry-run   # report only
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json             # write
+```
+
+It fetches meshguide's `regions.json` and `cities.json` (User-Agent names CoreScope), links the hand-verified `CROSSWALK` areas to their meshguide scope (`regionScopes`) with meshguide's polygon, and adds meshguide regions you do not have as new areas. It only adds: no area or scope is removed or renamed, and scope names are compared exactly (case-sensitive, since a scope key is the SHA-256 of the exact name). Areas in `KNOWN_GAPS` are left alone and reported. A timestamped `.bak-*` backup is written first, a failed fetch exits non-zero without touching the config, and the server must be restarted afterwards. `--self-test` runs built-in checks without network.
+
 ## Home page
 
 The `home` section customizes the onboarding experience. See `config.example.json` for the full structure including `steps`, `checklist`, and `footerLinks`.
