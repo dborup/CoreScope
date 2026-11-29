@@ -15,8 +15,11 @@ ok(fs.existsSync(script), 'sync_areas.py exists on master');
 const src = fs.existsSync(script) ? fs.readFileSync(script, 'utf8') : '';
 const r = spawnSync('python3', ['-I', script, '--self-test'], { encoding: 'utf8' });
 ok(r.status === 0, '--self-test exits 0' + (r.status === 0 ? '' : '\n' + r.stdout + r.stderr));
-for (const name of ['crosswalk-link', 'new-area-added', 'known-gap-left-alone', 'exact-case-scope-kept',
-  'nothing-removed', 'backup-written', 'dry-run-writes-nothing', 'user-agent-honest', 'fetch-failure-nonzero']) {
+for (const name of ['crosswalk-link', 'new-area-added', 'new-area-exact-case', 'city-scope-added',
+  'known-gap-left-alone', 'key-collision-warned', 'bad-polygon-rejected', 'legacy-regionScope-migrated',
+  'exact-case-scope-kept', 'nothing-removed', 'dry-run-writes-nothing', 'lock-blocks-overlap',
+  'write-failure-restores', 'backup-written', 'backup-keeps-mode', 'written-in-place', 'backup-names-unique',
+  'wrong-shape-friendly', 'user-agent-honest', 'fetch-failure-nonzero']) {
   ok((r.stdout || '').includes('PASS ' + name), 'self-test reports PASS ' + name);
 }
 ok(/CoreScope/.test(src) && /github\.com\/dborup\/CoreScope/.test(src), 'User-Agent names CoreScope and its URL');
