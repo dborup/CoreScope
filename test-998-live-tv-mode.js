@@ -303,6 +303,18 @@ test('dialog: Copy link copies the full URL and says so; a failure says how to c
   assert.ok(/select the link/i.test(f.one('live-tv-status').textContent), f.one('live-tv-status').textContent);
 });
 
+test('dialog: opening the QR code scrolls it into view once drawn (phone: it opens below the fold, #998)', () => {
+  const h = openDialog();
+  const btn = h.one('live-tv-qr-btn');
+  const box = h.one('live-tv-qr');
+  btn.click();
+  eq(box.scrolls, [{ opts: { block: 'nearest' }, svg: 1 }]);
+  h.tick('sj', true);
+  assert.strictEqual(box.scrolls.length, 1, 'a redraw while editing does not scroll');
+  btn.click();
+  assert.strictEqual(box.scrolls.length, 1, 'hiding it does not scroll');
+});
+
 test('dialog: QR code of the full URL on demand, redrawn when the link changes; no button without the helper', () => {
   const qr = fakeQr();
   const h = openDialog({ qr });

@@ -270,7 +270,6 @@ async function openControls(page) {
         const q = await p.evaluate(() => {
           const svg = document.querySelector('.live-tv-qr svg');
           const path = svg && svg.querySelector('path');
-          svg.scrollIntoView({ block: 'nearest' });
           const r = svg.getBoundingClientRect();
           return { d: path ? path.getAttribute('d').length : 0, w: r.width, top: r.top, bottom: r.bottom, left: r.left, right: r.right, vw: innerWidth, vh: innerHeight };
         });
@@ -381,6 +380,17 @@ async function openControls(page) {
         assert(fit.bg === fit.card, 'panel ' + fit.bg + ' card ' + fit.card);
         assert(!fit.small.length, 'under 44 px: ' + JSON.stringify(fit.small));
         if (!cold) await p.screenshot({ path: SHOT('phone-' + scheme) || undefined }).catch(() => {});
+        // The QR code opens below the fold on a phone: tapping it must bring
+        // the code into the panel without the user scrolling (#998).
+        await tap('.live-tv-qr-btn');
+        await p.waitForTimeout(700); // smooth scroll
+        const qr = await p.evaluate(() => {
+          const r = document.querySelector('.live-tv-qr svg').getBoundingClientRect();
+          const pr = document.querySelector('.live-tv-panel').getBoundingClientRect();
+          return { t: r.top, b: r.bottom, pt: pr.top, pb: pr.bottom };
+        });
+        assert(qr.t >= qr.pt && qr.b <= qr.pb, 'QR not in view in the panel ' + JSON.stringify(qr));
+        await tap('.live-tv-qr-btn'); // hide it again
         await tap('.live-tv-area:has([data-area="BBB"]) .live-tv-area-row');
         await tap('.live-tv-area:has([data-area="CCC"]) .live-tv-area-row');
         const d = await h.dialog();

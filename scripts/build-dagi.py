@@ -21,7 +21,7 @@ All four are EPSG:25832 (ETRS89 / UTM 32N); the geometry column geometri is a
 GeoPackage blob (GP header, optional envelope, standard WKB).
 
 Credit. Dataforsyningen's terms for Klimadatastyrelsen data ("Vilkår for
-brug af data", v3.1, https://dataforsyningen.dk/Vilkaar, CC BY 4.0) require
+brug af data", v3.1, https://dataforsyningen.dk/terms, CC BY 4.0) require
 the credit to name the owner, the dataset (with a link), the licence (with a
 link) and whether the data was changed; the older "Vilkår for brug af frie
 geografiske data" add when the data was fetched. credit() below carries all
@@ -38,8 +38,8 @@ Construction, per layer group:
     is the same polyline as its kommuner's: no gaps or overlaps between
     neighbours, and every kommune lies exactly in its region.
   * postnummer has its own geometry (it follows roads, not kommune borders,
-    and reaches into the sea) and is its own topology, with its own
-    tolerance.
+    and DAGI draws it out into the sea) and is its own topology, with its
+    own tolerance.
   * Douglas-Peucker on separate arcs can still let two arcs cross, or cut a
     bay so that an islet ends up inside its neighbour. After simplifying,
     every segment pair and every vertex is checked, exactly, on the
@@ -49,6 +49,16 @@ Construction, per layer group:
     tolerance. Every ring keeps at least three vertices, so no island is
     lost (Anholt, Christiansø, Læsø, Samsø); only islets under MIN_ISLET_M2
     with no neighbour are dropped.
+  * Postnummer is then clipped to land (#740 owner decision 2026-11-29):
+    each is intersected with the union of the simplified kommune rings, on
+    the quantised output, exactly (clip_postnummer). Its coast is then the
+    kommune coast vertex for vertex, so a position in a kommune that had a
+    postnummer still has one, and its areaM2 is the area of what is left
+    (generation 271: 147,662 km2 -> 43,071 km2, the kommuner 43,058 km2).
+    Where a postnummer border crosses the coast, the crossing is snapped to
+    the grid point beside it on the land side (both postnumre get the same
+    one), or, where that point is not clear of the coast, to the coast
+    vertex. A postnummer with no land would be dropped (271 has none).
   * The result is projected to WGS84 (ETRS89 is used as WGS84, the same as
     internal/dhm does; they differ by under a metre) and quantised to
     1e-5 degrees (at most 0.56 m north-south, 0.32 m east-west in Denmark).
@@ -70,7 +80,11 @@ Run once a year, or on a known boundary change:
 
 then update the asset checksums pinned in cmd/server/dagi_asset_test.go
 (the test prints them) and run `cd cmd/server && go test -run Dagi`.
-`--self-test` checks the projection and the simplifier and touches nothing.
+`--self-test` checks the projection, the simplifier and the clip, and
+runs build() and --reclip end to end on a small synthetic source in a
+temporary directory; it touches nothing else. `--reclip` clips the postnummer asset in --out to the
+kommune land there, without the GPKG source; the clip is idempotent, so on
+a clipped asset it rewrites the same bytes.
 """
 import argparse
 import glob
@@ -83,6 +97,7 @@ import re
 import sqlite3
 import struct
 import sys
+from fractions import Fraction
 
 FORMAT = "corescope-dagi/1"
 QUANTUM = 1e-5  # degrees per output unit
@@ -106,7 +121,9 @@ DANISH_MONTHS = ("januar", "februar", "marts", "april", "maj", "juni", "juli",
 # kommune 314 KB / 138 KB at 60 m, postnummer 342 KB / 135 KB at 225 m (at
 # 175 m postnummer was 148 KB, too close). Postnummer is the dense one:
 # 1,089 polygons whose borders follow roads, 486 of them small street
-# postcodes in København.
+# postcodes in København. Clipped to land, postnummer takes the kommune
+# coast at 60 m and is 471 KB / 169 KB; it has its own budget in the test
+# (520 KB / 190 KB), as the client only fetches one selected area.
 TOLERANCE_M = {"admin": 60.0, "postnummer": 225.0}
 
 # An islet (a ring with no neighbour) smaller than this is dropped, from
@@ -526,6 +543,397 @@ def swallowed_segments(features_rings, arc_pts, feature_arcs, reach):
     return bad
 
 
+# --- Clipping postnummer to land ----------------------------------------------
+#
+# DAGI's Postnummerinddeling covers the Danish sea too (generation 271:
+# 147,662 km2 against 43,058 km2 of kommuner; 6960 Hvide Sande alone is
+# 9,832 km2). Every postnummer is intersected with the land, the union of
+# the simplified kommune rings, on the quantised output: an exact overlay
+# in integer units. Clipping against the simplified kommune coast (not the
+# source coast) makes the postnummer coast the kommune coast, vertex for
+# vertex, so a position that has a kommune and had a postnummer still has
+# one. Where a postnummer border crosses the coast, the crossing is not on
+# the integer grid; it is snapped to the nearest grid point strictly on the
+# land side of that coast segment (at most about 1.4 units, 1.5 m), the same
+# point for both postnumre that share the border. The result lies inside
+# the land, and clipping it again changes nothing.
+
+def xor_edges(rings):
+    """The undirected edges of closed rings, an edge used twice cancelling
+    (even-odd): a shared border between two rings is no boundary of their
+    union."""
+    s = set()
+    for r in rings:
+        for a, b in zip(r, r[1:]):
+            if a != b:
+                s ^= {(a, b) if a < b else (b, a)}
+    return s
+
+
+def _crossings(edges, X, Y, skip, swap):
+    """How many edges a ray from (X, Y), in doubled units, crosses toward +x
+    (toward +y when swap), skip excluded. Half-open in the other axis, exact."""
+    c = 0
+    for e in edges:
+        if e == skip:
+            continue
+        (ax, ay), (bx, by) = e
+        if swap:
+            ax, ay, bx, by = ay, ax, by, bx
+        ax, ay, bx, by = 2 * ax, 2 * ay, 2 * bx, 2 * by
+        if (ay > Y) != (by > Y):
+            if ((X - ax) * (by - ay) < (Y - ay) * (bx - ax)) == (by > ay):
+                c += 1
+    return c
+
+
+class EdgeBands:
+    """Undirected edges in horizontal and vertical bands, for the ray tests
+    of a point in doubled units. pieces substitutes the pieces an edge was
+    split into (they lie within PAD units of it)."""
+    BAND = 500
+    PAD = 3
+
+    def __init__(self, edges):
+        self.rows, self.cols = {}, {}
+        for e in edges:
+            (ax, ay), (bx, by) = e
+            for k in range((min(ay, by) - self.PAD) // self.BAND, (max(ay, by) + self.PAD) // self.BAND + 1):
+                self.rows.setdefault(k, []).append(e)
+            for k in range((min(ax, bx) - self.PAD) // self.BAND, (max(ax, bx) + self.PAD) // self.BAND + 1):
+                self.cols.setdefault(k, []).append(e)
+
+    def edges_on(self, X, Y, swap, pieces):
+        band = (X if swap else Y) // (2 * self.BAND)
+        for e in (self.cols if swap else self.rows).get(band, ()):
+            sub = pieces.get(e) if pieces else None
+            if sub is None:
+                yield e
+            else:
+                yield from sub
+
+
+def _on_edge(e, X, Y):
+    (ax, ay), (bx, by) = e
+    ax, ay, bx, by = 2 * ax, 2 * ay, 2 * bx, 2 * by
+    return (bx - ax) * (Y - ay) == (by - ay) * (X - ax) and \
+        min(ax, bx) <= X <= max(ax, bx) and min(ay, by) <= Y <= max(ay, by)
+
+
+def _mid_status(edges, e):
+    """For an edge e of the region `edges` (an iterable factory, called with
+    (X, Y, swap)) whether the region is on e's left (orient > 0 side)."""
+    (ax, ay), (bx, by) = e
+    X, Y = ax + bx, ay + by
+    swap = ay == by
+    c = _crossings(edges(X, Y, swap), Y if swap else X, X if swap else Y, e, swap)
+    # Just before e along the ray the ray crosses e too: inside iff c is even.
+    before_inside = c % 2 == 0
+    # "Before" is the -x side (or -y). The left of a->b is -x when b is above a.
+    # (For a horizontal e the ray runs +y and "before" is -y, the left of a
+    # westward e.)
+    left_is_before = bx < ax if swap else by > ay
+    return before_inside == left_is_before
+
+
+def _inside(edges, X, Y):
+    """Even-odd: 1 inside, 0 outside, -1 on an edge, for (X, Y) in doubled
+    units. edges is an iterable factory (X, Y, swap)."""
+    es = list(edges(X, Y, False))
+    for e in es:
+        if _on_edge(e, X, Y):
+            return -1
+    return _crossings(es, X, Y, None, False) % 2
+
+
+def _seg_param(p0, p1, q0, q1):
+    """The parameters (along p, along q) where the lines p and q meet, as
+    Fractions, or None when parallel."""
+    rx, ry = p1[0] - p0[0], p1[1] - p0[1]
+    sx, sy = q1[0] - q0[0], q1[1] - q0[1]
+    den = rx * sy - ry * sx
+    if den == 0:
+        return None
+    wx, wy = q0[0] - p0[0], q0[1] - p0[1]
+    return Fraction(wx * sy - wy * sx, den), Fraction(wx * ry - wy * rx, den)
+
+
+def _point_param(p0, p1, v):
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    return Fraction((v[0] - p0[0]) * dx + (v[1] - p0[1]) * dy, dx * dx + dy * dy)
+
+
+def _strictly_inside_seg(a, b, v):
+    return v != a and v != b and orient(a, b, v) == 0 and on_seg(a, b, v)
+
+
+def snap_land(l, land_left, tx, ty):
+    """The grid point nearest to (tx, ty) (Fractions, on segment l) that is
+    strictly on l's land side, ties broken by the smaller point."""
+    if tx.denominator == 1 and ty.denominator == 1:
+        return (int(tx), int(ty))
+    want = 1 if land_left else -1
+    fx, fy = math.floor(tx), math.floor(ty)
+    for r in (1, 2, 3):
+        cands = [(x, y) for x in range(fx - r + 1, fx + r + 1) for y in range(fy - r + 1, fy + r + 1)
+                 if orient(l[0], l[1], (x, y)) == want]
+        if cands:
+            return min(cands, key=lambda c: ((c[0] - tx) ** 2 + (c[1] - ty) ** 2, c))
+    raise ValueError("no land-side grid point near %s" % (l,))
+
+
+class Land:
+    """The land as an even-odd edge set (the coast of the union of the
+    kommune rings), with per coast edge the side the land is on."""
+    CELL = 2000
+
+    def __init__(self, kommune_rings):
+        rings = [r for feat in kommune_rings for r in feat]
+        self.edges = sorted(xor_edges(rings))
+        self.bands = EdgeBands(self.edges)
+        self.grid = {}
+        for e in self.edges:
+            (ax, ay), (bx, by) = e
+            for gx in range(min(ax, bx) // self.CELL, max(ax, bx) // self.CELL + 1):
+                for gy in range(min(ay, by) // self.CELL, max(ay, by) // self.CELL + 1):
+                    self.grid.setdefault((gx, gy), []).append(e)
+        self.left = {}
+
+        def all_edges(X, Y, swap):
+            return self.bands.edges_on(X, Y, swap, None)
+        for e in self.edges:
+            self.left[e] = _mid_status(all_edges, e)
+
+    def inside(self, v):
+        """1 strictly inside the land, 0 outside, -1 on the coast."""
+        return _inside(lambda X, Y, swap: self.bands.edges_on(X, Y, swap, None), 2 * v[0], 2 * v[1])
+
+    def snap(self, l, tx, ty):
+        """snap_land for coast edge l, or None when that point is not
+        strictly inside the land (a spit thinner than the grid)."""
+        s = snap_land(l, self.left[l], tx, ty)
+        return s if self.inside(s) == 1 else None
+
+    def near(self, box):
+        out = set()
+        for gx in range(box[0] // self.CELL, box[2] // self.CELL + 1):
+            for gy in range(box[1] // self.CELL, box[3] // self.CELL + 1):
+                for e in self.grid.get((gx, gy), ()):
+                    (ax, ay), (bx, by) = e
+                    if max(ax, bx) >= box[0] and min(ax, bx) <= box[2] and \
+                            max(ay, by) >= box[1] and min(ay, by) <= box[3]:
+                        out.add(e)
+        return sorted(out)
+
+
+def _split(e, cuts):
+    """e cut at cuts [(param, point)], as undirected pieces, zero-length
+    pieces dropped."""
+    pts = [e[0]] + [v for _, v in sorted(cuts)] + [e[1]]
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        if a != b:
+            out.append((a, b) if a < b else (b, a))
+    return out
+
+
+class OddVertex(ValueError):
+    def __init__(self, v):
+        ValueError.__init__(self, "odd vertex %s in a clipped boundary" % (v,))
+        self.vertex = v
+
+
+def _pairs_near(where, v, r=3):
+    return tuple(pr for s, prs in sorted(where.items())
+                 if abs(s[0] - v[0]) <= r and abs(s[1] - v[1]) <= r for pr in prs)
+
+
+def _check_pieces(ppieces, lpieces, where):
+    """The overlay's pieces may meet only at shared ends (or be the same
+    piece): a snapped crossing that makes a piece cross or touch another
+    is a ClipConflict naming the crossings snapped at the two pieces' ends."""
+    cell = 200
+    grid = {}
+    segs = [(e, 0) for e in ppieces] + [(e, 1) for e in lpieces]
+    for i, (e, _) in enumerate(segs):
+        (ax, ay), (bx, by) = e
+        for gx in range(min(ax, bx) // cell, max(ax, bx) // cell + 1):
+            for gy in range(min(ay, by) // cell, max(ay, by) // cell + 1):
+                grid.setdefault((gx, gy), []).append(i)
+    seen = set()
+    for key in sorted(grid):
+        bucket = grid[key]
+        for x in range(len(bucket)):
+            for y in range(x + 1, len(bucket)):
+                i, j = bucket[x], bucket[y]
+                if (i, j) in seen:
+                    continue
+                seen.add((i, j))
+                (e, ke), (f, kf) = segs[i], segs[j]
+                if e == f or (ke == kf == 1):
+                    continue  # the coast is consistent by construction
+                if segments_conflict(e[0], e[1], f[0], f[1]):
+                    pairs = tuple(pr for v in (e[0], e[1], f[0], f[1]) for pr in _pairs_near(where, v))
+                    raise ClipConflict("pieces %s and %s meet" % (e, f), pairs)
+
+
+def chain_rings(edges):
+    """Closed rings from an even-degree undirected edge set, deterministic:
+    each ring starts at the smallest unused edge and always takes the
+    smallest unused neighbour."""
+    adj = {}
+    for a, b in edges:
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    for v, ns in sorted(adj.items()):
+        if len(ns) % 2:
+            raise OddVertex(v)
+    rings = []
+    for a, b in sorted(edges):
+        if b not in adj[a]:
+            continue
+        ring = [a, b]
+        adj[a].discard(b)
+        adj[b].discard(a)
+        while ring[-1] != a:
+            v = ring[-1]
+            n = min(adj[v])
+            adj[v].discard(n)
+            adj[n].discard(v)
+            ring.append(n)
+        rings.append(ring)
+    return rings
+
+
+class ClipConflict(ValueError):
+    """A snapped crossing left the overlay inconsistent; pairs are the
+    (postnummer edge, coast edge) crossings to snap to a coast vertex."""
+
+    def __init__(self, msg, pairs):
+        ValueError.__init__(self, msg)
+        self.pairs = pairs
+
+
+def clip_to_land(rings, land, vsnap=frozenset()):
+    """The even-odd rings (closed, integer units) of one feature intersected
+    with the land, and the set of their edges that are coast: closed rings,
+    empty when the feature has no land. A crossing in vsnap, (postnummer edge, coast edge), is snapped to the
+    nearer end of the coast edge instead of beside it."""
+    P = sorted(xor_edges(rings))
+    box = bbox([p for e in P for p in e])
+    L = land.near(box)
+    pcuts, lcuts = {}, {}
+    where = {}  # snapped point -> the crossings snapped to it
+    cell = 500
+    lgrid = {}
+    for e in L:
+        (ax, ay), (bx, by) = e
+        for gx in range(min(ax, bx) // cell, max(ax, bx) // cell + 1):
+            for gy in range(min(ay, by) // cell, max(ay, by) // cell + 1):
+                lgrid.setdefault((gx, gy), []).append(e)
+    for p in P:
+        (ax, ay), (bx, by) = p
+        cand = set()
+        for gx in range(min(ax, bx) // cell, max(ax, bx) // cell + 1):
+            for gy in range(min(ay, by) // cell, max(ay, by) // cell + 1):
+                cand.update(lgrid.get((gx, gy), ()))
+        for l in sorted(cand):
+            p0, p1 = p
+            q0, q1 = l
+            if max(p0[0], p1[0]) < min(q0[0], q1[0]) or max(q0[0], q1[0]) < min(p0[0], p1[0]) or \
+                    max(p0[1], p1[1]) < min(q0[1], q1[1]) or max(q0[1], q1[1]) < min(p0[1], p1[1]):
+                continue
+            o1, o2 = orient(p0, p1, q0), orient(p0, p1, q1)
+            o3, o4 = orient(q0, q1, p0), orient(q0, q1, p1)
+            if o1 * o2 < 0 and o3 * o4 < 0:
+                tp, tl = _seg_param(p0, p1, q0, q1)
+                tx = p0[0] + tp * (p1[0] - p0[0])
+                ty = p0[1] + tp * (p1[1] - p0[1])
+                s = None if (p, l) in vsnap else land.snap(l, tx, ty)
+                if s is None:
+                    s = min(l, key=lambda v: ((v[0] - tx) ** 2 + (v[1] - ty) ** 2, v))
+                where[s] = where.get(s, ()) + ((p, l),)
+                pcuts.setdefault(p, []).append((tp, s))
+                lcuts.setdefault(l, []).append((tl, s))
+                continue
+            for v in (q0, q1):
+                if _strictly_inside_seg(p0, p1, v):
+                    pcuts.setdefault(p, []).append((_point_param(p0, p1, v), v))
+            for v in (p0, p1):
+                if _strictly_inside_seg(q0, q1, v):
+                    lcuts.setdefault(l, []).append((_point_param(q0, q1, v), v))
+    ppieces = []
+    for p in P:
+        ppieces.extend(_split(p, pcuts.get(p, ())) if p in pcuts else [p])
+    lpieces = {l: _split(l, lcuts[l]) for l in lcuts}
+    pset = set()
+    for e in ppieces:
+        pset ^= {e}
+    lset = set()
+    for l in L:
+        for e in lpieces.get(l, [l]):
+            lset ^= {e}
+
+    _check_pieces(sorted(pset), sorted(lset), where)
+
+    def p_edges(X, Y, swap):
+        return pset
+
+    def l_edges(X, Y, swap):
+        return land.bands.edges_on(X, Y, swap, lpieces)
+
+    out = set()
+    for e in sorted(pset):
+        X, Y = e[0][0] + e[1][0], e[0][1] + e[1][1]
+        if e in lset:
+            if _mid_status(p_edges, e) == _mid_status(l_edges, e):
+                out ^= {e}
+            continue
+        st = _inside(l_edges, X, Y)
+        if st < 0:
+            raise ClipConflict("postnummer edge %s runs along the coast" % (e,),
+                               where.get(e[0], ()) + where.get(e[1], ()))
+        if st:
+            out ^= {e}
+    for e in sorted(lset - pset):
+        X, Y = e[0][0] + e[1][0], e[0][1] + e[1][1]
+        st = _inside(p_edges, X, Y)
+        if st < 0:
+            raise ClipConflict("coast edge %s runs along a postnummer border" % (e,),
+                               where.get(e[0], ()) + where.get(e[1], ()))
+        if st:
+            out ^= {e}
+    try:
+        return chain_rings(out), out & lset
+    except OddVertex as e:
+        raise ClipConflict(str(e), _pairs_near(where, e.vertex))
+
+
+def clip_layer(features_rings, land, log):
+    """clip_to_land for every feature. A crossing that left a feature's
+    overlay inconsistent is snapped to its coast vertex in every feature
+    that has the postnummer edge, until none does. Returns the clipped
+    rings and coast edges per feature and the number of such crossings."""
+    vsnap = set()
+    out = [None] * len(features_rings)
+    todo = list(range(len(features_rings)))
+    edges_of = [xor_edges(r) for r in features_rings]
+    while todo:
+        again = set()
+        for i in todo:
+            try:
+                out[i] = clip_to_land(features_rings[i], land, frozenset(vsnap))
+            except ClipConflict as c:
+                if not c.pairs or set(c.pairs) <= vsnap:
+                    raise
+                vsnap.update(c.pairs)
+                bad = {p for p, _ in c.pairs}
+                again.update(j for j, es in enumerate(edges_of) if es & bad)
+        log("  clip: %d features again, %d crossings on a coast vertex" % (len(again), len(vsnap)))
+        todo = sorted(again)
+    return out, len(vsnap)
+
+
 # --- Build ---------------------------------------------------------------------
 
 def to_units(p_cm):
@@ -728,6 +1136,62 @@ def source_area_m2(polys):
     return total
 
 
+def rings_area_m2(rings):
+    """The even-odd area (m2, in EPSG:25832, as source_area_m2 measures) of
+    closed output rings in quantum units: each ring's area, negative for a
+    ring inside an odd number of the others (tested at a vertex no other
+    ring has). cmd/server/dagi_asset_test.go measures it the same way."""
+    owners = {}
+    for r in rings:
+        for v in set(r):
+            owners[v] = owners.get(v, 0) + 1
+    index = [FeatureIndex([r]) for r in rings]
+    total = 0.0
+    for i, r in enumerate(rings):
+        pts = [UTM32.forward(v[1] * QUANTUM, v[0] * QUANTUM) for v in r]
+        o = pts[0]
+        a = 0.0
+        for p, q in zip(pts, pts[1:]):
+            a += (p[0] - o[0]) * (q[1] - o[1]) - (q[0] - o[0]) * (p[1] - o[1])
+        a = abs(a) / 2
+        v = next((v for v in r if owners[v] == 1), None)
+        if v is None:
+            raise ValueError("ring %d: every vertex is on another ring" % i)
+        depth = sum(1 for j, fx in enumerate(index) if j != i and fx.locate(v) == 1)
+        total += -a if depth % 2 else a
+    return total
+
+
+def clip_postnummer(features, kommune_rings, log):
+    """Clips the postnummer features ({code, ..., rings: closed rings in
+    quantum units}) to the land of the kommune rings, in place: rings
+    replaced, areaM2 the area of what is left. A postnummer with no land
+    is dropped. Returns the codes dropped."""
+    land = Land(kommune_rings)
+    clipped, vertex_snaps = clip_layer([f["rings"] for f in features], land, log)
+    before = sum(f["areaM2"] for f in features)
+    kept, dropped = [], []
+    for f, (rings, _) in zip(features, clipped):
+        if not rings:
+            dropped.append(f["code"])
+            continue
+        f["rings"] = rings
+        f["areaM2"] = round(rings_area_m2(rings))
+        kept.append(f)
+    features[:] = kept
+    log("  clipped to land: %.0f km2 -> %.0f km2, %d crossings on a coast vertex, %d without land %s" % (
+        before / 1e6, sum(f["areaM2"] for f in kept) / 1e6, vertex_snaps, len(dropped), dropped))
+    return dropped
+
+
+CLIP_NOTE = {
+    "to": "kommune",
+    "method": "intersected with the union of the simplified kommune rings, exact on the quantised output; "
+              "a border crossing the coast snapped to the grid point beside it on the land side, "
+              "or to the coast vertex where that point is not clear of the coast",
+}
+
+
 def feature_record(spec, attrs, region_codes):
     layer = spec["layer"]
     code = str(attrs[spec["code"]])
@@ -799,49 +1263,102 @@ def build(src_dir, out_dir, downloaded, tolerance, log):
         rings, stats = simplify_group(layers, tolerance[group], log)
         for n, r in zip(names, rings):
             results[n] = (r, stats)
+    features = {}
+    for spec in LAYERS:
+        name = spec["layer"]
+        _, rows, _ = loaded[name]
+        features[name] = []
+        for (attrs, polys), rings in zip(rows, results[name][0]):
+            rec = feature_record(spec, attrs, region_codes)
+            rec["areaM2"] = round(source_area_m2(polys))
+            rec["rings"] = rings
+            features[name].append(rec)
+    log("clip postnummer to land")
+    clip_postnummer(features["postnummer"], results["kommune"][0], log)
     sizes = {}
     for spec in LAYERS:
         name = spec["layer"]
-        _, rows, source = loaded[name]
-        feat_rings, stats = results[name]
-        features = []
-        for (attrs, polys), rings in zip(rows, feat_rings):
-            rec = feature_record(spec, attrs, region_codes)
-            rec["areaM2"] = round(source_area_m2(polys))
-            rec["rings"] = [delta_ring(r) for r in rings]
-            features.append(rec)
-        features.sort(key=lambda f: f["code"])
-        doc = {
-            "format": FORMAT,
-            "layer": name,
-            "source": dict(source, downloaded=downloaded),
-            "credit": credit(downloaded),
-            "owner": OWNER,
-            "dataset": "%s (%s)" % (DATASET_NAME, DATASET_TITLE),
-            "license": LICENSE_NAME,
-            "licenseUrl": LICENSE_URL,
-            "termsUrl": TERMS_URL,
-            "crs": "EPSG:4326 (from EPSG:25832; ETRS89 used as WGS84)",
-            "quantum": QUANTUM,
-            "encoding": "rings: [lon0, lat0, dlon, dlat, ...] in quantum degrees, closing vertex implicit, even-odd",
-            "simplify": dict(stats, method="Douglas-Peucker on shared arcs, topology-checked",
-                             group=spec["group"]),
-            "generatedBy": "scripts/build-dagi.py",
-            "features": features,
-        }
-        data = encode(doc)
-        path = os.path.join(out_dir, "dagi-%s.json" % name)
-        with open(path, "wb") as f:
-            f.write(data)
-        # zlib level 6; Go's DefaultCompression, which the server and the
-        # budget test use, comes out about 5 % larger.
-        gz = len(gzip.compress(data, 6, mtime=0))
-        verts = sum(len(r) // 2 for ft in features for r in ft["rings"])
-        sizes[name] = (len(data), gz, verts)
-        log("%-10s %4d features %6d vertices %7d B raw %6d B gzip-6  max deviation %.2f m (tolerance %g m, %d vertices added)" % (
-            name, len(features), verts, len(data), gz, stats["maxDeviationM"], stats["toleranceM"],
-            stats["conflictVerticesAdded"]))
+        _, _, source = loaded[name]
+        stats = results[name][1]
+        for rec in features[name]:
+            rec["rings"] = [delta_ring(r) for r in rec["rings"]]
+        sizes[name] = write_layer(out_dir, layer_doc(spec, source, downloaded, stats, features[name]), log)
     return sizes
+
+
+def layer_doc(spec, source, downloaded, stats, features):
+    """The asset document of one layer; features with delta-encoded rings."""
+    doc = {
+        "format": FORMAT,
+        "layer": spec["layer"],
+        "source": dict(source, downloaded=downloaded),
+        "credit": credit(downloaded),
+        "owner": OWNER,
+        "dataset": "%s (%s)" % (DATASET_NAME, DATASET_TITLE),
+        "license": LICENSE_NAME,
+        "licenseUrl": LICENSE_URL,
+        "termsUrl": TERMS_URL,
+        "crs": "EPSG:4326 (from EPSG:25832; ETRS89 used as WGS84)",
+        "quantum": QUANTUM,
+        "encoding": "rings: [lon0, lat0, dlon, dlat, ...] in quantum degrees, closing vertex implicit, even-odd",
+        "simplify": dict(stats, method="Douglas-Peucker on shared arcs, topology-checked",
+                         group=spec["group"]),
+    }
+    if spec["layer"] == "postnummer":
+        doc["clip"] = CLIP_NOTE
+    doc["generatedBy"] = "scripts/build-dagi.py"
+    doc["features"] = sorted(features, key=lambda f: f["code"])
+    return doc
+
+
+def write_layer(out_dir, doc, log):
+    """Writes one layer's asset; returns (raw bytes, gzip bytes, vertices)."""
+    name, features, stats = doc["layer"], doc["features"], doc["simplify"]
+    data = encode(doc)
+    with open(os.path.join(out_dir, "dagi-%s.json" % name), "wb") as f:
+        f.write(data)
+    # zlib level 6; Go's DefaultCompression, which the server and the
+    # budget test use, comes out about 5 % larger.
+    gz = len(gzip.compress(data, 6, mtime=0))
+    verts = sum(len(r) // 2 for ft in features for r in ft["rings"])
+    log("%-10s %4d features %6d vertices %7d B raw %6d B gzip-6  max deviation %.2f m (tolerance %g m, %d vertices added)" % (
+        name, len(features), verts, len(data), gz, stats["maxDeviationM"], stats["toleranceM"],
+        stats["conflictVerticesAdded"]))
+    return len(data), gz, verts
+
+
+def decode_ring(flat):
+    """delta_ring's inverse: the closed ring."""
+    x, y = flat[0], flat[1]
+    pts = [(x, y)]
+    for i in range(2, len(flat), 2):
+        x, y = x + flat[i], y + flat[i + 1]
+        pts.append((x, y))
+    return pts + pts[:1]
+
+
+def reclip(out_dir, log):
+    """Clips the checked-in postnummer asset to the checked-in kommune
+    land, for a rebuild without the GPKG source. The clip is idempotent
+    (its result lies inside the land, with the land's coast), so running
+    this on an already clipped asset rewrites it byte for byte."""
+    def load(name):
+        with open(os.path.join(out_dir, "dagi-%s.json" % name), "rb") as f:
+            return json.loads(f.read().decode("utf-8"))
+    kommune, post = load("kommune"), load("postnummer")
+    land_rings = [[decode_ring(r) for r in f["rings"]] for f in kommune["features"]]
+    features = post["features"]
+    for f in features:
+        f["rings"] = [decode_ring(r) for r in f["rings"]]
+    log("clip postnummer to land")
+    clip_postnummer(features, land_rings, log)
+    for f in features:
+        f["rings"] = [delta_ring(r) for r in f["rings"]]
+    spec = next(s for s in LAYERS if s["layer"] == "postnummer")
+    doc = layer_doc(spec, {k: v for k, v in post["source"].items() if k != "downloaded"},
+                    post["source"]["downloaded"], {k: v for k, v in post["simplify"].items()
+                                                   if k not in ("method", "group")}, features)
+    return write_layer(out_dir, doc, log)
 
 
 # --- Self-test ---------------------------------------------------------------
@@ -910,7 +1427,83 @@ def self_test():
     assert rec == {"code": "0101", "name": "København", "region": "1084"}, rec
     self_test_rings()
     self_test_simplify_group()
+    self_test_clip()
+    self_test_build()
     print("self-test ok")
+
+
+def self_test_build():
+    """build() and reclip() end to end on a synthetic source: the
+    postnummer asset they write must be clipped to land, so a build path
+    that skips clip_postnummer fails here, not only in the Go asset tests."""
+    import tempfile
+
+    def rect(e0, n0, e1, n1):
+        return [(e0, n0), (e1, n0), (e1, n1), (e0, n1), (e0, n0)]
+
+    def blob(ring):
+        wkb = struct.pack("<BII", 1, 3, 1) + struct.pack("<I", len(ring))
+        wkb += struct.pack("<%dd" % (2 * len(ring)), *(c for p in ring for c in p))
+        return b"GP\x00\x01" + struct.pack("<i", 25832) + wkb
+
+    # Land: kommuner A and B side by side, 2 km x 2 km each, one region and
+    # one landsdel over both. Postnummer 1000 is A and B and 1 km of sea on
+    # every side (as DAGI draws it out into the sea): 24 km2, 8 on land.
+    a, b = rect(500000, 6200000, 502000, 6202000), rect(502000, 6200000, 504000, 6202000)
+    # The union shares every vertex of A and B, as in DAGI.
+    ab = [(500000, 6200000), (502000, 6200000), (504000, 6200000), (504000, 6202000),
+          (502000, 6202000), (500000, 6202000), (500000, 6200000)]
+    sea = rect(499000, 6199000, 505000, 6203000)
+    rows = {
+        "kommune": [("0101", "A", 0, "r1", a), ("0102", "B", 0, "r1", b)],
+        "landsdel": [("l1", "L", ab)],
+        "region": [("1084", "R", "r1", ab)],
+        "postnummer": [("1000", "P", 0, sea)],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        src, out, raw = (os.path.join(tmp, d) for d in ("src", "out", "raw"))
+        for d in (src, out, raw):
+            os.mkdir(d)
+        for spec in LAYERS:
+            db = sqlite3.connect(os.path.join(src, "DAGI_V4_%s_TotalDownload_gpkg_Current_1.gpkg" % spec["entity"]))
+            db.execute("CREATE TABLE gpkg_contents (table_name TEXT, srs_id INTEGER, last_change TEXT)")
+            db.execute("INSERT INTO gpkg_contents VALUES (?, 25832, '2026-01-01T00:00:00Z')", (spec["table"],))
+            db.execute("CREATE TABLE %s (fid INTEGER PRIMARY KEY, %s, geometri BLOB)" % (
+                spec["table"], ", ".join(spec["columns"])))
+            for i, r in enumerate(rows[spec["layer"]]):
+                db.execute("INSERT INTO %s VALUES (?, %s, ?)" % (spec["table"], ", ".join("?" * len(r[:-1]))),
+                           (i + 1,) + r[:-1] + (blob(r[-1]),))
+            db.commit()
+            db.close()
+        build(src, out, "2026-01-02", TOLERANCE_M, lambda m: None)
+
+        def load(d, name):
+            with open(os.path.join(d, "dagi-%s.json" % name), "rb") as f:
+                return f.read()
+        post, kommune = (json.loads(load(out, n)) for n in ("postnummer", "kommune"))
+        land_rings = [[decode_ring(r) for r in f["rings"]] for f in kommune["features"]]
+        land = Land(land_rings)
+        (p,) = post["features"]
+        rings = [decode_ring(r) for r in p["rings"]]
+        assert post["clip"] == CLIP_NOTE, post.get("clip")
+        assert all(land.inside(v) != 0 for r in rings for v in r), rings
+        land_m2 = sum(f["areaM2"] for f in kommune["features"])
+        assert abs(p["areaM2"] - land_m2) < 1e-3 * land_m2 and abs(land_m2 - 8e6) < 1e4, (p["areaM2"], land_m2)
+        assert p["areaM2"] == round(rings_area_m2(rings)), p
+        # reclip on an unclipped asset (the sea ring, its source area) gives
+        # the build's bytes.
+        for name in ("kommune", "postnummer"):
+            with open(os.path.join(raw, "dagi-%s.json" % name), "wb") as f:
+                f.write(load(out, name))
+        unclipped = json.loads(load(out, "postnummer"))
+        sea_units = [(round(UTM32.inverse(e, n)[1] / QUANTUM), round(UTM32.inverse(e, n)[0] / QUANTUM))
+                     for e, n in sea]
+        unclipped["features"][0].update(rings=[delta_ring(sea_units)], areaM2=24000000)
+        unclipped.pop("clip")
+        with open(os.path.join(raw, "dagi-postnummer.json"), "wb") as f:
+            f.write(encode(unclipped))
+        reclip(raw, lambda m: None)
+        assert load(raw, "postnummer") == load(out, "postnummer"), "reclip differs from build"
 
 
 def self_test_rings():
@@ -1014,6 +1607,84 @@ def self_test_simplify_group():
         raise AssertionError("a feature that lost every ring was accepted")
 
 
+def self_test_clip():
+    # Units as in the asset (1e-5 degrees), placed in Denmark so that
+    # rings_area_m2 projects them as the build does.
+    X0, Y0 = 1000000, 5600000
+
+    def ring(*pts):
+        r = [(X0 + x, Y0 + y) for x, y in pts]
+        return r + r[:1]
+
+    def area(rings):
+        return sum(abs(ring_area_units(r)) for r in rings)
+
+    # Land: kommuner A and B side by side (one shared border), island C.
+    a = ring((0, 0), (100, 0), (100, 100), (0, 100))
+    b = ring((100, 0), (200, 0), (200, 100), (100, 100))
+    c = ring((300, 300), (310, 300), (310, 310), (300, 310))
+    land = Land([[a], [b], [c]])
+    assert len(land.edges) == 10, land.edges  # A's and B's shared edge cancels
+    # Postnumre reaching out to sea: P1 and P2 share a slanted border that
+    # crosses the coast off the grid (x = 97 + 6 * 37/188 at y = 0); P3 is
+    # sea only; P4 is sea around island C.
+    p1 = ring((-33, -41), (97, -37), (103, 151), (-27, 149))
+    p2 = ring((97, -37), (251, -43), (257, 149), (103, 151))
+    p3 = ring((400, 400), (420, 400), (420, 420), (400, 420))
+    p4 = ring((290, 290), (330, 290), (330, 330), (290, 330))
+    out, vertex_snaps = clip_layer([[p1], [p2], [p3], [p4]], land, lambda m: None)
+    (r1, c1), (r2, c2), (r3, c3), (r4, c4) = out
+    assert vertex_snaps == 0 and r3 == [] and c3 == set(), out
+    # Only land is left, and all of it but two slivers: P1 and P2 share the
+    # snapped crossings, so between them there is no gap, and P4 is the
+    # island. A coast edge cut at a crossing snapped one unit inland pivots
+    # about its far end: the triangles (0,0)-(98,1)-(100,0) and
+    # (100,100)-(101,99)-(200,100), 50 square units each and under a unit
+    # thick, are in no postnummer.
+    for rings in (r1, r2, r4):
+        assert all(land.inside(v) != 0 for r in rings for v in r), rings
+    assert area(r1) + area(r2) == 2 * 100 * 100 - 2 * 50, (area(r1), area(r2))
+    assert 9000 < area(r1) < 11000 and xor_edges(r4) == xor_edges([c]), (r1, r4)
+    shared = set(v for r in r1 for v in r) & set(v for r in r2 for v in r)
+    snapped = sorted(v for v in shared if v not in {p for e in land.edges for p in e})
+    assert len(snapped) == 2, shared
+    # The crossings, (97 + 6*37/188, 0) = (98.18, 0) and (101.37, 100), are
+    # snapped to the nearest grid point on the land side of their coast
+    # edge.
+    assert snapped == [(X0 + 98, Y0 + 1), (X0 + 101, Y0 + 99)], snapped
+    assert all(land.inside(v) == 1 for v in snapped)
+    # The coast edges are the land's (pieces of it at the crossings).
+    assert c4 == xor_edges([c]) and all(e in land.edges or any(v in snapped for v in e) for e in c1 | c2)
+    # Idempotent: the clip of the clip is the clip.
+    again, _ = clip_layer([r1, r2, r4], land, lambda m: None)
+    assert [r for r, _ in again] == [r1, r2, r4], again
+    # A border passing 0.2 units from a coast vertex V, where the coast
+    # turns: its crossings with the two coast edges at V cannot both be
+    # snapped beside their edge without the pieces meeting (generation 271
+    # has this at 4952 Stokkemarke / 4953 Vesterborg), so both go to V.
+    va, vv, vb = (1137109, 5489220), (1137956, 5488482), (1139276, 5488142)
+    land2 = Land([[[va, vv, vb, (1138000, 5487000), va]]])
+    q = [(1137296, 5488491), (1138350, 5488477), (1138350, 5487500), (1137296, 5487500), (1137296, 5488491)]
+    out, vertex_snaps = clip_layer([[q]], land2, lambda m: None)
+    (rq, _), = out
+    assert vertex_snaps == 2 and any(vv in r for r in rq), (vertex_snaps, rq)
+    assert all(land2.inside(v) != 0 for r in rq for v in r), rq
+    assert [r for r, _ in clip_layer([rq], land2, lambda m: None)[0]] == [rq]
+    # clip_postnummer: areaM2 is recomputed from what is left, the sea-only
+    # postnummer is dropped.
+    feats = [{"code": "1", "areaM2": 1e9, "rings": [p1]}, {"code": "2", "areaM2": 1e9, "rings": [p2]},
+             {"code": "3", "areaM2": 1e9, "rings": [p3]}]
+    dropped = clip_postnummer(feats, [[a], [b], [c]], lambda m: None)
+    assert dropped == ["3"] and [f["code"] for f in feats] == ["1", "2"], (dropped, feats)
+    for f in feats:
+        assert f["areaM2"] == round(rings_area_m2(f["rings"])) and 0 < f["areaM2"] < 1e6, f
+    # 200 x 100 units at 56 N: about 0.62 m x 1.11 m per unit, 13,800 m2.
+    assert 1.3e4 < feats[0]["areaM2"] + feats[1]["areaM2"] < 1.5e4, feats
+    # A hole (an enclave of another postnummer) counts negative.
+    holed = [ring((0, 0), (100, 0), (100, 100), (0, 100)), ring((40, 40), (60, 40), (60, 60), (40, 60))]
+    assert abs(rings_area_m2(holed) / rings_area_m2(holed[:1]) - 0.96) < 1e-3
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("src", nargs="?", help="directory with the four DAGI GPKG files")
@@ -1023,9 +1694,14 @@ def main():
     ap.add_argument("--tolerance-admin", type=float, default=TOLERANCE_M["admin"])
     ap.add_argument("--tolerance-postnummer", type=float, default=TOLERANCE_M["postnummer"])
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--reclip", action="store_true",
+                    help="clip the postnummer asset in --out to the kommune land there, without the GPKG source")
     args = ap.parse_args()
     if args.self_test:
         self_test()
+        return
+    if args.reclip:
+        reclip(args.out, lambda m: print(m, file=sys.stderr, flush=True))
         return
     if not args.src or not args.downloaded or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.downloaded):
         ap.error("src and --downloaded YYYY-MM-DD are required")

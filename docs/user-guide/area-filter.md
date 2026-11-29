@@ -106,7 +106,7 @@ A pick puts the selection in the page's URL, so a link can be shared. A choice r
 
 A node with no GPS position (none, or 0,0) is in no area, so an active Danish-area filter always hides it. The Nodes page then says how many, for example "18 nodes have no position, so no Danish-area filter can include them". **The count covers all nodes, before the other filters** (role tab, search, region, area), so it can be higher than the number the current view would otherwise show.
 
-A node at sea, off the coast, matches no kommune either.
+A node at sea, off the coast, matches no Danish area either: DAGI draws the postal code areas out into the sea, but CoreScope clips them to the coast, like the kommuner.
 
 ### Packets
 
@@ -128,7 +128,7 @@ The API also accepts the same parameters on the analytics endpoints that take `a
 
 ### Credit
 
-The boundaries and names are DAGI data: "Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet". The picker's footer shows this credit with links to the [licence](https://creativecommons.org/licenses/by/4.0/) and the [terms](https://dataforsyningen.dk/Vilkaar), and the Map's attribution shows it while an outline is drawn.
+The boundaries and names are DAGI data: "Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet". The picker's footer shows this credit with links to the [licence](https://creativecommons.org/licenses/by/4.0/) and the [terms](https://dataforsyningen.dk/terms), and the Map's attribution shows it while an outline is drawn.
 
 ## Area Map tool
 

@@ -208,6 +208,56 @@ The `og:image` URL holds the hash, which is already in the link, and `v=`, a
 short content hash of what the card shows. `v` changes when an observation
 arrives that changes the card. It holds no name or position.
 
+## Area links
+
+A shared `#/map?kommune=0665` link previews only as the site's own card,
+because nothing after `#` reaches the server. When area sharing is on,
+`/p?kommune=<code>`, `/p?landsdel=<code>` and `/p?dkregion=<code>` answer
+link-preview crawlers with the area's own title and description, for
+example *Lemvig Kommune on MeshView* and *Kommune in Region Midtjylland,
+Denmark · The mesh nodes in this area on the map · Indeholder data fra
+Klimadatastyrelsen, DAGI, …*. Opened in a browser, the link goes straight
+to the map with that area selected and replaces the address with
+`#/map?kommune=0665`. No history entry is left for `/p`, and only the code
+is carried over.
+
+Area sharing is off by default (#1030). It is the fourth link type on `/p`,
+after path profiles, node links and packet links. This first milestone has
+no card and no counts: the page keeps the site's own image, and the
+description names the area and credits DAGI as the map does.
+
+- **Keys.** The same as the map's hash link and the API: `kommune`,
+  `landsdel` and `dkregion`. `region=` is the observer region filter and is
+  never read as a DAGI region. A link has exactly one area key, with a code
+  of 1-8 digits; `v=` and the click-tracking keys (`fbclid`, `utm_*`, …) are
+  ignored, and any other key is refused with 400.
+- **Postnummer** links (`/p?postnr=<code>`) are not previewed yet: the
+  postnummer outlines still reach far into the sea. They answer with the
+  site's own preview and a 404, and still open the map with the postnummer.
+- **Unknown codes** answer with the site's own preview and a 404; nothing
+  from the link is shown.
+- **Names** stay Danish: *Københavns Kommune*, *Bornholms Regionskommune*,
+  *Landsdel Fyn*, *Region Midtjylland*. The title ends in the site name
+  (`branding.siteName`).
+- **`og:url`** is built from the layer and the area's code, never copied
+  from the link.
+
+### What it costs
+
+One lookup in the in-memory DAGI index and the same page fill as every
+other `/p` page. No database, no packet store, no upstream service and no
+per-client charge.
+
+### Turning it off
+
+- **Operator.** `share.areas.enabled` in `config.json` is `false` by
+  default. It also needs `dagi.enabled` (on by default). Set it to `true`,
+  then restart. With either off, `/p?kommune=` serves the site's own
+  preview with 200, and existing links keep opening the map with the area.
+- **Viewer.** The customizer's **Copy link shares a preview** hint names
+  area links when the server previews them. There is no area-only switch,
+  and nothing on the site copies an area link yet.
+
 ## Privacy: what the image URL carries
 
 The `og:image` URL holds the same endpoints and radio parameters as the

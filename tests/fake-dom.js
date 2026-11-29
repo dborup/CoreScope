@@ -48,6 +48,7 @@ class El extends Target {
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   focus() {}
+  scrollIntoView(o) { (this.scrolls = this.scrolls || []).push({ opts: o, svg: this.children.length }); }
   click() { this.fire('click', { target: this }); }
   all() { return [this].concat(...this.children.map((c) => c.all())); }
   find(cls) { return this.all().filter((e) => e.classList.contains(cls)); }
