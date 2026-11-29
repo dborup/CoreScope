@@ -295,6 +295,9 @@ type PacketStore struct {
 	recompObserversClockSkew *analyticsRecomputer
 	recompNodesClockSkew     *analyticsRecomputer
 	recompAdvertIntervals    *analyticsRecomputer // #245 M2
+	recompDagiAreas          *analyticsRecomputer // #1002: nil while DAGI is off
+	dagiAreaFreshMu          sync.Mutex           // #1002: one recompute after a blacklist/prefix change
+	dagiAreaNow              func() time.Time     // #1002 test hook for the pass's clock; nil: time.Now
 	cacheHits                int64
 	cacheMisses              int64
 	// Rate-limited invalidation (fixes #533: caches cleared faster than hit)
@@ -6420,6 +6423,9 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		LastSender   interface{}
 		MessageCount int
 		LastActivity string
+		// OldestMessage is the earliest first_seen counted in MessageCount
+		// (#1044), tracked in the same pass.
+		OldestMessage string
 	}
 	type decodedGrp struct {
 		Type    string `json:"type"`
@@ -6454,10 +6460,13 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		}
 		ch := channelMap[channelName]
 		if ch == nil {
-			ch = &chanInfo{Hash: channelName, Name: channelName, LastActivity: snap.firstSeen}
+			ch = &chanInfo{Hash: channelName, Name: channelName, LastActivity: snap.firstSeen, OldestMessage: snap.firstSeen}
 			channelMap[channelName] = ch
 		}
 		ch.MessageCount++
+		if snap.firstSeen < ch.OldestMessage {
+			ch.OldestMessage = snap.firstSeen
+		}
 		if snap.firstSeen >= ch.LastActivity {
 			ch.LastActivity = snap.firstSeen
 			if decoded.Text != "" {
@@ -6480,6 +6489,7 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 			"hash": ch.Hash, "name": ch.Name,
 			"lastMessage": ch.LastMessage, "lastSender": ch.LastSender,
 			"messageCount": ch.MessageCount, "lastActivity": ch.LastActivity,
+			"oldestMessage": ch.OldestMessage,
 		})
 	}
 

@@ -1,0 +1,677 @@
+package main
+
+// #1002 M1 — the "Areas (DAGI)" Analytics tab: an overview of one DAGI
+// area (kommune, landsdel, region, postnummer).
+//
+// One background pass per analytics cycle computes every area of every
+// layer at once (99 + 11 + 5 + 605 slots), so a request is one slot lookup
+// and the JSON encoding: no per-request scan, no per-area query, and no
+// cache keyed by request params (AGENTS.md rule 0). The pass reads:
+//
+//   - the node snapshot (getCachedNodesAndPM) and the DAGI membership
+//     snapshot (dagi_membership.go): nodes count by their own position,
+//     through the same members sets the DAGI filter on /api/nodes uses, so
+//     an area's node count is the Nodes page total for that filter;
+//   - the observer roster once (LoadObserverReports), for classifyNodeHealth;
+//   - one bulk inactive_nodes lookup for the new-node candidates (the New
+//     Nodes "returning key" rule);
+//   - one pass over the last 24 h of transmissions under s.mu.RLock, from a
+//     binary search for the window start: "heard" counts a transmission
+//     once per area with at least one observation by a visible observer in
+//     it (an observer's position is its node's), "relayed" once per area
+//     with at least one resolved relay hop (resolvedPubkeyReverse) on a
+//     visible node in it.
+//
+// Privacy (#1002 research §7.2): a node the node list hides (nodeListHidden:
+// blacklisted key, hidden name prefix) is in no count. Observations and relay
+// hops attribute nothing when their identity is hidden (identityHidden, which
+// adds the observer blacklist and the observer's own name), and a hidden
+// relay is never a busiest repeater. The snapshot records the blacklist and
+// hidden-prefix generations; a request that sees a change waits for a new
+// pass first, so a newly hidden identity is never served from a stale one.
+//
+// Memory is fixed by the asset: one row per slot (two 24-int32 hour series
+// and at most five repeaters). The transient maps of a pass are bounded by
+// the node count.
+//
+// Config for the customizer later (AGENTS.md rule 8, #1002 M4): the 24 h
+// window, the 7-day "new" age and the top 5; the recompute interval is
+// analytics.recomputeIntervalSeconds.dagiAreas.
+
+import (
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	dagiAreaWindow       = 24 * time.Hour
+	dagiAreaHours        = 24
+	dagiAreaNewAge       = 7 * 24 * time.Hour
+	dagiAreaTopRepeaters = 5
+)
+
+// dagiAreaSlot is one area of one layer: a filter key (a grouped
+// postnummer's group key) and what the asset says about it.
+type dagiAreaSlot struct {
+	layer          DagiLayer
+	key            string
+	name           string
+	grouped        bool
+	outsideKommune bool
+	areaM2         float64 // summed over a group's members
+	region         string  // a kommune's regionskode
+}
+
+// dagiAreaSlots is every slot of an index, built once per index.
+type dagiAreaSlots struct {
+	slots  []dagiAreaSlot
+	slotOf [dagiLayerCount]map[string]int32
+}
+
+var (
+	dagiAreaSlotsMu    sync.Mutex
+	dagiAreaSlotsCache = map[*dagiIndex]*dagiAreaSlots{}
+)
+
+// dagiAreaSlotsFor is idx's slot table. The index is loaded once per
+// process (and once per test asset), so the cache holds one or two entries.
+func dagiAreaSlotsFor(idx *dagiIndex) *dagiAreaSlots {
+	dagiAreaSlotsMu.Lock()
+	defer dagiAreaSlotsMu.Unlock()
+	if t := dagiAreaSlotsCache[idx]; t != nil {
+		return t
+	}
+	t := &dagiAreaSlots{}
+	for l := DagiLayer(0); l < dagiLayerCount; l++ {
+		t.slotOf[l] = make(map[string]int32, len(idx.layers[l].features))
+		for i := range idx.layers[l].features {
+			f := &idx.layers[l].features[i]
+			si, ok := t.slotOf[l][f.key]
+			if !ok {
+				si = int32(len(t.slots))
+				t.slotOf[l][f.key] = si
+				t.slots = append(t.slots, dagiAreaSlot{layer: l, key: f.key})
+			}
+			s := &t.slots[si]
+			s.areaM2 += f.areaM2
+			s.grouped = s.grouped || f.grouped
+			if f.area.Code == f.key {
+				s.name, s.outsideKommune, s.region = f.area.Name, f.outsideKommune, f.region
+			}
+		}
+	}
+	dagiAreaSlotsCache[idx] = t
+	return t
+}
+
+// dagiAreaCounts is one slot's numbers.
+type dagiAreaCounts struct {
+	nodes, repeaters, rooms, companions, sensors, otherRoles int
+	active, degraded, silent, new7d, observers               int
+	heard, relayed                                           int
+	heardHopSum, heardHopN, relayedHopSum, relayedHopN       int
+	heardPerHour, relayedPerHour                             [dagiAreaHours]int32
+	busiest                                                  []DagiAreaRepeater
+}
+
+// dagiAreaStats is one published pass; never changed after.
+type dagiAreaStats struct {
+	idx           *dagiIndex
+	table         *dagiAreaSlots
+	rows          []dagiAreaCounts // by slot
+	generatedAt   time.Time
+	windowFrom    time.Time // max(now-24h, oldest loaded)
+	windowTo      time.Time
+	partial       bool
+	totals        DagiAreaTotals
+	blacklistGen  uint64
+	prefixGen     uint64
+	lockHeld      time.Duration // the transmission pass under s.mu.RLock
+	transmissions int           // transmissions the pass read
+}
+
+// DagiAreaTotals is national, from the same pass: visible nodes only.
+type DagiAreaTotals struct {
+	Nodes          int `json:"nodes"`          // visible nodes
+	Unpositioned   int `json:"unpositioned"`   // visible, no usable position: in no area
+	OutsideDenmark int `json:"outsideDenmark"` // visible, positioned, in no kommune
+}
+
+// DagiAreaRow is one area's numbers.
+type DagiAreaRow struct {
+	Code           string `json:"code"` // the filter key (a group's key for street postcodes)
+	Name           string `json:"name"`
+	OutsideKommune bool   `json:"outsideKommune,omitempty"`
+	Group          bool   `json:"group,omitempty"`
+	// AreaKm2 is the asset's areaM2: land only, postnumre too (#1032).
+	AreaKm2    float64 `json:"areaKm2"`
+	Nodes      int     `json:"nodes"`
+	Repeaters  int     `json:"repeaters"`
+	Rooms      int     `json:"rooms"`
+	Companions int     `json:"companions"`
+	Sensors    int     `json:"sensors"`
+	OtherRoles int     `json:"otherRoles"`
+	// Active, Degraded and Silent are classifyNodeHealth's buckets.
+	Active    int `json:"active"`
+	Degraded  int `json:"degraded"`
+	Silent    int `json:"silent"`
+	New7d     int `json:"new7d"`
+	Observers int `json:"observers"` // visible observers in the area with an observation in the window
+	Heard     int `json:"heard"`     // distinct transmissions heard in the area in the window
+	Relayed   int `json:"relayed"`   // distinct transmissions relayed by nodes in the area
+	// AvgHopsHeard is the mean path length of the heard transmissions that
+	// have a path; AvgHopsRelayed the same over the relayed ones (the
+	// relay-based definition Topology uses). nil: no such transmission.
+	AvgHopsHeard   *float64 `json:"avgHopsHeard"`
+	AvgHopsRelayed *float64 `json:"avgHopsRelayed"`
+	// RepeatersPer100Km2 is nil for Christiansø (outside the kommune
+	// division, 0.35 km²).
+	RepeatersPer100Km2 *float64 `json:"repeatersPer100Km2"`
+}
+
+// DagiAreaRepeater is one of an area's busiest repeaters.
+type DagiAreaRepeater struct {
+	PublicKey string `json:"publicKey"`
+	Name      string `json:"name"`
+	Relayed   int    `json:"relayed"` // distinct transmissions relayed in the window
+}
+
+// DagiAreaOverviewResponse is GET /api/analytics/dagi-area.
+type DagiAreaOverviewResponse struct {
+	Layer       string `json:"layer"`
+	Param       string `json:"param"`
+	GeneratedAt string `json:"generatedAt"`
+	WindowFrom  string `json:"windowFrom"`
+	WindowTo    string `json:"windowTo"`
+	// PartialWindow: the store holds less than the 24 h; CoveredHours is
+	// what it holds, for per-hour rates.
+	PartialWindow bool    `json:"partialWindow"`
+	CoveredHours  float64 `json:"coveredHours"`
+	Credit        string  `json:"credit"`
+	// Region is a kommune's region.
+	Region *DagiArea   `json:"region,omitempty"`
+	Row    DagiAreaRow `json:"row"`
+	// HeardPerHour and RelayedPerHour are the window's 24 hours, oldest
+	// first; the last bucket ends at windowTo.
+	HeardPerHour     [dagiAreaHours]int32 `json:"heardPerHour"`
+	RelayedPerHour   [dagiAreaHours]int32 `json:"relayedPerHour"`
+	BusiestRepeaters []DagiAreaRepeater   `json:"busiestRepeaters"`
+	Totals           DagiAreaTotals       `json:"totals"`
+}
+
+// dagiAreaNode is one visible node of a pass and its slot per layer (-1:
+// none).
+type dagiAreaNode struct {
+	n     *nodeInfo
+	slots [dagiLayerCount]int32
+}
+
+// dagiAreaBuilder is one pass: newDagiAreaBuilder does the node pass, addTx
+// takes the transmissions one by one, finish publishes the result.
+type dagiAreaBuilder struct {
+	cfg      *Config
+	table    *dagiAreaSlots
+	rows     []dagiAreaCounts
+	nodes    map[string]*dagiAreaNode // visible nodes in at least one area, by pubkey (lower case)
+	relayBy  map[uint64]*dagiAreaNode // resolvedPubkeyHash → node, identityHidden ones left out
+	observer map[string]*dagiAreaNode // raw observer ID → its node; nil entry: attributes nothing
+	heardAt  []int32                  // per slot: the last tx (seq) that counted, for the per-tx dedupe
+	relayAt  []int32
+	seq      int32
+	relays   map[*dagiAreaNode]int
+	seenObs  map[*dagiAreaNode]bool
+	from     time.Time // now - 24 h: hour 0 starts here
+	totals   DagiAreaTotals
+}
+
+// dagiAreaInput is what a pass reads besides the transmissions.
+type dagiAreaInput struct {
+	idx   *dagiIndex
+	snap  *dagiMembershipSnapshot
+	nodes []nodeInfo
+	cfg   *Config
+	obs   ObserverReports
+	now   time.Time
+	// returning reports which of the keys have an inactive_nodes row (a key
+	// seen before, pruned and back): not new. nil: none.
+	returning func(keys []string) map[string]bool
+}
+
+func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
+	t := dagiAreaSlotsFor(in.idx)
+	b := &dagiAreaBuilder{
+		cfg: in.cfg, table: t, rows: make([]dagiAreaCounts, len(t.slots)),
+		nodes: map[string]*dagiAreaNode{}, observer: map[string]*dagiAreaNode{},
+		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
+		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{},
+		from: in.now.Add(-dagiAreaWindow),
+	}
+	byPK := make(map[string]*nodeInfo, len(in.nodes))
+	for i := range in.nodes {
+		n := &in.nodes[i]
+		if nodeListHidden(in.cfg, n.PublicKey, n.Name) {
+			continue
+		}
+		byPK[n.PublicKey] = n
+		b.totals.Nodes++
+	}
+	b.totals.Unpositioned = in.snap.unpositionedVisible(in.cfg)
+	for pk, p := range in.snap.nodes {
+		if byPK[pk] != nil && p.at[DagiKommune] < 0 {
+			b.totals.OutsideDenmark++
+		}
+	}
+	// The filter's own sets: an area counts exactly the nodes the DAGI
+	// filter on /api/nodes matches.
+	for l := range in.snap.members {
+		for key, set := range in.snap.members[l] {
+			si, ok := t.slotOf[l][key]
+			if !ok {
+				continue
+			}
+			for pk := range set {
+				n := byPK[pk]
+				if n == nil {
+					continue
+				}
+				an := b.nodes[pk]
+				if an == nil {
+					an = &dagiAreaNode{n: n, slots: [dagiLayerCount]int32{-1, -1, -1, -1}}
+					b.nodes[pk] = an
+				}
+				an.slots[l] = si
+			}
+		}
+	}
+	nowMs := in.now.UnixMilli()
+	th := in.cfg.GetHealthThresholds()
+	var candidates []string
+	newSince := in.now.Add(-dagiAreaNewAge)
+	for pk, an := range b.nodes {
+		role := normalizeRole(an.n.Role)
+		health := classifyNodeHealthAt(role, pk, an.n.LastSeen.UnixMilli(), !an.n.LastSeen.IsZero(), nowMs, th, in.obs)
+		for _, si := range an.slots {
+			if si < 0 {
+				continue
+			}
+			c := &b.rows[si]
+			c.nodes++
+			switch role {
+			case "repeater":
+				c.repeaters++
+			case "room", "room_server":
+				c.rooms++
+			case "companion":
+				c.companions++
+			case "sensor":
+				c.sensors++
+			default:
+				c.otherRoles++
+			}
+			switch health {
+			case "active":
+				c.active++
+			case "degraded":
+				c.degraded++
+			default:
+				c.silent++
+			}
+		}
+		if fs := parseNodeTimestamp(an.n.FirstSeen); !fs.IsZero() && !fs.Before(newSince) {
+			candidates = append(candidates, pk)
+		}
+		if !identityHidden(in.cfg, pk, an.n.Name) {
+			if b.relayBy == nil {
+				b.relayBy = make(map[uint64]*dagiAreaNode, len(b.nodes))
+			}
+			b.relayBy[resolvedPubkeyHash(pk)] = an
+		}
+	}
+	var returning map[string]bool
+	if len(candidates) > 0 && in.returning != nil {
+		returning = in.returning(candidates)
+	}
+	for _, pk := range candidates {
+		if returning[pk] {
+			continue
+		}
+		for _, si := range b.nodes[pk].slots {
+			if si >= 0 {
+				b.rows[si].new7d++
+			}
+		}
+	}
+	return b
+}
+
+// observerNode is the node an observation's observer ID attributes to, nil
+// when it attributes nothing: no visible node with a position, or a hidden
+// identity (observer blacklist, the node's or the observer's name).
+func (b *dagiAreaBuilder) observerNode(o *StoreObs) *dagiAreaNode {
+	if an, ok := b.observer[o.ObserverID]; ok {
+		return an
+	}
+	id := strings.ToLower(o.ObserverID)
+	an := b.nodes[id]
+	if an != nil && identityHidden(b.cfg, id, an.n.Name, o.ObserverName) {
+		an = nil
+	}
+	b.observer[o.ObserverID] = an
+	return an
+}
+
+// hour is t's bucket, -1 when t is before the window.
+func (b *dagiAreaBuilder) hour(t time.Time) int {
+	if t.Before(b.from) {
+		return -1
+	}
+	h := int(t.Sub(b.from) / time.Hour)
+	if h >= dagiAreaHours {
+		h = dagiAreaHours - 1 // the last instant, or a clock slightly ahead
+	}
+	return h
+}
+
+// addTx counts one transmission of the window. relayHashes are its
+// resolved relay hops (resolvedPubkeyReverse). Must hold the store's read
+// lock (it reads tx and its observations).
+func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
+	ts, err := parseAnyRFC3339(tx.FirstSeen)
+	if err != nil {
+		return
+	}
+	h := b.hour(ts)
+	if h < 0 {
+		return
+	}
+	b.seq++
+	hops := len(txGetParsedPath(tx))
+	for _, o := range tx.Observations {
+		an := b.observerNode(o)
+		if an == nil {
+			continue
+		}
+		b.seenObs[an] = true
+		for _, si := range an.slots {
+			if si < 0 || b.heardAt[si] == b.seq {
+				continue
+			}
+			b.heardAt[si] = b.seq
+			c := &b.rows[si]
+			c.heard++
+			c.heardPerHour[h]++
+			if hops > 0 {
+				c.heardHopSum += hops
+				c.heardHopN++
+			}
+		}
+	}
+	for _, hash := range relayHashes {
+		an := b.relayBy[hash]
+		if an == nil {
+			continue
+		}
+		b.relays[an]++
+		for _, si := range an.slots {
+			if si < 0 || b.relayAt[si] == b.seq {
+				continue
+			}
+			b.relayAt[si] = b.seq
+			c := &b.rows[si]
+			c.relayed++
+			c.relayedPerHour[h]++
+			if hops > 0 {
+				c.relayedHopSum += hops
+				c.relayedHopN++
+			}
+		}
+	}
+}
+
+// dagiRepeaterLess ranks busiest repeaters: most relayed first, then name,
+// then key, so equal counts keep a stable order.
+func dagiRepeaterLess(a, b DagiAreaRepeater) bool {
+	if a.Relayed != b.Relayed {
+		return a.Relayed > b.Relayed
+	}
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	return a.PublicKey < b.PublicKey
+}
+
+func (b *dagiAreaBuilder) finish() []dagiAreaCounts {
+	for an := range b.seenObs {
+		for _, si := range an.slots {
+			if si >= 0 {
+				b.rows[si].observers++
+			}
+		}
+	}
+	for an, n := range b.relays {
+		if normalizeRole(an.n.Role) != "repeater" {
+			continue
+		}
+		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: n}
+		for _, si := range an.slots {
+			if si < 0 {
+				continue
+			}
+			c := &b.rows[si]
+			if len(c.busiest) == dagiAreaTopRepeaters && !dagiRepeaterLess(r, c.busiest[dagiAreaTopRepeaters-1]) {
+				continue
+			}
+			i := sort.Search(len(c.busiest), func(i int) bool { return dagiRepeaterLess(r, c.busiest[i]) })
+			c.busiest = append(c.busiest, DagiAreaRepeater{})
+			copy(c.busiest[i+1:], c.busiest[i:])
+			c.busiest[i] = r
+			if len(c.busiest) > dagiAreaTopRepeaters {
+				c.busiest = c.busiest[:dagiAreaTopRepeaters]
+			}
+		}
+	}
+	return b.rows
+}
+
+// inactiveNodeKeys is which of keys have an inactive_nodes row: one bulk
+// read (no per-key query). A schema without the table has none.
+func (db *DB) inactiveNodeKeys(keys []string) (map[string]bool, error) {
+	if db == nil || db.conn == nil || len(keys) == 0 {
+		return nil, nil
+	}
+	var n int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil || n == 0 {
+		return nil, err
+	}
+	arg, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.conn.Query(`SELECT i.public_key FROM inactive_nodes i WHERE i.public_key IN (SELECT value FROM json_each(?))`, string(arg))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			return nil, err
+		}
+		out[pk] = true
+	}
+	return out, rows.Err()
+}
+
+// computeDagiAreaStats is one pass over every area; nil when DAGI is off.
+// Must not be called with s.mu held.
+func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
+	m := s.dagiMembership()
+	if m == nil {
+		return nil
+	}
+	cfg := s.config
+	st := &dagiAreaStats{idx: m.idx, table: dagiAreaSlotsFor(m.idx), generatedAt: now.UTC(), windowTo: now.UTC(),
+		blacklistGen: cfg.BlacklistGeneration(), prefixGen: cfg.HiddenNamePrefixesGeneration()}
+	nodes, _ := s.getCachedNodesAndPM()
+	snap := s.dagiSnapshot()
+	var obs ObserverReports
+	if s.db != nil {
+		if o, err := s.db.LoadObserverReports(cfg.IsObserverBlacklisted); err == nil {
+			obs = o
+		}
+	}
+	b := newDagiAreaBuilder(dagiAreaInput{idx: m.idx, snap: snap, nodes: nodes, cfg: cfg, obs: obs, now: now,
+		returning: func(keys []string) map[string]bool {
+			r, _ := s.db.inactiveNodeKeys(keys)
+			return r
+		}})
+	// One second early, so a FirstSeen with a fraction in the bound's
+	// second (it sorts before the bound) is not skipped; addTx checks the
+	// parsed time.
+	bound := b.from.Add(-time.Second).UTC().Format(time.RFC3339)
+	t0 := time.Now()
+	s.mu.RLock()
+	st.windowFrom = b.from.UTC()
+	if t, err := parseAnyRFC3339(s.oldestLoaded); err == nil && t.After(b.from) {
+		st.windowFrom, st.partial = t.UTC(), true
+	}
+	i := sort.Search(len(s.packets), func(i int) bool { return s.packets[i].FirstSeen >= bound })
+	for _, tx := range s.packets[i:] {
+		var relays []uint64
+		if s.useResolvedPathIndex {
+			relays = s.resolvedPubkeyReverse[tx.ID]
+		}
+		b.addTx(tx, relays)
+	}
+	st.transmissions = len(s.packets) - i
+	s.mu.RUnlock()
+	st.lockHeld = time.Since(t0)
+	st.rows = b.finish()
+	st.totals = b.totals
+	return st
+}
+
+// row is slot si's public row.
+func (st *dagiAreaStats) row(si int32) DagiAreaRow {
+	sl := &st.table.slots[si]
+	c := &st.rows[si]
+	r := DagiAreaRow{Code: sl.key, Name: sl.name, OutsideKommune: sl.outsideKommune, Group: sl.grouped,
+		AreaKm2: sl.areaM2 / 1e6, Nodes: c.nodes, Repeaters: c.repeaters, Rooms: c.rooms, Companions: c.companions,
+		Sensors: c.sensors, OtherRoles: c.otherRoles, Active: c.active, Degraded: c.degraded, Silent: c.silent,
+		New7d: c.new7d, Observers: c.observers, Heard: c.heard, Relayed: c.relayed}
+	if c.heardHopN > 0 {
+		v := float64(c.heardHopSum) / float64(c.heardHopN)
+		r.AvgHopsHeard = &v
+	}
+	if c.relayedHopN > 0 {
+		v := float64(c.relayedHopSum) / float64(c.relayedHopN)
+		r.AvgHopsRelayed = &v
+	}
+	if !sl.outsideKommune && sl.areaM2 > 0 {
+		v := float64(c.repeaters) / (sl.areaM2 / 1e8)
+		r.RepeatersPer100Km2 = &v
+	}
+	return r
+}
+
+// overview is the response for the area key of layer l; ok false when the
+// key is no slot (the handler has checked it against the same index).
+func (st *dagiAreaStats) overview(l DagiLayer, key string) (DagiAreaOverviewResponse, bool) {
+	si, ok := st.table.slotOf[l][key]
+	if !ok {
+		return DagiAreaOverviewResponse{}, false
+	}
+	c := &st.rows[si]
+	resp := DagiAreaOverviewResponse{
+		Layer: l.String(), Param: dagiParams[l],
+		GeneratedAt: st.generatedAt.Format(time.RFC3339), WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
+		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
+		Row: st.row(si), HeardPerHour: c.heardPerHour, RelayedPerHour: c.relayedPerHour,
+		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), Totals: st.totals,
+	}
+	if sl := &st.table.slots[si]; l == DagiKommune && sl.region != "" {
+		if ri, ok := st.idx.layers[DagiRegion].byCode[sl.region]; ok {
+			a := st.idx.layers[DagiRegion].features[ri].area
+			resp.Region = &a
+		}
+	}
+	return resp, true
+}
+
+// dagiAreaClock is the pass's now (a test hook pins it).
+func (s *PacketStore) dagiAreaClock() time.Time {
+	if s.dagiAreaNow != nil {
+		return s.dagiAreaNow()
+	}
+	return time.Now()
+}
+
+// GetDagiAreaStats is the recomputer's snapshot (a pass on request when the
+// recomputers are not running, as in tests). A snapshot computed before the
+// current blacklist or hidden-prefix generation is replaced first: one
+// request runs the pass, the ones queued behind it reuse it.
+func (s *PacketStore) GetDagiAreaStats() *dagiAreaStats {
+	rc := s.recomputer(&s.recompDagiAreas)
+	if rc == nil {
+		return s.computeDagiAreaStats(s.dagiAreaClock())
+	}
+	st, _ := rc.Load().(*dagiAreaStats)
+	if st != nil && st.blacklistGen == s.config.BlacklistGeneration() && st.prefixGen == s.config.HiddenNamePrefixesGeneration() {
+		return st
+	}
+	s.dagiAreaFreshMu.Lock()
+	defer s.dagiAreaFreshMu.Unlock()
+	if st, _ = rc.Load().(*dagiAreaStats); st == nil || st.blacklistGen != s.config.BlacklistGeneration() || st.prefixGen != s.config.HiddenNamePrefixesGeneration() {
+		rc.RecomputeNow()
+		st, _ = rc.Load().(*dagiAreaStats)
+	}
+	return st
+}
+
+// handleAnalyticsDagiArea serves GET /api/analytics/dagi-area?<one of
+// kommune|landsdel|dkregion|postnr>=<code>. Region, area and window params
+// do not apply: the numbers cover the whole network, last 24 h.
+func (s *Server) handleAnalyticsDagiArea(w http.ResponseWriter, r *http.Request) {
+	idx := s.dagiIndex()
+	if idx == nil || s.store == nil {
+		writeError(w, http.StatusNotFound, "DAGI is off")
+		return
+	}
+	q := r.URL.Query()
+	asked := 0
+	for _, p := range dagiParams {
+		if q.Get(p) != "" {
+			asked++
+		}
+	}
+	if asked != 1 {
+		writeError(w, http.StatusBadRequest, "one DAGI area param is required")
+		return
+	}
+	d := parseDagiRequest(idx, q)
+	if d.unknown != "" {
+		writeError(w, http.StatusBadRequest, "unknown "+d.unknown)
+		return
+	}
+	setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompDagiAreas)) // #492
+	st := s.store.GetDagiAreaStats()
+	if st == nil || st.idx != idx {
+		writeError(w, http.StatusNotFound, "DAGI is off")
+		return
+	}
+	for l, key := range d.sel {
+		if key == "" {
+			continue
+		}
+		if resp, ok := st.overview(DagiLayer(l), key); ok {
+			writeJSON(w, resp)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "unknown area")
+}

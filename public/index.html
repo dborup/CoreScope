@@ -65,6 +65,12 @@
         // #812: a packet link opens the packet page; only a full hash is carried.
         var h = String(src.get('packet')).toLowerCase();
         next += /^[0-9a-f]{16}$/.test(h) ? '#/packets/' + h + (src.get('viewPath') === '1' ? '?viewPath=1' : '') : '#/packets';
+      } else if (['postnr', 'kommune', 'landsdel', 'dkregion'].some(function (k) { return src.has(k); })) {
+        // #1030: an area link opens the map with that area; only a numeric
+        // code is carried. The key order is dagi-filter.js PARAMS.
+        var key = ['postnr', 'kommune', 'landsdel', 'dkregion'].filter(function (k) { return src.has(k); })[0];
+        var code = String(src.get(key));
+        next += /^[0-9]{1,8}$/.test(code) ? '#/map?' + key + '=' + code : '#/map';
       } else {
         var keep = ['profile', 'model', 'ha', 'hb', 'k', 'freq'], out = new URLSearchParams();
         keep.forEach(function (k) { if (src.has(k)) out.set(k, src.get(k)); });
@@ -302,6 +308,7 @@
   <script src="path-inspector.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="scope-audit.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="observer-airtime.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
+  <script src="analytics-dagi-areas.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="analytics.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="audio.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>
   <script src="audio-v1-constellation.js?v=__BUST__" onerror="console.error('Failed to load:', this.src)"></script>

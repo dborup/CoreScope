@@ -358,6 +358,27 @@
     return e ? 'layer=' + encodeURIComponent(e.layer) + '&code=' + encodeURIComponent(e.code) : '';
   }
 
+  /** Resolves true when DAGI is on (the config loaded with layers). A
+   *  failed config request reads as off until the next call retries. */
+  function enabled() {
+    return load().then(function (c) { return !!(c && c.layers.length); });
+  }
+
+  /** The checked selection's entry, {layer, param, code, name, label,
+   *  title}, or null before the check (findEntry needs the config, and a
+   *  loaded config has checked the selection) or with no selection. A
+   *  street postcode member gives its group (code is the group key). */
+  function selectedEntry() {
+    var e = findEntry(_sel);
+    return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer) } : null;
+  }
+
+  /** The credit line (the DAGI credit, Licence and Terms) as a new element
+   *  for any page that shows DAGI data (#1002); null before the config. */
+  function creditElement() {
+    return _config && _config.credit ? buildCredit() : null;
+  }
+
   function triggerLabel() {
     var e = findEntry(_sel);
     if (!e) return 'Denmark: All';
@@ -768,7 +789,9 @@
 
   /** A popover inside a scrolling panel (the Map's controls) would be
    *  clipped by it, so it is fixed (style.css) to the panel's left, level
-   *  with the trigger and kept inside the viewport. */
+   *  with the trigger and kept inside the viewport. While open it is not in
+   *  that panel's DOM at all (mountBeside): WebKit can clip a fixed
+   *  descendant of a rounded overflow container (Safari, #740 follow-up). */
   function placeBeside(panel, anchor, trigger) {
     var a = anchor.getBoundingClientRect();
     var m = panel.getBoundingClientRect();
@@ -776,6 +799,17 @@
     var top = Math.min(trigger.getBoundingClientRect().top, vh - BESIDE_GAP - m.height);
     panel.style.left = Math.max(BESIDE_GAP, a.left - m.width - BESIDE_GAP) + 'px';
     panel.style.top = Math.max(BESIDE_GAP, top) + 'px';
+  }
+
+  /** On desktop the `beside` popover is moved to <body> while open, out of
+   *  the scrolling panel, and unmountBeside() puts it back in the control on
+   *  close, so a teardown or a page change leaves nothing on <body>. The
+   *  phone sheet (and Nodes, Packets) stay where they are. */
+  function mountBeside(ui) {
+    if (ui.beside && !isSheet()) document.body.appendChild(ui.panel);
+  }
+  function unmountBeside(ui) {
+    if (ui.panel.parentNode !== ui.wrap) ui.wrap.appendChild(ui.panel);
   }
 
   function listen(target, type, fn, capture) {
@@ -791,6 +825,7 @@
     var cur = findEntry(_sel);
     if (cur) ui.tab = cur.layer;
     applyFilter();
+    mountBeside(ui);
     setHidden(ui.panel, false);
     setHidden(ui.backdrop, false);
     ui.wrap.classList.add('dagi-open');
@@ -801,7 +836,7 @@
       if (r.entry === cur && !r.section.hidden && r.el.scrollIntoView) r.el.scrollIntoView({ block: 'nearest' });
     });
     listen(document, 'click', function (e) {
-      if (_ui && !_ui.wrap.contains(e.target)) close(false);
+      if (_ui && !_ui.wrap.contains(e.target) && !_ui.panel.contains(e.target)) close(false);
     }, true);
     var timer = null;
     listen(window, 'resize', function () {
@@ -828,6 +863,7 @@
     ui.timer = null;
     setHidden(ui.panel, true);
     setHidden(ui.backdrop, true);
+    unmountBeside(ui);
     ui.wrap.classList.remove('dagi-open');
     ui.trigger.setAttribute('aria-expanded', 'false');
     if (returnFocus) ui.trigger.focus();
@@ -869,6 +905,9 @@
     polygonQuery: polygonQuery,
     decodeRings: decodeRings,
     triggerLabel: triggerLabel,
+    enabled: enabled,
+    selectedEntry: selectedEntry,
+    creditElement: creditElement,
     hiddenNotice: hiddenNotice,
     hiddenCount: hiddenCount,
     notAppliedNotice: notAppliedNotice,

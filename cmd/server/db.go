@@ -107,7 +107,7 @@ type DB struct {
 	// concurrent misses coalesced into one query per key (#109). See
 	// channels_list_cache.go.
 	// Observer metrics summary cache (30s TTL, #506), see metrics_summary_cache.go.
-	metricsSummary metricsSummaryCache
+	metricsSummary   metricsSummaryCache
 	channelsCache    channelListCache
 	encChannelsCache channelListCache
 	// channelsPinFallbacks counts GetChannels queries that fell back to the
@@ -3300,6 +3300,7 @@ func channelsSQL(v3 bool, regionPlaceholder string, pinned bool) string {
 		return fmt.Sprintf(`SELECT channel_hash,
 				COUNT(*) AS msg_count,
 				MAX(first_seen) AS last_activity,
+				MIN(first_seen) AS oldest,
 				(SELECT t2.decoded_json FROM transmissions t2%[1]s
 				 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
 				 ORDER BY t2.first_seen DESC LIMIT 1) AS sample_json
@@ -3313,6 +3314,7 @@ func channelsSQL(v3 bool, regionPlaceholder string, pinned bool) string {
 	return fmt.Sprintf(`SELECT t.channel_hash,
 			COUNT(*) AS msg_count,
 			MAX(t.first_seen) AS last_activity,
+			MIN(t.first_seen) AS oldest,
 			(SELECT t2.decoded_json FROM transmissions t2%[1]s
 			 WHERE t2.channel_hash = t.channel_hash AND t2.payload_type = 5
 			 AND %[3]s
@@ -3382,9 +3384,9 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 
 	channels := make([]map[string]interface{}, 0)
 	for it.Next() {
-		var chHash, lastActivity, sampleJSON sql.NullString
+		var chHash, lastActivity, oldest, sampleJSON sql.NullString
 		var msgCount int
-		if err := it.Scan(&chHash, &msgCount, &lastActivity, &sampleJSON); err != nil {
+		if err := it.Scan(&chHash, &msgCount, &lastActivity, &oldest, &sampleJSON); err != nil {
 			continue
 		}
 		channelName := nullStr(chHash)
@@ -3414,6 +3416,7 @@ func (db *DB) queryChannels(key string) (*channelListEntry, error) {
 			"hash": channelName, "name": channelName,
 			"lastMessage": lastMessage, "lastSender": lastSender,
 			"messageCount": msgCount, "lastActivity": nullStr(lastActivity),
+			"oldestMessage": nullStr(oldest),
 		})
 	}
 	// A step that fails part-way ends the loop like the last row does; the

@@ -387,6 +387,41 @@ test('the config is fetched once for init() and ready() together', async () => {
 
 /* ---------- search ---------- */
 
+/* ---------- #1002 M1: helpers the Analytics Areas (DAGI) tab reuses ---------- */
+
+test('enabled(): true with layers, false when off or the request fails', async () => {
+  assert.strictEqual(await load().DF.enabled(), true);
+  assert.strictEqual(await load({ response: { enabled: false, layers: [] } }).DF.enabled(), false);
+  assert.strictEqual(await load({ response: new Error('offline') }).DF.enabled(), false);
+});
+
+test('selectedEntry(): null before the check, then the entry; a street member gives its group', async () => {
+  const s = load({ hash: '#/analytics?tab=dagi-areas&kommune=0751', hold: true });
+  s.DF.syncFromUrl(s.location.hash);
+  assert.strictEqual(s.DF.selectedEntry(), null, 'an entry before the config checked the code');
+  const p = s.DF.ready();
+  s.release();
+  await p;
+  same(s.DF.selectedEntry(), { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' });
+  const g = load({ hash: '#/analytics?postnr=1051' });
+  g.DF.syncFromUrl(g.location.hash);
+  await g.DF.ready();
+  same(g.DF.selectedEntry(), { layer: 'postnummer', param: 'postnr', code: '1050', name: 'København K', label: '1050–1473 København K', title: 'Postnr' });
+  const none = load();
+  await none.DF.ready();
+  assert.strictEqual(none.DF.selectedEntry(), null);
+});
+
+test('creditElement(): a new credit line with the https links each call, null before the config', async () => {
+  const s = load();
+  assert.strictEqual(s.DF.creditElement(), null);
+  await s.DF.enabled();
+  const a = s.DF.creditElement(), b = s.DF.creditElement();
+  assert.ok(a && b && a !== b, 'one element per call');
+  assert.ok(a.textContent.startsWith('Indeholder data fra Klimadatastyrelsen'), a.textContent);
+  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/Vilkaar']);
+});
+
 test('normalize(): case, æ/ø/å, other accents and punctuation', () => {
   const s = load();
   assert.strictEqual(s.DF.normalize('Ærø'), 'aeroe');
@@ -590,7 +625,10 @@ test('beside (#740 M3b): inside a scrolling panel the desktop picker is fixed to
   await flush();
   one(c, 'dagi-trigger').getBoundingClientRect = () => ({ left: 1172, top: 460, right: 1278, bottom: 494, width: 106, height: 34 });
   s.dispatch(one(c, 'dagi-trigger'), 'click');
-  const panel = one(c, 'dagi-panel');
+  // Open, it is on <body>, out of the scrolling panel (#740 Safari fix).
+  const panel = one(s.doc.body, 'dagi-panel');
+  assert.strictEqual(panel.parentNode, s.doc.body, 'the open popover is not on <body>');
+  assert.ok(!anchor.contains(panel), 'the open popover is inside the scrolling panel');
   panel.getBoundingClientRect = () => ({ left: 0, top: 0, right: 360, bottom: 480, width: 360, height: 480 });
   s.win.listeners.filter((l) => l.t === 'resize').forEach((l) => l.fn({}));
   s.clock.flush();
@@ -627,7 +665,7 @@ test('beside (#740 M3b follow-up): the popover follows its trigger when the pane
   const trigger = one(c, 'dagi-trigger');
   trigger.getBoundingClientRect = () => ({ left: 1172, top: 460, right: 1278, bottom: 494, width: 106, height: 34 });
   s.dispatch(trigger, 'click');
-  const panel = one(c, 'dagi-panel');
+  const panel = one(s.doc.body, 'dagi-panel');
   panel.getBoundingClientRect = () => ({ left: 0, top: 0, right: 360, bottom: 300, width: 360, height: 300 });
   s.win.listeners.filter((l) => l.t === 'resize').forEach((l) => l.fn({}));
   s.clock.flush();
@@ -640,7 +678,7 @@ test('beside (#740 M3b follow-up): the popover follows its trigger when the pane
   s.clock.flush();
   assert.strictEqual(panel.style.top, '260px', 'the popover stayed where it was');
   assert.strictEqual(panel.style.left, (1156 - 360 - 8) + 'px');
-  s.dispatch(one(c, 'dagi-close'), 'click');
+  s.dispatch(one(s.doc.body, 'dagi-close'), 'click');
   assert.strictEqual(panel.hidden, true);
   assert.strictEqual(scrolls().length, 0, 'a closed popover still listens to the panel');
   // Without beside, nothing listens for a scroll.
@@ -648,6 +686,56 @@ test('beside (#740 M3b follow-up): the popover follows its trigger when the pane
   const d = await mount(t);
   t.dispatch(one(d, 'dagi-trigger'), 'click');
   assert.strictEqual(t.doc.body.all().reduce((n, e) => n + e.listeners.filter((l) => l.t === 'scroll').length, 0), 0);
+});
+
+test('beside (#740 Safari fix): the open popover is on <body>, out of the scrolling panel, and goes back on every close', async () => {
+  const s = load();
+  const anchor = s.doc.body.appendChild(s.doc.createElement('div'));
+  anchor.getBoundingClientRect = () => ({ left: 1156, top: 64, right: 1396, bottom: 871, width: 240, height: 807 });
+  const c = anchor.appendChild(s.doc.createElement('div'));
+  await s.DF.init(c, { beside: anchor });
+  await flush();
+  const trigger = one(c, 'dagi-trigger');
+  const wrap = one(c, 'dagi-filter-wrap');
+  const open = () => { s.dispatch(trigger, 'click'); return one(s.doc.body, 'dagi-panel'); };
+  const onBody = () => s.doc.body.children.filter((e) => e.classList.contains('dagi-panel')).length;
+  let panel = open();
+  assert.strictEqual(panel.parentNode, s.doc.body);
+  assert.strictEqual(panel.hidden, false);
+  // A click inside the moved popover (its search box, a tab) is not an outside click.
+  s.dispatch(one(panel, 'dagi-search'), 'click');
+  s.dispatch(one(panel, 'dagi-tab'), 'click');
+  assert.strictEqual(panel.hidden, false, 'a click inside the popover closed it');
+  // Escape: closed, back in the control, focus on the trigger.
+  s.dispatch(one(panel, 'dagi-search'), 'keydown', { key: 'Escape' });
+  assert.strictEqual(panel.hidden, true);
+  assert.strictEqual(panel.parentNode, wrap, 'Escape left the popover on <body>');
+  assert.strictEqual(s.doc.activeElement, trigger);
+  // An outside click, a pick and the trigger itself put it back too.
+  panel = open();
+  s.dispatch(s.doc.body, 'click');
+  assert.strictEqual(panel.hidden, true);
+  assert.strictEqual(panel.parentNode, wrap, 'an outside click left the popover on <body>');
+  panel = open();
+  s.dispatch(one(panel, 'dagi-option'), 'click');
+  assert.strictEqual(panel.parentNode, wrap, 'a pick left the popover on <body>');
+  panel = open();
+  s.dispatch(trigger, 'click');
+  assert.strictEqual(panel.parentNode, wrap, 'the trigger left the popover on <body>');
+  // The host page's teardown while it is open leaves nothing on <body>.
+  panel = open();
+  s.DF.release(c);
+  assert.strictEqual(onBody(), 0, 'release() left the popover on <body>');
+  assert.strictEqual(s.doc.listeners.length, 0, 'release() left a document listener');
+  // The phone sheet stays in the control.
+  const t = load({ sheet: true, touch: true });
+  const a2 = t.doc.body.appendChild(t.doc.createElement('div'));
+  const d = a2.appendChild(t.doc.createElement('div'));
+  await t.DF.init(d, { beside: a2 });
+  await flush();
+  t.dispatch(one(d, 'dagi-trigger'), 'click');
+  assert.strictEqual(one(d, 'dagi-panel').parentNode, one(d, 'dagi-filter-wrap'), 'the phone sheet left the control');
+  assert.strictEqual(one(d, 'dagi-panel').hidden, false);
 });
 
 test('search box: debounced, matching rows shown, tabs hidden, "N more" and "no match"', async () => {

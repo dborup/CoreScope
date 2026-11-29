@@ -870,6 +870,15 @@ type ShareConfig struct {
 	// Packets is the packet share card (#812): /p?packet=<hash> and
 	// GET /api/packets/{hash}/card.png.
 	Packets SharePacketsConfig `json:"packets"`
+	// Areas is the DAGI area share link (#1030): /p?kommune=,
+	// /p?landsdel=, /p?dkregion=.
+	Areas ShareAreasConfig `json:"areas"`
+}
+
+// ShareAreasConfig is config.json `share.areas` (#1030 M1). Off unless
+// Enabled; it also needs dagi.enabled.
+type ShareAreasConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 // SharePacketsConfig is config.json `share.packets` (#812 M2). Off unless
@@ -1231,6 +1240,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.applyOneByteHopsDefault(keys, log.Printf)
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
+	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
 	c.AntennaClaims.ApplyGates(keys.On)
 	c.Accounts.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
@@ -2187,6 +2197,7 @@ func (c *Config) AnalyticsRecomputeIntervals() AnalyticsRecomputeIntervals {
 	out.ObserversClockSkew = get("observersClockSkew")
 	out.NodesClockSkew = get("nodesClockSkew")
 	out.AdvertIntervals = get("advertIntervals")
+	out.DagiAreas = get("dagiAreas")
 	return out
 }
 

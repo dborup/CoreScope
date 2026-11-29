@@ -3131,6 +3131,66 @@ console.log('\n=== channels.js: shouldProcessWSMessageForRegion ===');
   });
 }
 
+console.log('\n=== channels.js: header says which period the count covers (#1044) ===');
+{
+  const ctx = makeSandbox();
+  ctx.registerPage = () => {};
+  ctx.RegionFilter = { init() {}, onChange() { return () => {}; }, offChange() {}, getRegionParam() { return ''; } };
+  ctx.onWS = () => {};
+  ctx.offWS = () => {};
+  ctx.debouncedOnWS = (fn) => fn;
+  ctx.api = () => Promise.resolve({});
+  ctx.CLIENT_TTL = { observers: 120000, channels: 15000, channelMessages: 10000 };
+  ctx.history = { replaceState() {} };
+  ctx.btoa = (s) => Buffer.from(String(s), 'utf8').toString('base64');
+  ctx.atob = (s) => Buffer.from(String(s), 'base64').toString('utf8');
+  ctx.crypto = { subtle: require('crypto').webcrypto.subtle }; ctx.TextEncoder = TextEncoder; ctx.TextDecoder = TextDecoder; ctx.Uint8Array = Uint8Array;
+  loadInCtx(ctx, 'public/channel-decrypt.js');
+  loadInCtx(ctx, 'public/channels.js');
+  const info = ctx.window._channelsHeaderInfoForTest;
+
+  test('helper is exported', () => assert.ok(typeof info === 'function'));
+
+  test('count and oldest date: "Public — 7,681 messages since 30 Oct"', () => {
+    const r = info('Public', 7681, '2026-10-30T08:00:00Z', '', 0, 'utc');
+    assert.strictEqual(r.text, 'Public \u2014 ' + (7681).toLocaleString() + ' messages since ' + new Date('2026-10-30T08:00:00Z').toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' }));
+    assert.ok(/since/.test(r.text) && /Oct/.test(r.text) || !/en/i.test(Intl.DateTimeFormat().resolvedOptions().locale), r.text);
+  });
+
+  test('uses the oldest, not the newest, timestamp it is given', () => {
+    const a = info('P', 3, '2026-09-07T08:00:00Z', '', 0, 'utc').text;
+    const b = info('P', 3, '2026-10-30T08:00:00Z', '', 0, 'utc').text;
+    assert.notStrictEqual(a, b);
+  });
+
+  test('tooltip names the retention when packetDays > 0', () => {
+    assert.strictEqual(info('P', 5, '2026-10-30T08:00:00Z', '', 30, 'utc').title, 'Messages are kept for 30 days on this site');
+    assert.strictEqual(info('P', 5, '2026-10-30T08:00:00Z', '', 1, 'utc').title, 'Messages are kept for 1 day on this site');
+  });
+
+  test('packetDays 0 (no limit) or missing: no tooltip', () => {
+    assert.strictEqual(info('P', 5, '2026-10-30T08:00:00Z', '', 0, 'utc').title, '');
+    assert.strictEqual(info('P', 5, '2026-10-30T08:00:00Z', '', undefined, 'utc').title, '');
+    assert.strictEqual(info('P', 5, '2026-10-30T08:00:00Z', '', -3, 'utc').title, '');
+  });
+
+  test('no oldest time (discovered/client-only channel): plain count, no "since"', () => {
+    assert.strictEqual(info('P', 5, null, '', 30, 'utc').text, 'P \u2014 5 messages');
+    assert.strictEqual(info('P', 5, 'garbage', '', 30, 'utc').text, 'P \u2014 5 messages');
+  });
+
+  test('suffix is kept for the cached and decrypted headers', () => {
+    assert.ok(/ \(cached\)$/.test(info('P', 5, '2026-10-30T08:00:00Z', ' (cached)', 0, 'utc').text));
+    assert.ok(/ \(decrypted\)$/.test(info('P', 5, '2026-10-30T08:00:00Z', ' (decrypted)', 0, 'utc').text));
+  });
+
+  test('oldest timestamp of decrypted messages', () => {
+    const f = ctx.window._channelsOldestTimestampForTest;
+    assert.strictEqual(f([{ timestamp: '2026-10-02T00:00:00Z' }, { timestamp: '2026-09-01T00:00:00Z' }, {}]), '2026-09-01T00:00:00Z');
+    assert.strictEqual(f([]), null);
+  });
+}
+
 console.log('\n=== channels.js: WS batch + region snapshot integration ===');
 {
   function makeChannelsWsSandbox(regionParam) {

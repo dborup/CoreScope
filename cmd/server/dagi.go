@@ -13,7 +13,10 @@ package main
 // shared borders are the same polylines and a kommune lies exactly in its
 // region; postnummer is its own topology. A point exactly on a border is in
 // both neighbours, and the layer's precedence decides: the feature with the
-// smaller source area wins, then the lower code. Street postcodes
+// smaller areaM2 wins, then the lower code. areaM2 is the source area for
+// kommune, landsdel and region, and for postnummer the area left after the
+// clip to land (scripts/build-dagi.py), so a postnummer DAGI draws far out
+// to sea does not lose its land border for that. Street postcodes
 // (ergadepostnummer) tile with the others in the source, so the same rule
 // is all they need.
 //
@@ -76,9 +79,10 @@ type DagiArea struct {
 }
 
 // DagiPlace is the DAGI membership of one point. A nil layer means the point
-// is in no feature of it: abroad, at sea, or without a position. Postnummer
-// polygons reach into the sea (as DAGI draws them), so a point offshore can
-// have a postnummer and no kommune. The pointers are shared and read-only.
+// is in no feature of it: abroad, at sea, or without a position. Every layer
+// is land: postnummer too, which DAGI draws out into the sea but the asset
+// clips to the kommune coast (scripts/build-dagi.py), so a point offshore
+// has no layer at all. The pointers are shared and read-only.
 type DagiPlace struct {
 	Kommune    *DagiArea `json:"kommune,omitempty"`
 	Landsdel   *DagiArea `json:"landsdel,omitempty"`
@@ -170,7 +174,7 @@ const dagiSegsPerBand = 4
 const dagiCellUnits = 10000
 
 // dagiLayerIndex is one layer: its features in precedence order (smaller
-// source area first, then the lower code) and the grid of candidates.
+// areaM2 first, then the lower code) and the grid of candidates.
 type dagiLayerIndex struct {
 	features []dagiFeature
 	byCode   map[string]int32
@@ -303,8 +307,9 @@ func buildDagiLayer(file dagiAssetFile) (dagiLayerIndex, error) {
 }
 
 // dagiPrecedes is the layer's precedence for a point in more than one
-// feature (on a shared border): the smaller source area, then the lower
-// code. It is a total order, so the answer never depends on file order.
+// feature (on a shared border): the smaller areaM2 (for postnummer the
+// clipped land area, see the file comment), then the lower code. It is a
+// total order, so the answer never depends on file order.
 func dagiPrecedes(a, b *dagiFeature) bool {
 	if a.areaM2 != b.areaM2 {
 		return a.areaM2 < b.areaM2

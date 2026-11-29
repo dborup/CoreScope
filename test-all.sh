@@ -30,6 +30,7 @@ echo ""
 echo "── Unit Tests ──"
 run test-packet-filter.js
 run test-packet-filter-ux.js
+run test-issue-995-saved-menu-listener.js
 run test-issue-121-clear-filters-selection.js
 run test-clear-filters.js
 run test-issue-147-packets-url-detail-params.js
@@ -59,6 +60,7 @@ run test-nav-stats-throttle-491.js
 run test-geo-filter.js
 run test-fetch-all-nodes-pagination.js
 run test-nodes-geo-scope-filter.js
+run test-issue-996-role-pill-counts.js
 run test-nodes-export.js
 run test-nodes-export-wiring.js
 run test-nodes-export-order.js
@@ -181,6 +183,9 @@ run test-issue-727-share-link.js
 run test-issue-811-node-share-handoff.js
 run test-issue-812-packet-share-handoff.js
 run test-issue-812-viewpath-share-handoff.js
+run test-issue-1030-m1-area-share-handoff.js
+run test-issue-1030-m1-share-customizer.js
+run test-issue-1030-m1-docs.js
 run test-issue-811-m4-node-share.js
 run test-issue-811-m4-share-customizer.js
 run test-issue-811-m4-docs.js
@@ -297,6 +302,7 @@ run test-issue-1279-p2-code-filter.js
 run test-area-filter.js
 run test-scope-member-filter.js
 run test-dagi-filter.js
+run test-analytics-dagi-areas.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js

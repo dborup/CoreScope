@@ -449,6 +449,7 @@ type AnalyticsRecomputeIntervals struct {
 	ObserversClockSkew   time.Duration
 	NodesClockSkew       time.Duration
 	AdvertIntervals      time.Duration // #245 M2
+	DagiAreas            time.Duration // #1002 M1
 
 	// PauseWhenIdle is applied to every recomputer (#492,
 	// AnalyticsConfig.PauseWhenIdle).
@@ -536,6 +537,19 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 		"advert-intervals", pickInterval(ov.AdvertIntervals, defaultInterval),
 		func() interface{} { return s.computeAdvertIntervalAnalytics() },
 	)
+	// #1002 M1: every DAGI area in one pass; only with DAGI on and the
+	// asset loaded, so a deployment without it runs no extra pass.
+	if s.dagiMembership() != nil {
+		s.recompDagiAreas = newAnalyticsRecomputer(
+			"dagi-areas", pickInterval(ov.DagiAreas, defaultInterval),
+			func() interface{} {
+				if st := s.computeDagiAreaStats(s.dagiAreaClock()); st != nil {
+					return st
+				}
+				return nil
+			},
+		)
+	}
 	// computeAnalyticsRoles reads the nodes-clock-skew snapshot
 	// (GetFleetClockSkew): with pauseWhenIdle a paused clock-skew is
 	// refreshed before roles computes (#492).
@@ -597,13 +611,18 @@ func (s *PacketStore) StartAnalyticsRecomputers(defaultInterval time.Duration, o
 // analyticsRecomputersLocked lists every analytics recomputer in start and
 // post-load recompute order (#116): the three warm-up-gated recomputers
 // first, and roles after nodes-clock-skew because computeAnalyticsRoles
-// reads that snapshot (GetFleetClockSkew). Caller holds
+// reads that snapshot (GetFleetClockSkew); dagi-areas last, when DAGI is
+// on. Caller holds
 // analyticsRecomputerMu.
 func (s *PacketStore) analyticsRecomputersLocked() []*analyticsRecomputer {
-	return []*analyticsRecomputer{
+	all := []*analyticsRecomputer{
 		s.recompRF, s.recompTopology, s.recompChannels,
 		s.recompDistance, s.recompHashCollisions, s.recompHashSizes,
 		s.recompObserversClockSkew, s.recompNodesClockSkew,
 		s.recompRoles, s.recompAdvertIntervals,
 	}
+	if s.recompDagiAreas != nil { // #1002: only with DAGI on
+		all = append(all, s.recompDagiAreas)
+	}
+	return all
 }
