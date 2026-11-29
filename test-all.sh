@@ -122,6 +122,7 @@ run test-live-heard-filter.js
 run test-live-scope-color.js
 run test-881-live-moments.js
 run test-881-m3-customizer-moments.js
+run test-882-m2-scope-customizer.js
 run test-883-kiosk-params.js
 run test-883-kiosk-tour.js
 run test-883-kiosk-numbers.js
@@ -129,6 +130,7 @@ run test-883-kiosk-moments.js
 run test-883-m3-kiosk.js
 run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
+run test-998-live-tv-mode.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -141,6 +143,7 @@ run test-issue-2052-touch-target-css.js
 run test-channel-proposals.js
 run test-admin-key.js
 run test-antenna-claims.js
+run test-1018-account.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -296,6 +299,7 @@ run test-scope-member-filter.js
 run test-dagi-filter.js
 run test-analytics-dagi-areas.js
 run test-issue-740-m3b-dagi-packets-map.js
+run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js
 run test-issue-1356-map-a11y.js
 run test-issue-1360-pill-letter-count.js
@@ -313,6 +317,7 @@ run test-issue-1509-detect-preset.js
 run test-issue-353-path-hash-warn.js
 run test-issue-480-no-scope.js
 run test-live.js
+run test-issue-912-live-1byte-hops.js
 run test-issue-220-live-filter-readiness.js
 run test-coverage-gate.js
 run test-node-reach-coverage.js

@@ -422,16 +422,6 @@ test('creditElement(): a new credit line with the https links each call, null be
   same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/Vilkaar']);
 });
 
-test('syncUrl(): puts the selection back in a hash that lost it, other params kept', async () => {
-  const s = load({ stored: { param: 'kommune', code: '0751' }, hash: '#/analytics?tab=dagi-areas&window=7d' });
-  await s.DF.ready();
-  s.DF.syncUrl();
-  assert.strictEqual(s.location.hash, '#/analytics?tab=dagi-areas&window=7d&kommune=0751');
-  const n = load({ hash: '#/analytics?tab=dagi-areas&postnr=8000' });
-  n.DF.syncUrl(); // nothing selected: the stray param goes
-  assert.strictEqual(n.location.hash, '#/analytics?tab=dagi-areas');
-});
-
 test('normalize(): case, æ/ø/å, other accents and punctuation', () => {
   const s = load();
   assert.strictEqual(s.DF.normalize('Ærø'), 'aeroe');

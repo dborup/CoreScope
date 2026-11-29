@@ -124,7 +124,7 @@ The control sits in the map controls panel. It filters the node markers, and dra
 
 ### Analytics › Areas (DAGI)
 
-The **Areas (DAGI)** tab on the Analytics page shows the numbers for one area. The control sits above the tabs while this tab is open; pick a kommune, landsdel, region or postnummer and the tab shows its overview. A link keeps the choice: `#/analytics?tab=dagi-areas&kommune=0751`. The tab appears only when DAGI is on.
+The **Areas (DAGI)** tab on the Analytics page shows the numbers for one area. Pick a kommune, landsdel, region or postnummer with the control beside the Region and Area filters, and the tab shows its overview. A link keeps the choice: `#/analytics?tab=dagi-areas&kommune=0751`. The tab appears only when DAGI is on.
 
 What the numbers mean:
 
@@ -144,7 +144,7 @@ Hidden nodes (`nodeBlacklist`, `hiddenNamePrefixes`) are in no number and no lis
 
 ### Other pages
 
-The API also accepts the same parameters on the analytics endpoints that take `area`; the other analytics tabs do not have the control yet.
+The control sits on every Analytics tab. The tabs whose numbers come from the analytics endpoints that take `area` apply the selection; on the others a line under the filters says that it does not apply.
 
 ### Credit
 

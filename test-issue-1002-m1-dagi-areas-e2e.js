@@ -22,12 +22,14 @@
  *     with no sideways scroll and the cards two per row.
  *  3. Unknown code: #/analytics?tab=dagi-areas&kommune=9999 sends nothing
  *     with 9999, drops it from the URL and shows the prompt.
- *  4. Leaving the tab drops the DAGI params from the URL and hides the
- *     control; coming back puts them back and asks again, once.
+ *  4. Tabs (with #740 M3c's control on every tab): no "does not apply"
+ *     notice on this tab, the selection stays on Roles (with M3c's notice),
+ *     coming back asks once, and the ✕ shows the prompt with no request.
  *  5. DAGI off (/api/config/dagi enabled:false): the button stays hidden,
  *     a deep link says DAGI is off and sends no overview request.
  *  6. Desktop 1440x900: the deep link renders the card; the Region pills
- *     stay, the request carries no region, area or window param.
+ *     stay, the request carries no region, area or window param, and a
+ *     Region pick sends no new request.
  *
  * Screenshots for the PR's browser validation go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -181,20 +183,29 @@ function answer() {
     await ctx.close();
   });
 
-  await step('leaving the tab drops the DAGI params and the control; coming back restores them and asks once', async () => {
+  await step('tabs: no "does not apply" notice here, the selection stays across tabs (#740 M3c), coming back asks once', async () => {
     const { ctx, page, areaReqs } = await cold({ width: 1440, height: 900 }, false);
     await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0751', { waitUntil: 'domcontentloaded' });
     await cardShown(page);
     assert(areaReqs.length === 1, 'first: ' + areaReqs.join(' '));
+    const notice = () => page.evaluate(() => { const n = document.getElementById('analyticsDagiNotice'); return n && !n.hidden ? n.textContent : ''; });
+    assert((await notice()) === '', 'M3c notice on Areas (DAGI): ' + await notice());
+    // Roles does not apply the selection: M3c's notice says so, and the
+    // control and the param stay.
     await page.click('.tab-btn[data-tab="roles"]');
     await page.waitForFunction(() => /tab=roles/.test(location.hash));
-    assert(await page.evaluate(() => !/kommune=/.test(location.hash)), 'kommune stayed on Roles: ' + await page.evaluate(() => location.hash));
-    assert(await page.evaluate(() => getComputedStyle(document.getElementById('analyticsDagiFilterWrap')).display === 'none'), 'DAGI control shown on Roles');
+    await page.waitForFunction(() => !document.getElementById('analyticsDagiNotice').hidden);
+    assert(await page.evaluate(() => /kommune=0751/.test(location.hash)), 'kommune left the URL on Roles');
     await page.click('.tab-btn[data-tab="dagi-areas"]');
     await cardShown(page);
-    await page.waitForFunction(() => /tab=dagi-areas/.test(location.hash) && /kommune=0751/.test(location.hash));
+    await page.waitForFunction(() => document.getElementById('analyticsDagiNotice').hidden);
+    assert(await page.evaluate(() => /tab=dagi-areas/.test(location.hash) && /kommune=0751/.test(location.hash)), 'hash ' + await page.evaluate(() => location.hash));
     assert(areaReqs.length === 2, 'after coming back: ' + areaReqs.join(' '));
     assert(await page.evaluate(() => document.querySelector('#analyticsDagiFilter .dagi-trigger-label').textContent) === 'Kommune: Aarhus', 'trigger');
+    // A pick on the tab redraws it with the new area, once.
+    await page.click('#analyticsDagiFilter .dagi-clear');
+    await page.waitForSelector('.analytics-dagi-prompt', { state: 'visible' });
+    assert(areaReqs.length === 2, 'a request after clearing: ' + areaReqs.join(' '));
     await ctx.close();
   });
 
@@ -214,9 +225,21 @@ function answer() {
       const { ctx, page, areaReqs } = await cold({ width: 1440, height: 900 }, false, theme);
       await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0751&window=7d', { waitUntil: 'domcontentloaded' });
       await cardShown(page);
+      // app.js fires a theme-refresh ~300 ms after load: it restyles the
+      // tab (CSS variables) and must not fetch the overview again.
+      await page.waitForTimeout(1200);
+      assert(areaReqs.length === 1, 'requests after load: ' + areaReqs.join(' '));
       const u = new URL(areaReqs[0]);
       assert([...u.searchParams.keys()].join() === 'kommune', 'params: ' + u.search);
       assert(await page.evaluate(() => !!document.querySelector('#analyticsRegionFilter')), 'region filter gone');
+      // A Region pick does not apply here: no new overview request.
+      if (theme === 'light') {
+        await page.locator('#analyticsRegionFilter .region-pill').nth(1).click(); // one region instead of All
+        await page.waitForFunction(() => document.querySelectorAll('#analyticsRegionFilter .region-pill-active').length === 1);
+        await page.waitForTimeout(800);
+        assert(areaReqs.length === 1, 'a Region pick refetched the tab: ' + areaReqs.join(' '));
+        await cardShown(page);
+      }
       assert(await noSideways(page, 1440), 'sideways scroll');
       await shot(page, `desktop-${theme}-aarhus`);
       await ctx.close();

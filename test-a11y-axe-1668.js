@@ -83,6 +83,7 @@ const ROUTES = [
   '/analytics?tab=foreign-traffic',
   '/analytics?tab=wardriving',
   '/analytics?tab=areas',
+  '/analytics?tab=dagi-areas',                // #1002 M1: no area picked (the prompt)
   '/analytics?tab=dagi-areas&kommune=0751', // #1002 M1: the overview card of one area
   '/analytics?tab=advert-intervals', // #245 M2
   '/analytics?tab=advert-intervals&bucket=flood.10800.s', // #896: a bucket's node list open
@@ -103,7 +104,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'overview', 'rf', 'topology', 'channels', 'hashsizes', 'collisions',
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
-  'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas',
+  'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
   'advert-intervals',
 ];
 
