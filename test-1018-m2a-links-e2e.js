@@ -41,7 +41,10 @@
  *      nothing when it says 0;
  *   8. Tools → Node owners: the key form, the full companion key, the
  *      objection with its note, Dismiss posted and confirmed by the request
- *      status.
+ *      status;
+ *   9. the whole flow in one page load (review PR#1062 F4): an account
+ *      with no nodes, + Claim on Home, then Account offers the node; link
+ *      it, leave it (offered again), remove it from My nodes (gone at once).
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1018-m2a-links-e2e.js
@@ -72,6 +75,21 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 const pathOf = (u) => new URL(u).pathname;
+
+// The account of the no-reload flow (9): My nodes and the one link follow
+// what the "ingestor" has applied.
+function flowAccountBody(rec) {
+  const f = rec.flow;
+  return {
+    identityPrefix: ID_PK.slice(0, 8), identityName: 'Anna T-Echo', signedInAt: Date.now(),
+    myNodes: f.myNodes.slice(),
+    limits: { maxMyNodes: 200, maxOwnersPerNode: 5, maxNodesPerCode: 20, maxLinkedNodes: 200, objectionDays: 30 },
+    links: f.linked ? [{ pubkey: f.pubkey, name: f.name, role: 'repeater', linkId: L(50), tier: 'verified', method: 'manual',
+      linkedAt: Date.now(), showPublic: false, objectionOpen: false, coOwners: [] }] : [],
+    notices: [],
+    unreadNotices: 0,
+  };
+}
 
 function accountBody(rec) {
   const links = rec.left ? [] : [{
@@ -109,7 +127,7 @@ function accountBody(rec) {
   });
   console.log(`\n=== #1018 M2a node links against ${BASE} ===\n`);
 
-  async function newCtx(theme, viewport, owners) {
+  async function newCtx(theme, viewport, owners, flow) {
     const mobile = viewport.width < 600;
     const ctx = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
     await ctx.addInitScript((t) => {
@@ -123,7 +141,7 @@ function accountBody(rec) {
       } catch (_) {}
     }, theme);
     const rec = { posts: [], polls: 0, showPublic: false, objected: false, read: false, left: false, adminHeaders: [], decided: 0, decidePolls: 0,
-      queued: {}, refuse: {}, applyAfter: 2 };
+      queued: {}, refuse: {}, applyAfter: 2, flow: flow || null, writes: 0 };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     // queue answers a write the way the server does (202, queued) and keeps
     // its change for the ingestor's tick: the request status route below.
@@ -139,7 +157,31 @@ function accountBody(rec) {
       if (m !== 'GET') rec.posts.push({ m, p, body });
       if (/\/owners$/.test(p)) return json(r, 200, { verifiedOwners: owners[p.split('/')[3]] || 0 });
       if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
-      if (p === '/api/account' && m === 'GET') return json(r, 200, accountBody(rec));
+      if (p === '/api/account' && m === 'GET') return json(r, 200, rec.flow ? flowAccountBody(rec) : accountBody(rec));
+      if (rec.flow) {
+        const f = rec.flow;
+        if (p === '/api/account/my-nodes' && m === 'POST') {
+          const id = 'f0000000000001' + String(++rec.writes).padStart(2, '0');
+          return queue(r, id, () => {
+            if (body.op === 'add') body.nodes.forEach((n) => { if (!f.myNodes.some((x) => x.pubkey === n.pubkey)) f.myNodes.push({ pubkey: n.pubkey, name: n.name, role: f.role, addedAt: n.addedAt }); });
+            if (body.op === 'remove') f.myNodes = f.myNodes.filter((x) => x.pubkey !== body.pubkey);
+          });
+        }
+        if (p === '/api/account/links' && m === 'POST') {
+          return json(r, 202, { requestId: BATCH, code: CODE, expiresAt: Date.now() + 86400000, nodes: body.pubkeys.map((pk) => ({
+            pubkey: pk, name: f.name, nameBudgetBytes: 23, suggestedName: 'Hill ' + CODE })) });
+        }
+        if (p === '/api/account/links/requests/' + BATCH) {
+          rec.polls++;
+          if (rec.polls === 1) return json(r, 200, { status: 'queued', nodes: [] });
+          f.linked = true;
+          return json(r, 200, { status: 'pending', nodes: [{ pubkey: f.pubkey, status: 'linked' }] });
+        }
+        // The 202 comes late, so the page must say "Leaving…" at the tap (N6).
+        if (p === '/api/account/links/' + f.pubkey && m === 'DELETE') {
+          return new Promise((res) => setTimeout(res, 1500)).then(() => queue(r, 'f000000000000201', () => { f.linked = false; }));
+        }
+      }
       if (p === '/api/account/links' && m === 'POST') {
         return json(r, 202, { requestId: BATCH, code: CODE, expiresAt: Date.now() + 86400000, nodes: body.pubkeys.map((pk) => ({
           pubkey: pk, name: pk === CLUB ? 'Club room' : 'Ridge', nameBudgetBytes: 23, suggestedName: (pk === CLUB ? 'Club room ' : 'Ridge ') + CODE })) });
@@ -201,11 +243,12 @@ function accountBody(rec) {
   }
 
   // A repeater from the fixture for the node page.
-  let fixtureRepeater = '';
+  let fixtureRepeater = '', fixtureRepeaterName = '';
   try {
     const res = await fetch(BASE + '/api/nodes?role=repeater&limit=1');
     const data = await res.json();
     fixtureRepeater = (data.nodes && data.nodes[0] && data.nodes[0].public_key) || '';
+    fixtureRepeaterName = (data.nodes && data.nodes[0] && data.nodes[0].name) || '';
   } catch (_) {}
 
   for (const theme of ['light', 'dark']) {
@@ -369,6 +412,72 @@ function accountBody(rec) {
     assert(rec.posts.some((x) => x.p === '/api/admin/link-objections/' + L(90) + '/decide' && x.body.decision === 'dismissed'), 'dismiss posted');
     assert(rec.decidePolls >= 2, 'waited for the request status: ' + rec.decidePolls);
     assert(await page.locator('[data-testid="owners-admin-objection"]').count() === 0, 'the list refreshed');
+    assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  });
+
+  await step('375x560: add on Home, link, leave and remove, all without a reload (PR#1062 F4)', async () => {
+    assert(fixtureRepeater && fixtureRepeaterName, 'the fixture has a named repeater');
+    const flow = { pubkey: fixtureRepeater, name: fixtureRepeaterName, role: 'repeater', myNodes: [], linked: false };
+    const { ctx, rec } = await newCtx('light', { width: 375, height: 560 }, {}, flow);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    const pickNames = async () => (await page.locator('.acct-pick-node').allTextContents()).map((s) => s.trim());
+    await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-link-flow"]', { timeout: 15000 });
+    assert(/Add your repeaters and room servers to My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an empty account offers nothing');
+    // One page load from here on: a reload would drop this mark.
+    await page.evaluate(() => { window.__e2eOnePageLoad = true; });
+
+    // My nodes: + Claim on Home, then back to Account by SPA navigation.
+    await page.evaluate(() => { location.hash = '#/home'; });
+    await page.waitForSelector('[data-testid="home-account"]', { timeout: 10000 });
+    // Home draws itself again on the theme-refresh that follows the
+    // navigation, which empties the search: type again until it answers.
+    const claim = '.suggest-claim[data-key="' + fixtureRepeater + '"]';
+    for (let i = 0; i < 5; i++) {
+      await tapWhenSettled(page, '#homeSearch');
+      await page.locator('#homeSearch').fill(fixtureRepeaterName);
+      if (await page.waitForSelector(claim, { timeout: 2000 }).then(() => true, () => false)) break;
+    }
+    await page.waitForSelector(claim, { timeout: 5000 });
+    await tapWhenSettled(page, claim, { minHeight: 0 });
+    await page.waitForFunction((sel) => /Mine/.test((document.querySelector(sel) || {}).textContent || ''), claim, { timeout: 5000 });
+    assert(rec.posts.some((x) => x.p === '/api/account/my-nodes' && x.body.op === 'add' && x.body.nodes[0].pubkey === fixtureRepeater), 'the add was sent');
+    await page.evaluate(() => { location.hash = '#/account?tab=links'; });
+    await page.waitForSelector('[data-testid="account-nodes"]', { timeout: 10000 });
+    await page.waitForFunction((n) => [...document.querySelectorAll('.acct-pick-node')].some((l) => l.textContent.includes(n)), fixtureRepeaterName, { timeout: 20000 });
+    assert(rec.queued.f000000000000101.applied, 'offered once the add was applied');
+    assert((await pickNames()).length === 1, 'picker: ' + (await pickNames()).join(' | '));
+
+    // Link it.
+    await tapWhenSettled(page, '.acct-pick-node');
+    await tapWhenSettled(page, '[data-testid="account-link-get-code"]');
+    await page.waitForFunction(() => /Every node is decided/.test((document.querySelector('[data-testid="account-link-status"]') || {}).textContent || ''), null, { timeout: 30000 });
+    await tapWhenSettled(page, '[data-testid="account-link-done"]');
+    await page.waitForSelector('[data-testid="account-owner-card"][data-pubkey="' + fixtureRepeater + '"]', { timeout: 10000 });
+    assert(/My nodes first/.test(await page.locator('[data-testid="account-link-flow"]').textContent()), 'an owned node is not offered again');
+
+    // Leave it: offered again.
+    await tapWhenSettled(page, '[data-testid="account-leave"]');
+    await tapWhenSettled(page, '[data-testid="account-leave"]');
+    assert(/Leaving…/.test(await page.locator('[data-testid="account-links-status"]').textContent()), 'Leaving… at the tap, before the 202 (N6): ' +
+      await page.locator('[data-testid="account-links-status"]').textContent());
+    await page.waitForFunction(() => !document.querySelector('[data-testid="account-owner-card"]'), null, { timeout: 20000 });
+    assert((await pickNames()).length === 1, 'offered again after leaving: ' + (await pickNames()).join(' | '));
+
+    // Remove it from My nodes on this page: not offered, at once.
+    await tapWhenSettled(page, '.acct-remove[data-key="' + fixtureRepeater + '"]');
+    assert((await pickNames()).length === 0, 'still offered after Remove: ' + (await pickNames()).join(' | '));
+    await page.waitForFunction(() => /My nodes first/.test((document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || ''), null, { timeout: 5000 });
+    const rm = () => rec.queued.f000000000000102;
+    for (let i = 0; i < 100 && !(rm() && rm().applied); i++) await page.waitForTimeout(100);
+    assert(rm() && rm().applied, 'the remove was applied: ' + JSON.stringify(rm()));
+    await page.waitForTimeout(500);
+    assert((await pickNames()).length === 0, 'offered again after the remove was applied');
+    assert(await page.evaluate(() => window.__e2eOnePageLoad === true), 'the page was reloaded');
+    await noSideScroll(page);
     assert(!errors.length, 'page errors: ' + errors.join(' | '));
     await ctx.close();
   });

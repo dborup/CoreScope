@@ -16,7 +16,10 @@
 // The list itself lives in MyNodes (my-nodes.js). boot() runs once per page
 // load: with accounts on it reads GET /api/account and hands the list to
 // MyNodes, which every other page reads; MyNodes' writer sends each change to
-// POST /api/account/my-nodes.
+// POST /api/account/my-nodes. Once the ingestor has applied the last queued
+// change, and each time the Account page opens, the account is read again,
+// so the link picker (which needs the server's roles) follows the list
+// without a reload (review PR#1062 F4).
 //
 // The pending sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
@@ -148,7 +151,7 @@
     });
   }
 
-  var state = { config: null, account: null, boot: null };
+  var state = { config: null, account: null, boot: null, booted: false };
 
   // boot reads the config and, with accounts on, the account; it resolves
   // once MyNodes holds the right list. Once per page load.
@@ -161,14 +164,16 @@
     }, function () {
       state.config = {};
       return null; // offline or an older server: keep what MyNodes has
-    });
+    }).then(function (r) { state.booted = true; return r; });
     return state.boot;
   }
 
   function refreshAccount() {
     return call('GET', '/account').then(function (acc) {
       state.account = acc;
-      MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes);
+      // While a My nodes change is queued the server's list is behind this
+      // browser's: keep MyNodes, the re-read after the last one adopts it.
+      if (!openWrites) MyNodes.setAccount(acc.identityPrefix, (acc.myNodes || []).map(fromServerNode), acc.limits && acc.limits.maxMyNodes);
       MyNodes.setWriter(writer);
       return acc;
     }, function (err) {
@@ -189,9 +194,61 @@
     if (err && err.status === 401) signedOut();
   }
   var writer = {
-    add: function (entry) { call('POST', '/account/my-nodes', { op: 'add', nodes: [toServerNode(entry)] }).catch(writeFailed); },
-    remove: function (pubkey) { call('POST', '/account/my-nodes', { op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(writeFailed); }
+    add: function (entry) { call('POST', '/account/my-nodes', { op: 'add', nodes: [toServerNode(entry)] }).then(trackWrite, writeFailed); },
+    remove: function (pubkey) { call('POST', '/account/my-nodes', { op: 'remove', pubkey: String(pubkey).toLowerCase() }).then(trackWrite, writeFailed); }
   };
+
+  // openWrites counts the My nodes changes the ingestor has not applied
+  // yet. trackWrite follows one (res is the 202's {requestId}); after the
+  // last one the account is read again (syncAccount). The poller ends on
+  // its own after pollMaxAttempts, or once the account is signed out.
+  var openWrites = 0;
+  function trackWrite(res) {
+    var id = res && res.requestId;
+    var AC = root.AntennaClaims, AL = root.AccountLinks;
+    if (!id || !AC || !AL) return;
+    openWrites++;
+    var settled = false;
+    function settle() {
+      if (settled) return;
+      settled = true;
+      openWrites--;
+      if (!openWrites) syncAccount(false);
+    }
+    AC.createStatusPoller({
+      settings: AC.DEFAULT_SETTINGS,
+      isAlive: function () { if (!state.account) settle(); return !!state.account; },
+      fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
+      keepGoing: function (st) { return !AL.writeOutcome(st).done; },
+      onUpdate: function (st) { if (AL.writeOutcome(st).done) settle(); },
+      onGiveUp: settle
+    }).start(id);
+  }
+
+  // syncAccount reads the account again and, with the Account page open,
+  // draws what changed: on opening the page (full) everything when the
+  // account differs; after a My nodes change only the links section, and
+  // only when the nodes it offers changed (or it said "Saving…"), so an
+  // open form survives.
+  function syncAccount(full) {
+    if (!state.account || openWrites) return;
+    var v = view;
+    var before = JSON.stringify(state.account);
+    var offered = linkSignature();
+    refreshAccount().then(function () {
+      if (!v || view !== v || !v.alive || !state.account || openWrites) return;
+      var el = page();
+      if (!el || !el.querySelector('#acctLinksHost')) return;
+      if (full) { if (JSON.stringify(state.account) !== before) renderAccount(); }
+      else if (linkSignature() !== offered || v.linksSyncing) renderLinks(el);
+    });
+  }
+
+  function linkSignature() {
+    var AL = root.AccountLinks;
+    if (!AL || !state.account) return '';
+    return AL.linkable(state.account.myNodes, state.account.links, MyNodes.keys()).map(function (n) { return n.pubkey; }).join(',');
+  }
 
   function readPending() {
     try { return JSON.parse(root.sessionStorage.getItem(PENDING_KEY)); } catch (e) { return null; }
@@ -233,7 +290,14 @@
     destroy();
     view = { container: container, alive: true, poller: null, hintTimer: null };
     container.innerHTML = '<div class="acct-page" data-testid="account-page"><p class="acct-muted">Loading…</p></div>';
-    boot().then(function () { if (view && view.container === container) render(param); });
+    // Booted earlier in this page load (SPA navigation): the account may
+    // have changed since, so read it again once the page is drawn.
+    var booted = state.booted;
+    boot().then(function () {
+      if (!view || view.container !== container) return;
+      render(param);
+      if (booted) syncAccount(true);
+    });
   }
 
   function destroy() {
@@ -481,9 +545,12 @@
     if (v.linkPoller) { v.linkPoller.cancel(); v.linkPoller = null; }
     var flash = v.linkFlash || null;
     v.linkFlash = null;
+    v.linksSyncing = openWrites > 0;
     root.AccountLinks.render(host, {
       call: call,
       account: state.account,
+      myNodeKeys: MyNodes.keys(),
+      myNodesSyncing: v.linksSyncing,
       flash: flash,
       refresh: function (outcome) {
         v.linkFlash = outcome || null;

@@ -47,12 +47,21 @@
   }
 
   // linkable is the account's My nodes that can be linked: repeaters and
-  // rooms it does not verifiably own yet.
-  function linkable(myNodes, links) {
+  // rooms it does not verifiably own yet. myNodes is the server's list (it
+  // has the roles); liveKeys, when given, is MyNodes' list as it is now, so
+  // a node removed on this page goes at once, before the server's list
+  // follows (review PR#1062 F4).
+  function linkable(myNodes, links, liveKeys) {
     var owned = {};
     (links || []).forEach(function (l) { if (l && l.tier === 'verified') owned[l.pubkey] = true; });
+    var live = null;
+    if (Array.isArray(liveKeys)) {
+      live = {};
+      liveKeys.forEach(function (k) { live[String(k).toLowerCase()] = true; });
+    }
     return (Array.isArray(myNodes) ? myNodes : []).filter(function (n) {
-      return n && typeof n.pubkey === 'string' && LINK_ROLES[String(n.role || '').toLowerCase()] && !owned[n.pubkey];
+      return n && typeof n.pubkey === 'string' && LINK_ROLES[String(n.role || '').toLowerCase()] && !owned[n.pubkey] &&
+        (!live || live[n.pubkey.toLowerCase()]);
     });
   }
 
@@ -192,8 +201,10 @@
   // ── The account page's sections ───────────────────────────────────────
 
   // render fills host with the owned nodes, the linking flow and the
-  // notices. deps: { call, account, refresh(flash), poll, stopPoll,
-  // waitApplied(id, onDone), flash }; flash ({text, kind}) is the outcome
+  // notices. deps: { call, account, myNodeKeys, myNodesSyncing,
+  // refresh(flash), poll, stopPoll, waitApplied(id, onDone), flash };
+  // myNodeKeys is MyNodes' keys now (see linkable), myNodesSyncing says a
+  // My nodes change is still queued; flash ({text, kind}) is the outcome
   // of the write that led to this render, shown in the status line.
   function render(host, deps) {
     host.textContent = '';
@@ -227,7 +238,6 @@
   // when it was refused. restore re-enables the control, for when the
   // re-read fails and the page is not drawn again.
   function afterWrite(res, deps, line, texts, restore) {
-    status(line, texts.waiting || 'Sending…', 'info');
     deps.waitApplied(res && res.requestId, function (st) {
       var o = writeOutcome(st);
       var flash = o.ok ? { text: texts.done || '', kind: 'success' }
@@ -236,6 +246,17 @@
       status(line, flash.text, flash.kind);
       if (restore) restore();
       deps.refresh(flash);
+    });
+  }
+
+  // queueWrite shows texts.waiting at the tap, not when the 202 arrives
+  // (review PR#1062 N6), then sends the write (send() → the 202) and waits
+  // for it with afterWrite. A send that fails calls restore and onFail(err).
+  function queueWrite(deps, line, texts, send, restore, onFail) {
+    status(line, texts.waiting, 'info');
+    send().then(function (res) { afterWrite(res, deps, line, texts, restore); }, function (err) {
+      if (restore) restore();
+      onFail(err);
     });
   }
 
@@ -273,14 +294,13 @@
       lab.appendChild(document.createTextNode(' Show “N verified owners” on the node page'));
       box.addEventListener('change', function () {
         box.disabled = true;
-        deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', { showPublic: box.checked }).then(function (res) {
-          afterWrite(res, deps, line, {
-            waiting: 'Saving…',
-            done: box.checked ? 'Saved: the node page will show its number of verified owners.' : 'Saved: the node page shows no owners.',
-            failed: 'That did not save'
-          }, function () { box.disabled = false; });
+        queueWrite(deps, line, {
+          waiting: 'Saving…',
+          done: box.checked ? 'Saved: the node page will show its number of verified owners.' : 'Saved: the node page shows no owners.',
+          failed: 'That did not save'
         }, function () {
-          box.disabled = false;
+          return deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', { showPublic: box.checked });
+        }, function () { box.disabled = false; }, function () {
           box.checked = !box.checked;
           status(line, 'That did not save. Try again.', 'error');
         });
@@ -296,14 +316,13 @@
         return;
       }
       leave.disabled = true;
-      deps.call('DELETE', '/account/links/' + encodeURIComponent(l.pubkey)).then(function (res) {
-        afterWrite(res, deps, line, {
-          waiting: 'Leaving…',
-          done: 'You left ' + (l.name || 'the node') + '. The other owners are told.',
-          failed: 'Leaving did not work'
-        }, function () { leave.disabled = false; });
+      queueWrite(deps, line, {
+        waiting: 'Leaving…',
+        done: 'You left ' + (l.name || 'the node') + '. The other owners are told.',
+        failed: 'Leaving did not work'
       }, function () {
-        leave.disabled = false;
+        return deps.call('DELETE', '/account/links/' + encodeURIComponent(l.pubkey));
+      }, function () { leave.disabled = false; }, function () {
         status(line, 'Leaving did not work. Try again.', 'error');
       });
     });
@@ -321,10 +340,9 @@
       var w = button('Withdraw objection', 'btn btn-secondary', 'account-withdraw');
       w.addEventListener('click', function () {
         w.disabled = true;
-        deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw').then(function (res) {
-          afterWrite(res, deps, line, { waiting: 'Withdrawing…', done: 'Objection withdrawn.', failed: 'The objection was not withdrawn' },
-            function () { w.disabled = false; });
-        }, function () { w.disabled = false; status(line, 'That did not work. Try again.', 'error'); });
+        queueWrite(deps, line, { waiting: 'Withdrawing…', done: 'Objection withdrawn.', failed: 'The objection was not withdrawn' }, function () {
+          return deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw');
+        }, function () { w.disabled = false; }, function () { status(line, 'That did not work. Try again.', 'error'); });
       });
       li.appendChild(el('span', 'acct-chip', 'Objection open'));
       li.appendChild(w);
@@ -377,11 +395,9 @@
       var reason = (form.querySelector('input[type=radio]:checked') || {}).value;
       if (!objectionValid(reason, note.value)) { status(line, 'Choose a reason; the note is at most 200 characters.', 'error'); return; }
       send.disabled = true;
-      deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() }).then(function (res) {
-        afterWrite(res, deps, line, { waiting: 'Sending the objection…', done: 'Objection sent to the administrator.', failed: 'The objection was not sent' },
-          function () { send.disabled = false; });
-      }, function (err) {
-        send.disabled = false;
+      queueWrite(deps, line, { waiting: 'Sending the objection…', done: 'Objection sent to the administrator.', failed: 'The objection was not sent' }, function () {
+        return deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() });
+      }, function () { send.disabled = false; }, function (err) {
         status(line, err && err.status === 409 ? 'You already have an open objection to this owner.' : err && err.status === 403 ? 'You cannot object to this owner (only owners who were there first can, within ' +
           ((deps.account.limits && deps.account.limits.objectionDays) || 30) + ' days).' : 'The objection could not be sent.', 'error');
       });
@@ -395,10 +411,13 @@
     flow.textContent = '';
     var acc = deps.account;
     var max = (acc.limits && acc.limits.maxNodesPerCode) || 20;
-    var cands = linkable(acc.myNodes, acc.links);
+    var cands = linkable(acc.myNodes, acc.links, deps.myNodeKeys);
     flow.appendChild(el('h3', 'acct-h3', 'Link a node'));
     if (!cands.length) {
-      flow.appendChild(el('p', 'acct-muted', 'Add your repeaters and room servers to My nodes first (search on Home → My Mesh), then link them here.'));
+      // A My nodes change the server has not applied yet: the list follows
+      // once it has (account.js re-reads the account then).
+      flow.appendChild(el('p', 'acct-muted', deps.myNodesSyncing ? 'Saving your My nodes list…'
+        : 'Add your repeaters and room servers to My nodes first (search on Home → My Mesh), then link them here.'));
       return;
     }
     var want = hashParam('node');
@@ -561,10 +580,9 @@
       var mark = button('Mark all read', 'btn btn-secondary', 'account-notices-read');
       mark.addEventListener('click', function () {
         mark.disabled = true;
-        deps.call('POST', '/account/notices/read', { noticeId: notes[0].id }).then(function (res) {
-          afterWrite(res, deps, line, { waiting: 'Marking the notices read…', done: '', failed: 'The notices were not marked read' },
-            function () { mark.disabled = false; });
-        }, function () { mark.disabled = false; });
+        queueWrite(deps, line, { waiting: 'Marking the notices read…', done: '', failed: 'The notices were not marked read' }, function () {
+          return deps.call('POST', '/account/notices/read', { noticeId: notes[0].id });
+        }, function () { mark.disabled = false; }, function () { status(line, 'The notices were not marked read. Try again.', 'error'); });
       });
       sec.appendChild(mark);
     }

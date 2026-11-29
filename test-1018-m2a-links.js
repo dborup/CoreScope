@@ -62,6 +62,16 @@ test('linkable: repeaters and rooms only, without the ones already verified', ()
   assert.deepStrictEqual(j(L.linkable(null, null)), []);
 });
 
+test('linkable: a node gone from the live My nodes list is not offered, whatever the server\'s list says (PR#1062 F4)', () => {
+  const my = [
+    { pubkey: K('1'), name: 'Hill', role: 'repeater' },
+    { pubkey: K('2'), name: 'Club', role: 'room' },
+  ];
+  assert.deepStrictEqual(j(L.linkable(my, [], [K('2').toUpperCase()])).map(n => n.name), ['Club']);
+  assert.deepStrictEqual(j(L.linkable(my, [], [])), []);
+  assert.deepStrictEqual(j(L.linkable(my, [], undefined)).map(n => n.name), ['Hill', 'Club'], 'no live list: the server\'s list');
+});
+
 test('chips: each state, and refusals say why', () => {
   assert.strictEqual(L.chip('linked').kind, 'success');
   assert.strictEqual(L.chip('pending').done, false);
