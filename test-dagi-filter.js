@@ -122,7 +122,7 @@ function makeConfig(over) {
   return Object.assign({
     enabled: true,
     credit: 'Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet',
-    source: { licenseUrl: 'https://creativecommons.org/licenses/by/4.0/', termsUrl: 'https://dataforsyningen.dk/Vilkaar' },
+    source: { licenseUrl: 'https://creativecommons.org/licenses/by/4.0/', termsUrl: 'https://dataforsyningen.dk/terms' },
     layers: [
       { layer: 'kommune', param: 'kommune', areas: [
         { code: '0101', name: 'København' }, { code: '0400', name: 'Bornholm' },
@@ -419,7 +419,7 @@ test('creditElement(): a new credit line with the https links each call, null be
   const a = s.DF.creditElement(), b = s.DF.creditElement();
   assert.ok(a && b && a !== b, 'one element per call');
   assert.ok(a.textContent.startsWith('Indeholder data fra Klimadatastyrelsen'), a.textContent);
-  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/Vilkaar']);
+  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/terms']);
 });
 
 test('normalize(): case, æ/ø/å, other accents and punctuation', () => {
@@ -549,7 +549,7 @@ test('open: Kommune tab by default, tabs with counts, credit with https links', 
   assert.ok(credit.textContent.indexOf('Indeholder data fra Klimadatastyrelsen, DAGI') === 0);
   same(credit.find('dagi-credit-link').map((a) => [a.textContent, a.href, a.rel]), [
     ['Licence', 'https://creativecommons.org/licenses/by/4.0/', 'noopener noreferrer'],
-    ['Terms', 'https://dataforsyningen.dk/Vilkaar', 'noopener noreferrer']]);
+    ['Terms', 'https://dataforsyningen.dk/terms', 'noopener noreferrer']]);
   sameEl(s.doc.activeElement, one(c, 'dagi-search'), 'desktop focuses the search');
   assert.ok(s.placed.length === 1 && s.placed[0] === panel, 'desktop popover is kept inside the viewport');
 });
@@ -592,6 +592,25 @@ test('rows are made per layer on first use: the open tab first, the rest on a se
   assert.strictEqual(c.find('dagi-subhead').length, 4, 'thousand headers made once');
   s.DF.syncFromUrl('#/nodes?postnr=6960');
   assert.strictEqual(rowByLabel(c, '6960 Hvide Sande').getAttribute('aria-selected'), 'true');
+});
+
+// #1031: buildCredit fed the source block the embedded asset really carries
+// (the shape /api/config/dagi serves): a Licence and a Terms link to live
+// pages, and no dataset link (dataforsyningen.dk has no DAGI page).
+test('credit: the asset\'s own source block gives the live Licence and Terms links only', async () => {
+  const fs = require('fs');
+  const asset = JSON.parse(fs.readFileSync(require('path').join(__dirname, 'cmd/server/dagi/dagi-kommune.json'), 'utf8'));
+  const src = { owner: asset.owner, dataset: asset.dataset, license: asset.license,
+    licenseUrl: asset.licenseUrl, termsUrl: asset.termsUrl, datasetUrl: asset.datasetUrl };
+  assert.strictEqual(asset.termsUrl, 'https://dataforsyningen.dk/terms');
+  assert.strictEqual(asset.licenseUrl, 'https://creativecommons.org/licenses/by/4.0/');
+  assert.strictEqual('datasetUrl' in asset, false, 'the asset has no dataset link');
+  const s = load({ response: makeConfig({ source: src }) });
+  const c = await mount(s);
+  s.dispatch(one(c, 'dagi-trigger'), 'click');
+  same(one(c, 'dagi-credit').find('dagi-credit-link').map((a) => [a.textContent, a.href]), [
+    ['Licence', 'https://creativecommons.org/licenses/by/4.0/'],
+    ['Terms', 'https://dataforsyningen.dk/terms']]);
 });
 
 test('credit: a link that is not https:// stays out', async () => {

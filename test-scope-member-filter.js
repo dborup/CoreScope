@@ -261,8 +261,204 @@ test('perf: the per-packet check is a Set lookup, 1M checks on 2,000 members', a
   assert.ok(ms < 1000, 'took ' + ms.toFixed(1) + ' ms');
 });
 
+// --- #1055 M1: createScopes, the Area + DAGI pair Packets uses (and Live in M2) ---
+
+// A fetchAllNodes whose answers the test releases one by one. It answers in
+// the /api/nodes shape: { nodes: [{ public_key }] }.
+function heldNodes() {
+  const calls = [];
+  const fetchAllNodes = (q) => new Promise((resolve, reject) => {
+    calls.push({
+      q,
+      resolve: (keys) => resolve({ nodes: keys.map((k) => ({ public_key: k })) }),
+      reject,
+    });
+  });
+  return { calls, fetchAllNodes };
+}
+
+// The two packet shapes the pages see. Row-shaped (/api/packets rows, the
+// Packets WebSocket rows): decoded_json is a string. Live-shaped (the WS
+// message Live renders, replay/VCR packets): decoded.payload is parsed.
+function rowAdvert(pk) { return { payload_type: 4, decoded_json: JSON.stringify({ type: 'ADVERT', public_key: pk }) }; }
+function liveAdvert(pk) { return { decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { type: 'ADVERT', public_key: pk } } }; }
+function rowText() { return { payload_type: 5, decoded_json: JSON.stringify({ type: 'GRP_TXT', channel: '#test' }) }; }
+function liveText() { return { decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { type: 'GRP_TXT', channel: '#test' } } }; }
+// The parse Packets injects (packet-helpers.js getParsedDecoded), counted.
+function rowParser() {
+  let n = 0;
+  return {
+    parse: (p) => { n++; try { return JSON.parse(p.decoded_json) || {}; } catch (e) { return {}; } },
+    count: () => n,
+  };
+}
+
+test('packetSender reads a Live-shaped packet from decoded.payload, without parsing', () => {
+  const r = rowParser();
+  assert.strictEqual(SMF.packetSender(liveAdvert('aa'), r.parse), 'aa');
+  assert.strictEqual(SMF.packetSender(liveAdvert('aa')), 'aa', 'no parser is needed for a parsed packet');
+  assert.strictEqual(SMF.packetSender(liveText(), r.parse), '');
+  assert.strictEqual(r.count(), 0, 'decoded.payload is already parsed');
+  // decoded wins over a stale decoded_json, as the WS message carries both.
+  const both = Object.assign(rowAdvert('bb'), liveAdvert('aa'));
+  assert.strictEqual(SMF.packetSender(both, r.parse), 'aa');
+});
+
+test('packetSender reads a row-shaped packet through the injected parser', () => {
+  const r = rowParser();
+  assert.strictEqual(SMF.packetSender(rowAdvert('aa'), r.parse), 'aa');
+  assert.strictEqual(SMF.packetSender({ decoded_json: JSON.stringify({ pubKey: 'bb' }) }, r.parse), 'bb');
+  assert.strictEqual(SMF.packetSender(rowText(), r.parse), '');
+  assert.strictEqual(r.count(), 2 + 1);
+  assert.strictEqual(SMF.packetSender(rowAdvert('aa')), '', 'a row without a parser has no sender');
+  // A decoded with no payload object falls back to the row.
+  assert.strictEqual(SMF.packetSender(Object.assign(rowAdvert('cc'), { decoded: { payload: null } }), r.parse), 'cc');
+  assert.strictEqual(SMF.packetSender(Object.assign(rowAdvert('cc'), { decoded: 'x' }), r.parse), 'cc');
+  assert.strictEqual(SMF.packetSender(null, r.parse), '');
+  assert.strictEqual(SMF.packetSender(undefined, r.parse), '');
+});
+
+function scopes(extra) {
+  const f = heldNodes();
+  const r = rowParser();
+  const s = SMF.createScopes(Object.assign({
+    fetchAllNodes: f.fetchAllNodes,
+    keyOf: (p) => SMF.packetSender(p, r.parse),
+  }, extra || {}));
+  return { f, r, s };
+}
+
+test('createScopes: with no selection every packet passes and nothing is fetched', async () => {
+  const { f, s } = scopes();
+  s.syncArea('');
+  s.syncDagi('');
+  assert.strictEqual(f.calls.length, 0);
+  for (const p of [rowAdvert('aa'), liveAdvert('aa'), rowText(), liveText()]) assert.strictEqual(s.accepts(p), true);
+  assert.strictEqual(s.areaReady(), true);
+  assert.strictEqual(s.dagiReady(), true);
+});
+
+test('createScopes: the member queries are the server rule (geoFilter=0), once per change', async () => {
+  const { f, s } = scopes();
+  s.syncArea('Aarhus Ø');
+  s.syncArea('Aarhus Ø');
+  s.syncDagi('&kommune=0751');
+  s.syncDagi('&kommune=0751');
+  assert.deepStrictEqual(f.calls.map((c) => c.q), ['&area=Aarhus%20%C3%98&geoFilter=0', '&kommune=0751&geoFilter=0']);
+});
+
+test('createScopes: an Area selection keeps member ADVERTs, Live-shaped and row-shaped alike', async () => {
+  const { f, s } = scopes();
+  s.syncArea('IN');
+  assert.strictEqual(s.accepts(rowAdvert('aa')), false, 'nothing passes while the set loads');
+  assert.strictEqual(s.areaReady(), false);
+  f.calls[0].resolve(['aa']);
+  await settle();
+  assert.strictEqual(s.areaReady(), true);
+  assert.strictEqual(s.accepts(rowAdvert('aa')), true);
+  assert.strictEqual(s.accepts(liveAdvert('aa')), true);
+  assert.strictEqual(s.accepts(rowAdvert('bb')), false);
+  assert.strictEqual(s.accepts(liveAdvert('bb')), false);
+  assert.strictEqual(s.accepts(rowText()), false);
+  assert.strictEqual(s.accepts(liveText()), false);
+});
+
+test('createScopes: an empty Area set filters nothing, an empty DAGI set matches nothing', async () => {
+  const a = scopes();
+  a.s.syncArea('EMPTY');
+  a.f.calls[0].resolve([]);
+  await settle();
+  assert.strictEqual(a.s.accepts(rowText()), true, 'Area: the server filters nothing (areaMemberSet nil)');
+  assert.strictEqual(a.s.accepts(liveAdvert('zz')), true);
+
+  const d = scopes();
+  d.s.syncDagi('&postnummer=9999');
+  d.f.calls[0].resolve([]);
+  await settle();
+  assert.strictEqual(d.s.accepts(rowAdvert('zz')), false, 'DAGI: an empty area matches nothing');
+  assert.strictEqual(d.s.accepts(liveAdvert('zz')), false);
+});
+
+test('createScopes: Area and DAGI combine by AND, as the server does', async () => {
+  const { f, s } = scopes();
+  s.syncArea('IN');
+  s.syncDagi('&kommune=0751');
+  f.calls[0].resolve(['aa', 'bb']);   // Area
+  f.calls[1].resolve(['bb', 'cc']);   // DAGI
+  await settle();
+  assert.strictEqual(s.accepts(liveAdvert('bb')), true, 'in both');
+  assert.strictEqual(s.accepts(rowAdvert('bb')), true, 'in both');
+  assert.strictEqual(s.accepts(liveAdvert('aa')), false, 'Area only');
+  assert.strictEqual(s.accepts(rowAdvert('cc')), false, 'DAGI only');
+  assert.strictEqual(s.accepts(liveAdvert('dd')), false, 'neither');
+  // Clearing one leaves the other in force.
+  s.syncArea('');
+  assert.strictEqual(s.accepts(rowAdvert('cc')), true);
+  assert.strictEqual(s.accepts(rowAdvert('aa')), false);
+});
+
+test('createScopes: only the latest selection installs its set (the generation race)', async () => {
+  const { f, s } = scopes();
+  s.syncDagi('&kommune=0751');
+  s.syncDagi('&kommune=0101');
+  f.calls[1].resolve(['new']);
+  await settle();
+  f.calls[0].resolve(['old']);       // the stale answer arrives last
+  await settle();
+  assert.strictEqual(s.accepts(liveAdvert('new')), true);
+  assert.strictEqual(s.accepts(liveAdvert('old')), false, 'a stale answer must not replace the latest set');
+  // The same for Area.
+  s.syncArea('A');
+  s.syncArea('B');
+  f.calls[3].resolve(['bee', 'new']);
+  await settle();
+  f.calls[2].resolve(['ay', 'new']);
+  await settle();
+  assert.strictEqual(s.accepts(rowAdvert('new')), true);
+  assert.strictEqual(s.accepts(rowAdvert('ay')), false);
+});
+
+test('createScopes: keyOf is the injected key function', async () => {
+  const seen = [];
+  const { f, s } = scopes({ keyOf: (p) => { seen.push(p); return p.k; } });
+  s.syncArea('IN');
+  f.calls[0].resolve(['aa']);
+  await settle();
+  assert.strictEqual(s.accepts({ k: 'aa' }), true);
+  assert.strictEqual(s.accepts({ k: 'bb' }), false);
+  assert.strictEqual(seen.length, 2);
+});
+
+test('perf: 30,000 Live-shaped and 30,000 row-shaped packets through Area AND DAGI on 2,000 members', async () => {
+  const members = [];
+  for (let i = 0; i < 2000; i++) members.push(i.toString(16).padStart(64, '0'));
+  const { f, s } = scopes();
+  s.syncArea('IN');
+  s.syncDagi('&region=1082');
+  f.calls[0].resolve(members);
+  f.calls[1].resolve(members);
+  await settle();
+  const live = [], rows = [];
+  for (let i = 0; i < 30000; i++) {
+    const pk = i % 2 ? members[i % 2000] : 'f'.repeat(64);
+    live.push(liveAdvert(pk));
+    rows.push(rowAdvert(pk));
+  }
+  let t0 = process.hrtime.bigint();
+  const keptLive = live.filter(s.accepts).length;
+  const msLive = Number(process.hrtime.bigint() - t0) / 1e6;
+  t0 = process.hrtime.bigint();
+  const keptRows = rows.filter(s.accepts).length;
+  const msRows = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.strictEqual(keptLive, 15000);
+  assert.strictEqual(keptRows, 15000);
+  console.log('    30K Live-shaped: ' + msLive.toFixed(1) + ' ms, 30K row-shaped (parse included): ' + msRows.toFixed(1) + ' ms');
+  assert.ok(msLive < 200, 'Live-shaped took ' + msLive.toFixed(1) + ' ms');
+  assert.ok(msRows < 1000, 'row-shaped took ' + msRows.toFixed(1) + ' ms');
+});
+
 (async () => {
-  console.log('\n=== #990 scope-member-filter.js ===');
+  console.log('\n=== #990 / #1055 scope-member-filter.js ===');
   for (const [name, fn] of queue) {
     try { await fn(); passed++; console.log('  ✅ ' + name); }
     catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }

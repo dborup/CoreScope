@@ -237,6 +237,12 @@
     };
   }
 
+  // hardwareModelOf is a details set's free-text hardware model, or ''.
+  function hardwareModelOf(c) {
+    var m = c && c.detailsOp === 'set' && c.details && c.details.hardwareModel;
+    return typeof m === 'string' ? m : '';
+  }
+
   // adminParts is the admin row's per-part lines for a claim, from heightOp
   // and detailsOp only: a claim without a height part never reads as a
   // height removal. The admin contact is listed only for proven and
@@ -253,6 +259,10 @@
       var text = 'remove';
       if (c.detailsOp === 'set') {
         var vals = detailValues(c.details).map(function (v) { return v[1]; });
+        // #1017: the hardware key as given and the free-text model, so the
+        // reviewer sees the text they approve (review PR#1047 F1).
+        if (c.details && typeof c.details.hardware === 'string' && c.details.hardware) vals.push('hardware ' + c.details.hardware);
+        if (hardwareModelOf(c)) vals.push('model ' + hardwareModelOf(c));
         if (c.details && typeof c.details.contactPublic === 'string' && c.details.contactPublic) vals.push('public contact ' + c.details.contactPublic);
         text = vals.length ? vals.join(' \u00b7 ') : 'administrator contact only';
       }
@@ -273,7 +283,11 @@
     var gainOdd = c.detailsOp === 'set' && typeof g === 'number' && (g < GAIN_REVIEW_MIN || g > GAIN_REVIEW_MAX);
     var out = [];
     if (gainOdd) out.push('Check: gain outside the usual ' + GAIN_REVIEW_MIN + '\u2013' + GAIN_REVIEW_MAX + ' dBi');
-    if (c.heightOp === 'set') out.push(gainOdd ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
+    // A free-text model always sets the flag (#1017), so the height reason
+    // then only "may also" apply.
+    var model = !!hardwareModelOf(c);
+    if (model) out.push('Check: free-text hardware model');
+    if (c.heightOp === 'set') out.push(gainOdd || model ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
     if (!out.length) out.push('Check: flagged for review');
     return out;
   }

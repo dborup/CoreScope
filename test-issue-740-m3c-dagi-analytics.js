@@ -49,7 +49,7 @@ const REAL = JSON.parse(fs.readFileSync('test-fixtures/analytics-tabs-172.json',
 const DAGI_CONFIG = {
   enabled: true,
   credit: 'Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet',
-  source: { licenseUrl: 'https://creativecommons.org/licenses/by/4.0/', termsUrl: 'https://dataforsyningen.dk/Vilkaar' },
+  source: { licenseUrl: 'https://creativecommons.org/licenses/by/4.0/', termsUrl: 'https://dataforsyningen.dk/terms' },
   layers: [
     { layer: 'kommune', param: 'kommune', areas: [{ code: '0751', name: 'Aarhus' }, { code: '0860', name: 'Hjørring' }] },
     { layer: 'landsdel', param: 'landsdel', areas: [{ code: '218546', name: 'Østjylland' }] },

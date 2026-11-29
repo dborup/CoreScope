@@ -1,0 +1,11 @@
+{
+  "maker": {"heltec": {"name": "Heltec"}, "rak": {"name": "RAK Wireless"}},
+  "device": [
+    {"maker": "heltec", "name": "Heltec v3", "type": "esp32",
+     "firmware": [{"role": "companionBle"}, {"role": "repeater"}, {"role": "roomServer"}]},
+    {"maker": "rak", "name": "RAK WisBlock / WisMesh (RAK 4631)", "type": "nrf52",
+     "firmware": [{"role": "roomServer"}]},
+    {"maker": "heltec", "name": "Heltec v5", "type": "esp32",
+     "firmware": [{"role": "repeater"}]}
+  ]
+}

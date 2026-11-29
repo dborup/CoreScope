@@ -520,6 +520,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/antenna-claims", s.handleAntennaClaimSubmit).Methods("POST")
 	r.HandleFunc("/api/nodes/{pubkey}/antenna", s.handleNodeAntenna).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/station", s.handleNodeStation).Methods("GET")
+	r.HandleFunc("/api/hardware", s.handleHardwareCatalogue).Methods("GET")
 	r.HandleFunc("/api/antenna-claims/requests/{requestId}", s.handleAntennaClaimRequest).Methods("GET")
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
@@ -3982,6 +3983,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			PacketsLastHour:       plh,
 			Lat:                   lat, Lon: lon, NodeRole: nodeRole,
 			CanRelay: o.CanRelay,
+			Hardware: observerHardware(o.Model),
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
 		result = append(result, resp)
@@ -4028,6 +4030,7 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			LastNeighborsReportAt: obs.LastNeighborsReportAt,
 			PacketsLastHour:       plh,
 			CanRelay:              obs.CanRelay,
+			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
 		return resp
