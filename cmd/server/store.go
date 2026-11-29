@@ -6423,6 +6423,9 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		LastSender   interface{}
 		MessageCount int
 		LastActivity string
+		// OldestMessage is the earliest first_seen counted in MessageCount
+		// (#1044), tracked in the same pass.
+		OldestMessage string
 	}
 	type decodedGrp struct {
 		Type    string `json:"type"`
@@ -6457,10 +6460,13 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 		}
 		ch := channelMap[channelName]
 		if ch == nil {
-			ch = &chanInfo{Hash: channelName, Name: channelName, LastActivity: snap.firstSeen}
+			ch = &chanInfo{Hash: channelName, Name: channelName, LastActivity: snap.firstSeen, OldestMessage: snap.firstSeen}
 			channelMap[channelName] = ch
 		}
 		ch.MessageCount++
+		if snap.firstSeen < ch.OldestMessage {
+			ch.OldestMessage = snap.firstSeen
+		}
 		if snap.firstSeen >= ch.LastActivity {
 			ch.LastActivity = snap.firstSeen
 			if decoded.Text != "" {
@@ -6483,6 +6489,7 @@ func (s *PacketStore) GetChannels(region string) []map[string]interface{} {
 			"hash": ch.Hash, "name": ch.Name,
 			"lastMessage": ch.LastMessage, "lastSender": ch.LastSender,
 			"messageCount": ch.MessageCount, "lastActivity": ch.LastActivity,
+			"oldestMessage": ch.OldestMessage,
 		})
 	}
 

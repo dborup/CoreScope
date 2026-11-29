@@ -11,6 +11,11 @@
  *  3. On desktop viewport, no buttons are injected.
  *  4. Idempotent: re-init does not duplicate mirrors.
  *  5. Route change off /packets clears the slot AND closes the detail sheet.
+ *  6. A re-sync on the same /packets route (the init retry once Packets has
+ *     rendered, a resize, a hashchange inside Packets) keeps the mirrors it
+ *     already shows instead of replacing them (#740 M3b CI flake: the retry
+ *     replaced the Filters mirror ~150 ms after the page was ready, so a
+ *     tap that began on the old button was lost).
  *
  * No source-grep. All assertions are on real function side effects.
  */
@@ -232,8 +237,10 @@ function buildMobileDOM(ctx, opts) {
 
   const realPause = makeElement('button');
   realPause.id = 'pktPauseBtn';
-  body.appendChild(realPause);
-  ctx._registerElement(realPause);
+  if (opts.pause !== false) {
+    body.appendChild(realPause);
+    ctx._registerElement(realPause);
+  }
 
   if (opts.bottomNav !== false) {
     const sheet = makeElement('div');
@@ -345,6 +352,71 @@ test('mobile detail sheet closes on route change away from /packets', () => {
   ctx.location.hash = '#/map';
   (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
   assert.ok(!sheet.classList.contains('open'), 'sheet closed after route change off /packets');
+});
+
+// #740 M3b flake: the mirrors a phone user sees must not be swapped under
+// a finger. Timers are captured so the init retry runs when the test says.
+function captureTimers(ctx) {
+  const timers = [];
+  ctx.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  return () => { const run = timers.splice(0); run.forEach(fn => fn()); return run.length; };
+}
+const mirrorsOf = (ctx) => ctx.document.getElementById('navPageActions').children.slice();
+
+test('mobile + /#/packets: the init retry after Packets renders keeps the shown mirrors', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  const runTimers = captureTimers(ctx);
+  const { realPause } = buildMobileDOM(ctx, { pause: false });
+  loadMPA(ctx);
+  const before = mirrorsOf(ctx);
+  assert.strictEqual(before.length, 2, 'pause + Filters mirrors shown before Packets rendered');
+  // Packets renders its header; the pending retry then runs.
+  ctx._docBody.appendChild(realPause);
+  ctx._registerElement(realPause);
+  assert.ok(runTimers() > 0, 'pre: init scheduled a retry while #pktPauseBtn was missing');
+  const after = mirrorsOf(ctx);
+  assert.strictEqual(after.length, 2, 'still 2 mirrors — got ' + after.length);
+  assert.ok(after.every((b, i) => b === before[i]), 'the retry replaced the mirror buttons');
+  assert.ok(before.every(b => b.parentNode), 'a shown mirror was detached');
+  after[1].click();
+  assert.strictEqual(ctx.document.getElementById('filterToggleBtn')._clickCount, 1, 'kept Filters mirror still delegates');
+});
+
+test('mobile + /#/packets: resize and a hashchange inside Packets keep the shown mirrors', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  buildMobileDOM(ctx);
+  loadMPA(ctx);
+  const before = mirrorsOf(ctx);
+  (ctx._windowListeners.resize || []).forEach(fn => fn({ type: 'resize' }));
+  ctx.location.hash = '#/packets?kommune=0751';
+  (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
+  const after = mirrorsOf(ctx);
+  assert.strictEqual(after.length, 2, 'still 2 mirrors — got ' + after.length);
+  assert.ok(after.every((b, i) => b === before[i]), 'a resize or in-page hashchange replaced the mirrors');
+});
+
+test('mobile: desktop width clears the mirrors, back to phone width shows them again', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  buildMobileDOM(ctx);
+  loadMPA(ctx);
+  ctx.window.innerWidth = 1280;
+  (ctx._windowListeners.resize || []).forEach(fn => fn({ type: 'resize' }));
+  assert.strictEqual(mirrorsOf(ctx).length, 0, 'desktop width cleared the slot');
+  ctx.window.innerWidth = 390;
+  (ctx._windowListeners.resize || []).forEach(fn => fn({ type: 'resize' }));
+  const texts = mirrorsOf(ctx).map(c => c.textContent);
+  assert.deepStrictEqual(texts, ['⏸', 'Filters ▾'], 'mirrors back at phone width — got ' + JSON.stringify(texts));
+});
+
+test('mobile: leaving Packets and coming back shows the mirrors again', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/packets' });
+  buildMobileDOM(ctx);
+  loadMPA(ctx);
+  ctx.location.hash = '#/map';
+  (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
+  ctx.location.hash = '#/packets';
+  (ctx._windowListeners.hashchange || []).forEach(fn => fn({ type: 'hashchange' }));
+  assert.strictEqual(mirrorsOf(ctx).length, 2, 'mirrors back on /packets — got ' + mirrorsOf(ctx).length);
 });
 
 console.log(`\n#1461 mobile-page-actions: ${passed} passed, ${failed} failed`);

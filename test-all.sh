@@ -59,6 +59,7 @@ run test-nav-stats-throttle-491.js
 run test-geo-filter.js
 run test-fetch-all-nodes-pagination.js
 run test-nodes-geo-scope-filter.js
+run test-issue-996-role-pill-counts.js
 run test-nodes-export.js
 run test-nodes-export-wiring.js
 run test-nodes-export-order.js
@@ -414,6 +415,7 @@ run test-drag-manager.js
 run test-fluid-scaffolding.js
 run test-hop-resolver-affinity.js
 run test-issue-912-max-hop-dist.js
+run test-issue-912-m2-1byte-operator-default.js
 run test-issue-598-hop-path-inference.js
 run test-issue-598-hop-path-detail.js
 run test-issue-1470-card-bg-contrast.js

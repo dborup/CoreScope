@@ -159,12 +159,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     // Scroll the trigger to the bottom of the panel, so the panel can scroll it up.
     await page.evaluate(() => document.querySelector('#mapDagiFilter .dagi-trigger').scrollIntoView({ block: 'end' }));
     await page.click('#mapDagiFilter .dagi-trigger');
-    await page.waitForSelector('#mapDagiFilter .dagi-panel', { state: 'visible' });
+    // The open desktop popover lives on <body>, outside the scrolling panel (#740 Safari fix).
+    await page.waitForSelector('.dagi-panel.dagi-panel-beside', { state: 'visible' });
     const where = () => page.evaluate(() => ({
       trigger: document.querySelector('#mapDagiFilter .dagi-trigger').getBoundingClientRect().top,
-      panel: document.querySelector('#mapDagiFilter .dagi-panel').getBoundingClientRect().top,
-      height: document.querySelector('#mapDagiFilter .dagi-panel').getBoundingClientRect().height,
-      open: !document.querySelector('#mapDagiFilter .dagi-panel').hidden,
+      panel: document.querySelector('.dagi-panel.dagi-panel-beside').getBoundingClientRect().top,
+      height: document.querySelector('.dagi-panel.dagi-panel-beside').getBoundingClientRect().height,
+      open: !document.querySelector('.dagi-panel.dagi-panel-beside').hidden,
     }));
     const before = await where();
     const box = await page.locator('#mapControls').boundingBox();

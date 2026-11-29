@@ -130,6 +130,10 @@ type Store struct {
 	// pubkey -> rxTime of the last last_seen write. Guarded by writerMu,
 	// which InsertTransmission holds for its whole body.
 	relayTouched map[string]time.Time
+
+	// advertState holds the newest applied advert per pubkey (#1048),
+	// see advert_apply.go.
+	advertState
 }
 
 // relayTouchDebounce is the minimum interval between two last_seen writes
@@ -153,6 +157,12 @@ func OpenStore(dbPath string) (*Store, error) {
 
 // OpenStoreWithInterval opens or creates a SQLite DB with a configurable sample interval.
 func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (*Store, error) {
+	return openStoreWith(dbPath, sampleIntervalSec, time.Now)
+}
+
+// openStoreWith opens the store with the clock the #1048 advert rule and
+// its warm-up use (time.Now outside tests).
+func openStoreWith(dbPath string, sampleIntervalSec int, now func() time.Time) (*Store, error) {
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating data dir: %w", err)
@@ -186,6 +196,8 @@ func OpenStoreWithInterval(dbPath string, sampleIntervalSec int) (*Store, error)
 	if err := s.prepareStatements(); err != nil {
 		return nil, fmt.Errorf("preparing statements: %w", err)
 	}
+	s.initAdvertState(now)
+	s.warmAdvertApplied()
 
 	// Schedule async migrations. These must NOT block boot. See
 	// async_migration.go for the convention.
@@ -1387,15 +1399,27 @@ func (s *Store) insertObservationWithRouteBit(txID, routeBit int64, obsArgs []in
 
 // UpsertNode inserts or updates a node.
 func (s *Store) UpsertNode(pubKey, name, role string, lat, lon *float64, lastSeen string) error {
+	return s.upsertNodeRow(pubKey, name, role, lat, lon, lastSeen, true)
+}
+
+// upsertNodeRow is UpsertNode's write. identity=false still creates the
+// row of an unknown node with the advert's values and refreshes last_seen
+// the same way, but leaves an existing row's name/role/position alone and
+// logs no Node Change (a copy or an older advert, #1048).
+func (s *Store) upsertNodeRow(pubKey, name, role string, lat, lon *float64, lastSeen string, identity bool) error {
 	ingestNow := time.Now().UTC().Format(time.RFC3339)
 	now := lastSeen
 	if now == "" {
 		now = ingestNow
 	}
-	s.detectAndLogNodeChange(pubKey, name, role, lat, lon, ingestNow)
+	var setName, setRole, setLat, setLon interface{}
+	if identity {
+		s.detectAndLogNodeChange(pubKey, name, role, lat, lon, ingestNow)
+		setName, setRole, setLat, setLon = name, role, lat, lon
+	}
 	_, err := s.stmtUpsertNode.Exec(
 		pubKey, name, role, lat, lon, now, now,
-		name, role, lat, lon, ingestNow, now,
+		setName, setRole, setLat, setLon, ingestNow, now,
 	)
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)

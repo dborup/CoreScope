@@ -22,14 +22,22 @@ var dagiAssetSHA256 = map[DagiLayer]string{
 	DagiKommune:    "0e924c9d3593d01a5096785740bc33484c3806f0a996e0139745826e8895f33e",
 	DagiLandsdel:   "2306f181f479dee897de93628bb19e4b309adb1e892e2c832a8c9af9b510a9dc",
 	DagiRegion:     "e17bbca24185bb529c51df90cc1481bece046951f4a470c141dbe2a8248402d6",
-	DagiPostnummer: "1e1a544ffb6845eddb08aa442dd44f998a93318858f8d8ebc7df214f1533c4fa",
+	DagiPostnummer: "30ea2f9e3db24264cc884564b33b33a96c234480ed313f0ab8da3b4a904247c9",
 }
 
 // The #740 budget: per layer at most 400 KB raw and 150 KB gzipped on the
 // wire (the server compresses at gzip.DefaultCompression, compress.go).
+// Postnummer has its own since it is clipped to land (owner decision
+// 2026-11-29): its coast is the kommune coast at the kommune's 60 m, which
+// takes it to 471 KiB raw / 169 KiB gzipped in generation 271. The client
+// never fetches a whole layer, only one selected area
+// (/api/config/dagi/polygons?layer=&code=).
 const (
 	dagiMaxRawBytes  = 400 * 1024
 	dagiMaxGzipBytes = 150 * 1024
+
+	dagiPostnrMaxRawBytes  = 520 * 1024
+	dagiPostnrMaxGzipBytes = 190 * 1024
 )
 
 func TestDagiAssetCountsAndProvenance(t *testing.T) {
@@ -111,14 +119,11 @@ func TestDagiAssetCredit(t *testing.T) {
 }
 
 // Every ring has at least three distinct vertices, no repeated consecutive
-// vertex (closing included), and lies in Denmark's area: kommune, landsdel
-// and region on land, postnummer out to its sea limits.
+// vertex (closing included), and lies in Denmark's land area: postnummer
+// too, since it is clipped to land (TestDagiPostnummerOutlineOnLand).
 func TestDagiAssetRingsValid(t *testing.T) {
 	for l := DagiLayer(0); l < dagiLayerCount; l++ {
 		minX, maxX, minY, maxY := int64(800000), int64(1530000), int64(5450000), int64(5800000)
-		if l == DagiPostnummer {
-			minX, maxX, minY, maxY = 250000, 1700000, 5400000, 5850000
-		}
 		for _, f := range dagiTestAsset(t, l).Features {
 			for ri, r := range f.Rings {
 				var x, y int64
@@ -313,8 +318,8 @@ func TestDagiAssetAreaMatchesGeometry(t *testing.T) {
 // rounding to whole m² (half a m² per feature), and so do the regions'
 // with their own kommuner. Their simplified rings share every arc, so the
 // measured totals agree to float rounding. Each total is Denmark's land,
-// about 43,000 km²; postnummer adds the sea DAGI gives it, out to the
-// EEZ (about 105,000 km²).
+// about 43,000 km²; postnummer too, clipped to land (before the clip DAGI's
+// sea made it 147,662 km²; TestDagiPostnummerLandArea bounds it tighter).
 func TestDagiAssetAreaSums(t *testing.T) {
 	var recorded, measured [dagiLayerCount]float64
 	var count [dagiLayerCount]int
@@ -348,13 +353,6 @@ func TestDagiAssetAreaSums(t *testing.T) {
 	}
 	for l := DagiLayer(0); l < dagiLayerCount; l++ {
 		lo, hi := 42000.0, 44000.0 // km²
-		if l == DagiPostnummer {
-			// Postnummer areas cover the land and the postcode zones that
-			// reach into coastal water, so the total exceeds the ~43,000 km²
-			// land area; the asset sums to 147,662 km². The band is tight
-			// enough to catch a lost or doubled zone group.
-			lo, hi = 140000, 155000
-		}
 		if km2 := recorded[l] / 1e6; !(km2 >= lo && km2 <= hi) {
 			t.Errorf("%s: areaM2 total %.0f km², want %g–%g km² for Denmark", l, km2, lo, hi)
 		}
@@ -374,8 +372,12 @@ func TestDagiAssetSizeBudget(t *testing.T) {
 		zw.Write(raw)
 		zw.Close()
 		t.Logf("%-10s %7d B raw, %6d B gzip", l, len(raw), buf.Len())
-		if len(raw) > dagiMaxRawBytes || buf.Len() > dagiMaxGzipBytes {
-			t.Errorf("%s: %d B raw / %d B gzip, budget %d / %d", l, len(raw), buf.Len(), dagiMaxRawBytes, dagiMaxGzipBytes)
+		maxRaw, maxGzip := dagiMaxRawBytes, dagiMaxGzipBytes
+		if l == DagiPostnummer {
+			maxRaw, maxGzip = dagiPostnrMaxRawBytes, dagiPostnrMaxGzipBytes
+		}
+		if len(raw) > maxRaw || buf.Len() > maxGzip {
+			t.Errorf("%s: %d B raw / %d B gzip, budget %d / %d", l, len(raw), buf.Len(), maxRaw, maxGzip)
 		}
 		sum := sha256.Sum256(raw)
 		if got := hex.EncodeToString(sum[:]); got != dagiAssetSHA256[l] {
@@ -588,16 +590,74 @@ func TestDagiAssetSharedBorders(t *testing.T) {
 			t.Errorf("kommune and %s outer edges differ by %d (of %d)", l, diff, len(outer[DagiKommune]))
 		}
 	}
-	// Postnummer tiles Denmark with its sea: its outer edges are the sea
-	// limit and the land border with Germany (54.80–54.91 N). One on land
-	// anywhere else is a border its two postcodes do not share.
+	// Postnummer is clipped to land, so its outer edges are the kommune
+	// coast and land border: a kommune outer edge itself, or a piece of
+	// one from where a postnummer border meets it, which ends on that edge
+	// or at the snapped crossing beside it (within 2 units, on land). The
+	// land border with Germany (54.80–54.91 N) is postnummer's own border,
+	// simplified on its own, as before. One anywhere else is a border its
+	// two postcodes do not share, or sea.
 	idx := dagiTestIndex(t)
-	for e := range outer[DagiPostnummer] {
-		x, y := float64(e[0]+e[2])/2, float64(e[1]+e[3])/2
-		if y > 5492000 && idx.layers[DagiKommune].find(x, y) >= 0 {
-			t.Errorf("postnummer outer edge at (%v, %v) is on land, away from the border", y/1e5, x/1e5)
+	const cell int64 = 1000
+	coast := map[[2]int64][][4]int64{}
+	for e := range outer[DagiKommune] {
+		for gx := e[0]/cell - 1; gx <= e[2]/cell+1; gx++ { // e[0] <= e[2] (dagiTestEdges)
+			for gy := min64(e[1], e[3])/cell - 1; gy <= max64(e[1], e[3])/cell+1; gy++ {
+				coast[[2]int64{gx, gy}] = append(coast[[2]int64{gx, gy}], e)
+			}
 		}
 	}
-	t.Logf("outer edges: kommune %d, landsdel %d, region %d, postnummer %d",
-		len(outer[DagiKommune]), len(outer[DagiLandsdel]), len(outer[DagiRegion]), len(outer[DagiPostnummer]))
+	nearCoast := func(x, y float64) bool {
+		for _, e := range coast[[2]int64{int64(x) / cell, int64(y) / cell}] {
+			if dagiTestSegDist(x, y, e) <= 2 {
+				return true
+			}
+		}
+		return false
+	}
+	pieces := 0
+	for e := range outer[DagiPostnummer] {
+		if outer[DagiKommune][e] || float64(e[1]+e[3])/2 <= 5492000 {
+			continue
+		}
+		pieces++
+		ok := true
+		for _, v := range [][2]float64{{float64(e[0]), float64(e[1])}, {float64(e[2]), float64(e[3])},
+			{float64(e[0]+e[2]) / 2, float64(e[1]+e[3]) / 2}} {
+			if idx.layers[DagiKommune].find(v[0], v[1]) < 0 || !nearCoast(v[0], v[1]) {
+				ok = false
+			}
+		}
+		if !ok {
+			t.Errorf("postnummer outer edge at (%v, %v) is not on the coast", float64(e[1]+e[3])/2e5, float64(e[0]+e[2])/2e5)
+		}
+	}
+	t.Logf("outer edges: kommune %d, landsdel %d, region %d, postnummer %d (%d of them pieces of a coast edge)",
+		len(outer[DagiKommune]), len(outer[DagiLandsdel]), len(outer[DagiRegion]), len(outer[DagiPostnummer]), pieces)
+}
+
+// dagiTestSegDist is the distance from (x, y) to the segment e (x0, y0, x1,
+// y1), in units.
+func dagiTestSegDist(x, y float64, e [4]int64) float64 {
+	ax, ay, bx, by := float64(e[0]), float64(e[1]), float64(e[2]), float64(e[3])
+	dx, dy := bx-ax, by-ay
+	t := 0.0
+	if l2 := dx*dx + dy*dy; l2 > 0 {
+		t = math.Max(0, math.Min(1, ((x-ax)*dx+(y-ay)*dy)/l2))
+	}
+	return math.Hypot(x-ax-t*dx, y-ay-t*dy)
+}
+
+func min64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }

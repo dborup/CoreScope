@@ -55,9 +55,14 @@
     const hash = location.hash || '';
     const slot = ensureSlot();
     if (!slot) return;
+    const onPackets = /^#\/packets(\/|$|\?)/.test(hash);
+    // #740 M3b: a re-sync on the same route (the init retry once Packets has
+    // rendered, a resize, a hashchange inside Packets) keeps the mirrors
+    // already shown. Replacing them under a finger loses the tap.
+    if (onPackets && slot.querySelector('.filter-toggle-btn-mirror')) return;
     slot.innerHTML = '';
 
-    if (/^#\/packets(\/|$|\?)/.test(hash)) {
+    if (onPackets) {
       // Mirror pause button (icon only — small)
       const pause = makeBtn('⏸', 'Pause live updates', function () {
         const real = document.getElementById('pktPauseBtn');

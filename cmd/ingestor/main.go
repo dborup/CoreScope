@@ -1122,7 +1122,11 @@ func handleMessage(store *Store, tag string, source MQTTSource, m mqtt.Message, 
 				log.Printf("MQTT [%s] db insert error: %v", tag, err)
 			}
 			role := advertRole(decoded.Payload.Flags)
-			if err := store.UpsertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp); err != nil {
+			// #1048: every copy refreshes last_seen; only an advert newer
+			// than the newest applied one changes name/role/position. A
+			// failed insert leaves isNew unknown, so the timestamp alone
+			// decides then.
+			if _, err := store.UpsertAdvertNode(decoded.Payload.PubKey, decoded.Payload.Name, role, decoded.Payload.Lat, decoded.Payload.Lon, pktData.Timestamp, decoded.Payload.Timestamp, isNew || err != nil); err != nil {
 				log.Printf("MQTT [%s] node upsert error: %v", tag, err)
 			}
 			if foreign {

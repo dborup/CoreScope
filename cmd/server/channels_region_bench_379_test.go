@@ -88,9 +88,9 @@ func BenchmarkChannelRegion379Lists(b *testing.B) {
 								b.Fatal(err)
 							}
 							for rows.Next() {
-								var hash, at, decoded string
+								var hash, at, oldest, decoded string
 								var count int
-								if err := rows.Scan(&hash, &count, &at, &decoded); err != nil {
+								if err := rows.Scan(&hash, &count, &at, &oldest, &decoded); err != nil {
 									b.Fatal(err)
 								}
 							}
