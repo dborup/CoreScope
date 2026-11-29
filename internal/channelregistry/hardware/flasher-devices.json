@@ -1,0 +1,813 @@
+{
+  "makers": {
+    "elecrow": "Elecrow",
+    "heltec": "Heltec",
+    "lilygo": "LilyGo",
+    "promicro": "ProMicro",
+    "rak": "RAK Wireless",
+    "raspberry": "Raspberry Pi",
+    "seeed": "Seeed Studio"
+  },
+  "devices": [
+    {
+      "maker": "heltec",
+      "name": "Heltec v4 + Expansion Kit (Touch)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "gui",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec v4 R8 + Expansion Kit (Touch)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "gui",
+        "guiSD",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Deck",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "gui",
+        "guiSD",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Deck Max",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Deck Pro",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Deck Pro v1.1",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T5 E-Paper S3 Pro (H752-XX)",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Lora Pager",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Display Pro",
+      "type": "esp32",
+      "roles": [
+        "gui"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Watch S3 Plus",
+      "type": "esp32",
+      "roles": [
+        "gui"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Watch Ultra",
+      "type": "esp32",
+      "roles": [
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Wio Tracker L1 Pro",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "gui",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Wio Tracker L2 Pro",
+      "type": "esp32",
+      "roles": [
+        "gui",
+        "guiSD"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T3 S3 (SX126x)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T3 S3 (SX127x)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Beam (SX1262)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Beam 1.2 (SX1276)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Beam 1W",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Beam Supreme (SX1262)",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Echo",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Echo Lite",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo T-Echo Card",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater"
+      ]
+    },
+    {
+      "maker": "lilygo",
+      "name": "LilyGo LoRa32 V2.1_1.6",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "gat-iot",
+      "name": "GAT-IoT GAT562 Tracker",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "gat-iot",
+      "name": "GAT-IoT GAT562 30s",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Vision Master E213",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Vision Master E290",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec v2",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec v3",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec v4",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec v4 R8",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Mesh Node T096",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Mesh Node T1",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec T114",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Wireless Tracker v2",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec MeshPocket",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec MeshSolar / MeshTower",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec MeshTower V2",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Wireless Tracker",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec Heltec Wireless Paper",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "heltec",
+      "name": "Heltec WSL3",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "Ikoka",
+      "name": "Ikoka Stick",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "Ikoka",
+      "name": "Ikoka Nano",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "keepteen",
+      "name": "Keepteen LT1",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "rak",
+      "name": "RAK WisBlock 3112",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "rak",
+      "name": "RAK WisBlock / WisMesh (RAK 4631)",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "rak",
+      "name": "RAK WisMesh 1W Booster (3401 + 13302)",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "rak",
+      "name": "RAK WisMesh Tag",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio SenseCAP Solar Node P1",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio SenseCAP T1000-E",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio SenseCAP MeshTracker X1",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Wio Tracker L1 EINK",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Xiao C3",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Xiao S3 WIO",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "seeed",
+      "name": "Seeed Studio Xiao nRF52 WIO",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M1",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M2",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M3",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M4",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M5",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M6",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M7",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "elecrow",
+      "name": "Elecrow ThinkNode M9",
+      "type": "esp32",
+      "roles": [
+        "gui"
+      ]
+    },
+    {
+      "maker": "uniteng",
+      "name": "UnitEng/BQ Voyage Station G3",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "uniteng",
+      "name": "UnitEng Station G2",
+      "type": "esp32",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "uniteng",
+      "name": "UnitEng Nano G2 Ultra",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "muziworks",
+      "name": "Muzi Works R1 Neo",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "promicro",
+      "name": "ProMicro nrf52 (faketec)",
+      "type": "nrf52",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "raspberry",
+      "name": "RPI Pico W (rp2040) + WaveShare SX1262",
+      "type": "noflash",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    },
+    {
+      "maker": "raspberry",
+      "name": "RPI Pico W (rp2350) + WaveShare SX1262",
+      "type": "noflash",
+      "roles": [
+        "companionBle",
+        "companionUsb",
+        "kissRadio",
+        "repeater",
+        "roomServer"
+      ]
+    }
+  ]
+}

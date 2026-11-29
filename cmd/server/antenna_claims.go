@@ -43,6 +43,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/channelregistry"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/hardware"
 	"github.com/meshcore-analyzer/dhm"
 	"golang.org/x/sync/singleflight"
 )
@@ -201,8 +202,42 @@ type antennaClaimService struct {
 	now            func() time.Time
 	submissionWindow
 
-	owners   claimSnapshot[ownerHeight]
-	stations claimSnapshot[ownerStation]
+	owners    claimSnapshot[ownerHeight]
+	stations  claimSnapshot[ownerStation]
+	unknownHW unknownHardwareLog
+}
+
+// maxUnknownHardwareLogged bounds the keys unknownHardwareLog remembers.
+const maxUnknownHardwareLogged = 64
+
+// unknownHardwareLog logs each hardware key this server's catalogue does not
+// know once (a newer ingestor wrote it, #1017), for at most
+// maxUnknownHardwareLogged keys.
+type unknownHardwareLog struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (u *unknownHardwareLog) note(key string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.seen[key] || len(u.seen) >= maxUnknownHardwareLogged {
+		return
+	}
+	if u.seen == nil {
+		u.seen = map[string]bool{}
+	}
+	u.seen[key] = true
+	log.Printf("[antenna-claims] hardware key %q is not in this server's catalogue (version %s); left out of /station", key, hardware.Version())
+}
+
+// knownHardware is key when the catalogue has it, else "" (noted once).
+func (c *antennaClaimService) knownHardware(key string) string {
+	if key == "" || hardware.Valid(key) {
+		return key
+	}
+	c.unknownHW.note(key)
+	return ""
 }
 
 // claimSnapshot is a map by public key read from the claims table and
@@ -358,7 +393,7 @@ func (c *antennaClaimService) readOwnerHeights(ctx context.Context) (map[string]
 // contactAdmin cannot reach the public snapshot.
 func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string]ownerStation, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT pubkey, antenna_type, gain_dbi, power_mask, installation, contact_public,
-		proof_lat, proof_lon, reviewed_at FROM node_antenna_claims
+		hardware, hardware_model, proof_lat, proof_lon, reviewed_at FROM node_antenna_claims
 		WHERE status = 'approved' AND details_op = 'set' AND details_in_force = 1
 		  AND proof_lat IS NOT NULL AND proof_lon IS NOT NULL
 		ORDER BY reviewed_at LIMIT ?`, maxOwnerHeights)
@@ -373,15 +408,16 @@ func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string
 	for rows.Next() {
 		var pk string
 		var st ownerStation
-		var typ, inst, contact sql.NullString
+		var typ, inst, contact, hw, hwModel sql.NullString
 		var gain sql.NullFloat64
 		var mask, reviewed sql.NullInt64
-		if err := rows.Scan(&pk, &typ, &gain, &mask, &inst, &contact, &st.lat, &st.lon, &reviewed); err != nil {
+		if err := rows.Scan(&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel, &st.lat, &st.lon, &reviewed); err != nil {
 			return nil, err
 		}
 		st.details = antennaclaim.StationDetails{
 			AntennaType: typ.String, GainDBi: claimFloat(gain), Power: antennaclaim.PowerList(int(mask.Int64)),
 			Installation: inst.String, ContactPublic: contact.String,
+			Hardware: c.knownHardware(hw.String), HardwareModel: hwModel.String,
 		}
 		st.approvedAt = reviewed.Int64
 		out[strings.ToLower(pk)] = st // the latest approval wins
@@ -556,8 +592,8 @@ func (s *Server) handleAntennaClaimSubmit(w http.ResponseWriter, r *http.Request
 	if body.HeightM != nil {
 		cmd.NeedsReview = c.limits.NeedsReview(*body.HeightM, s.cachedSurfaceOnly(end))
 	}
-	if body.Details != nil && body.Details.GainDBi != nil {
-		cmd.NeedsReview = cmd.NeedsReview || antennaclaim.GainNeedsReview(*body.Details.GainDBi)
+	if body.Details != nil {
+		cmd.NeedsReview = cmd.NeedsReview || antennaclaim.DetailsNeedReview(*body.Details)
 	}
 	if !c.enqueue(w, cmd) {
 		c.refund()
@@ -623,7 +659,7 @@ const (
 	c.proven_at, COALESCE(c.proof_hash, ''), c.proof_lat, c.proof_lon, c.reviewed_at, COALESCE(c.approved_by, ''),
 	COALESCE(n.name, ''), COALESCE(n.role, ''), n.lat, n.lon,
 	COALESCE(c.height_op, ''), COALESCE(c.details_op, ''), c.height_in_force, c.details_in_force,
-	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public`
+	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model`
 	claimFrom   = ` FROM node_antenna_claims c LEFT JOIN nodes n ON n.public_key = c.pubkey`
 	claimSelect = `SELECT ` + claimColumns + claimFrom
 	// adminClaimSelect is the admin list's read, the only one that joins
@@ -640,10 +676,10 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 	var r claimRow
 	var h, plat, plon, gain sql.NullFloat64
 	var proven, reviewed, mask sql.NullInt64
-	var typ, inst, contactPublic, contactAdmin sql.NullString
+	var typ, inst, contactPublic, contactAdmin, hw, hwModel sql.NullString
 	dest := []interface{}{&r.ID, &r.PubKey, &h, &r.Status, &r.NeedsReview, &r.CreatedAt, &r.ExpiresAt,
 		&proven, &r.ProofHash, &plat, &plon, &reviewed, &r.ApprovedBy, &r.Name, &r.Role, &r.nodeLat, &r.nodeLon,
-		&r.HeightOp, &r.DetailsOp, &r.HeightInForce, &r.DetailsInForce, &typ, &gain, &mask, &inst, &contactPublic}
+		&r.HeightOp, &r.DetailsOp, &r.HeightInForce, &r.DetailsInForce, &typ, &gain, &mask, &inst, &contactPublic, &hw, &hwModel}
 	if withAdminContact {
 		dest = append(dest, &contactAdmin)
 	}
@@ -652,8 +688,10 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 	}
 	r.ContactAdmin = contactAdmin.String
 	if r.DetailsOp == antennaclaim.PartSet {
+		// The admin sees the stored key as is, known to this server or not.
 		r.Details = &antennaclaim.StationDetails{AntennaType: typ.String, GainDBi: claimFloat(gain),
-			Power: antennaclaim.PowerList(int(mask.Int64)), Installation: inst.String, ContactPublic: contactPublic.String}
+			Power: antennaclaim.PowerList(int(mask.Int64)), Installation: inst.String, ContactPublic: contactPublic.String,
+			Hardware: hw.String, HardwareModel: hwModel.String}
 	}
 	r.HeightM = claimFloat(h)
 	r.ProofLat, r.ProofLon = claimFloat(plat), claimFloat(plon)
