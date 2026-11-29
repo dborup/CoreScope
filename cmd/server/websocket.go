@@ -334,6 +334,7 @@ type Poller struct {
 	db       *DB
 	hub      *Hub
 	store    *PacketStore // optional: if set, new transmissions are ingested into memory
+	cfg      *Config
 	interval time.Duration
 	stop     chan struct{}
 }
@@ -368,40 +369,47 @@ func (p *Poller) Start() {
 				lastID, lastObsID = p.pollStore(lastID, lastObsID)
 			} else {
 				// Fallback: direct DB query (used when store is nil, e.g. tests)
-				newTxs, err := p.db.GetNewTransmissionsSince(lastID, 100)
-				if err != nil {
-					log.Printf("[poller] error: %v", err)
-					continue
-				}
-				for _, tx := range newTxs {
-					id, _ := tx["id"].(int)
-					if id > lastID {
-						lastID = id
-					}
-					// Copy packet fields for the nested packet (avoids circular ref)
-					pkt := make(map[string]interface{}, len(tx))
-					for k, v := range tx {
-						pkt[k] = v
-					}
-					tx["packet"] = pkt
-					// Raw pass-through, not the validated REST ChannelMessage
-					// contract: tx (including decoded_json and any stored
-					// channelHashHex value) is broadcast verbatim from the DB
-					// row here too, without running it through
-					// normalizeChannelHashHex/setChannelHashHex
-					// (cmd/server/channel_hash_hex.go). REST GET
-					// /api/channels/{hash}/messages goes through shared
-					// validation; WebSocket parity must not be assumed.
-					p.hub.Broadcast(WSMessage{
-						Type: "packet",
-						Data: tx,
-					})
-				}
+				lastID = p.pollDB(lastID)
 			}
 		case <-p.stop:
 			return
 		}
 	}
+}
+
+// pollDB is one poller tick without a store: broadcast the transmissions
+// after lastID straight from SQLite. It returns the advanced cursor.
+func (p *Poller) pollDB(lastID int) int {
+	newTxs, err := p.db.GetNewTransmissionsSince(lastID, 100)
+	if err != nil {
+		log.Printf("[poller] error: %v", err)
+		return lastID
+	}
+	for _, tx := range newTxs {
+		id, _ := tx["id"].(int)
+		if id > lastID {
+			lastID = id
+		}
+		// Copy packet fields for the nested packet (avoids circular ref)
+		pkt := make(map[string]interface{}, len(tx))
+		for k, v := range tx {
+			pkt[k] = v
+		}
+		tx["packet"] = pkt
+		// Raw pass-through, not the validated REST ChannelMessage
+		// contract: tx (including decoded_json and any stored
+		// channelHashHex value) is broadcast verbatim from the DB
+		// row here too, without running it through
+		// normalizeChannelHashHex/setChannelHashHex
+		// (cmd/server/channel_hash_hex.go). REST GET
+		// /api/channels/{hash}/messages goes through shared
+		// validation; WebSocket parity must not be assumed.
+		p.hub.Broadcast(WSMessage{
+			Type: "packet",
+			Data: tx,
+		})
+	}
+	return lastID
 }
 
 // pollStore is one poller tick against the in-memory store: ingest new

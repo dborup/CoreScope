@@ -727,6 +727,12 @@ type PacketStore struct {
 	// (e.g. RefreshRouteMaskChanges). Test-only (#89 route_mask_changes
 	// watermark placement).
 	loadScannedRowHook func()
+
+	// #1023 hidden-identity packets (hidden_identity_packets.go).
+	hiddenSnap     atomic.Pointer[hiddenIdentitySnapshot]
+	hiddenCoverGen uint64
+	hiddenNow      func() time.Time
+	hiddenRebuilds atomic.Int64
 	// ingestAfterQueryHook, if non-nil, runs in IngestNewFromDB and
 	// IngestNewObservations right after the SQL query succeeded and before
 	// its rows are scanned. Test-only: flips an optional-column schema flag
