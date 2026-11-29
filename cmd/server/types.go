@@ -1640,6 +1640,21 @@ type MapConfigResponse struct {
 	Zoom   int       `json:"zoom"`
 }
 
+// RetentionClientConfig is the part of retention the page needs: how long
+// packets are kept (#1044). PacketDays 0 means no limit.
+type RetentionClientConfig struct {
+	PacketDays int `json:"packetDays"`
+}
+
+// retentionClientConfig reads the packet retention; an absent retention block
+// is "no limit" (0).
+func (c *Config) retentionClientConfig() RetentionClientConfig {
+	if c.Retention == nil {
+		return RetentionClientConfig{}
+	}
+	return RetentionClientConfig{PacketDays: c.Retention.PacketDays}
+}
+
 type ClientConfigResponse struct {
 	Roles               interface{}            `json:"roles"`
 	HealthThresholds    interface{}            `json:"healthThresholds"`
@@ -1679,6 +1694,8 @@ type ClientConfigResponse struct {
 	// {"enabled":true}: no operator-configured text is ever sent to the
 	// frontend. See PrivacyClientConfig below and PrivacyConfig (config.go).
 	Privacy *PrivacyClientConfig `json:"privacy,omitempty"`
+
+	Retention RetentionClientConfig `json:"retention"`
 
 	EstimatedPositions EstimatedPositionsClientConfig `json:"estimatedPositions"`
 

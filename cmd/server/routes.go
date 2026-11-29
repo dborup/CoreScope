@@ -718,6 +718,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Kiosk:               s.cfg.kioskClientConfig(),
 		GeoFilter:           s.getGeoFilter(),
 		Privacy:             privacy,
+		Retention:           s.cfg.retentionClientConfig(),
 		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled()},
 		DHM:                 s.dhmClientConfig(),
 		Heritage:            s.heritageClientConfig(),
