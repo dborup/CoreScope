@@ -106,7 +106,7 @@ A pick puts the selection in the page's URL, so a link can be shared. A choice r
 
 A node with no GPS position (none, or 0,0) is in no area, so an active Danish-area filter always hides it. The Nodes page then says how many, for example "18 nodes have no position, so no Danish-area filter can include them". **The count covers all nodes, before the other filters** (role tab, search, region, area), so it can be higher than the number the current view would otherwise show.
 
-A node at sea, off the coast, matches no kommune either.
+A node at sea, off the coast, matches no Danish area either: DAGI draws the postal code areas out into the sea, but CoreScope clips them to the coast, like the kommuner.
 
 ### Packets
 

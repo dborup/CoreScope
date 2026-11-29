@@ -39,7 +39,9 @@ type dagiMembershipSnapshot struct {
 	// members is the filter's view, per layer by filter key (the code; a
 	// grouped postnummer's group key). Postnummer holds only nodes that are
 	// also in a kommune: DAGI's postnummer polygons reach out to sea, and a
-	// node out there is not in the postal district (#740).
+	// node out there is not in the postal district (#740). The checked-in
+	// asset is clipped to land (scripts/build-dagi.py), so this only guards
+	// an asset that is not.
 	members      [dagiLayerCount]map[string]map[string]struct{}
 	unpositioned []dagiUnplaced
 }
@@ -175,8 +177,9 @@ func (m *dagiMembership) refreshLocked(nodes []nodeInfo, fp uint64) dagiRefreshS
 func (m *dagiMembership) Snapshot() *dagiMembershipSnapshot { return m.snap.Load() }
 
 // Place is the cached membership of a node, and whether the node had a
-// usable position at the last refresh. It is the lookup's answer: a node at
-// sea keeps its sea postnummer here, though the postnummer filter skips it.
+// usable position at the last refresh. It is the lookup's answer; with the
+// asset clipped to land a node at sea has no layer here (the postnummer
+// filter would skip a sea postnummer anyway).
 func (s *dagiMembershipSnapshot) Place(pubkey string) (DagiPlace, bool) {
 	p, ok := s.nodes[pubkey]
 	if !ok {

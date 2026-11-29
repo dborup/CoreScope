@@ -87,11 +87,18 @@ func TestDagiLookupNamesAndJSON(t *testing.T) {
 		p.Region.Name != "Region Midtjylland" || p.Postnummer.Name != "Aarhus C" {
 		t.Fatalf("names = %+v %+v %+v %+v", p.Kommune, p.Landsdel, p.Region, p.Postnummer)
 	}
-	raw, err := json.Marshal(idx.Lookup(56.0, 7.0)) // North Sea: postnummer only
+	raw, err := json.Marshal(idx.Lookup(56.0045, 8.1294)) // Hvide Sande, land
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != `{"postnummer":{"code":"6960","name":"Hvide Sande"}}` {
+	if !strings.Contains(string(raw), `"postnummer":{"code":"6960","name":"Hvide Sande"}`) {
+		t.Errorf("JSON = %s", raw)
+	}
+	raw, err = json.Marshal(idx.Lookup(56.0, 7.0)) // North Sea: no layer at all
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{}` {
 		t.Errorf("JSON = %s", raw)
 	}
 }
@@ -124,9 +131,9 @@ func TestDagiLookupIslands(t *testing.T) {
 	}
 }
 
-// Coast, sea and abroad: kommune, landsdel and region are land; a point off
-// the coast is in none of them. Postnummer polygons reach into Danish
-// waters as DAGI draws them, so offshore can still have a postnummer.
+// Coast, sea and abroad: every layer is land, postnummer too since it is
+// clipped to land (#740 owner decision 2026-11-29; DAGI draws it out into
+// Danish waters), so a point off the coast is in none of them.
 func TestDagiLookupCoastSeaAbroad(t *testing.T) {
 	idx := dagiTestIndex(t)
 	cases := []struct {
@@ -134,15 +141,15 @@ func TestDagiLookupCoastSeaAbroad(t *testing.T) {
 		lat, lon float64
 		want     dagiCodes
 	}{
-		{"2.5 km off Hvide Sande", 56.0045, 8.0900, dagiCodes{"", "", "", "6960"}},
-		{"Aarhus Bugt", 56.1500, 10.3000, dagiCodes{"", "", "", "8000"}},
-		{"North Sea, 56N 7E", 56.0, 7.0, dagiCodes{"", "", "", "6960"}},
-		{"Kattegat west of Anholt", 56.6, 12.0, dagiCodes{"", "", "", "8592"}},
-		{"Skagerrak, beyond the postnummer sea", 58.5, 9.0, dagiCodes{}},
+		{"2.5 km off Hvide Sande", 56.0045, 8.0900, dagiCodes{}},
+		{"Aarhus Bugt", 56.1500, 10.3000, dagiCodes{}},
+		{"North Sea, 56N 7E", 56.0, 7.0, dagiCodes{}},
+		{"Kattegat west of Anholt", 56.6, 12.0, dagiCodes{}},
+		{"Skagerrak", 58.5, 9.0, dagiCodes{}},
 		{"Flensburg", 54.7833, 9.4333, dagiCodes{}},
 		{"Schleswig", 54.5200, 9.5600, dagiCodes{}},
 		{"Malmö", 55.6050, 13.0038, dagiCodes{}},
-		{"Between Bornholm and Christiansø", 55.2500, 15.1000, dagiCodes{"", "", "", "3760"}},
+		{"Between Bornholm and Christiansø", 55.2500, 15.1000, dagiCodes{}},
 		{"Null Island", 0.001, 0.001, dagiCodes{}},
 		{"Southern hemisphere", -56.1567, 10.2108, dagiCodes{}},
 	}
@@ -227,7 +234,9 @@ func dagiTestSharedVertex(t testing.TB, l DagiLayer, a, b string) (lat, lon floa
 // A point on a shared border is in both neighbours; the smaller source area
 // wins, then the lower code, whatever the order in the file. The pairs are
 // picked so that area and code disagree (Aarhus 0751 is smaller than
-// Favrskov 0710); one is a street postcode against its regular neighbour.
+// Favrskov 0710), and one is a street postcode against its regular
+// neighbour (clipped to land, every street postcode is smaller than its
+// regular neighbours, so there area and code agree).
 func TestDagiLookupBorderTieBreak(t *testing.T) {
 	idx := dagiTestIndex(t)
 	cases := []struct {
@@ -236,7 +245,8 @@ func TestDagiLookupBorderTieBreak(t *testing.T) {
 	}{
 		{DagiKommune, "0751", "0710", "0751"},        // Aarhus 471 km² < Favrskov 540 km²
 		{DagiKommune, "0101", "0147", "0147"},        // Frederiksberg, the enclave, is smaller
-		{DagiPostnummer, "1433", "2300", "2300"},     // regular København S (48 km²) < street 1433 (103 km², mostly sea)
+		{DagiPostnummer, "2100", "2200", "2200"},     // København N 3.6 km² < København Ø 9.1 km²
+		{DagiPostnummer, "1432", "2300", "1432"},     // street 1432 (1.4 km²) < regular København S (28 km²)
 		{DagiLandsdel, "218546", "218544", "218546"}, // Østjylland 5,916 km² < Vestjylland 7,229 km²
 	}
 	for _, c := range cases {
