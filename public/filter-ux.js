@@ -350,6 +350,13 @@
   }
 
   // ── Saved filters dropdown ─────────────────────────────────────────────
+  var _docClick = null;
+  function _removeDocClick() {
+    if (_docClick) { document.removeEventListener('click', _docClick); _docClick = null; }
+  }
+  // Called by packets.js destroy(): takes the outside-click listener off document.
+  function destroy() { _removeDocClick(); }
+
   function _renderSavedDropdown(container, input) {
     var savedIconHtml = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg>';
     var caretIconHtml = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-caret-down"/></svg>';
@@ -381,9 +388,14 @@
       build();
       menu.classList.toggle('hidden');
     });
-    document.addEventListener('click', function(ev) {
+    // #995: one module-level outside-click handler, pointed at the current
+    // menu. Re-arming drops the previous visit's listener first, so repeated
+    // Packets visits never stack listeners (or pin detached menus).
+    _removeDocClick();
+    _docClick = function(ev) {
       if (!menu.contains(ev.target) && ev.target !== btn) menu.classList.add('hidden');
-    });
+    };
+    document.addEventListener('click', _docClick);
     menu.addEventListener('click', function(ev) {
       var del = ev.target.closest('.fux-saved-del');
       if (del) {
@@ -445,6 +457,7 @@
     buildCellFilterClause: buildCellFilterClause,
     appendClauseToExpr: appendClauseToExpr,
     init: init,
+    destroy: destroy,
     _showHelp: _showHelp, // exposed for E2E
   };
   if (typeof window !== 'undefined') window.FilterUX = _exports;

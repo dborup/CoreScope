@@ -358,6 +358,27 @@
     return e ? 'layer=' + encodeURIComponent(e.layer) + '&code=' + encodeURIComponent(e.code) : '';
   }
 
+  /** Resolves true when DAGI is on (the config loaded with layers). A
+   *  failed config request reads as off until the next call retries. */
+  function enabled() {
+    return load().then(function (c) { return !!(c && c.layers.length); });
+  }
+
+  /** The checked selection's entry, {layer, param, code, name, label,
+   *  title}, or null before the check (findEntry needs the config, and a
+   *  loaded config has checked the selection) or with no selection. A
+   *  street postcode member gives its group (code is the group key). */
+  function selectedEntry() {
+    var e = findEntry(_sel);
+    return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer) } : null;
+  }
+
+  /** The credit line (the DAGI credit, Licence and Terms) as a new element
+   *  for any page that shows DAGI data (#1002); null before the config. */
+  function creditElement() {
+    return _config && _config.credit ? buildCredit() : null;
+  }
+
   function triggerLabel() {
     var e = findEntry(_sel);
     if (!e) return 'Denmark: All';
@@ -884,6 +905,9 @@
     polygonQuery: polygonQuery,
     decodeRings: decodeRings,
     triggerLabel: triggerLabel,
+    enabled: enabled,
+    selectedEntry: selectedEntry,
+    creditElement: creditElement,
     hiddenNotice: hiddenNotice,
     hiddenCount: hiddenCount,
     notAppliedNotice: notAppliedNotice,

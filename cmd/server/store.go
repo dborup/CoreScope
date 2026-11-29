@@ -295,6 +295,9 @@ type PacketStore struct {
 	recompObserversClockSkew *analyticsRecomputer
 	recompNodesClockSkew     *analyticsRecomputer
 	recompAdvertIntervals    *analyticsRecomputer // #245 M2
+	recompDagiAreas          *analyticsRecomputer // #1002: nil while DAGI is off
+	dagiAreaFreshMu          sync.Mutex           // #1002: one recompute after a blacklist/prefix change
+	dagiAreaNow              func() time.Time     // #1002 test hook for the pass's clock; nil: time.Now
 	cacheHits                int64
 	cacheMisses              int64
 	// Rate-limited invalidation (fixes #533: caches cleared faster than hit)

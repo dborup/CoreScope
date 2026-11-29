@@ -250,6 +250,7 @@
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
+            <button class="tab-btn" data-tab="dagi-areas" hidden>Areas (DAGI)</button>
             <button class="tab-btn" data-tab="prefix-tool">Prefix Tool</button>
           </div>
         </div>
@@ -298,6 +299,7 @@
       if (_currentTab !== 'foreign-traffic') _stopForeignTrafficRefresh();
       if (_currentTab !== 'wardriving') _stopWardrivingRefresh();
       if (_currentTab !== 'areas') _stopAreasRefresh();
+      if (_currentTab !== 'dagi-areas' && window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave();
       if (_currentTab !== 'distance') _leaveDistanceTab();
       if (_currentTab !== 'advert-intervals') _aiLeave();
       _updateAnalyticsUrl();
@@ -328,6 +330,12 @@
 
     RegionFilter.init(document.getElementById('analyticsRegionFilter'));
     AreaFilter.init(document.getElementById('analyticsAreaFilter'));
+    // #1002 M1: the Areas (DAGI) button shows once /api/config/dagi says
+    // DAGI is on; its area is the DAGI control's selection (#740 M3c).
+    if (window.DagiFilter) {
+      const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
+      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
+    }
     setAreaFilterVisibility(_currentTab);
     _regionChangeHandler = RegionFilter.onChange(reloadForFilters);
     _areaChangeHandler = AreaFilter.onChange(reloadForFilters);
@@ -342,7 +350,13 @@
       // unfiltered answer could land last. Set before any handler below.
       _dagiPending = true;
       DagiFilter.init(document.getElementById('analyticsDagiFilter'));
-      _dagiChangeHandler = DagiFilter.onChange(function () { _updateDagiNotice(); reloadForFilters(); });
+      _dagiChangeHandler = DagiFilter.onChange(function () {
+        _updateDagiNotice();
+        reloadForFilters();
+        // Areas (DAGI) shows the picked area (#1002); reloadForFilters
+        // leaves it alone, since Region, Area and window do not apply.
+        if (_currentTab === 'dagi-areas') renderTab('dagi-areas');
+      });
     }
 
     // Time-window picker (#842) — refresh analytics on change.
@@ -391,6 +405,9 @@
       // applied during the load. Closing that needs a "load in flight"
       // sentinel, which is deliberately left out of this port.
       if (_currentTab === 'neighbor-graph' && _ngState) { startGraphRenderer(); return; }
+      // #1002: Areas (DAGI) draws with CSS variables only, so a theme change
+      // restyles it as it is; a redraw would only fetch the overview again.
+      if (_currentTab === 'dagi-areas') return;
       renderTab(_currentTab);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -414,7 +431,8 @@
 
   function reloadForFilters() {
     loadAnalytics();
-    if (!LOAD_TABS.has(_currentTab)) renderTab(_currentTab);
+    // Areas (DAGI) ignores region, area and window (#1002): no refetch.
+    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -455,6 +473,8 @@
     const gen = ++_dagiNoticeGen;
     const show = (text) => { if (n.textContent !== text) n.textContent = text; n.hidden = !text; };
     if (!_dagiQs()) { show(''); return; }
+    // Areas (DAGI) is about the selected area itself (#1002): no notice.
+    if (_currentTab === 'dagi-areas') { show(''); return; }
     if (!AREA_FILTER_TABS.has(_currentTab)) { show(DagiFilter.notAppliedNotice()); return; }
     show('');
     DagiFilter.hiddenCount().then(function (count) {
@@ -691,6 +711,7 @@
       case 'foreign-traffic': await renderForeignTrafficTab(el); break;
       case 'wardriving': await renderWardrivingTab(el); break;
       case 'areas': await renderAreasTab(el); break;
+      case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
@@ -3639,7 +3660,7 @@
     }
   }
 
-function destroy() { _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _leaveDistanceTab(); _cancelLoadRetry(); _dagiPending = false; if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _mountGen++; if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (window.DagiFilter) DagiFilter.release(document.getElementById('analyticsDagiFilter')); _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {

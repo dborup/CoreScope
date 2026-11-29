@@ -1885,6 +1885,8 @@
     if (_docActionHandler) { document.removeEventListener('click', _docActionHandler); _docActionHandler = null; }
     if (_docMenuCloseHandler) { document.removeEventListener('click', _docMenuCloseHandler); _docMenuCloseHandler = null; }
     if (_docColMenuCloseHandler) { document.removeEventListener('click', _docColMenuCloseHandler); _docColMenuCloseHandler = null; }
+    // #995: the saved-filters menu's outside-click listener on document.
+    if (window.FilterUX && typeof window.FilterUX.destroy === 'function') window.FilterUX.destroy();
     // #282 (1): drop the module-level Escape handler so a destroyed packets page
     // leaves no live document keydown listener (and never stacks across visits).
     document.removeEventListener('keydown', _pktEsc);

@@ -79,6 +79,18 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "404", Description: "An unknown code, or DAGI is off (dagi.enabled false)."},
 			}},
 
+		"GET /api/analytics/dagi-area": {Summary: "Overview of one DAGI area (kommune, landsdel, region, postnummer)", Description: "#1002 M1: the Areas (DAGI) tab's numbers for one area, from one background pass over every area per analytics cycle (no per-request compute). {layer, param, generatedAt, windowFrom, windowTo, partialWindow, coveredHours, credit, region? (a kommune's region), row: {code, name, outsideKommune?, group?, areaKm2, nodes, repeaters, rooms, companions, sensors, otherRoles, active, degraded, silent, new7d, observers, heard, relayed, avgHopsHeard, avgHopsRelayed, repeatersPer100Km2}, heardPerHour[24], relayedPerHour[24], busiestRepeaters: [{publicKey, name, relayed}] (at most 5), totals: {nodes, unpositioned, outsideDenmark}}. Nodes count by their own position through the DAGI filter's membership, so row.nodes equals /api/nodes' total for the same param. Traffic covers the last 24 h: heard counts a transmission once per area with an observation by an observer whose node is in the area; relayed once per area with a resolved relay hop on a node in the area. Hidden identities (nodeBlacklist, hiddenNamePrefixes, and for observers and relays also the observer blacklist) are left out of every count and list; a blacklist or hidden-prefix change is never served from an older pass. region, area and window do not apply. areaKm2 is the land area (postnumre are clipped to the coast, #1032). repeatersPer100Km2 is null for Christiansø.", Tag: "analytics",
+			QueryParams: []paramMeta{
+				{Name: "kommune", Description: "A kommunekode, e.g. 0751. Exactly one of kommune, landsdel, dkregion and postnr.", Type: "string"},
+				{Name: "landsdel", Description: "A landsdel id_lokalid.", Type: "string"},
+				{Name: "dkregion", Description: "A regionskode, e.g. 1082.", Type: "string"},
+				{Name: "postnr", Description: "A postnummer; a street postcode selects its group.", Type: "string"},
+			},
+			Errors: []routeError{
+				{Status: "400", Description: "None or more than one DAGI param, or an unknown code (unknown kommune, ...)."},
+				{Status: "404", Description: "DAGI is off (dagi.enabled false, or the asset does not load)."},
+			}},
+
 		"GET /api/regions/observed": {Summary: "Observed scoped relay positions", Description: "Bulk Regions map snapshot with selectable 1h, 24h or 7d window. Includes unpositioned scoped relays, current identity visibility filters, conservative retained-history coverage and explicit node/scope truncation flags. Reported positions are self-reported coordinates; neighbor estimates are excluded. Window bounds end at generatedAt, the shared relay snapshot time (normally refreshed every five minutes).", Tag: "analytics", Response: schemaRef("RegionsObservedResponse"),
 			QueryParams: []paramMeta{{Name: "window", Description: "1h, 24h (default), or 7d", Type: "string"}},
 			Errors:      []routeError{{Status: "400", Description: "Invalid window."}, {Status: "500", Description: "Current identity or node metadata could not be read."}, {Status: "503", Description: "Relay snapshot is unavailable or warming up."}}},
