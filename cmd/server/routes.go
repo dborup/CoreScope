@@ -1888,7 +1888,7 @@ func (s *Server) handleDecode(w http.ResponseWriter, r *http.Request) {
 // node blacklist, hidden-name-prefix (#1181), area membership, and (#1862)
 // hasScope/hashRegions relay filters. Kept together so handleNodes'
 // pagination-compensation loop (see below) can apply the exact same
-// predicate to every DB page it pulls.
+// predicate (keep) to every DB row it pulls.
 type nodeListPostFilters struct {
 	cfg           *Config
 	geoFilter     *GeoFilterConfig // resolved once via s.getGeoFilter() — cfgMu guards this field, see routes.go:53
@@ -1926,57 +1926,55 @@ func (f nodeListPostFilters) relayInfoFor(pk string) RepeaterRelayInfo {
 	return f.relayMap[strings.ToLower(pk)]
 }
 
-func (f nodeListPostFilters) apply(nodes []map[string]interface{}) []map[string]interface{} {
-	out := nodes[:0]
-	for _, node := range nodes {
-		if f.geoFilter != nil && f.applyGeo {
-			// Foreign-flagged nodes (#730) are kept even when their GPS lies
-			// outside the geofilter polygon — that's the whole point of the
-			// flag: operators need to SEE bridged/leaked nodes, not have them
-			// filtered away.
-			isForeign, _ := node["foreign"].(bool)
-			if !isForeign && !NodePassesGeoFilter(node["lat"], node["lon"], f.geoFilter) {
-				continue
-			}
+// keep reports whether one DB row survives every post-filter. handleNodes
+// applies it row by row so it knows the DB row a page ends at (#1057).
+func (f nodeListPostFilters) keep(node jsonObject) bool {
+	if f.geoFilter != nil && f.applyGeo {
+		// Foreign-flagged nodes (#730) are kept even when their GPS lies
+		// outside the geofilter polygon — that's the whole point of the
+		// flag: operators need to SEE bridged/leaked nodes, not have them
+		// filtered away.
+		isForeign, _ := node["foreign"].(bool)
+		if !isForeign && !NodePassesGeoFilter(node["lat"], node["lon"], f.geoFilter) {
+			return false
 		}
-		pk, _ := node["public_key"].(string)
-		if name, _ := node["name"].(string); nodeListHidden(f.cfg, pk, name) {
-			continue
-		}
-		if f.areaRequested {
-			if f.areaNodes == nil {
-				continue // area given but couldn't be resolved — matches nothing
-			}
-			if !f.areaNodes[pk] {
-				continue
-			}
-		}
-		if f.dagiRequested {
-			if !f.dagiNodes[pk] { // nil (an unknown code) matches nothing, like an unknown area
-				continue
-			}
-		}
-		if f.hasScope != nil || len(f.hashRegions) > 0 {
-			info := f.relayInfoFor(pk)
-			if f.hasScope != nil && (len(info.TransportedScopes) > 0) != *f.hasScope {
-				continue
-			}
-			if len(f.hashRegions) > 0 {
-				matched := false
-				for _, rs := range info.TransportedScopes {
-					if f.hashRegions[strings.ToLower(strings.TrimPrefix(rs, "#"))] {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					continue
-				}
-			}
-		}
-		out = append(out, node)
 	}
-	return out
+	pk, _ := node["public_key"].(string)
+	if name, _ := node["name"].(string); nodeListHidden(f.cfg, pk, name) {
+		return false
+	}
+	if f.areaRequested {
+		if f.areaNodes == nil {
+			return false // area given but couldn't be resolved — matches nothing
+		}
+		if !f.areaNodes[pk] {
+			return false
+		}
+	}
+	if f.dagiRequested {
+		if !f.dagiNodes[pk] { // nil (an unknown code) matches nothing, like an unknown area
+			return false
+		}
+	}
+	if f.hasScope != nil || len(f.hashRegions) > 0 {
+		info := f.relayInfoFor(pk)
+		if f.hasScope != nil && (len(info.TransportedScopes) > 0) != *f.hasScope {
+			return false
+		}
+		if len(f.hashRegions) > 0 {
+			matched := false
+			for _, rs := range info.TransportedScopes {
+				if f.hashRegions[strings.ToLower(strings.TrimPrefix(rs, "#"))] {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // active reports whether any post-filter could actually drop a row — used
@@ -2080,6 +2078,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	var nodes []map[string]interface{}
 	var counts map[string]int
 	var total int
+	nextOffset := requestedOffset // #1057: DB row the next page starts at
 
 	if !filters.active() {
 		// Fast path: nothing can drop a row post-LIMIT, so a single DB
@@ -2090,6 +2089,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
+		nextOffset = requestedOffset + len(nodes)
 	} else {
 		// Compensation loop (fixes #1861-class truncation): geo_filter,
 		// blacklist, hidden-name-prefix, and area all filter the page
@@ -2104,6 +2104,12 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		// Keep pulling more DB pages and re-filtering until we've
 		// collected `requestedLimit` rows or the DB itself runs out
 		// (a raw page shorter than requested = genuine end of data).
+		//
+		// #1057: ?offset= and nextOffset count DB rows. The loop stops at
+		// the row that fills the page, and nextOffset is the row after it,
+		// so the next request resumes exactly there: no row is returned
+		// twice and none is skipped. (Advancing by rows *returned* made
+		// every later page start inside rows already scanned.)
 		const maxIterations = 50 // bounds worst case to 50*requestedLimit DB rows scanned
 		curOffset := requestedOffset
 		exhaustedIterations := true
@@ -2116,10 +2122,17 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			if counts == nil {
 				counts = pageCounts
 			}
-			dbPageLen := len(page)
-			nodes = append(nodes, filters.apply(page)...)
+			for i, node := range page {
+				nextOffset = curOffset + i + 1
+				if filters.keep(node) {
+					nodes = append(nodes, node)
+					if len(nodes) == requestedLimit {
+						break
+					}
+				}
+			}
 			curOffset += requestedLimit
-			if dbPageLen < requestedLimit || len(nodes) >= requestedLimit {
+			if len(page) < requestedLimit || len(nodes) >= requestedLimit {
 				exhaustedIterations = false
 				break
 			}
@@ -2132,9 +2145,6 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			// instead of silently under-filling the page.
 			log.Printf("WARN handleNodes: pagination compensation loop hit maxIterations=%d (offset=%d, limit=%d) — returning %d rows, possibly short",
 				maxIterations, requestedOffset, requestedLimit, len(nodes))
-		}
-		if len(nodes) > requestedLimit {
-			nodes = nodes[:requestedLimit]
 		}
 		// total reflects only this returned page-slice under any active
 		// post-filter, not a true all-pages count — matches the
@@ -2234,7 +2244,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, Dagi: dagiInfo})
+	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, NextOffset: nextOffset, Dagi: dagiInfo})
 }
 
 func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {

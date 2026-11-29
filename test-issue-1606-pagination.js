@@ -38,6 +38,11 @@ function loadInCtx(ctx, file) {
   for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
 }
 
+// The real app.js nextNodesOffset (#1057), which nodes.js calls between
+// pages; app.js is loaded before nodes.js in the SPA.
+const NEXT_NODES_OFFSET_SRC = fs.readFileSync(path.join(__dirname, 'public/app.js'), 'utf8')
+  .match(/\nfunction nextNodesOffset\([\s\S]*?\n}\n/)[0];
+
 function makeSandbox() {
   const ctx = {
     window: { addEventListener: () => {}, dispatchEvent: () => {} },
@@ -67,10 +72,11 @@ function makeSandbox() {
     CustomEvent: class CustomEvent {},
   };
   vm.createContext(ctx);
+  vm.runInContext(NEXT_NODES_OFFSET_SRC, ctx);
   return ctx;
 }
 
-function makeNodesEnv(totalNodes, serverCap) {
+function makeNodesEnv(totalNodes, serverCap, keep) {
   const ctx = makeSandbox();
   const domElements = {};
   function getEl(id) {
@@ -100,6 +106,7 @@ function makeNodesEnv(totalNodes, serverCap) {
     });
   }
   const apiCalls = [];
+  let rowsReturned = 0;
   ctx.api = function (url) {
     apiCalls.push(url);
     const q = url.indexOf('?') >= 0 ? url.slice(url.indexOf('?') + 1) : '';
@@ -107,6 +114,15 @@ function makeNodesEnv(totalNodes, serverCap) {
     const offset = parseInt(params.get('offset') || '0', 10);
     const reqLimit = parseInt(params.get('limit') || '500', 10);
     const limit = Math.min(reqLimit, serverCap);
+    if (keep && url.indexOf('/nodes?') === 0) {
+      // #1057: like handleNodes under a post-filter, scan DB rows from
+      // offset until the page is full and answer with the DB-row cursor.
+      const nodes = [];
+      let i = offset;
+      while (i < fixture.length && nodes.length < limit) { if (keep(i)) nodes.push(fixture[i]); i++; }
+      rowsReturned += nodes.length;
+      return Promise.resolve({ nodes, total: nodes.length, counts: {}, nextOffset: i });
+    }
     const page = fixture.slice(offset, offset + limit);
     return Promise.resolve({
       nodes: page,
@@ -146,7 +162,7 @@ function makeNodesEnv(totalNodes, serverCap) {
   const repoRoot = path.resolve(__dirname);
   loadInCtx(ctx, path.join(repoRoot, 'public/nodes.js'));
 
-  return { ctx, pageMod: () => pageMod, apiCalls, fixtureTotal: fixture.length };
+  return { ctx, pageMod: () => pageMod, apiCalls, fixtureTotal: fixture.length, rowsReturned: () => rowsReturned };
 }
 
 console.log('=== issue #1606: nodes.js pagination ===');
@@ -172,6 +188,23 @@ test('loadNodes paginates and loads all 1200 nodes when server caps at 500', asy
   assert.strictEqual(all.length, env.fixtureTotal,
     'expected _allNodes.length === total (' + env.fixtureTotal + '), got ' + all.length +
     ' — frontend silently truncated to server cap (issue #1606)');
+});
+
+// --- #1057: a filtered load follows nextOffset, each member once ---
+test('#1057: filtered loadNodes follows nextOffset — 1,892 of 10,200 rows in 4 requests, no repeats', async () => {
+  const keep = i => (i * 1892) % 10200 < 1892;
+  const env = makeNodesEnv(10200, 500, keep);
+  env.pageMod().init(env.ctx.document.getElementById('page'));
+  for (let i = 0; i < 200; i++) {
+    await new Promise(r => setImmediate(r));
+    if (Array.isArray(env.ctx.window._nodesGetAllNodes())) break;
+  }
+  const all = env.ctx.window._nodesGetAllNodes();
+  assert.ok(Array.isArray(all), 'loadNodes did not finish');
+  assert.strictEqual(all.length, 1892, 'members loaded');
+  assert.strictEqual(env.rowsReturned(), 1892, 'rows downloaded (repeats mean the cursor was ignored)');
+  const pages = env.apiCalls.filter(u => u.indexOf('/nodes?') === 0);
+  assert.strictEqual(pages.length, 4, 'requests: ' + pages.join(' '));
 });
 
 // --- B1: partial-load deadlock (api throws on page 2) ---

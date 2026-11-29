@@ -229,6 +229,114 @@ test('handles a bare-array /api/nodes response shape', async () => {
   assert.strictEqual(out.nodes.length, 2, 'bare-array body must be accepted');
 });
 
+// ===== #1057: a filtered response's nextOffset is a DB-row cursor =====
+// A mock of the real filtered /api/nodes: `fixture` is the DB in order,
+// `keep` the post-filter. Like handleNodes, it scans DB rows from ?offset
+// until it has `limit` members (or the DB ends) and answers with nextOffset
+// = the DB row after the last one it looked at. `withCursor:false` models
+// a pre-#1057 server (no nextOffset).
+function makeFilteredFetch(dbRows, keep, { withCursor = true } = {}) {
+  const fixture = [];
+  for (let i = 0; i < dbRows; i++) fixture.push({ public_key: 'pk' + i, name: 'N' + i });
+  const calls = [];
+  let bytes = 0;
+  return {
+    calls,
+    get bytes() { return bytes; },
+    fetch: (url) => {
+      calls.push(url);
+      const p = new URLSearchParams(url.split('?')[1] || '');
+      const limit = parseInt(p.get('limit'), 10);
+      let i = parseInt(p.get('offset') || '0', 10);
+      const nodes = [];
+      while (i < fixture.length && nodes.length < limit) {
+        if (keep(i)) nodes.push(fixture[i]);
+        i++;
+      }
+      const body = withCursor ? { nodes, total: nodes.length, counts: {}, nextOffset: i } : { nodes, total: nodes.length, counts: {} };
+      bytes += JSON.stringify(body).length;
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+    },
+  };
+}
+
+// 1,892 members spread over 10,200 DB rows (the #1055 M0 Midtjylland case).
+const MEMBERS_1057 = 1892, ROWS_1057 = 10200;
+const keep1057 = i => (i * MEMBERS_1057) % ROWS_1057 < MEMBERS_1057;
+
+test('#1057 filtered set > one page: each member once, in ceil(n/pageSize) requests', async () => {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  let want = 0;
+  for (let i = 0; i < ROWS_1057; i++) if (keep1057(i)) want++;
+  const m = makeFilteredFetch(ROWS_1057, keep1057);
+  const rows = [];
+  ctx.fetch = (u) => m.fetch(u).then(r => ({ ok: r.ok, json: () => r.json().then(b => { rows.push.apply(rows, b.nodes); return b; }) }));
+  const out = await ctx.fetchAllNodes('&area=MID');
+  assert.strictEqual(out.nodes.length, want, 'every member, got ' + out.nodes.length + ' of ' + want);
+  assert.strictEqual(rows.length, want, 'no member downloaded twice: ' + rows.length + ' rows for ' + want + ' members');
+  assert.strictEqual(m.calls.length, Math.ceil(want / 500), 'requests: ' + m.calls.length);
+  assert.strictEqual(out.truncated, false);
+  // Second request starts where the server said, not at 500.
+  assert.ok(!/offset=500\b/.test(m.calls[1]), 'second request followed nextOffset: ' + m.calls[1]);
+});
+
+test('#1057 a server without nextOffset still pages by pageSize (old contract)', async () => {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  const m = makeFilteredFetch(1200, () => true, { withCursor: false });
+  ctx.fetch = m.fetch;
+  const out = await ctx.fetchAllNodes('');
+  assert.strictEqual(out.nodes.length, 1200);
+  assert.deepStrictEqual(m.calls.map(u => new URLSearchParams(u.split('?')[1]).get('offset')), ['0', '500', '1000']);
+});
+
+test('#1057 a nextOffset that does not advance falls back to offset+pageSize (no loop)', async () => {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  const calls = [];
+  ctx.fetch = (u) => {
+    calls.push(u);
+    const off = parseInt(new URLSearchParams(u.split('?')[1]).get('offset'), 10);
+    const nodes = off < 1000 ? Array.from({ length: 500 }, (_, i) => ({ public_key: 'k' + (off + i) })) : [];
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ nodes, nextOffset: 0 }) });
+  };
+  const out = await ctx.fetchAllNodes('');
+  assert.strictEqual(out.nodes.length, 1000);
+  assert.strictEqual(calls.length, 3);
+});
+
+test('#1057 safetyCap bounds members, not DB rows: a sparse filter still fills it', async () => {
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  // Members are every 10th row, so the cursor passes 1000 DB rows after
+  // one page; the cap of 1000 must still allow the second page.
+  const m = makeFilteredFetch(30000, i => i % 10 === 0);
+  ctx.fetch = m.fetch;
+  const out = await ctx.fetchAllNodes('&area=X', { safetyCap: 1000 });
+  assert.strictEqual(out.nodes.length, 1000);
+  assert.strictEqual(m.calls.length, 2);
+});
+
+test('#1057 perf: 1,892 members / 10,200 rows — requests and bytes vs the old client loop', async () => {
+  // Old loop, reproduced against the same mock: offset += pageSize.
+  const old = makeFilteredFetch(ROWS_1057, keep1057, { withCursor: false });
+  let oldRows = 0;
+  for (let off = 0; off < 10000; off += 500) {
+    const b = await old.fetch(`/api/nodes?limit=500&offset=${off}`).then(r => r.json());
+    oldRows += b.nodes.length;
+    if (b.nodes.length < 500) break;
+  }
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/app.js');
+  const m = makeFilteredFetch(ROWS_1057, keep1057);
+  ctx.fetch = m.fetch;
+  const t0 = Date.now();
+  const out = await ctx.fetchAllNodes('&area=MID');
+  console.log(`     old: ${old.calls.length} requests, ${oldRows} rows, ${old.bytes} B; new: ${m.calls.length} requests, ${out.nodes.length} rows, ${m.bytes} B, ${Date.now() - t0} ms`);
+  assert.ok(m.calls.length < old.calls.length && m.bytes < old.bytes);
+});
+
 // ===== area-map.html inline fetchAllNodesPaged (separate impl, can't import app.js) =====
 // area-map.html is embeddable cross-origin, so it carries its own copy of the
 // loop. Extract that function from the HTML and exercise the SAME behaviors plus
@@ -270,6 +378,15 @@ test('area-map inline helper throws on a non-OK page (no silent partial)', async
   let threw = false;
   try { await fetchAllNodesPaged(''); } catch (_) { threw = true; }
   assert.ok(threw, 'a non-OK page must reject, not return a truncated complete-looking list');
+});
+
+test('#1057 area-map inline helper follows nextOffset: each member once', async () => {
+  const m = makeFilteredFetch(ROWS_1057, keep1057);
+  const rows = [];
+  const fetchAllNodesPaged = loadAreaMapHelper(u => m.fetch(u).then(r => ({ ok: true, json: () => r.json().then(b => { rows.push.apply(rows, b.nodes); return b; }) })));
+  const list = await fetchAllNodesPaged('&area=MID');
+  assert.strictEqual(rows.length, list.length, rows.length + ' rows downloaded for ' + list.length + ' members');
+  assert.strictEqual(m.calls.length, Math.ceil(list.length / 500));
 });
 
 (async () => {
