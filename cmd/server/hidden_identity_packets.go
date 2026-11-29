@@ -27,10 +27,11 @@ import (
 // counts as current, so the first 🚫 advert hides the identity before the
 // ingestor's nodes row says so.
 //
-// The rule is applied from a snapshot: hiddenPK, the hidden sender keys, and
-// hiddenTx, the store IDs of their ADVERT and ANON_REQ transmissions, so a
-// served packet costs one int-map lookup. The snapshot is built outside s.mu
-// (the store part copies two index slices under the read lock) and swapped
+// The rule is applied from a snapshot: hiddenPK, the hidden sender keys,
+// and hiddenTx, the store IDs of their ADVERT and ANON_REQ transmissions as
+// a bitset, so a served packet costs one bit test. The snapshot is built
+// outside s.mu (the store part copies two index slices under the read
+// lock) and swapped
 // atomically: on load, on a BlacklistGeneration/HiddenNamePrefixesGeneration
 // change, on a poll whose advert disagrees with hiddenPK (at most once per
 // poll), and after hiddenIdentityTTL, which picks up DB-side changes such as
@@ -201,7 +202,8 @@ func (s *PacketStore) rebuildHiddenLocked() {
 }
 
 // publishHiddenLocked swaps snap in, giving it a new epoch when its sets
-// differ from the previous snapshot's (changed may say so up front).
+// differ from the previous snapshot's. compare is false when the caller
+// knows they do not (a refresh that only advanced maxTxID).
 func (s *PacketStore) publishHiddenLocked(snap *hiddenIdentitySnapshot, compare bool) {
 	prev := s.hiddenSnap.Load()
 	snap.epoch = s.hiddenEpoch
