@@ -1505,9 +1505,12 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 				lim, queryInt(r, "offset", 0),
 				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
 		} else {
-			result, err = s.db.QueryMultiNodePackets(cleaned,
-				lim, queryInt(r, "offset", 0),
-				order, r.URL.Query().Get("since"), r.URL.Query().Get("until"))
+			var hidden *hiddenPredicate
+			if hidden, err = s.hiddenRows(); err == nil {
+				result, err = s.db.QueryMultiNodePacketsHidden(cleaned,
+					lim, queryInt(r, "offset", 0),
+					order, r.URL.Query().Get("since"), r.URL.Query().Get("until"), hidden.sqlKeys())
+			}
 		}
 		if err != nil {
 			writeError(w, 500, err.Error())
@@ -1552,6 +1555,15 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 		if entry, ok := s.cfg.Areas[q.Area]; ok {
 			q.AreaNodes = areaMemberSet(s.db, entry)
 		}
+	}
+	if s.store == nil {
+		// #1023: the store leaves hidden identities out itself.
+		hidden, err := s.hiddenRows()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		q.HiddenSenders = hidden.sqlKeys()
 	}
 	// #740 M2: the DAGI params ride on the area key, filtered from the
 	// membership snapshot read here. Unknown codes are dropped, as an
@@ -1720,6 +1732,12 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 	fromDB := false
 
 	isHash := hashPattern.MatchString(strings.ToLower(param))
+	// #1023: a hidden identity's packet the store holds is not looked up in
+	// the DB either: it is unknown.
+	if s.store != nil && s.store.hidesPacketParam(param, isHash) {
+		writeError(w, 404, "Not found")
+		return
+	}
 	if s.store != nil {
 		if isHash {
 			packet = s.store.GetPacketByHash(param)
@@ -1751,6 +1769,16 @@ func (s *Server) handlePacketDetail(w http.ResponseWriter, r *http.Request) {
 					fromDB = true
 				}
 			}
+		}
+	}
+	if packet != nil && fromDB {
+		hidden, err := s.hiddenRows()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		if hidden.hidesRow(packet["payload_type"], packet["decoded_json"], false) {
+			packet = nil
 		}
 	}
 	if packet == nil {
@@ -4109,6 +4137,7 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 	// s.store.byTxID[...] and enrichObs() — races with those writers.
 	s.store.mu.RLock()
 	obsSnapshot := resolveObserverObs(s.store.byObserver[id], s.store.byTxID)
+	hidden := s.store.hiddenPredicateLocked()
 	s.store.mu.RUnlock()
 	filtered := make([]observerObs, 0, len(obsSnapshot))
 	for _, obs := range obsSnapshot {
@@ -4121,18 +4150,37 @@ func (s *Server) handleObserverAnalytics(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	sort.Slice(filtered, func(i, j int) bool { return filtered[i].Timestamp > filtered[j].Timestamp })
+	// #1023: the counts keep hidden identities' packets; the packet list
+	// does not serve them.
+	recent := filtered
+	if hidden != nil {
+		recent = make([]observerObs, 0, len(filtered))
+		for _, obs := range filtered {
+			if !hidden.hidesTx(obs.tx) {
+				recent = append(recent, obs)
+			}
+		}
+	}
 
 	writeJSON(w, ObserverAnalyticsResponse{
 		Timeline:        buildTimeline(filtered, days),
 		PacketTypes:     buildPacketTypes(filtered),
 		NodesTimeline:   buildNodesTimeline(filtered, days),
 		SnrDistribution: buildSnrDistribution(filtered),
-		RecentPackets:   buildRecentPackets(s.store, filtered, 20),
+		RecentPackets:   buildRecentPackets(s.store, recent, 20),
 	})
 }
 
 func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
+	// #1023: a hidden identity's packet has no traces, as an unknown one.
+	if hidden, err := s.packetHashHidden(hash); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	} else if hidden {
+		writeJSON(w, TraceResponse{})
+		return
+	}
 	traces, err := s.db.GetTraces(hash)
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -4145,6 +4193,14 @@ func (s *Server) handlePacketPath(w http.ResponseWriter, r *http.Request) {
 	hash := mux.Vars(r)["hash"]
 	if s.db == nil {
 		writeJSON(w, PacketPathResponse{Hash: hash, Branches: []PacketPathBranch{}})
+		return
+	}
+	// #1023: a hidden identity's packet is unknown.
+	if hidden, err := s.packetHashHidden(hash); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	} else if hidden {
+		writeError(w, 404, "Not found")
 		return
 	}
 	resp, err := s.db.getPacketPath(hash, EstimateMaxEdgeKm, s.estimatedPositionsEnabled())
@@ -4309,9 +4365,10 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		// Use in-memory store (matches Node.js pktStore.packets approach)
 		s.store.mu.RLock()
+		hidden := s.store.hiddenPredicateLocked() // #1023
 		byType := map[string][]*StoreTx{}
 		for _, tx := range s.store.packets {
-			if tx.RawHex == "" {
+			if tx.RawHex == "" || (hidden != nil && hidden.hidesTx(tx)) {
 				continue
 			}
 			typeName := "UNKNOWN"

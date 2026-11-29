@@ -1460,6 +1460,23 @@ Shared error shape; the message names the bound that was exceeded:
 The other two messages are `nodes accepts at most 100 comma-separated entries`
 and `nodes must be at most 4096 characters`.
 
+### Hidden identities (#1023)
+
+The ADVERT and ANON_REQ packets of a hidden identity (its key in
+`nodeBlacklist` or `observerBlacklist`, or its current node, inactive-node or
+observer name starting with a `hiddenNamePrefixes` entry) are not served —
+they carry its full public key, and an advert also its name and position.
+They are left out of this list (also grouped, with `node=`/`nodes=` and in
+the SQL history fallback) and of `total`, and `GET /api/packets/:id`,
+`/api/packets/:hash/path` answer `404` and `/api/traces/:hash` an empty
+list, as for an unknown packet; batch observations, node health
+`recentPackets`, observer analytics `recentPackets`, the audio lab and the
+WebSocket leave them out too. The newest advert's own name counts as the
+current name, so a first 🚫 advert is hidden before the nodes row is
+updated. Hiding follows the current state: renamed back, all of the node's
+adverts are served again, within about 30 s. Counts (`/api/stats`, per-type
+analytics) still include them.
+
 ---
 
 ## GET /api/packets/timestamps

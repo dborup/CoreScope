@@ -411,6 +411,7 @@ func main() {
 	// Start SQLite poller for WebSocket broadcast
 	poller := NewPoller(database, hub, time.Duration(pollMs)*time.Millisecond)
 	poller.store = store
+	poller.cfg = cfg
 	go poller.Start()
 
 	// Start periodic eviction
