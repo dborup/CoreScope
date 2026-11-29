@@ -1721,8 +1721,11 @@ type PrivacyClientConfig struct {
 // /api/config/client surfaces to the frontend. Issue #1508. The field is
 // always present (DisabledTabs defaults to an empty slice) so the frontend
 // can blindly call `.disabledTabs.includes(...)` without an undefined guard.
+// OneByteHopsDefault (#912 M2) is the configured mode (show, mark or hide),
+// left out when the operator set none: the browser then keeps its built-in.
 type CustomizerClientConfig struct {
-	DisabledTabs []string `json:"disabledTabs"`
+	DisabledTabs       []string `json:"disabledTabs"`
+	OneByteHopsDefault string   `json:"oneByteHopsDefault,omitempty"`
 }
 
 // ─── IATA Coords ───────────────────────────────────────────────────────────────

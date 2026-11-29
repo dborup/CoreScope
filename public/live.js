@@ -1650,6 +1650,15 @@
     syncScopeControls();
     wireHeardFilter();
     wireFollowNext();
+    wireTvMode();
+  }
+
+  // #998 — the TV mode button in the controls opens the kiosk link dialog.
+  function wireTvMode() {
+    const btn = document.getElementById('liveTvModeBtn');
+    if (!btn || btn.dataset.liveWired === '1') return;
+    btn.dataset.liveWired = '1';
+    btn.addEventListener('click', () => openTvMode(btn));
   }
 
   // #880 — "Follow next packet": arm / cancel. Armed, renderPacketTree
@@ -1975,6 +1984,9 @@
                 <button id="liveNodeFilterClear" class="vcr-btn" title="Clear node filter" style="display:none">×</button>
               </div>
               <div id="liveNodeFilterCount" class="live-filter-count hidden"></div>
+              <!-- #998: in the node-filter row, whose 48px hit area already
+                   sets its height, so the 44px button adds no row (#670). -->
+              <button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode</button>
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
@@ -3006,6 +3018,8 @@
           return;
         }
         if (e.altKey || e.ctrlKey || e.metaKey) return;
+        // #998: the TV mode dialog is modal, so its keys stay out of Live.
+        if (tvDialog) return;
         var isF = (e.key === 'f' || e.key === 'F' || e.key.toLowerCase() === 'f');
         if (!isF) return;
         var t = e.target;
@@ -3788,7 +3802,7 @@
   function getFavoritePubkeys() {
     let favs = [];
     try { favs = favs.concat(JSON.parse(localStorage.getItem('meshcore-favorites') || '[]')); } catch {}
-    try { favs = favs.concat(JSON.parse(localStorage.getItem('meshcore-my-nodes') || '[]').map(n => n.pubkey)); } catch {}
+    try { favs = favs.concat(MyNodes.keys()); } catch {}
     return favs.filter(Boolean);
   }
 
@@ -4453,6 +4467,38 @@
     });
   }
 
+  // #998 — the TV mode dialog (live-tv-mode.js): it builds the kiosk link
+  // from the Area filter's cached areas and the operator preset, and starts
+  // or copies it. No request of its own; destroy() closes it.
+  let tvDialog = null;
+  async function openTvMode(btn) {
+    const generation = liveGeneration;
+    if (tvDialog || !window.LiveTvMode || !window.LiveKiosk) return;
+    let areas = [];
+    try { areas = await AreaFilter.list(); } catch (_) { /* none configured */ }
+    try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
+    if (tvDialog || generation !== liveGeneration || !document.querySelector('.live-page')) return;
+    tvDialog = window.LiveTvMode.open({
+      doc: document,
+      root: document.body,
+      K: window.LiveKiosk,
+      areas: areas,
+      preset: window.MC_KIOSK_CFG,
+      momentsAvailable: !!window.MC_MOMENTS_CFG,
+      location: location,
+      qrcode: typeof window.qrcode === 'function' ? window.qrcode : null,
+      copy: window.copyToClipboard,
+      navigate: (hash) => { location.hash = hash; },
+      returnFocus: btn,
+      onClose: () => { tvDialog = null; },
+    });
+  }
+
+  function closeTvMode() {
+    if (tvDialog) tvDialog.close();
+    tvDialog = null;
+  }
+
   function setKioskAutoReload(on) {
     if (window.VersionNotice) window.VersionNotice.setAutoReload(on);
   }
@@ -4864,14 +4910,12 @@
   // #912 M1 — the 1-byte hop setting of hop-filter.js (#674), read per
   // packet so a change (MC_set1ByteHopsMode fires mc-hide-1byte-hops-changed)
   // reaches the next packet at once; animations in flight just finish.
-  // A visitor who never chose (or no hop-filter.js) gets Show on Live: owner
-  // decision on #912 (2026-11-27) until M2's operator default replaces this
-  // fallback. Other pages keep hop-filter.js's own default.
-  const LIVE_1BYTE_HOPS_FALLBACK = 'show';
+  // The visitor's choice, else the operator default (#912 M2), else Show:
+  // with no default from /api/config/client (or no hop-filter.js) Live draws
+  // as before #912, owner decision on #912 (2026-11-27).
   function oneByteHopsMode() {
-    const stored = typeof window.MC_getStored1ByteHopsMode === 'function'
-      ? window.MC_getStored1ByteHopsMode() : null;
-    return stored || LIVE_1BYTE_HOPS_FALLBACK;
+    return typeof window.MC_get1ByteHopsMode === 'function'
+      ? window.MC_get1ByteHopsMode('show') : 'show';
   }
 
   // #912 M1 — applies the mode to a path before it is resolved. Hide leaves
@@ -6398,6 +6442,7 @@
 
   function destroy() {
     liveGeneration++;
+    closeTvMode();
     // #1514 S3 — drain onComplete callbacks BEFORE clearing the array. Audio
     // `onHop` hooks rely on these firing exactly once per queued animation;
     // previously destroy() dropped them silently when navigating away with

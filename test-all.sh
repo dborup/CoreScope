@@ -131,6 +131,7 @@ run test-883-kiosk-moments.js
 run test-883-m3-kiosk.js
 run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
+run test-998-live-tv-mode.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -143,6 +144,7 @@ run test-issue-2052-touch-target-css.js
 run test-channel-proposals.js
 run test-admin-key.js
 run test-antenna-claims.js
+run test-1018-account.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -412,6 +414,7 @@ run test-drag-manager.js
 run test-fluid-scaffolding.js
 run test-hop-resolver-affinity.js
 run test-issue-912-max-hop-dist.js
+run test-issue-912-m2-1byte-operator-default.js
 run test-issue-598-hop-path-inference.js
 run test-issue-598-hop-path-detail.js
 run test-issue-1470-card-bg-contrast.js

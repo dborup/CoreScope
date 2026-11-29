@@ -182,7 +182,7 @@ User themes take priority over admin themes. Users can reset their personal them
 
 ### Operator display defaults (`config.json`)
 
-Two Display settings take a default for every browser from `config.json`, served on `/api/config/client`:
+Three Display settings take a default for every browser from `config.json`, served on `/api/config/client`:
 
 - **Timestamps:** the `timestamps` block.
 
@@ -198,6 +198,15 @@ Two Display settings take a default for every browser from `config.json`, served
 
   `defaultMode` is `ago` or `absolute`, `timezone` is `local` or `utc`, and `formatPreset` is `iso`, `iso-seconds` or `locale`. An invalid value logs a warning and takes the built-in (`ago`, `local`, `iso`). `allowCustomFormat: true` offers the **Custom Format** field in the Display tab; `customFormat` is then its default, with the tokens `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss`, `SSS` and `Z`.
 - **Live Moments:** `moments.display`, while `moments.enabled` is on. See [moments.md](moments.md#display-defaults-for-your-viewers).
+- **Short (1-byte) path-hash hops** (Path Display, #912): `customizer.oneByteHopsDefault`.
+
+  ```json
+  "customizer": {
+    "oneByteHopsDefault": "hide"
+  }
+  ```
+
+  `show` draws 1-byte hops without markings. `mark` flags them: the map route view marks only the uncertain inferred 1-byte hops, while the Live map dashes every segment that touches any 1-byte hop. `hide` leaves 1-byte hops out of the route view, the Live map and feed, and the node path panel. Nothing stored changes. A configured value applies on every page, Live included. Without the key nothing changes from before: the Live map shows every hop unmarked and the other pages use `mark`, and the server sends no `oneByteHopsDefault` on `/api/config/client`. Any other value logs one warning and takes `mark`. The customizer labels the operator's mode "(server default)"; without one it labels Mark "(default)", as before. A viewer's pick is always stored in their browser, so it keeps winning when the operator later changes the default. While a pick is stored, **↺ Use server default** (**↺ Use default** when no default is configured) under the setting removes it (Reset All removes it too), and the open page follows the default at once; a viewer who never picked follows the current default. Before #912, choosing Mark stored nothing, so a viewer who explicitly picked Mark then cannot be told apart from one who never picked: they now follow your default.
 
 A viewer's own value in the customizer wins over the operator's, and the operator's wins over the built-in. For Moments on/off, a `?moments=` link and the viewer's Live checkbox win over both. Keys are case-sensitive: a different spelling (`AllowCustomFormat`) is ignored with a warning in the server log.
 
@@ -243,6 +252,7 @@ A TV or wall screen runs Live in kiosk mode from a link such as `#/live?kiosk=1&
 - **The preset never turns kiosk on.** Only a link with `kiosk=1` does; normal Live is unchanged.
 - **Keys are case-sensitive** (as everywhere in `config.json`): `EverySeconds` is ignored with a warning in the log.
 - **A value outside its bounds**, or `null`, logs one warning at startup and takes its default. A tour longer than 12 keeps the first 12. `"kiosk": null` is no preset, with a warning.
+- **Building a link:** Live → settings (the gear) → **TV mode** opens a dialog that builds the kiosk link: a tour of the configured `areas` in the order you tick them, the seconds per area, the theme and Moments on or off, filled in from this preset. It starts the link in that tab, copies it for the screen's browser, or shows it as a QR code. The link spells out every choice (an empty `tour=` too), so a screen keeps what was picked when the preset changes later.
 - **`scale` and `safeInsetVmin` per screen:** a viewer can set both in Customize → Display → **Live kiosk** in the screen's own browser (see Display above). That browser's value wins over this preset; there is no link parameter for them.
 
 ## Full Example
