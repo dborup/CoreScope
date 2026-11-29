@@ -116,14 +116,46 @@
   // joiners), ':' (so no links) and markup. Empty means "not given".
   var CONTACT_CHAR_RE = /^[\p{L}\p{M}\p{Nd}._\-@#+/ ]$/u;
   var CONTACT_RULE = 'Use up to 32 letters, digits, single spaces and . _ - @ # + / (no spaces at the ends).';
-  function checkContact(raw) {
+  // checkText is the shared allow-list check of the free-text fields
+  // (antennaclaim validText): 1–32 characters, at most 64 bytes, each one
+  // matching charRe, single spaces only and none at the ends.
+  function checkText(raw, charRe, rule, tooLong) {
     var s = String(raw == null ? '' : raw);
     if (s === '') return { value: '' };
     var chars = Array.from(s);
-    if (chars.length > CONTACT_MAX_RUNES || utf8Length(s) > CONTACT_MAX_BYTES) return { error: 'The contact is too long. ' + CONTACT_RULE };
-    if (s[0] === ' ' || s[s.length - 1] === ' ' || s.indexOf('  ') >= 0) return { error: CONTACT_RULE };
-    for (var i = 0; i < chars.length; i++) if (!CONTACT_CHAR_RE.test(chars[i])) return { error: CONTACT_RULE };
+    if (chars.length > CONTACT_MAX_RUNES || utf8Length(s) > CONTACT_MAX_BYTES) return { error: tooLong + ' ' + rule };
+    if (s[0] === ' ' || s[s.length - 1] === ' ' || s.indexOf('  ') >= 0) return { error: rule };
+    for (var i = 0; i < chars.length; i++) if (!charRe.test(chars[i])) return { error: rule };
     return { value: s };
+  }
+  function checkContact(raw) {
+    return checkText(raw, CONTACT_CHAR_RE, CONTACT_RULE, 'The contact is too long.');
+  }
+
+  // ── Hardware (#1017) ───────────────────────────────────────────────────
+  // A catalogue key (hardware.MaxKeyBytes, the claims table's shape CHECK)
+  // and the free-text model under `other`, which mirrors
+  // antennaclaim.ValidHardwareModel: the same bounds as a contact, with
+  // . _ - + / ( ) as its punctuation.
+  var HW_KEY_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+  var HW_KEY_MAX = 40;
+  var HW_OTHER = 'other';
+  var MODEL_CHAR_RE = /^[\p{L}\p{M}\p{Nd}._\-+/() ]$/u;
+  var MODEL_RULE = 'Use up to 32 letters, digits, single spaces and . _ - + / ( ) (no spaces at the ends).';
+  function checkHardwareModel(raw) {
+    return checkText(raw, MODEL_CHAR_RE, MODEL_RULE, 'The model name is too long.');
+  }
+  function validHardwareKey(k) {
+    return typeof k === 'string' && k.length <= HW_KEY_MAX && HW_KEY_RE.test(k);
+  }
+  // hw is hardware.js (MCHardware) when the page has it.
+  function hw() { return root.MCHardware || null; }
+  // hardwareText is the label of a catalogue key, '' when the catalogue is
+  // not there or does not know the key.
+  function hardwareText(entries, key, model) {
+    var H = hw();
+    var e = H && H.find(entries, key);
+    return e ? H.label(e, model) : '';
   }
 
   // buildClaimBody turns the owner's choices into the POST body. Each part
@@ -152,6 +184,16 @@
       var p = powerList(d.power);
       if (p) det.power = p;
       if (labelOf(INSTALLATIONS, d.installation)) det.installation = d.installation;
+      if (d.hardware) {
+        if (!validHardwareKey(d.hardware)) return { error: 'Choose the hardware from the list.', field: 'hardware' };
+        det.hardware = d.hardware;
+        // The model belongs to `other` only: a hidden field is not sent.
+        if (d.hardware === HW_OTHER) {
+          var hm = checkHardwareModel(d.hardwareModel);
+          if (hm.error) return { error: 'Model name: ' + hm.error, field: 'hardwareModel' };
+          if (hm.value) det.hardwareModel = hm.value;
+        }
+      }
       var cp = checkContact(d.contactPublic);
       if (cp.error) return { error: 'Public contact: ' + cp.error, field: 'contactPublic' };
       if (cp.value) det.contactPublic = cp.value;
@@ -208,14 +250,25 @@
     return out;
   }
 
+  // stationHardwareKey is the hardware key a /station answer shows, or '':
+  // the catalogue is asked for only then (#1017, +0 requests without).
+  function stationHardwareKey(r) {
+    var d = r && !r.stale && r.details;
+    return d && typeof d === 'object' && typeof d.hardware === 'string' ? d.hardware : '';
+  }
+
   // stationView is the public Station block for GET /station: null when
   // there is nothing to show (no details, stale, cleared, feature off).
-  function stationView(r) {
+  // entries is the hardware catalogue (#1017): the Hardware row comes first,
+  // and there is none without the catalogue or for a key it does not know.
+  function stationView(r, entries) {
     var d = r && r.details;
     // The server answers details:null when stale; the guard holds even if a
     // stale answer ever carries them (review PR#908 F4).
     if (!d || typeof d !== 'object' || r.stale) return null;
     var rows = detailValues(d);
+    var hwText = hardwareText(entries, stationHardwareKey(r), d.hardwareModel);
+    if (hwText) rows.unshift(['Hardware', hwText]);
     var contact = typeof d.contactPublic === 'string' && d.contactPublic ? d.contactPublic : '';
     if (contact) rows.push(['Owner contact', contact]);
     if (!rows.length) return null;
@@ -228,12 +281,15 @@
     var d = (r && r.details) || {};
     var power = {};
     (Array.isArray(d.power) ? d.power : []).forEach(function (v) { if (labelOf(POWER, v)) power[v] = true; });
+    var hwKey = typeof d.hardware === 'string' ? d.hardware : '';
     return {
       antennaType: labelOf(ANTENNA_TYPES, d.antennaType) ? d.antennaType : '',
       gainRaw: typeof d.gainDbi === 'number' && isFinite(d.gainDbi) ? d.gainDbi.toFixed(1) : '',
       power: power,
       installation: labelOf(INSTALLATIONS, d.installation) ? d.installation : '',
-      contactPublic: typeof d.contactPublic === 'string' ? d.contactPublic : ''
+      contactPublic: typeof d.contactPublic === 'string' ? d.contactPublic : '',
+      hardware: hwKey,
+      hardwareModel: hwKey === HW_OTHER && typeof d.hardwareModel === 'string' ? d.hardwareModel : ''
     };
   }
 
@@ -247,7 +303,9 @@
   // and detailsOp only: a claim without a height part never reads as a
   // height removal. The admin contact is listed only for proven and
   // approved claims (an unproven one is anyone's text, Q5).
-  function adminParts(c) {
+  // entries is the hardware catalogue, or nothing: the key is then shown as
+  // given (#1017).
+  function adminParts(c, entries) {
     c = c || {};
     var lines = [];
     var approved = c.status === 'approved';
@@ -261,7 +319,9 @@
         var vals = detailValues(c.details).map(function (v) { return v[1]; });
         // #1017: the hardware key as given and the free-text model, so the
         // reviewer sees the text they approve (review PR#1047 F1).
-        if (c.details && typeof c.details.hardware === 'string' && c.details.hardware) vals.push('hardware ' + c.details.hardware);
+        if (c.details && typeof c.details.hardware === 'string' && c.details.hardware) {
+          vals.push('hardware ' + (hardwareText(entries, c.details.hardware) || c.details.hardware));
+        }
         if (hardwareModelOf(c)) vals.push('model ' + hardwareModelOf(c));
         if (c.details && typeof c.details.contactPublic === 'string' && c.details.contactPublic) vals.push('public contact ' + c.details.contactPublic);
         text = vals.length ? vals.join(' \u00b7 ') : 'administrator contact only';
@@ -270,6 +330,33 @@
     }
     var contact = (c.status === 'proven' || approved) && typeof c.contactAdmin === 'string' ? c.contactAdmin : '';
     return { lines: lines, contactAdmin: contact };
+  }
+
+  // adminNeedsHardware: some claim in the list sets a hardware key, so the
+  // admin list asks the catalogue for its labels (#1017).
+  function adminNeedsHardware(claims) {
+    return Array.isArray(claims) && claims.some(function (c) {
+      return c && c.detailsOp === 'set' && c.details && typeof c.details.hardware === 'string' && !!c.details.hardware;
+    });
+  }
+
+  // observerPath is the observer route of a node's key: observers are
+  // stored by the upper-case key (nodes.js links them the same way).
+  function observerPath(pubkey) {
+    return '/observers/' + encodeURIComponent(String(pubkey || '').toUpperCase());
+  }
+
+  // observerPrefill is the claim form's "Reported by this node" offer from
+  // GET /api/observers/{pk} (#1017): the catalogue key the reported model
+  // matches, when the picker offers it, and its line; null otherwise.
+  function observerPrefill(obs, entries) {
+    var H = hw();
+    var key = obs && typeof obs.hardware === 'string' ? obs.hardware : '';
+    if (!H || !key) return null;
+    var e = H.find(H.pickable(entries), key);
+    if (!e) return null;
+    var model = typeof obs.model === 'string' ? obs.model.trim() : '';
+    return { key: key, text: 'Reported by this node: ' + (model ? '\u201c' + model + '\u201d \u2192 ' : '') + H.label(e) };
   }
 
   // reviewReasons says why the server flagged a claim. One needsReview flag
@@ -745,10 +832,17 @@
     return view.station;
   }
 
+  // loadObserver asks GET /api/observers/{pk} once per view, for the
+  // hardware pre-fill (#1017); null when the node is no observer (404).
+  function loadObserver(n, view) {
+    if (!view.observer) view.observer = request('GET', observerPath(n.public_key)).then(null, function () { return null; });
+    return view.observer;
+  }
+
   // renderStation fills the read-only Station block, for everyone, once
   // /station answers with details. Every value goes in through textContent.
-  function renderStation(block, r) {
-    var sv = stationView(r);
+  function renderStation(block, r, entries) {
+    var sv = stationView(r, entries);
     block.textContent = '';
     if (!sv) { block.hidden = true; return; }
     block.appendChild(el('h5', 'ac-station-title', 'Station'));
@@ -795,7 +889,13 @@
       station.setAttribute('data-testid', 'ac-station');
       station.hidden = true;
       section.appendChild(station);
-      loadStation(n, view).then(function (r) { if (view.alive) renderStation(station, r); });
+      loadStation(n, view).then(function (r) {
+        // The catalogue only when the details name hardware (#1017): +0
+        // requests on a node page without it.
+        var H = hw();
+        var ready = stationHardwareKey(r) && H ? H.load() : Promise.resolve(null);
+        return ready.then(function (entries) { if (view.alive) renderStation(station, r, entries); });
+      });
     }
     var body = el('div', 'ac-body');
     section.appendChild(body);
@@ -872,12 +972,131 @@
     return i;
   }
 
+  // hardwarePicker is the details form's Hardware row (#1017): a search box
+  // and a native <select> with an optgroup per MCU family, offering the
+  // repeater-capable, non-retired catalogue entries and `other`, which
+  // shows a free-text model field. Nothing is asked until activate() (the
+  // details fields are shown): then the catalogue once per page and the
+  // node's observer record once per view, whose reported model is offered
+  // through Use for an empty field only. Without a catalogue the row stays
+  // hidden and a pre-filled key is kept as it was.
+  var SEARCH_DEBOUNCE_MS = 100;
+  function hardwarePicker(n, view) {
+    var box = el('div', 'ac-hardware');
+    box.setAttribute('data-testid', 'ac-hardware-row');
+    box.hidden = true;
+    var row = el('div', 'ac-row');
+    var lab = el('label', 'ac-label', 'Hardware');
+    lab.htmlFor = 'acHardware';
+    var search = el('input', 'input ac-hardware-search');
+    search.type = 'search';
+    search.setAttribute('placeholder', 'Search hardware\u2026');
+    search.setAttribute('aria-label', 'Search hardware');
+    search.setAttribute('aria-controls', 'acHardware');
+    search.setAttribute('autocomplete', 'off');
+    search.setAttribute('spellcheck', 'false');
+    search.setAttribute('data-testid', 'ac-hardware-search');
+    var sel = el('select', 'input ac-select ac-hardware-select');
+    sel.id = 'acHardware';
+    sel.setAttribute('data-testid', 'ac-hardware');
+    row.appendChild(lab);
+    row.appendChild(search);
+    row.appendChild(sel);
+    box.appendChild(row);
+    var offer = el('p', 'ac-hardware-offer');
+    offer.setAttribute('data-testid', 'ac-hardware-offer');
+    offer.hidden = true;
+    var offerText = el('span', 'ac-hardware-offer-text');
+    var use = button('Use', 'btn btn-secondary ac-hardware-use', { 'data-testid': 'ac-hardware-use' });
+    offer.appendChild(offerText);
+    offer.appendChild(use);
+    box.appendChild(offer);
+    var model = textInput('ac-hardware-model', { maxlength: '64' });
+    model.className = 'input ac-hardware-model';
+    var modelRow = field('Model name (not in the list)', model, 'An administrator checks the name before it is shown.', 'acHardwareModel');
+    modelRow.hidden = true;
+    box.appendChild(modelRow);
+
+    var entries = null, pending = '', offerKey = '', started = false, timer = null;
+    function sync() {
+      modelRow.hidden = sel.value !== HW_OTHER;
+      offer.hidden = !offerKey || !!sel.value;
+    }
+    // rebuild fills the select for the current search, keeping cur (the
+    // selected key) in the list: at most 61 options plus a retired value.
+    function rebuild(cur) {
+      var H = hw();
+      var base = H.pickable(entries, cur);
+      var hit = {};
+      H.filter(base, search.value).forEach(function (x) { hit[x.key] = true; });
+      var list = base.filter(function (x) { return hit[x.key] || x.key === cur; });
+      sel.textContent = '';
+      sel.appendChild(el('option', null, 'Not given')).value = '';
+      H.groups(list).forEach(function (g) {
+        var og = el('optgroup');
+        og.label = g.label;
+        g.entries.forEach(function (x) { og.appendChild(el('option', null, H.optionLabel(x))).value = x.key; });
+        sel.appendChild(og);
+      });
+      sel.value = cur || '';
+      sync();
+    }
+    search.addEventListener('input', function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () { timer = null; if (entries) rebuild(sel.value); }, SEARCH_DEBOUNCE_MS);
+    });
+    sel.addEventListener('change', sync);
+    use.addEventListener('click', function () {
+      if (!entries || !offerKey || sel.value) return; // only an empty field
+      search.value = '';
+      rebuild(offerKey);
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      sel.focus();
+    });
+    return {
+      el: box,
+      // set is the /station pre-fill.
+      set: function (key, m) {
+        pending = key || '';
+        model.value = m || '';
+        if (entries) rebuild(pending);
+      },
+      activate: function () {
+        var H = hw();
+        if (started || !H) return;
+        started = true;
+        H.load().then(function (list) {
+          if (!view.alive) return;
+          if (!list) { started = false; return; }
+          entries = list;
+          box.hidden = false;
+          rebuild(sel.value || pending);
+          return loadObserver(n, view).then(function (obs) {
+            var o = view.alive && observerPrefill(obs, entries);
+            if (!o) return;
+            offerKey = o.key;
+            offerText.textContent = o.text;
+            sync();
+          });
+        });
+      },
+      // read: the visible fields only; the model under `other` only.
+      read: function () {
+        var key = entries ? sel.value : pending;
+        return { hardware: key, hardwareModel: key === HW_OTHER ? model.value : '' };
+      },
+      focus: { hardware: sel, hardwareModel: model }
+    };
+  }
+
   // detailsFields builds the details "Set" fields. The public values are
   // pre-filled from /station once it answers, unless the owner has already
   // typed; the administrator contact always starts empty (N5).
   function detailsFields(n, view) {
     var wrap = el('div', 'ac-details');
     wrap.setAttribute('data-testid', 'ac-details-fields');
+    var hwp = hardwarePicker(n, view);
+    wrap.appendChild(hwp.el);
     var type = selectOf(ANTENNA_TYPES, 'ac-antenna-type');
     wrap.appendChild(field('Antenna type', type, null, 'acAntennaType'));
     var gain = textInput('ac-gain', { inputmode: 'decimal', placeholder: '6.0' });
@@ -926,15 +1145,18 @@
       POWER.forEach(function (p) { powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
       inst.value = pf.installation;
       pub.value = pf.contactPublic;
+      hwp.set(pf.hardware, pf.hardwareModel);
     });
     return {
       el: wrap,
       read: function () {
         var power = {};
         POWER.forEach(function (p) { power[p[0]] = powerBoxes[p[0]].checked; });
-        return { antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value, contactPublic: pub.value, contactAdmin: adm.value };
+        return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
+          contactPublic: pub.value, contactAdmin: adm.value }, hwp.read());
       },
-      focus: { gain: gain, contactPublic: pub, contactAdmin: adm, details: type }
+      activate: hwp.activate,
+      focus: { gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }
     };
   }
 
@@ -1004,6 +1226,7 @@
       input.disabled = h !== 'set';
       lab.classList.toggle('ac-disabled', h !== 'set');
       if (fields) fields.el.hidden = detailModes.value() !== 'set';
+      if (fields && !fields.el.hidden) fields.activate();
       // Keep + Keep changes nothing: there is no claim to make.
       var none = h === 'keep' && (!detailModes || detailModes.value() === 'keep');
       submit.disabled = none;
@@ -1340,15 +1563,22 @@
     var filter = admin.filter;
     list.setAttribute('aria-busy', 'true');
     return request('GET', '/admin/antenna-claims?status=' + encodeURIComponent(filter), { admin: true }).then(function (data) {
-      if (!admin || admin.filter !== filter || !list.isConnected) return;
       var claims = data && Array.isArray(data.claims) ? data.claims : [];
+      // The hardware labels need the catalogue, asked only for a list with
+      // hardware in it (#1017); without it the keys are shown as given.
+      var H = hw();
+      return (adminNeedsHardware(claims) && H ? H.load() : Promise.resolve(null)).then(function (entries) { return [data, claims, entries]; });
+    }).then(function (got) {
+      if (!got) return;
+      var data = got[0], claims = got[1], entries = got[2];
+      if (!admin || admin.filter !== filter || !list.isConnected) return;
       list.textContent = '';
       if (!claims.length) {
         var label = '';
         FILTERS.forEach(function (f) { if (f[0] === filter) label = f[1].toLowerCase(); });
         list.appendChild(el('li', 'ac-empty', 'No claims: ' + label + '.'));
       }
-      claims.forEach(function (c) { list.appendChild(renderAdminRow(c)); });
+      claims.forEach(function (c) { list.appendChild(renderAdminRow(c, entries)); });
       list.setAttribute('aria-busy', 'false');
       if (data && data.enabled === false && filter === 'proven') adminStatus('Owner claims are currently closed; existing ones can still be reviewed.', 'info');
     }, onAdminError);
@@ -1368,7 +1598,7 @@
   var DECISION_LABEL = { approve: 'Approve', reject: 'Reject', revoke: 'Revoke' };
   var DECISION_DONE = { approve: 'approved', reject: 'rejected', revoke: 'revoked' };
 
-  function renderAdminRow(c) {
+  function renderAdminRow(c, entries) {
     var li = el('li', 'ac-item');
     li.setAttribute('data-claim-id', String(c.id || ''));
     li.setAttribute('data-status', String(c.status || ''));
@@ -1380,7 +1610,7 @@
     main.appendChild(who);
     main.appendChild(el('span', 'ac-item-meta mono', key.slice(0, 8) + (c.role ? ' · ' + c.role : '')));
     // One line per part the claim carries, from heightOp/detailsOp only.
-    var ap = adminParts(c);
+    var ap = adminParts(c, entries);
     ap.lines.forEach(function (line) {
       var row = el('span', 'ac-item-part');
       row.setAttribute('data-part', line.part);
@@ -1477,6 +1707,11 @@
     describeClaim: describeClaim,
     stationView: stationView,
     stationPrefill: stationPrefill,
+    stationHardwareKey: stationHardwareKey,
+    checkHardwareModel: checkHardwareModel,
+    adminNeedsHardware: adminNeedsHardware,
+    observerPath: observerPath,
+    observerPrefill: observerPrefill,
     storedInfo: storedInfo,
     adminParts: adminParts,
     reviewReasons: reviewReasons,
