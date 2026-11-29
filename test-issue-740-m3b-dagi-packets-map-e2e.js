@@ -290,9 +290,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(fit.clear <= fit.panel, 'the clear button runs out of the controls panel: ' + JSON.stringify(fit));
 
       await page.click('#mapDagiFilter .dagi-trigger');
-      await page.waitForSelector('#mapDagiFilter .dagi-panel', { state: 'visible' });
+      // The open desktop popover lives on <body>, outside the scrolling panel (#740 Safari fix).
+      await page.waitForSelector('.dagi-panel.dagi-panel-beside', { state: 'visible' });
       const pop = await page.evaluate(() => {
-        const p = document.querySelector('#mapDagiFilter .dagi-panel').getBoundingClientRect();
+        const p = document.querySelector('.dagi-panel.dagi-panel-beside').getBoundingClientRect();
         const c = document.getElementById('mapControls').getBoundingClientRect();
         const hit = document.elementFromPoint(p.left + p.width / 2, p.top + p.height / 2);
         return { left: p.left, right: p.right, top: p.top, bottom: p.bottom, controlsLeft: c.left, onTop: !!(hit && hit.closest('.dagi-panel')) };
