@@ -276,6 +276,7 @@
     "miniMarkdown": "readonly",
     "module": "readonly",
     "navigate": "readonly",
+    "nextNodesOffset": "readonly",
     "nodePassesGeoFilter": "readonly",
     "observerSkewSeverity": "readonly",
     "offWS": "readonly",
