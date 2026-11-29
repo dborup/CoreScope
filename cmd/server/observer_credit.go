@@ -109,9 +109,16 @@ func (o ObserverReports) hasObserverCredit(pubkey string, nowMs int64, th Health
 // its own last_seen against the role thresholds, lifted to active by an
 // observer report. The one place both health buckets classify a node.
 func classifyNodeHealth(role, pubkey string, lastSeen sql.NullString, nowMs int64, th HealthThresholds, obs ObserverReports) string {
+	ms, ok := parseHealthTimestamp(lastSeen)
+	return classifyNodeHealthAt(role, pubkey, ms, ok, nowMs, th, obs)
+}
+
+// classifyNodeHealthAt is classifyNodeHealth for a last_seen already read
+// as unix ms (known false: none), as the node snapshot holds it (#1002).
+func classifyNodeHealthAt(role, pubkey string, lastSeenMs int64, known bool, nowMs int64, th HealthThresholds, obs ObserverReports) string {
 	age := int64(math.MaxInt64)
-	if ms, ok := parseHealthTimestamp(lastSeen); ok {
-		age = nowMs - ms
+	if known {
+		age = nowMs - lastSeenMs
 	}
 	degradedMs, silentMs := th.GetHealthMs(role)
 	if age < int64(degradedMs) {

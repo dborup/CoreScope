@@ -216,6 +216,9 @@
           <div class="analytics-filters">
             <div id="analyticsRegionFilter" class="region-filter-container"></div>
             <div id="analyticsAreaFilter" style="display:none"></div>
+            <!-- #1002 M1: the DAGI control, on the Areas (DAGI) tab only until
+                 #740 M3c extends it to the other tabs. -->
+            <div id="analyticsDagiFilterWrap" style="display:none"><div id="analyticsDagiFilter" class="dagi-filter-container" style="display:none"></div></div>
             <select id="analyticsTimeWindow" class="time-window-select" data-testid="analytics-time-window" aria-label="Time window">
               <option value="">All data</option>
               <option value="1h">Last 1 hour</option>
@@ -248,6 +251,7 @@
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
+            <button class="tab-btn" data-tab="dagi-areas" hidden>Areas (DAGI)</button>
             <button class="tab-btn" data-tab="prefix-tool">Prefix Tool</button>
           </div>
         </div>
@@ -262,6 +266,7 @@
     function setAreaFilterVisibility(tab) {
       const el = document.getElementById('analyticsAreaFilter');
       if (el) el.style.display = AREA_FILTER_TABS.has(tab) ? '' : 'none';
+      _setDagiFilterMounted(tab === 'dagi-areas');
     }
 
     // Tab handling
@@ -298,6 +303,7 @@
       if (_currentTab !== 'foreign-traffic') _stopForeignTrafficRefresh();
       if (_currentTab !== 'wardriving') _stopWardrivingRefresh();
       if (_currentTab !== 'areas') _stopAreasRefresh();
+      if (_currentTab !== 'dagi-areas' && window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave();
       if (_currentTab !== 'distance') _leaveDistanceTab();
       if (_currentTab !== 'advert-intervals') _aiLeave();
       _updateAnalyticsUrl();
@@ -328,6 +334,13 @@
 
     RegionFilter.init(document.getElementById('analyticsRegionFilter'));
     AreaFilter.init(document.getElementById('analyticsAreaFilter'));
+    // #1002 M1: the Areas (DAGI) button shows once /api/config/dagi says
+    // DAGI is on; the selection is the DAGI filter's (dagi-filter.js).
+    if (window.DagiFilter) {
+      const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
+      DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
+      _dagiChangeHandler = DagiFilter.onChange(function () { if (_currentTab === 'dagi-areas') renderTab('dagi-areas'); });
+    }
     setAreaFilterVisibility(_currentTab);
     _regionChangeHandler = RegionFilter.onChange(reloadForFilters);
     _areaChangeHandler = AreaFilter.onChange(reloadForFilters);
@@ -390,7 +403,28 @@
 
   function reloadForFilters() {
     loadAnalytics();
-    if (!LOAD_TABS.has(_currentTab)) renderTab(_currentTab);
+    // Areas (DAGI) ignores region, area and window (#1002): no refetch.
+    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas') renderTab(_currentTab);
+  }
+
+  // #1002 M1: the DAGI control is mounted on the Areas (DAGI) tab only (the
+  // other tabs do not apply it yet, #740 M3c). On the tab, the selection is
+  // in the URL; leaving it, TAB_URL_PARAMS drops the DAGI params.
+  var _dagiChangeHandler = null;
+  var _dagiFilterMounted = false;
+  function _setDagiFilterMounted(on) {
+    const wrap = document.getElementById('analyticsDagiFilterWrap');
+    const box = document.getElementById('analyticsDagiFilter');
+    if (!window.DagiFilter || !wrap || !box) return;
+    wrap.style.display = on ? '' : 'none';
+    if (on && !_dagiFilterMounted) {
+      _dagiFilterMounted = true;
+      DagiFilter.init(box);
+      DagiFilter.syncUrl();
+    } else if (!on && _dagiFilterMounted) {
+      _dagiFilterMounted = false;
+      DagiFilter.release(box);
+    }
   }
 
   var _themeRefreshHandler = null;
@@ -444,6 +478,9 @@
     'repeater-metrics': [BUSIEST_SORT.param, BUSIEST_OBSERVERS.param, BUSIEST_LIMIT.param],
     // #896 — the open distribution bucket (#896 M1 block below).
     'advert-intervals': ['bucket'],
+    // #1002 M1 — the DAGI selection (dagi-filter.js keeps it); the other
+    // tabs do not apply it yet (#740 M3c).
+    'dagi-areas': ['kommune', 'landsdel', 'dkregion', 'postnr'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -625,6 +662,7 @@
       case 'foreign-traffic': await renderForeignTrafficTab(el); break;
       case 'wardriving': await renderWardrivingTab(el); break;
       case 'areas': await renderAreasTab(el); break;
+      case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
@@ -3569,7 +3607,7 @@
     }
   }
 
-function destroy() { _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _leaveDistanceTab(); _cancelLoadRetry(); if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
+function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; } if (_dagiFilterMounted && window.DagiFilter) { DagiFilter.release(document.getElementById('analyticsDagiFilter')); } _dagiFilterMounted = false; _aiLeave(); _stopRolesRefresh(); _stopScopesRefresh(); _stopScopeAudit(); _stopForeignTrafficRefresh(); _stopWardrivingRefresh(); _stopAreasRefresh(); _leaveDistanceTab(); _cancelLoadRetry(); if (_regionChangeHandler) { RegionFilter.offChange(_regionChangeHandler); _regionChangeHandler = null; } if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; } _analyticsData = {}; _channelData = null; if (_ngState && _ngState.animId) { cancelAnimationFrame(_ngState.animId); } _ngState = null; if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; } }
 
   // Expose for testing
   if (typeof window !== 'undefined') {

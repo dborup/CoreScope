@@ -1,0 +1,247 @@
+/**
+ * Unit tests for public/analytics-dagi-areas.js (#1002 M1), the Analytics
+ * › Areas (DAGI) overview of one area.
+ *
+ * The real file runs in a vm sandbox (tests/fake-dom.js). DagiFilter and
+ * fetch are fakes; the API answers are in GET /api/analytics/dagi-area's
+ * shape (curled from a local server, synthetic numbers).
+ */
+'use strict';
+const assert = require('assert');
+const { makeDoc, loadPublic, flush } = require('./tests/fake-dom');
+
+let passed = 0, failed = 0;
+const queue = [];
+function test(name, fn) { queue.push([name, fn]); }
+
+function answer(over) {
+  return Object.assign({
+    layer: 'kommune', param: 'kommune', generatedAt: '2026-11-28T10:00:00Z', windowFrom: '2026-11-27T10:00:00Z', windowTo: '2026-11-28T10:00:00Z',
+    partialWindow: false, coveredHours: 24, credit: 'DAGI credit', region: { code: '1082', name: 'Region Midtjylland' },
+    row: { code: '0751', name: 'Aarhus', areaKm2: 468.9, nodes: 87, repeaters: 71, rooms: 9, companions: 5, sensors: 2, otherRoles: 0,
+      active: 64, degraded: 15, silent: 8, new7d: 3, observers: 12, heard: 14233, relayed: 9001, avgHopsHeard: 4.24, avgHopsRelayed: 3.96, repeatersPer100Km2: 15.14 },
+    heardPerHour: Array.from({ length: 24 }, (_, i) => i * 10), relayedPerHour: Array.from({ length: 24 }, () => 5),
+    busiestRepeaters: [{ publicKey: 'ab'.repeat(32), name: 'AAR-Rptr-01', relayed: 1204 }],
+    totals: { nodes: 2500, unpositioned: 3, outsideDenmark: 2 },
+  }, over || {});
+}
+
+// A world: the module, a container, a fake DagiFilter and a fetch log.
+function world(opts) {
+  opts = opts || {};
+  const doc = makeDoc();
+  const calls = [];
+  let readyResolve;
+  const readyP = opts.readyLater ? new Promise((r) => { readyResolve = r; }) : Promise.resolve();
+  const entry = opts.entry === undefined ? { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' } : opts.entry;
+  const dagi = {
+    enabled: () => Promise.resolve(opts.enabled !== false),
+    ready: () => readyP,
+    selectedEntry: () => (opts.readyLater && !world.readyDone ? null : entry),
+    queryString: () => (entry && (!opts.readyLater || world.readyDone) ? '&' + entry.param + '=' + entry.code : ''),
+    creditElement: () => { const c = doc.createElement('div'); c.className = 'dagi-credit'; c.textContent = 'DAGI credit'; return c; },
+  };
+  const pending = [];
+  const fetch = (url) => {
+    calls.push(url);
+    return new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
+  };
+  const w = loadPublic('analytics-dagi-areas.js', { document: doc, AbortController });
+  const box = doc.createElement('div');
+  world.readyDone = false;
+  return {
+    mod: w.AnalyticsDagiAreas, doc, box, calls, pending, dagi,
+    render() { return this.mod.render(box, { doc, dagi, fetch }); },
+    ready() { world.readyDone = true; readyResolve(); },
+    reply(i, body, status) {
+      const p = pending[i];
+      p.resolve({ ok: !status || status < 400, status: status || 200, json: () => Promise.resolve(body) });
+    },
+    text() { return box.textContent; },
+    find(cls) { return box.find(cls); },
+    stat(key) {
+      const card = box.all().find((e) => e.getAttribute('data-stat') === key);
+      return card ? card.children.map((c) => c.textContent) : null;
+    },
+  };
+}
+
+async function settle() { for (let i = 0; i < 6; i++) await flush(); }
+
+test('no request before DagiFilter.ready(); then exactly one with the checked code', async () => {
+  const w = world({ readyLater: true });
+  w.render();
+  await settle();
+  assert.deepStrictEqual(w.calls, [], 'a request before ready()');
+  assert.ok(w.text().includes('Loading'), w.text());
+  w.ready();
+  await settle();
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-area?kommune=0751']);
+});
+
+test('the filter note is always shown above the card', async () => {
+  const w = world();
+  w.render();
+  await settle();
+  assert.strictEqual(w.find('analytics-dagi-note')[0].textContent, w.mod._test.FILTER_NOTE);
+  assert.ok(/Region and time-window filters do not apply/.test(w.mod._test.FILTER_NOTE));
+});
+
+test('no selection: a prompt, the credit, and no request', async () => {
+  const w = world({ entry: null });
+  w.render(); // not awaited: a wrong request would leave it pending
+  await settle();
+  assert.deepStrictEqual(w.calls, []);
+  assert.strictEqual(w.find('analytics-dagi-prompt')[0].textContent, w.mod._test.PROMPT);
+  assert.strictEqual(w.find('dagi-credit').length, 1);
+});
+
+test('DAGI off: says so and sends nothing', async () => {
+  const w = world({ enabled: false });
+  w.render();
+  await settle();
+  assert.deepStrictEqual(w.calls, []);
+  assert.ok(w.text().includes('off on this server'), w.text());
+});
+
+test('the card: title, meta, every number, quiet = degraded + silent', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, answer());
+  await done;
+  assert.strictEqual(w.find('analytics-dagi-title')[0].textContent, 'Aarhus');
+  assert.strictEqual(w.find('analytics-dagi-meta')[0].textContent, 'Kommune 0751 · Region Midtjylland · 469 km²');
+  assert.deepStrictEqual(w.stat('nodes'), ['87', 'Nodes']);
+  assert.deepStrictEqual(w.stat('repeaters'), ['71', 'Repeaters']);
+  assert.deepStrictEqual(w.stat('quiet'), ['23', 'Quiet', '15 degraded · 8 silent']);
+  assert.deepStrictEqual(w.stat('new'), ['3', 'New (7 days)']);
+  assert.deepStrictEqual(w.stat('density'), ['15.1', 'Repeaters / 100 km²']);
+  assert.deepStrictEqual(w.stat('hops-heard').slice(0, 2), ['4.2', 'Avg hops, heard']);
+  assert.deepStrictEqual(w.stat('hops-relayed').slice(0, 2), ['4.0', 'Avg hops, relayed']);
+  assert.deepStrictEqual(w.stat('heard'), ['14,233', 'Packets heard (24 h)', '593.0 per hour']);
+  assert.strictEqual(w.stat('other'), null, 'no Other card when there are none');
+  assert.strictEqual(w.find('dagi-credit').length, 1);
+  const a = w.find('analytics-dagi-busiest-name')[0];
+  assert.strictEqual(a.textContent, 'AAR-Rptr-01');
+  assert.strictEqual(a.href, '#/nodes/' + 'ab'.repeat(32));
+});
+
+test('nulls read as a dash: no density (Christiansø), no hops', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  const r = answer().row;
+  w.reply(0, answer({ row: Object.assign({}, r, { repeatersPer100Km2: null, avgHopsHeard: null, avgHopsRelayed: null, outsideKommune: true }) }));
+  await done;
+  assert.strictEqual(w.stat('density')[0], '—');
+  assert.strictEqual(w.stat('hops-heard')[0], '—');
+  assert.ok(w.find('analytics-dagi-meta')[0].textContent.startsWith('Outside the kommune division'));
+});
+
+test('names are text, never markup', async () => {
+  const w = world({ entry: { layer: 'kommune', param: 'kommune', code: '0751', name: '<b>x</b>', label: '<img src=x onerror=alert(1)>', title: 'Kommune' } });
+  const done = w.render();
+  await settle();
+  w.reply(0, answer({ busiestRepeaters: [{ publicKey: 'x"><script>', name: '<script>alert(1)</script>', relayed: 1 }] }));
+  await done;
+  const tags = w.box.all().map((e) => e.tagName);
+  assert.ok(!tags.includes('IMG') && !tags.includes('SCRIPT') && !tags.includes('B'), tags.join(','));
+  assert.strictEqual(w.find('analytics-dagi-title')[0].textContent, '<img src=x onerror=alert(1)>');
+  assert.strictEqual(w.find('analytics-dagi-busiest-name')[0].href, '#/nodes/x%22%3E%3Cscript%3E');
+});
+
+test('no busiest repeaters: says so', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, answer({ busiestRepeaters: [] }));
+  await done;
+  assert.strictEqual(w.find('analytics-dagi-busiest-list').length, 0);
+  assert.ok(w.text().includes('No repeater in this area relayed'));
+});
+
+test('notices: unpositioned and outside counts, coastal note on postnumre only, partial window', () => {
+  const raw = world().mod._test.notices;
+  const n = (a, b) => JSON.parse(JSON.stringify(raw(a, b))); // vm-realm arrays as plain data
+  const k = { layer: 'kommune' }, p = { layer: 'postnummer' };
+  assert.deepStrictEqual(n({ totals: { unpositioned: 1, outsideDenmark: 1 } }, k), [
+    '1 node has no position, so no area includes it.', '1 node is outside Denmark (abroad or at sea) and in no area.']);
+  assert.deepStrictEqual(n({ totals: { unpositioned: 1200, outsideDenmark: 0 } }, k), ['1,200 nodes have no position, so no area includes them.']);
+  assert.strictEqual(n({ totals: {} }, k).length, 0);
+  assert.ok(/include sea/.test(n({ totals: {} }, p)[0]));
+  assert.ok(/holds 6.0 h of traffic/.test(n({ totals: {}, partialWindow: true, coveredHours: 6 }, k)[0]));
+});
+
+test('per hour divides by the covered hours (a partial window)', async () => {
+  const t = world().mod._test;
+  assert.strictEqual(t.perHour(120, 6), 20);
+  assert.strictEqual(t.perHour(5, 0), null);
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, answer({ partialWindow: true, coveredHours: 6, row: Object.assign({}, answer().row, { heard: 120 }) }));
+  await done;
+  assert.strictEqual(w.stat('heard')[2], '20.0 per hour');
+});
+
+test('sparkline: oldest left, scaled to the largest hour, flat when empty', () => {
+  const sp = world().mod._test.sparkPoints;
+  assert.strictEqual(sp([0, 5, 10], 240, 40), '0,38 120,20 240,2');
+  assert.strictEqual(sp([0, 0], 240, 40), '0,38 240,38');
+});
+
+test('meta for a street-postcode group and a postnummer', () => {
+  const m = world().mod._test.areaMeta;
+  assert.strictEqual(m({ layer: 'postnummer', title: 'Postnr', code: '1050' }, { row: { group: true, areaKm2: 2.15 } }), 'Postnr (street postcodes) · 2.1 km²');
+  assert.strictEqual(m({ layer: 'postnummer', title: 'Postnr', code: '8000' }, { row: { code: '8000', areaKm2: 115.2 } }), 'Postnr · 115 km²');
+});
+
+test('an older answer never replaces a newer render; leave() drops the one in flight', async () => {
+  const w = world();
+  w.render();
+  await settle();
+  const second = w.render();
+  await settle();
+  assert.strictEqual(w.calls.length, 2);
+  w.reply(1, answer({ row: Object.assign({}, answer().row, { nodes: 2 }) }));
+  await second;
+  w.reply(0, answer({ row: Object.assign({}, answer().row, { nodes: 1 }) }));
+  await settle();
+  assert.deepStrictEqual(w.stat('nodes'), ['2', 'Nodes']);
+  const third = w.render();
+  await settle();
+  w.mod.leave();
+  w.reply(2, answer());
+  await third;
+  assert.ok(w.text().includes('Loading'), 'an answer after leave() was drawn');
+});
+
+test('a failed request shows an error, not a card', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, { error: 'x' }, 500);
+  await done;
+  assert.strictEqual(w.find('analytics-dagi-card').length, 0);
+  assert.strictEqual(w.find('analytics-dagi-error').length, 1);
+});
+
+// A test awaiting a promise that never settles would end the process with
+// exit code 0 and no summary: count the finished ones.
+let finished = 0;
+process.on('exit', (code) => {
+  if (code === 0 && finished !== queue.length) {
+    console.error(`only ${finished} of ${queue.length} tests finished`);
+    process.exitCode = 1;
+  }
+});
+(async () => {
+  for (const [name, fn] of queue) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
+    finished++;
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

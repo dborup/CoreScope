@@ -7808,3 +7808,29 @@ body.embed .warmup-pills { display: none !important; }
     box-shadow: -8px 0 24px var(--shadow);
   }
 }
+
+/* #1002 M1 — Analytics › Areas (DAGI): the overview of one area. */
+.analytics-dagi-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--section-bg); color: var(--text-muted); font-size: 13px; }
+.analytics-dagi-prompt { color: var(--text-muted); }
+.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.analytics-dagi-head { margin-bottom: 12px; }
+.analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
+.analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
+.analytics-dagi-stats { margin-bottom: 12px; }
+.analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
+.analytics-dagi-spark-svg { display: block; width: 100%; height: 40px; }
+.analytics-dagi-spark-heard polyline { stroke: var(--accent); }
+.analytics-dagi-spark-relayed polyline { stroke: var(--role-repeater); }
+.analytics-dagi-spark-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
+.analytics-dagi-busiest h4 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.analytics-dagi-busiest-list { margin: 0; padding-left: 22px; }
+.analytics-dagi-busiest-list li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.analytics-dagi-busiest-name { color: var(--link-color); overflow-wrap: anywhere; min-height: 24px; }
+.analytics-dagi-busiest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
+.analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
+@media (max-width: 600px) {
+  .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analytics-dagi-card { padding: 10px; }
+}
