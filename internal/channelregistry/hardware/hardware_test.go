@@ -40,7 +40,11 @@ func TestCatalogue1017_EntriesAreWellFormed(t *testing.T) {
 			t.Errorf("%s: empty maker", e.Key)
 		}
 		// The group follows the flasher type, and the MCU must agree with it.
-		if g, ok := mcuGroup[e.MCU]; !ok || g != e.Group {
+		// Only a device the picker does not offer may leave the chip unknown.
+		if e.MCU == "" && e.RepeaterCapable {
+			t.Errorf("%s: a repeater-capable device needs its mcu", e.Key)
+		}
+		if g, ok := mcuGroup[e.MCU]; e.MCU != "" && (!ok || g != e.Group) {
 			t.Errorf("%s: mcu %q does not belong to group %q", e.Key, e.MCU, e.Group)
 		}
 		if e.Radio != "" && !oneOf(e.Radio, Radios) {
@@ -52,13 +56,38 @@ func TestCatalogue1017_EntriesAreWellFormed(t *testing.T) {
 	}
 }
 
-// The flasher list of 2026-11-28 had 70 devices, 60 of them repeater or
-// room capable; `other` comes on top and sits last.
+// The catalogue holds one live entry per device of the vendored flasher
+// snapshot, repeater-capable exactly when the snapshot ships a repeater or
+// room server build; `other` comes on top and sits last. The counts come
+// from flasher-devices.json, not constants, so a regular generator run
+// (a device added or retired) stays green (review PR#1047 F7).
 func TestCatalogue1017_CountsAndOther(t *testing.T) {
-	all := All()
-	if len(all) < 71 {
-		t.Fatalf("%d entries, want at least 70 flasher devices + other", len(all))
+	raw, err := os.ReadFile("flasher-devices.json")
+	if err != nil {
+		t.Fatal(err)
 	}
+	var snap struct {
+		Devices []struct {
+			Roles []string `json:"roles"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatal(err)
+	}
+	wantFlasher, wantPicker := len(snap.Devices), 0
+	for _, d := range snap.Devices {
+		for _, r := range d.Roles {
+			if r == "repeater" || r == "roomServer" {
+				wantPicker++
+				break
+			}
+		}
+	}
+	// The snapshot of 2026-11-28: a floor, so an emptied snapshot fails.
+	if wantFlasher < 70 || wantPicker < 60 {
+		t.Fatalf("flasher snapshot has %d devices, %d repeater-capable; want at least 70 and 60", wantFlasher, wantPicker)
+	}
+	all := All()
 	last := all[len(all)-1]
 	if last.Key != OtherKey || last.Group != GroupOther || !last.RepeaterCapable || last.Retired {
 		t.Fatalf("last entry %+v, want the repeater-capable `other`", last)
@@ -73,16 +102,41 @@ func TestCatalogue1017_CountsAndOther(t *testing.T) {
 			picker++
 		}
 	}
-	if flasher != 70 || picker != 60 {
-		t.Fatalf("flasher devices %d (want 70), repeater-capable %d (want 60)", flasher, picker)
+	if flasher != wantFlasher || picker != wantPicker {
+		t.Fatalf("flasher devices %d (want %d), repeater-capable %d (want %d)", flasher, wantFlasher, picker, wantPicker)
 	}
-	if got := len(Picker()); got != 61 {
-		t.Fatalf("Picker() has %d entries, want 60 + other", got)
+	if got := len(Picker()); got != wantPicker+1 {
+		t.Fatalf("Picker() has %d entries, want %d + other", got, wantPicker)
 	}
 	for _, e := range Picker() {
 		if !e.RepeaterCapable || e.Retired {
 			t.Fatalf("Picker() offers %+v", e)
 		}
+	}
+}
+
+// A retired device leaves the picker but keeps its key. The live catalogue
+// has no retired entry yet, so this runs index() on a synthetic list
+// (review PR#1047 F3).
+func TestIndex1017_PickerExcludesRetired(t *testing.T) {
+	ix := index([]Entry{
+		{Key: "live-rep", RepeaterCapable: true},
+		{Key: "old-rep", RepeaterCapable: true, Retired: true, Aliases: []string{"Old Rep"}},
+		{Key: "companion-only"},
+		{Key: OtherKey, RepeaterCapable: true},
+	})
+	var keys []string
+	for _, e := range ix.picker {
+		keys = append(keys, e.Key)
+	}
+	if got := strings.Join(keys, " "); got != "live-rep "+OtherKey {
+		t.Fatalf("picker %q, want %q", got, "live-rep "+OtherKey)
+	}
+	if _, ok := ix.byKey["old-rep"]; !ok {
+		t.Fatal("a retired key must stay valid")
+	}
+	if ix.byAlias[NormalizeModel("Old Rep")] != "old-rep" {
+		t.Fatal("a retired entry's aliases must still match")
 	}
 }
 

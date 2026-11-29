@@ -49,8 +49,8 @@ const MaxKeyBytes = 40
 // mcuGroup is every MCU value and the group it belongs to.
 var mcuGroup = map[string]string{
 	"esp32": GroupESP, "esp32-s3": GroupESP, "esp32-c3": GroupESP,
-	"nrf52": GroupNRF, "nrf52840": GroupNRF,
-	"rp2040": GroupOther, "rp2350": GroupOther,
+	"nrf52840": GroupNRF,
+	"rp2040":   GroupOther, "rp2350": GroupOther,
 }
 
 // MCUGroup reports the group of an MCU value; ok is false for an unknown one.
@@ -69,6 +69,8 @@ type Entry struct {
 	Name  string `json:"name"`  // the flasher name
 	Maker string `json:"maker"` // display name; empty only for `other`
 	Group string `json:"group"` // esp | nrf | other
+	// MCU is the chip (esp32 is the classic ESP32). Empty when neither the
+	// flasher name nor a firmware variant states it; Group is the family.
 	MCU   string `json:"mcu,omitempty"`
 	Radio string `json:"radio,omitempty"`
 	// RepeaterCapable: the flasher ships a repeater or room server build.

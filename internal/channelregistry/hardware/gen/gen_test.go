@@ -113,7 +113,8 @@ func TestGen1017_NameRules(t *testing.T) {
 	if _, _, err := Generate(s, bad, nil); err == nil || !strings.Contains(err.Error(), "contradicts the name") {
 		t.Fatalf("an override MCU that contradicts the name: %v", err)
 	}
-	// Without an override MCU the family from the type is used.
+	// Without an override MCU the chip stays unknown: no family fallback,
+	// so esp32 always means the classic chip (review PR#1047 F6).
 	fam := cloneOverrides(o)
 	ov = fam.Devices["Heltec v3"]
 	ov.MCU = ""
@@ -122,8 +123,8 @@ func TestGen1017_NameRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := entry(c, "heltec-v3"); e.MCU != "esp32" {
-		t.Fatalf("family MCU %q, want esp32", e.MCU)
+	if e := entry(c, "heltec-v3"); e.MCU != "" || e.Group != "esp" {
+		t.Fatalf("mcu %q group %q, want an empty mcu in the esp group", e.MCU, e.Group)
 	}
 	for field, mod := range map[string]func(*Override){
 		"mcu":   func(v *Override) { v.MCU = "nrf52840" }, // nRF MCU in the ESP group

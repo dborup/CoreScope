@@ -165,9 +165,6 @@ func nameRadio(name string) string {
 
 var typeGroup = map[string]string{"esp32": hardware.GroupESP, "nrf52": hardware.GroupNRF, "noflash": hardware.GroupOther}
 
-// familyMCU is the MCU a flasher type implies when nothing says more.
-var familyMCU = map[string]string{"esp32": "esp32", "nrf52": "nrf52"}
-
 // Diff is a regeneration's review report.
 type Diff struct {
 	Added, Retired, Renamed, Changed []string
@@ -305,10 +302,10 @@ func buildEntry(dev SnapshotDevice, ov Override, flasherMakers, extraMakers map[
 	if e.MCU == "" {
 		e.MCU = ov.MCU
 	}
-	if e.MCU == "" {
-		e.MCU = familyMCU[dev.Type]
-	}
-	if g, ok := hardware.MCUGroup(e.MCU); !ok || g != group {
+	// Neither the name nor a firmware variant states the chip: mcu stays
+	// empty and Group carries the family, so "esp32" always means the
+	// classic ESP32 chip (review PR#1047 F6).
+	if g, ok := hardware.MCUGroup(e.MCU); e.MCU != "" && (!ok || g != group) {
 		return e, fmt.Errorf("mcu %q does not belong to the %s group", e.MCU, group)
 	}
 	e.Radio = nameRadio(dev.Name)

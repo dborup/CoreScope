@@ -6,7 +6,8 @@ name: Hardware catalogue check
 # reviewed in a PR (internal/channelregistry/hardware/README.md).
 #
 # Cheap and read-only: one fetch, no browser, no npm, no writes.
-# Fork guard: the scheduled run happens only upstream; anyone can run it by hand.
+# Repository guard: the scheduled run happens only in dborup/CoreScope, where
+# owner decision 5 (#1017) asked for it; anyone can run it by hand.
 
 on:
   schedule:
@@ -19,7 +20,7 @@ permissions:
 jobs:
   flasher-list:
     name: "Flasher list matches the vendored catalogue"
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'Kpa-clawbot/CoreScope'
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'dborup/CoreScope'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

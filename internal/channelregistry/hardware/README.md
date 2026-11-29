@@ -10,7 +10,8 @@ MeshCore web flasher, plus `other`. Claims store its keys
 families and firmware roles are vendored, and every served copy credits the
 flasher (`source`). The MCU and the radio chip come from the flasher name
 where it states them, else from the firmware `variants/` (reviewed in
-`overrides.json`).
+`overrides.json`). Where neither states the chip, `mcu` is left out and `group`
+gives only the family, so `esp32` always means the classic ESP32 chip.
 
 ## Files
 
@@ -36,7 +37,8 @@ where it states them, else from the firmware `variants/` (reviewed in
 
 A scheduled workflow (`.github/workflows/hardware-catalogue-check.yml`)
 compares the live flasher list with `flasher-devices.json` once a week and
-fails on a difference. The update itself is a manual run whose diff is
+fails on a difference. The schedule runs only in `dborup/CoreScope` (forks
+can run it by hand). The update itself is a manual run whose diff is
 reviewed in the PR. From `internal/channelregistry`:
 
 ```sh

@@ -1,5 +1,5 @@
 {
-  "version": "0bfc030d32f07831",
+  "version": "645d23de2e8a1aa3",
   "source": {
     "name": "MeshCore web flasher device list",
     "url": "https://flasher.meshcore.io/config.json"
@@ -362,7 +362,6 @@
       "name": "LilyGo T-Deck Max",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -370,7 +369,6 @@
       "name": "LilyGo T-Deck Pro",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -378,7 +376,6 @@
       "name": "LilyGo T-Deck Pro v1.1",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -386,7 +383,6 @@
       "name": "LilyGo T-Display Pro",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -421,7 +417,6 @@
       "name": "LilyGo T-Lora Pager",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -437,7 +432,6 @@
       "name": "LilyGo T-Watch Ultra",
       "maker": "LilyGo",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {
@@ -591,7 +585,6 @@
       "name": "Seeed Studio Wio Tracker L2 Pro",
       "maker": "Seeed Studio",
       "group": "esp",
-      "mcu": "esp32",
       "repeaterCapable": false
     },
     {

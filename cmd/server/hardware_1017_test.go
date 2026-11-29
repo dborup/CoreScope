@@ -351,3 +351,21 @@ func TestHardware1017_NodesKeySetUnchanged(t *testing.T) {
 		t.Fatalf("/api/nodes keys changed:\n before %s\n after  %s", before, after)
 	}
 }
+
+// The claim route's OpenAPI text documents the #1017 details fields, the
+// eight-field replacement and the free-text review (review PR#1047 F5).
+func TestOpenAPI1017_ClaimDescribesHardware(t *testing.T) {
+	routes := routeDescriptions()
+	post := routes["POST /api/nodes/{pubkey}/antenna-claims"].Description
+	for _, want := range []string{"hardware, hardwareModel,", "key of GET /api/hardware", "only with hardware other", "no @ or #", "all eight fields", "a hardwareModel always is"} {
+		if !strings.Contains(post, want) {
+			t.Errorf("POST antenna-claims description lacks %q", want)
+		}
+	}
+	if strings.Contains(post, "six fields") {
+		t.Error("POST antenna-claims description still says six fields")
+	}
+	if list := routes["GET /api/admin/antenna-claims"].Description; !strings.Contains(list, "free-text hardwareModel") {
+		t.Error("admin list description does not name the free-text model as a review reason")
+	}
+}
