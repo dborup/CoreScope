@@ -245,3 +245,31 @@ func TestLinks1018_LimitsDefaultsAndBounds(t *testing.T) {
 		t.Fatalf("out of range %+v", l)
 	}
 }
+
+// CanObject offers Object to a verified owner who linked before the other
+// owner, until the window has passed, inclusive at its end (review PR#1062
+// N4: a window one day too long survived this package's own tests).
+func TestLinks1018_CanObjectBoundaries(t *testing.T) {
+	const day = int64(24 * time.Hour / time.Millisecond)
+	window := 30 * day
+	mine, theirs := int64(1_000_000), int64(2_000_000)
+	for _, tc := range []struct {
+		name  string
+		tier  string
+		mine  int64
+		now   int64
+		allow bool
+	}{
+		{"at once", TierVerified, mine, theirs, true},
+		{"the window's last millisecond", TierVerified, mine, theirs + window, true},
+		{"one millisecond past it", TierVerified, mine, theirs + window + 1, false},
+		{"one day past it", TierVerified, mine, theirs + window + day, false},
+		{"self-reported", TierSelfReported, mine, theirs, false},
+		{"linked at the same moment", TierVerified, theirs, theirs, false},
+		{"linked after the other owner", TierVerified, theirs + 1, theirs + 1, false},
+	} {
+		if got := CanObject(tc.tier, tc.mine, theirs, tc.now, window); got != tc.allow {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.allow)
+		}
+	}
+}
