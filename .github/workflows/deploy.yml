@@ -268,6 +268,11 @@ jobs:
           # node card's.
           (cd internal/packetcard && go test -race ./...)
           (cd internal/packetcard && go test -count=1 -run 'TestRenderWithinBudget|TestCardSizeBound' -v ./... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|per card|largest card')
+          # internal/areacard (#1030 M2): the DAGI area share-card renderer,
+          # served by cmd/server; its per-card budget and memory test skip
+          # under -race and run once more without it, as the other cards'.
+          (cd internal/areacard && go test -race ./...)
+          (cd internal/areacard && go test -count=1 -run 'TestRenderWithinBudget|TestRenderMemory|TestCardSizeBound|TestEveryAreaRenders' -v ./... | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|per card|per render|largest card|cards in')
           # internal/heritage (#723 M2): protection-zone WFS client, parser and
           # nearest-zone maths, tested against a fake WFS.
           (cd internal/heritage && go test -race ./...)

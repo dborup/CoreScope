@@ -1,0 +1,15 @@
+layer   22px regular x= 744 y= 56 w= 100 Kommune
+title   38px bold    x= 744 y=224 w= 425 Vordingborg Kommune
+kind    22px regular x= 744 y=258 w= 295 Kommune in Region Sjælland
+heading 18px regular x= 744 y=312 w= 100 Active / total
+label   22px regular x= 744 y=356 w= 102 Repeaters
+value   28px bold    x=1090 y=356 w=  86 12 / 18
+label   22px regular x= 744 y=402 w= 124 Companions
+value   28px bold    x=1090 y=402 w=  86 30 / 41
+label   22px regular x= 744 y=448 w= 137 Room servers
+value   28px bold    x=1121 y=448 w=  55 3 / 3
+label   22px regular x= 744 y=494 w= 165 Observers (24 h)
+value   28px bold    x=1121 y=494 w=  55 4 / 5
+site    22px bold    x=1039 y=594 w= 137 meshview.dk
+credit  17px regular x=  24 y=582 w= 714 Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet
+credit  15px regular x=  24 y=604 w= 162 Made with Natural Earth

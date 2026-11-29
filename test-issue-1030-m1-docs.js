@@ -1,5 +1,5 @@
 /**
- * Docs check (#1030 M1): docs/share-previews.md has an area links section
+ * Docs check (#1030 M1, M2): docs/share-previews.md has an area links section
  * that names the keys, the switch, the postnummer exception and the cost,
  * config.example.json documents share.areas.enabled (off), and the
  * customizer guide points to the section.
@@ -37,9 +37,16 @@ test('the section names the links, the keys and the switches', () => {
     .forEach((k) => assert.ok(s.includes(k), 'missing ' + JSON.stringify(k)));
 });
 
-test('it says there is no card and no count yet', () => {
+// #1030 M2: the card and its counts are documented, with the Natural
+// Earth credit and the card route; "no card yet" is gone.
+test('it documents the card, its counts and its credits (M2)', () => {
   const s = areaSection();
-  assert.ok(/no card and no counts/.test(s));
+  assert.ok(!/no card and no counts/.test(s), 'still says there is no card');
+  ['/api/dagi/{layer}/{code}/card.png', 'active / total', 'Natural Earth', 'public domain', 'CC BY 4.0',
+    'map.dhm.profile.rateLimitPerMin', 'never starts an analytics pass']
+    .forEach((k) => assert.ok(s.includes(k), 'missing ' + JSON.stringify(k)));
+  const c = JSON.parse(read('config.example.json')).share.areas._comment;
+  assert.ok(c.includes('/api/dagi/{layer}/{code}/card.png') && !c.includes('No card and no counts yet'), 'config comment not updated');
 });
 
 test('config.example.json documents share.areas, off', () => {

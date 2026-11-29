@@ -102,6 +102,12 @@ require github.com/meshcore-analyzer/packetcard v0.0.0
 
 replace github.com/meshcore-analyzer/packetcard => ../../internal/packetcard
 
+// internal/areacard (#1030 M2): the DAGI area share-card renderer, served
+// by area_card.go.
+require github.com/meshcore-analyzer/areacard v0.0.0
+
+replace github.com/meshcore-analyzer/areacard => ../../internal/areacard
+
 require github.com/meshcore-analyzer/cardkit v0.0.0 // indirect
 
 replace github.com/meshcore-analyzer/cardkit => ../../internal/cardkit

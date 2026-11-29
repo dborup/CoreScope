@@ -139,35 +139,49 @@ func (s *Server) handleShareArea(doc *indexDoc, w http.ResponseWriter, r *http.R
 		doc.serveSite(w, r, http.StatusBadRequest)
 		return
 	}
-	pg, found := areaSharePage(idx, a, doc.og.siteText)
+	as, found := s.resolveAreaShare(idx, a, false)
 	if !found {
 		doc.serveSite(w, r, http.StatusNotFound)
 		return
+	}
+	pg := areaPage(as, doc.og.siteText)
+	if c := s.areaCards; c != nil {
+		// #1030 M2: the card, its v from what it draws.
+		c.basemap(idx) // v covers the basemap's fingerprint
+		pg.Image = areaCardPath(as.layer, as.key, c.version(as.layer, as.key, as.in))
+		pg.ImageAlt = areaCardAlt(as.in)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Write(doc.og.renderProfile(doc.profile, r, pg))
 }
 
-// areaSharePage is the preview text of one area, unescaped (renderProfile
-// escapes it through ogText); found is false for a code the layer does
-// not know and for a layer /p does not preview yet. site is the site name.
+// areaSharePage is the preview text of one area without counts,
+// unescaped (renderProfile escapes it through ogText); found is false for
+// a code the layer does not know and for a layer /p does not preview yet.
+// site is the site name.
 func areaSharePage(idx *dagiIndex, a sharedArea, site string) (ogPage, bool) {
-	if a.layer < 0 || a.layer >= dagiLayerCount || !areaSharePreviewed[a.layer] {
-		return ogPage{}, false
-	}
-	li := &idx.layers[a.layer]
-	i, ok := li.byCode[a.code]
+	as, _, ok := resolveArea(idx, a)
 	if !ok {
 		return ogPage{}, false
 	}
-	f := &li.features[i]
-	parts := []string{areaShareKind(idx, a.layer, f), areaShareMapClause, idx.credit}
+	return areaPage(as, site), true
+}
+
+// areaPage is the preview text of a resolved area. With counts (#1030 M2)
+// the description says them as the card draws them; without, M1's map
+// clause stands in.
+func areaPage(as areaShare, site string) ogPage {
+	second := areaShareMapClause
+	if as.in.Counts != nil {
+		second = areaCountsClause(*as.in.Counts)
+	}
+	parts := []string{as.kind, second, as.in.Credit}
 	return ogPage{
-		Title:       areaShareName(a.layer, f) + " on " + site,
+		Title:       as.in.Name + " on " + site,
 		Description: joinWithin("", parts, " · ", ogDescriptionMaxRunes),
-		Path:        sharePath + "?" + dagiParams[a.layer] + "=" + f.key,
-	}, true
+		Path:        sharePath + "?" + dagiParams[as.layer] + "=" + as.key,
+	}
 }
 
 // areaShareName is the area's name as a title says it: "Lemvig Kommune",
