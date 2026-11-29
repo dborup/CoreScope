@@ -42,6 +42,12 @@
 .ac-station-list dd { margin: 0; overflow-wrap: anywhere; }
 .ac-station-note { margin: 4px 0 0; font-size: 12px; color: var(--text-muted); }
 .ac-row .input { min-height: 44px; min-width: 0; flex: 1 1 140px; max-width: 320px; box-sizing: border-box; font-size: 16px; }
+/* #1017 — the Hardware picker: the search box and the select each take a
+   full line (an option reads "name · MCU · radio"), the Use offer wraps. */
+.ac-hardware .ac-row .ac-hardware-search, .ac-hardware .ac-row .ac-hardware-select { flex: 1 1 100%; max-width: 480px; }
+.ac-hardware-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px; font-size: 13px; }
+.ac-hardware-offer-text { min-width: 0; overflow-wrap: anywhere; }
+.ac-hardware-offer .ac-hardware-use { min-height: 44px; min-width: 44px; }
 
 .ac-status, .ac-name-check {
   font-size: 13px;

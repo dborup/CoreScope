@@ -14,6 +14,9 @@ const SRC_PATH = path.join(__dirname, 'public', 'antenna-claims.js');
 const SRC = fs.readFileSync(SRC_PATH, 'utf8');
 const HEIGHT_SRC_PATH = path.join(__dirname, 'public', 'antenna-height.js');
 const ADMIN_KEY_PATH = path.join(__dirname, 'public', 'admin-key.js');
+// #1017 M2: hardware.js loads before antenna-claims.js on the page.
+const HARDWARE_SRC_PATH = path.join(__dirname, 'public', 'hardware.js');
+const HW_ENTRIES = JSON.parse(fs.readFileSync(path.join(__dirname, 'internal', 'channelregistry', 'hardware', 'catalogue.json'), 'utf8')).entries;
 
 function load() {
   const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, encodeURIComponent, URLSearchParams };
@@ -23,6 +26,7 @@ function load() {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(HEIGHT_SRC_PATH, 'utf8'), ctx, { filename: HEIGHT_SRC_PATH });
   vm.runInContext(fs.readFileSync(ADMIN_KEY_PATH, 'utf8'), ctx, { filename: ADMIN_KEY_PATH });
+  vm.runInContext(fs.readFileSync(HARDWARE_SRC_PATH, 'utf8'), ctx, { filename: HARDWARE_SRC_PATH });
   vm.runInContext(SRC, ctx, { filename: SRC_PATH });
   return ctx.AntennaClaims;
 }
@@ -495,7 +499,7 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
   assert.ok(!/ZZADMIN9/.test(v) && /ZZPUBLIC7/.test(v), v);
   const pf = AC.stationPrefill(leaked);
   assert.ok(!/ZZADMIN9/.test(JSON.stringify(pf)) && !('contactAdmin' in pf), JSON.stringify(pf));
-  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: 'ZZPUBLIC7' });
+  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: 'ZZPUBLIC7', hardware: '', hardwareModel: '' });
   // The public contact empty or missing: no `contactPublic || contactAdmin`
   // fallback, in the block or in the pre-fill (which would then publish the
   // admin contact). Review PR#908 F2.
@@ -504,13 +508,13 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
     const sv = AC.stationView(r);
     eq(sv.rows, [['Antenna', 'Omni']]);
     assert.ok(!/ZZADMIN9/.test(JSON.stringify(sv)), JSON.stringify(sv));
-    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '' });
+    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
     // Only the admin contact: nothing to show at all.
     assert.strictEqual(AC.stationView({ details: Object.assign({ contactAdmin: 'ZZADMIN9' }, pub) }), null);
   }
   eq(AC.stationPrefill({ details: { gainDbi: 6, power: ['mains', 'wind'] } }).gainRaw, '6.0');
   eq(AC.stationPrefill({ details: { power: ['mains', 'wind'] } }).power, { mains: true });
-  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', contactPublic: '' });
+  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
 });
 
 test('storedInfo keeps the code, parts and height only: no detail, no contact (U4)', () => {
@@ -611,7 +615,7 @@ function loadWithDom() {
   const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, encodeURIComponent, URLSearchParams, document: fakeDom() };
   ctx.window = ctx; ctx.setTimeout = setTimeout; ctx.clearTimeout = clearTimeout;
   vm.createContext(ctx);
-  for (const f of [HEIGHT_SRC_PATH, ADMIN_KEY_PATH, SRC_PATH]) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
+  for (const f of [HEIGHT_SRC_PATH, ADMIN_KEY_PATH, HARDWARE_SRC_PATH, SRC_PATH]) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
   return ctx.AntennaClaims;
 }
 test('renderAdminRow: markup in both contacts stays text; contactAdmin only for proven and approved', () => {
@@ -633,6 +637,119 @@ test('renderAdminRow: markup in both contacts stays text; contactAdmin only for 
     heightM: null, detailsOp: 'set', details: { hardware: 'other', hardwareModel: XSS } });
   assert.ok(text(modelRow).includes('Station details: hardware other · model ' + XSS), text(modelRow));
   assert.ok(text(modelRow).includes('Check: free-text hardware model'), text(modelRow));
+});
+
+// ── #1017 M2: the hardware picker's part of the claim ─────────────────────
+test('#1017 buildClaimBody: hardware is a details field; the model only under other', () => {
+  const set = (d) => AC.buildClaimBody({ height: { op: 'keep' }, details: Object.assign({ op: 'set' }, d) });
+  // A catalogue key alone is a complete details set.
+  eq(set({ hardware: 'heltec-v3' }).body, { details: { hardware: 'heltec-v3' } });
+  eq(set({ antennaType: 'omni', hardware: 'heltec-v3' }).body, { details: { antennaType: 'omni', hardware: 'heltec-v3' } });
+  // other with and without the free-text model.
+  eq(set({ hardware: 'other', hardwareModel: 'Heltec CT62' }).body, { details: { hardware: 'other', hardwareModel: 'Heltec CT62' } });
+  eq(set({ hardware: 'other', hardwareModel: '' }).body, { details: { hardware: 'other' } });
+  // A model typed under other and left behind when a listed device is picked is not sent.
+  eq(set({ hardware: 'heltec-v3', hardwareModel: 'Heltec CT62' }).body, { details: { hardware: 'heltec-v3' } });
+  eq(set({ hardware: '', hardwareModel: 'Heltec CT62' }).error, 'Fill in at least one station detail, or choose Keep.');
+  // Not given: no member at all.
+  eq(set({ antennaType: 'omni', hardware: '' }).body, { details: { antennaType: 'omni' } });
+});
+
+test('#1017 buildClaimBody: a bad model or key is refused with the field to focus', () => {
+  const set = (d) => AC.buildClaimBody({ height: { op: 'keep' }, details: Object.assign({ op: 'set' }, d) });
+  for (const m of [' CT62', 'CT62 ', 'CT  62', 'http://x', '<b>', 'a'.repeat(33), 'Heltec‮CT62', 'CT62;']) {
+    const r = set({ hardware: 'other', hardwareModel: m });
+    assert.strictEqual(r.field, 'hardwareModel', JSON.stringify(m) + ' → ' + JSON.stringify(r));
+    assert.ok(/model/i.test(r.error), r.error);
+  }
+  // The server's allow-list: letters, digits, single spaces and . _ - + / ( ).
+  for (const m of ['Heltec CT62', 'RAK3172 (STM32WL)', 'Wio-E5 mini', 'X_1.2+3/4', 'Ærø Node', 'a'.repeat(32)]) {
+    eq(set({ hardware: 'other', hardwareModel: m }).body, { details: { hardware: 'other', hardwareModel: m } }, m);
+  }
+  // A key is a catalogue slug; anything else never leaves the browser.
+  for (const k of ['Heltec V3', 'heltec_v3', '-x', 'a'.repeat(41), 'x--y']) {
+    const r = set({ hardware: k });
+    assert.strictEqual(r.field, 'hardware', k + ' → ' + JSON.stringify(r));
+  }
+});
+
+test('#1017 checkHardwareModel mirrors antennaclaim.ValidHardwareModel', () => {
+  eq(AC.checkHardwareModel(''), { value: '' });
+  eq(AC.checkHardwareModel('CT62'), { value: 'CT62' });
+  assert.ok(AC.checkHardwareModel('a@b').error, '@ is a contact character, not a model one');
+  assert.ok(AC.checkHardwareModel('a#b').error, '# is a contact character, not a model one');
+  assert.ok(AC.checkHardwareModel('æ'.repeat(33)).error, '33 runes');
+  assert.ok(AC.checkHardwareModel('\u{1F600}'.repeat(2)).error, 'not a letter');
+  eq(AC.checkHardwareModel('æ'.repeat(32)), { value: 'æ'.repeat(32) });
+});
+
+test('#1017 stationPrefill carries the hardware key, and the model only under other', () => {
+  const pf = (d) => { const p = AC.stationPrefill({ details: d }); return [p.hardware, p.hardwareModel]; };
+  eq(pf({ hardware: 'heltec-v3' }), ['heltec-v3', '']);
+  eq(pf({ hardware: 'other', hardwareModel: 'CT62' }), ['other', 'CT62']);
+  eq(pf({ hardware: 'heltec-v3', hardwareModel: 'CT62' }), ['heltec-v3', '']);
+  eq(pf({ antennaType: 'omni' }), ['', '']);
+  eq(pf({ hardware: 7 }), ['', '']);
+  eq([AC.stationPrefill(null).hardware, AC.stationPrefill(null).hardwareModel], ['', '']);
+});
+
+test('#1017 stationHardwareKey: the catalogue is needed only when /station names hardware', () => {
+  assert.strictEqual(AC.stationHardwareKey({ details: { hardware: 'heltec-v3' } }), 'heltec-v3');
+  assert.strictEqual(AC.stationHardwareKey({ details: { antennaType: 'omni' } }), '');
+  assert.strictEqual(AC.stationHardwareKey({ details: { hardware: 'heltec-v3' }, stale: true }), '');
+  assert.strictEqual(AC.stationHardwareKey({ details: null }), '');
+  assert.strictEqual(AC.stationHardwareKey(null), '');
+});
+
+test('#1017 stationView: a Hardware row first, from the catalogue; nothing for an unknown key', () => {
+  const r = (d) => ({ details: d, approvedAt: 5 });
+  eq(AC.stationView(r({ hardware: 'heltec-v3', antennaType: 'omni' }), HW_ENTRIES).rows,
+    [['Hardware', 'Heltec v3 · ESP32-S3 · SX1262'], ['Antenna', 'Omni']]);
+  // Hardware alone is a Station block of its own.
+  eq(AC.stationView(r({ hardware: 'seeed-sensecap-t1000e' }), HW_ENTRIES).rows, [['Hardware', 'Seeed Studio SenseCAP T1000-E · nRF52840 · LR1110']]);
+  eq(AC.stationView(r({ hardware: 'other', hardwareModel: 'Heltec CT62' }), HW_ENTRIES).rows, [['Hardware', 'Other · Heltec CT62']]);
+  eq(AC.stationView(r({ hardware: 'other' }), HW_ENTRIES).rows, [['Hardware', 'Other']]);
+  // An unknown key, or no catalogue: no row.
+  eq(AC.stationView(r({ hardware: 'no-such-board', antennaType: 'omni' }), HW_ENTRIES).rows, [['Antenna', 'Omni']]);
+  assert.strictEqual(AC.stationView(r({ hardware: 'no-such-board' }), HW_ENTRIES), null);
+  assert.strictEqual(AC.stationView(r({ hardware: 'heltec-v3' })), null);
+  eq(AC.stationView(r({ hardware: 'heltec-v3', installation: 'mast' }), null).rows, [['Installation', 'Mast']]);
+});
+
+test('#1017 admin queue: the hardware reads as its label once the catalogue is there', () => {
+  const c = { status: 'proven', detailsOp: 'set', details: { antennaType: 'omni', hardware: 'heltec-v3' } };
+  eq(AC.adminParts(c, HW_ENTRIES).lines[0].text, 'Omni · hardware Heltec v3 · ESP32-S3 · SX1262');
+  eq(AC.adminParts({ status: 'pending', detailsOp: 'set', details: { hardware: 'other', hardwareModel: 'CT62' } }, HW_ENTRIES).lines[0].text,
+    'hardware Other · model CT62');
+  // An unknown key (or no catalogue) is shown as given.
+  eq(AC.adminParts({ status: 'proven', detailsOp: 'set', details: { hardware: 'no-such-board' } }, HW_ENTRIES).lines[0].text, 'hardware no-such-board');
+  eq(AC.adminParts(c).lines[0].text, 'Omni · hardware heltec-v3');
+  const ACD = loadWithDom();
+  const li = ACD.renderAdminRow({ id: '4444444444444444', pubkey: 'a'.repeat(64), name: 'x', status: 'proven', heightM: null, detailsOp: 'set',
+    details: { hardware: 'heltec-v4' } }, HW_ENTRIES);
+  assert.ok(li.textContent.includes('Station details: hardware Heltec v4 · ESP32-S3 · SX1262'), li.textContent);
+});
+
+test('#1017 adminNeedsHardware: the admin list asks the catalogue only for a claim with hardware', () => {
+  assert.strictEqual(AC.adminNeedsHardware([{ detailsOp: 'set', details: { antennaType: 'omni' } }, { heightOp: 'set' }]), false);
+  assert.strictEqual(AC.adminNeedsHardware([{ detailsOp: 'set', details: { hardware: 'heltec-v3' } }]), true);
+  assert.strictEqual(AC.adminNeedsHardware([{ detailsOp: 'clear', details: { hardware: 'heltec-v3' } }]), false);
+  assert.strictEqual(AC.adminNeedsHardware([]), false);
+  assert.strictEqual(AC.adminNeedsHardware(null), false);
+});
+
+test('#1017 observerPrefill: the observer route by the upper-case key, and its line', () => {
+  assert.strictEqual(AC.observerPath('ab'.repeat(32)), '/observers/' + 'AB'.repeat(32));
+  // A key the picker offers, and only for an empty field.
+  eq(AC.observerPrefill({ model: 'Heltec V4.3 OLED', hardware: 'heltec-v4' }, HW_ENTRIES),
+    { key: 'heltec-v4', text: 'Reported by this node: “Heltec V4.3 OLED” → Heltec v4 · ESP32-S3 · SX1262' });
+  assert.strictEqual(AC.observerPrefill({ model: 'Generic ESP32' }, HW_ENTRIES), null);
+  assert.strictEqual(AC.observerPrefill({ model: 'X', hardware: 'no-such-board' }, HW_ENTRIES), null);
+  assert.strictEqual(AC.observerPrefill({ model: 'X', hardware: 'lilygo-t-deck-pro' }, HW_ENTRIES), null, 'a GUI-only device is not offered');
+  assert.strictEqual(AC.observerPrefill(null, HW_ENTRIES), null);
+  assert.strictEqual(AC.observerPrefill({ hardware: 'heltec-v4' }, null), null);
+  // No model string: the label alone.
+  eq(AC.observerPrefill({ hardware: 'heltec-v4' }, HW_ENTRIES).text, 'Reported by this node: Heltec v4 · ESP32-S3 · SX1262');
 });
 
 (async () => {

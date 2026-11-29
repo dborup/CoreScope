@@ -144,6 +144,7 @@ run test-issue-125-live-toggles-wiring.js
 run test-issue-2052-touch-target-css.js
 run test-channel-proposals.js
 run test-admin-key.js
+run test-hardware.js
 run test-antenna-claims.js
 run test-1018-account.js
 run test-packet-detail-channel-xss.js
