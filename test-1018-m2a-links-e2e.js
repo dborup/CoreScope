@@ -7,7 +7,12 @@
  *
  * The CI server runs with accounts off, so the /api/account* and
  * /api/admin/account-links routes are answered by Playwright in the shapes
- * of cmd/server/accounts_links.go; nothing is written anywhere. Real taps
+ * of cmd/server/accounts_links.go; nothing is written anywhere. Like the
+ * real stack, a write answers 202 {requestId} and changes nothing yet: the
+ * "ingestor" applies it only once GET /api/account/requests/{id} is asked
+ * (rec.applyAfter polls, "queued" before), or refuses it with
+ * rec.refuse[id] (review PR#1062 F2: the page used to re-read at once and
+ * showed the old state). Real taps
  * (tapWhenSettled) at 375x560 in light and dark, and one desktop pass at
  * 1280x800.
  *
@@ -24,10 +29,13 @@
  *      within its budget; the code never reaches the URL; the chips follow
  *      queued → pending/linked → refused, then the page says every node is
  *      decided and forgets the pending link;
- *   4. objection: reason and note posted as {linkId, reason, note}; the card
- *      then shows the open objection with Withdraw;
+ *   4. objection: reason and note posted as {linkId, reason, note}; once the
+ *      request is done, the card shows the open objection with Withdraw; a
+ *      Withdraw the ingestor refuses says why, and the objection stays;
  *   5. the public opt-in posts {showPublic: true}; Mark all read posts the
- *      newest notice id; Leave asks once more, then sends DELETE;
+ *      newest notice id; Leave asks once more, then sends DELETE; each says
+ *      it worked only after its request is done, and the page then shows
+ *      the new state;
  *   6. controls at least 44 px, nothing scrolls sideways;
  *   7. the node page shows "2 verified owners" when the server says so, and
  *      nothing when it says 0;
@@ -114,8 +122,12 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
-    const rec = { posts: [], polls: 0, showPublic: false, objected: false, read: false, left: false, adminHeaders: [], decided: 0, decidePolls: 0 };
+    const rec = { posts: [], polls: 0, showPublic: false, objected: false, read: false, left: false, adminHeaders: [], decided: 0, decidePolls: 0,
+      queued: {}, refuse: {}, applyAfter: 2 };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    // queue answers a write the way the server does (202, queued) and keeps
+    // its change for the ingestor's tick: the request status route below.
+    const queue = (r, id, apply) => { rec.queued[id] = { polls: 0, apply, applied: false }; return json(r, 202, { requestId: id }); };
     await ctx.route((u) => {
       const p = pathOf(u);
       return p.startsWith('/api/account') || p.startsWith('/api/admin/account-links') || p.startsWith('/api/admin/link-objections') || /^\/api\/nodes\/[0-9a-f]{64}\/owners$/.test(p);
@@ -138,10 +150,11 @@ function accountBody(rec) {
         if (rec.polls === 2) return json(r, 200, { status: 'pending', nodes: [{ pubkey: CLUB, status: 'linked' }, { pubkey: RIDGE, status: 'pending' }] });
         return json(r, 200, { status: 'pending', nodes: [{ pubkey: CLUB, status: 'linked' }, { pubkey: RIDGE, status: 'refused', refusal: 'cap' }] });
       }
-      if (p === '/api/account/objections' && m === 'POST') { rec.objected = true; return json(r, 202, { requestId: 'f000000000000002' }); }
-      if (p === '/api/account/links/' + HILL + '/visibility') { rec.showPublic = body.showPublic; return json(r, 202, { requestId: 'f000000000000003' }); }
-      if (p === '/api/account/notices/read') { rec.read = true; return json(r, 202, { requestId: 'f000000000000004' }); }
-      if (p === '/api/account/links/' + HILL && m === 'DELETE') { rec.left = true; return json(r, 202, { requestId: 'f000000000000005' }); }
+      if (p === '/api/account/objections' && m === 'POST') return queue(r, 'f000000000000002', () => { rec.objected = true; });
+      if (p === '/api/account/links/' + HILL + '/visibility') return queue(r, 'f000000000000003', () => { rec.showPublic = body.showPublic; });
+      if (p === '/api/account/notices/read') return queue(r, 'f000000000000004', () => { rec.read = true; });
+      if (p === '/api/account/links/' + HILL && m === 'DELETE') return queue(r, 'f000000000000005', () => { rec.left = true; });
+      if (p === '/api/account/objections/' + L(90) + '/withdraw') return queue(r, 'f000000000000007', () => { rec.objected = false; });
       if (p === '/api/admin/account-links') {
         rec.adminHeaders.push(req.headers()['x-api-key'] || '');
         if (req.headers()['x-api-key'] !== ADMIN_KEY) return json(r, 401, { error: 'unauthorized' });
@@ -157,6 +170,15 @@ function accountBody(rec) {
       if (p === '/api/account/requests/f000000000000006') {
         rec.decidePolls++;
         return json(r, 200, { status: rec.decidePolls < 2 ? 'queued' : 'done' });
+      }
+      const st = /^\/api\/account\/requests\/([0-9a-f]{16})$/.exec(p);
+      if (st && rec.queued[st[1]]) {
+        const q = rec.queued[st[1]];
+        q.polls++;
+        if (q.polls < rec.applyAfter) return json(r, 200, { status: 'queued' });
+        if (rec.refuse[st[1]]) return json(r, 200, { status: 'error', error: rec.refuse[st[1]] });
+        if (!q.applied) { q.applied = true; q.apply(); }
+        return json(r, 200, { status: 'done' });
       }
       return json(r, 404, { error: 'Not found' });
     });
@@ -260,24 +282,45 @@ function accountBody(rec) {
       await page.keyboard.type('I run this repeater');
       await shot(page, `links-6-object-${theme}`);
       await tapWhenSettled(page, '[data-testid="account-object-send"]');
-      await page.waitForSelector('[data-testid="account-withdraw"]', { timeout: 10000 });
+      // Queued, not applied: no success yet, and no second objection.
+      await page.waitForFunction(() => /Sending the objection/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 5000 });
+      assert(await page.locator('[data-testid="account-object-send"]').isDisabled(), 'Send stays disabled while queued');
+      await page.waitForSelector('[data-testid="account-withdraw"]', { timeout: 20000 });
+      const q = rec.queued.f000000000000002;
+      assert(q && q.applied && q.polls >= 2, 'the page waited for the request to be done: ' + JSON.stringify(q));
       const post = rec.posts.find((x) => x.p === '/api/account/objections');
       assert(post && post.body.linkId === L(3) && post.body.reason === 'default_password' && post.body.note === 'I run this repeater', 'objection: ' + JSON.stringify(post));
+      assert(rec.posts.filter((x) => x.p === '/api/account/objections').length === 1, 'one objection posted');
       assert(/Objection open/.test(await page.locator('[data-testid="account-coowner"]').nth(1).textContent()), 'the card shows the open objection');
+      assert(/Objection sent to the administrator/.test(await page.locator('[data-testid="account-links-status"]').textContent()), 'the outcome survives the re-read');
+    });
+
+    await step(`375x560 ${theme}: a Withdraw the ingestor refuses says why, and the objection stays`, async () => {
+      rec.refuse.f000000000000007 = 'the objection is not open';
+      await tapWhenSettled(page, '[data-testid="account-withdraw"]');
+      await page.waitForFunction(() => /not withdrawn: the objection is not open/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 20000 });
+      assert(await page.locator('[data-testid="account-links-status"]').getAttribute('data-kind') === 'error', 'shown as an error');
+      assert(await page.locator('[data-testid="account-withdraw"]').count() === 1, 'the objection is still open');
+      delete rec.refuse.f000000000000007;
     });
 
     await step(`375x560 ${theme}: opt in, mark notices read, leave`, async () => {
       await tapWhenSettled(page, '.acct-check:has([data-testid="account-show-public"])');
-      await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 5000 });
+      await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 20000 });
+      assert(rec.queued.f000000000000003.applied, '"Saved" only once the request was done');
+      assert(await page.locator('[data-testid="account-show-public"]').isChecked(), 'the re-read shows the opt-in');
       assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true), 'visibility posted');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 20000 });
+      assert(rec.queued.f000000000000004.applied, 'the notices re-read only once the request was done');
       assert(rec.posts.some((x) => x.p === '/api/account/notices/read' && x.body.noticeId === L(80)), 'the newest notice id posted');
       await tapWhenSettled(page, '[data-testid="account-leave"]');
       assert(/Confirm leave/.test(await page.locator('[data-testid="account-leave"]').textContent()), 'Leave asks once more');
       assert(!rec.posts.some((x) => x.m === 'DELETE'), 'nothing sent before the confirmation');
       await tapWhenSettled(page, '[data-testid="account-leave"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="account-owner-card"]'), null, { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="account-owner-card"]'), null, { timeout: 20000 });
+      assert(rec.queued.f000000000000005.applied, 'the card went only once the leave was done');
+      assert(/You left Hilltop/.test(await page.locator('[data-testid="account-links-status"]').textContent()), 'the outcome survives the re-read');
       assert(rec.posts.some((x) => x.m === 'DELETE' && x.p === '/api/account/links/' + HILL), 'DELETE sent');
       await noSideScroll(page);
       assert(!errors.length, 'page errors: ' + errors.join(' | '));

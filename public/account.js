@@ -479,10 +479,14 @@
     if (!host || !root.AccountLinks || !view) return;
     var v = view;
     if (v.linkPoller) { v.linkPoller.cancel(); v.linkPoller = null; }
+    var flash = v.linkFlash || null;
+    v.linkFlash = null;
     root.AccountLinks.render(host, {
       call: call,
       account: state.account,
-      refresh: function () {
+      flash: flash,
+      refresh: function (outcome) {
+        v.linkFlash = outcome || null;
         refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
       },
       poll: function (id, onUpdate) {
@@ -498,7 +502,22 @@
         });
         v.linkPoller.start(id);
       },
-      stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); }
+      stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
+      // waitApplied polls a queued write's status until the ingestor has
+      // applied or refused it, then calls onDone with the last status. One
+      // poller per write, ended with the page (isAlive).
+      waitApplied: function (id, onDone) {
+        var AL = root.AccountLinks, AC = root.AntennaClaims;
+        if (!id) { onDone(null); return; }
+        AC.createStatusPoller({
+          settings: AC.DEFAULT_SETTINGS,
+          isAlive: function () { return v.alive; },
+          fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
+          keepGoing: function (st) { return !AL.writeOutcome(st).done; },
+          onUpdate: function (st) { if (AL.writeOutcome(st).done) onDone(st); },
+          onGiveUp: function () { onDone({ status: 'timeout' }); }
+        }).start(id);
+      }
     });
     root.AccountLinks.scrollToTab(el);
   }

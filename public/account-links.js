@@ -12,11 +12,15 @@
 //   POST   /api/account/links {pubkeys}            → 202 {requestId, code, expiresAt, nodes:[{pubkey, name, nameBudgetBytes, suggestedName}]}
 //                                                     404 unknown/hidden/not a repeater or room · 409 at the cap / already an owner · 429
 //   GET    /api/account/links/requests/{id}        → {status: queued|pending|error, error, expiresAt, nodes:[{pubkey, status: pending|linked|expired|refused, refusal}]}
-//   DELETE /api/account/links/{pubkey}             → 202 (leave; never budget-blocked)
-//   POST   /api/account/links/{pubkey}/visibility  {showPublic} → 202
-//   POST   /api/account/notices/read {noticeId}    → 202
-//   POST   /api/account/objections {linkId, reason, note} → 202 · 403 not allowed
-//   POST   /api/account/objections/{id}/withdraw   → 202
+//   DELETE /api/account/links/{pubkey}             → 202 {requestId} (leave; never budget-blocked)
+//   POST   /api/account/links/{pubkey}/visibility  {showPublic} → 202 {requestId}
+//   POST   /api/account/notices/read {noticeId}    → 202 {requestId}
+//   POST   /api/account/objections {linkId, reason, note} → 202 {requestId} · 403 not allowed · 409 already open
+//   POST   /api/account/objections/{id}/withdraw   → 202 {requestId}
+//   GET    /api/account/requests/{id}              → {status: queued|done|error, error}
+//   A 202 means queued, not applied: the ingestor applies the write on its
+//   next tick, or refuses it. So the page waits for the request's "done"
+//   before it re-reads the account and says it worked (review PR#1062 F2).
 //   GET    /api/nodes/{pubkey}/owners              → {verifiedOwners}  (public)
 // GET /api/account carries links (each with coOwners), notices and
 // unreadNotices.
@@ -128,6 +132,19 @@
     return 'Something changed on ' + node + '.';
   }
 
+  // writeOutcome maps the status of a queued account write (GET
+  // /api/account/requests/{id}) to the page. Only the ingestor's "done" is
+  // success; "error" carries its reason (an objection already open, one
+  // that is no longer open, …). Anything else once the poll has ended (its
+  // 404 "gone", its give-up, no request id) is unknown: not confirmed.
+  function writeOutcome(st) {
+    var s = st && st.status;
+    if (s === 'done') return { done: true, ok: true, unknown: false, error: '' };
+    if (s === 'queued') return { done: false, ok: false, unknown: false, error: '' };
+    if (s === 'error') return { done: true, ok: false, unknown: false, error: st.error ? String(st.error) : '' };
+    return { done: true, ok: false, unknown: true, error: '' };
+  }
+
   function objectionValid(reason, note) {
     var okReason = REASONS.some(function (r) { return r[0] === reason; });
     var len = Array.from ? Array.from(String(note || '')).length : String(note || '').length;
@@ -175,7 +192,9 @@
   // ── The account page's sections ───────────────────────────────────────
 
   // render fills host with the owned nodes, the linking flow and the
-  // notices. deps: { call, account, refresh, isAlive, poller(opts) }.
+  // notices. deps: { call, account, refresh(flash), poll, stopPoll,
+  // waitApplied(id, onDone), flash }; flash ({text, kind}) is the outcome
+  // of the write that led to this render, shown in the status line.
   function render(host, deps) {
     host.textContent = '';
     var acc = deps.account;
@@ -187,6 +206,7 @@
     var line = el('p', 'acct-status');
     line.setAttribute('aria-live', 'polite');
     line.setAttribute('data-testid', 'account-links-status');
+    if (deps.flash && deps.flash.text) status(line, deps.flash.text, deps.flash.kind);
     var list = el('ul', 'acct-links-list');
     (acc.links || []).forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
     if (list.children.length) links.appendChild(list);
@@ -198,7 +218,25 @@
     var p = readPending();
     if (pendingUsable(p, Date.now())) renderCode(flow, p, deps);
     else { writePending(null); renderPicker(flow, deps, line); }
-    host.appendChild(noticesSection(acc, deps));
+    host.appendChild(noticesSection(acc, deps, line));
+  }
+
+  // afterWrite waits until the ingestor has applied a queued write (res is
+  // the 202's {requestId}), then re-reads the account and shows the outcome:
+  // texts.done when it was applied, texts.failed with the ingestor's reason
+  // when it was refused. restore re-enables the control, for when the
+  // re-read fails and the page is not drawn again.
+  function afterWrite(res, deps, line, texts, restore) {
+    status(line, texts.waiting || 'Sending…', 'info');
+    deps.waitApplied(res && res.requestId, function (st) {
+      var o = writeOutcome(st);
+      var flash = o.ok ? { text: texts.done || '', kind: 'success' }
+        : o.unknown ? { text: 'Not confirmed yet: the server has not applied it. Reload the page in a moment.', kind: 'warn' }
+        : { text: texts.failed + (o.error ? ': ' + o.error + '.' : '.'), kind: 'error' };
+      status(line, flash.text, flash.kind);
+      if (restore) restore();
+      deps.refresh(flash);
+    });
   }
 
   function ownerCard(l, deps, line) {
@@ -235,9 +273,12 @@
       lab.appendChild(document.createTextNode(' Show “N verified owners” on the node page'));
       box.addEventListener('change', function () {
         box.disabled = true;
-        deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', { showPublic: box.checked }).then(function () {
-          box.disabled = false;
-          status(line, box.checked ? 'Saved: the node page will show its number of verified owners.' : 'Saved: the node page shows no owners.', 'success');
+        deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', { showPublic: box.checked }).then(function (res) {
+          afterWrite(res, deps, line, {
+            waiting: 'Saving…',
+            done: box.checked ? 'Saved: the node page will show its number of verified owners.' : 'Saved: the node page shows no owners.',
+            failed: 'That did not save'
+          }, function () { box.disabled = false; });
         }, function () {
           box.disabled = false;
           box.checked = !box.checked;
@@ -255,9 +296,12 @@
         return;
       }
       leave.disabled = true;
-      deps.call('DELETE', '/account/links/' + encodeURIComponent(l.pubkey)).then(function () {
-        status(line, 'You left ' + (l.name || 'the node') + '. The other owners are told.', 'success');
-        deps.refresh();
+      deps.call('DELETE', '/account/links/' + encodeURIComponent(l.pubkey)).then(function (res) {
+        afterWrite(res, deps, line, {
+          waiting: 'Leaving…',
+          done: 'You left ' + (l.name || 'the node') + '. The other owners are told.',
+          failed: 'Leaving did not work'
+        }, function () { leave.disabled = false; });
       }, function () {
         leave.disabled = false;
         status(line, 'Leaving did not work. Try again.', 'error');
@@ -277,9 +321,9 @@
       var w = button('Withdraw objection', 'btn btn-secondary', 'account-withdraw');
       w.addEventListener('click', function () {
         w.disabled = true;
-        deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw').then(function () {
-          status(line, 'Objection withdrawn.', 'success');
-          deps.refresh();
+        deps.call('POST', '/account/objections/' + encodeURIComponent(c.myObjection) + '/withdraw').then(function (res) {
+          afterWrite(res, deps, line, { waiting: 'Withdrawing…', done: 'Objection withdrawn.', failed: 'The objection was not withdrawn' },
+            function () { w.disabled = false; });
         }, function () { w.disabled = false; status(line, 'That did not work. Try again.', 'error'); });
       });
       li.appendChild(el('span', 'acct-chip', 'Objection open'));
@@ -333,12 +377,12 @@
       var reason = (form.querySelector('input[type=radio]:checked') || {}).value;
       if (!objectionValid(reason, note.value)) { status(line, 'Choose a reason; the note is at most 200 characters.', 'error'); return; }
       send.disabled = true;
-      deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() }).then(function () {
-        status(line, 'Objection sent to the administrator.', 'success');
-        deps.refresh();
+      deps.call('POST', '/account/objections', { linkId: c.linkId, reason: reason, note: note.value.trim() }).then(function (res) {
+        afterWrite(res, deps, line, { waiting: 'Sending the objection…', done: 'Objection sent to the administrator.', failed: 'The objection was not sent' },
+          function () { send.disabled = false; });
       }, function (err) {
         send.disabled = false;
-        status(line, err && err.status === 403 ? 'You cannot object to this owner (only owners who were there first can, within ' +
+        status(line, err && err.status === 409 ? 'You already have an open objection to this owner.' : err && err.status === 403 ? 'You cannot object to this owner (only owners who were there first can, within ' +
           ((deps.account.limits && deps.account.limits.objectionDays) || 30) + ' days).' : 'The objection could not be sent.', 'error');
       });
     });
@@ -481,7 +525,7 @@
     });
   }
 
-  function noticesSection(acc, deps) {
+  function noticesSection(acc, deps, line) {
     var sec = el('section', 'acct-section');
     sec.id = 'acct-notices';
     sec.setAttribute('data-testid', 'account-notices');
@@ -517,7 +561,10 @@
       var mark = button('Mark all read', 'btn btn-secondary', 'account-notices-read');
       mark.addEventListener('click', function () {
         mark.disabled = true;
-        deps.call('POST', '/account/notices/read', { noticeId: notes[0].id }).then(function () { deps.refresh(); }, function () { mark.disabled = false; });
+        deps.call('POST', '/account/notices/read', { noticeId: notes[0].id }).then(function (res) {
+          afterWrite(res, deps, line, { waiting: 'Marking the notices read…', done: '', failed: 'The notices were not marked read' },
+            function () { mark.disabled = false; });
+        }, function () { mark.disabled = false; });
       });
       sec.appendChild(mark);
     }
@@ -575,6 +622,7 @@
     linkable: linkable,
     chip: chip,
     batchDone: batchDone,
+    writeOutcome: writeOutcome,
     issueError: issueError,
     cliLines: cliLines,
     cliNameProblem: cliNameProblem,

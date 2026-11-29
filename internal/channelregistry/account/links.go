@@ -194,6 +194,13 @@ const ObjectableLinkSQL = `SELECT l.pubkey FROM account_node_links l
 	  AND EXISTS (SELECT 1 FROM account_node_links m WHERE m.pubkey = l.pubkey AND m.account_id = ?2
 	      AND m.status = 'active' AND m.tier = 'verified' AND m.created_at < l.created_at)`
 
+// OpenObjectionsSQL counts account ?2's open objections, and among them the
+// ones to link ?1. The server refuses a repeat or one past
+// MaxOpenObjectionsPerAccount with it before the write is charged (review
+// PR#1062 F2); the ingestor checks again inside its transaction.
+const OpenObjectionsSQL = `SELECT COUNT(*), COALESCE(SUM(link_id = ?1), 0) FROM link_objections
+	WHERE by_account = ?2 AND status = 'open'`
+
 // CanObject is ObjectableLinkSQL's rule over values already read: the
 // account page shows the Object button by it.
 func CanObject(mineTier string, mineCreated, theirsCreated, nowMs int64, window int64) bool {

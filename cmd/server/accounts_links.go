@@ -656,9 +656,9 @@ func (s *Server) handleAccountNoticesRead(w http.ResponseWriter, r *http.Request
 	}, nil)
 }
 
-// POST /api/account/objections: checked here with the ingestor's rule
-// (account.ObjectableLinkSQL) so a refusal answers at once; the ingestor
-// checks again.
+// POST /api/account/objections: checked here with the ingestor's rules
+// (account.ObjectableLinkSQL, account.OpenObjectionsSQL) so a refusal
+// answers at once, uncharged; the ingestor checks again.
 func (s *Server) handleAccountObject(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
 	s.accountWrite(w, r, true, false, func(cmd *account.Command) bool {
@@ -685,6 +685,23 @@ func (s *Server) handleAccountObject(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("[accounts] objection check failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not read the link")
+			return false
+		}
+		// A repeat (a second tap, or a page that has not re-read yet) or
+		// one past the cap is refused here, uncharged; the ingestor would
+		// refuse it too, but only after the write was spent.
+		var open, same int
+		if err := a.db.QueryRowContext(r.Context(), account.OpenObjectionsSQL, cmd.LinkID, cmd.AccountID).Scan(&open, &same); err != nil {
+			log.Printf("[accounts] objection check failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read the link")
+			return false
+		}
+		if same > 0 {
+			writeError(w, http.StatusConflict, "you already have an open objection to this owner")
+			return false
+		}
+		if open >= account.MaxOpenObjectionsPerAccount {
+			writeError(w, http.StatusConflict, "you have the maximum number of open objections")
 			return false
 		}
 		return true

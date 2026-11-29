@@ -444,8 +444,7 @@ func applyLinkWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 			return err
 		}
 		var open, same int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(link_id = ?), 0) FROM link_objections
-			WHERE by_account = ? AND status = 'open'`, cmd.LinkID, aid).Scan(&open, &same); err != nil {
+		if err := tx.QueryRowContext(ctx, account.OpenObjectionsSQL, cmd.LinkID, aid).Scan(&open, &same); err != nil {
 			return err
 		}
 		if same > 0 {

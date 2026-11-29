@@ -409,6 +409,59 @@ func TestLinks1018_Objections(t *testing.T) {
 	}
 }
 
+// A second objection to the same owner (a second tap on a page that has not
+// re-read yet), or one past the account's cap of open objections, is refused
+// by the server with 409 before anything is queued or charged (review
+// PR#1062 F2); before, it was queued and only the ingestor refused it.
+func TestLinks1018_RepeatObjectionRefusedBeforeQueueing(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
+	hill := pk789("1")
+	e.addNode(hill, "Hilltop", "repeater", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+	e.linkFixture(lnkID(2), accOtherAID, hill, account.TierVerified, e.now)
+	queuedObjections := func() int {
+		n := 0
+		for _, c := range e.allQueued() {
+			if c.Op == account.OpObject {
+				n++
+			}
+		}
+		return n
+	}
+	object := func() int {
+		return e.req("POST", "/api/account/objections", `{"linkId":"`+lnkID(2)+`","reason":"other"}`, withCookie(tok)).Code
+	}
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO link_objections (objection_id, link_id, by_account, reason, status, created_at)
+		VALUES (?, ?, ?, 'other', 'open', 1)`, lnkID(50), lnkID(2), accAID); err != nil {
+		t.Fatal(err)
+	}
+	if code := object(); code != http.StatusConflict {
+		t.Fatalf("a second objection to the same owner: %d, want 409", code)
+	}
+	if n := queuedObjections(); n != 0 {
+		t.Fatalf("the repeat was queued %d times", n)
+	}
+	// Decided objections do not count: withdrawn, the owner may object again.
+	e.srv.db.conn.Exec(`UPDATE link_objections SET status = 'withdrawn' WHERE objection_id = ?`, lnkID(50))
+	if code := object(); code != http.StatusAccepted {
+		t.Fatalf("after the first was withdrawn: %d, want 202", code)
+	}
+	// At the cap of open objections (to other links), a new one is refused.
+	for i := 0; i < account.MaxOpenObjectionsPerAccount; i++ {
+		if _, err := e.srv.db.conn.Exec(`INSERT INTO link_objections (objection_id, link_id, by_account, reason, status, created_at)
+			VALUES (?, ?, ?, 'other', 'open', 1)`, lnkID(60+i), lnkID(30+i), accAID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := object(); code != http.StatusConflict {
+		t.Fatalf("at the cap of open objections: %d, want 409", code)
+	}
+	if n := queuedObjections(); n != 1 {
+		t.Fatalf("queued %d objections, want only the one accepted", n)
+	}
+}
+
 // Public: "N verified owners" only once an owner opted in; self-reported
 // links never count; hidden nodes and accounts off say 0.
 func TestLinks1018_PublicVerifiedOwners(t *testing.T) {

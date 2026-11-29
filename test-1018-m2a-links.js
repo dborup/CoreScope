@@ -10,7 +10,8 @@
  *   3. the commands per node, and names the CLI refuses;
  *   4. the wording: tiers (never "verified" for self-reported), the roster
  *      summary, every notice kind, never naming another owner;
- *   5. the objection form's rule, the stored pending link's lifetime, the
+ *   5. a queued write's outcome: success only once the ingestor says done
+ *      (review PR#1062 F2); the objection form's rule, the stored pending link's lifetime, the
  *      issue errors;
  *   6. the admin filters;
  *   7. no hardcoded colour in the M2a CSS, and no HTML string built from
@@ -77,6 +78,20 @@ test('batchDone: only when every node is decided, or the request failed', () => 
   assert.strictEqual(L.batchDone({ status: 'pending', nodes: [{ status: 'linked' }, { status: 'pending' }] }), false);
   assert.strictEqual(L.batchDone({ status: 'pending', nodes: [{ status: 'linked' }, { status: 'refused', refusal: 'cap' }, { status: 'expired' }] }), true);
   assert.strictEqual(L.batchDone({ status: 'pending', nodes: [] }), false);
+});
+
+test('writeOutcome: only the ingestor\'s "done" is success; a refusal carries its reason (PR#1062 F2)', () => {
+  const o = (st) => j(L.writeOutcome(st));
+  assert.deepStrictEqual(o({ status: 'done' }), { done: true, ok: true, unknown: false, error: '' });
+  assert.deepStrictEqual(o({ status: 'queued' }), { done: false, ok: false, unknown: false, error: '' });
+  assert.deepStrictEqual(o({ status: 'error', error: 'the objection is not open' }),
+    { done: true, ok: false, unknown: false, error: 'the objection is not open' });
+  assert.deepStrictEqual(o({ status: 'error' }), { done: true, ok: false, unknown: false, error: '' });
+  // The poll ended without an answer: not confirmed, never success.
+  for (const st of [null, undefined, {}, { status: 'gone' }, { status: 'timeout' }, { status: 'pending' }]) {
+    const r = o(st);
+    assert.ok(r.done && !r.ok && r.unknown, JSON.stringify(st) + ' → ' + JSON.stringify(r));
+  }
 });
 
 test('commands per node: set name with the suggested name, then advert', () => {
