@@ -435,6 +435,16 @@ function _warmupNotify_1659(active) {
   _warmupBannerEl_1659.style.display = visible ? 'block' : 'none';
 }
 
+// #1057: where the next /api/nodes page starts. Offsets count DB rows, and
+// under a post-filter (area, DAGI, geo, blacklist) the server scans past
+// rows it drops, so it answers with `nextOffset`; adding the page length
+// would restart inside rows already returned. A server without it (or one
+// that does not advance) falls back to offset + pageSize.
+function nextNodesOffset(data, offset, pageSize) {
+  const next = data && data.nextOffset;
+  return (typeof next === 'number' && next > offset) ? next : offset + pageSize;
+}
+
 // Fetch the COMPLETE /api/nodes set, transparently paging around the server's
 // per-request row cap. /api/nodes clamps ?limit to `listLimits.nodesMax`
 // (default 2000, operator-configurable; originally a hard 500 in PR #1540,
@@ -465,7 +475,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
   const accumulated = [];
   let counts = {};
   let stoppedShort = false;
-  for (let offset = 0; offset < safetyCap; offset += pageSize) {
+  for (let offset = 0; accumulated.length < safetyCap;) {
     const data = await api(`/nodes?limit=${pageSize}&offset=${offset}${extraQuery}`, { ttl });
     const page = data && Array.isArray(data.nodes) ? data.nodes
       : (Array.isArray(data) ? data : []);
@@ -476,6 +486,7 @@ async function fetchAllNodes(extraQuery = '', { ttl = 0, pageSize = 500, safetyC
     // length under area/geo/blacklist filtering — so we never loop on it, nor
     // surface it; a short page is the reliable end-of-data signal. See #1606.
     if (page.length < pageSize) { stoppedShort = true; break; }
+    offset = nextNodesOffset(data, offset, pageSize);
   }
   // Dedup by public_key: the sort window (last_seen DESC by default) can shift
   // under concurrent ingest, repeating a row across a page boundary. Rows

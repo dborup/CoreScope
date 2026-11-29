@@ -222,9 +222,9 @@ to the map with that area selected and replaces the address with
 is carried over.
 
 Area sharing is off by default (#1030). It is the fourth link type on `/p`,
-after path profiles, node links and packet links. This first milestone has
-no card and no counts: the page keeps the site's own image, and the
-description names the area and credits DAGI as the map does.
+after path profiles, node links and packet links. The description names the
+area, gives its node counts and credits DAGI as the map does; the image is
+the area's card (#1030 M2).
 
 - **Keys.** The same as the map's hash link and the API: `kommune`,
   `landsdel` and `dkregion`. `region=` is the observer region filter and is
@@ -242,11 +242,48 @@ description names the area and credits DAGI as the map does.
 - **`og:url`** is built from the layer and the area's code, never copied
   from the link.
 
+### What the card shows
+
+`GET /api/dagi/{layer}/{code}/card.png` (`kommune`, `landsdel` or `region`),
+1200×630:
+
+- **The map.** The area filled and outlined, over Danish land (the DAGI
+  region outlines) and the neighbouring land: Sweden, Norway, Germany,
+  Poland and the Netherlands, from Natural Earth's 1:10m countries, which
+  are in the public domain (*"No permission is needed to use Natural
+  Earth"*, naturalearthdata.com/about/terms-of-use). The card credits it
+  anyway, *Made with Natural Earth*. A very small area is shown with about
+  28 km of its surroundings.
+- **A locator inset** of Denmark with the area in the accent colour; an
+  area too small to see there gets a dot.
+- **Counts** as active / total: repeaters, companions, room servers and
+  observers, and sensors when the area has one. Active is the node health
+  the rest of the site uses; an observer is active when it heard something
+  in the last 24 hours, and its total adds the other listed observers in
+  the area. They come from the published Areas (DAGI) analytics snapshot,
+  which leaves hidden nodes and observers out (`nodeBlacklist`,
+  `observerBlacklist`, `hiddenNamePrefixes`). Until that snapshot exists,
+  or while it predates a blacklist change, the card and the description
+  have no counts.
+- **The footer** carries the DAGI credit (CC BY 4.0) and the site name.
+
+The text is English; place names stay Danish.
+
 ### What it costs
 
-One lookup in the in-memory DAGI index and the same page fill as every
-other `/p` page. No database, no packet store, no upstream service and no
-per-client charge.
+The page: one lookup in the in-memory DAGI index, one read of the
+published analytics snapshot, and the same page fill as every other `/p`
+page. No database, no packet-store lock and no upstream service; a share
+request never starts an analytics pass.
+
+The card: a cached card costs nothing. A card not in the cache is drawn
+in the render slots the other cards share and charged to the same
+per-client budget, `map.dhm.profile.rateLimitPerMin`. A region card takes
+about 15-20 ms and allocates about 7 MiB while it is drawn (measured on an
+Apple M-series laptop; see the PR for the CI numbers). The cache holds 64
+cards for 10 minutes, keyed by what they show, so new counts are a new
+image URL. There are 115 cards in all (99 kommuner, 11 landsdele, 5
+regioner).
 
 ### Turning it off
 

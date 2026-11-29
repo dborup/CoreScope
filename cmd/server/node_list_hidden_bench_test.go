@@ -21,12 +21,16 @@ func BenchmarkNodeListPostFiltersHidden(b *testing.B) {
 		rows[i] = map[string]interface{}{"public_key": fmt.Sprintf("pk%08d", i), "name": name}
 	}
 	f := nodeListPostFilters{cfg: cfg}
-	buf := make([]map[string]interface{}, len(rows))
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		copy(buf, rows)
-		if got := len(f.apply(buf)); got != 2000-40-2 {
+		got := 0
+		for _, row := range rows {
+			if f.keep(row) {
+				got++
+			}
+		}
+		if got != 2000-40-2 {
 			b.Fatalf("kept %d rows", got)
 		}
 	}

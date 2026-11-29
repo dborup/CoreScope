@@ -550,8 +550,12 @@ func (s *Server) shareClientConfig() *ShareClientConfig {
 	case p != nil:
 		sc = &ShareClientConfig{Packets: true, Card: cardClientConfig(p.look)}
 	case a:
-		// #1030 M1: area links have no card yet, so no card look.
+		// #1030 M2: area links have a card (areaCards exists whenever a
+		// is true), drawn with the card look.
 		sc = &ShareClientConfig{}
+		if s.areaCards != nil {
+			sc.Card = cardClientConfig(s.areaCards.look)
+		}
 	default:
 		return nil
 	}

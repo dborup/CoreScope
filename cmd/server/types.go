@@ -876,6 +876,11 @@ type NodeListResponse struct {
 	Nodes  []map[string]interface{} `json:"nodes"`
 	Total  int                      `json:"total"`
 	Counts map[string]int           `json:"counts"`
+	// NextOffset is the ?offset= of the next page (#1057). Offsets count
+	// DB rows, so under a post-filter (area, DAGI, geo, blacklist, hidden)
+	// it can be past offset+len(nodes); a pager must follow it rather than
+	// add the page length.
+	NextOffset int `json:"nextOffset"`
 	// Dagi is set when a DAGI param was given (#740).
 	Dagi *DagiFilterInfo `json:"dagi,omitempty"`
 }

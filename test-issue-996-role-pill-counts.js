@@ -92,6 +92,9 @@ function makeEnv({ fixture, pages = null, area = '', dagi = '', region = '', ser
   ctx.onWS = () => {}; ctx.offWS = () => {}; ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, h) => { pageMod = h; };
+  // nodes.js pages with app.js's nextNodesOffset (#1057); use the real one.
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/app.js'), 'utf8')
+    .match(/\nfunction nextNodesOffset\([\s\S]*?\n}\n/)[0], ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/nodes.js'), 'utf8'), ctx);
   for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   return {

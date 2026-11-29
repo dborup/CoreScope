@@ -1723,7 +1723,7 @@
         // Kick off fleet skew in parallel with the first page only.
         const skewPromise = getFleetSkew();
         const nodesBody = document.getElementById('nodesBody');
-        while (offset < SAFETY_CAP) {
+        while (accumulated.length < SAFETY_CAP) {
           baseParams.set('offset', String(offset));
           const data = await api('/nodes?' + baseParams + dq, { ttl: CLIENT_TTL.nodeList, bust: !!(opts && opts.bust) });
           // Read before the null check: a filter nobody matches answers
@@ -1740,7 +1740,8 @@
           }
           // M1 fix: exit when page is short (canonical stop), not based on total
           if (data.nodes.length < PAGE_SIZE) break;
-          offset += PAGE_SIZE;
+          // #1057: offsets count DB rows; follow the server's cursor.
+          offset = nextNodesOffset(data, offset, PAGE_SIZE);
         }
         // TODO(m2): per-page cache invalidation — currently each page uses
         // the same CLIENT_TTL.nodeList; fine for now but could be smarter.
