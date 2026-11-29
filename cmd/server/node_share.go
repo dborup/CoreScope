@@ -536,17 +536,25 @@ func nodeCardQueryOK(q url.Values) bool {
 type ShareClientConfig struct {
 	Nodes   bool                 `json:"nodes"`
 	Packets bool                 `json:"packets,omitempty"`
+	Areas   bool                 `json:"areas,omitempty"` // #1030: /p area links preview
 	Roles   []string             `json:"roles,omitempty"` // nodecard.CardedRoles
 	Card    *DHMCardClientConfig `json:"card"`            // map.dhm.profile.card's theme and names
 }
 
 func (s *Server) shareClientConfig() *ShareClientConfig {
-	n, p := s.nodeCards, s.packetCards
+	n, p, a := s.nodeCards, s.packetCards, s.areaShareIndex() != nil
+	var sc *ShareClientConfig
 	switch {
 	case n != nil:
-		return &ShareClientConfig{Nodes: true, Packets: p != nil, Roles: nodecard.CardedRoles(), Card: cardClientConfig(n.look)}
+		sc = &ShareClientConfig{Nodes: true, Packets: p != nil, Roles: nodecard.CardedRoles(), Card: cardClientConfig(n.look)}
 	case p != nil:
-		return &ShareClientConfig{Packets: true, Card: cardClientConfig(p.look)}
+		sc = &ShareClientConfig{Packets: true, Card: cardClientConfig(p.look)}
+	case a:
+		// #1030 M1: area links have no card yet, so no card look.
+		sc = &ShareClientConfig{}
+	default:
+		return nil
 	}
-	return nil
+	sc.Areas = a
+	return sc
 }

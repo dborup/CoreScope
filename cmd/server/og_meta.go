@@ -55,6 +55,9 @@ type ogMeta struct {
 	// siteName is the escaped og:site_name, which a per-profile document
 	// (#727) keeps while its title changes.
 	siteName string
+	// siteText is the same name unescaped, for text that ogText escapes
+	// (an area page's title, #1030).
+	siteText string
 	trusted  []*net.IPNet
 	// publicBase, when set, is used instead of the request origin.
 	publicBase string
@@ -127,7 +130,7 @@ func newOGMeta(pick func(string) any, publicDir string, trusted []*net.IPNet) *o
 	}
 
 	e := html.EscapeString
-	o.siteName = e(siteName)
+	o.siteName, o.siteText = e(siteName), siteName
 	o.replacer = strings.NewReplacer(
 		"__OG_TITLE__", o.siteName,
 		"__OG_SITE_NAME__", o.siteName,
