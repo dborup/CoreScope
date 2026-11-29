@@ -20,7 +20,7 @@ async function test(name, fn) {
   catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
 }
 
-function makeEnv({ fixture, area = '', dagi = '', serverCounts, emptyAsNull = false }) {
+function makeEnv({ fixture, pages = null, area = '', dagi = '', region = '', serverCounts, emptyAsNull = false }) {
   const ctx = {
     requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
     window: { addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {} },
@@ -56,7 +56,9 @@ function makeEnv({ fixture, area = '', dagi = '', serverCounts, emptyAsNull = fa
     const params = new URLSearchParams(url.slice(url.indexOf('?') + 1));
     const offset = parseInt(params.get('offset') || '0', 10);
     const limit = parseInt(params.get('limit') || '500', 10);
-    const page = fixture.slice(offset, offset + limit);
+    // `pages` serves fixed pages by index, so a test can make them overlap
+    // the way the server's scope-filter compensation loop does.
+    const page = pages ? (pages[Math.floor(offset / limit)] || []) : fixture.slice(offset, offset + limit);
     // A post-filtered empty page is `[]` (nodes[:0] of a non-nil page); a
     // DB page that was already empty is `null` (Go nil slice).
     const nodes = !page.length && emptyAsNull ? null : page;
@@ -74,7 +76,7 @@ function makeEnv({ fixture, area = '', dagi = '', serverCounts, emptyAsNull = fa
   ctx.getFavorites = () => []; ctx.favStar = () => ''; ctx.bindFavStars = () => {};
   ctx.makeColumnsResizable = () => {};
   ctx.CLIENT_TTL = { nodeList: 0, nodeDetail: 0, nodeHealth: 0 };
-  ctx.RegionFilter = { init(){}, onChange(){ return () => {}; }, offChange(){}, getRegionParam(){ return ''; } };
+  ctx.RegionFilter = { init(){}, onChange(){ return () => {}; }, offChange(){}, getRegionParam(){ return region; } };
   let areaChanged = null;
   ctx.AreaFilter = { init(){}, onChange(fn){ areaChanged = fn; return fn; }, offChange(){}, getAreaParam(){ return area; } };
   if (dagi) {
@@ -85,6 +87,8 @@ function makeEnv({ fixture, area = '', dagi = '', serverCounts, emptyAsNull = fa
     };
   }
   ctx.getFleetSkew = () => Promise.resolve({});
+  // loadNodes() reads the claimed My Mesh nodes (#1020); none here.
+  ctx.MyNodes = { list: () => [], keys: () => [] };
   ctx.onWS = () => {}; ctx.offWS = () => {}; ctx.debouncedOnWS = () => () => {};
   let pageMod = null;
   ctx.registerPage = (name, h) => { pageMod = h; };
@@ -171,6 +175,24 @@ console.log('=== #996: Nodes role pills follow the Area and DAGI filters ===');
     env.init(); await settle();
     assert.ok(env.urls.length >= 2, 'more than one page was fetched');
     assert.deepStrictEqual(pills(env), { repeaters: 120, rooms: 0, companions: 450, sensors: 0 });
+  });
+
+  await test('overlapping pages are counted once (the deduplicated rows, not every page served)', async () => {
+    // Under a scope filter the server re-serves rows on the next offset:
+    // page 2 repeats 300 of page 1's keys. 530 distinct nodes in total.
+    const all = fixtureOf({ companion: 450, repeater: 80 });
+    const env = makeEnv({ fixture: all, pages: [all.slice(0, 500), all.slice(200, 530)], area: 'AAR', serverCounts: WHOLE });
+    env.init(); await settle();
+    assert.strictEqual(env.urls.length, 2, 'both pages were fetched');
+    assert.strictEqual(env.ctx.window._nodesGetFiltered().length, 530, 'list shows 530 rows');
+    assert.deepStrictEqual(pills(env), { repeaters: 80, rooms: 0, companions: 450, sensors: 0 });
+  });
+
+  await test('?region= alone keeps the server counts (unchanged, out of #996 scope)', async () => {
+    const env = makeEnv({ fixture: fixtureOf({ repeater: 2, companion: 1 }), region: 'SJC', serverCounts: WHOLE });
+    env.init(); await settle();
+    assert.ok(env.urls[0].includes('region=SJC'), 'region param was sent');
+    assert.deepStrictEqual(pills(env), WHOLE);
   });
 
   await test('rows the list drops as corrupt are not counted; role case is ignored', async () => {

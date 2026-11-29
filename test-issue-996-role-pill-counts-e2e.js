@@ -11,7 +11,8 @@
  *     search and the pills equal the roles of the listed rows; ✕ brings the
  *     server counts back; pick Hjørring (kommune 0860, unmocked, nobody in
  *     it) and the list is empty and every pill reads 0.
- *  2. Desktop deep link #/nodes?kommune=0860 from a cold start: all zero.
+ *  2. Desktop warm tab: #/nodes (whole counts) -> #/map -> #/nodes?kommune=0860
+ *     must not keep the stale whole counts: empty list, all zero.
  *
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
  * Run: BASE_URL=http://localhost:13581 node test-issue-996-role-pill-counts-e2e.js
