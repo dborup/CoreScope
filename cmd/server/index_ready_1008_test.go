@@ -25,17 +25,38 @@ import (
 )
 
 // TestIssue1008_PathHopIndexReadyFalseImmediatelyAfterLoad asserts the
-// path-hop ready flag is false the instant Load() returns: the flag is owned
-// by the background goroutine, which has not yet run.
+// path-hop ready flag is false when Load() returns: the flag is owned by the
+// background goroutine, and Load() must not wait for it.
+//
+// pathHopBuildGate holds the build open. Without it the small fixture's build
+// could finish between Load() returning and the check, so the test failed at
+// random on a fast runner. A Load() that built the index synchronously would
+// block on the gate, which the timeout reports.
 func TestIssue1008_PathHopIndexReadyFalseImmediatelyAfterLoad(t *testing.T) {
 	db := setupRichTestDB(t)
 	defer db.Close()
 	store := NewPacketStore(db, nil)
-	if err := store.Load(); err != nil {
-		t.Fatalf("Load() error: %v", err)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseBuild := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseBuild) // a failed assertion must not strand the builder
+	store.pathHopBuildGate = func() { <-release }
+	loaded := make(chan error, 1)
+	go func() { loaded <- store.Load() }()
+	select {
+	case err := <-loaded:
+		if err != nil {
+			t.Fatalf("Load() error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Load() did not return while the path-hop build was held; want background-deferred build (#1008)")
 	}
 	if store.PathHopIndexReady() {
 		t.Fatal("expected PathHopIndexReady()==false immediately after Load(); want background-deferred build (#1008)")
+	}
+	releaseBuild()
+	if !store.WaitIndexesReady(5 * time.Second) {
+		t.Fatal("path-hop index never became ready after the build was released")
 	}
 }
 
