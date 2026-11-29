@@ -19,7 +19,11 @@
  *   - a tap at (nearly) the point of the page's previous tap waits out the
  *     double-tap window, so Chromium does not read the pair as a double tap
  *     and drop the text typed next (review PR#908 F1); a tap elsewhere, or
- *     on another page, does not wait.
+ *     on another page, does not wait;
+ *   - a control that is still :active (scaled by `.btn:active` after the
+ *     previous tap on it) is not settled: the helper waits until it is
+ *     released and measures it at rest (review PR#1062 F1: Leave, then
+ *     Confirm leave, read 42.68 px for a 44 px button).
  *
  * Run: node test-tap-when-settled.js
  */
@@ -31,7 +35,8 @@ const { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX } = req
 const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
 
 // fakePage scripts the control: reads[i] is what the i-th read sees, the
-// last one repeating. A read is { box, covered } or { throws: true }; a
+// last one repeating. A read is { box, covered, pressed } or
+// { throws: true }; a pressed control matches :active. A
 // covered control has NAV at its middle. centredAfter (optional) is the
 // read from which on the control is only uncovered once it was centred.
 function fakePage(reads, opts) {
@@ -41,6 +46,7 @@ function fakePage(reads, opts) {
     tagName: 'BUTTON', id: '', className: 'btn ac-copy',
     scrollIntoView(o) { rec.centred.push(o); },
     contains(t) { return t === el; },
+    matches(q) { return q === ':active' && !!cur().pressed; },
   };
   const cur = () => reads[Math.min(rec.reads, reads.length - 1)];
   global.document = {
@@ -174,6 +180,23 @@ async function test(name, fn) {
     const t0 = Date.now();
     await tapWhenSettled(other.page, '.c', FAST);
     assert.ok(Date.now() - t0 < DOUBLE_TAP_MS, 'a tap on another page waited');
+  });
+
+  await test('a control still :active after the previous tap is measured once released (PR#1062 F1)', async () => {
+    // The button rests at 44 px; while pressed, scale(0.97) makes it 42.68.
+    const REST = { x: 34, y: 258, width: 106, height: 44 };
+    const PRESSED = { x: 35.6, y: 258.66, width: 102.82, height: 42.68 };
+    const { page, rec } = fakePage([
+      { box: PRESSED, pressed: true }, { box: PRESSED, pressed: true }, { box: PRESSED, pressed: true },
+      { box: REST },
+    ]);
+    const b = await tapWhenSettled(page, '[data-testid="account-leave"]', FAST);
+    assert.deepStrictEqual(b, REST);
+    assert.deepStrictEqual(rec.taps, [[87, 280]]);
+    // Pressed for good: never tapped, and the failure says it was pressed.
+    const stuck = fakePage([{ box: PRESSED, pressed: true }]);
+    await assert.rejects(tapWhenSettled(stuck.page, '.b', FAST), /never settled.*"pressed":true/);
+    assert.strictEqual(stuck.rec.taps.length, 0);
   });
 
   console.log(`\ntests/e2e-tap.js: ${passed} passed, 0 failed`);
