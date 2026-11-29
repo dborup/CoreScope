@@ -701,3 +701,31 @@ func TestLinks1018_AccountResponsesCarryNoOtherOwnerIdentity(t *testing.T) {
 	}
 }
 
+// At its cap, the link-owner memory drops its oldest half, not everything: a
+// page still polling a recent code keeps its status (review PR#1062 N1).
+func TestLinks1018_LinkOwnerMemoryDropsTheOldestHalf(t *testing.T) {
+	e, _ := linksEnv(t, func(c *account.Config) { c.MaxQueuedRequests = 2 })
+	a := e.srv.accountsSvc()
+	limit := a.linkOwnerCap()
+	if limit != 8 {
+		t.Fatalf("cap %d, want 4 × 2", limit)
+	}
+	id := func(i int) string { return fmt.Sprintf("%016x", 0xa000+i) }
+	for i := 0; i <= limit; i++ { // one past the cap
+		a.rememberLinkOwner(id(i), accAID)
+	}
+	if len(a.linkOwners) > limit || len(a.linkOwners) != len(a.linkOwnerOrder) {
+		t.Fatalf("%d owners, %d in order, cap %d", len(a.linkOwners), len(a.linkOwnerOrder), limit)
+	}
+	for i := 0; i <= limit; i++ {
+		kept := i >= limit-limit/2
+		if got := a.ownQueuedCommand(id(i), accAID); got != kept {
+			t.Errorf("id %d: kept %v, want %v", i, got, kept)
+		}
+	}
+	// Remembering an id again keeps one entry for it.
+	a.rememberLinkOwner(id(limit), accAID)
+	if len(a.linkOwners) != len(a.linkOwnerOrder) {
+		t.Fatalf("a repeat id added a second entry: %d vs %d", len(a.linkOwners), len(a.linkOwnerOrder))
+	}
+}

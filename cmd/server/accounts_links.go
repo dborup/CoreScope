@@ -429,15 +429,29 @@ func (a *accountService) ownQueuedCommand(id, aid string) bool {
 
 // rememberLinkOwner records which account a link command belongs to, so its
 // status before or instead of the stored rows (a refusal) is answered to
-// that account only. Bounded: the oldest half is dropped at the cap.
+// that account only. Bounded by linkOwnerCap: the oldest half is dropped at
+// the cap, so a page still polling a recent code keeps its answer (review
+// PR#1062 N1: the whole map was dropped).
 func (a *accountService) rememberLinkOwner(id, aid string) {
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
-	if len(a.linkOwners) >= 4*a.limits.MaxQueuedRequests {
-		a.linkOwners = map[string]string{}
+	if _, ok := a.linkOwners[id]; ok {
+		a.linkOwners[id] = aid
+		return
+	}
+	if limit := a.linkOwnerCap(); len(a.linkOwnerOrder) >= limit {
+		drop := len(a.linkOwnerOrder) - limit/2
+		for _, old := range a.linkOwnerOrder[:drop] {
+			delete(a.linkOwners, old)
+		}
+		a.linkOwnerOrder = append([]string(nil), a.linkOwnerOrder[drop:]...)
 	}
 	a.linkOwners[id] = aid
+	a.linkOwnerOrder = append(a.linkOwnerOrder, id)
 }
+
+// linkOwnerCap bounds linkOwners: four times the queue's capacity.
+func (a *accountService) linkOwnerCap() int { return 4 * a.limits.MaxQueuedRequests }
 
 // readLinks fills the account's links, roster and notices: four indexed
 // reads, each bounded (maxLinkedNodes links × maxOwnersPerNode owners,

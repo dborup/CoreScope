@@ -208,6 +208,8 @@ type accountService struct {
 	// linkOwners maps a queued link command's id to its account, so its
 	// status is answered to that account only. Bounded (rememberLinkOwner).
 	linkOwners map[string]string
+	// linkOwnerOrder holds linkOwners' ids oldest first, for the eviction.
+	linkOwnerOrder []string
 
 	keyMu        sync.Mutex
 	key          []byte
