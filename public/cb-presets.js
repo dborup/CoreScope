@@ -20,6 +20,12 @@
 
   var STORAGE_KEY = 'meshcore-cb-preset';
   var DATA_ATTR   = 'data-cb-preset';
+  var MOMENT_KINDS = ['newNode', 'backOnline', 'recordLink', 'busiest'];
+  var FOLLOW_KINDS = ['relay', 'observer'];
+  // newNode -> --mc-moment-new-node
+  // #882 M2 — Live scope colours: --mc-scope-{light|dark}-{1..12|none|unknown|other}.
+  var SCOPE_SUFFIXES = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', 'none', 'unknown', 'other'];
+  function _momentVar(k) { return '--mc-moment-' + k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
 
   // ── Palettes ────────────────────────────────────────────────────────────
   // Each preset declares colors for the 5 roles + the 3 multi-byte status
@@ -50,7 +56,15 @@
         unknown:   '#FF8888'
       }
     ,
-      routeRamp: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725']
+      routeRamp: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'],
+      // #881 M3 — the Live Moments kind accents (icon + stripe), each >= 3:1
+      // against the light and the dark card (test-881-m3-theme-tokens.js).
+      momentAccents: { newNode: '#009E73', backOnline: '#2E86C1', recordLink: '#B8578A', busiest: '#D55E00' },
+      // #880 M3 — Live "Follow a packet" relay / observer dots, each >= 3:1
+      // on the light and the dark card (test-880-m3-follow-customizer.js).
+      followAccents: { relay: '#D55E00', observer: '#2E86C1' }
+      // #882 M2 — no scopePalette: the Live scope colours are the stylesheet's
+      // (style.css --scope-*, Okabe-Ito based), so this preset changes nothing.
     },
     {
       id: 'deut',
@@ -76,7 +90,22 @@
         unknown:   '#DC267F'
       }
     ,
-      routeRamp: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921']
+      routeRamp: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921'],
+      // #881 M3 — the Live Moments kind accents (icon + stripe), each >= 3:1
+      // against the light and the dark card (test-881-m3-theme-tokens.js).
+      momentAccents: { newNode: '#785EF0', backOnline: '#648FFF', recordLink: '#DC267F', busiest: '#FE6100' },
+      // #880 M3 — Live "Follow a packet" relay / observer dots, each >= 3:1
+      // on the light and the dark card (test-880-m3-follow-customizer.js).
+      followAccents: { relay: '#FE6100', observer: '#648FFF' },
+      // #882 M2 — Live scope colours, slots 1-12 then none / unknown / other,
+      // one list per base-map mode: blue / orange / purple / amber axes, lightness-separated (red-green safe).
+      // Each slot >= 3:1 on the map tile (test-882-m2-scope-customizer.js).
+      scopePalette: {
+        light: ['#2F5FD0', '#C25000', '#6A3FC8', '#8F6400', '#B0175E', '#1D3D8F', '#6E4300', '#4B2A8A', '#C2338A', '#00607A', '#7D4F94', '#A33500',
+          '#a1a1aa', '#57534e', '#111827'],
+        dark:  ['#648FFF', '#FE6100', '#A08CFF', '#FFB000', '#DC267F', '#9DB8FF', '#FFD27A', '#C9B8FF', '#FF8CC6', '#5CC8E6', '#E0A3FF', '#FF9E7A',
+          '#6b7280', '#c4b5a5', '#f8fafc']
+      }
     },
     {
       id: 'prot',
@@ -100,7 +129,22 @@
         unknown:   '#DC267F'
       }
     ,
-      routeRamp: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921']
+      routeRamp: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921'],
+      // #881 M3 — the Live Moments kind accents (icon + stripe), each >= 3:1
+      // against the light and the dark card (test-881-m3-theme-tokens.js).
+      momentAccents: { newNode: '#785EF0', backOnline: '#648FFF', recordLink: '#DC267F', busiest: '#FE6100' },
+      // #880 M3 — Live "Follow a packet" relay / observer dots, each >= 3:1
+      // on the light and the dark card (test-880-m3-follow-customizer.js).
+      followAccents: { relay: '#FE6100', observer: '#648FFF' },
+      // #882 M2 — Live scope colours, slots 1-12 then none / unknown / other,
+      // one list per base-map mode: the deut palette: the same blue / orange / purple / amber axes.
+      // Each slot >= 3:1 on the map tile (test-882-m2-scope-customizer.js).
+      scopePalette: {
+        light: ['#2F5FD0', '#C25000', '#6A3FC8', '#8F6400', '#B0175E', '#1D3D8F', '#6E4300', '#4B2A8A', '#C2338A', '#00607A', '#7D4F94', '#A33500',
+          '#a1a1aa', '#57534e', '#111827'],
+        dark:  ['#648FFF', '#FE6100', '#A08CFF', '#FFB000', '#DC267F', '#9DB8FF', '#FFD27A', '#C9B8FF', '#FF8CC6', '#5CC8E6', '#E0A3FF', '#FF9E7A',
+          '#6b7280', '#c4b5a5', '#f8fafc']
+      }
     },
     {
       id: 'trit',
@@ -132,7 +176,22 @@
         unknown:   '#CC6677'
       }
     ,
-      routeRamp: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725']
+      routeRamp: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'],
+      // #881 M3 — the Live Moments kind accents (icon + stripe), each >= 3:1
+      // against the light and the dark card (test-881-m3-theme-tokens.js).
+      momentAccents: { newNode: '#2A8F4C', backOnline: '#C04F7F', recordLink: '#B45AA6', busiest: '#CC6677' },
+      // #880 M3 — Live "Follow a packet" relay / observer dots, each >= 3:1
+      // on the light and the dark card (test-880-m3-follow-customizer.js).
+      followAccents: { relay: '#CC6677', observer: '#2A8F4C' },
+      // #882 M2 — Live scope colours, slots 1-12 then none / unknown / other,
+      // one list per base-map mode: Tol muted extended: rose / green / wine / teal (blue-yellow safe).
+      // Each slot >= 3:1 on the map tile (test-882-m2-scope-customizer.js).
+      scopePalette: {
+        light: ['#AA3344', '#117733', '#882255', '#7A6A00', '#AA4499', '#44706A', '#5E6B00', '#332288', '#006E8A', '#994455', '#666633', '#B8572A',
+          '#a1a1aa', '#57534e', '#111827'],
+        dark:  ['#EE8899', '#44BB99', '#CC6699', '#DDCC77', '#DD88CC', '#88CCCC', '#BBCC33', '#9988EE', '#66CCEE', '#EEAA88', '#CCCC88', '#E0B0FF',
+          '#6b7280', '#c4b5a5', '#f8fafc']
+      }
     },
     {
       id: 'achromat',
@@ -167,7 +226,35 @@
         unknown:   '#595959'
       }
     ,
-      routeRamp: ['#222222', '#555555', '#888888', '#bbbbbb', '#eeeeee']
+      // #914 — heat map: ColorBrewer Greys, one ramp per base-map mode so the
+      // densest (most opaque) area is the strongest contrast: dark on a light
+      // map, white on a dark one. deut/prot/trit carry none: the theme's
+      // violet -> magenta already keeps its contrast and its distance from
+      // the elevation ramp under their simulation
+      // (test-issue-914-heat-gradient.js checks every preset and mode).
+      heatRamp: {
+        light: ['#bdbdbd', '#969696', '#737373', '#525252', '#252525'],
+        dark:  ['#737373', '#969696', '#bdbdbd', '#d9d9d9', '#ffffff']
+      },
+      routeRamp: ['#222222', '#555555', '#888888', '#bbbbbb', '#eeeeee'],
+      // #881 M3 — the Live Moments kind accents (icon + stripe), each >= 3:1
+      // against the light and the dark card (test-881-m3-theme-tokens.js).
+      momentAccents: { newNode: '#777777', backOnline: '#858585', recordLink: '#6f6f6f', busiest: '#8f8f8f' },
+      // #880 M3 — Live "Follow a packet" relay / observer dots, each >= 3:1
+      // on the light and the dark card (test-880-m3-follow-customizer.js).
+      followAccents: { relay: '#8f8f8f', observer: '#6f6f6f' },
+      // #882 M2 — Live scope colours, slots 1-12 then none / unknown / other,
+      // one list per base-map mode: a luminance ramp, darkest first on light tiles, lightest first on dark.
+      // Luminance is the only cue, so the ramp is 14 even steps from black (white) to just above
+      // 3:1 on the tile: slots 1-12, then unknown and other, each step >= 1.13:1 from the next.
+      // "No scope" (most traffic) sits below 3:1, as in the stylesheet's light palette, and
+      // >= 1.79:1 from every slot. Each slot >= 3:1 on the map tile (test-882-m2-scope-customizer.js).
+      scopePalette: {
+        light: ['#000000', '#151515', '#222222', '#2c2c2c', '#363636', '#3f3f3f', '#484848', '#505050', '#595959', '#626262', '#6b6b6b', '#757575',
+          '#a2a2a2', '#7f7f7f', '#898989'],
+        dark:  ['#ffffff', '#f0f0f0', '#e1e1e1', '#d3d3d3', '#c6c6c6', '#b9b9b9', '#adadad', '#a2a2a2', '#979797', '#8d8d8d', '#828282', '#797979',
+          '#525252', '#6f6f6f', '#666666']
+      }
     }
   ];
 
@@ -258,6 +345,39 @@
       for (var ri = 0; ri < 5; ri++) {
         style.setProperty('--mc-rt-ramp-' + ri, rr[ri] || rr[rr.length - 1]);
       }
+      // #914 — heat map gradient (5 stops per mode). style.css picks
+      // --mc-heat-light-N or --mc-heat-dark-N for --heat-stop-N, over the
+      // theme's --heat-N; a preset without a heatRamp sets none.
+      var hr = p.heatRamp;
+      ['light', 'dark'].forEach(function (mode) {
+        for (var hi = 1; hi <= 5; hi++) {
+          if (hr) style.setProperty('--mc-heat-' + mode + '-' + hi, hr[mode][hi - 1]);
+          else style.removeProperty('--mc-heat-' + mode + '-' + hi);
+        }
+      });
+      // #881 M3 — Live Moments kind accents; style.css reads them through
+      // --moment-* so a customizer colour still wins.
+      var ma = p.momentAccents || {};
+      MOMENT_KINDS.forEach(function (k) {
+        if (ma[k]) style.setProperty(_momentVar(k), ma[k]);
+        else style.removeProperty(_momentVar(k));
+      });
+      // #880 M3 — Live "Follow a packet" relay and observer dots; style.css
+      // reads them through --follow-* so a customizer colour still wins.
+      var fa = p.followAccents || {};
+      FOLLOW_KINDS.forEach(function (k) {
+        if (fa[k]) style.setProperty('--mc-follow-' + k, fa[k]);
+        else style.removeProperty('--mc-follow-' + k);
+      });
+      // #882 M2 — Live scope colours per mode; style.css reads them through
+      // --scope-* so a customizer colour still wins.
+      var sp = p.scopePalette;
+      ['light', 'dark'].forEach(function (mode) {
+        SCOPE_SUFFIXES.forEach(function (sx, i) {
+          if (sp && sp[mode] && sp[mode][i]) style.setProperty('--mc-scope-' + mode + '-' + sx, sp[mode][i]);
+          else style.removeProperty('--mc-scope-' + mode + '-' + sx);
+        });
+      });
       // #1407 — ROLE_COLORS / ROLE_STYLE are now live getters in roles.js
       // that read --mc-role-* directly, so no explicit sync is needed. The
       // pre-#1407 code path kept them in sync as a workaround for the static
@@ -305,6 +425,14 @@
         style.removeProperty('--mc-mb-' + k);
       });
       for (var ri = 0; ri < 5; ri++) style.removeProperty('--mc-rt-ramp-' + ri);
+      ['light', 'dark'].forEach(function (mode) {
+        for (var hj = 1; hj <= 5; hj++) style.removeProperty('--mc-heat-' + mode + '-' + hj);
+      });
+      MOMENT_KINDS.forEach(function (k) { style.removeProperty(_momentVar(k)); });
+      FOLLOW_KINDS.forEach(function (k) { style.removeProperty('--mc-follow-' + k); });
+      ['light', 'dark'].forEach(function (mode) {
+        SCOPE_SUFFIXES.forEach(function (sx) { style.removeProperty('--mc-scope-' + mode + '-' + sx); });
+      });
     }
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
       try { window.dispatchEvent(new window.CustomEvent('cb-preset-changed', { detail: { id: null } })); } catch (e) {}
@@ -348,7 +476,8 @@
       TILE_LIGHT: TILE_LIGHT,
       TILE_DARK: TILE_DARK
     },
-    STORAGE_KEY: STORAGE_KEY
+    STORAGE_KEY: STORAGE_KEY,
+    SCOPE_SUFFIXES: SCOPE_SUFFIXES
   };
   if (typeof window !== 'undefined') window.MeshCorePresets = api;
   if (typeof module !== 'undefined') module.exports = api;
