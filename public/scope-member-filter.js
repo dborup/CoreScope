@@ -31,6 +31,29 @@
  *
  * Several filters combine by requiring every accepts(), as the server ANDs
  * Area and DAGI (scopeNodes).
+ *
+ * #1055 M1: createScopes({ fetchAllNodes, keyOf }) is that pair, the Area and
+ * the DAGI selection, for any page that checks live packets (Packets today,
+ * Live in M2):
+ *   fetchAllNodes(query)  app.js fetchAllNodes: a Promise of { nodes }. The
+ *                         members are asked for with geoFilter=0, because
+ *                         the server's packet rule ignores geo_filter, which
+ *                         /api/nodes applies by default.
+ *   keyOf(p)              the packet's sender key, normally
+ *                         p => packetSender(p, getParsedDecoded).
+ * It gives:
+ *   syncArea(key)    the ?area= value ('' for none). Empty means everything.
+ *   syncDagi(query)  DagiFilter.queryString(), '' until the code is checked.
+ *                    Empty means nothing (dagiMembershipSnapshot.matching).
+ *   accepts(p)       Area AND DAGI; true for a scope never selected.
+ *   areaReady(), dagiReady()  ready() of each scope.
+ * Each scope is created on its first selection, so a page with no selection
+ * keeps no set.
+ *
+ * packetSender(p, parseRow) is the shared sender key for both packet shapes:
+ * a Live-shaped packet (a WS message or a replay packet) carries a parsed
+ * decoded.payload; a row-shaped one (/api/packets, the Packets WS rows) only
+ * decoded_json, which parseRow (packet-helpers.js getParsedDecoded) parses.
  */
 (function () {
   // The server's sender rule: the decoded public_key, else pubKey, as a
@@ -88,5 +111,66 @@
     };
   }
 
-  window.ScopeMemberFilter = { create: create, advertSender: advertSender };
+  function packetSender(p, parseRow) {
+    if (!p || typeof p !== 'object') return '';
+    var d = p.decoded;
+    var payload = d && typeof d === 'object' && d.payload && typeof d.payload === 'object' ? d.payload : null;
+    if (!payload && typeof parseRow === 'function') payload = parseRow(p);
+    return advertSender(payload);
+  }
+
+  function createScopes(opts) {
+    var fetchAllNodes = opts.fetchAllNodes;
+    var keyOf = opts.keyOf;
+    var area = null;
+    var dagi = null;
+
+    function members(query) {
+      // A malformed answer throws here, which counts as a failed load.
+      return fetchAllNodes(query + '&geoFilter=0').then(function (r) {
+        return r.nodes.map(function (n) { return n.public_key; });
+      });
+    }
+
+    function syncArea(key) {
+      key = key || '';
+      if (!area) {
+        if (!key) return Promise.resolve();
+        area = create({
+          fetchMembers: function (k) { return members('&area=' + encodeURIComponent(k)); },
+          keyOf: keyOf,
+          emptyMatchesAll: true,
+        });
+      }
+      return area.setScope(key);
+    }
+
+    function syncDagi(query) {
+      query = query || '';
+      if (!dagi) {
+        if (!query) return Promise.resolve();
+        dagi = create({ fetchMembers: members, keyOf: keyOf, emptyMatchesAll: false });
+      }
+      return dagi.setScope(query);
+    }
+
+    function accepts(p) {
+      return (!area || area.accepts(p)) && (!dagi || dagi.accepts(p));
+    }
+
+    return {
+      syncArea: syncArea,
+      syncDagi: syncDagi,
+      accepts: accepts,
+      areaReady: function () { return !area || area.ready(); },
+      dagiReady: function () { return !dagi || dagi.ready(); },
+    };
+  }
+
+  window.ScopeMemberFilter = {
+    create: create,
+    createScopes: createScopes,
+    advertSender: advertSender,
+    packetSender: packetSender,
+  };
 })();

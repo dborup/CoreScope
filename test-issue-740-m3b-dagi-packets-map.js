@@ -349,7 +349,7 @@ test('packets.js: the DAGI control beside Area, the ADVERT note, and destroy() r
   assert.ok(/DagiFilter\.init\(document\.getElementById\('packetsDagiFilter'\)\)/.test(src));
   const destroy = slice(src, '  function destroy() {', 'async function loadObservers');
   assert.ok(/DagiFilter\.offChange\(/.test(destroy) && /DagiFilter\.release\(/.test(destroy), 'destroy() keeps the control');
-  assert.ok(/dagiMembers = null/.test(destroy), 'destroy() keeps the member set');
+  assert.ok(/memberScopes = null/.test(destroy), 'destroy() keeps the member sets');
 });
 
 test('packets.js: loadPackets waits for ready() before it reads queryString() and sends', () => {
@@ -362,13 +362,19 @@ test('packets.js: loadPackets waits for ready() before it reads queryString() an
   assert.ok(ready > 0 && sync > ready && qs > ready && send > qs, `ready ${ready}, sync ${sync}, dagiQuery ${qs}, send ${send}`);
 });
 
-test('packets.js: the live member set is keyed on the sent query, empty means nothing, and the sender is the server rule', () => {
+// #1055 M1: the member-set rules (empty DAGI matches nothing, geoFilter=0,
+// AND with Area) live in scope-member-filter.js createScopes and are tested
+// there (test-scope-member-filter.js). Here: Packets uses that helper, keyed
+// on the sent query, with the shared sender key, and keeps no copy of it.
+test('packets.js: the live member set is keyed on the sent query, through the shared helper and sender key', () => {
   const src = fs.readFileSync('public/packets.js', 'utf8');
   const sync = slice(src, 'function syncDagiMembers()', '\n  }\n');
-  assert.ok(/DagiFilter\.queryString\(\)/.test(sync), 'not keyed on the sent query');
-  assert.ok(/emptyMatchesAll: false/.test(sync), 'an empty DAGI set must match nothing');
-  assert.ok(/geoFilter=0/.test(sync), 'the server rule ignores geo_filter');
-  assert.ok(/ScopeMemberFilter\.advertSender\(getParsedDecoded\(p\)\)/.test(sync));
+  assert.ok(/const key = window\.DagiFilter \? DagiFilter\.queryString\(\) : '';\s*if \(key \|\| memberScopes\) scopes\(\)\.syncDagi\(key\)/.test(sync), 'not keyed on the sent query');
+  const area = slice(src, 'function syncAreaMembers()', '\n  }\n');
+  assert.ok(/const key = AreaFilter\.getAreaParam\(\);\s*if \(key \|\| memberScopes\) scopes\(\)\.syncArea\(key\)/.test(area), 'not keyed on the Area param');
+  assert.ok(/ScopeMemberFilter\.createScopes\(\{\s*fetchAllNodes,\s*keyOf: p => ScopeMemberFilter\.packetSender\(p, getParsedDecoded\),?\s*\}\)/.test(src),
+    'Packets must use createScopes with the shared sender key');
+  assert.ok(!/ScopeMemberFilter\.create\(|emptyMatchesAll|geoFilter=0/.test(src), 'a copy of the member-set rules is left in packets.js');
 });
 
 test('map.js: the control in the map controls, the node fetch after ready(), the outline fitted only on a pick, and destroy() clears it', () => {

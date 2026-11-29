@@ -822,12 +822,11 @@
   let showFullNames = savedFullNames;
   let packetLoadGeneration = 0;
   let wsHandler = null;
-  // #990: the Area selection's member set, so live packets follow the server's
-  // ?area= rule (scope-member-filter.js). Created on the first selected area.
-  let areaMembers = null;
-  // #740 M3b: the same for the DAGI selection, created on the first sent one,
-  // and the server's count of nodes no DAGI filter can include.
-  let dagiMembers = null;
+  // #990 / #740 M3b: the Area and DAGI member sets, so live packets follow the
+  // server's ?area= and DAGI rules (scope-member-filter.js createScopes, #1055
+  // M1). Each set is created on its first selection.
+  let memberScopes = null;
+  // #740 M3b: the server's count of nodes no DAGI filter can include.
   let dagiHidden = 0;
   let packetsPaused = false;
   let pauseBuffer = [];
@@ -1317,46 +1316,36 @@
     await ensureHopResolver();
   }
 
-  // #990: fetches the selected area's member set once per change of area (a
-  // reload with the same area fetches nothing). geoFilter=0, because the
-  // server's ?area= rule for packets (areaMemberSet) ignores geo_filter, which
-  // /api/nodes applies by default.
-  function syncAreaMembers() {
-    const key = AreaFilter.getAreaParam();
-    if (!areaMembers) {
-      if (!key) return;
-      areaMembers = ScopeMemberFilter.create({
-        fetchMembers: k => fetchAllNodes('&area=' + encodeURIComponent(k) + '&geoFilter=0')
-          .then(r => r.nodes.map(n => n.public_key)),
-        keyOf: p => ScopeMemberFilter.advertSender(getParsedDecoded(p)),
-        emptyMatchesAll: true,
+  // Created on the first selection, so a page with none never needs it.
+  function scopes() {
+    if (!memberScopes) {
+      memberScopes = ScopeMemberFilter.createScopes({
+        fetchAllNodes,
+        keyOf: p => ScopeMemberFilter.packetSender(p, getParsedDecoded),
       });
     }
-    areaMembers.setScope(key);
+    return memberScopes;
+  }
+
+  // #990: fetches the selected area's member set once per change of area (a
+  // reload with the same area fetches nothing).
+  function syncAreaMembers() {
+    const key = AreaFilter.getAreaParam();
+    if (key || memberScopes) scopes().syncArea(key);
   }
 
   // #740 M3b: the DAGI selection's member set, keyed on the query the list
   // was fetched with (DagiFilter.queryString()): '' until /api/config/dagi has
   // checked the code, so an unknown or unchecked code is never asked for, and
-  // an empty set is a real empty area. That matches nothing, as on the server
-  // (dagiMembershipSnapshot.matching). The rule is the server's: the ADVERT
-  // sender is a member; geoFilter=0, as for Area.
+  // an empty set is a real empty area.
   function syncDagiMembers() {
     const key = window.DagiFilter ? DagiFilter.queryString() : '';
-    if (!dagiMembers) {
-      if (!key) return;
-      dagiMembers = ScopeMemberFilter.create({
-        fetchMembers: q => fetchAllNodes(q + '&geoFilter=0').then(r => r.nodes.map(n => n.public_key)),
-        keyOf: p => ScopeMemberFilter.advertSender(getParsedDecoded(p)),
-        emptyMatchesAll: false,
-      });
-    }
-    dagiMembers.setScope(key);
+    if (key || memberScopes) scopes().syncDagi(key);
   }
 
   // Area and DAGI combine as on the server: the sender must be in both.
   function passesMemberFilters(p) {
-    return (!areaMembers || areaMembers.accepts(p)) && (!dagiMembers || dagiMembers.accepts(p));
+    return !memberScopes || memberScopes.accepts(p);
   }
 
   // #740 M3b: with a DAGI filter, only ADVERTs can match (only they name
@@ -1894,8 +1883,7 @@
     if (_areaChangeHandler) { AreaFilter.offChange(_areaChangeHandler); _areaChangeHandler = null; }
     if (_dagiChangeHandler) { DagiFilter.offChange(_dagiChangeHandler); _dagiChangeHandler = null; }
     if (window.DagiFilter) DagiFilter.release(document.getElementById('packetsDagiFilter'));
-    areaMembers = null;
-    dagiMembers = null;
+    memberScopes = null;
     dagiHidden = 0;
     removeAllByopOverlays();
     packets = [];
@@ -5001,8 +4989,8 @@
       renderTableRows,
       _setPackets: function(p) { packets = p; },
       _packetHashes: function() { return packets.map(p => p.hash); },
-      _areaMembersReady: function() { return !areaMembers || areaMembers.ready(); },
-      _dagiMembersReady: function() { return !dagiMembers || dagiMembers.ready(); },
+      _areaMembersReady: function() { return !memberScopes || memberScopes.areaReady(); },
+      _dagiMembersReady: function() { return !memberScopes || memberScopes.dagiReady(); },
       _passesMemberFilters: passesMemberFilters,
       _setFilter: function(k, v) { filters[k] = v; },
       _setFullNames: function(on, saved) { showFullNames = !!on; savedFullNames = saved === undefined ? !!on : !!saved; },
