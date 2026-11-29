@@ -594,3 +594,98 @@ func TestHiddenIdentityPackets1023_UncoveredTransmissions(t *testing.T) {
 		t.Error("a visible identity's uncovered advert is hidden")
 	}
 }
+
+// TestHiddenIdentityPackets1023_IngestedBeforeRefresh: between a poll's
+// ingest and the set's refresh, a new 🚫 advert is already hidden — by its
+// own name, being newer than the set — on every endpoint, also the detail
+// whose DB fallback knows nothing of it yet.
+func TestHiddenIdentityPackets1023_IngestedBeforeRefresh(t *testing.T) {
+	f := hidSetup(t, "prefix", "HideMe", []hidTx{{hidHashOld, 4, hidAdvertJSON("HideMe"), 3 * time.Hour}})
+	last := f.store.MaxTransmissionID()
+	insertHidTx(t, f.srv.db, hidHashNew, 4, hidAdvertJSON("🚫HideMe"), time.Now())
+	f.store.IngestNewFromDB(last, 100)
+	for _, c := range []hidCase{
+		{name: "list", path: "/api/packets?limit=200", status: 200, mustContain: hidHashOld},
+		{name: "grouped", path: "/api/packets?groupByHash=true&limit=200", status: 200, mustContain: hidHashOld},
+		{name: "node", path: "/api/packets?node=" + hidPK, status: 200, mustContain: hidHashOld},
+		{name: "path", path: "/api/packets/" + hidHashNew + "/path", status: 404},
+		{name: "traces", path: "/api/traces/" + hidHashNew, status: 200},
+	} {
+		w := f.get(c.path)
+		if w.Code != c.status {
+			t.Errorf("%s: status %d want %d", c.name, w.Code, c.status)
+		}
+		if strings.Contains(w.Body.String(), hidHashNew) || strings.Contains(w.Body.String(), "🚫HideMe") {
+			t.Errorf("%s: the new 🚫 advert is served: %.300s", c.name, w.Body.String())
+		}
+		if c.mustContain != "" && !strings.Contains(w.Body.String(), c.mustContain) {
+			t.Errorf("%s: %s missing", c.name, c.mustContain)
+		}
+	}
+	if w := f.get("/api/packets/" + hidHashNew); w.Code != 404 {
+		t.Errorf("detail of the new 🚫 advert: %d %.200s", w.Code, w.Body.String())
+	}
+}
+
+// TestHiddenIdentityPackets1023_BackgroundChunk: an older advert the
+// background loader merges after the set was built is hidden at once,
+// before any rebuild.
+func TestHiddenIdentityPackets1023_BackgroundChunk(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	seedTestData(t, db)
+	if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES (?, '🚫HideMe', 'repeater')`, hidPK); err != nil {
+		t.Fatal(err)
+	}
+	insertHidTx(t, db, hidHashOld, 4, hidAdvertJSON("HideMe"), time.Now().Add(-30*time.Hour))
+	cfg := &Config{}
+	cfg.SetHiddenNamePrefixes([]string{"🚫"})
+	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 72, HotStartupHours: 1})
+	store.config = cfg
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	loaded := func() bool {
+		store.mu.RLock()
+		defer store.mu.RUnlock()
+		return store.byHash[hidHashOld] != nil
+	}
+	if loaded() {
+		t.Fatal("setup: the old advert is in the hot window")
+	}
+	n := store.hiddenRebuilds.Load()
+	store.loadBackgroundChunks()
+	if !loaded() {
+		t.Fatal("setup: the background loader did not merge the old advert")
+	}
+	if store.hiddenRebuilds.Load() != n {
+		t.Fatal("setup: a rebuild ran")
+	}
+	if store.GetPacketByHash(hidHashOld) != nil {
+		t.Error("the merged advert of a hidden identity is served")
+	}
+	for _, p := range store.QueryPackets(PacketQuery{Limit: 200}).Packets {
+		if p["hash"] == hidHashOld {
+			t.Error("the merged advert of a hidden identity is listed")
+		}
+	}
+}
+
+// TestHiddenIdentityPackets1023_ChunkedLoadKeysFirst: the chunked startup
+// load serves its first chunk early, so the hidden keys are read before it.
+func TestHiddenIdentityPackets1023_ChunkedLoadKeysFirst(t *testing.T) {
+	f := hidFixtureFor(t, "prefix")
+	store := NewPacketStore(f.srv.db, nil)
+	store.config = f.cfg
+	var during *hiddenIdentitySnapshot
+	store.loadScannedRowHook = func() { during = store.hiddenSnap.Load() }
+	if err := store.LoadChunked(2); err != nil {
+		t.Fatal(err)
+	}
+	if during == nil {
+		t.Fatal("no hidden-identity set while the first chunk loads")
+	}
+	if _, ok := during.pk[hidPK]; !ok {
+		t.Error("the hidden key is not in the set while the first chunk loads")
+	}
+}

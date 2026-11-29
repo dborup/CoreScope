@@ -221,9 +221,15 @@ func dagiHashes(idx ...int) []string {
 	return out
 }
 
+// dagiAllHashes is every packet /api/packets serves without a filter: all
+// of the seed's but the adverts of its blacklisted and hidden-name nodes,
+// which are not served at all (#1023).
 func dagiAllHashes() []string {
 	out := []string{}
 	for i := 0; i <= len(dagiSeedNodes); i++ {
+		if i < len(dagiSeedNodes) && nodeListHidden(dagiSeedConfig(), dagiSeedNodes[i].pk, dagiSeedNodes[i].name) {
+			continue
+		}
 		out = append(out, dagiHash(i))
 	}
 	sort.Strings(out)
