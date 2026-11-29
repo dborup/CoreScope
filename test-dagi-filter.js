@@ -419,7 +419,7 @@ test('creditElement(): a new credit line with the https links each call, null be
   const a = s.DF.creditElement(), b = s.DF.creditElement();
   assert.ok(a && b && a !== b, 'one element per call');
   assert.ok(a.textContent.startsWith('Indeholder data fra Klimadatastyrelsen'), a.textContent);
-  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/Vilkaar']);
+  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/terms']);
 });
 
 test('normalize(): case, æ/ø/å, other accents and punctuation', () => {

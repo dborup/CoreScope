@@ -1480,6 +1480,16 @@ def self_test_build():
         def load(d, name):
             with open(os.path.join(d, "dagi-%s.json" % name), "rb") as f:
                 return f.read()
+        # The generator header, pinned to the live pages (#1031) on every
+        # layer: the literal terms URL, and no dataset link (dataforsyningen.dk
+        # has no DAGI dataset page).
+        for spec in LAYERS:
+            raw_doc = load(out, spec["layer"])
+            doc = json.loads(raw_doc)
+            assert doc["termsUrl"] == "https://dataforsyningen.dk/terms", (spec["layer"], doc["termsUrl"])
+            assert doc["licenseUrl"] == "https://creativecommons.org/licenses/by/4.0/", (spec["layer"], doc["licenseUrl"])
+            for dead in (b"datasetUrl", b"/Vilkaar", b"/data/3901"):
+                assert dead not in raw_doc, (spec["layer"], dead)
         post, kommune = (json.loads(load(out, n)) for n in ("postnummer", "kommune"))
         land_rings = [[decode_ring(r) for r in f["rings"]] for f in kommune["features"]]
         land = Land(land_rings)
