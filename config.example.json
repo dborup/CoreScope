@@ -721,7 +721,8 @@
       "roles": 300,
       "observersClockSkew": 300,
       "nodesClockSkew": 300,
-      "advertIntervals": 300
+      "advertIntervals": 300,
+      "dagiAreas": 300
     },
     "loraPreset": {
       "freq": 869600000,

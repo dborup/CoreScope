@@ -122,9 +122,29 @@ The control sits in the map controls panel. It filters the node markers, and dra
 - **A link** (or a return to the Map with a saved choice) draws the outline where the map already is, and does not move it: a link may carry its own view.
 - The outline is fetched once per area and cached by the browser for a day; panning and zooming fetch nothing. ✕ removes it.
 
+### Analytics › Areas (DAGI)
+
+The **Areas (DAGI)** tab on the Analytics page shows the numbers for one area. Pick a kommune, landsdel, region or postnummer with the control beside the Region and Area filters, and the tab shows its overview. A link keeps the choice: `#/analytics?tab=dagi-areas&kommune=0751`. The tab appears only when DAGI is on.
+
+What the numbers mean:
+
+- **Nodes, Repeaters, Rooms, Companions, Sensors**: the nodes whose own position lies in the area. This is the same set the control gives on the Nodes page, so the Nodes number equals the Nodes page's count for the same area.
+- **Active** and **Quiet**: the same health rule as the rest of CoreScope, by role, with observer credit. Quiet is degraded plus silent.
+- **New (7 days)**: nodes first seen in the last 7 days. A key that was seen before, went quiet and came back is not new, as in Tools › New Nodes.
+- **Observers**: observers whose node lies in the area and that heard at least one packet in the last 24 hours.
+- **Packets heard**: packets heard in the last 24 hours by at least one observer in the area. A packet heard by three observers in the area counts once.
+- **Packets relayed**: packets in the last 24 hours with at least one relay hop, resolved to a full key, on a node in the area.
+- **Avg hops, heard** and **Avg hops, relayed**: the mean path length of those two sets of packets. The relayed number uses the relay-based rule the Topology tab uses, so the two can differ.
+- **Repeaters / 100 km²**: repeaters divided by the area's land area. Postnumre are clipped to the coast like the kommuner, so their area is land only. Christiansø (0.35 km²) has no density.
+- **Busiest repeaters**: the five repeaters in the area that relayed the most packets in the last 24 hours.
+
+The numbers cover the whole network and the last 24 hours: the Region and time-window filters do not apply to this tab, and it says so. If the server holds less than 24 hours of traffic, the tab says how many hours the packet numbers cover. Nodes without a position, and nodes outside Denmark, are in no area; the tab counts them below the card.
+
+Hidden nodes (`nodeBlacklist`, `hiddenNamePrefixes`) are in no number and no list, and observers and relays that are hidden (also by `observerBlacklist`) add nothing. Every area of every layer is computed in one background pass per analytics cycle (`analytics.recomputeIntervalSeconds.dagiAreas`, default 300 s). A change to the blacklist or the hidden prefixes takes effect on the next request.
+
 ### Other pages
 
-The API also accepts the same parameters on the analytics endpoints that take `area`; the analytics pages do not have the control yet.
+The control sits on every Analytics tab. The tabs whose numbers come from the analytics endpoints that take `area` apply the selection; on the others a line under the filters says that it does not apply.
 
 ### Credit
 
@@ -187,3 +207,9 @@ GET /api/config/dagi/polygons?layer=<kommune|landsdel|region|postnummer>&code=<c
 ```
 
 Returns one area's boundary rings (delta-encoded in `quantum` degrees) and the credit, cacheable for a day with an ETag. Used by the Map to draw the selected area's outline. A street postcode returns its whole group.
+
+```
+GET /api/analytics/dagi-area?kommune=<code>   (or landsdel=, dkregion=, postnr=)
+```
+
+Returns the Areas (DAGI) numbers for one area: `row` (the counts above), `heardPerHour` and `relayedPerHour` (24 hourly buckets, oldest first), `busiestRepeaters` (at most five), the national `totals` (nodes, unpositioned, outside Denmark), the window (`windowFrom`, `windowTo`, `partialWindow`, `coveredHours`), a kommune's `region` and the credit. Exactly one DAGI parameter is required (400 otherwise, and for an unknown code); 404 with DAGI off. `region`, `area` and `window` are ignored.

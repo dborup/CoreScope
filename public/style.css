@@ -3467,7 +3467,10 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .advert-hs-badge.hs-2 { background: var(--palette-green-300); color: var(--palette-gray-900); }
 
 /* Analytics page */
-.analytics-page { padding: 16px 24px; max-width: 1600px; margin: 0 auto; }
+/* The bottom nav is fixed over the page below 769 px: reserve its height
+ * (--bottom-nav-reserve, 0px on desktop) so the last table, or the Areas
+ * (DAGI) tab's credit, can scroll clear of it (#1002 M1). */
+.analytics-page { padding: 16px 24px calc(16px + var(--bottom-nav-reserve, 0px)); max-width: 1600px; margin: 0 auto; }
 .analytics-header { margin-bottom: 20px; }
 .analytics-header h2 { margin: 0 0 4px; }
 .analytics-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
@@ -3617,7 +3620,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .repeater-name { min-width: 80px; }
   .reach-ring { flex-wrap: wrap; }
-  .analytics-page { padding: 12px; }
+  .analytics-page { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .analytics-grid { grid-template-columns: 1fr; }
 }
 .observer-selector { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -7812,4 +7815,32 @@ body.embed .warmup-pills { display: none !important; }
     border-left: 1px solid var(--border);
     box-shadow: -8px 0 24px var(--shadow);
   }
+}
+
+/* #1002 M1 — Analytics › Areas (DAGI): the overview of one area. */
+.analytics-dagi-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--section-bg); color: var(--text-muted); font-size: 13px; }
+.analytics-dagi-prompt { color: var(--text-muted); }
+.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.analytics-dagi-head { margin-bottom: 12px; }
+.analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
+.analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
+.analytics-dagi-stats { margin-bottom: 12px; }
+.analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
+.analytics-dagi-spark-svg { display: block; width: 100%; height: 40px; }
+.analytics-dagi-spark-heard polyline { stroke: var(--accent); }
+.analytics-dagi-spark-relayed polyline { stroke: var(--role-repeater); }
+.analytics-dagi-spark-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); }
+.analytics-dagi-busiest h4 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+.analytics-dagi-busiest-list { margin: 0; padding: 0; list-style: none; }
+.analytics-dagi-busiest-list li { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
+.analytics-dagi-busiest-rank { min-width: 1.5em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+/* A 44 px tap row, like the DAGI sheet rows. */
+.analytics-dagi-busiest-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.analytics-dagi-busiest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
+.analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
+@media (max-width: 600px) {
+  .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analytics-dagi-card { padding: 10px; }
 }

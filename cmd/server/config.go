@@ -2197,6 +2197,7 @@ func (c *Config) AnalyticsRecomputeIntervals() AnalyticsRecomputeIntervals {
 	out.ObserversClockSkew = get("observersClockSkew")
 	out.NodesClockSkew = get("nodesClockSkew")
 	out.AdvertIntervals = get("advertIntervals")
+	out.DagiAreas = get("dagiAreas")
 	return out
 }
 

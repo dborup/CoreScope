@@ -387,6 +387,41 @@ test('the config is fetched once for init() and ready() together', async () => {
 
 /* ---------- search ---------- */
 
+/* ---------- #1002 M1: helpers the Analytics Areas (DAGI) tab reuses ---------- */
+
+test('enabled(): true with layers, false when off or the request fails', async () => {
+  assert.strictEqual(await load().DF.enabled(), true);
+  assert.strictEqual(await load({ response: { enabled: false, layers: [] } }).DF.enabled(), false);
+  assert.strictEqual(await load({ response: new Error('offline') }).DF.enabled(), false);
+});
+
+test('selectedEntry(): null before the check, then the entry; a street member gives its group', async () => {
+  const s = load({ hash: '#/analytics?tab=dagi-areas&kommune=0751', hold: true });
+  s.DF.syncFromUrl(s.location.hash);
+  assert.strictEqual(s.DF.selectedEntry(), null, 'an entry before the config checked the code');
+  const p = s.DF.ready();
+  s.release();
+  await p;
+  same(s.DF.selectedEntry(), { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' });
+  const g = load({ hash: '#/analytics?postnr=1051' });
+  g.DF.syncFromUrl(g.location.hash);
+  await g.DF.ready();
+  same(g.DF.selectedEntry(), { layer: 'postnummer', param: 'postnr', code: '1050', name: 'København K', label: '1050–1473 København K', title: 'Postnr' });
+  const none = load();
+  await none.DF.ready();
+  assert.strictEqual(none.DF.selectedEntry(), null);
+});
+
+test('creditElement(): a new credit line with the https links each call, null before the config', async () => {
+  const s = load();
+  assert.strictEqual(s.DF.creditElement(), null);
+  await s.DF.enabled();
+  const a = s.DF.creditElement(), b = s.DF.creditElement();
+  assert.ok(a && b && a !== b, 'one element per call');
+  assert.ok(a.textContent.startsWith('Indeholder data fra Klimadatastyrelsen'), a.textContent);
+  same(a.find('dagi-credit-link').map((l) => l.href), ['https://creativecommons.org/licenses/by/4.0/', 'https://dataforsyningen.dk/Vilkaar']);
+});
+
 test('normalize(): case, æ/ø/å, other accents and punctuation', () => {
   const s = load();
   assert.strictEqual(s.DF.normalize('Ærø'), 'aeroe');
