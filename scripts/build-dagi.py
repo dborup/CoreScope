@@ -80,8 +80,9 @@ Run once a year, or on a known boundary change:
 
 then update the asset checksums pinned in cmd/server/dagi_asset_test.go
 (the test prints them) and run `cd cmd/server && go test -run Dagi`.
-`--self-test` checks the projection, the simplifier and the clip and
-touches nothing. `--reclip` clips the postnummer asset in --out to the
+`--self-test` checks the projection, the simplifier and the clip, and
+runs build() and --reclip end to end on a small synthetic source in a
+temporary directory; it touches nothing else. `--reclip` clips the postnummer asset in --out to the
 kommune land there, without the GPKG source; the clip is idempotent, so on
 a clipped asset it rewrites the same bytes.
 """
@@ -1428,7 +1429,82 @@ def self_test():
     self_test_rings()
     self_test_simplify_group()
     self_test_clip()
+    self_test_build()
     print("self-test ok")
+
+
+def self_test_build():
+    """build() and reclip() end to end on a synthetic source: the
+    postnummer asset they write must be clipped to land, so a build path
+    that skips clip_postnummer fails here, not only in the Go asset tests."""
+    import tempfile
+
+    def rect(e0, n0, e1, n1):
+        return [(e0, n0), (e1, n0), (e1, n1), (e0, n1), (e0, n0)]
+
+    def blob(ring):
+        wkb = struct.pack("<BII", 1, 3, 1) + struct.pack("<I", len(ring))
+        wkb += struct.pack("<%dd" % (2 * len(ring)), *(c for p in ring for c in p))
+        return b"GP\x00\x01" + struct.pack("<i", 25832) + wkb
+
+    # Land: kommuner A and B side by side, 2 km x 2 km each, one region and
+    # one landsdel over both. Postnummer 1000 is A and B and 1 km of sea on
+    # every side (as DAGI draws it out into the sea): 24 km2, 8 on land.
+    a, b = rect(500000, 6200000, 502000, 6202000), rect(502000, 6200000, 504000, 6202000)
+    # The union shares every vertex of A and B, as in DAGI.
+    ab = [(500000, 6200000), (502000, 6200000), (504000, 6200000), (504000, 6202000),
+          (502000, 6202000), (500000, 6202000), (500000, 6200000)]
+    sea = rect(499000, 6199000, 505000, 6203000)
+    rows = {
+        "kommune": [("0101", "A", 0, "r1", a), ("0102", "B", 0, "r1", b)],
+        "landsdel": [("l1", "L", ab)],
+        "region": [("1084", "R", "r1", ab)],
+        "postnummer": [("1000", "P", 0, sea)],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        src, out, raw = (os.path.join(tmp, d) for d in ("src", "out", "raw"))
+        for d in (src, out, raw):
+            os.mkdir(d)
+        for spec in LAYERS:
+            db = sqlite3.connect(os.path.join(src, "DAGI_V4_%s_TotalDownload_gpkg_Current_1.gpkg" % spec["entity"]))
+            db.execute("CREATE TABLE gpkg_contents (table_name TEXT, srs_id INTEGER, last_change TEXT)")
+            db.execute("INSERT INTO gpkg_contents VALUES (?, 25832, '2026-01-01T00:00:00Z')", (spec["table"],))
+            db.execute("CREATE TABLE %s (fid INTEGER PRIMARY KEY, %s, geometri BLOB)" % (
+                spec["table"], ", ".join(spec["columns"])))
+            for i, r in enumerate(rows[spec["layer"]]):
+                db.execute("INSERT INTO %s VALUES (?, %s, ?)" % (spec["table"], ", ".join("?" * len(r[:-1]))),
+                           (i + 1,) + r[:-1] + (blob(r[-1]),))
+            db.commit()
+            db.close()
+        build(src, out, "2026-01-02", TOLERANCE_M, lambda m: None)
+
+        def load(d, name):
+            with open(os.path.join(d, "dagi-%s.json" % name), "rb") as f:
+                return f.read()
+        post, kommune = (json.loads(load(out, n)) for n in ("postnummer", "kommune"))
+        land_rings = [[decode_ring(r) for r in f["rings"]] for f in kommune["features"]]
+        land = Land(land_rings)
+        (p,) = post["features"]
+        rings = [decode_ring(r) for r in p["rings"]]
+        assert post["clip"] == CLIP_NOTE, post.get("clip")
+        assert all(land.inside(v) != 0 for r in rings for v in r), rings
+        land_m2 = sum(f["areaM2"] for f in kommune["features"])
+        assert abs(p["areaM2"] - land_m2) < 1e-3 * land_m2 and abs(land_m2 - 8e6) < 1e4, (p["areaM2"], land_m2)
+        assert p["areaM2"] == round(rings_area_m2(rings)), p
+        # reclip on an unclipped asset (the sea ring, its source area) gives
+        # the build's bytes.
+        for name in ("kommune", "postnummer"):
+            with open(os.path.join(raw, "dagi-%s.json" % name), "wb") as f:
+                f.write(load(out, name))
+        unclipped = json.loads(load(out, "postnummer"))
+        sea_units = [(round(UTM32.inverse(e, n)[1] / QUANTUM), round(UTM32.inverse(e, n)[0] / QUANTUM))
+                     for e, n in sea]
+        unclipped["features"][0].update(rings=[delta_ring(sea_units)], areaM2=24000000)
+        unclipped.pop("clip")
+        with open(os.path.join(raw, "dagi-postnummer.json"), "wb") as f:
+            f.write(encode(unclipped))
+        reclip(raw, lambda m: None)
+        assert load(raw, "postnummer") == load(out, "postnummer"), "reclip differs from build"
 
 
 def self_test_rings():

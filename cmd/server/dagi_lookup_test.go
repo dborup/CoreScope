@@ -231,12 +231,17 @@ func dagiTestSharedVertex(t testing.TB, l DagiLayer, a, b string) (lat, lon floa
 	return float64(v[1]) * 1e-5, float64(v[0]) * 1e-5
 }
 
-// A point on a shared border is in both neighbours; the smaller source area
+// A point on a shared border is in both neighbours; the smaller areaM2
 // wins, then the lower code, whatever the order in the file. The pairs are
 // picked so that area and code disagree (Aarhus 0751 is smaller than
 // Favrskov 0710), and one is a street postcode against its regular
 // neighbour (clipped to land, every street postcode is smaller than its
-// regular neighbours, so there area and code agree).
+// regular neighbours, so there area and code agree). For postnummer areaM2
+// is the land area after the clip (#740), which turned the order of about
+// 220 bordering pairs; 6950/6960 is one of them, pinned so the change is
+// deliberate: by source area Ringkøbing (5,995 km², mostly sea) beat Hvide
+// Sande (9,832 km²), on land Hvide Sande (38 km²) beats Ringkøbing
+// (208 km²).
 func TestDagiLookupBorderTieBreak(t *testing.T) {
 	idx := dagiTestIndex(t)
 	cases := []struct {
@@ -247,6 +252,7 @@ func TestDagiLookupBorderTieBreak(t *testing.T) {
 		{DagiKommune, "0101", "0147", "0147"},        // Frederiksberg, the enclave, is smaller
 		{DagiPostnummer, "2100", "2200", "2200"},     // København N 3.6 km² < København Ø 9.1 km²
 		{DagiPostnummer, "1432", "2300", "1432"},     // street 1432 (1.4 km²) < regular København S (28 km²)
+		{DagiPostnummer, "6950", "6960", "6960"},     // on land Hvide Sande 38 km² < Ringkøbing 208 km²
 		{DagiLandsdel, "218546", "218544", "218546"}, // Østjylland 5,916 km² < Vestjylland 7,229 km²
 	}
 	for _, c := range cases {
