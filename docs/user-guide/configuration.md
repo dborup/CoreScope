@@ -370,6 +370,22 @@ Can also be configured live via the **🗺️ GeoFilter** tab in the Customizer 
 
 See [Geographic Filtering](geofilter.md) for the full guide.
 
+## Hidden nodes
+
+```json
+"hiddenNamePrefixes": ["🚫"],
+"nodeBlacklist": [],
+"observerBlacklist": []
+```
+
+A node is hidden from this dashboard when its key is in `nodeBlacklist` or `observerBlacklist`, or when its current name starts with one of the `hiddenNamePrefixes` (default `🚫`). An owner hides their own node by renaming it to start with the prefix and sending an advert.
+
+A hidden node is left out of the node list, search and node page. Its adverts and ANON_REQ packets are left out of every packet view (#1023): the Packets page (list, grouped, `?node=` and `?nodes=`), the packet detail with its path and traces (they answer like an unknown packet), the batch observations, node health, observer analytics, the audio lab and the Live feed and map (WebSocket). This includes the adverts it sent before the rename. These packets carry the node's public key, and an advert also its name and position. The first advert with the hidden name is hidden at once, before the node list catches up.
+
+Hiding follows the node's current name. When the owner renames it back, all its adverts are shown again, also the ones from the hidden period. A rename back can take up to about 30 seconds to show.
+
+Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. For now, a hidden node can still be named as a relay hop in other packets and in some analytics views.
+
 ## Areas
 
 ```json

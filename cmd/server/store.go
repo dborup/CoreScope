@@ -239,6 +239,9 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 //   - invalidateCachesFor:     cacheMu → channelsCacheMu       (2 → 3, OK)
 //   - Load (startup log lines): mu → estMemMu                  (1 → 7, OK)
 //
+// hiddenBuildMu (#1023) is taken before mu (a rebuild copies index slices
+// under mu.RLock), never while mu is held.
+//
 // All other locks are acquired independently (no nesting).
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
@@ -728,10 +731,16 @@ type PacketStore struct {
 	// watermark placement).
 	loadScannedRowHook func()
 
-	// #1023 hidden-identity packets (hidden_identity_packets.go).
+	// #1023 hidden identities' packets (hidden_identity_packets.go). The
+	// snapshot is swapped atomically. hiddenCoverGen, guarded by mu, counts
+	// the transmissions bulk loads published, so a snapshot knows what it
+	// was not built over. hiddenBuildMu serialises rebuilds and refreshes
+	// and guards hiddenEpoch; it is taken before mu, never under it.
 	hiddenSnap     atomic.Pointer[hiddenIdentitySnapshot]
 	hiddenCoverGen uint64
-	hiddenNow      func() time.Time
+	hiddenBuildMu  sync.Mutex
+	hiddenEpoch    uint64
+	hiddenNow      func() time.Time // test seam; nil = time.Now
 	hiddenRebuilds atomic.Int64
 	// ingestAfterQueryHook, if non-nil, runs in IngestNewFromDB and
 	// IngestNewObservations right after the SQL query succeeded and before
@@ -970,6 +979,9 @@ func (s *PacketStore) Load() error {
 	// before s.mu (a refresh takes routeMaskChangesMu, then s.mu).
 	s.initRouteMaskChangeCursor()
 	defer s.routeMaskLoadSettled.Store(true)
+	// #1023: the hidden-identity set over what was loaded, once the load
+	// has released s.mu (Load publishes nothing before that).
+	defer s.rebuildHiddenIdentities()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1179,6 +1191,7 @@ func (s *PacketStore) Load() error {
 			s.mergeRouteMaskOrQueue(tx, routeMask)
 			s.packets = append(s.packets, tx)
 			s.byTxID[txID] = tx
+			s.hiddenCoverGen++
 			if txID > s.maxTxID {
 				s.maxTxID = txID
 			}
@@ -1680,6 +1693,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 		for k, v := range batchTxIDs {
 			if s.byTxID[k] == nil {
 				s.byTxID[k] = v
+				s.hiddenCoverGen++ // #1023: an older transmission the hidden set does not cover
 				s.applyParkedRouteMask(v)
 				s.queueUnknownRouteMask(v)
 			}
@@ -2530,6 +2544,7 @@ func (s *PacketStore) QueryPackets(q PacketQuery) *PacketResult {
 			if q.Area != "" {
 				q.AreaNodes = s.packetAreaNodes(q)
 			}
+			q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
 			if result, err := s.db.QueryPackets(q); err == nil {
 				return result
 			} else {
@@ -2611,6 +2626,7 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 			if q.Area != "" {
 				q.AreaNodes = s.packetAreaNodes(q)
 			}
+			q.HiddenSenders = s.hiddenRowPredicate().sqlKeys() // #1023
 			if result, err := s.db.QueryGroupedPackets(q); err == nil {
 				return result
 			} else {
@@ -2635,6 +2651,7 @@ func (s *PacketStore) QueryGroupedPackets(q PacketQuery) *PacketResult {
 	if q.Route != nil {
 		cacheKey += fmt.Sprintf("|r%d", *q.Route)
 	}
+	cacheKey += s.hiddenCacheKey() // #1023
 
 	// Return cached sorted list if still fresh (3s TTL)
 	s.groupedCacheMu.Lock()
@@ -3286,7 +3303,7 @@ func (s *PacketStore) GetTransmissionByID(id int) map[string]interface{} {
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	tx := s.byTxID[id]
-	if tx == nil {
+	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
 		return nil
 	}
 	return s.txToMapDeferredRP(tx, &jobs, true)
@@ -3299,7 +3316,7 @@ func (s *PacketStore) GetPacketByHash(hash string) map[string]interface{} {
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
-	if tx == nil {
+	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
 		return nil
 	}
 	return s.txToMapDeferredRP(tx, &jobs, true)
@@ -3312,7 +3329,7 @@ func (s *PacketStore) GetPacketByID(id int) map[string]interface{} {
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	obs := s.byObsID[id]
-	if obs == nil {
+	if obs == nil || s.hiddenPredicateLocked().hidesTx(s.byTxID[obs.TransmissionID]) {
 		return nil
 	}
 	m := enrichObsFields(obs, snapObsTx(s.byTxID[obs.TransmissionID]))
@@ -3327,7 +3344,7 @@ func (s *PacketStore) GetObservationsForHash(hash string) []map[string]interface
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	tx := s.byHash[strings.ToLower(hash)]
-	if tx == nil {
+	if tx == nil || s.hiddenPredicateLocked().hidesTx(tx) {
 		return []map[string]interface{}{}
 	}
 
@@ -3379,11 +3396,12 @@ func (s *PacketStore) QueryMultiNodePackets(pubkeys []string, limit, offset int,
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	// Use byNode index instead of scanning all packets (O(indexed) vs O(all×pubkeys×json)).
+	hidden := s.hiddenPredicateLocked()
 	hashSet := make(map[string]bool)
 	var filtered []*StoreTx
 	for _, pk := range resolved {
 		for _, tx := range s.byNode[pk] {
-			if hashSet[tx.Hash] {
+			if hashSet[tx.Hash] || (hidden != nil && hidden.hidesTx(tx)) {
 				continue
 			}
 			if since != "" && tx.FirstSeen < since {
@@ -4283,19 +4301,22 @@ func (s *PacketStore) filterPackets(q PacketQuery) []*StoreTx {
 }
 
 func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*StoreTx {
+	// #1023: hidden identities' adverts and ANON_REQs are left out of every
+	// path below; nil (one pointer test per packet) when nothing is hidden.
+	hidden := s.hiddenPredicateLocked()
 	// Fast path: single-key index lookups
 	if q.Hash != "" && q.Type == nil && q.ExcludeTypes == 0 && q.Route == nil && q.Observer == "" &&
 		q.Region == "" && q.Area == "" && q.Node == "" && q.Channel == "" && q.Since == "" && q.Until == "" {
 		h := strings.ToLower(q.Hash)
 		tx := s.byHash[h]
-		if tx == nil {
+		if tx == nil || hidden.hidesTx(tx) {
 			return nil
 		}
 		return []*StoreTx{tx}
 	}
 	if q.Observer != "" && q.Type == nil && q.ExcludeTypes == 0 && q.Route == nil &&
 		q.Region == "" && q.Area == "" && q.Node == "" && q.Channel == "" && q.Hash == "" && q.Since == "" && q.Until == "" {
-		return s.transmissionsForObserver(q.Observer, nil)
+		return hidden.filter(s.transmissionsForObserver(q.Observer, nil))
 	}
 
 	// Pre-compute filter parameters outside the hot loop.
@@ -4360,13 +4381,16 @@ func (s *PacketStore) filterPacketsPrepared(q PacketQuery, f packetFilters) []*S
 	if hasNode && !hasType && q.ExcludeTypes == 0 && !hasRoute && q.Observer == "" &&
 		filterHash == "" && !hasSince && !hasUntil && q.Region == "" && q.Area == "" && filterChannel == "" {
 		if indexed, ok := s.byNode[nodePK]; ok {
-			return indexed
+			return hidden.filter(indexed)
 		}
 	}
 	// Single-pass filter: apply all predicates in one scan.
 	results := filterTxSlice(source, func(tx *StoreTx) bool {
 		// Data integrity: exclude legacy rows missing hash or timestamp (#871)
 		if tx.Hash == "" || tx.FirstSeen == "" {
+			return false
+		}
+		if hidden != nil && hidden.hidesTx(tx) {
 			return false
 		}
 		if hasType && (tx.PayloadType == nil || *tx.PayloadType != filterType) {
@@ -10820,7 +10844,11 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 		recentLimit = len(packets)
 	}
 	recentPackets := make([]map[string]interface{}, 0, recentLimit)
-	for i := len(packets) - 1; i >= len(packets)-recentLimit; i-- {
+	hidden := s.hiddenPredicateLocked() // #1023
+	for i := len(packets) - 1; i >= 0 && len(recentPackets) < recentLimit; i-- {
+		if hidden != nil && hidden.hidesTx(packets[i]) {
+			continue
+		}
 		p := s.txToMapDeferredRP(packets[i], &jobs)
 		delete(p, "observations")
 		recentPackets = append(recentPackets, p)

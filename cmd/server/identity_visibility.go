@@ -42,13 +42,7 @@ func identityHidden(cfg *Config, pubkey string, names ...string) bool {
 //   - observers: ids arrive raw from the MQTT topic in any case, so they are
 //     matched case-insensitively; the cheap prefix test runs first.
 func hiddenNamesSQL(n int, withInactive bool) string {
-	match := func(col string) string {
-		terms := make([]string, n)
-		for i := range terms {
-			terms[i] = fmt.Sprintf("substr(CAST(%s AS BLOB), 1, length(CAST(?%d AS BLOB))) = CAST(?%d AS BLOB)", col, i+2, i+2)
-		}
-		return "(" + strings.Join(terms, " OR ") + ")"
-	}
+	match := func(col string) string { return hiddenPrefixMatchSQL(col, n, 2) }
 	// One pass over the keys: the nodes row and, when present, the
 	// inactive_nodes row are joined by primary key; the inactive name is only
 	// returned while the node has no named row.
@@ -66,6 +60,36 @@ func hiddenNamesSQL(n int, withInactive bool) string {
 	return nodes + `
 	UNION ALL
 	SELECT o.id, o.name, '' FROM observers o WHERE ` + match("o.name") + ` AND lower(o.id) IN (SELECT value FROM json_each(?1))`
+}
+
+// hiddenPrefixMatchSQL is the byte-wise prefix test of col against the n
+// hidden-name prefixes bound as ?first..?first+n-1: exactly strings.HasPrefix
+// as IsNameHidden applies it; a NULL name never matches.
+func hiddenPrefixMatchSQL(col string, n, first int) string {
+	terms := make([]string, n)
+	for i := range terms {
+		terms[i] = fmt.Sprintf("substr(CAST(%s AS BLOB), 1, length(CAST(?%d AS BLOB))) = CAST(?%d AS BLOB)", col, first+i, first+i)
+	}
+	return "(" + strings.Join(terms, " OR ") + ")"
+}
+
+// hiddenNameKeysSQL is hiddenNamesSQL without a key list (#1023): every key
+// whose current node, inactive-node or observer name starts with one of the
+// n prefixes bound as ?1..?n, by one scan of those tables (a few thousand
+// rows). The inactive name counts only while the key has no named nodes
+// row, as in hiddenNamesSQL. Keys come back in stored case.
+func hiddenNameKeysSQL(n int, withInactive bool) string {
+	match := func(col string) string { return hiddenPrefixMatchSQL(col, n, 1) }
+	q := `SELECT n.public_key FROM nodes n WHERE ` + match("n.name")
+	if withInactive {
+		q += `
+	UNION ALL
+	SELECT i.public_key FROM inactive_nodes i LEFT JOIN nodes n ON n.public_key = i.public_key
+	WHERE COALESCE(n.name, '') = '' AND ` + match("i.name")
+	}
+	return q + `
+	UNION ALL
+	SELECT o.id FROM observers o WHERE ` + match("o.name")
 }
 
 // hiddenIdentityNames returns, keyed by lowercase pubkey, the current names of

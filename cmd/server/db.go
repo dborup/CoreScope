@@ -783,6 +783,10 @@ type PacketQuery struct {
 	// empty area (#569).
 	AreaNodes map[string]bool
 
+	// HiddenSenders are the lower-case keys of hidden identities (#1023):
+	// their ADVERT and ANON_REQ rows are left out (hiddenSQLClause).
+	HiddenSenders []string
+
 	// dagiSnap is the #740 DAGI membership the handler read when Area
 	// carries a DAGI selection (nodeScopeKey), so the store filters with
 	// the state the response's hidden count came from.
@@ -1132,6 +1136,10 @@ func (db *DB) buildTransmissionWhere(q PacketQuery) ([]string, []interface{}) {
 		// per member instead of parsing decoded_json per row.
 		where = append(where, "t.from_pubkey IN (SELECT value FROM json_each(?))")
 		args = append(args, areaMembersJSON(q.AreaNodes))
+	}
+	if len(q.HiddenSenders) > 0 {
+		where = append(where, hiddenSQLClause)
+		args = append(args, hiddenKeysJSON(q.HiddenSenders))
 	}
 	return where, args
 }
@@ -4795,6 +4803,12 @@ func computeAreaPositionGaps(db *DB, positioned []areaAnalyticsNode, unpositione
 
 // QueryMultiNodePackets returns transmissions referencing any of the given pubkeys.
 func (db *DB) QueryMultiNodePackets(pubkeys []string, limit, offset int, order, since, until string) (*PacketResult, error) {
+	return db.QueryMultiNodePacketsHidden(pubkeys, limit, offset, order, since, until, nil)
+}
+
+// QueryMultiNodePacketsHidden is QueryMultiNodePackets without the ADVERT
+// and ANON_REQ rows of the hidden keys (#1023).
+func (db *DB) QueryMultiNodePacketsHidden(pubkeys []string, limit, offset int, order, since, until string, hidden []string) (*PacketResult, error) {
 	if len(pubkeys) == 0 {
 		return &PacketResult{Packets: []map[string]interface{}{}, Total: 0}, nil
 	}
@@ -4824,6 +4838,11 @@ func (db *DB) QueryMultiNodePackets(pubkeys []string, limit, offset int, order, 
 	if until != "" {
 		timeFilters = append(timeFilters, "t.first_seen <= ?")
 		args = append(args, until)
+	}
+
+	if len(hidden) > 0 {
+		timeFilters = append(timeFilters, hiddenSQLClause)
+		args = append(args, hiddenKeysJSON(hidden))
 	}
 
 	w := "WHERE " + pkWhere

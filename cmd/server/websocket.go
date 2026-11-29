@@ -334,7 +334,7 @@ type Poller struct {
 	db       *DB
 	hub      *Hub
 	store    *PacketStore // optional: if set, new transmissions are ingested into memory
-	cfg      *Config
+	cfg      *Config      // hidden identities for the no-store fallback (#1023); nil hides nothing
 	interval time.Duration
 	stop     chan struct{}
 }
@@ -385,10 +385,22 @@ func (p *Poller) pollDB(lastID int) int {
 		log.Printf("[poller] error: %v", err)
 		return lastID
 	}
+	var hidden *hiddenPredicate
+	if len(newTxs) > 0 {
+		// #1023: fail closed — without the hidden keys nothing is sent, and
+		// the same rows are tried again on the next tick.
+		if hidden, err = dbHiddenPredicate(p.db, p.cfg); err != nil {
+			log.Printf("[poller] hidden-identity lookup failed, holding the broadcast: %v", err)
+			return lastID
+		}
+	}
 	for _, tx := range newTxs {
 		id, _ := tx["id"].(int)
 		if id > lastID {
 			lastID = id
+		}
+		if hidden.hidesRow(tx["payload_type"], tx["decoded_json"], true) {
+			continue
 		}
 		// Copy packet fields for the nested packet (avoids circular ref)
 		pkt := make(map[string]interface{}, len(tx))
@@ -445,16 +457,36 @@ func (p *Poller) pollStore(lastID, lastObsID int) (int, int) {
 	// #380: drop the channel and scope caches when the ingestor's decode
 	// backfill has rewritten rows since the last tick.
 	p.store.RefreshDecodeBackfill()
+	// #1023: bring the hidden-identity set up to date with this tick's
+	// ingest (at most one rebuild), then leave hidden identities' packets
+	// out of the broadcast. Each message carries its transmission's id.
+	p.store.refreshHiddenIdentities()
+	ids := make([]int, 0, len(newTxs)+len(newObs))
+	for _, m := range newTxs {
+		id, _ := m["id"].(int)
+		ids = append(ids, id)
+	}
+	for _, m := range newObs {
+		id, _ := m["id"].(int)
+		ids = append(ids, id)
+	}
+	hidden := p.store.hiddenTxIDs(ids)
 	if len(newTxs) > 0 {
 		log.Printf("[broadcast] sending %d packets to %d clients (lastID now %d)", len(newTxs), p.hub.ClientCount(), lastID)
 	}
-	for _, tx := range newTxs {
+	for i, tx := range newTxs {
+		if _, h := hidden[ids[i]]; h {
+			continue
+		}
 		p.hub.Broadcast(WSMessage{
 			Type: "packet",
 			Data: tx,
 		})
 	}
-	for _, obs := range newObs {
+	for i, obs := range newObs {
+		if _, h := hidden[ids[len(newTxs)+i]]; h {
+			continue
+		}
 		p.hub.Broadcast(WSMessage{
 			Type: "packet",
 			Data: obs,
