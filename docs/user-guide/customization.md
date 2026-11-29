@@ -89,6 +89,11 @@ switch also decides what **Copy link** on a packet's detail pane, on the
 shows a card of the packet's path in chats, or the plain packet link. See
 [Share previews for packet links](../share-previews.md#packet-links).
 
+When the server previews area links (`share.areas.enabled`), the switch's
+hint names them too. Nothing on the site copies an area link yet; a
+hand-made `/p?kommune=<code>` link previews the area's name. See
+[Share previews for area links](../share-previews.md#area-links).
+
 ## Live preview
 
 Changes apply instantly as you edit. You see the result in real time without saving.

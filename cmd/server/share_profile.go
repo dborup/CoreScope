@@ -117,6 +117,11 @@ func (s *Server) handleShareProfile(doc *indexDoc) http.HandlerFunc {
 			s.handleSharePacket(doc, w, r)
 			return
 		}
+		// #1030: a DAGI key makes it an area page (area_share.go).
+		if hasAreaShareKey(r.URL.Query()) {
+			s.handleShareArea(doc, w, r)
+			return
+		}
 		p := s.terrain
 		if p == nil || !p.set.share.enabled {
 			doc.serveSite(w, r, http.StatusOK)

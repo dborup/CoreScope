@@ -2776,27 +2776,35 @@
     var NS = window.NodeShare, PS = window.PacketShare, cfg = window.MC_SHARE_CFG;
     var nodes = !!NS && typeof NS.offered === 'function' && NS.offered(cfg);
     var packets = !!PS && typeof PS.offered === 'function' && PS.offered(cfg);
-    return nodes || packets ? { nodes: nodes, packets: packets, card: cfg.card } : null;
+    // #1030 M1: area links preview (no card yet).
+    var areas = !!cfg && cfg.areas === true;
+    return nodes || packets || areas ? { nodes: nodes, packets: packets, areas: areas, card: cfg.card } : null;
   }
 
-  /** The switch's hint, naming exactly the card types the server offers.
+  /** The switch's hint, naming exactly the link types the server previews.
    *  One type keeps its own sentence (#727 M4's and #811 M4's wording);
-   *  several are listed as "a, b or c". */
+   *  several are listed as "a, b or c". Area links (#1030 M1) have no card
+   *  yet, so with them the hint says "preview". */
   function _shareHint(profiles, share) {
     var kinds = [];
     if (profiles) kinds.push(['a profile link', 'map']);
     if (share && share.nodes) kinds.push(['a node link (repeaters, rooms and sensors)', 'node']);
     if (share && share.packets) kinds.push(['a packet link (the packet page and View Path)', 'packet']);
+    var areas = !!(share && share.areas);
+    if (areas) kinds.push(['an area link (kommune, landsdel or region)', 'map']);
     if (kinds.length === 1) {
       if (profiles) return 'Pasted into a chat, the link shows a card of the profile. Off: the plain map link, without a card.';
       if (share.nodes) return 'Pasted into a chat, a node link (repeaters, rooms and sensors) shows a card of the node. Off: the plain node link, without a card.';
-      return 'Pasted into a chat, a packet link (the packet page and View Path) shows a card of the packet\u2019s path. Off: the plain packet link, without a card.';
+      if (share.packets) return 'Pasted into a chat, a packet link (the packet page and View Path) shows a card of the packet\u2019s path. Off: the plain packet link, without a card.';
+      return 'Pasted into a chat, an area link (kommune, landsdel or region) shows a preview naming the area. Off: the plain map link, without a preview.';
     }
     var list = function (i) {
-      var words = kinds.map(function (k) { return k[i]; });
-      return words.slice(0, -1).join(', ') + ' or ' + words[words.length - 1];
+      var words = [];
+      kinds.forEach(function (k) { if (words.indexOf(k[i]) < 0) words.push(k[i]); });
+      return words.length === 1 ? words[0] : words.slice(0, -1).join(', ') + ' or ' + words[words.length - 1];
     };
-    return 'Pasted into a chat, ' + list(0) + ' shows a card. Off: the plain ' + list(1) + ' link, without a card.';
+    var what = areas ? 'preview' : 'card';
+    return 'Pasted into a chat, ' + list(0) + ' shows a ' + what + '. Off: the plain ' + list(1) + ' link, without a ' + what + '.';
   }
 
   function _renderShareSettings(tp, head) {
@@ -2825,7 +2833,10 @@
           shown('cv2-card-names', 'Node names on the card', card.names === false ? 'Hidden' : 'Shown') +
           '<div class="cust-hint">Set by the operator for every shared card.</div>'
         : '') +
-      '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-top:8px">The card is drawn on the server in the operator\u2019s saved palette, not with the colour overrides in this browser.</p>';
+      // Area links alone (#1030 M1) have no card, so no palette line.
+      (profiles || share.nodes || share.packets
+        ? '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-top:8px">The card is drawn on the server in the operator\u2019s saved palette, not with the colour overrides in this browser.</p>'
+        : '');
   }
 
   // #811 M4 / #812 M4: node and packet cards without the terrain profile
