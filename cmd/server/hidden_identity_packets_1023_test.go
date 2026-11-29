@@ -638,6 +638,9 @@ func TestHiddenIdentityPackets1023_BackgroundChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertHidTx(t, db, hidHashOld, 4, hidAdvertJSON("HideMe"), time.Now().Add(-30*time.Hour))
+	// A newer ID in the hot window, so the old advert's ID is below the
+	// set's maxTxID: only the merge's coverage count can mark it uncovered.
+	newer := insertHidTx(t, db, "b1d0000000000003", 5, `{"type":"CHAN","channel":"#test","text":"hot"}`, time.Now().Add(-5*time.Minute))
 	cfg := &Config{}
 	cfg.SetHiddenNamePrefixes([]string{"🚫"})
 	store := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 72, HotStartupHours: 1})
@@ -652,6 +655,9 @@ func TestHiddenIdentityPackets1023_BackgroundChunk(t *testing.T) {
 	}
 	if loaded() {
 		t.Fatal("setup: the old advert is in the hot window")
+	}
+	if snap := store.hiddenSnap.Load(); snap == nil || snap.maxTxID < newer {
+		t.Fatal("setup: the set was not built over the hot window")
 	}
 	n := store.hiddenRebuilds.Load()
 	store.loadBackgroundChunks()
@@ -731,5 +737,8 @@ func TestHiddenTxIDSet(t *testing.T) {
 	}
 	if !b.equal(empty.with([]int{5000, 130, 64, 63, 0, -1000000})) || a.equal(b) {
 		t.Error("equal does not compare members")
+	}
+	if empty.with([]int{1, 2}).equal(empty.with([]int{1, 3})) {
+		t.Error("equal holds for two sets of one size with different members")
 	}
 }
