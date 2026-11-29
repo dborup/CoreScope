@@ -15,7 +15,9 @@
  *      issue errors;
  *   6. the admin filters;
  *   7. no hardcoded colour in the M2a CSS, and no HTML string built from
- *      data in the two modules.
+ *      data in the two modules;
+ *   8. account.js sends every My nodes write through sendMyNodes (review
+ *      PR#1062 F5).
  *
  * Usage: node test-1018-m2a-links.js
  */
@@ -190,6 +192,18 @@ test('index.html loads both modules after account.js', () => {
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   const a = html.indexOf('src="account.js'), b = html.indexOf('src="account-links.js'), c = html.indexOf('src="account-owners-admin.js');
   assert.ok(a > 0 && b > a && c > b, 'order ' + [a, b, c]);
+});
+
+// Review PR#1062 F5: the migration's "Add all" posted the list itself and
+// skipped trackWrite, so the link picker kept the old list. Every My nodes
+// write must go through sendMyNodes, which follows each 202.
+test('account.js sends My nodes writes only through sendMyNodes (F5)', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
+  const sends = src.split('\n').filter((l) => l.includes("'/account/my-nodes'"));
+  assert.strictEqual(sends.length, 1, 'one sender of /account/my-nodes: ' + sends.join(' | '));
+  const fn = /function sendMyNodes\(body\) \{[\s\S]*?\n  \}/.exec(src);
+  assert.ok(fn && fn[0].includes("'/account/my-nodes'") && /trackWrite\(res\)/.test(fn[0]), 'sendMyNodes posts and follows the 202');
+  assert.ok(/op: 'set'[^\n]*/.test(src) && /sendMyNodes\(\{ op: 'set'/.test(src), 'Add all uses sendMyNodes');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

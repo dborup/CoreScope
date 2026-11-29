@@ -44,7 +44,13 @@
  *      status;
  *   9. the whole flow in one page load (review PR#1062 F4): an account
  *      with no nodes, + Claim on Home, then Account offers the node; link
- *      it, leave it (offered again), remove it from My nodes (gone at once).
+ *      it, leave it (offered again), remove it from My nodes (gone at once);
+ *      a node another device adds is offered once Account opens again;
+ *  10. the migration (review PR#1062 F5): a node this browser saved before
+ *      signing in, "Add all", "Saving your My nodes list…", then the picker
+ *      offers it on the same page; a re-read while a My nodes write is
+ *      still queued keeps this browser's list;
+ *  11. Mark all read that cannot be sent says so and can be tapped again.
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1018-m2a-links-e2e.js
@@ -84,8 +90,10 @@ function flowAccountBody(rec) {
     identityPrefix: ID_PK.slice(0, 8), identityName: 'Anna T-Echo', signedInAt: Date.now(),
     myNodes: f.myNodes.slice(),
     limits: { maxMyNodes: 200, maxOwnersPerNode: 5, maxNodesPerCode: 20, maxLinkedNodes: 200, objectionDays: 30 },
-    links: f.linked ? [{ pubkey: f.pubkey, name: f.name, role: 'repeater', linkId: L(50), tier: 'verified', method: 'manual',
-      linkedAt: Date.now(), showPublic: false, objectionOpen: false, coOwners: [] }] : [],
+    links: (f.linked ? [{ pubkey: f.pubkey, name: f.name, role: 'repeater', linkId: L(50), tier: 'verified', method: 'manual',
+      linkedAt: Date.now(), showPublic: false, objectionOpen: false, coOwners: [] }] : []).concat(f.other ? [{
+      pubkey: f.other.pubkey, name: f.other.name, role: 'repeater', linkId: L(51), tier: 'verified', method: 'manual',
+      linkedAt: Date.now(), showPublic: f.other.showPublic, objectionOpen: false, coOwners: [] }] : []),
     notices: [],
     unreadNotices: 0,
   };
@@ -141,11 +149,12 @@ function accountBody(rec) {
       } catch (_) {}
     }, theme);
     const rec = { posts: [], polls: 0, showPublic: false, objected: false, read: false, left: false, adminHeaders: [], decided: 0, decidePolls: 0,
-      queued: {}, refuse: {}, applyAfter: 2, flow: flow || null, writes: 0 };
+      queued: {}, refuse: {}, applyAfter: 2, flow: flow || null, writes: 0, hold: false, failRead: false };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     // queue answers a write the way the server does (202, queued) and keeps
     // its change for the ingestor's tick: the request status route below.
-    const queue = (r, id, apply) => { rec.queued[id] = { polls: 0, apply, applied: false }; return json(r, 202, { requestId: id }); };
+    // rec.hold keeps the My nodes writes queued until it is cleared.
+    const queue = (r, id, apply, myNodes) => { rec.queued[id] = { polls: 0, apply, applied: false, myNodes: !!myNodes }; return json(r, 202, { requestId: id }); };
     await ctx.route((u) => {
       const p = pathOf(u);
       return p.startsWith('/api/account') || p.startsWith('/api/admin/account-links') || p.startsWith('/api/admin/link-objections') || /^\/api\/nodes\/[0-9a-f]{64}\/owners$/.test(p);
@@ -165,7 +174,8 @@ function accountBody(rec) {
           return queue(r, id, () => {
             if (body.op === 'add') body.nodes.forEach((n) => { if (!f.myNodes.some((x) => x.pubkey === n.pubkey)) f.myNodes.push({ pubkey: n.pubkey, name: n.name, role: f.role, addedAt: n.addedAt }); });
             if (body.op === 'remove') f.myNodes = f.myNodes.filter((x) => x.pubkey !== body.pubkey);
-          });
+            if (body.op === 'set') f.myNodes = body.nodes.map((n) => ({ pubkey: n.pubkey, name: n.name, role: f.role, addedAt: n.addedAt }));
+          }, true);
         }
         if (p === '/api/account/links' && m === 'POST') {
           return json(r, 202, { requestId: BATCH, code: CODE, expiresAt: Date.now() + 86400000, nodes: body.pubkeys.map((pk) => ({
@@ -177,6 +187,7 @@ function accountBody(rec) {
           f.linked = true;
           return json(r, 200, { status: 'pending', nodes: [{ pubkey: f.pubkey, status: 'linked' }] });
         }
+        if (f.other && p === '/api/account/links/' + f.other.pubkey + '/visibility') return queue(r, 'f000000000000202', () => { f.other.showPublic = body.showPublic; });
         // The 202 comes late, so the page must say "Leaving…" at the tap (N6).
         if (p === '/api/account/links/' + f.pubkey && m === 'DELETE') {
           return new Promise((res) => setTimeout(res, 1500)).then(() => queue(r, 'f000000000000201', () => { f.linked = false; }));
@@ -194,6 +205,7 @@ function accountBody(rec) {
       }
       if (p === '/api/account/objections' && m === 'POST') return queue(r, 'f000000000000002', () => { rec.objected = true; });
       if (p === '/api/account/links/' + HILL + '/visibility') return queue(r, 'f000000000000003', () => { rec.showPublic = body.showPublic; });
+      if (p === '/api/account/notices/read' && rec.failRead) { rec.failRead = false; return json(r, 500, { error: 'database is locked' }); }
       if (p === '/api/account/notices/read') return queue(r, 'f000000000000004', () => { rec.read = true; });
       if (p === '/api/account/links/' + HILL && m === 'DELETE') return queue(r, 'f000000000000005', () => { rec.left = true; });
       if (p === '/api/account/objections/' + L(90) + '/withdraw') return queue(r, 'f000000000000007', () => { rec.objected = false; });
@@ -217,6 +229,7 @@ function accountBody(rec) {
       if (st && rec.queued[st[1]]) {
         const q = rec.queued[st[1]];
         q.polls++;
+        if (rec.hold && q.myNodes) return json(r, 200, { status: 'queued' });
         if (q.polls < rec.applyAfter) return json(r, 200, { status: 'queued' });
         if (rec.refuse[st[1]]) return json(r, 200, { status: 'error', error: rec.refuse[st[1]] });
         if (!q.applied) { q.applied = true; q.apply(); }
@@ -353,6 +366,12 @@ function accountBody(rec) {
       assert(rec.queued.f000000000000003.applied, '"Saved" only once the request was done');
       assert(await page.locator('[data-testid="account-show-public"]').isChecked(), 'the re-read shows the opt-in');
       assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true), 'visibility posted');
+      // A send that fails says so and gives the button back (review N8 K8).
+      rec.failRead = true;
+      await tapWhenSettled(page, '[data-testid="account-notices-read"]');
+      await page.waitForFunction(() => /The notices were not marked read\. Try again/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+      assert(await page.locator('[data-testid="account-links-status"]').getAttribute('data-kind') === 'error', 'the failed mark read is an error');
+      assert(await page.locator('[data-testid="account-notices-read"]').isEnabled(), 'Mark all read can be tapped again');
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="account-notices-read"]'), null, { timeout: 20000 });
       assert(rec.queued.f000000000000004.applied, 'the notices re-read only once the request was done');
@@ -476,6 +495,77 @@ function accountBody(rec) {
     assert(rm() && rm().applied, 'the remove was applied: ' + JSON.stringify(rm()));
     await page.waitForTimeout(500);
     assert((await pickNames()).length === 0, 'offered again after the remove was applied');
+
+    // Another device adds it again: opening Account by SPA navigation reads
+    // the account again and offers it (review N8 K3).
+    flow.myNodes = [{ pubkey: fixtureRepeater, name: fixtureRepeaterName, role: 'repeater', addedAt: new Date().toISOString() }];
+    await page.evaluate(() => { location.hash = '#/home'; });
+    await page.waitForSelector('[data-testid="home-account"]', { timeout: 10000 });
+    await page.evaluate(() => { location.hash = '#/account?tab=links'; });
+    await page.waitForFunction((n) => [...document.querySelectorAll('.acct-pick-node')].some((l) => l.textContent.includes(n)), fixtureRepeaterName, { timeout: 10000 });
+    assert(await page.evaluate(() => window.__e2eOnePageLoad === true), 'the page was reloaded');
+    await noSideScroll(page);
+    assert(!errors.length, 'page errors: ' + errors.join(' | '));
+    await ctx.close();
+  });
+
+  await step('375x560: browser My nodes, Add all, then the picker offers the node without navigation (PR#1062 F5)', async () => {
+    assert(fixtureRepeater && fixtureRepeaterName, 'the fixture has a named repeater');
+    // An account with no My nodes and one node linked elsewhere (Ridge);
+    // this browser saved the fixture repeater before signing in.
+    const flow = { pubkey: fixtureRepeater, name: fixtureRepeaterName, role: 'repeater', myNodes: [], linked: false,
+      other: { pubkey: RIDGE, name: 'Ridge', showPublic: false } };
+    const { ctx, rec } = await newCtx('light', { width: 375, height: 560 }, {}, flow);
+    await ctx.addInitScript(([pk, name]) => {
+      try {
+        if (!sessionStorage.getItem('e2e-local-my-nodes')) {
+          sessionStorage.setItem('e2e-local-my-nodes', '1');
+          localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: pk, name, addedAt: '2026-11-01T00:00:00.000Z' }]));
+        }
+      } catch (_) {}
+    }, [fixtureRepeater, fixtureRepeaterName]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    const pickNames = async () => (await page.locator('.acct-pick-node').allTextContents()).map((s) => s.trim());
+    const nodeNames = async () => (await page.locator('[data-testid="account-nodes"] .acct-node a').allTextContents()).map((s) => s.trim());
+    const flowText = () => page.evaluate(() => (document.querySelector('[data-testid="account-link-flow"]') || {}).textContent || '');
+    await page.goto(BASE + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-migrate"]', { timeout: 15000 });
+    assert(/My nodes first/.test(await flowText()), 'nothing offered before Add all');
+    await page.evaluate(() => { window.__e2eOnePageLoad = true; });
+
+    await tapWhenSettled(page, '[data-testid="account-migrate-add"]');
+    await page.waitForFunction((n) => [...document.querySelectorAll('[data-testid="account-nodes"] .acct-node a')].some((a) => a.textContent.includes(n)), fixtureRepeaterName, { timeout: 10000 });
+    // Queued, not applied yet: the picker says so (review N8 K6) ...
+    assert(/Saving your My nodes list…/.test(await flowText()), 'the picker waits for the set: ' + await flowText());
+    assert(!rec.queued.f000000000000101.applied, 'the set is still queued here');
+    // ... and offers the node once it is, on the same page (F5).
+    await page.waitForFunction((n) => [...document.querySelectorAll('.acct-pick-node')].some((l) => l.textContent.includes(n)), fixtureRepeaterName, { timeout: 20000 });
+    assert(rec.queued.f000000000000101.applied, 'offered once the set was applied');
+    const set = rec.posts.find((x) => x.p === '/api/account/my-nodes');
+    assert(set && set.body.op === 'set' && set.body.nodes.map((n) => n.pubkey).join() === fixtureRepeater, 'Add all posted the set: ' + JSON.stringify(set));
+    assert(await page.locator('[data-testid="account-migrate"]').count() === 0, 'the banner is gone');
+    assert((await pickNames()).length === 1, 'picker: ' + (await pickNames()).join(' | '));
+
+    // A re-read while a My nodes write is still queued keeps this browser's
+    // list (review N8 K4): Remove (held queued), then a links write whose
+    // outcome reads the account again.
+    rec.hold = true;
+    await tapWhenSettled(page, '.acct-remove[data-key="' + fixtureRepeater + '"]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="account-nodes"]'), null, { timeout: 5000 });
+    await tapWhenSettled(page, '.acct-check:has([data-testid="account-show-public"])');
+    await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 20000 });
+    assert(flow.other.showPublic === true && rec.queued.f000000000000202.applied, 'the opt-in was applied');
+    assert(!rec.queued.f000000000000102.applied, 'the remove is still queued here');
+    assert(!(await nodeNames()).length, 'the re-read brought the removed node back: ' + (await nodeNames()).join(' | '));
+    assert(!(await pickNames()).length, 'the removed node is offered again: ' + (await pickNames()).join(' | '));
+    rec.hold = false;
+    const rm = () => rec.queued.f000000000000102;
+    for (let i = 0; i < 300 && !rm().applied; i++) await page.waitForTimeout(100);
+    assert(rm().applied, 'the remove was applied: ' + JSON.stringify(rm()));
+    await page.waitForTimeout(500);
+    assert(!(await nodeNames()).length && !(await pickNames()).length, 'the node came back after the remove was applied');
     assert(await page.evaluate(() => window.__e2eOnePageLoad === true), 'the page was reloaded');
     await noSideScroll(page);
     assert(!errors.length, 'page errors: ' + errors.join(' | '));

@@ -15,11 +15,12 @@
 //
 // The list itself lives in MyNodes (my-nodes.js). boot() runs once per page
 // load: with accounts on it reads GET /api/account and hands the list to
-// MyNodes, which every other page reads; MyNodes' writer sends each change to
-// POST /api/account/my-nodes. Once the ingestor has applied the last queued
+// MyNodes, which every other page reads; every change (MyNodes' writer and
+// the migration's "Add all") goes to POST /api/account/my-nodes through
+// sendMyNodes. Once the ingestor has applied the last queued
 // change, and each time the Account page opens, the account is read again,
 // so the link picker (which needs the server's roles) follows the list
-// without a reload (review PR#1062 F4).
+// without a reload (review PR#1062 F4, F5).
 //
 // The pending sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
@@ -193,9 +194,24 @@
   function writeFailed(err) {
     if (err && err.status === 401) signedOut();
   }
+  // sendMyNodes is the only sender of POST /api/account/my-nodes (add,
+  // remove and the migration's set): each 202 goes to trackWrite, so the
+  // account is read again once the ingestor has applied it and the link
+  // picker follows (review PR#1062 F4/F5). It resolves with the 202 and
+  // rejects with the error, after writeFailed.
+  function sendMyNodes(body) {
+    return call('POST', '/account/my-nodes', body).then(function (res) {
+      trackWrite(res);
+      return res;
+    }, function (err) {
+      writeFailed(err);
+      throw err;
+    });
+  }
+  function ignore() {}
   var writer = {
-    add: function (entry) { call('POST', '/account/my-nodes', { op: 'add', nodes: [toServerNode(entry)] }).then(trackWrite, writeFailed); },
-    remove: function (pubkey) { call('POST', '/account/my-nodes', { op: 'remove', pubkey: String(pubkey).toLowerCase() }).then(trackWrite, writeFailed); }
+    add: function (entry) { sendMyNodes({ op: 'add', nodes: [toServerNode(entry)] }).catch(ignore); },
+    remove: function (pubkey) { sendMyNodes({ op: 'remove', pubkey: String(pubkey).toLowerCase() }).catch(ignore); }
   };
 
   // openWrites counts the My nodes changes the ingestor has not applied
@@ -594,14 +610,13 @@
     if (mig) mig.addEventListener('click', function () {
       var merged = MyNodes.mergedForMigration(max);
       mig.disabled = true;
-      call('POST', '/account/my-nodes', { op: 'set', nodes: merged.map(toServerNode) }).then(function () {
+      sendMyNodes({ op: 'set', nodes: merged.map(toServerNode) }).then(function () {
         MyNodes.setAccount(state.account.identityPrefix, merged, max);
         MyNodes.dismissMigration();
         renderAccount();
         showStatus({ text: 'Added. Your list is saved to your account.', kind: 'success' });
-      }, function (e) {
+      }, function () {
         mig.disabled = false;
-        writeFailed(e);
         showStatus({ text: 'The nodes could not be added. Try again.', kind: 'error' });
       });
     });
