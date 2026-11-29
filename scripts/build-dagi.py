@@ -21,7 +21,7 @@ All four are EPSG:25832 (ETRS89 / UTM 32N); the geometry column geometri is a
 GeoPackage blob (GP header, optional envelope, standard WKB).
 
 Credit. Dataforsyningen's terms for Klimadatastyrelsen data ("Vilkår for
-brug af data", v3.1, https://dataforsyningen.dk/Vilkaar, CC BY 4.0) require
+brug af data", v3.1, https://dataforsyningen.dk/terms, CC BY 4.0) require
 the credit to name the owner, the dataset (with a link), the licence (with a
 link) and whether the data was changed; the older "Vilkår for brug af frie
 geografiske data" add when the data was fetched. credit() below carries all
@@ -105,10 +105,10 @@ QUANTUM = 1e-5  # degrees per output unit
 OWNER = "Klimadatastyrelsen"
 DATASET_NAME = "DAGI"
 DATASET_TITLE = "Danmarks Administrative Geografiske Inddeling"
-DATASET_URL = "https://dataforsyningen.dk/data/3901"
+# No DAGI dataset page exists on dataforsyningen.dk (#1031), so none is linked.
 LICENSE_NAME = "CC BY 4.0"
 LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
-TERMS_URL = "https://dataforsyningen.dk/Vilkaar"
+TERMS_URL = "https://dataforsyningen.dk/terms"
 DERIVED_NOTE = "data bearbejdet"
 DANISH_MONTHS = ("januar", "februar", "marts", "april", "maj", "juni", "juli",
                  "august", "september", "oktober", "november", "december")
@@ -1295,7 +1295,6 @@ def layer_doc(spec, source, downloaded, stats, features):
         "credit": credit(downloaded),
         "owner": OWNER,
         "dataset": "%s (%s)" % (DATASET_NAME, DATASET_TITLE),
-        "datasetUrl": DATASET_URL,
         "license": LICENSE_NAME,
         "licenseUrl": LICENSE_URL,
         "termsUrl": TERMS_URL,
@@ -1481,6 +1480,16 @@ def self_test_build():
         def load(d, name):
             with open(os.path.join(d, "dagi-%s.json" % name), "rb") as f:
                 return f.read()
+        # The generator header, pinned to the live pages (#1031) on every
+        # layer: the literal terms URL, and no dataset link (dataforsyningen.dk
+        # has no DAGI dataset page).
+        for spec in LAYERS:
+            raw_doc = load(out, spec["layer"])
+            doc = json.loads(raw_doc)
+            assert doc["termsUrl"] == "https://dataforsyningen.dk/terms", (spec["layer"], doc["termsUrl"])
+            assert doc["licenseUrl"] == "https://creativecommons.org/licenses/by/4.0/", (spec["layer"], doc["licenseUrl"])
+            for dead in (b"datasetUrl", b"/Vilkaar", b"/data/3901"):
+                assert dead not in raw_doc, (spec["layer"], dead)
         post, kommune = (json.loads(load(out, n)) for n in ("postnummer", "kommune"))
         land_rings = [[decode_ring(r) for r in f["rings"]] for f in kommune["features"]]
         land = Land(land_rings)
