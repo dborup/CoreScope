@@ -407,6 +407,23 @@ Each entry supports a `polygon` (array of `[lat, lon]` pairs) or a bounding box 
 
 See [Area Filter](area-filter.md) for the full guide including the visual builder tool.
 
+### Optional: sync areas from meshguide.dk
+
+`ops/meshguide-sync/sync_areas.py` is an optional ops tool for deployments that use [meshguide.dk](https://meshguide.dk)'s region data (meshview.dk does). CoreScope works the same without it; it is never part of the binary and nothing calls it. Run it by hand or from cron:
+
+```sh
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json --dry-run   # report only
+python3 ops/meshguide-sync/sync_areas.py --config /path/to/config.json             # write
+```
+
+It fetches meshguide's `regions.json` and `cities.json` (User-Agent names CoreScope), links the hand-verified `CROSSWALK` areas to their meshguide scope (`regionScopes`) with meshguide's polygon, and adds meshguide regions you do not have as new areas. It only adds: no area or scope is removed or renamed, and scope names are compared exactly (case-sensitive, since a scope key is the SHA-256 of the exact name).
+
+meshguide has two concepts, and a new area gets both. A `regions.json` polygon is a region a repeater should *know*: meshguide's configurator hit-tests the polygons, so a repeater in Virum gets `dk-virum-sorgenfri` in its region list. A `cities.json` entry gives the scope a city chat *sends* with (Virum-Sorgenfri sends with `dk-nordsjaelland`). CoreScope can only observe the scope packets are sent with, so the new area `DK_VIRUM_SORGENFRI` gets `regionScopes: ["dk-virum-sorgenfri", "dk-nordsjaelland"]`: the polygon's own scope, plus the city's scope when `cities.json` has a city for that region (same key, or the region key without its `dk-` prefix) and the scope differs. Regions that `cities.json` lists with an empty scope only are not added yet.
+
+Areas in `KNOWN_GAPS` (`DK_VJ`, `DK_SJ`, `CPH`, `SE_SKA`) are left alone and reported each run. Their meshguide counterpart (`dk-sdk`, `dk-kbh`, `se12`) is still added as its own new area, since it is a real meshguide region that is just not confirmed to be the same place; the two may overlap on the map. A new area whose key (the upper-cased scope, e.g. `DK_VJ` for `dk-vj`) is already taken is skipped with a warning, never merged. meshguide polygons with fewer than 3 distinct points or lat/lon out of range are rejected with a warning; an existing area then keeps its own geometry.
+
+Each write run locks `config.json` (a second, overlapping run exits non-zero), writes a `.bak-<UTC timestamp with microseconds>` backup with the config's own permissions (a 0600 config gives a 0600 backup), and rewrites the config in place (same inode, so a bind-mounted file keeps working) from a fully serialised copy, putting the original back if the write fails. A failed fetch or wrong-shaped JSON exits non-zero without touching the config. Backups are not pruned. The server must be restarted afterwards. `--self-test` runs built-in checks without network.
+
 ## Home page
 
 The `home` section customizes the onboarding experience. See `config.example.json` for the full structure including `steps`, `checklist`, and `footerLinks`.
