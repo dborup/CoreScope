@@ -575,7 +575,8 @@ func perfWorld1002(tb testing.TB, nodes, txs int) *PacketStore {
 			store.resolvedPubkeyReverse[t.ID] = hashes
 		}
 	}
-	store.dagiSnapshot() // the membership refresh is not part of the pass (it exists since #740 M2)
+	store.dagiAreaNow = func() time.Time { return now } // the window holds every transmission however slow the build
+	store.dagiSnapshot()                                // the membership refresh is not part of the pass (it exists since #740 M2)
 	return store
 }
 
@@ -585,7 +586,7 @@ func benchmarkDagiAreaStats(b *testing.B, nodes, txs int) {
 	b.ResetTimer()
 	var st *dagiAreaStats
 	for i := 0; i < b.N; i++ {
-		st = store.computeDagiAreaStats(time.Now())
+		st = store.computeDagiAreaStats(store.dagiAreaClock())
 	}
 	b.ReportMetric(float64(st.lockHeld.Microseconds())/1000, "lock-ms")
 }
@@ -611,7 +612,7 @@ func TestDagiAreaStatsWithinBudget(t *testing.T) {
 	var st *dagiAreaStats
 	for i := 0; i < 5; i++ {
 		t0 := time.Now()
-		st = store.computeDagiAreaStats(time.Now())
+		st = store.computeDagiAreaStats(store.dagiAreaClock())
 		if d := time.Since(t0); best == 0 || d < best {
 			best, lock = d, st.lockHeld
 		}
