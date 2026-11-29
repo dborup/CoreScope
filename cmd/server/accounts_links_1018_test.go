@@ -337,6 +337,39 @@ func TestLinks1018_LeaveNeverWaitsOnABudget(t *testing.T) {
 	}
 }
 
+// Notices leave out a hidden node by the same rule as the links: a
+// blacklisted key or a name with a hidden-name prefix (review PR#1062 F3:
+// only the blacklist was checked, so a notice about a node hidden by its name
+// was still served, with that name). Neither counts as unread.
+func TestLinks1018_NoticesLeaveOutHiddenNodes(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	hill, named, black := pk789("1"), pk789("2"), pk789("3")
+	e.addNode(hill, "Hilltop", "repeater", true)
+	e.addNode(named, "🚫 Secret ridge", "repeater", true)
+	e.addNode(black, "Blackened", "repeater", true)
+	e.srv.cfg.SetNodeBlacklist([]string{black})
+	e.srv.cfg.SetHiddenNamePrefixes([]string{"🚫"})
+	for i, pk := range []string{hill, named, black} {
+		if _, err := e.srv.db.conn.Exec(`INSERT INTO account_notices (notice_id, account_id, kind, pubkey, created_at) VALUES (?, ?, 'co_owner_left', ?, ?)`,
+			lnkID(80+i), accAID, pk, e.now.Add(time.Duration(i)*time.Minute).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := e.req("GET", "/api/account", "", withCookie(tok))
+	var acc AccountResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &acc) != nil {
+		t.Fatalf("account: %d %s", w.Code, w.Body)
+	}
+	if len(acc.Notices) != 1 || acc.Notices[0].PubKey != hill || acc.UnreadNotices != 1 {
+		t.Fatalf("notices %+v unread %d, want only Hilltop's", acc.Notices, acc.UnreadNotices)
+	}
+	for _, leak := range []string{named, "Secret ridge", black, "Blackened"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Fatalf("the answer names a hidden node: %q", leak)
+		}
+	}
+}
+
 func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	e, tok := linksEnv(t, nil)
 	hill := pk789("1")
@@ -667,3 +700,4 @@ func TestLinks1018_AccountResponsesCarryNoOtherOwnerIdentity(t *testing.T) {
 		t.Error("the public owners answer must carry the count only")
 	}
 }
+

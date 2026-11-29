@@ -549,13 +549,31 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 	if err != nil {
 		return err
 	}
-	defer nr.Close()
+	var notices []AccountNotice
 	for nr.Next() {
 		var n AccountNotice
 		if err := nr.Scan(&n.ID, &n.Kind, &n.PubKey, &n.NodeName, &n.Tier, &n.Outcome, &n.CreatedAt, &n.Read); err != nil {
+			nr.Close()
 			return err
 		}
-		if identityHidden(s.cfg, n.PubKey) {
+		notices = append(notices, n)
+	}
+	nr.Close()
+	if err := nr.Err(); err != nil {
+		return err
+	}
+	// The links' hidden rule, names included (review PR#1062 F3): one bulk
+	// lookup for at most maxAccountNotices keys, none without a prefix.
+	noticeKeys := make([]string, len(notices))
+	for i, n := range notices {
+		noticeKeys[i] = n.PubKey
+	}
+	noticeHidden, err := s.hiddenIdentityNames(ctx, noticeKeys)
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		if identityHidden(s.cfg, n.PubKey, append(noticeHidden[strings.ToLower(n.PubKey)], n.NodeName)...) {
 			continue
 		}
 		if !n.Read {
@@ -563,7 +581,7 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		}
 		resp.Notices = append(resp.Notices, n)
 	}
-	return nr.Err()
+	return nil
 }
 
 // ownsNode reports whether the account has an active link to pk (verified
