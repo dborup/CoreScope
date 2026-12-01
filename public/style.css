@@ -7884,11 +7884,12 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
   /* R3 (#1002 M2): a row off screen skips style, layout and paint until
      it scrolls near the viewport; 605 postnumre cost one screen of rows.
-     The estimate is a row's real height (measured at 320-375 px: 53 px, or
-     74 px with a line of gap chips, border included), so the page does not
-     grow or shrink as rows are drawn; auto then keeps the drawn size. */
+     The estimate is a row's real height, border included: 53 px (the 44 px
+     name button + padding), 77 px with a line of gap chips (pinned to 20 px
+     below, so no font's line metrics change it), so the page does not grow
+     or shrink as rows are drawn; auto then keeps the drawn size. */
   .analytics-dagi-row { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border); content-visibility: auto; contain-intrinsic-size: auto 52px; }
-  .analytics-dagi-row.analytics-dagi-row-gaps { contain-intrinsic-size: auto 73px; }
+  .analytics-dagi-row.analytics-dagi-row-gaps { contain-intrinsic-size: auto 76px; }
   .analytics-dagi-table td { display: none; border-bottom: 0; }
   .analytics-dagi-table td[data-k="name"] { display: block; flex: 1 1 0; min-width: 0; }
   .analytics-dagi-pick { min-height: 44px; width: 100%; }
@@ -7901,7 +7902,10 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table[data-sort="relayed"] td[data-k="relayed"],
   .analytics-dagi-table[data-sort="avgHopsHeard"] td[data-k="avgHopsHeard"],
   .analytics-dagi-table[data-sort="name"] td[data-k="nodes"] { display: block; font-size: 14px; }
-  .analytics-dagi-table td.analytics-dagi-gaps { display: block; flex-basis: 100%; padding-top: 0; }
+  /* A flex line of fixed-height chips: the row's height does not depend on
+     the font's line metrics (the content-visibility estimate below). */
+  .analytics-dagi-table td.analytics-dagi-gaps { display: flex; flex-wrap: wrap; flex-basis: 100%; padding-top: 0; }
+  .analytics-dagi-table td.analytics-dagi-gaps .analytics-dagi-gap { line-height: 16px; }
   .analytics-dagi-table td.analytics-dagi-gaps:empty { display: none; }
   /* N3: the shown number's label (the header row is hidden on a phone).
      The same texts as METRICS[].label in analytics-dagi-areas.js;
