@@ -32,7 +32,7 @@ var tiffStub = rasterTIFF(someRaster(), binary.LittleEndian)
 func tiffUpstream(t *testing.T) *upstream {
 	t.Helper()
 	return newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		got, err := parseCoverageQuery(r.URL.Query())
+		got, err := parseCoverageQuery(wcsQuery(r))
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -74,7 +74,7 @@ func TestWCSFetchSendsExactGetCoverage(t *testing.T) {
 	if g.Width != 179 || g.Height != 179 || g.Extent() != someRaster().BBox {
 		t.Fatalf("grid %dx%d extent %v", g.Width, g.Height, g.Extent())
 	}
-	if u.paths[0] != "/"+WCSService || WCSService != "dhm_wcs_DAF" {
+	if u.paths[0] != "/"+WCSService || WCSService != "DHMNedboer/dhm_wcs/1.0.0/WCS" {
 		t.Fatalf("upstream path %q", u.paths[0])
 	}
 	got, err := url.ParseQuery(u.rawQuery[0])
@@ -92,6 +92,7 @@ func TestWCSFetchSendsExactGetCoverage(t *testing.T) {
 		"bbox":         {"575000,6224000,577500,6226500"},
 		"width":        {"179"},
 		"height":       {"179"},
+		"apikey":       {testAPIKey}, // #1065 M2
 	}
 	if len(got) != len(want) {
 		t.Fatalf("upstream query %v, want %v", got, want)
@@ -248,8 +249,9 @@ func TestClientGetWCSOnlyAllowListedShape(t *testing.T) {
 	}
 }
 
-// The token travels only in the header: never in the upstream URL, an
-// error, or a log line, on success or on failure.
+// #1065 M2: the Dataforsyningen token never goes to the Datafordeleren
+// WCS, neither in the header nor in the URL; the WCS gets only the key,
+// and neither is in an error or a log line, on success or on failure.
 func TestWCSTokenNeverInURLErrorOrLog(t *testing.T) {
 	u := tiffUpstream(t)
 	logs := &logSink{}
@@ -257,8 +259,8 @@ func TestWCSTokenNeverInURLErrorOrLog(t *testing.T) {
 	if _, err := src.FetchRaster(context.Background(), someRaster()); err != nil {
 		t.Fatal(err)
 	}
-	if u.tokens[0] != testToken {
-		t.Fatalf("token header %q", u.tokens[0])
+	if u.tokens[0] != "" {
+		t.Fatalf("token header %q sent to the WCS", u.tokens[0])
 	}
 	if strings.Contains(u.rawQuery[0], testToken) || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
 		t.Fatalf("token in upstream URL: %s", u.rawQuery[0])
@@ -274,7 +276,7 @@ func TestWCSTokenNeverInURLErrorOrLog(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	fc.LogFailure("terrain raster", err)
-	if strings.Contains(logs.String(), testToken) || !strings.Contains(logs.String(), "status 500") {
+	if strings.Contains(logs.String(), testToken) || strings.Contains(logs.String(), testAPIKey) || !strings.Contains(logs.String(), "status 500") {
 		t.Fatalf("log %q", logs.String())
 	}
 }

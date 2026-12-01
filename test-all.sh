@@ -73,6 +73,7 @@ run test-issue-807-hash-size-unknown.js
 run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
+run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
 run test-issue-262-mymesh-observer.js
@@ -147,6 +148,7 @@ run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
 run test-1018-account.js
+run test-1018-companion-link.js
 run test-1018-m2a-links.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js

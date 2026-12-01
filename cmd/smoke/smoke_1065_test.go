@@ -44,6 +44,9 @@ func TestDatafordelerProbesSendTheKeyInTheQueryOnly(t *testing.T) {
 	var daf int
 	for _, s := range f.requests() {
 		q, _ := url.ParseQuery(s.rawQuery)
+		if s.host == "wfs.datafordeler.dk" || s.host == "wmts.datafordeler.dk" {
+			continue // the buildings WFS (M5) and the orthophoto WMTS (M4): their own tests
+		}
 		if s.host == "wms.datafordeler.dk" {
 			daf++
 			if s.path != "/"+dhm.WMSService || q.Get("apikey") != testAPIKey || len(s.header.Values(dhm.TokenHeader)) != 0 ||
@@ -52,7 +55,8 @@ func TestDatafordelerProbesSendTheKeyInTheQueryOnly(t *testing.T) {
 			}
 			continue
 		}
-		if q.Has("apikey") || strings.Contains(s.rawQuery, url.QueryEscape(testAPIKey)) {
+		// The WCS host takes the key too (#1065 M2); nothing else does.
+		if s.host != "wcs.datafordeler.dk" && (q.Has("apikey") || strings.Contains(s.rawQuery, url.QueryEscape(testAPIKey))) {
 			t.Errorf("key sent to %s%s", s.host, s.path)
 		}
 		if s.path == "/"+dhm.ExaggeratedWMSService && s.header.Get(dhm.TokenHeader) != testToken {
@@ -81,7 +85,7 @@ func TestNoAPIKeySkipsDatafordelerProbes(t *testing.T) {
 		t.Errorf("exaggerated: %q", l)
 	}
 	for _, s := range f.requests() {
-		if s.host == "wms.datafordeler.dk" {
+		if strings.HasSuffix(s.host, ".datafordeler.dk") {
 			t.Fatalf("Datafordeleren called without a key: %s", s.path)
 		}
 	}
@@ -103,7 +107,8 @@ func TestDatafordelerRefusalIsRedacted(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	for _, n := range apiKeyProbes {
-		if l := resultLine(t, out, n); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "status 401") {
+		// #1065 M2: a 401 is REFUSED, with a fixed hint in place of the body.
+		if l := resultLine(t, out, n); !strings.HasPrefix(l, "REFUSED") || !strings.Contains(l, "status=401") {
 			t.Errorf("%s: %q", n, l)
 		}
 	}
@@ -118,6 +123,7 @@ func TestLoadTokensReadsTheDatafordelerKey(t *testing.T) {
 		`{"map":{"datafordeler":{"apiKey":" k1 "}}}`:                   "k1",
 		`{"map":{"Datafordeler":{"apiKey":"k1"}}}`:                     "",
 		`{"map":{"dhm":{"token":"t"}}}`:                                "",
+		`{"map":{"dhm":{"apiKey":"k"}}}`:                               "",
 		`{"map":{"datafordeler":{"apiKey":"k2"},"dhm":{}}}`:            "k2",
 		`{"map":{"datafordeler":{"apiKey":"k3"},"dhm":{"token":"t"}}}`: "k3",
 	} {
@@ -131,6 +137,9 @@ func TestLoadTokensReadsTheDatafordelerKey(t *testing.T) {
 	}
 	if _, err := loadTokens(writeConfig(t, `{"map":{"datafordeler":{"apiKey":["leak-me"]}}}`)); err == nil || strings.Contains(err.Error(), "leak-me") {
 		t.Fatalf("malformed map.datafordeler: %v", err)
+	}
+	if _, err := loadTokens(writeConfig(t, `{"map":{"datafordeler":"leak-me"}}`)); err == nil || strings.Contains(err.Error(), "leak-me") {
+		t.Fatalf("map.datafordeler as a string: %v", err)
 	}
 	if toks, _ := loadTokens(writeConfig(t, `{"map":{"datafordeler":{"apiKey":"k9"}}}`)); len(toks.secrets()) != 1 {
 		t.Fatalf("secrets %d, want the key for the redactor", len(toks.secrets()))

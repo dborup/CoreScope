@@ -23,8 +23,13 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	}))
 	defer srv.Close()
 	opts := DefaultClientOptions()
-	opts.BaseURL = srv.URL + "/"
-	opts.WMSBaseURL = srv.URL + "/" // #1065: never the real host
+	// #1065: never a real host, and one path prefix per platform host, so
+	// a request on the wrong host is seen (M2: the WCS is on wcs., M4: the
+	// orthophoto on wmts., neither on wms.).
+	opts.BaseURL = srv.URL + "/dfs/"
+	opts.WMSBaseURL = srv.URL + "/wms/"
+	opts.WCSBaseURL = srv.URL + "/wcs/"
+	opts.WMTSBaseURL = srv.URL + "/wmts/"
 	opts.Logf = func(string, ...interface{}) {}
 	c := NewClient(Config{Enabled: true, Token: "tok-803", DatafordelerAPIKey: "key-803"}, opts)
 	ctx := context.Background()
@@ -37,7 +42,7 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 			ek := TileKey{Z: ElevationMaxZoom, X: k.X >> (k.Z - ElevationMaxZoom), Y: k.Y >> (k.Z - ElevationMaxZoom)}
 			c.FetchOverlayAdmitted(ctx, nil, o, ek)
 			r, _ := ElevationRaster(ek)
-			want = append(want, RequestURL(opts.BaseURL, WCSService, r.CoverageQuery()))
+			want = append(want, RequestURL(opts.WCSBaseURL, WCSService, r.CoverageQuery()))
 			services = append(services, WCSService)
 			continue
 		}
@@ -50,12 +55,12 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
-	want = append(want, RequestURL(opts.BaseURL, OrthoWMTSService, k.OrthoQuery()))
+	want = append(want, RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()))
 	services = append(services, OrthoWMTSService)
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}
 		NewWCSSource(c).FetchRaster(ctx, r)
-		want = append(want, RequestURL(opts.BaseURL, WCSService, r.CoverageQuery()))
+		want = append(want, RequestURL(opts.WCSBaseURL, WCSService, r.CoverageQuery()))
 		services = append(services, WCSService)
 	}
 

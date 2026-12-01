@@ -47,6 +47,10 @@ const (
 	WMSDatasetURL     = "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"
 	SurfaceDatasetURL = WMSDatasetURL
 	ContourDatasetURL = WMSDatasetURL
+	// WCSDatasetURL is the page of the DHM WCS on Datafordeleren, which
+	// colour by elevation is rendered from (#1065 M2); it names DHM/Terræn
+	// and DHM/Overflade.
+	WCSDatasetURL = "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"
 	// ExaggeratedDatasetURL is the exaggerated hillshade's page in
 	// Dataforsyningen's new catalogue (#1065).
 	ExaggeratedDatasetURL = "https://dataforsyningen.dk/data/danmarks-hjdemodel---overdrevet-skyggekort"
@@ -95,7 +99,7 @@ var (
 	// overlayElevation is rendered here from the WCS DTM (#792,
 	// elevation.go), not fetched as a WMS layer: Layer is the coverage.
 	overlayElevation = Overlay{ID: "elevation", Service: WCSService, Layer: TerrainCoverage,
-		MinZoom: ElevationMinZoom, MaxZoom: ElevationMaxZoom, DatasetURL: DatasetURL}
+		MinZoom: ElevationMinZoom, MaxZoom: ElevationMaxZoom, DatasetURL: WCSDatasetURL}
 
 	// overlayTable is the browser allow-list, in display order.
 	overlayTable = []Overlay{overlayTerrain, overlaySurface, overlayContours, overlayElevation}

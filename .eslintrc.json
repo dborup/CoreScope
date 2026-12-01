@@ -55,6 +55,7 @@
     "PacketFilter": "readonly",
     "PathInspector": "readonly",
     "PrefixReserved": "readonly",
+    "RecommendedAdverts": "readonly",
     "QRCode": "readonly",
     "ROLE_COLORS": "readonly",
     "ROLE_EMOJI": "readonly",

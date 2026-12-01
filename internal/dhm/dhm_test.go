@@ -79,6 +79,8 @@ func newTestClient(t *testing.T, u *upstream, logs *logSink) *Client {
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
 	o.WMSBaseURL = u.srv.URL + "/"
+	o.WCSBaseURL = u.srv.URL + "/"
+	o.WMTSBaseURL = u.srv.URL + "/" // #1065 M4: never the real host
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
@@ -87,6 +89,18 @@ func newTestClient(t *testing.T, u *upstream, logs *logSink) *Client {
 		t.Fatal("NewClient returned nil for an active config")
 	}
 	return c
+}
+
+// wcsQuery is the GetCoverage query a fake WCS received, without the
+// apikey parameter the client appends (#1065 M2); a request without
+// exactly testAPIKey gets a query no parser accepts.
+func wcsQuery(r *http.Request) url.Values {
+	q := r.URL.Query()
+	if vs := q[APIKeyParam]; len(vs) != 1 || vs[0] != testAPIKey {
+		return url.Values{"missing": {"apikey"}}
+	}
+	q.Del(APIKeyParam)
+	return q
 }
 
 func someTile() TileKey { return TileKey{Z: 10, X: 540, Y: 316} } // Aarhus

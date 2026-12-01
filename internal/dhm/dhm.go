@@ -10,7 +10,8 @@
 //     tile rate limit, terrain profile, orthophoto), plus the
 //     Datafordeleren API key from `map.datafordeler.apiKey` (#1065).
 //   - Client: the upstream HTTP client. Datafordeleren's services (the
-//     WMS overlays, #1065 M3) take the API key as the `apikey` query
+//     WMS overlays, #1065 M3; the elevation WCS, M2; the orthophoto WMTS,
+//     M4), each on its own host, take the API key as the `apikey` query
 //     parameter, the only way that platform accepts one; the client adds
 //     it last, at send time, so no cache key, coalescing key, error or log
 //     line holds it. Dataforsyningen's services take the map.dhm.token in
@@ -28,7 +29,8 @@
 // The hillshade tile shape (#680) lives in wms.go, the exaggerated
 // hillshade service (#687) in hillshade.go, the overlay ids the browser
 // names a tile by (terrain, surface, contours; #734) in overlay.go, and
-// the orthophoto base-map tile (#728, a WMTS on the same token) in
+// the orthophoto base-map tile (#728, a WMTS on Datafordeleren since
+// #1065 M4) in
 // ortho.go, with the mask of the tiles its base layer skips in
 // ortho_mask.go. The elevation raster
 // shape for the terrain profile (#681) lives in wcs.go, behind the
@@ -103,8 +105,8 @@ const (
 type Config struct {
 	Enabled bool `json:"enabled"`
 	// Token is a Dataforsyningen token (#1065): since 2026-11-30 it only
-	// serves wms/dhm_temp (the exaggerated hillshade), the orthophoto and
-	// the Skråfoto search. It is optional; without it the terrain id is
+	// serves wms/dhm_temp (the exaggerated hillshade) and the Skråfoto
+	// search; the orthophoto moved to Datafordeleren too (#1065 M4). It is optional; without it the terrain id is
 	// served from the terrain hillshade.
 	Token string `json:"token"`
 	// DatafordelerAPIKey is config.json `map.datafordeler.apiKey`
@@ -126,9 +128,15 @@ type Config struct {
 }
 
 // OrthoConfig is config.json `map.dhm.ortho` (#728). Off unless Enabled;
-// it uses map.dhm's token, so it is also off while map.dhm is inactive.
+// since #1065 M4 it is on Datafordeleren's WMTS with the map.dhm API key,
+// so it is also off while map.dhm is inactive (Config.OrthoActive).
 type OrthoConfig struct {
 	Enabled bool `json:"enabled"`
+	// MaxZoom lowers the top zoom served and offered (#1065 M4): nil is
+	// OrthoMaxZoom; cmd/server bounds it to [OrthoMinZoom, OrthoMaxZoom].
+	// Datafordeleren publishes the tile matrices only in capabilities
+	// behind the key, so an operator whose service stops lower can say so.
+	MaxZoom *int `json:"maxZoom"`
 }
 
 // ProfileConfig is config.json `map.dhm.profile`. A nil field takes the
@@ -205,6 +213,14 @@ type DatafordelerConfig struct {
 // Datafordeleren API key (#1065). map.dhm.token alone is no longer enough.
 func (c Config) Active() bool {
 	return c.Enabled && strings.TrimSpace(c.DatafordelerAPIKey) != ""
+}
+
+// OrthoActive reports whether the orthophoto base layer (#728) may be
+// offered: map.dhm.ortho.enabled on an Active config. Since #1065 M4 the
+// orthophoto is a Datafordeleren service, so this is Active's rule (the
+// API key) and nothing else; map.dhm.token plays no part.
+func (c Config) OrthoActive() bool {
+	return c.Ortho.Enabled && c.Active()
 }
 
 // Bounds is a geographic extent in degrees (WGS84).

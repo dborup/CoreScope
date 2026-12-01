@@ -303,6 +303,7 @@ func TestExaggeratedTimeoutAndBusyAreNotEligible(t *testing.T) {
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
 	o.WMSBaseURL = u.srv.URL + "/"
+	o.WCSBaseURL = u.srv.URL + "/"
 	o.Timeout = 200 * time.Millisecond
 	o.Concurrency = 1
 	o.Logf = (&logSink{}).logf

@@ -361,8 +361,8 @@ func TestElevation792_InTheOverlayTable(t *testing.T) {
 	if !ok {
 		t.Fatal("elevation is not an overlay id")
 	}
-	want := Overlay{ID: "elevation", Service: "dhm_wcs_DAF", Layer: "dhm_terraen", MinZoom: 9, MaxZoom: 13,
-		DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/"}
+	want := Overlay{ID: "elevation", Service: "DHMNedboer/dhm_wcs/1.0.0/WCS", Layer: "dhm_terraen", MinZoom: 9, MaxZoom: 13,
+		DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"} // #1065 M2
 	if o != want {
 		t.Errorf("overlay %+v, want %+v", o, want)
 	}
@@ -418,7 +418,7 @@ func newWCSFake(t *testing.T, f func(col, row int) float32) *wcsFake {
 			rw.WriteHeader(w.status)
 			return
 		}
-		rr, err := parseCoverageQuery(r.URL.Query())
+		rr, err := parseCoverageQuery(wcsQuery(r))
 		if err != nil {
 			rw.WriteHeader(400)
 			return
@@ -440,13 +440,14 @@ func elevClient(t *testing.T, base string) *Client {
 	opts := DefaultClientOptions()
 	opts.BaseURL = base + "/"
 	opts.WMSBaseURL = base + "/"
+	opts.WCSBaseURL = base + "/"
 	opts.Logf = func(string, ...interface{}) {}
 	return NewClient(Config{Enabled: true, Token: "tok-792-secret", DatafordelerAPIKey: testAPIKey}, opts)
 }
 
 // FetchOverlayAdmitted renders the elevation id from one WCS GetCoverage:
-// the exact allow-listed shape, the token in the header only, and an
-// admission slot taken for it.
+// the exact allow-listed shape, Datafordeleren's key as apikey and no
+// Dataforsyningen token (#1065 M2), and an admission slot taken for it.
 func TestElevation792_FetchFromWCS(t *testing.T) {
 	up := newWCSFake(t, func(col, _ int) float32 { return float32(col) })
 	c := elevClient(t, up.srv.URL)
@@ -461,11 +462,13 @@ func TestElevation792_FetchFromWCS(t *testing.T) {
 		t.Fatalf("%d upstream calls", up.hits.Load())
 	}
 	r, _ := ElevationRaster(elevTileZ13)
-	if got := up.query.Load().(url.Values); got.Encode() != r.CoverageQuery().Encode() {
-		t.Errorf("query %s, want %s", got.Encode(), r.CoverageQuery().Encode())
+	want := r.CoverageQuery()
+	want.Set(APIKeyParam, testAPIKey)
+	if got := up.query.Load().(url.Values); got.Encode() != want.Encode() {
+		t.Errorf("query %s, want %s", got.Encode(), want.Encode())
 	}
-	if up.token.Load().(string) != "tok-792-secret" {
-		t.Error("token header missing")
+	if up.token.Load().(string) != "" {
+		t.Error("the Dataforsyningen token header went to the WCS")
 	}
 	if strings.Contains(up.query.Load().(url.Values).Encode(), "tok-792") {
 		t.Error("token in the query")

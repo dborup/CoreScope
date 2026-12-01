@@ -12,9 +12,17 @@ import (
 // Upstream, verified against the public GetCapabilities of dhm_wcs_DAF (WCS
 // 1.0.0): exactly two coverages, dhm_terraen (DTM) and dhm_overflade (DSM).
 // The DAF WCS guide states UTM zone 32N (EPSG:25832) and GeoTIFF only.
+//
+// #1065 M2: dhm_wcs_DAF closed on 2026-11-30. The same WCS 1.0.0 service
+// now runs on Datafordeleren, below DefaultWCSBaseURL: its product page
+// documents this request with the same keys and values, and the owner's
+// key test (T4–T7, 2026-12-01) answered 200 with coverages dhm_terraen and
+// dhm_overflade and a 100×100 GTiff of 40 442 bytes for this shape.
 
 const (
-	WCSService      = "dhm_wcs_DAF"
+	// WCSService is the DHM WCS path below DefaultWCSBaseURL (#1065 M2):
+	// register DHMNedboer, service dhm_wcs, version 1.0.0, method WCS.
+	WCSService      = "DHMNedboer/dhm_wcs/1.0.0/WCS"
 	TerrainCoverage = "dhm_terraen"
 	SurfaceCoverage = "dhm_overflade"
 	RasterCRS       = "EPSG:25832"

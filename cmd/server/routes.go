@@ -529,6 +529,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")
+	// Signed sign-in (#1018 M1b): before /api/account/login/{requestId}.
+	r.HandleFunc("/api/account/login/challenge", s.handleAccountChallenge).Methods("POST")
+	r.HandleFunc("/api/account/login/signed", s.handleAccountSignedLogin).Methods("POST")
 	r.HandleFunc("/api/account/login/{requestId}", s.handleAccountLoginStatus).Methods("GET")
 	r.HandleFunc("/api/account/session", s.handleAccountSession).Methods("POST")
 	r.HandleFunc("/api/account/session", s.handleAccountSignOut).Methods("DELETE")
@@ -744,6 +747,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Skraafoto:           s.skraafotoClientConfig(),
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
+		Nodes:               s.cfg.nodesClientConfig(),
 	})
 }
 
@@ -2473,6 +2477,13 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// advertTimerRole: the roles whose firmware sends adverts on the
+// advert.interval / flood.advert.interval timers (repeaters and room
+// servers), the only ones the health advertIntervals opt-in scans for.
+func advertTimerRole(role string) bool {
+	return strings.EqualFold(role, "repeater") || strings.EqualFold(role, "room")
+}
+
 func (s *Server) handleNodeHealth(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
 	if s.cfg.IsBlacklisted(pubkey) {
@@ -2491,10 +2502,14 @@ func (s *Server) handleNodeHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		// My Mesh opts into the existing node-detail estimator on the same
 		// health request. Keep the expensive route scan/cache out of default
-		// health calls and non-repeater cards, and apply its privacy gate first.
+		// health calls and out of roles without advert timers, and apply its
+		// privacy gate first. Room servers run the same CommonCLI advert
+		// timers as repeaters (MeshCore examples/simple_room_server,
+		// updateAdvertTimer / updateFloodAdvertTimer), so the #1076 check
+		// needs their intervals too.
 		if wantsNodeInclude(r, "advertIntervals") {
 			node, _ := result["node"].(map[string]interface{})
-			if role, _ := node["role"].(string); strings.EqualFold(role, "repeater") {
+			if role, _ := node["role"].(string); advertTimerRole(role) {
 				hidden, hideErr := s.isIdentityHidden(r.Context(), pubkey)
 				if hideErr != nil {
 					log.Printf("WARN isIdentityHidden(%s): %v", pubkey, hideErr)

@@ -24,6 +24,17 @@ const DefaultBaseURL = "https://api.dataforsyningen.dk/"
 // refuses API keys.
 const DefaultWMSBaseURL = "https://wms.datafordeler.dk/"
 
+// DefaultWMTSBaseURL is the root of Datafordeleren's WMTS host (#1065 M4),
+// which serves the spring orthophoto since Dataforsyningen closed
+// orto_foraar_webm_DAF on 2026-11-30. Same authentication as
+// DefaultWMSBaseURL.
+const DefaultWMTSBaseURL = "https://wmts.datafordeler.dk/"
+
+// DefaultWCSBaseURL is the root of Datafordeleren's WCS host (#1065 M2),
+// which serves the DHM elevation WCS since Dataforsyningen closed
+// dhm_wcs_DAF on 2026-11-30. Same authentication as DefaultWMSBaseURL.
+const DefaultWCSBaseURL = "https://wcs.datafordeler.dk/"
+
 // APIKeyParam is the query parameter Datafordeleren reads the API key from.
 // No header form is documented for API keys (#1065 M0 §3.2).
 const APIKeyParam = "apikey"
@@ -35,28 +46,48 @@ var allowedServices = map[string]serviceShape{
 	// The tile proxy rebuilds every WMS query from a validated overlay
 	// and TileKey; the check holds any other caller to those shapes too:
 	// the terrain (#680), surface and contour (#734) tiles.
-	WMSService: {check: overlayQueryCheck(WMSService), datafordeler: true},
-	WCSService: {check: checkCoverageQuery, raster: true},
+	WMSService: {check: overlayQueryCheck(WMSService), host: datafordelerWMS},
+	WCSService: {check: checkCoverageQuery, raster: true, host: datafordelerWCS},
 	// #687: only the exaggerated hillshade's exact tile shape.
 	ExaggeratedWMSService: {check: overlayQueryCheck(ExaggeratedWMSService)},
-	// #728: only the orthophoto's exact GetTile shape.
-	OrthoWMTSService: {check: orthoQueryCheck},
+	// #728: only the orthophoto's exact GetTile shape; on Datafordeleren's
+	// WMTS since #1065 M4.
+	OrthoWMTSService: {check: orthoQueryCheck, host: datafordelerWMTS},
 }
 
 // serviceShape is what the Client enforces per service.
 type serviceShape struct {
 	check  func(url.Values) error // accepts only the service's exact query shape
 	raster bool                   // responses are raster chunks: MaxCoverageBodyBytes applies
-	// datafordeler: the service is on Datafordeleren's WMS host
-	// (ClientOptions.WMSBaseURL) and takes the API key as APIKeyParam
-	// (#1065); otherwise it is on Dataforsyningen (BaseURL) and takes the
-	// token header.
-	datafordeler bool
+	// host is the platform host the service is on, which also sets its
+	// credential (#1065).
+	host serviceHost
 }
+
+// serviceHost is the upstream host a service is called on.
+type serviceHost int
+
+const (
+	// dataforsyningen: ClientOptions.BaseURL, with the token header.
+	dataforsyningen serviceHost = iota
+	// datafordelerWMS: Datafordeleren's WMS host (ClientOptions.WMSBaseURL),
+	// with the API key as APIKeyParam (#1065 M3).
+	datafordelerWMS
+	// datafordelerWMTS: Datafordeleren's WMTS host
+	// (ClientOptions.WMTSBaseURL), with the API key as APIKeyParam
+	// (#1065 M4).
+	datafordelerWMTS
+	// datafordelerWCS: Datafordeleren's WCS host (ClientOptions.WCSBaseURL),
+	// with the API key as APIKeyParam (#1065 M2).
+	datafordelerWCS
+)
+
+// datafordeler reports whether the service is on Datafordeleren.
+func (s serviceShape) datafordeler() bool { return s.host != dataforsyningen }
 
 // UsesAPIKey reports whether service is a Datafordeleren service, called
 // with the API key in APIKeyParam instead of the token header (#1065).
-func UsesAPIKey(service string) bool { return allowedServices[service].datafordeler }
+func UsesAPIKey(service string) bool { return allowedServices[service].datafordeler() }
 
 // DefaultServiceBaseURL is service's production base URL: what the live
 // smoke check (#803) builds its requests on.
@@ -66,8 +97,13 @@ func DefaultServiceBaseURL(service string) string {
 
 // serviceBase is the base URL service is called on.
 func (o ClientOptions) serviceBase(service string) string {
-	if UsesAPIKey(service) {
+	switch allowedServices[service].host {
+	case datafordelerWMS:
 		return o.WMSBaseURL
+	case datafordelerWMTS:
+		return o.WMTSBaseURL
+	case datafordelerWCS:
+		return o.WCSBaseURL
 	}
 	return o.BaseURL
 }
@@ -82,6 +118,8 @@ const TokenHeader = "token"
 type ClientOptions struct {
 	BaseURL      string        // DefaultBaseURL outside tests
 	WMSBaseURL   string        // DefaultWMSBaseURL outside tests (#1065)
+	WMTSBaseURL  string        // DefaultWMTSBaseURL outside tests (#1065 M4)
+	WCSBaseURL   string        // DefaultWCSBaseURL outside tests (#1065 M2)
 	Timeout      time.Duration // per upstream request, including the body
 	Concurrency  int           // upstream requests in flight, all features together
 	MaxBodyBytes int           // larger responses are rejected (WMS tiles)
@@ -97,6 +135,8 @@ func DefaultClientOptions() ClientOptions {
 	return ClientOptions{
 		BaseURL:              DefaultBaseURL,
 		WMSBaseURL:           DefaultWMSBaseURL,
+		WMTSBaseURL:          DefaultWMTSBaseURL,
+		WCSBaseURL:           DefaultWCSBaseURL,
 		Timeout:              10 * time.Second,
 		Concurrency:          4,
 		MaxBodyBytes:         1 << 20,
@@ -187,7 +227,7 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 			return nil, ErrBadRequest
 		}
 	}
-	if !shape.datafordeler && c.token == "" {
+	if !shape.datafordeler() && c.token == "" {
 		// map.dhm.token is optional since #1065: a Dataforsyningen
 		// service is not called without it.
 		return nil, FetchError{"no token"}
@@ -208,7 +248,7 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 	// coalescing key and anything derived from target cannot leak it.
 	target := RequestURL(c.opts.serviceBase(service), service, q)
 	data, _, err := c.flight.DoAdmitted(ctx, strings.Join(contentTypes, ",")+" "+target, 0, adm, func(work context.Context) ([]byte, error) {
-		return c.fetch(work, target, shape.datafordeler, contentTypes, maxBody)
+		return c.fetch(work, target, shape.datafordeler(), contentTypes, maxBody)
 	})
 	if err != nil {
 		return nil, ContextFailure(err)

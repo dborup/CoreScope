@@ -163,6 +163,7 @@ func TestCoverageBodyCapZeroValueFallsBack(t *testing.T) {
 		return NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, ClientOptions{
 			BaseURL:      u.srv.URL + "/",
 			WMSBaseURL:   u.srv.URL + "/",
+			WCSBaseURL:   u.srv.URL + "/",
 			Timeout:      2 * time.Second,
 			Concurrency:  1,
 			MaxBodyBytes: 1 << 20,
