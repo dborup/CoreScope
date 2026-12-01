@@ -398,6 +398,16 @@
     return true;
   }
 
+  /** #1002 M2: pick an area from outside the control (a row of the Areas
+   *  (DAGI) comparison), the same path as a pick in the panel. Before the
+   *  config has loaded, or for a code it does not know, nothing changes.
+   *  Returns whether the selection changed. */
+  function select(sel) {
+    var next = cleanSel(sel);
+    if (!next || !_config || !findEntry(next)) return false;
+    return applySelection(next);
+  }
+
   /** #740 M3c: for a page part (an Analytics tab) that does not filter by
    *  the selection, the line that says so; '' without a checked one. */
   function notAppliedNotice() {
@@ -913,6 +923,8 @@
     notAppliedNotice: notAppliedNotice,
     search: search,
     normalize: normalize,
+    compareNames: compareNames,
+    select: select,
     onChange: onChange,
     offChange: offChange
   };

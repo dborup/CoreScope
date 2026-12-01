@@ -305,6 +305,7 @@ run test-area-filter.js
 run test-scope-member-filter.js
 run test-dagi-filter.js
 run test-analytics-dagi-areas.js
+run test-analytics-dagi-areas-compare.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js

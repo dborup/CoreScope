@@ -42,11 +42,16 @@ class El extends Target {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
   set textContent(v) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = String(v); }
   get firstChild() { return this.children[0] || null; }
-  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+  appendChild(c) {
+    if (c.tagName === '#FRAGMENT') { c.children.slice().forEach((k) => this.appendChild(k)); return c; } // moves its children, as the DOM does
+    if (c.parentNode) c.parentNode.removeChild(c);
+    c.parentNode = this; this.children.push(c); return c;
+  }
   removeChild(c) { const i = this.children.indexOf(c); if (i !== -1) this.children.splice(i, 1); c.parentNode = null; return c; }
   contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { delete this.attrs[k]; }
   focus() {}
   scrollIntoView(o) { (this.scrolls = this.scrolls || []).push({ opts: o, svg: this.children.length }); }
   click() { this.fire('click', { target: this }); }
@@ -59,6 +64,7 @@ function makeDoc() {
   doc.body = new El('body');
   doc.createElement = (t) => new El(t);
   doc.createElementNS = (_ns, t) => new El(t);
+  doc.createDocumentFragment = () => new El('#fragment');
   doc.hidden = false;
   doc.fullscreenElement = null;
   doc.fullscreenEnabled = true;

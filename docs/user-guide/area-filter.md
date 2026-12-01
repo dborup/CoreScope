@@ -135,10 +135,12 @@ What the numbers mean:
 - **Packets heard**: packets heard in the last 24 hours by at least one observer in the area. A packet heard by three observers in the area counts once.
 - **Packets relayed**: packets in the last 24 hours with at least one relay hop, resolved to a full key, on a node in the area.
 - **Avg hops, heard** and **Avg hops, relayed**: the mean path length of those two sets of packets. The relayed number uses the relay-based rule the Topology tab uses, so the two can differ.
-- **Repeaters / 100 km²**: repeaters divided by the area's land area. Postnumre are clipped to the coast like the kommuner, so their area is land only. Christiansø (0.35 km²) has no density.
+- **Repeaters / 100 km²**: every repeater with a position in the area, active or silent, divided by the area's DAGI land area in units of 100 km², shown with two decimals (Sydjylland: 83 repeaters on 8,649 km² is 0.96). The card and the table's cells say how it is computed when you hover them. Postnumre are clipped to the coast like the kommuner, so their area is land only. Christiansø (0.35 km²) has no density.
 - **Busiest repeaters**: the five repeaters in the area that relayed the most packets in the last 24 hours.
 
 The numbers cover the whole network and the last 24 hours: the Region and time-window filters do not apply to this tab, and it says so. If the server holds less than 24 hours of traffic, the tab says how many hours the packet numbers cover. Nodes without a position, and nodes outside Denmark, are in no area; the tab counts them below the card.
+
+**Compare** (below the overview) lists every area of one layer: Region, Landsdel, Kommune or Postnummer (605 rows; the Copenhagen street postcodes are one row per group). With no area picked it shows the kommuner; with one picked, the layer one finer (a kommune's postnumre). On a desktop, click a column header to sort: names A–Å, numbers highest first, the density on its unrounded value, and an area with no value (Christiansø's density) last. On a phone the list shows the name and the sorted number, with a **Sort** menu. Tap a row to pick that area: the overview and the link follow, and the list stays. The **Gaps** column flags *No nodes*, *No repeater* (nodes, but none a repeater), *No observer* (repeaters, but no observer in the area heard anything in 24 hours) and *Nothing heard* (nodes, but no packet heard or relayed in the area in 24 hours). The layer and the sort are in the link: `#/analytics?tab=dagi-areas&layer=postnummer&sort=heard`.
 
 Hidden nodes (`nodeBlacklist`, `hiddenNamePrefixes`) are in no number and no list, and observers and relays that are hidden (also by `observerBlacklist`) add nothing. Every area of every layer is computed in one background pass per analytics cycle (`analytics.recomputeIntervalSeconds.dagiAreas`, default 300 s). A change to the blacklist or the hidden prefixes takes effect on the next request.
 
@@ -213,3 +215,9 @@ GET /api/analytics/dagi-area?kommune=<code>   (or landsdel=, dkregion=, postnr=)
 ```
 
 Returns the Areas (DAGI) numbers for one area: `row` (the counts above), `heardPerHour` and `relayedPerHour` (24 hourly buckets, oldest first), `busiestRepeaters` (at most five), the national `totals` (nodes, unpositioned, outside Denmark), the window (`windowFrom`, `windowTo`, `partialWindow`, `coveredHours`), a kommune's `region` and the credit. Exactly one DAGI parameter is required (400 otherwise, and for an unknown code); 404 with DAGI off. `region`, `area` and `window` are ignored.
+
+```
+GET /api/analytics/dagi-areas?layer=<kommune|landsdel|region|postnummer>
+```
+
+Returns the comparison: one `row` per area of the layer (the same row as above, plus `observersPer100Km2` and `gaps`), the empty areas too, ordered by code, with the same window, `totals` and credit. Both densities are unrounded and `null` for Christiansø. 400 for a missing or unknown layer; 404 with DAGI off. A DAGI selection, `region`, `area` and `window` are ignored.
