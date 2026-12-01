@@ -60,6 +60,7 @@ function world(opts) {
     doc, calls, picks, hash: opts.hash || '#/analytics?tab=dagi-areas',
     entry: opts.entry === undefined ? null : opts.entry,
     answers: opts.answers || {},
+    hold: false, held: [], // w.hold: comparison answers wait in w.held until called
     get made() { return made; },
   };
   const dagi = {
@@ -80,6 +81,7 @@ function world(opts) {
     if (m) body = w.answers[m[1]] || Object.assign(kommuner(), { layer: m[1] });
     else body = Object.assign(overviewOf(kommuner().rows[3]), opts.overviewGeneratedAt ? { generatedAt: opts.overviewGeneratedAt } : {});
     if (opts.holdComparison && m) return new Promise(() => {});
+    if (w.hold && m) return new Promise((res) => { w.held.push(() => res({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) })); });
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
   };
   const perf = [];
@@ -388,6 +390,15 @@ test('R1: revealNode scrolls only a card that is out of view, smooth unless redu
   top = 70; // in view already
   assert.strictEqual(reveal(card, win), false);
   assert.strictEqual(card.scrolls.length, 2);
+  // F3: a top in the lower half of the screen is not "in view": only the
+  // card's first lines would show, so it is scrolled up as well.
+  top = 279; // just above half of 560
+  assert.strictEqual(reveal(card, win), false, 'upper half: left alone');
+  top = 281; // just below half
+  assert.strictEqual(reveal(card, win), true, 'lower half: scrolled up');
+  top = 500;
+  assert.strictEqual(reveal(card, win), true);
+  assert.strictEqual(card.scrolls.length, 4);
 });
 
 test('N1: an overview from a newer pass patches the same row nodes and re-sorts; the same pass fetches nothing', async () => {
@@ -395,12 +406,15 @@ test('N1: an overview from a newer pass patches the same row nodes and re-sorts;
   newer.generatedAt = '2026-12-01T10:05:00Z';
   newer.rows[0] = row('0101', 'København', { nodes: 31, repeaters: 23, areaKm2: 90.1, repeatersPer100Km2: 23 / 0.901, observers: 4, heard: 99999, active: 20, gaps: ['no-observer'] });
   newer.rows[1].gaps = ['nothing-heard']; // Frederiksberg: No observer -> Nothing heard
+  newer.rows[4].gaps = []; // F4: Aabenraa loses its gaps
   const w = world({ hash: '#/analytics?tab=dagi-areas&sort=heard', overviewGeneratedAt: '2026-12-01T10:05:00Z' });
   await w.render();
   await settle();
   const before = new Map(w.trs().map((tr) => [tr.getAttribute('data-code'), tr]));
   const made = w.made;
   assert.strictEqual(w.codes()[0], '0751');
+  const cls = (code) => w.trs().find((t) => t.getAttribute('data-code') === code).className;
+  assert.strictEqual(cls('0580'), 'analytics-dagi-row analytics-dagi-row-gaps', 'Aabenraa starts with gaps');
   w.answers.kommune = newer; // the next pass
   w.tap('0101');
   w.entry = { layer: 'kommune', param: 'kommune', code: '0101', name: 'København', label: 'København', title: 'Kommune' };
@@ -412,8 +426,9 @@ test('N1: an overview from a newer pass patches the same row nodes and re-sorts;
   assert.ok(w.cell('0101', 'repeatersPer100Km2').getAttribute('title').includes('23 repeaters'));
   assert.strictEqual(w.cell('0101', 'gaps').textContent, 'No observer');
   assert.strictEqual(w.cell('0147', 'gaps').textContent, 'Nothing heard', 'the old gaps were kept');
-  const cls = (code) => w.trs().find((t) => t.getAttribute('data-code') === code).className;
   assert.strictEqual(cls('0101'), 'analytics-dagi-row analytics-dagi-row-gaps', 'a row that gained gaps');
+  assert.strictEqual(w.cell('0580', 'gaps').textContent, '');
+  assert.strictEqual(cls('0580'), 'analytics-dagi-row', 'F4: a row that lost its gaps keeps the taller gaps estimate');
   assert.strictEqual(cls('0751'), 'analytics-dagi-row', 'a row with none');
   assert.strictEqual(w.codes()[0], '0101', 'not re-sorted on the new values');
   assert.strictEqual(w.made, made, 'rows were rebuilt');
@@ -435,6 +450,34 @@ test('N1: an overview from the table\'s own pass does not fetch the table again'
   await w.render();
   await settle();
   assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0751']);
+});
+
+test('F5: a second newer overview while the table refresh is in flight sends no second request', async () => {
+  const newer = kommuner();
+  newer.generatedAt = '2026-12-01T10:05:00Z';
+  newer.rows[3].heard = 77777; // Aarhus
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune', overviewGeneratedAt: '2026-12-01T10:05:00Z' });
+  await w.render();
+  await settle();
+  w.answers.kommune = newer;
+  w.hold = true;
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' };
+  await w.render();
+  await settle(); // the overview is newer: the refresh is sent and waits
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0101', name: 'København', label: 'København', title: 'Kommune' };
+  await w.render();
+  await settle(); // a second overview of that pass, the refresh still out
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0751',
+    '/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0101'], 'one refresh per pass, not one per overview');
+  assert.strictEqual(w.held.length, 1);
+  w.held[0]();
+  await settle();
+  assert.strictEqual(w.cell('0751', 'heard').textContent, '77,777', 'the refresh in flight still patches the table');
+  // That pass is now the table's: a third overview of it fetches nothing.
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0147', name: 'Frederiksberg', label: 'Frederiksberg', title: 'Kommune' };
+  await w.render();
+  await settle();
+  assert.strictEqual(w.calls.filter((c) => /dagi-areas\?/.test(c)).length, 2);
 });
 
 test('N1: a newer pass whose rows no longer match by code rebuilds the table', async () => {

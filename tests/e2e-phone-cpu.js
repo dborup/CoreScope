@@ -14,9 +14,10 @@
  * the same factor. Budgets themselves do not change; callers log the
  * returned line (factor, rate) with their result.
  *
- * Used by test-issue-1002-m2-dagi-comparison-e2e.js; the #1002 M3
- * choropleth E2E carries the same calibration inline (6027eb68) and is to
- * switch to this module.
+ * Used only by test-issue-1002-m2-dagi-comparison-e2e.js. The #1002 M3
+ * choropleth E2E (#1071) does not use it: since 6fcba31c it throttles at a
+ * plain 4x with no calibration. Which convention #1002 keeps (this module,
+ * or plain 4x with restated budgets) is an open owner decision (#1069 F1).
  */
 'use strict';
 
