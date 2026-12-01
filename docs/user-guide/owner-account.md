@@ -12,7 +12,7 @@ There are two ways. Both end in the same session.
 
 If your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
 
-Pick the button that matches how your companion was flashed: a companion runs either Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**), never both.
+Pick the button that matches how your companion was flashed. Most companion builds have either Bluetooth or USB: Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**). The Bluetooth list shows only companions that are free to connect, so an empty list means the MeshCore app still holds your companion, or it runs USB firmware. Android Chrome has no USB sign-in: there, a USB companion uses the code steps below.
 
 1. Close the MeshCore app on your phone first: a companion talks to one app at a time.
 2. Tap **Sign in with Bluetooth** (the companion must have Bluetooth on and be close) or **Sign in with USB** (plug the companion into this computer), then pick your companion in the browser's list. A Bluetooth companion may ask for its PIN the first time.

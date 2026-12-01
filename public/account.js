@@ -118,7 +118,8 @@
   // signedError is the text for a failed Bluetooth/USB sign-in step: the
   // server's refusals, then the companion's (CompanionLink.errorText); ''
   // when the owner only closed the browser's picker. kind is the link's
-  // kind, so a silent companion gets the hint to try the other button.
+  // kind, so a silent USB companion gets the hint to try Bluetooth when
+  // this browser offers it.
   function signedError(err, kind) {
     var st = err && err.status;
     if (st === 401) return 'Your companion’s signature was not accepted. Try again.';
@@ -423,8 +424,22 @@
     if (prefill) update();
   }
 
+  // firmwareNote is the line under the buttons: which button fits which
+  // firmware, naming only the buttons this browser offers (Android Chrome
+  // has no Web Serial). The Bluetooth picker lists only companions with the
+  // MeshCore service, so a USB build leaves it empty and closing it is
+  // silent: the line says what an empty list means.
+  function firmwareNote(sup) {
+    var empty = 'An empty Bluetooth list means the MeshCore app still holds your companion, or it runs USB firmware';
+    if (sup.bluetooth && sup.serial) return 'Most companion builds have either Bluetooth or USB: Bluetooth firmware → Bluetooth, USB firmware → USB. ' + empty + ': then use USB.';
+    if (sup.bluetooth) return 'Bluetooth needs Bluetooth firmware; most companion builds have either Bluetooth or USB. ' + empty + ': then use the code below.';
+    return 'USB needs USB firmware; most companion builds have either Bluetooth or USB. On Bluetooth firmware, use the code below.';
+  }
+
   // deviceBlock is the Bluetooth/USB offer above the code flow: one button
   // per transport this browser has, or the line saying why there is none.
+  // The status line sits right under the buttons, so a failure and its hint
+  // stay in view on a short phone (above the bottom menu).
   function deviceBlock() {
     var CL = root.CompanionLink;
     var sup = CL ? CL.support() : { any: false };
@@ -433,9 +448,9 @@
           (sup.bluetooth ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="bluetooth" data-testid="account-sign-bluetooth">Sign in with Bluetooth</button>' : '') +
           (sup.serial ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="serial" data-testid="account-sign-usb">Sign in with USB</button>' : '') +
         '</div>' +
-        '<p class="acct-note" data-testid="account-device-firmware">Pick the connection your companion was flashed with: Bluetooth firmware → Bluetooth, USB firmware → USB.</p>' +
-        '<p class="acct-note">Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. Close the MeshCore app first: a companion talks to one app at a time.</p>' +
-        '<p class="acct-status" id="acctDeviceStatus" aria-live="polite" data-testid="account-device-status"></p>'
+        '<p class="acct-status" id="acctDeviceStatus" aria-live="polite" data-testid="account-device-status"></p>' +
+        '<p class="acct-note" data-testid="account-device-firmware">' + esc(firmwareNote(sup)) + '</p>' +
+        '<p class="acct-note">Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. Close the MeshCore app first: a companion talks to one app at a time.</p>'
       : '<p class="acct-note" data-testid="account-device-unsupported">' + esc(CL ? CL.UNSUPPORTED_TEXT : '') + '</p>';
     return '<div class="acct-device" data-testid="account-device">' + body + '</div>' +
       '<p class="acct-or">' + (sup.any ? 'Or sign in with a code in your companion’s name:' : 'Sign in with a code in your companion’s name:') + '</p>';
@@ -888,6 +903,7 @@
     REVOKE_TEXT: REVOKE_TEXT,
     loginError: loginError,
     signedError: signedError,
+    firmwareNote: firmwareNote,
     normalizeKey: normalizeKey,
     companions: companions,
     toServerNode: toServerNode,

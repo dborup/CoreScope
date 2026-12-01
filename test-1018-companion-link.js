@@ -303,37 +303,59 @@ test('feature detection and the fallback text', () => {
   assert.match(C.errorText({ name: 'NetworkError', message: 'Failed to open serial port.' }), /MeshCore app/);
 });
 
-// A companion runs Bluetooth OR USB firmware, never both (firmware
-// examples/companion_radio/main.cpp): the wrong link names the other one.
-test('errorText names the other connection when the companion is silent or missing', () => {
+// Most companion builds have either Bluetooth or USB (firmware
+// examples/companion_radio/main.cpp): a USB link that gets no answer names
+// Bluetooth, but only when this browser offers the Bluetooth button.
+test('errorText names Bluetooth when a USB companion is silent, only if Bluetooth is offered', () => {
   const C = load({ navigator: {} }).CompanionLink;
   const BT_HINT = 'Does your companion run Bluetooth firmware? Then use Bluetooth.';
-  const USB_HINT = 'Does your companion run USB firmware? Then use USB.';
+  const BOTH = { serial: true, bluetooth: true };
+  const USB_ONLY = { serial: true, bluetooth: false };
   const timeout = { message: 'the companion did not answer', timeout: true };
   const noService = { name: 'NotFoundError', message: 'No Services matching UUID 6e400001-b5a3-f393-e0a9-e50e24dcca9e found in Device.' };
   const cancelBt = { name: 'NotFoundError', message: 'User cancelled the requestDevice() chooser.' };
   const cancelSerial = { name: 'NotFoundError', message: 'No port selected by the user.' };
+  const busy = { name: 'NetworkError', message: 'Failed to open serial port.' };
+  const brave = { message: 'Web Bluetooth API globally disabled.' };
   // A serial link that gets no answer: a Bluetooth build only logs on USB.
-  let t = C.errorText(timeout, 'serial');
-  assert.ok(t.startsWith('Your companion did not answer.'), t);
-  assert.ok(t.endsWith(' ' + BT_HINT), t);
-  assert.ok(!t.includes('USB firmware'), t);
-  // A Bluetooth link with no answer or no MeshCore service: a USB build.
-  t = C.errorText(timeout, 'bluetooth');
-  assert.ok(t.endsWith(' ' + USB_HINT) && !t.includes('Bluetooth firmware'), t);
-  t = C.errorText(noService, 'bluetooth');
-  assert.strictEqual(t, 'No companion was found. Turn on its Bluetooth, keep it close, and try again. ' + USB_HINT);
+  let t = C.errorText(timeout, 'serial', BOTH);
+  assert.strictEqual(t, 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again. ' + BT_HINT);
+  // No Bluetooth button (no Web Bluetooth): no hint naming it.
+  assert.ok(!/firmware\?/.test(C.errorText(timeout, 'serial', USB_ONLY)), 'no Bluetooth button, no Bluetooth hint');
+  // The default is what support() finds: here, nothing.
+  assert.ok(!/firmware\?/.test(C.errorText(timeout, 'serial')), 'support() without Web Bluetooth: no hint');
+  const withBt = load({ navigator: { bluetooth: { requestDevice() {} } } }).CompanionLink;
+  assert.ok(withBt.errorText(timeout, 'serial').endsWith(' ' + BT_HINT), 'support() with Web Bluetooth: the hint');
+  // A Bluetooth link never names USB: the companion answered the picker, so
+  // it has Bluetooth firmware, and a USB build never shows up in the list.
+  t = C.errorText(timeout, 'bluetooth', BOTH);
+  assert.strictEqual(t, 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.');
+  assert.strictEqual(C.errorText(noService, 'bluetooth', BOTH), 'No companion was found. Turn on its Bluetooth, keep it close, and try again.');
   // A closed picker stays silent, whatever the link.
-  assert.strictEqual(C.errorText(cancelBt, 'bluetooth'), '');
-  assert.strictEqual(C.errorText(cancelSerial, 'serial'), '');
-  assert.strictEqual(C.errorText({ name: 'NotFoundError', message: '' }, 'serial'), '');
+  assert.strictEqual(C.errorText(cancelBt, 'bluetooth', BOTH), '');
+  assert.strictEqual(C.errorText(cancelSerial, 'serial', BOTH), '');
+  assert.strictEqual(C.errorText({ name: 'NotFoundError', message: '' }, 'serial', BOTH), '');
   // Without a kind (an older caller) or on other failures: no hint.
-  assert.strictEqual(C.errorText(timeout), 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.');
-  assert.strictEqual(C.errorText(noService), 'No companion was found. Turn on its Bluetooth, keep it close, and try again.');
-  assert.ok(!/firmware\?/.test(C.errorText(noService, 'serial')), 'a serial NotFoundError is not a missing Bluetooth service');
-  assert.ok(!/firmware\?/.test(C.errorText({ deviceError: 2 }, 'serial')), 'a companion that answered gets no hint');
-  assert.ok(!/firmware\?/.test(C.errorText({ name: 'NetworkError', message: 'GATT Server is disconnected.' }, 'bluetooth')), 'a dropped link gets no hint');
-  assert.ok(!/firmware\?/.test(C.errorText(timeout, 'wifi')), 'an unknown kind gets no hint');
+  assert.strictEqual(C.errorText(timeout, undefined, BOTH), 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.');
+  assert.strictEqual(C.errorText(busy, 'serial', BOTH), 'The USB port is busy. Close the MeshCore app or other tools using it, and try again.');
+  assert.strictEqual(C.errorText(brave, 'serial', BOTH), 'Bluetooth is switched off in Brave. Turn on brave://flags/#brave-web-bluetooth-api, or use USB or the code below.');
+  assert.strictEqual(C.errorText(brave, 'bluetooth', BOTH), 'Bluetooth is switched off in Brave. Turn on brave://flags/#brave-web-bluetooth-api, or use USB or the code below.');
+  for (const [e, k] of [[noService, 'serial'], [{ deviceError: 2 }, 'serial'], [{ deviceError: 1 }, 'serial'],
+    [{ name: 'NetworkError', message: 'GATT Server is disconnected.' }, 'bluetooth'], [{ name: 'SecurityError' }, 'serial'], [{}, 'serial'], [timeout, 'wifi']]) {
+    assert.ok(!/firmware\?/.test(C.errorText(e, k, BOTH)), 'no hint on ' + JSON.stringify(e) + ' ' + k);
+  }
+});
+
+test('account.js: the firmware line names only the offered buttons', () => {
+  const A = load({ files: ['companion-link.js', 'account.js'] }).Account;
+  const both = A.firmwareNote({ serial: true, bluetooth: true, any: true });
+  assert.ok(/^Most companion builds have either Bluetooth or USB: Bluetooth firmware → Bluetooth, USB firmware → USB\./.test(both), both);
+  assert.ok(/empty Bluetooth list/.test(both) && /then use USB\.$/.test(both), both);
+  const bt = A.firmwareNote({ serial: false, bluetooth: true, any: true });
+  assert.ok(/empty Bluetooth list/.test(bt) && /use the code below\.$/.test(bt) && !/→ USB|use USB/.test(bt), 'Android Chrome: no USB button, no USB advice: ' + bt);
+  const usb = A.firmwareNote({ serial: true, bluetooth: false, any: true });
+  assert.ok(/^USB needs USB firmware/.test(usb) && !/→ Bluetooth|use Bluetooth|Bluetooth list/.test(usb), 'no Bluetooth button, no Bluetooth advice: ' + usb);
+  for (const t of [both, bt, usb]) assert.ok(!/never both/.test(t) && /most companion builds have either Bluetooth or USB/i.test(t), t);
 });
 
 test('account.js: the signed sign-in status lines and errors', () => {

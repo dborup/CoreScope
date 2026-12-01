@@ -27,7 +27,12 @@
  *   3. a companion signing with another key: the server's 401 is shown and
  *      the buttons work again;
  *   4. a browser without Web Serial and Web Bluetooth (Safari, Firefox,
- *      iPhone): no buttons, the fallback text, and the code flow still works.
+ *      iPhone): no buttons, the fallback text, and the code flow still works;
+ *   5. the wrong button for the firmware (#1070 fix rounds): a silent USB
+ *      companion names Bluetooth, and at 375x560 that hint is inside the
+ *      visible viewport above the bottom menu, with no layout jump; the
+ *      firmware line and the hint name only the buttons the browser offers
+ *      (Android Chrome: Bluetooth only); a closed picker is silent.
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1018-m1b-signin-e2e.js
@@ -282,7 +287,7 @@ function installFake(opts) {
       assert(await page.locator('[data-testid="account-sign-usb"]').count() === 1, 'a USB button');
       assert(await page.locator('#acctSearch').count() === 1, 'the code flow stays');
       const fw = await page.locator('[data-testid="account-device-firmware"]').textContent();
-      assert(/Bluetooth firmware → Bluetooth,/.test(fw) && /USB firmware → USB\./.test(fw), 'the firmware line: ' + fw);
+      assert(/^Most companion builds have either Bluetooth or USB: Bluetooth firmware → Bluetooth, USB firmware → USB\./.test(fw) && /empty Bluetooth list/.test(fw), 'the firmware line: ' + fw);
       assert(await page.locator('[data-testid="account-device-firmware"]').isVisible(), 'the firmware line is shown');
       const small = await page.evaluate(() => [...document.querySelectorAll('.acct-device-btn')].filter((b) => b.getBoundingClientRect().height < 44).length);
       assert(!small, 'device buttons under 44 px');
@@ -329,18 +334,34 @@ function installFake(opts) {
     await ctx.close();
   });
 
-  // A companion is flashed for Bluetooth OR USB (#1070 fix round): the
-  // wrong button says which one to use instead; a closed picker says nothing.
+  // Most companion builds have either Bluetooth or USB (#1070 fix rounds):
+  // a silent USB companion is told to use Bluetooth, where that button is
+  // offered; a closed picker says nothing.
   const deviceStatusText = (page) => page.evaluate(() => (document.querySelector('[data-testid="account-device-status"]') || {}).textContent || '');
-  await step('375x560: a Bluetooth-firmware companion on USB is told to use Bluetooth', async () => {
+  const BT_HINT = /Does your companion run Bluetooth firmware\? Then use Bluetooth\./;
+  await step('375x560: a Bluetooth-firmware companion on USB is told to use Bluetooth, in view above the bottom menu', async () => {
     const { ctx, rec } = await newCtx('light', { firmware: 'bluetooth' });
     const page = await ctx.newPage();
     await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-sign-usb"]', { timeout: 15000 });
+    const btnTop = () => page.evaluate(() => document.querySelector('[data-testid="account-sign-bluetooth"]').getBoundingClientRect().top);
+    const before = await btnTop();
     await tap(page, '[data-testid="account-sign-usb"]', true);
     await page.waitForFunction(() => /did not answer/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 15000 });
     const t = await deviceStatusText(page);
-    assert(/Does your companion run Bluetooth firmware\? Then use Bluetooth\./.test(t) && !/USB firmware/.test(t), 'the Bluetooth hint: ' + t);
+    assert(BT_HINT.test(t) && !/USB firmware\?/.test(t), 'the Bluetooth hint: ' + t);
+    assert(Math.abs((await btnTop()) - before) < 1, 'the buttons did not move: ' + before + ' → ' + await btnTop());
+    // The whole status line, hint included, is inside the visible viewport
+    // and above the bottom menu, without any scrolling.
+    const box = await page.evaluate(() => {
+      const r = document.querySelector('[data-testid="account-device-status"]').getBoundingClientRect();
+      const nav = document.querySelector('.bottom-nav');
+      const nr = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect() : null;
+      return { top: r.top, bottom: r.bottom, h: r.height, vh: window.innerHeight, navTop: nr && nr.height ? nr.top : null, scrollY: window.scrollY };
+    });
+    assert(box.navTop !== null && box.navTop < box.vh, 'the bottom menu is shown at 375x560: ' + JSON.stringify(box));
+    assert(box.h > 20 && box.top >= 0 && box.bottom <= box.navTop && box.bottom <= box.vh, 'the hint is in view above the bottom menu: ' + JSON.stringify(box));
+    assert(box.scrollY === 0, 'no scroll was needed: ' + JSON.stringify(box));
     assert(rec.challenges.length === 0, 'no challenge asked');
     assert(await page.evaluate(() => window.__fakeRec.closed), 'the port is closed');
     await shot(page, 'm1b-6-usb-on-bluetooth-firmware');
@@ -348,23 +369,45 @@ function installFake(opts) {
     await ctx.close();
   });
 
-  await step('1280x800: a USB-firmware companion over Bluetooth is told to use USB; a closed picker is silent', async () => {
-    let { ctx } = await newCtx('light', { viewport: 'desktop', firmware: 'usb' });
+  await step('375x560: USB only (no Web Bluetooth): the line and the error never name Bluetooth', async () => {
+    const { ctx } = await newCtx('light', { firmware: 'bluetooth', bluetooth: false });
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-sign-usb"]', { timeout: 15000 });
+    assert(await page.locator('[data-testid="account-sign-bluetooth"]').count() === 0, 'no Bluetooth button');
+    const fw = await page.locator('[data-testid="account-device-firmware"]').textContent();
+    assert(/^USB needs USB firmware/.test(fw) && !/→ Bluetooth|use Bluetooth|Bluetooth list/.test(fw), 'the USB-only line: ' + fw);
+    await tap(page, '[data-testid="account-sign-usb"]', true);
+    await page.waitForFunction(() => /did not answer/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await deviceStatusText(page);
+    assert(!/firmware\?/.test(t), 'no hint naming a missing button: ' + t);
+    await ctx.close();
+  });
+
+  await step('375x560: Bluetooth only (Android Chrome): no USB advice; no-service and a closed picker name no USB', async () => {
+    let { ctx } = await newCtx('light', { serial: false, firmware: 'usb' });
     let page = await ctx.newPage();
     await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-sign-bluetooth"]', { timeout: 15000 });
-    await tap(page, '[data-testid="account-sign-bluetooth"]', false);
+    assert(await page.locator('[data-testid="account-sign-usb"]').count() === 0, 'no USB button');
+    const fw = await page.locator('[data-testid="account-device-firmware"]').textContent();
+    assert(/empty Bluetooth list/.test(fw) && /use the code below\.$/.test(fw) && !/→ USB|use USB/.test(fw), 'the Bluetooth-only line: ' + fw);
+    assert(await page.locator('[data-testid="account-device-firmware"]').isVisible(), 'the line is shown');
+    await shot(page, 'm1b-7-bluetooth-only');
+    await noSideScroll(page);
+    await tap(page, '[data-testid="account-sign-bluetooth"]', true);
     await page.waitForFunction(() => /No companion was found/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 10000 });
-    const t = await deviceStatusText(page);
-    assert(/Does your companion run USB firmware\? Then use USB\./.test(t) && !/Bluetooth firmware/.test(t), 'the USB hint: ' + t);
+    let t = await deviceStatusText(page);
+    assert(!/firmware\?|use USB/.test(t), 'no USB hint: ' + t);
     await ctx.close();
-    ({ ctx } = await newCtx('light', { viewport: 'desktop', firmware: 'cancel' }));
+    ({ ctx } = await newCtx('light', { serial: false, firmware: 'cancel' }));
     page = await ctx.newPage();
     await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="account-sign-bluetooth"]', { timeout: 15000 });
-    await tap(page, '[data-testid="account-sign-bluetooth"]', false);
+    await tap(page, '[data-testid="account-sign-bluetooth"]', true);
     await page.waitForFunction(() => !document.querySelector('[data-testid="account-sign-bluetooth"]').disabled, null, { timeout: 10000 });
-    assert(await deviceStatusText(page) === '', 'a closed picker says nothing: ' + await deviceStatusText(page));
+    t = await deviceStatusText(page);
+    assert(t === '', 'a closed picker says nothing: ' + t);
     await ctx.close();
   });
 

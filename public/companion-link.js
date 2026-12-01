@@ -30,7 +30,7 @@
 // Frames whose first byte is 0x80 or more are pushes the companion sends on
 // its own (MyMesh.cpp:112-115); a reply wait skips them.
 //
-// Prior art, credited: meshguide.dk by twinoak (WTFPL v2) and meshcore.js
+// Prior art, credited: meshguide.dk (drkt, WTFPL v2) and meshcore.js
 // by Liam Cottle (MIT) showed the framing and the Nordic UART wiring. This is
 // our own small module; no code or npm dependency is taken from them.
 //
@@ -336,30 +336,32 @@
     return s;
   }
 
-  // A companion is flashed with EITHER Bluetooth OR USB firmware, never
-  // both (firmware examples/companion_radio/main.cpp: BLE_PIN_CODE vs
-  // ENABLE_USB_INTERFACE). On a Bluetooth build the USB cable only carries
-  // a debug log, and a USB build has no Bluetooth at all, so a silent or
-  // missing companion often just means the other button.
-  var OTHER_LINK_HINT = {
-    serial: 'Does your companion run Bluetooth firmware? Then use Bluetooth.',
-    bluetooth: 'Does your companion run USB firmware? Then use USB.'
-  };
+  // Most companion builds have either Bluetooth or USB (firmware
+  // examples/companion_radio/main.cpp adds each compiled-in interface: the
+  // common boards set BLE_PIN_CODE or ENABLE_USB_INTERFACE, a few, such as
+  // variants/rpi_picow, set both). On a Bluetooth build the USB cable only
+  // carries a debug log, so a USB link that gets no answer often just means
+  // the Bluetooth button. The reverse needs no error hint: the Bluetooth
+  // picker lists only companions with the MeshCore service, so a USB build
+  // never shows up and the owner closes an empty picker, which is silent;
+  // the sign-in card says so next to the buttons instead.
+  var SERIAL_SILENT_HINT = 'Does your companion run Bluetooth firmware? Then use Bluetooth.';
 
   // errorText is the owner-facing text for a failed step; '' when the owner
   // just closed the picker. kind is the link's kind ('serial' or
-  // 'bluetooth'): when the companion did not answer or could not be found,
-  // the text adds the hint to try the other connection.
-  function errorText(e, kind) {
+  // 'bluetooth'); offered is what support() says this browser has (the
+  // default). A serial link that gets no answer adds the Bluetooth hint,
+  // but only when the Bluetooth button is offered.
+  function errorText(e, kind, offered) {
     var name = e && e.name, msg = String((e && e.message) || '');
     if (/cancel|no port selected/i.test(msg) || (name === 'NotFoundError' && !msg)) return '';
-    var hint = OTHER_LINK_HINT[kind] ? ' ' + OTHER_LINK_HINT[kind] : '';
+    var hint = kind === 'serial' && (offered || support()).bluetooth ? ' ' + SERIAL_SILENT_HINT : '';
     if (/globally disabled/i.test(msg)) return 'Bluetooth is switched off in Brave. Turn on brave://flags/#brave-web-bluetooth-api, or use USB or the code below.';
     if (e && e.timeout) return 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.' + hint;
     if (e && e.deviceError === ERR_UNSUPPORTED_CMD) return 'Your companion’s firmware cannot sign. Update its firmware, or use the code below.';
     if (e && e.deviceError !== undefined) return 'Your companion refused the request. Try again, or use the code below.';
     if (/serial port|already open|in use/i.test(msg)) return 'The USB port is busy. Close the MeshCore app or other tools using it, and try again.';
-    if (name === 'NotFoundError') return 'No companion was found. Turn on its Bluetooth, keep it close, and try again.' + (kind === 'bluetooth' ? hint : '');
+    if (name === 'NotFoundError') return 'No companion was found. Turn on its Bluetooth, keep it close, and try again.';
     if (name === 'NetworkError' || /disconnect|GATT/i.test(msg)) return 'The connection to your companion was lost. Try again.';
     if (name === 'SecurityError' || name === 'NotAllowedError') return 'The browser did not allow the connection. Try again from the button.';
     return 'The connection to your companion failed. Try again, or use the code below.';
