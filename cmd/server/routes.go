@@ -529,6 +529,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")
+	// Signed sign-in (#1018 M1b): before /api/account/login/{requestId}.
+	r.HandleFunc("/api/account/login/challenge", s.handleAccountChallenge).Methods("POST")
+	r.HandleFunc("/api/account/login/signed", s.handleAccountSignedLogin).Methods("POST")
 	r.HandleFunc("/api/account/login/{requestId}", s.handleAccountLoginStatus).Methods("GET")
 	r.HandleFunc("/api/account/session", s.handleAccountSession).Methods("POST")
 	r.HandleFunc("/api/account/session", s.handleAccountSignOut).Methods("DELETE")

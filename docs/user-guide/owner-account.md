@@ -6,6 +6,23 @@ The site's operator must switch this on (`accounts.enabled`, see [Configuration 
 
 ## Signing in
 
+There are two ways. Both end in the same session.
+
+### With Bluetooth or USB (Chrome, Edge, Brave)
+
+If your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
+
+1. Close the MeshCore app on your phone first: a companion talks to one app at a time.
+2. Tap **Sign in with Bluetooth** (the companion must have Bluetooth on and be close) or **Sign in with USB** (plug the companion into this computer), then pick your companion in the browser's list. A Bluetooth companion may ask for its PIN the first time.
+3. The page reads your companion's public key, asks the site for a one-time challenge for that key and has your companion sign it. Your companion's private key never leaves the radio: the browser only carries the challenge and the signature.
+4. Within a few seconds the page says **Signed in as** your companion's name and the first 8 characters of its key. Tap **This is me**, or **Not me – cancel**.
+
+Your companion must have been heard here before (one flood advert is enough), as for the code. A challenge works once, for 2 minutes. If your companion's firmware is too old to sign, the page says so: use the code instead.
+
+Web Bluetooth and Web Serial only exist in Chrome, Edge and Brave (in Brave, Bluetooth must be switched on at `brave://flags/#brave-web-bluetooth-api`). In Safari, in Firefox and on any iPhone the buttons are not shown; use the code below. A WiFi companion cannot be reached from a browser.
+
+### With a code in your companion's name
+
 You need your companion and the MeshCore app that controls it.
 
 1. Open **Home** and tap **Sign in with your companion** (or go to `#/account`).
@@ -23,6 +40,7 @@ Then give your companion its old name back. The name with the code is public for
 - The advert is signed by your companion's private key, and the signature covers the name. Only your companion (or someone holding it) can send the code.
 - The code is new for every sign-in, works once and is tied to the companion you chose. Someone who sees it on the air cannot use it: the session goes only to the browser that asked for the code.
 - A repeater, room server or sensor can never sign in, whatever its name says.
+- With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names your companion's key, works once and only for 2 minutes, so a signature can never be reused, nor taken for an advert.
 
 ## My nodes
 

@@ -1,4 +1,4 @@
-/* === CoreScope — account.js (#1018 M1, M2a) === */
+/* === CoreScope — account.js (#1018 M1, M1b, M2a) === */
 'use strict';
 
 // Owner account: sign in with your companion, and the synced My nodes list.
@@ -21,6 +21,13 @@
 // change, and each time the Account page opens, the account is read again,
 // so the link picker (which needs the server's roles) follows the list
 // without a reload (review PR#1062 F4, F5).
+//
+// Sign in with Bluetooth/USB (#1018 M1b): where the browser has Web
+// Bluetooth or Web Serial, the card first offers to connect to the
+// companion (companion-link.js), read its key, have it sign the server's
+// challenge and send the signature back; the proven sign-in is then polled
+// and redeemed as a code one. No rename and no advert. Elsewhere (Safari,
+// Firefox, iPhone) the card says so, and the code flow stays as it is.
 //
 // The pending sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
@@ -76,9 +83,17 @@
   }
 
   // statusLine is the owner-facing line for a sign-in status; done stops
-  // polling, redeem says the session can be taken now.
-  function statusLine(st) {
+  // polling, redeem says the session can be taken now. signed: the
+  // companion signed a challenge (M1b), so no advert is awaited.
+  function statusLine(st, signed) {
     var s = st && st.status;
+    if (signed) {
+      switch (s) {
+        case 'proven': return { text: 'Your companion signed the sign-in. Signing you in…', kind: 'success', done: true, redeem: true };
+        case 'queued': case 'pending': case undefined: return { text: 'Checking your companion’s signature…', kind: 'info', done: false };
+        case 'expired': return { text: 'The sign-in ran out of time. Try again.', kind: 'warn', done: true };
+      }
+    }
     switch (s) {
       case 'queued': return { text: 'Registering your sign-in…', kind: 'info', done: false };
       case 'pending': return { text: 'Waiting for a flood advert from your companion with the code in its name…', kind: 'info', done: false };
@@ -98,6 +113,17 @@
     if (st === 503) return 'Sign-in is not available right now. Try again in a few minutes.';
     if (st === 403) return 'Sign-in is switched off on this site.';
     return 'The sign-in could not be started.';
+  }
+
+  // signedError is the text for a failed Bluetooth/USB sign-in step: the
+  // server's refusals, then the companion's (CompanionLink.errorText); ''
+  // when the owner only closed the browser's picker.
+  function signedError(err) {
+    var st = err && err.status;
+    if (st === 401) return 'Your companion’s signature was not accepted. Try again.';
+    if (st) return loginError(err);
+    var CL = root.CompanionLink;
+    return CL ? CL.errorText(err) : 'The connection to your companion failed.';
   }
 
   // normalizeKey accepts a pasted 64-hex public key, any case, with
@@ -342,7 +368,7 @@
     }
     if (state.account) { renderAccount(); return; }
     var p = readPending();
-    if (pendingUsable(p, Date.now())) { renderCode(p); return; }
+    if (pendingUsable(p, Date.now())) { if (p.signed) renderSigned(p); else renderCode(p); return; }
     writePending(null);
     renderChoose(normalizeKey(hashParam('pubkey')));
   }
@@ -354,6 +380,7 @@
       '<section class="acct-card" data-testid="account-signin">' +
         '<h1>Sign in with your companion</h1>' +
         '<p class="acct-lead">Your companion radio is your account: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
+        deviceBlock() +
         '<label class="acct-label" for="acctSearch">Which companion?</label>' +
         '<input id="acctSearch" class="input acct-input" type="text" autocomplete="off" spellcheck="false" placeholder="Companion name or public key" value="' + esc(prefill) + '">' +
         '<ul class="acct-results" id="acctResults" aria-live="polite"></ul>' +
@@ -383,11 +410,105 @@
       }, function () { /* the search is a convenience: a pasted key still works */ });
     }
     input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(update, 250); });
+    var dev = el.querySelector('.acct-device');
+    if (dev) dev.addEventListener('click', function (e) {
+      var b = e.target.closest('.acct-device-btn');
+      if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
+    });
     el.querySelector('#acctResults').addEventListener('click', function (e) {
       var b = e.target.closest('.acct-pick');
       if (b) startSignIn(b.getAttribute('data-key'));
     });
     if (prefill) update();
+  }
+
+  // deviceBlock is the Bluetooth/USB offer above the code flow: one button
+  // per transport this browser has, or the line saying why there is none.
+  function deviceBlock() {
+    var CL = root.CompanionLink;
+    var sup = CL ? CL.support() : { any: false };
+    var body = sup.any
+      ? '<div class="acct-actions">' +
+          (sup.bluetooth ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="bluetooth" data-testid="account-sign-bluetooth">Sign in with Bluetooth</button>' : '') +
+          (sup.serial ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="serial" data-testid="account-sign-usb">Sign in with USB</button>' : '') +
+        '</div>' +
+        '<p class="acct-note">Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. Close the MeshCore app first: a companion talks to one app at a time.</p>' +
+        '<p class="acct-status" id="acctDeviceStatus" aria-live="polite" data-testid="account-device-status"></p>'
+      : '<p class="acct-note" data-testid="account-device-unsupported">' + esc(CL ? CL.UNSUPPORTED_TEXT : '') + '</p>';
+    return '<div class="acct-device" data-testid="account-device">' + body + '</div>' +
+      '<p class="acct-or">' + (sup.any ? 'Or sign in with a code in your companion’s name:' : 'Sign in with a code in your companion’s name:') + '</p>';
+  }
+
+  function deviceStatus(text, kind) {
+    var s = page() && page().querySelector('#acctDeviceStatus');
+    if (!s) return;
+    s.textContent = text;
+    s.setAttribute('data-kind', kind || 'info');
+  }
+
+  function asciiBytes(s) {
+    if (typeof root.TextEncoder === 'function') return new root.TextEncoder().encode(s);
+    var out = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0x7f;
+    return out;
+  }
+
+  // signInWithDevice runs the Bluetooth/USB sign-in from a button tap: the
+  // companion's key from SELF_INFO, the server's challenge for that key,
+  // the companion's signature over it, then the signed sign-in to poll and
+  // redeem. The link is closed whatever happens.
+  function signInWithDevice(kind) {
+    var CL = root.CompanionLink;
+    var v = view;
+    var el = page();
+    if (!CL || !v || !el) return;
+    var btns = el.querySelectorAll('.acct-device-btn');
+    function busy(on) { for (var i = 0; i < btns.length; i++) btns[i].disabled = on; }
+    var link = kind === 'serial' ? CL.serial() : CL.bluetooth();
+    var info = null, ch = null;
+    busy(true);
+    deviceStatus('Connecting to your companion…');
+    link.connect().then(function () {
+      return CL.selfInfo(link);
+    }).then(function (i) {
+      info = i;
+      deviceStatus('Connected to ' + (i.name || 'your companion') + ' (' + i.pubkey.slice(0, 8) + '…). Asking it to sign…');
+      return call('POST', '/account/login/challenge', { pubkey: i.pubkey });
+    }).then(function (c) {
+      ch = c;
+      return CL.sign(link, asciiBytes(c.challenge));
+    }).then(function (sig) {
+      return call('POST', '/account/login/signed', { challengeId: ch.challengeId, signature: CL.hex(sig) });
+    }).then(function (res) {
+      var p = { requestId: res.requestId, redeemSecret: res.redeemSecret, expiresAt: res.expiresAt, signed: true,
+        name: info.name || '', startedAt: Date.now() };
+      writePending(p);
+      if (view === v) renderSigned(p);
+    }, function (e) {
+      busy(false);
+      var text = signedError(e);
+      if (text) deviceStatus(text, 'error');
+      else deviceStatus('', 'info');
+    }).then(function () { return link.close(); });
+  }
+
+  // The Bluetooth/USB sign-in after the signature: waiting for the
+  // ingestor to store it, then the redeem.
+  function renderSigned(p) {
+    var el = page();
+    el.innerHTML =
+      '<section class="acct-card" data-testid="account-signed-wait">' +
+        '<h1>Signing you in</h1>' +
+        '<p>Your companion <strong>' + esc(p.name || '') + '</strong> signed the sign-in. Nothing was renamed or sent on air.</p>' +
+        '<p class="acct-status" id="acctStatus" aria-live="polite" data-testid="account-status"></p>' +
+        '<div class="acct-actions"><button type="button" class="btn btn-secondary acct-cancel" data-testid="account-cancel">Cancel</button></div>' +
+      '</section>';
+    el.querySelector('.acct-cancel').addEventListener('click', function () {
+      if (view && view.poller) view.poller.cancel();
+      writePending(null);
+      renderChoose('');
+    });
+    pollSignIn(p);
   }
 
   function startSignIn(pubkey) {
@@ -457,38 +578,41 @@
       settings: AC.DEFAULT_SETTINGS,
       isAlive: function () { return v.alive; },
       fetchStatus: function (id) { return call('GET', '/account/login/' + encodeURIComponent(id)); },
-      keepGoing: function (st) { return !statusLine(st).done; },
+      keepGoing: function (st) { return !statusLine(st, p.signed).done; },
       onUpdate: function (st) {
-        var line = statusLine(st);
+        var line = statusLine(st, p.signed);
         showStatus(line);
         if (line.redeem) redeem(p);
         else if (line.done) writePending(null);
       },
-      onGiveUp: function () { showStatus({ text: 'Still waiting. Send the flood advert again, then reload this page.', kind: 'warn' }); }
+      onGiveUp: function () {
+        showStatus(p.signed ? { text: 'Still waiting for the server. Reload this page in a minute.', kind: 'warn' }
+          : { text: 'Still waiting. Send the flood advert again, then reload this page.', kind: 'warn' });
+      }
     });
-    showStatus(statusLine({ status: 'queued' }));
+    showStatus(statusLine({ status: 'queued' }, p.signed));
     v.poller.start(p.requestId);
   }
 
   function redeem(p) {
     call('POST', '/account/session', { requestId: p.requestId, redeemSecret: p.redeemSecret }).then(function (who) {
       writePending(null);
-      if (view) renderConfirm(who);
+      if (view) renderConfirm(who, p.signed);
     }, function () {
       writePending(null);
-      showStatus({ text: 'The sign-in could not be completed. Ask for a new code.', kind: 'error' });
+      showStatus({ text: p.signed ? 'The sign-in could not be completed. Try again.' : 'The sign-in could not be completed. Ask for a new code.', kind: 'error' });
     });
   }
 
   // Step 4: who signed in, so a wrong companion can still be backed out of.
-  function renderConfirm(who) {
+  function renderConfirm(who, signed) {
     var el = page();
     var name = who && who.identityName ? who.identityName : 'your companion';
     el.innerHTML =
       '<section class="acct-card" data-testid="account-confirm">' +
         '<h1>Signed in</h1>' +
         '<p>Signed in as <strong>' + esc(name) + '</strong> <span class="acct-muted">(' + esc(who && who.identityPrefix) + '…)</span>.</p>' +
-        '<p class="acct-note">Remember to give your companion its old name back.</p>' +
+        (signed ? '' : '<p class="acct-note">Remember to give your companion its old name back.</p>') +
         '<div class="acct-actions">' +
           '<button type="button" class="btn btn-primary acct-me" data-testid="account-this-is-me">This is me</button>' +
           '<button type="button" class="btn btn-secondary acct-not-me" data-testid="account-not-me">Not me – cancel</button>' +
@@ -761,6 +885,7 @@
     revocationLine: revocationLine,
     REVOKE_TEXT: REVOKE_TEXT,
     loginError: loginError,
+    signedError: signedError,
     normalizeKey: normalizeKey,
     companions: companions,
     toServerNode: toServerNode,
