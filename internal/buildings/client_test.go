@@ -36,9 +36,14 @@ func answer(status int, contentType string, body []byte) http.HandlerFunc {
 	}
 }
 
+// testAPIKey stands in for map.datafordeler.apiKey (#1065 M5). It is no
+// real key: these tests only ever talk to httptest servers.
+const testAPIKey = "dafkey-m5-SECRET-do-not-leak"
+
 func testClient(base string) *Client {
 	opts := DefaultClientOptions()
 	opts.BaseURL = base
+	opts.APIKey = testAPIKey
 	opts.Timeout = 2 * time.Second
 	return NewClient(opts)
 }
@@ -63,8 +68,10 @@ func dokk1Segment(t testing.TB) Segment {
 }
 
 // TestSegmentURLGolden pins the one request the client can make, byte for
-// byte: the building collection's items, GeoJSON in EPSG:25832, at most
-// MaxFeatures, filtered by CQL2 DWITHIN of the segment's line. Only the
+// byte (#1065 M5): a WFS 2.0 GetFeature of GeoDanmark Vektor's
+// bygning_current on Datafordeleren, GeoJSON in EPSG:25832, at most
+// MaxFeatures, filtered by an ECQL DWITHIN of the segment's line. The API
+// key is not part of it: FetchSegment appends it at send time. Only the
 // four decimetre coordinates and the allow-listed radius vary. The line
 // is the path grown by 15 m at both ends: A − 15·u and B + 15·u, where
 // u = (−880.4, 251.8) / 915.70 m.
@@ -73,20 +80,20 @@ func TestSegmentURLGolden(t *testing.T) {
 	if seg.Line != [4]int64{5754324, 62238346, 5745232, 62240946} {
 		t.Fatalf("line %v", seg.Line)
 	}
-	const want = "https://api.dataforsyningen.dk/ogcapi/features/building_inspire/collections/building/items" +
-		"?f=application/geo%2Bjson" +
-		"&crs=http://www.opengis.net/def/crs/EPSG/0/25832" +
-		"&filter-lang=ecql-text" +
-		"&filter-crs=http://www.opengis.net/def/crs/EPSG/0/25832" +
-		"&limit=1000" +
-		"&filter=DWITHIN%28geometry%2CLINESTRING%28575432.4%206223834.6%2C574523.2%206224094.6%29%2C15%2Cmeters%29"
+	const want = "https://wfs.datafordeler.dk/GEODKV/GEODKV_WFS/1.0.0/WFS" +
+		"?service=WFS&version=2.0.0&request=GetFeature" +
+		"&typeName=bygning_current" +
+		"&outputFormat=application/json" +
+		"&srsName=EPSG:25832" +
+		"&count=1000" +
+		"&cql_filter=DWITHIN%28geometri%2CLINESTRING%28575432.4%206223834.6%2C574523.2%206224094.6%29%2C15%2Cmeters%29"
 	if got := NewClient(DefaultClientOptions()).SegmentURL(seg); got != want {
 		t.Fatalf("URL\n%s\nwant\n%s", got, want)
 	}
 }
 
-// TestSegmentURLDecodesToTheFixedQuery: the URL decodes to exactly the six
-// fixed keys, none of them a token, and to the CQL2 text intended, for
+// TestSegmentURLDecodesToTheFixedQuery: the URL decodes to exactly the
+// eight fixed keys, none of them a token or the API key, and to the ECQL text intended, for
 // every allowed radius; the escaping is the client's own, not
 // url.Values'.
 func TestSegmentURLDecodesToTheFixedQuery(t *testing.T) {
@@ -104,13 +111,13 @@ func TestSegmentURLDecodesToTheFixedQuery(t *testing.T) {
 			t.Fatal(err)
 		}
 		q := u.Query()
-		if len(q) != 6 {
+		if len(q) != 8 {
 			t.Fatalf("%d keys: %v", len(q), q)
 		}
 		for k, v := range map[string]string{
-			"f": "application/geo+json", "crs": CRS, "filter-lang": "ecql-text", "filter-crs": CRS,
-			"limit": "1000",
-			"filter": "DWITHIN(geometry,LINESTRING(" + fmtDM(seg.Line[0]) + " " + fmtDM(seg.Line[1]) + "," +
+			"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeName": TypeName,
+			"outputFormat": "application/json", "srsName": CRS, "count": "1000",
+			"cql_filter": "DWITHIN(" + GeometryAttr + ",LINESTRING(" + fmtDM(seg.Line[0]) + " " + fmtDM(seg.Line[1]) + "," +
 				fmtDM(seg.Line[2]) + " " + fmtDM(seg.Line[3]) + ")," + strconv.Itoa(seg.RadiusM) + ",meters)",
 		} {
 			if got := q[k]; len(got) != 1 || got[0] != v {
@@ -118,8 +125,8 @@ func TestSegmentURLDecodesToTheFixedQuery(t *testing.T) {
 			}
 		}
 		for k := range q {
-			if strings.EqualFold(k, "token") {
-				t.Fatal("token in the query")
+			if strings.EqualFold(k, "token") || strings.EqualFold(k, dhm.APIKeyParam) {
+				t.Fatalf("%s in the query", k)
 			}
 		}
 	}
@@ -141,9 +148,10 @@ func TestFmtDM(t *testing.T) {
 	}
 }
 
-// TestFetchSegmentRequestShape: what reaches the server is that URL as a
-// plain GET with Accept: application/geo+json and no token, cookie or
-// authorisation header; the answer is parsed into the page.
+// TestFetchSegmentRequestShape: what reaches the server is that URL with
+// the API key appended last as apikey (#1065 M5), as a plain GET with
+// Accept: application/json and no token, cookie or authorisation header;
+// the answer is parsed into the page.
 func TestFetchSegmentRequestShape(t *testing.T) {
 	var got *http.Request
 	srv, _ := fakeOGC(t, func(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +159,7 @@ func TestFetchSegmentRequestShape(t *testing.T) {
 		answer(200, "application/json", readFixture(t, "dokk1_cell.json"))(w, r)
 	})
 	seg := dokk1Segment(t)
-	c := testClient(srv.URL + "/ogcapi/features/building_inspire/collections/building/items")
+	c := testClient(srv.URL + "/GEODKV/GEODKV_WFS/1.0.0/WFS")
 	page, err := c.FetchSegment(context.Background(), seg)
 	if err != nil {
 		t.Fatal(err)
@@ -159,13 +167,14 @@ func TestFetchSegmentRequestShape(t *testing.T) {
 	if len(page.Footprints) != 25 {
 		t.Fatalf("%d footprints", len(page.Footprints))
 	}
-	if got.Method != http.MethodGet || got.URL.Path != "/ogcapi/features/building_inspire/collections/building/items" {
+	if got.Method != http.MethodGet || got.URL.Path != "/GEODKV/GEODKV_WFS/1.0.0/WFS" {
 		t.Fatalf("%s %s", got.Method, got.URL.Path)
 	}
-	if want := strings.SplitN(NewClient(DefaultClientOptions()).SegmentURL(seg), "?", 2)[1]; got.URL.RawQuery != want {
+	want := strings.SplitN(NewClient(DefaultClientOptions()).SegmentURL(seg), "?", 2)[1] + "&apikey=" + url.QueryEscape(testAPIKey)
+	if got.URL.RawQuery != want {
 		t.Fatalf("query\n%s\nwant\n%s", got.URL.RawQuery, want)
 	}
-	if got.Header.Get("Accept") != "application/geo+json" {
+	if got.Header.Get("Accept") != "application/json" {
 		t.Fatalf("Accept %q", got.Header.Get("Accept"))
 	}
 	for _, h := range []string{"Token", "Cookie", "Authorization"} {
@@ -175,8 +184,8 @@ func TestFetchSegmentRequestShape(t *testing.T) {
 	}
 }
 
-// TestFetchSegmentAcceptsBothJSONTypes: the service answers
-// f=application/geo+json as application/json (#730 research); the
+// TestFetchSegmentAcceptsBothJSONTypes: GeoServer answers
+// outputFormat=application/json as application/json;charset=UTF-8; the
 // registered GeoJSON type is accepted too.
 func TestFetchSegmentAcceptsBothJSONTypes(t *testing.T) {
 	for _, ct := range []string{"application/json", "application/json;charset=UTF-8", "application/geo+json"} {
@@ -240,7 +249,7 @@ func TestFetchSegmentOversize(t *testing.T) {
 	body := readFixture(t, "dokk1_cell.json")
 	srv, _ := fakeOGC(t, answer(200, "application/json", body))
 	opts := DefaultClientOptions()
-	opts.BaseURL, opts.MaxBodyBytes = srv.URL, len(body)-1
+	opts.BaseURL, opts.APIKey, opts.MaxBodyBytes = srv.URL, testAPIKey, len(body)-1
 	_, err := NewClient(opts).FetchSegment(context.Background(), dokk1Segment(t))
 	wantReason(t, err, "oversize response")
 	if DefaultClientOptions().MaxBodyBytes != 2<<20 {
@@ -265,10 +274,14 @@ func TestFetchSegmentCancel(t *testing.T) {
 	}
 }
 
-// TestDefaultBaseURL pins the INSPIRE – Bygninger collection on
-// Dataforsyningen's OGC API, which needs no token (#730 research §2.1).
+// TestDefaultBaseURL pins GeoDanmark Vektor's entity WFS on
+// Datafordeleren (#1065 M0 §2, §3.5): the INSPIRE OGC API closed on
+// 2026-10-29.
 func TestDefaultBaseURL(t *testing.T) {
-	if DefaultBaseURL != "https://api.dataforsyningen.dk/ogcapi/features/building_inspire/collections/building/items" {
+	if DefaultBaseURL != "https://wfs.datafordeler.dk/GEODKV/GEODKV_WFS/1.0.0/WFS" {
 		t.Fatal(DefaultBaseURL)
+	}
+	if DefaultClientOptions().BaseURL != DefaultBaseURL || DefaultClientOptions().APIKey != "" {
+		t.Fatalf("default options %+v", DefaultClientOptions())
 	}
 }

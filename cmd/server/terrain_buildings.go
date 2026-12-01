@@ -4,7 +4,9 @@ package main
 // map.dhm.profile.buildings.enabled (off by default).
 //
 // Where the surface model (DSM) stands more than T above the terrain
-// (DTM), a sample inside an INSPIRE – Bygninger footprint is a building,
+// (DTM), a sample inside a GeoDanmark building footprint (GeoDanmark
+// Vektor's bygning_current on Datafordeleren's WFS since #1065 M5; INSPIRE
+// – Bygninger before) is a building,
 // anything else trees or other (internal/buildings). The lookup is one
 // phase of the profile fetch, after the rasters:
 //
@@ -19,7 +21,9 @@ package main
 //   - The phase has its own deadline (terrainBuildingsDeadline, inside the
 //     profile's 25 s), and the footprints come through one shared
 //     buildings.Fetcher: at most 4 upstream requests at once server-wide,
-//     keyless, cached per segment, coalesced and admitted.
+//     with the Datafordeleren API key (map.datafordeler.apiKey) as the
+//     apikey query parameter, cached per segment (the key is never part of
+//     a cache or coalescing key), coalesced and admitted.
 //   - A failure never fails the profile: the classification is
 //     "unavailable" (or "partial" when only some segments failed), the
 //     answer is 200, and the failure is logged by category. Such a profile
@@ -85,15 +89,21 @@ type terrainBuildingSource interface {
 	Fetch(ctx context.Context, s buildings.Segment) (buildings.Page, error)
 }
 
+// terrainBuildingsBaseURL is the footprint service the server asks:
+// GeoDanmark Vektor's WFS on Datafordeleren (#1065 M5). A variable only so
+// a test can point the server built from config at a stub.
+var terrainBuildingsBaseURL = buildings.DefaultBaseURL
+
 // newTerrainBuildingSource is the production source on baseURL
-// (buildings.DefaultBaseURL outside tests): the keyless INSPIRE client
-// behind a Fetcher whose in-flight bound covers every admitted profile's
-// segments, so the profile admission (maxInFlight) is the bound that
-// bites. At most 4 requests run upstream at once (the Fetcher's
-// Concurrency).
-func newTerrainBuildingSource(set terrainSettings, baseURL string) terrainBuildingSource {
+// (terrainBuildingsBaseURL outside tests): the WFS client with the
+// Datafordeleren API key (map.datafordeler.apiKey) behind a Fetcher whose
+// in-flight bound covers every admitted profile's segments, so the profile
+// admission (maxInFlight) is the bound that bites. At most 4 requests run
+// upstream at once (the Fetcher's Concurrency).
+func newTerrainBuildingSource(set terrainSettings, baseURL, apiKey string) terrainBuildingSource {
 	co := buildings.DefaultClientOptions()
 	co.BaseURL = baseURL
+	co.APIKey = apiKey
 	o := buildings.DefaultFetcherOptions()
 	o.MaxInFlight = set.maxInFlight * terrainBuildingsMaxSegments
 	return buildings.NewFetcher(buildings.NewClient(co), o)

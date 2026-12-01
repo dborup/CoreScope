@@ -16,7 +16,8 @@ import (
 const tokenDHM = "map.dhm.token"
 
 // keyDatafordeler is the config key of the Datafordeleren API key (#1065):
-// the DHM WMS overlays use it, as the apikey query parameter.
+// the DHM WMS overlays and the GeoDanmark buildings WFS (M5) use it, as
+// the apikey query parameter.
 const keyDatafordeler = "map.datafordeler.apiKey"
 
 // tokens are the tokens read from the config, by config key; a missing

@@ -44,6 +44,9 @@ func TestDatafordelerProbesSendTheKeyInTheQueryOnly(t *testing.T) {
 	var daf int
 	for _, s := range f.requests() {
 		q, _ := url.ParseQuery(s.rawQuery)
+		if s.host == "wfs.datafordeler.dk" {
+			continue // the buildings WFS (M5): smoke_1065_m5_test.go
+		}
 		if s.host == "wms.datafordeler.dk" {
 			daf++
 			if s.path != "/"+dhm.WMSService || q.Get("apikey") != testAPIKey || len(s.header.Values(dhm.TokenHeader)) != 0 ||
@@ -81,7 +84,7 @@ func TestNoAPIKeySkipsDatafordelerProbes(t *testing.T) {
 		t.Errorf("exaggerated: %q", l)
 	}
 	for _, s := range f.requests() {
-		if s.host == "wms.datafordeler.dk" {
+		if strings.HasSuffix(s.host, ".datafordeler.dk") {
 			t.Fatalf("Datafordeleren called without a key: %s", s.path)
 		}
 	}

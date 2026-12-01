@@ -62,11 +62,16 @@ var coordWindow = func() [4]float64 {
 	return [4]float64{x[0] - 5000, x[1] - 5000, x[2] + 5000, x[3] + 5000}
 }()
 
-// featureCollection is the part of the response Parse reads. The
-// properties of a feature are not read at all: the classification needs
-// the footprint only, and the INSPIRE attributes that would matter
-// (heightaboveground, numberoffloorsaboveground) are null throughout
-// (#730 research §2.1).
+// featureCollection is the part of the response Parse reads: a GeoServer
+// WFS 2.0 answer in outputFormat=application/json (#1065 M5), or the OGC
+// API Features page it replaces, which share these members. totalFeatures,
+// timeStamp and crs are not read (totalFeatures may be "unknown"); a
+// position in another CRS is refused by coordWindow. The properties of a
+// feature are not read at all, nor the z of a 3D position: the
+// classification needs the 2D footprint only, and takes every height from
+// the DSM and DTM. INSPIRE's height attributes were null throughout (#730
+// research §2.1), so GeoDanmark's are not needed either
+// (TestParseGeoDanmarkSchema).
 type featureCollection struct {
 	Type           string          `json:"type"`
 	Features       *[]feature      `json:"features"`
@@ -85,7 +90,7 @@ type feature struct {
 	} `json:"geometry"`
 }
 
-// Parse reads the OGC API Features GeoJSON of one segment's request.
+// Parse reads the GeoJSON of one segment's request.
 // Anything off-shape is an error: another document (an OGC API exception
 // is JSON too), trailing data, a missing features array, a numberMatched
 // or numberReturned that is not a count or disagrees with the page, a
