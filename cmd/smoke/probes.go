@@ -112,13 +112,21 @@ func buildProbes(s settings) []probe {
 				continue
 			}
 			seen[name] = true
-			ps = append(ps, probe{
-				name:   name,
-				token:  tokenDHM,
-				url:    func() (string, error) { return dhm.RequestURL(dhm.DefaultBaseURL, o.Service, k.OverlayQuery(o)), nil },
+			p := probe{
+				name: name,
+				url: func() (string, error) {
+					return dhm.RequestURL(dhm.DefaultServiceBaseURL(o.Service), o.Service, k.OverlayQuery(o)), nil
+				},
 				status: http.StatusOK,
 				check:  checkImage("png", dhm.TileSize),
-			})
+			}
+			// #1065: Datafordeleren's WMS takes the API key, dhm_temp the token.
+			if dhm.UsesAPIKey(o.Service) {
+				p.apiKey = keyDatafordeler
+			} else {
+				p.token = tokenDHM
+			}
+			ps = append(ps, p)
 		}
 	}
 	// DHM WCS: the terrain profile's raster, both models.

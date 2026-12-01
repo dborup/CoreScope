@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,6 +39,10 @@ type probe struct {
 	// token is the config key of the token the request needs in the
 	// dhm.TokenHeader header; "" for none.
 	token string
+	// apiKey is the config key of the Datafordeleren API key the request
+	// needs as the dhm.APIKeyParam query parameter (#1065); "" for none.
+	// It is appended at send time, so the printed url never holds it.
+	apiKey string
 	// url builds the request URL with the client's own builder.
 	url func() (string, error)
 	// rng, when set, is sent as the Range header.
@@ -101,9 +106,11 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.verdict, res.err = skip, p.skip
 		return res
 	}
-	if p.token != "" && toks[p.token] == "" {
-		res.verdict, res.err = skip, "no "+p.token+" in the config"
-		return res
+	for _, k := range []string{p.token, p.apiKey} {
+		if k != "" && toks[k] == "" {
+			res.verdict, res.err = skip, "no "+k+" in the config"
+			return res
+		}
 	}
 	res.verdict = fail
 	target, err := p.url()
@@ -117,6 +124,9 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		return res
 	}
 	res.url = target
+	if p.apiKey != "" {
+		target += "&" + dhm.APIKeyParam + "=" + url.QueryEscape(toks[p.apiKey])
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		res.err = "building the request: " + err.Error()

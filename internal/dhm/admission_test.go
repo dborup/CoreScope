@@ -156,7 +156,7 @@ func TestClientLogRefusalHasItsOwnTextAndThrottle(t *testing.T) {
 	o.Logf = logs.logf
 	o.LogEvery = time.Minute
 	o.Now = func() time.Time { return time.Unix(1_000_000, 0) } // one instant
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	c := NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, o)
 	for i := 0; i < 100; i++ {
 		c.LogRefusal("hillshade tile")
 	}

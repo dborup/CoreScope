@@ -151,7 +151,7 @@ func TestSkraafoto737_DisabledIs404(t *testing.T) {
 		t.Fatal("a proxy with a blank token")
 	}
 	// A token alone does not switch it on.
-	cfg = &Config{DHM: DHMConfig{Enabled: true, Token: "t"}}
+	cfg = &Config{DHM: DHMConfig{Enabled: true, Token: "t", DatafordelerAPIKey: "k"}}
 	if newSkraafotoProxyFromConfig(cfg) != nil {
 		t.Fatal("on without map.skraafoto.enabled")
 	}

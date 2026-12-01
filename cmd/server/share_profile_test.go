@@ -747,7 +747,7 @@ func TestShareProfile_ClientFlag(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
-			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}
 			srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 			if tc.profile {
 				srv.terrain = newTerrainProfiler(dhm.ProfileConfig{Enabled: true, Share: dhm.ShareConfig{Enabled: tc.share}},

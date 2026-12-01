@@ -1352,11 +1352,18 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
   the body size and a shape check (a tile's image type and size, a TIFF
   magic number, a JSON `features` array, a GML `FeatureCollection`, the
   `Content-Range` of a 206).
-- `-config` names the server's `config.json`. Only `map.dhm.token` is read
-  from it. The token is sent only in the `token` header of the DHM and
-  Skråfoto search requests. It is never printed, and every line is
-  redacted. Without `-config`, or without a token, those probes are
-  `SKIP` and the tokenless ones still run.
+- `-config` names the server's `config.json`. Only `map.dhm.token` and
+  `map.datafordeler.apiKey` are read from it. The Dataforsyningen token is
+  sent only in the `token` header of the requests that need it (the
+  exaggerated hillshade, the DHM WCS, the orthophoto and the Skråfoto
+  search). The Datafordeleren key is sent only as the `apikey` query
+  parameter of the DHM WMS probes (`dhm-wms-terrain`, `dhm-wms-surface`,
+  `dhm-wms-contours`, #1065), added when the request is sent, so the
+  printed URL never holds it. Neither is ever printed, and every line is
+  redacted. Without `-config`, or without the key a probe needs, that
+  probe is `SKIP` and the others still run. `dhm-wms-terrain-exaggerated`
+  answers 403 until Dataforsyningen opens `wms/dhm_temp` (announced for
+  Q1 2027); the server falls back to the terrain hillshade per tile.
 - The Skråfoto CDN read uses the photo that the search found. Without the
   token, give a photo's CDN path with `-skraafoto-cdn-path
   /skraafoto_server/….tif`. Otherwise that probe is `SKIP`.

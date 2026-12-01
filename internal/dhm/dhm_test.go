@@ -78,10 +78,11 @@ func newTestClient(t *testing.T, u *upstream, logs *logSink) *Client {
 	t.Helper()
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
+	o.WMSBaseURL = u.srv.URL + "/"
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	c := NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, o)
 	if c == nil {
 		t.Fatal("NewClient returned nil for an active config")
 	}
@@ -110,11 +111,12 @@ func TestNewClientInactiveIsNil(t *testing.T) {
 }
 
 // Dataforsyningen recommends the `token` header; the token must never be
-// part of an upstream URL.
+// part of an upstream URL. Since #1065 the exaggerated hillshade is the
+// one Dataforsyningen tile left.
 func TestClientSendsTokenInHeaderNotURL(t *testing.T) {
 	u := newUpstream(t, nil)
 	c := newTestClient(t, u, &logSink{})
-	if _, err := c.FetchHillshadeTile(someTile()); err != nil {
+	if _, err := c.FetchHillshade(HillshadeExaggerated, someTile()); err != nil {
 		t.Fatal(err)
 	}
 	if u.tokens[0] != testToken {
@@ -123,7 +125,7 @@ func TestClientSendsTokenInHeaderNotURL(t *testing.T) {
 	if strings.Contains(u.rawQuery[0], testToken) || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
 		t.Fatalf("token in upstream URL: %s", u.rawQuery[0])
 	}
-	if u.paths[0] != "/"+WMSService {
+	if u.paths[0] != "/"+ExaggeratedWMSService {
 		t.Fatalf("upstream path %q", u.paths[0])
 	}
 }
@@ -212,7 +214,7 @@ func TestClientLogThrottle(t *testing.T) {
 	o := DefaultClientOptions()
 	o.Logf = logs.logf
 	o.Now = func() time.Time { return now }
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	c := NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, o)
 	for i := 0; i < 5; i++ {
 		c.LogFailure("x", FetchError{"timeout"})
 	}
@@ -324,7 +326,7 @@ func TestClientLogEveryZeroLogsEveryFailure(t *testing.T) {
 	o.Logf = logs.logf
 	o.LogEvery = 0
 	o.Now = func() time.Time { return time.Unix(0, tick.Add(1)) }
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	c := NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, o)
 	const n = 400
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
