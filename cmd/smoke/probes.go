@@ -171,8 +171,10 @@ func buildProbes(s settings) []probe {
 		check:  checkImage("jpeg", dhm.TileSize),
 	})
 
+	// #1065 M5: GeoDanmark Vektor's WFS on Datafordeleren, with the API key.
 	ps = append(ps, probe{
-		name: "buildings-inspire-ogcapi",
+		name:   "buildings-geodkv-wfs",
+		apiKey: keyDatafordeler,
 		url: func() (string, error) {
 			seg := siteSegment()
 			if !seg.Valid() {

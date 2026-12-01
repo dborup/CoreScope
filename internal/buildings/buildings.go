@@ -3,12 +3,13 @@
 // sample inside a building footprint is a building, anything else is
 // vegetation or other (masts, cranes, ...).
 //
-// The footprints come from INSPIRE – Bygninger (GeoDanmark buildings) on
-// Dataforsyningen's OGC API Features, which needs no token and is CC BY
-// 4.0. The package only ever asks for the buildings within a fixed radius
-// of a straight piece of one profile's line, at most MaxSegmentM long, in
-// EPSG:25832: one CQL2 DWITHIN(geometry, LINESTRING(...), r, meters)
-// query per segment. It cannot ask for a bbox, a page, an attribute or
+// The footprints come from GeoDanmark Vektor's buildings (bygning_current)
+// on Datafordeleren's entity WFS 2.0, CC BY 4.0, with the server's
+// Datafordeleren API key (#1065 M5; INSPIRE – Bygninger on Dataforsyningen
+// closed on 2026-10-29). The package only ever asks for the buildings
+// within a fixed radius of a straight piece of one profile's line, at most
+// MaxSegmentM long, in EPSG:25832: one ECQL
+// DWITHIN(geometri, LINESTRING(...), r, meters) query per segment. It cannot ask for a bbox, a page, an attribute or
 // anything else, and every number in the URL is rebuilt from validated
 // decimetres, so no caller string ever reaches it.
 //
@@ -20,10 +21,11 @@
 //     Page of footprints. A truncated answer is marked, a broken footprint
 //     is skipped and counted, and an answer in another CRS or over the
 //     vertex budget is refused whole (parse.go).
-//   - Client: the OGC API client. Every request has one fixed shape;
-//     only the segment's line and radius vary. It uses the shared keyless
-//     GET of internal/dhm: no redirects, a timeout, a bounded body, and
-//     failures reduced to a dhm.FetchError category (client.go).
+//   - Client: the WFS client. Every request has one fixed shape; only the
+//     segment's line and radius vary, and the API key is appended at send
+//     time. It uses the shared GET of internal/dhm: no redirects, a
+//     timeout, a bounded body, and failures reduced to a dhm.FetchError
+//     category (client.go).
 //   - Classify: per profile sample Building, Vegetation or Unclassified,
 //     from the share of a small track-aligned window that lies inside a
 //     footprint, over an along-track bucket index per segment, so the cost

@@ -48,8 +48,9 @@ func TestDAF1065_WCSProbesSendTheKeyInTheQuery(t *testing.T) {
 			}
 			continue
 		}
-		// The WMS host takes the key too (M3); nothing else does.
-		if s.host != "wms.datafordeler.dk" && strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
+		// The WMS host (M3) and the buildings WFS (M5) take the key too;
+		// nothing else does.
+		if s.host != "wms.datafordeler.dk" && s.host != "wfs.datafordeler.dk" && strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
 			t.Errorf("the key went to %s%s", s.host, s.path)
 		}
 	}

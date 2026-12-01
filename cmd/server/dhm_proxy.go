@@ -168,7 +168,7 @@ type DHMClientConfig struct {
 }
 
 // DHMBuildingsClientConfig is the credit of a profile classified with
-// the INSPIRE – Bygninger footprints (#730 M3), in parts, from
+// the GeoDanmark Vektor building footprints (#730 M3, #1065 M5), in parts, from
 // internal/buildings: the profile footer shows Credit (the response's
 // attribution then says the same) with the DHM dataset, the footprints'
 // dataset, their source (linked to GeoDanmark's terms, which ask for it)
