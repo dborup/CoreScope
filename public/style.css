@@ -7859,8 +7859,8 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-table th[data-k="gaps"] { padding: 6px 8px; font-size: 12px; text-transform: uppercase; color: var(--text-muted); font-weight: normal; }
 .analytics-dagi-sort { width: 100%; min-height: 32px; padding: 6px 8px; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 12px; text-transform: uppercase; text-align: inherit; cursor: pointer; white-space: nowrap; }
 .analytics-dagi-sort:hover, .analytics-dagi-table th[aria-sort] .analytics-dagi-sort { color: var(--link-color); }
-.analytics-dagi-table th[aria-sort="descending"] .analytics-dagi-sort::after { content: " ▼"; font-size: 10px; }
-.analytics-dagi-table th[aria-sort="ascending"] .analytics-dagi-sort::after { content: " ▲"; font-size: 10px; }
+.analytics-dagi-table th[aria-sort] .analytics-dagi-sort::after { content: "▼"; display: inline-block; margin-left: 4px; font-size: 10px; }
+.analytics-dagi-table th[aria-sort="ascending"] .analytics-dagi-sort::after { transform: rotate(180deg); }
 .analytics-dagi-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 .analytics-dagi-table td[data-k="name"], .analytics-dagi-table td[data-k="gaps"] { text-align: left; white-space: normal; }
 .analytics-dagi-row { cursor: pointer; }
