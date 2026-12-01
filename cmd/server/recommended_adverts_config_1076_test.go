@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -124,6 +126,35 @@ func TestRecommendedAdvertsValuesInRange1076(t *testing.T) {
 	}
 }
 
+// #1076 F6: the firmware stores advert.interval as minutes / 2
+// (CommonCLI.cpp: _prefs->advert_interval = mins / 2, timer every
+// advert_interval * 2 minutes), so an odd recommendation runs one minute
+// shorter. It is rounded down to the effective even value, with one
+// warning naming both, and that value is what the client shows.
+func TestRecommendedAdvertsZeroHopOddMinutesRoundDown1076(t *testing.T) {
+	for _, tc := range []struct{ in, want int }{{61, 60}, {121, 120}, {239, 238}, {60, 60}, {240, 240}} {
+		t.Run(fmt.Sprint(tc.in), func(t *testing.T) {
+			cfg, logged := loadConfigLogged(t, fmt.Sprintf(`{"nodes":{"recommendedAdverts":{"enabled":true,"zeroHopIntervalMinutes":%d}}}`, tc.in))
+			if cfg.RecommendedAdverts == nil || cfg.RecommendedAdverts.ZeroHopIntervalMinutes != tc.want {
+				t.Fatalf("resolved %+v, want zeroHopIntervalMinutes %d", cfg.RecommendedAdverts, tc.want)
+			}
+			n := strings.Count(logged, "nodes.recommendedAdverts.zeroHopIntervalMinutes ")
+			if tc.in == tc.want {
+				if n != 0 {
+					t.Fatalf("an even value logged a warning:\n%s", logged)
+				}
+				return
+			}
+			if n != 1 || !strings.Contains(logged, fmt.Sprintf("%d is odd", tc.in)) || !strings.Contains(logged, fmt.Sprintf("effective %d", tc.want)) {
+				t.Fatalf("want one warning naming %d and the effective %d:\n%s", tc.in, tc.want, logged)
+			}
+			if got := clientRecommendedAdverts(t, fmt.Sprintf(`{"nodes":{"recommendedAdverts":{"enabled":true,"zeroHopIntervalMinutes":%d}}}`, tc.in)); got == nil || got.ZeroHopIntervalMinutes != tc.want {
+				t.Fatalf("/api/config/client ships %+v, want the effective %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // A bad value logs one warning naming the key and takes that key's default;
 // the rest of the block still applies.
 func TestRecommendedAdvertsBadValuesTakeTheDefault1076(t *testing.T) {
@@ -216,5 +247,63 @@ func TestRecommendedAdvertsExampleConfig1076(t *testing.T) {
 	cfg, logged := loadConfigLogged(t, string(data))
 	if cfg.RecommendedAdverts != nil || strings.Contains(logged, "recommendedAdverts") {
 		t.Fatalf("example: resolved %+v, logged:\n%s", cfg.RecommendedAdverts, logged)
+	}
+}
+
+// #1076 F2: room servers run the same CommonCLI advert timers as repeaters
+// (MeshCore examples/simple_room_server/MyMesh.cpp updateAdvertTimer /
+// updateFloodAdvertTimer), so the health opt-in attaches their intervals
+// and backfill status too; roles without those timers still get neither,
+// and pay no route lookup.
+func TestNodeHealthAdvertIntervalsForRoomServers1076(t *testing.T) {
+	srv, router := setupTestServer(t)
+	keys := map[string]string{"room": "cdabcdabcdabcdab", "Room": "dabcdabcdabcdabc", "sensor": "abcdabcdabcdabce", "companion": "abcdabcdabcdabcf"}
+	for role, key := range keys {
+		if _, err := srv.db.conn.Exec(`INSERT INTO nodes (public_key,name,role,lat,lon,last_seen,first_seen,advert_count) VALUES (?, ?, ?, 0,0,'2026-10-07T00:00:00Z','2026-10-07T00:00:00Z',1)`, key, role, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookups, _ := narCountRouteWork(srv)
+	get := func(key string) map[string]json.RawMessage {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/"+key+"/health?include=advertIntervals", nil))
+		if w.Code != 200 {
+			t.Fatalf("health %s: %d %s", key, w.Code, w.Body.String())
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, role := range []string{"sensor", "companion"} {
+		body := get(keys[role])
+		if _, ok := body["advertIntervals"]; ok {
+			t.Fatalf("%s exposes advertIntervals", role)
+		}
+		if _, ok := body["advertRouteBackfill"]; ok {
+			t.Fatalf("%s exposes advertRouteBackfill", role)
+		}
+	}
+	if lookups.Load() != 0 {
+		t.Fatalf("roles without advert timers paid %d route lookups", lookups.Load())
+	}
+	for _, role := range []string{"room", "Room"} {
+		body := get(keys[role])
+		var iv struct {
+			Flood   *json.RawMessage `json:"flood"`
+			ZeroHop *json.RawMessage `json:"zero_hop"`
+		}
+		if err := json.Unmarshal(body["advertIntervals"], &iv); err != nil || iv.Flood == nil || iv.ZeroHop == nil {
+			t.Fatalf("%s: advertIntervals missing or without both classes: %v %s", role, err, body["advertIntervals"])
+		}
+		var backfill RouteMaskBackfillStatus
+		if err := json.Unmarshal(body["advertRouteBackfill"], &backfill); err != nil || backfill.Status == "" {
+			t.Fatalf("%s: missing backfill status: %v %s", role, err, body["advertRouteBackfill"])
+		}
+	}
+	if lookups.Load() != 2 {
+		t.Fatalf("want one route lookup per room request, got %d", lookups.Load())
 	}
 }

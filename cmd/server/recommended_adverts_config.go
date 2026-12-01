@@ -10,15 +10,18 @@ import (
 // #1076 M1 — config.json nodes.recommendedAdverts: the recommended repeater
 // advert settings (e.g. meshguide.dk) the My Mesh card and the health panel
 // compare a repeater's or room server's observed advert intervals with
-// (public/recommended-adverts.js). Recommendations change over time, so they
-// are config, not code. Off unless nodes.recommendedAdverts.enabled is the
+// (public/recommended-adverts.js; both roles run the same CommonCLI advert
+// timers, and /health attaches advertIntervals for both). Recommendations
+// change over time, so they are config, not code. Off unless nodes.recommendedAdverts.enabled is the
 // canonical JSON true (#884); the browser gets the resolved block as
 // nodes.recommendedAdverts of /api/config/client, absent when off.
 //
 // Ranges are the firmware's (MeshCore src/helpers/CommonCLI.cpp):
 // flood.advert.interval 0 (off) or 3-168 hours, advert.interval 0 (off) or
-// 60-240 minutes. A value outside them logs one warning and takes the
-// default. Exposed in the customizer in a later milestone (AGENTS.md rule 8).
+// 60-240 minutes, stored as minutes / 2 (an odd value is rounded down to
+// the even minutes the firmware actually runs, with a warning). A value
+// outside them logs one warning and takes the default. Exposed in the
+// customizer in a later milestone (AGENTS.md rule 8).
 const (
 	recAdvertsFloodMinH      = 3
 	recAdvertsFloodMaxH      = 168
@@ -85,6 +88,13 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 	var name, link string
 	read("zeroHopIntervalMinutes", "0 or a whole number of minutes in 60-240", "0", &zh, func() bool {
 		if zh == 0 || (zh >= recAdvertsZeroHopMinMin && zh <= recAdvertsZeroHopMaxMin) {
+			// The firmware stores advert_interval = mins / 2 and runs the
+			// timer every advert_interval * 2 minutes, so an odd value runs
+			// one minute shorter. Use (and show) the effective value.
+			if even := zh - zh%2; even != zh {
+				logf("[config] nodes.recommendedAdverts.zeroHopIntervalMinutes %d is odd; the firmware stores minutes/2, so the effective %d is used", zh, even)
+				zh = even
+			}
 			c.ZeroHopIntervalMinutes = zh
 			return true
 		}

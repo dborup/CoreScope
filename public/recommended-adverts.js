@@ -1,26 +1,33 @@
 /* === CoreScope — recommended-adverts.js ===
  *
- * #1076 M1: does a repeater (or room server) follow the recommended advert
+ * #1076 M1: does a repeater or room server follow the recommended advert
  * settings, e.g. meshguide.dk's advert.interval 0 / flood.advert.interval 66?
- * The recommendation is the operator's config.json nodes.recommendedAdverts,
- * which /api/config/client ships resolved (absent when off). The verdict is a
- * pure function of the advertIntervals estimate the My Mesh card and the
- * health panel already have (docs/api-spec.md, #245): no request, no pass
- * over packets.
+ * Both roles run the same CommonCLI advert timers
+ * (examples/simple_repeater and examples/simple_room_server, MyMesh.cpp
+ * updateAdvertTimer / updateFloodAdvertTimer). The recommendation is the
+ * operator's config.json nodes.recommendedAdverts, which /api/config/client
+ * ships resolved (absent when off). The verdict is a pure function of the
+ * advertIntervals estimate and advertRouteBackfill status the My Mesh card
+ * and the health panel already have (docs/api-spec.md, #245): no request,
+ * no pass over packets.
  *
  * What can be said with certainty (MeshCore src/helpers/CommonCLI.cpp,
  * examples/simple_repeater): a missed reception makes an observed interval
  * longer, never shorter. So
- *   - an interval clearly shorter than recommended is a certain deviation;
+ *   - an interval clearly shorter than recommended is a deviation;
  *   - an interval as long or longer is only "not in conflict";
- *   - a class recommended off is certainly on when a regular, timer-shaped
- *     interval is seen. A lone advert is not proof: a boot sends a zero-hop
- *     advert and the advert / advert.zerohop CLI commands send one without
- *     arming a timer, so adverts with no regular interval are "unknown";
- *   - below minObservations adverts nothing is claimed.
+ *   - a class recommended off is on when a regular, timer-shaped interval
+ *     is seen. A lone advert is not proof: a boot sends a zero-hop advert
+ *     and the advert / advert.zerohop CLI commands send one without arming
+ *     a timer, so adverts with no regular interval are "unknown";
+ *   - below minObservations adverts nothing is claimed;
+ *   - while the route-mask backfill is not complete, the flood / zero-hop
+ *     split itself may still change (the card's "Route classes
+ *     provisional"), so a deviation is only "possible" (level "maybe").
  * The interval_s estimate is already snapped to the firmware's values.
  *
- * html() builds the block from escaped values only.
+ * html() builds a closed <details>: one summary line on the card, the
+ * per-class lines on tap. Every value is escaped.
  */
 (function (root) {
   'use strict';
@@ -34,14 +41,13 @@
   ];
   var LEVELS = {
     warn: { cls: 'status-warn', icon: 'ph-warning', sr: 'Deviation: ' },
+    maybe: { cls: 'status-muted', icon: 'ph-warning', sr: 'Possible deviation: ' },
     ok: { cls: 'status-ok', icon: 'ph-check-circle', sr: 'Not in conflict: ' },
     unknown: { cls: 'status-muted', icon: 'ph-question', sr: 'Unknown: ' }
   };
-  var SUMMARY = {
-    deviation: 'Differs from the recommended advert settings',
-    insufficient: 'Not enough data to compare with the recommended advert settings',
-    ok: 'No deviation from the recommended advert settings observed'
-  };
+  // The summary's own level, per verdict status.
+  var STATUS_LEVEL = { deviation: 'warn', provisional: 'maybe', insufficient: 'unknown', ok: 'ok' };
+  var PROVISIONAL = ' — not certain: route classes are provisional';
 
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -53,8 +59,8 @@
   }
 
   // The /api/config/client block, cast at the boundary; null means no check.
-  // The server resolves every value, so a missing one is a broken block, not
-  // a reason to guess.
+  // The server resolves every value (sourceName is never empty there), so a
+  // missing one is a broken block, not a reason to guess.
   function config(raw) {
     if (!raw || typeof raw !== 'object' || raw.enabled !== true) return null;
     var c = {
@@ -65,8 +71,14 @@
       sourceName: typeof raw.sourceName === 'string' ? raw.sourceName.trim() : '',
       sourceUrl: typeof raw.sourceUrl === 'string' && /^https?:\/\/[^\s]+$/i.test(raw.sourceUrl) ? raw.sourceUrl : ''
     };
-    if (!(c.zeroHopIntervalMinutes >= 0) || !(c.floodIntervalHours >= 0) || !(c.minObservations >= 1) || !(c.tolerancePercent >= 0)) return null;
+    if (!(c.zeroHopIntervalMinutes >= 0) || !(c.floodIntervalHours >= 0) || !(c.minObservations >= 1) || !(c.tolerancePercent >= 0) || !c.sourceName) return null;
     return c;
+  }
+
+  // Whether a node of this role gets the check at all (and so whether the
+  // health request needs include=advertIntervals for it).
+  function appliesTo(role) {
+    return !!ROLES[String(role || '').toLowerCase()];
   }
 
   function fmtInterval(seconds) {
@@ -110,15 +122,33 @@
     return out;
   }
 
+  function summary(status, n) {
+    if (status === 'deviation') return 'Advert settings: ' + n + (n === 1 ? ' differs' : ' differ') + ' from recommended';
+    if (status === 'provisional') return 'Advert settings: ' + n + ' may differ (provisional)';
+    if (status === 'insufficient') return 'Advert settings: not enough data';
+    return 'Advert settings: no deviation observed';
+  }
+
   // The check for one node, or null when there is none to show: the config
   // is off, the role does not advert on these timers, or the response has
   // no advertIntervals (the health request was made without the opt-in).
-  function verdict(intervals, cfg, role) {
-    if (!cfg || !intervals || typeof intervals !== 'object' || !ROLES[String(role || '').toLowerCase()]) return null;
-    var lines = CLASSES.map(function (c) { return checkClass(c, intervals[c.key], cfg); });
-    var levels = lines.map(function (l) { return l.level; });
-    var status = levels.indexOf('warn') >= 0 ? 'deviation' : levels.indexOf('unknown') >= 0 ? 'insufficient' : 'ok';
-    return { status: status, summary: SUMMARY[status], lines: lines, source: { name: cfg.sourceName, url: cfg.sourceUrl } };
+  // backfill is the response's advertRouteBackfill; anything but status
+  // "complete" (missing included) makes a deviation only possible, the same
+  // rule as the card's "Route classes provisional".
+  function verdict(intervals, cfg, role, backfill) {
+    if (!cfg || !intervals || typeof intervals !== 'object' || !appliesTo(role)) return null;
+    var provisional = !backfill || backfill.status !== 'complete';
+    var lines = CLASSES.map(function (c) {
+      var l = checkClass(c, intervals[c.key], cfg);
+      if (provisional && l.level === 'warn') { l.level = 'maybe'; l.text += PROVISIONAL; }
+      return l;
+    });
+    var count = function (level) { return lines.filter(function (l) { return l.level === level; }).length; };
+    var status = count('warn') ? 'deviation' : count('maybe') ? 'provisional' : count('unknown') ? 'insufficient' : 'ok';
+    return {
+      status: status, summary: summary(status, count('warn') || count('maybe')),
+      lines: lines, source: { name: cfg.sourceName, url: cfg.sourceUrl }
+    };
   }
 
   // The icon is decorative; the line's sr-only label says what it means.
@@ -130,23 +160,22 @@
   }
 
   function sourceHtml(src) {
-    if (!src.name && !src.url) return 'Recommended';
-    var name = esc(src.name || src.url);
+    var name = esc(src.name);
     return 'Recommended by ' + (src.url ? '<a href="' + esc(src.url) + '" target="_blank" rel="noopener noreferrer">' + name + '</a>' : name);
   }
 
   function html(v) {
     if (!v) return '';
-    var level = v.status === 'deviation' ? 'warn' : v.status === 'ok' ? 'ok' : 'unknown';
-    return '<div class="rec-adverts" data-status="' + v.status + '" role="group" aria-label="Recommended advert settings check">' +
-      '<div class="rec-adverts-summary">' + icon(level, false) + '<span>' + esc(v.summary) + '</span></div>' +
+    return '<details class="rec-adverts" data-status="' + v.status + '">' +
+      '<summary class="rec-adverts-summary">' + icon(STATUS_LEVEL[v.status], false) + '<span>' + esc(v.summary) + '</span>' +
+      '<svg class="ph-icon rec-adverts-caret" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-caret-right"/></svg></summary>' +
       v.lines.map(function (l) {
         return '<div class="rec-adverts-line rec-adverts-' + l.level + '" data-class="' + l.key + '" data-level="' + l.level + '">' +
           icon(l.level, true) + '<span class="rec-adverts-text">' + esc(l.text) + '</span> ' +
           '<span class="rec-adverts-fix">' + sourceHtml(v.source) + ': ' + esc(l.recommended) + ' · <code>' + esc(l.command) + '</code></span></div>';
       }).join('') +
-      '</div>';
+      '</details>';
   }
 
-  root.RecommendedAdverts = { config: config, verdict: verdict, html: html, fmtInterval: fmtInterval };
+  root.RecommendedAdverts = { config: config, appliesTo: appliesTo, verdict: verdict, html: html, fmtInterval: fmtInterval };
 })(typeof window !== 'undefined' ? window : this);

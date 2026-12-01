@@ -542,13 +542,17 @@
 .mnc-advert-provisional { color: var(--status-yellow); font-size: .7rem; }
 .mnc-advert-note { color: var(--text-muted); font-size: .68rem; }
 /* #1076: the recommended advert settings check (public/recommended-adverts.js),
-   on the My Mesh card and in the health panel. The icon and an sr-only label
-   carry the verdict; the colour is only the shared status palette. */
-.rec-adverts { margin: 0 0 10px; font-size: .75rem; line-height: 1.35; min-width: 0; }
-.rec-adverts-summary,
-.rec-adverts-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .35em; align-items: baseline; }
-.rec-adverts-summary { font-weight: 600; }
-.rec-adverts-line { margin-top: 2px; }
+   on the My Mesh card and in the health panel. A native <details>, closed by
+   default like the #304 evidence, so the card grows by one summary line; the
+   per-class lines open on tap. The icon and an sr-only label carry the
+   verdict; the colour is only the shared status palette. */
+.rec-adverts { margin: 0 0 8px; font-size: .75rem; line-height: 1.35; min-width: 0; }
+.rec-adverts > summary { cursor: pointer; min-height: 24px; width: fit-content; max-width: 100%; display: flex; align-items: center; gap: .35em; font-weight: 600; }
+.rec-adverts > summary::-webkit-details-marker { display: none; }
+.rec-adverts-caret { color: var(--text-muted); transition: transform .15s; }
+.rec-adverts[open] .rec-adverts-caret { transform: rotate(90deg); }
+.rec-adverts > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rec-adverts-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .35em; align-items: baseline; margin-top: 2px; }
 .rec-adverts-text,
 .rec-adverts-fix { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
 .rec-adverts-fix { color: var(--text-muted); }

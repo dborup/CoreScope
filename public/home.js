@@ -65,6 +65,34 @@
     return Promise.resolve(window.MeshConfigReady).then(() => RecommendedAdverts.config(window.MC_RECOMMENDED_ADVERTS_CFG));
   }
 
+  // #1076: the cards whose advert settings check the user opened. A grid
+  // re-render (theme-refresh rebuilds the whole page shortly after load,
+  // MyNodes.onChange) must not close it again. Keys are My Mesh pubkeys, so
+  // the set is bounded by the My Mesh list.
+  const openRecAdverts = new Set();
+  function keepRecAdvertsOpen(grid) {
+    grid.querySelectorAll('.my-node-card').forEach(card => {
+      const d = card.querySelector('.rec-adverts');
+      if (!d) return;
+      const key = card.dataset.key;
+      if (openRecAdverts.has(key)) d.open = true;
+      d.addEventListener('toggle', () => { if (d.open) openRecAdverts.add(key); else openRecAdverts.delete(key); });
+    });
+  }
+
+  // #1076 F5: a node claimed from its open health panel was requested
+  // without include=advertIntervals, so the panel has no check yet. Fetch
+  // the opt-in once (only when the check is on and applies to the role, so
+  // nothing else pays the route scan) and fill the panel's slot, unless the
+  // panel has moved on to another node meanwhile.
+  async function fillHealthRecAdverts(slot, pubkey, role, cfg) {
+    if (!slot || !cfg || !RecommendedAdverts.appliesTo(role)) return;
+    try {
+      const h = await api(healthPath(pubkey, true), { ttl: CLIENT_TTL.nodeHealth });
+      if (slot.isConnected) slot.innerHTML = RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, cfg, (h.node || {}).role, h.advertRouteBackfill));
+    } catch { /* the panel keeps working without the check */ }
+  }
+
   function healthPath(pubkey, myMesh) {
     return '/nodes/' + encodeURIComponent(pubkey) + '/health' + (myMesh ? '?include=advertIntervals' : '');
   }
@@ -389,7 +417,7 @@
         const isRepeater = String(node.role || '').toLowerCase() === 'repeater';
         const preview = isRepeater ? obs.slice(0, 3) : obs;
         const cadenceHtml = isRepeater ? renderMyMeshAdvertIntervals(h.advertIntervals, h.advertRouteBackfill) : '';
-        const recAdvertsHtml = RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, await recAdvertsCfgPromise, node.role));
+        const recAdvertsHtml = RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, await recAdvertsCfgPromise, node.role, h.advertRouteBackfill));
         // #351 F2/R1: a name wider than the CSS max-width: 14ch clamp is
         // clipped with an ellipsis. The full name must stay recoverable on
         // EVERY card. Each span carries a title (pointer + assistive tech),
@@ -480,6 +508,7 @@
       ? `<div class="my-nodes-more"><button type="button" class="btn btn-secondary my-nodes-more-btn" id="myNodesMore" data-testid="my-nodes-more">Show more (${page.more} more)</button></div>`
       : '';
     grid.innerHTML = observerNotice + cards.join('') + moreHtml;
+    keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
     if (moreBtn) moreBtn.addEventListener('click', () => { gridShown += MyNodes.GRID_PAGE; loadMyNodes(); });
@@ -519,8 +548,9 @@
       const handler = (e) => {
         // #304: the evidence disclosure is part of the card, so a click on
         // its summary (or on the text it reveals) must toggle it instead of
-        // navigating to the health panel.
-        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence')) return;
+        // navigating to the health panel. #1076: so is the advert settings
+        // check (its summary toggles it, its source link opens a tab).
+        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence') || e.target.closest('.rec-adverts')) return;
         loadHealth(card.dataset.key);
       };
       card.addEventListener('click', handler);
@@ -530,7 +560,7 @@
         // below. Bail out before it runs, the same target check `handler`
         // already uses for the click case, so the button still fires its
         // own click via the browser's native keyboard activation.
-        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence')) return;
+        if (e.target.closest('.mnc-remove') || e.target.closest('.mnc-btn') || e.target.closest('.mnc-evidence') || e.target.closest('.rec-adverts')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handler(e); }
       });
     });
@@ -753,7 +783,7 @@
             <div class="health-metric" title="${escapeAttr(hops.tip)}"><div class="val">${escapeHtml(hops.value)}</div><div class="lbl">${escapeHtml(hops.label)}</div></div>
           </div>
           ${renderMyMeshEvidence(ev, h.activity24h, stats)}
-          ${RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, recAdvertsCfg, node.role))}
+          <div class="health-rec-adverts">${RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, recAdvertsCfg, node.role, h.advertRouteBackfill))}</div>
           ${heard.direct.length || heard.relay.length ? `<div class="health-observers"><strong title="${escapeAttr(HeardBy.DIRECT_TIP)}">Heard directly by:</strong> ${heard.direct.length ? heard.direct.map(o => escapeHtml(HeardBy.observerName(o))).join(', ') : `<span class="text-muted" title="${escapeAttr(HeardBy.EMPTY_DIRECT_TIP)}">none proven</span>`}</div>` : ''}
           ${heard.relay.length ? `<div class="health-observers"><strong title="${escapeAttr(HeardBy.RELAY_TIP)}">Heard via relay by:</strong> ${heard.relay.map(o => escapeHtml(HeardBy.observerName(o))).join(', ')}</div>` : ''}
           ${hasLocation ? '<div class="health-map" id="healthMap"></div>' : ''}
@@ -783,6 +813,7 @@
         e.stopPropagation();
         addMyNode(pubkey, node.name); // MyNodes.onChange re-renders the grid
         e.target.remove();
+        fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
         const h1 = document.querySelector('.home-hero h1');
         if (h1) h1.textContent = 'My Mesh';
       });
