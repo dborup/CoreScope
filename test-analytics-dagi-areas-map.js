@@ -51,6 +51,27 @@ function overviewOf(r) {
     relayedPerHour: new Array(24).fill(0), busiestRepeaters: [], totals: { nodes: 120, unpositioned: 3, outsideDenmark: 2 } };
 }
 
+// The real public/theme-watch.js on a recording window: fire() sends a window
+// event, flipDarkMode() calls its data-theme MutationObserver (the toggle
+// sends no event). Timers run at once.
+function themeWatch() {
+  const listeners = {};
+  let observer = null;
+  const win = {
+    addEventListener: (t, f) => { (listeners[t] = listeners[t] || []).push(f); },
+    removeEventListener: (t, f) => { listeners[t] = (listeners[t] || []).filter((x) => x !== f); },
+  };
+  function MO(cb) { observer = cb; this.observe = (el, o) => { assert.deepStrictEqual(JSON.parse(JSON.stringify(o.attributeFilter)), ['data-theme']); }; }
+  const TW = loadPublic('theme-watch.js', { window: win, document: { documentElement: { nodeType: 1 } }, MutationObserver: MO,
+    setTimeout: (f) => { f(); return 1; }, clearTimeout() {} }).ThemeWatch;
+  return {
+    watch: TW.watch,
+    fire: (t) => (listeners[t] || []).slice().forEach((f) => f()),
+    flipDarkMode: () => observer([]),
+    subscribed: () => (listeners['theme-changed'] || []).length + (listeners['cb-preset-changed'] || []).length,
+  };
+}
+
 const VARS = { '--dagi-choro-1': 'c1', '--dagi-choro-2': 'c2', '--dagi-choro-3': 'c3', '--dagi-choro-4': 'c4', '--dagi-choro-5': 'c5', '--dagi-choro-none': 'cn' };
 
 function world(opts) {
@@ -59,7 +80,8 @@ function world(opts) {
   const calls = [];
   const picks = [];
   const leaflet = [];
-  const w = { doc, calls, picks, leaflet, hash: opts.hash || '#/analytics?tab=dagi-areas', entry: opts.entry || null, vars: Object.assign({}, VARS) };
+  const theme = themeWatch();
+  const w = { theme, doc, calls, picks, leaflet, hash: opts.hash || '#/analytics?tab=dagi-areas', entry: opts.entry || null, vars: Object.assign({}, VARS) };
   const dagi = {
     enabled: () => Promise.resolve(true),
     ready: () => Promise.resolve(),
@@ -76,6 +98,7 @@ function world(opts) {
     let m = /dagi-areas\?layer=(\w+)/.exec(url);
     if (m) return json(Object.assign(kommuner(), { layer: m[1], param: m[1] }));
     m = /dagi\/polygons\?layer=(\w+)/.exec(url);
+    if (m && opts.holdPolygons) return new Promise((res) => w.held.push(() => res({ ok: true, status: 200, json: () => Promise.resolve(polygons(m[1])) })));
     if (m) return opts.failPolygons ? Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }) : json(polygons(m[1]));
     return json(overviewOf(kommuner().rows[3]));
   };
@@ -88,7 +111,8 @@ function world(opts) {
   };
   w.mod = loadPublic('analytics-dagi-areas.js', { document: doc, URLState, performance: { now: () => Date.now(), mark() {}, measure() {} } }).AnalyticsDagiAreas;
   w.box = doc.createElement('div');
-  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, makeMap, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; } });
+  w.held = [];
+  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, makeMap, watchTheme: theme.watch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; } });
   w.q = (cls) => w.box.find(cls)[0] || null;
   w.toggle = () => w.q('analytics-dagi-map-toggle');
   w.polyCalls = () => calls.filter((u) => /\/api\/config\/dagi\/polygons/.test(u));
@@ -195,6 +219,11 @@ test('a layer change with the map shown loads that layer\'s polygons; without th
   assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=region']);
   btn('kommune').click(); await settle();
   assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=region', '/api/config/dagi/polygons?layer=kommune']);
+  btn('postnummer').click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 3);
+  // Postnumre are clipped to land since #1032: their density does not read low from sea.
+  const note = w.q('analytics-dagi-legend-note').textContent;
+  assert.ok(!/sea/i.test(note), 'a stale "include sea" legend note: ' + note);
 });
 
 test('a link with map=1 shows the map with the table (the choice is in the URL)', async () => {
@@ -215,13 +244,50 @@ test('a pick re-renders the tab: the map stays, no new polygon request', async (
   assert.strictEqual(w.leaflet.length, 1);
 });
 
-test('a re-render (theme change) re-reads the ramp colours', async () => {
+test('the dark-mode toggle (data-theme, no event) restyles the drawn map: fills and outline follow, no request (F1)', async () => {
+  const w = world();
+  await w.render(); await settle();
+  assert.strictEqual(w.theme.subscribed(), 0, 'subscribed before the map exists');
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.fill('0147'), 'c5');
+  Object.assign(w.vars, { '--dagi-choro-1': 'd1', '--dagi-choro-5': 'd5', '--dagi-choro-none': 'dn', '--text-muted': 'dm' });
+  w.theme.flipDarkMode(); await settle();
+  assert.strictEqual(w.fill('0147'), 'd5', 'the map kept the light ramp');
+  assert.strictEqual(w.fill('0580'), 'd1');
+  assert.strictEqual(w.fill('0411'), 'dn');
+  assert.ok(w.shapes().every((p) => p.style.color === 'dm'), 'the outline kept the old theme');
+  assert.strictEqual(w.polyCalls().length, 1, 'a theme change fetched polygons');
+  assert.strictEqual(w.shapes().length, 5, 'a theme change redrew instead of restyling');
+});
+
+test('a customizer edit (theme-changed) or a colour-blind preset (cb-preset-changed) restyles the map; an unrelated one does nothing (F1)', async () => {
   const w = world();
   await w.render(); await settle();
   w.toggle().click(); await settle();
-  w.vars['--dagi-choro-5'] = 'dark5';
+  const calls = () => w.shapes().map((p) => p.styleCalls);
+  const before = calls();
+  w.theme.fire('theme-changed'); await settle();
+  assert.deepStrictEqual(calls(), before, 'a theme event that moved no map colour restyled');
+  w.vars['--dagi-choro-5'] = 'red';
+  w.theme.fire('theme-changed'); await settle();
+  assert.strictEqual(w.fill('0147'), 'red', 'a customizer colour did not reach the map');
+  w.vars['--dagi-choro-1'] = 'cb1';
+  w.theme.fire('cb-preset-changed'); await settle();
+  assert.strictEqual(w.fill('0580'), 'cb1', 'a preset colour did not reach the map');
+  assert.strictEqual(w.polyCalls().length, 1);
+});
+
+test('Show → Hide → Show while the polygons load sends one request, and the map is drawn once (F2)', async () => {
+  const w = world({ holdPolygons: true });
   await w.render(); await settle();
-  assert.strictEqual(w.fill('0147'), 'dark5');
+  w.toggle().click(); await settle();
+  w.toggle().click(); await settle();
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 1, 'a second polygon request: ' + w.polyCalls());
+  w.held.forEach((f) => f()); await settle();
+  assert.strictEqual(w.polyCalls().length, 1);
+  assert.strictEqual(w.shapes().length, 5, 'drawn twice');
+  assert.ok(w.q('analytics-dagi-map-status').hidden, 'still loading');
 });
 
 test('a failed polygon request says so and the next tap asks again', async () => {
@@ -238,14 +304,17 @@ test('leaving the tab removes the map', async () => {
   const w = world();
   await w.render(); await settle();
   w.toggle().click(); await settle();
+  assert.strictEqual(w.theme.subscribed(), 2, 'the map does not watch the theme');
   w.mod.leave();
   assert.ok(w.leaflet[0].map.gone, 'the Leaflet map was not removed');
+  assert.strictEqual(w.theme.subscribed(), 0, 'the theme watch outlived the map');
 });
 
-test('index.html loads dagi-choropleth.js after dagi-filter.js and before the tab', () => {
+test('index.html loads theme-watch.js and dagi-choropleth.js after dagi-filter.js and before the tab', () => {
   const html = require('fs').readFileSync(require('path').join(__dirname, 'public/index.html'), 'utf8');
   const at = (f) => html.indexOf('<script src="' + f + '?v=__BUST__"');
   assert.ok(at('dagi-choropleth.js') > 0, 'not loaded');
+  assert.ok(at('theme-watch.js') > 0 && at('theme-watch.js') < at('heat-gradient.js') && at('theme-watch.js') < at('analytics-dagi-areas.js'), 'theme-watch.js load order');
   assert.ok(at('dagi-filter.js') < at('dagi-choropleth.js') && at('dagi-choropleth.js') < at('analytics-dagi-areas.js'), 'load order');
 });
 

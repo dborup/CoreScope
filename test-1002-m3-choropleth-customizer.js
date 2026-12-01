@@ -11,7 +11,7 @@
  *   2. a theme colour reaches the page in light, a themeDark one in dark;
  *   3. style.css defines each token once in :root and the ramp in both dark
  *      blocks; the no-data colour follows --border; the choropleth's own
- *      CSS hard-codes no colour.
+ *      CSS and public/dagi-choropleth.js hard-code no colour.
  *
  * Runs via: node test-1002-m3-choropleth-customizer.js
  */
@@ -121,6 +121,16 @@ test('the choropleth CSS reads tokens and hard-codes no colour', () => {
   const blk = css.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '');
   assert.ok(/var\(--dagi-choro-/.test(blk) || /var\(--/.test(blk));
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(blk), 'a literal colour in the choropleth CSS');
+});
+
+test('dagi-choropleth.js hard-codes no colour: every fill and outline is a CSS variable it reads', () => {
+  const js = fs.readFileSync(path.join(__dirname, 'public/dagi-choropleth.js'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  const lit = /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/.exec(js);
+  assert.ok(!lit, 'a literal colour in dagi-choropleth.js: ' + (lit && lit[0]));
+  const str = /\b(?:fill)?[cC]olor\s*[:=]\s*['"]/.exec(js);
+  assert.ok(!str, 'a colour option set to a string literal (a named colour?): ' + (str && str[0]));
+  assert.ok(/readVar\('--text-muted'\)/.test(js), 'the outline is not read from --text-muted');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

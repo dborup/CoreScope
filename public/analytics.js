@@ -405,8 +405,9 @@
       // applied during the load. Closing that needs a "load in flight"
       // sentinel, which is deliberately left out of this port.
       if (_currentTab === 'neighbor-graph' && _ngState) { startGraphRenderer(); return; }
-      // #1002: Areas (DAGI) draws with CSS variables only, so a theme change
-      // restyles it as it is; a redraw would only fetch the overview again.
+      // #1002: Areas (DAGI) needs no redraw, which would only fetch the
+      // overview again: its table uses CSS variables, and its map restyles
+      // itself through ThemeWatch (theme-watch.js), dark-mode toggle included.
       if (_currentTab === 'dagi-areas') return;
       renderTab(_currentTab);
     };

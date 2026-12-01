@@ -19,14 +19,20 @@
  *  2. Desktop 1440x900: the deep link …&layer=kommune&map=1 shows the map
  *     with one polygon request; a header click (Heard) restyles with no
  *     request; a click on Aarhus picks it (kommune=0751 in the URL).
- *  3. Perf (AGENTS.md rule 0), 375x560 on a phone 4x slower than the
- *     reference machine (CPU throttle 4x, relative to the host's measured
- *     speed, see REFERENCE_MS): decode, draw and the first frame of the
- *     kommune and postnummer layers <= 250 ms, from the choropleth's own
- *     timing; best of 3 runs.
- *  4. Bytes on the wire per layer (logged): the encoded and decoded size the
- *     browser saw, the Content-Encoding, and what gzip level 6 (the
- *     compression.gzip default) makes of the same body.
+ *  3. A theme change restyles the drawn map (#1071 review F1): with the map
+ *     shown at 1440x900, the dark-mode toggle (which sends no event) puts
+ *     every fill in the dark ramp and every outline on --text-muted, and a
+ *     customizer-style edit (--dagi-choro-5 plus theme-changed) reaches the
+ *     map and the legend alike; no polygon request.
+ *  4. Show → Hide → Show by real taps while the polygons load (delayed
+ *     1.5 s): exactly one request, one drawing (#1071 review F2).
+ *  5. Perf (AGENTS.md rule 0), 375x560 at a plain 4x CDP CPU throttle
+ *     (Emulation.setCPUThrottlingRate, not relative to the host): decode +
+ *     draw of the kommune and postnummer layers <= PERF_BUDGET_MS, from the
+ *     choropleth's own timing, best of 3 runs; the first frame is logged.
+ *  6. Bytes on the wire per layer (logged, measured, no estimate): what the
+ *     server under test sends to a browser that takes gzip, and the same
+ *     from DAGI_GZIP_BASE_URL when set (a server with compression.gzip).
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -34,31 +40,30 @@
  */
 'use strict';
 const path = require('path');
+const http = require('http');
 const zlib = require('zlib');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
-const PAINT_BUDGET_MS = 250;
-// The 4x throttle stands for a phone 4x slower than the machine the budget
-// was set on (#1002 M0 §8.4: 68-113 ms there; this PR: 62-130 ms). A CI
-// runner is itself slower than that machine, and CDP's throttle multiplies
-// the host's own speed, so a plain 4x on a runner emulates a much slower
-// phone. The rate is therefore taken relative to the reference machine:
-// a fixed CPU workload (REFERENCE_WORK) is timed unthrottled on the host,
-// and rate = 4 x REFERENCE_MS / host ms (at least 1). On a host slower than
-// that phone, the rate is 1 and the budget grows by the same factor. The
-// budget itself does not change; the factor, the rate and the result are
-// logged.
-const PHONE_SLOWDOWN = 4;
-const REFERENCE_MS = 28; // REFERENCE_WORK on the reference machine (arm64, headless Chromium), best of 5
-function referenceWork() {
-  const t = performance.now();
-  let acc = 0;
-  const out = new Array(4096);
-  for (let i = 0; i < 4000000; i++) { const p = [i * 1e-5, Math.sin(i) * 1e-3]; out[i & 4095] = p; acc += p[0] * p[1]; }
-  return performance.now() - t + (acc > 1e99 ? 1 : 0);
+const GZIP_BASE = process.env.DAGI_GZIP_BASE_URL || '';
+// #1002 M0 §9 M3: decode + draw at a 4x CPU throttle, <= 250 ms. The rate
+// is CDP's plain 4x of whatever host runs the test (#1071 review F3: no
+// host calibration, no budget that grows on a slow host).
+const CPU_THROTTLE = 4;
+const PERF_BUDGET_MS = 250;
+
+// GET with a browser's Accept-Encoding, the body kept as sent (not decoded):
+// its length is the bytes on the wire (the server's own gzip, if any).
+function rawGet(url) {
+  return new Promise((resolve, reject) => {
+    http.get(url, { headers: { 'Accept-Encoding': 'gzip, deflate, br' } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) }));
+    }).on('error', reject);
+  });
 }
 
 let passed = 0, failed = 0;
@@ -194,21 +199,85 @@ function populate(resp) {
     await ctx.close();
   });
 
-  await step(`perf: decode + draw + first frame on a phone 4x slower than the reference machine, 375x560, <= ${PAINT_BUDGET_MS} ms (kommune, postnummer)`, async () => {
-    const out = [];
-    const probe = await cold({ width: 375, height: 560 }, true);
-    await probe.page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-    const hostMs = await probe.page.evaluate((src) => {
-      const work = new Function('return (' + src + ')();');
-      const r = [];
-      for (let i = 0; i < 7; i++) r.push(work());
-      return r.sort((a, b) => a - b)[0];
-    }, referenceWork.toString());
-    await probe.ctx.close();
-    const factor = hostMs / REFERENCE_MS;
-    const rate = Math.max(1, PHONE_SLOWDOWN / factor);
-    const budget = PAINT_BUDGET_MS * Math.max(1, factor / PHONE_SLOWDOWN);
-    out.push(`host: reference work ${hostMs.toFixed(1)} ms (reference machine ${REFERENCE_MS} ms, factor ${factor.toFixed(2)}): CPU throttle ${rate.toFixed(2)}x, budget ${budget.toFixed(0)} ms`);
+  await step('1440x900: a theme change restyles the drawn map (dark-mode toggle, customizer edit); map, outline and legend agree, no request', async () => {
+    const { ctx, page, polys } = await cold({ width: 1440, height: 900 }, false, 'light');
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune&map=1', { waitUntil: 'domcontentloaded' });
+    await shapesShown(page, 99);
+    await page.waitForSelector('.analytics-dagi-legend-item', { state: 'visible' });
+    // Every fill in the current ramp (or no data), every outline on
+    // --text-muted, and the top legend swatch the same colour as the top step.
+    const agree = () => page.evaluate(() => {
+      const cs = getComputedStyle(document.documentElement);
+      const tok = (n) => cs.getPropertyValue(n).trim();
+      const ramp = [1, 2, 3, 4, 5].map((i) => tok('--dagi-choro-' + i));
+      const allowed = new Set(ramp.concat([tok('--dagi-choro-none')]));
+      const paths = Array.from(document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape'));
+      const off = paths.filter((p) => !allowed.has(p.getAttribute('fill')));
+      const strokeOff = paths.filter((p) => p.getAttribute('stroke') !== tok('--text-muted'));
+      const probe = document.createElement('span');
+      probe.style.color = ramp[4];
+      document.body.appendChild(probe);
+      const top = getComputedStyle(probe).color;
+      probe.remove();
+      const sw = document.querySelector('.analytics-dagi-swatch.swatch-dagi-choro-5');
+      return { theme: document.documentElement.getAttribute('data-theme'), ramp, n: paths.length, off: off.length,
+        offFills: Array.from(new Set(off.map((p) => p.getAttribute('fill')))).slice(0, 6), strokeOff: strokeOff.length,
+        usedTop: paths.some((p) => p.getAttribute('fill') === ramp[4]),
+        swatchTop: sw ? getComputedStyle(sw).backgroundColor : null, top };
+    });
+    const before = await agree();
+    assert(before.n === 99 && before.off === 0 && before.strokeOff === 0 && before.usedTop, 'light, before: ' + JSON.stringify(before));
+    await page.click('#darkModeToggle');
+    let after = null;
+    try {
+      await page.waitForFunction((lightRamp) => {
+        const cs = getComputedStyle(document.documentElement);
+        const top = cs.getPropertyValue('--dagi-choro-5').trim();
+        return document.documentElement.getAttribute('data-theme') === 'dark' && top !== lightRamp[4]
+          && Array.from(document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape')).some((p) => p.getAttribute('fill') === top);
+      }, before.ramp, { timeout: 3000 });
+    } catch (_) { /* reported by the assert below */ }
+    after = await agree();
+    assert(after.theme === 'dark' && after.ramp.join() !== before.ramp.join(), 'the toggle did not switch the ramp: ' + JSON.stringify(after));
+    assert(after.off === 0, `after the dark-mode toggle ${after.off} of ${after.n} fills are not in the dark ramp: ${after.offFills.join(', ')} (ramp ${after.ramp.join(', ')})`);
+    assert(after.strokeOff === 0, `after the dark-mode toggle ${after.strokeOff} outlines are not --text-muted`);
+    assert(after.swatchTop === after.top, 'legend top swatch ' + after.swatchTop + ' vs ramp top ' + after.top);
+    await shot(page, 'm3-desktop-dark-after-toggle');
+    // A customizer edit lands as an inline variable plus theme-changed.
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--dagi-choro-5', '#ff0000');
+      window.dispatchEvent(new CustomEvent('theme-changed'));
+    });
+    try {
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape')).some((p) => p.getAttribute('fill') === '#ff0000'), null, { timeout: 3000 });
+    } catch (_) { /* reported below */ }
+    const edited = await agree();
+    assert(edited.off === 0 && edited.usedTop, 'a customizer edit did not reach the map: ' + JSON.stringify(edited));
+    assert(edited.swatchTop === 'rgb(255, 0, 0)' && edited.swatchTop === edited.top, 'legend ' + edited.swatchTop);
+    assert(polys.length === 1, 'a theme change fetched polygons: ' + polys.join(' '));
+    await ctx.close();
+  });
+
+  await step('375x560: Show → Hide → Show by real taps while the polygons load sends one request and draws once', async () => {
+    const { ctx, page, polys } = await cold({ width: 375, height: 560 }, true);
+    await ctx.route(/\/api\/config\/dagi\/polygons\?/, async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      route.continue();
+    });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune', { waitUntil: 'domcontentloaded' });
+    await rowsShown(page, 99);
+    for (let i = 0; i < 3; i++) await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44 });
+    assert(await page.evaluate(() => document.querySelector('.analytics-dagi-map-toggle').textContent) === 'Hide map', 'the map is not shown after three taps');
+    await shapesShown(page, 99);
+    await page.waitForTimeout(300);
+    assert(polys.length === 1, polys.length + ' polygon requests: ' + polys.join(' '));
+    assert(await page.evaluate(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length) === 99, 'drawn twice');
+    await ctx.close();
+  });
+
+  await step(`perf: decode + draw at a plain ${CPU_THROTTLE}x CPU throttle, 375x560, <= ${PERF_BUDGET_MS} ms (kommune, postnummer)`, async () => {
+    const out = [`CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), budget ${PERF_BUDGET_MS} ms on decode + draw`];
+    const fails = [];
     for (const [layer, n] of [['kommune', 99], ['postnummer', 605]]) {
       const runs = [];
       for (let i = 0; i < 3; i++) {
@@ -216,43 +285,37 @@ function populate(resp) {
         await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=' + layer, { waitUntil: 'domcontentloaded' });
         await rowsShown(page, n);
         const cdp = await ctx.newCDPSession(page);
-        await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
         await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44, timeoutMs: 30000 });
         await page.waitForFunction(() => { const t = window.AnalyticsDagiAreas.mapTiming(); return t && t.paintMs != null; }, null, { timeout: 60000 });
         const t = await page.evaluate(() => window.AnalyticsDagiAreas.mapTiming());
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+        t.work = t.decodeMs + t.drawMs;
         runs.push(t);
         await ctx.close();
       }
-      runs.sort((a, b) => a.paintMs - b.paintMs);
+      runs.sort((a, b) => a.work - b.work);
       const best = runs[0];
-      out.push(`${layer}: best ${best.paintMs.toFixed(1)} ms (decode ${best.decodeMs.toFixed(1)}, draw ${best.drawMs.toFixed(1)}, ${best.shapes} shapes); runs ${runs.map((r) => r.paintMs.toFixed(1)).join(', ')}`);
+      out.push(`${layer}: best decode + draw ${best.work.toFixed(1)} ms (decode ${best.decodeMs.toFixed(1)}, draw ${best.drawMs.toFixed(1)}; first frame at ${best.paintMs.toFixed(1)}; ${best.shapes} shapes); runs ${runs.map((r) => r.work.toFixed(1)).join(', ')}`);
       assert(best.shapes > 0, layer + ': nothing drawn');
+      if (best.work > PERF_BUDGET_MS) fails.push(`${layer}: ${best.work.toFixed(1)} ms > ${PERF_BUDGET_MS} ms`);
     }
     out.forEach((l) => console.log('    ' + l));
-    for (const l of out.slice(1)) {
-      const ms = Number(/best ([\d.]+) ms/.exec(l)[1]);
-      assert(ms <= budget, `${l.split(':')[0]}: ${ms} ms > ${budget.toFixed(0)} ms (throttle ${rate.toFixed(2)}x)`);
-    }
+    assert(!fails.length, fails.join('; '));
   });
 
-  await step('bytes on the wire per layer (logged): as served, and with gzip level 6 (compression.gzip)', async () => {
-    const { ctx, page } = await cold({ width: 1440, height: 900 }, false);
-    await page.goto(BASE + '/#/analytics', { waitUntil: 'domcontentloaded' });
-    for (const layer of ['region', 'landsdel', 'kommune', 'postnummer']) {
-      const url = BASE + '/api/config/dagi/polygons?layer=' + layer;
-      const r = await page.evaluate(async (u) => {
-        const resp = await fetch(u, { cache: 'no-store' });
-        const body = await resp.text();
-        await new Promise((res) => setTimeout(res, 50));
-        const e = performance.getEntriesByName(u).pop() || {};
-        return { body, enc: resp.headers.get('content-encoding') || 'none', encoded: e.encodedBodySize, decoded: e.decodedBodySize, transfer: e.transferSize };
-      }, url);
-      const gz = zlib.gzipSync(Buffer.from(r.body), { level: 6 }).length;
-      assert(r.decoded === Buffer.byteLength(r.body), layer + ': decoded size ' + r.decoded);
-      console.log(`    ${layer}: served ${r.encoded} B on the wire (Content-Encoding: ${r.enc}), ${r.decoded} B decoded; gzip -6 of the same body: ${gz} B`);
+  await step('bytes on the wire per layer (logged): measured from the server, as a browser that takes gzip gets them', async () => {
+    for (const [label, base] of [['server under test', BASE], ['compression.gzip server', GZIP_BASE]]) {
+      if (!base) { console.log(`    ${label}: not measured (DAGI_GZIP_BASE_URL unset)`); continue; }
+      for (const layer of ['region', 'landsdel', 'kommune', 'postnummer']) {
+        const r = await rawGet(base + '/api/config/dagi/polygons?layer=' + layer);
+        assert(r.status === 200, layer + ': HTTP ' + r.status);
+        const enc = r.headers['content-encoding'] || 'none';
+        const body = enc === 'gzip' ? zlib.gunzipSync(r.raw) : r.raw;
+        JSON.parse(body.toString('utf8')); // the bytes counted are the whole answer
+        console.log(`    ${label} ${layer}: ${r.raw.length} B on the wire (Content-Encoding: ${enc}), ${body.length} B decoded; ${r.headers['cache-control'] || 'no Cache-Control'}; ETag ${r.headers.etag ? 'yes' : 'no'}`);
+      }
     }
-    await ctx.close();
   });
 
   await step('no page errors', async () => {

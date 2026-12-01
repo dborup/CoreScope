@@ -118,6 +118,17 @@ test('colour on the unrounded value: 0.95 and 0.96 per 100 km² land in differen
   assert.notStrictEqual(s.slotOf.get('r1'), s.slotOf.get('r2'), '0.95 and 0.96 share a colour');
 });
 
+test('a tiny area with a huge density (#1069 N4) takes the top class without pushing the others into the bottom one', () => {
+  // Nine ordinary densities and one postnummer of 0.88 km² with a repeater (113.6 per 100 km²).
+  const rows = [0.2, 0.5, 0.8, 1.1, 1.4, 1.7, 2.0, 2.3, 2.6, 113.6].map((v, i) => ({ code: 'p' + i, v }));
+  const s = T.scale(rows, valueOf);
+  assert.strictEqual(s.slotOf.get('p9'), 5, 'the outlier is not in the top class');
+  const slots = new Set(rows.slice(0, 9).map((r) => s.slotOf.get(r.code)));
+  eq([...slots].sort(), [1, 2, 3, 4, 5], 'the ordinary areas do not spread over the ramp');
+  // A linear scale on the same values would put all nine in its first fifth.
+  assert.ok(rows.slice(0, 9).every((r) => r.v < 113.6 / 5));
+});
+
 test('colorVar maps slots 1..5 to the ramp and anything else to no data', () => {
   eq([1, 2, 3, 4, 5].map(T.colorVar), ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5']);
   [0, 6, -1, undefined, null].forEach((x) => assert.strictEqual(T.colorVar(x), '--dagi-choro-none'));
@@ -234,7 +245,7 @@ test('restyle() (a metric change) recolours the same polygons with setStyle and 
   assert.strictEqual(w.made.length, before.length, 'new polygons made');
   assert.strictEqual(w.made.find((p) => p.key === '0101').style.fillColor, 'c1');
   assert.strictEqual(w.made.find((p) => p.key === '0751').style.fillColor, 'c5');
-  assert.ok(w.made.every((p, i) => p.styleCalls === calls[i] + 1), 'every polygon restyled once');
+  assert.ok(w.made.every((p, i) => (p.styleCalls || 0) === (calls[i] || 0) + 1), 'every polygon restyled once');
 });
 
 test('the DAGI credit is the layer\'s Leaflet attribution, escaped', async () => {
@@ -249,11 +260,33 @@ test('the tooltip is a DOM node with textContent (a name cannot inject markup)',
   const w = instance();
   const rows = [{ code: '0751', name: '<img src=x onerror=alert(1)>', v: 3 }];
   await w.ch.show('kommune', rows, valueOf, (v) => v.toFixed(2));
-  const tip = w.made.find((p) => p.key === '0751').tooltip;
+  const p = w.made.find((x) => x.key === '0751');
+  assert.strictEqual(typeof p.tooltip, 'function', 'the tooltip DOM is built at draw time, not when it opens');
+  const tip = p.tooltip(p); // Leaflet calls a content function when the tooltip opens
   assert.ok(tip && typeof tip.tagName === 'string', 'tooltip is not an element');
   assert.ok(tip.textContent.includes('<img src=x onerror=alert(1)>'));
   assert.ok(tip.textContent.includes('3.00'), 'the value in the metric\'s format: ' + tip.textContent);
   assert.ok(!tip.all().some((e) => e.tagName === 'IMG'), 'markup became an element');
+  w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 7 }], valueOf, (v) => v.toFixed(2));
+  const again = p.tooltip(p).textContent;
+  assert.ok(again.includes('Aarhus') && again.includes('7.00'), 'the tooltip does not follow a restyle: ' + again);
+});
+
+test('show() and restyle() read each colour variable once, not once per shape; a draw makes the shapes in their colours', async () => {
+  const w = instance();
+  const reads = [];
+  const orig = w.vars;
+  const ch = C.create({ L: w.L, map: w.map, doc, fetchJson: () => Promise.resolve(polygons('kommune')), decode: decodeRings,
+    readVar: (n) => { reads.push(n); return orig[n] || ''; }, escape: String });
+  await ch.show('kommune', KROWS, valueOf, String);
+  const per = (n) => reads.filter((x) => x === n).length;
+  assert.strictEqual(per('--text-muted'), 1, 'outline reads in one show(): ' + per('--text-muted'));
+  assert.strictEqual(per('--dagi-choro-5'), 1, '--dagi-choro-5 reads in one show(): ' + per('--dagi-choro-5'));
+  const made = w.made.filter((p) => p.key);
+  assert.ok(made.every((p) => !p.styleCalls), 'a setStyle pass right after the draw: the shapes are made in their colours');
+  ch.restyle(KROWS, valueOf, String);
+  assert.strictEqual(per('--text-muted'), 2, 'outline reads after a restyle: ' + per('--text-muted'));
+  assert.strictEqual(per('--dagi-choro-5'), 2, '--dagi-choro-5 reads after a restyle: ' + per('--dagi-choro-5'));
 });
 
 test('each shape carries a class with its key (for the browser check), stripped to word characters', async () => {
@@ -282,6 +315,70 @@ test('a new layer replaces the old one; a failed fetch draws nothing and asks ag
   assert.strictEqual(f.map.layers.length, 0);
   await assert.rejects(f.ch.show('kommune', KROWS, valueOf, String));
   assert.deepStrictEqual(f.fetched, ['layer=kommune', 'layer=kommune']);
+});
+
+// A fetch the test answers by hand: the polygon request stays in flight.
+function pending() {
+  const { L, map, made } = fakeLeaflet();
+  const fetched = [], waits = [];
+  const ch = C.create({
+    L, map, doc, decode: decodeRings, readVar: () => 'x', escape: String,
+    fetchJson: (q) => { fetched.push(q); return new Promise((res, rej) => waits.push({ res, rej, q })); },
+  });
+  return { ch, map, made, fetched, waits };
+}
+
+test('a second show() of the same layer during the load waits on the same request (F2): one fetch, one drawing', async () => {
+  const w = pending();
+  const a = w.ch.show('kommune', KROWS, valueOf, String);
+  const b = w.ch.show('kommune', KROWS, valueOf, String); // Show → Hide → Show, or a re-render, mid-load
+  assert.deepStrictEqual(w.fetched, ['layer=kommune'], 'a second request for the same layer');
+  w.waits[0].res(polygons('kommune'));
+  await Promise.all([a, b]);
+  assert.deepStrictEqual(w.fetched, ['layer=kommune']);
+  assert.strictEqual(w.map.layers.filter((l) => l.list).length, 1, 'drawn twice');
+  assert.strictEqual(w.made.length, 4);
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  assert.deepStrictEqual(w.fetched, ['layer=kommune'], 'fetched again after the answer');
+});
+
+test('a failed in-flight request is dropped from the cache: both waiting shows fail, and the next show asks again', async () => {
+  const w = pending();
+  const a = w.ch.show('kommune', KROWS, valueOf, String);
+  const b = w.ch.show('kommune', KROWS, valueOf, String);
+  w.waits[0].rej(new Error('HTTP 500'));
+  await assert.rejects(a);
+  await assert.rejects(b);
+  assert.deepStrictEqual(w.fetched, ['layer=kommune']);
+  const c = w.ch.show('kommune', KROWS, valueOf, String);
+  c.catch(() => {}); // awaited below; a red run must fail on the assert, not on an unhandled rejection
+  assert.deepStrictEqual(w.fetched, ['layer=kommune', 'layer=kommune'], 'a failed answer was kept');
+  w.waits[1].res(polygons('kommune'));
+  await c;
+  assert.strictEqual(w.made.length, 4);
+});
+
+test('restyle() also re-reads the outline colour (--text-muted), not only the fills (F6)', async () => {
+  const w = instance({ vars: { '--text-muted': 'm-light' } });
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  assert.ok(w.made.every((p) => p.style.color === 'm-light'), 'outline at draw time');
+  w.vars['--text-muted'] = 'm-dark';
+  w.vars['--dagi-choro-5'] = 'c5-dark';
+  w.ch.restyle(KROWS, valueOf, String);
+  assert.ok(w.made.every((p) => p.style.color === 'm-dark'), 'the outline kept the old theme: ' + w.made.map((p) => p.style.color));
+  assert.strictEqual(w.made.find((p) => p.key === '0101').style.fillColor, 'c5-dark');
+});
+
+test('themeSignature() covers every colour variable the map reads, and moves when one changes', async () => {
+  eq(C.THEME_VARS, ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5', '--dagi-choro-none', '--border', '--text-muted']);
+  const w = instance();
+  const s0 = w.ch.themeSignature();
+  assert.strictEqual(w.ch.themeSignature(), s0, 'not stable');
+  for (const n of C.THEME_VARS) {
+    const before = w.ch.themeSignature();
+    w.vars[n] = 'changed-' + n;
+    assert.notStrictEqual(w.ch.themeSignature(), before, n + ' does not move the signature');
+  }
 });
 
 test('only the latest show() draws: an older answer for another layer is dropped', async () => {

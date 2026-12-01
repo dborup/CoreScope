@@ -16,11 +16,14 @@
  *   onPick(key)       a click on an area: its row key.
  *
  * The instance:
- *   show(layer, rows, valueOf, fmt)  fetches the layer's polygons once,
+ *   show(layer, rows, valueOf, fmt)  fetches the layer's polygons once
+ *       (a second call during the load waits on the same request),
  *       draws one shape per row key (a street-postcode group's features are
  *       one shape) and colours it. Only the latest call draws.
- *   restyle(rows, valueOf, fmt)      a metric change: setStyle on the same
- *       shapes, no request.
+ *   restyle(rows, valueOf, fmt)      a metric or theme change: setStyle
+ *       (fill and outline) on the same shapes, no request.
+ *   themeSignature()  the current values of every colour variable it reads,
+ *       for ThemeWatch.watch (the tab restyles when it changes).
  *   legend(fmt)   the current scale's legend items.
  *   timing()      {layer, decodeMs, drawMs, paintMs, shapes} of the last
  *                 draw; paintMs (to the first frame after it) is set two
@@ -116,6 +119,13 @@
     return out;
   }
 
+  /** Every CSS variable the map's colours come from. */
+  var THEME_VARS = (function () {
+    var v = [];
+    for (var i = 1; i <= STEPS; i++) v.push(colorVar(i));
+    return v.concat([NO_DATA, '--border', '--text-muted']);
+  })();
+
   /* ---------- the layer ---------- */
 
   function now() {
@@ -124,9 +134,16 @@
 
   function create(opts) {
     var L = opts.L, map = opts.map, doc = opts.doc || document;
-    var cache = new Map(); // layer → polygon answer (one entry per layer seen)
+    // layer → the Promise of its polygon answer, set when the request starts,
+    // so a second show() during the load waits on the same request (one
+    // entry per layer seen, at most the 4 layers; a failure drops it).
+    var cache = new Map();
     var group = null, shapes = new Map(), current = '', generation = 0;
     var lastScale = null, lastTiming = null;
+
+    /** Their current values, joined: ThemeWatch compares it to tell a
+     *  change that moves the map's colours from one that does not. */
+    function themeSignature() { return THEME_VARS.map(function (n) { return opts.readVar(n) || ''; }).join('|'); }
 
     function color(slot) {
       var v = opts.readVar(colorVar(slot));
@@ -135,12 +152,14 @@
     }
 
     function load(layer) {
-      if (cache.has(layer)) return Promise.resolve(cache.get(layer));
-      return Promise.resolve(opts.fetchJson('layer=' + encodeURIComponent(layer))).then(function (resp) {
-        cache.set(layer, resp);
-        return resp;
-      });
+      if (cache.has(layer)) return cache.get(layer);
+      var p = Promise.resolve(opts.fetchJson('layer=' + encodeURIComponent(layer)));
+      cache.set(layer, p);
+      p.catch(function () { if (cache.get(layer) === p) cache.delete(layer); }); // asked again next time
+      return p;
     }
+
+    function outline() { return opts.readVar('--text-muted') || undefined; }
 
     function remove() {
       if (group) map.removeLayer(group);
@@ -148,12 +167,30 @@
       shapes = new Map();
     }
 
-    function tipText(tip, name, value) {
-      tip.firstChild.textContent = name;
-      tip.children[1].textContent = value;
+    /** A shape's tooltip, built when it opens (Leaflet calls a content
+     *  function then), so a draw makes no tooltip DOM: name and value as
+     *  textContent, so an area name cannot inject markup. */
+    function tooltipOf(sh) {
+      var tip = doc.createElement('div');
+      tip.className = 'dagi-choro-tip';
+      tip.appendChild(doc.createElement('strong')).textContent = sh.name;
+      tip.appendChild(doc.createElement('div')).textContent = sh.label;
+      return tip;
     }
 
-    function draw(layer, resp) {
+    /** Every colour the map uses, read once: the ramp slots 0 (no data)
+     *  to STEPS and the outline. A read per shape cost 12 ms of a
+     *  4x-throttled postnummer draw. */
+    function colours() {
+      var pal = [];
+      for (var i = 0; i <= STEPS; i++) pal.push(color(i));
+      return { pal: pal, line: outline() };
+    }
+
+    /** Draws resp's shapes already in their colours: col and sc are read
+     *  before the paths exist, so reading them forces no style recalc of
+     *  605 new paths, and no setStyle pass follows the draw. */
+    function draw(layer, resp, col, sc) {
       var t0 = now();
       var byKey = new Map(); // row key → {name, features}
       (resp.features || []).forEach(function (f) {
@@ -171,16 +208,12 @@
       var list = [];
       var s = Infinity, w = Infinity, n = -Infinity, ea = -Infinity;
       decoded.forEach(function (x) {
-        var tip = doc.createElement('div');
-        tip.className = 'dagi-choro-tip';
-        tip.appendChild(doc.createElement('strong'));
-        tip.appendChild(doc.createElement('div'));
-        tipText(tip, x.name, '');
-        var p = L.polygon(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: opts.readVar('--text-muted') || undefined });
+        var sh = { poly: null, name: x.name, label: '' };
+        var p = sh.poly = L.polygon(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: col.line, fillColor: col.pal[sc.slotOf.get(x.key) || 0] });
         p.key = x.key;
-        p.bindTooltip(tip, { sticky: true });
+        p.bindTooltip(function () { return tooltipOf(sh); }, { sticky: true });
         p.on('click', function () { if (opts.onPick) opts.onPick(x.key); });
-        shapes.set(x.key, { poly: p, tip: tip, name: x.name });
+        shapes.set(x.key, sh);
         list.push(p);
         var b = x.d.bounds;
         if (b[0][0] < s) s = b[0][0]; if (b[0][1] < w) w = b[0][1];
@@ -199,21 +232,27 @@
       }
     }
 
-    function restyle(rows, valueOf, fmt) {
-      var sc = scale(rows, valueOf);
+    /** The shapes' tooltip labels for rows, and with col their colours. */
+    function apply(rows, valueOf, fmt, sc, col) {
       var byKey = new Map();
       (rows || []).forEach(function (r) { byKey.set(rowKey(r), r); });
       shapes.forEach(function (sh, k) {
-        var slot = sc.slotOf.get(k) || 0;
-        sh.poly.setStyle({ fillColor: color(slot) });
+        if (col) sh.poly.setStyle({ fillColor: col.pal[sc.slotOf.get(k) || 0], color: col.line });
         var r = byKey.get(k);
         var v = r ? num(valueOf(r)) : null;
         var label = v == null ? 'No data' : fmt(v);
         if (r && r.outsideKommune) label += ' (outside the colour scale)';
-        tipText(sh.tip, (r && r.name) || sh.name, label);
+        sh.name = (r && r.name) || sh.name;
+        sh.label = label;
       });
       lastScale = sc;
       return sc;
+    }
+
+    /** A metric or theme change: every colour is read again (the fills and
+     *  the outline), so the map and the legend use the same ramp. */
+    function restyle(rows, valueOf, fmt) {
+      return apply(rows, valueOf, fmt, scale(rows, valueOf), colours());
     }
 
     function show(layer, rows, valueOf, fmt) {
@@ -223,8 +262,9 @@
       current = layer;
       return load(layer).then(function (resp) {
         if (gen !== generation) return;
-        draw(layer, resp);
-        restyle(rows, valueOf, fmt);
+        var sc = scale(rows, valueOf);
+        draw(layer, resp, colours(), sc);
+        apply(rows, valueOf, fmt, sc, null);
       }, function (err) {
         if (gen === generation) current = ''; // not cached: the next show() asks again
         throw err;
@@ -237,12 +277,14 @@
       legend: function (fmt) { return lastScale ? legend(lastScale, fmt) : []; },
       layer: function () { return current; },
       timing: function () { return lastTiming; },
+      themeSignature: themeSignature,
       destroy: function () { generation++; current = ''; remove(); },
     };
   }
 
   window.DagiChoropleth = {
     create: create,
+    THEME_VARS: THEME_VARS,
     _test: { quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend },
   };
 })();

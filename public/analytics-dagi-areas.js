@@ -641,7 +641,6 @@
       if (cmp.rows.some(function (r) { return r && r.outsideKommune; })) {
         note += ' Christiansø (outside the kommune division) is left out of the scale.';
       }
-      if (cmp.layer === 'postnummer') note += ' Coastal postnumre include sea, so their density reads low.';
       legendBox.appendChild(make(doc, 'p', 'analytics-dagi-legend-note text-muted', note));
     }
 
@@ -658,6 +657,11 @@
           },
           onPick: function (key) { cmp.pick(key); },
         });
+        // The shapes hold resolved colours, so a theme change (customizer,
+        // preset or the dark-mode toggle) restyles them: the map and the
+        // legend keep one ramp. Unsubscribed in destroyMap().
+        var watch = ctx.watchTheme || (window.ThemeWatch && window.ThemeWatch.watch);
+        if (watch) cmp.unwatchTheme = watch(cmp.mapObj.choro.themeSignature, function () { cmp.recolour(); });
       }
       var my = ++cmp.mapToken;
       var key = mapMetric(cmp.sort);
@@ -698,6 +702,7 @@
 
     cmp.destroyMap = function () {
       cmp.mapToken++;
+      if (cmp.unwatchTheme) { cmp.unwatchTheme(); cmp.unwatchTheme = null; }
       if (!cmp.mapObj) return;
       try { cmp.mapObj.choro.destroy(); } catch (e) { /* gone */ }
       try { cmp.mapObj.map.remove(); } catch (e) { /* gone */ }
@@ -871,7 +876,7 @@
     function comparison(entry) {
       if (!view.cmp) {
         view.cmp = makeComparison({
-          doc: doc, dagi: dagi, fetch: fetchFn, urlState: deps.urlState || window.URLState, makeMap: deps.makeMap,
+          doc: doc, dagi: dagi, fetch: fetchFn, urlState: deps.urlState || window.URLState, makeMap: deps.makeMap, watchTheme: deps.watchTheme,
           getHash: deps.getHash || locationHash,
           setHash: deps.setHash || function (h) {
             try { window.history.replaceState(window.history.state, '', h); } catch (e) { /* Safari throttles replaceState */ }
@@ -890,9 +895,7 @@
       var getHash = deps.getHash || locationHash;
       var pv = parseView(getHash(), entry);
       if (pv.map) view.cmp.setMap(true, false);
-      var shown = view.cmp.show(pv.layer, pv.sort, false);
-      view.cmp.recolour(); // a re-render (a theme change) re-reads the ramp
-      return shown;
+      return view.cmp.show(pv.layer, pv.sort, false);
     }
     if (!dagi) { show(make(doc, 'p', 'text-muted', OFF)); return Promise.resolve(); }
     show(make(doc, 'span', '', 'Loading…'));
