@@ -160,11 +160,12 @@ func buildProbes(s settings) []probe {
 			check:  checkTIFF,
 		})
 	}
+	// The orthophoto, on Datafordeleren with the key in the query (#1065 M4).
 	ps = append(ps, probe{
-		name:  "dhm-ortho-wmts",
-		token: tokenDHM,
+		name:   "dhm-ortho-wmts",
+		apiKey: keyDatafordeler,
 		url: func() (string, error) {
-			return dhm.RequestURL(dhm.DefaultBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()), nil
+			return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.OrthoWMTSService), dhm.OrthoWMTSService, k.OrthoQuery()), nil
 		},
 		status: http.StatusOK,
 		check:  checkImage("jpeg", dhm.TileSize),

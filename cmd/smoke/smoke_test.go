@@ -142,7 +142,12 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.ExaggeratedWMSService,
 		r.Host == "wms.datafordeler.dk" && r.URL.Path == "/"+dhm.WMSService:
 		answer("image/png", tile(nil, "png"))
-	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
+	case r.Host == "wmts.datafordeler.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
+		// #1065 M4: like the real WMTS, 401 without a key.
+		if r.URL.Query().Get(dhm.APIKeyParam) == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		answer("image/jpeg", tile(nil, "jpeg"))
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.WCSService:
 		answer("image/tiff", append([]byte("II*\x00"), make([]byte, 64)...))
@@ -195,7 +200,7 @@ func resultLine(t *testing.T, out, name string) string {
 // map.datafordeler.apiKey instead (apiKeyProbes, smoke_1065_test.go).
 var tokenProbes = []string{
 	"dhm-wms-terrain-exaggerated",
-	"dhm-wcs-dtm", "dhm-wcs-dsm", "dhm-wcs-elevation", "dhm-ortho-wmts", "skraafoto-stac-search",
+	"dhm-wcs-dtm", "dhm-wcs-dsm", "dhm-wcs-elevation", "skraafoto-stac-search",
 }
 
 // The buildings probe needs map.datafordeler.apiKey since #1065 M5
@@ -582,7 +587,7 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 	}
 	want := map[string]string{
 		"dhm-wms-terrain-exaggerated": dhm.RequestURL(dhm.DefaultBaseURL, exag.Service, k.OverlayQuery(exag)),
-		"dhm-ortho-wmts":              dhm.RequestURL(dhm.DefaultBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()),
+		"dhm-ortho-wmts":              dhm.RequestURL(dhm.DefaultWMTSBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()),
 		"dhm-wcs-elevation":           dhm.RequestURL(dhm.DefaultBaseURL, dhm.WCSService, elev.CoverageQuery()),
 		"heritage-wfs":                hcli.CellURL(hc),
 		"mastedb-wfs":                 mastedb.NewClient(mastedb.DefaultClientOptions()).CellURL(mc),
@@ -596,7 +601,7 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 			t.Errorf("%s\n got %s\nwant %s", name, urls[name], w)
 		}
 	}
-	for _, name := range append(append([]string(nil), tokenProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
+	for _, name := range append(append(append([]string(nil), tokenProbes...), orthoKeyProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
 		if _, ok := urls[name]; !ok {
 			t.Errorf("no probe %s", name)
 		}

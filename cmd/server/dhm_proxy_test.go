@@ -140,7 +140,8 @@ func (l *dhmLogSink) String() string {
 func testDHMOptions(baseURL string, logs *dhmLogSink) dhmProxyOptions {
 	o := defaultDHMProxyOptions()
 	o.client.BaseURL = baseURL
-	o.client.WMSBaseURL = baseURL // #1065: one fake for both platforms
+	o.client.WMSBaseURL = baseURL  // #1065: one fake for both platforms
+	o.client.WMTSBaseURL = baseURL // #1065 M4: the orthophoto's host too
 	o.client.Timeout = 2 * time.Second
 	o.client.Logf = logs.logf
 	o.client.LogEvery = 0 // tests want every failure logged

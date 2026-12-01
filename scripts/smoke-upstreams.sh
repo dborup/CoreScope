@@ -13,7 +13,8 @@
 # The keys are read from the config: map.dhm.token (Dataforsyningen), sent
 # only in the token header of the requests that need it, and
 # map.datafordeler.apiKey (Datafordeleren, #1065), sent only as the apikey
-# query parameter of the DHM WMS probes. Neither is ever printed. A probe
+# query parameter of the Datafordeleren probes (the DHM WMS, the orthophoto
+# WMTS and the buildings WFS). Neither is ever printed. A probe
 # whose key is missing is SKIP. All arguments go to cmd/smoke (-h lists them).
 set -eu
 
