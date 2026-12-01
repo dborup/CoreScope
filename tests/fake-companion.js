@@ -1,8 +1,16 @@
 /**
  * A fake MeshCore companion radio with one repeater or room server behind
- * it, speaking the companion protocol frame for frame (#1018 M2b). It is
- * the transport of public/remote-cli.js in the tests: connect(), send(frame),
- * onFrame(cb), close(): the interface of public/companion-link.js (M1b).
+ * it, speaking the companion protocol frame for frame (#1018 M2b). Two ways
+ * in:
+ *   - fake.transport: a link with exactly the members of a link made by
+ *     public/companion-link.js (M1b) CompanionLink.serial() / .bluetooth():
+ *     {kind, connect, send, onFrame, close, connected}. The unit tests drive
+ *     public/remote-cli.js on it directly; test-1018-m2b-oneclick.js asserts
+ *     the key set against the real module;
+ *   - browserApis(fake, opts): navigator.serial and navigator.bluetooth as
+ *     the browser has them (a SerialPort with byte streams, a GATT device
+ *     with the Nordic UART service), so the REAL companion-link.js does the
+ *     framing in the E2E and in the unit test of the seam.
  *
  * The behaviour follows the firmware (MeshCore a366955):
  *   - CMD_GET_DEVICE_TIME → RESP_CODE_CURR_TIME (companion_radio/MyMesh.cpp:1234-1239)
@@ -25,6 +33,9 @@
  *     first (simple_room_server/MyMesh.cpp:69-91, loop :1021)
  *   - the node keeps the client's last timestamp across logins: a later login
  *     not after it is dropped as a replay (simple_repeater/MyMesh.cpp:114-117)
+ *   - the companion's getCurrentTimeUnique() moves only when it sends (login,
+ *     CLI_DATA: src/helpers/BaseChatMesh.cpp:273,608,642,669,694,815); a
+ *     message it receives keeps the sender's timestamp (inject)
  *
  * clock: { now(), setTimeout(fn, ms) } — a virtual clock in the unit tests,
  * the real one in the browser. Works in Node (module.exports) and in a page
@@ -180,6 +191,7 @@
     }
 
     var transport = {
+      kind: o.kind || 'serial',
       // A new connection after a drop works again (the radio is still there).
       connect: function () {
         if (state.dead) { state.dead = false; state.dieAfter = null; }
@@ -191,6 +203,7 @@
         return function () { cbs = cbs.filter(function (c) { return c !== cb; }); };
       },
       close: function () { state.connected = false; return Promise.resolve(); },
+      connected: function () { return state.connected && !state.dead; },
       send: function (frame) {
         if (state.dead) return Promise.reject(new Error('The companion disconnected'));
         var f = new Uint8Array(frame);
@@ -207,12 +220,16 @@
       }
     };
 
-    // inject puts a message from someone else in the companion's queue.
+    // inject puts a message from someone else in the companion's queue. It
+    // carries the SENDER's timestamp: the companion's getCurrentTimeUnique()
+    // moves only when it sends (src/helpers/BaseChatMesh.cpp:273,608,642,669,
+    // 694,815), never for a message it receives.
     function inject(m) {
+      var ts = m.ts == null ? companionTime() : m.ts;
       if (m.kind === 'channel') {
-        queue.push([17, 40, 0, 0, m.channel || 0, 0xFF, 0].concat(u32(companionUnique()), Array.from(enc.encode(m.text))));
+        queue.push([17, 40, 0, 0, m.channel || 0, 0xFF, 0].concat(u32(ts), Array.from(enc.encode(m.text))));
       } else {
-        queue.push([16, 40, 0, 0].concat(Array.from(fromHex(m.from.slice(0, 12))), [2, m.txtType || 0], u32(companionUnique()), Array.from(enc.encode(m.text))));
+        queue.push([16, 40, 0, 0].concat(Array.from(fromHex(m.from.slice(0, 12))), [2, m.txtType || 0], u32(ts), Array.from(enc.encode(m.text))));
       }
       emit([0x83], 0);
     }
@@ -222,7 +239,125 @@
     return { transport: transport, state: state, inject: inject, emit: emit, hex: hex };
   }
 
-  var api = { create: create };
+  // ── The browser's own APIs around a fake ─────────────────────────────
+
+  var NUS_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+  var NUS_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+  var NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+  function domError(name, message) {
+    if (typeof DOMException === 'function') return new DOMException(message, name);
+    var e = new Error(message);
+    e.name = name;
+    return e;
+  }
+  // The browser's errors, as Chrome words them; errorText() in
+  // companion-link.js reads them.
+  var PICKER_ERRORS = {
+    'cancel-serial': function () { return domError('NotFoundError', "Failed to execute 'requestPort' on 'Serial': No port selected by the user."); },
+    'cancel-bluetooth': function () { return domError('NotFoundError', "User cancelled the requestDevice() chooser."); },
+    'busy-serial': function () { return domError('NetworkError', 'Failed to open serial port.'); }
+  };
+
+  // browserApis returns { serial, bluetooth } for navigator. opts.errors: a
+  // list of 'cancel' | 'busy', one per picker opened, consumed in order
+  // (then the picker works). opts.onPicker(kind): called per picker.
+  // Serial frames: browser '<' u16le len payload, companion '>' u16le len
+  // payload (src/helpers/ArduinoSerialInterface.cpp:24-73); each companion
+  // frame reaches the page in two chunks, as a USB read may cut it. BLE: one
+  // GATT write and one notification per frame
+  // (src/helpers/esp32/SerialBLEInterface.cpp).
+  function browserApis(fake, opts) {
+    var o = opts || {};
+    var errors = (o.errors || []).slice();
+    var tr = fake.transport;
+    function picker(kind) {
+      if (o.onPicker) o.onPicker(kind);
+      var e = errors.shift();
+      if (e === 'cancel') return Promise.reject(PICKER_ERRORS['cancel-' + kind]());
+      return Promise.resolve(e || null);
+    }
+    function serialPort(fail) {
+      var off = null;
+      var port = {
+        readable: null, writable: null,
+        open: function (o2) {
+          if (fail === 'busy') return Promise.reject(PICKER_ERRORS['busy-serial']());
+          if (!o2 || o2.baudRate !== 115200) return Promise.reject(new TypeError('baudRate'));
+          var inbuf = [];
+          port.readable = new ReadableStream({
+            start: function (c) {
+              off = tr.onFrame(function (f) {
+                var b = new Uint8Array(3 + f.length);
+                b[0] = 0x3e; b[1] = f.length & 255; b[2] = f.length >> 8;
+                b.set(f, 3);
+                var cut = Math.max(1, b.length >> 1);
+                c.enqueue(b.slice(0, cut));
+                c.enqueue(b.slice(cut));
+              });
+            }
+          });
+          port.writable = new WritableStream({
+            write: function (chunk) {
+              for (var i = 0; i < chunk.length; i++) inbuf.push(chunk[i]);
+              var sends = [];
+              while (inbuf.length >= 3) {
+                if (inbuf[0] !== 0x3c) throw new Error('not a browser frame: ' + inbuf[0]);
+                var len = inbuf[1] | (inbuf[2] << 8);
+                if (inbuf.length < 3 + len) break;
+                sends.push(tr.send(new Uint8Array(inbuf.slice(3, 3 + len))));
+                inbuf = inbuf.slice(3 + len);
+              }
+              return Promise.all(sends);
+            }
+          });
+          return tr.connect();
+        },
+        close: function () {
+          if (off) off();
+          off = null;
+          return tr.close();
+        }
+      };
+      return port;
+    }
+    function device() {
+      var listeners = [];
+      var off = null;
+      var tx = {
+        value: null,
+        addEventListener: function (t, cb) { if (t === 'characteristicvaluechanged') listeners.push(cb); },
+        removeEventListener: function (t, cb) { listeners = listeners.filter(function (x) { return x !== cb; }); },
+        startNotifications: function () {
+          off = tr.onFrame(function (f) {
+            tx.value = new DataView(f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength));
+            listeners.slice().forEach(function (cb) { cb({ target: tx }); });
+          });
+          return Promise.resolve(tx);
+        }
+      };
+      var rx = { writeValueWithResponse: function (v) { return tr.send(new Uint8Array(v)); } };
+      var svc = { getCharacteristic: function (u) { return u === NUS_RX ? Promise.resolve(rx) : u === NUS_TX ? Promise.resolve(tx) : Promise.reject(domError('NotFoundError', 'No characteristic ' + u)); } };
+      var gatt = {
+        connected: false,
+        connect: function () { return tr.connect().then(function () { gatt.connected = true; return { getPrimaryService: function (u) { return u === NUS_SERVICE ? Promise.resolve(svc) : Promise.reject(domError('NotFoundError', 'No service ' + u)); } }; }); },
+        disconnect: function () { gatt.connected = false; if (off) off(); off = null; tr.close(); }
+      };
+      return { name: 'Fake companion', gatt: gatt };
+    }
+    return {
+      serial: { requestPort: function () { return picker('serial').then(function (e) { return serialPort(e); }); } },
+      bluetooth: {
+        requestDevice: function (q) {
+          var ok = q && q.filters && q.filters.some(function (f) { return (f.services || []).indexOf(NUS_SERVICE) >= 0; });
+          if (!ok) return Promise.reject(new TypeError('the Nordic UART service filter is missing'));
+          return picker('bluetooth').then(function () { return device(); });
+        }
+      }
+    };
+  }
+
+  var api = { create: create, browserApis: browserApis };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FakeCompanion = api;
 })(typeof window !== 'undefined' ? window : this);

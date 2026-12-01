@@ -47,23 +47,26 @@
 // every pollMs, sends one more `advert` after readvertAfterMs without a
 // proof, and gives up after giveUpMs.
 //
-// Transport: the contract public/companion-link.js (M1b) must meet, as
-// window.CompanionLink, the one object transportOf() wires (without it this
-// section is not shown at all):
-//   1. connect() → Promise: opens Web Bluetooth (NUS) or Web Serial and runs
-//      the companion handshake (CMD_APP_START); it is called inside the tap.
-//      Called again after close() or after a drop, it connects again: the
-//      object is a reusable singleton, and "Restore name" depends on that.
-//   2. send(frame) → Promise: frame is one companion payload (Uint8Array)
-//      WITHOUT the serial header; framing, BLE MTU chunking and write queuing
-//      belong to the transport. It resolves once the bytes are handed to the
-//      link and keeps no reference to frame (the login frame is zeroed
-//      afterwards). It REJECTS once the link is gone: there is no disconnect
-//      callback, and the flow stops on that rejection.
-//   3. onFrame(cb) → unsubscribe function: cb(Uint8Array) gets every
-//      incoming payload, responses (< 0x80) and pushes (≥ 0x80), unframed, in
-//      order. Several subscribers at once are allowed.
-//   4. close() → Promise: ends the link; it never throws if already closed.
+// Transport: public/companion-link.js (M1b, #1070), the namespace
+// window.CompanionLink. Without it this section is not shown at all. This
+// page uses, and test-1018-m2b-oneclick.js checks against the real module:
+//   - CompanionLink.support() → {serial, bluetooth, any}: one button per
+//     transport this browser has (none: one line and the manual flow);
+//   - CompanionLink.serial() / .bluetooth() → a new link {kind, connect,
+//     send, onFrame, close, connected}, made inside the tap: connect() opens
+//     the browser's port or device picker, so it needs the user gesture. A
+//     restore is a new tap, so a new link;
+//   - link.send(frame): one companion payload, without the USB header (the
+//     link frames it); it copies frame (the login frame is zeroed afterwards)
+//     and rejects when not connected; after a drop the browser API rejects
+//     the write, and the flow stops on that;
+//   - link.onFrame(cb) → unsubscribe; every incoming frame, pushes too;
+//   - link.close(): never throws;
+//   - CompanionLink.errorText(err): the owner's words for a failed connect,
+//     '' when the owner only closed the picker (then nothing is shown).
+// connect() sends no CMD_APP_START, so the companion answers with v1
+// message frames (app_target_ver stays 0, companion_radio/MyMesh.cpp:907,
+// 1057); remote-cli.js reads v1 and v3.
 
 (function (root) {
   var STORE_KEY = 'meshcore-oneclick-restore';
@@ -82,6 +85,8 @@
   ];
   var GUIDE_URL = 'https://github.com/meshcore-dev/MeshCore/blob/main/docs/cli_commands.md';
   var ROLES = { repeater: true, room: true };
+  var KINDS = ['bluetooth', 'serial'];
+  var KIND_TEXT = { bluetooth: 'Bluetooth', serial: 'USB' };
 
   function RC() { return root.RemoteCli; }
   function noop() {}
@@ -345,29 +350,49 @@
       case 'expired': t = 'The code expired before MeshView heard the advert.'; break;
       case 'timeout': t = 'MeshView did not hear the advert within 3 minutes. Try again, or use the steps by hand.'; break;
       case 'cancelled': t = 'Cancelled.'; break;
-      case 'role-unknown': t = 'This page does not know whether the node is a repeater or a room server, so it sent nothing: on a room server the command would be posted to the room. Give it its old name back by hand in the MeshCore app’s remote admin: run `set name ' + (r.original || '<its old name>') + '`, then `advert`.'; break;
+      case 'role-unknown': t = 'This page does not know whether the node is a repeater or a room server, so it sent nothing: on a room server the command would be posted to the room. Give it its old name back by hand in the MeshCore app’s remote admin: run “set name ' + (r.original || '<its old name>') + '”, then “advert”.'; break;
       default: t = 'The connection to your companion was lost' + (r && r.message ? ' (' + r.message + ')' : '') + '.';
     }
     if (r && r.restored === true) t += ' The node has its old name back.';
-    if (r && r.restored === false) t += ' The node may still have the code in its name. Tap Done, then Restore name, or run `set name <its old name>` and then `advert` on it.';
+    if (r && r.restored === false) t += ' The node may still have the code in its name. Tap Done, then Restore name, or run “set name <its old name>” and then “advert” on it.';
     return t;
   }
 
   // ── Support ───────────────────────────────────────────────────────────
 
-  // transportOf is the M1b seam: the shared transport module.
-  function transportOf(r) {
+  // linkModule is the M1b seam: the CompanionLink namespace, or null.
+  function linkModule(r) {
     var CL = r && r.CompanionLink;
-    var ok = CL && ['connect', 'send', 'onFrame', 'close'].every(function (k) { return typeof CL[k] === 'function'; });
+    var ok = CL && ['serial', 'bluetooth', 'support', 'errorText'].every(function (k) { return typeof CL[k] === 'function'; });
     return ok ? CL : null;
   }
 
+  // support: the module, and the transports this browser has, Bluetooth
+  // first (a phone has no USB serial).
   function support(r) {
-    var nav = r && r.navigator;
-    return {
-      transport: !!transportOf(r),
-      browser: !!(r && r.isSecureContext && nav && ('bluetooth' in nav || 'serial' in nav))
-    };
+    var CL = linkModule(r);
+    if (!CL) return { module: false, kinds: [] };
+    var s = CL.support() || {};
+    return { module: true, kinds: KINDS.filter(function (k) { return !!s[k]; }) };
+  }
+
+  // openLink makes a new link of that kind; it throws when the module's
+  // link lacks a member this page uses.
+  function openLink(r, kind) {
+    var CL = linkModule(r);
+    if (!CL || KINDS.indexOf(kind) < 0) throw new Error('no ' + kind + ' link');
+    var link = CL[kind]();
+    var ok = link && ['connect', 'send', 'onFrame', 'close'].every(function (k) { return typeof link[k] === 'function'; });
+    if (!ok) throw new Error('CompanionLink.' + kind + '() is not a link');
+    return link;
+  }
+
+  // connectText: the owner's words for a failed connect; '' for a closed
+  // picker.
+  function connectText(r, err) {
+    var CL = linkModule(r);
+    var t = CL ? CL.errorText(err) : null;
+    return typeof t === 'string' ? t : 'The connection to your companion failed.';
   }
 
   // ── The section on the account page ───────────────────────────────────
@@ -400,12 +425,12 @@
   // myNodeKeys, refresh }. Nothing is shown without the transport module.
   function render(host, d) {
     var sup = support(root);
-    if (!sup.transport) return;
+    if (!sup.module) return;
     if (running) { host.appendChild(running); return; }
     var sec = el('div', 'acct-oneclick');
     sec.setAttribute('data-testid', 'account-oneclick');
     sec.appendChild(el('h3', 'acct-h3', 'Link with Bluetooth or USB'));
-    if (!sup.browser) {
+    if (!sup.kinds.length) {
       sec.appendChild(el('p', 'acct-muted', 'One-click linking needs Chrome, Edge or Brave with Bluetooth or USB. Use the steps below.'));
       host.appendChild(sec);
       return;
@@ -414,7 +439,7 @@
     var focus = focusRestore;
     focusRestore = null;
     store.all().forEach(function (rec) {
-      var box = restoreBanner(rec, store, d);
+      var box = restoreBanner(rec, store, d, sup.kinds);
       sec.appendChild(box);
       if (rec.pubkey === focus) showSoon(box);
     });
@@ -444,21 +469,71 @@
     form.appendChild(pw.input);
     form.appendChild(pw.note);
     form.appendChild(pw.warn);
-    var go = el('button', 'btn btn-primary', 'Connect and link');
-    go.type = 'submit';
-    go.setAttribute('data-testid', 'account-oneclick-start');
-    form.appendChild(go);
+    var conn = connectControls(form, sup.kinds, 'Link over ', 'account-oneclick-start-', 'btn btn-primary');
     sec.appendChild(form);
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
+    onConnect(form, conn, sup.kinds, function (link) {
       var node = cands.filter(function (n) { return n.pubkey === pick.value; })[0];
-      if (!node) return;
+      if (!node) return false;
       var password = pw.input.value;
       pw.input.value = '';
       pw.warn.hidden = true;
-      start(sec, d, store, { pubkey: node.pubkey, name: node.name || '', role: String(node.role || '').toLowerCase() }, password, 'link');
+      start(sec, d, store, { pubkey: node.pubkey, name: node.name || '', role: String(node.role || '').toLowerCase() }, password, 'link', link);
+      return true;
     });
     host.appendChild(sec);
+  }
+
+  // connectControls adds one submit button per transport and the line that
+  // says how the connect went.
+  function connectControls(form, kinds, label, testid, cls) {
+    var row = el('div', 'acct-actions');
+    kinds.forEach(function (k) {
+      var b = el('button', cls, label + KIND_TEXT[k]);
+      b.type = 'submit';
+      b.setAttribute('data-kind', k);
+      b.setAttribute('data-testid', testid + k);
+      row.appendChild(b);
+    });
+    form.appendChild(row);
+    var line = el('p', 'acct-status');
+    line.setAttribute('aria-live', 'polite');
+    line.setAttribute('data-testid', testid + 'status');
+    form.appendChild(line);
+    return { row: row, line: line };
+  }
+
+  // onConnect: a tap on a transport button makes that link and connects it
+  // inside the tap (the browser's picker needs the gesture), then hands it
+  // to go(link). A closed picker shows nothing and leaves the form as it
+  // was; another failure shows CompanionLink.errorText. go returns false
+  // when it did not take the link.
+  function onConnect(form, conn, kinds, go) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var b = e.submitter;
+      var kind = b && b.getAttribute('data-kind') || kinds[0];
+      var buttons = conn.row.querySelectorAll('button');
+      var busy = function (on) { for (var i = 0; i < buttons.length; i++) buttons[i].disabled = on; };
+      var link = null, connecting;
+      try { link = openLink(root, kind); connecting = Promise.resolve(link.connect()); } catch (err) { connecting = Promise.reject(err); }
+      busy(true);
+      setStatus(conn.line, 'Connecting to your companion…', 'info');
+      connecting.then(function () {
+        busy(false);
+        setStatus(conn.line, '', 'info');
+        if (!go(link)) closeLink(link);
+      }, function (err) {
+        busy(false);
+        closeLink(link);
+        var t = connectText(root, err);
+        setStatus(conn.line, t, t ? 'error' : 'info');
+      });
+    });
+  }
+
+  function closeLink(link) {
+    if (!link) return Promise.resolve();
+    return Promise.resolve().then(function () { return link.close(); }).catch(noop);
   }
 
   // showSoon scrolls an offer into view once the redraw has put it on the
@@ -490,7 +565,7 @@
     return { label: label, input: input, note: note, warn: warn };
   }
 
-  function restoreBanner(rec, store, d) {
+  function restoreBanner(rec, store, d, kinds) {
     var box = el('div', 'acct-oneclick-restore');
     box.setAttribute('data-testid', 'account-oneclick-restore');
     box.setAttribute('data-pubkey', rec.pubkey);
@@ -510,26 +585,20 @@
     form.appendChild(pw.label);
     form.appendChild(pw.input);
     form.appendChild(pw.warn);
-    var go = el('button', 'btn btn-secondary', 'Restore name');
-    go.type = 'submit';
-    go.setAttribute('data-testid', 'account-oneclick-restore-start');
-    form.appendChild(go);
+    var conn = connectControls(form, kinds, 'Restore name over ', 'account-oneclick-restore-start-', 'btn btn-secondary');
     box.appendChild(form);
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
+    onConnect(form, conn, kinds, function (link) {
+      if (!box.parentNode) return false;
       var password = pw.input.value;
       pw.input.value = '';
-      start(box.parentNode, d, store, node, password, 'restore');
+      start(box.parentNode, d, store, node, password, 'restore', link);
+      return true;
     });
     return box;
   }
 
-  // start runs the flow with the progress list. The transport is connected
-  // first, inside the tap (Web Bluetooth and Web Serial need the gesture).
-  function start(sec, d, store, node, password, mode) {
-    var transport = transportOf(root);
-    var connecting;
-    try { connecting = Promise.resolve(transport.connect()); } catch (e) { connecting = Promise.reject(e); }
+  // start runs the flow with the progress list on a connected link.
+  function start(sec, d, store, node, password, mode, link) {
     sec.textContent = '';
     running = sec;
     sec.appendChild(el('h3', 'acct-h3', mode === 'restore' ? 'Restoring the name of ' + (node.name || 'the node') : 'Linking ' + (node.name || 'the node')));
@@ -622,10 +691,9 @@
       actions.appendChild(close);
     }
 
-    setStatus(line, 'Connecting to your companion…', 'info');
-    connecting.then(function () {
-      setStatus(line, 'Working: keep this page open.', 'info');
-      var session = root.RemoteCli.createSession({ transport: transport, pubkey: node.pubkey, role: node.role, onMessage: onMessage });
+    setStatus(line, 'Working: keep this page open.', 'info');
+    Promise.resolve().then(function () {
+      var session = root.RemoteCli.createSession({ transport: link, pubkey: node.pubkey, role: node.role, onMessage: onMessage });
       var deps = {
         session: session,
         api: {
@@ -638,14 +706,15 @@
       password = null;
       return (mode === 'restore' ? runRestore(deps) : runLink(deps)).then(function (result) {
         session.dispose();
-        return Promise.resolve().then(function () { return transport.close(); }).catch(noop).then(function () {
+        return closeLink(link).then(function () {
           var ok = result.outcome === 'linked' || result.outcome === 'restored';
           done(result, ok && result.restored !== false ? 'success' : result.restored === false ? 'warn' : 'error');
         });
       });
-    }, function (err) {
+    }).catch(function (err) {
       password = null;
-      done({ outcome: 'error', restored: null, message: (err && err.message) || 'could not connect' }, 'error');
+      closeLink(link);
+      done({ outcome: 'error', restored: null, message: (err && err.message) || '' }, 'error');
     });
   }
 
@@ -659,7 +728,9 @@
     outcomeText: outcomeText,
     nodeStatus: nodeStatus,
     support: support,
-    transportOf: transportOf,
+    linkModule: linkModule,
+    openLink: openLink,
+    connectText: connectText,
     render: render
   };
 })(typeof window !== 'undefined' ? window : this);

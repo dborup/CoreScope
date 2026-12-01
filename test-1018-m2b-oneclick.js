@@ -33,15 +33,21 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 const FakeCompanion = require('./tests/fake-companion');
+const CompanionLinkSource = require('./tests/companion-link-source');
 
 let passed = 0, failed = 0;
 const queue = [];
 function test(name, fn) { queue.push({ name, fn }); }
 
+// load: remote-cli.js and account-oneclick.js, with #1070's REAL
+// companion-link.js (tests/companion-link-source.js) in the same context, as
+// index.html loads them; navigator and isSecureContext are set per test.
 function load() {
-  const ctx = { console, Date, JSON, Math, Promise, Uint8Array, TextEncoder, TextDecoder, Error, Object, Array, String, Number, RegExp, isFinite };
+  const ctx = { console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
+    setTimeout, clearTimeout, navigator: {}, isSecureContext: true };
   ctx.window = ctx;
   vm.createContext(ctx);
+  vm.runInContext(CompanionLinkSource.source(), ctx, { filename: path.basename(CompanionLinkSource.file()) });
   for (const f of ['remote-cli.js', 'account-oneclick.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
   }
@@ -50,6 +56,7 @@ function load() {
 const ctx = load();
 const R = ctx.RemoteCli;
 const O = ctx.AccountOneClick;
+const CL = ctx.CompanionLink;
 
 const NODE = '1a2b3c4d5e6f' + '77'.repeat(26);
 const CODE = '7KX9QM';
@@ -98,7 +105,8 @@ function setup(o) {
   const clock = makeClock(T0);
   const fake = FakeCompanion.create(Object.assign({ clock, nodeKey: NODE, name: 'Hilltop' }, opts.fake || {}));
   const messages = [];
-  const session = R.createSession({ transport: fake.transport, pubkey: NODE, role: opts.role || 'repeater', clock, onMessage: (m) => messages.push(m) });
+  const link = opts.link ? opts.link(fake, clock) : fake.transport;
+  const session = R.createSession({ transport: link, pubkey: NODE, role: opts.role || 'repeater', clock, onMessage: (m) => messages.push(m) });
   const api = {
     issued: [], polls: 0,
     issue(...args) {
@@ -128,7 +136,7 @@ function setup(o) {
     onWarn: (kind) => warns.push(kind),
     isCancelled: opts.isCancelled || (() => false),
   };
-  return { clock, fake, session, api, store, storage, mem, steps, warns, deps, messages };
+  return { clock, fake, link, session, api, store, storage, mem, steps, warns, deps, messages };
 }
 
 console.log('\n=== #1018 M2b one-click link (remote-cli.js, account-oneclick.js) ===\n');
@@ -256,6 +264,22 @@ test('login: a login answer from ANOTHER node is not this node\'s (a wrong passw
   const r = await s.clock.run(s.session.login('wrong'));
   assert.strictEqual(r.ok, false, JSON.stringify(r));
   assert.strictEqual(r.reason, 'no-answer');
+});
+
+test('login: a login answer that arrived BEFORE the attempt (an earlier run\'s late answer) is not this login\'s', async () => {
+  // A guest answer, then a LOGIN_FAIL, reach the session before it logs in
+  // (e.g. the last attempt of the run before, answered late). This login,
+  // with the admin password, must wait for its own answer.
+  const prefix = Array.from(Buffer.from(NODE.slice(0, 12), 'hex'));
+  for (const stale of [[0x85, 0].concat(prefix, [0, 0, 0, 0, 0, 2]), [0x86, 0].concat(prefix)]) {
+    const s = setup();
+    s.fake.emit(stale, 0);
+    await wait(s.clock, 5);
+    await s.clock.run(s.session.syncClock());
+    const r = await s.clock.run(s.session.login('password'));
+    assert.strictEqual(r.ok, true, 'stale 0x' + stale[0].toString(16) + ': ' + JSON.stringify(r));
+    assert.strictEqual(r.isAdmin, true, 'stale 0x' + stale[0].toString(16) + ' taken as the answer: ' + JSON.stringify(r));
+  }
 });
 
 test('login: the password is dropped once its frame is built; the frame is zeroed when the login ends', async () => {
@@ -744,14 +768,125 @@ test('static: no HTML strings from data, no hardcoded colours in the M2b CSS', (
   assert.ok(!/:[^;{}]*(#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(red|green|blue|orange|white|black)\b)/i.test(decls), 'hardcoded colour in the M2b CSS');
 });
 
-test('support: one-click needs the transport module and Web Bluetooth or Web Serial in a secure context', () => {
-  const tr = { connect() {}, send() {}, onFrame() {}, close() {} };
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(O.support({ isSecureContext: true, navigator: { bluetooth: {} }, CompanionLink: tr }))), { transport: true, browser: true });
-  assert.strictEqual(O.support({ isSecureContext: true, navigator: { serial: {} } }).transport, false);
-  assert.strictEqual(O.support({ isSecureContext: false, navigator: { bluetooth: {} }, CompanionLink: tr }).browser, false);
-  assert.strictEqual(O.support({ isSecureContext: true, navigator: {}, CompanionLink: tr }).browser, false);
-  assert.strictEqual(O.support({ isSecureContext: true, navigator: { bluetooth: {} }, CompanionLink: { send() {} } }).transport, false);
-  assert.strictEqual(O.support({ isSecureContext: true, navigator: { bluetooth: {} }, CompanionLink: { connect() {}, send() {}, onFrame() {} } }).transport, false, 'close() is part of the interface');
+// ── 8. The M1b seam: #1070's real companion-link.js ──────────────────────
+
+function fakeNavigator(fake, o) { return FakeCompanion.browserApis(fake, o); }
+function withBrowser(nav, secure, fn) {
+  const before = [ctx.navigator, ctx.isSecureContext];
+  ctx.navigator = nav; ctx.isSecureContext = secure;
+  try { return fn(); } finally { ctx.navigator = before[0]; ctx.isSecureContext = before[1]; }
+}
+
+test('seam: the module loaded is #1070\'s; the stand-in copy is gone once M1b is on this branch', () => {
+  assert.strictEqual(typeof CL, 'object', 'CompanionLink namespace');
+  for (const k of ['serial', 'bluetooth', 'support', 'errorText']) assert.strictEqual(typeof CL[k], 'function', k);
+  const both = fs.existsSync(CompanionLinkSource.REAL) && fs.existsSync(CompanionLinkSource.STAND_IN);
+  assert.ok(!both, 'public/companion-link.js is here: delete tests/fixtures/companion-link-m1b.js (the stand-in)');
+});
+
+test('seam: the fake\'s link has exactly the members of a link from CompanionLink.serial() and .bluetooth()', () => {
+  const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
+  const keys = (o) => Object.keys(o).sort();
+  for (const kind of ['serial', 'bluetooth']) {
+    const real = CL[kind]();
+    assert.deepStrictEqual(keys(fake.transport), keys(real), kind);
+    for (const k of keys(real)) assert.strictEqual(typeof fake.transport[k], typeof real[k], kind + '.' + k);
+    assert.strictEqual(real.kind, kind);
+  }
+});
+
+test('support: one button per transport the module reports, Bluetooth first; none → kinds []; no module → no section', () => {
+  const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
+  const nav = fakeNavigator(fake);
+  const sup = (n, secure) => JSON.parse(JSON.stringify(withBrowser(n, secure, () => O.support(ctx))));
+  assert.deepStrictEqual(sup(nav, true), { module: true, kinds: ['bluetooth', 'serial'] });
+  assert.deepStrictEqual(sup({ serial: nav.serial }, true), { module: true, kinds: ['serial'] });
+  assert.deepStrictEqual(sup({ bluetooth: nav.bluetooth }, true), { module: true, kinds: ['bluetooth'] });
+  assert.deepStrictEqual(sup({}, true), { module: true, kinds: [] }, 'Safari/Firefox: the one line and the manual flow');
+  assert.deepStrictEqual(sup(nav, false), { module: true, kinds: [] }, 'not a secure context');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(O.support({ navigator: nav }))), { module: false, kinds: [] });
+  // The shape before this fix: a link object AS window.CompanionLink (#1067
+  // review G1) is not the module, and neither is a half namespace.
+  assert.strictEqual(O.support({ navigator: nav, CompanionLink: fake.transport }).module, false);
+  assert.strictEqual(O.support({ navigator: nav, CompanionLink: { serial() {}, bluetooth() {}, support() {} } }).module, false, 'errorText is used');
+});
+
+test('seam: openLink makes a NEW link of the tapped kind from the factory, and refuses anything that is not a link', () => {
+  const a = O.openLink(ctx, 'serial'), b = O.openLink(ctx, 'serial'), c = O.openLink(ctx, 'bluetooth');
+  assert.strictEqual(a.kind, 'serial'); assert.strictEqual(c.kind, 'bluetooth');
+  assert.notStrictEqual(a, b, 'a new link per tap');
+  assert.throws(() => O.openLink(ctx, 'wifi'), /no wifi link/);
+  assert.throws(() => O.openLink({ CompanionLink: { serial: () => ({ send() {} }), bluetooth() {}, support() {}, errorText() {} } }, 'serial'), /is not a link/);
+  assert.throws(() => O.openLink({}, 'serial'), /no serial link/);
+});
+
+for (const kind of ['serial', 'bluetooth']) {
+  test(`seam: the whole link and a restore run over #1070's real ${kind} link and the browser's ${kind === 'serial' ? 'Web Serial' : 'Web Bluetooth'} API`, async () => {
+    const s = setup({ fake: { dieAfter: 'advert' }, link: (fake) => withBrowser(fakeNavigator(fake), true, () => O.openLink(ctx, kind)) });
+    assert.strictEqual(s.link.kind, kind);
+    assert.notStrictEqual(s.link, s.fake.transport, 'the real module\'s link, not the fake\'s');
+    s.fake.state.sent.length = 0;
+    await withBrowser(fakeNavigator(s.fake), true, () => s.clock.run(s.link.connect()));
+    assert.strictEqual(s.link.connected(), true);
+    const r = await s.clock.run(O.runLink(s.deps));
+    assert.strictEqual(r.outcome, 'error', JSON.stringify(r));
+    assert.strictEqual(r.restored, false);
+    assert.deepStrictEqual(s.fake.state.cli.map((c) => c.text), ['get name', 'set name Hilltop ' + CODE, 'advert']);
+    await s.clock.run(s.link.close());
+    // The restore: a new tap, a new link, the same radio.
+    const link2 = withBrowser(fakeNavigator(s.fake), true, () => O.openLink(ctx, kind));
+    await withBrowser(fakeNavigator(s.fake), true, () => s.clock.run(link2.connect()));
+    const d = { session: R.createSession({ transport: link2, pubkey: NODE, role: 'repeater', clock: s.clock }), store: s.store, clock: s.clock, node: s.deps.node, password: 'password' };
+    const r2 = await s.clock.run(O.runRestore(d));
+    assert.strictEqual(r2.outcome, 'restored', JSON.stringify(r2));
+    assert.strictEqual(s.fake.state.name, 'Hilltop');
+    assert.ok(s.fake.state.sent.every((x) => [2, 5, 10, 26, 29].includes(x.code)), 'frames: ' + s.fake.state.sent.map((x) => x.code));
+    await s.clock.run(link2.close());
+    assert.strictEqual(link2.connected(), false);
+  });
+}
+
+test('seam: a closed picker says nothing; a busy USB port and other failures get CompanionLink.errorText', async () => {
+  const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
+  const fail = async (kind, errors) => {
+    const nav = fakeNavigator(fake, { errors });
+    return withBrowser(nav, true, async () => {
+      const link = O.openLink(ctx, kind);
+      const e = await link.connect().then(() => null, (x) => x);
+      assert.ok(e, kind + ' ' + errors + ' connected');
+      return O.connectText(ctx, e);
+    });
+  };
+  assert.strictEqual(await fail('serial', ['cancel']), '', 'USB picker closed');
+  assert.strictEqual(await fail('bluetooth', ['cancel']), '', 'Bluetooth picker closed');
+  assert.ok(/USB port is busy/.test(await fail('serial', ['busy'])), 'busy port');
+  assert.ok(O.connectText(ctx, new Error('boom')).length > 0, 'any other failure says something');
+  assert.ok(O.connectText({}, new Error('boom')).length > 0, 'without the module too');
+});
+
+test('fake: a message the companion RECEIVES does not move its unique clock (3 queued before the login, the commands still run)', async () => {
+  // #1067 review G2: the firmware's getCurrentTimeUnique() moves only when
+  // the companion sends; a message from someone else keeps its sender's
+  // timestamp. Stamping injected messages with it pushed the login ahead of
+  // the first CLI line, which the node then dropped as a retry.
+  const s = setup();
+  for (let i = 0; i < 3; i++) s.fake.inject({ from: 'cc'.repeat(32), text: 'Message ' + i });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
+  assert.ok(s.fake.state.cli.every((c) => c.executed), 'cli: ' + JSON.stringify(s.fake.state.cli));
+  assert.strictEqual(s.messages.length, 3);
+});
+
+test('texts: no status text carries Markdown backticks (they are shown with textContent)', () => {
+  const outcomes = ['linked', 'restored', 'no-answer', 'silent', 'not-contact', 'fail', 'guest', 'issue-error', 'name-chars', 'rename-refused',
+    'no-reply', 'refused', 'expired', 'timeout', 'cancelled', 'role-unknown', 'error'];
+  for (const o of outcomes) {
+    for (const restored of [null, true, false]) {
+      const t = O.outcomeText({ outcome: o, restored, original: 'Hilltop', message: 'x' });
+      assert.ok(!/`/.test(t), o + '/' + restored + ': ' + t);
+    }
+  }
+  assert.ok(/run “set name Hilltop”, then “advert”/.test(O.outcomeText({ outcome: 'role-unknown', original: 'Hilltop' })));
 });
 
 (async () => {

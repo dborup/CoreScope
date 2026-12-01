@@ -5,9 +5,10 @@
 // companion radio: log in as admin, send a CLI line, read its reply, log
 // out. This is what the MeshCore app calls remote management. The transport
 // (Web Bluetooth or Web Serial) is injected; the session uses only its
-// send(frame) and onFrame(cb). The whole contract of public/companion-link.js
-// (M1b) is stated once, in account-oneclick.js above transportOf(). A frame
-// is one companion protocol payload (a Uint8Array), without the serial header.
+// send(frame) and onFrame(cb): a link made by public/companion-link.js (M1b)
+// CompanionLink.serial() / .bluetooth(), whose contract as this page uses it
+// is stated once, in account-oneclick.js above linkModule(). A frame is one
+// companion protocol payload (a Uint8Array), without the serial header.
 //
 // Firmware (MeshCore a366955, firmware/):
 //   CMD_SEND_LOGIN (26) [pubkey(32), password] → RESP_CODE_SENT (6)
@@ -318,6 +319,8 @@
     async function loginWith(frame) {
       var reason = 'no-answer';
       for (var attempt = 1; attempt <= ATTEMPTS; attempt++) {
+        // A login answer that came before this attempt was sent answers an
+        // earlier login (another run's late attempt): not this one's.
         takePushes(function (f) { return f[0] === C.PUSH_LOGIN_SUCCESS || f[0] === C.PUSH_LOGIN_FAIL; });
         var r = await request(frame, [C.RESP_SENT, C.RESP_ERR]);
         if (!r) { reason = 'silent'; continue; }

@@ -1,8 +1,11 @@
 /**
  * E2E (#1018 M2b): one-click linking of a repeater from the account page,
- * through a fake companion (tests/fake-companion.js) that speaks the
- * companion protocol frame for frame and stands in for
- * public/companion-link.js (M1b) as window.CompanionLink.
+ * through #1070's REAL public/companion-link.js (M1b; until it is on this
+ * branch, its verbatim stand-in tests/fixtures/companion-link-m1b.js, see
+ * tests/companion-link-source.js) and a fake companion
+ * (tests/fake-companion.js) that speaks the companion protocol frame for
+ * frame behind fake navigator.serial / navigator.bluetooth APIs: the real
+ * module frames the bytes, opens the "picker" and maps its errors.
  *
  * The CI server runs with accounts off, so /api/account* is answered by
  * Playwright in the shapes of cmd/server/accounts_links.go; nothing is
@@ -13,7 +16,9 @@
  *   1. the section "Link with Bluetooth or USB" sits next to the manual
  *      flow, offers the repeaters and rooms of My nodes, and warns as you
  *      type a password over 15 bytes;
- *   2. Connect and link with `password`: every step reaches Done in order,
+ *   2. one button per transport the browser has; Link over USB (light) or
+ *      over Bluetooth (dark) with `password`: one picker of that kind, every
+ *      step reaches Done in order,
  *      the code request is POST {pubkeys:[pk]} only, the node ends with its
  *      old name and two adverts (coded, then the old name ≥ 2 s later), only
  *      frames 2, 5, 10, 26, 29 were written; the factory-password warning
@@ -29,7 +34,12 @@
  *      second advert and then disappears; an offer whose record has no
  *      known role asks for no password and gives the commands by hand;
  *   6. a browser without Bluetooth and Serial gets one line and the manual
- *      flow; without the transport module the section is not there at all;
+ *      flow; without the transport module the section is not there at all
+ *      (only while the module is the stand-in: once M1b is merged the page
+ *      always loads it);
+ *   6b. a closed picker shows nothing and keeps the form and the typed
+ *      password; a busy USB port shows CompanionLink.errorText; the next
+ *      tap links;
  *   7. controls at least 44 px, nothing scrolls sideways.
  *
  * Usage:
@@ -50,6 +60,10 @@ const CLUB = '22'.repeat(32);
 const BATCH = 'abcdef0123456789';
 const CODE = '7KX9QM';
 const FAKE_SRC = fs.readFileSync(path.join(__dirname, 'tests', 'fake-companion.js'), 'utf8');
+const CompanionLinkSource = require('./tests/companion-link-source');
+const LINK_SRC = CompanionLinkSource.source();
+// Once M1b is merged, index.html loads public/companion-link.js itself.
+const PAGE_HAS_MODULE = fs.existsSync(CompanionLinkSource.REAL);
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -86,8 +100,11 @@ function accountBody(rec) {
   });
   console.log(`\n=== #1018 M2b one-click link against ${BASE} ===\n`);
 
-  // newCtx: the account API in route handlers, the fake companion in the
-  // page. cfg: { transport, browserSupport, fake: FakeCompanion options }.
+  // newCtx: the account API in route handlers, the fake companion behind
+  // the browser's serial/bluetooth APIs in the page. cfg: { module (false:
+  // no companion-link.js), kinds (the APIs the browser has; default both),
+  // pickerErrors ('cancel' | 'busy', one per picker), fake: FakeCompanion
+  // options }.
   async function newCtx(theme, viewport, cfg) {
     const mobile = viewport.width < 600;
     const ctx = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
@@ -101,26 +118,23 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
+    if (cfg.module !== false && !PAGE_HAS_MODULE) await ctx.addInitScript({ content: LINK_SRC });
     await ctx.addInitScript({ content: FAKE_SRC });
     await ctx.addInitScript((c) => {
-      if (c.browserSupport === false) {
-        for (const k of ['bluetooth', 'serial']) {
-          try { delete Navigator.prototype[k]; } catch (_) {}
-          try { delete navigator[k]; } catch (_) {}
-        }
-      } else if (!('bluetooth' in navigator) && !('serial' in navigator)) {
-        Object.defineProperty(Navigator.prototype, 'serial', { value: {}, configurable: true });
-      }
       if (c.restoreSeed && !sessionStorage.getItem('e2e-seed')) {
         sessionStorage.setItem('e2e-seed', '1');
         localStorage.setItem('meshcore-oneclick-restore', JSON.stringify(c.restoreSeed));
       }
-      if (c.transport) {
-        const clock = { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms) };
-        window.__fake = window.FakeCompanion.create(Object.assign({ clock, nodeKey: c.node, name: 'Hilltop' }, c.fake || {}));
-        window.CompanionLink = window.__fake.transport;
+      const clock = { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms) };
+      window.__fake = window.FakeCompanion.create(Object.assign({ clock, nodeKey: c.node, name: 'Hilltop' }, c.fake || {}));
+      window.__pickers = [];
+      const apis = window.FakeCompanion.browserApis(window.__fake, { errors: c.pickerErrors || [], onPicker: (k) => window.__pickers.push(k) });
+      for (const k of ['bluetooth', 'serial']) {
+        try { delete navigator[k]; } catch (_) {}
+        if (c.kinds.includes(k)) Object.defineProperty(Navigator.prototype, k, { get: () => apis[k], configurable: true });
+        else { try { delete Navigator.prototype[k]; } catch (_) {} }
       }
-    }, Object.assign({ node: HILL }, cfg));
+    }, Object.assign({ node: HILL, kinds: ['bluetooth', 'serial'] }, cfg));
     const rec = { posts: [], polls: 0, linked: false, requests: [], myNodes: cfg.myNodes || null };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     await ctx.route((u) => pathOf(u).startsWith('/api/account'), (r) => {
@@ -178,7 +192,9 @@ function accountBody(rec) {
   }
 
   for (const theme of ['light', 'dark']) {
-    const { ctx, rec } = await newCtx(theme, { width: 375, height: 560 }, { transport: true });
+    // Light links over USB, dark over Bluetooth: both of #1070's links.
+    const kind = theme === 'light' ? 'serial' : 'bluetooth';
+    const { ctx, rec } = await newCtx(theme, { width: 375, height: 560 }, {});
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
@@ -191,6 +207,8 @@ function accountBody(rec) {
       assert(await page.locator('[data-testid="account-link-flow"]').count() === 1, 'the manual flow stays');
       const opts = await page.locator('[data-testid="account-oneclick-node"] option').allTextContents();
       assert(opts.length === 2 && /Hilltop \(repeater\)/.test(opts[0]) && /Club room \(room\)/.test(opts[1]), 'options: ' + opts.join(' | '));
+      const buttons = await sec.locator('button[data-kind]').allTextContents();
+      assert(buttons.join('|') === 'Link over Bluetooth|Link over USB', 'one button per transport: ' + buttons.join('|'));
       await typePassword(page, '[data-testid="account-oneclick-password"]', 'æøæøæøæøx');
       const warn = page.locator('[data-testid="account-oneclick-password-warn"]');
       assert(await warn.isVisible() && /15 bytes/.test(await warn.textContent()), 'the 15-byte warning');
@@ -202,8 +220,8 @@ function accountBody(rec) {
       assert(!small.length, 'controls under 44 px: ' + small.join(', '));
     });
 
-    await step(`375x560 ${theme}: Connect and link — every step, the restore, the second advert ≥ 2 s later`, async () => {
-      await tapWhenSettled(page, '[data-testid="account-oneclick-start"]');
+    await step(`375x560 ${theme}: Link over ${kind === 'serial' ? 'USB' : 'Bluetooth'} — every step, the restore, the second advert ≥ 2 s later`, async () => {
+      await tapWhenSettled(page, `[data-testid="account-oneclick-start-${kind}"]`);
       await page.waitForSelector('[data-testid="account-oneclick-steps"]', { timeout: 5000 });
       await page.evaluate(() => window.__fake.inject({ from: 'cc'.repeat(32), text: 'Coffee at 10?' }));
       await shot(page, `oneclick-2-progress-${theme}`);
@@ -218,6 +236,7 @@ function accountBody(rec) {
       assert(fake.adverts.length === 2 && fake.adverts[0].name === 'Hilltop ' + CODE && fake.adverts[1].name === 'Hilltop', 'adverts: ' + JSON.stringify(fake.adverts));
       assert(fake.adverts[1].at - fake.adverts[0].at >= 2000, 'gap ' + (fake.adverts[1].at - fake.adverts[0].at));
       assert(fake.codes.every((c) => [2, 5, 10, 26, 29].includes(c)), 'frames: ' + fake.codes.join(','));
+      assert(JSON.stringify(await page.evaluate(() => window.__pickers)) === JSON.stringify([kind]), 'one picker, of the tapped kind');
       assert(fake.cli.join('|') === `get name|set name Hilltop ${CODE}|advert|set name Hilltop|advert`, 'cli: ' + fake.cli.join('|'));
       const post = rec.posts.filter((x) => x.p === '/api/account/links');
       assert(post.length === 1 && JSON.stringify(post[0].body) === JSON.stringify({ pubkeys: [HILL] }), 'posted: ' + JSON.stringify(post));
@@ -241,15 +260,18 @@ function accountBody(rec) {
     const phone = vp.width < 600;
     const label = vp.width + 'x' + vp.height;
     const myNodes = phone ? [{ pubkey: HILL, name: 'Hilltop', role: 'repeater', addedAt: 1 }].concat(MANY) : null;
-    const { ctx, rec } = await newCtx('light', vp, { transport: true, myNodes, fake: { adminPassword: pw, dieAfter: 'advert' } });
+    const kind = phone ? 'serial' : 'bluetooth';
+    const { ctx, rec } = await newCtx('light', vp, { myNodes, fake: { adminPassword: pw, dieAfter: 'advert' } });
     const page = await ctx.newPage();
     const tap = (sel) => (phone ? tapWhenSettled(page, sel) : page.click(sel));
+    const START = `[data-testid="account-oneclick-start-${kind}"]`;
+    const RESTORE = `[data-testid="account-oneclick-restore-start-${kind}"]`;
     await step(`${label}: the link drops after the advert → Done shows "Restore name" in view, which restores it; the password goes nowhere`, async () => {
       await openLinks(page, phone);
       await page.waitForSelector('[data-testid="account-oneclick"]', { timeout: 10000 });
       if (phone) await typePassword(page, '[data-testid="account-oneclick-password"]', pw);
       else await page.fill('[data-testid="account-oneclick-password"]', pw);
-      await tap('[data-testid="account-oneclick-start"]');
+      await tap(START);
       await page.waitForSelector('[data-testid="account-oneclick-steps"]', { timeout: 5000 });
       // A few messages make the progress panel taller than the offer, as on air.
       for (let i = 0; i < 3; i++) await page.evaluate((n) => window.__fake.inject({ from: 'cc'.repeat(32), text: 'Message ' + n + ' about the mast and the antenna' }), i);
@@ -268,26 +290,27 @@ function accountBody(rec) {
       // In view, and not under the fixed header or bottom nav: the warning
       // and the Restore name button are each the topmost element at their
       // own top-left and bottom-right corners.
-      const inView = () => {
+      const inView = (restoreSel) => {
         const hit = (e) => {
           const r = e.getBoundingClientRect();
           return [[r.left + 2, r.top + 2], [r.right - 2, r.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
         };
         const warn = document.querySelector('[data-testid="account-oneclick-restore"] .acct-owner-warn');
-        const go = document.querySelector('[data-testid="account-oneclick-restore-start"]');
+        const go = document.querySelector(restoreSel);
         return !!warn && !!go && hit(warn) && hit(go);
       };
-      await page.waitForFunction(inView, null, { timeout: 5000 }).catch(async () => {
-        const r = await page.evaluate(() => [document.querySelector('[data-testid="account-oneclick-restore"]').getBoundingClientRect().top,
-          document.querySelector('[data-testid="account-oneclick-restore-start"]').getBoundingClientRect().bottom, window.innerHeight]);
+      await page.waitForFunction(inView, RESTORE, { timeout: 5000 }).catch(async () => {
+        const r = await page.evaluate((sel) => [document.querySelector('[data-testid="account-oneclick-restore"]').getBoundingClientRect().top,
+          document.querySelector(sel).getBoundingClientRect().bottom, window.innerHeight], RESTORE);
         throw new Error('the offer is out of view after Done: top/bottom/height ' + r.join('/'));
       });
       await shot(page, `oneclick-5-restore-offer-${phone ? 'phone' : 'desktop'}`);
       if (phone) await typePassword(page, '[data-testid="account-oneclick-restore-password"]', pw);
       else await page.fill('[data-testid="account-oneclick-restore-password"]', pw);
-      await tap('[data-testid="account-oneclick-restore-start"]');
+      await tap(RESTORE);
       await waitFinished(page);
       assert(/old name back/.test(await statusText(page)), 'restored: ' + await statusText(page));
+      assert(JSON.stringify(await page.evaluate(() => window.__pickers)) === JSON.stringify([kind, kind]), 'a new link (and picker) for the restore tap');
       const fake = await page.evaluate(() => ({ name: window.__fake.state.name, adverts: window.__fake.state.adverts }));
       assert(fake.name === 'Hilltop', 'name: ' + fake.name);
       const last = fake.adverts[fake.adverts.length - 1];
@@ -307,14 +330,14 @@ function accountBody(rec) {
   {
     // The room left My nodes after the drop; the record's role decides.
     const seed = { [CLUB]: { pubkey: CLUB, nodeName: 'Club room', originalName: 'Club room', role: 'room', at: 1 } };
-    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { transport: true, restoreSeed: seed, node: CLUB,
+    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { kinds: ['serial'], restoreSeed: seed, node: CLUB,
       myNodes: [{ pubkey: HILL, name: 'Hilltop', role: 'repeater', addedAt: 1 }], fake: { role: 'room', name: 'Club room ' + CODE } });
     const page = await ctx.newPage();
     await step('375x560: Restore name on a room no longer in My nodes uses the recorded role: CLI_DATA, never a room post', async () => {
       await openLinks(page);
       await page.waitForSelector('[data-testid="account-oneclick-restore"][data-pubkey="' + CLUB + '"]', { timeout: 10000 });
       await typePassword(page, '[data-testid="account-oneclick-restore-password"]', 'password');
-      await tapWhenSettled(page, '[data-testid="account-oneclick-restore-start"]');
+      await tapWhenSettled(page, '[data-testid="account-oneclick-restore-start-serial"]');
       await waitFinished(page);
       const fake = await page.evaluate(() => ({ name: window.__fake.state.name, posts: window.__fake.state.posts,
         types: window.__fake.state.sent.filter((s) => s.code === 2).map((s) => s.bytes[1]) }));
@@ -328,7 +351,7 @@ function accountBody(rec) {
 
   {
     const seed = { [CLUB]: { pubkey: CLUB, nodeName: 'Club room', originalName: 'Club room', at: 1 } };
-    const { ctx, rec } = await newCtx('dark', { width: 375, height: 560 }, { transport: true, restoreSeed: seed });
+    const { ctx, rec } = await newCtx('dark', { width: 375, height: 560 }, { restoreSeed: seed });
     const page = await ctx.newPage();
     await step('375x560 dark: a restore record without a role → no password asked, the commands by hand, "I did it by hand" clears it', async () => {
       await openLinks(page);
@@ -336,7 +359,8 @@ function accountBody(rec) {
       await banner.waitFor({ timeout: 10000 });
       const t = await banner.textContent();
       assert(/repeater or a room server/.test(t) && /set name Club room/.test(t) && /advert/.test(t), 'text: ' + t);
-      assert(await banner.locator('input, [data-testid="account-oneclick-restore-start"]').count() === 0, 'asks for a password');
+      assert(await banner.locator('input, button[data-kind]').count() === 0, 'asks for a password');
+      assert(!/`/.test(t), 'raw Markdown backticks on screen: ' + t);
       await shot(page, 'oneclick-7-role-unknown-dark');
       await noSideScroll(page);
       const small = await smallControls(page, '[data-testid="account-oneclick-restore"]');
@@ -352,13 +376,13 @@ function accountBody(rec) {
   }
 
   {
-    const { ctx, rec } = await newCtx('light', { width: 375, height: 560 }, { transport: true, fake: { adminPassword: 'other' } });
+    const { ctx, rec } = await newCtx('light', { width: 375, height: 560 }, { fake: { adminPassword: 'other' } });
     const page = await ctx.newPage();
     await step('375x560: no answer to the login → "wrong password, or out of reach", no code asked for', async () => {
       await openLinks(page);
       await page.waitForSelector('[data-testid="account-oneclick"]', { timeout: 10000 });
       await typePassword(page, '[data-testid="account-oneclick-password"]', 'wrong');
-      await tapWhenSettled(page, '[data-testid="account-oneclick-start"]');
+      await tapWhenSettled(page, '[data-testid="account-oneclick-start-serial"]');
       await waitFinished(page, 40000);
       const st = await statusText(page);
       assert(/No answer from the node: wrong password, or the node is out of reach/.test(st), 'status: ' + st);
@@ -370,21 +394,51 @@ function accountBody(rec) {
   }
 
   {
-    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { transport: true, browserSupport: false });
+    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { kinds: [] });
     const page = await ctx.newPage();
     await step('375x560: without Bluetooth and Serial, one line and the manual flow', async () => {
       await openLinks(page);
       const sec = page.locator('[data-testid="account-oneclick"]');
       await sec.waitFor({ timeout: 10000 });
       assert(/needs Chrome, Edge or Brave with Bluetooth or USB/.test(await sec.textContent()), 'note: ' + await sec.textContent());
-      assert(await page.locator('[data-testid="account-oneclick-start"]').count() === 0, 'no start button');
+      assert(await page.locator('[data-testid="account-oneclick"] button[data-kind]').count() === 0, 'no start button');
       assert(await page.locator('[data-testid="account-link-get-code"]').count() === 1, 'the manual flow');
     });
     await ctx.close();
   }
 
   {
-    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { transport: false });
+    // A closed picker, then a busy USB port, then the link: #1067 review N3.
+    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { kinds: ['serial'], pickerErrors: ['cancel', 'busy'] });
+    const page = await ctx.newPage();
+    await step('375x560: a closed picker says nothing and keeps the form; a busy USB port says so; the next tap links', async () => {
+      await openLinks(page);
+      await page.waitForSelector('[data-testid="account-oneclick"]', { timeout: 10000 });
+      const PW = '[data-testid="account-oneclick-password"]';
+      const GO = '[data-testid="account-oneclick-start-serial"]';
+      const LINE = '[data-testid="account-oneclick-start-status"]';
+      await typePassword(page, PW, 'password');
+      await tapWhenSettled(page, GO);
+      await page.waitForFunction(() => window.__pickers.length === 1 && !document.querySelector('[data-testid="account-oneclick-start-serial"]').disabled, null, { timeout: 5000 });
+      assert((await page.locator(LINE).textContent()) === '', 'a closed picker shows: ' + await page.locator(LINE).textContent());
+      assert(await page.inputValue(PW) === 'password', 'the typed password stays in the form');
+      assert(await page.locator('[data-testid="account-oneclick-steps"]').count() === 0, 'no run started');
+      assert(await page.evaluate(() => window.__fake.state.sent.length) === 0, 'frames written');
+      await tapWhenSettled(page, GO);
+      await page.waitForFunction(() => /USB port is busy/.test(document.querySelector('[data-testid="account-oneclick-start-status"]').textContent), null, { timeout: 5000 });
+      assert(await page.locator(LINE).getAttribute('data-kind') === 'error', 'shown as an error');
+      await shot(page, 'oneclick-8-usb-busy-light');
+      await noSideScroll(page);
+      await tapWhenSettled(page, GO);
+      await page.waitForSelector('[data-testid="account-oneclick-steps"]', { timeout: 5000 });
+      await page.waitForFunction(() => window.__fake.state.sent.some((s) => s.code === 26), null, { timeout: 10000 });
+      assert(await page.evaluate(() => window.__pickers.length) === 3, 'three pickers');
+    });
+    await ctx.close();
+  }
+
+  if (!PAGE_HAS_MODULE) {
+    const { ctx } = await newCtx('light', { width: 375, height: 560 }, { module: false });
     const page = await ctx.newPage();
     await step('375x560: without the transport module there is no one-click section', async () => {
       await openLinks(page);
