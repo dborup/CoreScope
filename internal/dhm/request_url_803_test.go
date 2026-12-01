@@ -25,6 +25,9 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	opts := DefaultClientOptions()
 	opts.BaseURL = srv.URL + "/"
 	opts.WMSBaseURL = srv.URL + "/" // #1065: never the real host
+	// #1065 M4: a base of its own, so a request routed to the wrong host
+	// shows in the path.
+	opts.WMTSBaseURL = srv.URL + "/wmts/"
 	opts.Logf = func(string, ...interface{}) {}
 	c := NewClient(Config{Enabled: true, Token: "tok-803", DatafordelerAPIKey: "key-803"}, opts)
 	ctx := context.Background()
@@ -50,7 +53,7 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
-	want = append(want, RequestURL(opts.BaseURL, OrthoWMTSService, k.OrthoQuery()))
+	want = append(want, RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()))
 	services = append(services, OrthoWMTSService)
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}

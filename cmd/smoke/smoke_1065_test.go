@@ -44,8 +44,8 @@ func TestDatafordelerProbesSendTheKeyInTheQueryOnly(t *testing.T) {
 	var daf int
 	for _, s := range f.requests() {
 		q, _ := url.ParseQuery(s.rawQuery)
-		if s.host == "wfs.datafordeler.dk" {
-			continue // the buildings WFS (M5): smoke_1065_m5_test.go
+		if s.host == "wfs.datafordeler.dk" || s.host == "wmts.datafordeler.dk" {
+			continue // the buildings WFS (M5) and the orthophoto WMTS (M4): their own tests
 		}
 		if s.host == "wms.datafordeler.dk" {
 			daf++

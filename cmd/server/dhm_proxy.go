@@ -56,12 +56,20 @@ package main
 //
 // #728: with map.dhm.ortho.enabled, the same proxy also serves the Danish
 // spring orthophoto as a base-map tile at /api/map/dhm/ortho/{z}/{x}/{y}
-// (WMTS orto_foraar_webm_DAF, internal/dhm/ortho.go). It holds to every
+// (WMTS orto_foraar_webm, internal/dhm/ortho.go). It holds to every
 // property above: the path is validated to a TileKey and nothing else, any
 // query string is refused, the upstream query is rebuilt, only a decoded
 // 256×256 JPEG is served, and the same coverage gate, per-client budget
 // and admission bound apply. Its JPEGs live in their own cache instance,
 // so they never evict hillshade tiles.
+//
+// #1065 M4: the orthophoto moved to Datafordeleren's WMTS on 2026-11-30.
+// It is called like the WMS overlays (M3): with map.datafordeler.apiKey as
+// the apikey query parameter, added by the client at send time. It is on
+// only when map.dhm.ortho.enabled and the config is Active, which needs
+// the key (dhm.Config.OrthoActive); map.dhm.token plays no part. A tile
+// the foreign-land mask marks is answered as outside without an upstream
+// request, as the browser never asks for one.
 //
 // The endpoints never touch SQLite.
 
@@ -260,18 +268,22 @@ func dhmOverlayClientConfigs() []DHMOverlayClientConfig {
 }
 
 // DHMOrthoClientConfig is `dhm.ortho` of /api/config/client (#728): what
-// the orthophoto base layer needs, built from constants only. Its credit
-// parts follow #733, like the hillshade's.
+// the orthophoto base layer needs, built from constants and the resolved
+// top zoom only. Its credit parts follow #733, like the hillshade's.
 type DHMOrthoClientConfig struct {
 	URL         string        `json:"url"` // Leaflet URL template
 	MinZoom     int           `json:"minZoom"`
 	MaxZoom     int           `json:"maxZoom"`
 	Bounds      [2][2]float64 `json:"bounds"` // [[south, west], [north, east]]
 	Attribution string        `json:"attribution"`
-	DatasetName string        `json:"datasetName"`
-	DatasetURL  string        `json:"datasetUrl"`
-	LicenseName string        `json:"licenseName"`
-	LicenseURL  string        `json:"licenseUrl"`
+	// SourceName and SourceURL are GeoDanmark's handle and the terms page
+	// it must link to (#1065 M4); the page links it before the dataset.
+	SourceName  string `json:"sourceName"`
+	SourceURL   string `json:"sourceUrl"`
+	DatasetName string `json:"datasetName"`
+	DatasetURL  string `json:"datasetUrl"`
+	LicenseName string `json:"licenseName"`
+	LicenseURL  string `json:"licenseUrl"`
 	// ForeignMask marks the z12 tiles inside Bounds that DHM does not
 	// cover: Skåne, Schleswig and Rügen away from the coast (M3). The
 	// base layer requests no ortho tile there, so the Esri imagery under
@@ -285,18 +297,20 @@ func dhmCoverageBounds() [2][2]float64 {
 	return [2][2]float64{{c.South, c.West}, {c.North, c.East}}
 }
 
-func dhmOrthoClientConfig(mask *dhm.TileMask) *DHMOrthoClientConfig {
+func dhmOrthoClientConfig(p *dhmProxy) *DHMOrthoClientConfig {
 	return &DHMOrthoClientConfig{
 		URL:         dhmOrthoRoute,
 		MinZoom:     dhm.OrthoMinZoom,
-		MaxZoom:     dhm.OrthoMaxZoom,
+		MaxZoom:     p.orthoMaxZoom,
 		Bounds:      dhmCoverageBounds(),
 		Attribution: dhm.OrthoAttribution,
+		SourceName:  dhm.GeoDanmarkHandle,
+		SourceURL:   dhm.GeoDanmarkTermsURL,
 		DatasetName: dhm.OrthoDatasetName,
 		DatasetURL:  dhm.OrthoDatasetURL,
 		LicenseName: dhm.LicenseName,
 		LicenseURL:  dhm.LicenseURL,
-		ForeignMask: mask,
+		ForeignMask: p.orthoMask,
 	}
 }
 
@@ -592,6 +606,9 @@ type dhmProxy struct {
 	// orthoMask is dhm.OrthoForeignMask, built when the proxy starts so no
 	// client config request pays for it (#728 M3); nil with orthoCache.
 	orthoMask *dhm.TileMask
+	// orthoMaxZoom is the top ortho zoom served and offered:
+	// map.dhm.ortho.maxZoom, resolved (#1065 M4).
+	orthoMaxZoom int
 	// limiter and admit are shared by every tile product: one token, one
 	// fair-use budget.
 	limiter *ipRateLimiter // nil: no per-client limit
@@ -712,12 +729,29 @@ func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 		admit: dhm.NewAdmission(opts.tileMaxInFlight),
 		now:   opts.client.Now,
 	}
-	if cfg.Ortho.Enabled {
+	// #1065 M4: one rule for the orthophoto, the config's own (enabled and
+	// the Datafordeleren key); NewClient above already refused the rest.
+	if cfg.OrthoActive() {
 		p.orthoCache = dhm.NewCache[dhmCacheKey](opts.orthoCacheMaxEntries, opts.orthoCacheMaxBytes, opts.orthoCacheTTL)
 		mask := dhm.OrthoForeignMask()
 		p.orthoMask = &mask
+		p.orthoMaxZoom = resolveOrthoMaxZoom(cfg.Ortho, opts.client.Logf)
 	}
 	return p
+}
+
+// resolveOrthoMaxZoom is map.dhm.ortho.maxZoom within [dhm.OrthoMinZoom,
+// dhm.OrthoMaxZoom], or dhm.OrthoMaxZoom when unset or out of range; an
+// out-of-range value is warned about, not echoed.
+func resolveOrthoMaxZoom(c dhm.OrthoConfig, logf func(string, ...interface{})) int {
+	if c.MaxZoom == nil {
+		return dhm.OrthoMaxZoom
+	}
+	if z := *c.MaxZoom; z >= dhm.OrthoMinZoom && z <= dhm.OrthoMaxZoom {
+		return z
+	}
+	logf("[dhm] config map.dhm.ortho.maxZoom must be %d-%d; using %d", dhm.OrthoMinZoom, dhm.OrthoMaxZoom, dhm.OrthoMaxZoom)
+	return dhm.OrthoMaxZoom
 }
 
 // dhmTransparentPNG is served outside coverage and on any upstream failure,
@@ -850,11 +884,13 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 	}
 	v := mux.Vars(r)
 	key, err := dhm.ParseOrthoTile(v["z"], v["x"], v["y"])
-	if err != nil {
+	if err != nil || key.Z > p.orthoMaxZoom {
 		writeError(w, http.StatusBadRequest, dhm.ErrBadRequest.Error())
 		return
 	}
-	if !key.IntersectsCoverage() {
+	// A masked tile (#728 M3) is never asked for by the page; nor is it
+	// fetched for anyone else on the operator's key (#1065 M4).
+	if !key.IntersectsCoverage() || p.orthoMask.Has(key) {
 		writeDHMTile(w, dhmTransparentPNG, dhmBrowserMaxAge, "outside")
 		return
 	}
@@ -864,7 +900,7 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only a tile that will go upstream is charged, from the hillshade's
-	// budget: one client, one token.
+	// budget: one client, one budget, whichever credential.
 	if ok, retry := p.limiter.allow(r); !ok {
 		writeRateLimited(w, retry)
 		return
@@ -928,7 +964,7 @@ func (s *Server) dhmClientConfig() *DHMClientConfig {
 		c.PointAntenna = &DHMPointAntenna{M: h, Source: src}
 	}
 	if s.dhm.orthoCache != nil {
-		c.Ortho = dhmOrthoClientConfig(s.dhm.orthoMask)
+		c.Ortho = dhmOrthoClientConfig(s.dhm)
 	}
 	if s.terrain != nil && s.terrain.fill != nil {
 		c.Fill = &DHMFillClientConfig{
@@ -954,7 +990,8 @@ func (s *Server) handleDHMTile(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDHMOrtho is GET /api/map/dhm/ortho/{z}/{x}/{y} (#728): 404 unless
-// map.dhm is active and map.dhm.ortho.enabled.
+// map.dhm.ortho.enabled on an active map.dhm, i.e. with
+// map.datafordeler.apiKey (dhm.Config.OrthoActive, #1065 M4).
 func (s *Server) handleDHMOrtho(w http.ResponseWriter, r *http.Request) {
 	if s.dhm == nil {
 		writeError(w, http.StatusNotFound, "not found")

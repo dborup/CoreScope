@@ -25,6 +25,7 @@ func newPlatformClient(t *testing.T, dfs, daf *upstream, cfg Config, logs *logSi
 	o := DefaultClientOptions()
 	o.BaseURL = dfs.srv.URL + "/"
 	o.WMSBaseURL = daf.srv.URL + "/"
+	o.WMTSBaseURL = daf.srv.URL + "/" // #1065 M4: never the real host
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
@@ -68,8 +69,8 @@ func TestDHM1065_ServicesAndBases(t *testing.T) {
 		t.Fatalf("DefaultWMSBaseURL %q", DefaultWMSBaseURL)
 	}
 	o := DefaultClientOptions()
-	if o.WMSBaseURL != DefaultWMSBaseURL || o.BaseURL != DefaultBaseURL {
-		t.Fatalf("default bases %q %q", o.BaseURL, o.WMSBaseURL)
+	if o.WMSBaseURL != DefaultWMSBaseURL || o.WMTSBaseURL != DefaultWMTSBaseURL || o.BaseURL != DefaultBaseURL {
+		t.Fatalf("default bases %q %q %q", o.BaseURL, o.WMSBaseURL, o.WMTSBaseURL)
 	}
 	cases := []struct {
 		service string
@@ -79,7 +80,8 @@ func TestDHM1065_ServicesAndBases(t *testing.T) {
 		{WMSService, "https://wms.datafordeler.dk/", true},
 		{ExaggeratedWMSService, "https://api.dataforsyningen.dk/", false},
 		{WCSService, "https://api.dataforsyningen.dk/", false},
-		{OrthoWMTSService, "https://api.dataforsyningen.dk/", false},
+		// #1065 M4: the orthophoto is on Datafordeleren's WMTS host.
+		{OrthoWMTSService, "https://wmts.datafordeler.dk/", true},
 	}
 	for _, c := range cases {
 		if got := DefaultServiceBaseURL(c.service); got != c.base {

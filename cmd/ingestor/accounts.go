@@ -26,6 +26,11 @@ package main
 // session is only handed to the browser that holds the redeem secret, whose
 // hash alone is stored here.
 //
+// Sign-in by signature (#1018 M1b): the server checked the companion's
+// ed25519 signature over its challenge and queued login-signed; Validate
+// checks it again here, and insertSignedLogin stores the sign-in proven at
+// once (an unexpired challenge, used once), for the same redeem.
+//
 // Writes carry the session generation of the token that asked for them; a
 // command whose generation is no longer the account's is refused, so nothing
 // queued before "sign out everywhere" or a delete applies after it. A proof
@@ -59,6 +64,7 @@ var (
 	errTooManyMyNodes    = errors.New("the list has reached its maximum number of nodes")
 	errAccountReqExpired = errors.New("the request expired before it could be processed")
 	errAccountStorage    = errors.New("the request could not be saved")
+	errChallengeUsed     = errors.New("this challenge was used already, please sign in again")
 )
 
 type pendingLogin struct {
@@ -187,24 +193,9 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 	if stored != pubkey { // the map and the table disagree: never cross keys
 		return false, nil
 	}
-	var aid string
-	gen := int64(1) // a new account's first generation (the column default)
-	err = tx.QueryRowContext(ctx, `SELECT account_id, session_gen FROM accounts WHERE identity_pubkey = ?`, pubkey).Scan(&aid, &gen)
-	switch {
-	case err == sql.ErrNoRows:
-		if aid, err = account.NewID(); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at)
-			VALUES (?, ?, ?, ?)`, aid, pubkey, nowMs, nowMs); err != nil {
-			return false, err
-		}
-	case err != nil:
+	aid, gen, err := signInAccount(ctx, tx, pubkey, nowMs)
+	if err != nil {
 		return false, err
-	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, nowMs, aid); err != nil {
-			return false, err
-		}
 	}
 	// proven_gen binds the proof to this generation: a sign-out everywhere
 	// before the redeem makes it useless (#1020 review F2).
@@ -213,6 +204,86 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// signInAccount returns the account of the companion pubkey and its session
+// generation inside tx: it creates the account on a first sign-in, and
+// refreshes its last sign-in otherwise. Shared by both proofs: an advert
+// with the code (proveLogin) and a signed challenge (insertSignedLogin).
+func signInAccount(ctx context.Context, tx *sql.Tx, pubkey string, nowMs int64) (string, int64, error) {
+	var aid string
+	gen := int64(1) // a new account's first generation (the column default)
+	err := tx.QueryRowContext(ctx, `SELECT account_id, session_gen FROM accounts WHERE identity_pubkey = ?`, pubkey).Scan(&aid, &gen)
+	switch {
+	case err == sql.ErrNoRows:
+		if aid, err = account.NewID(); err != nil {
+			return "", 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at)
+			VALUES (?, ?, ?, ?)`, aid, pubkey, nowMs, nowMs); err != nil {
+			return "", 0, err
+		}
+	case err != nil:
+		return "", 0, err
+	default:
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, nowMs, aid); err != nil {
+			return "", 0, err
+		}
+	}
+	return aid, gen, nil
+}
+
+// insertSignedLogin stores a sign-in the companion proved by signing the
+// server's challenge (#1018 M1b): proven at once, under the account's
+// current generation, for the server to redeem as any proven sign-in.
+// Validate checked the signature already; here the challenge must not have
+// expired, and must not have proven a sign-in before (the challenge's
+// nonce is kept as the row's code). A replayed command (its request id) is
+// answered with the stored status.
+func (s *Store) insertSignedLogin(ctx context.Context, cmd account.Command, _ account.Limits, nowMs int64) (string, error) {
+	_, nonce, exp, ok := account.ParseSignChallenge(cmd.Challenge)
+	if !ok {
+		return "", account.ErrInvalidCommand
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM account_proofs WHERE request_id = ?`, cmd.RequestID).Scan(&status)
+	if err == nil {
+		return status, nil
+	}
+	if err != sql.ErrNoRows {
+		return "", err
+	}
+	if nowMs > exp {
+		return "", errAccountReqExpired
+	}
+	var used int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'login' AND code = ?`,
+		cmd.PubKey, nonce).Scan(&used); err != nil {
+		return "", err
+	}
+	if used > 0 {
+		return "", errChallengeUsed
+	}
+	aid, gen, err := signInAccount(ctx, tx, cmd.PubKey, nowMs)
+	if err != nil {
+		return "", err
+	}
+	created := cmd.CreatedAt
+	if created <= 0 {
+		created = nowMs
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
+		(request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proven_gen)
+		VALUES (?, 'login', ?, ?, ?, ?, 'proven', ?, ?, ?, ?)`,
+		cmd.RequestID, aid, cmd.PubKey, nonce, cmd.RedeemHash, created, exp, nowMs, gen); err != nil {
+		return "", err
+	}
+	return account.StatusProven, tx.Commit()
 }
 
 // insertLogin stores a new pending sign-in, or reports the stored status of
@@ -500,9 +571,12 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		return fail(errAccountReqExpired)
 	}
 	switch {
-	case cmd.Op == account.OpLogin || cmd.Op == account.OpLink:
+	case cmd.Op == account.OpLogin || cmd.Op == account.OpLoginSigned || cmd.Op == account.OpLink:
 		insert := r.store.insertLogin
-		if cmd.Op == account.OpLink {
+		switch cmd.Op {
+		case account.OpLoginSigned:
+			insert = r.store.insertSignedLogin
+		case account.OpLink:
 			insert = r.store.insertLinks
 		}
 		status, err := insert(ctx, cmd, r.limits, nowMs)
@@ -530,7 +604,7 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err):
+		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)

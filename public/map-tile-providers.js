@@ -1571,8 +1571,9 @@
 
   /* #728 M3 — "Aerial photo" (#845; "Aerial (Denmark)" before): the
    * Danish spring orthophoto as a base map, from the server's same-origin proxy (cmd/server/dhm_proxy.go,
-   * /api/map/dhm/ortho/{z}/{x}/{y}), which adds the token. Offered only
-   * while /api/config/client carries dhm.ortho (map.dhm.ortho.enabled).
+   * /api/map/dhm/ortho/{z}/{x}/{y}), which adds the key (Datafordeleren's
+   * since #1065). Offered only while /api/config/client carries dhm.ortho
+   * (map.dhm.ortho.enabled with map.datafordeler.apiKey).
    *
    *   - One entry for both themes: it is a photo, so it is never inverted,
    *     and it lives outside the theme-typed REGISTRY (and so outside the
@@ -1594,7 +1595,9 @@
    *     localStorage and ?ortho=1 in the hash, which wins and is saved.
    *     Any other pick (Auto or a style) clears it. Other explicit picks
    *     are not remembered, as before.
-   *   - Its credit is the block's own, through the #733 walker.
+   *   - Its credit is the block's own, through the #733 walker. #1065:
+   *     GeoDanmark's terms ask for its handle linked to their page, so
+   *     the block's sourceName/sourceUrl lead the links (orthoCreditLinks).
    */
   var ORTHO_ID    = 'dhm-ortho';
   var ORTHO_GROUP_LABEL = 'Aerial photo'; // #845: its row in the Denmark group
@@ -1611,6 +1614,14 @@
     if (!Array.isArray(c.bounds) || c.bounds.length !== 2) return null;
     if (typeof c.attribution !== 'string' || !c.attribution) return null;
     return c;
+  }
+
+  // #1065 M4: the ortho credit's links in text order (#765): GeoDanmark's
+  // handle to its terms, then the dataset and the licence. A block without
+  // the source parts (a server before #1065) links the other two only.
+  function orthoCreditLinks(cfg) {
+    return [{ key: 'source', mark: cfg.sourceName, href: cfg.sourceUrl, rel: 'noopener noreferrer' }]
+      .concat(creditLinks(cfg));
   }
 
   function _isTileIndex(v) { return typeof v === 'number' && Math.floor(v) === v && v >= 0; }
@@ -1673,7 +1684,7 @@
       minZoom: cfg.minZoom,
       maxZoom: cfg.maxZoom,
       bounds: L.latLngBounds(cfg.bounds),
-      attribution: buildCredit(cfg.attribution, creditLinks(cfg)),
+      attribution: buildCredit(cfg.attribution, orthoCreditLinks(cfg)),
       className: 'mc-ortho-tiles'
     });
     // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
