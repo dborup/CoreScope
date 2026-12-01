@@ -1732,6 +1732,10 @@ type ClientConfigResponse struct {
 	// Share offers node share links (#811 M4). Omitted unless
 	// share.nodes.enabled is on.
 	Share *ShareClientConfig `json:"share,omitempty"`
+
+	// Nodes carries the #1076 recommended advert settings check
+	// (nodes.recommendedAdverts). Omitted unless it is on.
+	Nodes *NodesClientConfig `json:"nodes,omitempty"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries
