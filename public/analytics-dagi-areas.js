@@ -20,7 +20,10 @@
  * select. The rows are built once per layer; a sort moves the same <tr>
  * nodes (no rebuild), and a tap on a row picks that area with the DAGI
  * filter, which updates the overview and the URL. layer= and sort= are in
- * the URL. A pick pins the layer, so the table stays as it was.
+ * the URL. A pick pins the layer, so the table stays as it was. After a
+ * row tap the drawn overview is scrolled into view (on a phone it is far
+ * above the list). A row's name is DagiFilter.labelFor's, as the filter
+ * shows it. An overview from a newer pass patches the table's cells.
  *
  * Repeater density has one convention (owner, 2026-11-30): per 100 km² with
  * two decimals (fmtDensity), with a tooltip saying how it is computed
@@ -90,9 +93,13 @@
   /** The density tooltip: how it is computed, with the area's numbers. */
   function densityTitle(r) {
     r = r || {};
-    if (r.outsideKommune || r.repeatersPer100Km2 == null) {
+    // Keyed on the area, not on a missing value: only Christiansø is
+    // outside the kommune division (decision 5). Any other area without a
+    // density gets the neutral text.
+    if (r.outsideKommune) {
       return 'Christiansø is outside the kommune division (0.35 km²): no density, and it sorts last. ' + DENSITY_HOW;
     }
+    if (r.repeatersPer100Km2 == null) return 'No density for this area: it has no DAGI land area. It sorts last. ' + DENSITY_HOW;
     var units = (Number(r.areaKm2) || 0) / 100;
     return DENSITY_HOW + ' Here: ' + plural(Number(r.repeaters) || 0, 'repeater', 'repeaters') + ' ÷ ' + units.toFixed(2) +
       ' (' + fmtInt(Math.round(Number(r.areaKm2) || 0)) + ' km²) = ' + fmtDensity(r.repeatersPer100Km2) +
@@ -264,7 +271,9 @@
   function nameOf(r) { return String(r && r.name != null ? r.name : ''); }
 
   // The sortable metrics: key (the row field, also sort=), header, the
-  // phone select's label. Numbers sort high first, names A→Å.
+  // phone select's label. Numbers sort high first, names A→Å. `name` is
+  // first: a row's first cell holds its name button (buildRow, fillRow).
+  // The phone list's cell labels in style.css repeat `label`.
   var METRICS = [
     { key: 'name', label: 'Area', option: 'Name' },
     { key: 'nodes', label: 'Nodes', option: 'Nodes' },
@@ -340,11 +349,34 @@
     return { layer: v.layer, sort: v.sort === DEFAULT_SORT ? '' : v.sort };
   }
 
-  /** The label of a row's name cell. */
-  function rowLabel(layer, r) {
-    if (layer === 'postnummer') return r.code + ' ' + nameOf(r);
-    if (r.outsideKommune) return nameOf(r) + ' (outside the kommune division)';
-    return nameOf(r);
+  /** The label of a row's name cell: the DAGI filter's own label for the
+   *  area (DagiFilter.labelFor, one rule for the trigger, the sheet and
+   *  this table), else the name. */
+  function rowLabel(dagi, param, r) {
+    return (dagi && dagi.labelFor && dagi.labelFor(param, r.code)) || nameOf(r);
+  }
+
+  /** Bring `node` (the overview card) into view when it is not: a row tap
+   *  on a phone picks an area whose overview is drawn far above the list.
+   *  Smooth unless the user asks for reduced motion; focus moves to its
+   *  heading without a second scroll, so a keyboard or screen-reader user
+   *  lands there too. */
+  function revealNode(node, win) {
+    if (!node || !node.scrollIntoView) return false;
+    win = win || (typeof window !== 'undefined' ? window : null);
+    if (node.getBoundingClientRect && win && win.innerHeight) {
+      var r = node.getBoundingClientRect();
+      if (r.top >= 0 && r.top < win.innerHeight * 0.5) return false; // its top is in view
+    }
+    var reduce = false;
+    try { reduce = !!(win && win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { /* no media queries */ }
+    node.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+    var h = node.querySelector && node.querySelector('.analytics-dagi-title');
+    if (h && h.focus) {
+      h.setAttribute('tabindex', '-1');
+      try { h.focus({ preventScroll: true }); } catch (e) { /* old browser */ }
+    }
+    return true;
   }
 
   /** The element (or an ancestor up to `stop`) that carries data-code. */
@@ -355,11 +387,23 @@
     return null;
   }
 
-  function perfMark(name) {
-    try { if (typeof performance !== 'undefined' && performance.mark) performance.mark(name + ':start'); } catch (e) { /* no perf */ }
+  // Perf (AGENTS.md rule 0): `name` times the JavaScript part (building or
+  // moving the rows); `name:frame` runs to the next painted frame (a task
+  // queued from requestAnimationFrame runs after that frame's style,
+  // layout and paint), so it covers the browser's work for the new rows
+  // too. The E2E budgets are on the :frame measure.
+  function perfNow() {
+    try { return typeof performance !== 'undefined' && performance.now ? performance.now() : null; } catch (e) { return null; }
   }
-  function perfMeasure(name) {
-    try { if (typeof performance !== 'undefined' && performance.measure) performance.measure(name, name + ':start'); } catch (e) { /* no perf */ }
+  function perfMeasure(name, t0) {
+    if (t0 == null) return;
+    try { performance.measure(name, { start: t0 }); } catch (e) { /* no User Timing L3 */ }
+    if (typeof requestAnimationFrame !== 'function') return;
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        try { performance.measure(name + ':frame', { start: t0 }); } catch (e) { /* no User Timing L3 */ }
+      }, 0);
+    });
   }
 
   function locationHash() { return String((window.location && window.location.hash) || ''); }
@@ -452,22 +496,35 @@
         var td = make(doc, 'td');
         td.setAttribute('data-k', m.key);
         if (m.key === 'name') {
-          var b = make(doc, 'button', 'analytics-dagi-pick', rowLabel(cmp.layer, r));
+          var b = make(doc, 'button', 'analytics-dagi-pick', rowLabel(ctx.dagi, cmp.param, r));
           b.type = 'button';
           td.appendChild(b);
-        } else {
-          td.textContent = cellText(r, m.key);
-          if (m.key === 'repeatersPer100Km2') td.setAttribute('title', densityTitle(r));
         }
         tr.appendChild(td);
       });
       var gtd = make(doc, 'td', 'analytics-dagi-gaps');
       gtd.setAttribute('data-k', 'gaps');
+      tr.appendChild(gtd);
+      fillRow(tr, r);
+      return tr;
+    }
+
+    /** A row's numbers and gaps (not its name, which a code keeps): set
+     *  when the row is built and again when a newer pass patches it. */
+    function fillRow(tr, r) {
+      var tds = tr.children;
+      for (var i = 1; i < METRICS.length; i++) {
+        var k = METRICS[i].key;
+        tds[i].textContent = cellText(r, k);
+        if (k === 'repeatersPer100Km2') tds[i].setAttribute('title', densityTitle(r));
+      }
+      var gtd = tds[METRICS.length];
+      gtd.textContent = '';
       (Array.isArray(r.gaps) ? r.gaps : []).forEach(function (g) {
         if (GAP_LABELS[g]) gtd.appendChild(make(doc, 'span', 'analytics-dagi-gap analytics-dagi-gap-' + g, GAP_LABELS[g]));
       });
-      tr.appendChild(gtd);
-      return tr;
+      // The phone list's height estimate for a row not drawn yet (style.css).
+      tr.className = gtd.firstChild ? 'analytics-dagi-row analytics-dagi-row-gaps' : 'analytics-dagi-row';
     }
 
     function markHeaders() {
@@ -488,10 +545,10 @@
       markHeaders();
       if (fromUser) writeView();
       if (!cmp.trs.length) return;
-      perfMark('dagi-areas:sort');
+      var t0 = perfNow();
       var order = sortOrder(cmp.rows, key, ctx.dagi.compareNames, cmp.ranks);
       for (var i = 0; i < order.length; i++) tbody.appendChild(cmp.trs[order[i]]);
-      perfMeasure('dagi-areas:sort');
+      perfMeasure('dagi-areas:sort', t0);
     };
 
     /** The selected area's row, marked (aria-current). */
@@ -506,11 +563,53 @@
       cmp.selected = code;
     };
 
+    /** A row tap: pick the area, and show its overview once it is drawn
+     *  (ctx.onPick). A tap on the area already picked only shows it. */
     cmp.pick = function (code) {
       var e = ctx.dagi.selectedEntry && ctx.dagi.selectedEntry();
-      if (!code || !cmp.param || (e && e.layer === cmp.layer && String(e.code) === code)) return;
+      if (!code || !cmp.param) return;
+      if (e && e.layer === cmp.layer && String(e.code) === code) {
+        if (ctx.onPick) ctx.onPick(true);
+        return;
+      }
       writeView(); // pins the layer: the re-render after the pick keeps this table
-      if (ctx.dagi.select) ctx.dagi.select({ param: cmp.param, code: code });
+      if (ctx.dagi.select && ctx.dagi.select({ param: cmp.param, code: code }) && ctx.onPick) ctx.onPick(false);
+    };
+
+    /** The overview came from a newer analytics pass (`generatedAt`) than
+     *  the table: fetch the layer again and patch the cells of the same
+     *  row nodes, so the overview and its row agree (research §8.3). The
+     *  pass runs every few minutes, so this is at most one request per
+     *  pass, and only after a pick. Rows that no longer match by code
+     *  (a new DAGI asset) are rebuilt instead. */
+    cmp.refresh = function (generatedAt) {
+      generatedAt = String(generatedAt || '');
+      if (!cmp.layer || !cmp.trs.length || !generatedAt || !cmp.generatedAt || generatedAt <= cmp.generatedAt || cmp.abort) return Promise.resolve(false);
+      var layer = cmp.layer;
+      var my = ++cmp.token;
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      cmp.abort = ctrl;
+      return ctx.fetch(CMP_API + '?layer=' + encodeURIComponent(layer), ctrl ? { signal: ctrl.signal } : undefined)
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+        .then(function (resp) {
+          if (my !== cmp.token || layer !== cmp.layer) return false;
+          cmp.abort = null;
+          var rows = Array.isArray(resp.rows) ? resp.rows : [];
+          var same = rows.length === cmp.rows.length && rows.every(function (r, i) { return String(r.code) === String(cmp.rows[i].code); });
+          if (!same) {
+            cmp.layer = null;
+            return cmp.show(layer, cmp.sort, false).then(function () { return true; });
+          }
+          for (var i = 0; i < rows.length; i++) fillRow(cmp.trs[i], rows[i]);
+          cmp.rows = rows;
+          cmp.generatedAt = String(resp.generatedAt || '');
+          cmp.sortBy(cmp.sort, false); // the values may have moved rows
+          if (ctx.onTotals) ctx.onTotals(resp);
+          return true;
+        }, function () {
+          if (my === cmp.token) cmp.abort = null;
+          return false; // the table stays as it was; the next pick tries again
+        });
     };
 
     /** Show `layer` sorted by `sort`: the rows are fetched and built when
@@ -539,9 +638,10 @@
         .then(function (resp) {
           if (my !== cmp.token) return;
           cmp.abort = null;
-          perfMark('dagi-areas:render');
+          var t0 = perfNow();
           cmp.rows = Array.isArray(resp.rows) ? resp.rows : [];
           cmp.param = String(resp.param || '');
+          cmp.generatedAt = String(resp.generatedAt || '');
           cmp.ranks = nameRanks(cmp.rows, ctx.dagi.compareNames);
           cmp.trs = cmp.rows.map(buildRow);
           var order = sortOrder(cmp.rows, cmp.sort, ctx.dagi.compareNames, cmp.ranks);
@@ -550,7 +650,7 @@
           tbody.appendChild(frag);
           status.hidden = true;
           wrap.hidden = false;
-          perfMeasure('dagi-areas:render');
+          perfMeasure('dagi-areas:render', t0);
           cmp.markSelected(ctx.dagi.selectedEntry && ctx.dagi.selectedEntry());
           if (ctx.onTotals) ctx.onTotals(resp);
         }, function () {
@@ -600,6 +700,7 @@
     var view = v;
     function current() { return my === _token && view === _view; }
     function show(node) {
+      view.card = null;
       view.body.textContent = '';
       view.body.appendChild(node);
     }
@@ -621,6 +722,13 @@
             try { window.history.replaceState(window.history.state, '', h); } catch (e) { /* Safari throttles replaceState */ }
           },
           onTotals: function (resp) { if (view === _view) setNotices(resp); },
+          // A row tap: show the overview once it is drawn (R1, #1002 M2),
+          // or now when the tapped area is the one already shown.
+          onPick: function (already) {
+            if (view !== _view) return;
+            if (already && view.card) (deps.reveal || revealNode)(view.card);
+            else view.reveal = true;
+          },
         });
         view.slot.appendChild(view.cmp.el);
       }
@@ -640,6 +748,7 @@
         var table = comparison(qs ? entry : null);
         credit();
         if (!entry || !qs) {
+          view.reveal = false;
           show(make(doc, 'p', 'analytics-dagi-prompt', PROMPT));
           return table;
         }
@@ -651,9 +760,17 @@
             if (!current()) return;
             if (_abort === ctrl) _abort = null;
             var frag = make(doc, 'div', 'analytics-dagi-result');
-            frag.appendChild(buildOverview(doc, entry, resp));
+            var card = buildOverview(doc, entry, resp);
+            frag.appendChild(card);
             show(frag);
+            view.card = card;
             setNotices(resp);
+            if (view.reveal) {
+              view.reveal = false;
+              (deps.reveal || revealNode)(card);
+            }
+            // N1: a newer pass than the table's patches the table's cells.
+            if (view.cmp) view.cmp.refresh(resp.generatedAt);
           });
         return Promise.all([overview, table]);
       });
@@ -678,6 +795,6 @@
     densityTitle: densityTitle,
     _test: { fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
-      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT }
+      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode }
   };
 })();

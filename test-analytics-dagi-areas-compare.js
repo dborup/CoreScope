@@ -71,21 +71,25 @@ function world(opts) {
     compareNames: realDagi.compareNames,
     select: (sel) => { picks.push(sel); return true; },
   };
+  if (opts.labelFor) dagi.labelFor = opts.labelFor;
   w.dagi = dagi;
   const fetch = (url) => {
     calls.push(url);
     const m = /dagi-areas\?layer=(\w+)/.exec(url);
     let body;
     if (m) body = w.answers[m[1]] || Object.assign(kommuner(), { layer: m[1] });
-    else body = overviewOf(kommuner().rows[3]);
+    else body = Object.assign(overviewOf(kommuner().rows[3]), opts.overviewGeneratedAt ? { generatedAt: opts.overviewGeneratedAt } : {});
     if (opts.holdComparison && m) return new Promise(() => {});
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
   };
   const perf = [];
-  w.mod = loadPublic('analytics-dagi-areas.js', { document: doc, URLState, performance: { now: () => Date.now(), mark() {}, measure(n) { perf.push(n); } } }).AnalyticsDagiAreas;
+  const perfOpts = [];
+  w.mod = loadPublic('analytics-dagi-areas.js', Object.assign({ document: doc, URLState, performance: { now: () => 1000, mark() {}, measure(n, o) { perf.push(n); perfOpts.push(o); } } }, opts.globals || {})).AnalyticsDagiAreas;
   w.perf = perf;
+  w.perfOpts = perfOpts;
+  w.revealed = [];
   w.box = doc.createElement('div');
-  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; } });
+  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; }, reveal: (n) => w.revealed.push(n) });
   w.trs = () => w.box.find('analytics-dagi-row');
   w.codes = () => w.trs().map((tr) => tr.getAttribute('data-code'));
   w.cell = (code, k) => {
@@ -128,6 +132,15 @@ test('density tooltip: how it is computed, with the area\'s own numbers', () => 
   assert.ok(t.densityTitle({ repeaters: 1, areaKm2: 200, repeatersPer100Km2: 0.5 }).includes('1 repeater ÷ 2.00 (200 km²) = 0.50'));
   const chr = t.densityTitle({ outsideKommune: true, repeaters: 1, areaKm2: 0.35, repeatersPer100Km2: null });
   assert.ok(/Christiansø is outside the kommune division/.test(chr), chr);
+});
+
+test('N2: the Christiansø text is keyed on the area, not on a missing density', () => {
+  const t = world().mod._test;
+  const other = t.densityTitle({ name: 'Nowhere', repeaters: 0, areaKm2: 0, repeatersPer100Km2: null });
+  assert.ok(!/Christiansø/.test(other), other);
+  assert.ok(/No density for this area/.test(other) && other.includes(t.DENSITY_HOW), other);
+  // Christiansø keeps its text even if a density ever came with it.
+  assert.ok(/Christiansø/.test(t.densityTitle({ outsideKommune: true, repeaters: 1, areaKm2: 0.35, repeatersPer100Km2: 285.7 })));
 });
 
 test('the overview density card uses the same convention and the tooltip', async () => {
@@ -296,8 +309,182 @@ test('a layer button loads that layer once and builds its rows', async () => {
   assert.deepStrictEqual(w.calls.slice(1), ['/api/analytics/dagi-areas?layer=postnummer']);
   assert.deepStrictEqual(w.codes(), ['1050', '8000'], 'by name: Aarhus C is Å, after København K');
   assert.ok(/layer=postnummer/.test(w.hash), w.hash);
-  const name = w.cell('1050', 'name').textContent;
-  assert.ok(name.includes('1050') && name.includes('København K'), name);
+  // No DagiFilter.labelFor here: the name (the label itself is the R2 test).
+  assert.strictEqual(w.cell('1050', 'name').textContent, 'København K');
+});
+
+test('R2: a row reads as the DAGI filter labels the area (DagiFilter.labelFor), else its name', async () => {
+  const asked = [];
+  const labels = { '1050': '1050–1473 København K', '8000': '8000 Aarhus C' };
+  const pn = Object.assign(kommuner(), { layer: 'postnummer', param: 'postnr', rows: [row('1050', 'København K', { group: true }), row('8000', 'Aarhus C'), row('9999', 'Unknown')] });
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=postnummer', answers: { postnummer: pn }, labelFor: (p, c) => { asked.push(p + ':' + c); return labels[c] || ''; } });
+  await w.render();
+  await settle();
+  assert.strictEqual(w.cell('1050', 'name').textContent, '1050–1473 København K', 'the group label, as the trigger reads');
+  assert.strictEqual(w.cell('8000', 'name').textContent, '8000 Aarhus C');
+  assert.strictEqual(w.cell('9999', 'name').textContent, 'Unknown', 'no label: the name');
+  assert.deepStrictEqual(asked.slice().sort(), ['postnr:1050', 'postnr:8000', 'postnr:9999'], 'one lookup per row, with the layer\'s param');
+});
+
+test('R1: after a row tap the drawn overview is brought into view; a tap on the shown area reveals it at once', async () => {
+  const w = world();
+  await w.render();
+  await settle();
+  w.tap('0751');
+  assert.strictEqual(w.revealed.length, 0, 'nothing to show before the overview');
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' };
+  await w.render(); // analytics.js on DagiFilter.onChange
+  await settle();
+  const card = w.box.find('analytics-dagi-card')[0];
+  assert.strictEqual(w.revealed.length, 1);
+  assert.strictEqual(w.revealed[0], card, 'the overview card');
+  // A re-render that is not from a tap (a theme change) does not scroll.
+  await w.render();
+  await settle();
+  assert.strictEqual(w.revealed.length, 1, 'scrolled without a tap');
+  // The area already shown: its card at once, no pick.
+  w.tap('0751');
+  assert.strictEqual(w.picks.length, 1);
+  assert.strictEqual(w.revealed.length, 2);
+  assert.strictEqual(w.revealed[1], w.box.find('analytics-dagi-card')[0]);
+});
+
+test('R1: a tap whose pick is cleared before the overview arrives scrolls nowhere', async () => {
+  const w = world();
+  await w.render();
+  await settle();
+  w.tap('0751');
+  w.entry = null; // cleared again
+  await w.render();
+  await settle();
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0147', name: 'Frederiksberg', label: 'Frederiksberg', title: 'Kommune' };
+  await w.render(); // picked in the DAGI panel, not from a row
+  await settle();
+  assert.strictEqual(w.revealed.length, 0);
+});
+
+test('R1: revealNode scrolls only a card that is out of view, smooth unless reduced motion, and focuses its heading', async () => {
+  const doc = makeDoc();
+  const card = doc.createElement('section');
+  const h = doc.createElement('h3');
+  h.className = 'analytics-dagi-title';
+  card.appendChild(h);
+  let focused = null;
+  h.focus = (o) => { focused = o; };
+  card.querySelector = (sel) => (sel === '.analytics-dagi-title' ? h : null);
+  let top = -1096;
+  card.getBoundingClientRect = () => ({ top, bottom: top + 900 });
+  let reduce = false;
+  const win = { innerHeight: 560, matchMedia: () => ({ matches: reduce }) };
+  const reveal = world().mod._test.revealNode;
+  assert.strictEqual(reveal(card, win), true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(card.scrolls.map((x) => x.opts))), [{ block: 'start', behavior: 'smooth' }]);
+  assert.strictEqual(h.getAttribute('tabindex'), '-1');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(focused)), { preventScroll: true });
+  reduce = true;
+  top = 900; // below the viewport
+  reveal(card, win);
+  assert.strictEqual(card.scrolls[1].opts.behavior, 'auto', 'reduced motion: no animation');
+  top = 70; // in view already
+  assert.strictEqual(reveal(card, win), false);
+  assert.strictEqual(card.scrolls.length, 2);
+});
+
+test('N1: an overview from a newer pass patches the same row nodes and re-sorts; the same pass fetches nothing', async () => {
+  const newer = kommuner();
+  newer.generatedAt = '2026-12-01T10:05:00Z';
+  newer.rows[0] = row('0101', 'København', { nodes: 31, repeaters: 23, areaKm2: 90.1, repeatersPer100Km2: 23 / 0.901, observers: 4, heard: 99999, active: 20, gaps: ['no-observer'] });
+  newer.rows[1].gaps = ['nothing-heard']; // Frederiksberg: No observer -> Nothing heard
+  const w = world({ hash: '#/analytics?tab=dagi-areas&sort=heard', overviewGeneratedAt: '2026-12-01T10:05:00Z' });
+  await w.render();
+  await settle();
+  const before = new Map(w.trs().map((tr) => [tr.getAttribute('data-code'), tr]));
+  const made = w.made;
+  assert.strictEqual(w.codes()[0], '0751');
+  w.answers.kommune = newer; // the next pass
+  w.tap('0101');
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0101', name: 'København', label: 'København', title: 'Kommune' };
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0101', '/api/analytics/dagi-areas?layer=kommune']);
+  assert.strictEqual(w.cell('0101', 'heard').textContent, '99,999', 'the cell was not patched');
+  assert.strictEqual(w.cell('0101', 'repeatersPer100Km2').textContent, (23 / 0.901).toFixed(2));
+  assert.ok(w.cell('0101', 'repeatersPer100Km2').getAttribute('title').includes('23 repeaters'));
+  assert.strictEqual(w.cell('0101', 'gaps').textContent, 'No observer');
+  assert.strictEqual(w.cell('0147', 'gaps').textContent, 'Nothing heard', 'the old gaps were kept');
+  const cls = (code) => w.trs().find((t) => t.getAttribute('data-code') === code).className;
+  assert.strictEqual(cls('0101'), 'analytics-dagi-row analytics-dagi-row-gaps', 'a row that gained gaps');
+  assert.strictEqual(cls('0751'), 'analytics-dagi-row', 'a row with none');
+  assert.strictEqual(w.codes()[0], '0101', 'not re-sorted on the new values');
+  assert.strictEqual(w.made, made, 'rows were rebuilt');
+  w.trs().forEach((tr) => assert.strictEqual(tr, before.get(tr.getAttribute('data-code'))));
+  assert.deepStrictEqual(w.trs().filter((t) => t.getAttribute('aria-current') === 'true').map((t) => t.getAttribute('data-code')), ['0101']);
+  // The overview of the same pass again: no request.
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' };
+  await w.render();
+  await settle();
+  assert.strictEqual(w.calls.filter((c) => /dagi-areas\?/.test(c)).length, 2);
+});
+
+test('N1: an overview from the table\'s own pass does not fetch the table again', async () => {
+  const w = world({ overviewGeneratedAt: '2026-12-01T10:00:00Z' });
+  await w.render();
+  await settle();
+  w.tap('0751');
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' };
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0751']);
+});
+
+test('N1: a newer pass whose rows no longer match by code rebuilds the table', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune', overviewGeneratedAt: '2026-12-01T10:05:00Z' });
+  await w.render();
+  await settle();
+  const fewer = kommuner();
+  fewer.generatedAt = '2026-12-01T10:05:00Z';
+  fewer.rows = fewer.rows.slice(0, 3);
+  w.answers.kommune = fewer;
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0101', name: 'København', label: 'København', title: 'Kommune' };
+  await w.render();
+  await settle();
+  await settle(); // overview, then the newer table, then its rebuild
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0101', '/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-areas?layer=kommune']);
+  assert.deepStrictEqual(w.codes().slice().sort(), ['0101', '0147', '0411']);
+});
+
+test('R3: the render and a re-sort are measured to the next painted frame too', async () => {
+  const frames = [];
+  const timers = [];
+  const w = world({ globals: { requestAnimationFrame: (fn) => frames.push(fn), setTimeout: (fn) => timers.push(fn) } });
+  await w.render();
+  await settle();
+  assert.ok(w.perf.includes('dagi-areas:render') && !w.perf.includes('dagi-areas:render:frame'), w.perf.join());
+  frames.splice(0).forEach((fn) => fn());
+  assert.ok(!w.perf.includes('dagi-areas:render:frame'), 'measured inside the frame callback, before layout');
+  timers.splice(0).forEach((fn) => fn());
+  assert.ok(w.perf.includes('dagi-areas:render:frame'), w.perf.join());
+  const i = w.perf.indexOf('dagi-areas:render:frame');
+  assert.strictEqual(w.perfOpts[i].start, w.perfOpts[w.perf.indexOf('dagi-areas:render')].start, 'the two measures share their start');
+  w.header('heard').children[0].click();
+  frames.splice(0).forEach((fn) => fn());
+  timers.splice(0).forEach((fn) => fn());
+  assert.ok(w.perf.includes('dagi-areas:sort') && w.perf.includes('dagi-areas:sort:frame'), w.perf.join());
+});
+
+test('N3: style.css labels every shown phone number with its column header', () => {
+  const css = require('fs').readFileSync(require('path').join(__dirname, 'public', 'style.css'), 'utf8');
+  const t = world().mod._test;
+  const start = css.indexOf('.analytics-dagi-table td::before');
+  assert.ok(start > 0, 'no phone label rule');
+  const phone = css.lastIndexOf('@media (max-width: 600px)', start);
+  assert.ok(phone > 0 && css.indexOf('}\n}', phone) > start, 'the labels are not in the phone block');
+  t.METRICS.filter((m) => m.key !== 'name').forEach((m) => {
+    const rule = '.analytics-dagi-table td[data-k="' + m.key + '"]::before { content: "' + m.label + '"; }';
+    assert.ok(css.includes(rule), 'missing or out of step: ' + rule);
+  });
+  const block = css.slice(phone, css.indexOf('}\n}', phone));
+  assert.ok(!/analytics-dagi-table thead \{ display: none/.test(block), 'the header row is display:none on a phone');
 });
 
 test('names and codes are text, never markup', async () => {

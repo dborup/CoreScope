@@ -7820,7 +7820,9 @@ body.embed .warmup-pills { display: none !important; }
 /* #1002 M1 — Analytics › Areas (DAGI): the overview of one area. */
 .analytics-dagi-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--section-bg); color: var(--text-muted); font-size: 13px; }
 .analytics-dagi-prompt { color: var(--text-muted); }
-.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; scroll-margin-top: 64px; /* #1002 M2: a row tap scrolls it into view below the 52 px sticky .top-nav */ }
+.analytics-dagi-title:focus { outline: none; }
+.analytics-dagi-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .analytics-dagi-head { margin-bottom: 12px; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
@@ -7877,8 +7879,16 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-layer, .analytics-dagi-sort-select select { min-height: 44px; }
   .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
   .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }
-  .analytics-dagi-table thead { display: none; }
-  .analytics-dagi-row { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border); }
+  /* Visually hidden, not display:none: screen readers keep the column
+     headers (N3), and the sort buttons stay reachable. */
+  .analytics-dagi-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  /* R3 (#1002 M2): a row off screen skips style, layout and paint until
+     it scrolls near the viewport; 605 postnumre cost one screen of rows.
+     The estimate is a row's real height (measured at 320-375 px: 53 px, or
+     74 px with a line of gap chips, border included), so the page does not
+     grow or shrink as rows are drawn; auto then keeps the drawn size. */
+  .analytics-dagi-row { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border); content-visibility: auto; contain-intrinsic-size: auto 52px; }
+  .analytics-dagi-row.analytics-dagi-row-gaps { contain-intrinsic-size: auto 73px; }
   .analytics-dagi-table td { display: none; border-bottom: 0; }
   .analytics-dagi-table td[data-k="name"] { display: block; flex: 1 1 0; min-width: 0; }
   .analytics-dagi-pick { min-height: 44px; width: 100%; }
@@ -7893,4 +7903,16 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table[data-sort="name"] td[data-k="nodes"] { display: block; font-size: 14px; }
   .analytics-dagi-table td.analytics-dagi-gaps { display: block; flex-basis: 100%; padding-top: 0; }
   .analytics-dagi-table td.analytics-dagi-gaps:empty { display: none; }
+  /* N3: the shown number's label (the header row is hidden on a phone).
+     The same texts as METRICS[].label in analytics-dagi-areas.js;
+     test-analytics-dagi-areas-compare.js keeps the two in step. */
+  .analytics-dagi-table td::before { margin-right: 6px; font-size: 11px; text-transform: uppercase; color: var(--text-muted); }
+  .analytics-dagi-table td[data-k="nodes"]::before { content: "Nodes"; }
+  .analytics-dagi-table td[data-k="repeaters"]::before { content: "Repeaters"; }
+  .analytics-dagi-table td[data-k="repeatersPer100Km2"]::before { content: "Rep. / 100 km²"; }
+  .analytics-dagi-table td[data-k="active"]::before { content: "Active"; }
+  .analytics-dagi-table td[data-k="observers"]::before { content: "Observers"; }
+  .analytics-dagi-table td[data-k="heard"]::before { content: "Heard"; }
+  .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
+  .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
 }
