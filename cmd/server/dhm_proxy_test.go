@@ -141,6 +141,7 @@ func testDHMOptions(baseURL string, logs *dhmLogSink) dhmProxyOptions {
 	o := defaultDHMProxyOptions()
 	o.client.BaseURL = baseURL
 	o.client.WMSBaseURL = baseURL  // #1065: one fake for both platforms
+	o.client.WCSBaseURL = baseURL  // #1065 M2: the elevation WCS's host too
 	o.client.WMTSBaseURL = baseURL // #1065 M4: the orthophoto's host too
 	o.client.Timeout = 2 * time.Second
 	o.client.Logf = logs.logf

@@ -469,13 +469,14 @@ func TestTerrainFill_ClientGoneCancelsFill(t *testing.T) {
 	}
 }
 
-// The DHM token never reaches the Copernicus host: the real WCS client
-// with a token, and a fill alongside it.
+// The DHM credentials never reach the Copernicus host: the real WCS
+// client with its key (#1065 M2: apikey, on Datafordeleren), and a fill
+// alongside it.
 func TestTerrainFill_TokenNeverReachesCopernicus(t *testing.T) {
 	var sawToken sync.Once
 	gotToken := false
 	up := wcsUpstream(t, func(w http.ResponseWriter, r *http.Request, width, height int) {
-		if r.Header.Get("token") == dhmTestToken {
+		if r.URL.Query().Get("apikey") == dhmTestAPIKey {
 			sawToken.Do(func() { gotToken = true })
 		}
 		tiffAnswer(w, r, width, height)
@@ -498,13 +499,13 @@ func TestTerrainFill_TokenNeverReachesCopernicus(t *testing.T) {
 				t.Fatalf("header %s sent to Copernicus", k)
 			}
 			for _, v := range vs {
-				if strings.Contains(v, dhmTestToken) {
-					t.Fatalf("the DHM token sent to Copernicus in %s", k)
+				if strings.Contains(v, dhmTestToken) || strings.Contains(v, dhmTestAPIKey) {
+					t.Fatalf("a DHM credential sent to Copernicus in %s", k)
 				}
 			}
 		}
-		if strings.Contains(r.Path+r.RawQuery, dhmTestToken) {
-			t.Fatal("the DHM token in a Copernicus URL")
+		if strings.Contains(r.Path+r.RawQuery, dhmTestToken) || strings.Contains(r.Path+r.RawQuery, dhmTestAPIKey) {
+			t.Fatal("a DHM credential in a Copernicus URL")
 		}
 	}
 }

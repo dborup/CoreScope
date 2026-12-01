@@ -10,7 +10,8 @@
 //     tile rate limit, terrain profile, orthophoto), plus the
 //     Datafordeleren API key from `map.datafordeler.apiKey` (#1065).
 //   - Client: the upstream HTTP client. Datafordeleren's services (the
-//     WMS overlays, #1065 M3) take the API key as the `apikey` query
+//     WMS overlays, #1065 M3; the elevation WCS, M2; the orthophoto WMTS,
+//     M4), each on its own host, take the API key as the `apikey` query
 //     parameter, the only way that platform accepts one; the client adds
 //     it last, at send time, so no cache key, coalescing key, error or log
 //     line holds it. Dataforsyningen's services take the map.dhm.token in

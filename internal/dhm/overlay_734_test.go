@@ -54,7 +54,7 @@ func TestOverlay734_TableIsExact(t *testing.T) {
 		// #734 M2: roed, the one named style that reads on both themes.
 		{"contours", "DHMNedboer/dhm/1.0.0/WMS", "dhm_kurve_traditionel", "roed", 14, 19, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},
 		// #792: rendered here from the WCS DTM, z9-13 (elevation_792_test.go).
-		{"elevation", "dhm_wcs_DAF", "dhm_terraen", "", 9, 13, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/"},
+		{"elevation", "DHMNedboer/dhm_wcs/1.0.0/WCS", "dhm_terraen", "", 9, 13, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"}, // #1065 M2
 	}
 	ids := make([]string, 0, len(cases))
 	for _, c := range cases {

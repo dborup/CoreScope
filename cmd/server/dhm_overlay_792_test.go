@@ -94,20 +94,21 @@ func TestDHM792_ServesElevationRenderedFromTheWCS(t *testing.T) {
 	if up.hits.Load() != 1 {
 		t.Fatalf("%d upstream calls", up.hits.Load())
 	}
-	// The one call is the exact allow-listed GetCoverage, the token in
-	// its header only.
+	// The one call is the exact allow-listed GetCoverage, with the
+	// Datafordeleren key as apikey (#1065 M2).
 	got := up.queries[0]
 	for k, v := range map[string]string{"service": "WCS", "version": "1.0.0", "request": "GetCoverage",
 		"coverage": "dhm_terraen", "crs": "EPSG:25832", "response_crs": "EPSG:25832", "format": "GTiff",
-		"width": "128", "height": "128"} {
+		"width": "128", "height": "128", "apikey": dhmTestAPIKey} {
 		if got.Get(k) != v {
 			t.Errorf("upstream %s = %q, want %q", k, got.Get(k), v)
 		}
 	}
-	if len(got) != 10 { // and bbox
+	if len(got) != 11 { // and bbox
 		t.Errorf("upstream query has %d keys: %v", len(got), got)
 	}
-	if up.tokens[0] != dhmTestToken {
+	// #1065 M2: Datafordeleren's key in the query, no Dataforsyningen token.
+	if up.tokens[0] != "" {
 		t.Errorf("token header %q", up.tokens[0])
 	}
 	assertNoToken(t, "miss", w, logs)
@@ -289,7 +290,7 @@ func TestDHM792_ClientConfigOffersElevation(t *testing.T) {
 		t.Fatal("elevation is not offered")
 	}
 	want := DHMOverlayClientConfig{ID: "elevation", MinZoom: 9, MaxZoom: 13,
-		DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/", // #1065
+		DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/", // #1065 M2
 		Attribution: dhm.AttributionDerived, LegendM: []int{0, 2, 5, 10, 15, 20, 25, 30, 40, 50, 65, 80, 100, 130, 175}, // #860
 		Style: dhm.ElevationStyle}
 	if !reflect.DeepEqual(*got, want) {
