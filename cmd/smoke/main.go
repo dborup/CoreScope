@@ -17,13 +17,15 @@
 // The Dataforsyningen token is read from the config's map.dhm.token, as
 // the server reads it, sent only in the token header of the requests that
 // need it, and never printed: every output line is redacted. The DHM WMS
-// overlays (#1065 M3), the orthophoto WMTS (M4) and the buildings WFS (M5)
-// are on Datafordeleren: their probes send map.datafordeler.apiKey as the
-// apikey query parameter, added at send time, so no printed URL holds it.
-// A probe whose token or key is
+// overlays (#1065 M3), the DHM WCS (M2), the orthophoto WMTS (M4) and the
+// buildings WFS (M5) are on Datafordeleren: their probes send
+// map.datafordeler.apiKey as the apikey query parameter, added at send
+// time, so no printed URL holds it. A probe whose token or key is
 // missing is SKIP, not FAIL; so is the Skråfoto CDN read with no photo
-// (from the search, or -skraafoto-cdn-path). Any FAIL exits 1; a config
-// that cannot be read exits 2 before any request.
+// (from the search, or -skraafoto-cdn-path). A 401 or 403 is REFUSED, with
+// a fixed hint on which credential to check or that the service has
+// closed. Any FAIL or REFUSED exits 1; a config that cannot be read exits
+// 2 before any request.
 package main
 
 import (
@@ -71,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer, rt http.RoundTripper) int {
 	for _, p := range buildProbes(s) {
 		res := execute(context.Background(), hc, p, toks)
 		out.line(res.String())
-		if res.verdict == fail {
+		if res.verdict == fail || res.verdict == refused {
 			fails++
 		}
 	}

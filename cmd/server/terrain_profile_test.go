@@ -621,7 +621,7 @@ func TestTerrainProfile_GlobalInFlightBound(t *testing.T) {
 
 // ── Upstream failures ──────────────────────────────────────────────────────
 
-// wcsUpstream is a fake dhm_wcs_DAF: h answers GetCoverage; tiles on
+// wcsUpstream is a fake DHM WCS (#1065 M2: Datafordeleren): h answers GetCoverage; tiles on
 // dhm_DAF always succeed.
 func wcsUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, width, height int)) *fakeUpstream {
 	return newFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
@@ -701,7 +701,7 @@ func TestTerrainProfile_UpstreamFailuresAreClean(t *testing.T) {
 				t.Fatalf("took %v", el)
 			}
 			assertNoToken(t, c.name, w, env.logs)
-			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "html", "dhm_wcs_DAF", "127.0.0.1"} {
+			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "html", "dhm_wcs", "DHMNedboer", "127.0.0.1"} {
 				if strings.Contains(w.Body.String(), leak) {
 					t.Fatalf("upstream text %q in response", leak)
 				}

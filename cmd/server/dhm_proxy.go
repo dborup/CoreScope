@@ -705,7 +705,7 @@ func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 	client := dhm.NewClient(cfg, opts.client)
 	if client == nil {
 		if cfg.Enabled {
-			opts.client.Logf("[dhm] DHM moved to Datafordeleren on 2026-11-30; set map.datafordeler.apiKey (map.dhm.token is a Dataforsyningen token and is no longer enough). Terrain features are off.")
+			opts.client.Logf("[dhm] DHM moved to Datafordeleren on 2026-11-30; set map.datafordeler.apiKey (map.dhm.token is a Dataforsyningen token and is no longer enough). Terrain features are off: the DHM overlays, the terrain profile, the predicted reach from DHM and colour by elevation.")
 		}
 		return nil
 	}

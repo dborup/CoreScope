@@ -130,17 +130,18 @@ func buildProbes(s settings) []probe {
 			ps = append(ps, p)
 		}
 	}
-	// DHM WCS: the terrain profile's raster, both models.
+	// DHM WCS: the terrain profile's raster, both models, on
+	// Datafordeleren with the key in the query (#1065 M2).
 	for _, m := range []dhm.Model{dhm.ModelTerrain, dhm.ModelSurface} {
 		r := siteRaster(m)
 		ps = append(ps, probe{
-			name:  "dhm-wcs-" + string(m),
-			token: tokenDHM,
+			name:   "dhm-wcs-" + string(m),
+			apiKey: keyDatafordeler,
 			url: func() (string, error) {
 				if err := r.Validate(); err != nil {
 					return "", err
 				}
-				return dhm.RequestURL(dhm.DefaultBaseURL, dhm.WCSService, r.CoverageQuery()), nil
+				return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, r.CoverageQuery()), nil
 			},
 			status: http.StatusOK,
 			check:  checkTIFF,
@@ -149,13 +150,13 @@ func buildProbes(s settings) []probe {
 	// #792: the colour-by-elevation tile's raster, at its top zoom.
 	if er, ok := dhm.ElevationRaster(siteTileAt(dhm.ElevationMaxZoom)); ok {
 		ps = append(ps, probe{
-			name:  "dhm-wcs-elevation",
-			token: tokenDHM,
+			name:   "dhm-wcs-elevation",
+			apiKey: keyDatafordeler,
 			url: func() (string, error) {
 				if err := er.Validate(); err != nil {
 					return "", err
 				}
-				return dhm.RequestURL(dhm.DefaultBaseURL, dhm.WCSService, er.CoverageQuery()), nil
+				return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, er.CoverageQuery()), nil
 			},
 			status: http.StatusOK,
 			check:  checkTIFF,

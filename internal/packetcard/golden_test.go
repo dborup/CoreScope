@@ -44,6 +44,8 @@ func goldenCases() []goldenCase {
 		{name: "flood-areas", in: fxFlood(), opt: Options{Site: "mesh.example"}, lightPNG: true,
 			want: map[string]string{"title": "GRP_TXT · Flood · 6 hops", "heard": "First heard by Aarhus-Obs · heard by 3 observers",
 				"value": "≥1.2s", "note": "Path is a schematic; positions as advertised", "footer": "First heard 2026-11-15 13:20:41 UTC", "site": "mesh.example"}},
+		{name: "flood-scoped", in: fxScoped(fxFlood(), "#dk"), opt: Options{Site: "mesh.example"},
+			want: map[string]string{"value": "#dk", "label": "Scope"}},
 		{name: "direct", in: fxDirect(),
 			want:   map[string]string{"title": "TXT_MSG · Direct · 2 hops", "heard": "First heard by Randers Obs · heard by 1 observer", "value": "≥312ms"},
 			absent: map[string]string{"label": "Spread"}},
