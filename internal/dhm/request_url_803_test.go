@@ -10,9 +10,7 @@ import (
 
 // #803: the live smoke check builds each DHM request with RequestURL and
 // the exported query builders. They must be exactly what the Client sends,
-// token header included, or the smoke check tests a different shape. The
-// orthophoto (#1065 M4) is the RequestURL below WMTSBaseURL with the key
-// appended by WithAPIKey, and no token header.
+// token header included, or the smoke check tests a different shape.
 func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	var mu sync.Mutex
 	var got, tokens []string
@@ -26,13 +24,16 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	defer srv.Close()
 	opts := DefaultClientOptions()
 	opts.BaseURL = srv.URL + "/"
+	opts.WMSBaseURL = srv.URL + "/" // #1065: never the real host
+	// #1065 M4: a base of its own, so a request routed to the wrong host
+	// shows in the path.
 	opts.WMTSBaseURL = srv.URL + "/wmts/"
 	opts.Logf = func(string, ...interface{}) {}
-	c := NewClient(Config{Enabled: true, Token: "tok-803", APIKey: "key-803"}, opts)
+	c := NewClient(Config{Enabled: true, Token: "tok-803", DatafordelerAPIKey: "key-803"}, opts)
 	ctx := context.Background()
 	k := TileKey{Z: 14, X: 8764, Y: 5120}
 
-	var want []string
+	var want, services []string
 	for _, id := range OverlayIDs() {
 		if o, _ := LookupOverlay(id); o.Rendered() {
 			// #792: one WCS raster for its tile, at its top zoom.
@@ -40,36 +41,41 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 			c.FetchOverlayAdmitted(ctx, nil, o, ek)
 			r, _ := ElevationRaster(ek)
 			want = append(want, RequestURL(opts.BaseURL, WCSService, r.CoverageQuery()))
+			services = append(services, WCSService)
 			continue
 		}
 		for _, h := range []Hillshade{HillshadeExaggerated, HillshadeTerrain} {
 			o, _ := LookupOverlay(id)
 			o = o.Resolve(h)
 			c.FetchOverlayAdmitted(ctx, nil, o, k)
-			want = append(want, RequestURL(opts.BaseURL, o.Service, k.OverlayQuery(o)))
+			want = append(want, RequestURL(opts.serviceBase(o.Service), o.Service, k.OverlayQuery(o)))
+			services = append(services, o.Service)
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
-	ortho := len(want)
-	want = append(want, WithAPIKey(RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()), "key-803"))
+	want = append(want, RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()))
+	services = append(services, OrthoWMTSService)
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}
 		NewWCSSource(c).FetchRaster(ctx, r)
 		want = append(want, RequestURL(opts.BaseURL, WCSService, r.CoverageQuery()))
+		services = append(services, WCSService)
 	}
 
 	if len(got) != len(want) {
 		t.Fatalf("%d requests, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if srv.URL+got[i] != want[i] {
-			t.Errorf("request %d\n got %s\nwant %s", i, srv.URL+got[i], want[i])
+		// #1065: a Datafordeleren request is RequestURL plus the API key,
+		// last, and has no token header.
+		w, tok := want[i], "tok-803"
+		if UsesAPIKey(services[i]) {
+			w, tok = w+"&apikey=key-803", ""
 		}
-		wantToken := "tok-803"
-		if i == ortho {
-			wantToken = ""
+		if srv.URL+got[i] != w {
+			t.Errorf("request %d\n got %s\nwant %s", i, srv.URL+got[i], w)
 		}
-		if tokens[i] != wantToken {
+		if tokens[i] != tok {
 			t.Errorf("request %d: %s header %q", i, TokenHeader, tokens[i])
 		}
 	}

@@ -16,5 +16,5 @@ legend        16px regular x= 147 y=524 w=  58 Building
 legend        16px regular x= 247 y=524 w=  82 Trees/other
 summary       20px regular x=  24 y=564 w= 816 Tightest Fresnel point: clearance 19.7 m at 1.40 km · heights 26 m / 20 m · terrain + surface
 attribution   18px regular x=  24 y=584 w= 510 Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel
-attribution   18px regular x=  24 y=604 w= 705 og INSPIRE – Bygninger (GeoDanmark, @geodanmark), CC BY 4.0 — data bearbejdet
+attribution   18px regular x=  24 y=604 w= 777 og GeoDanmark Vektor – Bygning (GeoDanmark, @geodanmark), CC BY 4.0 — data bearbejdet
 site          18px regular x=1057 y=584 w= 119 mesh.example

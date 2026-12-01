@@ -2,7 +2,8 @@ package main
 
 // #730 M2 — buildings versus trees in GET /api/terrain/profile. Every test
 // runs the real buildings.Client and Fetcher against stubOGC, an httptest
-// stand-in for the INSPIRE OGC API; nothing reaches Dataforsyningen.
+// stand-in for the footprint service: since #1065 M5 GeoDanmark Vektor's
+// WFS on Datafordeleren (GeoServer). Nothing reaches Datafordeleren.
 
 import (
 	"context"
@@ -27,8 +28,10 @@ import (
 )
 
 // stubOGC answers the corridor queries with the footprints whose bounding
-// box comes within the radius of the query's line, as a complete page,
-// unless answer says otherwise. Every request is counted and kept.
+// box comes within the radius of the query's line, as a complete page in
+// GeoServer's WFS GeoJSON with 3D positions (#1065 M5), unless answer says
+// otherwise. Like Datafordeleren it answers 401 to a request without
+// dhmTestAPIKey in apikey. Every request is counted and kept.
 type stubOGC struct {
 	srv        *httptest.Server
 	footprints [][][2]float64 // one closed ring each, EPSG:25832
@@ -45,7 +48,7 @@ type stubOGC struct {
 	reqs    []*http.Request
 }
 
-var stubLineRe = regexp.MustCompile(`^DWITHIN\(geometry,LINESTRING\(([0-9.]+) ([0-9.]+),([0-9.]+) ([0-9.]+)\),([0-9]+),meters\)$`)
+var stubLineRe = regexp.MustCompile(`^DWITHIN\(` + buildings.GeometryAttr + `,LINESTRING\(([0-9.]+) ([0-9.]+),([0-9.]+) ([0-9.]+)\),([0-9]+),meters\)$`)
 
 func newStubOGC(t *testing.T, footprints ...[][2]float64) *stubOGC {
 	t.Helper()
@@ -93,7 +96,12 @@ func (s *stubOGC) serve(w http.ResponseWriter, r *http.Request) {
 	if s.delay > 0 {
 		time.Sleep(s.delay)
 	}
-	m := stubLineRe.FindStringSubmatch(r.URL.Query().Get("filter"))
+	if r.URL.Query().Get(dhm.APIKeyParam) != dhmTestAPIKey {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	m := stubLineRe.FindStringSubmatch(r.URL.Query().Get("cql_filter"))
 	if m == nil {
 		http.Error(w, "bad filter", http.StatusBadRequest)
 		return
@@ -117,9 +125,10 @@ func (s *stubOGC) serve(w http.ResponseWriter, r *http.Request) {
 			features = append(features, stubFeature(i, ring))
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprintf(w, `{"type":"FeatureCollection","features":[%s],"numberMatched":%d,"numberReturned":%d}`,
-		strings.Join(features, ","), len(features), len(features))
+	w.Header().Set("Content-Type", "application/json;charset=UTF-8")
+	fmt.Fprintf(w, `{"type":"FeatureCollection","features":[%s],"totalFeatures":%d,"numberMatched":%d,"numberReturned":%d,`+
+		`"timeStamp":"2026-12-01T10:00:00.000Z","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::25832"}}}`,
+		strings.Join(features, ","), len(features), len(features), len(features))
 }
 
 // ringNearLine: the ring's bounding box meets the line's grown by r, a
@@ -136,7 +145,22 @@ func ringNearLine(ring [][2]float64, line [4]float64, r float64) bool {
 		maxN >= math.Min(line[1], line[3])-r && minN <= math.Max(line[1], line[3])+r
 }
 
+// stubFeature is one bygning_current feature as GeoServer serves it: 3D
+// positions (a z of 37.5 m, which the classification never reads) and
+// GeoDanmark properties without a height.
 func stubFeature(id int, ring [][2]float64) string {
+	pts := make([]string, len(ring))
+	for i, v := range ring {
+		pts[i] = fmt.Sprintf("[%.2f,%.2f,37.5]", v[0], v[1])
+	}
+	return fmt.Sprintf(`{"type":"Feature","id":"bygning_current.%d","geometry":{"type":"Polygon","coordinates":[[%s]]},"geometry_name":%q,"properties":{"bygningstype":"Bygning","id_lokalid":"%d"}}`,
+		id, strings.Join(pts, ","), buildings.GeometryAttr, id)
+}
+
+// stubFeature2D is stubFeature as the closed INSPIRE OGC API served it:
+// 2D positions and INSPIRE properties (#730). TestTerrainBuildings1065_
+// SameProfileForEquivalentAnswers compares the two.
+func stubFeature2D(id int, ring [][2]float64) string {
 	pts := make([]string, len(ring))
 	for i, v := range ring {
 		pts[i] = fmt.Sprintf("[%.2f,%.2f]", v[0], v[1])
@@ -160,17 +184,22 @@ func (s *stubOGC) requests() []*http.Request {
 	return append([]*http.Request(nil), s.reqs...)
 }
 
+// stubWFSPath is the WFS path below the stub's root, as on Datafordeleren.
+const stubWFSPath = "/GEODKV/GEODKV_WFS/1.0.0/WFS"
+
 // source is the production chain on the stub (newTerrainBuildingSource):
-// the keyless client behind the server's Fetcher.
+// the WFS client with the test's Datafordeleren key behind the server's
+// Fetcher.
 func (s *stubOGC) source(set terrainSettings) terrainBuildingSource {
-	return newTerrainBuildingSource(set, s.srv.URL+"/ogcapi/features/building_inspire/collections/building/items")
+	return newTerrainBuildingSource(set, s.srv.URL+stubWFSPath, dhmTestAPIKey)
 }
 
 // untimedSource is source with no timeout in the footprint chain: a held
 // request ends only when the stub answers or its caller leaves.
 func (s *stubOGC) untimedSource(set terrainSettings) terrainBuildingSource {
 	co := buildings.DefaultClientOptions()
-	co.BaseURL = s.srv.URL + "/ogcapi/features/building_inspire/collections/building/items"
+	co.BaseURL = s.srv.URL + stubWFSPath
+	co.APIKey = dhmTestAPIKey
 	co.Timeout = 0
 	o := buildings.DefaultFetcherOptions()
 	o.MaxInFlight = set.maxInFlight * terrainBuildingsMaxSegments
@@ -282,7 +311,8 @@ func sameVerdictAsOff(t *testing.T, resp TerrainProfileResponse, key string) {
 // TestTerrainBuildings_Dokk1IsABuilding: the #729 reference path. The
 // samples on Dokk1's roof are buildings, the surface verdict's cause is
 // "building", the verdicts are unchanged, the credit names the
-// footprints, and the one corridor request carries no token.
+// footprints, and the one corridor request carries no token: only the
+// Datafordeleren key, as apikey (#1065 M5).
 func TestTerrainBuildings_Dokk1IsABuilding(t *testing.T) {
 	ogc := newStubOGC(t, dokk1Footprint)
 	env := newBuildingsEnv(t, dokk1Ground, dokk1Surface, ogc, dhm.ProfileConfig{})
@@ -320,6 +350,9 @@ func TestTerrainBuildings_Dokk1IsABuilding(t *testing.T) {
 			if strings.EqualFold(k, "token") {
 				t.Fatal("token in the corridor query")
 			}
+		}
+		if got := r.URL.Query()[dhm.APIKeyParam]; len(got) != 1 || got[0] != dhmTestAPIKey {
+			t.Fatalf("apikey %q, want the Datafordeleren key once", got)
 		}
 		for _, h := range []string{"Token", "Authorization", "Cookie"} {
 			if r.Header.Get(h) != "" {

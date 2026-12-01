@@ -18,8 +18,8 @@ import (
 // #1065 M4 — the orthophoto proxy on Datafordeleren's WMTS. Every test
 // runs against a fake WMTS (httptest): no real key, no network.
 
-// dafTestKey stands in for map.datafordeler.apiKey.
-const dafTestKey = "daf-1065-KEY-SECRET-do-not-leak"
+// dhmTestAPIKey (dhm_datafordeler_1065_test.go, #1065 M3) stands in for
+// map.datafordeler.apiKey.
 
 const dafOrthoPath = "/GeoDanmarkOrto/orto_foraar_webm/1.0.0/WMTS"
 
@@ -62,7 +62,7 @@ func newDAFUpstream(t *testing.T, status int) *dafUpstream {
 }
 
 func dafOrthoConfig() DHMConfig {
-	return DHMConfig{Enabled: true, APIKey: dafTestKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
+	return DHMConfig{Enabled: true, DatafordelerAPIKey: dhmTestAPIKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
 }
 
 func newDAFOrthoProxy(t *testing.T, up *dafUpstream, cfg DHMConfig, logs *dhmLogSink) *dhmProxy {
@@ -79,7 +79,7 @@ func assertNoKey(t *testing.T, where string, w *httptest.ResponseRecorder, logs 
 	var hdr bytes.Buffer
 	w.Header().Write(&hdr)
 	for _, s := range []string{w.Body.String(), hdr.String(), logs.String()} {
-		if strings.Contains(s, dafTestKey) {
+		if strings.Contains(s, dhmTestAPIKey) {
 			t.Fatalf("%s: the key leaked: %q", where, s)
 		}
 	}
@@ -104,7 +104,7 @@ func TestDHMOrtho1065_FetchesFromDatafordelerenWithKey(t *testing.T) {
 		"layer": {"orto_foraar_webm"}, "style": {"default"},
 		"tilematrixset": {"DFD_GoogleMapsCompatible"}, "format": {"image/jpeg"},
 		"tilematrix": {"14"}, "tilerow": {"5128"}, "tilecol": {"8763"},
-		"apikey": {dafTestKey},
+		"apikey": {dhmTestAPIKey},
 	}
 	if q.Encode() != want.Encode() {
 		t.Fatalf("upstream query\n got %s\nwant %s", q.Encode(), want.Encode())
@@ -234,35 +234,34 @@ func TestDHMOrtho1065_MaxZoomResolution(t *testing.T) {
 	}
 }
 
-// Without the key the ortho is off: one clear startup line, the route
-// 404s, the client config has no dhm.ortho, and nothing goes upstream. The
-// token alone keeps the hillshade as before.
+// Without the key the orthophoto is off with the rest of map.dhm: master's
+// one startup line (#1065 M3) names the key once, the route 404s, the
+// client config has no dhm block, and nothing goes upstream. M4 adds no
+// line of its own.
 func TestDHMOrtho1065_NoKeyIsOffWithOneLine(t *testing.T) {
 	up := newDAFUpstream(t, http.StatusOK)
 	logs := &dhmLogSink{}
 	cfg := DHMConfig{Enabled: true, Token: dhmTestToken, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
 	srv, router := setupTestServer(t)
 	srv.cfg.DHM = cfg
-	srv.dhm = newDAFOrthoProxy(t, up, cfg, logs)
+	srv.dhm = newDHMProxy(cfg, testDHMOptions(up.srv.URL+"/", logs))
+	if srv.dhm != nil {
+		t.Fatal("a token-only config has a proxy")
+	}
 	if got := strings.Count(logs.String(), "map.datafordeler.apiKey"); got != 1 {
 		t.Fatalf("startup log mentions map.datafordeler.apiKey %d times, want once: %q", got, logs.String())
-	}
-	if !strings.Contains(logs.String(), dhmOrthoNoKeyLine) {
-		t.Fatalf("startup log %q lacks the ortho line", logs.String())
 	}
 	if w := doOrtho(router, orthoPath(14, 8763, 5128)); w.Code != http.StatusNotFound {
 		t.Fatalf("ortho route status %d, want 404", w.Code)
 	}
-	body := clientConfigBody(t, router)
-	if raw, ok := body["dhm"]; !ok || strings.Contains(string(raw), `"ortho"`) {
-		t.Fatalf("dhm block present %v, ortho offered without the key: %s", ok, raw)
+	if _, ok := clientConfigBody(t, router)["dhm"]; ok {
+		t.Fatal("dhm block offered without the key")
 	}
 	if n := up.hits.Load(); n != 0 {
 		t.Fatalf("%d upstream requests", n)
 	}
-	// No line when the ortho is not asked for, or map.dhm is off.
+	// No line when map.dhm is off, or the key is set.
 	for _, c := range []DHMConfig{
-		{Enabled: true, Token: dhmTestToken},
 		{Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}},
 		dafOrthoConfig(),
 	} {
@@ -274,50 +273,37 @@ func TestDHMOrtho1065_NoKeyIsOffWithOneLine(t *testing.T) {
 	}
 }
 
-// With only the key, the ortho is offered and nothing that needs the
-// Dataforsyningen token is: no overlay, no profile, and the overlay route
-// 404s without an upstream request.
-func TestDHMOrtho1065_KeyOnlyOffersOnlyTheOrtho(t *testing.T) {
+// The orthophoto's one rule (M2 review, moved to M4) is dhm.Config's own
+// OrthoActive: the proxy offers dhm.ortho and serves its route exactly
+// when map.dhm.ortho.enabled, map.dhm.enabled and the Datafordeleren key
+// are all set. The token is neither needed nor enough.
+func TestDHMOrtho1065_GateIsOrthoActive(t *testing.T) {
 	up := newDAFUpstream(t, http.StatusOK)
-	srv, router := setupTestServer(t)
-	srv.cfg.DHM = dafOrthoConfig()
-	srv.dhm = newDAFOrthoProxy(t, up, dafOrthoConfig(), &dhmLogSink{})
-	var block DHMClientConfig
-	if err := json.Unmarshal(clientConfigBody(t, router)["dhm"], &block); err != nil {
-		t.Fatal(err)
-	}
-	if block.Ortho == nil || len(block.Overlays) != 0 || block.Profile {
-		t.Fatalf("key only: ortho %v, overlays %v, profile %v; want the ortho alone", block.Ortho != nil, block.Overlays, block.Profile)
-	}
-	z, x, y := dkTile()
-	minx, miny, maxx, maxy := webMercatorTileBBox(z, x, y)
-	q := leafletQuery(z, x, y)
-	q.Set("bbox", bboxParam(minx, miny, maxx, maxy))
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest("GET", dhmClientPath+"?"+q.Encode(), nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("overlay route without a token: status %d, want 404", w.Code)
-	}
-	if n := up.hits.Load(); n != 0 {
-		t.Fatalf("%d upstream requests", n)
-	}
-	// The profile, even when asked for, needs the WCS on the token; so does
-	// the predicted reach without the foreign fill.
-	withProfile := *srv.cfg
-	withProfile.DHM.Profile.Enabled = true
-	if p := newTerrainProfilerFromConfig(&withProfile, srv.dhm, nil); p != nil {
-		t.Fatal("the profile is offered without the token its WCS needs")
-	}
-	withProfile.Coverage.Enabled = true
-	if c := newTerrainCoverageFromConfig(&withProfile, srv.dhm, nil, nil); c != nil {
-		t.Fatal("the predicted reach is offered without the token its WCS needs")
-	}
-	// The same profile config with the token is offered: the gate is the
-	// credential, nothing else.
-	withToken := withProfile
-	withToken.DHM.Token = dhmTestToken
-	if p := newTerrainProfilerFromConfig(&withToken, newDAFOrthoProxy(t, up, withToken.DHM, &dhmLogSink{}), nil); p == nil {
-		t.Fatal("the profile is not offered with the token")
+	on := dhm.OrthoConfig{Enabled: true}
+	for _, cfg := range []DHMConfig{
+		{Enabled: true, DatafordelerAPIKey: dhmTestAPIKey, Ortho: on},
+		{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Ortho: on},
+		{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey},
+		{Enabled: true, DatafordelerAPIKey: dhmTestAPIKey},
+		{Enabled: true, Token: dhmTestToken, Ortho: on},
+		{DatafordelerAPIKey: dhmTestAPIKey, Ortho: on},
+		{Enabled: true, DatafordelerAPIKey: "  ", Ortho: on},
+	} {
+		srv, router := setupTestServer(t)
+		srv.cfg.DHM = cfg
+		srv.dhm = newDHMProxy(cfg, testDHMOptions(up.srv.URL+"/", &dhmLogSink{}))
+		var block struct {
+			Ortho *DHMOrthoClientConfig `json:"ortho"`
+		}
+		if raw, ok := clientConfigBody(t, router)["dhm"]; ok {
+			if err := json.Unmarshal(raw, &block); err != nil {
+				t.Fatal(err)
+			}
+		}
+		served := doOrtho(router, orthoPath(14, 8763, 5128)).Code == http.StatusOK
+		if want := cfg.OrthoActive(); (block.Ortho != nil) != want || served != want {
+			t.Errorf("%+v: offered %v, served %v, want %v", cfg, block.Ortho != nil, served, want)
+		}
 	}
 }
 
@@ -327,9 +313,9 @@ func TestDHMOrtho1065_KeyOnlyOffersOnlyTheOrtho(t *testing.T) {
 func TestDHMOrtho1065_KeyNeverInClientConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgJSON := `{"map": {
-		"datafordeler": {"apiKey": " ` + dafTestKey + ` "},
+		"datafordeler": {"apiKey": " ` + dhmTestAPIKey + ` "},
 		"dhm": {"enabled": true, "layer": "terrain", "ortho": {"enabled": true}},
-		"tiles": {"providers": {"pasted": {"url": "https://wms.example/?apikey=` + dafTestKey + `"}}}}}`
+		"tiles": {"providers": {"pasted": {"url": "https://wms.example/?apikey=` + dhmTestAPIKey + `"}}}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -337,8 +323,8 @@ func TestDHMOrtho1065_KeyNeverInClientConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DHM.APIKey != dafTestKey || cfg.Datafordeler.APIKey == "" {
-		t.Fatalf("map.datafordeler.apiKey not read: DHM.APIKey %q", cfg.DHM.APIKey)
+	if cfg.DHM.DatafordelerAPIKey != dhmTestAPIKey || cfg.Datafordeler.APIKey == "" {
+		t.Fatalf("map.datafordeler.apiKey not read: DHM.DatafordelerAPIKey %q", cfg.DHM.DatafordelerAPIKey)
 	}
 	if _, ok := cfg.Map["datafordeler"]; ok {
 		t.Fatal("map.datafordeler left in the client-visible map")
@@ -349,7 +335,7 @@ func TestDHMOrtho1065_KeyNeverInClientConfig(t *testing.T) {
 	srv.dhm = newDAFOrthoProxy(t, newDAFUpstream(t, http.StatusOK), cfg.DHM, logs)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	if strings.Contains(w.Body.String(), dafTestKey) {
+	if strings.Contains(w.Body.String(), dhmTestAPIKey) {
 		t.Fatalf("the key is in /api/config/client: %s", w.Body.String())
 	}
 	if !strings.Contains(w.Body.String(), `"url":"/api/map/dhm/ortho/{z}/{x}/{y}"`) {

@@ -1,25 +1,23 @@
 // Package dhm is CoreScope's server-side access to Danmarks Højdemodel (DHM),
-// served by Dataforsyningen / Klimadatastyrelsen, and to the other Danish
-// map services behind the same proxy: since the move of 2026-11-30 the
-// orthophoto comes from Datafordeleren, behind its own API key (#1065).
+// Klimadatastyrelsen's data, served by Datafordeleren and Dataforsyningen.
 //
-// DHM needs a personal access token or key, so browsers never talk to it.
-// The server validates every request against an exact allow-list and
-// fetches upstream through one shared Client that adds the token or key.
-// The package holds what every DHM feature needs exactly once:
+// DHM needs a personal key, so browsers never talk to it. The server
+// validates every request against an exact allow-list and fetches upstream
+// through one shared Client that adds the key. The package holds what every
+// DHM feature needs exactly once:
 //
 //   - Config: the operator's `map.dhm` block (enabled, token, layer,
 //     tile rate limit, terrain profile, orthophoto), plus the
-//     Datafordeleren key of map.datafordeler.apiKey.
-//   - Client: the upstream HTTP client. Each service belongs to one
-//     platform. On Dataforsyningen the token goes in the `token` request
-//     header (its recommended method), never in a URL. Datafordeleren
-//     takes an API key only as the `apikey` query parameter, so the key is
-//     added to the URL at the last moment, after the coalescing key is
-//     built, and every failure is reduced to a fixed category that holds
-//     no URL. The client also enforces the
-//     timeout, the global concurrency limit, request coalescing and
-//     response checks, and it never follows redirects.
+//     Datafordeleren API key from `map.datafordeler.apiKey` (#1065).
+//   - Client: the upstream HTTP client. Datafordeleren's services (the
+//     WMS overlays, #1065 M3) take the API key as the `apikey` query
+//     parameter, the only way that platform accepts one; the client adds
+//     it last, at send time, so no cache key, coalescing key, error or log
+//     line holds it. Dataforsyningen's services take the map.dhm.token in
+//     the `token` request header (its recommended method), never in a URL.
+//     The client also enforces the timeout, the global concurrency limit,
+//     request coalescing and response checks, and it never follows
+//     redirects.
 //   - ExactQuery: the allow-list validator for client query strings.
 //   - Cache: a bounded LRU (entries, bytes, TTL) for upstream responses.
 //   - Attribution: the one CC BY 4.0 credit line for DHM data, with
@@ -30,8 +28,9 @@
 // The hillshade tile shape (#680) lives in wms.go, the exaggerated
 // hillshade service (#687) in hillshade.go, the overlay ids the browser
 // names a tile by (terrain, surface, contours; #734) in overlay.go, and
-// the orthophoto base-map tile (#728, a WMTS on Datafordeleren's key since
-// #1065 M4) in ortho.go, with the mask of the tiles its base layer skips in
+// the orthophoto base-map tile (#728, a WMTS on Datafordeleren since
+// #1065 M4) in
+// ortho.go, with the mask of the tiles its base layer skips in
 // ortho_mask.go. The elevation raster
 // shape for the terrain profile (#681) lives in wcs.go, behind the
 // ElevationSource interface, which returns a decoded Grid (grid.go) read by
@@ -71,9 +70,10 @@ const AttributionDerived = Attribution + " — " + DerivedNote
 // renders them differently: the map credit and the profile footer link
 // DatasetName and LicenseName, and only a derived view adds DerivedNote.
 //
-// Dataforsyningen's terms for Klimadatastyrelsen data under CC BY 4.0
-// ("Vilkår for brug af data", v3.1, August 2024,
-// https://dataforsyningen.dk/Vilkaar) require the credit to name the data
+// Klimadatastyrelsen's terms for its data under CC BY 4.0 ("Vilkår for
+// brug af data", v3.1, August 2024, https://dataforsyningen.dk/terms; on
+// Datafordeleren https://datafordeler.dk/vejledning/brugervilkaar/kds-geografiske-data/)
+// require the credit to name the data
 // owner, name the licence and link to it, link to the specific dataset (or
 // to the data overview), and state whether the data was changed (#733).
 const (
@@ -82,12 +82,12 @@ const (
 	// DatasetName is the dataset the credit must name, and link through
 	// DatasetURL.
 	DatasetName = "Danmarks Højdemodel"
-	// DatasetURL is that dataset on Dataforsyningen: DHM/Terræn, the
-	// terrain model behind both the hillshade and the profile's DTM.
-	// DHM/Overflade (the profile's surface model, /data/928) is the same
-	// product family under the same licence and the same owner; the terms
-	// also accept a link to the data overview (/data) instead.
-	DatasetURL = "https://dataforsyningen.dk/data/930"
+	// DatasetURL is the dataset's page on Datafordeleren, which serves
+	// DHM since Dataforsyningen closed its DHM services on 2026-11-30
+	// (#1065; the old dataforsyningen.dk/data/930 is a 404). It covers
+	// DHM/Terræn and DHM/Overflade, the WMS and the WCS, under the same
+	// licence and owner.
+	DatasetURL = "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/"
 
 	// LicenseName and LicenseURL identify the licence of DHM data. The
 	// name must be shown and must link to the licence itself.
@@ -103,14 +103,16 @@ const (
 // Config is config.json `map.dhm`.
 type Config struct {
 	Enabled bool `json:"enabled"`
-	// Token is the Dataforsyningen token, sent in TokenHeader: every DHM
-	// service but the orthophoto.
+	// Token is a Dataforsyningen token (#1065): since 2026-11-30 it only
+	// serves wms/dhm_temp (the exaggerated hillshade) and the Skråfoto
+	// search; the orthophoto moved to Datafordeleren too (#1065 M4). It is optional; without it the terrain id is
+	// served from the terrain hillshade.
 	Token string `json:"token"`
-	// APIKey is map.datafordeler.apiKey (#1065), Datafordeleren's key, sent
-	// as the APIKeyParam query parameter: the orthophoto (M4). It is not
-	// part of map.dhm; cmd/server fills it in from its own block, so
-	// map.dhm never carries it.
-	APIKey string `json:"-"`
+	// DatafordelerAPIKey is config.json `map.datafordeler.apiKey`
+	// (DatafordelerConfig), copied in by the server when it loads the
+	// config: the key of Datafordeleren, which serves DHM now (#1065).
+	// It is not part of the map.dhm block.
+	DatafordelerAPIKey string `json:"-"`
 	// Layer is the hillshade upstream (#687): "exaggerated" (default) or
 	// "terrain"; see ParseHillshade.
 	Layer string `json:"layer"`
@@ -125,8 +127,8 @@ type Config struct {
 }
 
 // OrthoConfig is config.json `map.dhm.ortho` (#728). Off unless Enabled;
-// it needs map.datafordeler.apiKey (#1065 M4), and is also off while
-// map.dhm is disabled.
+// since #1065 M4 it is on Datafordeleren's WMTS with the map.dhm API key,
+// so it is also off while map.dhm is inactive (Config.OrthoActive).
 type OrthoConfig struct {
 	Enabled bool `json:"enabled"`
 	// MaxZoom lowers the top zoom served and offered (#1065 M4): nil is
@@ -199,10 +201,25 @@ type ShareConfig struct {
 	UpstreamPerMin *int `json:"upstreamPerMin"`
 }
 
-// Active reports whether DHM features may be offered: enabled with either
-// credential. Each service needs its own platform's (Client.Serves).
+// DatafordelerConfig is config.json `map.datafordeler` (#1065): the
+// server-only API key of an IT-system on Datafordeleren. It is never sent
+// to a browser.
+type DatafordelerConfig struct {
+	APIKey string `json:"apiKey"`
+}
+
+// Active reports whether DHM features may be offered: enabled with a
+// Datafordeleren API key (#1065). map.dhm.token alone is no longer enough.
 func (c Config) Active() bool {
-	return c.Enabled && (strings.TrimSpace(c.Token) != "" || strings.TrimSpace(c.APIKey) != "")
+	return c.Enabled && strings.TrimSpace(c.DatafordelerAPIKey) != ""
+}
+
+// OrthoActive reports whether the orthophoto base layer (#728) may be
+// offered: map.dhm.ortho.enabled on an Active config. Since #1065 M4 the
+// orthophoto is a Datafordeleren service, so this is Active's rule (the
+// API key) and nothing else; map.dhm.token plays no part.
+func (c Config) OrthoActive() bool {
+	return c.Ortho.Enabled && c.Active()
 }
 
 // Bounds is a geographic extent in degrees (WGS84).

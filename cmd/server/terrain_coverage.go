@@ -362,15 +362,15 @@ func newTerrainCoverage(cc CoverageConfig, rc *RadioConfig, d terrainCoverageDep
 	return c
 }
 
-// newTerrainCoverageFromConfig wires the reach to the DHM client (when it
-// serves the WCS; a key-only config, #1065, does not) and, with map.dhm.profile.foreignFill.enabled, to a Copernicus
+// newTerrainCoverageFromConfig wires the reach to the DHM client (when
+// active) and, with map.dhm.profile.foreignFill.enabled, to a Copernicus
 // client of its own, so the profile's fill budget is never spent here.
 func newTerrainCoverageFromConfig(cfg *Config, proxy *dhmProxy, terrain *terrainProfiler, db *DB) *terrainCoverage {
 	if cfg == nil || !cfg.Coverage.Enabled {
 		return nil
 	}
 	d := terrainCoverageDeps{link: terrain, trusted: parseCIDRListQuiet(cfg.WSTrustedProxies())}
-	if proxy != nil && proxy.client.Serves(dhm.WCSService) {
+	if proxy != nil && proxy.client != nil {
 		d.src = dhm.NewWCSSource(proxy.client)
 		d.logFailure = proxy.client.LogFailure
 	}

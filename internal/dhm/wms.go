@@ -13,10 +13,15 @@ import (
 //
 // Upstream, verified against the public GetCapabilities of dhm_DAF (WMS
 // 1.3.0): layer dhm_terraen_skyggekort, image/png, EPSG:3857 inherited from
-// the root layer, MaxWidth/MaxHeight 10000.
+// the root layer, MaxWidth/MaxHeight 10000. Since 2026-11-30 the same
+// register is Datafordeleren's DHMNedboer/dhm WMS (#1065 M3): its
+// capabilities, read with the owner's key on 2026-12-01, list the same
+// layers and styles and EPSG:3857, and it answers this exact GetMap.
 
 const (
-	WMSService     = "dhm_DAF"
+	// WMSService is the DHM WMS path on Datafordeleren's WMS host
+	// (DefaultWMSBaseURL); it takes the API key (#1065).
+	WMSService     = "DHMNedboer/dhm/1.0.0/WMS"
 	HillshadeLayer = "dhm_terraen_skyggekort"
 	TileSize       = 256
 	MinZoom        = 7

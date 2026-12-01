@@ -53,7 +53,7 @@ func orthoAwareUpstream(t *testing.T) *fakeUpstream {
 }
 
 func orthoTestConfig() DHMConfig {
-	return DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dafTestKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
+	return DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
 }
 
 func newTestOrthoProxy(t *testing.T, up *fakeUpstream, logs *dhmLogSink, tweak func(*dhmProxyOptions)) *dhmProxy {
@@ -145,7 +145,7 @@ func TestDHMOrtho728_ValidTileForwardsFixedShape(t *testing.T) {
 		"layer": {"orto_foraar_webm"}, "style": {"default"},
 		"tilematrixset": {"DFD_GoogleMapsCompatible"}, "format": {"image/jpeg"},
 		"tilematrix": {strconv.Itoa(z)}, "tilerow": {strconv.Itoa(y)}, "tilecol": {strconv.Itoa(x)},
-		"apikey": {dafTestKey},
+		"apikey": {dhmTestAPIKey},
 	}
 	up.mu.Lock()
 	got, token := up.queries[0], up.tokens[0]
@@ -594,13 +594,15 @@ func TestDHMOrtho728_OffIs404AndNotOffered(t *testing.T) {
 		cfg       DHMConfig
 		hillshade bool // the dhm block (and the hillshade) stays on
 	}{
-		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken}, true},
-		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}, true},
+		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, no token", DHMConfig{Enabled: true, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, blank token", DHMConfig{Enabled: true, Token: "  ", Ortho: dhm.OrthoConfig{Enabled: true}}, false},
-		// #1065 M4: the token alone no longer reaches the orthophoto.
-		{"ortho enabled, token but no key", DHMConfig{Enabled: true, Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, true},
-		{"ortho enabled, key, dhm disabled", DHMConfig{APIKey: dafTestKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		// #1065 M4: the orthophoto is Active's rule, enabled AND the
+		// Datafordeleren key; the token alone no longer reaches it.
+		{"ortho enabled, token but no key", DHMConfig{Enabled: true, Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho enabled, token, blank key", DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: " \t", Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho enabled, key, dhm disabled", DHMConfig{DatafordelerAPIKey: dhmTestAPIKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
@@ -702,7 +704,7 @@ func TestDHMOrtho728_OfferedAndRouted(t *testing.T) {
 func TestDHMOrtho728_HostileConfigShipsNoSecrets(t *testing.T) {
 	const secret = "ortho-728-HOSTILE-secret"
 	dir := t.TempDir()
-	cfgJSON := `{"map": {"datafordeler": {"apiKey": "` + dafTestKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
+	cfgJSON := `{"map": {"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
 		"ortho": {"enabled": true, "token": "` + secret + `", "url": "https://` + secret + `/", "attribution": "` + secret + `",
 		"apikey": "` + secret + `", "layer": "` + secret + `"}}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
@@ -720,7 +722,7 @@ func TestDHMOrtho728_HostileConfigShipsNoSecrets(t *testing.T) {
 	srv.dhm = newTestOrthoProxy(t, orthoAwareUpstream(t), &dhmLogSink{}, nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	for _, s := range []string{dhmTestToken, dafTestKey, secret} {
+	for _, s := range []string{dhmTestToken, dhmTestAPIKey, secret} {
 		if strings.Contains(w.Body.String(), s) {
 			t.Fatalf("%q in /api/config/client: %s", s, w.Body.String())
 		}

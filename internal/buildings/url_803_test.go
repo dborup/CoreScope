@@ -8,7 +8,8 @@ import (
 )
 
 // #803: the live smoke check requests SegmentURL. It must be exactly the URL
-// FetchSegment sends.
+// FetchSegment sends, but for the API key, which both append last as
+// apikey at send time (#1065 M5).
 func TestSegmentURLIsWhatFetchSegmentSends(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +25,7 @@ func TestSegmentURLIsWhatFetchSegmentSends(t *testing.T) {
 	if _, err := c.FetchSegment(context.Background(), x); err == nil {
 		t.Fatal("fetch succeeded against a failing upstream")
 	}
-	if want := c.SegmentURL(x); srv.URL+got != want {
+	if want := c.SegmentURL(x) + "&apikey=" + testAPIKey; srv.URL+got != want {
 		t.Fatalf("sent %s\nwant %s", srv.URL+got, want)
 	}
 }

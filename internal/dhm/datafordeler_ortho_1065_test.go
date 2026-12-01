@@ -17,24 +17,25 @@ import (
 // apikey query parameter. Every test runs against a fake WMTS (httptest):
 // no real key, no network.
 
-// testAPIKey stands in for map.datafordeler.apiKey. It has characters
-// that need escaping in a query, so an unescaped key would show.
-const testAPIKey = "daf-KEY/SECRET+do not leak&x=1"
+// testAPIKey (datafordeler_wms_1065_test.go, #1065 M3) stands in for
+// map.datafordeler.apiKey; it has characters that need escaping in a
+// query, so an unescaped key would show.
 
 // orthoUpstreamPath is where the ortho service lives below the WMTS root.
 const orthoUpstreamPath = "/GeoDanmarkOrto/orto_foraar_webm/1.0.0/WMTS"
 
-// newKeyClient is a client on the fake upstream for both platforms, with
-// the given credentials.
+// newKeyClient is a client on the fake upstream for every host, with the
+// given credentials (the key is master's DatafordelerAPIKey, #1065 M3).
 func newKeyClient(t *testing.T, u *upstream, logs *logSink, token, key string) *Client {
 	t.Helper()
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
+	o.WMSBaseURL = u.srv.URL + "/"
 	o.WMTSBaseURL = u.srv.URL + "/"
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
-	c := NewClient(Config{Enabled: true, Token: token, APIKey: key}, o)
+	c := NewClient(Config{Enabled: true, Token: token, DatafordelerAPIKey: key}, o)
 	if c == nil {
 		t.Fatal("NewClient returned nil for an active config")
 	}
@@ -51,6 +52,10 @@ const measuredOrthoURL = "https://wmts.datafordeler.dk/GeoDanmarkOrto/orto_foraa
 func TestOrtho1065_RequestURLAndParameters(t *testing.T) {
 	if DefaultWMTSBaseURL != "https://wmts.datafordeler.dk/" {
 		t.Fatalf("DefaultWMTSBaseURL = %q", DefaultWMTSBaseURL)
+	}
+	if DefaultServiceBaseURL(OrthoWMTSService) != DefaultWMTSBaseURL || !UsesAPIKey(OrthoWMTSService) {
+		t.Fatalf("ortho routed to %q (API key %v), want the WMTS host with the key",
+			DefaultServiceBaseURL(OrthoWMTSService), UsesAPIKey(OrthoWMTSService))
 	}
 	if OrthoWMTSService != "GeoDanmarkOrto/orto_foraar_webm/1.0.0/WMTS" {
 		t.Fatalf("OrthoWMTSService = %q", OrthoWMTSService)
@@ -95,7 +100,7 @@ func TestOrtho1065_RequestURLAndParameters(t *testing.T) {
 	}
 
 	// The production URL is the coordinator's measured one, key aside.
-	prod := WithAPIKey(RequestURL(DefaultWMTSBaseURL, OrthoWMTSService, k.OrthoQuery()), "<KEY>")
+	prod := RequestURL(DefaultServiceBaseURL(OrthoWMTSService), OrthoWMTSService, k.OrthoQuery()) + "&" + APIKeyParam + "=<KEY>"
 	pu, _ := url.Parse(prod)
 	mu, _ := url.Parse(measuredOrthoURL)
 	if pu.Scheme+"://"+pu.Host+pu.Path != mu.Scheme+"://"+mu.Host+mu.Path {
@@ -108,7 +113,7 @@ func TestOrtho1065_RequestURLAndParameters(t *testing.T) {
 
 // Each platform gets only its own credential: with both configured, the
 // ortho request carries the key and no token header, and a Dataforsyningen
-// request (the hillshade) the token header and no key.
+// request (the exaggerated hillshade) the token header and no key.
 func TestOrtho1065_EachPlatformOnlyItsOwnCredential(t *testing.T) {
 	u := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == orthoUpstreamPath {
@@ -123,7 +128,13 @@ func TestOrtho1065_EachPlatformOnlyItsOwnCredential(t *testing.T) {
 	if _, err := c.FetchOrthoAdmitted(context.Background(), nil, someTile()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.FetchHillshadeTile(someTile()); err != nil {
+	// The exaggerated hillshade (wms/dhm_temp) is the Dataforsyningen
+	// service left since #1065 M3.
+	exag := overlayTerrain.Resolve(HillshadeExaggerated)
+	if exag.Service != ExaggeratedWMSService {
+		t.Fatalf("exaggerated overlay on %s", exag.Service)
+	}
+	if _, err := c.FetchOverlayAdmitted(context.Background(), nil, exag, someTile()); err != nil {
 		t.Fatal(err)
 	}
 	if len(u.paths) != 2 || u.paths[0] != orthoUpstreamPath || u.paths[1] == orthoUpstreamPath {
@@ -138,51 +149,46 @@ func TestOrtho1065_EachPlatformOnlyItsOwnCredential(t *testing.T) {
 	}
 }
 
-// Without the key the ortho service is not served: no upstream request,
-// a fixed FetchError, and Serves says so; with only the key, the
-// Dataforsyningen services are not served.
-func TestOrtho1065_ServesNeedsTheKey(t *testing.T) {
+// A key-only client (no map.dhm.token) serves the orthophoto: it is a
+// Datafordeleren service and needs no token. A token-only config is not
+// active at all (master's Active, #1065 M3), so it has no client.
+func TestOrtho1065_KeyServesTheOrthoWithoutAToken(t *testing.T) {
 	u := serveJPEG(t, jpegStub)
-	tokenOnly := newKeyClient(t, u, &logSink{}, testToken, "  ")
-	if tokenOnly.Serves(OrthoWMTSService) {
-		t.Fatal("a client without the key serves the ortho")
-	}
-	if !tokenOnly.Serves(WMSService) {
-		t.Fatal("a client with the token does not serve the hillshade")
-	}
-	_, err := tokenOnly.FetchOrthoAdmitted(context.Background(), nil, someTile())
-	if FailureReason(err) != "no key" {
-		t.Fatalf("err %v, want FetchError no key", err)
-	}
-	if n := u.hits.Load(); n != 0 {
-		t.Fatalf("%d upstream requests without the key", n)
-	}
 	keyOnly := newKeyClient(t, u, &logSink{}, "", testAPIKey)
-	if !keyOnly.Serves(OrthoWMTSService) || keyOnly.Serves(WMSService) || keyOnly.Serves(WCSService) {
-		t.Fatal("a key-only client must serve the ortho and nothing on Dataforsyningen")
+	if _, err := keyOnly.FetchOrthoAdmitted(context.Background(), nil, someTile()); err != nil {
+		t.Fatalf("key-only ortho: %v", err)
 	}
-	if _, err := keyOnly.FetchHillshadeTile(someTile()); FailureReason(err) != "no key" || u.hits.Load() != 0 {
-		t.Fatalf("hillshade without a token: err %v, %d requests", err, u.hits.Load())
+	if u.hits.Load() != 1 || u.tokens[0] != "" {
+		t.Fatalf("%d requests, token header %q", u.hits.Load(), u.tokens)
 	}
-	var nilClient *Client
-	if nilClient.Serves(OrthoWMTSService) || keyOnly.Serves("no_such_service") {
-		t.Fatal("a nil client or an unknown service is served")
+	if NewClient(Config{Enabled: true, Token: testToken}, DefaultClientOptions()) != nil {
+		t.Fatal("a token-only config has a client")
 	}
 }
 
-// A config with only the key is active (the ortho needs no token); a blank
-// key is no key.
-func TestOrtho1065_KeyAloneIsActive(t *testing.T) {
-	if !(Config{Enabled: true, APIKey: testAPIKey}).Active() {
-		t.Fatal("enabled with a key is not active")
-	}
-	for _, c := range []Config{{APIKey: testAPIKey}, {Enabled: true, APIKey: " \t"}, {Enabled: true}} {
-		if c.Active() {
-			t.Fatalf("%+v is active", c)
+// The orthophoto rule (M2 review, moved to M4): offered only when
+// map.dhm.ortho is enabled AND the config is Active, i.e. map.dhm enabled
+// with the Datafordeleren key. The token neither replaces nor is needed.
+func TestOrtho1065_OrthoActiveIsEnabledAndKey(t *testing.T) {
+	on := OrthoConfig{Enabled: true}
+	for _, c := range []struct {
+		cfg  Config
+		want bool
+	}{
+		{Config{Enabled: true, DatafordelerAPIKey: testAPIKey, Ortho: on}, true},
+		{Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey, Ortho: on}, true},
+		{Config{Enabled: true, Token: testToken, Ortho: on}, false},                      // no key
+		{Config{Enabled: true, DatafordelerAPIKey: " \t", Ortho: on}, false},             // blank key
+		{Config{DatafordelerAPIKey: testAPIKey, Ortho: on}, false},                       // map.dhm off
+		{Config{Enabled: true, DatafordelerAPIKey: testAPIKey}, false},                   // ortho off
+		{Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, false}, // ortho off
+	} {
+		if got := c.cfg.OrthoActive(); got != c.want {
+			t.Errorf("OrthoActive(%+v) = %v, want %v", c.cfg, got, c.want)
 		}
-	}
-	if NewClient(Config{Enabled: true, APIKey: testAPIKey}, DefaultClientOptions()) == nil {
-		t.Fatal("NewClient is nil for a key-only config")
+		if c.cfg.OrthoActive() && !c.cfg.Active() {
+			t.Errorf("%+v: OrthoActive without Active", c.cfg)
+		}
 	}
 }
 
@@ -206,7 +212,7 @@ func TestOrtho1065_CallerKeyRefused(t *testing.T) {
 // Datafordeleren service without one still refuses a caller's apikey.
 func TestOrtho1065_KeyGuardWithoutShapeCheck(t *testing.T) {
 	const svc = "test-1065-no-check"
-	allowedServices[svc] = serviceShape{platform: datafordeleren}
+	allowedServices[svc] = serviceShape{host: datafordelerWMTS}
 	defer delete(allowedServices, svc)
 	u := serveJPEG(t, jpegStub)
 	c := newKeyClient(t, u, &logSink{}, "", testAPIKey)

@@ -380,7 +380,7 @@ func TestDHMTileAdmission744_RefusalIsNotCharged(t *testing.T) {
 func BenchmarkDHMProxyCacheHit(b *testing.B) {
 	up := newFakeUpstreamB(b)
 	o := testDHMOptions(up.URL+"/", &dhmLogSink{})
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: "terrain"}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: "terrain"}, o)
 	z, x, y := dkTile()
 	r := httptest.NewRequest("GET", "/api/map/dhm/wms?"+leafletQuery(z, x, y).Encode(), nil)
 	if w := httptest.NewRecorder(); func() string { p.ServeHTTP(w, r); return w.Header().Get("X-CoreScope-Tile") }() != "miss" {

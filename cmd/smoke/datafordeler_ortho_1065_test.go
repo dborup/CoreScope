@@ -14,20 +14,18 @@ import (
 // map.datafordeler.apiKey as the apikey query parameter. No real key, no
 // network: the fake answers wmts.datafordeler.dk.
 
-const testDAFKey = "SENTINEL-smoke-daf-key-1065"
-
 const wmtsHost = "wmts.datafordeler.dk"
 
-// keyProbes need map.datafordeler.apiKey.
-var keyProbes = []string{"dhm-ortho-wmts"}
+// orthoKeyProbes need map.datafordeler.apiKey.
+var orthoKeyProbes = []string{"dhm-ortho-wmts"}
 
 func dafConfig(t *testing.T) string {
-	return writeConfig(t, `{"map":{"datafordeler":{"apiKey":" `+testDAFKey+` "}}}`)
+	return writeConfig(t, `{"map":{"datafordeler":{"apiKey":" `+testAPIKey+` "}}}`)
 }
 
 // With the key, the ortho probe sends exactly the server's request to the
-// Datafordeleren WMTS, the key in the query only, no token header, and the
-// key is printed nowhere.
+// Datafordeleren WMTS, the key in the query only and last, no token
+// header, and the key is printed nowhere.
 func TestOrtho1065_ProbeSendsTheKeyAndNeverPrintsIt(t *testing.T) {
 	f := newFake(t)
 	code, out := runSmoke(t, f, "-config", dafConfig(t))
@@ -38,27 +36,30 @@ func TestOrtho1065_ProbeSendsTheKeyAndNeverPrintsIt(t *testing.T) {
 	if !strings.HasPrefix(l, "PASS") || !strings.Contains(l, "url=https://"+wmtsHost+"/"+dhm.OrthoWMTSService+"?") {
 		t.Fatalf("%q", l)
 	}
-	if !strings.Contains(l, "apikey="+redacted) {
-		t.Fatalf("the printed URL does not show the key redacted: %q", l)
+	// Master's probes add the key at send time (#1065 M3): the printed URL
+	// holds no apikey at all, not even a redacted one.
+	if strings.Contains(l, "apikey") {
+		t.Fatalf("the printed URL names the key: %q", l)
 	}
-	if strings.Contains(out, testDAFKey) {
+	if strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) {
 		t.Fatalf("key printed:\n%s", out)
 	}
 	var n int
 	for _, s := range f.requests() {
 		q, _ := url.ParseQuery(s.rawQuery)
 		if s.host != wmtsHost {
-			if strings.Contains(s.rawQuery, testDAFKey) {
+			if strings.Contains(s.rawQuery, url.QueryEscape(testAPIKey)) && s.host != "wms.datafordeler.dk" && s.host != "wfs.datafordeler.dk" {
 				t.Errorf("key sent to %s%s", s.host, s.path)
 			}
 			continue
 		}
 		n++
-		if s.path != "/"+dhm.OrthoWMTSService || q.Get("apikey") != testDAFKey || len(s.header.Values(dhm.TokenHeader)) != 0 {
+		if s.path != "/"+dhm.OrthoWMTSService || q.Get("apikey") != testAPIKey || len(s.header.Values(dhm.TokenHeader)) != 0 ||
+			!strings.HasSuffix(s.rawQuery, "&apikey="+url.QueryEscape(testAPIKey)) {
 			t.Errorf("%s%s?%s token %q", s.host, s.path, s.rawQuery, s.header.Values(dhm.TokenHeader))
 		}
 		want := siteTile().OrthoQuery()
-		want.Set("apikey", testDAFKey)
+		want.Set("apikey", testAPIKey)
 		if q.Encode() != want.Encode() {
 			t.Errorf("query\n got %s\nwant %s", q.Encode(), want.Encode())
 		}
@@ -76,7 +77,7 @@ func TestOrtho1065_NoKeySkips(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	for _, name := range keyProbes {
+	for _, name := range orthoKeyProbes {
 		if l := resultLine(t, out, name); !strings.HasPrefix(l, "SKIP") || !strings.Contains(l, "map.datafordeler.apiKey") {
 			t.Errorf("%s: %q", name, l)
 		}
@@ -109,7 +110,7 @@ func TestOrtho1065_RefusedKeyFailsRedacted(t *testing.T) {
 		if l := resultLine(t, out, "dhm-ortho-wmts"); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "status="+strconv.Itoa(status)) {
 			t.Fatalf("%d: %q", status, l)
 		}
-		if strings.Contains(out, testDAFKey) {
+		if strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) {
 			t.Fatalf("%d: key printed:\n%s", status, out)
 		}
 	}
@@ -128,12 +129,12 @@ func TestOrtho1065_LoadKey(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.body, err)
 		}
-		if got := toks[tokenDAF]; got != c.want {
+		if got := toks[keyDatafordeler]; got != c.want {
 			t.Errorf("%s: key %q, want %q", c.body, got, c.want)
 		}
 	}
-	if tokenDAF != "map.datafordeler.apiKey" {
-		t.Fatalf("tokenDAF = %q", tokenDAF)
+	if keyDatafordeler != "map.datafordeler.apiKey" {
+		t.Fatalf("keyDatafordeler = %q", keyDatafordeler)
 	}
 	if _, err := loadTokens(writeConfig(t, `{"map":{"datafordeler":{"apiKey":["leak-me"]}}}`)); err == nil || strings.Contains(err.Error(), "leak-me") {
 		t.Fatalf("malformed map.datafordeler: %v", err)

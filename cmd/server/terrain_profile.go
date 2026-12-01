@@ -52,7 +52,8 @@ package main
 //     sample still makes no upstream call at all.
 //   - With map.dhm.profile.buildings.enabled (off by default), the DSM's
 //     elevated samples are told apart as buildings or trees/other from
-//     INSPIRE building footprints, inside the same fetch, slot and charge
+//     GeoDanmark building footprints (Datafordeleren's WFS, #1065 M5),
+//     inside the same fetch, slot and charge
 //     (terrain_buildings.go, #730 M2). Off, the answer is unchanged.
 //
 // The endpoint reads node positions from the in-memory node snapshot and
@@ -352,9 +353,13 @@ type terrainProfilerDeps struct {
 	// palette (cardThemeSections); nil means the shipped palette.
 	theme func() (light, dark map[string]string)
 
-	// buildings replaces the INSPIRE source built from the settings
-	// (tests); it is used only while the classification is enabled.
+	// buildings replaces the GeoDanmark WFS source built from the
+	// settings (tests); it is used only while the classification is
+	// enabled.
 	buildings terrainBuildingSource
+	// datafordelerAPIKey is map.datafordeler.apiKey (#1065 M5): the key
+	// of the GeoDanmark WFS the footprints come from. Server-only.
+	datafordelerAPIKey string
 	// surface measures the antenna estimate's window (#789); nil: no
 	// estimate.
 	surface dhm.ElevationSource
@@ -398,7 +403,7 @@ func newTerrainProfiler(pc dhm.ProfileConfig, rc *RadioConfig, d terrainProfiler
 	if set.buildings {
 		bsrc = d.buildings
 		if bsrc == nil {
-			bsrc = newTerrainBuildingSource(set, buildings.DefaultBaseURL)
+			bsrc = newTerrainBuildingSource(set, terrainBuildingsBaseURL, d.datafordelerAPIKey)
 		}
 	}
 	var fill terrainFiller
@@ -436,10 +441,10 @@ func newTerrainProfiler(pc dhm.ProfileConfig, rc *RadioConfig, d terrainProfiler
 }
 
 // newTerrainProfilerFromConfig offers the profile only when the DHM client
-// serves the WCS (map.dhm enabled with a token; a key-only config, #1065,
-// does not); newTerrainProfiler checks map.dhm.profile.enabled.
+// is active (map.dhm enabled with a token); newTerrainProfiler checks
+// map.dhm.profile.enabled.
 func newTerrainProfilerFromConfig(cfg *Config, proxy *dhmProxy, db *DB) *terrainProfiler {
-	if cfg == nil || proxy == nil || !proxy.client.Serves(dhm.WCSService) {
+	if cfg == nil || proxy == nil || proxy.client == nil {
 		return nil
 	}
 	src := dhm.NewWCSSource(proxy.client)
@@ -450,6 +455,8 @@ func newTerrainProfilerFromConfig(cfg *Config, proxy *dhmProxy, db *DB) *terrain
 		// #789: the same client, so the same token, concurrency limit
 		// and coalescing.
 		surface: src,
+		// #1065 M5: the building footprints' WFS takes the same key.
+		datafordelerAPIKey: cfg.DHM.DatafordelerAPIKey,
 	}
 	if db != nil {
 		d.observers = db.GetObservers
