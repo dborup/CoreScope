@@ -105,8 +105,9 @@ type Config struct {
 	Enabled bool `json:"enabled"`
 	// Token is a Dataforsyningen token (#1065): since 2026-11-30 it only
 	// serves wms/dhm_temp (the exaggerated hillshade) and the Skråfoto
-	// search; the orthophoto moved to Datafordeleren too (#1065 M4). It is optional; without it the terrain id is
-	// served from the terrain hillshade.
+	// search. The orthophoto moved to Datafordeleren too (#1065 M4) and
+	// needs map.datafordeler.apiKey, not this token. The token is optional;
+	// without it the terrain id is served from the terrain hillshade.
 	Token string `json:"token"`
 	// DatafordelerAPIKey is config.json `map.datafordeler.apiKey`
 	// (DatafordelerConfig), copied in by the server when it loads the
@@ -127,8 +128,9 @@ type Config struct {
 }
 
 // OrthoConfig is config.json `map.dhm.ortho` (#728). Off unless Enabled;
-// since #1065 M4 it is on Datafordeleren's WMTS with the map.dhm API key,
-// so it is also off while map.dhm is inactive (Config.OrthoActive).
+// since #1065 M4 it is on Datafordeleren's WMTS with the Datafordeleren
+// API key (map.datafordeler.apiKey; map.dhm.token plays no part), so it is
+// also off while map.dhm is inactive (Config.OrthoActive).
 type OrthoConfig struct {
 	Enabled bool `json:"enabled"`
 	// MaxZoom lowers the top zoom served and offered (#1065 M4): nil is

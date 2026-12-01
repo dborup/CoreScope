@@ -77,7 +77,7 @@ type ClientOptions struct {
 }
 
 // DefaultClientOptions are the production limits, without a key (the
-// server sets it). The #730 research measured 1.22 KB per INSPIRE
+// server sets it). The #730 research measured 1.22 KB per INSPIRE-era
 // footprint, so a full page of MaxFeatures was about 1.2 MB; the 2 MiB cap
 // leaves room for complex footprints. Its densest 3 km of Aarhus C
 // answered in 0.31 s; the WFS's own timing is still to be measured with

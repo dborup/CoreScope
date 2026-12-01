@@ -328,3 +328,57 @@ func addZ(v interface{}) interface{} {
 	}
 	return out
 }
+
+// TestParseRealWFSAnswer: a real answer of Datafordeleren's WFS (3
+// bygning_current features, captured 2026-12-01 with outputFormat=
+// application/json, srsName=EPSG:25832 and the DWITHIN filter of a
+// segment; no key in it) goes through the production path, FetchSegment
+// over a fake of the WFS: geometry attribute "geometri", Polygons with a
+// z on every position, and no height attribute. It parses to the three
+// footprints with nothing skipped; the answer was captured with count=3
+// of 214 matches, so it is (correctly) marked truncated.
+func TestParseRealWFSAnswer(t *testing.T) {
+	body := readFixture(t, "wfs_bygning_current.json")
+	if strings.Contains(string(body), dhm.APIKeyParam) {
+		t.Fatal("fixture mentions the API key parameter")
+	}
+	var raw struct {
+		Features []struct {
+			Geometry     struct{ Type string }
+			GeometryName string `json:"geometry_name"`
+			Properties   map[string]json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Features) != 3 {
+		t.Fatalf("fixture holds %d features, want 3", len(raw.Features))
+	}
+	for i, f := range raw.Features {
+		if f.GeometryName != GeometryAttr || f.Geometry.Type != "Polygon" {
+			t.Fatalf("feature %d: geometry %q %q", i, f.GeometryName, f.Geometry.Type)
+		}
+		for k := range f.Properties {
+			if strings.Contains(strings.ToLower(k), "hoejde") || strings.Contains(strings.ToLower(k), "height") {
+				t.Fatalf("feature %d has a height attribute %q", i, k)
+			}
+		}
+	}
+
+	srv, _ := fakeOGC(t, answer(200, "application/json;charset=UTF-8", body))
+	page, err := testClient(srv.URL).FetchSegment(context.Background(), dokk1Segment(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Footprints) != 3 || !page.Truncated || page.Skipped != 0 {
+		t.Fatalf("page: %d footprints, truncated %v, skipped %d", len(page.Footprints), page.Truncated, page.Skipped)
+	}
+	direct, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(page, direct) {
+		t.Fatal("FetchSegment and Parse disagree on the real answer")
+	}
+}

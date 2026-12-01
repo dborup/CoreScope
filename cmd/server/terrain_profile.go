@@ -441,7 +441,7 @@ func newTerrainProfiler(pc dhm.ProfileConfig, rc *RadioConfig, d terrainProfiler
 }
 
 // newTerrainProfilerFromConfig offers the profile only when the DHM client
-// is active (map.dhm enabled with a token); newTerrainProfiler checks
+// is active (map.dhm enabled with a map.datafordeler.apiKey); newTerrainProfiler checks
 // map.dhm.profile.enabled.
 func newTerrainProfilerFromConfig(cfg *Config, proxy *dhmProxy, db *DB) *terrainProfiler {
 	if cfg == nil || proxy == nil || proxy.client == nil {

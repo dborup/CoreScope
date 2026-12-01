@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -161,12 +162,27 @@ func TestDHM1065_NoTokenMeansTerrainOnly(t *testing.T) {
 	}
 }
 
-// 401, 403 and 500 from Datafordeleren: the 75-byte transparent stand-in,
+// assertTransparentStandIn checks what matters about dhmTransparentPNG: a
+// valid 1x1 fully transparent PNG. Its byte count depends on the Go
+// version's PNG encoder (74 or 75), so it is not asserted.
+func assertTransparentStandIn(t *testing.T) {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(dhmTransparentPNG))
+	if err != nil {
+		t.Fatalf("stand-in is not a valid PNG: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 1 || b.Dy() != 1 {
+		t.Fatalf("stand-in is %dx%d, want 1x1", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("stand-in alpha %d, want fully transparent", a)
+	}
+}
+
+// 401, 403 and 500 from Datafordeleren: the 1x1 transparent stand-in,
 // no-store, "unavailable", and nothing upstream said or the key.
 func TestDHM1065_DatafordelerRefusalIsTheTransparentStandIn(t *testing.T) {
-	if len(dhmTransparentPNG) != 75 {
-		t.Fatalf("stand-in is %d bytes, want 75", len(dhmTransparentPNG))
-	}
+	assertTransparentStandIn(t)
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
 		for _, id := range []string{"terrain", "surface", "contours"} {
 			t.Run(http.StatusText(code)+"/"+id, func(t *testing.T) {
