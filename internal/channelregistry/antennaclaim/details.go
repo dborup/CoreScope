@@ -39,6 +39,22 @@ const (
 	// model name under hardware "other" (#1017).
 	MaxHardwareModelRunes = 32
 	MaxHardwareModelBytes = 64
+	// #1017 M3. TX power is at the antenna port, after any amplifier: the
+	// firmware's "set tx" is the radio chip's drive level, not the output
+	// (firmware docs/faq.md §7.7). 37 dBm covers the Station G2's 36.5 dBm.
+	// No EIRP review flag (owner decision 6 of 2026-11-29).
+	MinTxPowerDbm  = -9.0
+	MaxTxPowerDbm  = 37.0
+	MaxCableLossDb = 20.0
+	// The direction is degrees from true north, clockwise; the beamwidth is
+	// the horizontal -3 dB width. Both only for yagi and panel antennas.
+	MaxAzimuthDeg   = 359
+	MinBeamwidthDeg = 10
+	MaxBeamwidthDeg = 180
+	// The battery is stored in Wh (owner decision 10) and the panel in W;
+	// both are above 0 on the 0.1 grid, so 0.1 is the smallest value.
+	MaxBatteryWh = 5000.0
+	MaxSolarW    = 500.0
 )
 
 // StationDetails is the PUBLIC details shape, served by
@@ -55,6 +71,14 @@ type StationDetails struct {
 	// HardwareModel is a short free-text model name, only under hardware
 	// "other". It is never auto-approved: an administrator reviews it.
 	HardwareModel string `json:"hardwareModel,omitempty"`
+	// The radio, direction and power fields (#1017 M3). Each is nil when not
+	// given; a zero (no cable loss, due north) is a value.
+	TxPowerDbm   *float64 `json:"txPowerDbm,omitempty"`   // at the antenna port, -9.0..37.0, 0.1 grid
+	CableLossDb  *float64 `json:"cableLossDb,omitempty"`  // 0.0..20.0, 0.1 grid
+	AzimuthDeg   *int     `json:"azimuthDeg,omitempty"`   // 0..359, yagi or panel only
+	BeamwidthDeg *int     `json:"beamwidthDeg,omitempty"` // 10..180, needs azimuthDeg
+	BatteryWh    *float64 `json:"batteryWh,omitempty"`    // 0.1..5000.0, 0.1 grid, needs power battery
+	SolarW       *float64 `json:"solarW,omitempty"`       // 0.1..500.0, 0.1 grid, needs power solar
 }
 
 // DetailsInput is what an owner submits for the details part. Input only:
@@ -66,7 +90,7 @@ type DetailsInput struct {
 
 // Details validation errors; the server answers them as 400 with the text.
 var (
-	ErrDetailsEmpty         = errors.New("details must set at least one of antennaType, gainDbi, power, installation, hardware, contactPublic or contactAdmin")
+	ErrDetailsEmpty         = errors.New("details must set at least one of antennaType, gainDbi, power, installation, hardware, txPowerDbm, cableLossDb, azimuthDeg, beamwidthDeg, batteryWh, solarW, contactPublic or contactAdmin")
 	ErrDetailsAntennaType   = errors.New("details.antennaType must be omni, yagi, panel or other")
 	ErrDetailsGain          = errors.New("details.gainDbi must be -5 to 20 dBi in steps of 0.1")
 	ErrDetailsPower         = errors.New("details.power must be 1-3 different values from mains, solar and battery")
@@ -74,6 +98,12 @@ var (
 	ErrDetailsContact       = errors.New("a contact must be 1-32 letters, digits, single spaces or . _ - @ # + /, without leading or trailing space")
 	ErrDetailsHardware      = errors.New("details.hardware must be a key of GET /api/hardware")
 	ErrDetailsHardwareModel = errors.New("details.hardwareModel needs hardware \"other\" and must be 1-32 letters, digits, single spaces or . _ - + / ( ), without leading or trailing space")
+	ErrDetailsTxPower       = errors.New("details.txPowerDbm must be -9 to 37 dBm at the antenna port, in steps of 0.1")
+	ErrDetailsCableLoss     = errors.New("details.cableLossDb must be 0 to 20 dB in steps of 0.1")
+	ErrDetailsDirection     = errors.New("details.azimuthDeg needs antennaType yagi or panel and must be a whole number of degrees from 0 to 359")
+	ErrDetailsBeamwidth     = errors.New("details.beamwidthDeg needs azimuthDeg and must be a whole number of degrees from 10 to 180")
+	ErrDetailsBattery       = errors.New("details.batteryWh needs power battery and must be 0.1 to 5000 Wh in steps of 0.1")
+	ErrDetailsSolar         = errors.New("details.solarW needs power solar and must be 0.1 to 500 W in steps of 0.1")
 )
 
 // validHardware is hardware.Valid; a test swaps it to add a retired key.
@@ -83,7 +113,9 @@ var validHardware = hardware.Valid
 // Values are refused, never rewritten.
 func (d DetailsInput) Validate() error {
 	if d.AntennaType == "" && d.GainDBi == nil && d.Power == nil && d.Installation == "" &&
-		d.Hardware == "" && d.HardwareModel == "" && d.ContactPublic == "" && d.ContactAdmin == "" {
+		d.Hardware == "" && d.HardwareModel == "" && d.ContactPublic == "" && d.ContactAdmin == "" &&
+		d.TxPowerDbm == nil && d.CableLossDb == nil && d.AzimuthDeg == nil && d.BeamwidthDeg == nil &&
+		d.BatteryWh == nil && d.SolarW == nil {
 		return ErrDetailsEmpty
 	}
 	if d.AntennaType != "" && !oneOf(d.AntennaType, AntennaTypes) {
@@ -92,10 +124,13 @@ func (d DetailsInput) Validate() error {
 	if d.GainDBi != nil && !ValidGain(*d.GainDBi) {
 		return ErrDetailsGain
 	}
+	var mask int
 	if d.Power != nil {
-		if _, ok := PowerMask(d.Power); !ok {
+		m, ok := PowerMask(d.Power)
+		if !ok {
 			return ErrDetailsPower
 		}
+		mask = m
 	}
 	if d.Installation != "" && !oneOf(d.Installation, Installations) {
 		return ErrDetailsInstallation
@@ -106,6 +141,9 @@ func (d DetailsInput) Validate() error {
 	if d.HardwareModel != "" && (d.Hardware != hardware.OtherKey || !ValidHardwareModel(d.HardwareModel)) {
 		return ErrDetailsHardwareModel
 	}
+	if err := d.validateStationFields(mask); err != nil {
+		return err
+	}
 	for _, c := range []string{d.ContactPublic, d.ContactAdmin} {
 		if c != "" && !ValidContact(c) {
 			return ErrDetailsContact
@@ -114,12 +152,55 @@ func (d DetailsInput) Validate() error {
 	return nil
 }
 
+// validateStationFields checks the #1017 M3 fields, mask being the set's
+// power mask (0 without power). The cross-field rules mirror the CHECKs of
+// dbschema's antennaClaimStationFieldColumns.
+func (d DetailsInput) validateStationFields(mask int) error {
+	if d.TxPowerDbm != nil && !onTenths(*d.TxPowerDbm, MinTxPowerDbm, MaxTxPowerDbm) {
+		return ErrDetailsTxPower
+	}
+	if d.CableLossDb != nil && !onTenths(*d.CableLossDb, 0, MaxCableLossDb) {
+		return ErrDetailsCableLoss
+	}
+	if d.AzimuthDeg != nil && (!Directional(d.AntennaType) || *d.AzimuthDeg < 0 || *d.AzimuthDeg > MaxAzimuthDeg) {
+		return ErrDetailsDirection
+	}
+	if d.BeamwidthDeg != nil && (d.AzimuthDeg == nil || *d.BeamwidthDeg < MinBeamwidthDeg || *d.BeamwidthDeg > MaxBeamwidthDeg) {
+		return ErrDetailsBeamwidth
+	}
+	if d.BatteryWh != nil && (mask&powerBattery == 0 || !onTenths(*d.BatteryWh, 0.1, MaxBatteryWh)) {
+		return ErrDetailsBattery
+	}
+	if d.SolarW != nil && (mask&powerSolar == 0 || !onTenths(*d.SolarW, 0.1, MaxSolarW)) {
+		return ErrDetailsSolar
+	}
+	return nil
+}
+
+// Power mask bits (PowerSources order).
+const (
+	powerSolar   = 1 << 1
+	powerBattery = 1 << 2
+)
+
+// Directional reports whether an antenna type has a direction and a
+// beamwidth (#1017 M3): yagi and panel.
+func Directional(antennaType string) bool {
+	return antennaType == "yagi" || antennaType == "panel"
+}
+
 // ValidGain accepts MinGainDBi–MaxGainDBi in steps of 0.1 dBi.
 func ValidGain(g float64) bool {
-	if math.IsNaN(g) || g < MinGainDBi-1e-9 || g > MaxGainDBi+1e-9 {
+	return onTenths(g, MinGainDBi, MaxGainDBi)
+}
+
+// onTenths reports whether v is within lo–hi and on the 0.1 grid. A value
+// off the grid is refused, never rounded; NaN and ±Inf are refused.
+func onTenths(v, lo, hi float64) bool {
+	if math.IsNaN(v) || v < lo-1e-9 || v > hi+1e-9 {
 		return false
 	}
-	t := g * 10
+	t := v * 10
 	return math.Abs(t-math.Round(t)) < 1e-6
 }
 
@@ -132,6 +213,9 @@ func GainNeedsReview(g float64) bool {
 // administrator whatever the auto-approval switches say: a gain outside the
 // usual range, or free text under hardware "other" (#1017, owner decision 4).
 // The ingestor re-applies the free-text rule from the stored row.
+// The #1017 M3 radio, direction and power fields never flag a claim: there is
+// no EIRP check (owner decision 6 of 2026-11-29), so a high stated EIRP is
+// auto-approvable like the other bounded fields.
 func DetailsNeedReview(d DetailsInput) bool {
 	return (d.GainDBi != nil && GainNeedsReview(*d.GainDBi)) || d.HardwareModel != ""
 }

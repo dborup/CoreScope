@@ -125,6 +125,19 @@ The details are:
 | Public contact | optional; see below |
 | Administrator contact | optional; see below |
 
+The API (`POST /api/nodes/{pubkey}/antenna-claims`) also takes radio, direction and power values. The form does not ask for them yet; when you save the form, it keeps the ones already approved, unless you changed the antenna type or the power so that they no longer apply.
+
+| Field | Values |
+|---|---|
+| `txPowerDbm` | TX power **at the antenna port**, after any amplifier: −9 to 37 dBm, in steps of 0.1. On a board with an amplifier this is not the `set tx` value. |
+| `cableLossDb` | 0 to 20 dB, in steps of 0.1 |
+| `azimuthDeg` | the direction, 0 to 359 whole degrees from true north, clockwise; only for a yagi or panel antenna |
+| `beamwidthDeg` | the horizontal beamwidth, 10 to 180 whole degrees; only with a direction |
+| `batteryWh` | battery capacity, 0.1 to 5000 Wh, in steps of 0.1; only with power battery. For mAh, multiply by the voltage and divide by 1000. |
+| `solarW` | solar panel size, 0.1 to 500 W, in steps of 0.1; only with power solar |
+
+A value off its steps or range is refused, never rounded. None of these values sends the claim for a closer look.
+
 At least one field must be filled in when you set the details. **Setting the details replaces all of them.** Nothing is merged, so if you change the gain, type your contacts again. The public values are pre-filled for you; the administrator contact never is, because no page can read it.
 
 Station details are for repeaters and room servers, like heights. By default a claim that sets details is never approved automatically: an administrator reads it, because the public contact is free text that would otherwise go public unchecked. A site can choose to approve such claims by itself once the advert proves them (the operator setting `autoApproveDetails`); then your details, including the public contact, are shown as soon as the claim is proven, unless the claim is flagged for a closer look. An administrator can still revoke them later. A claim that only removes things takes effect at once after its advert.
