@@ -50,6 +50,10 @@
  * Each scope is created on its first selection, so a page with no selection
  * keeps no set.
  *
+ * advertsOnlyNotice({ area, dagi }) is the line a page shows while either
+ * filter is on: only ADVERTs name their sender, so only they can pass.
+ * Packets shows it for DAGI; Live (#1055 M2) for Area and DAGI. '' for none.
+ *
  * packetSender(p, parseRow) is the shared sender key for both packet shapes:
  * a Live-shaped packet (a WS message or a replay packet) carries a parsed
  * decoded.payload; a row-shaped one (/api/packets, the Packets WS rows) only
@@ -119,6 +123,14 @@
     return advertSender(payload);
   }
 
+  function advertsOnlyNotice(sel) {
+    var area = !!(sel && sel.area);
+    var dagi = !!(sel && sel.dagi);
+    if (!area && !dagi) return '';
+    var name = area && dagi ? 'Area and Danish-area filters' : dagi ? 'Danish-area filter' : 'Area filter';
+    return name + ': only adverts are shown, because other packets do not name their sender.';
+  }
+
   function createScopes(opts) {
     var fetchAllNodes = opts.fetchAllNodes;
     var keyOf = opts.keyOf;
@@ -172,5 +184,6 @@
     createScopes: createScopes,
     advertSender: advertSender,
     packetSender: packetSender,
+    advertsOnlyNotice: advertsOnlyNotice,
   };
 })();

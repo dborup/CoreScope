@@ -278,6 +278,17 @@
     try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
   }
 
+  /** writeUrl() for a page with no URL builder of its own (Live, #1055 M2),
+   *  so a saved choice is in the link the page shows. A hash that already
+   *  says what is selected (or, with none, has no DAGI param) is left as
+   *  written: a rebuild through URLState re-encodes commas (tour=A,B) and
+   *  drops empty params (region=), which other links rely on (#998, #883). */
+  function writeHash() {
+    var u = parseUrl(window.location && window.location.hash);
+    if (_sel ? sameSel(u.sel, _sel) : !u.present) return;
+    writeUrl();
+  }
+
   /** Check the selection against the loaded config. Unknown: dropped from
    *  the selection, the storage and the URL; nothing was sent with it, so
    *  nobody is told. */
@@ -901,6 +912,7 @@
     syncFromUrl: syncFromUrl,
     getSelected: getSelected,
     hashParam: hashParam,
+    writeHash: writeHash,
     queryString: queryString,
     polygonQuery: polygonQuery,
     decodeRings: decodeRings,

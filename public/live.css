@@ -543,6 +543,30 @@
   height: 48px;
   transform: translate(-50%, -50%);
 }
+/* #1055 M2: the Danish areas (DAGI) filter beside Area, at the same 30 px
+   row height with the same 48 px hit area, so the row does not grow; and the
+   feed's "only adverts are shown" notice on a line of its own. */
+.live-controls-body .live-dagi-filter-container { font-size: 11px; }
+.live-controls-body .live-dagi-filter-container .dagi-trigger {
+  font-size: inherit;
+  padding: 2px 8px;
+  height: 30px;
+  position: relative;
+}
+.live-controls-body .live-dagi-filter-container .dagi-clear { width: 30px; height: 30px; position: relative; }
+.live-controls-body .live-dagi-filter-container .dagi-trigger::after,
+.live-controls-body .live-dagi-filter-container .dagi-clear::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 48px);
+  height: 48px;
+  transform: translate(-50%, -50%);
+}
+/* The clear's hit area stays inside the 4 px gap, off the trigger's. */
+.live-controls-body .live-dagi-filter-container .dagi-clear::after { width: calc(100% + 8px); }
+.live-controls-body .live-scope-notice { flex: 0 0 100%; padding: 0; font-size: 11px; }
 
 /* #1108 — "Show all nodes" sibling of the region dropdown. Reuses the
    .live-controls-body label rhythm so it lines up with the other inline toggles. */
@@ -967,6 +991,8 @@ body.kiosk .live-node-detail:not(.hidden) ~ .live-kiosk-exit { display: none; }
   .live-toggles { font-size: 10px; gap: 6px; }
   .live-controls-body .live-region-filter-container,
   .live-controls-body .live-area-filter-container,
+  .live-controls-body .live-dagi-filter-container,
+  .live-controls-body .live-scope-notice,
   .live-controls-body .live-show-all-region-nodes { font-size: 10px; }
 
   /* Show toggle buttons */
@@ -1437,6 +1463,28 @@ body.live-fullscreen #liveFullscreenToggle:hover,
    gear closes the panel. Moving the feed aside does not fit: the rail right
    of the panel is 250px, the feed 280–360px. */
 .live-page:has(.live-controls.is-expanded.is-capped) .live-feed { z-index: 999; }
+/* #1055 M2: the same for the DAGI picker's popover, which hangs below the
+   header (1000) over the feed (1000, later in the DOM): while it is open
+   the feed drops below, so its last rows are not covered. */
+.live-page:has(.live-dagi-filter-container .dagi-panel:not([hidden])) .live-feed { z-index: 999; }
+/* At 600 px and below the picker is a bottom sheet (position: fixed,
+   style.css). The header's backdrop-filter makes the header the containing
+   block of a fixed child, which pinned the sheet to the header (its title
+   and search above the screen), and the header's z-index (1000) kept it
+   under the bottom nav. While the sheet is open the header drops its blur
+   (its background is 92 % opaque, and the sheet's backdrop covers it) and
+   takes the modal layer, as the Map's controls panel does (#740 M3b). */
+@media (max-width: 600px) {
+  .live-header:has(.live-dagi-filter-container .dagi-open) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    z-index: var(--z-modal);
+  }
+}
+/* A touch screen keeps the 48 px house size of the clear (style.css, #630). */
+@media (pointer: coarse) {
+  .live-controls-body .live-dagi-filter-container .dagi-clear { width: 48px; height: 48px; }
+}
 .live-controls.is-expanded.is-capped .live-controls-body :is(.live-region-filter-container, .live-area-filter-container):has(.region-dropdown-menu:not([hidden])) { flex: 0 0 100%; }
 .live-controls.is-expanded.is-capped .live-controls-body .region-dropdown-wrap:has(> .region-dropdown-menu:not([hidden])) { flex: 0 0 100%; }
 .live-controls.is-expanded.is-capped .live-controls-body .region-dropdown-menu { min-width: 0; max-width: 100%; }
