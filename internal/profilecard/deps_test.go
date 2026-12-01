@@ -11,7 +11,7 @@ import (
 // comment in go.mod for why v0.23.0. golang.org/x/text comes with it
 // (font/sfnt reads Mac-encoded name tables) and golang.org/x/sync with the
 // shared internal/dhm module; since #811 M1 the drawing primitives come
-// from internal/cardkit, which carries the same pin; the INSPIRE buildings
+// from internal/cardkit, which carries the same pin; the GeoDanmark buildings
 // credit (#846) from internal/buildings. Nothing else may appear.
 func TestDependencyPin(t *testing.T) {
 	b, err := os.ReadFile("go.mod")

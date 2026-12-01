@@ -15,7 +15,7 @@ import (
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// #846: a card whose surface was classified with the INSPIRE building
+// #846: a card whose surface was classified with the GeoDanmark building
 // footprints credits them in the panel's words, colours the surface band
 // by class with the panel's tokens, and says which colour is which.
 

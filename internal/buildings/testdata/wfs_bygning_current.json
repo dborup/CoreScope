@@ -1,0 +1,393 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "id": "bygning_current.123397891320250606171040551",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       725280.73,
+       6176695.98,
+       9.95
+      ],
+      [
+       725285.45,
+       6176693.93,
+       9.94
+      ],
+      [
+       725284.59,
+       6176691.83,
+       9.94
+      ],
+      [
+       725286.73,
+       6176690.96,
+       9.53
+      ],
+      [
+       725284.61,
+       6176685.74,
+       9.35
+      ],
+      [
+       725282.67,
+       6176686.53,
+       9.31
+      ],
+      [
+       725284.03,
+       6176689.86,
+       9.83
+      ],
+      [
+       725281.62,
+       6176690.84,
+       9.82
+      ],
+      [
+       725282.34,
+       6176692.6,
+       9.84
+      ],
+      [
+       725279.74,
+       6176693.64,
+       9.84
+      ],
+      [
+       725280.73,
+       6176695.98,
+       9.95
+      ]
+     ]
+    ]
+   },
+   "geometry_name": "geometri",
+   "properties": {
+    "objectid": "123397891320250606171040551",
+    "feltliste": null,
+    "id_namespace": "http://data.gov.dk/geodanmark",
+    "id_lokalId": "1233978913",
+    "tempID": null,
+    "status": "Anlagt",
+    "geometristatus": "Endelig",
+    "registreringsspecifikation": "GeoDanmark Spec 6.0",
+    "dataansvar": "Ikke tildelt",
+    "forretningshaendelse": "Nyt objekt",
+    "forretningsomraade": "1",
+    "forretningsproces": "Fotogrammetrisk ajourføring",
+    "registreringsaktoer": "IIC",
+    "registreringFra": "2025-06-06T15:10:40.551Z",
+    "registreringTil": null,
+    "virkningsaktoer": "IIC",
+    "virkningFra": "2025-05-21T12:34:59Z",
+    "virkningTil": null,
+    "planNoejagtighed": "0.10",
+    "planStedfaestelsesmetode": "Fotogrammetri",
+    "vertikalNoejagtighed": "0.15",
+    "vertikalStedfaestelsesmetode": "Fotogrammetri",
+    "applikation": "Ikke tildelt",
+    "kommentar": "Totalajourføring 2024",
+    "bygningstype": "Bygning",
+    "maalestedBygning": "Tag",
+    "metode3D": "Tag",
+    "underMinimumBygning": false,
+    "BBRaktion": null,
+    "synligBygning": true,
+    "overlapBygning": false,
+    "BBRUUID": null
+   }
+  },
+  {
+   "type": "Feature",
+   "id": "bygning_current.106471621020151202164350",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       725225.71,
+       6176638.43,
+       23.59
+      ],
+      [
+       725245.06,
+       6176684.54,
+       23.37
+      ],
+      [
+       725231.45,
+       6176690.26,
+       23.44
+      ],
+      [
+       725224.54,
+       6176693.16,
+       23.44
+      ],
+      [
+       725217.66,
+       6176696.05,
+       23.54
+      ],
+      [
+       725203.05,
+       6176661.26,
+       8.31
+      ],
+      [
+       725216.96,
+       6176655.44,
+       23.51
+      ],
+      [
+       725212.24,
+       6176644.17,
+       23.78
+      ],
+      [
+       725225.71,
+       6176638.43,
+       23.59
+      ]
+     ]
+    ]
+   },
+   "geometry_name": "geometri",
+   "properties": {
+    "objectid": "106471621020151202164350",
+    "feltliste": null,
+    "id_namespace": "http://data.gov.dk/geodanmark",
+    "id_lokalId": "1064716210",
+    "tempID": null,
+    "status": "Anlagt",
+    "geometristatus": "Endelig",
+    "registreringsspecifikation": "GeoDanmark Spec 6.0",
+    "dataansvar": "Ikke tildelt",
+    "forretningshaendelse": "Ændret geometri og attribut",
+    "forretningsomraade": "1",
+    "forretningsproces": null,
+    "registreringsaktoer": "KøbenhavnsTKommune, Stadskonduktøremb.",
+    "registreringFra": "2015-12-02T15:43:50Z",
+    "registreringTil": null,
+    "virkningsaktoer": "KøbenhavnsTKommune, Stadskonduktøremb.",
+    "virkningFra": "2015-12-02T15:43:50Z",
+    "virkningTil": null,
+    "planNoejagtighed": "0.15",
+    "planStedfaestelsesmetode": "Landmåling",
+    "vertikalNoejagtighed": "0.15",
+    "vertikalStedfaestelsesmetode": "Landmåling",
+    "applikation": "Ikke tildelt",
+    "kommentar": null,
+    "bygningstype": "Bygning",
+    "maalestedBygning": "Væg",
+    "metode3D": "Tag",
+    "underMinimumBygning": false,
+    "BBRaktion": null,
+    "synligBygning": true,
+    "overlapBygning": false,
+    "BBRUUID": "93A10222-2C65-414C-8930-7F31E6B11A7D"
+   }
+  },
+  {
+   "type": "Feature",
+   "id": "bygning_current.108818729120151202164350",
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       725238.57,
+       6176573.45,
+       14.96
+      ],
+      [
+       725239.11,
+       6176574.76,
+       14.96
+      ],
+      [
+       725239,
+       6176574.81,
+       14.96
+      ],
+      [
+       725240.06,
+       6176577.48,
+       18.96
+      ],
+      [
+       725240.17,
+       6176577.44,
+       18.96
+      ],
+      [
+       725241.72,
+       6176581.28,
+       21.55
+      ],
+      [
+       725242.02,
+       6176581.23,
+       16.85
+      ],
+      [
+       725242.6,
+       6176581.37,
+       16.85
+      ],
+      [
+       725242.84,
+       6176581.55,
+       16.85
+      ],
+      [
+       725243.13,
+       6176581.99,
+       16.85
+      ],
+      [
+       725243.19,
+       6176582.29,
+       16.85
+      ],
+      [
+       725243.08,
+       6176582.88,
+       16.85
+      ],
+      [
+       725242.91,
+       6176583.13,
+       16.85
+      ],
+      [
+       725242.49,
+       6176583.44,
+       21.48
+      ],
+      [
+       725245.57,
+       6176591.1,
+       14.2
+      ],
+      [
+       725244.27,
+       6176591.61,
+       14.89
+      ],
+      [
+       725247.86,
+       6176600.16,
+       14.71
+      ],
+      [
+       725229.43,
+       6176607.88,
+       14.71
+      ],
+      [
+       725228.96,
+       6176608.09,
+       14.2
+      ],
+      [
+       725224.19,
+       6176596.72,
+       14.2
+      ],
+      [
+       725223.92,
+       6176596.84,
+       14.2
+      ],
+      [
+       725220.93,
+       6176589.72,
+       18.38
+      ],
+      [
+       725221.19,
+       6176589.58,
+       18.38
+      ],
+      [
+       725218.06,
+       6176582.12,
+       18.37
+      ],
+      [
+       725227.36,
+       6176578.21,
+       18.37
+      ],
+      [
+       725238.46,
+       6176573.59,
+       14.96
+      ],
+      [
+       725238.43,
+       6176573.51,
+       14.96
+      ],
+      [
+       725238.57,
+       6176573.45,
+       14.96
+      ]
+     ]
+    ]
+   },
+   "geometry_name": "geometri",
+   "properties": {
+    "objectid": "108818729120151202164350",
+    "feltliste": null,
+    "id_namespace": "http://data.gov.dk/geodanmark",
+    "id_lokalId": "1088187291",
+    "tempID": null,
+    "status": "Anlagt",
+    "geometristatus": "Endelig",
+    "registreringsspecifikation": "GeoDanmark Spec 6.0",
+    "dataansvar": "Ikke tildelt",
+    "forretningshaendelse": "Nyt objekt",
+    "forretningsomraade": "1",
+    "forretningsproces": null,
+    "registreringsaktoer": "KøbenhavnsTKommune, Stadskonduktøremb.",
+    "registreringFra": "2015-12-02T15:43:50Z",
+    "registreringTil": null,
+    "virkningsaktoer": "KøbenhavnsTKommune, Stadskonduktøremb.",
+    "virkningFra": "2015-12-02T15:43:50Z",
+    "virkningTil": null,
+    "planNoejagtighed": "0.15",
+    "planStedfaestelsesmetode": "Landmåling",
+    "vertikalNoejagtighed": "0.15",
+    "vertikalStedfaestelsesmetode": "Landmåling",
+    "applikation": "Ikke tildelt",
+    "kommentar": null,
+    "bygningstype": "Bygning",
+    "maalestedBygning": "Væg",
+    "metode3D": "Tag",
+    "underMinimumBygning": false,
+    "BBRaktion": null,
+    "synligBygning": true,
+    "overlapBygning": false,
+    "BBRUUID": "5E130FF9-D1C2-4A6D-82B2-E7567BE406F9"
+   }
+  }
+ ],
+ "totalFeatures": 214,
+ "numberMatched": 214,
+ "numberReturned": 3,
+ "timeStamp": "2026-12-01T19:35:32.256Z",
+ "crs": {
+  "type": "name",
+  "properties": {
+   "name": "urn:ogc:def:crs:EPSG::25832"
+  }
+ }
+}
