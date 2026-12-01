@@ -11,6 +11,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -231,15 +232,20 @@ func TestDagiAreaComparisonErrors(t *testing.T) {
 }
 
 // The comparison reads the published pass: a request runs no pass of its
-// own while the recomputer's is current.
+// own while the recomputer's is current. The clock moves on every read, so
+// a pass per request would show in generatedAt.
 func TestDagiAreaComparisonFromSnapshot(t *testing.T) {
 	w := newWorld1002(t, cfg1002())
+	var tick atomic.Int64
+	w.store.dagiAreaNow = func() time.Time { return w.now.Add(time.Duration(tick.Add(1)) * time.Second) }
 	stop := w.store.StartAnalyticsRecomputers(time.Hour)
 	defer stop()
-	w.comparison("kommune")
+	first := w.comparison("kommune")
 	runs := w.store.recompDagiAreas.ComputeRuns()
 	for _, l := range []string{"kommune", "landsdel", "region", "postnummer", "kommune"} {
-		w.comparison(l)
+		if got := w.comparison(l); got.GeneratedAt != first.GeneratedAt {
+			t.Errorf("%s generatedAt %s, the published pass is %s: a pass per request", l, got.GeneratedAt, first.GeneratedAt)
+		}
 	}
 	if got := w.store.recompDagiAreas.ComputeRuns(); got != runs {
 		t.Errorf("%d passes for five reads, want 0", got-runs)
