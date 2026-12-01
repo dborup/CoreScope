@@ -1111,6 +1111,21 @@ test('Share: shown only while a checked area is selected, between the trigger an
   assert.strictEqual(b.hidden, true, 'shown after clear');
 });
 
+test('Share: init(c, { share: false }) never shows it, and a click on it copies nothing (#1055 M2 review N6: Live)', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, share: () => Promise.resolve() });
+  const c = s.doc.body.appendChild(s.doc.createElement('div'));
+  await s.DF.init(c, { share: false });
+  await flush();
+  const b = one(c, 'dagi-share');
+  assert.strictEqual(b.hidden, true, 'shown with a selection');
+  assert.strictEqual(one(c, 'dagi-clear').hidden, false, 'the clear button went with it');
+  s.DF.syncFromUrl('#/live?kommune=0461');
+  assert.strictEqual(b.hidden, true, 'shown after a new selection');
+  s.dispatch(b, 'click');
+  same(s.copied, []);
+  same(s.shared, []);
+});
+
 test('Share: a labelled button with the Phosphor share icon, no text', async () => {
   const s = load({ stored: { param: 'kommune', code: '0751' } });
   const c = await mount(s);

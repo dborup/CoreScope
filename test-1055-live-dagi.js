@@ -75,12 +75,17 @@ test('packets.js builds its DAGI notice from the shared text, for DAGI only (no 
 
 function noticeCtx(o) {
   const el = { textContent: '', hidden: true };
+  const chip = { textContent: '', hidden: true };
+  const placeholder = { textContent: 'Waiting for packets…' };
   let hiddenCalls = 0;
   const ctx = {
     console, Promise,
     ScopeMemberFilter: loadScopeFilter(),
     AreaFilter: { getAreaParam: () => o.area || '' },
-    document: { getElementById: (id) => (id === 'liveScopeNotice' ? el : null) },
+    document: {
+      getElementById: (id) => (id === 'liveScopeNotice' ? el : id === 'liveMemberLoading' ? chip : null),
+      querySelector: (q) => (q === '#liveFeed .live-feed-empty' ? placeholder : null),
+    },
     liveNoticeGeneration: 0,
     memberScopes: o.scopes || null,
   };
@@ -93,8 +98,11 @@ function noticeCtx(o) {
     };
   }
   vm.createContext(ctx);
-  vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice'), ctx);
-  return { ctx, el, hiddenCalls: () => hiddenCalls };
+  // renderLiveScopeNotice's slice runs on to renderMemberLoading, so it
+  // declares the FEED_* texts and memberLoadingText that sit between them.
+  vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
+    liveFn('renderMemberLoading') + liveFn('feedEmptyText'), ctx);
+  return { ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls };
 }
 
 test('Live notice: hidden with no selection', async () => {
@@ -163,6 +171,47 @@ test('Live notice: loading while a set is not loaded, the Area text once it is',
   assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
 });
 
+test('N2: while a set loads, the chip under the header and the feed placeholder say so; once loaded they go back', async () => {
+  const S = loadScopeFilter();
+  const scopes = { areaReady: () => false, dagiReady: () => true, areaEmpty: () => false };
+  const t = noticeCtx({ area: 'AARHUS', scopes });
+  t.ctx.renderLiveScopeNotice();
+  await settle();
+  const loadingText = S.advertsOnlyNotice({ area: true, loading: true });
+  assert.strictEqual(t.chip.hidden, false, 'no loading chip');
+  assert.strictEqual(t.chip.textContent, loadingText);
+  assert.strictEqual(t.placeholder.textContent, 'Loading the area\u2019s member nodes…');
+  scopes.areaReady = () => true;
+  t.ctx.renderLiveScopeNotice();
+  await settle();
+  assert.strictEqual(t.chip.hidden, true, 'the chip outlived the load');
+  assert.strictEqual(t.chip.textContent, '');
+  assert.strictEqual(t.placeholder.textContent, 'Waiting for packets…');
+});
+
+test('N2: no selection shows no chip, even with no set (loading is false then)', async () => {
+  const t = noticeCtx({ dagi: '' });
+  t.ctx.renderLiveScopeNotice();
+  await settle();
+  assert.strictEqual(t.chip.hidden, true);
+  assert.strictEqual(t.placeholder.textContent, 'Waiting for packets…');
+});
+
+test('N2 markup and CSS: the chip is a hidden status in #liveHeader, absolute, and steps aside for the open panel', () => {
+  const header = LIVE.slice(LIVE.indexOf('id="liveHeader"'), LIVE.indexOf('</div><!-- /#liveHeader -->'));
+  assert.ok(/<div id="liveMemberLoading" class="live-member-loading" role="status" hidden><\/div>\s*$/.test(header), 'no chip at the end of #liveHeader');
+  const css = fs.readFileSync(__dirname + '/public/live.css', 'utf8');
+  const rule = css.slice(css.indexOf('.live-member-loading {'), css.indexOf('}', css.indexOf('.live-member-loading {')));
+  assert.ok(/position: absolute;/.test(rule), 'the chip takes room in the header (layout shift)');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(rule), 'a hard-coded colour');
+  assert.ok(/\.live-header:has\(\.live-controls\.is-expanded\) \.live-member-loading \{ display: none; \}/.test(css), 'the chip shows beside the open panel notice');
+  assert.ok(/rebuildFeedList[\s\S]*_ph\.textContent = feedEmptyText\(\);/.test(LIVE), 'a rebuilt placeholder forgets the loading text');
+});
+
+test('N6: Live inits the DAGI control without Share (#1030 M3 links land on #/map)', () => {
+  assert.ok(/DagiFilter\.init\(document\.getElementById\('liveDagiFilter'\), \{ share: false \}\)/.test(liveFn('initLiveDagi')));
+});
+
 test('Live notice: an Area with no member says it does not filter the feed (F3)', async () => {
   const scopes = { areaReady: () => true, dagiReady: () => true, areaEmpty: () => true };
   const t = noticeCtx({ area: 'EMPTY', scopes });
@@ -189,7 +238,12 @@ function scopesCtx(o) {
     memberScopes: null,
     memberRetryTimer: null,
     memberRetryDelay: 0,
+    memberSelectionKey: null,
+    memberLoadingText: '',
     liveTimeouts: new Set(),
+    listeners: [],
+    addEventListener(type, fn) { ctx.listeners.push(['add', type, fn]); },
+    removeEventListener(type, fn) { ctx.listeners.push(['remove', type, fn]); },
     renders: 0,
     renderLiveScopeNotice() { ctx.renders++; },
   };
@@ -202,6 +256,7 @@ function scopesCtx(o) {
   // The real backoff bounds from live.js.
   vm.runInContext((LIVE.match(/\n  const MEMBER_RETRY_MIN_MS = \d+;\n  const MEMBER_RETRY_MAX_MS = \d+;/) || [''])[0].replace(/const /g, 'var '), ctx);
   vm.runInContext(liveFn('syncLiveMemberScopes') + liveFn('scheduleMemberRetry') + liveFn('liveMemberScopesReady') +
+    liveFn('resetMemberRetry') + liveFn('onLiveMemberWsOpen') + liveFn('releaseLiveMemberScopes') +
     liveFn('passesLiveMemberFilters'), ctx);
   return {
     ctx, requests, timers,
@@ -314,12 +369,73 @@ test('F1: loadNodes syncs the member sets after the DAGI check (a node reload re
   assert.ok(ready > 0 && sync > ready && dqs > sync, 'loadNodes does not sync after DagiFilter.ready()');
 });
 
-test('F1: a WS (re)open retries, and destroy() removes that listener and the timer', () => {
+test('F1/N3: a WS (re)open asks again at once for a failed set, and for nothing once it has loaded', async () => {
+  let failing = true;
+  const t = scopesCtx({ area: () => '', dagi: () => '&kommune=0751', fail: () => failing });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  assert.strictEqual(t.requests.length, 1);
+  t.ctx.onLiveMemberWsOpen();
+  await settle();
+  assert.strictEqual(t.requests.length, 2, 'a WS open did not retry the failed set');
+  failing = false;
+  t.ctx.onLiveMemberWsOpen();
+  await settle();
+  assert.strictEqual(t.requests.length, 3);
+  assert.strictEqual(t.ctx.liveMemberScopesReady(), true);
+  t.ctx.onLiveMemberWsOpen();
+  await settle();
+  assert.strictEqual(t.requests.length, 3, 'a WS open on a loaded set asked again');
+});
+
+test('F1: init adds the named ws-open handler; destroy() goes through releaseLiveMemberScopes', () => {
   const init = LIVE.slice(LIVE.indexOf('    initLiveDagi(generation);'), LIVE.indexOf('    initMoments(generation);'));
-  assert.ok(/window\.addEventListener\('corescope:ws-open', onMemberWsOpen\)/.test(init), init);
-  const d = liveFn('destroy');
-  assert.ok(/window\.removeEventListener\('corescope:ws-open', onMemberWsOpen\)/.test(d), 'the ws-open listener outlives the page');
-  assert.ok(/clearTimeout\(memberRetryTimer\)/.test(d), 'the retry timer outlives the page');
+  assert.ok(/window\.addEventListener\('corescope:ws-open', onLiveMemberWsOpen\)/.test(init), init);
+  assert.ok(/releaseLiveMemberScopes\(\);/.test(liveFn('destroy')), 'destroy() does not release the member sets');
+});
+
+test('N3: release (destroy) clears the timer and its handle, the backoff and the listener; a return with a failing set retries again', async () => {
+  const t = scopesCtx({ area: () => '', dagi: () => '&kommune=0751', fail: () => true });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  await t.fire();
+  assert.strictEqual(t.timers.length, 1);
+  assert.strictEqual(t.timers[0].ms, 4000);
+  t.ctx.releaseLiveMemberScopes();
+  assert.strictEqual(t.ctx.memberScopes, null);
+  assert.strictEqual(t.timers.length, 0, 'the retry timer outlives the page');
+  assert.strictEqual(t.ctx.memberRetryTimer, null, 'a stale timer handle outlives the page');
+  assert.strictEqual(t.ctx.memberRetryDelay, 0, 'the backoff outlives the page');
+  const removed = t.ctx.listeners.filter((l) => l[0] === 'remove' && l[1] === 'corescope:ws-open' && l[2] === t.ctx.onLiveMemberWsOpen);
+  assert.strictEqual(removed.length, 1, 'the ws-open listener outlives the page');
+  // Back on Live, the set still fails: one retry, from the start of the backoff.
+  const before = t.requests.length;
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  assert.strictEqual(t.requests.length, before + 1);
+  assert.strictEqual(t.timers.length, 1, 'no retry after a return to Live');
+  assert.strictEqual(t.timers[0].ms, 2000);
+});
+
+test('N5: a new selection starts the backoff again at 2 s, with one timer', async () => {
+  let dagi = '';
+  const t = scopesCtx({ area: () => 'AARHUS', dagi: () => dagi, fail: () => true });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  for (let i = 0; i < 6; i++) await t.fire();
+  assert.strictEqual(t.timers.length, 1);
+  assert.strictEqual(t.timers[0].ms, 60000, 'the backoff did not reach its cap');
+  dagi = '&kommune=0751';
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  assert.strictEqual(t.timers.length, 1, 'more than one retry timer');
+  assert.strictEqual(t.timers[0].ms, 2000, 'a new pick waited for the old backoff');
+  // The same selection again keeps its backoff going.
+  await t.fire();
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  assert.strictEqual(t.timers.length, 1);
+  assert.strictEqual(t.timers[0].ms, 4000);
 });
 
 // ---------- renderPacketTree's rule order ----------
@@ -405,11 +521,43 @@ test('F2: a replay of a non-member packet is dropped, a member one passes (real 
   assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([rowIn], true), ['member:hrin', 'scopeColor']);
 });
 
-test('F1: rebuildFeedList (theme refresh, feed toggles) applies the member sets too', () => {
+test('F1: rebuildFeedList (theme refresh, feed toggles) applies the member sets through newestFeedGroups', () => {
   const f = liveFn('rebuildFeedList');
-  const loop = f.slice(f.indexOf('for (const group of sorted)'));
-  assert.ok(/if \(!passesLiveMemberFilters\(group\.packets\)\) continue;/.test(loop.slice(0, 600)),
+  const call = f.slice(f.indexOf('newestFeedGroups(VCR.buffer, 25, function (group) {'));
+  assert.ok(call.length < f.length, 'rebuildFeedList does not take its groups from newestFeedGroups');
+  assert.ok(/return passesLiveMemberFilters\(group\.packets\);/.test(call.slice(0, 700)),
     'a rebuilt feed shows packets the member sets drop');
+});
+
+function groupsCtx() {
+  const ctx = { Map };
+  vm.createContext(ctx);
+  vm.runInContext(liveFn('newestFeedGroups'), ctx);
+  return ctx.newestFeedGroups;
+}
+const entry = (hash, ts, pk) => ({ ts, pkt: { hash, pk } });
+
+test('N4: newestFeedGroups filters before the cap: newer non-members leave the older members in', () => {
+  const newest = groupsCtx();
+  const buf = [];
+  for (let i = 0; i < 5; i++) buf.push(entry('m' + i, 100 + i, 'A1'));
+  for (let i = 0; i < 30; i++) buf.push(entry('n' + i, 200 + i, 'ZZ'));
+  const got = newest(buf, 25, (g) => g.latestPkt.pk === 'A1');
+  assert.deepStrictEqual(Array.from(got, (g) => g.hash), ['m4', 'm3', 'm2', 'm1', 'm0']);
+});
+
+test('N4: newestFeedGroups takes the newest `limit` kept groups and groups observations by hash', () => {
+  const newest = groupsCtx();
+  const buf = [];
+  for (let i = 0; i < 40; i++) buf.push(entry('m' + i, i, 'A1'));
+  buf.push(entry('m3', 99, 'A1')); // a later observation of m3 makes it the newest
+  const got = newest(buf, 25, () => true);
+  assert.strictEqual(got.length, 25);
+  assert.strictEqual(got[0].hash, 'm3');
+  assert.strictEqual(got[0].count, 2);
+  assert.strictEqual(got[0].latestTs, 99);
+  assert.strictEqual(got[1].hash, 'm39');
+  assert.strictEqual(got[24].hash, 'm16');
 });
 
 // ---------- the map's nodes ----------
@@ -569,7 +717,7 @@ test('live.js destroy(): offChange and release for the DAGI control, the outline
   assert.ok(/DagiFilter\.offChange\(dagiChangeHandler\)/.test(d), 'no offChange');
   assert.ok(/DagiFilter\.release\(document\.getElementById\('liveDagiFilter'\)\)/.test(d), 'no release');
   assert.ok(/dagiOutline\.clear\(\)/.test(d) && /dagiOutline = null/.test(d), 'the outline is not dropped');
-  assert.ok(/memberScopes = null/.test(d), 'the member sets outlive the page');
+  assert.ok(/releaseLiveMemberScopes\(\);/.test(d) && /memberScopes = null;/.test(liveFn('releaseLiveMemberScopes')), 'the member sets outlive the page');
 });
 
 // ---------- perf ----------

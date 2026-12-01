@@ -107,6 +107,30 @@
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
 }
+/* #1055 M2 review N2: "loading the member nodes" while an Area/DAGI member
+   set loads, hung under the header bar. Absolute, so the header, the map and
+   the feed do not move; hidden while the controls panel (with the same
+   notice) is open. */
+.live-member-loading {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  box-shadow: 0 4px 12px var(--shadow);
+  pointer-events: none;
+}
+.live-member-loading[hidden],
+.live-header:has(.live-controls.is-expanded) .live-member-loading { display: none; }
+
 .live-header-body {
   display: flex;
   align-items: center;

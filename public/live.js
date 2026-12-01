@@ -275,7 +275,8 @@
   const MEMBER_RETRY_MAX_MS = 60000;
   let memberRetryTimer = null;
   let memberRetryDelay = 0;
-  let onMemberWsOpen = null;
+  // The selection the backoff belongs to: a new one starts at 2 s (N5).
+  let memberSelectionKey = null;
   let liveNoticeGeneration = 0;
   let areaOutlinePending = false; // an Area outline is loading: it wins the slot
 
@@ -332,6 +333,7 @@
       el.hidden = !t;
     };
     show(text);
+    renderMemberLoading(sel.loading && text ? text : '');
     if (!sel.dagi) return;
     DagiFilter.hiddenCount().then(function (n) {
       if (gen !== liveNoticeGeneration) return;
@@ -339,6 +341,26 @@
       show(hidden ? text + ' ' + hidden : text);
     });
   }
+
+  // #1055 M2 review N2: the notice sits in the controls panel, collapsed
+  // most of the time, and the feed is hidden on phones. While a member set
+  // loads, a chip under the header bar (absolute, so nothing moves) and the
+  // feed's empty placeholder say so; the chip hides while the panel's own
+  // notice is open (CSS).
+  const FEED_EMPTY_TEXT = 'Waiting for packets…';
+  const FEED_LOADING_TEXT = 'Loading the area\u2019s member nodes…';
+  let memberLoadingText = '';
+  function renderMemberLoading(text) {
+    memberLoadingText = text;
+    const chip = document.getElementById('liveMemberLoading');
+    if (chip) {
+      if (chip.textContent !== text) chip.textContent = text;
+      chip.hidden = !text;
+    }
+    const ph = document.querySelector('#liveFeed .live-feed-empty');
+    if (ph) ph.textContent = feedEmptyText();
+  }
+  function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
 
   // #1055 M2: one member set per selection (none fetched again for the same
   // one), made on the first selection, so Live with no filter keeps no set.
@@ -349,6 +371,12 @@
   function syncLiveMemberScopes() {
     const area = AreaFilter.getAreaParam();
     const dagi = window.DagiFilter ? DagiFilter.queryString() : '';
+    // A new selection does not inherit an old outage's backoff (N5).
+    const key = area + '\n' + dagi;
+    if (key !== memberSelectionKey) {
+      memberSelectionKey = key;
+      resetMemberRetry();
+    }
     if (!memberScopes) {
       if (!area && !dagi) return Promise.resolve();
       memberScopes = ScopeMemberFilter.createScopes({
@@ -367,8 +395,7 @@
   // One retry timer at most; a loaded set resets the backoff.
   function scheduleMemberRetry() {
     if (liveMemberScopesReady()) {
-      if (memberRetryTimer) { clearTimeout(memberRetryTimer); liveTimeouts.delete(memberRetryTimer); memberRetryTimer = null; }
-      memberRetryDelay = 0;
+      resetMemberRetry();
       return;
     }
     if (memberRetryTimer) return;
@@ -377,6 +404,30 @@
       memberRetryTimer = null;
       syncLiveMemberScopes();
     }, memberRetryDelay);
+  }
+
+  // No retry pending and the backoff back at its start. The handle is
+  // dropped too: a stale one would make scheduleMemberRetry think a retry
+  // is still pending and never schedule one (review N3).
+  function resetMemberRetry() {
+    if (memberRetryTimer) { clearTimeout(memberRetryTimer); liveTimeouts.delete(memberRetryTimer); }
+    memberRetryTimer = null;
+    memberRetryDelay = 0;
+  }
+
+  // A WS (re)open is when the server is back: retry a failed set (F1). One
+  // named function, so adding it twice registers it once and destroy()
+  // removes it.
+  function onLiveMemberWsOpen() { syncLiveMemberScopes(); }
+
+  // Everything the member sets hold, for destroy(): the sets, the retry
+  // timer and its handle, the backoff, the selection key, the listener.
+  function releaseLiveMemberScopes() {
+    memberScopes = null;
+    memberSelectionKey = null;
+    resetMemberRetry();
+    window.removeEventListener('corescope:ws-open', onLiveMemberWsOpen);
+    memberLoadingText = '';
   }
 
   // Area AND DAGI, O(1). The observations of a group share one transmission,
@@ -2024,7 +2075,10 @@
   function initLiveDagi(generation) {
     if (!window.DagiFilter) return;
     DagiFilter.writeHash();
-    DagiFilter.init(document.getElementById('liveDagiFilter'));
+    // #1030 M3's Share hands out a /p link that lands on #/map (a preview
+    // card for Map, Nodes and Packets); Live has no card, and its own link
+    // is the address bar's, so Live shows no Share (review N6).
+    DagiFilter.init(document.getElementById('liveDagiFilter'), { share: false });
     if (window.DagiOutline) {
       dagiOutline = DagiOutline.create({
         L: L, map: map,
@@ -2164,6 +2218,7 @@
             </div>
           </div>
         </div>
+          <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
         <div class="live-overlay live-feed" id="liveFeed">
           <div class="panel-header">
@@ -2601,8 +2656,7 @@
     // they are keyed on the checked code before the first packet arrives.
     renderLiveScopeNotice();
     // A WS (re)open is when the server is back: retry a failed set (F1).
-    onMemberWsOpen = function () { syncLiveMemberScopes(); };
-    window.addEventListener('corescope:ws-open', onMemberWsOpen);
+    window.addEventListener('corescope:ws-open', onLiveMemberWsOpen);
     applyLiveControlEffects();
     connectWS();
     initMoments(generation);
@@ -4052,6 +4106,31 @@
     ).join('');
   }
 
+  // The VCR buffer grouped by hash, newest first, and the first `limit`
+  // groups `keep` accepts. O(n log n) over the buffer (at most its cap),
+  // run only on a rebuild, never per packet.
+  function newestFeedGroups(buffer, limit, keep) {
+    const byHash = new Map();
+    for (const entry of buffer) {
+      const pkt = entry.pkt;
+      const hash = pkt.hash;
+      if (hash && byHash.has(hash)) {
+        const existing = byHash.get(hash);
+        existing.packets.push(pkt);
+        existing.count++;
+        if (entry.ts > existing.latestTs) { existing.latestTs = entry.ts; existing.latestPkt = pkt; }
+      } else {
+        byHash.set(hash || ('nohash-' + byHash.size), { packets: [pkt], count: 1, latestTs: entry.ts, latestPkt: pkt, hash });
+      }
+    }
+    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
+    const out = [];
+    for (let i = 0; i < sorted.length && out.length < limit; i++) {
+      if (keep(sorted[i])) out.push(sorted[i]);
+    }
+    return out;
+  }
+
   function rebuildFeedList() {
     const feed = document.getElementById('liveFeed');
     if (!feed) return;
@@ -4065,35 +4144,22 @@
       var _ph = document.createElement('div');
       _ph.className = 'live-feed-empty';
       _ph.setAttribute('aria-hidden', 'true');
-      _ph.textContent = 'Waiting for packets…';
+      _ph.textContent = feedEmptyText();
       feedContent.appendChild(_ph);
     }
 
-    // Aggregate VCR buffer by hash, then create one feed item per unique hash
-    const byHash = new Map();
-    for (const entry of VCR.buffer) {
-      const pkt = entry.pkt;
-      const hash = pkt.hash;
-      if (hash && byHash.has(hash)) {
-        const existing = byHash.get(hash);
-        existing.packets.push(pkt);
-        existing.count++;
-        if (entry.ts > existing.latestTs) { existing.latestTs = entry.ts; existing.latestPkt = pkt; }
-      } else {
-        byHash.set(hash || ('nohash-' + byHash.size), { packets: [pkt], count: 1, latestTs: entry.ts, latestPkt: pkt, hash });
-      }
-    }
-
-    // Sort by latest timestamp desc, take top 25
-    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs).slice(0, 25);
-
-    for (const group of sorted) {
-      if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
-      if (isScopedHidden(group.latestPkt)) continue;
+    // The 25 newest groups the feed's filters keep (review N4: filtered
+    // before the cap, so non-members among the newest leave no hole).
+    const sorted = newestFeedGroups(VCR.buffer, 25, function (group) {
+      if (multibyteOnly && !groupIsMultibyte(group.packets)) return false;
+      if (isScopedHidden(group.latestPkt)) return false;
       // #1055 M2: a rebuild (theme refresh, a feed toggle) must not bring
       // back what the Area/DAGI member sets drop, nor show a packet before
-      // the sets have loaded. O(1) per group, at most 25 groups.
-      if (!passesLiveMemberFilters(group.packets)) continue;
+      // the sets have loaded. O(1) per group.
+      return passesLiveMemberFilters(group.packets);
+    });
+
+    for (const group of sorted) {
       const pkt = Object.assign({}, group.latestPkt, { observation_count: group.count });
       const decoded = pkt.decoded || {};
       const header = decoded.header || {};
@@ -6711,10 +6777,7 @@
     if (dagiChangeHandler) { DagiFilter.offChange(dagiChangeHandler); dagiChangeHandler = null; }
     if (window.DagiFilter) DagiFilter.release(document.getElementById('liveDagiFilter'));
     if (dagiOutline) { dagiOutline.clear(); dagiOutline = null; }
-    memberScopes = null;
-    if (memberRetryTimer) { clearTimeout(memberRetryTimer); memberRetryTimer = null; }
-    memberRetryDelay = 0;
-    if (onMemberWsOpen) { window.removeEventListener('corescope:ws-open', onMemberWsOpen); onMemberWsOpen = null; }
+    releaseLiveMemberScopes();
     areaOutlinePending = false;
     liveNoticeGeneration++;
     if (map) { map.remove(); map = null; }

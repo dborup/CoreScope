@@ -18,7 +18,10 @@
  *      notice says only adverts are shown, and one member request
  *      (kommune=0751&geoFilter=0) is made. A member ADVERT (pubKey, and
  *      public_key) is shown; a non-member ADVERT and a non-advert are
- *      dropped; no request per packet.
+ *      dropped; no request per packet. Review N4: a rebuild after 30 newer
+ *      non-members still shows the members. Review N1: the feed is filled
+ *      to its cap before the popover check, so the check does not depend
+ *      on the layout. Review N6: Live's DAGI control has no Share.
  *   2. Perf: the member check over 30,000 Live-shaped messages in the page.
  *   3. Area on the feed: ✕ clears DAGI (param, notice, outline, filter);
  *      Area AARHUS filters the feed by the same rule, with its notice and
@@ -30,8 +33,13 @@
  *   5. Leaving Live: no DAGI control is left and a later DAGI change makes
  *      Live ask for nothing (offChange, release).
  *   6. Review F1: the first member request fails (HTTP 500): the notice says
- *      the set is loading and a member ADVERT is not shown; the backoff
- *      retry (no reload) loads it, the notice returns and the feed fills.
+ *      the set is loading and a member ADVERT is not shown; with the
+ *      controls closed, the chip under the header bar and the feed's
+ *      placeholder say so (N2). A WS open asks again at once (N3); the
+ *      backoff retry (no reload) loads it, the notice returns, the chip
+ *      goes without moving the header, and the feed fills. Phone 375x560
+ *      (N2): the chip is on screen with the controls closed and the feed
+ *      hidden, steps aside while the panel is open, and moves nothing.
  *   7. Review F2: replays are filtered too. A Packets -> Live replay
  *      (sessionStorage 'replay-packet') of a non-member is dropped and of a
  *      member is played; the feed card's "↻ Replay" plays a member and
@@ -216,6 +224,17 @@ async function expectNone(page, dropped) {
   const shown = await page.$$eval('.live-feed-item[data-hash]', els => els.map(e => e.dataset.hash));
   for (const p of dropped) assert(!shown.includes(p.hash), p.hash + ' was shown');
 }
+// Review N2: the header's box with the chip shown and with it hidden, in one
+// task (no frame between), so only the chip can make a difference.
+const chipShift = (page) => page.evaluate(() => {
+  const chip = document.getElementById('liveMemberLoading');
+  const box = () => { const b = document.getElementById('liveHeader').getBoundingClientRect(); return [b.top, b.left, b.width, b.height].join(','); };
+  const shown = box();
+  chip.hidden = true;
+  const hidden = box();
+  chip.hidden = false;
+  return { shown, hidden };
+});
 async function openControls(page) {
   const open = await page.evaluate(() => document.getElementById('liveControlsToggle').getAttribute('aria-expanded') === 'true');
   if (!open) await page.click('#liveControlsToggle');
@@ -294,12 +313,33 @@ async function main() {
       await expectFeed(page, [non, grpTxt()], advertPublicKey(A2));
       assert.equal(req.members.length + req.maps.length, before, 'a live packet sent a node request');
       // A rebuild from the VCR buffer (theme refresh, a feed toggle) keeps
-      // the members and drops the rest.
+      // the members and drops the rest. Review N4: 30 newer non-members
+      // (dropped, but in the VCR buffer) must not push the members out of
+      // the 25 groups a rebuild shows.
+      const members = await page.$$eval('.live-feed-item[data-hash]', els => els.map(e => e.dataset.hash));
+      assert(members.length >= 2, 'members shown: ' + members.length);
+      const newer = [];
+      for (let i = 0; i < 30; i++) newer.push(i % 3 ? advert(B1, 55.6761, 12.5683) : grpTxt());
+      await expectNone(page, newer);
       await page.evaluate(() => window._liveRebuildFeedList());
       const rebuilt = await page.$$eval('.live-feed-item[data-hash]', els => els.map(e => e.dataset.hash));
       assert(!rebuilt.includes(non.hash), 'a rebuild brought back a non-member ADVERT');
-      assert(rebuilt.length > 0, 'a rebuild dropped the members too');
+      for (const p of newer) assert(!rebuilt.includes(p.hash), 'a rebuild brought back ' + p.hash);
+      for (const h of members) assert(rebuilt.includes(h), 'a rebuild lost member ' + h + ' behind newer non-members');
+      // Review N1: the popover check needs a feed that reaches up to the
+      // popover. Its height follows its rows, so fill it with members
+      // (the feed caps at 340 px) instead of trusting the layout.
+      const fill = [];
+      for (let i = 0; i < 16; i++) fill.push(i % 2 ? advertPublicKey(A2) : advert(A1, 56.1572, 10.2107));
+      await inject(page, fill);
+      // 12 rows (about 28 px each) take the feed to its cap.
+      await page.waitForFunction(() => document.querySelectorAll('.live-feed-item[data-hash]').length >= 12, null, { timeout: 8000 });
       await openControls(page);
+      // Review N6: #1030 M3's Share (a /p link to #/map) is left out on
+      // Live; the clear button beside it is shown, so the control is.
+      assert(await page.locator('#liveDagiFilter .dagi-clear').isVisible(), 'the DAGI control is not shown');
+      assert.equal(await page.locator('#liveDagiFilter .dagi-share').count(), 1);
+      assert.equal(await page.locator('#liveDagiFilter .dagi-share').isVisible(), false, 'Live shows a Share button');
       // The popover hangs below the header over the feed card: its last
       // rows must be the popover's, not the feed's.
       await page.click('#liveDagiFilter .dagi-trigger');
@@ -310,9 +350,10 @@ async function main() {
         const b = panel.getBoundingClientRect();
         const y = Math.min(b.bottom, feed.bottom) - 30;
         const x = Math.max(b.left, feed.left) + 20;
-        return { overlaps: b.bottom > feed.top && b.left < feed.right, onPanel: panel.contains(document.elementFromPoint(x, y)) };
+        return { overlaps: b.bottom > feed.top && b.left < feed.right, onPanel: panel.contains(document.elementFromPoint(x, y)),
+          geom: { panelBottom: b.bottom, feedTop: feed.top, feedHeight: feed.height } };
       });
-      assert(hits.overlaps, 'the popover no longer reaches the feed: the check proves nothing');
+      assert(hits.overlaps, 'the popover no longer reaches the feed: the check proves nothing ' + JSON.stringify(hits.geom));
       assert(hits.onPanel, 'the feed covers the open popover');
       await shot(page, 'desktop-dagi');
       await page.keyboard.press('Escape');
@@ -440,12 +481,13 @@ async function main() {
     await step('F1: the first member request fails; the notice says so, the retry loads the set and the feed fills', async () => {
       const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const p = await c.newPage();
-      let calls = 0;
+      const at = [];
       let release;
       const gate = new Promise(r => { release = r; });
       await p.route(u => u.pathname === '/api/nodes' && u.searchParams.get('geoFilter') === '0', async route => {
-        calls++;
-        if (calls === 1) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: first member load fails' });
+        at.push(Date.now());
+        // The first load and the WS-open retry fail; the backoff retry loads.
+        if (at.length <= 2) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: member load fails' });
         await gate; // hold the retry until the dropped packet has been checked
         return route.continue();
       });
@@ -454,16 +496,93 @@ async function main() {
       // startsWith: the DAGI hidden-node count may follow the text.
       await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI_LOADING, { timeout: 8000 });
       assert.equal(await p.evaluate(() => window._liveMemberScopesReady()), false);
+      // Review N2: the panel is closed, so its notice is not seen; the chip
+      // under the header bar and the feed's placeholder say it instead.
+      const loading = await p.evaluate(() => {
+        const chip = document.getElementById('liveMemberLoading');
+        const b = chip.getBoundingClientRect();
+        return {
+          expanded: document.getElementById('liveControlsToggle').getAttribute('aria-expanded'),
+          visible: chip.checkVisibility(), text: chip.textContent, box: { top: b.top, bottom: b.bottom, left: b.left, right: b.right },
+          placeholder: document.querySelector('#liveFeed .live-feed-empty').textContent,
+          placeholderShown: document.querySelector('#liveFeed .live-feed-empty').checkVisibility(),
+        };
+      });
+      assert.equal(loading.expanded, 'false', 'the controls panel is open');
+      assert(loading.visible, 'the loading chip is not shown');
+      assert(loading.text.startsWith(NOTICE_DAGI_LOADING), loading.text);
+      assert(loading.box.top >= 0 && loading.box.bottom <= 900 && loading.box.left >= 0 && loading.box.right <= 1440, 'chip off screen ' + JSON.stringify(loading.box));
+      assert.equal(loading.placeholder, 'Loading the area\u2019s member nodes…');
+      assert(loading.placeholderShown, 'the feed placeholder is hidden');
+      const shift = await chipShift(p);
+      assert.equal(shift.shown, shift.hidden, 'the chip moved the header (layout shift)');
       await expectNone(p, [advert(A1, 56.1572, 10.2107)]);
+      // Review N3: a WS (re)open asks again at once, before the 2 s backoff.
+      assert.equal(at.length, 1, 'member requests before ws-open: ' + at.length);
+      await p.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+      for (let i = 0; i < 40 && at.length < 2; i++) await delay(25);
+      assert.equal(at.length, 2, 'a WS open did not retry the failed set');
+      assert(at[1] - at[0] < 1500, 'the second request came from the backoff, not the WS open: ' + (at[1] - at[0]) + ' ms');
       // The backoff retry, without a reload or a filter change.
-      for (let i = 0; i < 100 && calls < 2; i++) await delay(100);
-      assert.equal(calls, 2, 'no retry of the failed member request');
+      for (let i = 0; i < 100 && at.length < 3; i++) await delay(100);
+      assert.equal(at.length, 3, 'no backoff retry of the failed member request');
       release();
       await p.waitForFunction(() => window._liveMemberScopesReady(), null, { timeout: 10000 });
       await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI, { timeout: 8000 });
+      const after = await p.evaluate(() => ({
+        chip: document.getElementById('liveMemberLoading').checkVisibility(),
+        placeholder: document.querySelector('#liveFeed .live-feed-empty').textContent,
+      }));
+      assert.equal(after.chip, false, 'the loading chip outlived the load');
+      assert.equal(after.placeholder, 'Waiting for packets…');
       await expectFeed(p, [grpTxt(), advert(B1, 55.6761, 12.5683)], advert(A1, 56.1572, 10.2107));
       await delay(2500);
-      assert.equal(calls, 2, 'the retry kept asking after the set loaded');
+      assert.equal(at.length, 3, 'the retry kept asking after the set loaded');
+      // A WS open on a loaded set asks for nothing.
+      await p.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+      await delay(500);
+      assert.equal(at.length, 3, 'a WS open on a loaded set asked again');
+      await c.close();
+    });
+
+    await step('N2: phone 375x560, a failing member set: the loading chip is on screen with the controls closed, and nothing moves', async () => {
+      const c = await browser.newContext({ viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true });
+      const p = await c.newPage();
+      let failing = true;
+      await p.route(u => u.pathname === '/api/nodes' && u.searchParams.get('geoFilter') === '0',
+        route => (failing ? route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: member load fails' }) : route.continue()));
+      await p.goto(BASE + '/#/live?kommune=0751');
+      await p.waitForFunction(t => document.getElementById('liveMemberLoading').textContent.startsWith(t), NOTICE_DAGI_LOADING, { timeout: 10000 });
+      const r = await p.evaluate(() => {
+        const chip = document.getElementById('liveMemberLoading');
+        const b = chip.getBoundingClientRect();
+        return {
+          visible: chip.checkVisibility(), box: { top: b.top, bottom: b.bottom, left: b.left, right: b.right },
+          expanded: document.getElementById('liveControlsToggle').getAttribute('aria-expanded'),
+          feedShown: document.getElementById('liveFeed').checkVisibility(),
+          scrollX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      assert.equal(r.feedShown, false, 'the feed is shown on a phone: this step proves nothing new');
+      assert.equal(r.expanded, 'false', 'the controls panel is open');
+      assert(r.visible, 'the loading chip is not shown');
+      assert(r.box.top >= 0 && r.box.bottom <= 560 && r.box.left >= 0 && r.box.right <= 375, 'chip off screen ' + JSON.stringify(r.box));
+      assert.equal(r.scrollX, false, 'sideways scroll');
+      const shift = await chipShift(p);
+      assert.equal(shift.shown, shift.hidden, 'the chip moved the header (layout shift)');
+      await shot(p, 'phone-loading-chip');
+      // Open the controls: the panel's own notice says it, the chip steps
+      // aside; closed again, the chip is back.
+      await p.click('#liveControlsToggle');
+      await p.waitForFunction(() => !document.getElementById('liveMemberLoading').checkVisibility());
+      assert(await p.evaluate(() => document.getElementById('liveScopeNotice').checkVisibility()), 'the panel notice is not shown');
+      await p.click('#liveControlsToggle');
+      await p.waitForFunction(() => document.getElementById('liveMemberLoading').checkVisibility());
+      // The set loads (a WS open retries at once): the chip goes.
+      failing = false;
+      await p.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+      await p.waitForFunction(() => window._liveMemberScopesReady(), null, { timeout: 10000 });
+      assert.equal(await p.evaluate(() => document.getElementById('liveMemberLoading').checkVisibility()), false, 'the chip outlived the load');
       await c.close();
     });
 

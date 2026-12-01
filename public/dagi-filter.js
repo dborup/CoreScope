@@ -484,7 +484,7 @@
     ui.label.textContent = triggerLabel();
     var on = !!findEntry(_sel);
     setHidden(ui.clear, !on);
-    setHidden(ui.share, !on);
+    setHidden(ui.share, !on || ui.noShare);
     var AS = window.AreaShare;
     var plain = on && !(AS && AS.previewed(_sel.param));
     ui.share.setAttribute('title', plain ? SHARE_PLAIN_TITLE : SHARE_LABEL);
@@ -539,7 +539,8 @@
     container.appendChild(wrap);
 
     _ui = { container: container, wrap: wrap, trigger: trigger, label: label, clear: clear, share: share, status: status,
-      panel: null, rows: null, timer: null, shareTimer: null, offs: [], beside: (opts && opts.beside) || null };
+      panel: null, rows: null, timer: null, shareTimer: null, offs: [], beside: (opts && opts.beside) || null,
+      noShare: !!(opts && opts.share === false) };
     share.addEventListener('click', function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
       close(false);
@@ -564,7 +565,7 @@
    *  copies, with a check and a polite "Link copied" for a moment. */
   function shareSelection() {
     var AS = window.AreaShare;
-    if (!_valid || !_sel || !AS) return;
+    if (!_valid || !_sel || !AS || !_ui || _ui.noShare) return;
     var link = AS.copyURL(_sel);
     var nav = window.navigator;
     if (isTouch() && nav && typeof nav.share === 'function') {
@@ -961,7 +962,9 @@
   /** Renders the control into container once the config has loaded.
    *  opts.beside (optional): an element the control sits in that scrolls
    *  (the Map's controls panel); on desktop the picker then opens beside
-   *  it instead of under the trigger, where the panel would clip it. */
+   *  it instead of under the trigger, where the panel would clip it.
+   *  opts.share === false: no Share button (#1030 M3's /p link lands on
+   *  #/map, so a page without a preview card, such as Live, leaves it out). */
   function initFilter(container, opts) {
     if (_container && _container !== container) release(_container);
     _container = container;
