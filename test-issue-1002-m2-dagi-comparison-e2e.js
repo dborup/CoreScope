@@ -26,10 +26,12 @@
  *     labels them ("1050–1473 København K").
  *  4. Deep link #/analytics?tab=dagi-areas&layer=region&sort=heard restores
  *     both; another tab drops layer= and sort= from the URL.
- *  5. Perf (AGENTS.md rule 0), 375x560 at 4x CPU throttling: the first
- *     render of the 605 postnummer rows <= 150 ms and one re-sort <= 50 ms
- *     to the next painted frame (the tab's `:frame` measures, which include
- *     style, layout and paint; the JS-only part is printed too); best of 3.
+ *  5. Perf (AGENTS.md rule 0), 375x560 on a phone 4x slower than the
+ *     reference machine (CPU throttle relative to the host's measured
+ *     speed, tests/e2e-phone-cpu.js): the first render of the 605
+ *     postnummer rows <= 150 ms and one re-sort <= 50 ms to the next
+ *     painted frame (the tab's `:frame` measures, which include style,
+ *     layout and paint; the JS-only part is printed too); best of 3.
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -40,6 +42,7 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { AxeBuilder } = require('@axe-core/playwright');
+const { phoneCpu } = require('./tests/e2e-phone-cpu');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
@@ -305,12 +308,18 @@ function populate(resp) {
     await ctx.close();
   });
 
-  await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame at 4x CPU throttling`, async () => {
+  await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame on a phone 4x slower than the reference machine`, async () => {
     let bestRender = Infinity, bestSort = Infinity, bestRenderJs = 0, bestSortJs = 0;
+    const probe = await cold({ width: 375, height: 560 }, true);
+    await probe.page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    const cpu = await phoneCpu(probe.page);
+    await probe.ctx.close();
+    const renderBudget = cpu.scale(RENDER_BUDGET_MS), sortBudget = cpu.scale(SORT_BUDGET_MS);
+    console.log(`    ${cpu.line}, budgets ${renderBudget.toFixed(0)} / ${sortBudget.toFixed(0)} ms`);
     for (let run = 0; run < 3; run++) {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, { populate: true });
       const cdp = await ctx.newCDPSession(page);
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu.rate });
       await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=postnummer', { waitUntil: 'domcontentloaded' });
       await rowsShown(page, 605);
       const entries = (name) => page.evaluate((n) => performance.getEntriesByName(n).map((e) => e.duration), name);
@@ -329,9 +338,9 @@ function populate(resp) {
       if (sort[0] < bestSort) { bestSort = sort[0]; bestSortJs = sortJs[0]; }
       await ctx.close();
     }
-    console.log(`    605 rows at 4x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
-    assert(bestRender <= RENDER_BUDGET_MS, `first render ${bestRender.toFixed(1)} ms > ${RENDER_BUDGET_MS}`);
-    assert(bestSort <= SORT_BUDGET_MS, `re-sort ${bestSort.toFixed(1)} ms > ${SORT_BUDGET_MS}`);
+    console.log(`    605 rows at ${cpu.rate.toFixed(2)}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
+    assert(bestRender <= renderBudget, `first render ${bestRender.toFixed(1)} ms > ${renderBudget.toFixed(0)} (throttle ${cpu.rate.toFixed(2)}x)`);
+    assert(bestSort <= sortBudget, `re-sort ${bestSort.toFixed(1)} ms > ${sortBudget.toFixed(0)} (throttle ${cpu.rate.toFixed(2)}x)`);
   });
 
   await step('no page errors', async () => {
