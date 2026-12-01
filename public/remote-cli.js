@@ -4,9 +4,10 @@
 // The remote CLI of a repeater or room server, through the owner's
 // companion radio: log in as admin, send a CLI line, read its reply, log
 // out. This is what the MeshCore app calls remote management. The transport
-// (Web Bluetooth or Web Serial) is injected: { send(frame), onFrame(cb) }
-// from public/companion-link.js (M1b), or a fake in the tests. A frame is
-// one companion protocol payload (a Uint8Array), without the serial header.
+// (Web Bluetooth or Web Serial) is injected; the session uses only its
+// send(frame) and onFrame(cb). The whole contract of public/companion-link.js
+// (M1b) is stated once, in account-oneclick.js above transportOf(). A frame
+// is one companion protocol payload (a Uint8Array), without the serial header.
 //
 // Firmware (MeshCore a366955, firmware/):
 //   CMD_SEND_LOGIN (26) [pubkey(32), password] → RESP_CODE_SENT (6)
@@ -35,8 +36,12 @@
 // Retry rules (owner decision 9 on #1018, as meshguide.dk lib/remote-cli.js):
 //   1. A repeater gets TXT_TYPE_PLAIN with OUR timestamp, monotonic and
 //      strictly after the login's (which is the companion's clock):
-//      max(now + offset + margin, last + 1). A resend keeps the timestamp, so
-//      it is a retry and never a second `advert`.
+//      max(now + offset + margin, last + 1), offset = companion − browser,
+//      SIGNED. The node keeps the last timestamp across logins and drops a
+//      login that is not after it (simple_repeater/MyMesh.cpp:114-117), so a
+//      line stamped with browser time ahead of a companion that runs behind
+//      (no RTC: it boots in 2024) would lock that companion out. A resend
+//      keeps the timestamp, so it is a retry and never a second `advert`.
 //   2. No ack and no reply → resend (up to 3 sends). Acked but no reply → it
 //      ran; wait one more window, then give up: never resend.
 //   3. A room gets CLI_DATA (rule above); `advert` is then sent once only.
@@ -48,7 +53,9 @@
 // Radio settings are never touched: only the frames in ALLOWED_FRAME_CODES
 // can be written, and only the CLI lines `get name`, `set name <name>` and
 // `advert` (cliAllowed). Anything else throws before it reaches the
-// transport. The password is used to build the login frame and is not kept.
+// transport. The password is used to build the login frame and dropped
+// there; every attempt resends that frame, which is zeroed when the login
+// ends (plan §4.3B.4).
 //
 // Prior art, credited: meshguide.dk lib/remote-cli.js and lib/serial.js
 // (drkt, WTFPL v2) and meshcore.js (Liam Cottle, MIT). This is our own code.
@@ -272,7 +279,7 @@
     async function syncClock() {
       var f = await request(encodeGetTime(), [C.RESP_CURR_TIME, C.RESP_ERR]);
       if (f && f[0] === C.RESP_CURR_TIME && f.length >= 5) {
-        offsetS = Math.max(0, u32(f, 1) - Math.floor(clock.now() / 1000));
+        offsetS = u32(f, 1) - Math.floor(clock.now() / 1000); // signed: the companion may run behind
       }
       return offsetS;
     }
@@ -301,11 +308,18 @@
       }
     }
 
+    // login builds the frame at once and drops the password; the caller can
+    // drop its own reference as soon as this returns its promise.
     async function login(password) {
+      var frame = encodeLogin(pubkey, password);
+      password = null;
+      try { return await loginWith(frame); } finally { frame.fill(0); }
+    }
+    async function loginWith(frame) {
       var reason = 'no-answer';
       for (var attempt = 1; attempt <= ATTEMPTS; attempt++) {
         takePushes(function (f) { return f[0] === C.PUSH_LOGIN_SUCCESS || f[0] === C.PUSH_LOGIN_FAIL; });
-        var r = await request(encodeLogin(pubkey, password), [C.RESP_SENT, C.RESP_ERR]);
+        var r = await request(frame, [C.RESP_SENT, C.RESP_ERR]);
         if (!r) { reason = 'silent'; continue; }
         if (r[0] === C.RESP_ERR) return { ok: false, isAdmin: false, reason: r[1] === C.ERR_NOT_FOUND ? 'not-contact' : 'error', code: r[1] };
         reason = 'no-answer';
@@ -318,7 +332,7 @@
         var lp = parseLoginPush(push);
         if (!lp.ok) return { ok: false, isAdmin: false, reason: 'fail' };
         loggedIn = true;
-        if (lp.isAdmin) await drain();
+        // No drain here: command() empties the queue before every line.
         return { ok: true, isAdmin: lp.isAdmin, perms: lp.perms, fwLevel: lp.fwLevel };
       }
       return { ok: false, isAdmin: false, reason: reason };

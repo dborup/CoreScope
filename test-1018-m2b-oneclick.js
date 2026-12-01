@@ -88,6 +88,10 @@ function cliSent(fake) {
     ts: (s.bytes[3] | (s.bytes[4] << 8) | (s.bytes[5] << 16) | (s.bytes[6] << 24)) >>> 0, text: new TextDecoder().decode(s.bytes.slice(13)) }));
 }
 
+function u32le(b, i) { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; }
+function wait(clock, ms) { return clock.run(new Promise((r) => clock.setTimeout(r, ms))); }
+const ROOM_POST = 'Coffee at 10?';
+
 // setup builds a fake companion, a session and the flow's dependencies.
 function setup(o) {
   const opts = o || {};
@@ -245,6 +249,29 @@ test('login: LOGIN_FAIL → "fail" at once; not a contact → "not-contact" with
   assert.strictEqual(b.fake.state.sent.filter((x) => x.code === 26).length, 1);
 });
 
+test('login: a login answer from ANOTHER node is not this node\'s (a wrong password still ends in "no-answer")', async () => {
+  const s = setup();
+  const other = [0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+  s.clock.setTimeout(() => s.fake.emit([0x85, 1].concat(other, [0, 0, 0, 0, 3, 2]), 0), 1000);
+  const r = await s.clock.run(s.session.login('wrong'));
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'no-answer');
+});
+
+test('login: the password is dropped once its frame is built; the frame is zeroed when the login ends', async () => {
+  const s = setup({ fake: { adminPassword: 'other' } });
+  const written = [];
+  const tr = { onFrame: (cb) => s.fake.transport.onFrame(cb), send: (f) => { written.push({ code: f[0], f }); return s.fake.transport.send(f); } };
+  const session = R.createSession({ transport: tr, pubkey: NODE, role: 'repeater', clock: s.clock });
+  const r = await s.clock.run(session.login('wrong-pw'));
+  assert.strictEqual(r.reason, 'no-answer');
+  const logins = written.filter((w) => w.code === 26);
+  assert.strictEqual(logins.length, 3, 'three attempts');
+  assert.ok(logins.every((w) => w.f === logins[0].f), 'every attempt resends the same frame');
+  assert.ok(Array.from(logins[0].f).every((b) => b === 0), 'the login frame is zeroed afterwards');
+  assert.deepStrictEqual(s.fake.state.loginPasswords, ['wrong-pw', 'wrong-pw', 'wrong-pw'], 'the bytes on air were the password');
+});
+
 // ── 3. Retry rules ──────────────────────────────────────────────────────
 
 test('cli: TXT_TYPE_PLAIN to a repeater, timestamps strictly increasing, the reply parsed', async () => {
@@ -317,6 +344,30 @@ test('cli: a room server gets CLI_DATA (PLAIN would be a room post) and `advert`
   assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
   assert.strictEqual(R.textTypeFor('room'), 1);
   assert.strictEqual(R.textTypeFor('repeater'), 0);
+});
+
+test('cli: a room post pushed while a command waits is not its reply (it is a message for the page)', async () => {
+  // After a login a room server pushes its stored posts, TXT_TYPE_SIGNED_PLAIN
+  // from its own prefix (simple_room_server/MyMesh.cpp:69-91). Only a
+  // CLI_DATA text from the node is a CLI reply.
+  const line = 'set name Club room';
+  const s = setup({ role: 'room', fake: { role: 'room', replyLost: { [line]: 3 }, pushPostOn: { [line]: ROOM_POST } } });
+  await s.clock.run(s.session.login('password'));
+  const r = await s.clock.run(s.session.command(line));
+  assert.strictEqual(r.ok, false, 'a post is not an OK: ' + JSON.stringify(r));
+  assert.strictEqual(r.timedOut, true);
+  assert.deepStrictEqual(s.messages.map((m) => [m.text, m.txtType]), [[ROOM_POST, 2]], 'the post reached the page');
+  assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
+});
+
+test('request: a late answer to an earlier request is not taken as the answer to the next one', async () => {
+  const s = setup({ fake: { answerDelayMs: { 5: 4000 } } });
+  const first = await s.clock.run(s.session.request(R.encodeGetTime(), [9]));
+  assert.strictEqual(first, null, 'the first answer came after 3 s');
+  await wait(s.clock, 2000); // the late answer has arrived meanwhile
+  const sentAt = s.clock.now();
+  const second = await s.clock.run(s.session.request(R.encodeGetTime(), [9]));
+  assert.ok(second === null || u32le(second, 1) >= Math.floor(sentAt / 1000), 'the stale answer was taken: ' + (second && u32le(second, 1)));
 });
 
 // ── 4. Drained messages ─────────────────────────────────────────────────
@@ -445,6 +496,100 @@ test('flow: the link drops after the rename → the restore record stays; the re
   assert.strictEqual(s.store.get(NODE), null);
 });
 
+test('flow: a companion 1 h behind the browser, the link drops after `advert` → reconnect, Restore name on the SAME node works', async () => {
+  // The node keeps the companion's last timestamp across logins, and the
+  // companion stamps the login with ITS clock (BaseChatMesh.cpp:577,
+  // simple_repeater/MyMesh.cpp:114-117). A companion without an RTC boots in
+  // 2024 (ArduinoHelpers.h VolatileRTCClock): the CLI must follow its clock.
+  const s = setup({ fake: { companionAheadS: -3600, dieAfter: 'advert' } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.restored, false);
+  assert.strictEqual(s.fake.state.name, 'Hilltop ' + CODE);
+  s.session.dispose();
+  for (const later of [30000, 600000]) {
+    await wait(s.clock, later);
+    await s.clock.run(s.fake.transport.connect());
+    const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock });
+    const r2 = await s.clock.run(O.runRestore({ session: session2, store: s.store, clock: s.clock, node: s.deps.node, password: 'password' }));
+    session2.dispose();
+    assert.strictEqual(r2.outcome, 'restored', 'after ' + later / 1000 + ' s: ' + JSON.stringify(r2) + ' cli ' + JSON.stringify(s.fake.state.cli.slice(-2)));
+    assert.strictEqual(s.fake.state.name, 'Hilltop');
+    s.fake.state.name = 'Hilltop ' + CODE; // for the next round
+    s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'repeater', at: s.clock.now() });
+  }
+});
+
+test('flow: a companion 1 h behind the browser can log in again 60 s after a full link', async () => {
+  const s = setup({ fake: { companionAheadS: -3600 } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
+  assert.ok(s.fake.state.cli.every((c) => c.executed), 'every line ran: ' + JSON.stringify(s.fake.state.cli));
+  s.session.dispose();
+  await wait(s.clock, 60000);
+  const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock });
+  await s.clock.run(session2.syncClock());
+  const l = await s.clock.run(session2.login('password'));
+  assert.strictEqual(l.ok, true, 'login refused as a replay: ' + JSON.stringify(l));
+  const g = await s.clock.run(session2.command('get name'));
+  assert.strictEqual(g.value, 'Hilltop');
+});
+
+test('flow: a room server pushing a post during the flow — the post is shown, the CLI replies are the node\'s', async () => {
+  const s = setup({ role: 'room', fake: { role: 'room', pushPostOn: { 'get name': ROOM_POST } } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
+  assert.strictEqual(r.restored, true);
+  assert.strictEqual(s.fake.state.name, 'Hilltop');
+  assert.deepStrictEqual(s.messages.map((m) => m.text), [ROOM_POST]);
+  assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
+  assert.ok(cliSent(s.fake).every((x) => x.txtType === 1), 'CLI_DATA on a room');
+});
+
+test('flow: the node refuses the new name → nothing renamed, no restore sent, and no "Restore name" left behind', async () => {
+  const line = 'set name Hilltop ' + CODE;
+  const s = setup({ fake: { refuse: { [line]: 'Error, bad chars' } } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'rename-refused', JSON.stringify(r));
+  assert.strictEqual(r.restored, null);
+  assert.strictEqual(s.fake.state.name, 'Hilltop');
+  assert.deepStrictEqual(cliSent(s.fake).map((x) => x.text), ['get name', line]);
+  assert.strictEqual(s.store.get(NODE), null, 'a stale restore record');
+  assert.ok(/Error, bad chars/.test(O.outcomeText(r)) && /Nothing was changed/.test(O.outcomeText(r)), O.outcomeText(r));
+});
+
+test('restore: the record keeps the node\'s role; a room no longer in My nodes is restored with CLI_DATA, never posted to', async () => {
+  const s = setup({ role: 'room', fake: { role: 'room', dieAfter: 'advert' } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.restored, false);
+  assert.strictEqual(s.store.get(NODE).role, 'room');
+  s.session.dispose();
+  // The offer takes the node from the record alone, not from My nodes.
+  const node = O.restoreTarget(s.store.get(NODE));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(node)), { pubkey: NODE, name: 'Hilltop', role: 'room' });
+  await wait(s.clock, 30000);
+  await s.clock.run(s.fake.transport.connect());
+  const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: node.role, clock: s.clock });
+  const r2 = await s.clock.run(O.runRestore({ session: session2, store: s.store, clock: s.clock, node, password: 'password' }));
+  assert.strictEqual(r2.outcome, 'restored', JSON.stringify(r2));
+  assert.strictEqual(s.fake.state.name, 'Hilltop');
+  assert.deepStrictEqual(s.fake.state.posts, [], 'posted to the room');
+});
+
+test('restore: a record without a known role, or with another role than the session\'s, is refused before anything is sent', async () => {
+  for (const [recRole, nodeRole] of [[undefined, 'repeater'], ['companion', 'repeater'], ['room', 'repeater'], ['repeater', 'room']]) {
+    const s = setup({ role: nodeRole, fake: { role: 'room', name: 'Club ' + CODE } });
+    s.mem[O.STORE_KEY] = JSON.stringify({ [NODE]: { pubkey: NODE, nodeName: 'Club', originalName: 'Club', role: recRole, at: 1 } });
+    if (recRole !== 'room' && recRole !== 'repeater') assert.strictEqual(O.restoreTarget(s.store.get(NODE)), null, 'no target for role ' + recRole);
+    const r = await s.clock.run(O.runRestore(Object.assign({}, s.deps, { node: { pubkey: NODE, name: 'Club', role: nodeRole } })));
+    assert.strictEqual(r.outcome, 'role-unknown', recRole + '/' + nodeRole + ': ' + JSON.stringify(r));
+    assert.strictEqual(s.fake.state.sent.length, 0, 'nothing written to the companion');
+    assert.ok(s.store.get(NODE), 'the record stays');
+    const t = O.outcomeText(r);
+    assert.ok(/repeater or a room server/.test(t) && /set name Club/.test(t) && /advert/.test(t), t);
+    assert.ok(!/Restore name/.test(t), 'does not send the owner back to Restore name: ' + t);
+  }
+});
+
 test('flow: a node still carrying a code from an earlier run is restored to the stored original name', async () => {
   const s = setup({ fake: { name: 'Hilltop OLD123' } });
   s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', at: T0 - 1000 });
@@ -547,14 +692,35 @@ test('containment: the password never reaches the API, the store or the result',
   const r = await s.clock.run(O.runLink(s.deps));
   const blob = JSON.stringify([s.api.issued, s.mem, r, s.steps.map((x) => [x.id, x.st, x.detail])]);
   assert.ok(!blob.includes(pw), 'leaked: ' + blob);
-  assert.strictEqual(s.deps.password, pw, 'the caller\'s object is not used to carry it on');
+  assert.strictEqual(s.deps.password, null, 'the run dropped the caller\'s reference to the password');
 });
 
-test('store: keeps only {pubkey, nodeName, originalName, at}, at most 20 records', () => {
+test('restore offer: the text says where to find it (Done, then Restore name), never "below"', () => {
+  const t = O.outcomeText({ outcome: 'error', restored: false });
+  assert.ok(/Tap Done, then Restore name/.test(t), t);
+  assert.ok(!/\b(below|above)\b/.test(t), t);
+});
+
+test('containment: a restore-only run drops the caller\'s reference too, also when it refuses', async () => {
+  const s = setup({ fake: { dieAfter: 'advert' } });
+  await s.clock.run(O.runLink(s.deps));
+  const d = { session: R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock }), store: s.store, clock: s.clock, node: s.deps.node, password: 'password' };
+  await s.clock.run(s.fake.transport.connect());
+  await s.clock.run(O.runRestore(d));
+  assert.strictEqual(d.password, null);
+  const d2 = Object.assign({}, d, { node: Object.assign({}, d.node, { role: 'room' }), password: 'x' });
+  s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'repeater', at: 1 });
+  await s.clock.run(O.runRestore(d2));
+  assert.strictEqual(d2.password, null);
+});
+
+test('store: keeps only {pubkey, nodeName, originalName, role, at}, at most 20 records', () => {
   const mem = {};
   const st = O.createStore({ getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } });
-  st.save({ pubkey: NODE.toUpperCase(), nodeName: 'Hilltop', originalName: 'Hilltop', at: 5, password: 'x', code: CODE });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(st.get(NODE))), { pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', at: 5 });
+  st.save({ pubkey: NODE.toUpperCase(), nodeName: 'Hilltop', originalName: 'Hilltop', role: 'Room', at: 5, password: 'x', code: CODE });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(st.get(NODE))), { pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'room', at: 5 });
+  st.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'sensor', at: 5 });
+  assert.strictEqual(st.get(NODE).role, '', 'only repeater or room is kept as a role');
   for (let i = 0; i < 25; i++) st.save({ pubkey: String(i).padStart(2, '0').repeat(32), nodeName: 'n' + i, originalName: 'n' + i, at: 10 + i });
   assert.strictEqual(st.all().length, 20);
   assert.strictEqual(st.get(NODE), null, 'the oldest went first');

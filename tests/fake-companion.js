@@ -20,6 +20,11 @@
  *   - `get name` → "> NAME", `set name` → "OK" / "Error, bad chars",
  *     `advert` → "OK - Advert sent" (src/helpers/CommonCLI.cpp:195-198,523-530,837-838)
  *   - CMD_LOGOUT → RESP_CODE_OK (companion :1699-1702)
+ *   - a room server pushes its stored posts to a logged-in client as
+ *     TXT_TYPE_SIGNED_PLAIN from its own prefix, the author's 4-byte prefix
+ *     first (simple_room_server/MyMesh.cpp:69-91, loop :1021)
+ *   - the node keeps the client's last timestamp across logins: a later login
+ *     not after it is dropped as a replay (simple_repeater/MyMesh.cpp:114-117)
  *
  * clock: { now(), setTimeout(fn, ms) } — a virtual clock in the unit tests,
  * the real one in the browser. Works in Node (module.exports) and in a page
@@ -68,6 +73,9 @@
       replyLost: o.replyLost || {},// text → how many replies are lost (the command still runs)
       ackLost: o.ackLost || {},    // text → how many acks are lost
       dieAfter: o.dieAfter || null,// text: the link drops once the node has run it
+      refuse: o.refuse || {},      // text → the reply of a node that refuses it (not run)
+      pushPostOn: o.pushPostOn || {}, // text → a room post pushed once when it arrives, before the reply
+      answerDelayMs: o.answerDelayMs || {}, // frame code → the companion's answer delay
       v3: o.v3 !== false,
       companionAheadS: o.companionAheadS || 0
     };
@@ -85,6 +93,8 @@
       }, delay == null ? lat : delay);
     }
 
+    function answerDelay(code) { return state.answerDelayMs[code] == null ? lat : state.answerDelayMs[code]; }
+
     function take(map, text) {
       if (map[text] > 0) { map[text]--; return true; }
       return false;
@@ -96,7 +106,14 @@
       emit([0x83], 0);
     }
 
+    function queuePost(text) {
+      var head = state.v3 ? [16, 40, 0, 0] : [7];
+      queue.push(head.concat(Array.from(prefix), [0xFF, 2], u32(companionUnique()), [0xAB, 0xCD, 0xEF, 0x01], Array.from(enc.encode(text))));
+      emit([0x83], 0);
+    }
+
     function runCli(text) {
+      if (state.refuse[text] != null) return state.refuse[text];
       if (text === 'get name') return '> ' + state.name;
       if (text.indexOf('set name ') === 0) {
         var n = text.slice(9);
@@ -116,11 +133,12 @@
       var ts = readU32(f, 3);
       var text = dec.decode(f.slice(13));
       var ack = txtType === 0 ? nextAck++ : 0;
-      emit([6, 1].concat(u32(ack), u32(rtt)));
+      emit([6, 1].concat(u32(ack), u32(rtt)), answerDelay(2));
       if (txtType === 1) ts = companionUnique(); // the companion stamps CLI_DATA itself
       if (take(state.lose, text)) return;
       clock.setTimeout(function () {
         if (state.dead || !state.loggedIn) return;
+        if (state.pushPostOn[text] != null) { queuePost(state.pushPostOn[text]); delete state.pushPostOn[text]; }
         if (role === 'room' && txtType === 0) { // a post, not a command
           state.posts.push(text);
           emit([0x82].concat(u32(ack), u32(rtt)), 0);
@@ -145,7 +163,7 @@
       var pw = f.slice(33, 33 + 15); // BaseChatMesh::sendLogin sends at most 15 bytes
       state.loginPasswords.push(dec.decode(pw));
       var loginTs = companionUnique();
-      emit([6, 1].concat(Array.from(prefix.slice(0, 4)), u32(rtt)));
+      emit([6, 1].concat(Array.from(prefix.slice(0, 4)), u32(rtt)), answerDelay(26));
       clock.setTimeout(function () {
         if (state.dead || state.loginReply === 'none') return;
         if (state.loginReply === 'fail') { emit([0x86, 0].concat(Array.from(prefix)), 0); return; }
@@ -178,7 +196,7 @@
         var f = new Uint8Array(frame);
         state.sent.push({ at: clock.now(), code: f[0], bytes: f });
         switch (f[0]) {
-          case 5: emit([9].concat(u32(companionTime()))); break;
+          case 5: emit([9].concat(u32(companionTime())), answerDelay(5)); break;
           case 26: onLogin(f); break;
           case 2: onText(f); break;
           case 10: emit(queue.length ? queue.shift() : [10]); break;
@@ -199,7 +217,9 @@
       emit([0x83], 0);
     }
 
-    return { transport: transport, state: state, inject: inject, hex: hex };
+    // emit is exported so a test can put any frame on the link (e.g. another
+    // node's login answer).
+    return { transport: transport, state: state, inject: inject, emit: emit, hex: hex };
   }
 
   var api = { create: create };

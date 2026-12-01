@@ -25,11 +25,16 @@
 //     15 are sent, src/helpers/BaseChatMesh.cpp:581-586);
 //   - a login with no answer is "wrong password, or out of reach": the node
 //     never answers a wrong password (simple_repeater/MyMesh.cpp:100-110);
+//   - the run takes the password off deps at once, and the session drops it
+//     once the login frame is built (plan §4.3B.4);
 //   - once anything may have been renamed, the old name is put back in a
 //     finally, proof or not; the restore record {pubkey, nodeName,
-//     originalName, at} is saved in localStorage BEFORE the rename and
+//     originalName, role, at} is saved in localStorage BEFORE the rename and
 //     cleared only after the node said OK to the old name, so a dropped link
-//     leaves a "Restore name" offer on this page;
+//     leaves a "Restore name" offer on this page. The role is the node's own:
+//     a room gets CLI_DATA, and PLAIN would be a post to the room
+//     (simple_room_server/MyMesh.cpp:466-486). A record without a known role
+//     is refused: the owner gets the commands to run by hand;
 //   - the second advert (decision 12) goes out at least ADVERT_GAP_MS after
 //     the restore and after the coded advert: advert timestamps are whole
 //     seconds (src/Mesh.cpp createAdvert) and the ingestor ignores one that
@@ -42,9 +47,23 @@
 // every pollMs, sends one more `advert` after readvertAfterMs without a
 // proof, and gives up after giveUpMs.
 //
-// Transport: public/companion-link.js (M1b) provides { connect(), send(frame),
-// onFrame(cb), close() } as window.CompanionLink. transportOf() is the one
-// place that wires it; without it this section is not shown at all.
+// Transport: the contract public/companion-link.js (M1b) must meet, as
+// window.CompanionLink, the one object transportOf() wires (without it this
+// section is not shown at all):
+//   1. connect() → Promise: opens Web Bluetooth (NUS) or Web Serial and runs
+//      the companion handshake (CMD_APP_START); it is called inside the tap.
+//      Called again after close() or after a drop, it connects again: the
+//      object is a reusable singleton, and "Restore name" depends on that.
+//   2. send(frame) → Promise: frame is one companion payload (Uint8Array)
+//      WITHOUT the serial header; framing, BLE MTU chunking and write queuing
+//      belong to the transport. It resolves once the bytes are handed to the
+//      link and keeps no reference to frame (the login frame is zeroed
+//      afterwards). It REJECTS once the link is gone: there is no disconnect
+//      callback, and the flow stops on that rejection.
+//   3. onFrame(cb) → unsubscribe function: cb(Uint8Array) gets every
+//      incoming payload, responses (< 0x80) and pushes (≥ 0x80), unframed, in
+//      order. Several subscribers at once are allowed.
+//   4. close() → Promise: ends the link; it never throws if already closed.
 
 (function (root) {
   var STORE_KEY = 'meshcore-oneclick-restore';
@@ -62,9 +81,11 @@
     ['logout', 'Log out']
   ];
   var GUIDE_URL = 'https://github.com/meshcore-dev/MeshCore/blob/main/docs/cli_commands.md';
+  var ROLES = { repeater: true, room: true };
 
   function RC() { return root.RemoteCli; }
   function noop() {}
+  function knownRole(role) { var r = String(role || '').toLowerCase(); return ROLES[r] ? r : ''; }
 
   // ── The restore record ────────────────────────────────────────────────
 
@@ -95,7 +116,7 @@
       save: function (rec) {
         var m = readAll();
         var pk = String(rec.pubkey).toLowerCase();
-        m[pk] = { pubkey: pk, nodeName: String(rec.nodeName || ''), originalName: String(rec.originalName), at: Number(rec.at) || 0 };
+        m[pk] = { pubkey: pk, nodeName: String(rec.nodeName || ''), originalName: String(rec.originalName), role: knownRole(rec.role), at: Number(rec.at) || 0 };
         var keys = Object.keys(m).sort(function (a, b) { return (m[a].at || 0) - (m[b].at || 0); });
         while (keys.length > MAX_RECORDS) delete m[keys.shift()];
         writeAll(m);
@@ -109,7 +130,21 @@
     };
   }
 
+  // restoreTarget: the node a restore offer works on, from the record alone
+  // (the node may have left My nodes); null when its role is unknown.
+  function restoreTarget(rec) {
+    var role = knownRole(rec && rec.role);
+    return role ? { pubkey: rec.pubkey, name: rec.nodeName || '', role: role } : null;
+  }
+
   // ── The flow ──────────────────────────────────────────────────────────
+
+  // takePassword: the run's only reference; the caller's deps lose theirs.
+  function takePassword(d) {
+    var pw = d.password;
+    d.password = null;
+    return pw;
+  }
 
   function sleep(clock, ms) {
     return new Promise(function (resolve) { clock.setTimeout(resolve, Math.max(0, ms)); });
@@ -130,15 +165,15 @@
 
   // loginAsAdmin: clock sync, login, the warnings. Returns null when logged
   // in as admin, else the result to end with.
-  async function loginAsAdmin(d, step, warn) {
+  async function loginAsAdmin(d, pw, step, warn) {
     var s = d.session;
-    var pw = d.password;
+    var isDefault = RC().isDefaultPassword(pw);
     if (RC().passwordWarning(pw)) warn('long-password');
     step('login', 'active');
     await s.syncClock();
-    var login = await s.login(pw);
-    var isDefault = RC().isDefaultPassword(pw);
+    var loggingIn = s.login(pw);
     pw = null;
+    var login = await loggingIn;
     if (!login.ok) { step('login', 'failed'); return { outcome: login.reason || 'error', restored: null }; }
     if (!login.isAdmin) {
       step('login', 'failed');
@@ -204,7 +239,7 @@
       return;
     }
     if (cancelled()) { step('rename', 'failed'); result.outcome = 'cancelled'; return; }
-    if (!prior) { d.store.save({ pubkey: node.pubkey, nodeName: node.name, originalName: st.original, at: clock.now() }); st.savedHere = true; }
+    if (!prior) { d.store.save({ pubkey: node.pubkey, nodeName: node.name, originalName: st.original, role: node.role, at: clock.now() }); st.savedHere = true; }
     st.renamed = 'maybe';
     var r = await s.command('set name ' + mine.suggestedName);
     if (!r.ok) {
@@ -248,7 +283,7 @@
     var cancelled = d.isCancelled || function () { return false; };
     var result = { outcome: '', restored: null, message: '' };
     try {
-      var early = await loginAsAdmin(d, step, warn);
+      var early = await loginAsAdmin(d, takePassword(d), step, warn);
       if (early) return early;
     } catch (e) {
       step('login', 'failed');
@@ -272,9 +307,15 @@
     var cfg = Object.assign({}, SETTINGS, d.settings || {});
     var step = d.onStep || noop, warn = d.onWarn || noop;
     var rec = d.store.get(d.node.pubkey);
-    if (!rec) return { outcome: 'nothing', restored: null };
+    // The session's text type follows d.node.role: it must be the node's
+    // own, as recorded, or `set name` could become a post to a room.
+    var target = rec && restoreTarget(rec);
+    if (!target || target.role !== knownRole(d.node.role)) {
+      takePassword(d);
+      return rec ? { outcome: 'role-unknown', restored: null, original: rec.originalName } : { outcome: 'nothing', restored: null };
+    }
     try {
-      var early = await loginAsAdmin(d, step, warn);
+      var early = await loginAsAdmin(d, takePassword(d), step, warn);
       if (early) return early;
     } catch (e) {
       step('login', 'failed');
@@ -304,10 +345,11 @@
       case 'expired': t = 'The code expired before MeshView heard the advert.'; break;
       case 'timeout': t = 'MeshView did not hear the advert within 3 minutes. Try again, or use the steps by hand.'; break;
       case 'cancelled': t = 'Cancelled.'; break;
+      case 'role-unknown': t = 'This page does not know whether the node is a repeater or a room server, so it sent nothing: on a room server the command would be posted to the room. Give it its old name back by hand in the MeshCore app’s remote admin: run `set name ' + (r.original || '<its old name>') + '`, then `advert`.'; break;
       default: t = 'The connection to your companion was lost' + (r && r.message ? ' (' + r.message + ')' : '') + '.';
     }
     if (r && r.restored === true) t += ' The node has its old name back.';
-    if (r && r.restored === false) t += ' The node may still have the code in its name: use Restore name below, or run `set name <its old name>` and then `advert` on it.';
+    if (r && r.restored === false) t += ' The node may still have the code in its name. Tap Done, then Restore name, or run `set name <its old name>` and then `advert` on it.';
     return t;
   }
 
@@ -352,6 +394,7 @@
   }
 
   var running = null; // the panel of the run in progress: kept across redraws
+  var focusRestore = null; // the pubkey whose offer is scrolled into view on the next render
 
   // render adds the one-click section to host. d: { call, account,
   // myNodeKeys, refresh }. Nothing is shown without the transport module.
@@ -368,7 +411,13 @@
       return;
     }
     var store = localStore();
-    store.all().forEach(function (rec) { sec.appendChild(restoreBanner(rec, store, d)); });
+    var focus = focusRestore;
+    focusRestore = null;
+    store.all().forEach(function (rec) {
+      var box = restoreBanner(rec, store, d);
+      sec.appendChild(box);
+      if (rec.pubkey === focus) showSoon(box);
+    });
     var AL = root.AccountLinks;
     var cands = AL ? AL.linkable(d.account.myNodes, d.account.links, d.myNodeKeys) : [];
     if (!cands.length) {
@@ -412,6 +461,14 @@
     host.appendChild(sec);
   }
 
+  // showSoon scrolls an offer into view once the redraw has put it on the
+  // page: after Done it sits above the form, out of view on a phone.
+  function showSoon(box) {
+    root.setTimeout(function () {
+      if (box.isConnected && typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'center' });
+    }, 0);
+  }
+
   function passwordField(id, testid) {
     var label = el('label', 'acct-label', 'The node’s admin password');
     var input = el('input', 'acct-input');
@@ -438,6 +495,16 @@
     box.setAttribute('data-testid', 'account-oneclick-restore');
     box.setAttribute('data-pubkey', rec.pubkey);
     box.appendChild(el('p', 'acct-owner-warn', (rec.nodeName || rec.pubkey.slice(0, 12)) + ' may still have the link code in its name. Give it its old name back: “' + rec.originalName + '”.'));
+    var node = restoreTarget(rec);
+    if (!node) {
+      box.appendChild(el('p', 'acct-muted', outcomeText({ outcome: 'role-unknown', original: rec.originalName })));
+      var forget = el('button', 'btn btn-secondary', 'I did it by hand');
+      forget.type = 'button';
+      forget.setAttribute('data-testid', 'account-oneclick-restore-forget');
+      forget.addEventListener('click', function () { store.clear(rec.pubkey); d.refresh(); });
+      box.appendChild(forget);
+      return box;
+    }
     var form = el('form', 'acct-oneclick-form');
     var pw = passwordField('acct-oneclick-rpw-' + rec.pubkey.slice(0, 12), 'account-oneclick-restore-password');
     form.appendChild(pw.label);
@@ -452,8 +519,7 @@
       e.preventDefault();
       var password = pw.input.value;
       pw.input.value = '';
-      var role = ((d.account.myNodes || []).filter(function (n) { return n && n.pubkey === rec.pubkey; })[0] || {}).role;
-      start(box.parentNode, d, store, { pubkey: rec.pubkey, name: rec.nodeName, role: String(role || 'repeater').toLowerCase() }, password, 'restore');
+      start(box.parentNode, d, store, node, password, 'restore');
     });
     return box;
   }
@@ -549,7 +615,10 @@
       var close = el('button', 'btn btn-secondary', 'Done');
       close.type = 'button';
       close.setAttribute('data-testid', 'account-oneclick-done');
-      close.addEventListener('click', function () { d.refresh(); });
+      close.addEventListener('click', function () {
+        if (result.restored === false) focusRestore = node.pubkey;
+        d.refresh();
+      });
       actions.appendChild(close);
     }
 
@@ -584,6 +653,7 @@
     SETTINGS: SETTINGS,
     STORE_KEY: STORE_KEY,
     createStore: createStore,
+    restoreTarget: restoreTarget,
     runLink: runLink,
     runRestore: runRestore,
     outcomeText: outcomeText,

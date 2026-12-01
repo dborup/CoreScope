@@ -57,7 +57,7 @@ In Chrome, Edge or Brave the page can do steps 3 to 5 for you through your compa
 - **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
 - **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
 - The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
-- If the connection drops after the name was changed, the page offers **Restore name** for that node in this browser. Otherwise, give it its old name back by hand and send an `advert`.
+- If the connection drops after the name was changed, tap **Done**: the page then shows **Restore name** for that node, in this browser, at the top of this section. Otherwise, give it its old name back by hand and send an `advert`.
 - Messages your companion received while the page was working are shown on the page: the page took them from the companion's queue, so the MeshCore app will not show them.
 - If the node still uses the factory password `password`, the page tells you to change it. It never reports that to MeshView.
 
