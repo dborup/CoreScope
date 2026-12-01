@@ -97,9 +97,10 @@ function makeDom() {
 }
 
 function makeClock() {
-  let seq = 0; const pending = new Map();
+  let seq = 0; const pending = new Map(); const delays = [];
   return {
-    setTimeout: (fn, ms) => { const id = ++seq; pending.set(id, fn); return id; },
+    delays,
+    setTimeout: (fn, ms) => { const id = ++seq; pending.set(id, fn); delays.push(ms); return id; },
     clearTimeout: (id) => { pending.delete(id); },
     flush() { const fns = Array.from(pending.values()); pending.clear(); fns.forEach((f) => f()); },
     get size() { return pending.size; },
@@ -161,11 +162,24 @@ function load(opts) {
     if (typeof response === 'number') return Promise.resolve({ ok: false, status: response, json: () => Promise.resolve({}) });
     return Promise.resolve({ ok: true, json: () => Promise.resolve(response) });
   };
-  const location = { hash: opts.hash || '' };
+  const location = { hash: opts.hash || '', origin: 'https://mesh.example' };
   const replaced = [];
   const history = { state: opts.historyState || null, replaceState(st, _t, url) { this.state = st; location.hash = url; replaced.push(url); } };
   const media = { sheet: !!opts.sheet, touch: !!opts.touch };
   const placed = [];
+  // #1030 M3: the Share button's world. copyToClipboard is roles.js's
+  // (stubbed: it records and succeeds unless copyFails); AreaShare is the
+  // real node-share.js, with the real terrain-profile.js for the switch.
+  const copied = [];
+  const shared = [];
+  const nav = {};
+  if (opts.share !== undefined) nav.share = (data) => { shared.push(plain(data)); return opts.share(data); };
+  Object.assign(win, {
+    navigator: nav,
+    MC_SHARE_CFG: opts.shareCfg === undefined ? { nodes: false, areas: true } : opts.shareCfg,
+    SITE_CONFIG: opts.siteConfig || null,
+    copyToClipboard: (t, ok, fail) => { copied.push(t); if (opts.copyFails) { if (fail) fail(); } else if (ok) ok(); },
+  });
   Object.assign(win, {
     location, history,
     matchMedia: (q) => ({ matches: /max-width/.test(q) ? media.sheet : /coarse/.test(q) ? media.touch : false }),
@@ -178,8 +192,11 @@ function load(opts) {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync('public/url-state.js', 'utf8'), ctx, { filename: 'public/url-state.js' });
   win.URLState = ctx.URLState || win.URLState;
+  ['antenna-height.js', 'terrain-profile.js', 'node-share.js'].forEach((f) => {
+    vm.runInContext(fs.readFileSync('public/' + f, 'utf8'), ctx, { filename: 'public/' + f });
+  });
   vm.runInContext(fs.readFileSync('public/dagi-filter.js', 'utf8'), ctx, { filename: 'public/dagi-filter.js' });
-  return { DF: win.DagiFilter, doc, win, dispatch, clock, storage, requests, location, replaced, media, placed,
+  return { DF: win.DagiFilter, doc, win, dispatch, clock, storage, requests, location, replaced, media, placed, copied, shared,
     setResponse: (r) => { response = r; }, release: () => release && release() };
 }
 
@@ -1068,6 +1085,144 @@ test('nodes.js: the list waits for ready(), sends queryString(), shows the notic
   const destroy = src.slice(src.indexOf('function destroy() {'), src.indexOf('let _themeRefreshHandler'));
   assert.ok(/DagiFilter\.release\(/.test(destroy) && /DagiFilter\.offChange\(/.test(destroy), 'destroy() keeps the control');
   assert.ok(/id="nodesDagiFilter"/.test(src) && /id="nodesDagiNotice"[^>]*role="status"/.test(src), 'containers missing');
+});
+
+/* ---------- #1030 M3: the Share button ---------- */
+
+const iconOf = (b) => { assert.strictEqual(b.children.length, 1, 'one icon'); return b.children[0].children[0].getAttribute('href'); };
+const SHARE_ICON = '/icons/phosphor-sprite.svg#ph-share-network';
+const CHECK_ICON = '/icons/phosphor-sprite.svg#ph-check-circle';
+
+test('Share: shown only while a checked area is selected, between the trigger and the clear button', async () => {
+  const s = load();
+  const c = await mount(s);
+  const b = one(c, 'dagi-share');
+  assert.strictEqual(b.hidden, true, 'shown with no selection');
+  s.DF.syncFromUrl('#/nodes?kommune=0751');
+  assert.strictEqual(b.hidden, false, 'hidden with a selection');
+  const kids = one(c, 'dagi-filter-wrap').children;
+  sameEl(kids[0], one(c, 'dagi-trigger'), 'first');
+  sameEl(kids[1], b, 'second');
+  sameEl(kids[2], one(c, 'dagi-clear'), 'third');
+  s.DF.syncFromUrl('#/nodes?kommune=9999');
+  assert.strictEqual(b.hidden, true, 'shown for an unknown code');
+  s.DF.syncFromUrl('#/nodes?kommune=0751');
+  s.dispatch(one(c, 'dagi-clear'), 'click');
+  assert.strictEqual(b.hidden, true, 'shown after clear');
+});
+
+test('Share: a labelled button with the Phosphor share icon, no text', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' } });
+  const c = await mount(s);
+  const b = one(c, 'dagi-share');
+  assert.strictEqual(b.tagName, 'BUTTON');
+  assert.strictEqual(b.type, 'button');
+  assert.strictEqual(b.getAttribute('aria-label'), 'Share a link to this area');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
+  assert.strictEqual(b.textContent, '');
+  assert.strictEqual(iconOf(b), SHARE_ICON);
+  const st = one(c, 'dagi-share-status');
+  assert.strictEqual(st.getAttribute('role'), 'status');
+  assert.ok(st.classList.contains('sr-only'));
+});
+
+test('Share on desktop: copies /p?kommune=, swaps to a check for 1.5 s and says so', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, share: () => Promise.resolve() });
+  const c = await mount(s);
+  const b = one(c, 'dagi-share');
+  const e = s.dispatch(b, 'click');
+  assert.ok(e.stopped, 'the click reaches the document (would close/open the picker)');
+  same(s.copied, ['https://mesh.example/p?kommune=0751']);
+  same(s.shared, [], 'the share sheet opened on desktop');
+  assert.strictEqual(iconOf(b), CHECK_ICON);
+  assert.strictEqual(one(c, 'dagi-share-status').textContent, 'Link copied');
+  assert.strictEqual(s.clock.delays[s.clock.delays.length - 1], 1500);
+  s.clock.flush();
+  assert.strictEqual(iconOf(b), SHARE_ICON);
+  assert.strictEqual(one(c, 'dagi-share-status').textContent, '');
+});
+
+test('Share: each previewed layer gets its /p key', async () => {
+  for (const [q, want] of [['landsdel=218546', '/p?landsdel=218546'], ['dkregion=1082', '/p?dkregion=1082']]) {
+    const s = load({ hash: '#/map?' + q });
+    s.DF.syncFromUrl('#/map?' + q);
+    const c = await mount(s);
+    s.dispatch(one(c, 'dagi-share'), 'click');
+    same(s.copied, ['https://mesh.example' + want], q);
+  }
+});
+
+test('Share: a postnummer copies the plain map link and its tooltip says why', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' } });
+  const c = await mount(s);
+  const b = one(c, 'dagi-share');
+  s.DF.syncFromUrl('#/nodes?postnr=8000');
+  assert.strictEqual(b.hidden, false);
+  assert.ok(/postnummer/i.test(b.getAttribute('title')) && /no (link )?preview/i.test(b.getAttribute('title')), b.getAttribute('title'));
+  s.dispatch(b, 'click');
+  same(s.copied, ['https://mesh.example/#/map?postnr=8000']);
+  s.DF.syncFromUrl('#/nodes?kommune=0751');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area', 'tooltip kept after leaving postnummer');
+});
+
+test('Share: share.areas off, or the viewer switch off, copies the plain map link', async () => {
+  for (const o of [{ shareCfg: null }, { shareCfg: { nodes: true } }, { siteConfig: { terrain: { shareLinks: false } } }]) {
+    const s = load(Object.assign({ stored: { param: 'kommune', code: '0751' } }, o));
+    const c = await mount(s);
+    s.dispatch(one(c, 'dagi-share'), 'click');
+    same(s.copied, ['https://mesh.example/#/map?kommune=0751'], JSON.stringify(o));
+  }
+});
+
+test('Share: the link is read at click time, not at render', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, shareCfg: null });
+  const c = await mount(s);
+  s.win.MC_SHARE_CFG = { areas: true };
+  s.dispatch(one(c, 'dagi-share'), 'click');
+  same(s.copied, ['https://mesh.example/p?kommune=0751']);
+});
+
+test('Share on a touch device with navigator.share: the share sheet, not a copy', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, touch: true, share: () => Promise.resolve() });
+  const c = await mount(s);
+  s.dispatch(one(c, 'dagi-share'), 'click');
+  await flush();
+  same(s.shared, [{ title: 'Kommune: Aarhus', url: 'https://mesh.example/p?kommune=0751' }]);
+  same(s.copied, []);
+  assert.strictEqual(iconOf(one(c, 'dagi-share')), SHARE_ICON, 'a check after the share sheet');
+});
+
+test('Share on touch: a cancelled sheet (AbortError) does nothing; any other failure copies', async () => {
+  const abort = load({ stored: { param: 'kommune', code: '0751' }, touch: true,
+    share: () => Promise.reject(Object.assign(new Error('x'), { name: 'AbortError' })) });
+  let c = await mount(abort);
+  abort.dispatch(one(c, 'dagi-share'), 'click');
+  await flush();
+  same(abort.copied, [], 'AbortError copied');
+  for (const share of [() => Promise.reject(Object.assign(new Error('x'), { name: 'NotAllowedError' })), () => { throw new TypeError('bad'); }]) {
+    const s = load({ stored: { param: 'kommune', code: '0751' }, touch: true, share });
+    c = await mount(s);
+    s.dispatch(one(c, 'dagi-share'), 'click');
+    await flush();
+    same(s.copied, ['https://mesh.example/p?kommune=0751']);
+    assert.strictEqual(iconOf(one(c, 'dagi-share')), CHECK_ICON);
+  }
+});
+
+test('Share on touch without navigator.share copies', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, touch: true });
+  const c = await mount(s);
+  s.dispatch(one(c, 'dagi-share'), 'click');
+  same(s.copied, ['https://mesh.example/p?kommune=0751']);
+});
+
+test('Share: a failed copy shows no check', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' }, copyFails: true });
+  const c = await mount(s);
+  s.dispatch(one(c, 'dagi-share'), 'click');
+  assert.strictEqual(s.copied.length, 1);
+  assert.strictEqual(iconOf(one(c, 'dagi-share')), SHARE_ICON);
+  assert.strictEqual(one(c, 'dagi-share-status').textContent, '');
 });
 
 /* ---------- run ---------- */

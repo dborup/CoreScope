@@ -32,6 +32,9 @@
   var SEARCH_DEBOUNCE_MS = 100;
   var SHEET_QUERY = '(max-width: 600px)'; // keep in step with style.css
   var BESIDE_GAP = 8;            // px between a `beside` popover and its anchor
+  var SHARE_FEEDBACK_MS = 1500;  // the Share button's check after a copy (#1030 M3)
+  var SHARE_LABEL = 'Share a link to this area';
+  var SHARE_PLAIN_TITLE = 'Copy a map link to this postnummer (postnummer links have no preview yet)';
 
   var _sel = null;       // {param, code}, or null for all of Denmark
   var _valid = false;    // _sel has been checked against the config
@@ -443,17 +446,20 @@
 
   function setHidden(n, v) { if (n.hidden !== v) n.hidden = v; }
 
-  // The Phosphor "x" from the shared sprite (#1648: icons, not emoji).
-  function closeIcon() {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
+  // Phosphor icons from the shared sprite (#1648: icons, not emoji). Each
+  // href is a literal, so the XSS sink gate sees no variable URL.
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function spriteUse() { return document.createElementNS(SVG_NS, 'use'); }
+  function icon(use) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'ph-icon');
     svg.setAttribute('aria-hidden', 'true');
-    var use = document.createElementNS(ns, 'use');
-    use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-x');
     svg.appendChild(use);
     return svg;
   }
+  function closeIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-x'); return icon(u); }
+  function shareIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-share-network'); return icon(u); }
+  function checkIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-check-circle'); return icon(u); }
 
   function isSheet() {
     try { return !!(window.matchMedia && window.matchMedia(SHEET_QUERY).matches); } catch (e) { return false; }
@@ -467,6 +473,10 @@
     ui.label.textContent = triggerLabel();
     var on = !!findEntry(_sel);
     setHidden(ui.clear, !on);
+    setHidden(ui.share, !on);
+    var AS = window.AreaShare;
+    var plain = on && !(AS && AS.previewed(_sel.param));
+    ui.share.setAttribute('title', plain ? SHARE_PLAIN_TITLE : SHARE_LABEL);
     if (on) ui.wrap.classList.add('dagi-active');
     else ui.wrap.classList.remove('dagi-active');
     if (ui.panel) markSelected();
@@ -503,12 +513,27 @@
     clear.type = 'button';
     clear.setAttribute('aria-label', 'Clear the Danish area filter');
     clear.setAttribute('title', 'Clear the Danish area filter');
+    // #1030 M3: Share, beside the clear button while an area is selected.
+    var share = el('button', 'dagi-share');
+    share.type = 'button';
+    share.setAttribute('aria-label', SHARE_LABEL);
+    share.appendChild(shareIcon());
+    var status = el('span', 'sr-only dagi-share-status');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
     wrap.appendChild(trigger);
+    wrap.appendChild(share);
     wrap.appendChild(clear);
+    wrap.appendChild(status);
     container.appendChild(wrap);
 
-    _ui = { container: container, wrap: wrap, trigger: trigger, label: label, clear: clear, panel: null, rows: null, timer: null, offs: [],
-      beside: (opts && opts.beside) || null };
+    _ui = { container: container, wrap: wrap, trigger: trigger, label: label, clear: clear, share: share, status: status,
+      panel: null, rows: null, timer: null, shareTimer: null, offs: [], beside: (opts && opts.beside) || null };
+    share.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      close(false);
+      shareSelection();
+    });
     trigger.addEventListener('click', function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
       if (_ui && _ui.panel && !_ui.panel.hidden) close(false); else open();
@@ -520,6 +545,46 @@
       trigger.focus();
     });
     updateTrigger();
+  }
+
+  /** The Share button's click (#1030 M3). The link is AreaShare's, read
+   *  now. A touch device with navigator.share opens the share sheet (a
+   *  cancel does nothing, any other failure copies); everything else
+   *  copies, with a check and a polite "Link copied" for a moment. */
+  function shareSelection() {
+    var AS = window.AreaShare;
+    if (!_valid || !_sel || !AS) return;
+    var link = AS.copyURL(_sel);
+    var nav = window.navigator;
+    if (isTouch() && nav && typeof nav.share === 'function') {
+      var p;
+      try { p = nav.share({ title: triggerLabel(), url: link }); } catch (err) { copyLink(link); return; }
+      Promise.resolve(p).then(null, function (err) {
+        if (!(err && err.name === 'AbortError')) copyLink(link);
+      });
+      return;
+    }
+    copyLink(link);
+  }
+
+  function copyLink(link) {
+    var ui = _ui;
+    if (typeof window.copyToClipboard !== 'function') return;
+    window.copyToClipboard(link, function () {
+      if (!ui || _ui !== ui) return;
+      shareFeedback(ui, checkIcon(), 'Link copied');
+      clearTimeout(ui.shareTimer);
+      ui.shareTimer = setTimeout(function () {
+        ui.shareTimer = null;
+        shareFeedback(ui, shareIcon(), '');
+      }, SHARE_FEEDBACK_MS);
+    });
+  }
+
+  function shareFeedback(ui, svg, said) {
+    ui.share.textContent = '';
+    ui.share.appendChild(svg);
+    ui.status.textContent = said;
   }
 
   function buildRow(entry) {
@@ -871,6 +936,7 @@
 
   function teardown() {
     close(false);
+    if (_ui) clearTimeout(_ui.shareTimer);
     _ui = null;
   }
 
