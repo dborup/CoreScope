@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -40,12 +41,12 @@ const (
 type probe struct {
 	name string
 	// token is the config key of the token the request needs in the
-	// dhm.TokenHeader header, or with keyInQuery the key it needs as the
-	// dhm.APIKeyParam query parameter; "" for none.
+	// dhm.TokenHeader header; "" for none.
 	token string
-	// keyInQuery sends the token as Datafordeleren's apikey query
-	// parameter (dhm.WithAPIKey) instead of the header (#1065 M2).
-	keyInQuery bool
+	// apiKey is the config key of the Datafordeleren API key the request
+	// needs as the dhm.APIKeyParam query parameter (#1065); "" for none.
+	// It is appended at send time, so the printed url never holds it.
+	apiKey string
 	// url builds the request URL with the client's own builder.
 	url func() (string, error)
 	// rng, when set, is sent as the Range header.
@@ -112,9 +113,11 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.verdict, res.err = skip, p.skip
 		return res
 	}
-	if p.token != "" && toks[p.token] == "" {
-		res.verdict, res.err = skip, "no "+p.token+" in the config"
-		return res
+	for _, k := range []string{p.token, p.apiKey} {
+		if k != "" && toks[k] == "" {
+			res.verdict, res.err = skip, "no "+k+" in the config"
+			return res
+		}
 	}
 	res.verdict = fail
 	target, err := p.url()
@@ -127,17 +130,16 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.err = "building the request: " + err.Error()
 		return res
 	}
-	if p.keyInQuery {
-		target = dhm.WithAPIKey(target, toks[p.token])
-	}
-	// Printed through the redactor, which blanks the apikey value.
 	res.url = target
+	if p.apiKey != "" {
+		target += "&" + dhm.APIKeyParam + "=" + url.QueryEscape(toks[p.apiKey])
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		res.err = "building the request: " + err.Error()
 		return res
 	}
-	if p.token != "" && !p.keyInQuery {
+	if p.token != "" {
 		req.Header.Set(dhm.TokenHeader, toks[p.token])
 	}
 	if p.rng != nil {
@@ -178,9 +180,9 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 // (#1065 M0 §5.4): which credential to check, never what upstream said.
 func refusalHint(p probe, status int) string {
 	switch {
-	case p.keyInQuery && status == http.StatusUnauthorized:
-		return "Datafordeleren refused the key: " + tokenDAF + " is missing or invalid, or younger than 15 minutes (a new key takes 15 minutes to become active)"
-	case p.keyInQuery:
+	case p.apiKey != "" && status == http.StatusUnauthorized:
+		return "Datafordeleren refused the key: " + p.apiKey + " is missing or invalid, or younger than 15 minutes (a new key takes 15 minutes to become active)"
+	case p.apiKey != "":
 		return "Datafordeleren refused access: the key's IT-system lacks this data, or the URL is on the legacy services.datafordeler.dk host, which takes no API key"
 	case p.token != "" && status == http.StatusUnauthorized:
 		return "Dataforsyningen refused the token: " + p.token + " is missing, invalid or expired"

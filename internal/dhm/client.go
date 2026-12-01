@@ -17,29 +17,21 @@ import (
 // DefaultBaseURL is Dataforsyningen's API root. Services are paths below it.
 const DefaultBaseURL = "https://api.dataforsyningen.dk/"
 
-// DefaultWCSBaseURL is Datafordeleren's WCS host (#1065 M2). Datafordeleren
-// moved its WMS, WMTS and WCS to the wms., wmts. and wcs. hosts, which take
-// only the new authentication methods (API key, OAuth); the legacy
-// services.datafordeler.dk takes username and password only and answers
-// 403 to a key. WCSService is the DHM WCS path below it.
+// DefaultWMSBaseURL is the root of Datafordeleren's WMS host (#1065), which
+// serves the DHM WMS since Dataforsyningen closed dhm_DAF on 2026-11-30.
+// It only takes the new authentication methods: an API key in the apikey
+// query parameter, or OAuth. The legacy services.datafordeler.dk host
+// refuses API keys.
+const DefaultWMSBaseURL = "https://wms.datafordeler.dk/"
+
+// DefaultWCSBaseURL is the root of Datafordeleren's WCS host (#1065 M2),
+// which serves the DHM elevation WCS since Dataforsyningen closed
+// dhm_wcs_DAF on 2026-11-30. Same authentication as DefaultWMSBaseURL.
 const DefaultWCSBaseURL = "https://wcs.datafordeler.dk/"
 
-// APIKeyParam is the query parameter Datafordeleren reads an API key from:
-// "API-keys bruges som et query-parameter ved at indsætte den i selve
-// URL'en" (Datafordeler Administration, authentication methods). No header
-// form is documented for API keys.
+// APIKeyParam is the query parameter Datafordeleren reads the API key from.
+// No header form is documented for API keys (#1065 M0 §3.2).
 const APIKeyParam = "apikey"
-
-// platform is where a service lives, and so its root and credential.
-type platform uint8
-
-const (
-	// dataforsyningen: below BaseURL, the token in the TokenHeader header.
-	dataforsyningen platform = iota
-	// datafordeleren: below WCSBaseURL, the key in the APIKeyParam query
-	// parameter (#1065 M2).
-	datafordeleren
-)
 
 // allowedServices are the only upstream services the Client calls. A
 // feature that needs another DHM service adds it here, next to its own
@@ -48,9 +40,8 @@ var allowedServices = map[string]serviceShape{
 	// The tile proxy rebuilds every WMS query from a validated overlay
 	// and TileKey; the check holds any other caller to those shapes too:
 	// the terrain (#680), surface and contour (#734) tiles.
-	WMSService: {check: overlayQueryCheck(WMSService)},
-	// #1065 M2: the elevation rasters, on Datafordeleren.
-	WCSService: {check: checkCoverageQuery, raster: true, platform: datafordeleren},
+	WMSService: {check: overlayQueryCheck(WMSService), host: datafordelerWMS},
+	WCSService: {check: checkCoverageQuery, raster: true, host: datafordelerWCS},
 	// #687: only the exaggerated hillshade's exact tile shape.
 	ExaggeratedWMSService: {check: overlayQueryCheck(ExaggeratedWMSService)},
 	// #728: only the orthophoto's exact GetTile shape.
@@ -59,9 +50,49 @@ var allowedServices = map[string]serviceShape{
 
 // serviceShape is what the Client enforces per service.
 type serviceShape struct {
-	check    func(url.Values) error // accepts only the service's exact query shape
-	raster   bool                   // responses are raster chunks: MaxCoverageBodyBytes applies
-	platform platform               // the root and credential of the service
+	check  func(url.Values) error // accepts only the service's exact query shape
+	raster bool                   // responses are raster chunks: MaxCoverageBodyBytes applies
+	// host is the platform host the service is on, which also sets its
+	// credential (#1065).
+	host serviceHost
+}
+
+// serviceHost is the upstream host a service is called on.
+type serviceHost int
+
+const (
+	// dataforsyningen: ClientOptions.BaseURL, with the token header.
+	dataforsyningen serviceHost = iota
+	// datafordelerWMS: Datafordeleren's WMS host (ClientOptions.WMSBaseURL),
+	// with the API key as APIKeyParam (#1065 M3).
+	datafordelerWMS
+	// datafordelerWCS: Datafordeleren's WCS host (ClientOptions.WCSBaseURL),
+	// with the API key as APIKeyParam (#1065 M2).
+	datafordelerWCS
+)
+
+// datafordeler reports whether the service is on Datafordeleren.
+func (s serviceShape) datafordeler() bool { return s.host != dataforsyningen }
+
+// UsesAPIKey reports whether service is a Datafordeleren service, called
+// with the API key in APIKeyParam instead of the token header (#1065).
+func UsesAPIKey(service string) bool { return allowedServices[service].datafordeler() }
+
+// DefaultServiceBaseURL is service's production base URL: what the live
+// smoke check (#803) builds its requests on.
+func DefaultServiceBaseURL(service string) string {
+	return DefaultClientOptions().serviceBase(service)
+}
+
+// serviceBase is the base URL service is called on.
+func (o ClientOptions) serviceBase(service string) string {
+	switch allowedServices[service].host {
+	case datafordelerWMS:
+		return o.WMSBaseURL
+	case datafordelerWCS:
+		return o.WCSBaseURL
+	}
+	return o.BaseURL
 }
 
 // TokenHeader is the request header Dataforsyningen reads the token from.
@@ -73,6 +104,7 @@ const TokenHeader = "token"
 // ClientOptions are the limits of the upstream client.
 type ClientOptions struct {
 	BaseURL      string        // DefaultBaseURL outside tests
+	WMSBaseURL   string        // DefaultWMSBaseURL outside tests (#1065)
 	WCSBaseURL   string        // DefaultWCSBaseURL outside tests (#1065 M2)
 	Timeout      time.Duration // per upstream request, including the body
 	Concurrency  int           // upstream requests in flight, all features together
@@ -88,6 +120,7 @@ type ClientOptions struct {
 func DefaultClientOptions() ClientOptions {
 	return ClientOptions{
 		BaseURL:              DefaultBaseURL,
+		WMSBaseURL:           DefaultWMSBaseURL,
 		WCSBaseURL:           DefaultWCSBaseURL,
 		Timeout:              10 * time.Second,
 		Concurrency:          4,
@@ -99,11 +132,10 @@ func DefaultClientOptions() ClientOptions {
 	}
 }
 
-// Client fetches from DHM services with the token or key added
-// server-side.
+// Client fetches from DHM services with the key added server-side.
 type Client struct {
-	token   string // Dataforsyningen
-	apiKey  string // Datafordeleren (#1065 M2)
+	token   string // Dataforsyningen; may be empty (#1065)
+	apiKey  string // Datafordeleren
 	opts    ClientOptions
 	http    *http.Client
 	sem     chan struct{}
@@ -129,7 +161,7 @@ func NewClient(cfg Config, opts ClientOptions) *Client {
 	}
 	return &Client{
 		token:  strings.TrimSpace(cfg.Token),
-		apiKey: strings.TrimSpace(cfg.APIKey),
+		apiKey: strings.TrimSpace(cfg.DatafordelerAPIKey),
 		opts:   opts,
 		http: &http.Client{
 			Timeout: opts.Timeout,
@@ -138,31 +170,16 @@ func NewClient(cfg Config, opts ClientOptions) *Client {
 			// rasters are already compressed anyway.
 			Transport: disableCompressionTransport(),
 			// Never follow a redirect: it would resend the token header
-			// to wherever upstream points, or carry a URL with the key.
+			// to wherever upstream points.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		sem: make(chan struct{}, opts.Concurrency),
 	}
 }
 
-// Serves reports whether c has the credential service needs: the token for
-// a Dataforsyningen service, the key for a Datafordeleren one (#1065 M2).
-// A feature is offered only while its service is served; get refuses the
-// rest without an upstream request. A nil Client serves nothing.
-func (c *Client) Serves(service string) bool {
-	shape, ok := allowedServices[service]
-	if c == nil || !ok {
-		return false
-	}
-	if shape.platform == datafordeleren {
-		return c.apiKey != ""
-	}
-	return c.token != ""
-}
-
 // FetchError is an upstream failure reduced to a fixed category. It holds
 // no URL and no upstream text, so logging or returning it cannot leak the
-// token, the key or anything upstream said.
+// token, the API key or anything upstream said.
 type FetchError struct{ Reason string }
 
 func (e FetchError) Error() string { return e.Reason }
@@ -195,13 +212,15 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 			return nil, ErrBadRequest
 		}
 	}
+	if !shape.datafordeler() && c.token == "" {
+		// map.dhm.token is optional since #1065: a Dataforsyningen
+		// service is not called without it.
+		return nil, FetchError{"no token"}
+	}
 	if shape.check != nil {
 		if err := shape.check(q); err != nil {
 			return nil, err
 		}
-	}
-	if !c.Serves(service) {
-		return nil, FetchError{"no key"}
 	}
 	maxBody := c.opts.MaxBodyBytes
 	if shape.raster {
@@ -210,14 +229,11 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 			maxBody = maxRasterBodyBytes
 		}
 	}
-	base := c.opts.BaseURL
-	if shape.platform == datafordeleren {
-		base = c.opts.WCSBaseURL
-	}
-	// The coalescing key is the URL without any credential.
-	target := RequestURL(base, service, q)
+	// target never holds the API key: fetch adds it at send time, so the
+	// coalescing key and anything derived from target cannot leak it.
+	target := RequestURL(c.opts.serviceBase(service), service, q)
 	data, _, err := c.flight.DoAdmitted(ctx, strings.Join(contentTypes, ",")+" "+target, 0, adm, func(work context.Context) ([]byte, error) {
-		return c.fetch(work, shape.platform, target, contentTypes, maxBody)
+		return c.fetch(work, target, shape.datafordeler(), contentTypes, maxBody)
 	})
 	if err != nil {
 		return nil, ContextFailure(err)
@@ -226,20 +242,12 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 }
 
 // RequestURL is the upstream URL of service with query q below baseURL
-// (DefaultBaseURL or, for WCSService, DefaultWCSBaseURL outside tests):
-// what Client sends, the credential aside. The token travels in the
-// TokenHeader header; the key is appended by WithAPIKey. The live smoke
-// check (#803) builds its DHM requests with it.
+// (DefaultServiceBaseURL outside tests): what Client sends, the key aside,
+// which travels in the TokenHeader header or, for a Datafordeleren
+// service, as APIKeyParam appended last (#1065). The live smoke check
+// (#803) builds its DHM requests with it.
 func RequestURL(baseURL, service string, q url.Values) string {
 	return baseURL + service + "?" + q.Encode()
-}
-
-// WithAPIKey is target, a RequestURL, with Datafordeleren's key appended as
-// the last query parameter (#1065 M2). Its result holds the key: it is
-// only ever handed to net/http, whose errors the Client reduces to a
-// FetchError, and to the smoke check, which redacts every line it prints.
-func WithAPIKey(target, key string) string {
-	return target + "&" + APIKeyParam + "=" + url.QueryEscape(key)
 }
 
 // ContextFailure maps the caller's context error, when ctx ended its
@@ -258,7 +266,7 @@ func ContextFailure(err error) error {
 // fetch runs one upstream request. work is cancelled once every caller
 // has given up (get maps that for them, so fetch's own result is unread
 // then); Timeout bounds the request on top of it.
-func (c *Client) fetch(work context.Context, pf platform, target string, contentTypes []string, maxBody int) ([]byte, error) {
+func (c *Client) fetch(work context.Context, target string, datafordeler bool, contentTypes []string, maxBody int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(work, c.opts.Timeout)
 	defer cancel()
 	select {
@@ -267,14 +275,16 @@ func (c *Client) fetch(work context.Context, pf platform, target string, content
 	case <-ctx.Done():
 		return nil, FetchError{"busy"}
 	}
-	if pf == datafordeleren {
-		target = WithAPIKey(target, c.apiKey)
+	if datafordeler {
+		// Each platform gets only its own key: the Dataforsyningen token
+		// never goes to Datafordeleren, nor the API key the other way.
+		target += "&" + APIKeyParam + "=" + url.QueryEscape(c.apiKey)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, FetchError{"request"}
 	}
-	if pf == dataforsyningen {
+	if !datafordeler {
 		req.Header.Set(TokenHeader, c.token)
 	}
 	req.Header.Set("Accept", strings.Join(contentTypes, ", "))

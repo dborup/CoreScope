@@ -42,7 +42,7 @@ func clientConfigFor(t *testing.T, cfgJSON string) (string, *Config) {
 }
 
 func TestClientConfigTokenSeparation741(t *testing.T) {
-	dhmBlock := `"dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}`
+	dhmBlock := `"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}`
 	base := `"dataforsyningen": {"enabled": true, "token": "` + baseMapTestToken + `"}`
 	cases := []struct {
 		name     string
@@ -115,7 +115,7 @@ func TestClientConfigTokenSeparation741(t *testing.T) {
 // The browser reads the documented spelling only; the client config must
 // carry the base-map token there, where map-tile-providers.js looks for it.
 func TestClientConfigShipsBaseMapTokenWhereTheBrowserReadsIt741(t *testing.T) {
-	body, _ := clientConfigFor(t, `{"map": {"dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
+	body, _ := clientConfigFor(t, `{"map": {"datafordeler": {"apiKey": "`+dhmTestAPIKey+`"}, "dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
 		"tiles": {"providers": {"dataforsyningen": {"enabled": true, "token": "`+baseMapTestToken+`"}}}}}`)
 	var got struct {
 		Map struct {
@@ -142,7 +142,7 @@ func TestClientConfigShipsBaseMapTokenWhereTheBrowserReadsIt741(t *testing.T) {
 // leak is the operator pasting the DHM token as the base-map token too.
 // The client-visible map must then lose that value, never ship it.
 func TestClientConfigDropsReusedDHMToken741(t *testing.T) {
-	dhmBlock := `"dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}`
+	dhmBlock := `"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}`
 	cases := []struct {
 		name, doc string
 	}{
@@ -192,7 +192,7 @@ func TestClientConfigDropsReusedDHMToken741(t *testing.T) {
 // The drop is logged, naming the key and never the value.
 func TestClientConfigReusedDHMTokenIsLogged741(t *testing.T) {
 	dir := t.TempDir()
-	writeConfigFile(t, dir, "config.json", `{"map": {"dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
+	writeConfigFile(t, dir, "config.json", `{"map": {"datafordeler": {"apiKey": "`+dhmTestAPIKey+`"}, "dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
 		"tiles": {"providers": {"dataforsyningen": {"enabled": true, "token": "`+dhmTestToken+`"}}}}}`)
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -209,7 +209,7 @@ func TestClientConfigReusedDHMTokenIsLogged741(t *testing.T) {
 		t.Fatalf("the log line prints the token:\n%s", out)
 	}
 	buf.Reset()
-	writeConfigFile(t, dir, "config.json", `{"map": {"dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
+	writeConfigFile(t, dir, "config.json", `{"map": {"datafordeler": {"apiKey": "`+dhmTestAPIKey+`"}, "dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
 		"tiles": {"providers": {"dataforsyningen": {"enabled": true, "token": "`+baseMapTestToken+`"}}}}}`)
 	log.SetOutput(&buf)
 	_, err = LoadConfig(dir)

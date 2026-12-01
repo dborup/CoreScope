@@ -160,8 +160,9 @@ func TestCoverageBodyCapZeroValueFallsBack(t *testing.T) {
 		})
 	}
 	client := func(u *upstream) *Client {
-		return NewClient(Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, ClientOptions{
+		return NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, ClientOptions{
 			BaseURL:      u.srv.URL + "/",
+			WMSBaseURL:   u.srv.URL + "/",
 			WCSBaseURL:   u.srv.URL + "/",
 			Timeout:      2 * time.Second,
 			Concurrency:  1,

@@ -25,7 +25,7 @@ import (
 
 const (
 	exaggeratedPath  = "/wms/dhm_temp"
-	terrainPath      = "/dhm_DAF"
+	terrainPath      = "/DHMNedboer/dhm/1.0.0/WMS" // #1065: Datafordeleren
 	exaggeratedLayer = "quickDHM_skyggekort_terraen_overdrevet"
 	terrainLayer     = "dhm_terraen_skyggekort"
 )
@@ -44,6 +44,9 @@ type dhmService struct {
 	handler func(w http.ResponseWriter, r *http.Request)
 	queries []url.Values
 	tokens  []string
+	// daf: a Datafordeleren layer (#1065), asked with the API key in the
+	// query and no token header.
+	daf bool
 }
 
 func (s *dhmService) set(h func(w http.ResponseWriter, r *http.Request)) {
@@ -86,7 +89,7 @@ func newDHMUpstreams(t *testing.T) *dhmUpstreams {
 	t.Helper()
 	u := &dhmUpstreams{
 		exaggerated: &dhmService{stub: exaggeratedStub},
-		terrain:     &dhmService{stub: terrainStub},
+		terrain:     &dhmService{stub: terrainStub, daf: true},
 	}
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -111,7 +114,7 @@ func newLayerProxy(t *testing.T, u *dhmUpstreams, layer string, logs *dhmLogSink
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}
@@ -139,7 +142,18 @@ func assertUpstreamStyledShape(t *testing.T, where string, got url.Values, layer
 			t.Errorf("%s: upstream %s = %v, want %q", where, k, got[k], v)
 		}
 	}
-	if len(got) != len(want)+1 || got.Get("bbox") == "" {
+	// #1065: every layer but the exaggerated one is on Datafordeleren,
+	// with the API key as the last parameter.
+	n := len(want) + 1
+	if layer != exaggeratedLayer {
+		n++
+		if vs := got["apikey"]; len(vs) != 1 || vs[0] != dhmTestAPIKey {
+			t.Errorf("%s: upstream apikey %v", where, got["apikey"])
+		}
+	} else if got.Has("apikey") {
+		t.Errorf("%s: apikey sent to Dataforsyningen", where)
+	}
+	if len(got) != n || got.Get("bbox") == "" {
 		t.Errorf("%s: upstream params %v", where, got)
 	}
 	for k, vs := range got {
@@ -153,8 +167,12 @@ func assertTokensInHeader(t *testing.T, s *dhmService) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	want := dhmTestToken
+	if s.daf {
+		want = "" // #1065: never the Dataforsyningen token on Datafordeleren
+	}
 	for i, tok := range s.tokens {
-		if tok != dhmTestToken {
+		if tok != want {
 			t.Errorf("upstream request %d: token header %q", i, tok)
 		}
 	}
@@ -255,7 +273,7 @@ func TestDHM687_InvalidLayerWarnsAndUsesTerrain(t *testing.T) {
 func TestDHM687_LayerFromConfigFile(t *testing.T) {
 	for layer, want := range map[string]string{`"terrain"`: "terrain", `"exaggerated"`: "exaggerated"} {
 		dir := t.TempDir()
-		cfgJSON := `{"map":{"dhm":{"enabled":true,"token":"` + dhmTestToken + `","layer":` + layer + `}}}`
+		cfgJSON := `{"map":{"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `","layer":` + layer + `}}}`
 		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 			t.Fatal(err)
 		}

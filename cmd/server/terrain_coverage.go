@@ -15,8 +15,8 @@ package main
 //
 // Properties, each pinned by terrain_coverage_941_test.go:
 //   - Off unless map.coverage.enabled (its canonical key only, #884) and
-//     there is terrain: DHM's WCS served (map.dhm with
-//     map.datafordeler.apiKey, #1065 M2) or the foreign
+//     there is terrain: DHM active (map.dhm enabled with
+//     map.datafordeler.apiKey; the WCS is on Datafordeleren, #1065) or the foreign
 //     fill on (map.dhm.profile.foreignFill.enabled). The block is lifted
 //     out of the client-visible map.
 //   - Every parameter is validated against the profile's grammar; errors
@@ -363,15 +363,15 @@ func newTerrainCoverage(cc CoverageConfig, rc *RadioConfig, d terrainCoverageDep
 	return c
 }
 
-// newTerrainCoverageFromConfig wires the reach to the DHM client (when it
-// serves the WCS: map.datafordeler.apiKey, #1065 M2) and, with map.dhm.profile.foreignFill.enabled, to a Copernicus
+// newTerrainCoverageFromConfig wires the reach to the DHM client (when
+// active) and, with map.dhm.profile.foreignFill.enabled, to a Copernicus
 // client of its own, so the profile's fill budget is never spent here.
 func newTerrainCoverageFromConfig(cfg *Config, proxy *dhmProxy, terrain *terrainProfiler, db *DB) *terrainCoverage {
 	if cfg == nil || !cfg.Coverage.Enabled {
 		return nil
 	}
 	d := terrainCoverageDeps{link: terrain, trusted: parseCIDRListQuiet(cfg.WSTrustedProxies())}
-	if proxy != nil && proxy.client.Serves(dhm.WCSService) {
+	if proxy != nil && proxy.client != nil {
 		d.src = dhm.NewWCSSource(proxy.client)
 		d.logFailure = proxy.client.LogFailure
 	}

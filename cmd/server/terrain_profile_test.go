@@ -191,13 +191,13 @@ func TestTerrainProfile_DisabledIs404(t *testing.T) {
 	proxy := &dhmProxy{} // an active tile proxy alone does not enable the profile
 	for name, cfg := range map[string]*Config{
 		"no dhm":              {},
-		"dhm without profile": {DHM: dhm.Config{Enabled: true, Token: "t"}},
+		"dhm without profile": {DHM: dhm.Config{Enabled: true, Token: "t", DatafordelerAPIKey: "k"}},
 	} {
 		if p := newTerrainProfilerFromConfig(cfg, proxy, nil); p != nil {
 			t.Fatalf("%s: profile offered", name)
 		}
 	}
-	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", APIKey: "k", Profile: dhm.ProfileConfig{Enabled: true}}}
+	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", DatafordelerAPIKey: "k", Profile: dhm.ProfileConfig{Enabled: true}}}
 	if p := newTerrainProfilerFromConfig(on, nil, nil); p != nil {
 		t.Fatal("profile offered without an active DHM client")
 	}
@@ -621,7 +621,7 @@ func TestTerrainProfile_GlobalInFlightBound(t *testing.T) {
 
 // ── Upstream failures ──────────────────────────────────────────────────────
 
-// wcsUpstream is a fake dhm_wcs_DAF: h answers GetCoverage; tiles on
+// wcsUpstream is a fake DHM WCS (#1065 M2: Datafordeleren): h answers GetCoverage; tiles on
 // dhm_DAF always succeed.
 func wcsUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, width, height int)) *fakeUpstream {
 	return newFakeUpstream(t, func(w http.ResponseWriter, r *http.Request) {
@@ -654,7 +654,7 @@ func newWCSEnv(t *testing.T, up *fakeUpstream, tweak func(*dhm.ClientOptions)) (
 	if tweak != nil {
 		tweak(&o)
 	}
-	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}, o)
+	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}, o)
 	env := newTerrainEnv(t, dhm.NewWCSSource(client), dhm.ProfileConfig{}, nil)
 	env.logs = logs
 	env.p.logFailure = client.LogFailure
@@ -701,7 +701,7 @@ func TestTerrainProfile_UpstreamFailuresAreClean(t *testing.T) {
 				t.Fatalf("took %v", el)
 			}
 			assertNoToken(t, c.name, w, env.logs)
-			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "html", "dhm_wcs_DAF", "127.0.0.1"} {
+			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "html", "dhm_wcs", "DHMNedboer", "127.0.0.1"} {
 				if strings.Contains(w.Body.String(), leak) {
 					t.Fatalf("upstream text %q in response", leak)
 				}
@@ -1686,9 +1686,8 @@ func TestTerrainProfile_SettingsDefaultsAndClamps(t *testing.T) {
 
 func TestTerrainProfile_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	dir := t.TempDir()
-	cfgJSON := `{"map":{"dhm":{"enabled":true,"token":"` + dhmTestToken + `","tileRateLimitPerMin":300,
-		"profile":{"enabled":true,"maxPathKm":40,"chunkKm":5,"rateLimitPerMin":4,"maxInFlight":2}},
-		"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"}},
+	cfgJSON := `{"map":{"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `","tileRateLimitPerMin":300,
+		"profile":{"enabled":true,"maxPathKm":40,"chunkKm":5,"rateLimitPerMin":4,"maxInFlight":2}}},
 		"radio":{"defaultFreqMHz":868.1,"kFactor":1,"antennaHeightsM":{"repeater":12}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
@@ -1715,7 +1714,7 @@ func TestTerrainProfile_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	srv.RegisterRoutes(router)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	for _, leak := range []string{dhmTestToken, dhmTestAPIKey, "maxPathKm", "rateLimitPerMin", "antennaHeightsM"} {
+	for _, leak := range []string{dhmTestToken, "maxPathKm", "rateLimitPerMin", "antennaHeightsM"} {
 		if strings.Contains(w.Body.String(), leak) {
 			t.Fatalf("%q in /api/config/client", leak)
 		}
@@ -1737,7 +1736,7 @@ func TestTerrainProfile_ExampleConfigMatchesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DHM.Profile.Enabled || newTerrainProfilerFromConfig(cfg, newDHMProxy(dhm.Config{Enabled: true, Token: "t"}, defaultDHMProxyOptions()), nil) != nil {
+	if cfg.DHM.Profile.Enabled || newTerrainProfilerFromConfig(cfg, newDHMProxy(dhm.Config{Enabled: true, Token: "t", DatafordelerAPIKey: "k"}, defaultDHMProxyOptions()), nil) != nil {
 		t.Fatal("example config enables the terrain profile")
 	}
 	if cfg.DHM.Profile.MaxPathKm == nil || cfg.DHM.TileRateLimitPerMin == nil {

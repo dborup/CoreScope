@@ -112,13 +112,21 @@ func buildProbes(s settings) []probe {
 				continue
 			}
 			seen[name] = true
-			ps = append(ps, probe{
-				name:   name,
-				token:  tokenDHM,
-				url:    func() (string, error) { return dhm.RequestURL(dhm.DefaultBaseURL, o.Service, k.OverlayQuery(o)), nil },
+			p := probe{
+				name: name,
+				url: func() (string, error) {
+					return dhm.RequestURL(dhm.DefaultServiceBaseURL(o.Service), o.Service, k.OverlayQuery(o)), nil
+				},
 				status: http.StatusOK,
 				check:  checkImage("png", dhm.TileSize),
-			})
+			}
+			// #1065: Datafordeleren's WMS takes the API key, dhm_temp the token.
+			if dhm.UsesAPIKey(o.Service) {
+				p.apiKey = keyDatafordeler
+			} else {
+				p.token = tokenDHM
+			}
+			ps = append(ps, p)
 		}
 	}
 	// DHM WCS: the terrain profile's raster, both models, on
@@ -126,14 +134,13 @@ func buildProbes(s settings) []probe {
 	for _, m := range []dhm.Model{dhm.ModelTerrain, dhm.ModelSurface} {
 		r := siteRaster(m)
 		ps = append(ps, probe{
-			name:       "dhm-wcs-" + string(m),
-			token:      tokenDAF,
-			keyInQuery: true,
+			name:   "dhm-wcs-" + string(m),
+			apiKey: keyDatafordeler,
 			url: func() (string, error) {
 				if err := r.Validate(); err != nil {
 					return "", err
 				}
-				return dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, r.CoverageQuery()), nil
+				return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, r.CoverageQuery()), nil
 			},
 			status: http.StatusOK,
 			check:  checkTIFF,
@@ -142,14 +149,13 @@ func buildProbes(s settings) []probe {
 	// #792: the colour-by-elevation tile's raster, at its top zoom.
 	if er, ok := dhm.ElevationRaster(siteTileAt(dhm.ElevationMaxZoom)); ok {
 		ps = append(ps, probe{
-			name:       "dhm-wcs-elevation",
-			token:      tokenDAF,
-			keyInQuery: true,
+			name:   "dhm-wcs-elevation",
+			apiKey: keyDatafordeler,
 			url: func() (string, error) {
 				if err := er.Validate(); err != nil {
 					return "", err
 				}
-				return dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, er.CoverageQuery()), nil
+				return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, er.CoverageQuery()), nil
 			},
 			status: http.StatusOK,
 			check:  checkTIFF,

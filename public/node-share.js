@@ -15,7 +15,15 @@
  * (share.packets.enabled), the hash is exactly 16 hex characters (the only
  * form /p?packet= accepts), no observation is selected (/p cannot carry
  * ?obs=) and the viewer's switch is on. Otherwise it is the plain link of
- * before. */
+ * before.
+ *
+ * Area share links (#1030 M3), window.AreaShare, follow the same rules with
+ * the same switch: the DAGI control's Share button hands out
+ * /p?kommune=, /p?landsdel= or /p?dkregion= only when the server publishes
+ * share.areas (share.areas.enabled), the layer is one /p previews
+ * (postnummer waits for #1030 M4), the code is 1-8 digits (the only form
+ * /p accepts) and the viewer's switch is on. Otherwise it is the plain
+ * #/map?<param>=<code> link, the map being where /p hands off to too. */
 (function (global) {
   'use strict';
 
@@ -87,4 +95,36 @@
   }
 
   global.PacketShare = { offered: packetsOffered, url: packetURL, copyURL: packetCopyURL };
+
+  // The /p area keys the server previews (area_share.go areaSharePreviewed).
+  var AREA_PREVIEWED = ['kommune', 'landsdel', 'dkregion'];
+  var AREA_CODE = /^[0-9]{1,8}$/;
+
+  /** areasOffered: the server serves /p area links (share.areas is true). */
+  function areasOffered(cfg) {
+    return !!(cfg && cfg.areas === true);
+  }
+
+  /** areaPreviewed: /p previews this DAGI param (postnr does not yet). */
+  function areaPreviewed(param) {
+    return typeof param === 'string' && AREA_PREVIEWED.indexOf(param) >= 0;
+  }
+
+  /** areaURL: the link for the DAGI selection {param, code}. */
+  function areaURL(loc, param, code, cfg, viewer) {
+    var p = String(param == null ? '' : param);
+    var c = String(code == null ? '' : code);
+    var origin = String((loc && loc.origin) || '');
+    if (viewer === true && areaPreviewed(p) && AREA_CODE.test(c) && areasOffered(cfg)) {
+      return origin + '/p?' + p + '=' + c;
+    }
+    return origin + '/#/map?' + encodeURIComponent(p) + '=' + encodeURIComponent(c);
+  }
+
+  /** areaCopyURL: read at click time, as copyURL. */
+  function areaCopyURL(sel) {
+    return areaURL(global.location, sel && sel.param, sel && sel.code, global.MC_SHARE_CFG, viewerOn(global.SITE_CONFIG));
+  }
+
+  global.AreaShare = { offered: areasOffered, previewed: areaPreviewed, url: areaURL, copyURL: areaCopyURL };
 })(typeof window !== 'undefined' ? window : this);

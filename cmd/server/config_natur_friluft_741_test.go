@@ -71,7 +71,7 @@ func TestDataforsyningenStylesMatchServerGate741(t *testing.T) {
 // token never ships, the base-map token ships only with the gate on (the
 // one token both maps use), and the server warns exactly when it does not.
 func TestClientConfigNaturFriluftSharesTheBaseMapGate741(t *testing.T) {
-	dhmBlock := `"dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}, `
+	dhmBlock := `"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain"}, `
 	def := `"lightDefault": "` + naturFriluftStyle + `", `
 	block := func(body string) string { return `"tiles": {` + def + `"providers": {` + body + `}}` }
 	cases := []struct {
@@ -126,7 +126,7 @@ func TestClientConfigNaturFriluftSharesTheBaseMapGate741(t *testing.T) {
 // The DHM token pasted as the base-map token stays home with Natur as the
 // default too: the value is dropped, the DHM proxy keeps it.
 func TestClientConfigNaturFriluftDropsReusedDHMToken741(t *testing.T) {
-	body, cfg := clientConfigFor(t, `{"map": {"dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
+	body, cfg := clientConfigFor(t, `{"map": {"datafordeler": {"apiKey": "`+dhmTestAPIKey+`"}, "dhm": {"enabled": true, "token": "`+dhmTestToken+`"},
 		"tiles": {"lightDefault": "`+naturFriluftStyle+`", "providers": {"dataforsyningen": {"enabled": true, "token": "`+dhmTestToken+`"}}}}}`)
 	if strings.Contains(body, dhmTestToken) {
 		t.Fatalf("the reused DHM token is in /api/config/client: %s", body)

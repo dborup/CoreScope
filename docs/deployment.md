@@ -1353,14 +1353,20 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
   magic number, a JSON `features` array, a GML `FeatureCollection`, the
   `Content-Range` of a 206).
 - `-config` names the server's `config.json`. Only `map.dhm.token` and
-  `map.datafordeler.apiKey` are read from it. The token is sent only in
-  the `token` header of the DHM WMS, orthophoto and Skråfoto search
-  requests. The Datafordeleren key is sent only to the DHM WCS
-  (`dhm-wcs-*`, on `wcs.datafordeler.dk` since #1065 M2), as the `apikey`
-  query parameter, the only form Datafordeleren documents. Neither is
-  ever printed: every line is redacted, and printed URLs show
-  `apikey=REDACTED`. Without `-config`, or without the token or the key,
-  the probes that need it are `SKIP` and the others still run.
+  `map.datafordeler.apiKey` are read from it. The Dataforsyningen token is
+  sent only in the `token` header of the requests that need it (the
+  exaggerated hillshade, the orthophoto and the Skråfoto search). The
+  Datafordeleren key is sent only as the `apikey` query parameter of the
+  DHM WMS probes (`dhm-wms-terrain`, `dhm-wms-surface`,
+  `dhm-wms-contours`, on `wms.datafordeler.dk`, #1065) and the DHM WCS
+  probes (`dhm-wcs-dtm`, `dhm-wcs-dsm`, `dhm-wcs-elevation`, on
+  `wcs.datafordeler.dk`, #1065 M2), added when the request is sent, so the
+  printed URL never holds it. Neither is ever printed, and every line is
+  redacted. Without `-config`, or without the key a probe needs, that
+  probe is `SKIP` and the others still run. `dhm-wms-terrain-exaggerated`
+  answers 403 (`REFUSED`) until Dataforsyningen opens `wms/dhm_temp`
+  (announced for Q1 2027); the server falls back to the terrain hillshade
+  per tile.
 - `REFUSED` is a 401 or 403. Its line carries a fixed hint instead of the
   upstream's text: for Datafordeleren, a missing or invalid key, a key
   younger than 15 minutes, or the legacy `services.datafordeler.dk` host;

@@ -1708,8 +1708,8 @@ type ClientConfigResponse struct {
 	EstimatedPositions EstimatedPositionsClientConfig `json:"estimatedPositions"`
 
 	// DHM offers the #680 terrain hillshade overlay. Omitted unless map.dhm
-	// is enabled with a token or map.datafordeler.apiKey (#1065 M2); it
-	// never carries either.
+	// is enabled with map.datafordeler.apiKey (#1065); it never carries
+	// the key or the token.
 	DHM *DHMClientConfig `json:"dhm,omitempty"`
 
 	// Heritage offers the #723 protected ancient monuments overlay. Omitted

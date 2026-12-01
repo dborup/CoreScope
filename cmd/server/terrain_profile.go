@@ -436,10 +436,10 @@ func newTerrainProfiler(pc dhm.ProfileConfig, rc *RadioConfig, d terrainProfiler
 }
 
 // newTerrainProfilerFromConfig offers the profile only when the DHM client
-// serves the WCS (map.dhm enabled with map.datafordeler.apiKey, #1065 M2);
+// is active (map.dhm enabled with map.datafordeler.apiKey, #1065);
 // newTerrainProfiler checks map.dhm.profile.enabled.
 func newTerrainProfilerFromConfig(cfg *Config, proxy *dhmProxy, db *DB) *terrainProfiler {
-	if cfg == nil || proxy == nil || !proxy.client.Serves(dhm.WCSService) {
+	if cfg == nil || proxy == nil || proxy.client == nil {
 		return nil
 	}
 	src := dhm.NewWCSSource(proxy.client)

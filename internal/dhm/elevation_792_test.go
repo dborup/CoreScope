@@ -362,7 +362,7 @@ func TestElevation792_InTheOverlayTable(t *testing.T) {
 		t.Fatal("elevation is not an overlay id")
 	}
 	want := Overlay{ID: "elevation", Service: "DHMNedboer/dhm_wcs/1.0.0/WCS", Layer: "dhm_terraen", MinZoom: 9, MaxZoom: 13,
-		DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"}
+		DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"} // #1065 M2
 	if o != want {
 		t.Errorf("overlay %+v, want %+v", o, want)
 	}
@@ -439,9 +439,10 @@ func newWCSFake(t *testing.T, f func(col, row int) float32) *wcsFake {
 func elevClient(t *testing.T, base string) *Client {
 	opts := DefaultClientOptions()
 	opts.BaseURL = base + "/"
+	opts.WMSBaseURL = base + "/"
 	opts.WCSBaseURL = base + "/"
 	opts.Logf = func(string, ...interface{}) {}
-	return NewClient(Config{Enabled: true, Token: "tok-792-secret", APIKey: testAPIKey}, opts)
+	return NewClient(Config{Enabled: true, Token: "tok-792-secret", DatafordelerAPIKey: testAPIKey}, opts)
 }
 
 // FetchOverlayAdmitted renders the elevation id from one WCS GetCoverage:

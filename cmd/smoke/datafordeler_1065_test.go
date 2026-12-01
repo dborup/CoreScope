@@ -15,15 +15,9 @@ import (
 // that refuses (401/403) or has closed a service is reported as REFUSED
 // with a fixed hint, never with its own text.
 
-const testAPIKey = "SENTINEL-smoke-daf-key-1065"
-
 const wcsHost = "wcs.datafordeler.dk"
 
 var keyProbes = []string{"dhm-wcs-dtm", "dhm-wcs-dsm", "dhm-wcs-elevation"}
-
-func bothKeysConfig(t *testing.T) string {
-	return writeConfig(t, `{"map":{"dhm":{"enabled":true,"token":"`+testToken+`"},"datafordeler":{"apiKey":"`+testAPIKey+`"}}}`)
-}
 
 func TestDAF1065_WCSProbesSendTheKeyInTheQuery(t *testing.T) {
 	f := newFake(t)
@@ -33,12 +27,14 @@ func TestDAF1065_WCSProbesSendTheKeyInTheQuery(t *testing.T) {
 	}
 	for _, n := range keyProbes {
 		l := resultLine(t, out, n)
+		// The printed URL is built without the key, so it holds no apikey
+		// at all, not even a redacted one.
 		if !strings.HasPrefix(l, "PASS") || !strings.Contains(l, "url=https://"+wcsHost+"/"+dhm.WCSService+"?") ||
-			!strings.Contains(l, "apikey="+redacted) {
+			strings.Contains(l, "apikey") {
 			t.Errorf("%s: %q", n, l)
 		}
 	}
-	if strings.Contains(out, testAPIKey) || strings.Contains(out, testToken) {
+	if strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) || strings.Contains(out, testToken) {
 		t.Fatalf("a secret is printed:\n%s", out)
 	}
 	var wcs int
@@ -52,7 +48,8 @@ func TestDAF1065_WCSProbesSendTheKeyInTheQuery(t *testing.T) {
 			}
 			continue
 		}
-		if strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
+		// The WMS host takes the key too (M3); nothing else does.
+		if s.host != "wms.datafordeler.dk" && strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
 			t.Errorf("the key went to %s%s", s.host, s.path)
 		}
 	}
@@ -91,7 +88,7 @@ func TestDAF1065_RefusedUpstreamIsReportedClearly(t *testing.T) {
 	}{
 		{"Datafordeleren 401", wcsHost, "dhm-wcs-dtm", 401, []string{"Datafordeleren", "map.datafordeler.apiKey", "15 minutes"}},
 		{"Datafordeleren 403", wcsHost, "dhm-wcs-dsm", 403, []string{"Datafordeleren", "services.datafordeler.dk"}},
-		{"Dataforsyningen 403", "api.dataforsyningen.dk", "dhm-wms-surface", 403, []string{"Dataforsyningen", "closed", "map.dhm.token"}},
+		{"Dataforsyningen 403", "api.dataforsyningen.dk", "dhm-wms-terrain-exaggerated", 403, []string{"Dataforsyningen", "closed", "map.dhm.token"}},
 		{"Dataforsyningen 401", "api.dataforsyningen.dk", "dhm-ortho-wmts", 401, []string{"Dataforsyningen", "map.dhm.token"}},
 		{"keyless 403", "www.kulturarv.dk", "heritage-wfs", 403, []string{"refused", "closed"}},
 	}
@@ -120,7 +117,7 @@ func TestDAF1065_RefusedUpstreamIsReportedClearly(t *testing.T) {
 					t.Errorf("hint lacks %q: %q", h, l)
 				}
 			}
-			if strings.Contains(out, "Unauthorized access") || strings.Contains(out, testAPIKey) || strings.Contains(out, testToken) {
+			if strings.Contains(out, "Unauthorized access") || strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) || strings.Contains(out, testToken) {
 				t.Fatalf("upstream text or a secret printed:\n%s", out)
 			}
 		})
@@ -140,35 +137,6 @@ func TestDAF1065_RefusedUpstreamIsReportedClearly(t *testing.T) {
 	}
 }
 
-// The key is read the way the server reads it: map.datafordeler.apiKey,
-// the exact block name, trimmed; map.dhm never carries it.
-func TestDAF1065_LoadTokensReadsTheKey(t *testing.T) {
-	cases := []struct {
-		body, want string
-	}{
-		{`{"map":{"datafordeler":{"apiKey":" k "}}}`, "k"},
-		{`{"map":{"dhm":{"token":"t"},"datafordeler":{"apiKey":"k"}}}`, "k"},
-		{`{"map":{"Datafordeler":{"apiKey":"k"}}}`, ""},
-		{`{"map":{"dhm":{"apiKey":"k"}}}`, ""},
-		{`{"map":{}}`, ""},
-	}
-	for _, c := range cases {
-		toks, err := loadTokens(writeConfig(t, c.body))
-		if err != nil {
-			t.Fatalf("%s: %v", c.body, err)
-		}
-		if got := toks[tokenDAF]; got != c.want {
-			t.Errorf("%s: key %q, want %q", c.body, got, c.want)
-		}
-	}
-	if _, err := loadTokens(writeConfig(t, `{"map":{"datafordeler":{"apiKey":["leak-me"]}}}`)); err == nil || strings.Contains(err.Error(), "leak-me") {
-		t.Fatalf("malformed map.datafordeler: %v", err)
-	}
-	if _, err := loadTokens(writeConfig(t, `{"map":{"datafordeler":"leak-me"}}`)); err == nil || strings.Contains(err.Error(), "leak-me") {
-		t.Fatalf("map.datafordeler as a string: %v", err)
-	}
-}
-
 // The WCS probe URLs are the client's own builder on Datafordeleren's
 // production host, without the key (it is added when sent).
 func TestDAF1065_WCSProbeURLsAreTheClientBuilder(t *testing.T) {
@@ -182,9 +150,9 @@ func TestDAF1065_WCSProbeURLsAreTheClientBuilder(t *testing.T) {
 	}
 	elev, _ := dhm.ElevationRaster(siteTileAt(dhm.ElevationMaxZoom))
 	want := map[string]string{
-		"dhm-wcs-dtm":       dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, siteRaster(dhm.ModelTerrain).CoverageQuery()),
-		"dhm-wcs-dsm":       dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, siteRaster(dhm.ModelSurface).CoverageQuery()),
-		"dhm-wcs-elevation": dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, elev.CoverageQuery()),
+		"dhm-wcs-dtm":       dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, siteRaster(dhm.ModelTerrain).CoverageQuery()),
+		"dhm-wcs-dsm":       dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, siteRaster(dhm.ModelSurface).CoverageQuery()),
+		"dhm-wcs-elevation": dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, elev.CoverageQuery()),
 	}
 	for n, w := range want {
 		if urls[n] != w || !strings.HasPrefix(w, "https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS?") || strings.Contains(w, "apikey") {

@@ -8,14 +8,10 @@ import (
 	"testing"
 )
 
-// #803: the live smoke check builds each DHM request with RequestURL,
-// WithAPIKey and the exported query builders. They must be exactly what
-// the Client sends, credential included, or the smoke check tests a
-// different shape. #1065 M2: the WCS goes to Datafordeleren with the key
-// as the last query parameter and no token header; everything else stays
-// on Dataforsyningen with the token header and no key.
+// #803: the live smoke check builds each DHM request with RequestURL and
+// the exported query builders. They must be exactly what the Client sends,
+// token header included, or the smoke check tests a different shape.
 func TestRequestURLIsWhatTheClientSends(t *testing.T) {
-	const key = "key-803"
 	var mu sync.Mutex
 	var got, tokens []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,61 +23,61 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	}))
 	defer srv.Close()
 	opts := DefaultClientOptions()
+	// #1065: never a real host, and one path prefix per platform host, so
+	// a request on the wrong host is seen (M2: the WCS is on wcs., not wms.).
 	opts.BaseURL = srv.URL + "/dfs/"
-	opts.WCSBaseURL = srv.URL + "/daf/"
+	opts.WMSBaseURL = srv.URL + "/wms/"
+	opts.WCSBaseURL = srv.URL + "/wcs/"
 	opts.Logf = func(string, ...interface{}) {}
-	c := NewClient(Config{Enabled: true, Token: "tok-803", APIKey: key}, opts)
+	c := NewClient(Config{Enabled: true, Token: "tok-803", DatafordelerAPIKey: "key-803"}, opts)
 	ctx := context.Background()
 	k := TileKey{Z: 14, X: 8764, Y: 5120}
 
-	var want, wantToken []string
-	wcs := func(r RasterRequest) {
-		want = append(want, WithAPIKey(RequestURL(opts.WCSBaseURL, WCSService, r.CoverageQuery()), key))
-		wantToken = append(wantToken, "")
-	}
+	var want, services []string
 	for _, id := range OverlayIDs() {
 		if o, _ := LookupOverlay(id); o.Rendered() {
 			// #792: one WCS raster for its tile, at its top zoom.
 			ek := TileKey{Z: ElevationMaxZoom, X: k.X >> (k.Z - ElevationMaxZoom), Y: k.Y >> (k.Z - ElevationMaxZoom)}
 			c.FetchOverlayAdmitted(ctx, nil, o, ek)
 			r, _ := ElevationRaster(ek)
-			wcs(r)
+			want = append(want, RequestURL(opts.WCSBaseURL, WCSService, r.CoverageQuery()))
+			services = append(services, WCSService)
 			continue
 		}
 		for _, h := range []Hillshade{HillshadeExaggerated, HillshadeTerrain} {
 			o, _ := LookupOverlay(id)
 			o = o.Resolve(h)
 			c.FetchOverlayAdmitted(ctx, nil, o, k)
-			want = append(want, RequestURL(opts.BaseURL, o.Service, k.OverlayQuery(o)))
-			wantToken = append(wantToken, "tok-803")
+			want = append(want, RequestURL(opts.serviceBase(o.Service), o.Service, k.OverlayQuery(o)))
+			services = append(services, o.Service)
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
 	want = append(want, RequestURL(opts.BaseURL, OrthoWMTSService, k.OrthoQuery()))
-	wantToken = append(wantToken, "tok-803")
+	services = append(services, OrthoWMTSService)
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}
 		NewWCSSource(c).FetchRaster(ctx, r)
-		wcs(r)
+		want = append(want, RequestURL(opts.WCSBaseURL, WCSService, r.CoverageQuery()))
+		services = append(services, WCSService)
 	}
 
 	if len(got) != len(want) {
 		t.Fatalf("%d requests, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if srv.URL+got[i] != want[i] {
-			t.Errorf("request %d\n got %s\nwant %s", i, srv.URL+got[i], want[i])
+		// #1065: a Datafordeleren request is RequestURL plus the API key,
+		// last, and has no token header.
+		w, tok := want[i], "tok-803"
+		if UsesAPIKey(services[i]) {
+			w, tok = w+"&apikey=key-803", ""
 		}
-		if tokens[i] != wantToken[i] {
-			t.Errorf("request %d: %s header %q, want %q", i, TokenHeader, tokens[i], wantToken[i])
+		if srv.URL+got[i] != w {
+			t.Errorf("request %d\n got %s\nwant %s", i, srv.URL+got[i], w)
 		}
-	}
-}
-
-// WithAPIKey appends the key, query-escaped, as the last parameter.
-func TestWithAPIKeyShape1065(t *testing.T) {
-	if got, want := WithAPIKey("https://h/p?a=1", "k y&z"), "https://h/p?a=1&apikey=k+y%26z"; got != want {
-		t.Fatalf("%s\nwant %s", got, want)
+		if tokens[i] != tok {
+			t.Errorf("request %d: %s header %q", i, TokenHeader, tokens[i])
+		}
 	}
 }
 

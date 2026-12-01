@@ -33,7 +33,7 @@ func TestClientConfigBuildingsCredit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
-			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}
+			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}
 			srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 			if tc.profile {
 				pc := dhm.ProfileConfig{Enabled: true, Buildings: dhm.BuildingsConfig{Enabled: tc.buildings}}

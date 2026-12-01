@@ -2,8 +2,6 @@ package dhm
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,11 +17,10 @@ import (
 // elevation) closed on Dataforsyningen on 2026-11-30 and moved to
 // Datafordeleren: https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS,
 // the same WCS 1.0.0 request, with Datafordeleren's API key as the
-// `apikey` query parameter (the only documented way to send an API key).
-// Every test runs against an httptest fake of that endpoint; none reaches
-// Datafordeleren, and no real key is used.
-
-const testAPIKey = "daf-1065-SECRET-key-do-not-leak"
+// `apikey` query parameter (M3's plumbing, datafordeler_wms_1065_test.go).
+// Every test runs against httptest fakes; none reaches Datafordeleren, and
+// no real key is used. The per-service host is pinned by
+// TestDHM1065_ServicesAndBases.
 
 // dafRequest is one request the fake Datafordeleren WCS saw.
 type dafRequest struct {
@@ -31,7 +28,8 @@ type dafRequest struct {
 	query                 url.Values
 }
 
-// dafUpstream is the fake: it records every request and answers with h.
+// dafUpstream is the fake WCS host: it records every request and answers
+// with h, or with tiffAnswer1065.
 type dafUpstream struct {
 	srv  *httptest.Server
 	mu   sync.Mutex
@@ -86,41 +84,38 @@ func atoi1065(s string) int {
 	return n
 }
 
-// dafClient is a client with both credentials: wcs is the fake WCS host,
-// dfs the fake Dataforsyningen root.
-func dafClient(t *testing.T, cfg Config, wcs, dfs string, logs *logSink) *Client {
+// wcsClient1065 is a client with both credentials whose WCS host is wcs,
+// whose Dataforsyningen root is dfs and whose WMS host is wms: three
+// separate fakes, so a request on the wrong host is seen.
+func wcsClient1065(t *testing.T, wcs, wms, dfs string, logs *logSink) *Client {
 	t.Helper()
 	o := DefaultClientOptions()
 	o.BaseURL = dfs
+	o.WMSBaseURL = wms
 	o.WCSBaseURL = wcs
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
-	c := NewClient(cfg, o)
+	c := NewClient(bothKeys(), o)
 	if c == nil {
-		t.Fatalf("NewClient(%+v) returned nil", cfg)
+		t.Fatal("NewClient returned nil")
 	}
 	return c
 }
 
 var raster1065 = RasterRequest{Model: ModelTerrain, BBox: [4]float64{724300, 6175800, 725300, 6176800}, Width: 100, Height: 100}
 
-// The upstream is the documented endpoint, by default.
-func TestWCS1065_DefaultEndpointIsDatafordeleren(t *testing.T) {
-	o := DefaultClientOptions()
-	if got, want := o.WCSBaseURL+WCSService, "https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS"; got != want {
-		t.Fatalf("WCS endpoint %q, want %q", got, want)
-	}
-	if got := RequestURL(DefaultWCSBaseURL, WCSService, raster1065.CoverageQuery()); !strings.HasPrefix(got, "https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS?") {
-		t.Fatalf("RequestURL %q", got)
-	}
-	if o.BaseURL != "https://api.dataforsyningen.dk/" {
-		t.Fatalf("Dataforsyningen root changed: %q", o.BaseURL)
+// The production endpoint is the documented WCS host, not the WMS host.
+func TestWCS1065_DefaultEndpointIsTheWCSHost(t *testing.T) {
+	const want = "https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS?"
+	if got := RequestURL(DefaultServiceBaseURL(WCSService), WCSService, raster1065.CoverageQuery()); !strings.HasPrefix(got, want) {
+		t.Fatalf("WCS request %q, want prefix %q", got, want)
 	}
 }
 
-// The exact request: path, every WCS 1.0.0 parameter with its only value,
-// the key as `apikey`, last, and no token header.
+// The exact request, on the WCS host only: path, every WCS 1.0.0
+// parameter with its only value, the key as `apikey`, last, and no token
+// header.
 func TestWCS1065_ExactRequest(t *testing.T) {
 	for _, tc := range []struct {
 		model    Model
@@ -128,8 +123,9 @@ func TestWCS1065_ExactRequest(t *testing.T) {
 	}{{ModelTerrain, "dhm_terraen"}, {ModelSurface, "dhm_overflade"}} {
 		t.Run(string(tc.model), func(t *testing.T) {
 			wcs := newDAFUpstream(t, nil)
+			wms := newUpstream(t, nil)
 			dfs := newUpstream(t, nil)
-			c := dafClient(t, Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, wcs.srv.URL+"/", dfs.srv.URL+"/", &logSink{})
+			c := wcsClient1065(t, wcs.srv.URL+"/", wms.srv.URL+"/", dfs.srv.URL+"/", &logSink{})
 			r := raster1065
 			r.Model = tc.model
 			g, err := NewWCSSource(c).FetchRaster(context.Background(), r)
@@ -140,8 +136,9 @@ func TestWCS1065_ExactRequest(t *testing.T) {
 				t.Fatalf("grid %dx%d", g.Width, g.Height)
 			}
 			reqs := wcs.requests()
-			if len(reqs) != 1 || dfs.hits.Load() != 0 {
-				t.Fatalf("%d WCS requests, %d to Dataforsyningen; want 1 and 0", len(reqs), dfs.hits.Load())
+			if len(reqs) != 1 || wms.hits.Load() != 0 || dfs.hits.Load() != 0 {
+				t.Fatalf("%d WCS-host requests, %d WMS-host, %d Dataforsyningen; want 1, 0, 0",
+					len(reqs), wms.hits.Load(), dfs.hits.Load())
 			}
 			got := reqs[0]
 			if got.path != "/DHMNedboer/dhm_wcs/1.0.0/WCS" {
@@ -164,134 +161,58 @@ func TestWCS1065_ExactRequest(t *testing.T) {
 			if !strings.HasSuffix(got.rawQuery, "&apikey="+url.QueryEscape(testAPIKey)) {
 				t.Fatalf("apikey is not the last parameter: %s", got.rawQuery)
 			}
-			if got.token != "" {
-				t.Fatalf("the Dataforsyningen token header went to Datafordeleren: %q", got.token)
-			}
-			if strings.Contains(got.rawQuery, testToken) {
-				t.Fatal("the Dataforsyningen token is in the WCS URL")
+			if got.token != "" || strings.Contains(got.rawQuery, testToken) {
+				t.Fatalf("the Dataforsyningen token went to Datafordeleren: header %q, query %s", got.token, got.rawQuery)
 			}
 		})
 	}
 }
 
-// A key with URL-special characters reaches upstream intact.
-func TestWCS1065_KeyIsQueryEscaped(t *testing.T) {
-	const odd = "k+e/y=&x y"
-	wcs := newDAFUpstream(t, nil)
-	c := dafClient(t, Config{Enabled: true, APIKey: odd}, wcs.srv.URL+"/", "http://127.0.0.1:1/", &logSink{})
-	if _, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065); err != nil {
+// The coalescing key holds no credential: fetch appends the key only at
+// send time. Pinned on the flight table itself while a call is running.
+func TestWCS1065_FlightKeyHoldsNoKey(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	started := make(chan struct{}, 1)
+	wcs := newDAFUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		tiffAnswer1065(w, r)
+	})
+	t.Cleanup(free) // before the fake's Close (cleanups run last-in first)
+	c := wcsClient1065(t, wcs.srv.URL+"/", "http://127.0.0.1:1/", "http://127.0.0.1:1/", &logSink{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("the raster never reached the WCS host: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no request on the WCS host")
+	}
+	want := strings.Join(geoTIFFContentTypes, ",") + " " +
+		RequestURL(wcs.srv.URL+"/", WCSService, raster1065.CoverageQuery())
+	c.flight.mu.Lock()
+	keys := make([]string, 0, len(c.flight.calls))
+	for k := range c.flight.calls {
+		keys = append(keys, k)
+	}
+	c.flight.mu.Unlock()
+	free()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if got := wcs.requests()[0].query.Get(APIKeyParam); got != odd {
-		t.Fatalf("apikey %q, want %q", got, odd)
+	if len(keys) != 1 || keys[0] != want {
+		t.Fatalf("flight keys %q, want exactly [%q]", keys, want)
 	}
-}
-
-// The services that stay on Dataforsyningen keep the token header and get
-// no apikey (the WMS overlays and the orthophoto move in later milestones).
-func TestWCS1065_DataforsyningenKeepsTheTokenHeader(t *testing.T) {
-	wcs := newDAFUpstream(t, nil)
-	dfs := newUpstream(t, nil)
-	c := dafClient(t, Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, wcs.srv.URL+"/", dfs.srv.URL+"/", &logSink{})
-	if _, err := c.FetchHillshadeTile(someTile()); err != nil {
-		t.Fatal(err)
-	}
-	if len(wcs.requests()) != 0 || dfs.hits.Load() != 1 {
-		t.Fatalf("WMS tile went to the WCS host")
-	}
-	if dfs.tokens[0] != testToken || strings.Contains(dfs.rawQuery[0], testAPIKey) || strings.Contains(strings.ToLower(dfs.rawQuery[0]), "apikey") {
-		t.Fatalf("Dataforsyningen request: token %q, query %q", dfs.tokens[0], dfs.rawQuery[0])
-	}
-}
-
-// Each service needs its own platform's credential. Without it the client
-// does not serve it and makes no upstream request.
-func TestWCS1065_EachServiceNeedsItsOwnCredential(t *testing.T) {
-	wcs := newDAFUpstream(t, nil)
-	dfs := newUpstream(t, nil)
-	tokenOnly := dafClient(t, Config{Enabled: true, Token: testToken}, wcs.srv.URL+"/", dfs.srv.URL+"/", &logSink{})
-	if tokenOnly.Serves(WCSService) || !tokenOnly.Serves(WMSService) || !tokenOnly.Serves(OrthoWMTSService) || !tokenOnly.Serves(ExaggeratedWMSService) {
-		t.Fatal("token only: must serve the Dataforsyningen services and not the WCS")
-	}
-	_, err := NewWCSSource(tokenOnly).FetchRaster(context.Background(), raster1065)
-	if FailureReason(err) != "no key" {
-		t.Fatalf("WCS without the Datafordeleren key: %v", err)
-	}
-	if _, err := tokenOnly.fetchElevationTile(context.Background(), nil, overlayElevation, TileKey{Z: 12, X: 2190, Y: 1280}); FailureReason(err) != "no key" {
-		t.Fatalf("elevation tile without the key: %v", err)
-	}
-	keyOnly := dafClient(t, Config{Enabled: true, APIKey: testAPIKey}, wcs.srv.URL+"/", dfs.srv.URL+"/", &logSink{})
-	if !keyOnly.Serves(WCSService) || keyOnly.Serves(WMSService) || keyOnly.Serves(OrthoWMTSService) || keyOnly.Serves(ExaggeratedWMSService) {
-		t.Fatal("key only: must serve the WCS and nothing on Dataforsyningen")
-	}
-	if _, err := keyOnly.FetchHillshadeTile(someTile()); FailureReason(err) != "no key" {
-		t.Fatalf("WMS without the token: %v", err)
-	}
-	if len(wcs.requests()) != 0 || dfs.hits.Load() != 0 {
-		t.Fatalf("a request went upstream without its credential: wcs %d, dfs %d", len(wcs.requests()), dfs.hits.Load())
-	}
-	var nilClient *Client
-	if nilClient.Serves(WCSService) {
-		t.Fatal("a nil client serves nothing")
-	}
-	if keyOnly.Serves("no-such-service") {
-		t.Fatal("an unknown service is never served")
-	}
-}
-
-// Active: enabled with either credential; ElevationActive: enabled with
-// the Datafordeleren key.
-func TestWCS1065_ConfigActive(t *testing.T) {
-	for _, tc := range []struct {
-		cfg               Config
-		active, elevation bool
-	}{
-		{Config{}, false, false},
-		{Config{Enabled: true}, false, false},
-		{Config{Enabled: true, Token: "t"}, true, false},
-		{Config{Enabled: true, APIKey: "k"}, true, true},
-		{Config{Enabled: true, Token: "t", APIKey: "k"}, true, true},
-		{Config{Enabled: true, Token: "t", APIKey: "  "}, true, false},
-		{Config{Token: "t", APIKey: "k"}, false, false},
-	} {
-		if got := tc.cfg.Active(); got != tc.active {
-			t.Errorf("%+v Active %v, want %v", tc.cfg, got, tc.active)
+	for _, leak := range []string{testAPIKey, url.QueryEscape(testAPIKey), APIKeyParam} {
+		if strings.Contains(keys[0], leak) {
+			t.Fatalf("flight key %q holds %q", keys[0], leak)
 		}
-		if got := tc.cfg.ElevationActive(); got != tc.elevation {
-			t.Errorf("%+v ElevationActive %v, want %v", tc.cfg, got, tc.elevation)
-		}
-	}
-	if NewClient(Config{Enabled: true, APIKey: "k"}, DefaultClientOptions()) == nil {
-		t.Fatal("a key-only config must get a client")
-	}
-}
-
-// map.dhm never carries the key: a map.dhm.apiKey is not read, so the key
-// lives in exactly one place, map.datafordeler.apiKey.
-func TestWCS1065_MapDHMDoesNotReadAnAPIKey(t *testing.T) {
-	var c Config
-	if err := jsonUnmarshal1065(`{"enabled": true, "apiKey": "x", "APIKey": "y", "apikey": "z"}`, &c); err != nil {
-		t.Fatal(err)
-	}
-	if c.APIKey != "" {
-		t.Fatalf("map.dhm.apiKey was read: %q", c.APIKey)
-	}
-}
-
-// A caller can never put its own key in a query: `apikey` is refused in
-// any spelling, like `token`, before any upstream request.
-func TestWCS1065_CallerCannotSupplyAnAPIKey(t *testing.T) {
-	wcs := newDAFUpstream(t, nil)
-	c := dafClient(t, Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, wcs.srv.URL+"/", "http://127.0.0.1:1/", &logSink{})
-	for _, k := range []string{"apikey", "APIKEY", "ApiKey"} {
-		q := raster1065.CoverageQuery()
-		q.Set(k, "attacker")
-		if _, err := c.Get(WCSService, q, "image/tiff"); !errors.Is(err, ErrBadRequest) {
-			t.Fatalf("%s: %v", k, err)
-		}
-	}
-	if len(wcs.requests()) != 0 {
-		t.Fatal("a refused query reached upstream")
 	}
 }
 
@@ -327,7 +248,7 @@ func TestWCS1065_FailuresNeverCarryTheKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wcs := newDAFUpstream(t, tc.h)
 			logs := &logSink{}
-			c := dafClient(t, Config{Enabled: true, APIKey: testAPIKey}, wcs.srv.URL+"/", "http://127.0.0.1:1/", logs)
+			c := wcsClient1065(t, wcs.srv.URL+"/", "http://127.0.0.1:1/", "http://127.0.0.1:1/", logs)
 			_, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
 			if FailureReason(err) != tc.reason {
 				t.Fatalf("err %v, want %q", err, tc.reason)
@@ -339,34 +260,16 @@ func TestWCS1065_FailuresNeverCarryTheKey(t *testing.T) {
 			}
 		})
 	}
-	// Transport failures: net/http's *url.Error holds the URL with the
-	// key; the client reduces it to its category.
+	// net/http's *url.Error holds the URL with the key; the client
+	// reduces it to its category.
 	t.Run("transport", func(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		base := srv.URL + "/"
 		srv.Close()
 		logs := &logSink{}
-		c := dafClient(t, Config{Enabled: true, APIKey: testAPIKey}, base, "http://127.0.0.1:1/", logs)
+		c := wcsClient1065(t, base, "http://127.0.0.1:1/", "http://127.0.0.1:1/", logs)
 		_, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
 		if FailureReason(err) != "transport" {
-			t.Fatalf("err %v", err)
-		}
-		c.LogFailure("terrain raster", err)
-		assertNoKey1065(t, err.Error()+"\n"+logs.String())
-	})
-	t.Run("timeout", func(t *testing.T) {
-		wcs := newDAFUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-r.Context().Done():
-			case <-time.After(3 * time.Second):
-			}
-		})
-		logs := &logSink{}
-		c := dafClient(t, Config{Enabled: true, APIKey: testAPIKey}, wcs.srv.URL+"/", "http://127.0.0.1:1/", logs)
-		c.opts.Timeout = 100 * time.Millisecond
-		c.http.Timeout = 100 * time.Millisecond
-		_, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
-		if FailureReason(err) != "timeout" {
 			t.Fatalf("err %v", err)
 		}
 		c.LogFailure("terrain raster", err)
@@ -383,13 +286,11 @@ func assertNoKey1065(t *testing.T, s string) {
 	}
 }
 
-// The same raster from the new endpoint decodes to the same grid as from
-// the old one: only the transport changed. The old path is simulated by
-// serving identical bytes to the token-header client of origin/master's
-// shape (RequestURL below the Dataforsyningen root).
+// The same raster bytes from the new endpoint decode to the same grid as
+// decoding them directly: only the transport changed.
 func TestWCS1065_SameRasterSameGrid(t *testing.T) {
 	wcs := newDAFUpstream(t, nil)
-	c := dafClient(t, Config{Enabled: true, APIKey: testAPIKey}, wcs.srv.URL+"/", "http://127.0.0.1:1/", &logSink{})
+	c := wcsClient1065(t, wcs.srv.URL+"/", "http://127.0.0.1:1/", "http://127.0.0.1:1/", &logSink{})
 	got, err := NewWCSSource(c).FetchRaster(context.Background(), raster1065)
 	if err != nil {
 		t.Fatal(err)
@@ -407,28 +308,5 @@ func TestWCS1065_SameRasterSameGrid(t *testing.T) {
 		if got.Values[i] != want.Values[i] {
 			t.Fatalf("sample %d: %v, want %v", i, got.Values[i], want.Values[i])
 		}
-	}
-}
-
-func jsonUnmarshal1065(doc string, v interface{}) error { return json.Unmarshal([]byte(doc), v) }
-
-// The guard holds on its own, for a service whose shape check would let a
-// key through: a temporary Datafordeleren service without a check. (Every
-// shipped service also rejects unknown keys in its shape check.) No test
-// in this package runs in parallel, so the table is restored before any
-// other test reads it.
-func TestWCS1065_GuardRefusesCredentialsWithoutAShapeCheck(t *testing.T) {
-	const svc = "test-1065-unchecked"
-	allowedServices[svc] = serviceShape{platform: datafordeleren}
-	t.Cleanup(func() { delete(allowedServices, svc) })
-	wcs := newDAFUpstream(t, nil)
-	c := dafClient(t, Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, wcs.srv.URL+"/", "http://127.0.0.1:1/", &logSink{})
-	for _, k := range []string{"apikey", "ApiKey", "token", "TOKEN"} {
-		if _, err := c.Get(svc, url.Values{k: {"attacker"}}, "image/tiff"); !errors.Is(err, ErrBadRequest) {
-			t.Fatalf("%s: %v", k, err)
-		}
-	}
-	if len(wcs.requests()) != 0 {
-		t.Fatal("a caller's credential reached upstream")
 	}
 }

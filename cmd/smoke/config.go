@@ -10,13 +10,14 @@ import (
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// tokenDHM is the config key of the Dataforsyningen token: the DHM WMS
-// overlays, the orthophoto and the Skråfoto STAC search use it.
+// tokenDHM is the config key of the Dataforsyningen token: the exaggerated
+// hillshade, the orthophoto, the DHM WCS and the Skråfoto STAC search use
+// it.
 const tokenDHM = "map.dhm.token"
 
-// tokenDAF is the config key of Datafordeleren's API key (#1065 M2): the
-// DHM WCS uses it, as the dhm.APIKeyParam query parameter.
-const tokenDAF = "map.datafordeler.apiKey"
+// keyDatafordeler is the config key of the Datafordeleren API key (#1065):
+// the DHM WMS overlays use it, as the apikey query parameter.
+const keyDatafordeler = "map.datafordeler.apiKey"
 
 // tokens are the tokens read from the config, by config key; a missing
 // or blank one is "".
@@ -34,12 +35,10 @@ func (t tokens) secrets() []string {
 }
 
 // loadTokens reads the tokens from the server config at path the way the
-// server reads its typed map blocks (cmd/server liftMapBlock): map.dhm,
-// the exact key only, decoded into dhm.Config, the server's own type for
-// the block, and map.datafordeler, the exact key only, decoded like the
-// server's DatafordelerConfig. The server's LoadConfig lives in package
-// main and cannot be imported. Errors name the file and the problem, never
-// its content.
+// server reads its typed map blocks (cmd/server liftMapBlock): map.dhm and
+// map.datafordeler, the exact keys only, decoded into the server's own
+// types for the blocks. The server's LoadConfig lives in package main and cannot be
+// imported. Errors name the file and the problem, never its content.
 func loadTokens(path string) (tokens, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -51,23 +50,23 @@ func loadTokens(path string) (tokens, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("config %s: %s", path, describeDecodeError(err))
 	}
-	toks := tokens{tokenDHM: "", tokenDAF: ""}
-	if raw, ok := doc.Map["dhm"]; ok {
-		var c dhm.Config
-		if err := json.Unmarshal(raw, &c); err != nil {
-			return nil, fmt.Errorf("config %s: map.dhm is malformed: %s", path, describeDecodeError(err))
-		}
-		toks[tokenDHM] = strings.TrimSpace(c.Token)
-	}
+	toks := tokens{tokenDHM: "", keyDatafordeler: ""}
 	if raw, ok := doc.Map["datafordeler"]; ok {
-		var c struct {
-			APIKey string `json:"apiKey"`
-		}
-		if err := json.Unmarshal(raw, &c); err != nil {
+		var d dhm.DatafordelerConfig
+		if err := json.Unmarshal(raw, &d); err != nil {
 			return nil, fmt.Errorf("config %s: map.datafordeler is malformed: %s", path, describeDecodeError(err))
 		}
-		toks[tokenDAF] = strings.TrimSpace(c.APIKey)
+		toks[keyDatafordeler] = strings.TrimSpace(d.APIKey)
 	}
+	raw, ok := doc.Map["dhm"]
+	if !ok {
+		return toks, nil
+	}
+	var c dhm.Config
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return nil, fmt.Errorf("config %s: map.dhm is malformed: %s", path, describeDecodeError(err))
+	}
+	toks[tokenDHM] = strings.TrimSpace(c.Token)
 	return toks, nil
 }
 

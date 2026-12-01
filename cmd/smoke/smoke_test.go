@@ -139,7 +139,8 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		w.Write(body)
 	}
 	switch {
-	case r.Host == "api.dataforsyningen.dk" && (r.URL.Path == "/"+dhm.WMSService || r.URL.Path == "/"+dhm.ExaggeratedWMSService):
+	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.ExaggeratedWMSService,
+		r.Host == "wms.datafordeler.dk" && r.URL.Path == "/"+dhm.WMSService:
 		answer("image/png", tile(nil, "png"))
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
 		answer("image/jpeg", tile(nil, "jpeg"))
@@ -190,11 +191,12 @@ func resultLine(t *testing.T, out, name string) string {
 	return ""
 }
 
-// tokenProbes need map.dhm.token; the WCS probes need the Datafordeleren
-// key instead (keyProbes, #1065 M2).
+// tokenProbes need map.dhm.token; the Datafordeleren WMS overlays need
+// map.datafordeler.apiKey instead (apiKeyProbes, smoke_1065_test.go).
+// tokenProbes need map.dhm.token; the Datafordeleren probes need the key
+// instead (apiKeyProbes, keyProbes; #1065).
 var tokenProbes = []string{
-	"dhm-wms-terrain-exaggerated", "dhm-wms-terrain", "dhm-wms-surface", "dhm-wms-contours",
-	"dhm-ortho-wmts", "skraafoto-stac-search",
+	"dhm-wms-terrain-exaggerated", "dhm-ortho-wmts", "skraafoto-stac-search",
 }
 
 var tokenlessProbes = []string{
@@ -262,7 +264,7 @@ func TestEmptyTokenSkips(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if l := resultLine(t, out, "dhm-wcs-dtm"); !strings.HasPrefix(l, "SKIP") {
+	if l := resultLine(t, out, "dhm-wms-terrain-exaggerated"); !strings.HasPrefix(l, "SKIP") {
 		t.Fatalf("%q", l)
 	}
 }
@@ -335,7 +337,7 @@ func TestCDNReadIsTheFirstSearchCandidate(t *testing.T) {
 func TestEchoedTokenIsRedacted(t *testing.T) {
 	f := newFake(t)
 	f.override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/"+dhm.WCSService && r.URL.Path != "/"+dhm.WMSService {
+		if r.URL.Path != "/"+dhm.WCSService && r.URL.Path != "/"+dhm.OrthoWMTSService {
 			return false
 		}
 		echo := r.Header.Get(dhm.TokenHeader) + r.URL.Query().Get(dhm.APIKeyParam)
@@ -348,13 +350,13 @@ func TestEchoedTokenIsRedacted(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	for _, n := range []string{"dhm-wcs-dtm", "dhm-wms-surface"} {
+	for _, n := range []string{"dhm-wcs-dtm", "dhm-ortho-wmts"} {
 		if l := resultLine(t, out, n); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "502") {
 			t.Fatalf("%q", l)
 		}
 	}
-	if strings.Contains(out, testToken) || strings.Contains(out, testAPIKey) {
-		t.Fatalf("a secret printed:\n%s", out)
+	if strings.Contains(out, testToken) || strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) {
+		t.Fatalf("token printed:\n%s", out)
 	}
 }
 
@@ -583,7 +585,7 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 	want := map[string]string{
 		"dhm-wms-terrain-exaggerated": dhm.RequestURL(dhm.DefaultBaseURL, exag.Service, k.OverlayQuery(exag)),
 		"dhm-ortho-wmts":              dhm.RequestURL(dhm.DefaultBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()),
-		"dhm-wcs-elevation":           dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, elev.CoverageQuery()),
+		"dhm-wcs-elevation":           dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.WCSService), dhm.WCSService, elev.CoverageQuery()),
 		"heritage-wfs":                hcli.CellURL(hc),
 		"mastedb-wfs":                 mastedb.NewClient(mastedb.DefaultClientOptions()).CellURL(mc),
 		"buildings-inspire-ogcapi":    buildings.NewClient(buildings.DefaultClientOptions()).SegmentURL(siteSegment()),

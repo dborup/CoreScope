@@ -447,7 +447,7 @@ func TestAntennaEstimate789_LRUBound(t *testing.T) {
 
 // The server built from config measures on the same WCS client.
 func TestAntennaEstimate789_WiredFromConfig(t *testing.T) {
-	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", APIKey: "k", Profile: dhm.ProfileConfig{Enabled: true}}}
+	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", DatafordelerAPIKey: "k", Profile: dhm.ProfileConfig{Enabled: true}}}
 	p := newTerrainProfilerFromConfig(on, newDHMProxy(on.DHM, defaultDHMProxyOptions()), nil)
 	if p == nil || p.estimate.src == nil || p.estimate.src != p.src {
 		t.Fatal("the estimate is not measured on the profile's WCS source")

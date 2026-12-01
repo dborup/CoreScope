@@ -78,7 +78,7 @@ func TestFetchHillshadeUpstreamPerLayer(t *testing.T) {
 		service string
 	}{
 		{HillshadeExaggerated, "/wms/dhm_temp", "quickDHM_skyggekort_terraen_overdrevet", "wms/dhm_temp"},
-		{HillshadeTerrain, "/dhm_DAF", "dhm_terraen_skyggekort", "dhm_DAF"},
+		{HillshadeTerrain, "/DHMNedboer/dhm/1.0.0/WMS", "dhm_terraen_skyggekort", "DHMNedboer/dhm/1.0.0/WMS"},
 	}
 	for _, c := range cases {
 		t.Run(c.h.String(), func(t *testing.T) {
@@ -96,10 +96,20 @@ func TestFetchHillshadeUpstreamPerLayer(t *testing.T) {
 				t.Fatalf("upstream path %q, want %q", u.paths[0], c.path)
 			}
 			got, _ := url.ParseQuery(u.rawQuery[0])
+			// #1065: the terrain layer is on Datafordeleren, with the API
+			// key in the query and no token header; dhm_temp keeps the token.
+			wantKey, wantTok := "", testToken
+			if c.h == HillshadeTerrain {
+				wantKey, wantTok = testAPIKey, ""
+			}
+			if got.Get("apikey") != wantKey {
+				t.Fatalf("apikey %q", got.Get("apikey"))
+			}
+			got.Del("apikey")
 			if want := wantHillshadeQuery(c.layer, someTile()); got.Encode() != want.Encode() {
 				t.Fatalf("upstream query\n got %s\nwant %s", got.Encode(), want.Encode())
 			}
-			if u.tokens[0] != testToken {
+			if u.tokens[0] != wantTok {
 				t.Fatalf("token header %q", u.tokens[0])
 			}
 			if strings.Contains(u.rawQuery[0], testToken) || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
@@ -112,7 +122,7 @@ func TestFetchHillshadeUpstreamPerLayer(t *testing.T) {
 	}
 	// #680's FetchHillshadeTile stays the terrain layer.
 	u := newUpstream(t, nil)
-	if _, err := newTestClient(t, u, &logSink{}).FetchHillshadeTile(someTile()); err != nil || u.paths[0] != "/dhm_DAF" {
+	if _, err := newTestClient(t, u, &logSink{}).FetchHillshadeTile(someTile()); err != nil || u.paths[0] != "/DHMNedboer/dhm/1.0.0/WMS" {
 		t.Fatalf("FetchHillshadeTile: %v %v", err, u.paths)
 	}
 }
@@ -292,10 +302,12 @@ func TestExaggeratedTimeoutAndBusyAreNotEligible(t *testing.T) {
 	})
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
+	o.WMSBaseURL = u.srv.URL + "/"
+	o.WCSBaseURL = u.srv.URL + "/"
 	o.Timeout = 200 * time.Millisecond
 	o.Concurrency = 1
 	o.Logf = (&logSink{}).logf
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	c := NewClient(Config{Enabled: true, Token: testToken, DatafordelerAPIKey: testAPIKey}, o)
 
 	_, err := c.FetchHillshade(HillshadeExaggerated, someTile())
 	if FailureReason(err) != "timeout" || FallbackEligible(err) {
