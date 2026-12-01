@@ -30,6 +30,7 @@ func newTwoPlatformProxy(t *testing.T, dfs, daf *fakeUpstream, cfg DHMConfig, lo
 	t.Helper()
 	o := testDHMOptions(dfs.srv.URL+"/", logs)
 	o.client.WMSBaseURL = daf.srv.URL + "/"
+	o.client.WCSBaseURL = daf.srv.URL + "/"
 	p := newDHMProxy(cfg, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil")

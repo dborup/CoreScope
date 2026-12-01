@@ -526,7 +526,7 @@ func TestCoverage941_UpstreamFailuresAreClean(t *testing.T) {
 			w := env.get(reachQuery("56.1629,10.2039", "r=5"))
 			wantError(t, w, c.code, c.msg)
 			assertNoToken(t, c.name, w, env.logs)
-			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "dhm_wcs_DAF", "127.0.0.1"} {
+			for _, leak := range []string{"User not authorized", "ServiceException", "boom", "dhm_wcs", "DHMNedboer", "127.0.0.1"} {
 				if strings.Contains(w.Body.String(), leak) {
 					t.Fatalf("upstream text %q in response", leak)
 				}

@@ -1348,34 +1348,42 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
 
 - It sends each client's one allow-listed request once, read-only, using
   the URL that the client's own code builds. It prints one line per
-  upstream: `PASS`, `FAIL` or `SKIP`, the HTTP status, the content type,
+  upstream: `PASS`, `FAIL`, `REFUSED` or `SKIP`, the HTTP status, the content type,
   the body size and a shape check (a tile's image type and size, a TIFF
   magic number, a JSON `features` array, a GML `FeatureCollection`, the
   `Content-Range` of a 206).
 - `-config` names the server's `config.json`. Only `map.dhm.token` and
   `map.datafordeler.apiKey` are read from it. The Dataforsyningen token is
   sent only in the `token` header of the requests that need it (the
-  exaggerated hillshade, the DHM WCS and the Skråfoto search). The
+  exaggerated hillshade and the Skråfoto search). The
   Datafordeleren key is sent only as the `apikey` query parameter of the
   DHM WMS probes (`dhm-wms-terrain`, `dhm-wms-surface`,
-  `dhm-wms-contours`, #1065), of the orthophoto probe (`dhm-ortho-wmts`:
-  `GeoDanmarkOrto/orto_foraar_webm` on Datafordeleren's WMTS, #1065 M4)
-  and of the building footprint probe
+  `dhm-wms-contours`, on `wms.datafordeler.dk`, #1065), of the DHM WCS
+  probes (`dhm-wcs-dtm`, `dhm-wcs-dsm`, `dhm-wcs-elevation`, on
+  `wcs.datafordeler.dk`, #1065 M2), of the orthophoto probe
+  (`dhm-ortho-wmts`: `GeoDanmarkOrto/orto_foraar_webm` on
+  Datafordeleren's WMTS, #1065 M4) and of the building footprint probe
   (`buildings-geodkv-wfs`: GeoDanmark Vektor's `bygning_current` on
   Datafordeleren's WFS, #1065 M5), added when the request is sent, so the
   printed URL never holds it. Neither is ever printed, and every line is
   redacted. Without `-config`, or without the key a probe needs, that
   probe is `SKIP` and the others still run. `dhm-wms-terrain-exaggerated`
-  answers 403 until Dataforsyningen opens `wms/dhm_temp` (announced for
-  Q1 2027); the server falls back to the terrain hillshade per tile.
+  answers 403 (`REFUSED`) until Dataforsyningen opens `wms/dhm_temp`
+  (announced for Q1 2027); the server falls back to the terrain hillshade
+  per tile.
+- `REFUSED` is a 401 or 403. Its line carries a fixed hint instead of the
+  upstream's text: for Datafordeleren, a missing or invalid key, a key
+  younger than 15 minutes, or the legacy `services.datafordeler.dk` host;
+  for Dataforsyningen, a token without the product or a closed service
+  (the old `*_DAF` services closed on 2026-11-30).
 - The Skråfoto CDN read uses the photo that the search found. Without the
   token, give a photo's CDN path with `-skraafoto-cdn-path
   /skraafoto_server/….tif`. Otherwise that probe is `SKIP`.
 - Skærmkort and Natur- og Friluftskort are always `SKIP`. Their WMS URLs
   are built in the browser (#741), and the check sends no hand-written
   URL. Check those base maps in a browser instead.
-- The exit status is 1 if any upstream fails, 2 if the config cannot be
-  read, and 0 otherwise. `SKIP` does not fail the run.
+- The exit status is 1 if any upstream fails or refuses, 2 if the config
+  cannot be read, and 0 otherwise. `SKIP` does not fail the run.
 - It is never run in CI. Run it by hand, and paste the output into the
   release candidate's notes.
 

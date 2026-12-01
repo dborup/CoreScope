@@ -15,7 +15,8 @@ package main
 //
 // Properties, each pinned by terrain_coverage_941_test.go:
 //   - Off unless map.coverage.enabled (its canonical key only, #884) and
-//     there is terrain: DHM active (map.dhm with a token) or the foreign
+//     there is terrain: DHM active (map.dhm enabled with
+//     map.datafordeler.apiKey; the WCS is on Datafordeleren, #1065) or the foreign
 //     fill on (map.dhm.profile.foreignFill.enabled). The block is lifted
 //     out of the client-visible map.
 //   - Every parameter is validated against the profile's grammar; errors
@@ -323,7 +324,7 @@ func newTerrainCoverage(cc CoverageConfig, rc *RadioConfig, d terrainCoverageDep
 		return nil
 	}
 	if d.src == nil && d.fill == nil {
-		d.logf("[coverage] map.coverage.enabled needs terrain: map.dhm enabled with a token, or map.dhm.profile.foreignFill.enabled; predicted reach off")
+		d.logf("[coverage] map.coverage.enabled needs terrain: map.dhm enabled with map.datafordeler.apiKey, or map.dhm.profile.foreignFill.enabled; predicted reach off")
 		return nil
 	}
 	set := resolveCoverageSettings(cc, d.logf)

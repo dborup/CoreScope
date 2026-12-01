@@ -30,6 +30,11 @@ const DefaultWMSBaseURL = "https://wms.datafordeler.dk/"
 // DefaultWMSBaseURL.
 const DefaultWMTSBaseURL = "https://wmts.datafordeler.dk/"
 
+// DefaultWCSBaseURL is the root of Datafordeleren's WCS host (#1065 M2),
+// which serves the DHM elevation WCS since Dataforsyningen closed
+// dhm_wcs_DAF on 2026-11-30. Same authentication as DefaultWMSBaseURL.
+const DefaultWCSBaseURL = "https://wcs.datafordeler.dk/"
+
 // APIKeyParam is the query parameter Datafordeleren reads the API key from.
 // No header form is documented for API keys (#1065 M0 §3.2).
 const APIKeyParam = "apikey"
@@ -42,7 +47,7 @@ var allowedServices = map[string]serviceShape{
 	// and TileKey; the check holds any other caller to those shapes too:
 	// the terrain (#680), surface and contour (#734) tiles.
 	WMSService: {check: overlayQueryCheck(WMSService), host: datafordelerWMS},
-	WCSService: {check: checkCoverageQuery, raster: true},
+	WCSService: {check: checkCoverageQuery, raster: true, host: datafordelerWCS},
 	// #687: only the exaggerated hillshade's exact tile shape.
 	ExaggeratedWMSService: {check: overlayQueryCheck(ExaggeratedWMSService)},
 	// #728: only the orthophoto's exact GetTile shape; on Datafordeleren's
@@ -72,6 +77,9 @@ const (
 	// (ClientOptions.WMTSBaseURL), with the API key as APIKeyParam
 	// (#1065 M4).
 	datafordelerWMTS
+	// datafordelerWCS: Datafordeleren's WCS host (ClientOptions.WCSBaseURL),
+	// with the API key as APIKeyParam (#1065 M2).
+	datafordelerWCS
 )
 
 // datafordeler reports whether the service is on Datafordeleren.
@@ -94,6 +102,8 @@ func (o ClientOptions) serviceBase(service string) string {
 		return o.WMSBaseURL
 	case datafordelerWMTS:
 		return o.WMTSBaseURL
+	case datafordelerWCS:
+		return o.WCSBaseURL
 	}
 	return o.BaseURL
 }
@@ -109,6 +119,7 @@ type ClientOptions struct {
 	BaseURL      string        // DefaultBaseURL outside tests
 	WMSBaseURL   string        // DefaultWMSBaseURL outside tests (#1065)
 	WMTSBaseURL  string        // DefaultWMTSBaseURL outside tests (#1065 M4)
+	WCSBaseURL   string        // DefaultWCSBaseURL outside tests (#1065 M2)
 	Timeout      time.Duration // per upstream request, including the body
 	Concurrency  int           // upstream requests in flight, all features together
 	MaxBodyBytes int           // larger responses are rejected (WMS tiles)
@@ -125,6 +136,7 @@ func DefaultClientOptions() ClientOptions {
 		BaseURL:              DefaultBaseURL,
 		WMSBaseURL:           DefaultWMSBaseURL,
 		WMTSBaseURL:          DefaultWMTSBaseURL,
+		WCSBaseURL:           DefaultWCSBaseURL,
 		Timeout:              10 * time.Second,
 		Concurrency:          4,
 		MaxBodyBytes:         1 << 20,
