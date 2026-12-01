@@ -19,8 +19,8 @@ const (
 	// Source is the dataset's own source, credited by its Handle, with
 	// SourceTermsURL as the link GeoDanmark's terms ask for.
 	Source         = "GeoDanmark"
-	SourceHandle   = dhm.GeoDanmarkHandle
-	SourceTermsURL = dhm.GeoDanmarkTermsURL
+	SourceHandle   = "@geodanmark"
+	SourceTermsURL = "https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/"
 )
 
 // AttributionDerived is the credit of a terrain profile whose surface was
