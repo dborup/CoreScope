@@ -356,6 +356,22 @@ test('#1002 M2 select(): a known area is picked like a panel pick; unknown or ea
   assert.ok(s.DF.compareNames({ name: 'Ærø' }, { name: 'Aabenraa' }) < 0, 'Danish collation: aa is å');
 });
 
+test('#1002 M2 labelFor(): the control\'s own label per param and code, one map per param', async () => {
+  const s = load({});
+  assert.strictEqual(s.DF.labelFor('postnr', '1050'), '', 'before the config: empty');
+  await mount(s);
+  assert.strictEqual(s.DF.labelFor('postnr', '1050'), '1050–1473 København K', 'a street-postcode group');
+  assert.strictEqual(s.DF.labelFor('postnr', '8000'), '8000 Aarhus C', 'a postnummer');
+  assert.strictEqual(s.DF.labelFor('kommune', '0411'), 'Christiansø (outside the kommune division)');
+  assert.strictEqual(s.DF.labelFor('kommune', '0492'), 'Ærø');
+  assert.strictEqual(s.DF.labelFor('kommune', 492), '', 'codes are strings, as in the config');
+  assert.strictEqual(s.DF.labelFor('postnr', '1051'), '', 'a group member is not a row');
+  assert.strictEqual(s.DF.labelFor('nope', '0492'), '', 'an unknown param');
+  // The label is the one the trigger shows for the same pick.
+  s.DF.select({ param: 'postnr', code: '1050' });
+  assert.strictEqual(s.DF.triggerLabel(), 'Postnr: ' + s.DF.labelFor('postnr', '1050'));
+});
+
 test('a street-postcode member selects its group and keeps its code', async () => {
   const s = load({ hash: '#/nodes?postnr=1051' });
   s.DF.syncFromUrl(s.location.hash);
