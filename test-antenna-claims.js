@@ -752,6 +752,56 @@ test('#1017 observerPrefill: the observer route by the upper-case key, and its l
   eq(AC.observerPrefill({ hardware: 'heltec-v4' }, HW_ENTRIES).text, 'Reported by this node: Heltec v4 · ESP32-S3 · SX1262');
 });
 
+// #1017 M3: the radio, direction and power fields have no form inputs yet
+// (M4). A details set replaces every field, so the form carries the
+// approved values forward, each only while its cross-field rule still holds.
+const M3_ALL = { txPowerDbm: 27.5, cableLossDb: 0, azimuthDeg: 0, beamwidthDeg: 40, batteryWh: 33.3, solarW: 20 };
+test('#1017 M3 keptStationFields: the six numbers from /station, nothing else', () => {
+  eq(AC.keptStationFields({ details: Object.assign({ antennaType: 'yagi', contactPublic: 'x', gainDbi: 6 }, M3_ALL) }), M3_ALL);
+  eq(AC.keptStationFields({ details: { txPowerDbm: '27', azimuthDeg: NaN, solarW: Infinity, batteryWh: null } }), {});
+  eq(AC.keptStationFields({ stale: true, details: M3_ALL }), {});
+  eq(AC.keptStationFields(null), {});
+  eq(AC.keptStationFields({ details: null }), {});
+});
+
+test('#1017 M3 buildClaimBody carries kept values only while their rule holds', () => {
+  const all = DET({ antennaType: 'yagi', power: { mains: true, solar: true, battery: true }, kept: M3_ALL });
+  eq(AC.buildClaimBody({ details: all }).body.details, { antennaType: 'yagi', power: ['mains', 'solar', 'battery'],
+    txPowerDbm: 27.5, cableLossDb: 0, azimuthDeg: 0, beamwidthDeg: 40, batteryWh: 33.3, solarW: 20 });
+  // Panel keeps the direction; omni, other and none drop it with the beamwidth.
+  assert.strictEqual(AC.buildClaimBody({ details: DET({ antennaType: 'panel', kept: M3_ALL }) }).body.details.azimuthDeg, 0);
+  for (const t of ['omni', 'other', '']) {
+    const d = AC.buildClaimBody({ details: DET({ antennaType: t, gainRaw: '3', kept: M3_ALL }) }).body.details;
+    assert.ok(!('azimuthDeg' in d) && !('beamwidthDeg' in d), t + ' kept a direction: ' + JSON.stringify(d));
+    assert.strictEqual(d.txPowerDbm, 27.5);
+    assert.strictEqual(d.cableLossDb, 0);
+  }
+  // No azimuth, no beamwidth.
+  eq(AC.buildClaimBody({ details: DET({ antennaType: 'yagi', kept: { beamwidthDeg: 40 } }) }).body, { details: { antennaType: 'yagi' } });
+  // Battery and panel watts follow their power box.
+  const b = AC.buildClaimBody({ details: DET({ power: { battery: true }, kept: M3_ALL }) }).body.details;
+  assert.ok(b.batteryWh === 33.3 && !('solarW' in b), JSON.stringify(b));
+  const s = AC.buildClaimBody({ details: DET({ power: { solar: true }, kept: M3_ALL }) }).body.details;
+  assert.ok(s.solarW === 20 && !('batteryWh' in s), JSON.stringify(s));
+  const m = AC.buildClaimBody({ details: DET({ power: { mains: true }, kept: M3_ALL }) }).body.details;
+  assert.ok(!('solarW' in m) && !('batteryWh' in m), JSON.stringify(m));
+  // Kept values alone make a non-empty set; none kept changes nothing.
+  eq(AC.buildClaimBody({ details: DET({ kept: { txPowerDbm: -9 } }) }).body, { details: { txPowerDbm: -9 } });
+  eq(AC.buildClaimBody({ details: DET({ gainRaw: '3', kept: {} }) }).body, { details: { gainDbi: 3 } });
+  eq(AC.buildClaimBody({ details: DET({ gainRaw: '3' }) }).body, { details: { gainDbi: 3 } });
+  // A clear never carries them.
+  eq(AC.buildClaimBody({ details: { op: 'clear', kept: M3_ALL } }).body, { clearDetails: true });
+});
+
+test('#1017 M3 adminParts lists the radio, direction and power values the administrator approves', () => {
+  const c = { status: 'proven', detailsOp: 'set', details: Object.assign({ antennaType: 'yagi', power: ['solar', 'battery'] }, M3_ALL) };
+  eq(AC.adminParts(c).lines[0].text,
+    'Yagi · Solar + Battery · TX 27.5 dBm at the antenna port · cable loss 0.0 dB · direction 0° · beamwidth 40° · battery 33.3 Wh · solar panel 20.0 W');
+  // Absent or non-numeric values add nothing.
+  const d = { status: 'proven', detailsOp: 'set', details: { antennaType: 'omni', txPowerDbm: '30', azimuthDeg: null } };
+  eq(AC.adminParts(d).lines[0].text, 'Omni');
+});
+
 (async () => {
   for (const t of tests) {
     try {
