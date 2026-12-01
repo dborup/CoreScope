@@ -48,7 +48,7 @@ const (
 	emptySize         = 26
 
 	tileCols   = 4
-	tileW      = (Width - 2*safeMargin) / tileCols
+	tileColsX  = 5 // a known scope adds a fifth tile (#1075)
 	tileGap    = 24
 	labelSize  = 20
 	labelBase  = 502
@@ -453,6 +453,9 @@ type Stat struct{ Label, Value string }
 // invalid value drops its clause; it is never drawn as 0.
 func Stats(in PacketCardInput) []Stat {
 	ts := []Stat{{"Observers", cardkit.FmtCount(Observers(in))}}
+	if sc := cardkit.Sanitize(in.Scope); sc != "" {
+		ts = append(ts, Stat{"Scope", sc})
+	}
 	if in.First != nil {
 		spread, far := -1.0, -1.0
 		for _, b := range in.Branches {
@@ -509,8 +512,13 @@ func fmtAirtime(ms float64) string {
 }
 
 func (r *renderer) tiles(ts []Stat) {
+	cols := tileCols
+	if len(ts) > tileCols {
+		cols = tileColsX
+	}
+	tileW := (Width - 2*safeMargin) / cols
 	for i, t := range ts {
-		if i >= tileCols {
+		if i >= cols {
 			break
 		}
 		x := safeMargin + i*tileW

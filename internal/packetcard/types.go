@@ -38,6 +38,11 @@ type PacketCardInput struct {
 	// ADVERT (privacy rule 2); the caller passes it only when the node is
 	// not hidden.
 	AdvertName string
+	// Scope is the packet's region scope as the packet page names it
+	// (transmissions.scope_name, e.g. "#dk"); empty when unknown, and then
+	// nothing is drawn (#1075). Node-controlled text: drawn sanitised and
+	// clipped like the other names.
+	Scope string
 	// Areas are the touched areas' boundaries, drawn as faint outlines
 	// behind the path (owner decision Q4, revised). Their labels are not
 	// drawn.
