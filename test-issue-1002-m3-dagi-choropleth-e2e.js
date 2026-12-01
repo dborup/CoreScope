@@ -26,6 +26,11 @@
  *     map and the legend alike; no polygon request.
  *  4. Show → Hide → Show by real taps while the polygons load (delayed
  *     1.5 s): exactly one request, one drawing (#1071 review F2).
+ *  4b. 375x560 (touch): a tap on the map keeps the map where it is
+ *     (#1071 review N2). Taps on Aarhus, then Odense, on the visible map
+ *     each pick the area (URL, card) while the map's top on screen moves
+ *     by 2 px or less; a row tap afterwards still brings the overview up
+ *     (#1069 R1).
  *  5. Perf (AGENTS.md rule 0), 375x560 at a plain 4x CDP CPU throttle
  *     (Emulation.setCPUThrottlingRate, not relative to the host): decode +
  *     draw of the kommune and postnummer layers <= PERF_BUDGET_MS, from the
@@ -272,6 +277,62 @@ function populate(resp) {
     await page.waitForTimeout(300);
     assert(polys.length === 1, polys.length + ' polygon requests: ' + polys.join(' '));
     assert(await page.evaluate(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length) === 99, 'drawn twice');
+    await ctx.close();
+  });
+
+  // A real tap on area `code`'s shape: a point inside its box that hits
+  // that shape (elementFromPoint), so a neighbour's shape is never tapped.
+  async function tapShape(page, code) {
+    const pt = await page.evaluate((c) => {
+      const p = document.querySelector('path.dagi-choro-k-' + c);
+      const r = p.getBoundingClientRect();
+      const fs = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
+      for (const fy of fs) {
+        for (const fx of fs) {
+          const x = r.left + r.width * fx, y = r.top + r.height * fy;
+          const hit = document.elementFromPoint(x, y);
+          if (hit && hit.classList.contains('dagi-choro-k-' + c)) return { x, y };
+        }
+      }
+      return null;
+    }, code);
+    assert(pt, 'no visible point hits the shape of ' + code);
+    await page.touchscreen.tap(pt.x, pt.y);
+  }
+  const mapTop = (page) => page.evaluate(() => document.querySelector('.analytics-dagi-map-canvas').getBoundingClientRect().top);
+  const settled = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 400)))));
+
+  await step('375x560: a tap on the map picks the area and keeps the map in place; a row tap still shows the overview (#1071 N2)', async () => {
+    const { ctx, page } = await cold({ width: 375, height: 560 }, true);
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune', { waitUntil: 'domcontentloaded' });
+    await rowsShown(page, 99);
+    await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44 });
+    await shapesShown(page, 99);
+    // The map in view, below the overview (as a user scrolls to it).
+    await page.evaluate(() => document.querySelector('.analytics-dagi-map-canvas').scrollIntoView({ block: 'center' }));
+    await settled(page);
+    const picks = [['0751', 'Aarhus'], ['0461', 'Odense']];
+    for (const [code, name] of picks) {
+      const before = await mapTop(page);
+      const y0 = await page.evaluate(() => window.scrollY);
+      await tapShape(page, code);
+      await page.waitForFunction((c) => new RegExp('kommune=' + c).test(location.hash), code);
+      await page.waitForFunction((n) => (document.querySelector('.analytics-dagi-title') || {}).textContent === n, name);
+      await settled(page);
+      const after = await mapTop(page);
+      const y1 = await page.evaluate(() => window.scrollY);
+      console.log(`    ${name}: map top ${before.toFixed(1)} -> ${after.toFixed(1)} px, scrollY ${y0} -> ${y1}`);
+      assert(Math.abs(after - before) <= 2, `the map moved ${(after - before).toFixed(1)} px on the tap on ${name}`);
+      assert(after > 0 && after < 560, 'the map is off screen: top ' + after);
+    }
+    await shot(page, 'm3-phone-map-pick-kept');
+    // A row tap: the overview is brought up (#1069 R1).
+    await page.locator('tr.analytics-dagi-row[data-code="0101"]').scrollIntoViewIfNeeded();
+    await settled(page);
+    await tapWhenSettled(page, 'tr.analytics-dagi-row[data-code="0101"] .analytics-dagi-pick', { minHeight: 24 });
+    await page.waitForFunction(() => (document.querySelector('.analytics-dagi-title') || {}).textContent === 'København');
+    await page.waitForFunction(() => { const c = document.querySelector('.analytics-dagi-card'); const t = c && c.getBoundingClientRect().top; return t >= 0 && t < 120; });
+    assert(await noSideways(page, 375), 'sideways scroll');
     await ctx.close();
   });
 

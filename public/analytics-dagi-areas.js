@@ -407,6 +407,13 @@
     return (dagi && dagi.labelFor && dagi.labelFor(param, r.code)) || nameOf(r);
   }
 
+  /** `node`'s top on screen in px, or null (no layout). */
+  function topOf(node) {
+    if (!node || !node.getBoundingClientRect) return null;
+    var t = node.getBoundingClientRect().top;
+    return typeof t === 'number' && isFinite(t) ? t : null;
+  }
+
   /** Bring `node` (the overview card) into view when it is not: a row tap
    *  on a phone picks an area whose overview is drawn far above the list.
    *  Smooth unless the user asks for reduced motion; focus moves to its
@@ -655,7 +662,8 @@
           fetchJson: function (q) {
             return ctx.fetch(POLY_API + '?' + q).then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
           },
-          onPick: function (key) { cmp.pick(key); },
+          // A map tap keeps the map where it is (#1071 N2): no reveal.
+          onPick: function (key) { cmp.pick(key, 'keep'); },
         });
         // The shapes hold resolved colours, so a theme change (customizer,
         // preset or the dark-mode toggle) restyles them: the map and the
@@ -721,17 +729,23 @@
       cmp.selected = code;
     };
 
-    /** A row tap: pick the area, and show its overview once it is drawn
-     *  (ctx.onPick). A tap on the area already picked only shows it. */
-    cmp.pick = function (code) {
+    /** A tap on a row or (how = 'keep') on the map: pick the area.
+     *  A row tap shows its overview once it is drawn, and a tap on the area
+     *  already picked only shows it (ctx.onPick, R1). A map tap keeps the
+     *  viewport: the table's top on screen is taken before the pick's
+     *  re-render and handed to ctx.onPick, which holds it there while the
+     *  overview above it changes height (#1071 N2). */
+    cmp.pick = function (code, how) {
       var e = ctx.dagi.selectedEntry && ctx.dagi.selectedEntry();
       if (!code || !cmp.param) return;
+      var keep = how === 'keep';
       if (e && e.layer === cmp.layer && String(e.code) === code) {
-        if (ctx.onPick) ctx.onPick(true);
+        if (ctx.onPick && !keep) ctx.onPick(true);
         return;
       }
+      var top = keep ? topOf(cmp.el) : null;
       writeView(); // pins the layer: the re-render after the pick keeps this table
-      if (ctx.dagi.select && ctx.dagi.select({ param: cmp.param, code: code }) && ctx.onPick) ctx.onPick(false);
+      if (ctx.dagi.select && ctx.dagi.select({ param: cmp.param, code: code }) && ctx.onPick) ctx.onPick(false, top);
     };
 
     /** The overview came from a newer analytics pass (`generatedAt`) than
@@ -858,11 +872,25 @@
       container.appendChild(v.root);
     }
     var view = v;
+    var win = deps.win || (typeof window !== 'undefined' ? window : null);
     function current() { return my === _token && view === _view; }
+    /** After a map pick (#1071 N2): scroll by what the overview above
+     *  moved the table since `before` (its top then), so the map stays
+     *  put. Where the browser anchors the scroll itself (Chromium's
+     *  overflow-anchor) the table has not moved and this does nothing. */
+    function hold(before) {
+      if (before == null || !view.cmp || !win || !win.scrollBy) return;
+      var t = topOf(view.cmp.el);
+      if (t != null && Math.abs(t - before) >= 1) win.scrollBy({ top: t - before, left: 0, behavior: 'instant' });
+    }
     function show(node) {
+      // Measured around this change only: a scroll of the user's own
+      // while the overview loads is not undone.
+      var before = view.hold && view.cmp ? topOf(view.cmp.el) : null;
       view.card = null;
       view.body.textContent = '';
       view.body.appendChild(node);
+      hold(before);
     }
     function setNotices(resp) {
       view.notices.textContent = '';
@@ -884,8 +912,17 @@
           onTotals: function (resp) { if (view === _view) setNotices(resp); },
           // A row tap: show the overview once it is drawn (R1, #1002 M2),
           // or now when the tapped area is the one already shown.
-          onPick: function (already) {
+          // A map tap (keepTop: the table's top before the pick) scrolls
+          // nowhere: the overview changes and the map stays (#1071 N2).
+          onPick: function (already, keepTop) {
             if (view !== _view) return;
+            if (keepTop != null) {
+              view.reveal = false;
+              view.hold = true;
+              hold(keepTop); // the pick's re-render has already put "Loading…" up
+              return;
+            }
+            view.hold = false;
             if (already && view.card) (deps.reveal || revealNode)(view.card);
             else view.reveal = true;
           },
@@ -911,6 +948,7 @@
         if (!entry || !qs) {
           view.reveal = false;
           show(make(doc, 'p', 'analytics-dagi-prompt', PROMPT));
+          view.hold = false;
           return table;
         }
         var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -924,6 +962,7 @@
             var card = buildOverview(doc, entry, resp);
             frag.appendChild(card);
             show(frag);
+            view.hold = false; // the overview is in: the table stays where it is now
             view.card = card;
             setNotices(resp);
             if (view.reveal) {
@@ -936,7 +975,9 @@
         return Promise.all([overview, table]);
       });
     }).catch(function () {
-      if (current()) show(make(doc, 'p', 'text-muted analytics-dagi-error', FAILED));
+      if (!current()) return;
+      show(make(doc, 'p', 'text-muted analytics-dagi-error', FAILED));
+      view.hold = false;
     });
   }
 

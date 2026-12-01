@@ -90,7 +90,13 @@ function world(opts) {
     creditElement: () => { const c = doc.createElement('div'); c.className = 'dagi-credit'; return c; },
     compareNames: realDagi.compareNames,
     decodeRings: realDagi.decodeRings,
-    select: (sel) => { picks.push(sel); return true; },
+    // As analytics.js: DagiFilter.onChange re-renders the tab at once,
+    // inside select() (opts.syncRender).
+    select: (sel) => {
+      picks.push(sel);
+      if (opts.syncRender) { w.entry = { layer: 'kommune', param: sel.param, code: sel.code, name: sel.code, label: sel.code, title: 'Kommune' }; w.render(); }
+      return true;
+    },
   };
   const json = (body) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
   const fetch = (url) => {
@@ -112,7 +118,12 @@ function world(opts) {
   w.mod = loadPublic('analytics-dagi-areas.js', { document: doc, URLState, performance: { now: () => Date.now(), mark() {}, measure() {} } }).AnalyticsDagiAreas;
   w.box = doc.createElement('div');
   w.held = [];
-  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, makeMap, watchTheme: theme.watch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; } });
+  w.revealed = [];
+  w.scrolls = [];
+  w.scrollY = 0;
+  w.win = { scrollBy: (o) => { w.scrolls.push(o); w.scrollY += o.top; } };
+  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, makeMap, watchTheme: theme.watch, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; },
+    reveal: (n) => w.revealed.push(n), win: w.win });
   w.q = (cls) => w.box.find(cls)[0] || null;
   w.toggle = () => w.q('analytics-dagi-map-toggle');
   w.polyCalls = () => calls.filter((u) => /\/api\/config\/dagi\/polygons/.test(u));
@@ -194,6 +205,51 @@ test('a click on a shape picks that area, as a row tap does', async () => {
   w.toggle().click(); await settle();
   w.shapes().find((s) => s.key === '0751').handlers.click();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(w.picks)), [{ param: 'kommune', code: '0751' }]);
+});
+
+test('#1071 N2: a map tap scrolls nowhere: no reveal, and the map stays put while the overview above it changes', async () => {
+  const w = world({ syncRender: true });
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  // A layout: the overview above the table is 400 px with a card, 20 px
+  // with "Loading…" or the prompt; the page is scrolled by w.scrollY.
+  const sec = w.q('analytics-dagi-compare');
+  sec.getBoundingClientRect = () => ({ top: 100 + (w.q('analytics-dagi-card') ? 400 : 20) - w.scrollY });
+  w.scrollY = 50; // the map in view
+  const top0 = sec.getBoundingClientRect().top;
+  w.shapes().find((s) => s.key === '0751').handlers.click(); // prompt -> Loading: same height
+  assert.strictEqual(sec.getBoundingClientRect().top, top0);
+  await settle(); // the card is in: +380 px above the table
+  assert.ok(w.q('analytics-dagi-card'), 'no overview');
+  assert.strictEqual(sec.getBoundingClientRect().top, top0, 'the table moved by the overview');
+  assert.deepStrictEqual(w.scrolls.map((o) => o.top), [380]);
+  assert.strictEqual(w.scrolls[0].behavior, 'instant');
+  // A second map pick: the card goes (Loading…, -380) inside select(),
+  // and comes back; the table stays at each step.
+  w.shapes().find((s) => s.key === '0101').handlers.click();
+  assert.strictEqual(sec.getBoundingClientRect().top, top0, 'moved while loading');
+  await settle();
+  assert.strictEqual(sec.getBoundingClientRect().top, top0);
+  assert.deepStrictEqual(w.scrolls.map((o) => o.top), [380, -380, 380]);
+  assert.strictEqual(w.revealed.length, 0, 'a map tap revealed the overview');
+  // A tap on the area already shown does nothing at all.
+  w.shapes().find((s) => s.key === '0101').handlers.click(); await settle();
+  assert.strictEqual(w.picks.length, 2);
+  assert.strictEqual(w.revealed.length, 0);
+  // A scroll of the user's own while the overview loads is not undone:
+  // only the overview's own change is made up for.
+  w.shapes().find((s) => s.key === '0147').handlers.click();
+  w.scrollY += 200;
+  const mine = sec.getBoundingClientRect().top;
+  await settle();
+  assert.strictEqual(sec.getBoundingClientRect().top, mine, 'the user\'s scroll was undone');
+  // A row tap still reveals the overview (#1069 R1), with no hold.
+  const n = w.scrolls.length;
+  const tr = w.box.find('analytics-dagi-row').find((t) => t.getAttribute('data-code') === '0580');
+  tr.parentNode.fire('click', { target: tr.children[0] });
+  await settle();
+  assert.strictEqual(w.revealed.length, 1);
+  assert.strictEqual(w.scrolls.length, n, 'a row tap was held');
 });
 
 test('hide and show again: no new request, the map is kept and resized', async () => {
