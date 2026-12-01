@@ -1,0 +1,334 @@
+/**
+ * #1018 M1b — unit tests for public/companion-link.js (the shared companion
+ * transport) and the signed sign-in helpers of public/account.js, in a vm
+ * context with a FAKE companion. No radio, no network; the fake signs with a
+ * TEST ed25519 key from a fixed seed.
+ *
+ * The fake answers frames byte for byte as the firmware does
+ * (examples/companion_radio/MyMesh.cpp): CMD_APP_START (1) → RESP_CODE_SELF_INFO
+ * (5) with the key at [4..36) and the name from [58]; CMD_SIGN_START (33) →
+ * RESP_CODE_SIGN_START (19) [0, u32le 8192]; CMD_SIGN_DATA (34) → RESP_CODE_OK
+ * (0); CMD_SIGN_FINISH (35) → RESP_CODE_SIGNATURE (20) + 64 bytes; anything
+ * else → RESP_CODE_ERR (1) + ERR_CODE_UNSUPPORTED_CMD (1). It also pushes
+ * PUSH_CODE_MSG_WAITING (0x83) frames in between, which a reply wait must
+ * skip.
+ *
+ *   1. the USB framing: '<' u16le len payload out, '>' u16le len payload in
+ *      (src/helpers/ArduinoSerialInterface.cpp:24-73), split and merged
+ *      chunks, noise before a header, an oversize frame dropped;
+ *   2. Web Serial: one interface (connect, send, onFrame, close); SELF_INFO
+ *      and a signature that verifies with the test key over the exact bytes;
+ *   3. Web Bluetooth (Nordic UART 6e400001/2/3): one frame per write and per
+ *      notification, no header; the same SELF_INFO and signature;
+ *   4. long data is sent in SIGN_DATA chunks; push frames are skipped; a
+ *      device error, a silent device and an old firmware are reported;
+ *   5. feature detection and the fallback text (Chrome, Edge, Brave only);
+ *   6. account.js: the signed sign-in's status lines and error texts.
+ *
+ * Usage: node test-1018-companion-link.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+const assert = require('assert');
+
+let passed = 0, failed = 0;
+const queue = [];
+function test(name, fn) { queue.push([name, fn]); }
+
+// A TEST key: ed25519 from a fixed 32-byte seed (PKCS#8 prefix + seed).
+function testKey(b) {
+  const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, b)]);
+  const priv = crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+  const pub = crypto.createPublicKey(priv).export({ format: 'der', type: 'spki' }).subarray(12);
+  return { priv, pub: Buffer.from(pub), pubHex: Buffer.from(pub).toString('hex') };
+}
+const KEY = testKey(7);
+
+// fakeCompanion answers command frames; reply(frame) sends one frame back.
+function fakeCompanion(o) {
+  o = o || {};
+  const dev = { frames: [], signData: null, silent: false };
+  dev.handle = function (f, reply) {
+    f = Uint8Array.from(f);
+    dev.frames.push(Array.from(f));
+    if (dev.silent) return;
+    if (o.pushes !== false) reply([0x83]); // PUSH_CODE_MSG_WAITING first
+    const cmd = f[0];
+    if (cmd === 1 && f.length >= 8) {
+      const name = Buffer.from(o.name || 'Anna T-Echo', 'utf8');
+      const out = Buffer.alloc(58 + name.length);
+      out[0] = 5; out[1] = 1; out[2] = 22; out[3] = 22;
+      KEY.pub.copy(out, 4);
+      out.writeInt32LE(55676100, 36); out.writeInt32LE(12568300, 40);
+      name.copy(out, 58);
+      return reply(out);
+    }
+    if (cmd === 33 && !o.oldFirmware) { dev.signData = []; return reply([19, 0, 0, 0x20, 0, 0]); }
+    if (cmd === 34 && f.length > 1 && !o.oldFirmware) {
+      if (!dev.signData) return reply([1, 4]);
+      dev.signData.push(...f.subarray(1));
+      return reply([0]);
+    }
+    if (cmd === 35 && !o.oldFirmware) {
+      if (!dev.signData) return reply([1, 4]);
+      const sig = crypto.sign(null, Buffer.from(dev.signData), KEY.priv);
+      dev.signed = Buffer.from(dev.signData);
+      dev.signData = null;
+      return reply(Buffer.concat([Buffer.from([20]), sig]));
+    }
+    reply([1, 1]); // ERR_CODE_UNSUPPORTED_CMD
+  };
+  return dev;
+}
+
+// Firmware's receive side for '<' frames (ArduinoSerialInterface::checkRecvFrame),
+// written independently of the module.
+function fwSerialReader(onFrame) {
+  let st = 0, len = 0, buf = [];
+  return (bytes) => {
+    for (const c of bytes) {
+      if (st === 0) { if (c === 0x3c) st = 1; }
+      else if (st === 1) { len = c; st = 2; }
+      else if (st === 2) { len |= c << 8; buf = []; st = len > 0 ? 3 : 0; }
+      else { buf.push(c); if (buf.length >= len) { st = 0; onFrame(buf); } }
+    }
+  };
+}
+function fwSerialFrame(payload) {
+  const p = Buffer.from(payload);
+  return Buffer.concat([Buffer.from([0x3e, p.length & 0xff, p.length >> 8]), p]);
+}
+
+// fakeSerial is navigator.serial with one port wired to dev. Replies are
+// cut into awkward chunks (chunker) to exercise the decoder.
+function fakeSerial(dev, chunker) {
+  const rec = { opened: null, closed: false, cancelled: false, written: [] };
+  let controller;
+  const readable = new ReadableStream({ start(c) { controller = c; }, cancel() { rec.cancelled = true; } });
+  const reader = fwSerialReader((f) => dev.handle(f, (out) => {
+    const bytes = fwSerialFrame(out);
+    for (const part of (chunker || ((b) => [b]))(bytes)) controller.enqueue(new Uint8Array(part));
+  }));
+  const writable = new WritableStream({ write(chunk) { rec.written.push(Array.from(chunk)); reader(chunk); } });
+  const port = {
+    open(opts) { rec.opened = opts; return Promise.resolve(); },
+    close() { rec.closed = true; return Promise.resolve(); },
+    readable, writable,
+  };
+  return { rec, api: { requestPort: () => Promise.resolve(port) }, controller: () => controller };
+}
+
+// fakeBluetooth is navigator.bluetooth with one Nordic UART device.
+function fakeBluetooth(dev) {
+  const rec = { filters: null, writes: [], notifying: false, disconnected: false };
+  let listener = null;
+  const tx = {
+    startNotifications() { rec.notifying = true; return Promise.resolve(tx); },
+    addEventListener(t, fn) { if (t === 'characteristicvaluechanged') listener = fn; },
+    removeEventListener() { listener = null; },
+  };
+  const rx = {
+    writeValueWithResponse(v) {
+      const f = Array.from(new Uint8Array(v.buffer || v, v.byteOffset || 0, v.byteLength));
+      rec.writes.push(f);
+      // One notification per reply frame, as SerialBLEInterface does.
+      setTimeout(() => dev.handle(f, (out) => {
+        const b = Uint8Array.from(out);
+        if (listener) listener({ target: { value: new DataView(b.buffer) } });
+      }), 0);
+      return Promise.resolve();
+    },
+  };
+  const uuids = {};
+  const service = { getCharacteristic(u) { uuids[u] = true; return Promise.resolve(u.endsWith('0002-b5a3-f393-e0a9-e50e24dcca9e') ? rx : tx); } };
+  const device = {
+    name: 'MeshCore-Anna',
+    gatt: {
+      connected: false,
+      connect() { this.connected = true; return Promise.resolve({ getPrimaryService(u) { rec.service = u; return Promise.resolve(service); } }); },
+      disconnect() { this.connected = false; rec.disconnected = true; },
+    },
+    addEventListener() {},
+  };
+  return { rec, uuids, api: { requestDevice(o) { rec.filters = o; return Promise.resolve(device); } } };
+}
+
+function load(env) {
+  const ctx = {
+    console, setTimeout, clearTimeout, TextEncoder, TextDecoder, ReadableStream, WritableStream,
+    navigator: env && env.navigator, isSecureContext: env && env.isSecureContext !== undefined ? env.isSecureContext : true,
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const f of (env && env.files) || ['companion-link.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
+  }
+  return ctx;
+}
+const arr = (v) => Array.from(v);
+const verify = (msg, sig) => crypto.verify(null, Buffer.from(msg), crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), KEY.pub]), format: 'der', type: 'spki' }), Buffer.from(sig));
+
+const CHALLENGE = 'MVLOGIN1\n' + KEY.pubHex + '\n' + 'ab'.repeat(16) + '\n1800000120000';
+
+console.log('\n=== #1018 M1b companion transport ===\n');
+
+test('USB framing: encode, and decode split, merged, noisy and oversize input', () => {
+  const C = load().CompanionLink;
+  assert.deepStrictEqual(arr(C.encodeSerialFrame([1, 2, 3])), [0x3c, 3, 0, 1, 2, 3]);
+  const big = new Array(176).fill(9);
+  assert.deepStrictEqual(arr(C.encodeSerialFrame(big)).slice(0, 3), [0x3c, 176, 0]);
+  assert.throws(() => C.encodeSerialFrame([]), /frame/);
+  assert.throws(() => C.encodeSerialFrame(new Array(177).fill(0)), /frame/);
+  const got = [];
+  const d = C.serialDecoder((f) => got.push(arr(f)));
+  const a = fwSerialFrame([5, 1, 2]), b = fwSerialFrame([0]);
+  d.push(Uint8Array.from([0x00, 0x3c, 0x11])); // noise, and a '<' (our own direction) is not a header
+  for (const byte of a) d.push(Uint8Array.from([byte])); // one byte at a time
+  d.push(Uint8Array.from(Buffer.concat([b, b]))); // two frames in one chunk
+  d.push(Uint8Array.from([0x3e, 0, 0])); // a zero-length header is skipped
+  const over = Buffer.concat([Buffer.from([0x3e, 200, 0]), Buffer.alloc(200, 7)]);
+  d.push(Uint8Array.from(Buffer.concat([over, fwSerialFrame([20, 1])]))); // oversize dropped, next one kept
+  assert.deepStrictEqual(got, [[5, 1, 2], [0], [0], [20, 1]]);
+});
+
+test('Web Serial: connect at 115200, SELF_INFO, a signature over the exact bytes, close', async () => {
+  const dev = fakeCompanion();
+  // Every reply arrives in 1- and 2-byte pieces.
+  const s = fakeSerial(dev, (b) => { const out = []; for (let i = 0, n = 1; i < b.length; i += n, n = 3 - n) out.push(b.subarray(i, i + n)); return out; });
+  const ctx = load({ navigator: { serial: s.api } });
+  const C = ctx.CompanionLink;
+  const link = C.serial();
+  assert.strictEqual(link.kind, 'serial');
+  for (const m of ['connect', 'send', 'onFrame', 'close']) assert.strictEqual(typeof link[m], 'function', m);
+  await link.connect();
+  assert.strictEqual(s.rec.opened.baudRate, 115200);
+  const info = await C.selfInfo(link);
+  assert.strictEqual(info.pubkey, KEY.pubHex);
+  assert.strictEqual(info.name, 'Anna T-Echo');
+  // CMD_APP_START: [1, app version, 6 reserved, app name] (MyMesh.cpp:1043-1046).
+  const appStart = s.rec.written[0];
+  assert.deepStrictEqual(appStart.slice(0, 3), [0x3c, appStart.length - 3, 0]);
+  assert.strictEqual(appStart[3], 1);
+  assert.ok(appStart.length - 3 >= 8, 'APP_START needs at least 8 bytes');
+  const sig = await C.sign(link, new TextEncoder().encode(CHALLENGE));
+  assert.strictEqual(sig.length, 64);
+  assert.strictEqual(Buffer.from(dev.signed).toString('utf8'), CHALLENGE, 'the companion signed exactly the challenge');
+  assert.ok(verify(CHALLENGE, sig), 'the signature verifies with the test key');
+  assert.deepStrictEqual(dev.frames.map((f) => f[0]), [1, 33, 34, 35]);
+  await link.close();
+  assert.ok(s.rec.closed && s.rec.cancelled, 'close cancels the reader and closes the port');
+});
+
+test('Web Bluetooth: Nordic UART, one frame per write and notification, same results', async () => {
+  const dev = fakeCompanion({ name: 'Bo 🛰' });
+  const b = fakeBluetooth(dev);
+  const C = load({ navigator: { bluetooth: b.api } }).CompanionLink;
+  const link = C.bluetooth();
+  assert.strictEqual(link.kind, 'bluetooth');
+  await link.connect();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(b.rec.filters)), { filters: [{ services: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e'] }] });
+  assert.ok(b.rec.notifying, 'notifications on the TX characteristic');
+  assert.ok(b.uuids['6e400002-b5a3-f393-e0a9-e50e24dcca9e'] && b.uuids['6e400003-b5a3-f393-e0a9-e50e24dcca9e']);
+  const info = await C.selfInfo(link);
+  assert.strictEqual(info.pubkey, KEY.pubHex);
+  assert.strictEqual(info.name, 'Bo 🛰', 'UTF-8 name');
+  assert.strictEqual(b.rec.writes[0][0], 1, 'no serial header over BLE');
+  const sig = await C.sign(link, new TextEncoder().encode(CHALLENGE));
+  assert.ok(verify(CHALLENGE, sig));
+  assert.throws(() => link.send(new Uint8Array(177)), /frame/);
+  await link.close();
+  assert.ok(b.rec.disconnected);
+});
+
+test('long data goes in SIGN_DATA chunks that fit one frame', async () => {
+  const dev = fakeCompanion({ pushes: false });
+  const s = fakeSerial(dev);
+  const C = load({ navigator: { serial: s.api } }).CompanionLink;
+  const link = C.serial();
+  await link.connect();
+  const data = new Uint8Array(300).map((_, i) => i & 0xff);
+  const sig = await C.sign(link, data);
+  assert.ok(verify(Buffer.from(data), sig));
+  const chunks = dev.frames.filter((f) => f[0] === 34).map((f) => f.length - 1);
+  assert.ok(chunks.length >= 3 && chunks.every((n) => n > 0 && n <= C.SIGN_CHUNK && n + 1 <= C.MAX_FRAME), 'chunks ' + chunks);
+  assert.strictEqual(chunks.reduce((a, n) => a + n, 0), 300);
+  await assert.rejects(C.sign(link, new Uint8Array(0)), /nothing to sign/);
+});
+
+test('a device error, a silent device and an old firmware are reported', async () => {
+  const old = fakeCompanion({ oldFirmware: true });
+  const s = fakeSerial(old);
+  const C = load({ navigator: { serial: s.api } }).CompanionLink;
+  const link = C.serial();
+  await link.connect();
+  const e = await C.sign(link, new Uint8Array([1])).then(() => null, (x) => x);
+  assert.ok(e && e.deviceError === 1, 'ERR_CODE_UNSUPPORTED_CMD surfaces: ' + e);
+  assert.match(C.errorText(e), /firmware/i);
+  old.silent = true;
+  const t = await C.selfInfo(link, { timeoutMs: 30 }).then(() => null, (x) => x);
+  assert.ok(t && t.timeout, 'a silent companion times out');
+  assert.match(C.errorText(t), /did not answer/);
+  // The link still works after a timeout.
+  old.silent = false;
+  const info = await C.selfInfo(link);
+  assert.strictEqual(info.pubkey, KEY.pubHex);
+  // One wait at a time: a second request while one is open is refused.
+  old.silent = true;
+  const first = C.selfInfo(link, { timeoutMs: 40 }).catch(() => {});
+  await assert.rejects(C.selfInfo(link), /busy/);
+  await first;
+});
+
+test('feature detection and the fallback text', () => {
+  const nav = { serial: { requestPort() {} }, bluetooth: { requestDevice() {} } };
+  let C = load({ navigator: nav }).CompanionLink;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(C.support())), { serial: true, bluetooth: true, any: true });
+  C = load({ navigator: nav, isSecureContext: false }).CompanionLink;
+  assert.strictEqual(C.support().any, false, 'needs a secure context');
+  C = load({ navigator: { userAgent: 'Safari' } }).CompanionLink;
+  const s = C.support();
+  assert.ok(!s.serial && !s.bluetooth && !s.any);
+  assert.match(C.UNSUPPORTED_TEXT, /Chrome, Edge or Brave/);
+  assert.match(C.UNSUPPORTED_TEXT, /Safari, Firefox and on iPhone/);
+  C = load({ navigator: { bluetooth: { requestDevice() {} } } }).CompanionLink;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(C.support())), { serial: false, bluetooth: true, any: true });
+  // The error texts: a closed picker is not an error; Brave's switch; a dropped link.
+  assert.strictEqual(C.errorText({ name: 'NotFoundError', message: 'User cancelled the requestDevice() chooser.' }), '');
+  assert.match(C.errorText({ message: 'Web Bluetooth API globally disabled.' }), /brave:\/\/flags/);
+  assert.match(C.errorText({ name: 'NetworkError', message: 'GATT Server is disconnected.' }), /connection/);
+  assert.match(C.errorText({ name: 'NetworkError', message: 'Failed to open serial port.' }), /MeshCore app/);
+});
+
+test('account.js: the signed sign-in status lines and errors', () => {
+  const ctx = load({ files: ['companion-link.js', 'account.js'] });
+  const A = ctx.Account;
+  assert.match(A.statusLine({ status: 'proven' }, true).text, /signed/i);
+  assert.ok(A.statusLine({ status: 'proven' }, true).redeem);
+  assert.doesNotMatch(A.statusLine({ status: 'proven' }, true).text, /observer/);
+  assert.match(A.statusLine({ status: 'proven' }).text, /observer/, 'the code flow is unchanged');
+  assert.match(A.statusLine({ status: 'queued' }, true).text, /Checking/);
+  assert.match(A.signedError({ status: 401 }), /signature/);
+  assert.match(A.signedError({ status: 404 }), /No companion with that key/);
+  assert.match(A.signedError({ status: 429 }), /Too many/);
+  assert.strictEqual(A.signedError({ name: 'NotFoundError' }), '');
+  assert.match(A.signedError({ timeout: true }), /did not answer/);
+});
+
+test('index.html loads companion-link.js before account.js, with the cache buster', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+  const a = html.indexOf('src="companion-link.js?v=__BUST__"'), b = html.indexOf('src="account.js?v=__BUST__"');
+  assert.ok(a > 0 && b > a, 'companion-link.js at ' + a + ', account.js at ' + b);
+});
+
+(async () => {
+  for (const [name, fn] of queue) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
