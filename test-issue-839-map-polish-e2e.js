@@ -56,6 +56,7 @@ const TILES = {
   providers: {
     osm: { enabled: true }, esri: { enabled: true },
     dataforsyningen: { enabled: true, token: TOKEN },
+    datafordeler: { enabled: true, apiKey: TOKEN }, // #1065 M6: Skærmkort
   },
 };
 const INVERT = 'invert(1) hue-rotate(180deg) brightness(0.9) contrast(1.05)';
@@ -129,7 +130,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await route.fulfill({ status: 200, contentType: 'image/png', body: WMS_512 });
         return;
       }
-      if (url.indexOf('https://api.dataforsyningen.dk/') === 0) {
+      if (/^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//.test(url)) {
         await route.fulfill({ status: 200, contentType: 'image/png', body: WMS_512 });
         return;
       }

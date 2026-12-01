@@ -86,7 +86,7 @@ const MASTS_BLOCK = {
   sourceUrl: 'https://mastedatabasen.dk/', cellExtent: [219, 3017, 462, 3209],
   hintDistanceM: 500, hintStrongM: 100,
 };
-const PROVIDERS = { dataforsyningen: { enabled: true, token: 'test-token' }, esri: { enabled: true }, opentopomap: { enabled: true } };
+const PROVIDERS = { dataforsyningen: { enabled: true, token: 'test-token' }, datafordeler: { enabled: true, apiKey: 'test-key' }, esri: { enabled: true }, opentopomap: { enabled: true } };
 
 const JELLING = { lat: 55.7565, lon: 9.4195 };
 const BERLIN = { lat: 52.52, lon: 13.4 };
@@ -578,7 +578,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   // ── 12. #859 owner addition: no Danish map hidden in the dark theme ──────
   const DK_DARK = [
-    { id: 'dataforsyningen-skaermkort', name: 'Skærmkort', src: /api\.dataforsyningen\.dk\/topo_skaermkort_DAF\?.*LAYERS=dtk_skaermkort(&|$)/i, inverted: false },
+    { id: 'dataforsyningen-skaermkort', name: 'Skærmkort', src: /wms\.datafordeler\.dk\/Dkskaermkort\/topo_skaermkort\/1\.0\.0\/wms\?apikey=test-key&.*layers=dtk_skaermkort(&|$)/i, inverted: false },
     { id: 'dataforsyningen-skaermkort-daempet', name: 'Skærmkort dæmpet', src: /LAYERS=dtk_skaermkort_daempet/i, inverted: false },
     { id: 'dataforsyningen-natur-friluft', name: 'Natur- og Friluftskort', src: /natur_friluftskort\?.*LAYERS=Natur_Friluft_basis/i, inverted: false },
     { id: 'dataforsyningen-skaermkort-graa-dark', name: 'Skærmkort grå', src: /LAYERS=dtk_skaermkort_graa/i, inverted: true },

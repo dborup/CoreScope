@@ -37,7 +37,8 @@ function test(name, fn) {
 
 const DF = { enabled: true, token: 'x-873' };
 const CFG = { tiles: { providers: { osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true } } } };
-const CFG_DF = { tiles: { providers: { osm: { enabled: true }, esri: { enabled: true }, dataforsyningen: DF } } };
+const CFG_DF = { tiles: { providers: { osm: { enabled: true }, esri: { enabled: true }, dataforsyningen: DF,
+  datafordeler: { enabled: true, apiKey: 'x-873' } } } }; // #1065 M6: Skærmkort's own key
 const ORTHO = { enabled: true, url: '/api/map/dhm', ortho: { url: '/api/map/dhm/ortho/{z}/{x}/{y}', minZoom: 10, maxZoom: 19, bounds: [[54, 8], [58, 15.5]], attribution: 'SDFI' } };
 
 function open(o) {
@@ -298,7 +299,7 @@ test('W1 an unknown id warns once, naming it', () => {
 test('W2 a gated id (provider off) warns once, saying why', () => {
   const m = open({ hash: '#/map?base=dataforsyningen-skaermkort' });
   assert.strictEqual(m.ctx.warnings.length, 1);
-  assert.ok(/dataforsyningen-skaermkort/.test(m.ctx.warnings[0]) && /dataforsyningen\.enabled/.test(m.ctx.warnings[0]), m.ctx.warnings[0]);
+  assert.ok(/dataforsyningen-skaermkort/.test(m.ctx.warnings[0]) && /datafordeler\.enabled/.test(m.ctx.warnings[0]), m.ctx.warnings[0]);
 });
 test('W3 a wrong-theme id warns once and shows its counterpart', () => {
   const m = open({ hash: '#/map?base=osm-standard', theme: 'dark' });

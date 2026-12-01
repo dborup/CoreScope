@@ -435,11 +435,15 @@ func (c *Config) extractTypedMapBlocks() {
 // load, on a config of a few kilobytes.
 //
 // The Datafordeleren API key (map.datafordeler.apiKey, #1065) is server-only
-// too and is dropped the same way.
+// too and is dropped the same way. The Skærmkort base maps (#1065 M6) take
+// a browser key of their own, map.tiles.providers.datafordeler.apiKey, from
+// a separate IT-system on the same Datafordeleren account, so the likeliest
+// leak is the server key pasted there; with it dropped the gate is off and
+// the browser hides Skærmkort.
 func (c *Config) dropDHMTokenFromTiles() {
 	for _, s := range []struct{ key, value, hint string }{
 		{"map.dhm.token", c.DHM.Token, "so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token"},
-		{"map.datafordeler.apiKey", c.DHM.DatafordelerAPIKey, "so a base map needs a key of its own"},
+		{"map.datafordeler.apiKey", c.DHM.DatafordelerAPIKey, "so the Skærmkort base maps need a key of their own in map.tiles.providers.datafordeler.apiKey, from a separate IT-system"},
 	} {
 		secret := strings.TrimSpace(s.value)
 		if secret == "" {

@@ -49,7 +49,7 @@ func TestDataforsyningenStylesMatchServerGate741(t *testing.T) {
 			gate = &gatedTileProviders[i]
 		}
 	}
-	if gate == nil || !gate.needsToken {
+	if gate == nil || gate.tokenKey != "token" {
 		t.Fatalf("no token-gated dataforsyningen provider on the server: %+v", gatedTileProviders)
 	}
 	for _, id := range ids {

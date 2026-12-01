@@ -24,7 +24,8 @@ const siteZoom = 14
 // skaermkortSkip is why Skærmkort is not probed: #741 builds its request
 // in the browser only, and the smoke check sends no hand-written URL.
 const skaermkortSkip = "no Go request builder: the Skærmkort WMS URL is built in the browser " +
-	"(public/map-tile-providers.js, #741), with map.tiles.providers.dataforsyningen.token; " +
+	"(public/map-tile-providers.js, #741; on Datafordeleren since #1065 M6), with the browser key " +
+	"map.tiles.providers.datafordeler.apiKey; " +
 	"probe it here once a Go builder exists"
 
 // naturSkip is why Natur- og Friluftskort is not probed, for the same

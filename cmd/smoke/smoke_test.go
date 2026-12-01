@@ -614,7 +614,8 @@ func TestSkaermkortIsSkippedWithoutABuilder(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	if l := resultLine(t, out, "skaermkort-wms"); !strings.HasPrefix(l, "SKIP") || !strings.Contains(l, "#741") ||
-		!strings.Contains(l, "built in the browser") || strings.Contains(l, "not merged") {
+		!strings.Contains(l, "built in the browser") || strings.Contains(l, "not merged") ||
+		!strings.Contains(l, "map.tiles.providers.datafordeler.apiKey") || strings.Contains(l, "dataforsyningen.token") {
 		t.Fatalf("%q", l)
 	}
 	for _, s := range f.requests() {

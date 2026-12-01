@@ -9,9 +9,10 @@
  * (cmd/server, #805) is keyed on the provider and needs nothing new.
  *
  * Contract under test:
- *   G   The gate: the style exists exactly when the Skærmkort styles do,
- *       map.tiles.providers.dataforsyningen.enabled === true and a
- *       non-blank string token. Off by default and for every near miss.
+ *   G   The gate: map.tiles.providers.dataforsyningen.enabled === true and
+ *       a non-blank string token. Off by default and for every near miss.
+ *       #1065 M6: the Skærmkort styles moved to Datafordeleren with a key
+ *       of their own, so this gate no longer offers them.
  *   S   The style: light only (no dark entry, no invert filter), one layer,
  *       Natur_Friluft_basis, and never Vejdirektoratet (its terms are
  *       unread) or the name layers.
@@ -21,8 +22,8 @@
  *       layer, from the layer control and from getTileSpec().
  *   K   No extra tile churn: nothing beyond the Skærmkort options reaches
  *       Leaflet, so keepBuffer and the update* settings stay Leaflet's.
- *   T   The token: the Skærmkort token, read from the same key, and no
- *       other key; rotating it moves both.
+ *   T   The token: map.tiles.providers.dataforsyningen.token and no other
+ *       key; never the Datafordeleren Skærmkort key (#1065 M6).
  *   C   The credit: "Indeholder data fra Klimadatastyrelsen, Natur- og
  *       Friluftskort, CC BY 4.0" with the dataset and licence links, built
  *       by the shared walker; the Skærmkort credit is unchanged.
@@ -62,9 +63,12 @@ const TOKEN = 'e2e-741-dummy-token';
 const ID = 'dataforsyningen-natur-friluft';
 const SK = 'dataforsyningen-skaermkort';
 const SERVICE = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
-const SK_SERVICE = 'https://api.dataforsyningen.dk/topo_skaermkort_DAF';
+const SK_SERVICE = 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/wms';
+const SK_KEY = 'e2e-1065-dummy-client-key';
 const LAYER = 'Natur_Friluft_basis';
-const ON = (extra) => ({ tiles: Object.assign({ providers: { dataforsyningen: { enabled: true, token: TOKEN } } }, extra || {}) });
+// #1065 M6: Skærmkort is on too (its own provider), for the comparisons.
+const ON = (extra) => ({ tiles: Object.assign({ providers: { dataforsyningen: { enabled: true, token: TOKEN },
+  datafordeler: { enabled: true, apiKey: SK_KEY } } }, extra || {}) });
 const BOUNDS = [[53.015, 2.47842], [58.6403, 17.5578]];
 const CREDIT = 'Indeholder data fra Klimadatastyrelsen, Natur- og Friluftskort, CC BY 4.0';
 const DATASET_URL = 'https://dataforsyningen.dk/data/2683';
@@ -74,7 +78,7 @@ const SK_CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmk
 const registry = (mapCfg) => makeSandbox({ mapCfg }).window.MC_TILE_PROVIDERS;
 
 // ── G: the gate ───────────────────────────────────────────────────────────
-console.log('\n── #741 M2 G: the Skærmkort gate, unchanged ──');
+console.log('\n── #741 M2 G: the Dataforsyningen gate ──');
 
 test('G off by default: no config, no style', () => {
   for (const cfg of [undefined, { tiles: {} }, { tiles: { providers: {} } }]) {
@@ -87,8 +91,8 @@ test('G enabled with a token offers it', () => {
   assert.ok(reg[ID], 'not offered: ' + Object.keys(reg).join(','));
 });
 
-/* The same gate, not a copy of it: across every config shape the M1b suite
- * pins, Natur is offered exactly when Skærmkort is. */
+/* Across every config shape the M1b suite pins, Natur is offered exactly
+ * when the block is on; since #1065 M6 that block never offers Skærmkort. */
 const SHAPES = {
   'on': { enabled: true, token: TOKEN },
   'enabled false': { enabled: false, token: TOKEN },
@@ -107,9 +111,9 @@ const SHAPES = {
   'an array': [TOKEN],
 };
 for (const name of Object.keys(SHAPES)) {
-  test('G ' + name + ': offered exactly when Skærmkort is', () => {
+  test('G ' + name + ': offered exactly when the block is on, and never Skærmkort', () => {
     const reg = registry({ tiles: { providers: { dataforsyningen: SHAPES[name] } } });
-    assert.strictEqual(ID in reg, SK in reg, 'Natur ' + (ID in reg) + ', Skærmkort ' + (SK in reg));
+    assert.ok(!(SK in reg), 'Skærmkort is not behind this gate (#1065)');
     assert.strictEqual(ID in reg, name === 'on');
   });
 }
@@ -240,18 +244,20 @@ test('K the descriptor is a copy: changing a spec never changes the registry', (
 });
 
 // ── T: one token ──────────────────────────────────────────────────────────
-console.log('\n── #741 M2 T: the Skærmkort token, and no other ──');
+console.log('\n── #741 M2 T: the Dataforsyningen token, and no other ──');
 
 const tokenOf = (url) => new URL(url).searchParams.getAll('token');
 
-test('T the Natur URL carries the Skærmkort token, URL-encoded, exactly once', () => {
+test('T the Natur URL carries the token, URL-encoded, exactly once, and never the Skærmkort key', () => {
   const raw = ' a b&c=d/é?token=x ';
-  const ctx = makeSandbox({ mapCfg: { tiles: { providers: { dataforsyningen: { enabled: true, token: raw } } } } });
+  const ctx = makeSandbox({ mapCfg: { tiles: { providers: { dataforsyningen: { enabled: true, token: raw },
+    datafordeler: { enabled: true, apiKey: SK_KEY } } } } });
   const { ctl } = buildControl(ctx, true);
   const url = ctl.base[ID]._url;
   assert.strictEqual(url, SERVICE + '?token=' + encodeURIComponent(raw.trim()));
   assert.deepStrictEqual(tokenOf(url), [raw.trim()]);
-  assert.deepStrictEqual(tokenOf(url), tokenOf(ctl.base[SK]._url), 'the same token as Skærmkort');
+  assert.deepStrictEqual(tokenOf(ctl.base[SK]._url), [], 'Skærmkort gets no Dataforsyningen token (#1065)');
+  assert.ok(url.indexOf(SK_KEY) < 0, 'Natur gets no Datafordeleren key');
   assert.strictEqual(url.split('?').length, 2, 'one query string');
 });
 
@@ -264,14 +270,14 @@ test('T no other config key is read for it', () => {
   assert.deepStrictEqual(tokenOf(ctl.base[ID]._url), [TOKEN]);
 });
 
-test('T a rotated token moves both maps, re-read on every call', () => {
+test('T a rotated token moves Natur only, re-read on every call', () => {
   const ctx = makeSandbox({ mapCfg: ON({ lightDefault: ID }) });
   ctx.window.MC_MAP_CFG = ON({ lightDefault: ID });
   ctx.window.MC_MAP_CFG.tiles.providers.dataforsyningen.token = 'rotated';
   ctx.window.MC_initTileRegistry(true);
   assert.strictEqual(ctx.window.MC_getTileSpec('light').wms.url, SERVICE + '?token=rotated');
   const { ctl } = buildControl(ctx, true);
-  assert.strictEqual(ctl.base[SK]._url, SK_SERVICE + '?token=rotated');
+  assert.strictEqual(ctl.base[SK]._url, SK_SERVICE + '?apikey=' + SK_KEY);
 });
 
 test('T the token is not a Leaflet option (it would become a second WMS parameter)', () => {
@@ -425,7 +431,7 @@ test('P the pick survives a theme switch, a rebuild and SPA navigation', () => {
   assert.strictEqual(lastCtl(again).base[ID]._url, SERVICE + '?token=' + TOKEN);
 });
 
-test('P switching between Skærmkort and Natur swaps the layer, not the token', () => {
+test('P switching between Skærmkort and Natur swaps the layer', () => {
   const ctx = makeSandbox({ mapCfg: ON() });
   const { map } = buildControl(ctx, true);
   pick(map, SK);

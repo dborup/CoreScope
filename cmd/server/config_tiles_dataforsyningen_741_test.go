@@ -8,10 +8,12 @@ import (
 	"testing"
 )
 
-// Issue #741 M1b: the Dataforsyningen Skærmkort styles are opt-in, gated in
-// the browser by map.tiles.providers.dataforsyningen.enabled === true and a
+// Issue #741 M1b: the Dataforsyningen styles are opt-in, gated in the
+// browser by map.tiles.providers.dataforsyningen.enabled === true and a
 // non-blank token. A default naming one while it is off is skipped by the
 // browser; the server says so at startup, as it does for Esri (#728).
+// Since #1065 M6 that is Natur- og Friluftskort only: Skærmkort moved to
+// Datafordeleren (config_tiles_datafordeler_1065_test.go).
 
 // The gated-default warning (#728) covers the Dataforsyningen styles too:
 // they need enabled === true and a non-empty token, as the browser does.
@@ -23,31 +25,31 @@ func TestWarnGatedTileDefaults741(t *testing.T) {
 		keys []string // the defaults expected to be reported, in order
 	}{
 		{"no dataforsyningen block",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort"}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft"}}}`, []string{"lightDefault"}},
 		{"enabled without a token",
-			`{"map":{"tiles":{"darkDefault":"dataforsyningen-skaermkort-graa-dark","providers":{"dataforsyningen":{"enabled":true}}}}}`, []string{"darkDefault"}},
+			`{"map":{"tiles":{"darkDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":true}}}}}`, []string{"darkDefault"}},
 		{"enabled with a blank token",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort-graa","providers":{"dataforsyningen":{"enabled":true,"token":"   "}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":true,"token":"   "}}}}}`, []string{"lightDefault"}},
 		{"enabled with a non-string token",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":{"enabled":true,"token":42}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":true,"token":42}}}}}`, []string{"lightDefault"}},
 		{"a token but not enabled",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":{"token":"t"}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"token":"t"}}}}}`, []string{"lightDefault"}},
 		{"string \"true\" is not the boolean the browser needs",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":{"enabled":"true","token":"t"}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":"true","token":"t"}}}}}`, []string{"lightDefault"}},
 		{"both defaults",
-			`{"map":{"tiles":{"darkDefault":"dataforsyningen-skaermkort-graa-dark","lightDefault":"dataforsyningen-skaermkort-daempet"}}}`, []string{"darkDefault", "lightDefault"}},
+			`{"map":{"tiles":{"darkDefault":"dataforsyningen-natur-friluft","lightDefault":"dataforsyningen-natur-friluft"}}}`, []string{"darkDefault", "lightDefault"}},
 		{"providers.Dataforsyningen (wrong case) does not enable it",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"Dataforsyningen":{"enabled":true,"token":"t"}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"Dataforsyningen":{"enabled":true,"token":"t"}}}}}`, []string{"lightDefault"}},
 		{"dataforsyningen.Token (wrong case) is no token",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":{"enabled":true,"Token":"t"}}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":true,"Token":"t"}}}}}`, []string{"lightDefault"}},
 		{"providers is not an object",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":"x"}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":"x"}}}`, []string{"lightDefault"}},
 		{"providers.dataforsyningen is not an object",
-			`{"map":{"tiles":{"lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":true}}}}`, []string{"lightDefault"}},
+			`{"map":{"tiles":{"lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":true}}}}`, []string{"lightDefault"}},
 		{"legacy top-level mapDarkTileProvider is migrated, then checked",
-			`{"mapDarkTileProvider":"dataforsyningen-skaermkort-graa-dark"}`, []string{"darkDefault"}},
+			`{"mapDarkTileProvider":"dataforsyningen-natur-friluft"}`, []string{"darkDefault"}},
 		{"enabled with a token",
-			`{"map":{"tiles":{"darkDefault":"dataforsyningen-skaermkort-graa-dark","lightDefault":"dataforsyningen-skaermkort","providers":{"dataforsyningen":{"enabled":true,"token":"t"}}}}}`, nil},
+			`{"map":{"tiles":{"darkDefault":"dataforsyningen-natur-friluft","lightDefault":"dataforsyningen-natur-friluft","providers":{"dataforsyningen":{"enabled":true,"token":"t"}}}}}`, nil},
 		{"enabled, no dataforsyningen default",
 			`{"map":{"tiles":{"darkDefault":"osm-dark","providers":{"dataforsyningen":{"enabled":true}}}}}`, nil},
 	}
@@ -76,12 +78,12 @@ func TestWarnGatedTileDefaults741(t *testing.T) {
 
 // One provider's switch never silences or adds the other's warning.
 func TestWarnGatedTileDefaultsEsriAndDataforsyningen741(t *testing.T) {
-	got := esriTileWarnings(t, `{"map":{"tiles":{"darkDefault":"esri-darkgray-labels","lightDefault":"dataforsyningen-skaermkort",
+	got := esriTileWarnings(t, `{"map":{"tiles":{"darkDefault":"esri-darkgray-labels","lightDefault":"dataforsyningen-natur-friluft",
 		"providers":{"esri":{"enabled":true}}}}}`)
 	if len(got) != 1 || !strings.Contains(got[0], "lightDefault") || !strings.Contains(got[0], "dataforsyningen") {
 		t.Fatalf("want only the Dataforsyningen warning, got %q", got)
 	}
-	got = esriTileWarnings(t, `{"map":{"tiles":{"darkDefault":"esri-darkgray-labels","lightDefault":"dataforsyningen-skaermkort",
+	got = esriTileWarnings(t, `{"map":{"tiles":{"darkDefault":"esri-darkgray-labels","lightDefault":"dataforsyningen-natur-friluft",
 		"providers":{"dataforsyningen":{"enabled":true,"token":"t"}}}}}`)
 	if len(got) != 1 || !strings.Contains(got[0], "darkDefault") || !strings.Contains(got[0], "providers.esri.enabled") {
 		t.Fatalf("want only the Esri warning, got %q", got)
