@@ -292,8 +292,19 @@ regioner).
   then restart. With either off, `/p?kommune=` serves the site's own
   preview with 200, and existing links keep opening the map with the area.
 - **Viewer.** The customizer's **Copy link shares a preview** hint names
-  area links when the server previews them. There is no area-only switch,
-  and nothing on the site copies an area link yet.
+  area links when the server previews them. There is no area-only switch.
+
+### The Share button
+
+While an area is selected, the Danish area control on Map, Nodes, Packets
+and Analytics has a **Share** button between the area and its clear (×)
+button (#1030 M3). It hands out `/p?kommune=`, `/p?landsdel=` or
+`/p?dkregion=` when the server previews area links and the viewer's
+switch is on, and otherwise the plain `#/map?<key>=<code>` link. A
+postnummer always gets the plain link (no preview until #1030 M4), and
+its tooltip says so. On a touch device that offers the share sheet
+(`navigator.share`) the button opens it; everywhere else it copies the
+link and shows a check for 1.5 s. It makes no request until it is pressed.
 
 ## Privacy: what the image URL carries
 
