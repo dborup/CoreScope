@@ -138,7 +138,7 @@ func TestTerrainBuildings_RetryAsksOnlyTheFailedSegment(t *testing.T) {
 	}
 	var lines []string
 	for _, r := range ogc.requests()[2:] {
-		lines = append(lines, r.URL.Query().Get("filter"))
+		lines = append(lines, r.URL.Query().Get("cql_filter"))
 	}
 	if m := stubLineRe.FindStringSubmatch(lines[0]); m == nil || !firstSegment(lineOf(m)) {
 		t.Fatalf("the retry asked %v, want the first segment only", lines)
