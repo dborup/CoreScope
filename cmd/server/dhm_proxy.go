@@ -95,6 +95,15 @@ const (
 // DHMConfig is config.json `map.dhm` (Config.DHM).
 type DHMConfig = dhm.Config
 
+// DatafordelerConfig is config.json `map.datafordeler` (#1065 M2): the
+// key of an IT-system on Datafordeleren, which the DHM elevation WCS needs
+// since its move from Dataforsyningen on 2026-11-30. Server-only: the
+// block is lifted out of the client-visible map, and a client-visible
+// string that holds the key is dropped (dropServerSecretsFromTiles).
+type DatafordelerConfig struct {
+	APIKey string `json:"apiKey"`
+}
+
 // DHMClientConfig is the `dhm` block of /api/config/client. Present only
 // while the proxy is active; it carries what the overlay needs and nothing
 // secret.
@@ -333,6 +342,19 @@ func dhmClientConfig() *DHMClientConfig {
 	}
 }
 
+// servedOverlays are the overlays of all whose service client serves: the
+// elevation overlay needs Datafordeleren's key, the others the
+// Dataforsyningen token (#1065 M2).
+func servedOverlays(all []DHMOverlayClientConfig, client *dhm.Client) []DHMOverlayClientConfig {
+	out := make([]DHMOverlayClientConfig, 0, len(all))
+	for _, e := range all {
+		if o, ok := dhm.LookupOverlay(e.ID); ok && client.Serves(o.Service) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // dhmTileQueryParams documents the exact tile request shape for OpenAPI:
 // every fixed key with its only accepted value, layers as the enum of
 // overlay ids (#734), plus bbox, all required.
@@ -388,12 +410,23 @@ func (c *Config) extractDHMConfig() {
 	p.Buildings.Enabled = c.keys.On("map", "dhm", "profile", "buildings", "enabled")
 }
 
+// extractDatafordelerConfig moves map.datafordeler into the typed field
+// and hands its key to the DHM client (#1065 M2). It runs after
+// extractDHMConfig, which resets c.DHM. A malformed block is deleted, so
+// it never reaches clients, and leaves no key.
+func (c *Config) extractDatafordelerConfig() {
+	liftMapBlock(c, "datafordeler", "Datafordeleren key", &c.Datafordeler, nil)
+	c.DHM.APIKey = strings.TrimSpace(c.Datafordeler.APIKey)
+}
+
 // extractTypedMapBlocks lifts every typed block out of the client-visible
-// Map: map.dhm (#680), map.heritage (#723), map.masts (#724),
-// map.skraafoto (#737) and map.coverage (#941), and drops the tokens the client must not get (#741).
+// Map: map.dhm (#680), map.datafordeler (#1065), map.heritage (#723),
+// map.masts (#724), map.skraafoto (#737) and map.coverage (#941), and
+// drops the tokens the client must not get (#741).
 func (c *Config) extractTypedMapBlocks() {
 	c.extractDHMConfig()
-	c.dropDHMTokenFromTiles()
+	c.extractDatafordelerConfig()
+	c.dropServerSecretsFromTiles()
 	c.dropUngatedTileTokens()
 	c.extractHeritageConfig()
 	c.extractMastsConfig()
@@ -403,31 +436,39 @@ func (c *Config) extractTypedMapBlocks() {
 	c.keys = nil
 }
 
-// dropDHMTokenFromTiles keeps the DHM token out of the tile config, which
-// /api/config/client ships verbatim (map.tiles, and the legacy top-level
-// tiles and mapDarkTileProvider). The Dataforsyningen base maps (#741)
-// take a token of their own, map.tiles.providers.dataforsyningen.token,
-// client-visible while that provider is on (dropUngatedTileTokens);
-// it comes from the same Dataforsyningen account as map.dhm.token, so the
-// likeliest leak is the DHM token pasted there as well. Every string value
-// in those blocks that contains the DHM token is deleted (an array element
-// is blanked), wherever and however its key is spelled, and the key is
-// logged, never the value. The DHM proxy keeps its token. Runs once, at
-// load, on a config of a few kilobytes.
-func (c *Config) dropDHMTokenFromTiles() {
-	token := strings.TrimSpace(c.DHM.Token)
-	if token == "" {
-		return
-	}
-	var dropped []string
-	dropString(c.Map["tiles"], token, "map.tiles", &dropped)
-	dropString(c.Tiles, token, "tiles", &dropped)
-	if strings.Contains(c.MapDarkTileProvider, token) {
-		c.MapDarkTileProvider = ""
-		dropped = append(dropped, "mapDarkTileProvider")
-	}
-	for _, p := range dropped {
-		log.Printf("[dhm] config %s holds the map.dhm.token value and was removed from the client config: map.dhm.token is server-only, so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token", p)
+// dropServerSecretsFromTiles keeps the server's DHM secrets out of the
+// tile config, which /api/config/client ships verbatim (map.tiles, and the
+// legacy top-level tiles and mapDarkTileProvider). The Dataforsyningen
+// base maps (#741) take a token of their own,
+// map.tiles.providers.dataforsyningen.token, client-visible while that
+// provider is on (dropUngatedTileTokens); it comes from the same
+// Dataforsyningen account as map.dhm.token, so the likeliest leak is the
+// DHM token pasted there as well. Datafordeleren's server key
+// (map.datafordeler.apiKey, #1065 M2) opens every unprotected dataset of
+// its IT-system, so a client-visible key must never equal it either. Every
+// string value in those blocks that contains either secret is deleted (an
+// array element is blanked), wherever and however its key is spelled, and
+// the key is logged, never the value. The DHM client keeps both. Runs
+// once, at load, on a config of a few kilobytes.
+func (c *Config) dropServerSecretsFromTiles() {
+	for _, s := range []struct{ value, msg string }{
+		{c.DHM.Token, "[dhm] config %s holds the map.dhm.token value and was removed from the client config: map.dhm.token is server-only, so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token"},
+		{c.DHM.APIKey, "[dhm] config %s holds the map.datafordeler.apiKey value and was removed from the client config: map.datafordeler.apiKey is server-only, so a browser base map needs a key of its own, from another IT-system"},
+	} {
+		secret := strings.TrimSpace(s.value)
+		if secret == "" {
+			continue
+		}
+		var dropped []string
+		dropString(c.Map["tiles"], secret, "map.tiles", &dropped)
+		dropString(c.Tiles, secret, "tiles", &dropped)
+		if strings.Contains(c.MapDarkTileProvider, secret) {
+			c.MapDarkTileProvider = ""
+			dropped = append(dropped, "mapDarkTileProvider")
+		}
+		for _, p := range dropped {
+			log.Printf(s.msg, p)
+		}
 	}
 }
 
@@ -650,9 +691,22 @@ type dhmCacheKey struct {
 	Tile    dhm.TileKey
 }
 
-// newDHMProxy returns nil unless map.dhm is enabled with a token: an
-// inactive proxy is not offered to clients and its endpoint returns 404.
+// dhmNoAPIKeyLine is the one startup line of an enabled map.dhm without
+// Datafordeleren's key (#1065 M2): the elevation features are off, not a
+// silent 502 per request.
+const dhmNoAPIKeyLine = "[dhm] map.datafordeler.apiKey is not set: the DHM elevation service (WCS) moved from " +
+	"Dataforsyningen to Datafordeleren on 2026-11-30 and map.dhm.token (a Dataforsyningen token) no longer " +
+	"reaches it, so the terrain profile, the predicted reach from DHM and colour by elevation are off"
+
+// newDHMProxy returns nil unless map.dhm is enabled with a token or a key:
+// an inactive proxy is not offered to clients and its endpoint returns
+// 404. Each feature is on only while the client serves its service: the
+// WMS overlays and the orthophoto need the token, the elevation features
+// the key (#1065 M2).
 func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
+	if cfg.Enabled && !cfg.ElevationActive() {
+		opts.client.Logf(dhmNoAPIKeyLine)
+	}
 	client := dhm.NewClient(cfg, opts.client)
 	if client == nil {
 		return nil
@@ -671,7 +725,7 @@ func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 		admit: dhm.NewAdmission(opts.tileMaxInFlight),
 		now:   opts.client.Now,
 	}
-	if cfg.Ortho.Enabled {
+	if cfg.Ortho.Enabled && client.Serves(dhm.OrthoWMTSService) {
 		p.orthoCache = dhm.NewCache[dhmCacheKey](opts.orthoCacheMaxEntries, opts.orthoCacheMaxBytes, opts.orthoCacheTTL)
 		mask := dhm.OrthoForeignMask()
 		p.orthoMask = &mask
@@ -718,6 +772,11 @@ func (p *dhmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	overlay, key, err := dhm.ParseTileRequest(r.URL.Query())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, dhm.ErrBadRequest.Error())
+		return
+	}
+	if !p.client.Serves(overlay.Service) {
+		// Not offered without its platform's credential (#1065 M2).
+		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if !overlay.Covers(key) {
@@ -877,6 +936,7 @@ func (s *Server) dhmClientConfig() *DHMClientConfig {
 		return nil
 	}
 	c := dhmClientConfig()
+	c.Overlays = servedOverlays(c.Overlays, s.dhm.client)
 	c.Profile = s.terrain != nil
 	c.Share = s.terrain != nil && s.terrain.set.share.enabled
 	if c.Share {

@@ -41,7 +41,7 @@ const (
 	// The dataset pages the overlays' credits link (#733, #734 Q5): the
 	// overlays are the agency's own rendering of DHM/Overflade and
 	// DHM/Højdekurver, the same owner, dataset family and licence as the
-	// terrain hillshade's DHM/Terræn (DatasetURL).
+	// terrain hillshade's DHM/Terræn (HillshadeDatasetURL).
 	SurfaceDatasetURL = "https://dataforsyningen.dk/data/928"
 	ContourDatasetURL = "https://dataforsyningen.dk/data/926"
 
@@ -77,11 +77,11 @@ func (o Overlay) Fallback() (Overlay, bool) {
 
 var (
 	overlayTerrain = Overlay{ID: "terrain", Service: WMSService, Layer: HillshadeLayer,
-		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: DatasetURL}
+		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: HillshadeDatasetURL}
 	// overlayExaggerated is how the terrain id is fetched under
 	// map.dhm.layer "exaggerated" (#687): not an id of its own.
 	overlayExaggerated = Overlay{ID: "terrain", Service: ExaggeratedWMSService, Layer: ExaggeratedHillshadeLayer,
-		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: DatasetURL, fallback: &overlayTerrain}
+		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: HillshadeDatasetURL, fallback: &overlayTerrain}
 	overlaySurface = Overlay{ID: "surface", Service: WMSService, Layer: SurfaceLayer,
 		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: SurfaceDatasetURL}
 	overlayContours = Overlay{ID: "contours", Service: WMSService, Layer: ContourLayer, Style: ContourStyle,

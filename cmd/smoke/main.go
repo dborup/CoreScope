@@ -16,10 +16,15 @@
 //
 // The Dataforsyningen token is read from the config's map.dhm.token, as
 // the server reads it, sent only in the token header of the requests that
-// need it, and never printed: every output line is redacted. A probe whose
-// token is missing is SKIP, not FAIL; so is the Skråfoto CDN read with no
-// photo (from the search, or -skraafoto-cdn-path). Any FAIL exits 1; a config that
-// cannot be read exits 2 before any request.
+// need it, and never printed: every output line is redacted. The DHM WCS
+// is on Datafordeleren since 2026-11-30 (#1065 M2): its probes send
+// map.datafordeler.apiKey as the apikey query parameter, which the
+// redactor blanks in every printed URL. A probe whose token or key is
+// missing is SKIP, not FAIL; so is the Skråfoto CDN read with no photo
+// (from the search, or -skraafoto-cdn-path). A 401 or 403 is REFUSED, with
+// a fixed hint on which credential to check or that the service has
+// closed. Any FAIL or REFUSED exits 1; a config that cannot be read exits
+// 2 before any request.
 package main
 
 import (
@@ -45,7 +50,7 @@ func run(args []string, stdout, stderr io.Writer, rt http.RoundTripper) int {
 	s := defaultSettings()
 	fs := flag.NewFlagSet("smoke", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "server config.json to read map.dhm.token from (none: token probes SKIP)")
+	configPath := fs.String("config", "", "server config.json to read map.dhm.token and map.datafordeler.apiKey from (none: token probes SKIP)")
 	timeout := fs.Duration("timeout", 30*time.Second, "per request, including the body")
 	fs.IntVar(&s.year, "skraafoto-year", s.year, "Skråfoto collection year the STAC search asks")
 	fs.StringVar(&s.cdnPath, "skraafoto-cdn-path", s.cdnPath,
@@ -67,7 +72,7 @@ func run(args []string, stdout, stderr io.Writer, rt http.RoundTripper) int {
 	for _, p := range buildProbes(s) {
 		res := execute(context.Background(), hc, p, toks)
 		out.line(res.String())
-		if res.verdict == fail {
+		if res.verdict == fail || res.verdict == refused {
 			fails++
 		}
 	}

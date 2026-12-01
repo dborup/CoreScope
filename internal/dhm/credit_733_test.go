@@ -44,10 +44,11 @@ func TestCreditNamesOwnerDatasetAndLicence(t *testing.T) {
 	if DatasetName != "Danmarks Højdemodel" {
 		t.Errorf("DatasetName = %q", DatasetName)
 	}
-	// DHM/Terræn on Dataforsyningen. The terms accept the dataset page or
-	// the data overview; anywhere else is not a dataset link.
-	if DatasetURL != "https://dataforsyningen.dk/data/930" {
-		t.Errorf("DatasetURL = %q, want the Danmarks Højdemodel dataset page on Dataforsyningen", DatasetURL)
+	// #1065 M2: the DHM WCS product page on Datafordeleren, which serves
+	// DHM/Terræn and DHM/Overflade, the models the profile reads; the
+	// Dataforsyningen dataset pages (/data/930, /data/928) are gone.
+	if DatasetURL != "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/" {
+		t.Errorf("DatasetURL = %q, want the DHM WCS product page on Datafordeleren", DatasetURL)
 	}
 	if LicenseName != "CC BY 4.0" {
 		t.Errorf("LicenseName = %q", LicenseName)

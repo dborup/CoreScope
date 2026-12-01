@@ -114,7 +114,8 @@ want to validate.
    `sqlite3 meshcore.db ".backup /tmp/reach-validation.db"`.
 2. **Use the instance's `config.json`** (or a copy of it) for the terrain
    and the radio defaults:
-   - `map.dhm` with its token, for DHM inside Denmark;
+   - `map.dhm` enabled with `map.datafordeler.apiKey`, for DHM inside
+     Denmark (#1065 M2: the DHM WCS is on Datafordeleren);
    - and/or `map.dhm.profile.foreignFill.enabled`, for Copernicus GLO-30;
    - `radio` (the link budget, `defaultFreqMHz`, `kFactor`,
      `antennaHeightsM`);

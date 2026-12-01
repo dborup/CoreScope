@@ -143,7 +143,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		answer("image/png", tile(nil, "png"))
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
 		answer("image/jpeg", tile(nil, "jpeg"))
-	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.WCSService:
+	case r.Host == "wcs.datafordeler.dk" && r.URL.Path == "/"+dhm.WCSService: // #1065 M2
 		answer("image/tiff", append([]byte("II*\x00"), make([]byte, 64)...))
 	case r.Host == "api.dataforsyningen.dk" && strings.HasPrefix(r.URL.Path, "/ogcapi/"):
 		answer("application/json", []byte(`{"type":"FeatureCollection","features":[{"type":"Feature"}]}`))
@@ -190,9 +190,11 @@ func resultLine(t *testing.T, out, name string) string {
 	return ""
 }
 
+// tokenProbes need map.dhm.token; the WCS probes need the Datafordeleren
+// key instead (keyProbes, #1065 M2).
 var tokenProbes = []string{
 	"dhm-wms-terrain-exaggerated", "dhm-wms-terrain", "dhm-wms-surface", "dhm-wms-contours",
-	"dhm-wcs-dtm", "dhm-wcs-dsm", "dhm-wcs-elevation", "dhm-ortho-wmts", "skraafoto-stac-search",
+	"dhm-ortho-wmts", "skraafoto-stac-search",
 }
 
 var tokenlessProbes = []string{
@@ -219,6 +221,11 @@ func TestNoTokenSkipsTokenProbesAndSendsNothingForThem(t *testing.T) {
 			t.Errorf("%s: %q", n, l)
 		}
 	}
+	for _, n := range keyProbes {
+		if l := resultLine(t, out, n); !strings.HasPrefix(l, "SKIP") || !strings.Contains(l, "map.datafordeler.apiKey") {
+			t.Errorf("%s: %q", n, l)
+		}
+	}
 	for _, n := range tokenlessProbes {
 		if l := resultLine(t, out, n); !strings.HasPrefix(l, "PASS") {
 			t.Errorf("%s: %q", n, l)
@@ -228,7 +235,7 @@ func TestNoTokenSkipsTokenProbesAndSendsNothingForThem(t *testing.T) {
 		if len(s.header.Values(dhm.TokenHeader)) != 0 {
 			t.Errorf("token header sent to %s%s", s.host, s.path)
 		}
-		if s.host == "api.dataforsyningen.dk" && !strings.HasPrefix(s.path, "/ogcapi/") {
+		if s.host == "api.dataforsyningen.dk" && !strings.HasPrefix(s.path, "/ogcapi/") || s.host == "wcs.datafordeler.dk" {
 			t.Errorf("token-only service called without a token: %s", s.path)
 		}
 	}
@@ -260,16 +267,15 @@ func TestEmptyTokenSkips(t *testing.T) {
 	}
 }
 
-// With the token, every probe runs, the token goes in the header only of
-// the requests that need it, and it is never printed.
+// With the token and the key, every probe runs, the token goes in the
+// header only of the requests that need it, and it is never printed.
 func TestTokenIsSentOnlyWhereNeededAndNeverPrinted(t *testing.T) {
 	f := newFake(t)
-	code, out := runSmoke(t, f, "-config", writeConfig(t, `{"map":{"dhm":{"enabled":true,"token":"`+testToken+`"}}}`),
-		"-skraafoto-cdn-path", testCDNPath)
+	code, out := runSmoke(t, f, "-config", bothKeysConfig(t), "-skraafoto-cdn-path", testCDNPath)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	for _, n := range append(append([]string(nil), tokenProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
+	for _, n := range append(append(append([]string(nil), tokenProbes...), keyProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
 		if l := resultLine(t, out, n); !strings.HasPrefix(l, "PASS") {
 			t.Errorf("%s: %q", n, l)
 		}
@@ -324,28 +330,31 @@ func TestCDNReadIsTheFirstSearchCandidate(t *testing.T) {
 	}
 }
 
-// An upstream that echoes the token back (an error page, a redirect
-// target) cannot get it printed either.
+// An upstream that echoes the token or key back (an error page, a
+// redirect target) cannot get it printed either.
 func TestEchoedTokenIsRedacted(t *testing.T) {
 	f := newFake(t)
 	f.override = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/"+dhm.WCSService {
+		if r.URL.Path != "/"+dhm.WCSService && r.URL.Path != "/"+dhm.WMSService {
 			return false
 		}
-		w.Header().Set("Content-Type", "text/plain; token="+r.Header.Get(dhm.TokenHeader))
-		w.WriteHeader(http.StatusForbidden)
-		w.Write([]byte(r.Header.Get(dhm.TokenHeader)))
+		echo := r.Header.Get(dhm.TokenHeader) + r.URL.Query().Get(dhm.APIKeyParam)
+		w.Header().Set("Content-Type", "text/plain; token="+echo)
+		w.WriteHeader(http.StatusBadGateway)
+		w.Write([]byte(echo))
 		return true
 	}
-	code, out := runSmoke(t, f, "-config", writeConfig(t, `{"map":{"dhm":{"token":"`+testToken+`"}}}`))
+	code, out := runSmoke(t, f, "-config", bothKeysConfig(t))
 	if code != 1 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if l := resultLine(t, out, "dhm-wcs-dtm"); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "403") {
-		t.Fatalf("%q", l)
+	for _, n := range []string{"dhm-wcs-dtm", "dhm-wms-surface"} {
+		if l := resultLine(t, out, n); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "502") {
+			t.Fatalf("%q", l)
+		}
 	}
-	if strings.Contains(out, testToken) {
-		t.Fatalf("token printed:\n%s", out)
+	if strings.Contains(out, testToken) || strings.Contains(out, testAPIKey) {
+		t.Fatalf("a secret printed:\n%s", out)
 	}
 }
 
@@ -574,7 +583,7 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 	want := map[string]string{
 		"dhm-wms-terrain-exaggerated": dhm.RequestURL(dhm.DefaultBaseURL, exag.Service, k.OverlayQuery(exag)),
 		"dhm-ortho-wmts":              dhm.RequestURL(dhm.DefaultBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()),
-		"dhm-wcs-elevation":           dhm.RequestURL(dhm.DefaultBaseURL, dhm.WCSService, elev.CoverageQuery()),
+		"dhm-wcs-elevation":           dhm.RequestURL(dhm.DefaultWCSBaseURL, dhm.WCSService, elev.CoverageQuery()),
 		"heritage-wfs":                hcli.CellURL(hc),
 		"mastedb-wfs":                 mastedb.NewClient(mastedb.DefaultClientOptions()).CellURL(mc),
 		"buildings-inspire-ogcapi":    buildings.NewClient(buildings.DefaultClientOptions()).SegmentURL(siteSegment()),
@@ -587,7 +596,7 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 			t.Errorf("%s\n got %s\nwant %s", name, urls[name], w)
 		}
 	}
-	for _, name := range append(append([]string(nil), tokenProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
+	for _, name := range append(append(append([]string(nil), tokenProbes...), keyProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
 		if _, ok := urls[name]; !ok {
 			t.Errorf("no probe %s", name)
 		}

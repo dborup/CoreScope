@@ -1348,23 +1348,32 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
 
 - It sends each client's one allow-listed request once, read-only, using
   the URL that the client's own code builds. It prints one line per
-  upstream: `PASS`, `FAIL` or `SKIP`, the HTTP status, the content type,
+  upstream: `PASS`, `FAIL`, `REFUSED` or `SKIP`, the HTTP status, the content type,
   the body size and a shape check (a tile's image type and size, a TIFF
   magic number, a JSON `features` array, a GML `FeatureCollection`, the
   `Content-Range` of a 206).
-- `-config` names the server's `config.json`. Only `map.dhm.token` is read
-  from it. The token is sent only in the `token` header of the DHM and
-  Skråfoto search requests. It is never printed, and every line is
-  redacted. Without `-config`, or without a token, those probes are
-  `SKIP` and the tokenless ones still run.
+- `-config` names the server's `config.json`. Only `map.dhm.token` and
+  `map.datafordeler.apiKey` are read from it. The token is sent only in
+  the `token` header of the DHM WMS, orthophoto and Skråfoto search
+  requests. The Datafordeleren key is sent only to the DHM WCS
+  (`dhm-wcs-*`, on `wcs.datafordeler.dk` since #1065 M2), as the `apikey`
+  query parameter, the only form Datafordeleren documents. Neither is
+  ever printed: every line is redacted, and printed URLs show
+  `apikey=REDACTED`. Without `-config`, or without the token or the key,
+  the probes that need it are `SKIP` and the others still run.
+- `REFUSED` is a 401 or 403. Its line carries a fixed hint instead of the
+  upstream's text: for Datafordeleren, a missing or invalid key, a key
+  younger than 15 minutes, or the legacy `services.datafordeler.dk` host;
+  for Dataforsyningen, a token without the product or a closed service
+  (the old `*_DAF` services closed on 2026-11-30).
 - The Skråfoto CDN read uses the photo that the search found. Without the
   token, give a photo's CDN path with `-skraafoto-cdn-path
   /skraafoto_server/….tif`. Otherwise that probe is `SKIP`.
 - Skærmkort and Natur- og Friluftskort are always `SKIP`. Their WMS URLs
   are built in the browser (#741), and the check sends no hand-written
   URL. Check those base maps in a browser instead.
-- The exit status is 1 if any upstream fails, 2 if the config cannot be
-  read, and 0 otherwise. `SKIP` does not fail the run.
+- The exit status is 1 if any upstream fails or refuses, 2 if the config
+  cannot be read, and 0 otherwise. `SKIP` does not fail the run.
 - It is never run in CI. Run it by hand, and paste the output into the
   release candidate's notes.
 

@@ -111,7 +111,7 @@ func newLayerProxy(t *testing.T, u *dhmUpstreams, layer string, logs *dhmLogSink
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}

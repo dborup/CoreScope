@@ -30,14 +30,22 @@ const (
 	pass verdict = "PASS"
 	fail verdict = "FAIL"
 	skip verdict = "SKIP"
+	// refused is a 401 or 403 (#1065): the upstream refused the key or
+	// token, or has closed the service. It fails the run like FAIL, with
+	// a fixed hint (refusalHint) in place of anything upstream said.
+	refused verdict = "REFUSED"
 )
 
 // probe is one upstream request shape.
 type probe struct {
 	name string
 	// token is the config key of the token the request needs in the
-	// dhm.TokenHeader header; "" for none.
+	// dhm.TokenHeader header, or with keyInQuery the key it needs as the
+	// dhm.APIKeyParam query parameter; "" for none.
 	token string
+	// keyInQuery sends the token as Datafordeleren's apikey query
+	// parameter (dhm.WithAPIKey) instead of the header (#1065 M2).
+	keyInQuery bool
 	// url builds the request URL with the client's own builder.
 	url func() (string, error)
 	// rng, when set, is sent as the Range header.
@@ -78,7 +86,7 @@ type result struct {
 }
 
 func (r result) String() string {
-	head := fmt.Sprintf("%-4s  %-28s", r.verdict, r.name)
+	head := fmt.Sprintf("%-7s  %-28s", r.verdict, r.name)
 	switch {
 	case r.verdict == skip:
 		return head + "  reason=" + strconv.Quote(r.err)
@@ -86,9 +94,12 @@ func (r result) String() string {
 		return head + "  error=" + strconv.Quote(r.err) + "  url=" + r.url
 	}
 	tail := fmt.Sprintf("  status=%d  type=%q  bytes=%d", r.status, r.contentType, r.size)
-	if r.verdict == pass {
+	switch r.verdict {
+	case pass:
 		tail += "  check=" + strconv.Quote(r.note)
-	} else {
+	case refused:
+		tail += "  hint=" + strconv.Quote(r.err)
+	default:
 		tail += "  error=" + strconv.Quote(r.err)
 	}
 	return head + tail + "  url=" + r.url
@@ -116,13 +127,17 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.err = "building the request: " + err.Error()
 		return res
 	}
+	if p.keyInQuery {
+		target = dhm.WithAPIKey(target, toks[p.token])
+	}
+	// Printed through the redactor, which blanks the apikey value.
 	res.url = target
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		res.err = "building the request: " + err.Error()
 		return res
 	}
-	if p.token != "" {
+	if p.token != "" && !p.keyInQuery {
 		req.Header.Set(dhm.TokenHeader, toks[p.token])
 	}
 	if p.rng != nil {
@@ -142,6 +157,8 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.err = "reading the body: " + err.Error()
 	case len(body) > maxBody:
 		res.err = fmt.Sprintf("body over %d bytes", maxBody)
+	case rep.status == http.StatusUnauthorized || rep.status == http.StatusForbidden:
+		res.verdict, res.err = refused, refusalHint(p, rep.status)
 	case rep.status != p.status:
 		res.err = fmt.Sprintf("status %d, want %d", rep.status, p.status)
 	default:
@@ -155,6 +172,22 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		}
 	}
 	return res
+}
+
+// refusalHint is the fixed explanation of a 401 or 403 from p's upstream
+// (#1065 M0 §5.4): which credential to check, never what upstream said.
+func refusalHint(p probe, status int) string {
+	switch {
+	case p.keyInQuery && status == http.StatusUnauthorized:
+		return "Datafordeleren refused the key: " + tokenDAF + " is missing or invalid, or younger than 15 minutes (a new key takes 15 minutes to become active)"
+	case p.keyInQuery:
+		return "Datafordeleren refused access: the key's IT-system lacks this data, or the URL is on the legacy services.datafordeler.dk host, which takes no API key"
+	case p.token != "" && status == http.StatusUnauthorized:
+		return "Dataforsyningen refused the token: " + p.token + " is missing, invalid or expired"
+	case p.token != "":
+		return "Dataforsyningen refused access: the token (" + p.token + ") lacks the product, or the service is closed or not yet released (the old *_DAF services closed on 2026-11-30 and moved to Datafordeleren)"
+	}
+	return "the upstream refused a request without credentials: the service is closed, moved, or now needs a key"
 }
 
 // mediaType is the media type of a Content-Type, lower case, without

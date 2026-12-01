@@ -47,7 +47,7 @@ func clientDHMRaw(t *testing.T, router *mux.Router) json.RawMessage {
 func TestClientDHMBlockCarriesCreditLinks(t *testing.T) {
 	up := newFakeUpstream(t, nil)
 	srv, router := setupTestServer(t)
-	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}
 	srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 
 	raw := clientDHMRaw(t, router)

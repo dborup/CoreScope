@@ -197,7 +197,7 @@ func TestTerrainProfile_DisabledIs404(t *testing.T) {
 			t.Fatalf("%s: profile offered", name)
 		}
 	}
-	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", Profile: dhm.ProfileConfig{Enabled: true}}}
+	on := &Config{DHM: dhm.Config{Enabled: true, Token: "t", APIKey: "k", Profile: dhm.ProfileConfig{Enabled: true}}}
 	if p := newTerrainProfilerFromConfig(on, nil, nil); p != nil {
 		t.Fatal("profile offered without an active DHM client")
 	}
@@ -654,7 +654,7 @@ func newWCSEnv(t *testing.T, up *fakeUpstream, tweak func(*dhm.ClientOptions)) (
 	if tweak != nil {
 		tweak(&o)
 	}
-	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken}, o)
+	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}, o)
 	env := newTerrainEnv(t, dhm.NewWCSSource(client), dhm.ProfileConfig{}, nil)
 	env.logs = logs
 	env.p.logFailure = client.LogFailure
@@ -1687,7 +1687,8 @@ func TestTerrainProfile_SettingsDefaultsAndClamps(t *testing.T) {
 func TestTerrainProfile_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	dir := t.TempDir()
 	cfgJSON := `{"map":{"dhm":{"enabled":true,"token":"` + dhmTestToken + `","tileRateLimitPerMin":300,
-		"profile":{"enabled":true,"maxPathKm":40,"chunkKm":5,"rateLimitPerMin":4,"maxInFlight":2}}},
+		"profile":{"enabled":true,"maxPathKm":40,"chunkKm":5,"rateLimitPerMin":4,"maxInFlight":2}},
+		"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"}},
 		"radio":{"defaultFreqMHz":868.1,"kFactor":1,"antennaHeightsM":{"repeater":12}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
@@ -1714,7 +1715,7 @@ func TestTerrainProfile_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	srv.RegisterRoutes(router)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	for _, leak := range []string{dhmTestToken, "maxPathKm", "rateLimitPerMin", "antennaHeightsM"} {
+	for _, leak := range []string{dhmTestToken, dhmTestAPIKey, "maxPathKm", "rateLimitPerMin", "antennaHeightsM"} {
 		if strings.Contains(w.Body.String(), leak) {
 			t.Fatalf("%q in /api/config/client", leak)
 		}

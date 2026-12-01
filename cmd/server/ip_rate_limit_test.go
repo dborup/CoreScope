@@ -330,7 +330,7 @@ func TestDHMTile_RateLimitConfig(t *testing.T) {
 // webSocket.trustedProxies, like the /ws limits.
 func TestDHMRateLimits_TrustedProxiesFromConfig(t *testing.T) {
 	cfg := &Config{
-		DHM: dhm.Config{Enabled: true, Token: "t", TileRateLimitPerMin: intp(1),
+		DHM: dhm.Config{Enabled: true, Token: "t", APIKey: "k", TileRateLimitPerMin: intp(1),
 			Profile: dhm.ProfileConfig{Enabled: true, RateLimitPerMin: intp(1)}},
 		WebSocket: &WebSocketConfig{TrustedProxies: []string{"127.0.0.1"}},
 	}

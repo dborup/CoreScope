@@ -469,19 +469,20 @@ func TestTerrainFill_ClientGoneCancelsFill(t *testing.T) {
 	}
 }
 
-// The DHM token never reaches the Copernicus host: the real WCS client
-// with a token, and a fill alongside it.
+// The DHM credentials never reach the Copernicus host: the real WCS
+// client with its key (#1065 M2: apikey, on Datafordeleren), and a fill
+// alongside it.
 func TestTerrainFill_TokenNeverReachesCopernicus(t *testing.T) {
 	var sawToken sync.Once
 	gotToken := false
 	up := wcsUpstream(t, func(w http.ResponseWriter, r *http.Request, width, height int) {
-		if r.Header.Get("token") == dhmTestToken {
+		if r.URL.Query().Get("apikey") == dhmTestAPIKey {
 			sawToken.Do(func() { gotToken = true })
 		}
 		tiffAnswer(w, r, width, height)
 	})
 	logs := &dhmLogSink{}
-	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken}, testDHMOptions(up.srv.URL+"/", logs).client)
+	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}, testDHMOptions(up.srv.URL+"/", logs).client)
 	b := newFillBucket(t, fillTenth)
 	pc := dhm.ProfileConfig{ForeignFill: dhm.ForeignFillConfig{Enabled: true}}
 	env := newTerrainEnvWith(t, dhm.NewWCSSource(client), pc, nil, func(d *terrainProfilerDeps) { d.fill = fillClient(b) })
@@ -498,13 +499,13 @@ func TestTerrainFill_TokenNeverReachesCopernicus(t *testing.T) {
 				t.Fatalf("header %s sent to Copernicus", k)
 			}
 			for _, v := range vs {
-				if strings.Contains(v, dhmTestToken) {
-					t.Fatalf("the DHM token sent to Copernicus in %s", k)
+				if strings.Contains(v, dhmTestToken) || strings.Contains(v, dhmTestAPIKey) {
+					t.Fatalf("a DHM credential sent to Copernicus in %s", k)
 				}
 			}
 		}
-		if strings.Contains(r.Path+r.RawQuery, dhmTestToken) {
-			t.Fatal("the DHM token in a Copernicus URL")
+		if strings.Contains(r.Path+r.RawQuery, dhmTestToken) || strings.Contains(r.Path+r.RawQuery, dhmTestAPIKey) {
+			t.Fatal("a DHM credential in a Copernicus URL")
 		}
 	}
 }
@@ -591,9 +592,9 @@ func TestTerrainFill_Settings(t *testing.T) {
 // The production wiring: the fill exists exactly when configured, as a
 // copdem client on its own (no DHM token anywhere near it).
 func TestTerrainFill_ProductionWiring(t *testing.T) {
-	proxy := newDHMProxy(dhm.Config{Enabled: true, Token: dhmTestToken}, defaultDHMProxyOptions())
+	proxy := newDHMProxy(dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}, defaultDHMProxyOptions())
 	cfg := &Config{}
-	cfg.DHM = dhm.Config{Enabled: true, Token: dhmTestToken, Profile: dhm.ProfileConfig{Enabled: true}}
+	cfg.DHM = dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey, Profile: dhm.ProfileConfig{Enabled: true}}
 	if p := newTerrainProfilerFromConfig(cfg, proxy, nil); p == nil || p.fill != nil {
 		t.Fatal("fill on without foreignFill.enabled")
 	}

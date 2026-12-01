@@ -311,6 +311,11 @@ type Config struct {
 	// never rides along when Map is shipped to the browser (#680).
 	DHM DHMConfig `json:"-"`
 
+	// Datafordeler is map.datafordeler (#1065 M2), lifted out of Map the
+	// same way: Datafordeleren's server-only API key, which reaches the
+	// DHM client as DHM.APIKey.
+	Datafordeler DatafordelerConfig `json:"-"`
+
 	// Heritage is map.heritage (#723), lifted out of Map the same way so
 	// the browser receives only the fixed `heritage` client block.
 	Heritage HeritageConfig `json:"-"`

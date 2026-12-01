@@ -1,16 +1,23 @@
 // Package dhm is CoreScope's server-side access to Danmarks Højdemodel (DHM),
-// served by Dataforsyningen / Klimadatastyrelsen.
+// Klimadatastyrelsen's data, served by Dataforsyningen and, since the move
+// of 2026-11-30, by Datafordeleren (#1065): the elevation WCS lives there
+// now, behind its own API key.
 //
-// DHM needs a personal access token, so browsers never talk to it. The
+// DHM needs a personal access token or key, so browsers never talk to it. The
 // server validates every request against an exact allow-list and fetches
-// upstream through one shared Client that adds the token. The package holds
-// what every DHM feature needs exactly once:
+// upstream through one shared Client that adds the token or key. The package
+// holds what every DHM feature needs exactly once:
 //
 //   - Config: the operator's `map.dhm` block (enabled, token, layer,
-//     tile rate limit, terrain profile, orthophoto).
-//   - Client: the upstream HTTP client. The token goes in the `token`
-//     request header (Dataforsyningen's recommended method), never in a
-//     URL, so no upstream URL can leak it. The client also enforces the
+//     tile rate limit, terrain profile, orthophoto), plus the
+//     Datafordeleren key of map.datafordeler.apiKey.
+//   - Client: the upstream HTTP client. Each service belongs to one
+//     platform. On Dataforsyningen the token goes in the `token` request
+//     header (its recommended method), never in a URL. Datafordeleren
+//     takes an API key only as the `apikey` query parameter, so the key is
+//     added to the URL at the last moment, after the coalescing key is
+//     built, and every failure is reduced to a fixed category that holds
+//     no URL. The client also enforces the
 //     timeout, the global concurrency limit, request coalescing and
 //     response checks, and it never follows redirects.
 //   - ExactQuery: the allow-list validator for client query strings.
@@ -66,21 +73,29 @@ const AttributionDerived = Attribution + " — " + DerivedNote
 //
 // Dataforsyningen's terms for Klimadatastyrelsen data under CC BY 4.0
 // ("Vilkår for brug af data", v3.1, August 2024,
-// https://dataforsyningen.dk/Vilkaar) require the credit to name the data
-// owner, name the licence and link to it, link to the specific dataset (or
-// to the data overview), and state whether the data was changed (#733).
+// now https://dataforsyningen.dk/terms) require the credit to name the
+// data owner, name the licence and link to it, link to the specific dataset
+// (or to the data overview), and state whether the data was changed (#733).
+// Datafordeleren's terms for the same data ask for the same credit
+// (https://datafordeler.dk/vejledning/brugervilkaar/kds-geografiske-data/,
+// #1065 M0).
 const (
 	// Owner is the data owner the credit must name.
 	Owner = "Klimadatastyrelsen"
 	// DatasetName is the dataset the credit must name, and link through
 	// DatasetURL.
 	DatasetName = "Danmarks Højdemodel"
-	// DatasetURL is that dataset on Dataforsyningen: DHM/Terræn, the
-	// terrain model behind both the hillshade and the profile's DTM.
-	// DHM/Overflade (the profile's surface model, /data/928) is the same
-	// product family under the same licence and the same owner; the terms
-	// also accept a link to the data overview (/data) instead.
-	DatasetURL = "https://dataforsyningen.dk/data/930"
+	// DatasetURL is that dataset as CoreScope fetches its elevations: the
+	// DHM WCS product page on Datafordeleren (#1065 M2), which serves both
+	// models the profile reads, DHM/Terræn (DTM) and DHM/Overflade (DSM),
+	// and links the agency's terms. Dataforsyningen's /data/930 and
+	// /data/928 pages are gone since the move of 2026-11-30.
+	DatasetURL = "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"
+	// HillshadeDatasetURL is the dataset the terrain hillshade's credit
+	// links. The WMS overlays still come from Dataforsyningen until #1065
+	// M3 moves them, which repoints this, SurfaceDatasetURL and
+	// ContourDatasetURL to Datafordeleren's DHM WMS page.
+	HillshadeDatasetURL = "https://dataforsyningen.dk/data/930"
 
 	// LicenseName and LicenseURL identify the licence of DHM data. The
 	// name must be shown and must link to the licence itself.
@@ -95,8 +110,16 @@ const (
 
 // Config is config.json `map.dhm`.
 type Config struct {
-	Enabled bool   `json:"enabled"`
-	Token   string `json:"token"`
+	Enabled bool `json:"enabled"`
+	// Token is the Dataforsyningen token, sent in TokenHeader: the WMS
+	// overlays, the exaggerated hillshade and the orthophoto.
+	Token string `json:"token"`
+	// APIKey is map.datafordeler.apiKey (#1065 M2), Datafordeleren's key,
+	// sent as the APIKeyParam query parameter: the WCS behind the terrain
+	// profile, the predicted reach and colour by elevation. It is not part
+	// of map.dhm; cmd/server fills it in from its own block, so map.dhm
+	// never carries it.
+	APIKey string `json:"-"`
 	// Layer is the hillshade upstream (#687): "exaggerated" (default) or
 	// "terrain"; see ParseHillshade.
 	Layer string `json:"layer"`
@@ -179,9 +202,16 @@ type ShareConfig struct {
 	UpstreamPerMin *int `json:"upstreamPerMin"`
 }
 
-// Active reports whether DHM features may be offered: enabled with a token.
+// Active reports whether DHM features may be offered: enabled with either
+// credential. Each service needs its own platform's (Client.Serves).
 func (c Config) Active() bool {
-	return c.Enabled && strings.TrimSpace(c.Token) != ""
+	return c.Enabled && (strings.TrimSpace(c.Token) != "" || strings.TrimSpace(c.APIKey) != "")
+}
+
+// ElevationActive reports whether the elevation features may be offered:
+// enabled with the Datafordeleren key, which the WCS needs (#1065 M2).
+func (c Config) ElevationActive() bool {
+	return c.Enabled && strings.TrimSpace(c.APIKey) != ""
 }
 
 // Bounds is a geographic extent in degrees (WGS84).

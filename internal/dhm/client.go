@@ -17,6 +17,30 @@ import (
 // DefaultBaseURL is Dataforsyningen's API root. Services are paths below it.
 const DefaultBaseURL = "https://api.dataforsyningen.dk/"
 
+// DefaultWCSBaseURL is Datafordeleren's WCS host (#1065 M2). Datafordeleren
+// moved its WMS, WMTS and WCS to the wms., wmts. and wcs. hosts, which take
+// only the new authentication methods (API key, OAuth); the legacy
+// services.datafordeler.dk takes username and password only and answers
+// 403 to a key. WCSService is the DHM WCS path below it.
+const DefaultWCSBaseURL = "https://wcs.datafordeler.dk/"
+
+// APIKeyParam is the query parameter Datafordeleren reads an API key from:
+// "API-keys bruges som et query-parameter ved at indsætte den i selve
+// URL'en" (Datafordeler Administration, authentication methods). No header
+// form is documented for API keys.
+const APIKeyParam = "apikey"
+
+// platform is where a service lives, and so its root and credential.
+type platform uint8
+
+const (
+	// dataforsyningen: below BaseURL, the token in the TokenHeader header.
+	dataforsyningen platform = iota
+	// datafordeleren: below WCSBaseURL, the key in the APIKeyParam query
+	// parameter (#1065 M2).
+	datafordeleren
+)
+
 // allowedServices are the only upstream services the Client calls. A
 // feature that needs another DHM service adds it here, next to its own
 // request shape.
@@ -25,7 +49,8 @@ var allowedServices = map[string]serviceShape{
 	// and TileKey; the check holds any other caller to those shapes too:
 	// the terrain (#680), surface and contour (#734) tiles.
 	WMSService: {check: overlayQueryCheck(WMSService)},
-	WCSService: {check: checkCoverageQuery, raster: true},
+	// #1065 M2: the elevation rasters, on Datafordeleren.
+	WCSService: {check: checkCoverageQuery, raster: true, platform: datafordeleren},
 	// #687: only the exaggerated hillshade's exact tile shape.
 	ExaggeratedWMSService: {check: overlayQueryCheck(ExaggeratedWMSService)},
 	// #728: only the orthophoto's exact GetTile shape.
@@ -34,8 +59,9 @@ var allowedServices = map[string]serviceShape{
 
 // serviceShape is what the Client enforces per service.
 type serviceShape struct {
-	check  func(url.Values) error // accepts only the service's exact query shape
-	raster bool                   // responses are raster chunks: MaxCoverageBodyBytes applies
+	check    func(url.Values) error // accepts only the service's exact query shape
+	raster   bool                   // responses are raster chunks: MaxCoverageBodyBytes applies
+	platform platform               // the root and credential of the service
 }
 
 // TokenHeader is the request header Dataforsyningen reads the token from.
@@ -47,6 +73,7 @@ const TokenHeader = "token"
 // ClientOptions are the limits of the upstream client.
 type ClientOptions struct {
 	BaseURL      string        // DefaultBaseURL outside tests
+	WCSBaseURL   string        // DefaultWCSBaseURL outside tests (#1065 M2)
 	Timeout      time.Duration // per upstream request, including the body
 	Concurrency  int           // upstream requests in flight, all features together
 	MaxBodyBytes int           // larger responses are rejected (WMS tiles)
@@ -61,6 +88,7 @@ type ClientOptions struct {
 func DefaultClientOptions() ClientOptions {
 	return ClientOptions{
 		BaseURL:              DefaultBaseURL,
+		WCSBaseURL:           DefaultWCSBaseURL,
 		Timeout:              10 * time.Second,
 		Concurrency:          4,
 		MaxBodyBytes:         1 << 20,
@@ -71,9 +99,11 @@ func DefaultClientOptions() ClientOptions {
 	}
 }
 
-// Client fetches from DHM services with the token added server-side.
+// Client fetches from DHM services with the token or key added
+// server-side.
 type Client struct {
-	token   string
+	token   string // Dataforsyningen
+	apiKey  string // Datafordeleren (#1065 M2)
 	opts    ClientOptions
 	http    *http.Client
 	sem     chan struct{}
@@ -98,8 +128,9 @@ func NewClient(cfg Config, opts ClientOptions) *Client {
 		return nil
 	}
 	return &Client{
-		token: strings.TrimSpace(cfg.Token),
-		opts:  opts,
+		token:  strings.TrimSpace(cfg.Token),
+		apiKey: strings.TrimSpace(cfg.APIKey),
+		opts:   opts,
 		http: &http.Client{
 			Timeout: opts.Timeout,
 			// Disable transparent gzip: the upstream truncates gzip
@@ -107,16 +138,31 @@ func NewClient(cfg Config, opts ClientOptions) *Client {
 			// rasters are already compressed anyway.
 			Transport: disableCompressionTransport(),
 			// Never follow a redirect: it would resend the token header
-			// to wherever upstream points.
+			// to wherever upstream points, or carry a URL with the key.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		sem: make(chan struct{}, opts.Concurrency),
 	}
 }
 
+// Serves reports whether c has the credential service needs: the token for
+// a Dataforsyningen service, the key for a Datafordeleren one (#1065 M2).
+// A feature is offered only while its service is served; get refuses the
+// rest without an upstream request. A nil Client serves nothing.
+func (c *Client) Serves(service string) bool {
+	shape, ok := allowedServices[service]
+	if c == nil || !ok {
+		return false
+	}
+	if shape.platform == datafordeleren {
+		return c.apiKey != ""
+	}
+	return c.token != ""
+}
+
 // FetchError is an upstream failure reduced to a fixed category. It holds
 // no URL and no upstream text, so logging or returning it cannot leak the
-// token or anything upstream said.
+// token, the key or anything upstream said.
 type FetchError struct{ Reason string }
 
 func (e FetchError) Error() string { return e.Reason }
@@ -145,7 +191,7 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 		return nil, ErrBadRequest
 	}
 	for k := range q {
-		if strings.EqualFold(k, TokenHeader) {
+		if strings.EqualFold(k, TokenHeader) || strings.EqualFold(k, APIKeyParam) {
 			return nil, ErrBadRequest
 		}
 	}
@@ -154,6 +200,9 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 			return nil, err
 		}
 	}
+	if !c.Serves(service) {
+		return nil, FetchError{"no key"}
+	}
 	maxBody := c.opts.MaxBodyBytes
 	if shape.raster {
 		maxBody = c.opts.MaxCoverageBodyBytes
@@ -161,9 +210,14 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 			maxBody = maxRasterBodyBytes
 		}
 	}
-	target := RequestURL(c.opts.BaseURL, service, q)
+	base := c.opts.BaseURL
+	if shape.platform == datafordeleren {
+		base = c.opts.WCSBaseURL
+	}
+	// The coalescing key is the URL without any credential.
+	target := RequestURL(base, service, q)
 	data, _, err := c.flight.DoAdmitted(ctx, strings.Join(contentTypes, ",")+" "+target, 0, adm, func(work context.Context) ([]byte, error) {
-		return c.fetch(work, target, contentTypes, maxBody)
+		return c.fetch(work, shape.platform, target, contentTypes, maxBody)
 	})
 	if err != nil {
 		return nil, ContextFailure(err)
@@ -172,11 +226,20 @@ func (c *Client) get(ctx context.Context, adm *Admission, service string, q url.
 }
 
 // RequestURL is the upstream URL of service with query q below baseURL
-// (DefaultBaseURL outside tests): what Client sends, the token aside,
-// which travels in the TokenHeader header. The live smoke check (#803)
-// builds its DHM requests with it.
+// (DefaultBaseURL or, for WCSService, DefaultWCSBaseURL outside tests):
+// what Client sends, the credential aside. The token travels in the
+// TokenHeader header; the key is appended by WithAPIKey. The live smoke
+// check (#803) builds its DHM requests with it.
 func RequestURL(baseURL, service string, q url.Values) string {
 	return baseURL + service + "?" + q.Encode()
+}
+
+// WithAPIKey is target, a RequestURL, with Datafordeleren's key appended as
+// the last query parameter (#1065 M2). Its result holds the key: it is
+// only ever handed to net/http, whose errors the Client reduces to a
+// FetchError, and to the smoke check, which redacts every line it prints.
+func WithAPIKey(target, key string) string {
+	return target + "&" + APIKeyParam + "=" + url.QueryEscape(key)
 }
 
 // ContextFailure maps the caller's context error, when ctx ended its
@@ -195,7 +258,7 @@ func ContextFailure(err error) error {
 // fetch runs one upstream request. work is cancelled once every caller
 // has given up (get maps that for them, so fetch's own result is unread
 // then); Timeout bounds the request on top of it.
-func (c *Client) fetch(work context.Context, target string, contentTypes []string, maxBody int) ([]byte, error) {
+func (c *Client) fetch(work context.Context, pf platform, target string, contentTypes []string, maxBody int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(work, c.opts.Timeout)
 	defer cancel()
 	select {
@@ -204,11 +267,16 @@ func (c *Client) fetch(work context.Context, target string, contentTypes []strin
 	case <-ctx.Done():
 		return nil, FetchError{"busy"}
 	}
+	if pf == datafordeleren {
+		target = WithAPIKey(target, c.apiKey)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, FetchError{"request"}
 	}
-	req.Header.Set(TokenHeader, c.token)
+	if pf == dataforsyningen {
+		req.Header.Set(TokenHeader, c.token)
+	}
 	req.Header.Set("Accept", strings.Join(contentTypes, ", "))
 	resp, err := c.http.Do(req)
 	if err != nil {

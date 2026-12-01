@@ -96,7 +96,7 @@ func newOverlayProxy(t *testing.T, u *overlayUpstreams, layer string, logs *dhmL
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}
@@ -592,7 +592,7 @@ func TestDHM734_OpenAPIDocumentsLayersAsOverlayIDs(t *testing.T) {
 func TestDHM734_ClientConfigOffersTheOverlays(t *testing.T) {
 	u := newOverlayUpstreams(t)
 	srv, router := setupTestServer(t)
-	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}
 	srv.dhm = newOverlayProxy(t, u, "", &dhmLogSink{}, nil)
 
 	raw := clientDHMRaw(t, router)

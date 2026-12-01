@@ -53,7 +53,8 @@ func TestOverlay734_TableIsExact(t *testing.T) {
 		// #734 M2: roed, the one named style that reads on both themes.
 		{"contours", "dhm_DAF", "dhm_kurve_traditionel", "roed", 14, 19, "https://dataforsyningen.dk/data/926"},
 		// #792: rendered here from the WCS DTM, z9-13 (elevation_792_test.go).
-		{"elevation", "dhm_wcs_DAF", "dhm_terraen", "", 9, 13, "https://dataforsyningen.dk/data/930"},
+		// #1065 M2: the WCS moved to Datafordeleren, and so did its credit link.
+		{"elevation", "DHMNedboer/dhm_wcs/1.0.0/WCS", "dhm_terraen", "", 9, 13, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/"},
 	}
 	ids := make([]string, 0, len(cases))
 	for _, c := range cases {
@@ -354,8 +355,13 @@ func TestOverlay734_CreditLinks(t *testing.T) {
 			t.Errorf("%s DatasetURL %q is not a plain https URL", id, o.DatasetURL)
 		}
 	}
-	if terrain, _ := LookupOverlay("terrain"); terrain.DatasetURL != DatasetURL {
-		t.Errorf("terrain's link %q left the #733 DatasetURL %q", terrain.DatasetURL, DatasetURL)
+	// #1065 M2: the terrain hillshade keeps its own link until M3 moves the
+	// WMS overlays; the elevation data's DatasetURL moved with the WCS.
+	if terrain, _ := LookupOverlay("terrain"); terrain.DatasetURL != HillshadeDatasetURL {
+		t.Errorf("terrain's link %q left HillshadeDatasetURL %q", terrain.DatasetURL, HillshadeDatasetURL)
+	}
+	if elevation, _ := LookupOverlay("elevation"); elevation.DatasetURL != DatasetURL {
+		t.Errorf("elevation's link %q left the #733 DatasetURL %q", elevation.DatasetURL, DatasetURL)
 	}
 	if !strings.Contains(Attribution, DatasetName) || strings.Contains(Attribution, DerivedNote) {
 		t.Errorf("Attribution %q changed", Attribution)

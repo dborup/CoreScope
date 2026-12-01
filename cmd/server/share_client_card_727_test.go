@@ -30,7 +30,7 @@ func TestShareProfile_ClientCard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
-			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}
 			srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 			srv.terrain = newTerrainProfiler(dhm.ProfileConfig{Enabled: true, Share: dhm.ShareConfig{Enabled: tc.share}, Card: tc.card},
 				nil, terrainProfilerDeps{src: newFakeElevation(t, flatElev(10)), logf: (&dhmLogSink{}).logf})

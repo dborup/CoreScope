@@ -27,7 +27,7 @@ func TestClientCancelStopsUpstreamAndReleasesSlot(t *testing.T) {
 			}
 			return
 		}
-		got, _ := parseCoverageQuery(r.URL.Query())
+		got, _ := parseCoverageQuery(wcsQuery(r))
 		w.Header().Set("Content-Type", "image/tiff")
 		w.Write(rasterTIFF(got, binary.LittleEndian))
 	})

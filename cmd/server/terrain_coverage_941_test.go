@@ -485,7 +485,7 @@ func coverageWCSEnv(t *testing.T, up *fakeUpstream, timeout time.Duration) *cove
 	logs := &dhmLogSink{}
 	o := testDHMOptions(up.srv.URL+"/", logs).client
 	o.Timeout = timeout
-	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken}, o)
+	client := dhm.NewClient(dhm.Config{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}, o)
 	env := newCoverageEnv(t, dhm.NewWCSSource(client), CoverageConfig{}, nil, func(d *terrainCoverageDeps) {
 		d.logf = logs.logf
 		d.logFailure = client.LogFailure
@@ -809,6 +809,7 @@ func TestCoverage941_SettingsDefaultsAndClamps(t *testing.T) {
 func TestCoverage941_ConfigLoadsAndStaysServerSide(t *testing.T) {
 	dir := t.TempDir()
 	cfgJSON := `{"map":{"dhm":{"enabled":true,"token":"` + dhmTestToken + `"},
+		"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},
 		"coverage":{"enabled":true,"maxRadiusKm":25,"maxInFlight":2,"upstreamPerMin":120,"elevationCacheMB":32}},
 		"radio":{"txPowerDbm":20,"antennaGainDbi":5,"sensitivityDbm":-125}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
@@ -841,7 +842,7 @@ func TestCoverage941_ConfigLoadsAndStaysServerSide(t *testing.T) {
 		got.PointAntenna == nil || got.PointAntenna.M != 2 {
 		t.Fatalf("client coverage block %+v", got)
 	}
-	for _, leak := range []string{dhmTestToken, "upstreamPerMin", "elevationCacheMB", "maxInFlight"} {
+	for _, leak := range []string{dhmTestToken, dhmTestAPIKey, "upstreamPerMin", "elevationCacheMB", "maxInFlight"} {
 		if strings.Contains(w.Body.String(), leak) {
 			t.Fatalf("%q in /api/config/client", leak)
 		}

@@ -140,6 +140,7 @@ func (l *dhmLogSink) String() string {
 func testDHMOptions(baseURL string, logs *dhmLogSink) dhmProxyOptions {
 	o := defaultDHMProxyOptions()
 	o.client.BaseURL = baseURL
+	o.client.WCSBaseURL = baseURL // #1065 M2: one fake answers both platforms
 	o.client.Timeout = 2 * time.Second
 	o.client.Logf = logs.logf
 	o.client.LogEvery = 0 // tests want every failure logged
@@ -164,7 +165,7 @@ func newTestDHMProxyLayer(t *testing.T, up *fakeUpstream, layer string, logs *dh
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}
@@ -192,6 +193,17 @@ func assertNoToken(t *testing.T, where string, w *httptest.ResponseRecorder, log
 	}
 	if logs != nil && strings.Contains(logs.String(), dhmTestToken) {
 		t.Fatalf("%s: token leaked into server log: %q", where, logs.String())
+	}
+	// #1065 M2: nor the Datafordeleren key.
+	if strings.Contains(w.Body.String(), dhmTestAPIKey) || (logs != nil && strings.Contains(logs.String(), dhmTestAPIKey)) {
+		t.Fatalf("%s: the Datafordeleren key leaked", where)
+	}
+	for k, vs := range w.Header() {
+		for _, v := range vs {
+			if strings.Contains(v, dhmTestAPIKey) {
+				t.Fatalf("%s: the Datafordeleren key leaked into response header %s", where, k)
+			}
+		}
 	}
 }
 
@@ -417,7 +429,7 @@ func TestDHMProxy_DisabledOrMissingTokenIs404AndNotOffered(t *testing.T) {
 func TestDHMProxy_EnabledIsOfferedAndRouted(t *testing.T) {
 	up := newFakeUpstream(t, nil)
 	srv, router := setupTestServer(t)
-	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, APIKey: dhmTestAPIKey}
 	srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 
 	w := httptest.NewRecorder()
