@@ -446,18 +446,20 @@
 
   function setHidden(n, v) { if (n.hidden !== v) n.hidden = v; }
 
-  // A Phosphor icon from the shared sprite (#1648: icons, not emoji).
-  function icon(name) {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
+  // Phosphor icons from the shared sprite (#1648: icons, not emoji). Each
+  // href is a literal, so the XSS sink gate sees no variable URL.
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  function spriteUse() { return document.createElementNS(SVG_NS, 'use'); }
+  function icon(use) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'ph-icon');
     svg.setAttribute('aria-hidden', 'true');
-    var use = document.createElementNS(ns, 'use');
-    use.setAttribute('href', '/icons/phosphor-sprite.svg#' + name);
     svg.appendChild(use);
     return svg;
   }
-  function closeIcon() { return icon('ph-x'); }
+  function closeIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-x'); return icon(u); }
+  function shareIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-share-network'); return icon(u); }
+  function checkIcon() { var u = spriteUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-check-circle'); return icon(u); }
 
   function isSheet() {
     try { return !!(window.matchMedia && window.matchMedia(SHEET_QUERY).matches); } catch (e) { return false; }
@@ -515,7 +517,7 @@
     var share = el('button', 'dagi-share');
     share.type = 'button';
     share.setAttribute('aria-label', SHARE_LABEL);
-    share.appendChild(icon('ph-share-network'));
+    share.appendChild(shareIcon());
     var status = el('span', 'sr-only dagi-share-status');
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
@@ -570,18 +572,18 @@
     if (typeof window.copyToClipboard !== 'function') return;
     window.copyToClipboard(link, function () {
       if (!ui || _ui !== ui) return;
-      shareFeedback(ui, 'ph-check-circle', 'Link copied');
+      shareFeedback(ui, checkIcon(), 'Link copied');
       clearTimeout(ui.shareTimer);
       ui.shareTimer = setTimeout(function () {
         ui.shareTimer = null;
-        shareFeedback(ui, 'ph-share-network', '');
+        shareFeedback(ui, shareIcon(), '');
       }, SHARE_FEEDBACK_MS);
     });
   }
 
-  function shareFeedback(ui, name, said) {
+  function shareFeedback(ui, svg, said) {
     ui.share.textContent = '';
-    ui.share.appendChild(icon(name));
+    ui.share.appendChild(svg);
     ui.status.textContent = said;
   }
 
