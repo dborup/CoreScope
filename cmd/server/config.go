@@ -1392,38 +1392,43 @@ func cloneJSON(v interface{}) interface{} {
 
 // gatedTileProvider is an opt-in tile provider as map-tile-providers.js
 // gates it: its styles share an id prefix, and the provider block must
-// have enabled === true, and with needsToken a non-blank string token.
+// have enabled === true, and with a tokenKey a non-blank string under that
+// key (the browser-visible key the provider's tiles are fetched with).
 type gatedTileProvider struct {
-	key, prefix, warning string
-	needsToken           bool
+	key, prefix, warning, tokenKey string
 }
 
 var gatedTileProviders = []gatedTileProvider{
 	{key: "esri", prefix: "esri-",
 		warning: "Esri styles are opt-in since #728 and map.tiles.providers.esri.enabled is not true: browsers will skip it and show the fallback base map. Set map.tiles.providers.esri.enabled to true to keep it."},
-	{key: "dataforsyningen", prefix: "dataforsyningen-", needsToken: true,
+	{key: "dataforsyningen", prefix: "dataforsyningen-natur-", tokenKey: "token",
 		warning: "the Dataforsyningen styles are opt-in (#741) and need map.tiles.providers.dataforsyningen.enabled set to true and a non-empty map.tiles.providers.dataforsyningen.token: browsers will skip it and show the fallback base map."},
+	// #1065 M6: Skærmkort moved to Datafordeleren; its style ids kept their
+	// dataforsyningen- prefix so saved choices survive.
+	{key: "datafordeler", prefix: "dataforsyningen-skaermkort", tokenKey: "apiKey",
+		warning: "the Skærmkort styles come from Datafordeleren since #1065 and need map.tiles.providers.datafordeler.enabled set to true and a non-empty map.tiles.providers.datafordeler.apiKey (a browser key from its own IT-system, never map.datafordeler.apiKey): browsers will skip it and show the fallback base map."},
 }
 
 // on reports whether block switches g on, read as map-tile-providers.js
-// reads it: exact-case keys, enabled the JSON boolean true, and with
-// needsToken a string token that is not blank.
+// reads it: exact-case keys, enabled the JSON boolean true, and with a
+// tokenKey a string under it that is not blank.
 func (g gatedTileProvider) on(block jsonObject) bool {
 	enabled, _ := block["enabled"].(bool)
-	token, _ := block["token"].(string)
-	return enabled && (!g.needsToken || strings.TrimSpace(token) != "")
+	token, _ := block[g.tokenKey].(string)
+	return enabled && (g.tokenKey == "" || strings.TrimSpace(token) != "")
 }
 
 // dropUngatedTileTokens keeps a gated provider's token out of
 // /api/config/client unless the browser would use it. The Dataforsyningen
-// base-map token (#741) is client-visible on purpose, but only while
-// map.tiles.providers.dataforsyningen is switched on: an operator who
-// answers misuse with enabled false must stop publishing it. The browser
-// reads that one exact-case path and nothing else, so in every block named
-// like map.tiles, its providers or the provider, in any spelling, and in
-// the legacy top-level tiles, which the browser never reads (what it needs
-// was copied into map.tiles by migrateDeprecatedConfig), every token key
-// of any spelling is deleted; the one exception is the exact-case token at
+// base-map token (#741) and the Datafordeleren Skærmkort key (#1065 M6)
+// are client-visible on purpose, but only while their provider block is
+// switched on: an operator who answers misuse with enabled false must stop
+// publishing it. The browser reads one exact-case path per provider and
+// nothing else, so in every block named like map.tiles, its providers or
+// the provider, in any spelling, and in the legacy top-level tiles, which
+// the browser never reads (what it needs was copied into map.tiles by
+// migrateDeprecatedConfig), every key named like the provider's tokenKey,
+// in any spelling, is deleted; the one exception is the exact-case key at
 // the exact-case path while that block is on. A block on the way that is
 // not an object holds no gate the browser can read, so it is deleted
 // whole. A non-blank value dropped is logged by key, never by value. Runs
@@ -1444,7 +1449,7 @@ func (c *Config) dropUngatedTileTokens() {
 	}
 	dropUngatedTokensIn(c.Tiles, "tiles", false, &dropped)
 	for _, p := range dropped {
-		log.Printf("[config] %s was removed from the client config: the Dataforsyningen base-map token is shipped to browsers only as map.tiles.providers.dataforsyningen.token, and only while that block's enabled is true and its token is non-empty", p)
+		log.Printf("[config] %s was removed from the client config: a base-map key is shipped to browsers only as map.tiles.providers.dataforsyningen.token or map.tiles.providers.datafordeler.apiKey, and only while that block's enabled is true and its key is non-empty", p)
 	}
 }
 
@@ -1463,7 +1468,7 @@ func dropUngatedTokensIn(tiles jsonObject, path string, readable bool, dropped *
 		}
 		for k, v := range providers {
 			for _, g := range gatedTileProviders {
-				if !g.needsToken || !strings.EqualFold(k, g.key) {
+				if g.tokenKey == "" || !strings.EqualFold(k, g.key) {
 					continue
 				}
 				block := jsonObjectAt(v)
@@ -1474,7 +1479,7 @@ func dropUngatedTokensIn(tiles jsonObject, path string, readable bool, dropped *
 				}
 				keep := readable && pk == "providers" && k == g.key && g.on(block)
 				for bk, bv := range block {
-					if !strings.EqualFold(bk, "token") || (keep && bk == "token") {
+					if !strings.EqualFold(bk, g.tokenKey) || (keep && bk == g.tokenKey) {
 						continue
 					}
 					delete(block, bk)
@@ -1489,8 +1494,9 @@ func dropUngatedTokensIn(tiles jsonObject, path string, readable bool, dropped *
 
 // warnGatedTileDefaults logs when map.tiles.darkDefault or lightDefault
 // names a style of a gated provider that is not switched on: an Esri style
-// while map.tiles.providers.esri.enabled is not true (#728), or a
-// Dataforsyningen style without enabled true and a token (#741). The
+// while map.tiles.providers.esri.enabled is not true (#728), a
+// Dataforsyningen style without enabled true and a token (#741), or a
+// Skærmkort style without enabled true and a Datafordeleren key (#1065). The
 // browser then skips that default and shows the fallback base map; an
 // operator who upgraded with Esri Dark Gray as the dark default should find
 // out from the server log, not from a changed map. It runs after

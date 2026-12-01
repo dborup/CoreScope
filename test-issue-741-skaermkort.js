@@ -1,5 +1,8 @@
-/* test-issue-741-skaermkort.js — #741 M1b: the Dataforsyningen Skærmkort
- * base maps through WMS in EPSG:3857.
+/* test-issue-741-skaermkort.js — #741 M1b: the Skærmkort base maps
+ * through WMS in EPSG:3857. #1065 M6 moved them from Dataforsyningen
+ * (topo_skaermkort_DAF, closed 2026-11-30) to Datafordeleren, behind
+ * map.tiles.providers.datafordeler and its browser key (apikey); the
+ * constants below follow the move, the contract is otherwise #741's.
  *
  * The research (M0) found no Web Mercator WMTS for Skærmkortet, but one
  * WMS, topo_skaermkort_DAF, that serves all three variants in EPSG:3857.
@@ -10,13 +13,13 @@
  *
  * Contract under test:
  *   G   The gate: the styles exist only with
- *       map.tiles.providers.dataforsyningen.enabled === true (the JSON
- *       boolean, exact-case keys) AND a non-blank string token. Off by
+ *       map.tiles.providers.datafordeler.enabled === true (the JSON
+ *       boolean, exact-case keys) AND a non-blank string apiKey. Off by
  *       default, and off for every near miss.
  *   S   The styles: standard, grå and dæmpet for light; grå under the
  *       existing invert filter for dark; Denmark-only labels.
  *   W   The factory output: an L.tileLayer.wms at the service URL with the
- *       token on the base URL (URL-encoded, exactly once) and exactly the
+ *       key on the base URL (URL-encoded, exactly once) and exactly the
  *       allow-listed options — tileSize 512 with zoomOffset -1, zoom 6-19,
  *       Denmark bounds — from the layer control and from getTileSpec().
  *   T   getTileSpec() carries a resolved copy of the descriptor, re-read
@@ -27,7 +30,7 @@
  *   D   A darkDefault/lightDefault naming a gated-off style is skipped and
  *       warned about, naming both switches.
  *
- * No test touches api.dataforsyningen.dk and no real token is used: the
+ * No test touches wms.datafordeler.dk and no real key is used: the
  * vm sandbox records the layers it is asked to build and fetches nothing.
  *
  * Runs via: node test-issue-741-skaermkort.js
@@ -54,9 +57,9 @@ function plain(v) {
   return v;
 }
 
-const TOKEN = 'e2e-741-dummy-token';
-const SERVICE = 'https://api.dataforsyningen.dk/topo_skaermkort_DAF';
-const ON = (extra) => ({ tiles: Object.assign({ providers: { dataforsyningen: { enabled: true, token: TOKEN } } }, extra || {}) });
+const TOKEN = 'e2e-1065-dummy-client-key';
+const SERVICE = 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/wms';
+const ON = (extra) => ({ tiles: Object.assign({ providers: { datafordeler: { enabled: true, apiKey: TOKEN } } }, extra || {}) });
 const LIGHT_IDS = ['dataforsyningen-skaermkort', 'dataforsyningen-skaermkort-graa', 'dataforsyningen-skaermkort-daempet'];
 const DARK_IDS = ['dataforsyningen-skaermkort-graa-dark'];
 const ALL_IDS = LIGHT_IDS.concat(DARK_IDS);
@@ -70,16 +73,16 @@ const INVERT_CSS = 'invert(1) hue-rotate(180deg) brightness(0.9) contrast(1.05)'
 // EX_GeographicBoundingBox of the three layers (research M0 §2).
 const BOUNDS = [[53.015, 2.47842], [58.6403, 17.5578]];
 const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
-const DATASET_URL = 'https://dataforsyningen.dk/data/962';
+const DATASET_URL = 'https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/';
 const LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
 
-// The Skærmkort styles; Natur- og Friluftskort (M2) shares the gate and is
-// pinned by test-issue-741-natur-friluft.js.
+// The Skærmkort styles; Natur- og Friluftskort (M2) stays behind the
+// Dataforsyningen gate, pinned by test-issue-741-natur-friluft.js.
 const offered = (mapCfg) => Object.keys(makeSandbox({ mapCfg }).window.MC_TILE_PROVIDERS)
   .filter(id => id.indexOf('dataforsyningen-skaermkort') === 0).sort();
 
 // ── G: the gate ───────────────────────────────────────────────────────────
-console.log('\n── #741 G: off unless enabled === true and a token ──');
+console.log('\n── #741 G: off unless enabled === true and a key ──');
 
 test('G off by default: no config, no styles', () => {
   assert.deepStrictEqual(offered(undefined), []);
@@ -87,33 +90,35 @@ test('G off by default: no config, no styles', () => {
   assert.deepStrictEqual(offered({ tiles: { providers: {} } }), []);
 });
 
-test('G enabled with a token offers exactly the four styles', () => {
+test('G enabled with a key offers exactly the four styles', () => {
   assert.deepStrictEqual(offered(ON()), ALL_IDS.slice().sort());
 });
 
 const NEAR_MISSES = {
-  'enabled false': { enabled: false, token: TOKEN },
-  'no enabled': { token: TOKEN },
-  'enabled "true" (a string)': { enabled: 'true', token: TOKEN },
-  'enabled 1': { enabled: 1, token: TOKEN },
-  'no token': { enabled: true },
-  'empty token': { enabled: true, token: '' },
-  'blank token': { enabled: true, token: '   ' },
-  'numeric token': { enabled: true, token: 42 },
-  'token object': { enabled: true, token: { value: TOKEN } },
-  'Enabled (wrong case)': { Enabled: true, token: TOKEN },
-  'Token (wrong case)': { enabled: true, Token: TOKEN },
-  'ENABLED/TOKEN (wrong case)': { ENABLED: true, TOKEN: TOKEN },
+  'enabled false': { enabled: false, apiKey: TOKEN },
+  'no enabled': { apiKey: TOKEN },
+  'enabled "true" (a string)': { enabled: 'true', apiKey: TOKEN },
+  'enabled 1': { enabled: 1, apiKey: TOKEN },
+  'no key': { enabled: true },
+  'empty key': { enabled: true, apiKey: '' },
+  'blank key': { enabled: true, apiKey: '   ' },
+  'numeric key': { enabled: true, apiKey: 42 },
+  'key object': { enabled: true, apiKey: { value: TOKEN } },
+  'Enabled (wrong case)': { Enabled: true, apiKey: TOKEN },
+  'ApiKey (wrong case)': { enabled: true, ApiKey: TOKEN },
+  'ENABLED/APIKEY (wrong case)': { ENABLED: true, APIKEY: TOKEN },
+  'the Dataforsyningen block (#1065: no longer Skærmkort)': null,
 };
 for (const name of Object.keys(NEAR_MISSES)) {
   test('G ' + name + ' → off', () => {
-    assert.deepStrictEqual(offered({ tiles: { providers: { dataforsyningen: NEAR_MISSES[name] } } }), []);
+    const providers = NEAR_MISSES[name] ? { datafordeler: NEAR_MISSES[name] } : { dataforsyningen: { enabled: true, token: TOKEN } };
+    assert.deepStrictEqual(offered({ tiles: { providers } }), []);
   });
 }
 
 test('G a wrong-case provider key → off', () => {
-  for (const k of ['Dataforsyningen', 'DATAFORSYNINGEN', 'dataForsyningen']) {
-    const providers = {}; providers[k] = { enabled: true, token: TOKEN };
+  for (const k of ['Datafordeler', 'DATAFORDELER', 'dataFordeler']) {
+    const providers = {}; providers[k] = { enabled: true, apiKey: TOKEN };
     assert.deepStrictEqual(offered({ tiles: { providers } }), [], k);
   }
 });
@@ -123,7 +128,7 @@ test('G a malformed block → off, and the registry still loads', () => {
     assert.deepStrictEqual(offered({ tiles: { providers } }), [], JSON.stringify(providers));
   }
   for (const d of ['x', 5, true, null, [TOKEN]]) {
-    const ctx = makeSandbox({ mapCfg: { tiles: { providers: { dataforsyningen: d } } } });
+    const ctx = makeSandbox({ mapCfg: { tiles: { providers: { datafordeler: d } } } });
     assert.ok(ctx.window.MC_TILE_PROVIDERS['osm-standard'], 'the fallback is still offered for ' + JSON.stringify(d));
   }
 });
@@ -134,9 +139,9 @@ test('G the gate follows config that lands after load (MC_initTileRegistry)', ()
   ctx.window.MC_MAP_CFG = ON();
   ctx.window.MC_initTileRegistry(true);
   assert.ok(ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'], 'enabled once the config arrives');
-  ctx.window.MC_MAP_CFG = { tiles: { providers: { dataforsyningen: { enabled: true, token: '' } } } };
+  ctx.window.MC_MAP_CFG = { tiles: { providers: { datafordeler: { enabled: true, apiKey: '' } } } };
   ctx.window.MC_initTileRegistry(true);
-  assert.ok(!ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'], 'and off again without a token');
+  assert.ok(!ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'], 'and off again without a key');
 });
 
 test('G the other providers are unaffected', () => {
@@ -153,7 +158,7 @@ test('S the light styles are not inverted, the dark one is grå under INVERT_CSS
   for (const id of LIGHT_IDS) {
     assert.strictEqual(reg[id].type, 'light', id);
     assert.strictEqual(reg[id].invertFilter, null, id);
-    assert.strictEqual(reg[id].provider, 'dataforsyningen', id);
+    assert.strictEqual(reg[id].provider, 'datafordeler', id);
   }
   const dark = reg['dataforsyningen-skaermkort-graa-dark'];
   assert.strictEqual(dark.type, 'dark');
@@ -212,26 +217,26 @@ test('W the layer control builds every style as L.tileLayer.wms with exactly the
     const layer = ctl.base[id];
     assert.ok(layer, id + ' is offered in the layer control');
     assert.strictEqual(layer.kind, 'wms', id);
-    assert.strictEqual(layer._url, SERVICE + '?token=' + TOKEN, id);
+    assert.strictEqual(layer._url, SERVICE + '?apikey=' + TOKEN, id);
     assert.deepStrictEqual(plain(layer.options), plain(expectedOptions(ctx, id)), id);
   }
 });
 
-test('W the token is URL-encoded, sits on the base URL exactly once, and is trimmed', () => {
-  const raw = ' a b&c=d/é?token=x ';
-  const ctx = makeSandbox({ mapCfg: { tiles: { providers: { dataforsyningen: { enabled: true, token: raw } } } } });
+test('W the key is URL-encoded, sits on the base URL exactly once, and is trimmed', () => {
+  const raw = ' a b&c=d/é?apikey=x ';
+  const ctx = makeSandbox({ mapCfg: { tiles: { providers: { datafordeler: { enabled: true, apiKey: raw } } } } });
   const { ctl } = buildControl(ctx, true);
   const url = ctl.base['dataforsyningen-skaermkort']._url;
-  assert.strictEqual(url, SERVICE + '?token=' + encodeURIComponent(raw.trim()));
+  assert.strictEqual(url, SERVICE + '?apikey=' + encodeURIComponent(raw.trim()));
   assert.strictEqual(url.split('?').length, 2, 'one query string');
-  assert.strictEqual((url.match(/[?&]token=/g) || []).length, 1, 'one token parameter');
+  assert.strictEqual((url.match(/[?&]apikey=/g) || []).length, 1, 'one apikey parameter');
   assert.ok(url.indexOf(SERVICE + '?') === 0, 'https, the agency\'s own host, the WMS service');
 });
 
-test('W the token is not a Leaflet option (Leaflet would rename or duplicate a wmsParam)', () => {
+test('W the key is not a Leaflet option (Leaflet would rename or duplicate a wmsParam)', () => {
   for (const id of ALL_IDS) {
     const o = controlOfTheme(id).ctl.base[id].options;
-    for (const k of Object.keys(o)) assert.ok(!/token/i.test(k), id + ': option ' + k);
+    for (const k of Object.keys(o)) assert.ok(!/token|key/i.test(k), id + ': option ' + k);
     for (const k of ['uppercase', 'detectRetina', 'id', 'provider', 'label', 'type', 'invertFilter', 'url', 'wms']) {
       assert.ok(!(k in o), id + ': ' + k + ' must not become a request parameter');
     }
@@ -244,7 +249,7 @@ test('W getTileSpec() of a selected style builds the same layer', () => {
     ctx.__spec = ctx.window.MC_getTileSpec(theme);
     const layer = vm.runInContext('window.MC_createBaseLayer(__spec, { maxZoom: 19 })', ctx);
     assert.strictEqual(layer.kind, 'wms', theme);
-    assert.strictEqual(layer._url, SERVICE + '?token=' + TOKEN, theme);
+    assert.strictEqual(layer._url, SERVICE + '?apikey=' + TOKEN, theme);
     assert.deepStrictEqual(plain(layer.options), plain(expectedOptions(ctx, id)), theme);
   }
 });
@@ -258,9 +263,9 @@ test('T a WMS style resolves to url null and a wms copy with a string URL', () =
   assert.strictEqual(spec.id, 'dataforsyningen-skaermkort');
   assert.strictEqual(spec.url, null, 'no tile template');
   assert.ok(spec.wms, 'the descriptor is carried');
-  assert.strictEqual(spec.wms.url, SERVICE + '?token=' + TOKEN, 'resolved to a string');
+  assert.strictEqual(spec.wms.url, SERVICE + '?apikey=' + TOKEN, 'resolved to a string');
   assert.deepStrictEqual(plain(spec.wms), {
-    url: SERVICE + '?token=' + TOKEN, layers: 'dtk_skaermkort',
+    url: SERVICE + '?apikey=' + TOKEN, layers: 'dtk_skaermkort',
     tileSize: 512, zoomOffset: -1, minZoom: 6, maxZoom: 19, bounds: BOUNDS,
   });
   assert.strictEqual(spec.attribution, ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'].attribution);
@@ -278,12 +283,12 @@ test('T the descriptor is a copy: changing it never changes the registry', () =>
   assert.strictEqual(again.wms.bounds[0][0], BOUNDS[0][0]);
 });
 
-test('T the token is re-read on every call, so a config that lands late applies', () => {
+test('T the key is re-read on every call, so a config that lands late applies', () => {
   const ctx = makeSandbox({ mapCfg: ON({ lightDefault: 'dataforsyningen-skaermkort' }) });
   ctx.window.MC_MAP_CFG = ON({ lightDefault: 'dataforsyningen-skaermkort' });
-  ctx.window.MC_MAP_CFG.tiles.providers.dataforsyningen.token = 'rotated';
+  ctx.window.MC_MAP_CFG.tiles.providers.datafordeler.apiKey = 'rotated';
   ctx.window.MC_initTileRegistry(true);
-  assert.strictEqual(ctx.window.MC_getTileSpec('light').wms.url, SERVICE + '?token=rotated');
+  assert.strictEqual(ctx.window.MC_getTileSpec('light').wms.url, SERVICE + '?apikey=rotated');
 });
 
 test('T a tile style still has no wms field (the contract stays additive)', () => {
@@ -349,17 +354,17 @@ function warningsFor(mapCfg) {
   return { ctx, warned };
 }
 
-test('D a dataforsyningen default without the token falls back and names both switches', () => {
+test('D a Skærmkort default without the key falls back and names both switches', () => {
   const { ctx, warned } = warningsFor({ tiles: {
     darkDefault: 'dataforsyningen-skaermkort-graa-dark', lightDefault: 'dataforsyningen-skaermkort',
-    providers: { dataforsyningen: { enabled: true } },
+    providers: { datafordeler: { enabled: true } },
   } });
   assert.strictEqual(ctx.window.MC_getTileSpec('light').id, 'osm-standard');
   assert.strictEqual(ctx.window.MC_getTileSpec('dark').id, 'osm-dark');
   assert.strictEqual(warned.length, 2, warned.join('\n'));
   for (const w of warned) {
-    assert.ok(w.indexOf('map.tiles.providers.dataforsyningen.enabled') >= 0, w);
-    assert.ok(w.indexOf('map.tiles.providers.dataforsyningen.token') >= 0, w);
+    assert.ok(w.indexOf('map.tiles.providers.datafordeler.enabled') >= 0, w);
+    assert.ok(w.indexOf('map.tiles.providers.datafordeler.apiKey') >= 0, w);
   }
 });
 

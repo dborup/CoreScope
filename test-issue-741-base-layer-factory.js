@@ -805,13 +805,13 @@ for (const page of [
 
 test('F10 the real registry drives map.js to the Skærmkort WMS', () => {
   const ctx = siteCtx(null, { mapCfg: { tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet',
-    providers: { dataforsyningen: { enabled: true, token: 'tok' } } } } });
+    providers: { datafordeler: { enabled: true, apiKey: 'tok' } } } } }); // #1065 M6
   Object.assign(ctx, { isDark: false, _darkRefLayer: null, autoLayerGroup: group() });
   vm.runInContext(extractFn('map.js', '_resolveTileUrl') + '\n' +
     extract('map.js', 'const _initTile = _resolveTileUrl(isDark);', 'window.MC_applyTileFilter();'), ctx, { filename: 'map.js' });
   const l = only(ctx);
   assert.strictEqual(l.kind, 'wms');
-  assert.strictEqual(l._url, 'https://api.dataforsyningen.dk/topo_skaermkort_DAF?token=tok');
+  assert.strictEqual(l._url, 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/wms?apikey=tok');
   assert.strictEqual(l.options.layers, 'dtk_skaermkort_daempet');
 });
 
@@ -821,7 +821,7 @@ test('F10 the real registry drives map.js to the Skærmkort WMS', () => {
 const NATUR_ID = 'dataforsyningen-natur-friluft';
 const NATUR_URL = 'https://api.dataforsyningen.dk/wms/natur_friluftskort?token=tok';
 const NATUR_ON = (extra) => ({ tiles: Object.assign({ lightDefault: NATUR_ID,
-  providers: { dataforsyningen: { enabled: true, token: 'tok' } } }, extra || {}) });
+  providers: { dataforsyningen: { enabled: true, token: 'tok' }, datafordeler: { enabled: true, apiKey: 'tok' } } }, extra || {}) });
 function naturLayer(l, maxZoom) {
   assert.strictEqual(l.kind, 'wms', 'a WMS layer, not ' + l.kind + ' ' + l._url);
   assert.strictEqual(l._url, NATUR_URL);

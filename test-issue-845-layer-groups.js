@@ -35,9 +35,11 @@ function test(name, fn) {
 
 const TOKEN = 'e2e-845-dummy';
 const DF = { enabled: true, token: TOKEN };
+// #1065 M6: Skærmkort comes from Datafordeleren, with its own key.
+const DAF = { enabled: true, apiKey: TOKEN };
 function cfg(providers) { return { tiles: { providers } }; }
-const ALL = cfg({ osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF, carto: { enabled: true } });
-const NO_CARTO = cfg({ osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF });
+const ALL = cfg({ osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF, datafordeler: DAF, carto: { enabled: true } });
+const NO_CARTO = cfg({ osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF, datafordeler: DAF });
 const CARTO_IDS = ['carto-dark', 'carto-light', 'carto-voyager', 'carto-voyager-dark', 'positron-dark'];
 
 // The registry's control on a stub map, in `theme`; returns the base keys

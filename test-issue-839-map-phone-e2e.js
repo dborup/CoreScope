@@ -88,10 +88,11 @@ const MASTS_BLOCK = {
   sourceUrl: 'https://mastedatabasen.dk/', cellExtent: [219, 3017, 462, 3209],
   hintDistanceM: 500, hintStrongM: 100,
 };
-// The staging server's base maps; the Dataforsyningen token is a dummy.
+// The staging server's base maps; the Dataforsyningen token and the
+// Datafordeleren Skærmkort key (#1065 M6) are dummies.
 const TILES_BLOCK = {
   darkDefault: 'esri-darkgray-labels', lightDefault: 'opentopomap',
-  providers: { dataforsyningen: { enabled: true, token: 'test-token' }, esri: { enabled: true }, opentopomap: { enabled: true } },
+  providers: { dataforsyningen: { enabled: true, token: 'test-token' }, datafordeler: { enabled: true, apiKey: 'test-key' }, esri: { enabled: true }, opentopomap: { enabled: true } },
 };
 
 const JELLING = { lat: 55.7565, lon: 9.4195 };

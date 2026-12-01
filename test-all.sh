@@ -229,6 +229,7 @@ run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
 run test-issue-741-skaermkort.js
 run test-issue-741-natur-friluft.js
+run test-issue-1065-skaermkort-datafordeler.js
 run test-issue-741-customizer-base-maps.js
 run test-issue-839-map-chrome-fit.js
 run test-issue-839-map-polish.js

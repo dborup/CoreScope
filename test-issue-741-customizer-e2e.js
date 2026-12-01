@@ -43,6 +43,9 @@ const { chromium } = require('playwright');
 const BASE = process.env.BASE_URL || 'http://localhost:13800';
 const TOKEN = 'e2e-741-dummy-token';
 const ON = { enabled: true, token: TOKEN };
+// #1065 M6: Skærmkort is behind its own Datafordeleren block and key.
+const DAF_ON = { enabled: true, apiKey: TOKEN };
+const DANISH_WMS = /^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//;
 const LIGHT_DF = ['dataforsyningen-skaermkort', 'dataforsyningen-skaermkort-graa',
   'dataforsyningen-skaermkort-daempet', 'dataforsyningen-natur-friluft'];
 const DARK_DF = ['dataforsyningen-skaermkort-graa-dark'];
@@ -82,7 +85,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
     });
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, async (route) => {
       const url = route.request().url();
-      if (url.indexOf('https://api.dataforsyningen.dk/') === 0) rec.wms.push(url);
+      if (DANISH_WMS.test(url)) rec.wms.push(url);
       else if (/tile\.openstreetmap\.org/.test(url)) rec.osm.push(url);
       if (route.request().resourceType() !== 'image') { await route.abort(); return; }
       await route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
@@ -141,7 +144,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
     const imgs = Array.from(document.querySelectorAll('.leaflet-tile-pane img.leaflet-tile'));
     const ok = (re) => imgs.filter((i) => re.test(i.src) && i.complete && i.naturalWidth > 0).length;
     return {
-      wms: ok(/^https:\/\/api\.dataforsyningen\.dk\//),
+      wms: ok(/^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//),
       daempet: imgs.filter((i) => /LAYERS=dtk_skaermkort_daempet(&|$)/i.test(i.src)).length,
       osm: ok(/tile\.openstreetmap\.org/),
     };
@@ -150,7 +153,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
   // 1-3 — gate on, cold start
   await step('Phone 375x560, gate on, customizer opened before the config lands: the lists fill in place; dæmpet applies, round-trips a reload, and Reset All restores OSM', async () => {
     const { ctx, page, rec, release } = await newPhone({
-      tiles: { providers: { dataforsyningen: ON } }, holdConfig: true,
+      tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, holdConfig: true,
     });
     try {
       await page.goto(`${BASE}/${DK}`, { waitUntil: 'domcontentloaded' });
@@ -197,10 +200,11 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
   });
 
   // 4 — gate off, stale saved choice
-  for (const [name, dfCfg] of [['off', { enabled: false, token: TOKEN }], ['enabled without a token', { enabled: true }]]) {
+  for (const [name, dfCfg] of [['off', { dataforsyningen: { enabled: false, token: TOKEN }, datafordeler: { enabled: false, apiKey: TOKEN } }],
+    ['enabled without a token', { dataforsyningen: { enabled: true }, datafordeler: { enabled: true } }]]) {
     await step(`Phone 375x560, gate ${name}, saved Dataforsyningen light+dark choice: not offered, built-ins selected, OSM in light and dark, nothing requested`, async () => {
       const { ctx, page, rec } = await newPhone({
-        tiles: { providers: { dataforsyningen: dfCfg } },
+        tiles: { providers: dfCfg },
         storage: { 'mc-light-tile-provider': 'dataforsyningen-skaermkort-graa', 'mc-dark-tile-provider': 'dataforsyningen-skaermkort-graa-dark' },
       });
       try {
@@ -230,7 +234,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
 
   // 5 — the config lands while the viewer types in the panel
   await step('Phone 375x560, gate on, typing in Site Name when the config lands: the focus and the next keystroke are kept, and the lists still fill', async () => {
-    const { ctx, page, rec, release } = await newPhone({ tiles: { providers: { dataforsyningen: ON } }, holdConfig: true });
+    const { ctx, page, rec, release } = await newPhone({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, holdConfig: true });
     try {
       await page.goto(`${BASE}/${DK}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-bottom-nav-tab="more"]', { state: 'visible', timeout: 20000 });
@@ -262,7 +266,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
 
   // 6 — the config lands while a base-map select has the focus
   await step('Phone 375x560, gate on, the light select focused when the config lands: it keeps the focus, and the lists fill when the focus leaves', async () => {
-    const { ctx, page, rec, release } = await newPhone({ tiles: { providers: { dataforsyningen: ON } }, holdConfig: true });
+    const { ctx, page, rec, release } = await newPhone({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, holdConfig: true });
     try {
       await page.goto(`${BASE}/${DK}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-bottom-nav-tab="more"]', { state: 'visible', timeout: 20000 });
