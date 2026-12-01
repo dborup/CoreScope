@@ -1119,11 +1119,14 @@ test('Share: init(c, { share: false }) never shows it, and a click on it copies 
   const b = one(c, 'dagi-share');
   assert.strictEqual(b.hidden, true, 'shown with a selection');
   assert.strictEqual(one(c, 'dagi-clear').hidden, false, 'the clear button went with it');
-  s.DF.syncFromUrl('#/live?kommune=0461');
-  assert.strictEqual(b.hidden, true, 'shown after a new selection');
+  // Clicked while 0751 is selected, which the stub can share: only the
+  // noShare guard stops the copy (review n1).
   s.dispatch(b, 'click');
+  await flush();
   same(s.copied, []);
   same(s.shared, []);
+  s.DF.syncFromUrl('#/live?kommune=0461');
+  assert.strictEqual(b.hidden, true, 'shown after a new selection');
 });
 
 test('Share: a labelled button with the Phosphor share icon, no text', async () => {

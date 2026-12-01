@@ -35,7 +35,8 @@
  *   6. Review F1: the first member request fails (HTTP 500): the notice says
  *      the set is loading and a member ADVERT is not shown; with the
  *      controls closed, the chip under the header bar and the feed's
- *      placeholder say so (N2). A WS open asks again at once (N3); the
+ *      placeholder say so (N2). A WS open asks again at once (N3), checked
+ *      with the page's clock frozen so the 2 s backoff cannot (B1); the
  *      backoff retry (no reload) loads it, the notice returns, the chip
  *      goes without moving the header, and the feed fills. Phone 375x560
  *      (N2): the chip is on screen with the controls closed and the feed
@@ -235,6 +236,16 @@ const chipShift = (page) => page.evaluate(() => {
   chip.hidden = false;
   return { shown, hidden };
 });
+// Pauses the page's clock (installed with page.clock.install) a moment
+// ahead of the page's own time: pauseAt cannot go back, and the page's time
+// runs on while this is sent, so a target already passed is tried again.
+async function freezeClock(page) {
+  for (let i = 0; ; i++) {
+    const now = await page.evaluate(() => Date.now());
+    try { await page.clock.pauseAt(now + 250); return; }
+    catch (e) { if (i >= 20 || !/past/.test(String(e && e.message))) throw e; }
+  }
+}
 async function openControls(page) {
   const open = await page.evaluate(() => document.getElementById('liveControlsToggle').getAttribute('aria-expanded') === 'true');
   if (!open) await page.click('#liveControlsToggle');
@@ -481,13 +492,21 @@ async function main() {
     await step('F1: the first member request fails; the notice says so, the retry loads the set and the feed fills', async () => {
       const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const p = await c.newPage();
+      // Review B1: the page's timers run on Playwright's clock, so the 2 s
+      // backoff can be frozen while the WS-open retry is checked; until
+      // then the clock follows real time.
+      await p.clock.install();
       const at = [];
-      let release;
+      let failFirst, release;
+      const firstHeld = new Promise(r => { failFirst = r; });
       const gate = new Promise(r => { release = r; });
       await p.route(u => u.pathname === '/api/nodes' && u.searchParams.get('geoFilter') === '0', async route => {
-        at.push(Date.now());
-        // The first load and the WS-open retry fail; the backoff retry loads.
-        if (at.length <= 2) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: member load fails' });
+        const n = at.push(Date.now());
+        // The first load is held until the loading state has been checked,
+        // so no backoff can start meanwhile; it and the WS-open retry fail,
+        // and the backoff retry loads.
+        if (n === 1) await firstHeld;
+        if (n <= 2) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: member load fails' });
         await gate; // hold the retry until the dropped packet has been checked
         return route.continue();
       });
@@ -518,12 +537,26 @@ async function main() {
       assert.equal(shift.shown, shift.hidden, 'the chip moved the header (layout shift)');
       await expectNone(p, [advert(A1, 56.1572, 10.2107)]);
       // Review N3: a WS (re)open asks again at once, before the 2 s backoff.
+      // The first request is still held, so nothing else has asked.
       assert.equal(at.length, 1, 'member requests before ws-open: ' + at.length);
-      await p.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
-      for (let i = 0; i < 40 && at.length < 2; i++) await delay(25);
+      // Review B1: freeze the page's clock, then fail the first request.
+      // The backoff it starts cannot fire while the clock is frozen, so a
+      // second request can only come from a WS open, however slow the
+      // runner. A WS open while the first is still in flight joins it and
+      // asks nothing, so it is sent until the failure has landed.
+      await freezeClock(p);
+      failFirst();
+      // Longer than the backoff in real time: with the clock frozen it does
+      // not fire, which is what makes the check below independent of speed.
+      await delay(2500);
+      assert.equal(at.length, 1, 'the backoff fired with the clock frozen');
+      for (let i = 0; i < 400 && at.length < 2; i++) {
+        await p.evaluate(() => window.dispatchEvent(new Event('corescope:ws-open')));
+        await delay(25);
+      }
       assert.equal(at.length, 2, 'a WS open did not retry the failed set');
-      assert(at[1] - at[0] < 1500, 'the second request came from the backoff, not the WS open: ' + (at[1] - at[0]) + ' ms');
       // The backoff retry, without a reload or a filter change.
+      await p.clock.resume();
       for (let i = 0; i < 100 && at.length < 3; i++) await delay(100);
       assert.equal(at.length, 3, 'no backoff retry of the failed member request');
       release();
