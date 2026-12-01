@@ -1356,8 +1356,7 @@
     if (!el) return;
     const on = !filters.hash && !!(window.DagiFilter && DagiFilter.queryString());
     const hidden = on ? DagiFilter.hiddenNotice(dagiHidden) : '';
-    const text = on ? 'Danish-area filter: only adverts are shown, because other packets do not name their sender.' +
-      (hidden ? ' ' + hidden : '') : '';
+    const text = on ? ScopeMemberFilter.advertsOnlyNotice({ dagi: true }) + (hidden ? ' ' + hidden : '') : '';
     if (el.textContent !== text) el.textContent = text;
     el.hidden = !text;
   }

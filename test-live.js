@@ -25,7 +25,7 @@ function test(name, fn) {
 // --- Browser-like sandbox ---
 function makeSandbox() {
   const ctx = {
-    window: { addEventListener: () => {}, dispatchEvent: () => {}, devicePixelRatio: 1 },
+    window: { addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {}, devicePixelRatio: 1 },
     document: {
       readyState: 'complete',
       createElement: (tag) => ({
@@ -74,6 +74,7 @@ function makeSandbox() {
     location: { hash: '', protocol: 'https:', host: 'localhost' },
     CustomEvent: class CustomEvent {},
     addEventListener: () => {},
+    removeEventListener: () => {},
     dispatchEvent: () => {},
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     matchMedia: () => ({ matches: false, addEventListener: () => {} }),
@@ -85,7 +86,8 @@ function makeSandbox() {
     AreaFilter: {
       init: () => {},
       onChange: () => {},
-      areaQueryString: () => ''
+      areaQueryString: () => '',
+      getAreaParam: () => ''
     },
     RegionFilter: {
       nodesRegionQueryString: () => '',
