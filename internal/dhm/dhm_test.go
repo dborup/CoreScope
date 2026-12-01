@@ -78,10 +78,12 @@ func newTestClient(t *testing.T, u *upstream, logs *logSink) *Client {
 	t.Helper()
 	o := DefaultClientOptions()
 	o.BaseURL = u.srv.URL + "/"
+	o.WMTSBaseURL = u.srv.URL + "/"
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0
-	c := NewClient(Config{Enabled: true, Token: testToken}, o)
+	// #1065 M4: the orthophoto needs Datafordeleren's key.
+	c := NewClient(Config{Enabled: true, Token: testToken, APIKey: testAPIKey}, o)
 	if c == nil {
 		t.Fatal("NewClient returned nil for an active config")
 	}

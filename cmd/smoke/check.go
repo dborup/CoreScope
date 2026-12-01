@@ -36,8 +36,12 @@ const (
 type probe struct {
 	name string
 	// token is the config key of the token the request needs in the
-	// dhm.TokenHeader header; "" for none.
+	// dhm.TokenHeader header, or with keyInQuery the key it needs as the
+	// dhm.APIKeyParam query parameter; "" for none.
 	token string
+	// keyInQuery sends the token as Datafordeleren's apikey query
+	// parameter (dhm.WithAPIKey) instead of the header (#1065).
+	keyInQuery bool
 	// url builds the request URL with the client's own builder.
 	url func() (string, error)
 	// rng, when set, is sent as the Range header.
@@ -116,13 +120,17 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.err = "building the request: " + err.Error()
 		return res
 	}
+	if p.keyInQuery {
+		target = dhm.WithAPIKey(target, toks[p.token])
+	}
+	// Printed through the redactor, which blanks the apikey value.
 	res.url = target
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		res.err = "building the request: " + err.Error()
 		return res
 	}
-	if p.token != "" {
+	if p.token != "" && !p.keyInQuery {
 		req.Header.Set(dhm.TokenHeader, toks[p.token])
 	}
 	if p.rng != nil {

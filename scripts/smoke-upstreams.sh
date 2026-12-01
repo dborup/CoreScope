@@ -8,10 +8,12 @@
 # and a shape check per upstream. Any FAIL exits 1; a config error exits 2.
 #
 #   scripts/smoke-upstreams.sh                          # tokenless upstreams only
-#   scripts/smoke-upstreams.sh -config /path/config.json  # with map.dhm.token
+#   scripts/smoke-upstreams.sh -config /path/config.json  # with map.dhm.token / map.datafordeler.apiKey
 #
 # The token is read from the config's map.dhm.token, sent only in the token
-# header of the requests that need it and never printed. Without it those
+# header of the requests that need it and never printed; likewise
+# map.datafordeler.apiKey, sent only to Datafordeleren as the apikey query
+# parameter (#1065) and redacted in every printed URL. Without them those
 # probes are SKIP. All arguments go to cmd/smoke (-h lists them).
 set -eu
 

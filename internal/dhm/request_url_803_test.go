@@ -10,7 +10,9 @@ import (
 
 // #803: the live smoke check builds each DHM request with RequestURL and
 // the exported query builders. They must be exactly what the Client sends,
-// token header included, or the smoke check tests a different shape.
+// token header included, or the smoke check tests a different shape. The
+// orthophoto (#1065 M4) is the RequestURL below WMTSBaseURL with the key
+// appended by WithAPIKey, and no token header.
 func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	var mu sync.Mutex
 	var got, tokens []string
@@ -24,8 +26,9 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	defer srv.Close()
 	opts := DefaultClientOptions()
 	opts.BaseURL = srv.URL + "/"
+	opts.WMTSBaseURL = srv.URL + "/wmts/"
 	opts.Logf = func(string, ...interface{}) {}
-	c := NewClient(Config{Enabled: true, Token: "tok-803"}, opts)
+	c := NewClient(Config{Enabled: true, Token: "tok-803", APIKey: "key-803"}, opts)
 	ctx := context.Background()
 	k := TileKey{Z: 14, X: 8764, Y: 5120}
 
@@ -47,7 +50,8 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
-	want = append(want, RequestURL(opts.BaseURL, OrthoWMTSService, k.OrthoQuery()))
+	ortho := len(want)
+	want = append(want, WithAPIKey(RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()), "key-803"))
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}
 		NewWCSSource(c).FetchRaster(ctx, r)
@@ -61,7 +65,11 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 		if srv.URL+got[i] != want[i] {
 			t.Errorf("request %d\n got %s\nwant %s", i, srv.URL+got[i], want[i])
 		}
-		if tokens[i] != "tok-803" {
+		wantToken := "tok-803"
+		if i == ortho {
+			wantToken = ""
+		}
+		if tokens[i] != wantToken {
 			t.Errorf("request %d: %s header %q", i, TokenHeader, tokens[i])
 		}
 	}

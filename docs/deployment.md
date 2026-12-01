@@ -1352,11 +1352,15 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
   the body size and a shape check (a tile's image type and size, a TIFF
   magic number, a JSON `features` array, a GML `FeatureCollection`, the
   `Content-Range` of a 206).
-- `-config` names the server's `config.json`. Only `map.dhm.token` is read
-  from it. The token is sent only in the `token` header of the DHM and
-  Skråfoto search requests. It is never printed, and every line is
-  redacted. Without `-config`, or without a token, those probes are
-  `SKIP` and the tokenless ones still run.
+- `-config` names the server's `config.json`. Only `map.dhm.token` and
+  `map.datafordeler.apiKey` are read from it. The token is sent only in
+  the `token` header of the DHM and Skråfoto search requests. The
+  Datafordeleren key is sent only to Datafordeleren, as the `apikey` query
+  parameter of the orthophoto request (`dhm-ortho-wmts`, #1065), the only
+  way Datafordeleren takes a key. Neither is ever printed: every line is
+  redacted, and a printed URL shows `apikey=REDACTED`. Without `-config`,
+  or without the token or key, those probes are `SKIP` and the tokenless
+  ones still run.
 - The Skråfoto CDN read uses the photo that the search found. Without the
   token, give a photo's CDN path with `-skraafoto-cdn-path
   /skraafoto_server/….tif`. Otherwise that probe is `SKIP`.

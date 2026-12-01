@@ -14,8 +14,9 @@ import (
 	"github.com/meshcore-analyzer/dhm/dhmtest"
 )
 
-// #728 M2 — the orthophoto upstream (orto_foraar_webm_DAF). Every test
-// runs against a fake upstream (httptest); none reaches Dataforsyningen.
+// #728 M2 — the orthophoto upstream (orto_foraar_webm, on Datafordeleren
+// since #1065 M4). Every test runs against a fake upstream (httptest); none
+// reaches the network.
 
 // jpegStub is a real 256×256 JPEG standing in for an upstream ortho tile.
 var jpegStub = dhmtest.JPEG(256, 256, 1)
@@ -45,7 +46,8 @@ func wantOrthoQuery(z, x, y int) url.Values {
 }
 
 // The tile is fetched from the ortho service with exactly the plan's
-// GetTile query, rebuilt from the key, and the token in the header only.
+// GetTile query, rebuilt from the key, plus the API key (#1065 M4) and no
+// token header.
 func TestFetchOrthoForwardsFixedShape(t *testing.T) {
 	u := serveJPEG(t, jpegStub)
 	logs := &logSink{}
@@ -57,21 +59,20 @@ func TestFetchOrthoForwardsFixedShape(t *testing.T) {
 	if !bytes.Equal(data, jpegStub) {
 		t.Fatal("tile body not passed through")
 	}
-	if OrthoWMTSService != "orto_foraar_webm_DAF" {
-		t.Fatalf("OrthoWMTSService = %q", OrthoWMTSService)
-	}
-	if u.hits.Load() != 1 || u.paths[0] != "/orto_foraar_webm_DAF" {
+	if u.hits.Load() != 1 || u.paths[0] != orthoUpstreamPath {
 		t.Fatalf("upstream hits %d, paths %v", u.hits.Load(), u.paths)
 	}
 	got, err := url.ParseQuery(u.rawQuery[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Encode() != wantOrthoQuery(k.Z, k.X, k.Y).Encode() {
-		t.Fatalf("upstream query\n got %s\nwant %s", got.Encode(), wantOrthoQuery(k.Z, k.X, k.Y).Encode())
+	want := wantOrthoQuery(k.Z, k.X, k.Y)
+	want.Set("apikey", testAPIKey)
+	if got.Encode() != want.Encode() {
+		t.Fatalf("upstream query\n got %s\nwant %s", got.Encode(), want.Encode())
 	}
-	if u.tokens[0] != testToken {
-		t.Fatalf("token header %q", u.tokens[0])
+	if u.tokens[0] != "" {
+		t.Fatalf("token header %q sent to Datafordeleren", u.tokens[0])
 	}
 	if strings.Contains(u.rawQuery[0], testToken) || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
 		t.Fatalf("token in the upstream URL: %s", u.rawQuery[0])
@@ -328,8 +329,8 @@ func TestFetchOrthoAdmissionFull(t *testing.T) {
 // owner, dataset and licence, is plain text, and does not claim the data
 // was changed (the tiles are shown as served).
 func TestOrthoCredit(t *testing.T) {
-	if OrthoAttribution != "Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0" {
-		t.Errorf("OrthoAttribution = %q, want the #728 plan's wording", OrthoAttribution)
+	if OrthoAttribution != "Indeholder data fra GeoDanmark (@geodanmark), Ortofoto forår, CC BY 4.0" {
+		t.Errorf("OrthoAttribution = %q, want the #728 plan's wording with GeoDanmark's handle (#1065 M4)", OrthoAttribution)
 	}
 	for _, part := range []string{OrthoOwner, OrthoDatasetName, LicenseName} {
 		if !strings.Contains(OrthoAttribution, part) {
@@ -351,9 +352,10 @@ func TestOrthoCredit(t *testing.T) {
 			t.Errorf("%s must be non-empty plain text: %q", name, v)
 		}
 	}
-	// The credit links the dataset's own product page (verified 2026-11-15).
-	if OrthoDatasetURL != "https://dataforsyningen.dk/data/981" {
-		t.Errorf("OrthoDatasetURL = %q, want the product page /data/981", OrthoDatasetURL)
+	// The credit links the dataset's own product page, on Datafordeleren
+	// since #1065 M4 (/data/981 on Dataforsyningen is a 404).
+	if !strings.HasPrefix(OrthoDatasetURL, "https://datafordeler.dk/dataoversigt/") {
+		t.Errorf("OrthoDatasetURL = %q, want the Datafordeleren product page", OrthoDatasetURL)
 	}
 	if OrthoOwner != "GeoDanmark" || LicenseName != "CC BY 4.0" {
 		t.Errorf("owner/licence = %q/%q, want GeoDanmark/CC BY 4.0 (product page terms)", OrthoOwner, LicenseName)

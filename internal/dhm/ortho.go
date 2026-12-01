@@ -14,17 +14,28 @@ import (
 // 1.0.0), as recorded in the #728 research: layer orto_foraar_webm, style
 // default, tile matrix set DFD_GoogleMapsCompatible (EPSG:3857, 256 px,
 // Leaflet's own grid), image/jpeg, tile matrices 0–20. A GetTile without a
-// token is refused, so it goes through this Client like the hillshade.
+// credential is refused, so it goes through this Client like the hillshade.
 //
-// The capabilities' ResourceURL template points at another platform with a
-// credential that is not ours; the query is never taken from it. It is
-// rebuilt here, KVP against DefaultBaseURL, from a validated TileKey.
+// #1065 M4: Dataforsyningen closed orto_foraar_webm_DAF on 2026-11-30. The
+// same layer now runs on Datafordeleren's WMTS, below DefaultWMTSBaseURL,
+// with Datafordeleren's API key. Its product page documents this GetTile
+// with the same keys and values, and the owner's key test (2026-12-01)
+// answered 200 image/jpeg (35 KB) for the z14 tile of the smoke site and
+// listed the matrix set DFD_GoogleMapsCompatible. Its capabilities need
+// the key, so the zoom range 0–20 of the old service is kept, and an
+// operator can lower the top zoom (OrthoConfig.MaxZoom).
+//
+// The query is never taken from the capabilities' ResourceURL template. It
+// is rebuilt here, KVP against DefaultWMTSBaseURL, from a validated TileKey.
 //
 // The temporary quickorto service (wms/orto_foraar_temp) is deliberately
 // not used: unlike #687 it would add nothing.
 
 const (
-	OrthoWMTSService   = "orto_foraar_webm_DAF"
+	// OrthoWMTSService is the orthophoto path below DefaultWMTSBaseURL
+	// (#1065 M4): register GeoDanmarkOrto, service orto_foraar_webm,
+	// version 1.0.0, method WMTS.
+	OrthoWMTSService   = "GeoDanmarkOrto/orto_foraar_webm/1.0.0/WMTS"
 	OrthoLayer         = "orto_foraar_webm"
 	OrthoTileMatrixSet = "DFD_GoogleMapsCompatible"
 	// OrthoMinZoom matches the hillshade's floor; OrthoMaxZoom is the
@@ -34,24 +45,33 @@ const (
 )
 
 // The orthophoto credit (#728), in the style of the DHM credit (#733): the
-// tiles are shown as served, so there is no DerivedNote.
+// tiles are shown as served, so there is no DerivedNote. The wording
+// follows the DHM credit's "Indeholder data fra <owner>, <dataset>,
+// <licence>" form.
 //
-// Verified 2026-11-15 against the product page
-// https://dataforsyningen.dk/data/981 ("Forårsbilleder Ortofoto -
-// GeoDanmark"): its terms section names the data owner GeoDanmark and the
-// CC BY 4.0 licence, and the page lists the orto_foraar_webm_DAF WMTS used
-// here. The page gives no fixed citation string; the wording follows the
-// DHM credit's "Indeholder data fra <owner>, <dataset>, <licence>" form.
+// #1065 M4, checked 2026-12-01: Dataforsyningen's /data/981 is a 404 since
+// the move. The dataset link is now the WMTS's product page on
+// Datafordeleren, which links GeoDanmark's terms. Those terms
+// (GeoDanmarkTermsURL) license the data under CC BY 4.0 and ask: "Du
+// krediterer GeoDanmark ved at skrive @geodanmark, hvor du skal linke til
+// denne side", so the handle is in the line and links that page.
 const (
 	// OrthoOwner is the data owner the credit names.
 	OrthoOwner = "GeoDanmark"
 	// OrthoDatasetName is the dataset the credit names.
 	OrthoDatasetName = "Ortofoto forår"
-	// OrthoDatasetURL is the dataset's own product page on Dataforsyningen.
-	OrthoDatasetURL = "https://dataforsyningen.dk/data/981"
+	// OrthoDatasetURL is the dataset's product page on Datafordeleren.
+	OrthoDatasetURL = "https://datafordeler.dk/dataoversigt/geodanmark-ortofoto/ortofoto-foraar-web-mercator-wmts/"
 	// OrthoAttribution is the plain-text credit line of the orthophoto
 	// base layer. Its licence is LicenseName / LicenseURL.
-	OrthoAttribution = "Indeholder data fra " + OrthoOwner + ", " + OrthoDatasetName + ", " + LicenseName
+	OrthoAttribution = "Indeholder data fra " + OrthoOwner + " (" + GeoDanmarkHandle + "), " + OrthoDatasetName + ", " + LicenseName
+)
+
+// GeoDanmark's credit, as its terms ask for it: the handle, linked to the
+// terms page. The orthophoto and the building footprints (#730) use it.
+const (
+	GeoDanmarkHandle   = "@geodanmark"
+	GeoDanmarkTermsURL = "https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/"
 )
 
 // orthoParams are the fixed keys of the upstream GetTile query; the tile

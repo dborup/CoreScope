@@ -1,16 +1,23 @@
 // Package dhm is CoreScope's server-side access to Danmarks Højdemodel (DHM),
-// served by Dataforsyningen / Klimadatastyrelsen.
+// served by Dataforsyningen / Klimadatastyrelsen, and to the other Danish
+// map services behind the same proxy: since the move of 2026-11-30 the
+// orthophoto comes from Datafordeleren, behind its own API key (#1065).
 //
-// DHM needs a personal access token, so browsers never talk to it. The
-// server validates every request against an exact allow-list and fetches
-// upstream through one shared Client that adds the token. The package holds
-// what every DHM feature needs exactly once:
+// DHM needs a personal access token or key, so browsers never talk to it.
+// The server validates every request against an exact allow-list and
+// fetches upstream through one shared Client that adds the token or key.
+// The package holds what every DHM feature needs exactly once:
 //
 //   - Config: the operator's `map.dhm` block (enabled, token, layer,
-//     tile rate limit, terrain profile, orthophoto).
-//   - Client: the upstream HTTP client. The token goes in the `token`
-//     request header (Dataforsyningen's recommended method), never in a
-//     URL, so no upstream URL can leak it. The client also enforces the
+//     tile rate limit, terrain profile, orthophoto), plus the
+//     Datafordeleren key of map.datafordeler.apiKey.
+//   - Client: the upstream HTTP client. Each service belongs to one
+//     platform. On Dataforsyningen the token goes in the `token` request
+//     header (its recommended method), never in a URL. Datafordeleren
+//     takes an API key only as the `apikey` query parameter, so the key is
+//     added to the URL at the last moment, after the coalescing key is
+//     built, and every failure is reduced to a fixed category that holds
+//     no URL. The client also enforces the
 //     timeout, the global concurrency limit, request coalescing and
 //     response checks, and it never follows redirects.
 //   - ExactQuery: the allow-list validator for client query strings.
@@ -23,8 +30,8 @@
 // The hillshade tile shape (#680) lives in wms.go, the exaggerated
 // hillshade service (#687) in hillshade.go, the overlay ids the browser
 // names a tile by (terrain, surface, contours; #734) in overlay.go, and
-// the orthophoto base-map tile (#728, a WMTS on the same token) in
-// ortho.go, with the mask of the tiles its base layer skips in
+// the orthophoto base-map tile (#728, a WMTS on Datafordeleren's key since
+// #1065 M4) in ortho.go, with the mask of the tiles its base layer skips in
 // ortho_mask.go. The elevation raster
 // shape for the terrain profile (#681) lives in wcs.go, behind the
 // ElevationSource interface, which returns a decoded Grid (grid.go) read by
@@ -95,8 +102,15 @@ const (
 
 // Config is config.json `map.dhm`.
 type Config struct {
-	Enabled bool   `json:"enabled"`
-	Token   string `json:"token"`
+	Enabled bool `json:"enabled"`
+	// Token is the Dataforsyningen token, sent in TokenHeader: every DHM
+	// service but the orthophoto.
+	Token string `json:"token"`
+	// APIKey is map.datafordeler.apiKey (#1065), Datafordeleren's key, sent
+	// as the APIKeyParam query parameter: the orthophoto (M4). It is not
+	// part of map.dhm; cmd/server fills it in from its own block, so
+	// map.dhm never carries it.
+	APIKey string `json:"-"`
 	// Layer is the hillshade upstream (#687): "exaggerated" (default) or
 	// "terrain"; see ParseHillshade.
 	Layer string `json:"layer"`
@@ -111,9 +125,15 @@ type Config struct {
 }
 
 // OrthoConfig is config.json `map.dhm.ortho` (#728). Off unless Enabled;
-// it uses map.dhm's token, so it is also off while map.dhm is inactive.
+// it needs map.datafordeler.apiKey (#1065 M4), and is also off while
+// map.dhm is disabled.
 type OrthoConfig struct {
 	Enabled bool `json:"enabled"`
+	// MaxZoom lowers the top zoom served and offered (#1065 M4): nil is
+	// OrthoMaxZoom; cmd/server bounds it to [OrthoMinZoom, OrthoMaxZoom].
+	// Datafordeleren publishes the tile matrices only in capabilities
+	// behind the key, so an operator whose service stops lower can say so.
+	MaxZoom *int `json:"maxZoom"`
 }
 
 // ProfileConfig is config.json `map.dhm.profile`. A nil field takes the
@@ -179,9 +199,10 @@ type ShareConfig struct {
 	UpstreamPerMin *int `json:"upstreamPerMin"`
 }
 
-// Active reports whether DHM features may be offered: enabled with a token.
+// Active reports whether DHM features may be offered: enabled with either
+// credential. Each service needs its own platform's (Client.Serves).
 func (c Config) Active() bool {
-	return c.Enabled && strings.TrimSpace(c.Token) != ""
+	return c.Enabled && (strings.TrimSpace(c.Token) != "" || strings.TrimSpace(c.APIKey) != "")
 }
 
 // Bounds is a geographic extent in degrees (WGS84).

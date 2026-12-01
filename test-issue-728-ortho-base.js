@@ -48,8 +48,9 @@ function orthoBlock(extra) {
   return Object.assign({
     url: ORTHO_URL, minZoom: 7, maxZoom: 20,
     bounds: [[54.4265, 7.99125], [57.778, 15.5995]],
-    attribution: 'Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0',
-    datasetName: 'Ortofoto forår', datasetUrl: 'https://dataforsyningen.dk/data/981',
+    attribution: 'Indeholder data fra GeoDanmark (@geodanmark), Ortofoto forår, CC BY 4.0',
+    sourceName: '@geodanmark', sourceUrl: 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/',
+    datasetName: 'Ortofoto forår', datasetUrl: 'https://datafordeler.dk/dataoversigt/geodanmark-ortofoto/ortofoto-foraar-web-mercator-wmts/',
     licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
   }, extra || {});
 }
@@ -213,15 +214,23 @@ test('A2 the ortho layer has its own pane between the base tiles and the hillsha
 
 console.log('\n── #728 A3: credit ──');
 
-test('A3 the credit links the dataset and the licence, from the block', () => {
+test('A3 #1065 the credit links GeoDanmark\'s handle to its terms, the dataset and the licence, from the block', () => {
   const { map } = setup();
   assert.strictEqual(entry(map).options.attribution,
-    'Indeholder data fra GeoDanmark, <a href="https://dataforsyningen.dk/data/981" target="_blank" rel="noopener noreferrer">Ortofoto forår</a>, ' +
+    'Indeholder data fra GeoDanmark (<a href="https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/" target="_blank" rel="noopener noreferrer">@geodanmark</a>), ' +
+    '<a href="https://datafordeler.dk/dataoversigt/geodanmark-ortofoto/ortofoto-foraar-web-mercator-wmts/" target="_blank" rel="noopener noreferrer">Ortofoto forår</a>, ' +
+    '<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer license">CC BY 4.0</a>');
+});
+
+test('A3 #1065 a block without the source parts (a server before #1065) links the dataset and licence only', () => {
+  const { map } = setup({ dhm: dhmBlock(orthoBlock({ attribution: 'Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0', sourceName: undefined, sourceUrl: undefined })) });
+  assert.strictEqual(entry(map).options.attribution,
+    'Indeholder data fra GeoDanmark, <a href="https://datafordeler.dk/dataoversigt/geodanmark-ortofoto/ortofoto-foraar-web-mercator-wmts/" target="_blank" rel="noopener noreferrer">Ortofoto forår</a>, ' +
     '<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer license">CC BY 4.0</a>');
 });
 
 test('A3 the credit is the shared walker\'s, built from whatever the block says', () => {
-  const block = orthoBlock({ attribution: 'Data: Owner X, Set Y, Lic Z', datasetName: 'Set Y', datasetUrl: 'https://example.org/y', licenseName: 'Lic Z', licenseUrl: 'https://example.org/z' });
+  const block = orthoBlock({ attribution: 'Data: Owner X, Set Y, Lic Z', sourceName: undefined, datasetName: 'Set Y', datasetUrl: 'https://example.org/y', licenseName: 'Lic Z', licenseUrl: 'https://example.org/z' });
   const { ctx, map } = setup({ dhm: dhmBlock(block) });
   const want = ctx.window.MC_buildCredit(block.attribution, ctx.window.MC_creditLinks(block));
   assert.strictEqual(entry(map).options.attribution, want);
@@ -229,9 +238,9 @@ test('A3 the credit is the shared walker\'s, built from whatever the block says'
 });
 
 test('A3 a block without the link parts keeps the plain credit; markup in it is text', () => {
-  const plain = setup({ dhm: dhmBlock(orthoBlock({ datasetUrl: undefined, licenseUrl: 'javascript:alert(1)' })) });
-  assert.strictEqual(entry(plain.map).options.attribution, 'Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0');
-  const hostile = setup({ dhm: dhmBlock(orthoBlock({ attribution: '<img src=x onerror=alert(1)> GeoDanmark', datasetName: 'none', licenseName: 'none' })) });
+  const plain = setup({ dhm: dhmBlock(orthoBlock({ sourceUrl: 'http://www.geodanmark.dk/', datasetUrl: undefined, licenseUrl: 'javascript:alert(1)' })) });
+  assert.strictEqual(entry(plain.map).options.attribution, 'Indeholder data fra GeoDanmark (@geodanmark), Ortofoto forår, CC BY 4.0');
+  const hostile = setup({ dhm: dhmBlock(orthoBlock({ attribution: '<img src=x onerror=alert(1)> GeoDanmark', sourceName: 'none', datasetName: 'none', licenseName: 'none' })) });
   assert.strictEqual(entry(hostile.map).options.attribution, '<img src=x onerror=alert(1)> GeoDanmark',
     'with nothing linked the plain text goes to Leaflet as before (#733 contract)');
 });
@@ -437,7 +446,7 @@ test('A7 by default the entry is offered but not on the map', () => {
 
 console.log('\n── #728 A8: Live credit ──');
 
-const ORTHO_CREDIT_TEXT = 'Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0';
+const ORTHO_CREDIT_TEXT = 'Indeholder data fra GeoDanmark (@geodanmark), Ortofoto forår, CC BY 4.0';
 function liveCreditTexts(map) {
   return liveCredits(map).map(c => c.replace(/<[^>]+>/g, '')).sort();
 }
