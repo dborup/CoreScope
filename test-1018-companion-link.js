@@ -303,6 +303,39 @@ test('feature detection and the fallback text', () => {
   assert.match(C.errorText({ name: 'NetworkError', message: 'Failed to open serial port.' }), /MeshCore app/);
 });
 
+// A companion runs Bluetooth OR USB firmware, never both (firmware
+// examples/companion_radio/main.cpp): the wrong link names the other one.
+test('errorText names the other connection when the companion is silent or missing', () => {
+  const C = load({ navigator: {} }).CompanionLink;
+  const BT_HINT = 'Does your companion run Bluetooth firmware? Then use Bluetooth.';
+  const USB_HINT = 'Does your companion run USB firmware? Then use USB.';
+  const timeout = { message: 'the companion did not answer', timeout: true };
+  const noService = { name: 'NotFoundError', message: 'No Services matching UUID 6e400001-b5a3-f393-e0a9-e50e24dcca9e found in Device.' };
+  const cancelBt = { name: 'NotFoundError', message: 'User cancelled the requestDevice() chooser.' };
+  const cancelSerial = { name: 'NotFoundError', message: 'No port selected by the user.' };
+  // A serial link that gets no answer: a Bluetooth build only logs on USB.
+  let t = C.errorText(timeout, 'serial');
+  assert.ok(t.startsWith('Your companion did not answer.'), t);
+  assert.ok(t.endsWith(' ' + BT_HINT), t);
+  assert.ok(!t.includes('USB firmware'), t);
+  // A Bluetooth link with no answer or no MeshCore service: a USB build.
+  t = C.errorText(timeout, 'bluetooth');
+  assert.ok(t.endsWith(' ' + USB_HINT) && !t.includes('Bluetooth firmware'), t);
+  t = C.errorText(noService, 'bluetooth');
+  assert.strictEqual(t, 'No companion was found. Turn on its Bluetooth, keep it close, and try again. ' + USB_HINT);
+  // A closed picker stays silent, whatever the link.
+  assert.strictEqual(C.errorText(cancelBt, 'bluetooth'), '');
+  assert.strictEqual(C.errorText(cancelSerial, 'serial'), '');
+  assert.strictEqual(C.errorText({ name: 'NotFoundError', message: '' }, 'serial'), '');
+  // Without a kind (an older caller) or on other failures: no hint.
+  assert.strictEqual(C.errorText(timeout), 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.');
+  assert.strictEqual(C.errorText(noService), 'No companion was found. Turn on its Bluetooth, keep it close, and try again.');
+  assert.ok(!/firmware\?/.test(C.errorText(noService, 'serial')), 'a serial NotFoundError is not a missing Bluetooth service');
+  assert.ok(!/firmware\?/.test(C.errorText({ deviceError: 2 }, 'serial')), 'a companion that answered gets no hint');
+  assert.ok(!/firmware\?/.test(C.errorText({ name: 'NetworkError', message: 'GATT Server is disconnected.' }, 'bluetooth')), 'a dropped link gets no hint');
+  assert.ok(!/firmware\?/.test(C.errorText(timeout, 'wifi')), 'an unknown kind gets no hint');
+});
+
 test('account.js: the signed sign-in status lines and errors', () => {
   const ctx = load({ files: ['companion-link.js', 'account.js'] });
   const A = ctx.Account;

@@ -65,7 +65,10 @@ const pathOf = (u) => new URL(u).pathname;
 
 // installFake runs in the page before any app script: it replaces Web
 // Serial and Web Bluetooth with one fake companion. opts: {pubkey, name,
-// serial, bluetooth}. window.__fakeSign(hex) is exposed by the test.
+// serial, bluetooth, firmware}. firmware 'bluetooth' is a Bluetooth build
+// (its USB port opens but never answers: only a debug log), 'usb' a USB
+// build (no MeshCore Bluetooth service), 'cancel' an owner who closes the
+// Bluetooth picker. window.__fakeSign(hex) is exposed by the test.
 function installFake(opts) {
   const rec = window.__fakeRec = { sent: [], opened: null, closed: false, disconnected: false, mode: '' };
   const hexOf = (b) => Array.from(b, (x) => (x < 16 ? '0' : '') + x.toString(16)).join('');
@@ -73,6 +76,7 @@ function installFake(opts) {
   // handle answers one command frame; reply(bytes) sends one frame back.
   async function handle(f, reply) {
     rec.sent.push(Array.from(f));
+    if (opts.firmware === 'bluetooth' && rec.mode === 'serial') return;
     reply([0x83]); // PUSH_CODE_MSG_WAITING: a push the reply wait must skip
     if (f[0] === 1 && f.length >= 8) {
       const name = new TextEncoder().encode(opts.name);
@@ -127,6 +131,7 @@ function installFake(opts) {
     requestDevice(o) {
       rec.mode = 'bluetooth';
       rec.filters = o;
+      if (opts.firmware === 'cancel') return Promise.reject(new DOMException('User cancelled the requestDevice() chooser.', 'NotFoundError'));
       let listener = null;
       const tx = {
         startNotifications() { return Promise.resolve(tx); },
@@ -139,7 +144,12 @@ function installFake(opts) {
       const device = {
         gatt: {
           connected: false,
-          connect() { this.connected = true; return Promise.resolve({ getPrimaryService() { return Promise.resolve(svc); } }); },
+          connect() {
+            this.connected = true;
+            return Promise.resolve({ getPrimaryService() {
+              return opts.firmware === 'usb' ? Promise.reject(new DOMException('No Services matching UUID 6e400001-b5a3-f393-e0a9-e50e24dcca9e found in Device.', 'NotFoundError')) : Promise.resolve(svc);
+            } });
+          },
           disconnect() { this.connected = false; rec.disconnected = true; },
         },
         addEventListener() {},
@@ -177,7 +187,7 @@ function installFake(opts) {
         }
       } catch (_) {}
     }, theme);
-    await ctx.addInitScript(installFake, { pubkey: KEY.pubHex, name: 'Anna T-Echo', serial: o.serial !== false, bluetooth: o.bluetooth !== false });
+    await ctx.addInitScript(installFake, { pubkey: KEY.pubHex, name: 'Anna T-Echo', serial: o.serial !== false, bluetooth: o.bluetooth !== false, firmware: o.firmware || '' });
     const signer = o.signer || KEY;
     await ctx.exposeFunction('__fakeSign', (hexData) => crypto.sign(null, Buffer.from(hexData, 'hex'), signer.priv).toString('hex'));
     const rec = { challenges: [], signed: [], sessions: [], logins: [], statusCalls: 0, issued: null, signedIn: false };
@@ -271,6 +281,9 @@ function installFake(opts) {
       assert(await page.locator('[data-testid="account-sign-bluetooth"]').count() === 1, 'a Bluetooth button');
       assert(await page.locator('[data-testid="account-sign-usb"]').count() === 1, 'a USB button');
       assert(await page.locator('#acctSearch').count() === 1, 'the code flow stays');
+      const fw = await page.locator('[data-testid="account-device-firmware"]').textContent();
+      assert(/Bluetooth firmware → Bluetooth,/.test(fw) && /USB firmware → USB\./.test(fw), 'the firmware line: ' + fw);
+      assert(await page.locator('[data-testid="account-device-firmware"]').isVisible(), 'the firmware line is shown');
       const small = await page.evaluate(() => [...document.querySelectorAll('.acct-device-btn')].filter((b) => b.getBoundingClientRect().height < 44).length);
       assert(!small, 'device buttons under 44 px');
       await shot(page, `m1b-1-choose-${theme}`);
@@ -313,6 +326,45 @@ function installFake(opts) {
     assert(!(await page.locator('[data-testid="account-sign-usb"]').isDisabled()), 'the button works again');
     assert(await page.evaluate(() => window.__fakeRec.closed), 'the port is closed after a failure');
     await shot(page, 'm1b-4-refused');
+    await ctx.close();
+  });
+
+  // A companion is flashed for Bluetooth OR USB (#1070 fix round): the
+  // wrong button says which one to use instead; a closed picker says nothing.
+  const deviceStatusText = (page) => page.evaluate(() => (document.querySelector('[data-testid="account-device-status"]') || {}).textContent || '');
+  await step('375x560: a Bluetooth-firmware companion on USB is told to use Bluetooth', async () => {
+    const { ctx, rec } = await newCtx('light', { firmware: 'bluetooth' });
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-sign-usb"]', { timeout: 15000 });
+    await tap(page, '[data-testid="account-sign-usb"]', true);
+    await page.waitForFunction(() => /did not answer/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await deviceStatusText(page);
+    assert(/Does your companion run Bluetooth firmware\? Then use Bluetooth\./.test(t) && !/USB firmware/.test(t), 'the Bluetooth hint: ' + t);
+    assert(rec.challenges.length === 0, 'no challenge asked');
+    assert(await page.evaluate(() => window.__fakeRec.closed), 'the port is closed');
+    await shot(page, 'm1b-6-usb-on-bluetooth-firmware');
+    await noSideScroll(page);
+    await ctx.close();
+  });
+
+  await step('1280x800: a USB-firmware companion over Bluetooth is told to use USB; a closed picker is silent', async () => {
+    let { ctx } = await newCtx('light', { viewport: 'desktop', firmware: 'usb' });
+    let page = await ctx.newPage();
+    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-sign-bluetooth"]', { timeout: 15000 });
+    await tap(page, '[data-testid="account-sign-bluetooth"]', false);
+    await page.waitForFunction(() => /No companion was found/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+    const t = await deviceStatusText(page);
+    assert(/Does your companion run USB firmware\? Then use USB\./.test(t) && !/Bluetooth firmware/.test(t), 'the USB hint: ' + t);
+    await ctx.close();
+    ({ ctx } = await newCtx('light', { viewport: 'desktop', firmware: 'cancel' }));
+    page = await ctx.newPage();
+    await page.goto(BASE + '/#/account', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="account-sign-bluetooth"]', { timeout: 15000 });
+    await tap(page, '[data-testid="account-sign-bluetooth"]', false);
+    await page.waitForFunction(() => !document.querySelector('[data-testid="account-sign-bluetooth"]').disabled, null, { timeout: 10000 });
+    assert(await deviceStatusText(page) === '', 'a closed picker says nothing: ' + await deviceStatusText(page));
     await ctx.close();
   });
 

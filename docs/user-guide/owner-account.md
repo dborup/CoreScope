@@ -12,6 +12,8 @@ There are two ways. Both end in the same session.
 
 If your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
 
+Pick the button that matches how your companion was flashed: a companion runs either Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**), never both.
+
 1. Close the MeshCore app on your phone first: a companion talks to one app at a time.
 2. Tap **Sign in with Bluetooth** (the companion must have Bluetooth on and be close) or **Sign in with USB** (plug the companion into this computer), then pick your companion in the browser's list. A Bluetooth companion may ask for its PIN the first time.
 3. The page reads your companion's public key, asks the site for a one-time challenge for that key and has your companion sign it. Your companion's private key never leaves the radio: the browser only carries the challenge and the signature.

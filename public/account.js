@@ -117,13 +117,14 @@
 
   // signedError is the text for a failed Bluetooth/USB sign-in step: the
   // server's refusals, then the companion's (CompanionLink.errorText); ''
-  // when the owner only closed the browser's picker.
-  function signedError(err) {
+  // when the owner only closed the browser's picker. kind is the link's
+  // kind, so a silent companion gets the hint to try the other button.
+  function signedError(err, kind) {
     var st = err && err.status;
     if (st === 401) return 'Your companion’s signature was not accepted. Try again.';
     if (st) return loginError(err);
     var CL = root.CompanionLink;
-    return CL ? CL.errorText(err) : 'The connection to your companion failed.';
+    return CL ? CL.errorText(err, kind) : 'The connection to your companion failed.';
   }
 
   // normalizeKey accepts a pasted 64-hex public key, any case, with
@@ -432,6 +433,7 @@
           (sup.bluetooth ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="bluetooth" data-testid="account-sign-bluetooth">Sign in with Bluetooth</button>' : '') +
           (sup.serial ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="serial" data-testid="account-sign-usb">Sign in with USB</button>' : '') +
         '</div>' +
+        '<p class="acct-note" data-testid="account-device-firmware">Pick the connection your companion was flashed with: Bluetooth firmware → Bluetooth, USB firmware → USB.</p>' +
         '<p class="acct-note">Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. Close the MeshCore app first: a companion talks to one app at a time.</p>' +
         '<p class="acct-status" id="acctDeviceStatus" aria-live="polite" data-testid="account-device-status"></p>'
       : '<p class="acct-note" data-testid="account-device-unsupported">' + esc(CL ? CL.UNSUPPORTED_TEXT : '') + '</p>';
@@ -486,7 +488,7 @@
       if (view === v) renderSigned(p);
     }, function (e) {
       busy(false);
-      var text = signedError(e);
+      var text = signedError(e, kind);
       if (text) deviceStatus(text, 'error');
       else deviceStatus('', 'info');
     }).then(function () { return link.close(); });
