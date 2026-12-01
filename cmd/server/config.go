@@ -422,6 +422,11 @@ type Config struct {
 	// canonical keys only in applyCanonicalKeys. nil ⇒ no preset.
 	Kiosk *KioskConfig `json:"-"`
 
+	// RecommendedAdverts is the #1076 nodes.recommendedAdverts block
+	// (recommended_adverts_config.go), read by canonical keys at load. nil
+	// when absent or off.
+	RecommendedAdverts *RecommendedAdvertsConfig `json:"-"`
+
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
 	ClientRegions *ClientRegionsConfig `json:"clientRegions,omitempty"`
@@ -1268,6 +1273,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	}
 	c.applyTimestampKeys(keys)
 	c.Kiosk = readKioskConfig(keys, log.Printf)
+	c.RecommendedAdverts = readRecommendedAdverts(keys, log.Printf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")

@@ -3084,9 +3084,30 @@ Client-side configuration values.
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
+  },
+  "nodes": {                     // #1076; omitted unless nodes.recommendedAdverts.enabled is true
+    "recommendedAdverts": {
+      "enabled":                true,
+      "zeroHopIntervalMinutes": number,  // recommended advert.interval: 0 (off) or 60-240; default 0
+      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 66
+      "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
+      "tolerancePercent":       number,  // 0-50; default 10
+      "sourceName":             string,  // default "meshguide.dk"
+      "sourceUrl":              string   // absolute http(s) URL; default "https://meshguide.dk/#/defaults"
+    }
   }
 }
 ```
+
+`nodes.recommendedAdverts` (#1076) feeds the recommended advert settings
+check on the My Mesh card and the health panel (`public/recommended-adverts.js`)
+for repeaters and room servers. It compares the recommendation with the
+`advertIntervals` estimate the health request already carries, so it costs
+no request. An observed interval clearly shorter than recommended, or a
+regular interval for a class recommended off, is a deviation; anything
+longer is only "not in conflict", since missed receptions make an interval
+look longer. Lone adverts with no regular interval are "unknown": a boot or
+a manual `advert` / `advert.zerohop` sends one without a timer.
 
 ---
 

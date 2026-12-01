@@ -541,6 +541,20 @@
 .mnc-advert-row strong { min-width: 5.5em; }
 .mnc-advert-provisional { color: var(--status-yellow); font-size: .7rem; }
 .mnc-advert-note { color: var(--text-muted); font-size: .68rem; }
+/* #1076: the recommended advert settings check (public/recommended-adverts.js),
+   on the My Mesh card and in the health panel. The icon and an sr-only label
+   carry the verdict; the colour is only the shared status palette. */
+.rec-adverts { margin: 0 0 10px; font-size: .75rem; line-height: 1.35; min-width: 0; }
+.rec-adverts-summary,
+.rec-adverts-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .35em; align-items: baseline; }
+.rec-adverts-summary { font-weight: 600; }
+.rec-adverts-line { margin-top: 2px; }
+.rec-adverts-text,
+.rec-adverts-fix { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
+.rec-adverts-fix { color: var(--text-muted); }
+.rec-adverts-fix a { color: var(--accent); }
+.rec-adverts-fix code { font-size: .95em; white-space: nowrap; }
+.health-body .rec-adverts { font-size: .8rem; margin-bottom: 12px; }
 
 /* #304 — status evidence and metric scope.
    The disclosure is closed by default so the card stays compact, and it is a

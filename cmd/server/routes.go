@@ -744,6 +744,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Skraafoto:           s.skraafotoClientConfig(),
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
+		Nodes:               s.cfg.nodesClientConfig(),
 	})
 }
 

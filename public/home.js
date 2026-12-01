@@ -58,6 +58,13 @@
       .then(payload => MyMeshObservers.index(payload), () => MyMeshObservers.index(null));
   }
 
+  // #1076: the recommended advert settings (nodes.recommendedAdverts of
+  // /api/config/client), or null when the operator has the check off.
+  // MeshConfigReady never rejects; a missing one means no client config.
+  function recommendedAdvertsConfig() {
+    return Promise.resolve(window.MeshConfigReady).then(() => RecommendedAdverts.config(window.MC_RECOMMENDED_ADVERTS_CFG));
+  }
+
   function healthPath(pubkey, myMesh) {
     return '/nodes/' + encodeURIComponent(pubkey) + '/health' + (myMesh ? '?include=advertIntervals' : '');
   }
@@ -331,6 +338,9 @@
     // explicitly instead of silently dropping the observer identity.
     const observerIndexPromise = loadObserverIndex();
     const observerRecords = new Map();
+    // #1076: the recommended advert settings come with the client config;
+    // read once per grid render, after it has landed (or failed).
+    const recAdvertsCfgPromise = recommendedAdvertsConfig();
 
     const cards = await Promise.all(myNodes.map(async (mn) => {
       // The health request starts BEFORE the observer list is awaited: the
@@ -379,6 +389,7 @@
         const isRepeater = String(node.role || '').toLowerCase() === 'repeater';
         const preview = isRepeater ? obs.slice(0, 3) : obs;
         const cadenceHtml = isRepeater ? renderMyMeshAdvertIntervals(h.advertIntervals, h.advertRouteBackfill) : '';
+        const recAdvertsHtml = RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, await recAdvertsCfgPromise, node.role));
         // #351 F2/R1: a name wider than the CSS max-width: 14ch clamp is
         // clipped with an ellipsis. The full name must stay recoverable on
         // EVERY card. Each span carries a title (pointer + assistive tech),
@@ -423,6 +434,7 @@
           </div>
           ${heardTotal ? `<div class="mnc-observers"><strong title="${escapeAttr(HeardBy.DIRECT_TIP)}">Heard directly by:</strong> ${directNames}${relayCount} <button type="button" class="mnc-btn mnc-view-all" data-action="observers" data-key="${escapeAttr(mn.pubkey)}" aria-label="Show all ${heardTotal} observer names for ${escapeAttr(name)}"${hiddenObservers > 0 ? '' : ' hidden'}>${observerBtnText}</button></div>` : ''}
           ${cadenceHtml}
+          ${recAdvertsHtml}
           <div class="mnc-spark">${sparkHtml}</div>
           <div class="mnc-actions">
             <button class="mnc-btn" data-action="node" data-key="${escapeAttr(mn.pubkey)}">Node page →</button>
@@ -632,8 +644,7 @@
       const seconds = Number(estimate.interval_s);
       let value = 'unavailable';
       if (estimate.status === 'estimated' && estimate.interval_s != null && Number.isFinite(seconds) && seconds > 0) {
-        const hours = seconds / 3600;
-        value = '≈ ' + (hours >= 1 ? Number(hours.toFixed(1)) + ' h' : Math.round(seconds / 60) + ' min');
+        value = '≈ ' + RecommendedAdverts.fmtInterval(seconds);
       } else if (estimate.status === 'too_few') {
         value = 'not enough adverts';
       } else if (estimate.status === 'none_observed') {
@@ -696,9 +707,10 @@
 
     try {
       // #902: the cached bulk observer roster, fetched alongside, never per node.
-      const [h, observerIndex] = await Promise.all([
+      const [h, observerIndex, recAdvertsCfg] = await Promise.all([
         api(healthPath(pubkey, isMyNode(pubkey)), { ttl: CLIENT_TTL.nodeHealth }),
         loadObserverIndex(),
+        recommendedAdvertsConfig(),
       ]);
       const observerReportedAt = MyMeshObservers.reportedAt(observerIndex, pubkey);
       const node = h.node || {};
@@ -741,6 +753,7 @@
             <div class="health-metric" title="${escapeAttr(hops.tip)}"><div class="val">${escapeHtml(hops.value)}</div><div class="lbl">${escapeHtml(hops.label)}</div></div>
           </div>
           ${renderMyMeshEvidence(ev, h.activity24h, stats)}
+          ${RecommendedAdverts.html(RecommendedAdverts.verdict(h.advertIntervals, recAdvertsCfg, node.role))}
           ${heard.direct.length || heard.relay.length ? `<div class="health-observers"><strong title="${escapeAttr(HeardBy.DIRECT_TIP)}">Heard directly by:</strong> ${heard.direct.length ? heard.direct.map(o => escapeHtml(HeardBy.observerName(o))).join(', ') : `<span class="text-muted" title="${escapeAttr(HeardBy.EMPTY_DIRECT_TIP)}">none proven</span>`}</div>` : ''}
           ${heard.relay.length ? `<div class="health-observers"><strong title="${escapeAttr(HeardBy.RELAY_TIP)}">Heard via relay by:</strong> ${heard.relay.map(o => escapeHtml(HeardBy.observerName(o))).join(', ')}</div>` : ''}
           ${hasLocation ? '<div class="health-map" id="healthMap"></div>' : ''}
