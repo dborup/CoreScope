@@ -53,6 +53,7 @@ const (
 	OpSignOutAll   = "sign-out-all"   // end every session: session_gen + 1
 	OpDelete       = "delete"         // delete the account and its list
 	OpRedeem       = "redeem"         // mark a proven sign-in as redeemed (ProofID)
+	// OpLoginSigned (#1018 M1b) is in signin.go.
 )
 
 // IsRevocation reports whether op ends the account's sessions. The server
@@ -176,7 +177,8 @@ type MyNode struct {
 }
 
 // Command is one queued request. OpLogin carries PubKey, Code and
-// RedeemHash, and no account. OpRedeem carries the proof's request id as
+// RedeemHash, and no account; OpLoginSigned carries PubKey, RedeemHash,
+// Challenge and Signature, and no account. OpRedeem carries the proof's request id as
 // ProofID. An administrator op (IsAdminOp) carries no account. Every other
 // op carries AccountID and Gen, the session generation of the token that
 // asked for it: the ingestor refuses a command whose Gen is no longer the
@@ -202,7 +204,10 @@ type Command struct {
 	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
 	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
 	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
-	CreatedAt   int64    `json:"createdAt"`
+	// M1b signed sign-in.
+	Challenge string `json:"challenge,omitempty"` // OpLoginSigned: the signed message
+	Signature string `json:"signature,omitempty"` // OpLoginSigned: hex ed25519
+	CreatedAt int64  `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -226,6 +231,8 @@ const (
 	fNote
 	fShowPublic
 	fDecision
+	fChallenge
+	fSignature
 )
 
 func (c Command) fields() cmdField {
@@ -249,6 +256,8 @@ func (c Command) fields() cmdField {
 	set(c.Note != nil, fNote)
 	set(c.ShowPublic != nil, fShowPublic)
 	set(c.Decision != "", fDecision)
+	set(c.Challenge != "", fChallenge)
+	set(c.Signature != "", fSignature)
 	return f
 }
 
@@ -256,6 +265,7 @@ func (c Command) fields() cmdField {
 // the command.
 var opFields = map[string]cmdField{
 	OpLogin:                fPubKey | fCode | fRedeemHash,
+	OpLoginSigned:          fPubKey | fRedeemHash | fChallenge | fSignature,
 	OpMyNodesSet:           fNodes,
 	OpMyNodeAdd:            fNodes,
 	OpMyNodeRemove:         fPubKey,
@@ -281,7 +291,7 @@ func (c Command) Validate() error {
 		return ErrInvalidCommand
 	}
 	switch {
-	case c.Op == OpLogin || IsAdminOp(c.Op):
+	case c.Op == OpLogin || c.Op == OpLoginSigned || IsAdminOp(c.Op):
 		if c.AccountID != "" || c.Gen != 0 {
 			return ErrInvalidCommand
 		}
@@ -292,6 +302,10 @@ func (c Command) Validate() error {
 	switch c.Op {
 	case OpLogin:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidCode(c.Code) && validHash(c.RedeemHash)
+	case OpLoginSigned:
+		// The ingestor runs this again: it never stores a signature it
+		// did not check itself.
+		ok = validHash(c.RedeemHash) && VerifySignedChallenge(c.PubKey, c.Challenge, c.Signature)
 	case OpMyNodesSet:
 		ok = validNodes(c.Nodes) == nil
 	case OpMyNodeAdd:

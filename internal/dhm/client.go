@@ -24,6 +24,12 @@ const DefaultBaseURL = "https://api.dataforsyningen.dk/"
 // refuses API keys.
 const DefaultWMSBaseURL = "https://wms.datafordeler.dk/"
 
+// DefaultWMTSBaseURL is the root of Datafordeleren's WMTS host (#1065 M4),
+// which serves the spring orthophoto since Dataforsyningen closed
+// orto_foraar_webm_DAF on 2026-11-30. Same authentication as
+// DefaultWMSBaseURL.
+const DefaultWMTSBaseURL = "https://wmts.datafordeler.dk/"
+
 // DefaultWCSBaseURL is the root of Datafordeleren's WCS host (#1065 M2),
 // which serves the DHM elevation WCS since Dataforsyningen closed
 // dhm_wcs_DAF on 2026-11-30. Same authentication as DefaultWMSBaseURL.
@@ -44,8 +50,9 @@ var allowedServices = map[string]serviceShape{
 	WCSService: {check: checkCoverageQuery, raster: true, host: datafordelerWCS},
 	// #687: only the exaggerated hillshade's exact tile shape.
 	ExaggeratedWMSService: {check: overlayQueryCheck(ExaggeratedWMSService)},
-	// #728: only the orthophoto's exact GetTile shape.
-	OrthoWMTSService: {check: orthoQueryCheck},
+	// #728: only the orthophoto's exact GetTile shape; on Datafordeleren's
+	// WMTS since #1065 M4.
+	OrthoWMTSService: {check: orthoQueryCheck, host: datafordelerWMTS},
 }
 
 // serviceShape is what the Client enforces per service.
@@ -66,6 +73,10 @@ const (
 	// datafordelerWMS: Datafordeleren's WMS host (ClientOptions.WMSBaseURL),
 	// with the API key as APIKeyParam (#1065 M3).
 	datafordelerWMS
+	// datafordelerWMTS: Datafordeleren's WMTS host
+	// (ClientOptions.WMTSBaseURL), with the API key as APIKeyParam
+	// (#1065 M4).
+	datafordelerWMTS
 	// datafordelerWCS: Datafordeleren's WCS host (ClientOptions.WCSBaseURL),
 	// with the API key as APIKeyParam (#1065 M2).
 	datafordelerWCS
@@ -89,6 +100,8 @@ func (o ClientOptions) serviceBase(service string) string {
 	switch allowedServices[service].host {
 	case datafordelerWMS:
 		return o.WMSBaseURL
+	case datafordelerWMTS:
+		return o.WMTSBaseURL
 	case datafordelerWCS:
 		return o.WCSBaseURL
 	}
@@ -105,6 +118,7 @@ const TokenHeader = "token"
 type ClientOptions struct {
 	BaseURL      string        // DefaultBaseURL outside tests
 	WMSBaseURL   string        // DefaultWMSBaseURL outside tests (#1065)
+	WMTSBaseURL  string        // DefaultWMTSBaseURL outside tests (#1065 M4)
 	WCSBaseURL   string        // DefaultWCSBaseURL outside tests (#1065 M2)
 	Timeout      time.Duration // per upstream request, including the body
 	Concurrency  int           // upstream requests in flight, all features together
@@ -121,6 +135,7 @@ func DefaultClientOptions() ClientOptions {
 	return ClientOptions{
 		BaseURL:              DefaultBaseURL,
 		WMSBaseURL:           DefaultWMSBaseURL,
+		WMTSBaseURL:          DefaultWMTSBaseURL,
 		WCSBaseURL:           DefaultWCSBaseURL,
 		Timeout:              10 * time.Second,
 		Concurrency:          4,

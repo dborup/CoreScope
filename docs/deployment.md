@@ -1355,12 +1355,14 @@ scripts/smoke-upstreams.sh -config /path/to/config.json
 - `-config` names the server's `config.json`. Only `map.dhm.token` and
   `map.datafordeler.apiKey` are read from it. The Dataforsyningen token is
   sent only in the `token` header of the requests that need it (the
-  exaggerated hillshade, the orthophoto and the Skråfoto search). The
+  exaggerated hillshade and the Skråfoto search). The
   Datafordeleren key is sent only as the `apikey` query parameter of the
   DHM WMS probes (`dhm-wms-terrain`, `dhm-wms-surface`,
-  `dhm-wms-contours`, on `wms.datafordeler.dk`, #1065), the DHM WCS
+  `dhm-wms-contours`, on `wms.datafordeler.dk`, #1065), of the DHM WCS
   probes (`dhm-wcs-dtm`, `dhm-wcs-dsm`, `dhm-wcs-elevation`, on
-  `wcs.datafordeler.dk`, #1065 M2) and the building footprint probe
+  `wcs.datafordeler.dk`, #1065 M2), of the orthophoto probe
+  (`dhm-ortho-wmts`: `GeoDanmarkOrto/orto_foraar_webm` on
+  Datafordeleren's WMTS, #1065 M4) and of the building footprint probe
   (`buildings-geodkv-wfs`: GeoDanmark Vektor's `bygning_current` on
   Datafordeleren's WFS, #1065 M5), added when the request is sent, so the
   printed URL never holds it. Neither is ever printed, and every line is

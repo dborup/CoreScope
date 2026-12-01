@@ -48,9 +48,9 @@ func TestDAF1065_WCSProbesSendTheKeyInTheQuery(t *testing.T) {
 			}
 			continue
 		}
-		// The WMS host (M3) and the buildings WFS (M5) take the key too;
-		// nothing else does.
-		if s.host != "wms.datafordeler.dk" && s.host != "wfs.datafordeler.dk" && strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
+		// The WMS host (M3), the orthophoto WMTS (M4) and the buildings
+		// WFS (M5) take the key too; nothing else does.
+		if s.host != "wms.datafordeler.dk" && s.host != "wmts.datafordeler.dk" && s.host != "wfs.datafordeler.dk" && strings.Contains(strings.ToLower(s.rawQuery), "apikey") {
 			t.Errorf("the key went to %s%s", s.host, s.path)
 		}
 	}
@@ -90,7 +90,9 @@ func TestDAF1065_RefusedUpstreamIsReportedClearly(t *testing.T) {
 		{"Datafordeleren 401", wcsHost, "dhm-wcs-dtm", 401, []string{"Datafordeleren", "map.datafordeler.apiKey", "15 minutes"}},
 		{"Datafordeleren 403", wcsHost, "dhm-wcs-dsm", 403, []string{"Datafordeleren", "services.datafordeler.dk"}},
 		{"Dataforsyningen 403", "api.dataforsyningen.dk", "dhm-wms-terrain-exaggerated", 403, []string{"Dataforsyningen", "closed", "map.dhm.token"}},
-		{"Dataforsyningen 401", "api.dataforsyningen.dk", "dhm-ortho-wmts", 401, []string{"Dataforsyningen", "map.dhm.token"}},
+		// The orthophoto left Dataforsyningen in M4; the Skråfoto search
+		// is the token probe that stays there.
+		{"Dataforsyningen 401", "api.dataforsyningen.dk", "skraafoto-stac-search", 401, []string{"Dataforsyningen", "map.dhm.token"}},
 		{"keyless 403", "www.kulturarv.dk", "heritage-wfs", 403, []string{"refused", "closed"}},
 	}
 	for _, tc := range cases {

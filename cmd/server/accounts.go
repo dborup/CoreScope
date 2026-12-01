@@ -196,8 +196,13 @@ type accountService struct {
 	linkCodes  *ipRateLimiter   // per-account link codes (#1018 M2a), keyed by account id
 	trusted    []*net.IPNet     // webSocket.trustedProxies: who may send X-Forwarded-Host
 
-	// claimMu guards redeemed and revocations, the two in-memory claims.
+	// claimMu guards redeemed, revocations and challenges, the in-memory
+	// claims.
 	claimMu sync.Mutex
+	// challenges maps a signed sign-in's challenge id to its challenge
+	// (#1018 M1b, accounts_signed.go): single use, expired ones swept when
+	// full. Bounded by MaxPendingLogins.
+	challenges map[string]signChallenge
 	// redeemed maps a redeemed proof's request id to the end of its redeem
 	// window (Unix ms); past it the window refuses anyway, so it is
 	// dropped. Bounded by MaxPendingLogins.

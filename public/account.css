@@ -98,6 +98,21 @@
 .acct-card .btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
 .acct-card .btn-primary:hover:not(:disabled) { filter: brightness(0.9); }
 
+/* #1018 M1b — sign in with Bluetooth/USB, above the code flow. */
+.acct-device {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.acct-device .acct-actions { margin-top: 0; }
+.acct-device .acct-device-btn { flex: 1 1 160px; }
+.acct-device .acct-note, .acct-device .acct-status { margin-bottom: 0; }
+.acct-device > :first-child { margin-top: 0; }
+.acct-device .acct-status:empty { display: none; }
+.acct-or { font-size: 14px; font-weight: 600; margin: 12px 0 0; }
+
 /* #1018 M2a — nodes the account owns (account-links.js), the notices, the
  * node page's owner count and the admin's Node Owners list. */
 .acct-section { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }

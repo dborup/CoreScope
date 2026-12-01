@@ -80,6 +80,7 @@ func newTestClient(t *testing.T, u *upstream, logs *logSink) *Client {
 	o.BaseURL = u.srv.URL + "/"
 	o.WMSBaseURL = u.srv.URL + "/"
 	o.WCSBaseURL = u.srv.URL + "/"
+	o.WMTSBaseURL = u.srv.URL + "/" // #1065 M4: never the real host
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
 	o.LogEvery = 0

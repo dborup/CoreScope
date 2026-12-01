@@ -24,10 +24,12 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 	defer srv.Close()
 	opts := DefaultClientOptions()
 	// #1065: never a real host, and one path prefix per platform host, so
-	// a request on the wrong host is seen (M2: the WCS is on wcs., not wms.).
+	// a request on the wrong host is seen (M2: the WCS is on wcs., M4: the
+	// orthophoto on wmts., neither on wms.).
 	opts.BaseURL = srv.URL + "/dfs/"
 	opts.WMSBaseURL = srv.URL + "/wms/"
 	opts.WCSBaseURL = srv.URL + "/wcs/"
+	opts.WMTSBaseURL = srv.URL + "/wmts/"
 	opts.Logf = func(string, ...interface{}) {}
 	c := NewClient(Config{Enabled: true, Token: "tok-803", DatafordelerAPIKey: "key-803"}, opts)
 	ctx := context.Background()
@@ -53,7 +55,7 @@ func TestRequestURLIsWhatTheClientSends(t *testing.T) {
 		}
 	}
 	c.FetchOrthoAdmitted(ctx, nil, k)
-	want = append(want, RequestURL(opts.BaseURL, OrthoWMTSService, k.OrthoQuery()))
+	want = append(want, RequestURL(opts.WMTSBaseURL, OrthoWMTSService, k.OrthoQuery()))
 	services = append(services, OrthoWMTSService)
 	for _, m := range []Model{ModelTerrain, ModelSurface} {
 		r := RasterRequest{Model: m, BBox: [4]float64{724000, 6175000, 725000, 6176000}, Width: 100, Height: 100}
