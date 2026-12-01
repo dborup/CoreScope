@@ -1,4 +1,4 @@
-/* === CoreScope — analytics-dagi-areas.js (Analytics › Areas (DAGI), #1002 M1/M2) === */
+/* === CoreScope — analytics-dagi-areas.js (Analytics › Areas (DAGI), #1002 M1/M2/M3) === */
 'use strict';
 
 /*
@@ -27,9 +27,17 @@
  * (densityTitle). Sorting uses the unrounded value. M3's choropleth legend
  * is to use the same fmtDensity (exported).
  *
+ * M3: "Show map" (off by default on every screen size, owner decision 11)
+ * colours every area of the comparison's layer by the sorted metric
+ * (dagi-choropleth.js); with the name sort it colours by repeater density.
+ * Nothing about the map is fetched or built before the tap. The polygons
+ * come once per layer from GET /api/config/dagi/polygons (decoded with
+ * DagiFilter.decodeRings); a metric change only restyles them. map=1 is in
+ * the URL. The legend uses the comparison's formats (fmtDensity for
+ * density) and the colours are on the unrounded values.
+ *
  * Region and time-window filters do not apply: the numbers cover the whole
- * network and the last 24 h, which the tab says above the card. The
- * choropleth (M3) is a later milestone.
+ * network and the last 24 h, which the tab says above the card.
  * Customizer (AGENTS.md rule 8, #1002 M4): the 24 h window, the 7-day
  * "new" age, the top 5, the default comparison layer (one finer than the
  * selection, kommune without one) and the default sort (name) are fixed
@@ -44,6 +52,8 @@
   var FAILED = 'Could not load the area overview. Try again in a moment.';
   var NO_BUSIEST = 'No repeater in this area relayed a resolved packet in the last 24 h.';
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
+  var POLY_API = '/api/config/dagi/polygons';
+  var MAP_FAILED = 'Could not load the map. Tap Hide map and Show map to try again.';
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   /** How repeater density is computed (dagiAreaStats.row, cmd/server/dagi_area_stats.go). */
@@ -331,13 +341,54 @@
     return {
       layer: LAYERS.indexOf(layer) >= 0 ? layer : dflt,
       sort: METRIC_KEYS.indexOf(sort) >= 0 ? sort : DEFAULT_SORT,
+      map: p.get('map') === '1',
     };
   }
 
   /** The hash params for a view (URLState.updateHashParams); the default
    *  sort is left out. The layer is always written: it was chosen. */
   function viewParams(v) {
-    return { layer: v.layer, sort: v.sort === DEFAULT_SORT ? '' : v.sort };
+    var out = { layer: v.layer, sort: v.sort === DEFAULT_SORT ? '' : v.sort };
+    if (v.map != null) out.map = v.map ? '1' : '';
+    return out;
+  }
+
+  /* ---------- the map (M3) ---------- */
+
+  /** The metric the map colours by: the sort, or repeater density for the
+   *  name sort (a name has no colour). */
+  function mapMetric(sort) {
+    return sort && sort !== 'name' && METRIC_KEYS.indexOf(sort) >= 0 ? sort : 'repeatersPer100Km2';
+  }
+
+  /** A value of `key` in the comparison's own format. */
+  function metricFormat(key) {
+    return function (v) {
+      var r = {};
+      r[key] = v;
+      return cellText(r, key);
+    };
+  }
+
+  function metricOption(key) {
+    for (var i = 0; i < METRICS.length; i++) if (METRICS[i].key === key) return METRICS[i].option;
+    return key;
+  }
+
+  function cssVar(name) {
+    try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); } catch (e) { return ''; }
+  }
+
+  /** The browser's map: Leaflet in `el` with the node maps' tiles, and the
+   *  choropleth on it. Tests pass their own (deps.makeMap). */
+  function defaultMakeMap(o) {
+    var map = window.L.map(o.el, { zoomControl: true, scrollWheelZoom: false, zoomSnap: 0.25 });
+    if (window._applyTilesToNodeMap) window._applyTilesToNodeMap(map);
+    var choro = window.DagiChoropleth.create({
+      L: window.L, map: map, doc: document, fetchJson: o.fetchJson, decode: o.decode,
+      readVar: cssVar, escape: window.escapeHtml, onPick: o.onPick,
+    });
+    return { map: map, choro: choro };
   }
 
   /** The label of a row's name cell. */
@@ -368,7 +419,8 @@
    *  layer. ctx: {doc, dagi, fetch, getHash, setHash}. */
   function makeComparison(ctx) {
     var doc = ctx.doc;
-    var cmp = { layer: null, sort: DEFAULT_SORT, rows: [], trs: [], ranks: null, param: '', token: 0, abort: null, selected: '' };
+    var cmp = { layer: null, sort: DEFAULT_SORT, rows: [], trs: [], ranks: null, param: '', token: 0, abort: null, selected: '',
+      mapOn: false, mapObj: null, mapToken: 0 };
     var sec = make(doc, 'section', 'analytics-dagi-compare');
     sec.setAttribute('aria-label', 'Compare areas');
     var bar = make(doc, 'div', 'analytics-dagi-compare-bar');
@@ -396,7 +448,25 @@
     select.addEventListener('change', function () { cmp.sortBy(select.value, true); });
     selWrap.appendChild(select);
     bar.appendChild(selWrap);
+    var mapBtn = make(doc, 'button', 'analytics-dagi-map-toggle', 'Show map');
+    mapBtn.type = 'button';
+    mapBtn.setAttribute('aria-pressed', 'false');
+    mapBtn.addEventListener('click', function () { cmp.setMap(!cmp.mapOn, true); });
+    bar.appendChild(mapBtn);
     sec.appendChild(bar);
+    var mapBox = make(doc, 'div', 'analytics-dagi-map');
+    mapBox.hidden = true;
+    var mapCanvas = make(doc, 'div', 'analytics-dagi-map-canvas');
+    mapCanvas.setAttribute('role', 'region');
+    mapCanvas.setAttribute('aria-label', 'Map of the compared areas');
+    mapBox.appendChild(mapCanvas);
+    var mapStatus = make(doc, 'p', 'analytics-dagi-map-status text-muted', '');
+    mapStatus.setAttribute('role', 'status');
+    mapStatus.hidden = true;
+    mapBox.appendChild(mapStatus);
+    var legendBox = make(doc, 'div', 'analytics-dagi-legend');
+    mapBox.appendChild(legendBox);
+    sec.appendChild(mapBox);
     var status = make(doc, 'p', 'analytics-dagi-compare-status text-muted', 'Loading…');
     status.setAttribute('role', 'status');
     sec.appendChild(status);
@@ -441,7 +511,7 @@
     function writeView() {
       if (!ctx.getHash || !ctx.setHash || !ctx.urlState) return;
       var hash = ctx.getHash();
-      var next = ctx.urlState.updateHashParams(viewParams({ layer: cmp.layer, sort: cmp.sort }), hash);
+      var next = ctx.urlState.updateHashParams(viewParams({ layer: cmp.layer, sort: cmp.sort, map: cmp.mapOn }), hash);
       if (next !== hash) ctx.setHash(next);
     }
 
@@ -492,6 +562,89 @@
       var order = sortOrder(cmp.rows, key, ctx.dagi.compareNames, cmp.ranks);
       for (var i = 0; i < order.length; i++) tbody.appendChild(cmp.trs[order[i]]);
       perfMeasure('dagi-areas:sort');
+      cmp.recolour();
+    };
+
+    function buildLegend(key) {
+      legendBox.textContent = '';
+      if (!cmp.mapObj) return;
+      var fmt = metricFormat(key);
+      legendBox.appendChild(make(doc, 'div', 'analytics-dagi-legend-title', 'Colour: ' + metricOption(key) + ' (quantile classes)'));
+      var ul = make(doc, 'ul', 'analytics-dagi-legend-list');
+      cmp.mapObj.choro.legend(fmt).forEach(function (it) {
+        var li = make(doc, 'li', 'analytics-dagi-legend-item');
+        var sw = make(doc, 'span', 'analytics-dagi-swatch swatch-' + it.cssVar.slice(2));
+        sw.setAttribute('aria-hidden', 'true');
+        li.appendChild(sw);
+        li.appendChild(doc.createTextNode ? doc.createTextNode(it.label) : make(doc, 'span', '', it.label));
+        ul.appendChild(li);
+      });
+      legendBox.appendChild(ul);
+      var note = 'Coloured on the unrounded values.';
+      if (cmp.rows.some(function (r) { return r && r.outsideKommune; })) {
+        note += ' Christiansø (outside the kommune division) is left out of the scale.';
+      }
+      if (cmp.layer === 'postnummer') note += ' Coastal postnumre include sea, so their density reads low.';
+      legendBox.appendChild(make(doc, 'p', 'analytics-dagi-legend-note text-muted', note));
+    }
+
+    /** Draw the current layer on the map (fetched once per layer), or only
+     *  restyle it when that layer is drawn already. */
+    function drawMap() {
+      if (!cmp.mapOn || !cmp.layer || !cmp.trs.length) return Promise.resolve();
+      if (!cmp.mapObj) {
+        cmp.mapObj = (ctx.makeMap || defaultMakeMap)({
+          el: mapCanvas,
+          decode: ctx.dagi.decodeRings,
+          fetchJson: function (q) {
+            return ctx.fetch(POLY_API + '?' + q).then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
+          },
+          onPick: function (key) { cmp.pick(key); },
+        });
+      }
+      var my = ++cmp.mapToken;
+      var key = mapMetric(cmp.sort);
+      mapStatus.hidden = false;
+      mapStatus.textContent = 'Loading map…';
+      return cmp.mapObj.choro.show(cmp.layer, cmp.rows, function (r) { return r[key]; }, metricFormat(key)).then(function () {
+        if (my !== cmp.mapToken) return;
+        mapStatus.hidden = true;
+        buildLegend(key);
+      }, function () {
+        if (my !== cmp.mapToken) return;
+        mapStatus.textContent = MAP_FAILED;
+        legendBox.textContent = '';
+      });
+    }
+
+    /** A metric or theme change: restyle the drawn shapes, no request. */
+    cmp.recolour = function () {
+      if (!cmp.mapOn || !cmp.mapObj || cmp.mapObj.choro.layer() !== cmp.layer || !cmp.trs.length) return;
+      var key = mapMetric(cmp.sort);
+      cmp.mapObj.choro.restyle(cmp.rows, function (r) { return r[key]; }, metricFormat(key));
+      buildLegend(key);
+    };
+
+    /** Show or hide the map. The first show makes it; a hide keeps it. */
+    cmp.setMap = function (on, fromUser) {
+      on = !!on;
+      if (on === cmp.mapOn && !fromUser) return;
+      cmp.mapOn = on;
+      mapBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      mapBtn.textContent = on ? 'Hide map' : 'Show map';
+      mapBox.hidden = !on;
+      if (fromUser) writeView();
+      if (!on) return;
+      if (cmp.mapObj && cmp.mapObj.map.invalidateSize) cmp.mapObj.map.invalidateSize();
+      drawMap();
+    };
+
+    cmp.destroyMap = function () {
+      cmp.mapToken++;
+      if (!cmp.mapObj) return;
+      try { cmp.mapObj.choro.destroy(); } catch (e) { /* gone */ }
+      try { cmp.mapObj.map.remove(); } catch (e) { /* gone */ }
+      cmp.mapObj = null;
     };
 
     /** The selected area's row, marked (aria-current). */
@@ -553,6 +706,7 @@
           perfMeasure('dagi-areas:render');
           cmp.markSelected(ctx.dagi.selectedEntry && ctx.dagi.selectedEntry());
           if (ctx.onTotals) ctx.onTotals(resp);
+          drawMap();
         }, function () {
           if (my !== cmp.token) return;
           cmp.abort = null;
@@ -562,6 +716,7 @@
     };
 
     cmp.stop = function () {
+      cmp.destroyMap();
       cmp.token++;
       if (cmp.abort) { try { cmp.abort.abort(); } catch (e) { /* done */ } }
       cmp.abort = null;
@@ -615,7 +770,7 @@
     function comparison(entry) {
       if (!view.cmp) {
         view.cmp = makeComparison({
-          doc: doc, dagi: dagi, fetch: fetchFn, urlState: deps.urlState || window.URLState,
+          doc: doc, dagi: dagi, fetch: fetchFn, urlState: deps.urlState || window.URLState, makeMap: deps.makeMap,
           getHash: deps.getHash || locationHash,
           setHash: deps.setHash || function (h) {
             try { window.history.replaceState(window.history.state, '', h); } catch (e) { /* Safari throttles replaceState */ }
@@ -626,7 +781,10 @@
       }
       var getHash = deps.getHash || locationHash;
       var pv = parseView(getHash(), entry);
-      return view.cmp.show(pv.layer, pv.sort, false);
+      if (pv.map) view.cmp.setMap(true, false);
+      var shown = view.cmp.show(pv.layer, pv.sort, false);
+      view.cmp.recolour(); // a re-render (a theme change) re-reads the ramp
+      return shown;
     }
     if (!dagi) { show(make(doc, 'p', 'text-muted', OFF)); return Promise.resolve(); }
     show(make(doc, 'span', '', 'Loading…'));
@@ -671,13 +829,21 @@
     _view = null;
   }
 
+  /** The last map draw's timing (dagi-choropleth.js), null without a map:
+   *  read by the #1002 M3 perf check. */
+  function mapTiming() {
+    var c = _view && _view.cmp;
+    return c && c.mapObj ? c.mapObj.choro.timing() : null;
+  }
+
   window.AnalyticsDagiAreas = {
     render: render,
     leave: leave,
+    mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
     _test: { fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
-      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT }
+      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, mapMetric: mapMetric, metricFormat: metricFormat }
   };
 })();

@@ -1,0 +1,267 @@
+/**
+ * Unit tests for the #1002 M3 "Show map" in public/analytics-dagi-areas.js:
+ * the choropleth of the comparison's layer.
+ *
+ * The real tab file runs in a vm sandbox (tests/fake-dom.js) with the real
+ * url-state.js, the real DagiFilter.compareNames and decodeRings
+ * (dagi-filter.js) and the real public/dagi-choropleth.js on a recording
+ * Leaflet stub (tests/fake-leaflet.js). The API answers are in the shape of
+ * GET /api/analytics/dagi-areas and GET /api/config/dagi/polygons.
+ */
+'use strict';
+const assert = require('assert');
+const URLState = require('./public/url-state.js');
+const { makeDoc, loadPublic, flush } = require('./tests/fake-dom');
+const { fakeLeaflet } = require('./tests/fake-leaflet');
+
+let passed = 0, failed = 0, finished = 0;
+const queue = [];
+function test(name, fn) { queue.push([name, fn]); }
+
+const realDagi = loadPublic('dagi-filter.js', { document: makeDoc(), Intl, fetch: () => new Promise(() => {}), localStorage: { getItem: () => null, setItem() {}, removeItem() {} } }).DagiFilter;
+const Choro = loadPublic('dagi-choropleth.js', { document: makeDoc() }).DagiChoropleth;
+
+function row(code, name, over) {
+  return Object.assign({ code, name, areaKm2: 100, nodes: 0, repeaters: 0, rooms: 0, companions: 0, sensors: 0, otherRoles: 0, active: 0, degraded: 0,
+    silent: 0, new7d: 0, observers: 0, heard: 0, relayed: 0, avgHopsHeard: null, avgHopsRelayed: null, repeatersPer100Km2: 0, observersPer100Km2: 0 }, over || {});
+}
+
+function kommuner() {
+  return {
+    layer: 'kommune', param: 'kommune', coveredHours: 24, credit: 'DAGI credit', totals: { nodes: 120, unpositioned: 3, outsideDenmark: 2 },
+    rows: [
+      row('0101', 'København', { nodes: 30, repeaters: 22, areaKm2: 90.1, repeatersPer100Km2: 22 / 0.901, heard: 900 }),
+      row('0147', 'Frederiksberg', { nodes: 5, repeaters: 4, areaKm2: 8.7, repeatersPer100Km2: 4 / 0.087, heard: 300 }),
+      row('0411', 'Christiansø', { outsideKommune: true, nodes: 1, repeaters: 1, areaKm2: 0.35, repeatersPer100Km2: null, heard: 99999 }),
+      row('0751', 'Aarhus', { nodes: 80, repeaters: 71, areaKm2: 468.9, repeatersPer100Km2: 71 / 4.689, heard: 14233 }),
+      row('0580', 'Aabenraa', { nodes: 4, repeaters: 4, areaKm2: 940, repeatersPer100Km2: 4 / 9.4, heard: 0 }),
+    ],
+  };
+}
+
+const sq = (lon, lat) => [lon, lat, 10, 0, 0, 10, -10, 0];
+function polygons(layer) {
+  const codes = layer === 'region' ? ['1081', '1084'] : ['0101', '0147', '0411', '0751', '0580'];
+  return { layer, param: layer, credit: 'Indeholder data fra Klimadatastyrelsen, DAGI', quantum: 0.001, encoding: 'rings',
+    features: codes.map((c, i) => ({ code: c, name: 'n' + c, rings: [sq(10000 + i * 100, 55000 + i * 100)] })) };
+}
+
+function overviewOf(r) {
+  return { layer: 'kommune', param: 'kommune', coveredHours: 24, credit: 'c', row: r, heardPerHour: new Array(24).fill(0),
+    relayedPerHour: new Array(24).fill(0), busiestRepeaters: [], totals: { nodes: 120, unpositioned: 3, outsideDenmark: 2 } };
+}
+
+const VARS = { '--dagi-choro-1': 'c1', '--dagi-choro-2': 'c2', '--dagi-choro-3': 'c3', '--dagi-choro-4': 'c4', '--dagi-choro-5': 'c5', '--dagi-choro-none': 'cn' };
+
+function world(opts) {
+  opts = opts || {};
+  const doc = makeDoc();
+  const calls = [];
+  const picks = [];
+  const leaflet = [];
+  const w = { doc, calls, picks, leaflet, hash: opts.hash || '#/analytics?tab=dagi-areas', entry: opts.entry || null, vars: Object.assign({}, VARS) };
+  const dagi = {
+    enabled: () => Promise.resolve(true),
+    ready: () => Promise.resolve(),
+    selectedEntry: () => w.entry,
+    queryString: () => (w.entry ? '&' + w.entry.param + '=' + w.entry.code : ''),
+    creditElement: () => { const c = doc.createElement('div'); c.className = 'dagi-credit'; return c; },
+    compareNames: realDagi.compareNames,
+    decodeRings: realDagi.decodeRings,
+    select: (sel) => { picks.push(sel); return true; },
+  };
+  const json = (body) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
+  const fetch = (url) => {
+    calls.push(url);
+    let m = /dagi-areas\?layer=(\w+)/.exec(url);
+    if (m) return json(Object.assign(kommuner(), { layer: m[1], param: m[1] }));
+    m = /dagi\/polygons\?layer=(\w+)/.exec(url);
+    if (m) return opts.failPolygons ? Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }) : json(polygons(m[1]));
+    return json(overviewOf(kommuner().rows[3]));
+  };
+  // The map factory: the real choropleth on a recording Leaflet.
+  const makeMap = (o) => {
+    const fl = fakeLeaflet();
+    leaflet.push(fl);
+    const choro = Choro.create({ L: fl.L, map: fl.map, doc, fetchJson: o.fetchJson, decode: o.decode, readVar: (n) => w.vars[n] || '', escape: (s) => s, onPick: o.onPick });
+    return { map: fl.map, choro };
+  };
+  w.mod = loadPublic('analytics-dagi-areas.js', { document: doc, URLState, performance: { now: () => Date.now(), mark() {}, measure() {} } }).AnalyticsDagiAreas;
+  w.box = doc.createElement('div');
+  w.render = () => w.mod.render(w.box, { doc, dagi, fetch, makeMap, urlState: URLState, getHash: () => w.hash, setHash: (h) => { w.hash = h; } });
+  w.q = (cls) => w.box.find(cls)[0] || null;
+  w.toggle = () => w.q('analytics-dagi-map-toggle');
+  w.polyCalls = () => calls.filter((u) => /\/api\/config\/dagi\/polygons/.test(u));
+  w.shapes = () => (leaflet[0] ? leaflet[0].made : []);
+  w.fill = (key) => { const p = w.shapes().find((s) => s.key === key); return p ? p.style.fillColor : undefined; };
+  w.header = (k) => w.box.all().find((e) => e.tagName === 'TH' && e.getAttribute('data-k') === k);
+  return w;
+}
+
+async function settle() { for (let i = 0; i < 10; i++) await flush(); }
+
+test('no map and no polygon request until "Show map" is tapped; the button says it is off', async () => {
+  const w = world();
+  await w.render(); await settle();
+  assert.ok(w.toggle(), 'no Show map button');
+  assert.strictEqual(w.toggle().textContent, 'Show map');
+  assert.strictEqual(w.toggle().getAttribute('aria-pressed'), 'false');
+  assert.strictEqual(w.polyCalls().length, 0);
+  assert.strictEqual(w.leaflet.length, 0, 'a Leaflet map was made before the tap');
+  assert.ok(w.q('analytics-dagi-map').hidden, 'the map box shows');
+});
+
+test('the tap loads the layer\'s polygons once, draws them, and writes map=1', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=kommune']);
+  assert.strictEqual(w.leaflet.length, 1);
+  assert.strictEqual(w.shapes().length, 5);
+  assert.ok(!w.q('analytics-dagi-map').hidden);
+  assert.strictEqual(w.toggle().getAttribute('aria-pressed'), 'true');
+  assert.strictEqual(w.toggle().textContent, 'Hide map');
+  assert.ok(/[?&]map=1\b/.test(w.hash), w.hash);
+});
+
+test('with the default sort (name) the map colours by repeater density; Christiansø is no data', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.fill('0147'), 'c5', 'Frederiksberg, the densest, is not the top step');
+  assert.strictEqual(w.fill('0580'), 'c1', 'Aabenraa, the sparsest, is not the bottom step');
+  assert.strictEqual(w.fill('0411'), 'cn');
+  const title = w.q('analytics-dagi-legend-title').textContent;
+  assert.ok(/Repeaters \/ 100 km²/.test(title), title);
+});
+
+test('a metric change restyles the same shapes and makes no request', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  const before = w.calls.length, shapes = w.shapes().slice();
+  w.header('heard').children[0].click(); await settle();
+  assert.strictEqual(w.calls.length, before, 'a request on a metric change: ' + w.calls.slice(before).join(' '));
+  assert.strictEqual(w.shapes().length, shapes.length, 'new shapes');
+  assert.strictEqual(w.fill('0751'), 'c5', 'Aarhus heard the most');
+  assert.strictEqual(w.fill('0580'), 'c1');
+  assert.strictEqual(w.fill('0411'), 'cn', 'Christiansø entered the heard scale');
+  assert.ok(/Packets heard/.test(w.q('analytics-dagi-legend-title').textContent));
+});
+
+test('the legend: one swatch per class from the ramp tokens, the metric\'s format, then no data and the Christiansø note', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  const items = w.box.find('analytics-dagi-legend-item');
+  assert.ok(items.length >= 2, 'legend items: ' + items.length);
+  const last = items[items.length - 1];
+  assert.strictEqual(last.textContent, 'No data');
+  assert.ok(last.find('analytics-dagi-swatch')[0].classList.contains('swatch-dagi-choro-none'));
+  const first = items[0];
+  assert.ok(first.find('analytics-dagi-swatch')[0].classList.contains('swatch-dagi-choro-1'));
+  assert.ok(/^\d+\.\d\d( – \d+\.\d\d)?$/.test(first.textContent), 'density is not two decimals: ' + first.textContent);
+  assert.ok(/Christiansø/.test(w.q('analytics-dagi-legend-note').textContent));
+});
+
+test('a click on a shape picks that area, as a row tap does', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.shapes().find((s) => s.key === '0751').handlers.click();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(w.picks)), [{ param: 'kommune', code: '0751' }]);
+});
+
+test('hide and show again: no new request, the map is kept and resized', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.toggle().click(); await settle();
+  assert.ok(w.q('analytics-dagi-map').hidden);
+  assert.ok(!/[?&]map=/.test(w.hash), 'map= kept after hide: ' + w.hash);
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 1);
+  assert.strictEqual(w.leaflet.length, 1, 'a second Leaflet map');
+  assert.ok(w.leaflet[0].map.invalidated >= 1, 'not resized after showing');
+});
+
+test('a layer change with the map shown loads that layer\'s polygons; without the map it loads none', async () => {
+  const w = world();
+  await w.render(); await settle();
+  const btn = (l) => w.box.all().find((e) => e.getAttribute && e.getAttribute('data-layer') === l);
+  btn('region').click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 0, 'polygons fetched with the map off');
+  w.toggle().click(); await settle();
+  assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=region']);
+  btn('kommune').click(); await settle();
+  assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=region', '/api/config/dagi/polygons?layer=kommune']);
+});
+
+test('a link with map=1 shows the map with the table (the choice is in the URL)', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune&map=1' });
+  await w.render(); await settle();
+  assert.strictEqual(w.polyCalls().length, 1);
+  assert.strictEqual(w.toggle().getAttribute('aria-pressed'), 'true');
+});
+
+test('a pick re-renders the tab: the map stays, no new polygon request', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' };
+  w.hash = '#/analytics?tab=dagi-areas&layer=kommune&map=1&kommune=0751';
+  await w.render(); await settle();
+  assert.strictEqual(w.polyCalls().length, 1);
+  assert.strictEqual(w.leaflet.length, 1);
+});
+
+test('a re-render (theme change) re-reads the ramp colours', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.vars['--dagi-choro-5'] = 'dark5';
+  await w.render(); await settle();
+  assert.strictEqual(w.fill('0147'), 'dark5');
+});
+
+test('a failed polygon request says so and the next tap asks again', async () => {
+  const w = world({ failPolygons: true });
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  assert.ok(/Could not load the map/.test(w.q('analytics-dagi-map-status').textContent));
+  w.toggle().click(); await settle();
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 2);
+});
+
+test('leaving the tab removes the map', async () => {
+  const w = world();
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.mod.leave();
+  assert.ok(w.leaflet[0].map.gone, 'the Leaflet map was not removed');
+});
+
+test('index.html loads dagi-choropleth.js after dagi-filter.js and before the tab', () => {
+  const html = require('fs').readFileSync(require('path').join(__dirname, 'public/index.html'), 'utf8');
+  const at = (f) => html.indexOf('<script src="' + f + '?v=__BUST__"');
+  assert.ok(at('dagi-choropleth.js') > 0, 'not loaded');
+  assert.ok(at('dagi-filter.js') < at('dagi-choropleth.js') && at('dagi-choropleth.js') < at('analytics-dagi-areas.js'), 'load order');
+});
+
+process.on('exit', (code) => {
+  if (code === 0 && finished !== queue.length) {
+    console.error(`only ${finished} of ${queue.length} tests finished`);
+    process.exitCode = 1;
+  }
+});
+(async () => {
+  console.log('\n=== Areas (DAGI) Show map (#1002 M3) ===');
+  for (const [name, fn] of queue) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + (e && e.stack || e)); }
+    finished++;
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

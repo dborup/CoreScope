@@ -1,0 +1,248 @@
+/* === CoreScope — dagi-choropleth.js (the Areas (DAGI) choropleth, #1002 M3) === */
+'use strict';
+
+/*
+ * Colours every area of one DAGI layer by a comparison metric on a Leaflet
+ * map (Analytics › Areas (DAGI), "Show map").
+ *
+ * create({ L, map, doc, fetchJson, decode, readVar, escape, onPick }):
+ *   fetchJson(query)  a Promise of GET /api/config/dagi/polygons?<query>
+ *                     (the browser caches it: max-age plus an ETag).
+ *   decode(resp)      DagiFilter.decodeRings, called once per area with that
+ *                     area's features (no second decoder).
+ *   readVar(name)     a CSS variable's value (--dagi-choro-1…5, -none).
+ *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
+ *                     control renders as HTML.
+ *   onPick(key)       a click on an area: its row key.
+ *
+ * The instance:
+ *   show(layer, rows, valueOf, fmt)  fetches the layer's polygons once,
+ *       draws one shape per row key (a street-postcode group's features are
+ *       one shape) and colours it. Only the latest call draws.
+ *   restyle(rows, valueOf, fmt)      a metric change: setStyle on the same
+ *       shapes, no request.
+ *   legend(fmt)   the current scale's legend items.
+ *   timing()      {layer, decodeMs, drawMs, paintMs, shapes} of the last
+ *                 draw; paintMs (to the first frame after it) is set two
+ *                 animation frames later, null until then.
+ *
+ * The scale: five quantile classes of the rows' unrounded values. A row
+ * with no value, and Christiansø (outsideKommune: 0.35 km², one node there
+ * is 286 per 100 km²), are left out of the scale and drawn in the no-data
+ * colour (#1002 owner decision 5). Zero is a value.
+ */
+(function () {
+  var STEPS = 5;
+  var NO_DATA = '--dagi-choro-none';
+
+  /* ---------- pure helpers (tested) ---------- */
+
+  function num(v) {
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+
+  /** Upper-inclusive class edges for k quantile classes: ascending, no
+   *  repeats, none at or above the largest value (so no class is empty). */
+  function quantileEdges(values, k) {
+    var s = values.slice().sort(function (a, b) { return a - b; });
+    var n = s.length, out = [];
+    if (!n) return out;
+    var max = s[n - 1];
+    for (var i = 1; i < k; i++) {
+      var e = s[Math.ceil((i * n) / k) - 1];
+      if (e < max && (!out.length || e > out[out.length - 1])) out.push(e);
+    }
+    return out;
+  }
+
+  /** The class of v: how many edges lie below it. */
+  function classOf(v, edges) {
+    var c = 0;
+    while (c < edges.length && edges[c] < v) c++;
+    return c;
+  }
+
+  /** The ramp step (1..STEPS) of class b of `classes`, spread evenly; a
+   *  single class takes the middle step. */
+  function rampSlot(b, classes) {
+    if (classes <= 1) return Math.ceil(STEPS / 2);
+    return 1 + Math.round((b * (STEPS - 1)) / (classes - 1));
+  }
+
+  function colorVar(slot) {
+    return slot >= 1 && slot <= STEPS && slot === Math.floor(slot) ? '--dagi-choro-' + slot : NO_DATA;
+  }
+
+  function rowKey(r) { return String(r && r.code); }
+
+  /** The scale of rows: {values, edges, classes, max, slotOf: key → slot
+   *  (0 = no data), lows/highs per class}. */
+  function scale(rows, valueOf) {
+    var values = [], slotOf = new Map();
+    var vals = [];
+    (rows || []).forEach(function (r) {
+      var v = r && !r.outsideKommune ? num(valueOf(r)) : null;
+      vals.push(v);
+      if (v != null) values.push(v);
+    });
+    var edges = quantileEdges(values, STEPS);
+    var classes = values.length ? edges.length + 1 : 0;
+    var lows = [], highs = [];
+    (rows || []).forEach(function (r, i) {
+      var v = vals[i];
+      if (v == null) { slotOf.set(rowKey(r), 0); return; }
+      var c = classOf(v, edges);
+      if (lows[c] == null || v < lows[c]) lows[c] = v;
+      if (highs[c] == null || v > highs[c]) highs[c] = v;
+      slotOf.set(rowKey(r), rampSlot(c, classes));
+    });
+    var max = values.length ? Math.max.apply(null, values) : null;
+    return { values: values, edges: edges, classes: classes, max: max, lows: lows, highs: highs, slotOf: slotOf };
+  }
+
+  /** Legend items [{cssVar, from, to, label}], one per class, then no data.
+   *  fmt is the metric's own format (the comparison's convention). */
+  function legend(s, fmt) {
+    var out = [];
+    for (var c = 0; c < s.classes; c++) {
+      var from = s.lows[c], to = s.highs[c];
+      if (from == null) continue;
+      out.push({ cssVar: colorVar(rampSlot(c, s.classes)), from: from, to: to,
+        label: from === to ? fmt(from) : fmt(from) + ' – ' + fmt(to) });
+    }
+    out.push({ cssVar: NO_DATA, from: null, to: null, label: 'No data' });
+    return out;
+  }
+
+  /* ---------- the layer ---------- */
+
+  function now() {
+    return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  }
+
+  function create(opts) {
+    var L = opts.L, map = opts.map, doc = opts.doc || document;
+    var cache = new Map(); // layer → polygon answer (one entry per layer seen)
+    var group = null, shapes = new Map(), current = '', generation = 0;
+    var lastScale = null, lastTiming = null;
+
+    function color(slot) {
+      var v = opts.readVar(colorVar(slot));
+      if (!v && !slot) v = opts.readVar('--border');
+      return v;
+    }
+
+    function load(layer) {
+      if (cache.has(layer)) return Promise.resolve(cache.get(layer));
+      return Promise.resolve(opts.fetchJson('layer=' + encodeURIComponent(layer))).then(function (resp) {
+        cache.set(layer, resp);
+        return resp;
+      });
+    }
+
+    function remove() {
+      if (group) map.removeLayer(group);
+      group = null;
+      shapes = new Map();
+    }
+
+    function tipText(tip, name, value) {
+      tip.firstChild.textContent = name;
+      tip.children[1].textContent = value;
+    }
+
+    function draw(layer, resp) {
+      var t0 = now();
+      var byKey = new Map(); // row key → {name, features}
+      (resp.features || []).forEach(function (f) {
+        var k = String(f.group || f.code);
+        var e = byKey.get(k);
+        if (!e) byKey.set(k, e = { name: f.name || k, features: [] });
+        e.features.push(f);
+      });
+      var decoded = [];
+      byKey.forEach(function (e, k) {
+        var d = opts.decode({ quantum: resp.quantum, features: e.features });
+        if (d.rings.length) decoded.push({ key: k, name: e.name, d: d });
+      });
+      var t1 = now();
+      var list = [];
+      var s = Infinity, w = Infinity, n = -Infinity, ea = -Infinity;
+      decoded.forEach(function (x) {
+        var tip = doc.createElement('div');
+        tip.className = 'dagi-choro-tip';
+        tip.appendChild(doc.createElement('strong'));
+        tip.appendChild(doc.createElement('div'));
+        tipText(tip, x.name, '');
+        var p = L.polygon(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: opts.readVar('--text-muted') || undefined });
+        p.key = x.key;
+        p.bindTooltip(tip, { sticky: true });
+        p.on('click', function () { if (opts.onPick) opts.onPick(x.key); });
+        shapes.set(x.key, { poly: p, tip: tip, name: x.name });
+        list.push(p);
+        var b = x.d.bounds;
+        if (b[0][0] < s) s = b[0][0]; if (b[0][1] < w) w = b[0][1];
+        if (b[1][0] > n) n = b[1][0]; if (b[1][1] > ea) ea = b[1][1];
+      });
+      var gopts = {};
+      if (typeof resp.credit === 'string' && resp.credit) gopts.attribution = opts.escape(resp.credit);
+      group = L.featureGroup(list, gopts);
+      group.addTo(map);
+      if (list.length && map.fitBounds) map.fitBounds([[s, w], [n, ea]], { padding: [8, 8] });
+      var t = lastTiming = { layer: layer, decodeMs: t1 - t0, drawMs: now() - t1, shapes: list.length, paintMs: null };
+      // paintMs: decode, draw and the first frame after it (two frames: the
+      // one that paints, then the next one starts).
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function () { requestAnimationFrame(function () { t.paintMs = now() - t0; }); });
+      }
+    }
+
+    function restyle(rows, valueOf, fmt) {
+      var sc = scale(rows, valueOf);
+      var byKey = new Map();
+      (rows || []).forEach(function (r) { byKey.set(rowKey(r), r); });
+      shapes.forEach(function (sh, k) {
+        var slot = sc.slotOf.get(k) || 0;
+        sh.poly.setStyle({ fillColor: color(slot) });
+        var r = byKey.get(k);
+        var v = r ? num(valueOf(r)) : null;
+        var label = v == null ? 'No data' : fmt(v);
+        if (r && r.outsideKommune) label += ' (outside the colour scale)';
+        tipText(sh.tip, (r && r.name) || sh.name, label);
+      });
+      lastScale = sc;
+      return sc;
+    }
+
+    function show(layer, rows, valueOf, fmt) {
+      var gen = ++generation;
+      if (layer === current && group) { restyle(rows, valueOf, fmt); return Promise.resolve(); }
+      remove();
+      current = layer;
+      return load(layer).then(function (resp) {
+        if (gen !== generation) return;
+        draw(layer, resp);
+        restyle(rows, valueOf, fmt);
+      }, function (err) {
+        if (gen === generation) current = ''; // not cached: the next show() asks again
+        throw err;
+      });
+    }
+
+    return {
+      show: show,
+      restyle: restyle,
+      legend: function (fmt) { return lastScale ? legend(lastScale, fmt) : []; },
+      layer: function () { return current; },
+      timing: function () { return lastTiming; },
+      destroy: function () { generation++; current = ''; remove(); },
+    };
+  }
+
+  window.DagiChoropleth = {
+    create: create,
+    _test: { quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend },
+  };
+})();

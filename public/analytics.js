@@ -528,8 +528,9 @@
     'repeater-metrics': [BUSIEST_SORT.param, BUSIEST_OBSERVERS.param, BUSIEST_LIMIT.param],
     // #896 — the open distribution bucket (#896 M1 block below).
     'advert-intervals': ['bucket'],
-    // #1002 M2 — the Areas (DAGI) comparison's layer and sort.
-    'dagi-areas': ['layer', 'sort'],
+    // #1002 M2/M3 — the Areas (DAGI) comparison's layer and sort, and
+    // whether its map is shown.
+    'dagi-areas': ['layer', 'sort', 'map'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,

@@ -208,6 +208,16 @@
      these). Dark values live in BOTH dark blocks below. */
   --mast-site: #0e7490;                          /* every antenna site */
   --mast-interference: #c2410c;                  /* 700/800/900 MHz ring */
+  /* #1002 M3 — the Areas (DAGI) choropleth: five quantile steps, low to
+     high (yellow -> green -> blue), and the no-data fill (an area with no
+     value, and Christiansø, which is outside the scale). Read by
+     public/dagi-choropleth.js. Dark values live in BOTH dark blocks below. */
+  --dagi-choro-1: #ffffcc;
+  --dagi-choro-2: #a1dab4;
+  --dagi-choro-3: #41b6c4;
+  --dagi-choro-4: #2c7fb8;
+  --dagi-choro-5: #253494;
+  --dagi-choro-none: var(--border);
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -557,6 +567,12 @@
     /* #724 M3 — antenna sites on dark tiles. */
     --mast-site: #22d3ee;
     --mast-interference: #fb923c;
+    /* #1002 M3 — the Areas (DAGI) choropleth on dark tiles: dark -> bright. */
+    --dagi-choro-1: #253a5e;
+    --dagi-choro-2: #23698f;
+    --dagi-choro-3: #2a9d9a;
+    --dagi-choro-4: #74c69d;
+    --dagi-choro-5: #f1f5a3;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -668,6 +684,13 @@
   /* #724 M3 — antenna sites on dark tiles (mirror of the @media block). */
   --mast-site: #22d3ee;
   --mast-interference: #fb923c;
+  /* #1002 M3 — the Areas (DAGI) choropleth on dark tiles (mirror of the
+     @media block). */
+  --dagi-choro-1: #253a5e;
+  --dagi-choro-2: #23698f;
+  --dagi-choro-3: #2a9d9a;
+  --dagi-choro-4: #74c69d;
+  --dagi-choro-5: #f1f5a3;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -7870,11 +7893,34 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
 .analytics-dagi-density-note { margin: 6px 0 0; font-size: 12px; }
+/* #1002 M3 — Areas (DAGI) choropleth: the "Show map" button, the map and
+   its legend (public/dagi-choropleth.js fills the shapes from the
+   --dagi-choro-* tokens). */
+.analytics-dagi-map-toggle { min-height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-map-toggle[aria-pressed="true"] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); }
+.analytics-dagi-map[hidden], .analytics-dagi-map-status[hidden] { display: none; }
+.analytics-dagi-map { margin: 0 0 12px; }
+.analytics-dagi-map-canvas { height: 420px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.analytics-dagi-map-status { margin: 6px 0 0; font-size: 13px; }
+.analytics-dagi-legend-title { margin: 8px 0 4px; font-size: 12px; font-weight: var(--fw-medium); color: var(--text); }
+.analytics-dagi-legend-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+.analytics-dagi-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.analytics-dagi-swatch { display: inline-block; width: 14px; height: 14px; border: 1px solid var(--text-muted); border-radius: 3px; }
+.swatch-dagi-choro-1 { background: var(--dagi-choro-1); }
+.swatch-dagi-choro-2 { background: var(--dagi-choro-2); }
+.swatch-dagi-choro-3 { background: var(--dagi-choro-3); }
+.swatch-dagi-choro-4 { background: var(--dagi-choro-4); }
+.swatch-dagi-choro-5 { background: var(--dagi-choro-5); }
+.swatch-dagi-choro-none { background: var(--dagi-choro-none); }
+.analytics-dagi-legend-note { margin: 4px 0 0; font-size: 12px; }
+.dagi-choro-tip strong { display: block; }
+/* end #1002 M3 */
 @media (max-width: 600px) {
   .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-dagi-card { padding: 10px; }
   .analytics-dagi-sort-select { display: inline-flex; }
-  .analytics-dagi-layer, .analytics-dagi-sort-select select { min-height: 44px; }
+  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-map-toggle { min-height: 44px; }
+  .analytics-dagi-map-canvas { height: 300px; }
   .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
   .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }
   .analytics-dagi-table thead { display: none; }
