@@ -318,12 +318,15 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 			powerMask = sql.NullInt64{Int64: int64(m), Valid: true}
 		}
 	}
+	// The #1017 M3 fields are nil (NULL) when not given; a zero is stored.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO node_antenna_claims
 		(request_id, pubkey, height_m, height_op, details_op, antenna_type, gain_dbi, power_mask, installation, contact_public,
-		 hardware, hardware_model, code, status, needs_review, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+		 hardware, hardware_model, tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w,
+		 code, status, needs_review, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
 		cmd.RequestID, cmd.PubKey, cmd.HeightM, nullString(parts.Height), nullString(parts.Details),
 		antennaType, d.GainDBi, powerMask, installation, contactPublic, hardware, hardwareModel,
+		d.TxPowerDbm, d.CableLossDb, d.AzimuthDeg, d.BeamwidthDeg, d.BatteryWh, d.SolarW,
 		cmd.Code, cmd.NeedsReview, created, created+l.RequestTTL.Milliseconds()); err != nil {
 		return "", err
 	}

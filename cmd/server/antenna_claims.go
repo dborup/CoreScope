@@ -393,7 +393,7 @@ func (c *antennaClaimService) readOwnerHeights(ctx context.Context) (map[string]
 // contactAdmin cannot reach the public snapshot.
 func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string]ownerStation, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT pubkey, antenna_type, gain_dbi, power_mask, installation, contact_public,
-		hardware, hardware_model, proof_lat, proof_lon, reviewed_at FROM node_antenna_claims
+		hardware, hardware_model, `+stationFieldsSQL+`, proof_lat, proof_lon, reviewed_at FROM node_antenna_claims
 		WHERE status = 'approved' AND details_op = 'set' AND details_in_force = 1
 		  AND proof_lat IS NOT NULL AND proof_lon IS NOT NULL
 		ORDER BY reviewed_at LIMIT ?`, maxOwnerHeights)
@@ -405,20 +405,29 @@ func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string
 	}
 	defer rows.Close()
 	out := map[string]ownerStation{}
+	// One set of scan targets and one dest slice for every row: Scan
+	// overwrites each target, and the values are copied out below.
+	var (
+		pk                              string
+		typ, inst, contact, hw, hwModel sql.NullString
+		gain                            sql.NullFloat64
+		mask, reviewed                  sql.NullInt64
+		sf                              stationFieldsScan
+		lat, lon                        float64
+	)
+	dest := append([]interface{}{&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel}, sf.dest()...)
+	dest = append(dest, &lat, &lon, &reviewed)
 	for rows.Next() {
-		var pk string
-		var st ownerStation
-		var typ, inst, contact, hw, hwModel sql.NullString
-		var gain sql.NullFloat64
-		var mask, reviewed sql.NullInt64
-		if err := rows.Scan(&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel, &st.lat, &st.lon, &reviewed); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		st := ownerStation{lat: lat, lon: lon}
 		st.details = antennaclaim.StationDetails{
 			AntennaType: typ.String, GainDBi: claimFloat(gain), Power: antennaclaim.PowerList(int(mask.Int64)),
 			Installation: inst.String, ContactPublic: contact.String,
 			Hardware: c.knownHardware(hw.String), HardwareModel: hwModel.String,
 		}
+		sf.apply(&st.details)
 		st.approvedAt = reviewed.Int64
 		out[strings.ToLower(pk)] = st // the latest approval wins
 	}
@@ -659,7 +668,8 @@ const (
 	c.proven_at, COALESCE(c.proof_hash, ''), c.proof_lat, c.proof_lon, c.reviewed_at, COALESCE(c.approved_by, ''),
 	COALESCE(n.name, ''), COALESCE(n.role, ''), n.lat, n.lon,
 	COALESCE(c.height_op, ''), COALESCE(c.details_op, ''), c.height_in_force, c.details_in_force,
-	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model`
+	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model,
+	c.tx_power_dbm, c.cable_loss_db, c.azimuth_deg, c.beamwidth_deg, c.battery_wh, c.solar_w`
 	claimFrom   = ` FROM node_antenna_claims c LEFT JOIN nodes n ON n.public_key = c.pubkey`
 	claimSelect = `SELECT ` + claimColumns + claimFrom
 	// adminClaimSelect is the admin list's read, the only one that joins
@@ -677,9 +687,11 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 	var h, plat, plon, gain sql.NullFloat64
 	var proven, reviewed, mask sql.NullInt64
 	var typ, inst, contactPublic, contactAdmin, hw, hwModel sql.NullString
+	var sf stationFieldsScan
 	dest := []interface{}{&r.ID, &r.PubKey, &h, &r.Status, &r.NeedsReview, &r.CreatedAt, &r.ExpiresAt,
 		&proven, &r.ProofHash, &plat, &plon, &reviewed, &r.ApprovedBy, &r.Name, &r.Role, &r.nodeLat, &r.nodeLon,
 		&r.HeightOp, &r.DetailsOp, &r.HeightInForce, &r.DetailsInForce, &typ, &gain, &mask, &inst, &contactPublic, &hw, &hwModel}
+	dest = append(dest, sf.dest()...)
 	if withAdminContact {
 		dest = append(dest, &contactAdmin)
 	}
@@ -692,6 +704,7 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 		r.Details = &antennaclaim.StationDetails{AntennaType: typ.String, GainDBi: claimFloat(gain),
 			Power: antennaclaim.PowerList(int(mask.Int64)), Installation: inst.String, ContactPublic: contactPublic.String,
 			Hardware: hw.String, HardwareModel: hwModel.String}
+		sf.apply(r.Details)
 	}
 	r.HeightM = claimFloat(h)
 	r.ProofLat, r.ProofLon = claimFloat(plat), claimFloat(plon)
@@ -702,6 +715,36 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 		r.MovedM, r.Stale = &d, l.Stale(d)
 	}
 	return r, nil
+}
+
+// stationFieldsSQL are the #1017 M3 columns, in stationFieldsScan's order.
+const stationFieldsSQL = `tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w`
+
+// stationFieldsScan reads the #1017 M3 columns of one claim row: the public
+// snapshot and the admin row share it, so both serve the same values.
+type stationFieldsScan struct {
+	tx, cable, battery, solar sql.NullFloat64
+	azimuth, beamwidth        sql.NullInt64
+}
+
+func (f *stationFieldsScan) dest() []interface{} {
+	return []interface{}{&f.tx, &f.cable, &f.azimuth, &f.beamwidth, &f.battery, &f.solar}
+}
+
+// apply sets d's M3 fields: nil for a NULL column, a zero kept as a value.
+func (f *stationFieldsScan) apply(d *antennaclaim.StationDetails) {
+	d.TxPowerDbm, d.CableLossDb = claimFloat(f.tx), claimFloat(f.cable)
+	d.AzimuthDeg, d.BeamwidthDeg = claimIntValue(f.azimuth), claimIntValue(f.beamwidth)
+	d.BatteryWh, d.SolarW = claimFloat(f.battery), claimFloat(f.solar)
+}
+
+// claimIntValue is v as an *int, nil when NULL.
+func claimIntValue(v sql.NullInt64) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int64)
+	return &n
 }
 
 func claimFloat(v sql.NullFloat64) *float64 {

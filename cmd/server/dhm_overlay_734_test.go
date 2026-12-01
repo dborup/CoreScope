@@ -34,9 +34,9 @@ var (
 	contourStub = dhmtest.PNG(256, 256, 5)
 )
 
-// overlayUpstreams is Dataforsyningen faked per upstream layer: dhm_DAF
-// answers the terrain, surface and contour layers, wms/dhm_temp the
-// exaggerated one. A request to any other path or layer is stray.
+// overlayUpstreams is both platforms faked per upstream layer: the
+// Datafordeleren DHM WMS (#1065) answers the terrain, surface and contour
+// layers, wms/dhm_temp the exaggerated one. A request to any other path or layer is stray.
 type overlayUpstreams struct {
 	srv    *httptest.Server
 	layers map[string]*dhmService
@@ -47,10 +47,10 @@ type overlayUpstreams struct {
 func newOverlayUpstreams(t *testing.T) *overlayUpstreams {
 	t.Helper()
 	u := &overlayUpstreams{layers: map[string]*dhmService{
-		terrainLayer:     {stub: terrainStub},
+		terrainLayer:     {stub: terrainStub, daf: true},
 		exaggeratedLayer: {stub: exaggeratedStub},
-		surfaceLayer:     {stub: surfaceStub},
-		contourLayer:     {stub: contourStub},
+		surfaceLayer:     {stub: surfaceStub, daf: true},
+		contourLayer:     {stub: contourStub, daf: true},
 	}}
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		layer := r.URL.Query().Get("layers")
@@ -96,7 +96,7 @@ func newOverlayProxy(t *testing.T, u *overlayUpstreams, layer string, logs *dhmL
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}
@@ -570,8 +570,8 @@ func TestDHM734_OpenAPIDocumentsLayersAsOverlayIDs(t *testing.T) {
 		t.Fatal("layers not declared")
 	}
 	for _, s := range []string{
-		"layers=terrain, surface, contours or elevation", surfaceLayer + " from dhm_DAF, zoom 7-19", // #792: elevation
-		contourLayer + " from dhm_DAF, zoom 14-19", "no fallback", "alias",
+		"layers=terrain, surface, contours or elevation", surfaceLayer + " from Datafordeleren's DHM WMS, zoom 7-19", // #792: elevation
+		contourLayer + " from the same WMS, zoom 14-19", "no fallback", "alias",
 	} {
 		if !strings.Contains(op.Description, s) {
 			t.Errorf("route description lacks %q", s)
@@ -592,7 +592,7 @@ func TestDHM734_OpenAPIDocumentsLayersAsOverlayIDs(t *testing.T) {
 func TestDHM734_ClientConfigOffersTheOverlays(t *testing.T) {
 	u := newOverlayUpstreams(t)
 	srv, router := setupTestServer(t)
-	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}
 	srv.dhm = newOverlayProxy(t, u, "", &dhmLogSink{}, nil)
 
 	raw := clientDHMRaw(t, router)
@@ -610,9 +610,9 @@ func TestDHM734_ClientConfigOffersTheOverlays(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []DHMOverlayClientConfig{
-		{ID: "terrain", MinZoom: 7, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://dataforsyningen.dk/data/930"},
-		{ID: "surface", MinZoom: 7, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://dataforsyningen.dk/data/928"},
-		{ID: "contours", MinZoom: 14, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://dataforsyningen.dk/data/926"},
+		{ID: "terrain", MinZoom: 7, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},   // #1065
+		{ID: "surface", MinZoom: 7, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},   // #1065
+		{ID: "contours", MinZoom: 14, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"}, // #1065
 	}
 	// #792 appends elevation, which dhm_overlay_792_test.go pins; the
 	// #734 entries before it are unchanged.

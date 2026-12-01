@@ -30,7 +30,9 @@
  *   6. phone 375x560 from a cold start on Home, real taps, and desktop
  *      1280x800: no sideways scroll, every picker control at least 44 px,
  *      the model field appears and disappears, the body is the visible
- *      fields.
+ *      fields;
+ *   7. #1017 M3: saving the form keeps the approved radio, direction and
+ *      power values from /station, each only while its rule holds.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m2-e2e.js
@@ -449,6 +451,35 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.click('[data-testid="ac-submit"]');
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts) === '[{"details":{"antennaType":"omni","hardware":"other","hardwareModel":"CT62"}}]', JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // ── 7. #1017 M3: the form has no inputs for the radio, direction and
+  // power values yet, but a details set replaces every field: saving the
+  // form keeps the approved ones, each only while its rule still holds.
+  await step('#1017 M3: saving the form keeps the approved radio, direction and power values while their rule holds', async () => {
+    const station = { antennaType: 'yagi', power: ['solar', 'battery'], txPowerDbm: 27.5, cableLossDb: 0,
+      azimuthDeg: 135, beamwidthDeg: 40, batteryWh: 33.3, solarW: 20 };
+    const TYPE = '[data-testid="ac-antenna-type"]';
+    const { ctx, page, rec, errors } = await newCtx({ observer: null, station });
+    await openNode(page, PK);
+    await openPicker(page);
+    await page.waitForFunction((s) => document.querySelector(s).value === 'yagi', TYPE);
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    assert(JSON.stringify(rec.posts[0]) === '{"details":{"antennaType":"yagi","power":["solar","battery"],"txPowerDbm":27.5,"cableLossDb":0,' +
+      '"azimuthDeg":135,"beamwidthDeg":40,"batteryWh":33.3,"solarW":20}}', JSON.stringify(rec.posts));
+    // An omni antenna drops the direction; unticking battery drops the Wh.
+    await page.click('[data-testid="ac-new"]');
+    await openPicker(page);
+    await page.waitForFunction((s) => document.querySelector(s).value === 'yagi', TYPE);
+    await page.selectOption(TYPE, 'omni');
+    await page.uncheck('[data-testid="ac-power-battery"]');
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    assert(JSON.stringify(rec.posts[1]) === '{"details":{"antennaType":"omni","power":["solar"],"txPowerDbm":27.5,"cableLossDb":0,"solarW":20}}',
+      JSON.stringify(rec.posts));
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });

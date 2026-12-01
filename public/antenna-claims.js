@@ -184,6 +184,7 @@
       var p = powerList(d.power);
       if (p) det.power = p;
       if (labelOf(INSTALLATIONS, d.installation)) det.installation = d.installation;
+      addKept(det, d.kept);
       if (d.hardware) {
         if (!validHardwareKey(d.hardware)) return { error: 'Choose the hardware from the list.', field: 'hardware' };
         det.hardware = d.hardware;
@@ -275,6 +276,52 @@
     return { rows: rows, approvedAt: typeof r.approvedAt === 'number' ? r.approvedAt : null };
   }
 
+  // KEPT_FIELDS are the #1017 M3 radio, direction and power fields. The
+  // form has no inputs for them yet (M4), but a details set replaces every
+  // field, so the form carries the approved values forward.
+  var KEPT_FIELDS = ['txPowerDbm', 'cableLossDb', 'azimuthDeg', 'beamwidthDeg', 'batteryWh', 'solarW'];
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
+
+  // keptStationFields is the M3 values of a /station answer: finite numbers
+  // only, none when stale.
+  function keptStationFields(r) {
+    var d = r && !r.stale && r.details;
+    var out = {};
+    if (!d || typeof d !== 'object') return out;
+    KEPT_FIELDS.forEach(function (f) { if (isNum(d[f])) out[f] = d[f]; });
+    return out;
+  }
+
+  // addKept puts the kept M3 values into a details set, each only while its
+  // cross-field rule (antennaclaim.DetailsInput.Validate) still holds:
+  // direction and beamwidth for yagi or panel, the beamwidth with a
+  // direction, the battery with power battery, the panel with power solar.
+  function addKept(det, kept) {
+    if (!kept) return;
+    if (isNum(kept.txPowerDbm)) det.txPowerDbm = kept.txPowerDbm;
+    if (isNum(kept.cableLossDb)) det.cableLossDb = kept.cableLossDb;
+    if ((det.antennaType === 'yagi' || det.antennaType === 'panel') && isNum(kept.azimuthDeg)) {
+      det.azimuthDeg = kept.azimuthDeg;
+      if (isNum(kept.beamwidthDeg)) det.beamwidthDeg = kept.beamwidthDeg;
+    }
+    var power = det.power || [];
+    if (power.indexOf('battery') >= 0 && isNum(kept.batteryWh)) det.batteryWh = kept.batteryWh;
+    if (power.indexOf('solar') >= 0 && isNum(kept.solarW)) det.solarW = kept.solarW;
+  }
+
+  // keptValues is the admin row's text for the M3 values a claim sets.
+  function keptValues(d) {
+    var out = [];
+    if (!d) return out;
+    if (isNum(d.txPowerDbm)) out.push('TX ' + d.txPowerDbm.toFixed(1) + ' dBm at the antenna port');
+    if (isNum(d.cableLossDb)) out.push('cable loss ' + d.cableLossDb.toFixed(1) + ' dB');
+    if (isNum(d.azimuthDeg)) out.push('direction ' + d.azimuthDeg + '\u00b0');
+    if (isNum(d.beamwidthDeg)) out.push('beamwidth ' + d.beamwidthDeg + '\u00b0');
+    if (isNum(d.batteryWh)) out.push('battery ' + d.batteryWh.toFixed(1) + ' Wh');
+    if (isNum(d.solarW)) out.push('solar panel ' + d.solarW.toFixed(1) + ' W');
+    return out;
+  }
+
   // stationPrefill is what the details form starts from: the public values
   // only. contactAdmin is never pre-filled, because no route returns it.
   function stationPrefill(r) {
@@ -316,7 +363,7 @@
     if (c.detailsOp === 'set' || c.detailsOp === 'clear') {
       var text = 'remove';
       if (c.detailsOp === 'set') {
-        var vals = detailValues(c.details).map(function (v) { return v[1]; });
+        var vals = detailValues(c.details).map(function (v) { return v[1]; }).concat(keptValues(c.details));
         // #1017: the hardware key as given and the free-text model, so the
         // reviewer sees the text they approve (review PR#1047 F1).
         if (c.details && typeof c.details.hardware === 'string' && c.details.hardware) {
@@ -1135,6 +1182,7 @@
     wrap.appendChild(el('p', 'ac-field-hint ac-replace-note', 'Saving details replaces all of them: an administrator contact you leave empty is removed.'));
 
     var dirty = false;
+    var kept = {};
     wrap.addEventListener('input', function () { dirty = true; });
     wrap.addEventListener('change', function () { dirty = true; });
     loadStation(n, view).then(function (r) {
@@ -1146,6 +1194,7 @@
       inst.value = pf.installation;
       pub.value = pf.contactPublic;
       hwp.set(pf.hardware, pf.hardwareModel);
+      kept = keptStationFields(r);
     });
     return {
       el: wrap,
@@ -1153,7 +1202,7 @@
         var power = {};
         POWER.forEach(function (p) { power[p[0]] = powerBoxes[p[0]].checked; });
         return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
-          contactPublic: pub.value, contactAdmin: adm.value }, hwp.read());
+          contactPublic: pub.value, contactAdmin: adm.value, kept: kept }, hwp.read());
       },
       activate: hwp.activate,
       focus: { gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }
@@ -1707,6 +1756,7 @@
     describeClaim: describeClaim,
     stationView: stationView,
     stationPrefill: stationPrefill,
+    keptStationFields: keptStationFields,
     stationHardwareKey: stationHardwareKey,
     checkHardwareModel: checkHardwareModel,
     adminNeedsHardware: adminNeedsHardware,

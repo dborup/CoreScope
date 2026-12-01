@@ -21,6 +21,12 @@ import (
 //
 // The browser request shape does not change: browsers always ask for the
 // #680 tile, and the server chooses the upstream.
+//
+// #1065: wms/dhm_temp stays on Dataforsyningen with the map.dhm.token
+// header while the terrain hillshade moved to Datafordeleren, so the
+// fallback crosses platforms. Dataforsyningen lists dhm_temp as opening
+// in Q1 2027 and refuses it (403) until then; every tile then falls back.
+// Without map.dhm.token the server uses the terrain layer outright.
 
 const (
 	ExaggeratedWMSService     = "wms/dhm_temp"
@@ -31,7 +37,7 @@ const (
 type Hillshade int
 
 const (
-	HillshadeTerrain     Hillshade = iota // dhm_DAF / dhm_terraen_skyggekort (#680)
+	HillshadeTerrain     Hillshade = iota // Datafordeleren DHM WMS / dhm_terraen_skyggekort (#680, #1065)
 	HillshadeExaggerated                  // wms/dhm_temp / quickDHM_skyggekort_terraen_overdrevet (#687)
 )
 
