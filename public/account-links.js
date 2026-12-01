@@ -221,6 +221,11 @@
     var list = el('ul', 'acct-links-list');
     (acc.links || []).forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
     if (list.children.length) links.appendChild(list);
+    // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
+    // manual flow; it shows nothing without the companion transport.
+    if (root.AccountOneClick) {
+      root.AccountOneClick.render(links, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh });
+    }
     var flow = el('div', 'acct-link-flow');
     flow.setAttribute('data-testid', 'account-link-flow');
     links.appendChild(flow);

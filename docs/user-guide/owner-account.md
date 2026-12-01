@@ -46,6 +46,21 @@ Signed in, you can prove that you control a repeater or room server and link it 
 
 Still using the factory admin password `password`? Anyone in radio range can then log in to your node and link it too. Change it with the node's `password <new>` command.
 
+### Linking in one go, with Bluetooth or USB
+
+In Chrome, Edge or Brave the page can do steps 3 to 5 for you through your companion radio (**Link with Bluetooth or USB**, above the steps by hand). Safari, Firefox, every iPhone and WiFi companions cannot: use the steps by hand there.
+
+1. Close the MeshCore app on your phone: a companion talks to one app at a time.
+2. Choose the node, type its **admin password** and tap **Connect and link**. Your browser asks which radio to use.
+3. The page logs in to the node through your companion (remote admin), puts the code in its name, sends an advert, waits until MeshView has heard it (up to 3 minutes, with one more advert after a minute), then gives the node its old name back and sends one more advert a few seconds later. It never changes anything else on the node, and never its radio settings.
+
+- **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
+- **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
+- The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
+- If the connection drops after the name was changed, the page offers **Restore name** for that node in this browser. Otherwise, give it its old name back by hand and send an `advert`.
+- Messages your companion received while the page was working are shown on the page: the page took them from the companion's queue, so the MeshCore app will not show them.
+- If the node still uses the factory password `password`, the page tells you to change it. It never reports that to MeshView.
+
 ### Several owners
 
 A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
