@@ -14,7 +14,9 @@
  *     sideways.
  *  2. Phone: a tap on a row picks the area: kommune= and layer= go in the
  *     URL, exactly one overview request is sent for it, the card shows it,
- *     the table keeps its row nodes and marks the row.
+ *     the table keeps its row nodes and marks the row; axe finds no
+ *     contrast or name issue in the table with the marked row, in light
+ *     and dark.
  *  3. Desktop 1440x900: a click on the Heard header sorts (aria-sort, URL),
  *     the density header and cells carry the tooltip, Christiansø reads "—"
  *     and sorts last on density; the Postnummer button loads the real 605
@@ -33,6 +35,7 @@
 const path = require('path');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
+const { AxeBuilder } = require('@axe-core/playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
@@ -164,6 +167,12 @@ function populate(resp) {
     assert(cur.length === 1 && cur[0] === '0751', 'marked ' + cur.join(','));
     assert(await page.evaluate(() => document.querySelector('.analytics-dagi-card .stat-card[data-stat="density"]').getAttribute('title').includes('every repeater with a position')), 'density card tooltip');
     await shot(page, 'm2-phone-picked');
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+      await page.locator('.analytics-dagi-row[aria-current="true"]').scrollIntoViewIfNeeded();
+      const axe = await new AxeBuilder({ page }).include('.analytics-dagi-compare').withTags(['wcag2a', 'wcag2aa']).analyze();
+      assert(axe.violations.length === 0, theme + ' axe: ' + axe.violations.map((v) => v.id + ' ' + v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(', ')).join(' | '));
+    }
     await ctx.close();
   });
 
