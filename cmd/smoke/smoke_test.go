@@ -139,7 +139,8 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		w.Write(body)
 	}
 	switch {
-	case r.Host == "api.dataforsyningen.dk" && (r.URL.Path == "/"+dhm.WMSService || r.URL.Path == "/"+dhm.ExaggeratedWMSService):
+	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.ExaggeratedWMSService,
+		r.Host == "wms.datafordeler.dk" && r.URL.Path == "/"+dhm.WMSService:
 		answer("image/png", tile(nil, "png"))
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
 		answer("image/jpeg", tile(nil, "jpeg"))
@@ -190,8 +191,10 @@ func resultLine(t *testing.T, out, name string) string {
 	return ""
 }
 
+// tokenProbes need map.dhm.token; the Datafordeleren WMS overlays need
+// map.datafordeler.apiKey instead (apiKeyProbes, smoke_1065_test.go).
 var tokenProbes = []string{
-	"dhm-wms-terrain-exaggerated", "dhm-wms-terrain", "dhm-wms-surface", "dhm-wms-contours",
+	"dhm-wms-terrain-exaggerated",
 	"dhm-wcs-dtm", "dhm-wcs-dsm", "dhm-wcs-elevation", "dhm-ortho-wmts", "skraafoto-stac-search",
 }
 

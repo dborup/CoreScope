@@ -289,7 +289,7 @@ func TestDHM792_ClientConfigOffersElevation(t *testing.T) {
 		t.Fatal("elevation is not offered")
 	}
 	want := DHMOverlayClientConfig{ID: "elevation", MinZoom: 9, MaxZoom: 13,
-		DatasetName: "Danmarks Højdemodel", DatasetURL: "https://dataforsyningen.dk/data/930",
+		DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/", // #1065
 		Attribution: dhm.AttributionDerived, LegendM: []int{0, 2, 5, 10, 15, 20, 25, 30, 40, 50, 65, 80, 100, 130, 175}, // #860
 		Style: dhm.ElevationStyle}
 	if !reflect.DeepEqual(*got, want) {

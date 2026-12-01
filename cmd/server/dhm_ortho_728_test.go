@@ -52,7 +52,7 @@ func orthoAwareUpstream(t *testing.T) *fakeUpstream {
 }
 
 func orthoTestConfig() DHMConfig {
-	return DHMConfig{Enabled: true, Token: dhmTestToken, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
+	return DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
 }
 
 func newTestOrthoProxy(t *testing.T, up *fakeUpstream, logs *dhmLogSink, tweak func(*dhmProxyOptions)) *dhmProxy {
@@ -591,8 +591,8 @@ func TestDHMOrtho728_OffIs404AndNotOffered(t *testing.T) {
 		cfg       DHMConfig
 		hillshade bool // the dhm block (and the hillshade) stays on
 	}{
-		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken}, true},
-		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}, true},
+		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, no token", DHMConfig{Enabled: true, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, blank token", DHMConfig{Enabled: true, Token: "  ", Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 	} {
@@ -695,7 +695,7 @@ func TestDHMOrtho728_OfferedAndRouted(t *testing.T) {
 func TestDHMOrtho728_HostileConfigShipsNoSecrets(t *testing.T) {
 	const secret = "ortho-728-HOSTILE-secret"
 	dir := t.TempDir()
-	cfgJSON := `{"map": {"dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
+	cfgJSON := `{"map": {"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
 		"ortho": {"enabled": true, "token": "` + secret + `", "url": "https://` + secret + `/", "attribution": "` + secret + `",
 		"apikey": "` + secret + `", "layer": "` + secret + `"}}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {

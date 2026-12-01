@@ -6,12 +6,16 @@ package main
 // overlay. The browser requests WMS tiles from /api/map/dhm/wms; this
 // handler validates the request against one fixed, allow-listed shape and
 // fetches the tile through the shared DHM client (internal/dhm), which
-// adds the token server-side in the `token` request header.
+// adds the key server-side: since #1065 the WMS overlays come from
+// Datafordeleren with map.datafordeler.apiKey as the `apikey` query
+// parameter, and wms/dhm_temp from Dataforsyningen with map.dhm.token in
+// the `token` request header.
 //
 // #687: the server chooses the upstream layer (map.dhm.layer). By default
 // it is the exaggerated hillshade (wms/dhm_temp); if that fails for a
-// tile, the #680 terrain hillshade (dhm_DAF) is served instead. Browsers
-// keep requesting the #680 shape either way.
+// tile, the #680 terrain hillshade (Datafordeleren's DHM WMS, #1065) is
+// served instead. Without map.dhm.token the terrain hillshade is used
+// outright (#1065). Browsers keep requesting the #680 shape either way.
 //
 // #734: the browser names the overlay by id in `layers` (terrain, surface
 // or contours; internal/dhm/overlay.go), and the server maps it to the
@@ -32,8 +36,9 @@ package main
 //     parameter is checked against an exact allow-list, unknown parameters
 //     are rejected, and the upstream query is rebuilt from the validated
 //     tile coordinates rather than copied from the client.
-//   - The token is never written to a response, an error, a URL or a log
-//     line. Failures are logged by fixed category only.
+//   - The token and the API key are never written to a response, an
+//     error or a log line, and the token never to a URL. Failures are
+//     logged by fixed category only.
 //   - Upstream bodies are never forwarded unless they are a PNG within the
 //     size cap; anything else becomes a transparent tile marked no-store.
 //   - Bounded LRU cache (entries + bytes + TTL), a per-request timeout,
@@ -94,6 +99,10 @@ const (
 
 // DHMConfig is config.json `map.dhm` (Config.DHM).
 type DHMConfig = dhm.Config
+
+// DatafordelerConfig is config.json `map.datafordeler` (Config.Datafordeler,
+// #1065).
+type DatafordelerConfig = dhm.DatafordelerConfig
 
 // DHMClientConfig is the `dhm` block of /api/config/client. Present only
 // while the proxy is active; it carries what the overlay needs and nothing
@@ -388,11 +397,21 @@ func (c *Config) extractDHMConfig() {
 	p.Buildings.Enabled = c.keys.On("map", "dhm", "profile", "buildings", "enabled")
 }
 
+// extractDatafordelerConfig moves map.datafordeler (#1065) out of the
+// client-visible Map and hands its API key to the DHM config, the one
+// place the key is read.
+func (c *Config) extractDatafordelerConfig() {
+	liftMapBlock(c, "datafordeler", "Datafordeleren services", &c.Datafordeler, nil)
+	c.DHM.DatafordelerAPIKey = strings.TrimSpace(c.Datafordeler.APIKey)
+}
+
 // extractTypedMapBlocks lifts every typed block out of the client-visible
-// Map: map.dhm (#680), map.heritage (#723), map.masts (#724),
-// map.skraafoto (#737) and map.coverage (#941), and drops the tokens the client must not get (#741).
+// Map: map.dhm (#680), map.datafordeler (#1065), map.heritage (#723),
+// map.masts (#724), map.skraafoto (#737) and map.coverage (#941), and
+// drops the tokens the client must not get (#741).
 func (c *Config) extractTypedMapBlocks() {
 	c.extractDHMConfig()
+	c.extractDatafordelerConfig()
 	c.dropDHMTokenFromTiles()
 	c.dropUngatedTileTokens()
 	c.extractHeritageConfig()
@@ -414,20 +433,28 @@ func (c *Config) extractTypedMapBlocks() {
 // is blanked), wherever and however its key is spelled, and the key is
 // logged, never the value. The DHM proxy keeps its token. Runs once, at
 // load, on a config of a few kilobytes.
+//
+// The Datafordeleren API key (map.datafordeler.apiKey, #1065) is server-only
+// too and is dropped the same way.
 func (c *Config) dropDHMTokenFromTiles() {
-	token := strings.TrimSpace(c.DHM.Token)
-	if token == "" {
-		return
-	}
-	var dropped []string
-	dropString(c.Map["tiles"], token, "map.tiles", &dropped)
-	dropString(c.Tiles, token, "tiles", &dropped)
-	if strings.Contains(c.MapDarkTileProvider, token) {
-		c.MapDarkTileProvider = ""
-		dropped = append(dropped, "mapDarkTileProvider")
-	}
-	for _, p := range dropped {
-		log.Printf("[dhm] config %s holds the map.dhm.token value and was removed from the client config: map.dhm.token is server-only, so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token", p)
+	for _, s := range []struct{ key, value, hint string }{
+		{"map.dhm.token", c.DHM.Token, "so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token"},
+		{"map.datafordeler.apiKey", c.DHM.DatafordelerAPIKey, "so a base map needs a key of its own"},
+	} {
+		secret := strings.TrimSpace(s.value)
+		if secret == "" {
+			continue
+		}
+		var dropped []string
+		dropString(c.Map["tiles"], secret, "map.tiles", &dropped)
+		dropString(c.Tiles, secret, "tiles", &dropped)
+		if strings.Contains(c.MapDarkTileProvider, secret) {
+			c.MapDarkTileProvider = ""
+			dropped = append(dropped, "mapDarkTileProvider")
+		}
+		for _, p := range dropped {
+			log.Printf("[dhm] config %s holds the %s value and was removed from the client config: %s is server-only, %s", p, s.key, s.key, s.hint)
+		}
 	}
 }
 
@@ -650,17 +677,27 @@ type dhmCacheKey struct {
 	Tile    dhm.TileKey
 }
 
-// newDHMProxy returns nil unless map.dhm is enabled with a token: an
-// inactive proxy is not offered to clients and its endpoint returns 404.
+// newDHMProxy returns nil unless map.dhm is enabled with a Datafordeleren
+// API key (#1065): an inactive proxy is not offered to clients and its
+// endpoint returns 404.
 func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 	client := dhm.NewClient(cfg, opts.client)
 	if client == nil {
+		if cfg.Enabled {
+			opts.client.Logf("[dhm] DHM moved to Datafordeleren on 2026-11-30; set map.datafordeler.apiKey (map.dhm.token is a Dataforsyningen token and is no longer enough). Terrain features are off.")
+		}
 		return nil
 	}
 	layer, ok := dhm.ParseHillshade(cfg.Layer)
 	if !ok {
 		// The value is not echoed: it could be a misplaced token.
 		opts.client.Logf(`[dhm] config map.dhm.layer must be "exaggerated" or "terrain"; using "terrain"`)
+	}
+	if layer == dhm.HillshadeExaggerated && strings.TrimSpace(cfg.Token) == "" {
+		// #1065: wms/dhm_temp is a Dataforsyningen service; without its
+		// token the terrain id is the Datafordeleren terrain hillshade.
+		opts.client.Logf(`[dhm] map.dhm.layer "exaggerated" needs map.dhm.token (a Dataforsyningen token, for wms/dhm_temp); serving the terrain hillshade`)
+		layer = dhm.HillshadeTerrain
 	}
 	p := &dhmProxy{
 		client: client,

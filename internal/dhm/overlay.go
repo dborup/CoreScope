@@ -39,11 +39,17 @@ const (
 	ContourMinZoom = 14
 
 	// The dataset pages the overlays' credits link (#733, #734 Q5): the
-	// overlays are the agency's own rendering of DHM/Overflade and
-	// DHM/Højdekurver, the same owner, dataset family and licence as the
-	// terrain hillshade's DHM/Terræn (DatasetURL).
-	SurfaceDatasetURL = "https://dataforsyningen.dk/data/928"
-	ContourDatasetURL = "https://dataforsyningen.dk/data/926"
+	// overlays are the agency's own rendering of DHM/Terræn, DHM/Overflade
+	// and DHM/Højdekurver, the same owner, dataset family and licence.
+	// Since #1065 all three come from one service, Datafordeleren's DHM
+	// WMS, whose product page names all three; the old Dataforsyningen
+	// pages (/data/926, /928, /930) are 404s.
+	WMSDatasetURL     = "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"
+	SurfaceDatasetURL = WMSDatasetURL
+	ContourDatasetURL = WMSDatasetURL
+	// ExaggeratedDatasetURL is the exaggerated hillshade's page in
+	// Dataforsyningen's new catalogue (#1065).
+	ExaggeratedDatasetURL = "https://dataforsyningen.dk/data/danmarks-hjdemodel---overdrevet-skyggekort"
 
 	// legacyTerrainLayers is the #680 `layers` value. For one release
 	// (#734 Q7) it stays a fixed alias of the terrain id, so pages loaded
@@ -77,11 +83,11 @@ func (o Overlay) Fallback() (Overlay, bool) {
 
 var (
 	overlayTerrain = Overlay{ID: "terrain", Service: WMSService, Layer: HillshadeLayer,
-		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: DatasetURL}
+		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: WMSDatasetURL}
 	// overlayExaggerated is how the terrain id is fetched under
 	// map.dhm.layer "exaggerated" (#687): not an id of its own.
 	overlayExaggerated = Overlay{ID: "terrain", Service: ExaggeratedWMSService, Layer: ExaggeratedHillshadeLayer,
-		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: DatasetURL, fallback: &overlayTerrain}
+		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: ExaggeratedDatasetURL, fallback: &overlayTerrain}
 	overlaySurface = Overlay{ID: "surface", Service: WMSService, Layer: SurfaceLayer,
 		MinZoom: MinZoom, MaxZoom: MaxZoom, DatasetURL: SurfaceDatasetURL}
 	overlayContours = Overlay{ID: "contours", Service: WMSService, Layer: ContourLayer, Style: ContourStyle,

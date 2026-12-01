@@ -8,11 +8,13 @@
 # and a shape check per upstream. Any FAIL exits 1; a config error exits 2.
 #
 #   scripts/smoke-upstreams.sh                          # tokenless upstreams only
-#   scripts/smoke-upstreams.sh -config /path/config.json  # with map.dhm.token
+#   scripts/smoke-upstreams.sh -config /path/config.json  # with the keys
 #
-# The token is read from the config's map.dhm.token, sent only in the token
-# header of the requests that need it and never printed. Without it those
-# probes are SKIP. All arguments go to cmd/smoke (-h lists them).
+# The keys are read from the config: map.dhm.token (Dataforsyningen), sent
+# only in the token header of the requests that need it, and
+# map.datafordeler.apiKey (Datafordeleren, #1065), sent only as the apikey
+# query parameter of the DHM WMS probes. Neither is ever printed. A probe
+# whose key is missing is SKIP. All arguments go to cmd/smoke (-h lists them).
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
