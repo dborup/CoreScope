@@ -405,17 +405,23 @@ func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string
 	}
 	defer rows.Close()
 	out := map[string]ownerStation{}
+	// One set of scan targets and one dest slice for every row: Scan
+	// overwrites each target, and the values are copied out below.
+	var (
+		pk                              string
+		typ, inst, contact, hw, hwModel sql.NullString
+		gain                            sql.NullFloat64
+		mask, reviewed                  sql.NullInt64
+		sf                              stationFieldsScan
+		lat, lon                        float64
+	)
+	dest := append([]interface{}{&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel}, sf.dest()...)
+	dest = append(dest, &lat, &lon, &reviewed)
 	for rows.Next() {
-		var pk string
-		var st ownerStation
-		var typ, inst, contact, hw, hwModel sql.NullString
-		var gain sql.NullFloat64
-		var mask, reviewed sql.NullInt64
-		var sf stationFieldsScan
-		dest := append([]interface{}{&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel}, sf.dest()...)
-		if err := rows.Scan(append(dest, &st.lat, &st.lon, &reviewed)...); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		st := ownerStation{lat: lat, lon: lon}
 		st.details = antennaclaim.StationDetails{
 			AntennaType: typ.String, GainDBi: claimFloat(gain), Power: antennaclaim.PowerList(int(mask.Int64)),
 			Installation: inst.String, ContactPublic: contact.String,

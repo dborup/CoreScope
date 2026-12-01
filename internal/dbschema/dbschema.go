@@ -1777,15 +1777,16 @@ const AntennaClaimStationFieldsItem = "migration:" + AntennaClaimStationFieldsMi
 // antennaclaim.DetailsInput.Validate, so an insert that bypasses Go fails
 // too. A CHECK passes when its expression is NULL, so the rules that read
 // another column use COALESCE (a NULL antenna type or power mask fails). The
-// angles must be stored as integers. The 0.1 grids are Go's, as for the
+// angles must be stored as integers; a text or blob in a REAL column already
+// fails its range, because SQLite sorts both above every number. The 0.1 grids are Go's, as for the
 // gain. An older row reads NULL in every column.
 var antennaClaimStationFieldColumns = []struct{ name, ddl string }{
-	{"tx_power_dbm", `tx_power_dbm REAL NULL CHECK(tx_power_dbm IS NULL OR (details_op IS 'set' AND typeof(tx_power_dbm) IN ('integer','real') AND tx_power_dbm BETWEEN -9 AND 37))`},
-	{"cable_loss_db", `cable_loss_db REAL NULL CHECK(cable_loss_db IS NULL OR (details_op IS 'set' AND typeof(cable_loss_db) IN ('integer','real') AND cable_loss_db BETWEEN 0 AND 20))`},
+	{"tx_power_dbm", `tx_power_dbm REAL NULL CHECK(tx_power_dbm IS NULL OR (details_op IS 'set' AND tx_power_dbm BETWEEN -9 AND 37))`},
+	{"cable_loss_db", `cable_loss_db REAL NULL CHECK(cable_loss_db IS NULL OR (details_op IS 'set' AND cable_loss_db BETWEEN 0 AND 20))`},
 	{"azimuth_deg", `azimuth_deg INTEGER NULL CHECK(azimuth_deg IS NULL OR (details_op IS 'set' AND typeof(azimuth_deg) = 'integer' AND azimuth_deg BETWEEN 0 AND 359 AND COALESCE(antenna_type, '') IN ('yagi','panel')))`},
 	{"beamwidth_deg", `beamwidth_deg INTEGER NULL CHECK(beamwidth_deg IS NULL OR (details_op IS 'set' AND typeof(beamwidth_deg) = 'integer' AND beamwidth_deg BETWEEN 10 AND 180 AND azimuth_deg IS NOT NULL))`},
-	{"battery_wh", `battery_wh REAL NULL CHECK(battery_wh IS NULL OR (details_op IS 'set' AND typeof(battery_wh) IN ('integer','real') AND battery_wh > 0 AND battery_wh <= 5000 AND (COALESCE(power_mask, 0) & 4) = 4))`},
-	{"solar_w", `solar_w REAL NULL CHECK(solar_w IS NULL OR (details_op IS 'set' AND typeof(solar_w) IN ('integer','real') AND solar_w > 0 AND solar_w <= 500 AND (COALESCE(power_mask, 0) & 2) = 2))`},
+	{"battery_wh", `battery_wh REAL NULL CHECK(battery_wh IS NULL OR (details_op IS 'set' AND battery_wh > 0 AND battery_wh <= 5000 AND (COALESCE(power_mask, 0) & 4) = 4))`},
+	{"solar_w", `solar_w REAL NULL CHECK(solar_w IS NULL OR (details_op IS 'set' AND solar_w > 0 AND solar_w <= 500 AND (COALESCE(power_mask, 0) & 2) = 2))`},
 }
 
 // ensureAntennaClaimStationFields adds the #1017 M3 columns in one
