@@ -27,6 +27,8 @@
  *                  member.
  *   ready()        whether accepts() answers from a loaded set (or there is
  *                  no selection).
+ *   empty()        whether a selection's set loaded with no member (#1055
+ *                  M2 F3: an Area then filters nothing).
  *   scope()        the selected key.
  *
  * Several filters combine by requiring every accepts(), as the server ANDs
@@ -47,12 +49,19 @@
  *                    Empty means nothing (dagiMembershipSnapshot.matching).
  *   accepts(p)       Area AND DAGI; true for a scope never selected.
  *   areaReady(), dagiReady()  ready() of each scope.
+ *   areaEmpty()      the Area's set loaded with no member, so it passes
+ *                    everything (emptyMatchesAll).
  * Each scope is created on its first selection, so a page with no selection
  * keeps no set.
  *
- * advertsOnlyNotice({ area, dagi }) is the line a page shows while either
- * filter is on: only ADVERTs name their sender, so only they can pass.
- * Packets shows it for DAGI; Live (#1055 M2) for Area and DAGI. '' for none.
+ * advertsOnlyNotice({ area, dagi, loading, areaEmpty }) is the line a page
+ * shows while either filter is on: only ADVERTs name their sender, so only
+ * they can pass. Packets shows it for DAGI; Live (#1055 M2) for Area and
+ * DAGI. '' for none. Live also passes (#1055 M2 review F1/F3):
+ *   loading    a member set is not loaded (in flight, or failed and waiting
+ *              for a retry): no packet is shown until it loads.
+ *   areaEmpty  the Area has no member, so it filters nothing: the line names
+ *              only the filters that still filter.
  *
  * packetSender(p, parseRow) is the shared sender key for both packet shapes:
  * a Live-shaped packet (a WS message or a replay packet) carries a parsed
@@ -111,6 +120,7 @@
       setScope: setScope,
       accepts: accepts,
       ready: function () { return !scope || !!members; },
+      empty: function () { return !!scope && !!members && !members.size; },
       scope: function () { return scope; },
     };
   }
@@ -123,12 +133,22 @@
     return advertSender(payload);
   }
 
+  function filterName(area, dagi) {
+    return area && dagi ? 'Area and Danish-area filters' : dagi ? 'Danish-area filter' : 'Area filter';
+  }
+
   function advertsOnlyNotice(sel) {
     var area = !!(sel && sel.area);
     var dagi = !!(sel && sel.dagi);
     if (!area && !dagi) return '';
-    var name = area && dagi ? 'Area and Danish-area filters' : dagi ? 'Danish-area filter' : 'Area filter';
-    return name + ': only adverts are shown, because other packets do not name their sender.';
+    if (sel.loading) {
+      return filterName(area, dagi) + ': loading the member nodes; no packet is shown until they load.';
+    }
+    if (area && sel.areaEmpty) {
+      if (!dagi) return 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.';
+      area = false;
+    }
+    return filterName(area, dagi) + ': only adverts are shown, because other packets do not name their sender.';
   }
 
   function createScopes(opts) {
@@ -176,6 +196,7 @@
       accepts: accepts,
       areaReady: function () { return !area || area.ready(); },
       dagiReady: function () { return !dagi || dagi.ready(); },
+      areaEmpty: function () { return !!area && area.empty(); },
     };
   }
 

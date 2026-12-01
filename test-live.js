@@ -85,7 +85,8 @@ function makeSandbox() {
     AreaFilter: {
       init: () => {},
       onChange: () => {},
-      areaQueryString: () => ''
+      areaQueryString: () => '',
+      getAreaParam: () => ''
     },
     RegionFilter: {
       nodesRegionQueryString: () => '',

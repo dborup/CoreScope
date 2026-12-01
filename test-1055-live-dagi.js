@@ -82,6 +82,7 @@ function noticeCtx(o) {
     AreaFilter: { getAreaParam: () => o.area || '' },
     document: { getElementById: (id) => (id === 'liveScopeNotice' ? el : null) },
     liveNoticeGeneration: 0,
+    memberScopes: o.scopes || null,
   };
   ctx.window = ctx;
   if (o.dagi !== undefined) {
@@ -92,7 +93,7 @@ function noticeCtx(o) {
     };
   }
   vm.createContext(ctx);
-  vm.runInContext(liveFn('liveScopeSelection') + liveFn('renderLiveScopeNotice'), ctx);
+  vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice'), ctx);
   return { ctx, el, hiddenCalls: () => hiddenCalls };
 }
 
@@ -133,6 +134,42 @@ test('Live notice: a late hidden count of an older selection does not come back'
   assert.strictEqual(t.el.textContent, '');
 });
 
+test('advertsOnlyNotice: loading says no packet is shown yet (review F1)', () => {
+  const S = loadScopeFilter();
+  assert.strictEqual(S.advertsOnlyNotice({ dagi: true, loading: true }),
+    'Danish-area filter: loading the member nodes; no packet is shown until they load.');
+  assert.strictEqual(S.advertsOnlyNotice({ area: true, dagi: true, loading: true }),
+    'Area and Danish-area filters: loading the member nodes; no packet is shown until they load.');
+  assert.strictEqual(S.advertsOnlyNotice({ loading: true }), '', 'no filter, no notice');
+});
+
+test('advertsOnlyNotice: an Area with no member says it filters nothing (review F3)', () => {
+  const S = loadScopeFilter();
+  assert.strictEqual(S.advertsOnlyNotice({ area: true, areaEmpty: true }),
+    'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+  assert.strictEqual(S.advertsOnlyNotice({ area: true, dagi: true, areaEmpty: true }), PACKETS_TEXT,
+    'with DAGI only DAGI still filters');
+  assert.strictEqual(S.advertsOnlyNotice({ dagi: true, areaEmpty: true }), PACKETS_TEXT, 'areaEmpty without an Area is ignored');
+});
+
+test('Live notice: loading while a set is not loaded, the Area text once it is', async () => {
+  let ready = false;
+  const scopes = { areaReady: () => ready, dagiReady: () => true, areaEmpty: () => false };
+  const t = noticeCtx({ area: 'AARHUS', scopes });
+  t.ctx.renderLiveScopeNotice();
+  assert.match(t.el.textContent, /^Area filter: loading the member nodes/);
+  ready = true;
+  t.ctx.renderLiveScopeNotice();
+  assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
+});
+
+test('Live notice: an Area with no member says it does not filter the feed (F3)', async () => {
+  const scopes = { areaReady: () => true, dagiReady: () => true, areaEmpty: () => true };
+  const t = noticeCtx({ area: 'EMPTY', scopes });
+  t.ctx.renderLiveScopeNotice();
+  assert.strictEqual(t.el.textContent, 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+});
+
 // ---------- the member sets ----------
 
 function scopesCtx(o) {
@@ -145,15 +182,38 @@ function scopesCtx(o) {
     getParsedDecoded: (p) => { try { return JSON.parse(p.decoded_json); } catch (e) { return null; } },
     fetchAllNodes: (q) => {
       requests.push(q);
+      if (o.fail && o.fail(requests.length, q)) return Promise.reject(new Error('HTTP 500'));
       const members = /kommune=0751/.test(q) ? ['A1', 'A2'] : /area=AARHUS/.test(q) ? ['A1', 'A3'] : [];
       return Promise.resolve({ nodes: members.map((pk) => ({ public_key: pk })) });
     },
     memberScopes: null,
+    memberRetryTimer: null,
+    memberRetryDelay: 0,
+    liveTimeouts: new Set(),
+    renders: 0,
+    renderLiveScopeNotice() { ctx.renders++; },
   };
+  // A fake clock for liveLater: timers fire only when the test says so.
+  const timers = [];
+  ctx.liveLater = (fn, ms) => { const id = { fn, ms }; timers.push(id); ctx.liveTimeouts.add(id); return id; };
+  ctx.clearTimeout = (id) => { const i = timers.indexOf(id); if (i >= 0) timers.splice(i, 1); };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(liveFn('syncLiveMemberScopes') + liveFn('passesLiveMemberFilters'), ctx);
-  return { ctx, requests };
+  // The real backoff bounds from live.js.
+  vm.runInContext((LIVE.match(/\n  const MEMBER_RETRY_MIN_MS = \d+;\n  const MEMBER_RETRY_MAX_MS = \d+;/) || [''])[0].replace(/const /g, 'var '), ctx);
+  vm.runInContext(liveFn('syncLiveMemberScopes') + liveFn('scheduleMemberRetry') + liveFn('liveMemberScopesReady') +
+    liveFn('passesLiveMemberFilters'), ctx);
+  return {
+    ctx, requests, timers,
+    async fire() {
+      const t = timers.shift();
+      assert.ok(t, 'no retry timer is pending');
+      ctx.liveTimeouts.delete(t);
+      t.fn();
+      await settle();
+      return t.ms;
+    },
+  };
 }
 const advert = (pk) => ({ hash: 'h' + pk, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey: pk } } });
 const grpTxt = () => ({ hash: 'hg', decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: { text: 'x' } } });
@@ -208,6 +268,60 @@ test('Area alone filters the Live feed', async () => {
   assert.strictEqual(t.ctx.passesLiveMemberFilters([grpTxt()]), false);
 });
 
+// ---------- a failed member set is retried (review F1) ----------
+
+test('F1: the first member request fails, the retry loads it and the feed fills', async () => {
+  const t = scopesCtx({ area: () => '', dagi: () => '&kommune=0751', fail: (n) => n === 1 });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  assert.strictEqual(t.requests.length, 1);
+  assert.strictEqual(t.ctx.liveMemberScopesReady(), false);
+  assert.strictEqual(t.ctx.passesLiveMemberFilters([advert('A1')]), false, 'a packet passed unchecked');
+  assert.strictEqual(t.timers.length, 1, 'no retry was scheduled after the failure');
+  assert.strictEqual(t.timers[0].ms, t.ctx.MEMBER_RETRY_MIN_MS);
+  assert.ok(t.ctx.renders >= 1, 'the notice was not re-rendered after the load settled');
+  await t.fire();
+  assert.strictEqual(t.requests.length, 2);
+  assert.strictEqual(t.ctx.liveMemberScopesReady(), true);
+  assert.strictEqual(t.ctx.passesLiveMemberFilters([advert('A1')]), true, 'the member did not pass after the retry');
+  assert.strictEqual(t.ctx.passesLiveMemberFilters([advert('A3')]), false);
+  assert.strictEqual(t.timers.length, 0, 'a timer outlived the load');
+  assert.strictEqual(t.ctx.memberRetryDelay, 0, 'the backoff was not reset');
+});
+
+test('F1: the backoff doubles to its cap, one timer at a time; a sync in between costs nothing extra', async () => {
+  const t = scopesCtx({ area: () => 'AARHUS', dagi: () => '', fail: () => true });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  const delays = [];
+  for (let i = 0; i < 8; i++) {
+    // loadNodes / a WS open sync again while a retry is pending.
+    t.ctx.syncLiveMemberScopes();
+    await settle();
+    assert.strictEqual(t.timers.length, 1, 'more than one retry timer');
+    delays.push(await t.fire());
+  }
+  assert.deepStrictEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+  // Each sync and each timer made exactly one request.
+  assert.strictEqual(t.requests.length, 1 + 8 * 2);
+});
+
+test('F1: loadNodes syncs the member sets after the DAGI check (a node reload retries a failed set)', () => {
+  const f = LIVE.slice(LIVE.indexOf('  async function loadNodes('), LIVE.indexOf('  async function loadNodes(') + 1500);
+  const ready = f.indexOf('await DagiFilter.ready()');
+  const sync = f.indexOf('syncLiveMemberScopes()');
+  const dqs = f.indexOf("const dqs = ");
+  assert.ok(ready > 0 && sync > ready && dqs > sync, 'loadNodes does not sync after DagiFilter.ready()');
+});
+
+test('F1: a WS (re)open retries, and destroy() removes that listener and the timer', () => {
+  const init = LIVE.slice(LIVE.indexOf('    initLiveDagi(generation);'), LIVE.indexOf('    initMoments(generation);'));
+  assert.ok(/window\.addEventListener\('corescope:ws-open', onMemberWsOpen\)/.test(init), init);
+  const d = liveFn('destroy');
+  assert.ok(/window\.removeEventListener\('corescope:ws-open', onMemberWsOpen\)/.test(d), 'the ws-open listener outlives the page');
+  assert.ok(/clearTimeout\(memberRetryTimer\)/.test(d), 'the retry timer outlives the page');
+});
+
 // ---------- renderPacketTree's rule order ----------
 
 function treeCtx(o) {
@@ -222,8 +336,12 @@ function treeCtx(o) {
     isScopedHidden: () => false,
     observerIataMap: {},
     packetMatchesRegion: () => { calls.push('region'); return o.region; },
-    passesLiveMemberFilters: (pk) => { calls.push('member:' + pk[0].hash); return o.member; },
-    scopeColorFor: () => { calls.push('scopeColor'); return null; },
+    passesLiveMemberFilters: (pk) => {
+      calls.push('member:' + pk[0].hash);
+      return typeof o.member === 'function' ? o.member(pk) : o.member;
+    },
+    // A replay never arms a follow, so it stops at the next step instead.
+    scopeColorFor: (_p, live) => { calls.push('scopeColor'); if (!live) throw STOP; return null; },
     followArmed: true,
     VCR: { mode: 'LIVE' },
     followSettleMs: () => 0,
@@ -236,8 +354,8 @@ function treeCtx(o) {
   vm.runInContext(liveFn('renderPacketTree'), ctx);
   return {
     calls,
-    run(packets) {
-      try { ctx.renderPacketTree(packets, false); } catch (e) { if (e !== STOP) throw e; }
+    run(packets, isReplay) {
+      try { ctx.renderPacketTree(packets, !!isReplay); } catch (e) { if (e !== STOP) throw e; }
       return calls;
     },
   };
@@ -261,6 +379,39 @@ test('rule order: with no region selected the member sets still apply', () => {
   assert.deepStrictEqual(treeCtx({ region: true, member: false, regionSel: [] }).run(pkt()), ['member:hA1']);
 });
 
+// ---------- replays (review F2) ----------
+// Both replays call renderPacketTree(packets, true): the Packets -> Live one
+// (sessionStorage 'replay-packet', init) and the feed card's "↻ Replay".
+
+test('F2: live.js replays go through renderPacketTree(…, true)', () => {
+  const init = LIVE.slice(LIVE.indexOf("const replayData = sessionStorage.getItem('replay-packet');"));
+  assert.ok(/renderPacketTree\(packets, true\)/.test(init.slice(0, 1500)), 'the Packets replay no longer renders as a replay');
+  const card = liveFn('showFeedCard');
+  assert.ok(/fdc-replay[\s\S]*renderPacketTree\(replayPkts, true\)/.test(card), 'the feed card replay no longer renders as a replay');
+});
+
+test('F2: a replay of a non-member packet is dropped, a member one passes (real member sets)', async () => {
+  const s = scopesCtx({ area: () => '', dagi: () => '&kommune=0751' });
+  s.ctx.syncLiveMemberScopes();
+  await settle();
+  const member = (pk) => s.ctx.passesLiveMemberFilters(pk);
+  // A Packets -> Live replay is row-shaped (decoded_json) or Live-shaped.
+  const rowNon = { hash: 'hrow', decoded_json: '{"type":"ADVERT","public_key":"ZZ"}' };
+  const rowIn = { hash: 'hrin', decoded_json: '{"type":"ADVERT","public_key":"A2"}' };
+  assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([advert('ZZ')], true), ['member:hZZ']);
+  assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([grpTxt()], true), ['member:hg']);
+  assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([rowNon], true), ['member:hrow']);
+  assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([advert('A1')], true), ['member:hA1', 'scopeColor']);
+  assert.deepStrictEqual(treeCtx({ region: true, member, regionSel: [] }).run([rowIn], true), ['member:hrin', 'scopeColor']);
+});
+
+test('F1: rebuildFeedList (theme refresh, feed toggles) applies the member sets too', () => {
+  const f = liveFn('rebuildFeedList');
+  const loop = f.slice(f.indexOf('for (const group of sorted)'));
+  assert.ok(/if \(!passesLiveMemberFilters\(group\.packets\)\) continue;/.test(loop.slice(0, 600)),
+    'a rebuilt feed shows packets the member sets drop');
+});
+
 // ---------- the map's nodes ----------
 
 test('loadNodes: the Live map waits for DAGI and sends DagiFilter.queryString() beside the area', async () => {
@@ -278,10 +429,12 @@ test('loadNodes: the Live map waits for DAGI and sends DagiFilter.queryString() 
   };
   ctx.window = ctx;
   ctx.DagiFilter = { ready: () => { ready++; return Promise.resolve(); }, queryString: () => '&kommune=0751' };
+  ctx.syncLiveMemberScopes = () => { ctx.synced = (ctx.synced || 0) + 1; return Promise.resolve(); };
   vm.createContext(ctx);
   vm.runInContext(LIVE.slice(start, end), ctx);
   await ctx.loadNodes();
   assert.strictEqual(ready, 1, 'loadNodes did not wait for the DAGI check');
+  assert.strictEqual(ctx.synced, 1, 'loadNodes did not sync the member sets (F1 retry)');
   assert.strictEqual(queries.length, 1);
   assert.ok(queries[0].includes('&area=AARHUS'), queries[0]);
   assert.ok(queries[0].includes('&kommune=0751'), 'the map request lacks the DAGI param: ' + queries[0]);

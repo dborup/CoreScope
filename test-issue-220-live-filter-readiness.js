@@ -42,6 +42,8 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
     fetchAllNodes: () => new Promise(resolve => { release = resolve; }),
     document: { getElementById() { updates++; return null; } },
     addNodeMarker() { updates++; }, startAffinityRefresh() { updates++; }, console, Date,
+    // #1055 M2: loadNodes also retries a failed member set (no selection here).
+    syncLiveMemberScopes() { return Promise.resolve(); },
   };
   vm.createContext(ctx);
   vm.runInContext(src.slice(start, end), ctx);

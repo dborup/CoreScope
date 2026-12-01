@@ -269,6 +269,13 @@
   let dagiChangeHandler = null;
   let dagiOutline = null;
   let memberScopes = null;
+  // #1055 M2 review F1: a member set that failed to load is asked for again
+  // on a backoff (2 s doubling to 60 s, one timer at a time) until it loads.
+  const MEMBER_RETRY_MIN_MS = 2000;
+  const MEMBER_RETRY_MAX_MS = 60000;
+  let memberRetryTimer = null;
+  let memberRetryDelay = 0;
+  let onMemberWsOpen = null;
   let liveNoticeGeneration = 0;
   let areaOutlinePending = false; // an Area outline is loading: it wins the slot
 
@@ -295,11 +302,20 @@
 
   // #1055 M2: what the Area and DAGI filters select now. dagi is the checked
   // query only ('' until /api/config/dagi knows the code), as on Packets.
+  // loading: a set is not loaded yet (or failed and waits for a retry), so
+  // the feed shows nothing (F1). areaEmpty: the Area has no member and
+  // filters nothing (F3).
   function liveScopeSelection() {
     return {
       area: !!AreaFilter.getAreaParam(),
       dagi: !!(window.DagiFilter && DagiFilter.queryString()),
+      loading: !liveMemberScopesReady(),
+      areaEmpty: !!memberScopes && memberScopes.areaEmpty(),
     };
+  }
+
+  function liveMemberScopesReady() {
+    return !memberScopes || (memberScopes.areaReady() && memberScopes.dagiReady());
   }
 
   // #1055 M2 (owner decision 1): Area and DAGI filter the Live feed by the
@@ -326,18 +342,41 @@
 
   // #1055 M2: one member set per selection (none fetched again for the same
   // one), made on the first selection, so Live with no filter keeps no set.
+  // A set that failed to load is fetched again by the next call (setScope),
+  // which loadNodes, a WS (re)open and the backoff timer make (review F1).
+  // Until it loads the feed drops every packet - none is shown unchecked and
+  // none is queued - and the notice says it is loading.
   function syncLiveMemberScopes() {
     const area = AreaFilter.getAreaParam();
     const dagi = window.DagiFilter ? DagiFilter.queryString() : '';
     if (!memberScopes) {
-      if (!area && !dagi) return;
+      if (!area && !dagi) return Promise.resolve();
       memberScopes = ScopeMemberFilter.createScopes({
         fetchAllNodes: fetchAllNodes,
         keyOf: function (p) { return ScopeMemberFilter.packetSender(p, getParsedDecoded); },
       });
     }
-    memberScopes.syncArea(area);
-    memberScopes.syncDagi(dagi);
+    const scopes = memberScopes;
+    return Promise.all([scopes.syncArea(area), scopes.syncDagi(dagi)]).then(function () {
+      if (scopes !== memberScopes) return; // the page was left
+      renderLiveScopeNotice();
+      scheduleMemberRetry();
+    });
+  }
+
+  // One retry timer at most; a loaded set resets the backoff.
+  function scheduleMemberRetry() {
+    if (liveMemberScopesReady()) {
+      if (memberRetryTimer) { clearTimeout(memberRetryTimer); liveTimeouts.delete(memberRetryTimer); memberRetryTimer = null; }
+      memberRetryDelay = 0;
+      return;
+    }
+    if (memberRetryTimer) return;
+    memberRetryDelay = memberRetryDelay ? Math.min(memberRetryDelay * 2, MEMBER_RETRY_MAX_MS) : MEMBER_RETRY_MIN_MS;
+    memberRetryTimer = liveLater(function () {
+      memberRetryTimer = null;
+      syncLiveMemberScopes();
+    }, memberRetryDelay);
   }
 
   // Area AND DAGI, O(1). The observations of a group share one transmission,
@@ -2558,10 +2597,12 @@
     initLiveDagi(generation);
     await loadNodes();
     if (generation !== liveGeneration) return;
-    // loadNodes waited for the DAGI check, so the member sets are keyed on
-    // the checked code before the first packet arrives.
-    syncLiveMemberScopes();
+    // loadNodes waited for the DAGI check and synced the member sets, so
+    // they are keyed on the checked code before the first packet arrives.
     renderLiveScopeNotice();
+    // A WS (re)open is when the server is back: retry a failed set (F1).
+    onMemberWsOpen = function () { syncLiveMemberScopes(); };
+    window.addEventListener('corescope:ws-open', onMemberWsOpen);
     applyLiveControlEffects();
     connectWS();
     initMoments(generation);
@@ -3731,6 +3772,9 @@
         await DagiFilter.ready();
         if (generation !== liveGeneration) return;
       }
+      // #1055 M2 review F1: every node reload (init, a filter change, a VCR
+      // resume) also retries a member set that failed; a loaded one is free.
+      syncLiveMemberScopes();
       const dqs = window.DagiFilter ? DagiFilter.queryString() : '';
       const aqs = AreaFilter.areaQueryString();
       // #1108 — honor region selector for visible map nodes unless
@@ -4046,6 +4090,10 @@
     for (const group of sorted) {
       if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
       if (isScopedHidden(group.latestPkt)) continue;
+      // #1055 M2: a rebuild (theme refresh, a feed toggle) must not bring
+      // back what the Area/DAGI member sets drop, nor show a packet before
+      // the sets have loaded. O(1) per group, at most 25 groups.
+      if (!passesLiveMemberFilters(group.packets)) continue;
       const pkt = Object.assign({}, group.latestPkt, { observation_count: group.count });
       const decoded = pkt.decoded || {};
       const header = decoded.header || {};
@@ -4353,7 +4401,7 @@
   window._livePacketMatchesRegion = packetMatchesRegion;
   // #1055 M2 E2E: the member-set check and whether its sets have loaded.
   window._livePassesMemberFilters = passesLiveMemberFilters;
-  window._liveMemberScopesReady = function() { return !memberScopes || (memberScopes.areaReady() && memberScopes.dagiReady()); };
+  window._liveMemberScopesReady = liveMemberScopesReady;
   window._liveSetObserverIataMap = setObserverIataMap;
   window._liveBuildObserverIataMap = buildObserverIataMap;
   window._liveGetObserverIataMap = function() { return observerIataMap; };
@@ -6664,6 +6712,9 @@
     if (window.DagiFilter) DagiFilter.release(document.getElementById('liveDagiFilter'));
     if (dagiOutline) { dagiOutline.clear(); dagiOutline = null; }
     memberScopes = null;
+    if (memberRetryTimer) { clearTimeout(memberRetryTimer); memberRetryTimer = null; }
+    memberRetryDelay = 0;
+    if (onMemberWsOpen) { window.removeEventListener('corescope:ws-open', onMemberWsOpen); onMemberWsOpen = null; }
     areaOutlinePending = false;
     liveNoticeGeneration++;
     if (map) { map.remove(); map = null; }

@@ -29,7 +29,16 @@
  *      kiosk=1, and a clear and a pick keep kiosk=1.
  *   5. Leaving Live: no DAGI control is left and a later DAGI change makes
  *      Live ask for nothing (offChange, release).
- *   6. Phone 375x560 with touch, cold start on Home, real taps: Live, the
+ *   6. Review F1: the first member request fails (HTTP 500): the notice says
+ *      the set is loading and a member ADVERT is not shown; the backoff
+ *      retry (no reload) loads it, the notice returns and the feed fills.
+ *   7. Review F2: replays are filtered too. A Packets -> Live replay
+ *      (sessionStorage 'replay-packet') of a non-member is dropped and of a
+ *      member is played; the feed card's "↻ Replay" plays a member and
+ *      drops the same packet once the selection no longer holds it.
+ *   8. Review F3: an Area with no positioned node (EMPTY) says it does not
+ *      filter the feed, and a non-advert passes.
+ *   9. Phone 375x560 with touch, cold start on Home, real taps: Live, the
  *      controls, the DAGI trigger, the bottom sheet, "aar", Aarhus: the
  *      hash and one member request; the controls close over the fitted map;
  *      no sideways scroll; the ✕ clears it.
@@ -64,6 +73,30 @@ const AREA = { label: 'Aarhus test area', latMin: 56.0, latMax: 56.3, lonMin: 10
 const NOTICE_DAGI = 'Danish-area filter: only adverts are shown, because other packets do not name their sender.';
 const NOTICE_AREA = 'Area filter: only adverts are shown, because other packets do not name their sender.';
 const NOTICE_BOTH = 'Area and Danish-area filters: only adverts are shown, because other packets do not name their sender.';
+const NOTICE_DAGI_LOADING = 'Danish-area filter: loading the member nodes; no packet is shown until they load.';
+const NOTICE_AREA_EMPTY = 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.';
+// An area in the Atlantic: no node of the fixture or the seed lies in it.
+const EMPTY_AREA = { label: 'Empty test area', latMin: 40.0, latMax: 40.1, lonMin: -30.1, lonMax: -30.0 };
+
+// Every packet that got past renderPacketTree's filters is sonified
+// (MeshAudio.sonifyPacket, live or replay), so a spy on it shows whether a
+// replay was played or dropped. audio.js assigns window.MeshAudio once.
+function spyOnPlayed() {
+  let audio;
+  Object.defineProperty(window, 'MeshAudio', {
+    configurable: true,
+    get() { return audio; },
+    set(v) {
+      audio = v;
+      const orig = v && v.sonifyPacket;
+      if (v) v.sonifyPacket = function (p) {
+        (window.__e2ePlayed = window.__e2ePlayed || []).push(p && p.hash);
+        return orig ? orig.apply(this, arguments) : undefined;
+      };
+    },
+  });
+}
+const played = (page, hash) => page.evaluate(h => (window.__e2ePlayed || []).filter(x => x === h).length, hash);
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -107,7 +140,7 @@ async function startServer(serverBin, dir) {
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
   execFileSync('sqlite3', ['-cmd', '.timeout 5000', db],
     { input: fs.readFileSync(path.join(ROOT, 'test-fixtures/seed-1055-live-dagi-nodes.sql')), stdio: ['pipe', 'pipe', 'pipe'] });
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ mqtt: { brokers: [] }, areas: { AARHUS: AREA } }));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ mqtt: { brokers: [] }, areas: { AARHUS: AREA, EMPTY: EMPTY_AREA } }));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
   let log = '';
@@ -257,8 +290,15 @@ async function main() {
     await step('the feed: member ADVERTs in; a non-member ADVERT and a non-advert out; no request per packet', async () => {
       const before = req.members.length + req.maps.length;
       await expectFeed(page, [advert(B1, 55.6761, 12.5683), grpTxt()], advert(A1, 56.1572, 10.2107));
-      await expectFeed(page, [grpTxt()], advertPublicKey(A2));
+      const non = advert(B1, 55.6761, 12.5683);
+      await expectFeed(page, [non, grpTxt()], advertPublicKey(A2));
       assert.equal(req.members.length + req.maps.length, before, 'a live packet sent a node request');
+      // A rebuild from the VCR buffer (theme refresh, a feed toggle) keeps
+      // the members and drops the rest.
+      await page.evaluate(() => window._liveRebuildFeedList());
+      const rebuilt = await page.$$eval('.live-feed-item[data-hash]', els => els.map(e => e.dataset.hash));
+      assert(!rebuilt.includes(non.hash), 'a rebuild brought back a non-member ADVERT');
+      assert(rebuilt.length > 0, 'a rebuild dropped the members too');
       await openControls(page);
       // The popover hangs below the header over the feed card: its last
       // rows must be the popover's, not the feed's.
@@ -394,6 +434,106 @@ async function main() {
       q = await hashParams(p);
       assert.equal(q.kiosk, '1');
       assert.equal(p.url().includes('kiosk=1'), true);
+      await c.close();
+    });
+
+    await step('F1: the first member request fails; the notice says so, the retry loads the set and the feed fills', async () => {
+      const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const p = await c.newPage();
+      let calls = 0;
+      let release;
+      const gate = new Promise(r => { release = r; });
+      await p.route(u => u.pathname === '/api/nodes' && u.searchParams.get('geoFilter') === '0', async route => {
+        calls++;
+        if (calls === 1) return route.fulfill({ status: 500, contentType: 'text/plain', body: 'e2e: first member load fails' });
+        await gate; // hold the retry until the dropped packet has been checked
+        return route.continue();
+      });
+      await p.goto(BASE + '/#/live?kommune=0751');
+      await p.waitForFunction(() => window._liveWSHandler && window._liveWSHandler());
+      // startsWith: the DAGI hidden-node count may follow the text.
+      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI_LOADING, { timeout: 8000 });
+      assert.equal(await p.evaluate(() => window._liveMemberScopesReady()), false);
+      await expectNone(p, [advert(A1, 56.1572, 10.2107)]);
+      // The backoff retry, without a reload or a filter change.
+      for (let i = 0; i < 100 && calls < 2; i++) await delay(100);
+      assert.equal(calls, 2, 'no retry of the failed member request');
+      release();
+      await p.waitForFunction(() => window._liveMemberScopesReady(), null, { timeout: 10000 });
+      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI, { timeout: 8000 });
+      await expectFeed(p, [grpTxt(), advert(B1, 55.6761, 12.5683)], advert(A1, 56.1572, 10.2107));
+      await delay(2500);
+      assert.equal(calls, 2, 'the retry kept asking after the set loaded');
+      await c.close();
+    });
+
+    await step('F2: a Packets -> Live replay (sessionStorage) of a non-member is dropped, of a member is played', async () => {
+      const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await c.addInitScript(spyOnPlayed);
+      const p = await c.newPage();
+      const replay = async (pkt) => {
+        await p.goto(BASE + '/#/home');
+        await p.waitForFunction(() => !document.getElementById('liveDagiFilter'));
+        await p.evaluate(pk => sessionStorage.setItem('replay-packet', JSON.stringify([pk])), pkt);
+        await p.evaluate(() => { location.hash = '#/live?kommune=0751'; });
+        await liveReady(p);
+      };
+      const non = advert(B1, 55.6761, 12.5683);
+      await replay(non);
+      await delay(3500); // the replay runs 1.5 s after init
+      assert.equal(await p.evaluate(() => sessionStorage.getItem('replay-packet')), null, 'the replay was not taken');
+      assert.equal(await played(p, non.hash), 0, 'a non-member replay was played');
+      const mem = advert(A2, 56.172, 10.205);
+      await replay(mem);
+      await p.waitForFunction(h => (window.__e2ePlayed || []).includes(h), mem.hash, { timeout: 8000 });
+      await c.close();
+    });
+
+    await step('F2: the feed card ↻ Replay plays a member, and drops it once the selection no longer holds it', async () => {
+      const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await c.addInitScript(spyOnPlayed);
+      const p = await c.newPage();
+      await p.goto(BASE + '/#/live?kommune=0751');
+      await liveReady(p);
+      const mem = advert(A1, 56.1572, 10.2107);
+      await expectFeed(p, [], mem);
+      // Row, card and replay in one synchronous turn, so no feed rebuild (a
+      // late startup theme-refresh) can take the row away in between. After
+      // a pick the row of the old selection is put back through the real
+      // addFeedItem, as F4 (M3) leaves such rows in the feed today.
+      const replayCard = () => p.evaluate(pk => {
+        const sel = '.live-feed-item[data-hash="' + pk.hash + '"]';
+        if (!document.querySelector(sel)) window._liveAddFeedItem('', 'ADVERT', pk.decoded.payload, [], 'var(--text)', pk);
+        document.querySelector(sel).click();
+        document.querySelector('.feed-detail-card .fdc-replay').click();
+      }, mem);
+      const live = await played(p, mem.hash);
+      await replayCard();
+      await p.waitForFunction(([h, n]) => (window.__e2ePlayed || []).filter(x => x === h).length === n, [mem.hash, live + 1], { timeout: 5000 });
+      await openControls(p);
+      await pickDagi(p, 'køb', 'København');
+      await liveReady(p);
+      await p.waitForFunction(() => /[?&]kommune=0101(&|$)/.test(location.hash));
+      // F4 (M3): the row stays in the feed after a pick, so its card still opens.
+      await replayCard();
+      await delay(1000);
+      assert.equal(await played(p, mem.hash), live + 1, 'a replay of a packet the selection drops was played');
+      await c.close();
+    });
+
+    await step('F3: an Area with no positioned node says it does not filter the feed, and a non-advert passes', async () => {
+      const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const p = await c.newPage();
+      const r = tracker(p);
+      await p.goto(BASE + '/#/live');
+      await liveReady(p);
+      await openControls(p);
+      await p.click('#liveAreaFilter .region-dropdown-trigger');
+      await p.click('#liveAreaFilter [data-area="EMPTY"]');
+      await liveReady(p);
+      assert.equal(r.members.at(-1).get('area'), 'EMPTY');
+      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent === t, NOTICE_AREA_EMPTY, { timeout: 8000 });
+      await expectFeed(p, [], grpTxt());
       await c.close();
     });
 
