@@ -33,22 +33,19 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 const FakeCompanion = require('./tests/fake-companion');
-const CompanionLinkSource = require('./tests/companion-link-source');
 
 let passed = 0, failed = 0;
 const queue = [];
 function test(name, fn) { queue.push({ name, fn }); }
 
-// load: remote-cli.js and account-oneclick.js, with #1070's REAL
-// companion-link.js (tests/companion-link-source.js) in the same context, as
-// index.html loads them; navigator and isSecureContext are set per test.
+// load: #1070's REAL companion-link.js, remote-cli.js and
+// account-oneclick.js in one context, as index.html loads them; navigator and isSecureContext are set per test.
 function load() {
   const ctx = { console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
     setTimeout, clearTimeout, navigator: {}, isSecureContext: true };
   ctx.window = ctx;
   vm.createContext(ctx);
-  vm.runInContext(CompanionLinkSource.source(), ctx, { filename: path.basename(CompanionLinkSource.file()) });
-  for (const f of ['remote-cli.js', 'account-oneclick.js']) {
+  for (const f of ['companion-link.js', 'remote-cli.js', 'account-oneclick.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
   }
   return ctx;
@@ -777,11 +774,10 @@ function withBrowser(nav, secure, fn) {
   try { return fn(); } finally { ctx.navigator = before[0]; ctx.isSecureContext = before[1]; }
 }
 
-test('seam: the module loaded is #1070\'s; the stand-in copy is gone once M1b is on this branch', () => {
+test('seam: the module loaded is #1070\'s public/companion-link.js, and no copy of it is left in tests/', () => {
   assert.strictEqual(typeof CL, 'object', 'CompanionLink namespace');
   for (const k of ['serial', 'bluetooth', 'support', 'errorText']) assert.strictEqual(typeof CL[k], 'function', k);
-  const both = fs.existsSync(CompanionLinkSource.REAL) && fs.existsSync(CompanionLinkSource.STAND_IN);
-  assert.ok(!both, 'public/companion-link.js is here: delete tests/fixtures/companion-link-m1b.js (the stand-in)');
+  assert.ok(!fs.existsSync(path.join(__dirname, 'tests', 'fixtures', 'companion-link-m1b.js')), 'the pre-merge stand-in must stay deleted');
 });
 
 test('seam: the fake\'s link has exactly the members of a link from CompanionLink.serial() and .bluetooth()', () => {
@@ -809,6 +805,21 @@ test('support: one button per transport the module reports, Bluetooth first; non
   // review G1) is not the module, and neither is a half namespace.
   assert.strictEqual(O.support({ navigator: nav, CompanionLink: fake.transport }).module, false);
   assert.strictEqual(O.support({ navigator: nav, CompanionLink: { serial() {}, bluetooth() {}, support() {} } }).module, false, 'errorText is used');
+});
+
+test('seam: a silent companion gets CompanionLink.errorText\'s timeout text, with the Bluetooth-firmware hint only on a USB link with Bluetooth offered', () => {
+  const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
+  const nav = fakeNavigator(fake);
+  const silent = { outcome: 'silent', restored: null };
+  const text = (n, kind) => withBrowser(n, true, () => O.resultText(ctx, silent, kind));
+  const plain = CL.errorText({ timeout: true });
+  assert.ok(/did not answer/.test(plain), plain);
+  assert.strictEqual(text(nav, 'serial'), CL.errorText({ timeout: true }, 'serial', { serial: true, bluetooth: true }));
+  assert.ok(/Bluetooth firmware/.test(text(nav, 'serial')), 'USB link, Bluetooth offered: the hint');
+  assert.strictEqual(text(nav, 'bluetooth'), plain, 'Bluetooth link: no hint');
+  assert.strictEqual(text({ serial: nav.serial }, 'serial'), plain, 'no Bluetooth in this browser: no hint');
+  assert.strictEqual(O.resultText({}, silent, 'serial'), O.outcomeText(silent), 'without the module: the own text');
+  assert.strictEqual(O.resultText(ctx, { outcome: 'no-answer' }, 'serial'), O.outcomeText({ outcome: 'no-answer' }), 'other outcomes: outcomeText');
 });
 
 test('seam: openLink makes a NEW link of the tapped kind from the factory, and refuses anything that is not a link', () => {

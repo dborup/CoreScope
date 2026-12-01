@@ -33,7 +33,7 @@ func TestClientConfigBuildingsCredit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
-			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+			srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}
 			srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 			if tc.profile {
 				pc := dhm.ProfileConfig{Enabled: true, Buildings: dhm.BuildingsConfig{Enabled: tc.buildings}}
@@ -59,8 +59,12 @@ func TestClientConfigBuildingsCredit(t *testing.T) {
 // TestClientConfigBuildingsCreditMarks: the page's credit walker turns
 // each mark into a link in text order (public/map-tile-providers.js
 // creditLinks), so the classified credit must hold the DHM dataset, the
-// footprints' dataset, their source and the licence once each, in that
-// order, and every target must be https. The @geodanmark handle is text,
+// footprints' dataset, their source and the licence in that order, each
+// exactly once in the text the walker searches for it (after the previous
+// mark), and every target must be https. Since #1065 M5 the dataset,
+// "GeoDanmark Vektor – Bygning", contains the source's mark "GeoDanmark";
+// the walker has consumed it by the time it looks for the source, so the
+// source still links the "(GeoDanmark, ...)" that names it. The @geodanmark handle is text,
 // never a link: it is no mark.
 func TestClientConfigBuildingsCreditMarks(t *testing.T) {
 	d := dhmClientConfig()
@@ -73,8 +77,8 @@ func TestClientConfigBuildingsCreditMarks(t *testing.T) {
 	}
 	rest := b.Credit
 	for _, m := range marks {
-		if strings.Count(b.Credit, m.mark) != 1 {
-			t.Fatalf("mark %q occurs %d times in %q", m.mark, strings.Count(b.Credit, m.mark), b.Credit)
+		if strings.Count(rest, m.mark) != 1 {
+			t.Fatalf("mark %q occurs %d times in %q, the text after the previous mark", m.mark, strings.Count(rest, m.mark), rest)
 		}
 		i := strings.Index(rest, m.mark)
 		if i < 0 {

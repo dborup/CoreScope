@@ -97,7 +97,7 @@ const Credit = dhm.AttributionDerived
 const FillCredit = "Outside Denmark: produced using " + copdem.DatasetName +
 	", provided under COPERNICUS by the European Union and ESA"
 
-// buildingsCredited reports whether the card credits the INSPIRE building
+// buildingsCredited reports whether the card credits the GeoDanmark building
 // footprints (#846): the profile's surface was classified with them, full
 // or partial, and the response carries the panel's credit for it, which
 // cmd/server sets exactly when a sample was classified (terrainClasses

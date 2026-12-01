@@ -79,7 +79,7 @@ func TestAntennaClaimHardware1017_MigrationKeepsOldRows(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM node_antenna_claims WHERE hardware IS NOT NULL OR hardware_model IS NOT NULL`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("new columns on old rows: %d (%v), want all NULL", n, err)
 	}
-	if countLogs(logs, "#1017") != 1 {
+	if countLogs(logs, "#1017 hardware") != 1 {
 		t.Fatalf("migration log lines: %v", logs)
 	}
 	if err := AssertReady(db); err != nil {
@@ -91,7 +91,7 @@ func TestAntennaClaimHardware1017_MigrationKeepsOldRows(t *testing.T) {
 	if err := Apply(db, logf); err != nil {
 		t.Fatal(err)
 	}
-	if countLogs(logs, "#1017") != 0 {
+	if countLogs(logs, "#1017 hardware") != 0 {
 		t.Fatalf("second Apply logged the migration: %v", logs)
 	}
 	if again := dumpClaims(t, db, pre1017Cols+", hardware, hardware_model"); fmt.Sprint(again) != fmt.Sprint(snap) {

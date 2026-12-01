@@ -48,12 +48,13 @@ func TestOverlay734_TableIsExact(t *testing.T) {
 		minZ, maxZ                int
 		datasetURL                string
 	}{
-		{"terrain", "dhm_DAF", "dhm_terraen_skyggekort", "", 7, 19, "https://dataforsyningen.dk/data/930"},
-		{"surface", "dhm_DAF", "dhm_overflade_skyggekort", "", 7, 19, "https://dataforsyningen.dk/data/928"},
+		// #1065 M3: the WMS overlays are on Datafordeleren's DHM WMS.
+		{"terrain", "DHMNedboer/dhm/1.0.0/WMS", "dhm_terraen_skyggekort", "", 7, 19, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},
+		{"surface", "DHMNedboer/dhm/1.0.0/WMS", "dhm_overflade_skyggekort", "", 7, 19, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},
 		// #734 M2: roed, the one named style that reads on both themes.
-		{"contours", "dhm_DAF", "dhm_kurve_traditionel", "roed", 14, 19, "https://dataforsyningen.dk/data/926"},
+		{"contours", "DHMNedboer/dhm/1.0.0/WMS", "dhm_kurve_traditionel", "roed", 14, 19, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},
 		// #792: rendered here from the WCS DTM, z9-13 (elevation_792_test.go).
-		{"elevation", "dhm_wcs_DAF", "dhm_terraen", "", 9, 13, "https://dataforsyningen.dk/data/930"},
+		{"elevation", "dhm_wcs_DAF", "dhm_terraen", "", 9, 13, "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/"},
 	}
 	ids := make([]string, 0, len(cases))
 	for _, c := range cases {
@@ -96,7 +97,7 @@ func TestOverlay734_TerrainIsTheConfiguredChain(t *testing.T) {
 
 	ex := terrain.Resolve(HillshadeExaggerated)
 	if ex.ID != "terrain" || ex.Service != "wms/dhm_temp" || ex.Layer != "quickDHM_skyggekort_terraen_overdrevet" ||
-		ex.Style != "" || ex.MinZoom != 7 || ex.MaxZoom != 19 || ex.DatasetURL != terrain.DatasetURL {
+		ex.Style != "" || ex.MinZoom != 7 || ex.MaxZoom != 19 || ex.DatasetURL != ExaggeratedDatasetURL {
 		t.Fatalf("exaggerated terrain = %+v", ex)
 	}
 	fb, ok := ex.Fallback()
@@ -311,9 +312,9 @@ func TestFetchOverlay734_UpstreamShape(t *testing.T) {
 		id, path, layer string
 		z               int
 	}{
-		{"terrain", "/dhm_DAF", "dhm_terraen_skyggekort", 10},
-		{"surface", "/dhm_DAF", "dhm_overflade_skyggekort", 10},
-		{"contours", "/dhm_DAF", "dhm_kurve_traditionel", 14},
+		{"terrain", "/DHMNedboer/dhm/1.0.0/WMS", "dhm_terraen_skyggekort", 10},
+		{"surface", "/DHMNedboer/dhm/1.0.0/WMS", "dhm_overflade_skyggekort", 10},
+		{"contours", "/DHMNedboer/dhm/1.0.0/WMS", "dhm_kurve_traditionel", 14},
 	} {
 		t.Run(c.id, func(t *testing.T) {
 			u := newUpstream(t, nil)
@@ -327,10 +328,15 @@ func TestFetchOverlay734_UpstreamShape(t *testing.T) {
 				t.Fatalf("path %q", u.paths[0])
 			}
 			got, _ := url.ParseQuery(u.rawQuery[0])
+			// #1065: Datafordeleren's API key, in the query, and no token.
+			if got.Get("apikey") != testAPIKey {
+				t.Fatalf("apikey %q", got.Get("apikey"))
+			}
+			got.Del("apikey")
 			if want := wantOverlayQuery(c.layer, k); got.Encode() != want.Encode() {
 				t.Fatalf("upstream query\n got %s\nwant %s", got.Encode(), want.Encode())
 			}
-			if u.tokens[0] != testToken || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
+			if u.tokens[0] != "" || strings.Contains(strings.ToLower(u.rawQuery[0]), "token") {
 				t.Fatalf("token header %q, query %q", u.tokens[0], u.rawQuery[0])
 			}
 		})
@@ -341,9 +347,10 @@ func TestFetchOverlay734_UpstreamShape(t *testing.T) {
 // credit text itself is unchanged, so its dataset mark is the same.
 func TestOverlay734_CreditLinks(t *testing.T) {
 	want := map[string]string{
-		"terrain":  "https://dataforsyningen.dk/data/930", // DHM/Terræn, as #733
-		"surface":  "https://dataforsyningen.dk/data/928", // DHM/Overflade
-		"contours": "https://dataforsyningen.dk/data/926", // DHM/Højdekurver
+		// #1065: one Datafordeleren DHM WMS page names all three.
+		"terrain":  "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/",
+		"surface":  "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/",
+		"contours": "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/",
 	}
 	for id, u := range want {
 		o, _ := LookupOverlay(id)
@@ -354,8 +361,8 @@ func TestOverlay734_CreditLinks(t *testing.T) {
 			t.Errorf("%s DatasetURL %q is not a plain https URL", id, o.DatasetURL)
 		}
 	}
-	if terrain, _ := LookupOverlay("terrain"); terrain.DatasetURL != DatasetURL {
-		t.Errorf("terrain's link %q left the #733 DatasetURL %q", terrain.DatasetURL, DatasetURL)
+	if terrain, _ := LookupOverlay("terrain"); terrain.DatasetURL != WMSDatasetURL {
+		t.Errorf("terrain's link %q is not the WMS page %q", terrain.DatasetURL, WMSDatasetURL)
 	}
 	if !strings.Contains(Attribution, DatasetName) || strings.Contains(Attribution, DerivedNote) {
 		t.Errorf("Attribution %q changed", Attribution)

@@ -28,13 +28,14 @@ import (
 // GET /api/map/dhm/ortho/{z}/{x}/{y}. It is the same dhmProxy on the
 // same token, behind a second route, with the same per-client budget,
 // #744 admission bound and coverage gate, and its own cache instance.
-// Every test runs against a fake upstream (httptest); none reaches
-// Dataforsyningen.
+// Since #1065 M4 its upstream is Datafordeleren's WMTS, on
+// map.datafordeler.apiKey. Every test runs against a fake upstream
+// (httptest); none reaches the network.
 
 // orthoJPEG is a real 256×256 JPEG standing in for an upstream ortho tile.
 var orthoJPEG = dhmtest.JPEG(256, 256, 7)
 
-const orthoUpstreamPath = "/orto_foraar_webm_DAF"
+const orthoUpstreamPath = dafOrthoPath
 
 // orthoAwareUpstream answers the ortho service with a JPEG and every other
 // service with the hillshade PNG, like the real services do.
@@ -52,7 +53,7 @@ func orthoAwareUpstream(t *testing.T) *fakeUpstream {
 }
 
 func orthoTestConfig() DHMConfig {
-	return DHMConfig{Enabled: true, Token: dhmTestToken, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
+	return DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: "terrain", Ortho: dhm.OrthoConfig{Enabled: true}}
 }
 
 func newTestOrthoProxy(t *testing.T, up *fakeUpstream, logs *dhmLogSink, tweak func(*dhmProxyOptions)) *dhmProxy {
@@ -125,7 +126,8 @@ func assertTransparentOrtho(t *testing.T, where string, w *httptest.ResponseReco
 // ── Valid request shape ────────────────────────────────────────────────────
 
 // A tile in Denmark is fetched once from the ortho service with the exact
-// GetTile query, the token in the header, and then served from the cache.
+// GetTile query, the key as apikey and no token header (#1065 M4), and
+// then served from the cache.
 func TestDHMOrtho728_ValidTileForwardsFixedShape(t *testing.T) {
 	up := orthoAwareUpstream(t)
 	logs := &dhmLogSink{}
@@ -143,6 +145,7 @@ func TestDHMOrtho728_ValidTileForwardsFixedShape(t *testing.T) {
 		"layer": {"orto_foraar_webm"}, "style": {"default"},
 		"tilematrixset": {"DFD_GoogleMapsCompatible"}, "format": {"image/jpeg"},
 		"tilematrix": {strconv.Itoa(z)}, "tilerow": {strconv.Itoa(y)}, "tilecol": {strconv.Itoa(x)},
+		"apikey": {dhmTestAPIKey},
 	}
 	up.mu.Lock()
 	got, token := up.queries[0], up.tokens[0]
@@ -150,8 +153,8 @@ func TestDHMOrtho728_ValidTileForwardsFixedShape(t *testing.T) {
 	if got.Encode() != want.Encode() {
 		t.Fatalf("upstream query\n got %s\nwant %s", got.Encode(), want.Encode())
 	}
-	if token != dhmTestToken {
-		t.Fatalf("token header %q", token)
+	if token != "" {
+		t.Fatalf("token header %q sent to Datafordeleren", token)
 	}
 
 	w = doOrtho(h, orthoPath(z, x, y))
@@ -591,10 +594,15 @@ func TestDHMOrtho728_OffIs404AndNotOffered(t *testing.T) {
 		cfg       DHMConfig
 		hillshade bool // the dhm block (and the hillshade) stays on
 	}{
-		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken}, true},
-		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho not enabled", DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}, true},
+		{"ortho enabled, dhm disabled", DHMConfig{Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, no token", DHMConfig{Enabled: true, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 		{"ortho enabled, blank token", DHMConfig{Enabled: true, Token: "  ", Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		// #1065 M4: the orthophoto is Active's rule, enabled AND the
+		// Datafordeleren key; the token alone no longer reaches it.
+		{"ortho enabled, token but no key", DHMConfig{Enabled: true, Token: dhmTestToken, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho enabled, token, blank key", DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: " \t", Ortho: dhm.OrthoConfig{Enabled: true}}, false},
+		{"ortho enabled, key, dhm disabled", DHMConfig{DatafordelerAPIKey: dhmTestAPIKey, Ortho: dhm.OrthoConfig{Enabled: true}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, router := setupTestServer(t)
@@ -639,7 +647,7 @@ func TestDHMOrtho728_OfferedAndRouted(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if got := strings.Join(keys, ","); got != "attribution,bounds,datasetName,datasetUrl,foreignMask,licenseName,licenseUrl,maxZoom,minZoom,url" {
+	if got := strings.Join(keys, ","); got != "attribution,bounds,datasetName,datasetUrl,foreignMask,licenseName,licenseUrl,maxZoom,minZoom,sourceName,sourceUrl,url" {
 		t.Fatalf("dhm.ortho keys %s", got)
 	}
 	var o DHMOrthoClientConfig
@@ -666,6 +674,7 @@ func TestDHMOrtho728_OfferedAndRouted(t *testing.T) {
 		URL: "/api/map/dhm/ortho/{z}/{x}/{y}", MinZoom: 7, MaxZoom: 20,
 		Bounds:      [2][2]float64{{c.South, c.West}, {c.North, c.East}},
 		Attribution: dhm.OrthoAttribution,
+		SourceName:  dhm.GeoDanmarkHandle, SourceURL: dhm.GeoDanmarkTermsURL,
 		DatasetName: dhm.OrthoDatasetName, DatasetURL: dhm.OrthoDatasetURL,
 		LicenseName: dhm.LicenseName, LicenseURL: dhm.LicenseURL,
 	}
@@ -695,7 +704,7 @@ func TestDHMOrtho728_OfferedAndRouted(t *testing.T) {
 func TestDHMOrtho728_HostileConfigShipsNoSecrets(t *testing.T) {
 	const secret = "ortho-728-HOSTILE-secret"
 	dir := t.TempDir()
-	cfgJSON := `{"map": {"dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
+	cfgJSON := `{"map": {"datafordeler": {"apiKey": "` + dhmTestAPIKey + `"}, "dhm": {"enabled": true, "token": "` + dhmTestToken + `", "layer": "terrain",
 		"ortho": {"enabled": true, "token": "` + secret + `", "url": "https://` + secret + `/", "attribution": "` + secret + `",
 		"apikey": "` + secret + `", "layer": "` + secret + `"}}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
@@ -713,7 +722,7 @@ func TestDHMOrtho728_HostileConfigShipsNoSecrets(t *testing.T) {
 	srv.dhm = newTestOrthoProxy(t, orthoAwareUpstream(t), &dhmLogSink{}, nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	for _, s := range []string{dhmTestToken, secret} {
+	for _, s := range []string{dhmTestToken, dhmTestAPIKey, secret} {
 		if strings.Contains(w.Body.String(), s) {
 			t.Fatalf("%q in /api/config/client: %s", s, w.Body.String())
 		}

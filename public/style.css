@@ -4338,15 +4338,17 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 .dagi-trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dagi-trigger-caret { flex-shrink: 0; white-space: pre; }
 .dagi-filter-wrap.dagi-active .dagi-trigger { border-color: var(--accent-strong); }
-.dagi-clear {
+.dagi-clear, .dagi-share {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 34px; height: 34px; box-sizing: border-box; padding: 0; border-radius: 6px;
   border: 1px solid var(--border); background: var(--input-bg); color: var(--text-muted);
   font-size: 13px; font-family: var(--font); cursor: pointer;
 }
-.dagi-clear:hover { border-color: var(--accent); color: var(--text); }
-.dagi-clear:focus-visible, .dagi-close:focus-visible, .dagi-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.dagi-clear[hidden] { display: none; }
+.dagi-clear:hover, .dagi-share:hover { border-color: var(--accent); color: var(--text); }
+.dagi-clear:focus-visible, .dagi-share:focus-visible, .dagi-close:focus-visible, .dagi-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dagi-clear[hidden], .dagi-share[hidden] { display: none; }
+/* #1030 M3: with Share shown too, the trigger leaves room for both. */
+.dagi-filter-wrap.dagi-active .dagi-trigger { max-width: min(340px, calc(100vw - 2 * var(--region-menu-gutter) - 94px)); }
 .dagi-backdrop, .dagi-backdrop[hidden] { display: none; }
 .dagi-panel {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: var(--z-dropdown);
@@ -4447,7 +4449,8 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 }
 @media (pointer: coarse) {
   /* As .region-dropdown-trigger beside it: the 48 px house minimum (#630). */
-  .dagi-clear { width: 48px; height: 48px; }
+  .dagi-clear, .dagi-share { width: 48px; height: 48px; }
+  .dagi-filter-wrap.dagi-active .dagi-trigger { max-width: min(340px, calc(100vw - 2 * var(--region-menu-gutter) - 108px)); }
 }
 
 /* Generic multi-select dropdown (Observer, Type filters) */

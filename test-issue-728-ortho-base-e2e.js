@@ -50,8 +50,11 @@ const MASK = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-fixtures', 'd
 const ORTHO_BLOCK = {
   url: '/api/map/dhm/ortho/{z}/{x}/{y}', minZoom: 7, maxZoom: 20,
   bounds: [[54.4265, 7.99125], [57.778, 15.5995]],
-  attribution: 'Indeholder data fra GeoDanmark, Ortofoto forår, CC BY 4.0',
-  datasetName: 'Ortofoto forår', datasetUrl: 'https://dataforsyningen.dk/data/981',
+  attribution: 'Indeholder data fra GeoDanmark (@geodanmark), Ortofoto forår, CC BY 4.0',
+  // #1065 M4: GeoDanmark's handle, linked to its terms, and the live
+  // product page on Datafordeleren.
+  sourceName: '@geodanmark', sourceUrl: 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/',
+  datasetName: 'Ortofoto forår', datasetUrl: 'https://datafordeler.dk/dataoversigt/geodanmark-ortofoto/ortofoto-foraar-web-mercator-wmts/',
   licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
   foreignMask: MASK,
 };
@@ -258,11 +261,13 @@ const allRequests = [];
   }
   function assertOrthoCredit(s, label) {
     assert(s.attribution.includes(ORTHO_BLOCK.attribution), label + ': ortho credit missing: ' + JSON.stringify(s.attribution));
+    const src = s.links.filter(l => l.href === ORTHO_BLOCK.sourceUrl);
     const ds = s.links.filter(l => l.href === ORTHO_BLOCK.datasetUrl);
     const lic = s.links.filter(l => l.href === ORTHO_BLOCK.licenseUrl);
+    assert(src.length === 1 && src[0].text === ORTHO_BLOCK.sourceName, label + ': GeoDanmark link ' + JSON.stringify(src));
     assert(ds.length === 1 && ds[0].text === ORTHO_BLOCK.datasetName, label + ': dataset link ' + JSON.stringify(ds));
     assert(lic.length === 1 && lic[0].text === ORTHO_BLOCK.licenseName, label + ': licence link ' + JSON.stringify(lic));
-    for (const l of ds.concat(lic)) assert(l.target === '_blank' && /noopener/.test(l.rel || ''), label + ': link attrs ' + JSON.stringify(l));
+    for (const l of src.concat(ds, lic)) assert(l.target === '_blank' && /noopener/.test(l.rel || ''), label + ': link attrs ' + JSON.stringify(l));
   }
 
   // 1 — offered only with dhm.ortho; nothing requested until picked

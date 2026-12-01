@@ -112,13 +112,21 @@ func buildProbes(s settings) []probe {
 				continue
 			}
 			seen[name] = true
-			ps = append(ps, probe{
-				name:   name,
-				token:  tokenDHM,
-				url:    func() (string, error) { return dhm.RequestURL(dhm.DefaultBaseURL, o.Service, k.OverlayQuery(o)), nil },
+			p := probe{
+				name: name,
+				url: func() (string, error) {
+					return dhm.RequestURL(dhm.DefaultServiceBaseURL(o.Service), o.Service, k.OverlayQuery(o)), nil
+				},
 				status: http.StatusOK,
 				check:  checkImage("png", dhm.TileSize),
-			})
+			}
+			// #1065: Datafordeleren's WMS takes the API key, dhm_temp the token.
+			if dhm.UsesAPIKey(o.Service) {
+				p.apiKey = keyDatafordeler
+			} else {
+				p.token = tokenDHM
+			}
+			ps = append(ps, p)
 		}
 	}
 	// DHM WCS: the terrain profile's raster, both models.
@@ -152,18 +160,21 @@ func buildProbes(s settings) []probe {
 			check:  checkTIFF,
 		})
 	}
+	// The orthophoto, on Datafordeleren with the key in the query (#1065 M4).
 	ps = append(ps, probe{
-		name:  "dhm-ortho-wmts",
-		token: tokenDHM,
+		name:   "dhm-ortho-wmts",
+		apiKey: keyDatafordeler,
 		url: func() (string, error) {
-			return dhm.RequestURL(dhm.DefaultBaseURL, dhm.OrthoWMTSService, k.OrthoQuery()), nil
+			return dhm.RequestURL(dhm.DefaultServiceBaseURL(dhm.OrthoWMTSService), dhm.OrthoWMTSService, k.OrthoQuery()), nil
 		},
 		status: http.StatusOK,
 		check:  checkImage("jpeg", dhm.TileSize),
 	})
 
+	// #1065 M5: GeoDanmark Vektor's WFS on Datafordeleren, with the API key.
 	ps = append(ps, probe{
-		name: "buildings-inspire-ogcapi",
+		name:   "buildings-geodkv-wfs",
+		apiKey: keyDatafordeler,
 		url: func() (string, error) {
 			seg := siteSegment()
 			if !seg.Valid() {

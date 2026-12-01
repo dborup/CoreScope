@@ -1,8 +1,7 @@
 /**
  * E2E (#1018 M2b): one-click linking of a repeater from the account page,
- * through #1070's REAL public/companion-link.js (M1b; until it is on this
- * branch, its verbatim stand-in tests/fixtures/companion-link-m1b.js, see
- * tests/companion-link-source.js) and a fake companion
+ * through #1070's REAL public/companion-link.js (M1b), which index.html
+ * loads, and a fake companion
  * (tests/fake-companion.js) that speaks the companion protocol frame for
  * frame behind fake navigator.serial / navigator.bluetooth APIs: the real
  * module frames the bytes, opens the "picker" and maps its errors.
@@ -34,9 +33,8 @@
  *      second advert and then disappears; an offer whose record has no
  *      known role asks for no password and gives the commands by hand;
  *   6. a browser without Bluetooth and Serial gets one line and the manual
- *      flow; without the transport module the section is not there at all
- *      (only while the module is the stand-in: once M1b is merged the page
- *      always loads it);
+ *      flow; without the transport module (companion-link.js served empty)
+ *      the section is not there at all;
  *   6b. a closed picker shows nothing and keeps the form and the typed
  *      password; a busy USB port shows CompanionLink.errorText; the next
  *      tap links;
@@ -60,10 +58,6 @@ const CLUB = '22'.repeat(32);
 const BATCH = 'abcdef0123456789';
 const CODE = '7KX9QM';
 const FAKE_SRC = fs.readFileSync(path.join(__dirname, 'tests', 'fake-companion.js'), 'utf8');
-const CompanionLinkSource = require('./tests/companion-link-source');
-const LINK_SRC = CompanionLinkSource.source();
-// Once M1b is merged, index.html loads public/companion-link.js itself.
-const PAGE_HAS_MODULE = fs.existsSync(CompanionLinkSource.REAL);
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -118,7 +112,9 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
-    if (cfg.module !== false && !PAGE_HAS_MODULE) await ctx.addInitScript({ content: LINK_SRC });
+    // module: false serves an empty companion-link.js, as if the page had
+    // no transport module.
+    if (cfg.module === false) await ctx.route('**/companion-link.js*', (r) => r.fulfill({ contentType: 'application/javascript', body: '' }));
     await ctx.addInitScript({ content: FAKE_SRC });
     await ctx.addInitScript((c) => {
       if (c.restoreSeed && !sessionStorage.getItem('e2e-seed')) {
@@ -437,7 +433,7 @@ function accountBody(rec) {
     await ctx.close();
   }
 
-  if (!PAGE_HAS_MODULE) {
+  {
     const { ctx } = await newCtx('light', { width: 375, height: 560 }, { module: false });
     const page = await ctx.newPage();
     await step('375x560: without the transport module there is no one-click section', async () => {

@@ -5,8 +5,9 @@
  * GET /api/terrain/profile.png, and the card is a real 1200x630 PNG.
  *
  * The suite starts its own server (CORESCOPE_SERVER_BIN) on a copy of
- * test-fixtures/e2e-fixture.db, with sharing on, a dummy DHM token and
- * map.dhm.profile.share.upstreamPerMin 0, so the server never contacts the
+ * test-fixtures/e2e-fixture.db, with sharing on, a dummy Datafordeleren
+ * key (map.datafordeler.apiKey, which map.dhm needs since #1065), a dummy
+ * DHM token and map.dhm.profile.share.upstreamPerMin 0, so the server never contacts the
  * elevation service: the fixture's nodes are in California, outside DHM,
  * which needs no elevation call at all (a complete card), and a path in
  * Denmark answers with a degraded card because the budget is zero.
@@ -100,7 +101,7 @@ async function startServer(serverBin, scratch, theme) {
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     mqtt: { brokers: [] },
-    map: { dhm: {
+    map: { datafordeler: { apiKey: 'e2e-dummy-not-a-key' }, dhm: {
       enabled: true, token: 'e2e-dummy-not-a-token',
       profile: { enabled: true, share: { enabled: true, upstreamPerMin: 0 }, card: { theme } },
     } },

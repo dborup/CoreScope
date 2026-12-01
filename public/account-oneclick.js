@@ -388,11 +388,21 @@
   }
 
   // connectText: the owner's words for a failed connect; '' for a closed
-  // picker.
-  function connectText(r, err) {
+  // picker. kind is the link's transport, so CompanionLink.errorText can add
+  // its firmware hint (a silent USB companion may run Bluetooth firmware).
+  function connectText(r, err, kind) {
     var CL = linkModule(r);
-    var t = CL ? CL.errorText(err) : null;
+    var t = CL ? CL.errorText(err, kind) : null;
     return typeof t === 'string' ? t : 'The connection to your companion failed.';
+  }
+
+  // resultText: the status line after a run. A silent companion gets
+  // CompanionLink.errorText's words for a timeout (as at sign-in), with its
+  // firmware hint for a USB link when Bluetooth is offered; the rest is
+  // outcomeText.
+  function resultText(r, result, linkKind) {
+    if (result && result.outcome === 'silent' && linkModule(r)) return connectText(r, { timeout: true }, linkKind);
+    return outcomeText(result);
   }
 
   // ── The section on the account page ───────────────────────────────────
@@ -525,7 +535,7 @@
       }, function (err) {
         busy(false);
         closeLink(link);
-        var t = connectText(root, err);
+        var t = connectText(root, err, kind);
         setStatus(conn.line, t, t ? 'error' : 'info');
       });
     });
@@ -680,7 +690,7 @@
     function done(result, kind) {
       running = null;
       cancel.remove();
-      setStatus(line, outcomeText(result), kind);
+      setStatus(line, resultText(root, result, link && link.kind), kind);
       var close = el('button', 'btn btn-secondary', 'Done');
       close.type = 'button';
       close.setAttribute('data-testid', 'account-oneclick-done');
@@ -726,6 +736,7 @@
     runLink: runLink,
     runRestore: runRestore,
     outcomeText: outcomeText,
+    resultText: resultText,
     nodeStatus: nodeStatus,
     support: support,
     linkModule: linkModule,

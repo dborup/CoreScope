@@ -5,7 +5,7 @@
  * token, so /api/config/client is intercepted and given the dhm block the
  * Go server sends with map.dhm.profile.buildings on (dhm.buildings, the
  * footprints' credit parts), and /api/terrain/profile is answered with a
- * synthetic profile in the shape M2 answers. No DHM, INSPIRE or
+ * synthetic profile in the shape M2 answers. No DHM, GeoDanmark WFS or
  * third-party service is ever contacted.
  *
  * Asserts, in light and dark:
@@ -45,10 +45,10 @@ const PANEL = '[data-testid="tp-panel"]';
 // sends them.
 const DHM_ATTRIBUTION = 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel, CC BY 4.0';
 const DHM_DERIVED = DHM_ATTRIBUTION + ' — data bearbejdet';
-const BLD_CREDIT = 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel og INSPIRE – Bygninger (GeoDanmark, @geodanmark), CC BY 4.0 — data bearbejdet';
+const BLD_CREDIT = 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel og GeoDanmark Vektor – Bygning (GeoDanmark, @geodanmark), CC BY 4.0 — data bearbejdet';
 const LINKS = [
   ['tp-credit-dataset', 'Danmarks Højdemodel', 'https://dataforsyningen.dk/data/930'],
-  ['tp-credit-buildings-dataset', 'INSPIRE – Bygninger', 'https://dataforsyningen.dk/data/2677'],
+  ['tp-credit-buildings-dataset', 'GeoDanmark Vektor – Bygning', 'https://datafordeler.dk/dataoversigt/geodanmark-vektor/'],
   ['tp-credit-buildings-source', 'GeoDanmark', 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/'],
   ['tp-credit-link', 'CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/'],
 ];
@@ -62,7 +62,7 @@ const DHM_BLOCK = {
   attributionDerived: DHM_DERIVED,
   buildings: {
     credit: BLD_CREDIT,
-    datasetName: 'INSPIRE – Bygninger', datasetUrl: 'https://dataforsyningen.dk/data/2677',
+    datasetName: 'GeoDanmark Vektor – Bygning', datasetUrl: 'https://datafordeler.dk/dataoversigt/geodanmark-vektor/',
     sourceName: 'GeoDanmark', sourceUrl: 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/',
   },
 };
@@ -217,7 +217,7 @@ function profileBody(q) {
 
   /* The base map's tiles are asked for, and answered by the catch-all
    * stub; nothing else may leave localhost, and nothing at all may be asked
-   * of the DHM, INSPIRE or GeoDanmark hosts. */
+   * of the DHM, Datafordeleren or GeoDanmark hosts. */
   function noNetwork(rec) {
     const local = (u) => /^https?:\/\/(localhost|127\.0\.0\.1)[:/]/i.test(u) || /^(data|blob):/.test(u);
     const upstream = rec.all.filter(u => /dataforsyningen|datafordeler|geodanmark|inspire/i.test(new URL(u).hostname));

@@ -140,6 +140,8 @@ func (l *dhmLogSink) String() string {
 func testDHMOptions(baseURL string, logs *dhmLogSink) dhmProxyOptions {
 	o := defaultDHMProxyOptions()
 	o.client.BaseURL = baseURL
+	o.client.WMSBaseURL = baseURL  // #1065: one fake for both platforms
+	o.client.WMTSBaseURL = baseURL // #1065 M4: the orthophoto's host too
 	o.client.Timeout = 2 * time.Second
 	o.client.Logf = logs.logf
 	o.client.LogEvery = 0 // tests want every failure logged
@@ -164,7 +166,7 @@ func newTestDHMProxyLayer(t *testing.T, up *fakeUpstream, layer string, logs *dh
 	if tweak != nil {
 		tweak(&o)
 	}
-	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, Layer: layer}, o)
+	p := newDHMProxy(DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey, Layer: layer}, o)
 	if p == nil {
 		t.Fatal("newDHMProxy returned nil for an enabled config with a token")
 	}
@@ -242,12 +244,13 @@ func TestDHMProxy_ValidTileForwardsFixedUpstreamShape(t *testing.T) {
 			t.Errorf("upstream bbox[%d]=%v want %v", i, v, wantV)
 		}
 	}
-	if len(got) != len(want)+1 {
+	// #1065: Datafordeleren's API key is the one extra parameter.
+	if len(got) != len(want)+2 || got.Get("apikey") != dhmTestAPIKey {
 		t.Errorf("upstream got extra params: %v", got)
 	}
-	// The token travels in the `token` request header, never in the URL.
-	if up.tokens[0] != dhmTestToken {
-		t.Errorf("upstream token header %q, want the configured token", up.tokens[0])
+	// The Dataforsyningen token never goes to Datafordeleren.
+	if up.tokens[0] != "" {
+		t.Errorf("upstream token header %q, want none", up.tokens[0])
 	}
 	for k := range got {
 		if strings.EqualFold(k, "token") {
@@ -381,7 +384,7 @@ func TestDHMProxy_DisabledOrMissingTokenIs404AndNotOffered(t *testing.T) {
 		name string
 		cfg  DHMConfig
 	}{
-		{"disabled with token", DHMConfig{Enabled: false, Token: dhmTestToken}},
+		{"disabled with token", DHMConfig{Enabled: false, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}},
 		{"enabled without token", DHMConfig{Enabled: true}},
 		{"enabled with blank token", DHMConfig{Enabled: true, Token: "   "}},
 		{"unset", DHMConfig{}},
@@ -417,7 +420,7 @@ func TestDHMProxy_DisabledOrMissingTokenIs404AndNotOffered(t *testing.T) {
 func TestDHMProxy_EnabledIsOfferedAndRouted(t *testing.T) {
 	up := newFakeUpstream(t, nil)
 	srv, router := setupTestServer(t)
-	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken}
+	srv.cfg.DHM = DHMConfig{Enabled: true, Token: dhmTestToken, DatafordelerAPIKey: dhmTestAPIKey}
 	srv.dhm = newTestDHMProxy(t, up, &dhmLogSink{}, nil)
 
 	w := httptest.NewRecorder()
@@ -458,7 +461,7 @@ func TestDHMProxy_EnabledIsOfferedAndRouted(t *testing.T) {
 // /api/config/client ships verbatim can never carry the token.
 func TestDHMConfig_TokenNeverInClientConfig(t *testing.T) {
 	dir := t.TempDir()
-	cfgJSON := `{"map":{"tiles":{"darkDefault":"osm-dark"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}}}`
+	cfgJSON := `{"map":{"tiles":{"darkDefault":"osm-dark"},"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +834,7 @@ var dhmLeafletRecordedBBoxes = []struct {
 // token included. The fallback path must strip it as well.
 func TestDHMConfig_PartiallyParsedConfigStillStripsToken(t *testing.T) {
 	dir := t.TempDir()
-	cfgJSON := `{"map":{"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}},"areas":["not-an-object"]}`
+	cfgJSON := `{"map":{"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}},"areas":["not-an-object"]}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -922,7 +925,7 @@ func TestDHMConfig_CaseVariantKeysAreStripped(t *testing.T) {
 // variant is still stripped.
 func TestDHMConfig_CanonicalKeyWinsOverCaseVariant(t *testing.T) {
 	dir := t.TempDir()
-	cfgJSON := `{"map":{"DHM":{"enabled":true,"token":"other-` + dhmTestToken + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}}}`
+	cfgJSON := `{"map":{"DHM":{"enabled":true,"token":"other-` + dhmTestToken + `"},"datafordeler":{"apiKey":"` + dhmTestAPIKey + `"},"dhm":{"enabled":true,"token":"` + dhmTestToken + `"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(cfgJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
