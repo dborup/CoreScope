@@ -336,6 +336,10 @@ type Config struct {
 	// Config that did not come from LoadConfig.
 	keys *configkey.Doc
 
+	// logSecrets are the server's secrets as the load finds them, for
+	// logf (#1065); nil for a Config that did not come from LoadConfig.
+	logSecrets []serverSecret
+
 	// Radio holds the link-physics defaults of the terrain profile (#681).
 	Radio *RadioConfig `json:"radio,omitempty"`
 
@@ -987,10 +991,10 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
 		cfg.extractTypedMapBlocks()
-		cfg.warnGatedTileDefaults(log.Printf)
+		cfg.warnGatedTileDefaults(cfg.logf)
 		cfg.applyListLimitsDefaults()
 		cfg.normalizeMoments()
-		cfg.RegionGroups = normalizeRegionGroups(cfg.RegionGroups, log.Printf)
+		cfg.RegionGroups = normalizeRegionGroups(cfg.RegionGroups, cfg.logf)
 		applyCORSEnv(cfg)
 		cfg.loadHashRegionsFile(p)
 		return cfg, nil
@@ -1018,7 +1022,7 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 // EffectiveHashRegions falls back to the inline list rather than reporting
 // every configured region as unconfigured.
 func (c *Config) loadHashRegionsFile(configPath string) {
-	res, err := regionutil.Load(c.HashRegions, c.HashRegionsPath, configPath, log.Printf)
+	res, err := regionutil.Load(c.HashRegions, c.HashRegionsPath, configPath, c.logf)
 	if err != nil {
 		c.hashRegionsFile = nil
 		return
@@ -1246,8 +1250,10 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 			}
 		}
 	}
-	c.applyMaxHopDist(keys, log.Printf)
-	c.applyOneByteHopsDefault(keys, log.Printf)
+	// Known before any warning below can echo an operator value.
+	c.logSecrets = peekServerSecrets(c.Map)
+	c.applyMaxHopDist(keys, c.logf)
+	c.applyOneByteHopsDefault(keys, c.logf)
 	c.Share.Nodes.Enabled = keys.On("share", "nodes", "enabled")
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
@@ -1265,15 +1271,15 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	}
 	if c.Moments != nil {
 		c.Moments.Enabled = keys.On("moments", "enabled")
-		c.Moments.Display = readMomentsDisplay(keys, log.Printf)
+		c.Moments.Display = readMomentsDisplay(keys, c.logf)
 	}
 	if c.Dagi != nil {
 		// On by default: only a canonical boolean switches DAGI off (#740).
 		c.Dagi.Enabled = keys.Bool("dagi", "enabled")
 	}
 	c.applyTimestampKeys(keys)
-	c.Kiosk = readKioskConfig(keys, log.Printf)
-	c.RecommendedAdverts = readRecommendedAdverts(keys, log.Printf)
+	c.Kiosk = readKioskConfig(keys, c.logf)
+	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")
@@ -1641,7 +1647,7 @@ func (c *Config) NormalizeTimestampConfig() {
 	case "ago", "absolute":
 		c.Timestamps.DefaultMode = mode
 	default:
-		log.Printf("[config] warning: timestamps.defaultMode=%q is invalid, using %q", origMode, defaults.DefaultMode)
+		c.logf("[config] warning: timestamps.defaultMode=%q is invalid, using %q", origMode, defaults.DefaultMode)
 		c.Timestamps.DefaultMode = defaults.DefaultMode
 	}
 
@@ -1651,7 +1657,7 @@ func (c *Config) NormalizeTimestampConfig() {
 	case "local", "utc":
 		c.Timestamps.Timezone = timezone
 	default:
-		log.Printf("[config] warning: timestamps.timezone=%q is invalid, using %q", origTimezone, defaults.Timezone)
+		c.logf("[config] warning: timestamps.timezone=%q is invalid, using %q", origTimezone, defaults.Timezone)
 		c.Timestamps.Timezone = defaults.Timezone
 	}
 
@@ -1661,7 +1667,7 @@ func (c *Config) NormalizeTimestampConfig() {
 	case "iso", "iso-seconds", "locale":
 		c.Timestamps.FormatPreset = formatPreset
 	default:
-		log.Printf("[config] warning: timestamps.formatPreset=%q is invalid, using %q", origPreset, defaults.FormatPreset)
+		c.logf("[config] warning: timestamps.formatPreset=%q is invalid, using %q", origPreset, defaults.FormatPreset)
 		c.Timestamps.FormatPreset = defaults.FormatPreset
 	}
 }
@@ -2265,12 +2271,12 @@ func (c *Config) RegionPlacementSettings() regionPlacementSettings {
 	case regionModePlaced:
 		out.Mode = regionModePlaced
 	default:
-		log.Printf("[config] regionPlacement.mode %q is not heard or placed; using heard", rp.Mode)
+		c.logf("[config] regionPlacement.mode %q is not heard or placed; using heard", rp.Mode)
 	}
 	if rp.MaxHops != nil {
 		out.Params.MaxHops = min(max(*rp.MaxHops, 0), regionPlacementHopSlots-1)
 		if out.Params.MaxHops != *rp.MaxHops {
-			log.Printf("[config] regionPlacement.maxHops %d is outside 0..%d; using %d",
+			c.logf("[config] regionPlacement.maxHops %d is outside 0..%d; using %d",
 				*rp.MaxHops, regionPlacementHopSlots-1, out.Params.MaxHops)
 		}
 	}
@@ -2278,24 +2284,24 @@ func (c *Config) RegionPlacementSettings() regionPlacementSettings {
 		if *rp.LifetimeDays >= 0 {
 			days := min(*rp.LifetimeDays, regionPlacementMaxLifetimeDays)
 			if days != *rp.LifetimeDays {
-				log.Printf("[config] regionPlacement.lifetimeDays %d is above %d; using %d",
+				c.logf("[config] regionPlacement.lifetimeDays %d is above %d; using %d",
 					*rp.LifetimeDays, regionPlacementMaxLifetimeDays, days)
 			}
 			out.Params.Lifetime = time.Duration(days) * 24 * time.Hour
 		} else {
-			log.Printf("[config] regionPlacement.lifetimeDays %d is negative; using the default", *rp.LifetimeDays)
+			c.logf("[config] regionPlacement.lifetimeDays %d is negative; using the default", *rp.LifetimeDays)
 		}
 	}
 	if rp.PersistSpanHours != nil {
 		if *rp.PersistSpanHours >= 0 {
 			hours := min(*rp.PersistSpanHours, regionPlacementMaxPersistSpanHours)
 			if hours != *rp.PersistSpanHours {
-				log.Printf("[config] regionPlacement.persistSpanHours %d is above %d; using %d",
+				c.logf("[config] regionPlacement.persistSpanHours %d is above %d; using %d",
 					*rp.PersistSpanHours, regionPlacementMaxPersistSpanHours, hours)
 			}
 			out.Params.PersistSpan = time.Duration(hours) * time.Hour
 		} else {
-			log.Printf("[config] regionPlacement.persistSpanHours %d is negative; using the default", *rp.PersistSpanHours)
+			c.logf("[config] regionPlacement.persistSpanHours %d is negative; using the default", *rp.PersistSpanHours)
 		}
 	}
 	return out
@@ -2335,6 +2341,19 @@ func liftMapBlock[T any](c *Config, key, feature string, dst *T, gate func(*T) *
 		return false
 	}
 	delete(m, key)
+	if err := decodeMapBlock(raw, dst); err != nil {
+		log.Printf("[%s] config map.%s is malformed; %s disabled", key, key, feature)
+		return false
+	}
+	if gate != nil && c.keys != nil {
+		*gate(dst) = c.keys.On("map", key, "enabled")
+	}
+	return true
+}
+
+// decodeMapBlock decodes a block of the free-form Map into *dst, which is
+// left zero when the block is malformed.
+func decodeMapBlock[T any](raw interface{}, dst *T) error {
 	var zero T
 	*dst = zero
 	b, err := json.Marshal(raw)
@@ -2343,11 +2362,6 @@ func liftMapBlock[T any](c *Config, key, feature string, dst *T, gate func(*T) *
 	}
 	if err != nil {
 		*dst = zero
-		log.Printf("[%s] config map.%s is malformed; %s disabled", key, key, feature)
-		return false
 	}
-	if gate != nil && c.keys != nil {
-		*gate(dst) = c.keys.On("map", key, "enabled")
-	}
-	return true
+	return err
 }
