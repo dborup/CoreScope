@@ -172,12 +172,12 @@ func main() {
 		}
 		return
 	}
-	log.Printf("[config] port=%d db=%s public=%s", cfg.Port, resolvedDB, publicDir)
+	cfg.logf("[config] port=%d db=%s public=%s", cfg.Port, resolvedDB, publicDir)
 	if len(cfg.NodeBlacklist) > 0 {
 		log.Printf("[config] nodeBlacklist: %d node(s) will be hidden from API", len(cfg.NodeBlacklist))
 		for _, pk := range cfg.NodeBlacklist {
 			if trimmed := strings.ToLower(strings.TrimSpace(pk)); trimmed != "" {
-				log.Printf("[config]   blacklisted: %s", trimmed)
+				cfg.logf("[config]   blacklisted: %s", trimmed)
 			}
 		}
 	}
@@ -463,7 +463,7 @@ func main() {
 		kcCtx, stopKnownChannels := context.WithCancel(context.Background())
 		srv.knownChannels.run(kcCtx)
 		defer stopKnownChannels()
-		log.Printf("[known-channels] background fetch enabled (url=%s, refresh=%s)", cfg.KnownChannelsURL, kcRefresh)
+		cfg.logf("[known-channels] background fetch enabled (url=%s, refresh=%s)", cfg.KnownChannelsURL, kcRefresh)
 	} else {
 		log.Printf("[known-channels] disabled (knownChannelsUrl unset in config)")
 	}
@@ -557,7 +557,7 @@ func main() {
 		log.Fatalf("[ping-scores-history] failed to start: %v", err)
 	}
 	defer stopPingScoreHistory()
-	log.Printf("[ping-scores-history] worker enabled (interval=%s settleDebounce=%s deepSweepBatchSize=%d retentionDuration=%s historyPath=%s)",
+	cfg.logf("[ping-scores-history] worker enabled (interval=%s settleDebounce=%s deepSweepBatchSize=%d retentionDuration=%s historyPath=%s)",
 		pingScoresRecomputeInterval, pingScoreHistoryConfig.SettleDebounce, pingScoreHistoryConfig.DeepSweepBatchSize,
 		pingScoreHistoryConfig.RetentionDuration, pingScoreHistoryPath)
 

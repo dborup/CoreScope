@@ -19,9 +19,9 @@
  *
  * Area share links (#1030 M3), window.AreaShare, follow the same rules with
  * the same switch: the DAGI control's Share button hands out
- * /p?kommune=, /p?landsdel= or /p?dkregion= only when the server publishes
- * share.areas (share.areas.enabled), the layer is one /p previews
- * (postnummer waits for #1030 M4), the code is 1-8 digits (the only form
+ * /p?kommune=, /p?landsdel=, /p?dkregion= or (#1030 M4) /p?postnr= only
+ * when the server publishes share.areas (share.areas.enabled), the key is
+ * one /p previews, the code is 1-8 digits (the only form
  * /p accepts) and the viewer's switch is on. Otherwise it is the plain
  * #/map?<param>=<code> link, the map being where /p hands off to too. */
 (function (global) {
@@ -96,8 +96,8 @@
 
   global.PacketShare = { offered: packetsOffered, url: packetURL, copyURL: packetCopyURL };
 
-  // The /p area keys the server previews (area_share.go areaSharePreviewed).
-  var AREA_PREVIEWED = ['kommune', 'landsdel', 'dkregion'];
+  // The /p area keys the server previews (area_share.go; dagi-filter.js PARAMS).
+  var AREA_PREVIEWED = ['kommune', 'landsdel', 'dkregion', 'postnr'];
   var AREA_CODE = /^[0-9]{1,8}$/;
 
   /** areasOffered: the server serves /p area links (share.areas is true). */
@@ -105,7 +105,7 @@
     return !!(cfg && cfg.areas === true);
   }
 
-  /** areaPreviewed: /p previews this DAGI param (postnr does not yet). */
+  /** areaPreviewed: /p previews this DAGI param (every one since #1030 M4). */
   function areaPreviewed(param) {
     return typeof param === 'string' && AREA_PREVIEWED.indexOf(param) >= 0;
   }

@@ -76,8 +76,22 @@
       if (!d) return;
       const key = card.dataset.key;
       if (openRecAdverts.has(key)) d.open = true;
-      d.addEventListener('toggle', () => { if (d.open) openRecAdverts.add(key); else openRecAdverts.delete(key); });
+      d.addEventListener('toggle', () => {
+        if (d.open) openRecAdverts.add(key); else openRecAdverts.delete(key);
+        // #1076 M2 nit 2: the toggle event is queued, and a page rebuild
+        // renders the grid twice in quick succession. A close (or open) the
+        // user made just before the next render then lands after that
+        // render restored the old state, on a check no longer on the page.
+        // Carry the user's choice to the check that replaced it.
+        if (!d.isConnected) {
+          const now = currentRecAdverts(key);
+          if (now && now.open !== d.open) now.open = d.open;
+        }
+      });
     });
+  }
+  function currentRecAdverts(key) {
+    return document.querySelector(`.my-node-card[data-key="${CSS.escape(key)}"] .rec-adverts`);
   }
 
   // #1076 F5: a node claimed from its open health panel was requested

@@ -1,17 +1,18 @@
 package main
 
 // #1030 M2 — the DAGI area share card: GET /api/dagi/{layer}/{code}/card.png
-// (internal/areacard), the og:image of /p?kommune=, /p?landsdel= and
-// /p?dkregion= (area_share.go). Postnummer waits for the land clipping
-// (M4): its card is a 404, like its page.
+// (internal/areacard), the og:image of /p?kommune=, /p?landsdel=,
+// /p?dkregion= and (M4) /p?postnr= (area_share.go). A street-postcode
+// group's card draws every member, under the group's filter key.
 //
 // Properties, each pinned by area_card_test.go:
 //   - Off unless share.areas.enabled and DAGI loads: then the card route is
 //     404 and /p is M1's plain document.
-//   - The route is the layer by its asset name (kommune, landsdel, region),
+//   - The route is the layer by its asset name (kommune, landsdel, region,
+//     postnummer),
 //     the code (1-8 digits) and v only, at most once and 64 bytes, which is
-//     accepted and ignored. Grammar errors are 400; an unknown code, a
-//     layer /p does not preview and an unknown layer are 404. Nothing from
+//     accepted and ignored. Grammar errors are 400; an unknown code and an
+//     unknown layer are 404. Nothing from
 //     the request is echoed.
 //   - The card draws the area from the in-memory DAGI asset over Danish
 //     land (the five DAGI regions) and the neighbouring land
@@ -32,8 +33,8 @@ package main
 //     read the DAGI index, the published snapshot and the cache. A miss is
 //     charged to the shared per-IP limiter and drawn in the shared render
 //     slots (dhm.Admission) through a singleflight; slots full is a 503
-//     with the charge refunded. The universe is bounded: 99 + 11 + 5 cards
-//     per change of counts.
+//     with the charge refunded. The universe is bounded: 99 + 11 + 5 + 605
+//     cards (605 postnummer filter keys) per change of counts.
 
 import (
 	"context"
@@ -242,38 +243,42 @@ type areaShare struct {
 }
 
 // resolveArea looks a parsed area up in the DAGI index; found is false for
-// an unknown code and a layer /p does not preview. It fills the names and
-// the credit; the counts and the rings are the caller's to add.
-func resolveArea(idx *dagiIndex, a sharedArea) (areaShare, *dagiFeature, bool) {
-	if a.layer < 0 || a.layer >= dagiLayerCount || !areaSharePreviewed[a.layer] {
-		return areaShare{}, nil, false
+// an unknown code. It fills the names and the credit; the counts and the
+// rings are the caller's to add.
+func resolveArea(idx *dagiIndex, a sharedArea) (areaShare, bool) {
+	if a.layer < 0 || a.layer >= dagiLayerCount {
+		return areaShare{}, false
 	}
 	li := &idx.layers[a.layer]
 	i, ok := li.byCode[a.code]
 	if !ok {
-		return areaShare{}, nil, false
+		return areaShare{}, false
 	}
 	f := &li.features[i]
 	kind := areaShareKind(idx, a.layer, f)
 	return areaShare{layer: a.layer, key: f.key, kind: kind, in: areacard.AreaCardInput{
 		Layer:  areaShareLayerLabel[a.layer],
-		Name:   areaShareName(a.layer, f),
+		Name:   areaShareName(idx, a.layer, f),
 		Kind:   strings.TrimSuffix(kind, ", Denmark"),
 		Credit: idx.credit,
-	}}, f, true
+	}}, true
 }
 
 // resolveAreaShare is resolveArea with the counts from the published
 // snapshot and, with rings, the geometry (the card route; the page needs
-// none).
+// none): every feature under the area's filter key, so a street-postcode
+// group's card draws all its members.
 func (s *Server) resolveAreaShare(idx *dagiIndex, a sharedArea, rings bool) (areaShare, bool) {
-	as, f, ok := resolveArea(idx, a)
+	as, ok := resolveArea(idx, a)
 	if !ok {
 		return areaShare{}, false
 	}
 	as.in.Counts = s.areaCounts(idx, as.layer, as.key)
 	if rings {
-		as.in.Rings = dagiCardRings(f.rings)
+		li := &idx.layers[as.layer]
+		for _, i := range li.members(as.key) {
+			as.in.Rings = append(as.in.Rings, dagiCardRings(li.features[i].rings)...)
+		}
 	}
 	return as, true
 }

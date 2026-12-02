@@ -167,20 +167,27 @@
 
 <nav>
   <div class="nav-inner">
-    <a href="/velkommen" class="logo">mesh<span>view</span>.dk</a>
+    <div class="nav-brand">
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
+    </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="/velkommen#noder">Noder</a></li>
-      <li><a href="/velkommen#guide">Kom i gang</a></li>
-      <li><a href="/guider" aria-current="page">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
+      <li><a href="/velkommen/#guide">Kom i gang</a></li>
+      <li><a href="/guider/" aria-current="page">Guider</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
+    <div class="nav-status">
+      <span class="live-dot" id="api-dot"></span>
+      <span id="api-status-text">Forbinder…</span>
+    </div>
   </div>
 </nav>
 
 <section class="doc-hero">
   <div class="wrap">
-    <a href="/velkommen#" class="back-link">← Tilbage til forsiden</a>
+    <a href="/velkommen/" class="back-link">← Tilbage til forsiden</a>
     <div class="doc-tag" style="margin-top:18px">// videoguider</div>
     <h1>Lær <em>MeshView</em> at kende</h1>
     <p class="lead">
@@ -211,7 +218,7 @@
           <h3>Danske kort og lag</h3>
           <p>Luftfoto, Skærmkort og Natur- og Friluftskort, farve efter højde, skyggekort og højdekurver – og hvor du finder dem.</p>
           <div class="guide-links">
-            <a href="https://meshview.dk/#/map" target="_blank" rel="noopener">Åbn kortet →</a>
+            <a href="https://meshview.dk/#/map">Åbn kortet →</a>
             <a href="https://github.com/dborup/CoreScope/blob/master/docs/user-guide/map.md" target="_blank" rel="noopener">Læs om kortet</a>
           </div>
         </div>
@@ -228,7 +235,7 @@
           <h3>Terrænprofil mellem to noder</h3>
           <p>Se terræn, bygninger og træer mellem to noder, og om Fresnel-zonen er fri.</p>
           <div class="guide-links">
-            <a href="https://meshview.dk/#/map" target="_blank" rel="noopener">Prøv det på kortet →</a>
+            <a href="https://meshview.dk/#/map">Prøv det på kortet →</a>
             <a href="https://github.com/dborup/CoreScope/blob/master/docs/user-guide/map.md" target="_blank" rel="noopener">Læs om terrænprofil</a>
           </div>
         </div>
@@ -251,7 +258,7 @@
           <h3>Skråfoto af din node</h3>
           <p>Se stedet fra luften fra fire retninger og lige ovenfra, og skift mellem årgange.</p>
           <div class="guide-links">
-            <a href="https://meshview.dk/#/nodes" target="_blank" rel="noopener">Find din node →</a>
+            <a href="https://meshview.dk/#/nodes">Find din node →</a>
             <a href="https://github.com/dborup/CoreScope/blob/master/docs/user-guide/nodes.md" target="_blank" rel="noopener">Læs om nodesiden</a>
           </div>
         </div>
@@ -260,7 +267,7 @@
     </div>
 
     <p class="guide-note">
-      Har du et spørgsmål? Se <a href="/faq">FAQ</a>.<br />
+      Har du et spørgsmål? Se <a href="/faq/">FAQ</a>.<br />
       Flere guider er på vej. Abonnér på
       <a href="https://www.youtube.com/@Meshview-dk" target="_blank" rel="noopener">MeshView på YouTube</a>
       for at få dem, når de udkommer.<br />
@@ -276,9 +283,12 @@
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="/observer">Bliv observer</a></li>
-      <li><a href="/faq">FAQ</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
@@ -286,5 +296,6 @@
 </footer>
 
 <script src="/meshview-info-assets/guider.js"></script>
+<script src="/meshview-info-assets/nav-status.js"></script>
 </body>
 </html>

@@ -49,6 +49,15 @@ test('it documents the card, its counts and its credits (M2)', () => {
   assert.ok(c.includes('/api/dagi/{layer}/{code}/card.png') && !c.includes('No card and no counts yet'), 'config comment not updated');
 });
 
+// #1030 M4: postnummer links are previewed; "not previewed yet" is gone.
+test('it documents postnummer previews and street-postcode groups (M4)', () => {
+  const s = areaSection();
+  assert.ok(!/not previewed yet|no preview until/i.test(s), 'still says postnummer is not previewed');
+  ['/p?postnr=', '7620 Lemvig', '1050–1473 København K', 'postnummer'].forEach((k) => assert.ok(s.includes(k), 'missing ' + JSON.stringify(k)));
+  const c = JSON.parse(read('config.example.json')).share.areas._comment;
+  assert.ok(c.includes('/p?postnr=') && !/not previewed yet/.test(c), 'config comment not updated for postnummer');
+});
+
 test('config.example.json documents share.areas, off', () => {
   const cfg = JSON.parse(read('config.example.json'));
   assert.ok(cfg.share && cfg.share.areas, 'no share.areas block');

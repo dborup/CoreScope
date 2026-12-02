@@ -134,20 +134,27 @@
 
 <nav>
   <div class="nav-inner">
-    <a href="/velkommen" class="logo">mesh<span>view</span>.dk</a>
+    <div class="nav-brand">
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
+    </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="/velkommen#noder">Noder</a></li>
-      <li><a href="/velkommen#guide">Kom i gang</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
+      <li><a href="/velkommen/#guide">Kom i gang</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
+    <div class="nav-status">
+      <span class="live-dot" id="api-dot"></span>
+      <span id="api-status-text">Forbinder…</span>
+    </div>
   </div>
 </nav>
 
 <section class="doc-hero">
   <div class="wrap">
-    <a href="/velkommen#" class="back-link">← Tilbage til forsiden</a>
+    <a href="/velkommen/" class="back-link">← Tilbage til forsiden</a>
     <div class="doc-tag" style="margin-top:18px">// observer → MQTT</div>
     <h1>Bliv <em>observer</em></h1>
     <p class="lead">
@@ -195,7 +202,7 @@
     </p>
     <p>
       Brug Chrome eller Edge på en computer og et USB-datakabel. Konfigurér derefter radioen til dit lokale netværk,
-      WiFi og MQTT som beskrevet nedenfor. Se også vores <a class="inline" href="/radio">radio-indstillinger</a>.
+      WiFi og MQTT som beskrevet nedenfor. Se også vores <a class="inline" href="/radio/">radio-indstillinger</a>.
     </p>
     <p>Har du ikke en radio, men vil gerne hjælpe? Vi anbefaler <strong>Heltec V3</strong>.</p>
 
@@ -203,8 +210,8 @@
     <div class="hw-grid">
       <a class="hw-pill rec" href="https://heltec.org/project/wifi-lora-32-v3/" target="_blank" rel="noopener">Heltec V3<span class="tag">ANBEFALET</span></a>
       <a class="hw-pill" href="https://heltec.org/project/wifi-lora-32-v4/" target="_blank" rel="noopener">Heltec V4</a>
-      <a class="hw-pill" href="https://shop.uniteng.com/product/meshtastic-mesh-device-station-edition/" target="_blank" rel="noopener">Station G2</a>
-      <a class="hw-pill" href="https://lilygo.cc/products/t-beam-supreme-meshtastic" target="_blank" rel="noopener">T-Beam SX1262</a>
+      <a class="hw-pill" href="https://wiki.bqvoy.com/en/meshtastic/station-g2" target="_blank" rel="noopener">Station G2</a>
+      <a class="hw-pill" href="https://lilygo.cc/products/t-beam" target="_blank" rel="noopener">T-Beam SX1262</a>
       <a class="hw-pill" href="https://lilygo.cc/products/t-beam" target="_blank" rel="noopener">T-Beam SX1276</a>
       <a class="hw-pill" href="https://lilygo.cc/products/t-beam-supreme-meshtastic" target="_blank" rel="noopener">T-Beam S3 Supreme SX1262</a>
       <a class="hw-pill" href="https://www.seeedstudio.com/Wio-SX1262-with-XIAO-ESP32S3-p-5982.html" target="_blank" rel="noopener">Xiao S3 WIO</a>
@@ -221,7 +228,7 @@
     <h3>2. Flashing og konfiguration</h3>
     <p>
       Åbn <a class="inline" href="https://observer.gessaman.com/" target="_blank" rel="noopener">observer-flasheren</a>, vælg din enhed og rollen <strong>Repeater</strong> (eller Room Server, hvis du også vil have et chatrum), og følg trinene til flashingen er færdig.
-      Er du ny til MeshCore, kan du læse mere om flashing <a class="inline" href="https://meshguide.dk" target="_blank" rel="noopener">her</a>.
+      Er du ny til MeshCore, kan du læse mere om observere i <a class="inline" href="https://wiki.meshnet.dk/wiki/Observer" target="_blank" rel="noopener">wikien</a>.
     </p>
     <p>
       Åbn derefter flasherens <strong>Console</strong> over USB, eller enhedens <strong>Command Line</strong> i MeshCore-appen, og indtast kommandoerne herunder med dine egne værdier. Slot 1 konfigureres til MeshView; en eksisterende opsætning i dette slot erstattes.
@@ -255,7 +262,7 @@ reboot</code></pre>
     <h3>3. Bekræft at du er online</h3>
     <p>Tjek observer-statussen for at se, at din node sender data.</p>
     <div class="btn-row">
-      <a href="https://meshview.dk/#/observers" target="_blank" rel="noopener" class="btn btn-outline">Observer-status</a>
+      <a href="https://meshview.dk/#/observers" class="btn btn-outline">Observer-status</a>
     </div>
   </div>
 </section>
@@ -287,7 +294,7 @@ reboot</code></pre>
     <h3>4. Bekræft at du er online</h3>
     <p>Tjek observer-statussen for at se, at din node sender data.</p>
     <div class="btn-row">
-      <a href="https://meshview.dk/#/observers" target="_blank" rel="noopener" class="btn btn-outline">Observer-status</a>
+      <a href="https://meshview.dk/#/observers" class="btn btn-outline">Observer-status</a>
       <a href="mailto:kontakt@meshview.dk" class="btn btn-primary">Kontakt os</a>
     </div>
   </div>
@@ -298,15 +305,18 @@ reboot</code></pre>
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="https://meshguide.dk" target="_blank" rel="noopener">Guide</a></li>
-      <li><a href="https://github.com/dborup/CoreScope" target="_blank" rel="noopener">CoreScope · MeshView</a></li>
-      <li><a href="https://github.com/Kpa-clawbot/CoreScope" target="_blank" rel="noopener">CoreScope · upstream</a></li>
-      <li><a href="/faq">FAQ</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
   </div>
 </footer>
 
+<script src="/meshview-info-assets/nav-status.js"></script>
 </body>
 </html>

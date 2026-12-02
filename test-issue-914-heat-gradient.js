@@ -65,6 +65,7 @@ function loadHelper(vars) {
   };
   ctx.window.window = ctx.window;
   vm.createContext(ctx);
+  vm.runInContext(read('theme-watch.js'), ctx);
   vm.runInContext(read('heat-gradient.js'), ctx);
   return { HG: ctx.window.HeatGradient, listeners, vars };
 }

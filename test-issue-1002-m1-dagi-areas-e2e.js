@@ -89,7 +89,7 @@ function answer() {
     page.on('console', (m) => { if (m.type() === 'error' && !/tile|net::ERR|Failed to load resource/i.test(m.text())) errors.push(m.text()); });
     page.on('pageerror', (e) => errors.push(String(e)));
     const areaReqs = [];
-    page.on('request', (r) => { if (/\/api\/analytics\/dagi-area/.test(r.url())) areaReqs.push(r.url()); });
+    page.on('request', (r) => { if (/\/api\/analytics\/dagi-area\?/.test(r.url())) areaReqs.push(r.url()); });
     return { ctx, page, areaReqs };
   }
   async function shot(page, name) { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: false }); }
@@ -149,10 +149,16 @@ function answer() {
     body.busiestRepeaters = [{ publicKey: fixtureNode.public_key, name: fixtureNode.name || 'repeater', relayed: 1204 },
       { publicKey: 'cd'.repeat(32), name: 'Second repeater', relayed: 980 }];
     await ctx.route(/\/api\/analytics\/dagi-area\?/, (route) => route.fulfill({ json: body }));
+    // #1002 M2: the comparison under the card comes from the same pass, so
+    // its national totals are the overview's.
+    await ctx.route(/\/api\/analytics\/dagi-areas\?/, async (route) => {
+      const real = await (await route.fetch()).json();
+      route.fulfill({ json: Object.assign(real, { totals: body.totals }) });
+    });
     await page.goto(BASE + '/#/analytics?tab=dagi-areas&kommune=0751', { waitUntil: 'domcontentloaded' });
     await cardShown(page);
     const cards = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-card .stat-card')).map((c) => c.getAttribute('data-stat') + '=' + c.querySelector('.stat-value').textContent));
-    assert(cards.join(' ') === 'nodes=87 repeaters=71 rooms=9 companions=5 sensors=2 active=64 quiet=23 new=3 observers=12 density=15.1 hops-heard=4.2 hops-relayed=4.0 heard=14,233 relayed=9,001',
+    assert(cards.join(' ') === 'nodes=87 repeaters=71 rooms=9 companions=5 sensors=2 active=64 quiet=23 new=3 observers=12 density=15.14 hops-heard=4.2 hops-relayed=4.0 heard=14,233 relayed=9,001',
       'cards: ' + cards.join(' '));
     const layout = await page.evaluate(() => {
       const c = Array.from(document.querySelectorAll('.analytics-dagi-card .stat-card')).map((e) => e.getBoundingClientRect());

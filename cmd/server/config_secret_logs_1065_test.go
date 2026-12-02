@@ -95,7 +95,7 @@ func TestConfigWarningsNeverLogAServerSecret1065(t *testing.T) {
 	)
 	doc := `{"map": {` + srvKey + `, ` + srvToken + `},
 		"timestamps": {"defaultMode": "` + dhmTestAPIKey + `", "timezone": "Europe/` + dhmTestToken + `", "formatPreset": " ` + dhmTestAPIKey + ` "},
-		"kiosk": {"tiles": ["rate", "` + dhmTestAPIKey + `", "bogus"]},
+		"kiosk": {"tiles": ["rate", "bogus", "` + dhmTestAPIKey + `"]},
 		"moments": {"display": {"visibleCards": "` + dhmTestToken + `", "dwellSeconds": "slow"}},
 		"regionGroups": [{"name": "g-` + dhmTestAPIKey + `", "codes": []}, {"name": "innocent-group", "codes": []}],
 		"hashRegions": ["#` + dhmTestToken + `", "#` + dhmTestToken + `"],
@@ -119,7 +119,7 @@ func TestConfigWarningsNeverLogAServerSecret1065(t *testing.T) {
 		`timestamps.defaultMode=` + redactedKey + ` is invalid`,
 		`timestamps.timezone=` + redactedToken + ` is invalid`,
 		`timestamps.formatPreset=` + redactedKey + ` is invalid`,
-		`kiosk.tiles: unknown tile(s) [` + redactedKey + ` "bogus"] dropped`,
+		`kiosk.tiles: unknown tile(s) ["bogus" ` + redactedKey + `] dropped`,
 		`moments.display.visibleCards=` + strings.Trim(redactedToken, `"`) + ` is not a whole number`,
 		`moments.display.dwellSeconds="slow" is not a whole number`,
 		`dropping group ` + redactedKey + `: it lists no region code`,

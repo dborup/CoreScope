@@ -48,6 +48,8 @@ function loadScopeFilter() {
 }
 
 const PACKETS_TEXT = 'Danish-area filter: only adverts are shown, because other packets do not name their sender.';
+// #1055 M3: Live names its rule after the same text (From is the default).
+const LIVE_FROM_TEXT = PACKETS_TEXT + ' Rule: From the area.';
 
 // ---------- the notice ----------
 
@@ -96,6 +98,7 @@ function noticeCtx(o) {
     },
     liveNoticeGeneration: 0,
     memberScopes: o.scopes || null,
+    areaRule: 'from', // #1055 M3: Live's default rule
   };
   ctx.window = ctx;
   if (o.dagi !== undefined) {
@@ -110,7 +113,7 @@ function noticeCtx(o) {
   // renderLiveScopeNotice's slice runs on to renderMemberLoading, so it
   // declares the FEED_* texts and memberLoadingText that sit between them.
   vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
-    liveFn('renderMemberLoading') + liveFn('feedEmptyText'), ctx);
+    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('renderAreaRule'), ctx);
   return {
     ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls,
     why: parts.liveScopeWhy, line: parts.liveScopeLine, rule: parts.liveScopeRule, count: parts.liveScopeCount,
@@ -135,21 +138,21 @@ test('Live notice: Area on the feed (decision 1) shows the Area text', async () 
   await settle();
   assert.strictEqual(t.el.hidden, false);
   assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
-  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
   assert.strictEqual(t.count.textContent, '', 'no DAGI, no count');
   assert.strictEqual(t.line.title, t.why.textContent);
 });
 
-test('Live notice: a checked DAGI code shows the Packets text plus the hidden count', async () => {
+test('Live notice: a checked DAGI code shows the Packets text (and its rule, #1055 M3) plus the hidden count', async () => {
   const t = noticeCtx({ dagi: '&kommune=0751', hidden: 4 });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.why.textContent, PACKETS_TEXT, 'the text shows before the count answers');
-  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.why.textContent, LIVE_FROM_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
   assert.strictEqual(t.count.textContent, '');
   await settle();
-  assert.strictEqual(t.why.textContent, PACKETS_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.why.textContent, LIVE_FROM_TEXT + ' 4 nodes have no position.');
   assert.strictEqual(t.line.title, t.why.textContent, 'the explanation is the line\'s title');
-  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
   assert.strictEqual(t.count.textContent, '4 nodes without position');
   assert.strictEqual(t.el.hidden, false);
 });
@@ -183,14 +186,18 @@ test('advertsOnlyNotice: an Area with no member says it filters nothing (review 
   assert.strictEqual(S.advertsOnlyNotice({ dagi: true, areaEmpty: true }), PACKETS_TEXT, 'areaEmpty without an Area is ignored');
 });
 
-test('advertsOnlyShort: the one-line rule for each state, \'\' for none (#1055 owner report)', () => {
+test('advertsOnlyShort: the one-line rule for each state, named after the area rule (#1055 owner report, M3)', () => {
   const S = loadScopeFilter();
-  assert.strictEqual(S.advertsOnlyShort({ dagi: true }), 'Adverts only');
-  assert.strictEqual(S.advertsOnlyShort({ area: true }), 'Adverts only');
-  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true }), 'Adverts only');
-  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true }), 'Loading member nodes…');
-  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true }), 'Empty area: not filtering');
-  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, areaEmpty: true }), 'Adverts only', 'DAGI still filters');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true }), 'From the area: adverts only', 'From unless a rule is given');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, rule: 'from' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, rule: 'from' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'touches' }), 'Touches the area: any packet type');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'bogus' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true }), 'From the area: loading member nodes…');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true, rule: 'touches' }), 'Touches the area: loading member nodes…');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true, rule: 'touches' }), 'Empty area: not filtering');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true, loading: true }), 'From the area: loading member nodes…', 'loading first, as the notice');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, areaEmpty: true }), 'From the area: adverts only', 'DAGI still filters');
   assert.strictEqual(S.advertsOnlyShort({ loading: true }), '');
   assert.strictEqual(S.advertsOnlyShort({}), '');
   assert.strictEqual(S.advertsOnlyShort(null), '');
@@ -198,8 +205,8 @@ test('advertsOnlyShort: the one-line rule for each state, \'\' for none (#1055 o
 
 test('advertsOnlyShort and advertsOnlyNotice agree on when there is a notice', () => {
   const S = loadScopeFilter();
-  for (const area of [false, true]) for (const dagi of [false, true]) for (const loading of [false, true]) for (const areaEmpty of [false, true]) {
-    const sel = { area, dagi, loading, areaEmpty };
+  for (const area of [false, true]) for (const dagi of [false, true]) for (const loading of [false, true]) for (const areaEmpty of [false, true]) for (const rule of ['from', 'touches']) {
+    const sel = { area, dagi, loading, areaEmpty, rule };
     assert.strictEqual(!!S.advertsOnlyShort(sel), !!S.advertsOnlyNotice(sel), JSON.stringify(sel));
   }
 });
@@ -218,11 +225,11 @@ test('Live notice: loading while a set is not loaded, the Area text once it is',
   const t = noticeCtx({ area: 'AARHUS', scopes });
   t.ctx.renderLiveScopeNotice();
   assert.match(t.why.textContent, /^Area filter: loading the member nodes/);
-  assert.strictEqual(t.rule.textContent, 'Loading member nodes…');
+  assert.strictEqual(t.rule.textContent, 'From the area: loading member nodes…');
   ready = true;
   t.ctx.renderLiveScopeNotice();
   assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
-  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
 });
 
 test('N2: while a set loads, the chip under the header and the feed placeholder say so; once loaded they go back', async () => {
@@ -295,6 +302,7 @@ function scopesCtx(o) {
     memberRetryDelay: 0,
     memberSelectionKey: null,
     memberLoadingText: '',
+    areaRule: 'from', // #1055 M3: Live's default rule
     liveTimeouts: new Set(),
     listeners: [],
     addEventListener(type, fn) { ctx.listeners.push(['add', type, fn]); },

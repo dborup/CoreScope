@@ -15,9 +15,10 @@ import (
 type dagiFile struct {
 	Credit   string `json:"credit"`
 	Features []struct {
-		Code  string    `json:"code"`
-		Name  string    `json:"name"`
-		Rings [][]int64 `json:"rings"`
+		Code   string    `json:"code"`
+		Name   string    `json:"name"`
+		Street bool      `json:"street"`
+		Rings  [][]int64 `json:"rings"`
 	} `json:"features"`
 }
 
@@ -34,7 +35,7 @@ func loadDagi(t testing.TB) map[string]*dagiFile {
 	t.Helper()
 	dagiOnce.Do(func() {
 		dagiFiles = map[string]*dagiFile{}
-		for _, l := range []string{"kommune", "landsdel", "region"} {
+		for _, l := range []string{"kommune", "landsdel", "region", "postnummer"} {
 			b, err := os.ReadFile(filepath.Join("..", "..", "cmd", "server", "dagi", "dagi-"+l+".json"))
 			if err != nil {
 				dagiErr = err
@@ -81,6 +82,8 @@ func fxArea(t testing.TB, layer, code string) AreaCardInput {
 				in.Layer, in.Name = "Kommune", ft.Name+" Kommune"
 			case "landsdel":
 				in.Layer, in.Name = "Landsdel", "Landsdel "+ft.Name
+			case "postnummer":
+				in.Layer, in.Name = "Postnummer", ft.Code+" "+ft.Name
 			default:
 				in.Layer, in.Name = "Region", ft.Name
 			}
@@ -89,6 +92,60 @@ func fxArea(t testing.TB, layer, code string) AreaCardInput {
 	}
 	t.Fatalf("no %s %s in the asset", layer, code)
 	return AreaCardInput{}
+}
+
+// fxPostnrKeys are the postnummer cards /p offers (#1030 M4), as
+// cmd/server keys them: every postnummer that shares its name with a
+// street postcode is one group under its lowest code, the others are
+// their own. Each card's rings are all its members'.
+func fxPostnrKeys(t testing.TB) []AreaCardInput {
+	t.Helper()
+	f := loadDagi(t)["postnummer"]
+	street := map[string]bool{}
+	for _, ft := range f.Features {
+		if ft.Street {
+			street[ft.Name] = true
+		}
+	}
+	var out []AreaCardInput
+	groups := map[string]int{} // name → index in out
+	for _, ft := range f.Features {
+		if !street[ft.Name] {
+			in := fxArea(t, "postnummer", ft.Code)
+			in.Kind = "Postnummer in Denmark"
+			out = append(out, in)
+			continue
+		}
+		if _, ok := groups[ft.Name]; !ok {
+			groups[ft.Name] = len(out)
+			out = append(out, fxPostnrGroup(t, ft.Name))
+		}
+	}
+	return out
+}
+
+// fxPostnrGroup is the card of the street-postcode group named name:
+// every member's rings, named by its code range.
+func fxPostnrGroup(t testing.TB, name string) AreaCardInput {
+	t.Helper()
+	f := loadDagi(t)["postnummer"]
+	in := AreaCardInput{Layer: "Postnummer", Kind: "Postnummer group in Denmark", Credit: f.Credit}
+	lo, hi := "", ""
+	for _, ft := range f.Features {
+		if ft.Name != name {
+			continue
+		}
+		in.Rings = append(in.Rings, decodeRings(ft.Rings)...)
+		if lo == "" || ft.Code < lo {
+			lo = ft.Code
+		}
+		hi = max(hi, ft.Code)
+	}
+	if lo == "" {
+		t.Fatalf("no postnummer %s", name)
+	}
+	in.Name = lo + "–" + hi + " " + name
+	return in
 }
 
 // basemap is the production basemap: Denmark from the region layer.

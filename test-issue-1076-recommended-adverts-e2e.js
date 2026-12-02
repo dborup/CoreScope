@@ -15,16 +15,22 @@
  * completes it), so on real responses a deviation is only "may differ
  * (provisional)"; the certain cases set advertRouteBackfill.status to
  * "complete" on the real health responses.
- *   - meshguide.dk values (0 / 66), backfill complete: both repeater cards
+ *   - this deployment's values (#1076 M2: zero-hop 240 min, flood 47 h, the
+ *     server defaults), backfill complete: both repeater cards
  *     show "N differ" as ONE summary line (the card grows by one line), the
  *     details open on a tap of the summary without opening the health panel,
  *     with the CLI fix and the source link; Full health (a real tap) shows
  *     the same.
  *   - backfill pending (real): "2 may differ (provisional)", no certain
- *     warning anywhere.
+ *     warning anywhere: not on the cards, not in the Full health panel and
+ *     not in a panel filled by "+ Add to My Mesh" (#1076 M2 nit 1), at
+ *     1280x900 and at 375x560 (real taps).
+ *   - a check the user closed stays closed across a page re-render (nit 2).
+ *   - the inline source link is a 24 px tap target at 375x560: a real tap
+ *     near its top or bottom edge opens it (nit 3).
  *   - room server: the check renders ("not enough data").
  *   - "+ Add to My Mesh" from an open panel fills the check in that panel.
- *   - floodIntervalHours 24: repeater 02 is "no deviation observed".
+ *   - zero-hop off and floodIntervalHours 24: repeater 02 is "no deviation observed".
  *   - minObservations 20: repeater 02 is "not enough data".
  *   - off (the real response): no check on the card or the health panel,
  *     while the observed interval rows still render.
@@ -44,7 +50,10 @@ const K2 = '245e2e0000000000000000000000000000000000000000000000000000000002';
 const ROOM = '14531bd262bd3ee2e50053b738e9bf1351246691bb0b8ab4f9dc428fc888581b'; // SKCE_RS
 const ROOM2_NAME = 'MRR1-R'; // an unclaimed fixture room server, for the claim flow
 const ROOM2_QUERY = 'MRR1';
-const MESHGUIDE = { enabled: true, zeroHopIntervalMinutes: 0, floodIntervalHours: 66, minObservations: 3, tolerancePercent: 10, sourceName: 'meshguide.dk', sourceUrl: 'https://meshguide.dk/#/defaults' };
+// The server defaults (#1076 M2), with a source that has a link (the
+// default credits this server's admin, with none). The link is stubbed.
+const SOURCE_URL = 'https://guide.example/advert-defaults';
+const OWNER = { enabled: true, zeroHopIntervalMinutes: 240, floodIntervalHours: 47, minObservations: 3, tolerancePercent: 10, sourceName: 'Example guide', sourceUrl: SOURCE_URL };
 // One summary line on the card: the check may add at most this much height.
 const ONE_LINE_PX = 32;
 
@@ -55,15 +64,17 @@ const phone = viewport => viewport.width < 500;
 
 // opts.recAdverts: the nodes.recommendedAdverts block to add (null = the real, off, response).
 // opts.backfillComplete: rewrite advertRouteBackfill.status to "complete" on real health responses.
+// opts.withoutK2: leave repeater 02 out of My Mesh (to claim it from its panel).
 async function open(browser, viewport, opts) {
   const ctx = await browser.newContext({ viewport, isMobile: phone(viewport), hasTouch: phone(viewport) });
-  await ctx.addInitScript(([k1, k2, room]) => {
+  await ctx.route(SOURCE_URL, route => route.fulfill({ contentType: 'text/html', body: '<title>guide</title>' }));
+  await ctx.addInitScript(([k1, k2, room, withoutK2]) => {
     localStorage.setItem('meshcore-user-level', 'experienced');
     localStorage.setItem('meshcore-my-nodes', JSON.stringify([
       { pubkey: k1, name: 'Advert Interval E2E', addedAt: '2026-12-01T00:00:00Z' },
       { pubkey: k2, name: 'Flood Only Interval E2E', addedAt: '2026-12-01T00:00:00Z' },
       { pubkey: room, name: 'SKCE_RS', addedAt: '2026-12-01T00:00:00Z' },
-    ]));
+    ].filter(n => !(withoutK2 && n.pubkey === k2))));
     // Whether the first card that appears already carries the check: a card
     // rendered before the config lands would show it only after the next
     // re-render (a pop-in).
@@ -80,7 +91,7 @@ async function open(browser, viewport, opts) {
       window.__firstCardHadCheck = !!card.querySelector('.rec-adverts');
       obs.disconnect();
     }).observe(document, { childList: true, subtree: true });
-  }, [K1, K2, ROOM]);
+  }, [K1, K2, ROOM, !!opts.withoutK2]);
   if (opts.recAdverts) {
     await ctx.route('**/api/config/client', async (route) => {
       const res = await route.fetch();
@@ -106,9 +117,9 @@ async function open(browser, viewport, opts) {
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
   // Cards rendered (after any theme-refresh rebuild) and no theme change
   // in the last second.
-  await page.waitForFunction(() => performance.now() - window.__lastThemeChange > 1000 &&
-    document.querySelectorAll('.my-node-card .mnc-advert-cadence').length === 2 &&
-    document.querySelectorAll('.my-node-card').length === 3, null, { timeout: 20000, polling: 100 });
+  await page.waitForFunction(want => performance.now() - window.__lastThemeChange > 1000 &&
+    document.querySelectorAll('.my-node-card .mnc-advert-cadence').length === want - 1 &&
+    document.querySelectorAll('.my-node-card').length === want, opts.withoutK2 ? 2 : 3, { timeout: 20000, polling: 100 });
   // The check renders in the same pass as the cadence rows (both wait for
   // the client config), so nothing is left to settle.
   return { ctx, page, errors, card: k => page.locator(`.my-node-card[data-key="${k}"]`) };
@@ -133,6 +144,31 @@ async function tapOrClick(viewport, loc) {
 
 const heights = {};
 
+// #1076 M2 nit 3: the inline source link (in the opened check `block`) is a
+// tap target of at least 24 px (WCAG 2.5.8), and a real tap or click near
+// its top and its bottom edge lands on the link and opens the source in a
+// new tab, without opening the health panel.
+const TAP_MIN_PX = 24;
+async function sourceLinkTarget(viewport, page, ctx, block) {
+  const link = block.locator('.rec-adverts-fix a').first();
+  await link.scrollIntoViewIfNeeded();
+  const box = await link.boundingBox();
+  check(box && box.height >= TAP_MIN_PX && box.width >= TAP_MIN_PX,
+    `the source link is a ${TAP_MIN_PX} px tap target at ${viewport.width}x${viewport.height} (${box && box.width.toFixed(1)} x ${box && box.height.toFixed(1)} px)`);
+  for (const [edge, y] of [['top', box.y + 2], ['bottom', box.y + box.height - 2]]) {
+    const x = box.x + box.width / 2;
+    const hit = await page.evaluate(([px, py]) => { const el = document.elementFromPoint(px, py); return !!(el && el.closest('.rec-adverts-fix a')); }, [x, y]);
+    check(hit, `a point 2 px inside the link's ${edge} edge is the link (nothing covers it)`);
+    const popup = ctx.waitForEvent('page', { timeout: 5000 }).catch(() => null);
+    if (phone(viewport)) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+    const tab = await popup;
+    check(!!tab && tab.url() === SOURCE_URL, `a ${phone(viewport) ? 'tap' : 'click'} near the ${edge} edge opens the source in a new tab`);
+    if (tab) await tab.close();
+  }
+  check(!(await page.locator('#homeHealth').evaluate(el => el.classList.contains('visible'))), 'a tap on the source link does not open the health panel');
+  check(await block.evaluate(el => el.open), 'and leaves the check open');
+}
+
 async function cardHeights(page, card) {
   return {
     card: (await card(K1).boundingBox()).height,
@@ -141,8 +177,8 @@ async function cardHeights(page, card) {
 }
 
 async function deviations(browser, viewport) {
-  console.log(`\n=== meshguide.dk values, backfill complete, at ${viewport.width}x${viewport.height} ===`);
-  const { ctx, page, errors, card } = await open(browser, viewport, { recAdverts: MESHGUIDE, backfillComplete: true });
+  console.log(`\n=== 240 min / 47 h (the server defaults), backfill complete, at ${viewport.width}x${viewport.height} ===`);
+  const { ctx, page, errors, card } = await open(browser, viewport, { recAdverts: OWNER, backfillComplete: true });
   check(await page.evaluate(() => window.__firstCardHadCheck) === true, 'the first card render already has the check (no pop-in after a late config)');
   const b1 = card(K1).locator('.rec-adverts');
   check(await b1.count() === 1 && await b1.isVisible(), 'repeater 01 card shows the check');
@@ -165,14 +201,15 @@ async function deviations(browser, viewport) {
   l1 = await lines(b1);
   check(l1.every(l => l.visible), 'per-class lines visible once opened');
   check(l1.length === 2 && l1[0].cls === 'zero_hop' && l1[1].cls === 'flood', 'zero-hop line then flood line');
-  check(l1[0].level === 'warn' && squash(l1[0].text) === 'Zero-hop adverts are on — heard about every 2 h (6 heard)', `zero-hop on: "${l1[0] && l1[0].text}"`);
-  check(l1[0].code === 'set advert.interval 0', 'zero-hop fix command');
+  check(l1[0].level === 'warn' && squash(l1[0].text) === 'Zero-hop advert about every 2 h (observed) — more often than recommended', `zero-hop every 2 h, 240 min recommended: "${l1[0] && l1[0].text}"`);
+  check(l1[0].code === 'set advert.interval 240', 'zero-hop fix command');
   check(l1[1].level === 'warn' && squash(l1[1].text) === 'Flood advert about every 12 h (observed) — more often than recommended', `flood shorter: "${l1[1] && l1[1].text}"`);
-  check(l1[1].code === 'set flood.advert.interval 66', 'flood fix command');
-  check(l1.every(l => l.href === 'https://meshguide.dk/#/defaults'), 'every line links meshguide.dk');
+  check(l1[1].code === 'set flood.advert.interval 47', 'flood fix command');
+  check(l1.every(l => l.href === SOURCE_URL), 'every line links the source');
   check(await b1.locator('a[target="_blank"][rel~="noopener"]').count() === 2, 'source links open in a new tab, noopener');
   const fix = squash(await b1.locator('.rec-adverts-line').first().locator('.rec-adverts-fix').innerText());
-  check(fix === 'Recommended by meshguide.dk: off · set advert.interval 0', `fix text: "${fix}"`);
+  check(fix === 'Recommended by Example guide: every 240 min · set advert.interval 240', `fix text: "${fix}"`);
+  await sourceLinkTarget(viewport, page, ctx, b1);
   // A re-render of the page (theme-refresh rebuilds it after load) keeps it open.
   await b1.evaluate(el => { el.__beforeRerender = true; });
   await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
@@ -180,6 +217,36 @@ async function deviations(browser, viewport) {
   check(await b1.evaluate(el => el.open), 'an opened check stays open across a page re-render');
   await tapOrClick(viewport, b1.locator('summary'));
   check(await b1.evaluate(el => !el.open), 'a second tap closes it again');
+  // #1076 M2 nit 2: and a closed check stays closed across the next re-render.
+  await b1.evaluate(el => { el.__beforeRerender = true; });
+  await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await page.waitForTimeout(100); // a queued toggle event would land here
+  check(await b1.evaluate(el => !el.open), 'a closed check stays closed across a page re-render');
+  // A settled close (its toggle event long delivered) must be remembered
+  // too: a later re-render reads the open-state set, not the old element.
+  await page.waitForTimeout(500);
+  await b1.evaluate(el => { el.__beforeRerender = true; });
+  await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
+  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await page.waitForTimeout(300);
+  check(await b1.evaluate(el => !el.open), 'a check closed a while ago stays closed when the grid re-renders');
+  // The same, made deterministic: the page rebuild renders the grid twice,
+  // and a close that lands between two renders used to be undone (the
+  // toggle event is queued and arrived after the next render had restored
+  // the old open state). A one-shot listener re-renders the grid (a My Mesh
+  // change, MyNodes.onChange) inside the user's own close tap.
+  if (!(await b1.evaluate(el => el.open))) await tapOrClick(viewport, b1.locator('summary'));
+  await page.waitForFunction(k => document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`).open, K1, { timeout: 5000 });
+  await page.waitForTimeout(300);
+  await b1.evaluate(el => {
+    el.__beforeRerender = true;
+    el.querySelector('summary').addEventListener('click', () => MyNodes.importLocal(MyNodes.exportLocal()), { capture: true, once: true });
+  });
+  await tapOrClick(viewport, b1.locator('summary'));
+  await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
+  await page.waitForTimeout(300);
+  check(await b1.evaluate(el => !el.open), 'a check closed while the grid re-renders stays closed');
 
   if (!phone(viewport)) {
     // Keyboard: Enter on the focused summary toggles it; the card's own
@@ -197,7 +264,7 @@ async function deviations(browser, viewport) {
   const l2 = await lines(b2);
   check(await b2.getAttribute('data-status') === 'deviation', 'repeater 02: deviation');
   check(squash(await b2.locator('summary').innerText()) === 'Advert settings: 1 differs from recommended', 'repeater 02 summary counts one');
-  check(l2[0].level === 'ok' && squash(l2[0].text) === 'No zero-hop adverts heard — not in conflict with the recommendation', 'repeater 02 zero-hop: not in conflict');
+  check(l2[0].level === 'unknown' && squash(l2[0].text) === 'Zero-hop: not enough data (no adverts heard; zero-hop adverts are not relayed, so only observers in direct radio range hear them)', `repeater 02 zero-hop, none heard while 240 min is recommended: not enough data ("${l2[0] && l2[0].text}")`);
   check(l2[1].level === 'warn' && /about every 24 h \(observed\) — more often than recommended/.test(l2[1].text), 'repeater 02 flood every 24 h: more often');
 
   const br = card(ROOM).locator('.rec-adverts');
@@ -213,17 +280,16 @@ async function deviations(browser, viewport) {
   await tapOrClick(viewport, hb.locator('summary'));
   const hl = await lines(hb);
   check(hl.length === 2 && hl.every(l => l.visible) && hl[0].level === 'warn' && hl[1].level === 'warn' && /every 12 h/.test(hl[1].text), 'health panel: same two deviations, open on tap');
-  check(hl.every(l => l.href === 'https://meshguide.dk/#/defaults') && hl[1].code === 'set flood.advert.interval 66', 'health panel: fix and link');
+  check(hl.every(l => l.href === SOURCE_URL) && hl[1].code === 'set flood.advert.interval 47', 'health panel: fix and link');
   check(await noOverflow(page, '#homeHealth .rec-adverts'), 'health panel check fits');
   if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/1076-${viewport.width}.png`, fullPage: true });
   check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
 }
 
-async function provisional(browser) {
-  console.log('\n=== backfill pending (the real fixture response): only "may differ" ===');
-  const viewport = { width: 375, height: 560 };
-  const { ctx, page, errors, card } = await open(browser, viewport, { recAdverts: MESHGUIDE });
+async function provisional(browser, viewport) {
+  console.log(`\n=== backfill pending (the real fixture response): only "may differ", ${viewport.width}x${viewport.height} ===`);
+  const { ctx, page, errors, card } = await open(browser, viewport, { recAdverts: OWNER });
   const b1 = card(K1).locator('.rec-adverts');
   check(await card(K1).locator('.mnc-advert-provisional').count() === 1, 'precondition: the card itself says "Route classes provisional"');
   check(await b1.getAttribute('data-status') === 'provisional', 'repeater 01: provisional, not deviation');
@@ -233,14 +299,48 @@ async function provisional(browser) {
   check(l1.every(l => l.level === 'maybe' && /not certain: route classes are provisional$/.test(squash(l.text))), 'both lines are possible deviations, saying why');
   check(await page.locator('.rec-adverts .status-warn').count() === 0, 'no certain warning anywhere while the route classes are provisional');
   check(await page.locator('.rec-adverts[data-status="deviation"]').count() === 0, 'no card claims a deviation');
+
+  // #1076 M2 nit 1: the Full health panel follows the same rule. It reads
+  // its own health response (and its own advertRouteBackfill), so it is
+  // checked on its own, by a real tap / click on the card's button.
+  await tapOrClick(viewport, card(K1).locator('.mnc-btn[data-action="health"]'));
+  const hb = page.locator('#homeHealth .rec-adverts');
+  await hb.waitFor({ state: 'visible', timeout: 10000 });
+  check(await hb.getAttribute('data-status') === 'provisional', `health panel: provisional, not deviation ("${await hb.getAttribute('data-status')}")`);
+  check(squash(await hb.locator('summary').innerText()) === 'Advert settings: 2 may differ (provisional)', 'health panel summary: "2 may differ (provisional)"');
+  await tapOrClick(viewport, hb.locator('summary'));
+  const hl = await lines(hb);
+  check(hl.length === 2 && hl.every(l => l.visible && l.level === 'maybe'), 'health panel: both lines are possible deviations');
+  check(await page.locator('#homeHealth .status-warn').count() === 0, 'no certain warning in the health panel');
   check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
+
+  // ... and so does a panel filled by "+ Add to My Mesh" (its own opt-in fetch).
+  console.log(`  -- claim repeater 02 from its open panel, backfill pending, ${viewport.width}x${viewport.height}`);
+  const c2 = await open(browser, viewport, { recAdverts: OWNER, withoutK2: true });
+  const input = c2.page.locator('#homeSearch');
+  await input.scrollIntoViewIfNeeded();
+  if (phone(viewport)) await input.tap(); else await input.click();
+  await input.fill('Flood Only Interval');
+  const item = c2.page.locator('.suggest-item', { hasText: 'Flood Only Interval E2E' }).first();
+  await item.waitFor({ state: 'visible', timeout: 10000 });
+  await tapOrClick(viewport, item.locator('.suggest-name'));
+  const claim = c2.page.locator('#homeHealth .health-claim');
+  await claim.waitFor({ state: 'visible', timeout: 10000 });
+  check(await c2.page.locator('#homeHealth .rec-adverts').count() === 0, 'precondition: the unclaimed panel has no check');
+  await tapOrClick(viewport, claim);
+  const fb = c2.page.locator('#homeHealth .rec-adverts');
+  await fb.waitFor({ state: 'visible', timeout: 10000 });
+  check(await fb.getAttribute('data-status') === 'provisional', `claim-filled panel: provisional, not deviation ("${await fb.getAttribute('data-status')}")`);
+  check(await c2.page.locator('#homeHealth .status-warn').count() === 0, 'no certain warning in the claim-filled panel');
+  check(c2.errors.length === 0, 'no page errors' + (c2.errors.length ? ': ' + c2.errors.join(' | ') : ''));
+  await c2.ctx.close();
 }
 
 async function claimFromPanel(browser) {
   console.log('\n=== "+ Add to My Mesh" from an open health panel fills the check ===');
   const viewport = { width: 375, height: 560 };
-  const { ctx, page, errors } = await open(browser, viewport, { recAdverts: MESHGUIDE });
+  const { ctx, page, errors } = await open(browser, viewport, { recAdverts: OWNER });
   const healthUrls = [];
   page.on('request', r => { if (/\/health(\?|$)/.test(r.url())) healthUrls.push(r.url()); });
   const input = page.locator('#homeSearch');
@@ -263,7 +363,7 @@ async function claimFromPanel(browser) {
 
 async function variant(browser, name, extra, assertFn) {
   console.log(`\n=== ${name} ===`);
-  const { ctx, page, errors, card } = await open(browser, { width: 1280, height: 900 }, { recAdverts: Object.assign({}, MESHGUIDE, extra), backfillComplete: true });
+  const { ctx, page, errors, card } = await open(browser, { width: 1280, height: 900 }, { recAdverts: Object.assign({}, OWNER, extra), backfillComplete: true });
   await assertFn(card(K2).locator('.rec-adverts'), page);
   check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await ctx.close();
@@ -302,9 +402,9 @@ async function off(browser, viewport) {
       console.log(`  card height ${viewport.width}px: ${before.toFixed(1)} px off → ${on.toFixed(1)} px on (+${(on - before).toFixed(1)})`);
       check(on - before <= ONE_LINE_PX + 8, `the check adds one line to the card (+${(on - before).toFixed(1)} px <= ${ONE_LINE_PX + 8})`);
     }
-    await provisional(browser);
+    for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 560 }]) await provisional(browser, viewport);
     await claimFromPanel(browser);
-    await variant(browser, 'floodIntervalHours 24: no deviation observed', { floodIntervalHours: 24 }, async (b) => {
+    await variant(browser, 'zero-hop off, floodIntervalHours 24: no deviation observed', { zeroHopIntervalMinutes: 0, floodIntervalHours: 24 }, async (b) => {
       check(await b.getAttribute('data-status') === 'ok', 'repeater 02: ok');
       check(squash(await b.locator('summary').innerText()) === 'Advert settings: no deviation observed', 'ok summary never says "matches"');
       const l = await lines(b);

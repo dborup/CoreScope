@@ -189,6 +189,7 @@
     .step-link { display:inline-flex; align-items:center; gap:6px; margin-top:14px; font-family:var(--mono); font-size:.72rem; color:var(--accent); text-decoration:none; letter-spacing:.06em; }
     .step-link:hover { text-decoration:underline; }
     .step-link::after { content:'→'; }
+    .step-link + .step-link { display:flex; width:fit-content; margin-top:8px; }
 
     /* FOOTER */
     footer { border-top:1px solid var(--border); padding:36px 0; margin-top:40px; }
@@ -203,6 +204,8 @@
       .hero-grid,.dash-grid { grid-template-columns:1fr; }
       .kpi-strip { grid-template-columns:repeat(2,1fr); }
       .radar-wrap,.nav-links { display:none; }
+      /* The menu wraps here and is up to 170 px tall: keep the guide heading below it after "Kom i gang". */
+      html { scroll-padding-top:110px; }
     }
   </style>
 </head>
@@ -211,14 +214,15 @@
 <nav>
   <div class="wrap nav-inner">
     <div class="nav-brand">
-      <a href="#" class="logo">mesh<span>view</span>.dk</a>
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
     </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="#noder">Noder</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
       <li><a href="#guide">Kom i gang</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
     <div class="nav-status">
       <span class="live-dot" id="api-dot"></span>
@@ -236,8 +240,8 @@
         <p class="hero-desc">MeshView.dk er et frivilligt drevet MeshCore LoRa-netværk. Vi forbinder noder for decentral, infrastrukturfri kommunikation — live data direkte fra netværket.</p>
         <div class="btn-row">
           <a href="#guide" class="btn btn-primary">Kom i gang</a>
-          <a href="https://meshview.dk/#/live" target="_blank" rel="noopener" class="btn btn-outline">Se live data</a>
-          <a href="/faq" class="btn btn-outline">FAQ</a>
+          <a href="https://meshview.dk/#/live" class="btn btn-outline">Se live data</a>
+          <a href="/faq/" class="btn btn-outline">FAQ</a>
         </div>
       </div>
       <div class="radar-wrap">
@@ -372,7 +376,7 @@
         <div class="step-num">01</div>
         <div class="step-title">Skaf hardware</div>
         <p class="step-desc">Du skal bruge en LoRa-kompatibel enhed, typisk baseret på enten ESP32 eller nRF52. ESP32 (f.eks. Heltec V3) er nemmest at komme i gang med, mens nRF52 (f.eks. RAK4631) bruger mindre strøm til batteridrift.</p>
-        <a href="/hardware" class="step-link">Se hardware</a>
+        <a href="/hardware/" class="step-link">Se hardware</a>
       </div>
       <div class="step-card">
         <div class="step-num">02</div>
@@ -384,13 +388,14 @@
         <div class="step-num">03</div>
         <div class="step-title">Konfigurer enheden</div>
         <p class="step-desc">Brug presettet <strong style="color:var(--text)">EU/UK (Narrow)</strong> for at matche det danske netværk: frekvens 869.618 MHz, bandwidth 62.5 kHz, spreading factor 8 og coding rate 8. Sæt dit kaldesignal og placer antennen så højt som muligt.</p>
-        <a href="/radio" class="step-link">Radio-indstillinger</a>
+        <a href="/radio/" class="step-link">Radio-indstillinger</a>
+        <a href="https://meshguide.dk/#/companion" target="_blank" rel="noopener" class="step-link">Opsæt med MeshGuide</a>
       </div>
       <div class="step-card">
         <div class="step-num">04</div>
         <div class="step-title">Bliv observer</div>
         <p class="step-desc">Vil du dele dine data med os og hjælpe med at udvide nettet? Sæt en observer op, der lytter på trafikken og sender den til CoreScope via MQTT. Jo flere observatører, jo bedre dækning og overblik får vi over netværket.</p>
-        <a href="/observer" target="_blank" rel="noopener" class="step-link">Læs guiden</a>
+        <a href="/observer/" class="step-link">Læs guiden</a>
       </div>
     </div>
   </div>
@@ -401,10 +406,12 @@
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="https://meshcore.io/docs" target="_blank" rel="noopener">Docs</a></li>
-      <li><a href="https://github.com/dborup/CoreScope" target="_blank" rel="noopener">CoreScope · MeshView</a></li>
-      <li><a href="https://github.com/Kpa-clawbot/CoreScope" target="_blank" rel="noopener">CoreScope · upstream</a></li>
-      <li><a href="/faq">FAQ</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
@@ -634,6 +641,30 @@ async function fetchAll() {
 
 fetchAll();
 setInterval(fetchAll, REFRESH_MS);
+</script>
+<script>
+// "Kom i gang" scrolls to the guide without putting #guide in the address bar;
+// a visit that arrives with #guide (old links) is scrolled there and the hash removed.
+(function () {
+  function go(smooth) {
+    var t = document.getElementById('guide');
+    if (t) t.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant' });
+  }
+  document.querySelectorAll('a[href="#guide"]').forEach(function (a) {
+    a.addEventListener('click', function (e) { e.preventDefault(); go(true); });
+  });
+  if (location.hash === '#guide') {
+    // Let the browser jump to #guide itself, then drop the hash once the page has loaded.
+    var done = false;
+    function tidy() {
+      if (done) return; done = true;
+      go(false);
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    if (document.readyState === 'complete') tidy();
+    else { window.addEventListener('load', tidy); setTimeout(tidy, 1500); }
+  }
+})();
 </script>
 </body>
 </html>

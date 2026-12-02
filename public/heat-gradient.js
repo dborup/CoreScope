@@ -57,43 +57,9 @@
 
   function signature() { return colors().join('|'); }
 
-  // One module-level data-theme observer feeds every watcher: the dark-mode
-  // toggle flips the attribute without a theme-changed event. It lives for the
-  // page's life (a subscriber-less call is a no-op), so a page that mounts and
-  // unmounts leaves no observer of its own behind.
-  var subscribers = [];
-  function pokeAll() { subscribers.slice().forEach(function (f) { f(); }); }
-  if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement && document.documentElement.nodeType) {
-    new MutationObserver(pokeAll).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  }
-
-  /** cb() after a change that moved the gradient. Returns the unsubscribe. */
-  function watch(cb) {
-    var last = signature(), timer = null;
-    function check() {
-      timer = null;
-      var now = signature();
-      if (now === last) return;
-      last = now;
-      cb();
-    }
-    function schedule() {
-      if (timer != null) return;
-      timer = -1; // set first: a synchronous timer (a test's) clears it in check()
-      var t = setTimeout(check, 30);
-      if (timer === -1) timer = t;
-    }
-    window.addEventListener('theme-changed', schedule);
-    window.addEventListener('cb-preset-changed', schedule);
-    subscribers.push(schedule);
-    return function unwatch() {
-      window.removeEventListener('theme-changed', schedule);
-      window.removeEventListener('cb-preset-changed', schedule);
-      var k = subscribers.indexOf(schedule);
-      if (k >= 0) subscribers.splice(k, 1);
-      if (timer != null) { clearTimeout(timer); timer = null; }
-    };
-  }
+  /** cb() after a change that moved the gradient (theme-watch.js: a theme,
+   *  customizer, preset or dark-mode change). Returns the unsubscribe. */
+  function watch(cb) { return window.ThemeWatch.watch(signature, cb); }
 
   window.HeatGradient = { DEFAULTS: DEFAULTS, STOPS: STOPS, gradient: gradient, options: options, watch: watch };
 })();
