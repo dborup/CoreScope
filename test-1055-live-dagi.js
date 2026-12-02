@@ -48,6 +48,8 @@ function loadScopeFilter() {
 }
 
 const PACKETS_TEXT = 'Danish-area filter: only adverts are shown, because other packets do not name their sender.';
+// #1055 M3: Live names its rule after the same text (From is the default).
+const LIVE_FROM_TEXT = PACKETS_TEXT + ' Rule: From the area.';
 
 // ---------- the notice ----------
 
@@ -88,6 +90,7 @@ function noticeCtx(o) {
     },
     liveNoticeGeneration: 0,
     memberScopes: o.scopes || null,
+    areaRule: 'from', // #1055 M3: Live's default rule
   };
   ctx.window = ctx;
   if (o.dagi !== undefined) {
@@ -101,7 +104,7 @@ function noticeCtx(o) {
   // renderLiveScopeNotice's slice runs on to renderMemberLoading, so it
   // declares the FEED_* texts and memberLoadingText that sit between them.
   vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
-    liveFn('renderMemberLoading') + liveFn('feedEmptyText'), ctx);
+    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('renderAreaRule'), ctx);
   return { ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls };
 }
 
@@ -123,12 +126,12 @@ test('Live notice: Area on the feed (decision 1) shows the Area text', async () 
   assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
 });
 
-test('Live notice: a checked DAGI code shows the Packets text plus the hidden count', async () => {
+test('Live notice: a checked DAGI code shows the Packets text (and its rule, #1055 M3) plus the hidden count', async () => {
   const t = noticeCtx({ dagi: '&kommune=0751', hidden: 4 });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.el.textContent, PACKETS_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.el.textContent, LIVE_FROM_TEXT, 'the text shows before the count answers');
   await settle();
-  assert.strictEqual(t.el.textContent, PACKETS_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.el.textContent, LIVE_FROM_TEXT + ' 4 nodes have no position.');
   assert.strictEqual(t.el.hidden, false);
 });
 
@@ -240,6 +243,7 @@ function scopesCtx(o) {
     memberRetryDelay: 0,
     memberSelectionKey: null,
     memberLoadingText: '',
+    areaRule: 'from', // #1055 M3: Live's default rule
     liveTimeouts: new Set(),
     listeners: [],
     addEventListener(type, fn) { ctx.listeners.push(['add', type, fn]); },
