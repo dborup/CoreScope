@@ -1,7 +1,8 @@
 package main
 
 // Node links (#1018 M2a) — the writer side: link codes, their proof at
-// advert ingest, co-owners and the cap, notices, objections and the
+// advert ingest, the admin-login link of the one-click flow (M2b,
+// linkAdminLogin), co-owners and the cap, notices, objections and the
 // administrator's decisions. The rules shared with the server are in
 // internal/channelregistry/account (links.go).
 //
@@ -38,6 +39,7 @@ var (
 	errNotLinkable        = errors.New("only a repeater or room server that has been heard here can be linked")
 	errAlreadyOwner       = errors.New("you are already a verified owner of this node")
 	errNodeFull           = errors.New("this node already has the maximum number of owners")
+	errNodeRate           = errors.New("this node has had too many new owners today, please try again tomorrow")
 	errNotVerifiedOwner   = errors.New("you are not a verified owner of this node")
 	errCannotObject       = errors.New("you cannot object to this owner")
 	errTooManyObjections  = errors.New("you have the maximum number of open objections")
@@ -48,7 +50,7 @@ var (
 
 func isLinkOutcome(err error) bool {
 	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
-		errAlreadyOwner, errNodeFull, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
+		errAlreadyOwner, errNodeFull, errNodeRate, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
 		errObjectionNotOpen, errLinkNotActive} {
 		if errors.Is(err, e) {
 			return true
@@ -382,6 +384,77 @@ func linkable(ctx context.Context, tx *sql.Tx, aid, pk string, l account.Limits,
 	return nil
 }
 
+// linkAdminLogin applies an admin-login link (#1018 M2b, owner decision
+// 2026-12-02) inside tx: the account logged in to the node as admin, as its
+// browser reports, so the link is self-reported. The bounds of a code apply
+// (a repeater or room heard here, the account's linked nodes, the node's new
+// owners per day and its cap), except that it never evicts anyone: only a
+// verified proof does. A repeat adds nothing; a verified owner is told so.
+func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
+	aid, pk := cmd.AccountID, cmd.PubKey
+	var role sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT role FROM nodes WHERE public_key = ?`, pk).Scan(&role)
+	if err == sql.ErrNoRows || (err == nil && role.String != "repeater" && role.String != "room") {
+		return errNotLinkable
+	}
+	if err != nil {
+		return err
+	}
+	var ownTier string
+	if err := tx.QueryRowContext(ctx, `SELECT tier FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+		aid, pk).Scan(&ownTier); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	switch ownTier {
+	case account.TierVerified:
+		return errAlreadyOwner
+	case account.TierSelfReported:
+		return nil
+	}
+	var owned, pending int
+	if err := tx.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM account_node_links WHERE account_id = ?1 AND status = 'active'),
+		(SELECT COUNT(*) FROM account_proofs WHERE account_id = ?1 AND kind = 'link' AND status = 'pending' AND expires_at >= ?2)`,
+		aid, nowMs).Scan(&owned, &pending); err != nil {
+		return err
+	}
+	if owned+pending >= l.MaxLinkedNodes {
+		return errTooManyLinkedNodes
+	}
+	var recent int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT account_id) FROM account_node_links
+		WHERE pubkey = ? AND account_id != ? AND created_at > ?`, pk, aid, nowMs-dayMs).Scan(&recent); err != nil {
+		return err
+	}
+	if recent >= l.NewOwnersPerNodePerDay {
+		return errNodeRate
+	}
+	total, _, err := activeOwners(ctx, tx, pk)
+	if err != nil {
+		return err
+	}
+	if total >= l.MaxOwnersPerNode {
+		return errNodeFull
+	}
+	linkID, err := account.NewID()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO account_node_links
+		(link_id, account_id, pubkey, tier, method, status, reported_perms, reported_fw, created_at)
+		VALUES (?, ?, ?, 'self_reported', 'admin_login', 'active', ?, ?, ?)`, linkID, aid, pk, *cmd.Perms, nullInt(cmd.FwLevel), nowMs); err != nil {
+		return err
+	}
+	return noticeOtherOwners(ctx, tx, pk, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierSelfReported}, nowMs)
+}
+
+func nullInt(p *int) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
 // checkGen refuses a command for an account that is gone or whose session
 // generation moved on.
 func checkGen(ctx context.Context, q queryer, cmd account.Command) error {
@@ -405,6 +478,8 @@ func checkGen(ctx context.Context, q queryer, cmd account.Command) error {
 func applyLinkWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
 	aid := cmd.AccountID
 	switch cmd.Op {
+	case account.OpLinkAdminLogin:
+		return linkAdminLogin(ctx, tx, cmd, l, nowMs)
 	case account.OpLeave:
 		var linkID string
 		err := tx.QueryRowContext(ctx, `SELECT link_id FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
