@@ -3089,12 +3089,12 @@ Client-side configuration values.
   "nodes": {                     // #1076; omitted unless nodes.recommendedAdverts.enabled is true
     "recommendedAdverts": {
       "enabled":                true,
-      "zeroHopIntervalMinutes": number,  // recommended advert.interval: 0 (off) or 60-240, even (odd is rounded down, as the firmware stores minutes/2); default 0
-      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 66
+      "zeroHopIntervalMinutes": number,  // recommended advert.interval: 0 (off) or 60-240, even (odd is rounded down, as the firmware stores minutes/2); default 240
+      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 47
       "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
       "tolerancePercent":       number,  // 0-50; default 10
-      "sourceName":             string,  // default "meshguide.dk"
-      "sourceUrl":              string   // absolute http(s) URL; default "https://meshguide.dk/#/defaults"
+      "sourceName":             string,  // who the recommendation is credited to; default "this server's admin"
+      "sourceUrl":              string   // absolute http(s) URL, or "" for no link; default ""
     }
   }
 }
@@ -3113,6 +3113,13 @@ a manual `advert` / `advert.zerohop` sends one without a timer. While
 may still change, so a deviation is shown only as possible ("may differ
 (provisional)"). The check is one summary line (a closed `<details>`); the
 per-class lines, the CLI command and the source link open on tap.
+
+The defaults (240 min zero-hop, 47 h flood) are this deployment's
+recommendation (#1076 M2), not meshguide.dk's. Only the admin sets the
+recommendation, in `config.json`; there is no customizer setting for it.
+A zero-hop advert is never relayed (`path_len` 0), so only observers in
+direct radio range hear one: with zero-hop recommended on, "no zero-hop
+adverts heard" is "not enough data", never a deviation.
 
 ---
 

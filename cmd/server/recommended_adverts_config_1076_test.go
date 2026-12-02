@@ -18,8 +18,8 @@ import (
 
 func recommendedAdvertsDefaults() RecommendedAdvertsConfig {
 	return RecommendedAdvertsConfig{
-		Enabled: true, ZeroHopIntervalMinutes: 0, FloodIntervalHours: 66, MinObservations: 3, TolerancePercent: 10,
-		SourceName: "meshguide.dk", SourceURL: "https://meshguide.dk/#/defaults",
+		Enabled: true, ZeroHopIntervalMinutes: 240, FloodIntervalHours: 47, MinObservations: 3, TolerancePercent: 10,
+		SourceName: "this server's admin", SourceURL: "",
 	}
 }
 
@@ -224,8 +224,11 @@ func TestRecommendedAdvertsClientConfigShape1076(t *testing.T) {
 	}
 }
 
-// The example config documents the block with today's meshguide.dk values,
-// off, and loads without a warning.
+// The example config documents the block with this deployment's
+// recommendation (#1076 M2, owner: advert.interval 240 min,
+// flood.advert.interval 47 h), off, and loads without a warning. The values
+// are no longer meshguide.dk's 0 / 66, so neither the source nor the
+// comment may attribute them to meshguide.dk.
 func TestRecommendedAdvertsExampleConfig1076(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
 	if err != nil {
@@ -240,9 +243,18 @@ func TestRecommendedAdvertsExampleConfig1076(t *testing.T) {
 		t.Fatal(err)
 	}
 	ra := doc.Nodes.RecommendedAdverts
-	if ra["enabled"] != false || ra["zeroHopIntervalMinutes"] != 0.0 || ra["floodIntervalHours"] != 66.0 ||
-		ra["sourceUrl"] != "https://meshguide.dk/#/defaults" || ra["_comment"] == nil {
+	if ra["enabled"] != false || ra["zeroHopIntervalMinutes"] != 240.0 || ra["floodIntervalHours"] != 47.0 ||
+		ra["sourceName"] != "this server's admin" || ra["sourceUrl"] != "" || ra["_comment"] == nil {
 		t.Fatalf("config.example.json nodes.recommendedAdverts = %v", ra)
+	}
+	comment, _ := ra["_comment"].(string)
+	if strings.Contains(strings.ToLower(comment), "meshguide") {
+		t.Fatalf("the example comment attributes this deployment's values to meshguide.dk: %s", comment)
+	}
+	for _, want := range []string{"sourceName", "sourceUrl", "240", "47"} {
+		if !strings.Contains(comment, want) {
+			t.Fatalf("the example comment does not mention %s: %s", want, comment)
+		}
 	}
 	cfg, logged := loadConfigLogged(t, string(data))
 	if cfg.RecommendedAdverts != nil || strings.Contains(logged, "recommendedAdverts") {
@@ -305,5 +317,40 @@ func TestNodeHealthAdvertIntervalsForRoomServers1076(t *testing.T) {
 	}
 	if lookups.Load() != 2 {
 		t.Fatalf("want one route lookup per room request, got %d", lookups.Load())
+	}
+}
+
+// #1076 M2: the defaults are this deployment's recommendation (owner,
+// 2026-12-02): advert.interval 240 min (the firmware's maximum; stored as
+// 120, MeshCore CommonCLI.cpp mins / 2) and flood.advert.interval 47 h
+// (the firmware's own default for new installs, examples/simple_repeater
+// MyMesh.cpp). Both are inside the firmware ranges, so they load as is.
+func TestRecommendedAdvertsNewDefaults1076M2(t *testing.T) {
+	if recAdvertsDefaultZeroHopMin != 240 || recAdvertsDefaultFloodH != 47 {
+		t.Fatalf("defaults zero-hop %d min, flood %d h; want 240 / 47", recAdvertsDefaultZeroHopMin, recAdvertsDefaultFloodH)
+	}
+	got := clientRecommendedAdverts(t, `{"nodes":{"recommendedAdverts":{"enabled":true}}}`)
+	if got == nil || got.ZeroHopIntervalMinutes != 240 || got.FloodIntervalHours != 47 {
+		t.Fatalf("/api/config/client block %+v, want zero-hop 240 and flood 47", got)
+	}
+	// An explicit 0 still means "recommended off"; it is not replaced by the default.
+	cfg, logged := loadConfigLogged(t, `{"nodes":{"recommendedAdverts":{"enabled":true,"zeroHopIntervalMinutes":0,"floodIntervalHours":0}}}`)
+	if cfg.RecommendedAdverts == nil || cfg.RecommendedAdverts.ZeroHopIntervalMinutes != 0 || cfg.RecommendedAdverts.FloodIntervalHours != 0 || strings.Contains(logged, "recommendedAdverts") {
+		t.Fatalf("explicit 0: %+v, logged:\n%s", cfg.RecommendedAdverts, logged)
+	}
+}
+
+// #1076 M2: with no source configured the card must not credit anyone the
+// recommendation does not come from: the default source is this server's
+// admin, with no link. An explicit empty sourceUrl is the same "no link",
+// without a warning.
+func TestRecommendedAdvertsNeutralSourceDefault1076M2(t *testing.T) {
+	got := clientRecommendedAdverts(t, `{"nodes":{"recommendedAdverts":{"enabled":true}}}`)
+	if got == nil || got.SourceName != "this server's admin" || got.SourceURL != "" {
+		t.Fatalf("default source %+v, want this server's admin and no link", got)
+	}
+	cfg, logged := loadConfigLogged(t, `{"nodes":{"recommendedAdverts":{"enabled":true,"sourceName":"Guide","sourceUrl":""}}}`)
+	if cfg.RecommendedAdverts == nil || cfg.RecommendedAdverts.SourceName != "Guide" || cfg.RecommendedAdverts.SourceURL != "" || strings.Contains(logged, "recommendedAdverts") {
+		t.Fatalf("explicit empty sourceUrl: %+v, logged:\n%s", cfg.RecommendedAdverts, logged)
 	}
 }

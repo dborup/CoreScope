@@ -345,5 +345,83 @@ test('fmtInterval: hours with one decimal, minutes below an hour', () => {
   assert.strictEqual(RA.fmtInterval(120), '2 min');
 });
 
+// ── #1076 M2: this deployment's recommendation, the new server defaults ──
+// advert.interval 240 min (zero-hop ON), flood.advert.interval 47 h
+// (cmd/server/recommended_adverts_config.go). Firmware facts used
+// (MeshCore 75b04ef): a new repeater runs advert.interval 2 min
+// (examples/simple_repeater/MyMesh.cpp: advert_interval = 1, timer
+// advert_interval * 2 minutes) and flood 47 h; a zero-hop advert is sent
+// with path_len 0 (Mesh::sendZeroHop) and never relayed (Mesh.cpp only
+// forwards a direct packet with a path), so only observers in direct
+// radio range hear one.
+console.log('\n=== recommended-adverts.js: the 240 min / 47 h defaults (M2) ===');
+const OWNER = { enabled: true, zeroHopIntervalMinutes: 240, floodIntervalHours: 47, minObservations: 3, tolerancePercent: 10, sourceName: "this server's admin", sourceUrl: '' };
+const owner = () => RA.config(OWNER);
+const M = 60;
+
+test('240/47: the commands and recommendations name the new values', () => {
+  const v = RA.verdict(iv(est(47 * H, 5), est(240 * M, 5)), owner(), 'repeater', DONE);
+  assert.strictEqual(v.status, 'ok');
+  assert.deepStrictEqual(plain(v.lines.map(l => [l.key, l.recommended, l.command])),
+    [['zero_hop', 'every 240 min', 'set advert.interval 240'], ['flood', 'every 47 h', 'set flood.advert.interval 47']]);
+  assert.strictEqual(v.summary, 'Advert settings: no deviation observed');
+});
+
+test('240/47: a new repeater\'s 2 min zero-hop timer is "more often than recommended"', () => {
+  const v = RA.verdict(iv(est(47 * H, 5), est(2 * M, 20)), owner(), 'repeater', DONE);
+  const z = line(v, 'zero_hop');
+  assert.strictEqual(z.level, 'warn');
+  assert.strictEqual(z.text, 'Zero-hop advert about every 2 min (observed) — more often than recommended');
+  assert.strictEqual(v.summary, 'Advert settings: 1 differs from recommended');
+});
+
+test('240/47: zero-hop every 2 h is a deviation; at 4 h, or seen less often, it is not in conflict', () => {
+  assert.strictEqual(line(RA.verdict(iv(NONE, est(120 * M, 6)), owner(), 'repeater', DONE), 'zero_hop').level, 'warn');
+  // 240 × (1 − 10 %) = 216 min is the edge: exactly there is not a deviation.
+  assert.strictEqual(line(RA.verdict(iv(NONE, est(216 * M, 6)), owner(), 'repeater', DONE), 'zero_hop').level, 'ok');
+  assert.strictEqual(line(RA.verdict(iv(NONE, est(214 * M, 6)), owner(), 'repeater', DONE), 'zero_hop').level, 'warn');
+  const z8 = line(RA.verdict(iv(NONE, est(8 * H, 6)), owner(), 'repeater', DONE), 'zero_hop');
+  assert.strictEqual(z8.level, 'ok', 'missed receptions make it look longer');
+  assert.strictEqual(z8.text, 'Zero-hop advert about every 8 h (observed) — not in conflict with the recommendation');
+});
+
+test('240/47: no zero-hop advert heard is "not enough data", saying why (never relayed), not a deviation', () => {
+  const v = RA.verdict(iv(est(47 * H, 5), NONE), owner(), 'repeater', DONE);
+  const z = line(v, 'zero_hop');
+  assert.strictEqual(z.level, 'unknown');
+  assert.strictEqual(z.text, 'Zero-hop: not enough data (no adverts heard; zero-hop adverts are not relayed, so only observers in direct radio range hear them)');
+  assert.strictEqual(v.status, 'insufficient');
+  assert.strictEqual(v.summary, 'Advert settings: not enough data');
+});
+
+test('240/47: no flood advert heard keeps the plain wording (flood adverts are relayed)', () => {
+  const f = line(RA.verdict(iv(NONE, est(240 * M, 5)), owner(), 'repeater', DONE), 'flood');
+  assert.strictEqual(f.text, 'Flood: not enough data (no adverts heard)');
+});
+
+test('240/47: flood edges (47 h × 0.9 = 42.3 h), longer is only not in conflict', () => {
+  const lvl = h => line(RA.verdict(iv(est(h * H, 5), NONE), owner(), 'repeater', DONE), 'flood').level;
+  assert.deepStrictEqual([lvl(12), lvl(42), lvl(42.3), lvl(47), lvl(66), lvl(94)], ['warn', 'warn', 'ok', 'ok', 'ok', 'ok']);
+});
+
+test('240/47: zero-hop heard, but irregular or too few, is "not enough data" (no guess)', () => {
+  assert.strictEqual(line(RA.verdict(iv(NONE, { status: 'too_few', samples: 1 }), owner(), 'repeater', DONE), 'zero_hop').text,
+    'Zero-hop: not enough data (no regular interval in 1 advert)');
+  assert.strictEqual(line(RA.verdict(iv(NONE, est(120 * M, 2)), owner(), 'repeater', DONE), 'zero_hop').text,
+    'Zero-hop: not enough data (2 adverts heard, 3 needed)');
+});
+
+test('240/47: provisional route classes turn both deviations into "may differ"', () => {
+  const v = RA.verdict(iv(est(12 * H, 5), est(2 * M, 20)), owner(), 'room', { status: 'pending' });
+  assert.strictEqual(v.status, 'provisional');
+  assert.ok(v.lines.every(l => l.level === 'maybe'));
+});
+
+test('240/47: the default source credits the admin, with no link', () => {
+  const h = RA.html(RA.verdict(iv(est(12 * H, 5), NONE), owner(), 'repeater', DONE));
+  assert.ok(h.includes('Recommended by this server&#39;s admin: every 47 h'), h);
+  assert.ok(!h.includes('<a '));
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

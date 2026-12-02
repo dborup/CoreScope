@@ -1,7 +1,9 @@
 /* === CoreScope — recommended-adverts.js ===
  *
  * #1076 M1: does a repeater or room server follow the recommended advert
- * settings, e.g. meshguide.dk's advert.interval 0 / flood.advert.interval 66?
+ * settings? The recommendation is the admin's config.json
+ * nodes.recommendedAdverts; its defaults (#1076 M2) are advert.interval
+ * 240 min and flood.advert.interval 47 h.
  * Both roles run the same CommonCLI advert timers
  * (examples/simple_repeater and examples/simple_room_server, MyMesh.cpp
  * updateAdvertTimer / updateFloodAdvertTimer). The recommendation is the
@@ -35,7 +37,10 @@
   var ROLES = { repeater: true, room: true };
   var CLASSES = [
     { key: 'zero_hop', label: 'Zero-hop', setting: 'advert.interval', cfgKey: 'zeroHopIntervalMinutes', unitS: 60, unit: 'min',
-      extra: 'a boot or a manual advert.zerohop also sends one' },
+      extra: 'a boot or a manual advert.zerohop also sends one',
+      // Mesh::sendZeroHop sends path_len 0 and Mesh.cpp never relays it, so
+      // silence proves nothing beyond the observers' radio range.
+      noneHeard: 'no adverts heard; zero-hop adverts are not relayed, so only observers in direct radio range hear them' },
     { key: 'flood', label: 'Flood', setting: 'flood.advert.interval', cfgKey: 'floodIntervalHours', unitS: 3600, unit: 'h',
       extra: 'a manual advert also sends one' }
   ];
@@ -118,7 +123,7 @@
     }
     out.level = 'unknown';
     out.text = c.label + ': not enough data (' +
-      (samples === 0 ? 'no adverts heard' : regular ? adverts(samples) + ' heard, ' + cfg.minObservations + ' needed' : 'no regular interval in ' + adverts(samples)) + ')';
+      (samples === 0 ? (c.noneHeard || 'no adverts heard') : regular ? adverts(samples) + ' heard, ' + cfg.minObservations + ' needed' : 'no regular interval in ' + adverts(samples)) + ')';
     return out;
   }
 
