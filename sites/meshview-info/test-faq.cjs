@@ -57,9 +57,23 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   await page.waitForTimeout(300);
   assert.equal(await page.locator('#hash-storrelse').evaluate(d => d.open), true, 'deep link opens the answer');
   // A deep link must land below the sticky nav: every question's scroll margin covers the nav height.
-  const nav = await page.locator('nav').evaluate(n => n.getBoundingClientRect().height);
-  const margins = await page.evaluate(() => [...document.querySelectorAll('details.faq-item, .faq-group')].map(e => parseFloat(getComputedStyle(e).scrollMarginTop)));
-  assert(margins.every(m => m >= nav), `scroll margin ${Math.min(...margins)} px covers the ${nav} px nav`);
+  // The nav wraps onto more rows on a narrow phone, so the narrow widths are measured too.
+  for (const width of [320, 375, 390]) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.goto('about:blank');
+    await page.goto(origin + '/faq#hash-storrelse');
+    await page.evaluate(() => document.fonts.ready);
+    const nav = await page.locator('nav').evaluate(n => n.getBoundingClientRect().height);
+    const margins = await page.evaluate(() => [...document.querySelectorAll('details.faq-item, .faq-group')].map(e => parseFloat(getComputedStyle(e).scrollMarginTop)));
+    assert(margins.every(m => m >= nav), `${width} px: scroll margin ${Math.min(...margins)} px covers the ${nav} px nav`);
+    const top = await page.waitForFunction(() => {
+      const d = document.getElementById('hash-storrelse');
+      const t = d.getBoundingClientRect().top;
+      return Math.abs(t - parseFloat(getComputedStyle(d).scrollMarginTop)) <= 2 ? t : false;
+    }, null, { timeout: 5000 }).then(h => h.jsonValue());
+    assert(top >= nav, `${width} px: the linked question lands below the ${nav} px nav (top ${top})`);
+  }
+  await page.setViewportSize({ width: 375, height: 740 });
   await page.goto(origin + '/faq');
   await page.locator('#roller a[href="#observer"]').evaluate(a => a.closest('details').open = true);
   await page.locator('#roller a[href="#observer"]').tap();
@@ -88,7 +102,8 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   await page.locator('#roller a[href="#observer"]').tap();
   const landed = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(document.getElementById('observer').getBoundingClientRect().top))));
   const navH = await page.locator('nav').evaluate(n => n.getBoundingClientRect().height);
-  assert(landed >= navH - 2 && landed <= navH + 40, `re-tapped answer lands below the ${navH} px nav at once (top ${landed})`);
+  const margin = await page.locator('#observer').evaluate(d => parseFloat(getComputedStyle(d).scrollMarginTop));
+  assert(Math.abs(landed - margin) <= 2 && margin >= navH, `re-tapped answer lands at once at its ${margin} px scroll margin, below the ${navH} px nav (top ${landed})`);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // Facts fixed after review: repeaters get the longer grace period, hidden is not deleted,
