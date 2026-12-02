@@ -77,6 +77,9 @@ type dagiAreaSlot struct {
 type dagiAreaSlots struct {
 	slots  []dagiAreaSlot
 	slotOf [dagiLayerCount]map[string]int32
+	// byLayer is each layer's slots by code, the order /api/config/dagi
+	// lists them (#1002 M2).
+	byLayer [dagiLayerCount][]int32
 }
 
 var (
@@ -102,6 +105,7 @@ func dagiAreaSlotsFor(idx *dagiIndex) *dagiAreaSlots {
 				si = int32(len(t.slots))
 				t.slotOf[l][f.key] = si
 				t.slots = append(t.slots, dagiAreaSlot{layer: l, key: f.key})
+				t.byLayer[l] = append(t.byLayer[l], si)
 			}
 			s := &t.slots[si]
 			s.areaM2 += f.areaM2
@@ -110,6 +114,10 @@ func dagiAreaSlotsFor(idx *dagiIndex) *dagiAreaSlots {
 				s.name, s.outsideKommune, s.region = f.area.Name, f.outsideKommune, f.region
 			}
 		}
+	}
+	for l := range t.byLayer {
+		ls := t.byLayer[l]
+		sort.Slice(ls, func(i, j int) bool { return t.slots[ls[i]].key < t.slots[ls[j]].key })
 	}
 	dagiAreaSlotsCache[idx] = t
 	return t
@@ -180,9 +188,32 @@ type DagiAreaRow struct {
 	// relay-based definition Topology uses). nil: no such transmission.
 	AvgHopsHeard   *float64 `json:"avgHopsHeard"`
 	AvgHopsRelayed *float64 `json:"avgHopsRelayed"`
-	// RepeatersPer100Km2 is nil for Christiansø (outside the kommune
-	// division, 0.35 km²).
+	// RepeatersPer100Km2 is every repeater with a position in the area
+	// (active, degraded or silent) divided by AreaKm2 in units of 100 km²,
+	// unrounded; ObserversPer100Km2 the same for Observers (#1002 M2). Both
+	// nil for Christiansø (outside the kommune division, 0.35 km²).
 	RepeatersPer100Km2 *float64 `json:"repeatersPer100Km2"`
+	ObserversPer100Km2 *float64 `json:"observersPer100Km2"`
+	// Gaps flags missing coverage (#1002 M2, dagiAreaGaps): "no-nodes",
+	// "no-repeater", "no-observer", "nothing-heard". Absent: none.
+	Gaps []string `json:"gaps,omitempty"`
+}
+
+// DagiAreaComparisonResponse is GET /api/analytics/dagi-areas?layer= (#1002
+// M2): every area of one layer, the empty ones too, from the same pass as
+// the overview, so a row is the overview's row for that area.
+type DagiAreaComparisonResponse struct {
+	Layer         string         `json:"layer"` // the asset layer name
+	Param         string         `json:"param"` // its filter param (kommune, landsdel, dkregion, postnr)
+	GeneratedAt   string         `json:"generatedAt"`
+	WindowFrom    string         `json:"windowFrom"`
+	WindowTo      string         `json:"windowTo"`
+	PartialWindow bool           `json:"partialWindow"`
+	CoveredHours  float64        `json:"coveredHours"`
+	Credit        string         `json:"credit"`
+	Totals        DagiAreaTotals `json:"totals"`
+	// Rows are in /api/config/dagi's order (by code); the client sorts.
+	Rows []DagiAreaRow `json:"rows"`
 }
 
 // DagiAreaRepeater is one of an area's busiest repeaters.
@@ -612,10 +643,48 @@ func (st *dagiAreaStats) row(si int32) DagiAreaRow {
 		r.AvgHopsRelayed = &v
 	}
 	if !sl.outsideKommune && sl.areaM2 > 0 {
-		v := float64(c.repeaters) / (sl.areaM2 / 1e8)
-		r.RepeatersPer100Km2 = &v
+		per100 := sl.areaM2 / 1e8 // m² → units of 100 km²
+		rep, obs := float64(c.repeaters)/per100, float64(c.observers)/per100
+		r.RepeatersPer100Km2, r.ObserversPer100Km2 = &rep, &obs
 	}
+	r.Gaps = dagiAreaGaps(c)
 	return r
+}
+
+// dagiAreaGaps is where coverage or observers are missing (research §2):
+// no-nodes (no visible node with a position in the area); no-repeater
+// (nodes, none a repeater); no-observer (repeaters, but no observer in the
+// area heard anything in the window); nothing-heard (nodes, but no packet
+// was heard by an observer in the area or relayed by one of its nodes).
+func dagiAreaGaps(c *dagiAreaCounts) []string {
+	if c.nodes == 0 {
+		return []string{"no-nodes"}
+	}
+	var g []string
+	if c.repeaters == 0 {
+		g = append(g, "no-repeater")
+	} else if c.observers == 0 {
+		g = append(g, "no-observer")
+	}
+	if c.heard == 0 && c.relayed == 0 {
+		g = append(g, "nothing-heard")
+	}
+	return g
+}
+
+// comparison is every row of layer l, by code.
+func (st *dagiAreaStats) comparison(l DagiLayer) DagiAreaComparisonResponse {
+	slots := st.table.byLayer[l]
+	resp := DagiAreaComparisonResponse{
+		Layer: l.String(), Param: dagiParams[l],
+		GeneratedAt: st.generatedAt.Format(time.RFC3339), WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
+		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
+		Totals: st.totals, Rows: make([]DagiAreaRow, 0, len(slots)),
+	}
+	for _, si := range slots {
+		resp.Rows = append(resp.Rows, st.row(si))
+	}
+	return resp
 }
 
 // overview is the response for the area key of layer l; ok false when the
@@ -713,4 +782,29 @@ func (s *Server) handleAnalyticsDagiArea(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	writeError(w, http.StatusNotFound, "unknown area")
+}
+
+// handleAnalyticsDagiAreas serves GET /api/analytics/dagi-areas?layer=
+// <kommune|landsdel|region|postnummer> (#1002 M2): the comparison table,
+// one layer per request (postnummer is the largest, 605 rows). A DAGI
+// selection, region, area and window do not apply: every area of the
+// layer, whole network, last 24 h.
+func (s *Server) handleAnalyticsDagiAreas(w http.ResponseWriter, r *http.Request) {
+	idx := s.dagiIndex()
+	if idx == nil || s.store == nil {
+		writeError(w, http.StatusNotFound, "DAGI is off")
+		return
+	}
+	l, ok := parseDagiLayerName(r.URL.Query().Get("layer"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, dagiLayerNameError)
+		return
+	}
+	setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompDagiAreas)) // #492
+	st := s.store.GetDagiAreaStats()
+	if st == nil || st.idx != idx {
+		writeError(w, http.StatusNotFound, "DAGI is off")
+		return
+	}
+	writeJSON(w, st.comparison(l))
 }

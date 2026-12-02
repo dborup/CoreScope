@@ -409,6 +409,19 @@ const dagiRingEncoding = "rings: [lon0, lat0, dlon, dlat, ...] in quantum degree
 // with a new binary, and the ETag revalidates after.
 const dagiPolygonsMaxAge = "86400"
 
+const dagiLayerNameError = "layer must be kommune, landsdel, region or postnummer"
+
+// parseDagiLayerName is the layer an asset layer name (a ?layer= value)
+// names, exactly as written.
+func parseDagiLayerName(name string) (DagiLayer, bool) {
+	for l := DagiLayer(0); l < dagiLayerCount; l++ {
+		if name == l.String() {
+			return l, true
+		}
+	}
+	return -1, false
+}
+
 // handleConfigDagiPolygons serves ?layer=<kommune|landsdel|region|postnummer>
 // and optionally &code= (any code of the layer; a grouped postnummer gives
 // every member).
@@ -419,14 +432,9 @@ func (s *Server) handleConfigDagiPolygons(w http.ResponseWriter, r *http.Request
 		return
 	}
 	q := r.URL.Query()
-	layer := DagiLayer(-1)
-	for l := DagiLayer(0); l < dagiLayerCount; l++ {
-		if q.Get("layer") == l.String() {
-			layer = l
-		}
-	}
-	if layer < 0 {
-		writeError(w, http.StatusBadRequest, "layer must be kommune, landsdel, region or postnummer")
+	layer, ok := parseDagiLayerName(q.Get("layer"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, dagiLayerNameError)
 		return
 	}
 	li := &idx.layers[layer]

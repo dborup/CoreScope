@@ -40,9 +40,17 @@ function world(opts) {
     selectedEntry: () => (opts.readyLater && !world.readyDone ? null : entry),
     queryString: () => (entry && (!opts.readyLater || world.readyDone) ? '&' + entry.param + '=' + entry.code : ''),
     creditElement: () => { const c = doc.createElement('div'); c.className = 'dagi-credit'; c.textContent = 'DAGI credit'; return c; },
+    compareNames: (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   };
   const pending = [];
+  const cmpCalls = [];
   const fetch = (url) => {
+    // The M2 comparison under the card (test-analytics-dagi-areas-compare.js)
+    // has its own request; these tests are about the overview's.
+    if (/\/dagi-areas\?/.test(url)) {
+      cmpCalls.push(url);
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ layer: 'kommune', param: 'kommune', rows: [], totals: {} }) });
+    }
     calls.push(url);
     return new Promise((resolve, reject) => pending.push({ url, resolve, reject }));
   };
@@ -50,7 +58,7 @@ function world(opts) {
   const box = doc.createElement('div');
   world.readyDone = false;
   return {
-    mod: w.AnalyticsDagiAreas, doc, box, calls, pending, dagi,
+    mod: w.AnalyticsDagiAreas, doc, box, calls, cmpCalls, pending, dagi,
     render() { return this.mod.render(box, { doc, dagi, fetch }); },
     ready() { world.readyDone = true; readyResolve(); },
     reply(i, body, status) {
@@ -116,7 +124,7 @@ test('the card: title, meta, every number, quiet = degraded + silent', async () 
   assert.deepStrictEqual(w.stat('repeaters'), ['71', 'Repeaters']);
   assert.deepStrictEqual(w.stat('quiet'), ['23', 'Quiet', '15 degraded · 8 silent']);
   assert.deepStrictEqual(w.stat('new'), ['3', 'New (7 days)']);
-  assert.deepStrictEqual(w.stat('density'), ['15.1', 'Repeaters / 100 km²']);
+  assert.deepStrictEqual(w.stat('density'), ['15.14', 'Repeaters / 100 km²'], 'two decimals (#1002 M2, owner 2026-11-30)');
   assert.deepStrictEqual(w.stat('hops-heard').slice(0, 2), ['4.2', 'Avg hops, heard']);
   assert.deepStrictEqual(w.stat('hops-relayed').slice(0, 2), ['4.0', 'Avg hops, relayed']);
   assert.deepStrictEqual(w.stat('heard'), ['14,233', 'Packets heard (24 h)', '593.0 per hour']);

@@ -353,6 +353,42 @@ test('a link that replaces a known choice with an unknown one tells the listener
   same(heard, [null]);
 });
 
+test('#1002 M2 select(): a known area is picked like a panel pick; unknown or early does nothing', async () => {
+  const s = load({ hash: '#/analytics?tab=dagi-areas&layer=kommune' });
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '0751' }), false, 'before the config: nothing');
+  assert.strictEqual(s.DF.getSelected(), null);
+  await mount(s);
+  const heard = [];
+  s.DF.onChange((v) => heard.push(v));
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '9999' }), false, 'an unknown code');
+  assert.strictEqual(s.DF.select({ param: 'nope', code: '0751' }), false, 'an unknown param');
+  same(heard, []);
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '0751' }), true);
+  same(heard, [{ param: 'kommune', code: '0751' }]);
+  assert.strictEqual(s.DF.queryString(), '&kommune=0751');
+  assert.ok(/kommune=0751/.test(s.location.hash) && /layer=kommune/.test(s.location.hash), s.location.hash);
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  assert.strictEqual(s.DF.select({ param: 'kommune', code: '0751' }), false, 'the same area again');
+  assert.strictEqual(heard.length, 1);
+  assert.ok(s.DF.compareNames({ name: 'Ærø' }, { name: 'Aabenraa' }) < 0, 'Danish collation: aa is å');
+});
+
+test('#1002 M2 labelFor(): the control\'s own label per param and code, one map per param', async () => {
+  const s = load({});
+  assert.strictEqual(s.DF.labelFor('postnr', '1050'), '', 'before the config: empty');
+  await mount(s);
+  assert.strictEqual(s.DF.labelFor('postnr', '1050'), '1050–1473 København K', 'a street-postcode group');
+  assert.strictEqual(s.DF.labelFor('postnr', '8000'), '8000 Aarhus C', 'a postnummer');
+  assert.strictEqual(s.DF.labelFor('kommune', '0411'), 'Christiansø (outside the kommune division)');
+  assert.strictEqual(s.DF.labelFor('kommune', '0492'), 'Ærø');
+  assert.strictEqual(s.DF.labelFor('kommune', 492), '', 'codes are strings, as in the config');
+  assert.strictEqual(s.DF.labelFor('postnr', '1051'), '', 'a group member is not a row');
+  assert.strictEqual(s.DF.labelFor('nope', '0492'), '', 'an unknown param');
+  // The label is the one the trigger shows for the same pick.
+  s.DF.select({ param: 'postnr', code: '1050' });
+  assert.strictEqual(s.DF.triggerLabel(), 'Postnr: ' + s.DF.labelFor('postnr', '1050'));
+});
+
 test('a street-postcode member selects its group and keeps its code', async () => {
   const s = load({ hash: '#/nodes?postnr=1051' });
   s.DF.syncFromUrl(s.location.hash);
