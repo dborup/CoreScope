@@ -1161,7 +1161,7 @@ test('Share on desktop: copies /p?kommune=, swaps to a check for 1.5 s and says 
 });
 
 test('Share: each previewed layer gets its /p key', async () => {
-  for (const [q, want] of [['landsdel=218546', '/p?landsdel=218546'], ['dkregion=1082', '/p?dkregion=1082']]) {
+  for (const [q, want] of [['landsdel=218546', '/p?landsdel=218546'], ['dkregion=1082', '/p?dkregion=1082'], ['postnr=8000', '/p?postnr=8000']]) {
     const s = load({ hash: '#/map?' + q });
     s.DF.syncFromUrl('#/map?' + q);
     const c = await mount(s);
@@ -1170,17 +1170,17 @@ test('Share: each previewed layer gets its /p key', async () => {
   }
 });
 
-test('Share: a postnummer copies the plain map link and its tooltip says why', async () => {
+test('Share (#1030 M4): a postnummer is previewed like any area, with the one tooltip', async () => {
   const s = load({ stored: { param: 'kommune', code: '0751' } });
   const c = await mount(s);
   const b = one(c, 'dagi-share');
   s.DF.syncFromUrl('#/nodes?postnr=8000');
   assert.strictEqual(b.hidden, false);
-  assert.ok(/postnummer/i.test(b.getAttribute('title')) && /no (link )?preview/i.test(b.getAttribute('title')), b.getAttribute('title'));
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
   s.dispatch(b, 'click');
-  same(s.copied, ['https://mesh.example/#/map?postnr=8000']);
+  same(s.copied, ['https://mesh.example/p?postnr=8000']);
   s.DF.syncFromUrl('#/nodes?kommune=0751');
-  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area', 'tooltip kept after leaving postnummer');
+  assert.strictEqual(b.getAttribute('title'), 'Share a link to this area');
 });
 
 test('Share: share.areas off, or the viewer switch off, copies the plain map link', async () => {

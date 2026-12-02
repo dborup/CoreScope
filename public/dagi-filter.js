@@ -34,7 +34,6 @@
   var BESIDE_GAP = 8;            // px between a `beside` popover and its anchor
   var SHARE_FEEDBACK_MS = 1500;  // the Share button's check after a copy (#1030 M3)
   var SHARE_LABEL = 'Share a link to this area';
-  var SHARE_PLAIN_TITLE = 'Copy a map link to this postnummer (postnummer links have no preview yet)';
 
   var _sel = null;       // {param, code}, or null for all of Denmark
   var _valid = false;    // _sel has been checked against the config
@@ -485,9 +484,6 @@
     var on = !!findEntry(_sel);
     setHidden(ui.clear, !on);
     setHidden(ui.share, !on || ui.noShare);
-    var AS = window.AreaShare;
-    var plain = on && !(AS && AS.previewed(_sel.param));
-    ui.share.setAttribute('title', plain ? SHARE_PLAIN_TITLE : SHARE_LABEL);
     if (on) ui.wrap.classList.add('dagi-active');
     else ui.wrap.classList.remove('dagi-active');
     if (ui.panel) markSelected();
@@ -528,6 +524,7 @@
     var share = el('button', 'dagi-share');
     share.type = 'button';
     share.setAttribute('aria-label', SHARE_LABEL);
+    share.setAttribute('title', SHARE_LABEL);
     share.appendChild(shareIcon());
     var status = el('span', 'sr-only dagi-share-status');
     status.setAttribute('role', 'status');

@@ -212,7 +212,8 @@ arrives that changes the card. It holds no name or position.
 
 A shared `#/map?kommune=0665` link previews only as the site's own card,
 because nothing after `#` reaches the server. When area sharing is on,
-`/p?kommune=<code>`, `/p?landsdel=<code>` and `/p?dkregion=<code>` answer
+`/p?kommune=<code>`, `/p?landsdel=<code>`, `/p?dkregion=<code>` and
+`/p?postnr=<code>` answer
 link-preview crawlers with the area's own title and description, for
 example *Lemvig Kommune on MeshView* and *Kommune in Region Midtjylland,
 Denmark · The mesh nodes in this area on the map · Indeholder data fra
@@ -227,13 +228,17 @@ area, gives its node counts and credits DAGI as the map does; the image is
 the area's card (#1030 M2).
 
 - **Keys.** The same as the map's hash link and the API: `kommune`,
-  `landsdel` and `dkregion`. `region=` is the observer region filter and is
+  `landsdel`, `dkregion` and `postnr`. `region=` is the observer region filter and is
   never read as a DAGI region. A link has exactly one area key, with a code
   of 1-8 digits; `v=` and the click-tracking keys (`fbclid`, `utm_*`, …) are
   ignored, and any other key is refused with 400.
-- **Postnummer** links (`/p?postnr=<code>`) are not previewed yet: the
-  postnummer outlines still reach far into the sea. They answer with the
-  site's own preview and a 404, and still open the map with the postnummer.
+- **Postnummer** links (`/p?postnr=<code>`) are previewed since #1030 M4,
+  now that the postnummer outlines are clipped to land (#740): *7620 Lemvig
+  on MeshView*, *Postnummer in Denmark*. The street postcodes of central
+  Copenhagen and Frederiksberg are one area per name, as on the map: a link
+  to any member, such as `/p?postnr=1051`, previews the whole group as
+  *1050–1473 København K* (*Postnummer group in Denmark*), with `og:url`
+  and the card under the group's code, `/p?postnr=1050`.
 - **Unknown codes** answer with the site's own preview and a 404; nothing
   from the link is shown.
 - **Names** stay Danish: *Københavns Kommune*, *Bornholms Regionskommune*,
@@ -244,8 +249,8 @@ the area's card (#1030 M2).
 
 ### What the card shows
 
-`GET /api/dagi/{layer}/{code}/card.png` (`kommune`, `landsdel` or `region`),
-1200×630:
+`GET /api/dagi/{layer}/{code}/card.png` (`kommune`, `landsdel`, `region` or
+`postnummer`), 1200×630; a street-postcode group's card draws every member:
 
 - **The map.** The area filled and outlined, over Danish land (the DAGI
   region outlines) and the neighbouring land: Sweden, Norway, Germany,
@@ -282,8 +287,8 @@ per-client budget, `map.dhm.profile.rateLimitPerMin`. A region card takes
 about 15-20 ms and allocates about 7 MiB while it is drawn (measured on an
 Apple M-series laptop; see the PR for the CI numbers). The cache holds 64
 cards for 10 minutes, keyed by what they show, so new counts are a new
-image URL. There are 115 cards in all (99 kommuner, 11 landsdele, 5
-regioner).
+image URL. There are 720 cards in all (99 kommuner, 11 landsdele, 5
+regioner and 605 postnumre, a street-postcode group being one).
 
 ### Turning it off
 
@@ -298,11 +303,10 @@ regioner).
 
 While an area is selected, the Danish area control on Map, Nodes, Packets
 and Analytics has a **Share** button between the area and its clear (×)
-button (#1030 M3). It hands out `/p?kommune=`, `/p?landsdel=` or
-`/p?dkregion=` when the server previews area links and the viewer's
-switch is on, and otherwise the plain `#/map?<key>=<code>` link. A
-postnummer always gets the plain link (no preview until #1030 M4), and
-its tooltip says so. On a touch device that offers the share sheet
+button (#1030 M3). It hands out `/p?kommune=`, `/p?landsdel=`,
+`/p?dkregion=` or `/p?postnr=` (#1030 M4) when the server previews area
+links and the viewer's switch is on, and otherwise the plain
+`#/map?<key>=<code>` link. On a touch device that offers the share sheet
 (`navigator.share`) the button opens it; everywhere else it copies the
 link and shows a check for 1.5 s. It makes no request until it is pressed.
 

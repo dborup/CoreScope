@@ -54,13 +54,15 @@ test('each previewed layer, sharing on: the /p link with its own key', () => {
   assert.strictEqual(AS.url(LOC, 'kommune', '0665', ON, true), O + '/p?kommune=0665');
   assert.strictEqual(AS.url(LOC, 'landsdel', '218546', ON, true), O + '/p?landsdel=218546');
   assert.strictEqual(AS.url(LOC, 'dkregion', '1082', ON, true), O + '/p?dkregion=1082');
+  // #1030 M4: postnummer too, a street-postcode member by its own code
+  // (the server canonicalises it to the group).
+  assert.strictEqual(AS.url(LOC, 'postnr', '7620', ON, true), O + '/p?postnr=7620');
+  assert.strictEqual(AS.url(LOC, 'postnr', '1051', ON, true), O + '/p?postnr=1051');
 });
 
-test('postnummer (no /p preview until M4): the plain map link, even with everything on', () => {
+test('every DAGI key /p takes is previewed (#1030 M4), and nothing else', () => {
   const AS = load().AreaShare;
-  assert.strictEqual(AS.url(LOC, 'postnr', '7620', ON, true), O + '/#/map?postnr=7620');
-  assert.strictEqual(AS.previewed('postnr'), false);
-  ['kommune', 'landsdel', 'dkregion'].forEach((p) => assert.strictEqual(AS.previewed(p), true, p));
+  ['kommune', 'landsdel', 'dkregion', 'postnr'].forEach((p) => assert.strictEqual(AS.previewed(p), true, p));
   ['region', '', null, undefined, 'toString', '__proto__'].forEach((p) => assert.strictEqual(AS.previewed(p), false, String(p)));
 });
 
@@ -99,7 +101,7 @@ test('copyURL reads the config, the switch and the origin at call time', () => {
   w.SITE_CONFIG = { terrain: { shareLinks: false } };
   assert.strictEqual(w.AreaShare.copyURL(sel), O + '/#/map?kommune=0665', 'viewer switch off');
   w.SITE_CONFIG = { terrain: { shareLinks: true } };
-  assert.strictEqual(w.AreaShare.copyURL({ param: 'postnr', code: '7620' }), O + '/#/map?postnr=7620', 'postnr');
+  assert.strictEqual(w.AreaShare.copyURL({ param: 'postnr', code: '7620' }), O + '/p?postnr=7620', 'postnr (#1030 M4)');
   w.location = { origin: 'http://localhost:13700' };
   assert.strictEqual(w.AreaShare.copyURL(sel), 'http://localhost:13700/p?kommune=0665', 'origin read at call time');
 });
