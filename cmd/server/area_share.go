@@ -1,8 +1,9 @@
 package main
 
-// #1030 M1 — area share links: GET /p?kommune=<code>, /p?landsdel=<code>
-// and /p?dkregion=<code>, the fourth /p type after the terrain profile
-// (#727), the node (#811) and the packet (#812). A hash link such as
+// #1030 M1 — area share links: GET /p?kommune=<code>, /p?landsdel=<code>,
+// /p?dkregion=<code> and (M4) /p?postnr=<code>, the fourth /p type after
+// the terrain profile (#727), the node (#811) and the packet (#812). A hash
+// link such as
 // #/map?kommune=0665 can only preview as the site card, because a
 // link-preview crawler never sees the part after '#'; /p serves the SPA
 // shell with the area's own Open Graph tags, and the handoff script in
@@ -17,8 +18,10 @@ package main
 //     postnr. Exactly one of them, once, with 1-8 ASCII digits; v once, at
 //     most 64 bytes, accepted and ignored; the click-tracking keys /p
 //     already ignores; anything else is a 400.
-//   - postnr is parsed but not previewed until the land clipping lands
-//     (#1030 M4): it is a 404, and its link still opens the map.
+//   - postnr is previewed since #1030 M4, the postnumre being clipped to
+//     land (#1032): "7620 Lemvig". A street-postcode group is one area
+//     under its filter key, named by its code range ("1050–1473 København
+//     K"), whichever member the link names.
 //   - An unknown code is the plain site document with 404. A refused
 //     request echoes nothing.
 //   - The page names the area (Danish place names, English text) and
@@ -43,10 +46,6 @@ var areaShareParams = func() map[string]DagiLayer {
 	}
 	return m
 }()
-
-// areaSharePreviewed are the layers /p previews. Postnummer polygons
-// still reach far into the sea, so it waits for the land clipping (M4).
-var areaSharePreviewed = [dagiLayerCount]bool{DagiKommune: true, DagiLandsdel: true, DagiRegion: true}
 
 // areaCodeMaxLen bounds a code: kommune, region and postnummer codes have
 // 4 digits and landsdel ids 6.
@@ -158,10 +157,9 @@ func (s *Server) handleShareArea(doc *indexDoc, w http.ResponseWriter, r *http.R
 
 // areaSharePage is the preview text of one area without counts,
 // unescaped (renderProfile escapes it through ogText); found is false for
-// a code the layer does not know and for a layer /p does not preview yet.
-// site is the site name.
+// a code the layer does not know. site is the site name.
 func areaSharePage(idx *dagiIndex, a sharedArea, site string) (ogPage, bool) {
-	as, _, ok := resolveArea(idx, a)
+	as, ok := resolveArea(idx, a)
 	if !ok {
 		return ogPage{}, false
 	}
@@ -186,9 +184,17 @@ func areaPage(as areaShare, site string) ogPage {
 
 // areaShareName is the area's name as a title says it: "Lemvig Kommune",
 // "Landsdel Fyn", "Region Midtjylland" (the asset's region names already
-// start with "Region").
-func areaShareName(l DagiLayer, f *dagiFeature) string {
+// start with "Region"), "7620 Lemvig", and a street-postcode group by its
+// code range, "1050–1473 København K" (as the DAGI control labels it).
+func areaShareName(idx *dagiIndex, l DagiLayer, f *dagiFeature) string {
 	switch l {
+	case DagiPostnummer:
+		li := &idx.layers[DagiPostnummer]
+		m := li.members(f.key)
+		if len(m) < 2 {
+			return f.area.Code + " " + f.area.Name
+		}
+		return li.features[m[0]].area.Code + "–" + li.features[m[len(m)-1]].area.Code + " " + f.area.Name
 	case DagiKommune:
 		if f.outsideKommune {
 			return f.area.Name
@@ -217,6 +223,11 @@ func areaShareKind(idx *dagiIndex, l DagiLayer, f *dagiFeature) string {
 		return "Kommune in Denmark"
 	case DagiLandsdel:
 		return "Landsdel of Denmark"
+	case DagiPostnummer:
+		if f.grouped {
+			return "Postnummer group in Denmark"
+		}
+		return "Postnummer in Denmark"
 	}
 	return "Region of Denmark"
 }

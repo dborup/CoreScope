@@ -177,10 +177,13 @@ const dagiCellUnits = 10000
 type dagiLayerIndex struct {
 	features []dagiFeature
 	byCode   map[string]int32
-	minCX    int
-	minCY    int
-	nx, ny   int
-	cells    [][]int32
+	// groups is each street-postcode group's members by code, under the
+	// group's filter key (postnummer only; #1030 M4's group card).
+	groups map[string][]int32
+	minCX  int
+	minCY  int
+	nx, ny int
+	cells  [][]int32
 }
 
 // dagiIndex is all four layers, loaded once and never changed.
@@ -330,12 +333,29 @@ func dagiGroupStreetPostcodes(li *dagiLayerIndex) {
 			lowest[f.area.Name] = f.area.Code
 		}
 	}
+	li.groups = map[string][]int32{}
 	for i := range li.features {
 		f := &li.features[i]
 		if low, ok := lowest[f.area.Name]; ok {
 			f.key, f.grouped = low, true
+			li.groups[low] = append(li.groups[low], int32(i))
 		}
 	}
+	for _, g := range li.groups {
+		sort.Slice(g, func(a, b int) bool { return li.features[g[a]].area.Code < li.features[g[b]].area.Code })
+	}
+}
+
+// members are the features with filter key key, by code: a group's
+// members, or the feature itself; nil for a code that is no filter key.
+func (li *dagiLayerIndex) members(key string) []int32 {
+	if g, ok := li.groups[key]; ok {
+		return g
+	}
+	if i, ok := li.byCode[key]; ok && li.features[i].key == key {
+		return []int32{i}
+	}
+	return nil
 }
 
 // filterKey is the filter key of code in the layer, and whether the code is

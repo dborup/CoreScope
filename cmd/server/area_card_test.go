@@ -303,7 +303,7 @@ func TestAreaCard_VersionInputs(t *testing.T) {
 }
 
 // The card route's grammar: the layer by its asset name, the code as the
-// filter key, v only. Unknown codes, postnummer (M4) and the feature off
+// filter key, v only. Unknown codes and the feature off
 // are 404; nothing from the request is echoed.
 func TestAreaCard_RouteRefusals(t *testing.T) {
 	w := newCardWorld(t, cfg1030(), false)
@@ -313,7 +313,9 @@ func TestAreaCard_RouteRefusals(t *testing.T) {
 		"/api/dagi/landsdel/218540/card.png":         200,
 		"/api/dagi/region/1082/card.png":             200,
 		"/api/dagi/kommune/9999/card.png":            404,
-		"/api/dagi/postnummer/7620/card.png":         404,
+		"/api/dagi/postnummer/7620/card.png":         200, // #1030 M4
+		"/api/dagi/postnummer/1051/card.png":         200, // a group member
+		"/api/dagi/postnummer/9999/card.png":         404,
 		"/api/dagi/dkregion/1082/card.png":           404,
 		"/api/dagi/nope/1082/card.png":               404,
 		"/api/dagi/kommune/06a5/card.png":            400,
@@ -342,7 +344,7 @@ func TestAreaCard_RouteRefusals(t *testing.T) {
 func TestAreaCard_InvalidCodesPlainDocument(t *testing.T) {
 	w := newCardWorld(t, cfg1030(), true)
 	site := w.get("/").Body.String()
-	for q, code := range map[string]int{"kommune=9999": 404, "kommune=06a5": 400, "postnr=7620": 404, "kommune=0665&x=1": 400} {
+	for q, code := range map[string]int{"kommune=9999": 404, "kommune=06a5": 400, "postnr=9999": 404, "kommune=0665&x=1": 400} {
 		r := w.get("/p?" + q)
 		if r.Code != code {
 			t.Errorf("%s: %d, want %d", q, r.Code, code)

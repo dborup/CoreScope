@@ -19,7 +19,9 @@
  *      #/map?kommune=0665 (the M1 handoff, unchanged).
  *   4. Invalid codes get the plain site document with their error status
  *      and no card: /p?kommune=9999 (404), /p?kommune=06a5 (400),
- *      /p?postnr=7620 (404, M4); their card URLs are 404/400.
+ *      /p?postnr=9999 (404; postnummer is previewed since M4, see
+ *      test-issue-1030-m4-postnummer-preview-e2e.js); their card URLs are
+ *      404/400.
  *   5. With share.areas off: the card is 404 and /p?kommune=0665 is the
  *      plain document with 200.
  *
@@ -38,89 +40,15 @@ const assert = require('assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const net = require('net');
-const { spawn, execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+const { requiredFile, stop, startServer, meta, crawl } = require('./tests/e2e-area-share-server');
 
-const ROOT = __dirname;
-const CRAWLER = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 const SHOTS = process.env.SCREENSHOT_DIR || '';
-const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { await fn(); passed++; console.log('  ✓ ' + name); }
   catch (e) { failed++; console.error('  ✗ ' + name + ': ' + e.message); }
-}
-
-function requiredFile(variable) {
-  assert(process.env[variable], variable + ' is required; see the test header');
-  const file = path.resolve(process.env[variable]);
-  assert(fs.statSync(file).isFile(), file + ' must be a file');
-  return file;
-}
-
-// freePort is the first port from E2E_PORT_BASE up that can be bound:
-// other suites and servers may run on this machine.
-async function freePort() {
-  const base = Number(process.env.E2E_PORT_BASE || 13900);
-  for (let port = base; port < base + 200; port++) {
-    const ok = await new Promise(resolve => {
-      const s = net.createServer();
-      s.once('error', () => resolve(false));
-      s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
-    });
-    if (ok) return port;
-  }
-  throw new Error('no free port from ' + base);
-}
-
-async function stop(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const ended = new Promise(resolve => child.once('exit', resolve));
-  child.kill('SIGTERM');
-  const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-  await ended;
-  clearTimeout(timer);
-}
-
-async function startServer(serverBin, dir, shareOn) {
-  fs.mkdirSync(dir, { recursive: true });
-  const db = path.join(dir, 'fixture.db');
-  fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
-  execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-    mqtt: { brokers: [] },
-    share: { areas: { enabled: shareOn } },
-  }));
-  const port = await freePort();
-  const base = 'http://127.0.0.1:' + port;
-  let log = '';
-  const child = spawn(serverBin, ['-config-dir', dir, '-db', db, '-public', path.join(ROOT, 'public'), '-port', String(port)],
-    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
-  child.stdout.on('data', c => { log = (log + c).slice(-60000); });
-  child.stderr.on('data', c => { log = (log + c).slice(-60000); });
-  for (let n = 0; n < 300; n++) {
-    assert(child.exitCode === null && child.signalCode === null, 'server exited: ' + log);
-    try {
-      const r = await fetch(base + '/api/config/client', { signal: AbortSignal.timeout(2000) });
-      if (r.ok) return { child, base, log: () => log };
-    } catch (_) { /* not up yet */ }
-    await delay(100);
-  }
-  throw new Error('server startup timed out: ' + log);
-}
-
-function meta(html, key) {
-  const re = new RegExp('<meta (?:property|name)="' + key.replace(/[.:]/g, '\\$&') + '" content="([^"<>]*)">', 'g');
-  const all = [...html.matchAll(re)];
-  assert.equal(all.length, 1, 'exactly one ' + key + ' tag');
-  return all[0][1].replace(/&amp;/g, '&');
-}
-
-async function crawl(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': CRAWLER } });
-  return { status: r.status, html: await r.text() };
 }
 
 async function main() {
@@ -197,7 +125,7 @@ async function main() {
       for (const [q, code, card, cardCode] of [
         ['kommune=9999', 404, '/api/dagi/kommune/9999/card.png', 404],
         ['kommune=06a5', 400, '/api/dagi/kommune/06a5/card.png', 400],
-        ['postnr=7620', 404, '/api/dagi/postnummer/7620/card.png', 404],
+        ['postnr=9999', 404, '/api/dagi/postnummer/9999/card.png', 404],
       ]) {
         const { status, html } = await crawl(BASE + '/p?' + q);
         assert.equal(status, code, q);
