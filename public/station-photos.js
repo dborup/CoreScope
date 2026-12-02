@@ -56,7 +56,7 @@
   // max, never enlarged, at least 1 px a side. Null for no image size.
   function fitSize(w, h, max) {
     if (typeof w !== 'number' || typeof h !== 'number' || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return null;
-    var scale = Math.min(1, max / Math.max(w, h));
+    var scale = max / Math.max(w, h);
     if (scale >= 1) return { width: Math.round(w), height: Math.round(h), scaled: false };
     return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)), scaled: true };
   }
