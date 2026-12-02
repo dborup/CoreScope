@@ -258,7 +258,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
 	t0 := e.now.Add(-10 * time.Hour)
 	e.linkFixture(lnkID(1), accOtherAID, hill, account.TierVerified, t0)
-	e.linkFixture(lnkID(2), accAID, hill, account.TierSelfReported, t0.Add(time.Hour))
+	e.linkFixture(lnkID(2), accAID, hill, account.TierSelfReported, t0.Add(-time.Hour)) // the viewer joined first: the labels skip them
 	e.linkFixture(lnkID(3), third, hill, account.TierVerified, t0.Add(2*time.Hour))
 	if _, err := e.srv.db.conn.Exec(`UPDATE account_node_links SET status = 'left', ended_at = ? WHERE link_id = ?`, e.now.UnixMilli(), lnkID(3)); err != nil {
 		t.Fatal(err)

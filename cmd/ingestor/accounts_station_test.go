@@ -276,6 +276,13 @@ func TestStation1018_NoProbationWithoutAnEarlierOwner(t *testing.T) {
 	if c := r.stationRow(r.mustEdit(a, 0, heightEdit(10))); c.status != antennaclaim.StatusApproved {
 		t.Fatalf("first owner: %+v", c)
 	}
+	// A co-owner joining later puts the first owner on no probation.
+	c3 := r.acct(3)
+	r.linked(c3, 0)
+	if c := r.stationRow(r.mustEdit(a, 0, heightEdit(10.5))); c.status != antennaclaim.StatusApproved {
+		t.Fatalf("first owner after a co-owner joined: %+v", c)
+	}
+	r.cmd(account.Command{Op: account.OpLeave, AccountID: c3, PubKey: r.nodes[0].pk})
 	r.cmd(account.Command{Op: account.OpLeave, AccountID: a, PubKey: r.nodes[0].pk})
 	r.linked(b, 0)
 	if c := r.stationRow(r.mustEdit(b, 0, heightEdit(11))); c.status != antennaclaim.StatusApproved {
