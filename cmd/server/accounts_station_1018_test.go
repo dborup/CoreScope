@@ -119,6 +119,36 @@ func TestStation1018_EditRefusals(t *testing.T) {
 	}
 }
 
+// A clear-only edit needs no position: an owner withdraws their data from
+// a node that no longer reports one (review PR#1095 F5). A hidden node
+// still answers 404, and a set still needs the position.
+func TestStation1018_ClearOnlyWithoutPosition(t *testing.T) {
+	e, tok := stationEnv(t, nil, detailsOn(nil))
+	nopos, hidden := pk789("4"), pk789("3")
+	e.addPlacedNode(nopos, "Nowhere", false)
+	e.addPlacedNode(hidden, "Hidden", false)
+	e.linkFixture(lnkID(1), accAID, nopos, account.TierVerified, e.now)
+	e.linkFixture(lnkID(2), accAID, hidden, account.TierSelfReported, e.now)
+	e.srv.cfg.SetNodeBlacklist([]string{hidden})
+	for _, b := range []string{`{"clear":true}`, `{"clearDetails":true}`, `{"clear":true,"clearDetails":true}`} {
+		if w := e.req("POST", stationPath(nopos), b, withCookie(tok)); w.Code != http.StatusAccepted {
+			t.Fatalf("clear %s: %d %s", b, w.Code, w.Body)
+		}
+		if c := e.lastQueued(account.OpStationSet); c.PubKey != nopos || c.Station == nil || !c.Station.ClearOnly() {
+			t.Fatalf("queued %+v", c)
+		}
+		if w := e.req("POST", stationPath(hidden), b, withCookie(tok)); w.Code != http.StatusNotFound {
+			t.Fatalf("hidden, clear %s: %d", b, w.Code)
+		}
+	}
+	if w := e.req("POST", stationPath(nopos), `{"heightM":10,"clearDetails":true}`, withCookie(tok)); w.Code != http.StatusNotFound {
+		t.Fatalf("a set without a position: %d %s", w.Code, w.Body)
+	}
+	if n := e.countOp(account.OpStationSet); n != 3 {
+		t.Fatalf("%d queued, want 3", n)
+	}
+}
+
 // The site's switches: accounts and antenna claims on, station details for
 // a details part.
 func TestStation1018_EditSwitches(t *testing.T) {
@@ -177,6 +207,19 @@ func TestStation1018_EditSaysWhyItWaits(t *testing.T) {
 	h := e.history(tok, hill)
 	if h.Review != ReviewProbation || h.ReviewUntil == nil || *h.ReviewUntil != e.now.Add(-time.Hour).Add(72*time.Hour).UnixMilli() {
 		t.Fatalf("history review %q %v", h.Review, h.ReviewUntil)
+	}
+	// An upgrade does not start probation again: it ends where the first
+	// link's window ends (review PR#1095 F3).
+	if _, err := e.srv.db.conn.Exec(`UPDATE account_node_links SET status = 'upgraded', ended_at = ?, ended_by = 'upgrade' WHERE link_id = ?`,
+		e.now.UnixMilli(), lnkID(2)); err != nil {
+		t.Fatal(err)
+	}
+	e.linkFixture(lnkID(4), accAID, hill, account.TierVerified, e.now)
+	if r := review(hill); r != ReviewProbation {
+		t.Fatalf("upgraded inside the window: %q", r)
+	}
+	if h := e.history(tok, hill); h.ReviewUntil == nil || *h.ReviewUntil != e.now.Add(-time.Hour).Add(72*time.Hour).UnixMilli() {
+		t.Fatalf("after the upgrade, review until %v", h.ReviewUntil)
 	}
 	e.now = e.now.Add(72 * time.Hour)
 	if r := review(hill); r != "" {
@@ -276,6 +319,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	e.histFixture(hill, histRow{id: "a000000000000005", status: "approved", via: "link", acc: accAID, link: lnkID(2), at: ms - 2000, height: 12, inForce: true, admin: "ZZADMINSECRET2"})
 	e.histFixture(hill, histRow{id: "a000000000000004", status: "superseded", via: "link", acc: third, link: lnkID(3), at: ms - 2000, height: 9})
 	e.histFixture(hill, histRow{id: "a000000000000006", status: "proven", via: "link", acc: accOtherAID, link: lnkID(1), at: ms - 1000, height: 13, contactPublic: "OZ1ABC", admin: "ZZADMINSECRET3"})
+	e.histFixture(hill, histRow{id: "a000000000000009", status: "proven", via: "link", acc: accAID, link: lnkID(2), at: ms - 500, height: 14, contactPublic: "OZ9MINE"})
 	e.histFixture(hill, histRow{id: "a000000000000007", status: "pending", at: ms, height: 99, admin: "ZZADMINSECRET4"})
 	e.histFixture(hill, histRow{id: "a000000000000008", status: "expired", at: ms, height: 98})
 	w := e.req("GET", historyPath(hill), "", withCookie(tok))
@@ -283,7 +327,8 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	body := w.Body.String()
-	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a00000000000000"} {
+	// "OZ1ABC" is a co-owner's public contact still waiting for review.
+	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a00000000000000", "OZ1ABC"} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("history carries %q: %s", leak, body)
 		}
@@ -302,6 +347,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 		list = append(list, got{x.By, *x.HeightM, x.Status, x.InForce, x.Via, x.Tier})
 	}
 	want := []got{
+		{"You", 14, "proven", false, "link", "self_reported"},
 		{"Co-owner A", 13, "proven", false, "link", "verified"},
 		{"You", 12, "approved", true, "link", "self_reported"},
 		{"A former owner", 9, "superseded", false, "link", "verified"},
@@ -312,8 +358,12 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	if !reflect.DeepEqual(list, want) {
 		t.Fatalf("history\n got %+v\nwant %+v", list, want)
 	}
-	if !h.Entries[1].Mine || h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ1ABC" {
-		t.Fatalf("entries %+v", h.Entries[:2])
+	if !h.Entries[2].Mine || h.Entries[1].Mine || h.Entries[1].Details == nil || h.Entries[1].Details.ContactPublic != "" {
+		t.Fatalf("entries %+v", h.Entries[:3])
+	}
+	// The author sees their own contact while it waits.
+	if !h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ9MINE" {
+		t.Fatalf("own entry %+v", h.Entries[0])
 	}
 }
 

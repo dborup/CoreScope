@@ -192,6 +192,15 @@ func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l a
 		VALUES (?, ?, ?, 'verified', 'manual', 'active', ?, ?, ?)`, linkID, aid, pubkey, proofID, hash, nowMs); err != nil {
 		return "", err
 	}
+	if ownID != "" {
+		// Open objections follow the owner to the new link (review
+		// PR#1095 F1): proving the node by advert does not settle them, so
+		// they keep forcing review and an uphold removes the active link.
+		if _, err := tx.ExecContext(ctx, `UPDATE link_objections SET link_id = ? WHERE link_id = ? AND status = 'open'`,
+			linkID, ownID); err != nil {
+			return "", err
+		}
+	}
 	if err := noticeOtherOwners(ctx, tx, pubkey, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierVerified}, nowMs); err != nil {
 		return "", err
 	}

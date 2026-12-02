@@ -1051,7 +1051,13 @@
         // requests on a node page without it.
         var H = hw();
         var ready = stationHardwareKey(r) && H ? H.load() : Promise.resolve(null);
-        return ready.then(function (entries) { if (view.alive) renderStation(station, r, entries); });
+        return ready.then(function (entries) {
+          if (!view.alive) return;
+          renderStation(station, r, entries);
+          // The Station block above it has grown: show the "Saved." line
+          // again if it was pushed under the bottom nav (review PR#1095 F7).
+          if (view.flashLine) { reveal(view.flashLine); view.flashLine = null; }
+        });
       });
     }
     var body = el('div', 'ac-body');
@@ -1471,6 +1477,10 @@
       setStatus(status, view.flash);
       status.setAttribute('data-testid', 'ac-form-status');
       view.flash = null;
+      // The section was drawn again: on a phone the line can end up under
+      // the bottom nav (review PR#1095 F7).
+      reveal(status);
+      view.flashLine = status;
     }
     form.addEventListener('submit', function (e) {
       e.preventDefault();

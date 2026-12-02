@@ -23,7 +23,8 @@
  *      battery, solar panel and a public contact) and taps Save: the page
  *      waits for the ingestor, says the contact waits for an administrator,
  *      and draws the Station block with the new values at once (the claim
- *      snapshot is dropped on "done") without the unreviewed contact;
+ *      snapshot is dropped on "done") without the unreviewed contact; the
+ *      "Saved." line is in view, clear of the top bar and bottom nav;
  *   5. the change log lists the edit (in use) and the contact (waiting),
  *      by "You (admin login)", and never the administrator contact;
  *   6. a signed-out visitor sees the same Station block on the node page;
@@ -239,6 +240,21 @@ async function main() {
         const block = await page.locator(OWNER + ' [data-testid="ac-station"]').textContent();
         for (const want of ['Yagi', '9.0 dBi', 'Solar + Battery', 'Mast']) assert.ok(block.includes(want), want + ' missing: ' + block);
         assert.ok(!block.includes('OZ1ABC'), 'the unreviewed contact is shown: ' + block);
+        // The "Saved." line is in view, not under the bottom nav or the top
+        // bar, once the Station block above it has been drawn (review
+        // PR#1095 F7).
+        const seen = await page.waitForFunction((sel) => {
+          const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
+          const nav = document.querySelector('.bottom-nav');
+          const navTop = nav && nav.getBoundingClientRect().height ? nav.getBoundingClientRect().top : window.innerHeight;
+          return r.top >= 52 && r.bottom <= navTop;
+        }, OWNER, { timeout: 5000 }).then(() => true, () => false);
+        const where = await page.evaluate((sel) => {
+          const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
+          const nav = document.querySelector('.bottom-nav');
+          return { top: r.top, bottom: r.bottom, navTop: nav ? nav.getBoundingClientRect().top : null, vh: window.innerHeight };
+        }, OWNER);
+        assert.ok(seen, 'the Saved line is out of view: ' + JSON.stringify(where));
         await shot('m2d-2-saved-' + (run.phone ? run.theme : 'desktop'));
       });
 

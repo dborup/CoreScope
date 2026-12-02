@@ -131,11 +131,11 @@ func (a *accountService) reviewOf(ctx context.Context, linkID string) (string, *
 	if !probation {
 		return "", nil, nil
 	}
-	var created int64
-	if err := a.db.QueryRowContext(ctx, `SELECT created_at FROM account_node_links WHERE link_id = ?`, linkID).Scan(&created); err != nil {
+	var joined int64
+	if err := a.db.QueryRowContext(ctx, account.JoinedSQL, linkID).Scan(&joined); err != nil {
 		return "", nil, err
 	}
-	until := created + p
+	until := joined + p
 	return ReviewProbation, &until, nil
 }
 
@@ -162,8 +162,12 @@ func (s *Server) handleAccountStation(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return false
 		}
-		// Hidden, unknown and unpositioned nodes: the claim's one 404.
-		if _, ok := s.resolveTerrainEnd(r.Context(), terrainRef{pubkey: pk}); !ok {
+		// Hidden, unknown and unpositioned nodes: the claim's one 404. A
+		// clear-only edit needs no position (the ingestor takes it without
+		// one), so an owner can withdraw their data from a node that no
+		// longer reports one (review PR#1095 F5); ownedNodeLink has
+		// already refused a hidden node.
+		if _, ok := s.resolveTerrainEnd(r.Context(), terrainRef{pubkey: pk}); !ok && !e.ClearOnly() {
 			writeError(w, http.StatusNotFound, "Not found")
 			return false
 		}
@@ -303,6 +307,11 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 			e.By = labels[link]
 		default:
 			e.By = historyFormerOwner
+		}
+		// A public contact waiting for review has not passed it (decision
+		// 7): only its author sees it before approval (review PR#1095 F6).
+		if e.Details != nil && e.Status == antennaclaim.StatusProven && !e.Mine {
+			e.Details.ContactPublic = ""
 		}
 		resp.Entries = append(resp.Entries, e)
 	}

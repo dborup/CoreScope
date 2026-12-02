@@ -268,9 +268,11 @@ func TestStation1018_ProbationForcesReview(t *testing.T) {
 }
 
 // The first owner of a node, and a co-owner who joined after every earlier
-// owner had left, are not on probation.
+// owner had left, are not on probation. Probation is on here, or nothing
+// would be tested: earlier links that had ended must not count (review
+// PR#1095 F4).
 func TestStation1018_NoProbationWithoutAnEarlierOwner(t *testing.T) {
-	r := stationRig(t, nil)
+	r := stationRig(t, &probationOn)
 	a, b := r.acct(1), r.acct(2)
 	r.heard(0, advRepeater)
 	r.linked(a, 0)
@@ -288,6 +290,67 @@ func TestStation1018_NoProbationWithoutAnEarlierOwner(t *testing.T) {
 	r.linked(b, 0)
 	if c := r.stationRow(r.mustEdit(b, 0, heightEdit(11))); c.status != antennaclaim.StatusApproved {
 		t.Fatalf("after the earlier owner left: %+v", c)
+	}
+}
+
+// Probation counts from when the account joined the node, not from its
+// newest link: proving a self-reported link by advert (the M2a upgrade)
+// does not start it again (review PR#1095 F3), and does not end it early.
+func TestStation1018_ProbationSurvivesUpgrade(t *testing.T) {
+	r := stationRig(t, &probationOn)
+	a, b, c := r.acct(1), r.acct(2), r.acct(3)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	if res := r.adminLogin(b, 0); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	if res := r.adminLogin(c, 0); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	// c upgrades inside the window: still on probation, until the window
+	// from its first link ends.
+	r.linked(c, 0)
+	if st := r.stationRow(r.mustEdit(c, 0, heightEdit(9))); st.status != antennaclaim.StatusProven {
+		t.Fatalf("upgraded inside the window: %+v", st)
+	}
+	// b upgrades long after its window: no new probation.
+	r.clock = r.clock.Add(100 * time.Hour)
+	r.linked(b, 0)
+	if st := r.stationRow(r.mustEdit(b, 0, heightEdit(10))); st.status != antennaclaim.StatusApproved {
+		t.Fatalf("upgraded after the window: %+v", st)
+	}
+	if st := r.stationRow(r.mustEdit(c, 0, heightEdit(11))); st.status != antennaclaim.StatusApproved {
+		t.Fatalf("window from the first link over: %+v", st)
+	}
+}
+
+// An open objection follows the objected owner's link when they prove it
+// by advert (review PR#1095 F1): their edits still wait for review, and an
+// administrator upholding the objection removes the new link.
+func TestStation1018_ObjectionSurvivesUpgrade(t *testing.T) {
+	r := stationRig(t, &probationOff)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	if res := r.adminLogin(b, 0); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	if res := r.cmd(account.Command{Op: account.OpObject, AccountID: a, LinkID: r.linkID(b, 0), Reason: account.ObjectionDefaultPassword}); res.Status != account.RequestDone {
+		t.Fatalf("objection: %+v", res)
+	}
+	obj := r.objection(a, r.linkID(b, 0))
+	r.linked(b, 0) // the upgrade: a new verified link
+	if st := r.stationRow(r.mustEdit(b, 0, heightEdit(30))); st.status != antennaclaim.StatusProven {
+		t.Fatalf("after the upgrade, with the objection open: %+v", st)
+	}
+	if h := r.heightInForce(0); h != -1 {
+		t.Fatalf("height in force %v", h)
+	}
+	if res := r.cmd(account.Command{Op: account.OpAdminObjectionDecide, ObjectionID: obj, Decision: account.ObjectionUpheld}); res.Status != account.RequestDone {
+		t.Fatalf("uphold: %+v", res)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM account_node_links WHERE account_id = ? AND status = 'active'`, b); n != 0 {
+		t.Fatalf("upholding left %d active links of the objected owner", n)
 	}
 }
 
