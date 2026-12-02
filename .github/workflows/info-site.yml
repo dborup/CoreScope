@@ -1,7 +1,8 @@
 name: Info site tests
 
 # The standalone info pages in sites/meshview-info/ (served as /velkommen,
-# /observer, /hardware, /radio, /guider, /faq) have their own browser tests.
+# /observer, /hardware, /radio, /guider, /faq, /vaerktoejer) have their own
+# browser tests.
 # deploy.yml does not run them, so this workflow runs every
 # sites/meshview-info/test-*.cjs|js on changes to the info site.
 # Read-only: no secrets, no publish, no deploy.

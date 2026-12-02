@@ -1,46 +1,113 @@
 # MeshView informationssider
 
-Lokale kilder til de seks selvstændige sider. Ikke CoreScopes `public/` og ikke automatisk deployet.
+Kilden til de syv selvstændige informationssider på meshview.dk. De ligger uden for
+CoreScopes `public/` og deployes ikke automatisk.
 
-| Fil | Offentlig rute |
-| --- | --- |
-| index.html | /velkommen |
-| observer.html | /observer |
-| hardware.html | /hardware |
-| radio.html | /radio |
-| guider.html | /guider |
-| faq.html | /faq |
+| Fil her | Offentlig rute | Fil på webserveren |
+| --- | --- | --- |
+| index.html | /velkommen/ | velkommen/index.html |
+| guider.html | /guider/ | guider/index.html |
+| faq.html | /faq/ | faq/index.html |
+| observer.html | /observer/ | observer/index.html |
+| hardware.html | /hardware/ | hardware/index.html |
+| radio.html | /radio/ | radio/index.html |
+| vaerktoejer.html | /vaerktoejer/ | vaerktoejer/index.html |
+| assets/ | /meshview-info-assets/ | meshview-info-assets/ |
 
-## Assets og deployment
+Ruten uden afsluttende skråstreg (fx `/faq`) viderestiller til ruten med (`/faq/`).
+Alle interne links skrives med skråstregen.
 
-HTML bruger `/meshview-info-assets/site.css`, og observer bruger desuden
+## Assets
+
+HTML bruger `/meshview-info-assets/site.css`. Alle sider undtagen `/velkommen/` bruger
+`/meshview-info-assets/nav-status.js` (LIVE-prikken i menuen), observer bruger desuden
 `/meshview-info-assets/copy-commands.js`, og guider bruger
 `/meshview-info-assets/guider.js` og miniaturerne i `assets/guider/`. Fonts hentes relativt til CSS-filen.
 
-Siderne serveres som statiske filer på de offentlige ruter ovenfor
-(skrivebeskyttet, uden om CoreScopes `public/`). De deployes ikke automatisk:
-en ændring kopieres til serveren manuelt og kun efter ejerens godkendelse.
-Deploy aldrig HTML alene; `assets/` skal med. Kopiér ikke tests eller denne
-README til webroden. Tjek scripts, fonts og CSS med korrekt MIME-type og
-HTTP 200 efter en deploy.
+## Fra repo til site
 
-Denne mappe er kilden. Siderne på serveren svarede byte for byte til den
-2026-11-28 (bortset fra det script, CDN'et selv indsætter).
+Siderne serveres som statiske filer på ruterne ovenfor (skrivebeskyttet, uden om
+CoreScopes `public/`). Vejen fra en rettelse til den er live:
+
+1. Ret siden her, kør testene (se [Test](#test)), og åbn en PR. CI kører de samme tests.
+2. Efter merge kopieres filerne manuelt til webserveren, og kun efter ejerens
+   godkendelse: hver side som `index.html` i mappen med rutens navn, og `assets/`
+   som `meshview-info-assets/` (se tabellen).
+3. Før kopieringen: sammenlign serverens filer med de filer, der sidst blev deployet
+   herfra (fx med sha256). Er de forskellige, er der rettet direkte på serveren. Stop,
+   og kopiér først den rettelse tilbage hertil (se næste afsnit).
+4. Efter kopieringen: tjek, at sider, scripts, fonts og CSS svarer med HTTP 200 og
+   korrekt MIME-type.
+
+Deploy aldrig HTML alene; `assets/` skal med. Kopiér ikke tests, `site-server.cjs`
+eller denne README til webroden.
+
+En ny side kræver også opsætning uden for dette repo (ruten på webserveren og sidens
+cache-regler). Aftal det med ejeren.
+
+## Rettelser direkte på serveren
+
+En rettelse, der laves direkte på serveren, findes kun dér. Den skal kopieres tilbage
+hertil i en PR, før næste deploy herfra. Ellers overskriver deployet rettelsen.
+
+- Kopiér fra filerne på serveren, ikke fra den offentlige side. CDN'et indsætter selv et
+  script i den HTML, der serveres, så den offentlige side er ikke byte-ens med filen.
+- Læg filerne ind efter tabellen ovenfor, og ret testene, så de beskriver siderne, som de er.
+- Skriv i PR'en, hvor filerne her afviger fra serveren, og hvorfor.
+
+Sidst afstemt med serveren 2026-12-02: alle sider og assets svarede byte for byte til
+serverens filer. Eneste forskel den dag var `faq.html`, som her har
+`scroll-margin-top:180px` på `.faq-group` og `.faq-item` (130px på serveren), så et dybt
+link ikke lander under menuen på en smal telefon.
+
+## Menu og footer
+
+Alle syv sider har samme topmenu og samme footer. `test-nav.cjs` har listerne og fejler,
+hvis en side afviger:
+
+- Menu: Live · Noder · Kom i gang · Guider · FAQ · Værktøjer, med logo til venstre og
+  LIVE-prikken til højre. `/velkommen/` sætter selv prikken ud fra sine data; de andre sider
+  bruger `assets/nav-status.js` (ét kald til `/api/health` ved indlæsning og derefter ét
+  i minuttet, mens fanen er synlig).
+- Footer: MeshCore · Guider · Bliv observer · FAQ · Status · MeshGuide · Wiki · Kontakt.
+  De to links til GitHub-repoerne blev fjernet 2026-12-01 og skal ikke tilbage.
+- Egne sider og visninger i appen åbner i samme fane. Andre sites åbner i ny fane med
+  `rel="noopener"`; statussiden er MeshViews egen og åbner i samme fane.
+- "Kom i gang" går til guide-afsnittet på `/velkommen/`. Siden ruller derhen og fjerner
+  `#guide` fra adressen igen.
+
+## Værktøjer (/vaerktoejer/)
+
+`vaerktoejer.html` er kun værktøjernes oversigtsside. Signal Tester, som den linker til,
+er et tredjepartsprojekt. Det ligger ved siden af oversigtssiden på serveren og er ikke
+en del af dette repo. En deploy af oversigtssiden må derfor kun erstatte den ene
+`index.html`, aldrig hele mappen.
 
 ## Test
 
 Fra repoet, med Playwright tilgængelig:
 
 ```sh
+bash scripts/run-info-site-tests.sh
+```
+
+Scriptet kører alle `test-*.cjs` og `test-*.js` i denne mappe (CI bruger det samme).
+De kan også køres enkeltvis:
+
+```sh
 node sites/meshview-info/test-copy-commands.js
+node sites/meshview-info/test-nav-status.js
 node sites/meshview-info/test-xss.cjs
 node sites/meshview-info/test-mobile.cjs
 node sites/meshview-info/test-guider.cjs
 node sites/meshview-info/test-faq.cjs
+node sites/meshview-info/test-nav.cjs
 ```
 
-Mobiltesten starter/lukker selv en lokal server på en ledig loopback-port,
-bruger syntetiske API-data og blokerer eksterne browserrequests. Den tester
+Browser-testene starter og lukker selv en lokal server på en ledig loopback-port
+(`site-server.cjs`, som også har listen over sider), bruger syntetiske API-data og
+blokerer eksterne browserrequests. En ny side skal ind i listen i `site-server.cjs`;
+så tester mobil-, menu-, guider- og FAQ-testen den også. Mobiltesten tester
 Chromium ved 320/375/390/768/1280 px. `SCREENSHOT_DIR` kan sættes for billeder.
 Det er ikke en test på fysisk iPhone/Safari eller af produktionens API-data.
 
@@ -59,8 +126,11 @@ matchende side i `docs/user-guide/`.
 ## FAQ (/faq)
 
 Hvert spørgsmål er et `<details class="faq-item" id="…">` i en gruppe. `id` er
-det dybe link (fx `/faq#skjul-node`), som åbner svaret; ændr ikke et id, der
-allerede er linket til. Svarene om data og privatliv skal passe med serverens
+det dybe link (fx `/faq/#skjul-node`), som åbner svaret; ændr ikke et id, der
+allerede er linket til. Hvert svar får automatisk et "Kopiér link til svaret"-link,
+og adressen følger det spørgsmål, der er åbent. `scroll-margin-top` på `.faq-group`
+og `.faq-item` skal være større end menuens højde på en smal telefon (testen måler
+ved 320, 375 og 390 px); ellers lander et dybt link under menuen. Svarene om data og privatliv skal passe med serverens
 indstillinger (`retention` inkl. `nodeChangeDays` og `inactiveNodeDays`, `healthThresholds`, `hiddenNamePrefixes`, kanalnøgler); ret dem, når
 indstillingerne ændres.
 
@@ -97,6 +167,16 @@ Begge serveres lokalt med `font-display: swap`; ingen Google Fonts requests.
 - Ingen fysisk hardwaretest, købstest eller fuld firmwarekompatibilitetstest
   af hver model. Uunderbyggede generelle batteri-/test-/popularitetspåstande er nedtonet.
 
+Ændret siden kontrollen (2026-11-29 og 2026-12-01):
+
+- Radio-siden viser nu kun grundindstillingerne (frekvens, BW, SF, CR og
+  `path.hash.mode`). Delay-tabellen og rækkerne om adverts, agc, multi.acks, rxdelay,
+  loop.detect og txdelay er fjernet; de følger den fælles danske anbefaling på
+  meshguide.dk, som siden linker til.
+- Hardware-kortene for Heltec V3/V4, T-Beam, RAK4631 og Station G2 linker til
+  produktsider. Station G2 linker til producentens wiki, fordi salgssiden nu viser G3.
+- Siderne linker til wiki.meshnet.dk for uddybning.
+
 ## HTML-injektion i API-visning
 
 Den oprindelige forside interpolerede API-felter direkte i `innerHTML`.
@@ -110,5 +190,5 @@ Regressionen dækker navne, fallbackfelter, role-attribut, numeriske felter,
 bevarelse af bogstavelig tekst og normal formatering i de tre renderere.
 Rettelsen HTML-escaper tekst, begrænser rolleklasser til kendte værdier og
 normaliserer numeriske felter før interpolation. De eksisterende API-kald
-og maksimumantal viste rækker er uændrede. Dette er en lokal rettelse;
-den er ikke publiceret på prod.
+og maksimumantal viste rækker er uændrede. Rettelsen er publiceret:
+regressionstesten består mod den forside, der lå på serveren 2026-12-02.
