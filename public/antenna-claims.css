@@ -136,3 +136,39 @@ a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self:
    form only; the admin Approve and Unlock buttons keep their look while a
    request is in flight, as before #898 (review PR#908 F7). */
 .ac-form .ac-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* #1017 M6 — station photos (station-photos.js). The node page's
+   thumbnails take the full width on a phone and at most 320 px on a wider
+   screen; width and height are set on each image, so height:auto keeps the
+   space it needs before it loads. */
+.ac-photos { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+.ac-photo-fig { margin: 0; flex: 1 1 200px; max-width: 320px; min-width: 0; }
+.ac-photo { display: block; min-height: 44px; }
+.ac-photo img, .ac-photo-review img, .ac-photo-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.ac-photo-caption, .ac-photo-size { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+/* The owner's upload in the claim view. */
+.ac-photo-upload { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.ac-photo-title { margin: 0 0 4px; font-size: 13px; }
+.ac-photo-upload [hidden] { display: none !important; }
+.ac-photo-actions .btn { min-height: 44px; }
+.ac-photo-preview-wrap { margin: 8px 0 0; max-width: 320px; }
+.ac-keep-photos { margin: 4px 0 2px; }
+/* The admin Photos view. */
+.ac-photo-checklist { margin: 8px 0; padding: 6px 10px; font-size: 13px; border: 1px solid var(--warning); border-radius: var(--radius-sm); }
+.ac-photo-checklist p { margin: 4px 0; }
+.ac-photo-checklist ul { margin: 2px 0 4px; padding-left: 20px; }
+.ac-photo-checklist-head { font-weight: 600; }
+.ac-photo-review { flex: 0 1 240px; min-width: 0; }
+.ac-photo-review-link { display: block; }
+.ac-photo-load { margin: 4px 0 0; font-size: 12px; }
+.ac-photo-load[data-kind="error"] { color: var(--danger); }
+.ac-photo-check { display: flex; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; }
+.ac-photo-check input { width: 18px; height: 18px; margin: 0; flex: none; }
+.ac-item-actions .btn:disabled { opacity: 0.5; cursor: not-allowed; }
