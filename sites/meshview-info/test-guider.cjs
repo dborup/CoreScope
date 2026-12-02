@@ -1,14 +1,12 @@
 // /guider: click-to-play YouTube cards. Nothing is requested from YouTube before a click;
-// a card without a valid id is disabled; every info page links to /guider exactly once.
+// a card without a valid id is disabled; every info page links to /guider/ exactly once in the nav.
 // /guider-ids rewrites the published ids: card 1 a test id, card 2 malformed, card 3 empty.
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const pages = { '/velkommen': 'index.html', '/observer': 'observer.html', '/hardware': 'hardware.html', '/radio': 'radio.html', '/guider': 'guider.html' };
+const { pages, start } = require('./site-server.cjs');
 const VALID = 'dQw4w9WgXcQ';
-const types = { '.css': 'text/css', '.js': 'text/javascript', '.ttf': 'font/ttf', '.jpg': 'image/jpeg' };
 function withIds(html) {
   let n = 0;
   return html.replace(/data-youtube="[^"]*"/g, () => {
@@ -16,23 +14,12 @@ function withIds(html) {
     return n === 1 ? `data-youtube="${VALID}"` : n === 2 ? 'data-youtube="abc&quot;onerror"' : 'data-youtube=""';
   });
 }
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  if (url.pathname.startsWith('/api/')) { res.setHeader('Content-Type', 'application/json'); return res.end('[]'); }
-  let file = pages[url.pathname.replace(/\/$/, '')];
-  if (url.pathname === '/guider-ids') file = 'guider.html';
-  if (url.pathname.startsWith('/meshview-info-assets/')) file = 'assets/' + url.pathname.slice('/meshview-info-assets/'.length);
-  if (!file || file.includes('..') || !fs.existsSync(path.join(__dirname, file))) { res.statusCode = 404; return res.end(); }
-  res.setHeader('Content-Type', types[path.extname(file)] || 'text/html; charset=utf-8');
-  let body = fs.readFileSync(path.join(__dirname, file));
-  if (url.pathname === '/guider-ids') body = withIds(body.toString());
-  res.end(body);
-});
+let site;
 let browser;
 const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); }, 60000);
 (async () => {
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  site = await start({ extra: { '/guider-ids': () => withIds(fs.readFileSync(path.join(__dirname, 'guider.html'), 'utf8')) } });
+  const origin = site.origin;
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true });
   const page = await context.newPage();
@@ -45,14 +32,14 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
     return route.fulfill({ status: 204, body: '' });
   });
 
-  // Every page links to /guider exactly once in the nav.
+  // Every page links to /guider/ exactly once in the nav.
   for (const p of Object.keys(pages)) {
-    await page.goto(origin + p);
-    assert.equal(await page.locator('.nav-links a[href="/guider"]').count(), 1, `${p}: one Guider link in the nav`);
+    await page.goto(origin + p + '/');
+    assert.equal(await page.locator('.nav-links a[href="/guider/"]').count(), 1, `${p}: one Guider link in the nav`);
   }
 
   // Published page: every card has a valid id, plays on tap, and nothing loads before that.
-  await page.goto(origin + '/guider');
+  await page.goto(origin + '/guider/');
   const cards = page.locator('.guide-card');
   assert.equal(await cards.count(), 3);
   const titles = [];
@@ -93,6 +80,6 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   console.log('PASS: /guider published ids, click-to-play, disabled cards without ids, one nav link per page, no external request before play');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
-  await new Promise(resolve => server.close(resolve));
+  if (site) await site.close();
   clearTimeout(timeout);
 });

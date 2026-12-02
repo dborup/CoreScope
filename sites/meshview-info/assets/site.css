@@ -36,3 +36,10 @@ body .dash-card { min-width: 0; }
   body .hero .btn-row { gap: 10px; }
   body .hero .btn-row .btn { padding: 11px 14px; letter-spacing: .03em; min-height: 44px; }
 }
+/* Top menu: brand left, links in the middle, LIVE status right (same on every info page) */
+.nav-brand { display:flex; align-items:center; gap:12px; }
+.nav-status { display:flex; align-items:center; gap:8px; }
+.live-dot { width:7px; height:7px; border-radius:50%; background:var(--accent); box-shadow:0 0 6px var(--accent); animation:blink 1.4s ease-in-out infinite; }
+.live-dot.offline { background:var(--danger); box-shadow:0 0 6px var(--danger); animation:none; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:.25} }
+#api-status-text { font-family:var(--mono); font-size:.72rem; color:var(--accent); }
