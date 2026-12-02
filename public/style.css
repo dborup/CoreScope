@@ -7904,6 +7904,8 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
 .analytics-dagi-density-note { margin: 6px 0 0; font-size: 12px; }
+/* #1002 (owner, 2026-12-02): postnumre have no density, so no density column. */
+.analytics-dagi-table[data-layer="postnummer"] [data-k="repeatersPer100Km2"] { display: none; }
 /* #1002 M3 — Areas (DAGI) choropleth: the "Show map" button, the map and
    its legend (public/dagi-choropleth.js fills the shapes from the
    --dagi-choro-* tokens). */
