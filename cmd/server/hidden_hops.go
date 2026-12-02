@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -93,13 +94,19 @@ func (p *hiddenPredicate) redactBroadcast(m jsonObject) {
 	}
 }
 
+// hidesIdentity reports whether a key or a name (a neighbour, an observer,
+// a node filter) is a hidden identity: hidesKey, or a hidden-name prefix.
+func (p *hiddenPredicate) hidesIdentity(pubkey, name string) bool {
+	return p != nil && (p.hidesKey(pubkey) || (p.cfg != nil && p.cfg.IsNameHidden(name)))
+}
+
 // hidesNeighbour is the hidden test nearestVisiblePositionedNeighbor
 // takes; nil when nothing is hidden.
 func (p *hiddenPredicate) hidesNeighbour() func(pubkey, name string) bool {
 	if p == nil {
 		return nil
 	}
-	return func(pubkey, name string) bool { return p.hidesKey(pubkey) || p.cfg.IsNameHidden(name) }
+	return p.hidesIdentity
 }
 
 // hiddenHopPredicate is the store's predicate for hops: M1's row predicate,
@@ -134,4 +141,33 @@ func hiddenKeysPredicate(keys []string) *hiddenPredicate {
 		pk[strings.ToLower(k)] = struct{}{}
 	}
 	return &hiddenPredicate{snap: &hiddenIdentitySnapshot{pk: pk}, from: math.MinInt}
+}
+
+// visibleNodeFilters drops the packet-list node filters (a key or a name,
+// as resolveNodePubkey reads them) that name a hidden identity: listing a
+// hidden node's packets would re-link the hops M2 serves as null, as M1's
+// node detail answers 404 (#1023). Nothing hidden costs nothing; else one
+// indexed nodes lookup per filter. ok is false when the error is written.
+func (s *Server) visibleNodeFilters(w http.ResponseWriter, filters []string) (visible []string, ok bool) {
+	hops, err := s.hiddenHops()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return nil, false
+	}
+	if hops == nil {
+		return filters, true
+	}
+	visible = filters[:0:0]
+	for _, f := range filters {
+		if hops.hidesIdentity(f, f) {
+			continue
+		}
+		if s.db != nil {
+			if pk := s.db.resolveNodePubkey(f); pk != f && hops.hidesKey(pk) {
+				continue
+			}
+		}
+		visible = append(visible, f)
+	}
+	return visible, true
 }

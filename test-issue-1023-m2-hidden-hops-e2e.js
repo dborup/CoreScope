@@ -20,6 +20,10 @@
  *      is open, arrives over the WebSocket with resolved_path [null,
  *      visible] (top level and nested packet), and Live's page holds
  *      neither the hidden key, its short form, name nor position.
+ *   4. Channels, phone 375x560 with touch, cold start on #/home and real
+ *      taps (bottom nav → Channels → #test): the server's ping-bot reply
+ *      to a "ping" relayed by both reads "via 1a → E2E Visible Relay", and
+ *      the page holds none of the needles (PR #1094 review finding 1).
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -55,9 +59,9 @@ const NEEDLES = [HIDDEN, HIDDEN.slice(0, 8), 'E2E Hidden Relay', '56.1023', '10.
 // 0x15 (flood, GRP_TXT), path length 0x02 (two 1-byte hops 1a 1b).
 function packetSQL(text, rawTail) {
   return `
-INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json)
+INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, channel_hash)
   VALUES ('15021a1b11aabb${rawTail}', lower(hex(randomblob(8))), strftime('%Y-%m-%dT%H:%M:%SZ','now'), 1, 5, 0,
-          '{"type":"CHAN","channel":"#test","text":"${text}"}');
+          '{"type":"CHAN","channel":"#test","text":"${text}"}', '#test');
 INSERT INTO observations (transmission_id, observer_idx, direction, snr, rssi, score, path_json, timestamp, resolved_path)
   VALUES (last_insert_rowid(), 1, 'rx', 6.5, -93, 0, '["1a","1b"]', CAST(strftime('%s','now') AS INTEGER),
           '["${HIDDEN}","${VISIBLE}"]');`;
@@ -67,7 +71,8 @@ const SEED = `
 INSERT OR REPLACE INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
   VALUES ('${HIDDEN}', '${HIDDEN_NAME}', 'repeater', 56.1023, 10.1023, strftime('%Y-%m-%dT%H:%M:%SZ','now'), '2026-01-01T00:00:00Z', 4),
          ('${VISIBLE}', '${VISIBLE_NAME}', 'repeater', 56.2023, 10.2023, strftime('%Y-%m-%dT%H:%M:%SZ','now'), '2026-01-01T00:00:00Z', 4);
-${packetSQL('e2e 1023 hops packets', '00112233445566778899aabbccddeeff')}`;
+${packetSQL('e2e 1023 hops packets', '00112233445566778899aabbccddeeff')}
+${packetSQL('E2E Pinger: ping', '0f1e2d3c4b5a69788796a5b4c3d2e1f0')}`;
 
 function sqlite(db, sql) {
   execFileSync('sqlite3', ['-cmd', '.timeout 5000', db], { input: sql, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -171,6 +176,34 @@ async function main() {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1023-m2-live.png') });
       assertClean('Live page', await page.content());
       await page.close();
+    });
+
+    await step('Channels (phone): the ping-bot reply shows the hidden relay as its prefix', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', e => errors.push(String(e)));
+      await page.goto(srv.base + '/#/home');
+      const gotIt = page.getByRole('button', { name: 'Got it' });
+      const tab = page.locator('[data-bottom-nav-tab="channels"]');
+      await tab.waitFor({ state: 'visible', timeout: 20000 });
+      if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+      await tab.tap();
+      const item = page.locator('.ch-item[data-hash="#test"], .ch-row[data-hash="#test"]').first();
+      await item.waitFor({ state: 'visible', timeout: 20000 });
+      if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+      await item.tap();
+      const bubble = page.locator('.ch-bot-message .ch-msg-bubble').filter({ hasText: 'pong' }).first();
+      await bubble.waitFor({ timeout: 20000 });
+      const text = await bubble.innerText();
+      assert(text.includes('via 1a → ' + VISIBLE_NAME), 'bot reply: ' + text);
+      if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1023-m2-channels-phone.png') });
+      assertClean('Channels page', await page.content());
+      assertClean('Channels text', await page.evaluate(() => document.body.innerText));
+      const api = await (await fetch(srv.base + '/api/channels/' + encodeURIComponent('#test') + '/messages')).text();
+      assertClean('/api/channels/#test/messages', api);
+      assert.deepEqual(errors, []);
+      await ctx.close();
     });
   } finally {
     await browser.close();

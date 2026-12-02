@@ -1484,8 +1484,15 @@ observation, grouped, SQL fallback, batch observations, node health,
 observer analytics and the WebSocket frame with its nested `packet`) is
 `null`, exactly like a hop that did not resolve. `/api/packets/:hash/path`
 leaves the hop out of `points` (the branch's `hops` count is unchanged) and
-never estimates another hop's position from it, and `/api/resolve-hops`
-lists it neither as a candidate nor as `bestCandidate`.
+never estimates another hop's position from it; an observation the hidden
+identity heard as an observer is left out of it whole. `/api/resolve-hops`
+lists it neither as a candidate nor as `bestCandidate`. The ping-bot reply
+of `/api/channels/:hash/messages` (`botReply.text`) shows the hidden relay
+by its raw path prefix, never by its name or key. `/api/packets?node=` and
+`?nodes=` with a hidden identity's key or name answer an empty list (a
+`nodes` list keeps its visible entries). Not yet covered (#1023 M3/M4): the
+hidden identity as `observer_id`/`observer_name` of the packets it heard in
+the list, and `/api/nodes/:pubkey/paths`.
 
 ---
 

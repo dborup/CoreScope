@@ -1517,6 +1517,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, nodesErr.Error())
 			return
 		}
+		// #1023 M2: a hidden identity's key or name does not re-link the
+		// packets it relayed or sent; only the visible filters stay.
+		visible, ok := s.visibleNodeFilters(w, cleaned)
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryInt(r, "offset", 0)})
+			return
+		}
+		cleaned = visible
 		order := "DESC"
 		if r.URL.Query().Get("order") == "asc" {
 			order = "ASC"
@@ -1563,6 +1574,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
+	}
+	if q.Node != "" {
+		// #1023 M2: as for nodes above; a hidden node lists nothing.
+		visible, ok := s.visibleNodeFilters(w, []string{q.Node})
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: q.Limit, Offset: q.Offset})
+			return
+		}
 	}
 	if v := r.URL.Query().Get("type"); v != "" {
 		t, _ := strconv.Atoi(v)
@@ -3910,7 +3932,13 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
-		messages, total, err := s.db.GetChannelMessages(hash, limit, offset, region)
+		// #1023 M2: the ping-bot reply does not name a hidden relay.
+		hops, err := s.hiddenHops()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		messages, total, err := s.db.getVisibleChannelMessages(hash, limit, offset, region, hops)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return

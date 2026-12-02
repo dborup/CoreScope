@@ -4868,10 +4868,14 @@ func snapObsTx(tx *StoreTx) obsTx {
 // keep JSON decode / enrichment off the hot lock, per #1481) should resolve
 // each observation's transmission (snapObsTx) during their RLock-held
 // snapshot and pass it in here.
-func (s *PacketStore) enrichObsWithTx(obs *StoreObs, t obsTx) map[string]interface{} {
+//
+// hops is the request's hidden-hop predicate (#1023 M2), taken once by the
+// caller (hiddenHopPredicate allocates when hiding is configured), not
+// once per observation.
+func (s *PacketStore) enrichObsWithTx(obs *StoreObs, t obsTx, hops *hiddenPredicate) map[string]interface{} {
 	m := enrichObsFields(obs, t)
 	if rp := s.fetchResolvedPathForObs(obs.ID); rp != nil {
-		m["resolved_path"] = s.hiddenHopPredicate().redactPath(rp) // #1023 M2
+		m["resolved_path"] = hops.redactPath(rp)
 	}
 	return m
 }
