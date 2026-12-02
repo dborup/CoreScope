@@ -225,6 +225,18 @@ func (c Config) OrthoActive() bool {
 	return c.Ortho.Enabled && c.Active()
 }
 
+// KeyFeatures lists, in one place, every feature that needs
+// map.datafordeler.apiKey (#1065) and is therefore off while Active is
+// false. The startup line names all of them.
+var KeyFeatures = []string{
+	"the DHM overlays",
+	"the terrain profile",
+	"the predicted reach from DHM",
+	"colour by elevation",
+	"the orthophoto",
+	"the building classification",
+}
+
 // Bounds is a geographic extent in degrees (WGS84).
 type Bounds struct{ South, West, North, East float64 }
 
