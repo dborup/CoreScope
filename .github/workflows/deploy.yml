@@ -293,6 +293,11 @@ jobs:
           # above compile it but never run its tests, and it now holds the
           # hashRegions/hashRegionsPath loader both processes share (#360).
           (cd internal/regions && go test ./...)
+          # internal/scopeguide (#1035 M1): meshguide.dk's scope rules (vendored,
+          # pinned) as a per-postnummer table + a neutral verdict. Its own
+          # module; nothing imports it until M2, so its tests run here.
+          (cd internal/scopeguide && go vet ./... && go test -race ./...)
+          (cd internal/scopeguide && go test -count=1 -run 'TestRecommendCompare5kWithinBudget|TestGuideMemoryBounded|TestConformanceWithMeshguideEngine' -v . | grep -E '^(=== RUN|--- |ok|FAIL|PASS)|nodes:|guide heap|points')
 
       # internal/anomaly is its own module (not wired into any binary), so the
       # server/ingestor steps above do not reach it. No -fuzz and no -bench:
