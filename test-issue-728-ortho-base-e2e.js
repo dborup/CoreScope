@@ -323,6 +323,29 @@ const allRequests = [];
     });
   }
 
+  // 2b — #1065 (#1081 review F5): the ortho credit's links are a usable tap
+  // target on a phone, the dataset link (a ~52x12 px box) included.
+  for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
+    await step(`Map ${vp.width}x${vp.height}: every ortho credit link is at least 24x24 CSS px, its centre hits the link`, async () => {
+      const { ctx, page, rec } = await newCtx({ viewport: vp });
+      try {
+        await gotoMap(page, '#/map');
+        await selectBase(page, 'dhm-ortho');
+        const links = await page.evaluate(() => Array.from(document.querySelectorAll('.leaflet-control-attribution a')).map((a) => {
+          const b = a.getBoundingClientRect();
+          const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return { href: a.getAttribute('href'), w: b.width, h: b.height, hit: hit === a || a.contains(hit) };
+        }));
+        assert(links.some(l => /ortofoto-foraar/.test(l.href || '')), 'no ortho dataset link: ' + JSON.stringify(links));
+        for (const l of links) {
+          assert(l.w >= 24 && l.h >= 24, `${l.href} is ${l.w.toFixed(1)}x${l.h.toFixed(1)}`);
+          assert(l.hit, `${l.href}: its centre is covered by another element`);
+        }
+        assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
+      } finally { await ctx.close(); }
+    });
+  }
+
   // 3 — Esri on: Esri under ortho, both credits
   await step('Map: picked with Esri on → Esri imagery under the ortho layer, both credits', async () => {
     const { ctx, page, rec } = await newCtx({ tiles: ESRI_ON });

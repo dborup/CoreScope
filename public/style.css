@@ -3215,6 +3215,27 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   color: var(--link-color);
 }
 
+/* #1065 (#1081 review F5) — a credit link is a tap target of at least
+   --mc-credit-tap-min square CSS px: the dataset link of the Skærmkort and
+   orthophoto credits was a 52x12 px box at 375x560. The box is padding
+   the link takes back with an equal negative margin, so the line the
+   attribution lays out, and with it the bar, is exactly as tall and wide as
+   before (the padding is part of the link's hit area, not of the layout). */
+:root {
+  --mc-credit-tap-min: 24px;
+  --mc-credit-tap-pad-v: 6px;
+  --mc-credit-tap-pad-h: 4px;
+}
+.leaflet-container .leaflet-control.leaflet-control-attribution a {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: var(--mc-credit-tap-min);
+  min-height: var(--mc-credit-tap-min);
+  padding: var(--mc-credit-tap-pad-v) var(--mc-credit-tap-pad-h);
+  margin: calc(-1 * var(--mc-credit-tap-pad-v)) calc(-1 * var(--mc-credit-tap-pad-h));
+  text-align: center;
+}
+
 /* #752 — the inset maps credit the viewer's active base map through the
    registry's own attribution control (MC_ensureAttribution, compact: true).
    The credit must stay legible on a 200px inset without swallowing it, so
