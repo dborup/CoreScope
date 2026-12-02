@@ -224,7 +224,7 @@
     // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
     // manual flow; it shows nothing without the companion transport.
     if (root.AccountOneClick) {
-      root.AccountOneClick.render(links, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh });
+      root.AccountOneClick.render(links, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh, waitApplied: deps.waitApplied });
     }
     var flow = el('div', 'acct-link-flow');
     flow.setAttribute('data-testid', 'account-link-flow');

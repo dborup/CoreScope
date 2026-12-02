@@ -68,18 +68,25 @@ Still using the factory admin password `password`? Anyone in radio range can the
 
 ### Linking in one go, with Bluetooth or USB
 
-In Chrome, Edge or Brave the page can do steps 3 to 5 for you through your companion radio (**Link with Bluetooth or USB**, above the steps by hand). Safari, Firefox, every iPhone and WiFi companions cannot: use the steps by hand there.
+In Chrome, Edge or Brave you can link a node with its admin password instead (**Link with Bluetooth or USB**, above the steps by hand): your browser logs in to the node as admin through your companion radio, logs out again, and MeshView links the node to your account. Nothing on the node is changed: no rename, no advert. Safari, Firefox, every iPhone and WiFi companions cannot do this: use the steps by hand there.
+
+A link made this way is an **owner by admin login (self-reported)**, not a verified owner. MeshView cannot check the login itself (it only hears what your browser tells it), so:
+
+- your node card says **Admin login (self-reported)**, and the public "N verified owners" count leaves it out;
+- a verified owner who was there before you may object to it, like to any new co-owner;
+- when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
+- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one.
 
 1. Close the MeshCore app on your phone: a companion talks to one app at a time.
 2. Choose the node, type its **admin password** and tap **Link over Bluetooth** or **Link over USB** (the page shows the ones your browser has). Your browser asks which radio to use; if you close that window, nothing happens and you can tap again.
-3. The page logs in to the node through your companion (remote admin), puts the code in its name, sends an advert, waits until MeshView has heard it (up to 3 minutes, with one more advert after a minute), then gives the node its old name back and sends one more advert a few seconds later. It never changes anything else on the node, and never its radio settings.
+3. The page shows three steps: **Log in to the node as admin**, **Log out of the node**, **Link it to your account**. Only an admin login links: a guest login logs out and stops.
 
-- **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
+- **Change the factory password first.** A blank password and the factory admin password `password` are refused before anything is sent: anyone can try those, so they prove nothing. Change it with the node's `password <new>` command (in the MeshCore app's remote admin), then link.
+- **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. MeshView gets the node and what the node's answer to the login said (its admin permission and firmware level), nothing else. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
+- **Your companion's clock.** If your companion's clock is behind your computer's, the page sets it to your computer's time first, as the MeshCore app does when it connects. A node ignores a login stamped earlier than the last one it had from your companion, without a word, so a companion that lost its time (one without a clock chip forgets it when it restarts, and some restart when you plug them in over USB) would otherwise get no answer. The page never sets the clock back.
 - **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
 - The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
-- If the connection drops after the name was changed, tap **Done**: the page then shows **Restore name over Bluetooth** / **over USB** for that node, in this browser, at the top of this section. Otherwise, give it its old name back by hand and send an `advert`.
-- Messages your companion received while the page was working are shown on the page: the page took them from the companion's queue, so the MeshCore app will not show them.
-- If the node still uses the factory password `password`, the page tells you to change it. It never reports that to MeshView.
+- The page does not read or remove messages waiting in your companion: the MeshCore app still shows them.
 
 ### Several owners
 

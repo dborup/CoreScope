@@ -1,29 +1,30 @@
 /**
- * #1018 M2b — unit tests for the one-click link: public/remote-cli.js (the
- * remote CLI over a companion radio) and public/account-oneclick.js (the
- * flow: admin login → read the name → `set name <name> <code>` → `advert`
- * → wait for MeshView's proof → restore the name → a second `advert` ≥ 2 s
- * later → logout), loaded into a vm context and driven against
- * tests/fake-companion.js on a virtual clock.
+ * #1018 M2b — unit tests for the one-click link (owner decision 2026-12-02:
+ * a successful ADMIN login to the node is the proof, self-reported):
+ * public/node-login.js (the companion clock, the admin login and the logout
+ * over a companion radio) and public/account-oneclick.js (the flow: refuse
+ * a blank or factory password → set the companion's clock when it is behind
+ * → admin login → logout → POST /api/account/admin-login-links → wait for
+ * the ingestor), loaded into a vm context with #1070's real
+ * companion-link.js and driven against tests/fake-companion.js (which
+ * follows the firmware for these frames) on a virtual clock.
  *
- *   1. the frame codec and the command allowlist (radio settings are never
- *      touched: only frames 2, 5, 10, 26, 29 and the CLI lines `get name`,
- *      `set name …`, `advert`);
- *   2. login: admin, guest, no answer (3 attempts, clamp(est+3 s, 5 s, 20 s)),
- *      LOGIN_FAIL, not a contact; the password is not kept;
- *   3. the retry rules: TXT_TYPE_PLAIN with a monotonic timestamp, a resend
- *      keeps the timestamp, acked-but-no-reply is never resent; a room
- *      server gets CLI_DATA (PLAIN is a room post there) and `advert` once;
- *   4. messages drained from the companion's queue go to the page, old CLI
- *      replies of the node do not;
- *   5. the flow: the happy path, the second advert ≥ 2 s after the restore,
- *      the proof timeout (one more advert at 60 s, give up at 3 min) still
- *      restores, a failure after the rename restores, a link that drops
- *      keeps the restore record and the restore-only run uses it, no answer,
- *      guest, a refused code, cancel, a name the CLI refuses;
- *   6. the warnings: the default password `password` (local only, after an
- *      admin login) and a password over 15 bytes;
- *   7. the password never reaches the API, the store or the session.
+ *   1. the frame codec and the allowlist (only frames 5, 6, 26, 29: no CLI
+ *      line, no message sync, no radio setting);
+ *   2. the clock and the node's replay protection: the owner's second
+ *      attempt ("no answer" right after a run that had logged in) is
+ *      reproduced in the fake and fixed by setClock;
+ *   3. login: admin, guest, a room's read-only guest, a legacy node, no
+ *      answer (3 attempts, clamp(est+3 s, 5 s, 20 s)), LOGIN_FAIL, not a
+ *      contact, a lost answer, a late answer, a busy mesh;
+ *   4. the flow: linked; a blank or factory password refused before
+ *      anything is sent; no answer and guest never ask MeshView; the
+ *      server's refusals; the write not confirmed; a link that drops at the
+ *      logout; the long-password warning;
+ *   5. containment: the password never reaches the API or the result;
+ *   6. the M1b seam: the real companion-link.js over Web Serial and Web
+ *      Bluetooth;
+ *   7. static checks: no HTML strings, theme variables, no storage.
  *
  * Usage: node test-1018-m2b-oneclick.js
  */
@@ -38,26 +39,30 @@ let passed = 0, failed = 0;
 const queue = [];
 function test(name, fn) { queue.push({ name, fn }); }
 
-// load: #1070's REAL companion-link.js, remote-cli.js and
-// account-oneclick.js in one context, as index.html loads them; navigator and isSecureContext are set per test.
+// load: #1070's REAL companion-link.js, account-links.js, node-login.js and
+// account-oneclick.js in one context, as index.html loads them; navigator
+// and isSecureContext are set per test.
 function load() {
   const ctx = { console, Date, JSON, Math, Promise, Uint8Array, DataView, TextEncoder, TextDecoder, Error, TypeError, Object, Array, String, Number, RegExp, isFinite,
     setTimeout, clearTimeout, navigator: {}, isSecureContext: true };
   ctx.window = ctx;
   vm.createContext(ctx);
-  for (const f of ['companion-link.js', 'remote-cli.js', 'account-oneclick.js']) {
+  for (const f of ['companion-link.js', 'account-links.js', 'node-login.js', 'account-oneclick.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
   }
   return ctx;
 }
 const ctx = load();
-const R = ctx.RemoteCli;
+const N = ctx.NodeLogin;
 const O = ctx.AccountOneClick;
 const CL = ctx.CompanionLink;
 
 const NODE = '1a2b3c4d5e6f' + '77'.repeat(26);
-const CODE = '7KX9QM';
-const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+const OTHER = 'aabbccddeeff' + '11'.repeat(26);
+const PW = 'Hill-top-91';
+const T0 = Date.UTC(2026, 11, 2, 12, 0, 0);
+const T0S = Math.floor(T0 / 1000);
+const RID = 'abcdef0123456789';
 
 // A virtual clock: run() lets microtasks settle, then jumps to the next timer.
 function makeClock(start) {
@@ -82,622 +87,404 @@ function makeClock(start) {
       if (err) throw err;
       return val;
     },
+    advance(ms) { now += ms; },
   };
   return clock;
 }
 
-function bytesOf(f) { return Array.from(f); }
-function cliSent(fake) {
-  return fake.state.sent.filter((s) => s.code === 2).map((s) => ({ at: s.at, txtType: s.bytes[1], attempt: s.bytes[2],
-    ts: (s.bytes[3] | (s.bytes[4] << 8) | (s.bytes[5] << 16) | (s.bytes[6] << 24)) >>> 0, text: new TextDecoder().decode(s.bytes.slice(13)) }));
-}
-
 function u32le(b, i) { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; }
+function codes(fake) { return fake.state.sent.map((s) => s.code); }
 function wait(clock, ms) { return clock.run(new Promise((r) => clock.setTimeout(r, ms))); }
-const ROOM_POST = 'Coffee at 10?';
 
 // setup builds a fake companion, a session and the flow's dependencies.
+// opts.post(body) → the 202 or a rejection; opts.applied(id) → the write's
+// last status.
 function setup(o) {
   const opts = o || {};
-  const clock = makeClock(T0);
-  const fake = FakeCompanion.create(Object.assign({ clock, nodeKey: NODE, name: 'Hilltop' }, opts.fake || {}));
-  const messages = [];
+  const clock = opts.clock || makeClock(T0);
+  const fake = opts.fakeObj || FakeCompanion.create(Object.assign({ clock, nodeKey: NODE, adminPassword: PW }, opts.fake || {}));
   const link = opts.link ? opts.link(fake, clock) : fake.transport;
-  const session = R.createSession({ transport: link, pubkey: NODE, role: opts.role || 'repeater', clock, onMessage: (m) => messages.push(m) });
+  const logs = [];
+  const session = N.createSession({ transport: link, pubkey: NODE, clock, onLog: (t) => logs.push(t) });
   const api = {
-    issued: [], polls: 0,
-    issue(...args) {
-      api.issued.push(JSON.parse(JSON.stringify(args)));
-      const pk = args[0];
-      if (opts.issueError) return Promise.reject(Object.assign(new Error(opts.issueError.message || 'no'), { status: opts.issueError.status }));
-      return Promise.resolve({ requestId: 'abcdef0123456789', code: CODE, expiresAt: T0 + 86400000,
-        nodes: [{ pubkey: NODE, name: 'Hilltop', nameBudgetBytes: 23, suggestedName: opts.suggested || 'Hilltop ' + CODE }] });
+    posted: [], waited: [],
+    linkAdminLogin(...args) {
+      api.posted.push(JSON.parse(JSON.stringify(args)));
+      if (opts.post) return opts.post(args);
+      return Promise.resolve({ requestId: RID });
     },
-    status(id) {
-      api.polls++;
-      if (opts.status) return Promise.resolve(opts.status(api.polls, fake, clock));
-      // MeshView "hears" the coded advert once it has gone out.
-      const heard = fake.state.adverts.some((a) => a.name.indexOf(CODE) >= 0 && a.at <= clock.now());
-      return Promise.resolve({ status: 'pending', nodes: [{ pubkey: NODE, status: heard ? 'linked' : 'pending' }] });
+    waitApplied(id) {
+      api.waited.push(id);
+      return Promise.resolve(opts.applied ? opts.applied(id) : { status: 'done' });
     },
   };
-  const mem = {};
-  const storage = { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
-  const store = O.createStore(storage);
   const steps = [], warns = [];
   const deps = {
-    session, api, store, clock,
+    session, api,
     node: { pubkey: NODE, name: 'Hilltop', role: opts.role || 'repeater' },
-    password: opts.password == null ? 'password' : opts.password,
-    onStep: (id, st, detail) => steps.push({ id, st, detail, at: clock.now() }),
+    password: opts.password == null ? PW : opts.password,
+    onStep: (id, st) => steps.push({ id, st, at: clock.now() }),
     onWarn: (kind) => warns.push(kind),
-    isCancelled: opts.isCancelled || (() => false),
   };
-  return { clock, fake, link, session, api, store, storage, mem, steps, warns, deps, messages };
+  return { clock, fake, link, session, api, steps, warns, deps, logs };
 }
+function stepSeq(s) { return s.steps.map((x) => x.id + ':' + x.st); }
 
-console.log('\n=== #1018 M2b one-click link (remote-cli.js, account-oneclick.js) ===\n');
+console.log('\n=== #1018 M2b one-click link (node-login.js, account-oneclick.js) ===\n');
 
 // ── 1. Codec and allowlist ──────────────────────────────────────────────
 
-test('codec: login, text, sync, logout and get-time frames, byte for byte', () => {
-  const login = bytesOf(R.encodeLogin(NODE, 'pw'));
+test('codec: get-time, set-time, login and logout frames, byte for byte', () => {
+  assert.deepStrictEqual(Array.from(N.encodeGetTime()), [5]);
+  assert.deepStrictEqual(Array.from(N.encodeSetTime(0x6a2b3c4d)), [6, 0x4d, 0x3c, 0x2b, 0x6a]);
+  const login = N.encodeLogin(NODE.toUpperCase(), 'pw');
+  assert.strictEqual(login.length, 35);
   assert.strictEqual(login[0], 26);
-  assert.strictEqual(login.length, 33 + 2);
-  assert.strictEqual(FakeCompanion.create({ clock: makeClock(0), nodeKey: NODE }).hex(login.slice(1, 33)), NODE);
-  assert.deepStrictEqual(login.slice(33), [112, 119]);
-  const t = bytesOf(R.encodeText(NODE, 'get name', { txtType: 0, attempt: 2, timestamp: 0x01020304 }));
-  assert.deepStrictEqual(t.slice(0, 7), [2, 0, 2, 4, 3, 2, 1]);
-  assert.deepStrictEqual(t.slice(7, 13), [0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f]);
-  assert.strictEqual(new TextDecoder().decode(new Uint8Array(t.slice(13))), 'get name');
-  assert.deepStrictEqual(bytesOf(R.encodeSync()), [10]);
-  assert.deepStrictEqual(bytesOf(R.encodeGetTime()), [5]);
-  const out = bytesOf(R.encodeLogout(NODE));
-  assert.strictEqual(out[0], 29);
+  assert.deepStrictEqual(Array.from(login.slice(1, 7)), [0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f]);
+  assert.deepStrictEqual(Array.from(login.slice(33)), [0x70, 0x77]);
+  const out = N.encodeLogout(NODE);
   assert.strictEqual(out.length, 33);
+  assert.strictEqual(out[0], 29);
+  assert.throws(() => N.encodeLogin('zz', 'x'), /64 hex/);
 });
 
-test('codec: parses SENT, the ack, LOGIN_SUCCESS and v1/v3/channel messages', () => {
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(R.parseSent(new Uint8Array([6, 1, 1, 0, 0, 0, 0x88, 0x13, 0, 0])))), { flood: true, ack: 1, estTimeoutMs: 5000 });
-  assert.strictEqual(R.parseSent(new Uint8Array([1, 2])), null);
-  assert.strictEqual(R.parseAck(new Uint8Array([0x82, 7, 0, 0, 0, 9, 0, 0, 0])).ack, 7);
-  const ls = R.parseLoginPush(new Uint8Array([0x85, 1, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0, 0, 0, 0, 3, 2]));
-  assert.strictEqual(ls.ok, true); assert.strictEqual(ls.isAdmin, true); assert.strictEqual(ls.prefix, NODE.slice(0, 12));
-  assert.strictEqual(ls.perms, 3); assert.strictEqual(ls.fwLevel, 2);
-  const enc = new TextEncoder();
-  const v3 = new Uint8Array([16, 40, 0, 0, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0xFF, 1, 1, 0, 0, 0].concat(Array.from(enc.encode('OK'))));
-  const m3 = R.parseMessage(v3);
-  assert.strictEqual(m3.kind, 'direct'); assert.strictEqual(m3.prefix, NODE.slice(0, 12)); assert.strictEqual(m3.txtType, 1); assert.strictEqual(m3.text, 'OK');
-  const v1 = new Uint8Array([7, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0xFF, 0, 1, 0, 0, 0].concat(Array.from(enc.encode('hi'))));
-  assert.strictEqual(R.parseMessage(v1).text, 'hi');
-  const ch = new Uint8Array([17, 40, 0, 0, 3, 0xFF, 0, 1, 0, 0, 0].concat(Array.from(enc.encode('Bo: hej'))));
-  const mc = R.parseMessage(ch);
-  assert.strictEqual(mc.kind, 'channel'); assert.strictEqual(mc.channel, 3); assert.strictEqual(mc.text, 'Bo: hej');
-  assert.strictEqual(R.parseMessage(new Uint8Array([10])), null);
-  const bad = R.parseReply('Error, bad chars');
-  assert.strictEqual(bad.ok, false); assert.strictEqual(bad.value, null);
-  assert.strictEqual(R.parseReply('Unknown command').ok, false);
-  assert.strictEqual(R.parseReply('> Hilltop 7KX9QM').value, 'Hilltop 7KX9QM');
-  assert.strictEqual(R.parseReply('>').value, '');
-  assert.strictEqual(R.parseReply('OK - Advert sent').ok, true);
-  assert.strictEqual(R.parseReply('OK').value, null);
+test('codec: SENT, and LOGIN_SUCCESS: admin only with is_admin 1 AND the admin role in perms', () => {
+  const pre = [0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f];
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(N.parseSent(new Uint8Array([6, 0, 1, 2, 3, 4, 0x88, 0x13, 0, 0])))), { flood: false, tag: 0x04030201, estTimeoutMs: 5000 });
+  assert.strictEqual(N.parseSent(new Uint8Array([6, 0, 1])), null);
+  const push = (isAdmin, perms) => N.parseLoginPush(new Uint8Array([0x85, isAdmin, ...pre, 1, 2, 3, 4, perms, 2]));
+  const a = push(1, 3);
+  assert.strictEqual(a.ok, true); assert.strictEqual(a.isAdmin, true); assert.strictEqual(a.perms, 3); assert.strictEqual(a.fwLevel, 2);
+  assert.strictEqual(a.prefix, NODE.slice(0, 12));
+  assert.strictEqual(push(1, 0x83).isAdmin, true, 'other ACL bits above the role');
+  assert.strictEqual(push(1, 2).isAdmin, false, 'read-write is not admin');
+  assert.strictEqual(push(0, 3).isAdmin, false, 'is_admin 0');
+  assert.strictEqual(push(2, 0).isAdmin, false, 'a room\'s read-only guest says 2 (simple_room_server/MyMesh.cpp:387)');
+  const legacy = N.parseLoginPush(new Uint8Array([0x85, 0, ...pre]));
+  assert.strictEqual(legacy.isAdmin, false); assert.strictEqual(legacy.perms, null);
+  assert.strictEqual(N.parseLoginPush(new Uint8Array([0x86, 0, ...pre])).ok, false);
+  assert.strictEqual(N.parseLoginPush(new Uint8Array([0x83])), null);
 });
 
-test('allowlist: only get name, set name <valid name ≤ 31 bytes> and advert', () => {
-  ['get name', 'advert', 'set name Hilltop 7KX9QM', 'set name ' + 'x'.repeat(31), 'set name Søby 7KX9QM'].forEach((c) => {
-    assert.strictEqual(R.cliAllowed(c), true, c);
-  });
-  ['set freq 869.5', 'password hunter2', 'set password x', 'tempradio 869 250 11 5 10', 'set radio 869,250,11,5', 'set tx 22',
-    'set repeat off', 'set lat 55', 'advert.zerohop', 'reboot', 'erase', 'get name; reboot', 'set name a,b', 'set name a:b',
-    'set name ' + 'x'.repeat(32), 'set name ' + 'ø'.repeat(16), 'set name ', 'get prv.key', 'advert ', ' advert', 'set name a\nreboot'].forEach((c) => {
-    assert.strictEqual(R.cliAllowed(c), false, c);
-  });
-});
-
-test('allowlist: a frame or CLI line outside it throws before it reaches the transport', async () => {
+test('allowlist: only frames 5, 6, 26 and 29; a CLI line or a message sync throws before it reaches the transport', async () => {
+  assert.deepStrictEqual(Array.from(N.ALLOWED_FRAME_CODES), [5, 6, 26, 29]);
   const s = setup();
-  await s.clock.run(s.session.login('password'));
-  const before = s.fake.state.sent.length;
-  for (const c of ['set freq 869.5', 'password x', 'tempradio 869 250 11 5 10', 'set radio 869,250,11,5']) {
-    let threw = false;
-    try { await s.clock.run(s.session.command(c)); } catch (e) { threw = /not allowed/i.test(e.message); }
-    assert.ok(threw, 'refused: ' + c);
+  for (const code of [2, 3, 10, 11, 7, 14]) {
+    await assert.rejects(s.session.request(new Uint8Array([code, 0, 0]), [0]), /Frame not allowed/);
   }
-  for (const code of [11, 12, 9, 50, 6, 8, 14, 19, 51, 57, 61]) {
-    let threw = false;
-    try { await s.clock.run(s.session.request(new Uint8Array([code, 0, 0, 0]), [0, 1])); } catch (e) { threw = /not allowed/i.test(e.message); }
-    assert.ok(threw, 'frame code refused: ' + code);
-  }
-  assert.strictEqual(s.fake.state.sent.length, before, 'nothing was written');
-  assert.deepStrictEqual(Array.from(R.ALLOWED_FRAME_CODES).sort((a, b) => a - b), [2, 5, 10, 26, 29]);
+  assert.deepStrictEqual(codes(s.fake), [], 'nothing was written');
 });
 
-// ── 2. Login ────────────────────────────────────────────────────────────
+test('password: blank and the factory "password" are refused; the firmware compares exactly (strcmp)', () => {
+  assert.strictEqual(N.passwordRefusal(''), 'empty-password');
+  assert.strictEqual(N.passwordRefusal(null), 'empty-password');
+  assert.strictEqual(N.passwordRefusal('password'), 'default-password');
+  assert.strictEqual(N.DEFAULT_PASSWORD, 'password');
+  for (const ok of ['Password', 'password1', ' password', PW]) assert.strictEqual(N.passwordRefusal(ok), '', ok);
+});
 
-test('login: the admin password logs in as admin; the session keeps no password', async () => {
+// ── 2. The clock, and the node's replay protection ──────────────────────
+
+test('clock: a companion behind the browser is set to the browser\'s time (GET, then SET); one ahead or level is left alone', async () => {
+  const behind = setup({ fake: { companionAheadS: -3600 } });
+  const r = await behind.clock.run(behind.session.setClock());
+  assert.strictEqual(r.set, true);
+  assert.strictEqual(r.companionS, T0S - 3600);
+  assert.deepStrictEqual(codes(behind.fake), [5, 6]);
+  assert.deepStrictEqual(behind.fake.state.clockSets.map((x) => [x.secs, x.ok]), [[T0S, true]]);
+  assert.strictEqual(behind.fake.companionTime(), Math.floor(behind.clock.now() / 1000));
+  assert.strictEqual(N.CLOCK_SLACK_S, 2);
+  for (const ahead of [-2, -1, 0, 3600]) {
+    const s = setup({ fake: { companionAheadS: ahead } });
+    const r2 = await s.clock.run(s.session.setClock());
+    assert.strictEqual(r2.set, false, 'ahead ' + ahead);
+    assert.deepStrictEqual(codes(s.fake), [5], 'never set back, nor for a second or two: ahead ' + ahead);
+  }
+  const three = setup({ fake: { companionAheadS: -3 } });
+  assert.strictEqual((await three.clock.run(three.session.setClock())).set, true, '3 s behind is set');
+});
+
+test('clock: no answer to GET_DEVICE_TIME, or a refused SET, still lets the login go ahead', async () => {
+  const silent = setup({ fake: { companionAheadS: -60, answerDelayMs: { 5: 10000 } } });
+  const r = await silent.clock.run(silent.session.setClock());
+  assert.strictEqual(r.set, false);
+  assert.strictEqual(r.companionS, null);
+  assert.deepStrictEqual(codes(silent.fake), [5], 'no SET without the companion\'s time');
+  const refused = setup({ fake: { companionAheadS: -60 } });
+  // The companion's clock jumps past the browser's between GET and SET.
+  refused.fake.transport.send = ((send) => (f) => { if (f[0] === 6) refused.fake.state.clockSets.push({ forced: true }); return f[0] === 6 ? send(N.encodeSetTime(0)) : send(f); })(refused.fake.transport.send);
+  const r2 = await refused.clock.run(refused.session.setClock());
+  assert.strictEqual(r2.set, false, 'an ERR answer is not a set clock');
+  const run = await refused.clock.run(O.runLink(refused.deps));
+  assert.strictEqual(run.outcome, 'linked', JSON.stringify(run));
+});
+
+// A companion without an RTC chip restarts its clock at 15 May 2024 at every
+// boot (VolatileRTCClock), and a USB companion with an auto-reset circuit
+// boots when the port opens: a login made soon after the boot carries a
+// timestamp that is not after the previous run's, and the node drops it as
+// a replay without a word (simple_repeater/MyMesh.cpp:114-117). The fake
+// follows that; the session WITHOUT setClock shows it on the first attempt.
+test('replay: a companion that restarts its clock at connect — the next run\'s first login is dropped by the node as a replay', async () => {
+  const clock = makeClock(T0);
+  const fake = FakeCompanion.create({ clock, nodeKey: NODE, adminPassword: PW, rtcS: FakeCompanion.VOLATILE_RTC_BOOT, rebootOnConnect: true });
+  const once = async (afterBootMs) => {
+    await clock.run(fake.transport.connect());
+    if (afterBootMs) await wait(clock, afterBootMs);
+    const s = N.createSession({ transport: fake.transport, pubkey: NODE, clock });
+    const r = await clock.run(s.login(PW));
+    await clock.run(s.logout());
+    s.dispose();
+    await clock.run(fake.transport.close());
+    return r;
+  };
+  assert.strictEqual((await once(20000)).isAdmin, true, 'the first run logs in 20 s after its boot');
+  await wait(clock, 30000);
+  const second = await once(0);
+  assert.deepStrictEqual(fake.state.logins.slice(1).map((l) => l.why), ['replay', 'replay', 'replay'], 'every attempt of the next run is dropped');
+  assert.strictEqual(second.reason, 'no-answer', 'the page can only say "wrong password, or out of reach"');
+});
+
+test('replay fixed: full runs on a companion that restarts its clock at every connect all link at the first attempt (setClock first)', async () => {
+  const clock = makeClock(T0);
+  const fake = FakeCompanion.create({ clock, nodeKey: NODE, adminPassword: PW, rtcS: FakeCompanion.VOLATILE_RTC_BOOT, rebootOnConnect: true });
+  // A run takes a tap, the picker and the password: seconds apart at least.
+  for (const gap of [20000, 2000, 60000]) {
+    await clock.run(fake.transport.connect());
+    const s = setup({ clock, fakeObj: fake });
+    const r = await clock.run(O.runLink(s.deps));
+    assert.strictEqual(r.outcome, 'linked', 'gap ' + gap + ': ' + JSON.stringify(r));
+    s.session.dispose();
+    await clock.run(fake.transport.close());
+    await wait(clock, gap);
+  }
+  assert.deepStrictEqual(fake.state.logins.map((l) => l.answered), [true, true, true], JSON.stringify(fake.state.logins));
+  assert.deepStrictEqual(fake.state.clockSets.map((x) => x.ok), [true, true, true], 'the clock was set after every boot');
+});
+
+// The other way to the same silence: the node kept a timestamp from this
+// companion that is ahead of the companion's clock now (the app set it
+// earlier and the companion lost it, or a CLI line stamped with the
+// browser's time by the page before this round did it).
+test('replay: a node that kept a later timestamp than the companion\'s clock — without setClock no answer; the flow links', async () => {
+  const clock = makeClock(T0);
+  const opts = { clock, nodeKey: NODE, adminPassword: PW, companionAheadS: -3600, nodeLastTs: T0S - 10 };
+  const bare = FakeCompanion.create(opts);
+  const s0 = N.createSession({ transport: bare.transport, pubkey: NODE, clock });
+  const r0 = await clock.run(s0.login(PW));
+  assert.strictEqual(r0.reason, 'no-answer');
+  assert.ok(bare.state.logins.every((l) => l.why === 'replay'));
+  const s = setup({ clock, fake: opts });
+  const r = await clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
+  assert.deepStrictEqual(codes(s.fake), [5, 6, 26, 29]);
+});
+
+test('replay: the page stamps nothing itself — every timestamp the node sees is the companion\'s, strictly increasing', async () => {
+  const s = setup({ fake: { answerLost: 2 } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked');
+  const ts = s.fake.state.logins.map((l) => l.ts);
+  assert.strictEqual(ts.length, 3);
+  assert.ok(ts[0] < ts[1] && ts[1] < ts[2], 'ts ' + ts);
+  assert.ok(s.fake.state.sent.every((x) => x.code !== 2), 'no text frame, so no page-made timestamp');
+});
+
+// ── 3. Login ────────────────────────────────────────────────────────────
+
+test('login: the admin password logs in as admin with perms 3 and fw level 2', async () => {
   const s = setup();
-  const r = await s.clock.run(s.session.login('password'));
-  assert.strictEqual(r.ok, true); assert.strictEqual(r.isAdmin, true); assert.strictEqual(r.fwLevel, 2);
-  assert.ok(!JSON.stringify(Object.keys(s.session).map((k) => typeof s.session[k] === 'function' ? '' : s.session[k])).includes('password'));
-  assert.strictEqual(s.fake.state.sent.filter((x) => x.code === 26).length, 1);
+  const r = await s.clock.run(s.session.login(PW));
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: true, isAdmin: true, perms: 3, fwLevel: 2 });
+  assert.deepStrictEqual(s.fake.state.loginPasswords, [PW]);
 });
 
-test('login: guest password → logged in, not admin', async () => {
-  const s = setup({ fake: { guestPassword: 'guest' } });
-  const r = await s.clock.run(s.session.login('guest'));
-  assert.strictEqual(r.ok, true); assert.strictEqual(r.isAdmin, false);
+test('login: a guest password, a room\'s read-only guest and a legacy node are not admin', async () => {
+  const g = setup({ fake: { guestPassword: 'guest1' } });
+  const rg = await g.clock.run(g.session.login('guest1'));
+  assert.strictEqual(rg.ok, true); assert.strictEqual(rg.isAdmin, false);
+  const room = setup({ fake: { role: 'room', allowReadOnly: true } });
+  const rr = await room.clock.run(room.session.login('anything'));
+  assert.strictEqual(rr.ok, true); assert.strictEqual(rr.isAdmin, false);
+  const legacy = setup({ fake: { loginReply: 'legacy' } });
+  const rl = await legacy.clock.run(legacy.session.login(PW));
+  assert.strictEqual(rl.ok, true); assert.strictEqual(rl.isAdmin, false); assert.strictEqual(rl.perms, null);
 });
 
 test('login: a wrong password gets no answer → 3 attempts, each window clamp(est+3 s, 5 s, 20 s), then "no-answer"', async () => {
-  const s = setup();
-  const t0 = s.clock.now();
-  const r = await s.clock.run(s.session.login('wrong'));
-  assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, 'no-answer');
-  const logins = s.fake.state.sent.filter((x) => x.code === 26);
-  assert.strictEqual(logins.length, 3, 'three attempts');
-  // est 400 ms + 3 s < 5 s → the window is 5 s.
-  assert.ok(logins[1].at - logins[0].at >= 5000 && logins[1].at - logins[0].at < 6000, 'window ' + (logins[1].at - logins[0].at));
-  assert.ok(s.clock.now() - t0 >= 15000 && s.clock.now() - t0 < 17000, 'total ' + (s.clock.now() - t0));
-  assert.strictEqual(R.loginWindowMs(400), 5000);
-  assert.strictEqual(R.loginWindowMs(9000), 12000);
-  assert.strictEqual(R.loginWindowMs(60000), 20000);
-});
-
-test('login: LOGIN_FAIL → "fail" at once; not a contact → "not-contact" without retrying', async () => {
-  const a = setup({ fake: { loginReply: 'fail' } });
-  const r = await a.clock.run(a.session.login('password'));
-  assert.strictEqual(r.reason, 'fail');
-  assert.strictEqual(a.fake.state.sent.filter((x) => x.code === 26).length, 1);
-  const b = setup({ fake: { contact: false } });
-  const r2 = await b.clock.run(b.session.login('password'));
-  assert.strictEqual(r2.reason, 'not-contact');
-  assert.strictEqual(b.fake.state.sent.filter((x) => x.code === 26).length, 1);
-});
-
-test('login: a login answer from ANOTHER node is not this node\'s (a wrong password still ends in "no-answer")', async () => {
-  const s = setup();
-  const other = [0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
-  s.clock.setTimeout(() => s.fake.emit([0x85, 1].concat(other, [0, 0, 0, 0, 3, 2]), 0), 1000);
-  const r = await s.clock.run(s.session.login('wrong'));
-  assert.strictEqual(r.ok, false, JSON.stringify(r));
-  assert.strictEqual(r.reason, 'no-answer');
-});
-
-test('login: a login answer that arrived BEFORE the attempt (an earlier run\'s late answer) is not this login\'s', async () => {
-  // A guest answer, then a LOGIN_FAIL, reach the session before it logs in
-  // (e.g. the last attempt of the run before, answered late). This login,
-  // with the admin password, must wait for its own answer.
-  const prefix = Array.from(Buffer.from(NODE.slice(0, 12), 'hex'));
-  for (const stale of [[0x85, 0].concat(prefix, [0, 0, 0, 0, 0, 2]), [0x86, 0].concat(prefix)]) {
-    const s = setup();
-    s.fake.emit(stale, 0);
-    await wait(s.clock, 5);
-    await s.clock.run(s.session.syncClock());
-    const r = await s.clock.run(s.session.login('password'));
-    assert.strictEqual(r.ok, true, 'stale 0x' + stale[0].toString(16) + ': ' + JSON.stringify(r));
-    assert.strictEqual(r.isAdmin, true, 'stale 0x' + stale[0].toString(16) + ' taken as the answer: ' + JSON.stringify(r));
+  for (const [est, win] of [[400, 5000], [6000, 9000], [40000, 20000]]) {
+    const s = setup({ fake: { estMs: est } });
+    const t0 = s.clock.now();
+    const r = await s.clock.run(s.session.login('wrong'));
+    assert.strictEqual(r.reason, 'no-answer');
+    const at = s.fake.state.sent.filter((x) => x.code === 26).map((x) => x.at - t0);
+    assert.strictEqual(at.length, 3);
+    assert.ok(at[1] - at[0] >= win && at[1] - at[0] < win + 200, 'est ' + est + ': ' + at);
+    assert.ok(s.fake.state.logins.every((l) => l.why === 'password'));
   }
+  assert.strictEqual(N.loginWindowMs(0), 5000);
+  assert.strictEqual(N.loginWindowMs(17000), 20000);
+});
+
+test('login: LOGIN_FAIL → "fail" at once; not a contact → "not-contact" without retrying; a silent companion → "silent"', async () => {
+  const f = setup({ fake: { loginReply: 'fail' } });
+  assert.strictEqual((await f.clock.run(f.session.login(PW))).reason, 'fail');
+  assert.strictEqual(codes(f.fake).filter((c) => c === 26).length, 1);
+  const n = setup({ fake: { contact: false } });
+  assert.strictEqual((await n.clock.run(n.session.login(PW))).reason, 'not-contact');
+  assert.strictEqual(codes(n.fake).filter((c) => c === 26).length, 1);
+  const q = setup({ fake: { answerDelayMs: { 26: 60000 } } });
+  assert.strictEqual((await q.clock.run(q.session.login(PW))).reason, 'silent');
+});
+
+test('login: an answer lost once → the second attempt (a new login, a new timestamp) logs in', async () => {
+  const s = setup({ fake: { answerLost: 1 } });
+  const r = await s.clock.run(s.session.login(PW));
+  assert.strictEqual(r.isAdmin, true);
+  assert.strictEqual(s.fake.state.logins.length, 2);
+});
+
+test('login: a late answer to attempt 1 that comes during attempt 2 logs in (the companion pushes one answer per login)', async () => {
+  const s = setup({ fake: { loginAnswerMs: 6000 } });
+  const r = await s.clock.run(s.session.login(PW));
+  assert.strictEqual(r.isAdmin, true);
+  assert.strictEqual(codes(s.fake).filter((c) => c === 26).length, 2);
+});
+
+test('login: another node\'s answer, or one that came before the attempt, is not this login\'s', async () => {
+  const s = setup({ fake: { loginReply: 'none' } });
+  const other = [0x85, 1, ...Buffer.from(OTHER.slice(0, 12), 'hex'), 1, 2, 3, 4, 3, 2];
+  s.fake.emit(other, 0);
+  s.fake.emit([0x85, 1, ...Buffer.from(NODE.slice(0, 12), 'hex'), 1, 2, 3, 4, 3, 2], 0);
+  await wait(s.clock, 10);
+  const r = await s.clock.run(s.session.login(PW));
+  assert.strictEqual(r.reason, 'no-answer', 'a stale answer was taken: ' + JSON.stringify(r));
+});
+
+test('login: a busy mesh (RX log and message-waiting pushes) changes nothing; the page never syncs messages', async () => {
+  const s = setup({ fake: { noise: true } });
+  const r = await s.clock.run(O.runLink(s.deps));
+  assert.strictEqual(r.outcome, 'linked');
+  assert.deepStrictEqual(codes(s.fake), [5, 26, 29]);
 });
 
 test('login: the password is dropped once its frame is built; the frame is zeroed when the login ends', async () => {
-  const s = setup({ fake: { adminPassword: 'other' } });
-  const written = [];
-  const tr = { onFrame: (cb) => s.fake.transport.onFrame(cb), send: (f) => { written.push({ code: f[0], f }); return s.fake.transport.send(f); } };
-  const session = R.createSession({ transport: tr, pubkey: NODE, role: 'repeater', clock: s.clock });
-  const r = await s.clock.run(session.login('wrong-pw'));
-  assert.strictEqual(r.reason, 'no-answer');
-  const logins = written.filter((w) => w.code === 26);
-  assert.strictEqual(logins.length, 3, 'three attempts');
-  assert.ok(logins.every((w) => w.f === logins[0].f), 'every attempt resends the same frame');
-  assert.ok(Array.from(logins[0].f).every((b) => b === 0), 'the login frame is zeroed afterwards');
-  assert.deepStrictEqual(s.fake.state.loginPasswords, ['wrong-pw', 'wrong-pw', 'wrong-pw'], 'the bytes on air were the password');
-});
-
-// ── 3. Retry rules ──────────────────────────────────────────────────────
-
-test('cli: TXT_TYPE_PLAIN to a repeater, timestamps strictly increasing, the reply parsed', async () => {
   const s = setup();
-  await s.clock.run(s.session.login('password'));
-  const a = await s.clock.run(s.session.command('get name'));
-  const b = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(a.ok, true); assert.strictEqual(a.value, 'Hilltop');
-  const sent = cliSent(s.fake);
-  assert.ok(sent.every((x) => x.txtType === 0), 'PLAIN');
-  assert.ok(sent[1].ts > sent[0].ts, 'monotonic');
-  assert.strictEqual(b.value, 'Hilltop');
+  const frames = [];
+  const send = s.fake.transport.send;
+  s.fake.transport.send = (f) => { frames.push(f); return send(new Uint8Array(f)); };
+  await s.clock.run(s.session.login(PW));
+  const login = frames[s.fake.state.sent.findIndex((x) => x.code === 26)];
+  assert.strictEqual(login.length, 33 + PW.length);
+  assert.ok(login.every((b) => b === 0), 'the login frame was zeroed');
 });
 
-test('cli: a companion clock ahead of the browser still gets its commands run (timestamp ≥ the login\'s)', async () => {
-  const s = setup({ fake: { companionAheadS: 90 } });
-  await s.clock.run(s.session.syncClock());
-  await s.clock.run(s.session.login('password'));
-  const a = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(a.ok, true, 'executed: ' + JSON.stringify(s.fake.state.cli));
-  assert.ok(s.fake.state.cli.every((c) => !c.replay));
-});
-
-test('cli: a login stamped by getCurrentTimeUnique() a second ahead still lets the commands run', async () => {
-  const s = setup({ fake: { uniqueAheadS: 1 } });
-  await s.clock.run(s.session.syncClock());
-  await s.clock.run(s.session.login('password'));
-  const a = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(a.ok, true, 'executed: ' + JSON.stringify(s.fake.state.cli));
-});
-
-test('cli: a send that never arrives is resent with the SAME timestamp and the next attempt number', async () => {
-  const s = setup({ fake: { lose: { 'get name': 1 } } });
-  await s.clock.run(s.session.login('password'));
-  const r = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(r.ok, true);
-  const sent = cliSent(s.fake);
-  assert.strictEqual(sent.length, 2);
-  assert.strictEqual(sent[0].ts, sent[1].ts, 'same timestamp');
-  assert.deepStrictEqual([sent[0].attempt, sent[1].attempt], [0, 1]);
-});
-
-test('cli: acked but no reply → wait one more window, never resend (an advert is not sent twice)', async () => {
-  const s = setup({ fake: { replyLost: { advert: 1 } } });
-  await s.clock.run(s.session.login('password'));
-  const r = await s.clock.run(s.session.command('advert'));
-  assert.strictEqual(r.ok, false); assert.strictEqual(r.acked, true); assert.strictEqual(r.timedOut, true);
-  assert.strictEqual(cliSent(s.fake).length, 1, 'sent once');
-  assert.strictEqual(s.fake.state.adverts.length, 1, 'one advert');
-});
-
-test('cli: a reply lost without an ack is resent as a retry: acked, not executed twice', async () => {
-  const s = setup({ fake: { replyLost: { advert: 1 }, ackLost: { advert: 1 } } });
-  await s.clock.run(s.session.login('password'));
-  await s.clock.run(s.session.command('advert'));
-  assert.strictEqual(cliSent(s.fake).length, 2, 'resent');
-  assert.strictEqual(s.fake.state.adverts.length, 1, 'the retry was not run again');
-});
-
-test('cli: a room server gets CLI_DATA (PLAIN would be a room post) and `advert` only once', async () => {
-  const s = setup({ role: 'room', fake: { role: 'room', lose: { advert: 1 } } });
-  await s.clock.run(s.session.login('password'));
-  const n = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(n.value, 'Hilltop');
-  const r = await s.clock.run(s.session.command('advert'));
-  assert.strictEqual(r.ok, false);
-  const sent = cliSent(s.fake);
-  assert.ok(sent.every((x) => x.txtType === 1), 'CLI_DATA');
-  assert.strictEqual(sent.filter((x) => x.text === 'advert').length, 1, 'advert never resent on a room');
-  assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
-  assert.strictEqual(R.textTypeFor('room'), 1);
-  assert.strictEqual(R.textTypeFor('repeater'), 0);
-});
-
-test('cli: a room post pushed while a command waits is not its reply (it is a message for the page)', async () => {
-  // After a login a room server pushes its stored posts, TXT_TYPE_SIGNED_PLAIN
-  // from its own prefix (simple_room_server/MyMesh.cpp:69-91). Only a
-  // CLI_DATA text from the node is a CLI reply.
-  const line = 'set name Club room';
-  const s = setup({ role: 'room', fake: { role: 'room', replyLost: { [line]: 3 }, pushPostOn: { [line]: ROOM_POST } } });
-  await s.clock.run(s.session.login('password'));
-  const r = await s.clock.run(s.session.command(line));
-  assert.strictEqual(r.ok, false, 'a post is not an OK: ' + JSON.stringify(r));
-  assert.strictEqual(r.timedOut, true);
-  assert.deepStrictEqual(s.messages.map((m) => [m.text, m.txtType]), [[ROOM_POST, 2]], 'the post reached the page');
-  assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
-});
-
-test('request: a late answer to an earlier request is not taken as the answer to the next one', async () => {
-  const s = setup({ fake: { answerDelayMs: { 5: 4000 } } });
-  const first = await s.clock.run(s.session.request(R.encodeGetTime(), [9]));
-  assert.strictEqual(first, null, 'the first answer came after 3 s');
-  await wait(s.clock, 2000); // the late answer has arrived meanwhile
-  const sentAt = s.clock.now();
-  const second = await s.clock.run(s.session.request(R.encodeGetTime(), [9]));
-  assert.ok(second === null || u32le(second, 1) >= Math.floor(sentAt / 1000), 'the stale answer was taken: ' + (second && u32le(second, 1)));
-});
-
-// ── 4. Drained messages ─────────────────────────────────────────────────
-
-test('drain: other messages in the queue go to the page; an old CLI reply of the node is dropped, not taken as the answer', async () => {
+test('logout: CMD_LOGOUT with the node key; the node is not told (its client table keeps the timestamp)', async () => {
   const s = setup();
-  await s.clock.run(s.session.login('password'));
-  s.fake.inject({ from: 'bb'.repeat(32), text: 'Are you coming?' });
-  s.fake.inject({ kind: 'channel', channel: 0, text: 'Bo: morning' });
-  s.fake.inject({ from: NODE, txtType: 1, text: 'OK - stale' });
-  const r = await s.clock.run(s.session.command('get name'));
-  assert.strictEqual(r.value, 'Hilltop');
-  const texts = s.messages.map((m) => m.text);
-  assert.deepStrictEqual(texts, ['Are you coming?', 'Bo: morning']);
-  assert.strictEqual(s.messages[0].kind, 'direct'); assert.strictEqual(s.messages[1].kind, 'channel');
-  assert.strictEqual(s.session.stats.stale, 1);
+  await s.clock.run(s.session.login(PW));
+  const last = s.fake.state.lastTs;
+  assert.strictEqual(await s.clock.run(s.session.logout()), true);
+  const f = s.fake.state.sent.find((x) => x.code === 29);
+  assert.strictEqual(Buffer.from(f.bytes.slice(1)).toString('hex'), NODE);
+  assert.strictEqual(s.fake.state.lastTs, last);
 });
 
-test('logout sends CMD_LOGOUT with the node key', async () => {
-  const s = setup();
-  await s.clock.run(s.session.login('password'));
-  await s.clock.run(s.session.logout());
-  const out = s.fake.state.sent.filter((x) => x.code === 29);
-  assert.strictEqual(out.length, 1);
-  assert.strictEqual(FakeCompanion.create({ clock: s.clock, nodeKey: NODE }).hex(out[0].bytes.slice(1, 33)), NODE);
-  assert.strictEqual(s.fake.state.loggedIn, false);
-});
+// ── 4. The flow ─────────────────────────────────────────────────────────
 
-// ── 5. The flow ─────────────────────────────────────────────────────────
-
-test('flow: happy path — login, code, get name, set name, advert, proof, restore, advert, logout', async () => {
+test('flow: linked — clock, admin login, logout, then ONE POST {pubkey, perms, fwLevel} and the wait for it', async () => {
   const s = setup();
   const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
-  assert.strictEqual(r.restored, true);
-  const texts = cliSent(s.fake).map((x) => x.text);
-  assert.deepStrictEqual(texts, ['get name', 'set name Hilltop ' + CODE, 'advert', 'set name Hilltop', 'advert']);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-  assert.deepStrictEqual(s.fake.state.adverts.map((a) => a.name), ['Hilltop ' + CODE, 'Hilltop']);
-  const codes = s.fake.state.sent.map((x) => x.code);
-  assert.strictEqual(codes[0], 5, 'the companion clock first');
-  assert.strictEqual(codes[codes.length - 1], 29, 'logout last');
-  assert.ok(codes.every((c) => [2, 5, 10, 26, 29].includes(c)), 'only allowed frames: ' + codes.join(','));
-  assert.strictEqual(s.store.get(NODE), null, 'the restore record is cleared');
-  assert.deepStrictEqual(s.api.issued, [[NODE]], 'the code is asked for with the node key only');
-  const done = s.steps.filter((x) => x.st === 'done').map((x) => x.id);
-  assert.deepStrictEqual(done, ['login', 'code', 'rename', 'advert', 'proof', 'restore', 'advert2', 'logout']);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { outcome: 'linked' });
+  assert.deepStrictEqual(stepSeq(s), ['login:active', 'login:done', 'logout:active', 'logout:done', 'link:active', 'link:done']);
+  assert.deepStrictEqual(s.api.posted, [[NODE, 3, 2]]);
+  assert.deepStrictEqual(s.api.waited, [RID]);
+  assert.deepStrictEqual(codes(s.fake), [5, 26, 29]);
+  const logoutAt = s.fake.state.sent.find((x) => x.code === 29).at;
+  assert.ok(s.steps.find((x) => x.id === 'link').at >= logoutAt, 'the link is asked for after the logout');
+  assert.ok(/self-reported/.test(O.outcomeText(r)));
 });
 
-test('flow: the second advert goes out ≥ 2 s after the restore and ≥ 2 s after the first advert', async () => {
-  const s = setup({ fake: { rttMs: 40, latencyMs: 5 } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked');
-  const sent = cliSent(s.fake);
-  const restore = sent.find((x) => x.text === 'set name Hilltop');
-  const adverts = sent.filter((x) => x.text === 'advert');
-  assert.strictEqual(adverts.length, 2);
-  assert.ok(adverts[1].at - restore.at >= 2000, 'after the restore: ' + (adverts[1].at - restore.at));
-  assert.ok(adverts[1].at - adverts[0].at >= 2000, 'after the first advert: ' + (adverts[1].at - adverts[0].at));
-});
-
-test('flow: no proof → one more advert at 60 s, give up at 3 min, the name is still restored', async () => {
-  const s = setup({ status: () => ({ status: 'pending', nodes: [{ pubkey: NODE, status: 'pending' }] }) });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'timeout');
-  assert.strictEqual(r.restored, true);
-  const sent = cliSent(s.fake);
-  const adverts = sent.filter((x) => x.text === 'advert');
-  assert.strictEqual(adverts.length, 3, 'coded, the 60 s repeat, the restore advert');
-  assert.ok(adverts[1].at - adverts[0].at >= 60000 && adverts[1].at - adverts[0].at < 70000, 'repeat at 60 s: ' + (adverts[1].at - adverts[0].at));
-  const renameAt = sent.find((x) => x.text.indexOf('set name Hilltop ' + CODE) === 0).at;
-  const restoreAt = sent.find((x) => x.text === 'set name Hilltop').at;
-  assert.ok(restoreAt - renameAt >= 180000 && restoreAt - renameAt < 200000, 'gave up at 3 min: ' + (restoreAt - renameAt));
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-});
-
-test('flow: refused (the node has 5 owners) or an expired code → stop waiting and restore', async () => {
-  for (const st of ['refused', 'expired']) {
-    const s = setup({ status: () => ({ status: 'pending', nodes: [{ pubkey: NODE, status: st, refusal: 'cap' }] }) });
+test('flow: a blank or the factory password is refused before anything is sent, and the caller\'s reference is dropped', async () => {
+  for (const pw of ['', 'password']) {
+    const s = setup({ password: pw, fake: { adminPassword: pw } });
     const r = await s.clock.run(O.runLink(s.deps));
-    assert.strictEqual(r.outcome, st);
-    assert.strictEqual(r.restored, true);
-    assert.strictEqual(s.fake.state.name, 'Hilltop');
-    assert.strictEqual(s.api.polls, 1);
+    assert.strictEqual(r.outcome, pw ? 'default-password' : 'empty-password');
+    assert.deepStrictEqual(codes(s.fake), [], 'nothing reached the companion');
+    assert.deepStrictEqual(s.api.posted, []);
+    assert.deepStrictEqual(s.steps, []);
+    assert.strictEqual(s.deps.password, null);
+    assert.ok(/^Change the node’s admin password first\./.test(O.outcomeText(r)), O.outcomeText(r));
   }
 });
 
-test('flow: the advert gets no reply at all → restore, outcome "no-reply"', async () => {
-  const s = setup({ fake: { lose: { advert: 3 } } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'no-reply');
-  assert.strictEqual(r.restored, true);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-  assert.strictEqual(s.api.polls, 0, 'no proof wait without an advert');
-});
-
-test('flow: `set name` ran but its reply was lost → the name is restored anyway', async () => {
-  const name = 'set name Hilltop ' + CODE;
-  const s = setup({ fake: { replyLost: { [name]: 1 } } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'no-reply');
-  assert.strictEqual(r.restored, true);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-});
-
-test('flow: the link drops after the rename → the restore record stays; the restore-only run uses it', async () => {
-  const s = setup({ fake: { dieAfter: 'advert' } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'error');
-  assert.strictEqual(r.restored, false);
-  assert.strictEqual(s.fake.state.name, 'Hilltop ' + CODE, 'the node kept the code');
-  const rec = s.store.get(NODE);
-  assert.strictEqual(rec.originalName, 'Hilltop');
-  assert.ok(!JSON.stringify(s.mem).includes('password'), 'no password stored');
-  // A new connection; the node still has the coded name.
-  const fake2 = FakeCompanion.create({ clock: s.clock, nodeKey: NODE, name: 'Hilltop ' + CODE });
-  const session2 = R.createSession({ transport: fake2.transport, pubkey: NODE, role: 'repeater', clock: s.clock });
-  const steps = [];
-  const r2 = await s.clock.run(O.runRestore({ session: session2, store: s.store, clock: s.clock, node: s.deps.node, password: 'password',
-    onStep: (id, st) => steps.push(id + ':' + st), onWarn: () => {} }));
-  assert.strictEqual(r2.restored, true, JSON.stringify(r2));
-  assert.strictEqual(fake2.state.name, 'Hilltop');
-  const sent = cliSent(fake2);
-  assert.deepStrictEqual(sent.map((x) => x.text), ['set name Hilltop', 'advert']);
-  assert.ok(sent[1].at - sent[0].at >= 2000);
-  assert.strictEqual(s.store.get(NODE), null);
-});
-
-test('flow: a companion 1 h behind the browser, the link drops after `advert` → reconnect, Restore name on the SAME node works', async () => {
-  // The node keeps the companion's last timestamp across logins, and the
-  // companion stamps the login with ITS clock (BaseChatMesh.cpp:577,
-  // simple_repeater/MyMesh.cpp:114-117). A companion without an RTC boots in
-  // 2024 (ArduinoHelpers.h VolatileRTCClock): the CLI must follow its clock.
-  const s = setup({ fake: { companionAheadS: -3600, dieAfter: 'advert' } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.restored, false);
-  assert.strictEqual(s.fake.state.name, 'Hilltop ' + CODE);
-  s.session.dispose();
-  for (const later of [30000, 600000]) {
-    await wait(s.clock, later);
-    await s.clock.run(s.fake.transport.connect());
-    const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock });
-    const r2 = await s.clock.run(O.runRestore({ session: session2, store: s.store, clock: s.clock, node: s.deps.node, password: 'password' }));
-    session2.dispose();
-    assert.strictEqual(r2.outcome, 'restored', 'after ' + later / 1000 + ' s: ' + JSON.stringify(r2) + ' cli ' + JSON.stringify(s.fake.state.cli.slice(-2)));
-    assert.strictEqual(s.fake.state.name, 'Hilltop');
-    s.fake.state.name = 'Hilltop ' + CODE; // for the next round
-    s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'repeater', at: s.clock.now() });
-  }
-});
-
-test('flow: a companion 1 h behind the browser can log in again 60 s after a full link', async () => {
-  const s = setup({ fake: { companionAheadS: -3600 } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
-  assert.ok(s.fake.state.cli.every((c) => c.executed), 'every line ran: ' + JSON.stringify(s.fake.state.cli));
-  s.session.dispose();
-  await wait(s.clock, 60000);
-  const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock });
-  await s.clock.run(session2.syncClock());
-  const l = await s.clock.run(session2.login('password'));
-  assert.strictEqual(l.ok, true, 'login refused as a replay: ' + JSON.stringify(l));
-  const g = await s.clock.run(session2.command('get name'));
-  assert.strictEqual(g.value, 'Hilltop');
-});
-
-test('flow: a room server pushing a post during the flow — the post is shown, the CLI replies are the node\'s', async () => {
-  const s = setup({ role: 'room', fake: { role: 'room', pushPostOn: { 'get name': ROOM_POST } } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
-  assert.strictEqual(r.restored, true);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-  assert.deepStrictEqual(s.messages.map((m) => m.text), [ROOM_POST]);
-  assert.deepStrictEqual(s.fake.state.posts, [], 'nothing posted to the room');
-  assert.ok(cliSent(s.fake).every((x) => x.txtType === 1), 'CLI_DATA on a room');
-});
-
-test('flow: the node refuses the new name → nothing renamed, no restore sent, and no "Restore name" left behind', async () => {
-  const line = 'set name Hilltop ' + CODE;
-  const s = setup({ fake: { refuse: { [line]: 'Error, bad chars' } } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'rename-refused', JSON.stringify(r));
-  assert.strictEqual(r.restored, null);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-  assert.deepStrictEqual(cliSent(s.fake).map((x) => x.text), ['get name', line]);
-  assert.strictEqual(s.store.get(NODE), null, 'a stale restore record');
-  assert.ok(/Error, bad chars/.test(O.outcomeText(r)) && /Nothing was changed/.test(O.outcomeText(r)), O.outcomeText(r));
-});
-
-test('restore: the record keeps the node\'s role; a room no longer in My nodes is restored with CLI_DATA, never posted to', async () => {
-  const s = setup({ role: 'room', fake: { role: 'room', dieAfter: 'advert' } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.restored, false);
-  assert.strictEqual(s.store.get(NODE).role, 'room');
-  s.session.dispose();
-  // The offer takes the node from the record alone, not from My nodes.
-  const node = O.restoreTarget(s.store.get(NODE));
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(node)), { pubkey: NODE, name: 'Hilltop', role: 'room' });
-  await wait(s.clock, 30000);
-  await s.clock.run(s.fake.transport.connect());
-  const session2 = R.createSession({ transport: s.fake.transport, pubkey: NODE, role: node.role, clock: s.clock });
-  const r2 = await s.clock.run(O.runRestore({ session: session2, store: s.store, clock: s.clock, node, password: 'password' }));
-  assert.strictEqual(r2.outcome, 'restored', JSON.stringify(r2));
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-  assert.deepStrictEqual(s.fake.state.posts, [], 'posted to the room');
-});
-
-test('restore: a record without a known role, or with another role than the session\'s, is refused before anything is sent', async () => {
-  for (const [recRole, nodeRole] of [[undefined, 'repeater'], ['companion', 'repeater'], ['room', 'repeater'], ['repeater', 'room']]) {
-    const s = setup({ role: nodeRole, fake: { role: 'room', name: 'Club ' + CODE } });
-    s.mem[O.STORE_KEY] = JSON.stringify({ [NODE]: { pubkey: NODE, nodeName: 'Club', originalName: 'Club', role: recRole, at: 1 } });
-    if (recRole !== 'room' && recRole !== 'repeater') assert.strictEqual(O.restoreTarget(s.store.get(NODE)), null, 'no target for role ' + recRole);
-    const r = await s.clock.run(O.runRestore(Object.assign({}, s.deps, { node: { pubkey: NODE, name: 'Club', role: nodeRole } })));
-    assert.strictEqual(r.outcome, 'role-unknown', recRole + '/' + nodeRole + ': ' + JSON.stringify(r));
-    assert.strictEqual(s.fake.state.sent.length, 0, 'nothing written to the companion');
-    assert.ok(s.store.get(NODE), 'the record stays');
-    const t = O.outcomeText(r);
-    assert.ok(/repeater or a room server/.test(t) && /set name Club/.test(t) && /advert/.test(t), t);
-    assert.ok(!/Restore name/.test(t), 'does not send the owner back to Restore name: ' + t);
-  }
-});
-
-test('flow: a node still carrying a code from an earlier run is restored to the stored original name', async () => {
-  const s = setup({ fake: { name: 'Hilltop OLD123' } });
-  s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', at: T0 - 1000 });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked');
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-});
-
-test('flow: no answer to the login → "wrong password or out of reach", no code, nothing renamed', async () => {
-  const s = setup({ password: 'nope' });
+test('flow: no answer → "wrong password, or out of reach", no logout needed, MeshView never asked', async () => {
+  const s = setup({ password: 'wrong-one' });
   const r = await s.clock.run(O.runLink(s.deps));
   assert.strictEqual(r.outcome, 'no-answer');
-  assert.deepStrictEqual(s.api.issued, []);
-  assert.strictEqual(cliSent(s.fake).length, 0);
-  const text = O.outcomeText(r);
-  assert.ok(/no answer/i.test(text) && /wrong password/i.test(text) && /out of reach/i.test(text), text);
-  assert.ok(!/^wrong password/i.test(text));
+  assert.deepStrictEqual(stepSeq(s), ['login:active', 'login:failed']);
+  assert.deepStrictEqual(s.api.posted, []);
+  assert.ok(!codes(s.fake).includes(29));
+  assert.ok(/wrong password, or the node is out of reach/.test(O.outcomeText(r)));
 });
 
-test('flow: a guest login stops before anything changes, and logs out', async () => {
-  const s = setup({ password: 'guest', fake: { guestPassword: 'guest' } });
+test('flow: a guest login logs out and stops; MeshView never asked', async () => {
+  const s = setup({ password: 'guest1', fake: { guestPassword: 'guest1' } });
   const r = await s.clock.run(O.runLink(s.deps));
   assert.strictEqual(r.outcome, 'guest');
-  assert.strictEqual(cliSent(s.fake).length, 0);
-  assert.strictEqual(s.fake.state.sent.filter((x) => x.code === 29).length, 1);
-  assert.ok(/admin/i.test(O.outcomeText(r)));
+  assert.deepStrictEqual(stepSeq(s), ['login:active', 'login:failed', 'logout:active', 'logout:done']);
+  assert.deepStrictEqual(s.api.posted, []);
+  assert.ok(codes(s.fake).includes(29));
 });
 
-test('flow: the code cannot be issued → logout, nothing renamed, the server\'s reason shown', async () => {
-  const s = setup({ issueError: { status: 409, message: 'this node already has the maximum number of owners' } });
+test('flow: MeshView refuses the request (404, 409 with its reason, 429) → said so, after the logout', async () => {
+  const cases = [
+    [404, 'Not found', /has not heard this node/],
+    [409, 'this node already has the maximum number of owners', /maximum number of owners/],
+    [429, 'too many', /Too many links/],
+    [503, 'x', /not available right now/],
+  ];
+  for (const [status, msg, re] of cases) {
+    const s = setup({ post: () => Promise.reject(Object.assign(new Error(msg), { status })) });
+    const r = await s.clock.run(O.runLink(s.deps));
+    assert.strictEqual(r.outcome, 'link-error');
+    assert.ok(re.test(r.message), status + ': ' + r.message);
+    assert.ok(/^You logged in as admin, but MeshView did not link the node: /.test(O.outcomeText(r)));
+    assert.deepStrictEqual(stepSeq(s).slice(-2), ['link:active', 'link:failed']);
+    assert.deepStrictEqual(s.api.waited, []);
+  }
+});
+
+test('flow: the ingestor refuses the write (its reason shown), or it is not confirmed in time', async () => {
+  const refused = setup({ applied: () => ({ status: 'error', error: 'this node has had too many new owners today, please try again tomorrow' }) });
+  const r = await refused.clock.run(O.runLink(refused.deps));
+  assert.strictEqual(r.outcome, 'link-refused');
+  assert.ok(/too many new owners today/.test(O.outcomeText(r)));
+  for (const st of [{ status: 'timeout' }, null, { status: 'gone' }]) {
+    const s = setup({ applied: () => st });
+    const r2 = await s.clock.run(O.runLink(s.deps));
+    assert.strictEqual(r2.outcome, 'link-unconfirmed', JSON.stringify(st));
+    assert.deepStrictEqual(stepSeq(s).slice(-1), ['link:failed']);
+  }
+});
+
+test('flow: the link drops at the logout → the logout step fails, the admin login still links the node', async () => {
+  const s = setup({ fake: { dieOn: 29 } });
   const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'issue-error');
-  assert.strictEqual(cliSent(s.fake).length, 0);
-  assert.strictEqual(s.fake.state.sent.filter((x) => x.code === 29).length, 1);
-  assert.ok(/maximum number of owners/.test(O.outcomeText(r)));
+  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
+  assert.ok(stepSeq(s).includes('logout:failed'));
 });
 
-test('flow: a current name the CLI refuses (`,`) stops before the rename: it could not be restored', async () => {
-  const s = setup({ fake: { name: 'Hill, top' } });
+test('flow: the link drops before the login → "error", MeshView never asked', async () => {
+  const s = setup({ fake: { dieOn: 5 } });
   const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'name-chars');
-  assert.deepStrictEqual(cliSent(s.fake).map((x) => x.text), ['get name']);
-  assert.strictEqual(s.store.get(NODE), null);
+  assert.strictEqual(r.outcome, 'error');
+  assert.deepStrictEqual(s.api.posted, []);
+  assert.ok(/connection to your companion was lost/.test(O.outcomeText(r)));
 });
 
-test('flow: cancel while waiting for the proof → the name is restored', async () => {
-  let cancel = false;
-  const s = setup({ isCancelled: () => cancel, status: (n) => { if (n >= 2) cancel = true; return { status: 'pending', nodes: [{ pubkey: NODE, status: 'pending' }] }; } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'cancelled');
-  assert.strictEqual(r.restored, true);
-  assert.strictEqual(s.fake.state.name, 'Hilltop');
-});
-
-test('flow: messages drained during the flow reach the page', async () => {
-  const s = setup({ status: (n, fake) => {
-    if (n === 1) fake.inject({ from: 'cc'.repeat(32), text: 'Coffee?' });
-    const heard = n >= 2;
-    return { status: 'pending', nodes: [{ pubkey: NODE, status: heard ? 'linked' : 'pending' }] };
-  } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked');
-  assert.deepStrictEqual(s.messages.map((m) => m.text), ['Coffee?']);
-});
-
-// ── 6. Warnings ─────────────────────────────────────────────────────────
-
-test('warning: the factory password `password` is flagged locally after an admin login, and only then', async () => {
-  const a = setup({ password: 'password' });
-  await a.clock.run(O.runLink(a.deps));
-  assert.deepStrictEqual(a.warns, ['default-password']);
-  const b = setup({ password: 'S3cret!', fake: { adminPassword: 'S3cret!' } });
-  await b.clock.run(O.runLink(b.deps));
-  assert.deepStrictEqual(b.warns, []);
-  const c = setup({ password: 'password', fake: { adminPassword: 'other' } });
-  await c.clock.run(O.runLink(c.deps));
-  assert.deepStrictEqual(c.warns, [], 'not after a failed login');
-  assert.strictEqual(R.isDefaultPassword('password'), true);
-  assert.strictEqual(R.isDefaultPassword('Password'), false);
-});
-
-test('warning: a password over 15 bytes (UTF-8) — only the first 15 are sent', async () => {
-  assert.strictEqual(R.passwordBytes('æøå'), 6);
-  assert.strictEqual(R.passwordWarning('123456789012345'), '');
-  assert.ok(/15/.test(R.passwordWarning('1234567890123456')));
-  assert.ok(/15/.test(R.passwordWarning('æøæøæøæø')), '16 bytes in 8 characters');
-  // The flow warns and still tries: a node that stored the same first 15 bytes logs in.
+test('warning: a password over 15 bytes (UTF-8) — only the first 15 are sent, and the run warns', async () => {
+  assert.strictEqual(N.passwordWarning('x'.repeat(15)), '');
+  assert.ok(/16 bytes/.test(N.passwordWarning('ø'.repeat(8))));
   const s = setup({ password: '123456789012345-extra', fake: { adminPassword: '123456789012345' } });
   const r = await s.clock.run(O.runLink(s.deps));
   assert.deepStrictEqual(s.warns, ['long-password']);
@@ -705,67 +492,30 @@ test('warning: a password over 15 bytes (UTF-8) — only the first 15 are sent',
   assert.deepStrictEqual(s.fake.state.loginPasswords, ['123456789012345']);
 });
 
-// ── 7. Containment and static checks ────────────────────────────────────
+test('candidates: repeaters and rooms in My nodes the account does not own in either tier, and only live ones', () => {
+  const a = 'a1'.repeat(32), b = 'b2'.repeat(32), c = 'c3'.repeat(32), d = 'd4'.repeat(32), e = 'e5'.repeat(32);
+  const account = {
+    myNodes: [{ pubkey: a, role: 'repeater' }, { pubkey: b, role: 'room' }, { pubkey: c, role: 'repeater' }, { pubkey: d, role: 'companion' }, { pubkey: e, role: 'Repeater' }],
+    links: [{ pubkey: b, tier: 'self_reported' }, { pubkey: c, tier: 'verified' }],
+  };
+  assert.deepStrictEqual(O.candidates(account).map((n) => n.pubkey), [a, e]);
+  assert.deepStrictEqual(O.candidates(account, [e]).map((n) => n.pubkey), [e], 'a node just removed from My nodes goes at once');
+});
 
-test('containment: the password never reaches the API, the store or the result', async () => {
+// ── 5. Containment ──────────────────────────────────────────────────────
+
+test('containment: the password never reaches the API, the steps or the result', async () => {
   const pw = 'Zz-secret-91';
-  const s = setup({ password: pw, fake: { adminPassword: pw, dieAfter: 'advert' } });
-  const r = await s.clock.run(O.runLink(s.deps));
-  const blob = JSON.stringify([s.api.issued, s.mem, r, s.steps.map((x) => [x.id, x.st, x.detail])]);
-  assert.ok(!blob.includes(pw), 'leaked: ' + blob);
-  assert.strictEqual(s.deps.password, null, 'the run dropped the caller\'s reference to the password');
-});
-
-test('restore offer: the text says where to find it (Done, then Restore name), never "below"', () => {
-  const t = O.outcomeText({ outcome: 'error', restored: false });
-  assert.ok(/Tap Done, then Restore name/.test(t), t);
-  assert.ok(!/\b(below|above)\b/.test(t), t);
-});
-
-test('containment: a restore-only run drops the caller\'s reference too, also when it refuses', async () => {
-  const s = setup({ fake: { dieAfter: 'advert' } });
-  await s.clock.run(O.runLink(s.deps));
-  const d = { session: R.createSession({ transport: s.fake.transport, pubkey: NODE, role: 'repeater', clock: s.clock }), store: s.store, clock: s.clock, node: s.deps.node, password: 'password' };
-  await s.clock.run(s.fake.transport.connect());
-  await s.clock.run(O.runRestore(d));
-  assert.strictEqual(d.password, null);
-  const d2 = Object.assign({}, d, { node: Object.assign({}, d.node, { role: 'room' }), password: 'x' });
-  s.store.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'repeater', at: 1 });
-  await s.clock.run(O.runRestore(d2));
-  assert.strictEqual(d2.password, null);
-});
-
-test('store: keeps only {pubkey, nodeName, originalName, role, at}, at most 20 records', () => {
-  const mem = {};
-  const st = O.createStore({ getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } });
-  st.save({ pubkey: NODE.toUpperCase(), nodeName: 'Hilltop', originalName: 'Hilltop', role: 'Room', at: 5, password: 'x', code: CODE });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(st.get(NODE))), { pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'room', at: 5 });
-  st.save({ pubkey: NODE, nodeName: 'Hilltop', originalName: 'Hilltop', role: 'sensor', at: 5 });
-  assert.strictEqual(st.get(NODE).role, '', 'only repeater or room is kept as a role');
-  for (let i = 0; i < 25; i++) st.save({ pubkey: String(i).padStart(2, '0').repeat(32), nodeName: 'n' + i, originalName: 'n' + i, at: 10 + i });
-  assert.strictEqual(st.all().length, 20);
-  assert.strictEqual(st.get(NODE), null, 'the oldest went first');
-  st.clear('24'.repeat(32));
-  assert.strictEqual(st.all().length, 19);
-  const broken = O.createStore({ getItem: () => '{not json', setItem: () => { throw new Error('quota'); }, removeItem: () => {} });
-  assert.strictEqual(broken.get(NODE), null);
-  broken.save({ pubkey: NODE, originalName: 'x' });
-});
-
-test('static: no HTML strings from data, no hardcoded colours in the M2b CSS', () => {
-  for (const f of ['remote-cli.js', 'account-oneclick.js']) {
-    const src = fs.readFileSync(path.join(__dirname, 'public', f), 'utf8');
-    assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(src), f + ' builds HTML from strings');
+  for (const o of [{}, { post: () => Promise.reject(Object.assign(new Error('x'), { status: 409 })) }]) {
+    const s = setup(Object.assign({ password: pw, fake: { adminPassword: pw } }, o));
+    const r = await s.clock.run(O.runLink(s.deps));
+    const blob = JSON.stringify([s.api.posted, s.api.waited, r, s.steps, s.logs]);
+    assert.ok(!blob.includes(pw), 'leaked: ' + blob);
+    assert.strictEqual(s.deps.password, null, 'the run dropped the caller\'s reference to the password');
   }
-  const css = fs.readFileSync(path.join(__dirname, 'public', 'account.css'), 'utf8');
-  const m2b = css.slice(css.indexOf('/* #1018 M2b'));
-  assert.ok(css.indexOf('/* #1018 M2b') >= 0, 'the M2b block exists');
-  const decls = m2b.replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.ok(/var\(--/.test(decls), 'the M2b CSS uses theme variables');
-  assert.ok(!/:[^;{}]*(#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(red|green|blue|orange|white|black)\b)/i.test(decls), 'hardcoded colour in the M2b CSS');
 });
 
-// ── 8. The M1b seam: #1070's real companion-link.js ──────────────────────
+// ── 6. The M1b seam: #1070's real companion-link.js ──────────────────────
 
 function fakeNavigator(fake, o) { return FakeCompanion.browserApis(fake, o); }
 function withBrowser(nav, secure, fn) {
@@ -801,8 +551,6 @@ test('support: one button per transport the module reports, Bluetooth first; non
   assert.deepStrictEqual(sup({}, true), { module: true, kinds: [] }, 'Safari/Firefox: the one line and the manual flow');
   assert.deepStrictEqual(sup(nav, false), { module: true, kinds: [] }, 'not a secure context');
   assert.deepStrictEqual(JSON.parse(JSON.stringify(O.support({ navigator: nav }))), { module: false, kinds: [] });
-  // The shape before this fix: a link object AS window.CompanionLink (#1067
-  // review G1) is not the module, and neither is a half namespace.
   assert.strictEqual(O.support({ navigator: nav, CompanionLink: fake.transport }).module, false);
   assert.strictEqual(O.support({ navigator: nav, CompanionLink: { serial() {}, bluetooth() {}, support() {} } }).module, false, 'errorText is used');
 });
@@ -810,7 +558,7 @@ test('support: one button per transport the module reports, Bluetooth first; non
 test('seam: a silent companion gets CompanionLink.errorText\'s timeout text, with the Bluetooth-firmware hint only on a USB link with Bluetooth offered', () => {
   const fake = FakeCompanion.create({ clock: makeClock(T0), nodeKey: NODE });
   const nav = fakeNavigator(fake);
-  const silent = { outcome: 'silent', restored: null };
+  const silent = { outcome: 'silent' };
   const text = (n, kind) => withBrowser(n, true, () => O.resultText(ctx, silent, kind));
   const plain = CL.errorText({ timeout: true });
   assert.ok(/did not answer/.test(plain), plain);
@@ -832,28 +580,21 @@ test('seam: openLink makes a NEW link of the tapped kind from the factory, and r
 });
 
 for (const kind of ['serial', 'bluetooth']) {
-  test(`seam: the whole link and a restore run over #1070's real ${kind} link and the browser's ${kind === 'serial' ? 'Web Serial' : 'Web Bluetooth'} API`, async () => {
-    const s = setup({ fake: { dieAfter: 'advert' }, link: (fake) => withBrowser(fakeNavigator(fake), true, () => O.openLink(ctx, kind)) });
-    assert.strictEqual(s.link.kind, kind);
-    assert.notStrictEqual(s.link, s.fake.transport, 'the real module\'s link, not the fake\'s');
-    s.fake.state.sent.length = 0;
-    await withBrowser(fakeNavigator(s.fake), true, () => s.clock.run(s.link.connect()));
-    assert.strictEqual(s.link.connected(), true);
-    const r = await s.clock.run(O.runLink(s.deps));
-    assert.strictEqual(r.outcome, 'error', JSON.stringify(r));
-    assert.strictEqual(r.restored, false);
-    assert.deepStrictEqual(s.fake.state.cli.map((c) => c.text), ['get name', 'set name Hilltop ' + CODE, 'advert']);
-    await s.clock.run(s.link.close());
-    // The restore: a new tap, a new link, the same radio.
-    const link2 = withBrowser(fakeNavigator(s.fake), true, () => O.openLink(ctx, kind));
-    await withBrowser(fakeNavigator(s.fake), true, () => s.clock.run(link2.connect()));
-    const d = { session: R.createSession({ transport: link2, pubkey: NODE, role: 'repeater', clock: s.clock }), store: s.store, clock: s.clock, node: s.deps.node, password: 'password' };
-    const r2 = await s.clock.run(O.runRestore(d));
-    assert.strictEqual(r2.outcome, 'restored', JSON.stringify(r2));
-    assert.strictEqual(s.fake.state.name, 'Hilltop');
-    assert.ok(s.fake.state.sent.every((x) => [2, 5, 10, 26, 29].includes(x.code)), 'frames: ' + s.fake.state.sent.map((x) => x.code));
-    await s.clock.run(link2.close());
-    assert.strictEqual(link2.connected(), false);
+  test(`seam: two runs back to back over #1070's real ${kind} link and the browser's ${kind === 'serial' ? 'Web Serial' : 'Web Bluetooth'} API, on a companion that restarts its clock`, async () => {
+    const clock = makeClock(T0);
+    const fake = FakeCompanion.create({ clock, nodeKey: NODE, adminPassword: PW, rtcS: FakeCompanion.VOLATILE_RTC_BOOT, rebootOnConnect: kind === 'serial' });
+    for (let run = 0; run < 2; run++) {
+      const s = setup({ clock, fakeObj: fake, link: (f) => withBrowser(fakeNavigator(f), true, () => O.openLink(ctx, kind)) });
+      assert.strictEqual(s.link.kind, kind);
+      assert.notStrictEqual(s.link, fake.transport, 'the real module\'s link, not the fake\'s');
+      await withBrowser(fakeNavigator(fake), true, () => clock.run(s.link.connect()));
+      const r = await clock.run(O.runLink(s.deps));
+      assert.strictEqual(r.outcome, 'linked', 'run ' + run + ': ' + JSON.stringify(r));
+      s.session.dispose();
+      await clock.run(s.link.close());
+      assert.strictEqual(s.link.connected(), false);
+    }
+    assert.ok(fake.state.sent.every((x) => [5, 6, 26, 29].includes(x.code)), 'frames: ' + codes(fake));
   });
 }
 
@@ -875,29 +616,35 @@ test('seam: a closed picker says nothing; a busy USB port and other failures get
   assert.ok(O.connectText({}, new Error('boom')).length > 0, 'without the module too');
 });
 
-test('fake: a message the companion RECEIVES does not move its unique clock (3 queued before the login, the commands still run)', async () => {
-  // #1067 review G2: the firmware's getCurrentTimeUnique() moves only when
-  // the companion sends; a message from someone else keeps its sender's
-  // timestamp. Stamping injected messages with it pushed the login ahead of
-  // the first CLI line, which the node then dropped as a retry.
-  const s = setup();
-  for (let i = 0; i < 3; i++) s.fake.inject({ from: 'cc'.repeat(32), text: 'Message ' + i });
-  const r = await s.clock.run(O.runLink(s.deps));
-  assert.strictEqual(r.outcome, 'linked', JSON.stringify(r));
-  assert.ok(s.fake.state.cli.every((c) => c.executed), 'cli: ' + JSON.stringify(s.fake.state.cli));
-  assert.strictEqual(s.messages.length, 3);
+// ── 7. Static checks ────────────────────────────────────────────────────
+
+test('static: no HTML strings, no storage, no CLI and no message frames in the M2b files; theme variables only', () => {
+  for (const f of ['node-login.js', 'account-oneclick.js']) {
+    const src = fs.readFileSync(path.join(__dirname, 'public', f), 'utf8');
+    const code = src.replace(/^\s*\/\/.*$/gm, '');
+    assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(code), f + ' builds HTML from strings');
+    assert.ok(!/localStorage|sessionStorage|indexedDB/.test(code), f + ' keeps something in the browser');
+    assert.ok(!/CMD_SEND_TXT_MSG|CMD_SYNC_NEXT_MESSAGE|TXT_CLI_DATA|cliAllowed|'set name|'advert'|onMessage/.test(code), f + ' still has CLI or message code');
+  }
+  assert.ok(!fs.existsSync(path.join(__dirname, 'public', 'remote-cli.js')), 'remote-cli.js is gone');
+  const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+  assert.ok(html.indexOf('node-login.js') > 0 && html.indexOf('node-login.js') < html.indexOf('account-oneclick.js'), 'node-login.js loads before account-oneclick.js');
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'account.css'), 'utf8');
+  const m2b = css.slice(css.indexOf('/* #1018 M2b'));
+  assert.ok(css.indexOf('/* #1018 M2b') >= 0, 'the M2b block exists');
+  const decls = m2b.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(/var\(--/.test(decls), 'the M2b CSS uses theme variables');
+  assert.ok(!/:[^;{}]*(#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(red|green|blue|orange|white|black)\b)/i.test(decls), 'hardcoded colour in the M2b CSS');
+  assert.ok(!/acct-oneclick-(restore|messages|msg)/.test(css), 'the restore and messages styles are gone');
 });
 
 test('texts: no status text carries Markdown backticks (they are shown with textContent)', () => {
-  const outcomes = ['linked', 'restored', 'no-answer', 'silent', 'not-contact', 'fail', 'guest', 'issue-error', 'name-chars', 'rename-refused',
-    'no-reply', 'refused', 'expired', 'timeout', 'cancelled', 'role-unknown', 'error'];
+  const outcomes = ['linked', 'empty-password', 'default-password', 'no-answer', 'silent', 'not-contact', 'fail', 'guest', 'link-error', 'link-refused',
+    'link-unconfirmed', 'error'];
   for (const o of outcomes) {
-    for (const restored of [null, true, false]) {
-      const t = O.outcomeText({ outcome: o, restored, original: 'Hilltop', message: 'x' });
-      assert.ok(!/`/.test(t), o + '/' + restored + ': ' + t);
-    }
+    const t = O.outcomeText({ outcome: o, message: 'x' });
+    assert.ok(t && !/`/.test(t), o + ': ' + t);
   }
-  assert.ok(/run “set name Hilltop”, then “advert”/.test(O.outcomeText({ outcome: 'role-unknown', original: 'Hilltop' })));
 });
 
 (async () => {

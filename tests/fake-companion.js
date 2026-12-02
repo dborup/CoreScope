@@ -1,41 +1,52 @@
 /**
  * A fake MeshCore companion radio with one repeater or room server behind
- * it, speaking the companion protocol frame for frame (#1018 M2b). Two ways
- * in:
+ * it, speaking the companion protocol frame for frame for what the
+ * one-click link sends (#1018 M2b): the clock, the admin login and the
+ * logout. Two ways in:
  *   - fake.transport: a link with exactly the members of a link made by
  *     public/companion-link.js (M1b) CompanionLink.serial() / .bluetooth():
  *     {kind, connect, send, onFrame, close, connected}. The unit tests drive
- *     public/remote-cli.js on it directly; test-1018-m2b-oneclick.js asserts
+ *     public/node-login.js on it directly; test-1018-m2b-oneclick.js asserts
  *     the key set against the real module;
  *   - browserApis(fake, opts): navigator.serial and navigator.bluetooth as
  *     the browser has them (a SerialPort with byte streams, a GATT device
  *     with the Nordic UART service), so the REAL companion-link.js does the
  *     framing in the E2E and in the unit test of the seam.
  *
- * The behaviour follows the firmware (MeshCore a366955):
- *   - CMD_GET_DEVICE_TIME → RESP_CODE_CURR_TIME (companion_radio/MyMesh.cpp:1234-1239)
- *   - CMD_SEND_LOGIN: RESP_CODE_SENT, then PUSH_CODE_LOGIN_SUCCESS; a wrong
- *     password gets no answer (simple_repeater/MyMesh.cpp:100-110); only the
- *     first 15 bytes of the password are sent (src/helpers/BaseChatMesh.cpp:581-586);
- *     ERR_CODE_NOT_FOUND when the node is not a contact (companion :1528-1549)
- *   - CMD_SEND_TXT_MSG: TXT_TYPE_PLAIN is acked and a resend with the same
- *     timestamp is a retry that is not executed again; a timestamp older
- *     than the last one is dropped (simple_repeater/MyMesh.cpp:701-739); on a
- *     room server PLAIN is a post and CLI_DATA is the CLI (simple_room_server/MyMesh.cpp:446-486);
- *     for CLI_DATA the companion stamps its own clock (companion :1100-1103)
- *   - the CLI reply is queued and announced with PUSH_CODE_MSG_WAITING
- *     (companion :432-465); CMD_SYNC_NEXT_MESSAGE pops it (:1368-1379)
- *   - `get name` → "> NAME", `set name` → "OK" / "Error, bad chars",
- *     `advert` → "OK - Advert sent" (src/helpers/CommonCLI.cpp:195-198,523-530,837-838)
- *   - CMD_LOGOUT → RESP_CODE_OK (companion :1699-1702)
- *   - a room server pushes its stored posts to a logged-in client as
- *     TXT_TYPE_SIGNED_PLAIN from its own prefix, the author's 4-byte prefix
- *     first (simple_room_server/MyMesh.cpp:69-91, loop :1021)
- *   - the node keeps the client's last timestamp across logins: a later login
- *     not after it is dropped as a replay (simple_repeater/MyMesh.cpp:114-117)
- *   - the companion's getCurrentTimeUnique() moves only when it sends (login,
- *     CLI_DATA: src/helpers/BaseChatMesh.cpp:273,608,642,669,694,815); a
- *     message it receives keeps the sender's timestamp (inject)
+ * The behaviour follows the firmware (MeshCore a366955, firmware/):
+ *   - the companion's clock: without an RTC chip it is VolatileRTCClock,
+ *     which starts at 15 May 2024 (1715770351) at every boot
+ *     (src/helpers/ArduinoHelpers.h:6-20); the MeshCore app sets it on
+ *     connect. getCurrentTimeUnique() is the clock, or one past the last
+ *     value it gave when asked again within the second (src/MeshCore.h:108-114)
+ *   - CMD_GET_DEVICE_TIME (5) → RESP_CODE_CURR_TIME (9) [u32];
+ *     CMD_SET_DEVICE_TIME (6) [u32] → RESP_CODE_OK when not before the
+ *     clock, else ERR_CODE_ILLEGAL_ARG (6): it never goes back
+ *     (companion_radio/MyMesh.cpp:1234-1249)
+ *   - CMD_SEND_LOGIN (26) [pubkey(32), password]: ERR_CODE_NOT_FOUND (2) when
+ *     the node is not a contact; else the login goes out stamped with
+ *     getCurrentTimeUnique(), with at most 15 password bytes
+ *     (src/helpers/BaseChatMesh.cpp:578-605), and RESP_CODE_SENT (6) [flood,
+ *     pending_login = the node key's first 4 bytes, est_timeout(4)] answers
+ *     (companion :1528-1549). Every attempt sets pending_login again;
+ *   - the node (simple_repeater/MyMesh.cpp:88-145, simple_room_server/
+ *     MyMesh.cpp:324-400): a wrong password gets NO answer; a room with
+ *     allow_read_only gives any password a guest login; a login whose
+ *     timestamp is not after the last one the node kept for this companion
+ *     (logins and CLI lines both raise it) gets NO answer either: replay
+ *     protection. The answer: RESP_SERVER_LOGIN_OK, is_admin (a room: 2 for
+ *     a guest), the permissions byte, FIRMWARE_VER_LEVEL (2)
+ *   - the companion pushes PUSH_CODE_LOGIN_SUCCESS (0x85) [is_admin,
+ *     prefix(6), node time(4), perms, fw level] only while pending_login
+ *     matches, and clears it: a second answer to the same login pushes
+ *     nothing. A legacy node's "OK" gives [0x85, 0, prefix(6)]
+ *     (companion :676-709)
+ *   - CMD_LOGOUT (29) [pubkey(32)] → RESP_CODE_OK; it only stops the
+ *     companion's keep-alive connection: the node is not told (:1699-1702)
+ *   - any other command → ERR_CODE_UNSUPPORTED_CMD here (the page must not
+ *     send one; each is recorded in state.sent)
+ *   - a busy mesh: PUSH_CODE_LOG_RX_DATA (0x88) and PUSH_CODE_MSG_WAITING
+ *     (0x83) arrive at any time (:286-295, 432-465)
  *
  * clock: { now(), setTimeout(fn, ms) } — a virtual clock in the unit tests,
  * the real one in the browser. Works in Node (module.exports) and in a page
@@ -48,8 +59,10 @@
   function fromHex(h) { var out = new Uint8Array(h.length / 2); for (var i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16); return out; }
   function u32(n) { return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
   function readU32(b, i) { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; }
-  var enc = new TextEncoder();
   var dec = new TextDecoder();
+
+  var VOLATILE_RTC_BOOT = 1715770351; // src/helpers/ArduinoHelpers.h:11
+  var FIRMWARE_VER_LEVEL = 2;          // simple_repeater/MyMesh.cpp:44
 
   function create(opts) {
     var o = opts || {};
@@ -60,40 +73,55 @@
     var lat = o.latencyMs == null ? 20 : o.latencyMs;
     var rtt = o.rttMs == null ? 400 : o.rttMs;
     var cbs = [];
-    var queue = [];
-    var nextAck = 1000;
+    var browserS = function () { return Math.floor(clock.now() / 1000); };
+    // The companion's RTC: base seconds at bootAt (ms on the test clock).
+    var rtc = { base: 0, bootAt: 0 };
     var uniq = 0;
+    var pendingLogin = false;
     var state = {
-      name: o.name || 'Hilltop',
       contact: o.contact !== false,
       adminPassword: o.adminPassword == null ? 'password' : o.adminPassword,
       guestPassword: o.guestPassword || '',
-      loggedIn: false,
-      admin: false,
-      lastTs: 0,
+      allowReadOnly: !!o.allowReadOnly, // a room's guest login for any password
+      // The node's client table entry for this companion: the last timestamp
+      // it accepted (logins and CLI lines), kept across logins and logouts.
+      lastTs: o.nodeLastTs || 0,
+      perms: 0,
       dead: false,
       connected: false,
-      sent: [],      // every frame the browser wrote: {at, code, bytes}
-      cli: [],       // every CLI line that reached the node: {at, text, ts, txtType, executed}
-      posts: [],     // room posts (PLAIN to a room server)
-      adverts: [],   // flood adverts the node sent: {at, name}
+      boots: 0,
+      sent: [],           // every frame the browser wrote: {at, code, bytes}
+      logins: [],         // every login that reached the node: {at, ts, answered, why}
       loginPasswords: [], // the password bytes as they went on air (≤ 15)
+      clockSets: [],      // CMD_SET_DEVICE_TIME: {at, secs, ok}
       // test knobs
-      loginReply: o.loginReply || 'normal', // normal | none | fail
-      lose: o.lose || {},          // text → how many sends never reach the node
-      replyLost: o.replyLost || {},// text → how many replies are lost (the command still runs)
-      ackLost: o.ackLost || {},    // text → how many acks are lost
-      dieAfter: o.dieAfter || null,// text: the link drops once the node has run it
-      refuse: o.refuse || {},      // text → the reply of a node that refuses it (not run)
-      pushPostOn: o.pushPostOn || {}, // text → a room post pushed once when it arrives, before the reply
+      loginReply: o.loginReply || 'normal', // normal | none | fail | legacy
+      loginLost: o.loginLost || 0,          // how many logins never reach the node
+      answerLost: o.answerLost || 0,        // how many login answers never come back
       answerDelayMs: o.answerDelayMs || {}, // frame code → the companion's answer delay
-      v3: o.v3 !== false,
-      companionAheadS: o.companionAheadS || 0
+      loginAnswerMs: o.loginAnswerMs == null ? rtt : o.loginAnswerMs,
+      estMs: o.estMs == null ? rtt : o.estMs,
+      flood: !!o.flood,
+      // The companion restarts at every connect (USB with an auto-reset
+      // circuit): its RTC starts again at VOLATILE_RTC_BOOT.
+      rebootOnConnect: !!o.rebootOnConnect,
+      noise: !!o.noise,   // pushes 0x88 and 0x83 around every answer
+      dieOn: o.dieOn == null ? null : o.dieOn // the link drops after the browser writes this code
     };
 
-    function companionTime() { return Math.floor(clock.now() / 1000) + state.companionAheadS; }
-    // getCurrentTimeUnique() runs ahead of the clock when it is asked often.
+    function boot(baseS) {
+      rtc.base = baseS;
+      rtc.bootAt = clock.now();
+      uniq = 0;
+      pendingLogin = false;
+      state.boots++;
+    }
+    // At creation: an RTC that keeps time (companionAheadS from the browser),
+    // or a fresh VolatileRTCClock (o.rtcS: its seconds now).
+    boot(o.rtcS != null ? o.rtcS : browserS() + (o.companionAheadS || 0));
     if (o.uniqueAheadS) uniq = companionTime() + o.uniqueAheadS;
+
+    function companionTime() { return rtc.base + Math.floor((clock.now() - rtc.bootAt) / 1000); }
     function companionUnique() { var t = companionTime(); if (t <= uniq) t = uniq + 1; uniq = t; return t; }
 
     function emit(bytes, delay) {
@@ -103,98 +131,58 @@
         cbs.forEach(function (cb) { cb(f); });
       }, delay == null ? lat : delay);
     }
-
-    function answerDelay(code) { return state.answerDelayMs[code] == null ? lat : state.answerDelayMs[code]; }
-
-    function take(map, text) {
-      if (map[text] > 0) { map[text]--; return true; }
-      return false;
+    function answer(code, bytes) {
+      var d = state.answerDelayMs[code] == null ? lat : state.answerDelayMs[code];
+      if (state.noise) { emit([0x88, 40, 0xA0, 0x11, 0x22, 0x33], Math.max(0, d - 1)); emit([0x83], Math.max(0, d - 1)); }
+      emit(bytes, d);
     }
 
-    function queueReply(text) {
-      var head = state.v3 ? [16, 40, 0, 0] : [7];
-      queue.push(head.concat(Array.from(prefix), [0xFF, 1], u32(companionUnique()), Array.from(enc.encode(text))));
-      emit([0x83], 0);
-    }
-
-    function queuePost(text) {
-      var head = state.v3 ? [16, 40, 0, 0] : [7];
-      queue.push(head.concat(Array.from(prefix), [0xFF, 2], u32(companionUnique()), [0xAB, 0xCD, 0xEF, 0x01], Array.from(enc.encode(text))));
-      emit([0x83], 0);
-    }
-
-    function runCli(text) {
-      if (state.refuse[text] != null) return state.refuse[text];
-      if (text === 'get name') return '> ' + state.name;
-      if (text.indexOf('set name ') === 0) {
-        var n = text.slice(9);
-        if (/[\[\]\\:,?*]/.test(n)) return 'Error, bad chars';
-        state.name = dec.decode(enc.encode(n).slice(0, 31));
-        return 'OK';
-      }
-      if (text.indexOf('advert') === 0) {
-        state.adverts.push({ at: clock.now() + 1500, name: state.name });
-        return 'OK - Advert sent';
-      }
-      return 'Unknown command';
-    }
-
-    function onText(f) {
-      var txtType = f[1];
-      var ts = readU32(f, 3);
-      var text = dec.decode(f.slice(13));
-      var ack = txtType === 0 ? nextAck++ : 0;
-      emit([6, 1].concat(u32(ack), u32(rtt)), answerDelay(2));
-      if (txtType === 1) ts = companionUnique(); // the companion stamps CLI_DATA itself
-      if (take(state.lose, text)) return;
-      clock.setTimeout(function () {
-        if (state.dead || !state.loggedIn) return;
-        if (state.pushPostOn[text] != null) { queuePost(state.pushPostOn[text]); delete state.pushPostOn[text]; }
-        if (role === 'room' && txtType === 0) { // a post, not a command
-          state.posts.push(text);
-          emit([0x82].concat(u32(ack), u32(rtt)), 0);
-          return;
-        }
-        if (!state.admin) return;
-        if (ts < state.lastTs) { state.cli.push({ at: clock.now(), text: text, ts: ts, txtType: txtType, executed: false, replay: true }); return; }
-        var retry = ts === state.lastTs;
-        state.lastTs = ts;
-        if (txtType === 0 && !take(state.ackLost, text)) emit([0x82].concat(u32(ack), u32(rtt)), rtt / 2);
-        state.cli.push({ at: clock.now(), text: text, ts: ts, txtType: txtType, executed: !retry });
-        if (retry) return;
-        var reply = runCli(text);
-        if (state.dieAfter === text) { state.dead = true; return; }
-        if (take(state.replyLost, text)) return;
-        clock.setTimeout(function () { if (!state.dead) queueReply(reply); }, rtt / 2);
-      }, rtt / 2);
+    // The node's side of a login that reached it (simple_repeater
+    // handleLoginReq / simple_room_server onAnonDataRecv).
+    function nodeLogin(ts, pw) {
+      var entry = { at: clock.now(), ts: ts, answered: false, why: '' };
+      state.logins.push(entry);
+      var admin = pw === state.adminPassword;
+      var guest = !admin && (pw === state.guestPassword || (role === 'room' && state.allowReadOnly));
+      if (!admin && !guest) { entry.why = 'password'; return null; }
+      if (ts <= state.lastTs) { entry.why = 'replay'; return null; }
+      state.lastTs = ts;
+      state.perms = admin ? 3 : (role === 'room' && pw === state.guestPassword ? 2 : 0);
+      entry.answered = true;
+      var isAdmin = admin ? 1 : (role === 'room' && state.perms === 0 ? 2 : 0);
+      return { isAdmin: isAdmin, perms: state.perms };
     }
 
     function onLogin(f) {
-      if (!state.contact) { emit([1, 2]); return; }
+      if (!state.contact) { answer(26, [1, 2]); return; }
       var pw = f.slice(33, 33 + 15); // BaseChatMesh::sendLogin sends at most 15 bytes
       state.loginPasswords.push(dec.decode(pw));
-      var loginTs = companionUnique();
-      emit([6, 1].concat(Array.from(prefix.slice(0, 4)), u32(rtt)), answerDelay(26));
+      var ts = companionUnique();
+      pendingLogin = true;
+      answer(26, [6, state.flood ? 1 : 0].concat(Array.from(prefix.slice(0, 4)), u32(state.estMs)));
+      if (state.loginLost > 0) { state.loginLost--; return; }
+      var boots = state.boots;
       clock.setTimeout(function () {
-        if (state.dead || state.loginReply === 'none') return;
-        if (state.loginReply === 'fail') { emit([0x86, 0].concat(Array.from(prefix)), 0); return; }
-        var p = dec.decode(pw);
-        var admin = p === state.adminPassword;
-        var guest = !admin && p === state.guestPassword;
-        if (!admin && !guest) return; // a wrong password: no answer at all
-        if (loginTs <= state.lastTs) return; // replay protection (simple_repeater/MyMesh.cpp:114-117)
-        state.lastTs = loginTs;
-        state.loggedIn = true;
-        state.admin = admin;
-        emit([0x85, admin ? 1 : 0].concat(Array.from(prefix), u32(companionTime()), [admin ? 3 : 0, 2]), 0);
-      }, rtt);
+        if (state.dead) return;
+        if (state.loginReply === 'none') { state.logins.push({ at: clock.now(), ts: ts, answered: false, why: 'none' }); return; }
+        var r = state.loginReply === 'fail' ? { fail: true } : nodeLogin(ts, dec.decode(pw));
+        if (!r) return;
+        if (state.answerLost > 0) { state.answerLost--; return; }
+        // onContactResponse: only a pending login of this boot gets a push.
+        if (!pendingLogin || boots !== state.boots) return;
+        pendingLogin = false;
+        if (r.fail) emit([0x86, 0].concat(Array.from(prefix)), 0);
+        else if (state.loginReply === 'legacy') emit([0x85, 0].concat(Array.from(prefix)), 0);
+        else emit([0x85, r.isAdmin].concat(Array.from(prefix), u32(browserS()), [r.perms, FIRMWARE_VER_LEVEL]), 0);
+      }, state.loginAnswerMs);
     }
 
     var transport = {
       kind: o.kind || 'serial',
       // A new connection after a drop works again (the radio is still there).
       connect: function () {
-        if (state.dead) { state.dead = false; state.dieAfter = null; }
+        if (state.dead) state.dead = false;
+        if (state.rebootOnConnect) boot(VOLATILE_RTC_BOOT);
         state.connected = true;
         return Promise.resolve();
       },
@@ -209,34 +197,27 @@
         var f = new Uint8Array(frame);
         state.sent.push({ at: clock.now(), code: f[0], bytes: f });
         switch (f[0]) {
-          case 5: emit([9].concat(u32(companionTime())), answerDelay(5)); break;
+          case 5: answer(5, [9].concat(u32(companionTime()))); break;
+          case 6: {
+            var secs = f.length >= 5 ? readU32(f, 1) : 0;
+            var ok = f.length >= 5 && secs >= companionTime();
+            if (ok) { rtc.base = secs; rtc.bootAt = clock.now(); }
+            state.clockSets.push({ at: clock.now(), secs: secs, ok: ok });
+            answer(6, ok ? [0] : [1, 6]);
+            break;
+          }
           case 26: onLogin(f); break;
-          case 2: onText(f); break;
-          case 10: emit(queue.length ? queue.shift() : [10]); break;
-          case 29: state.loggedIn = false; state.admin = false; emit([0]); break;
-          default: emit([1, 1]);
+          case 29: answer(29, [0]); break;
+          default: answer(f[0], [1, 1]);
         }
+        if (state.dieOn === f[0]) clock.setTimeout(function () { state.dead = true; }, 0);
         return Promise.resolve();
       }
     };
 
-    // inject puts a message from someone else in the companion's queue. It
-    // carries the SENDER's timestamp: the companion's getCurrentTimeUnique()
-    // moves only when it sends (src/helpers/BaseChatMesh.cpp:273,608,642,669,
-    // 694,815), never for a message it receives.
-    function inject(m) {
-      var ts = m.ts == null ? companionTime() : m.ts;
-      if (m.kind === 'channel') {
-        queue.push([17, 40, 0, 0, m.channel || 0, 0xFF, 0].concat(u32(ts), Array.from(enc.encode(m.text))));
-      } else {
-        queue.push([16, 40, 0, 0].concat(Array.from(fromHex(m.from.slice(0, 12))), [2, m.txtType || 0], u32(ts), Array.from(enc.encode(m.text))));
-      }
-      emit([0x83], 0);
-    }
-
     // emit is exported so a test can put any frame on the link (e.g. another
-    // node's login answer).
-    return { transport: transport, state: state, inject: inject, emit: emit, hex: hex };
+    // node's login answer); companionTime is the companion's clock now.
+    return { transport: transport, state: state, emit: emit, hex: hex, companionTime: companionTime };
   }
 
   // ── The browser's own APIs around a fake ─────────────────────────────
@@ -357,7 +338,7 @@
     };
   }
 
-  var api = { create: create, browserApis: browserApis };
+  var api = { create: create, browserApis: browserApis, VOLATILE_RTC_BOOT: VOLATILE_RTC_BOOT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FakeCompanion = api;
 })(typeof window !== 'undefined' ? window : this);
