@@ -73,8 +73,16 @@ test('packets.js builds its DAGI notice from the shared text, for DAGI only (no 
   assert.ok(!/only adverts are shown/.test(fn), 'packets.js still has its own copy of the text');
 });
 
+// The notice (#1055 owner report): one short line (the rule, and the count
+// for DAGI) whose title is the explanation, which "why?" opens below it.
 function noticeCtx(o) {
   const el = { textContent: '', hidden: true };
+  const parts = {
+    liveScopeLine: { title: '' },
+    liveScopeRule: { textContent: '' },
+    liveScopeCount: { textContent: '' },
+    liveScopeWhy: { textContent: '' },
+  };
   const chip = { textContent: '', hidden: true };
   const placeholder = { textContent: 'Waiting for packets…' };
   let hiddenCalls = 0;
@@ -83,7 +91,7 @@ function noticeCtx(o) {
     ScopeMemberFilter: loadScopeFilter(),
     AreaFilter: { getAreaParam: () => o.area || '' },
     document: {
-      getElementById: (id) => (id === 'liveScopeNotice' ? el : id === 'liveMemberLoading' ? chip : null),
+      getElementById: (id) => (id === 'liveScopeNotice' ? el : id === 'liveMemberLoading' ? chip : parts[id] || null),
       querySelector: (q) => (q === '#liveFeed .live-feed-empty' ? placeholder : null),
     },
     liveNoticeGeneration: 0,
@@ -95,6 +103,7 @@ function noticeCtx(o) {
       queryString: () => o.dagi,
       hiddenCount: () => { hiddenCalls++; return Promise.resolve(o.hidden || 0); },
       hiddenNotice: (n) => (n > 0 ? n + ' nodes have no position.' : ''),
+      hiddenShort: (n) => (n > 0 ? n + ' nodes without position' : ''),
     };
   }
   vm.createContext(ctx);
@@ -102,16 +111,21 @@ function noticeCtx(o) {
   // declares the FEED_* texts and memberLoadingText that sit between them.
   vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
     liveFn('renderMemberLoading') + liveFn('feedEmptyText'), ctx);
-  return { ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls };
+  return {
+    ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls,
+    why: parts.liveScopeWhy, line: parts.liveScopeLine, rule: parts.liveScopeRule, count: parts.liveScopeCount,
+  };
 }
 
 test('Live notice: hidden with no selection', async () => {
   const t = noticeCtx({ dagi: '' });
-  t.el.hidden = false; t.el.textContent = 'old';
+  t.el.hidden = false; t.why.textContent = 'old'; t.rule.textContent = 'old'; t.count.textContent = 'old';
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, true);
-  assert.strictEqual(t.el.textContent, '');
+  assert.strictEqual(t.why.textContent, '');
+  assert.strictEqual(t.rule.textContent, '');
+  assert.strictEqual(t.count.textContent, '');
   assert.strictEqual(t.hiddenCalls(), 0, 'no hidden-count request without DAGI');
 });
 
@@ -120,15 +134,23 @@ test('Live notice: Area on the feed (decision 1) shows the Area text', async () 
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, false);
-  assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
+  assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
+  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.count.textContent, '', 'no DAGI, no count');
+  assert.strictEqual(t.line.title, t.why.textContent);
 });
 
 test('Live notice: a checked DAGI code shows the Packets text plus the hidden count', async () => {
   const t = noticeCtx({ dagi: '&kommune=0751', hidden: 4 });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.el.textContent, PACKETS_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.why.textContent, PACKETS_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.count.textContent, '');
   await settle();
-  assert.strictEqual(t.el.textContent, PACKETS_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.why.textContent, PACKETS_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.line.title, t.why.textContent, 'the explanation is the line\'s title');
+  assert.strictEqual(t.rule.textContent, 'Adverts only');
+  assert.strictEqual(t.count.textContent, '4 nodes without position');
   assert.strictEqual(t.el.hidden, false);
 });
 
@@ -139,7 +161,8 @@ test('Live notice: a late hidden count of an older selection does not come back'
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, true);
-  assert.strictEqual(t.el.textContent, '');
+  assert.strictEqual(t.why.textContent, '');
+  assert.strictEqual(t.count.textContent, '', 'the late count came back');
 });
 
 test('advertsOnlyNotice: loading says no packet is shown yet (review F1)', () => {
@@ -160,15 +183,46 @@ test('advertsOnlyNotice: an Area with no member says it filters nothing (review 
   assert.strictEqual(S.advertsOnlyNotice({ dagi: true, areaEmpty: true }), PACKETS_TEXT, 'areaEmpty without an Area is ignored');
 });
 
+test('advertsOnlyShort: the one-line rule for each state, \'\' for none (#1055 owner report)', () => {
+  const S = loadScopeFilter();
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true }), 'Adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ area: true }), 'Adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true }), 'Adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true }), 'Loading member nodes…');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true }), 'Empty area: not filtering');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, areaEmpty: true }), 'Adverts only', 'DAGI still filters');
+  assert.strictEqual(S.advertsOnlyShort({ loading: true }), '');
+  assert.strictEqual(S.advertsOnlyShort({}), '');
+  assert.strictEqual(S.advertsOnlyShort(null), '');
+});
+
+test('advertsOnlyShort and advertsOnlyNotice agree on when there is a notice', () => {
+  const S = loadScopeFilter();
+  for (const area of [false, true]) for (const dagi of [false, true]) for (const loading of [false, true]) for (const areaEmpty of [false, true]) {
+    const sel = { area, dagi, loading, areaEmpty };
+    assert.strictEqual(!!S.advertsOnlyShort(sel), !!S.advertsOnlyNotice(sel), JSON.stringify(sel));
+  }
+});
+
+test('DagiFilter.hiddenShort: the count for the one-line notice', () => {
+  const D = loadDagi('#/live').DF;
+  assert.strictEqual(D.hiddenShort(18), '18 nodes without position');
+  assert.strictEqual(D.hiddenShort(1), '1 node without position');
+  assert.strictEqual(D.hiddenShort(0), '');
+  assert.strictEqual(D.hiddenShort('x'), '');
+});
+
 test('Live notice: loading while a set is not loaded, the Area text once it is', async () => {
   let ready = false;
   const scopes = { areaReady: () => ready, dagiReady: () => true, areaEmpty: () => false };
   const t = noticeCtx({ area: 'AARHUS', scopes });
   t.ctx.renderLiveScopeNotice();
-  assert.match(t.el.textContent, /^Area filter: loading the member nodes/);
+  assert.match(t.why.textContent, /^Area filter: loading the member nodes/);
+  assert.strictEqual(t.rule.textContent, 'Loading member nodes…');
   ready = true;
   t.ctx.renderLiveScopeNotice();
-  assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
+  assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
+  assert.strictEqual(t.rule.textContent, 'Adverts only');
 });
 
 test('N2: while a set loads, the chip under the header and the feed placeholder say so; once loaded they go back', async () => {
@@ -216,7 +270,8 @@ test('Live notice: an Area with no member says it does not filter the feed (F3)'
   const scopes = { areaReady: () => true, dagiReady: () => true, areaEmpty: () => true };
   const t = noticeCtx({ area: 'EMPTY', scopes });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.el.textContent, 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+  assert.strictEqual(t.why.textContent, 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+  assert.strictEqual(t.rule.textContent, 'Empty area: not filtering');
 });
 
 // ---------- the member sets ----------
