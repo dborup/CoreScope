@@ -288,14 +288,16 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 		}
 	}
 
-	// Snapshot what we need under lock, each tx's observations included:
-	// ingest appends to them under s.mu.Lock (#470). The fields the build
-	// reads off an observation, and the tx's payload type and decoded JSON,
-	// do not change once the tx is in the store, so they are read directly.
+	// Snapshot what we need under lock, each tx's observations and route
+	// state included: ingest appends to the observations under s.mu.Lock
+	// (#470), and the hash migration rewrites RouteType and the route mask.
+	// The fields the build reads off an observation, and the tx's payload
+	// type and decoded JSON, do not change once the tx is in the store, so
+	// they are read directly.
 	store.mu.RLock()
 	packets := make([]graphTx, len(store.packets))
 	for i, tx := range store.packets {
-		packets[i] = graphTx{tx: tx, observations: tx.Observations}
+		packets[i] = graphTx{tx: tx, observations: tx.Observations, route: snapshotTxRoute(tx)}
 	}
 	store.mu.RUnlock()
 
@@ -358,7 +360,7 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 			// its last hop is the route's far end; TRACE is sent direct.
 			// The route type is the observation's own; an unknown one adds
 			// no edge, as in the ingestor's neighbour builder.
-			if !isFloodObservation(obs, tx) {
+			if !p.route.isFloodObservation(obs) {
 				continue
 			}
 			lastHop := cachedToLower(lowerCache, path[len(path)-1])
@@ -386,6 +388,7 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 type graphTx struct {
 	tx           *StoreTx
 	observations []*StoreObs
+	route        txRoute
 }
 
 // extractFromNode pulls the originator pubkey from a StoreTx's DecodedJSON.

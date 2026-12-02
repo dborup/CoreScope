@@ -70,23 +70,49 @@ func wireRouteFromRawHex(rawHex string) uint8 {
 // header wins; without one, a transmission seen on both flood and direct
 // routes is unknown; otherwise the transmission's route type.
 func observationRouteType(o *StoreObs, tx *StoreTx) (int, bool) {
+	return snapshotTxRoute(tx).observationRouteType(o)
+}
+
+// txRoute is a transmission's route state copied under s.mu: ingest and the
+// content-hash migration rewrite RouteType and the route mask in place, so a
+// build that reads them after releasing s.mu must read this copy instead.
+type txRoute struct {
+	routeType      int
+	hasRouteType   bool
+	routeMask      uint8
+	routeMaskKnown bool
+}
+
+// snapshotTxRoute copies tx's route state. The caller holds s.mu.
+func snapshotTxRoute(tx *StoreTx) txRoute {
+	r := txRoute{routeMask: tx.routeMask, routeMaskKnown: tx.routeMaskKnown}
+	if tx.RouteType != nil {
+		r.routeType, r.hasRouteType = *tx.RouteType, true
+	}
+	return r
+}
+
+// observationRouteType is observationRouteType on the copied route state.
+func (r txRoute) observationRouteType(o *StoreObs) (int, bool) {
 	if o.wireRoute != 0 {
 		return int(o.wireRoute) - 1, true
 	}
-	if tx.routeMaskKnown && tx.routeMask&uint8(packetpath.RouteMaskFlood) != 0 && tx.routeMask&uint8(packetpath.RouteMaskDirect) != 0 {
+	if r.routeMaskKnown && r.routeMask&uint8(packetpath.RouteMaskFlood) != 0 && r.routeMask&uint8(packetpath.RouteMaskDirect) != 0 {
 		return 0, false
 	}
-	if tx.RouteType == nil {
-		return 0, false
-	}
-	return *tx.RouteType, true
+	return r.routeType, r.hasRouteType
 }
 
 // isFloodObservation reports whether observation o of tx was received on a
 // flood route (FLOOD or TRANSPORT_FLOOD). An unknown route type is not flood,
 // as in the ingestor's isFloodRoute(observationRouteType(...)) (#952).
 func isFloodObservation(o *StoreObs, tx *StoreTx) bool {
-	rt, ok := observationRouteType(o, tx)
+	return snapshotTxRoute(tx).isFloodObservation(o)
+}
+
+// isFloodObservation is isFloodObservation on the copied route state.
+func (r txRoute) isFloodObservation(o *StoreObs) bool {
+	rt, ok := r.observationRouteType(o)
 	return ok && (rt == RouteFlood || rt == RouteTransportFlood)
 }
 
