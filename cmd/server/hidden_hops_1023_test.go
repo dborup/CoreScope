@@ -244,6 +244,23 @@ func TestHiddenHops1023_BatchObservations(t *testing.T) {
 	}
 }
 
+// Observer analytics' recentPackets (enrichObsWithTx).
+func TestHiddenHops1023_ObserverAnalytics(t *testing.T) {
+	for _, mode := range hopModes {
+		t.Run(mode, func(t *testing.T) {
+			f := hopFixture(t, mode)
+			w := f.get("/api/observers/obs1/analytics?days=7")
+			if w.Code != 200 {
+				t.Fatalf("observer analytics: %d %s", w.Code, w.Body.String())
+			}
+			assertNoHiddenIdentity(t, "observer analytics", w.Body.String())
+			if !strings.Contains(w.Body.String(), visPK) {
+				t.Fatalf("visible hop lost: %.400s", w.Body.String())
+			}
+		})
+	}
+}
+
 // The WebSocket: a new transmission relayed by the hidden node, and a new
 // observation of an existing transmission, are broadcast with the hidden
 // hop null — in the frame's resolved_path and its nested packet.
@@ -448,5 +465,24 @@ func TestHiddenHops1023_RedactCopyOnWrite(t *testing.T) {
 	var nilP *hiddenPredicate
 	if got := nilP.redactPath(rp); &got[0] != &rp[0] {
 		t.Error("a nil predicate copies")
+	}
+}
+
+// A blacklist set after the snapshot was built is applied before the next
+// rebuild: the live config is part of the rule.
+func TestHiddenHops1023_BlacklistBeforeRebuild(t *testing.T) {
+	f := hopFixture(t, "none")
+	f.cfg.SetNodeBlacklist([]string{hidPK})
+	w := f.get("/api/packets?limit=50")
+	assertNoHiddenIdentity(t, "list", w.Body.String())
+	assertHopRedacted(t, "list", hopFind(t, w.Body.Bytes(), hopRelayHash)["resolved_path"], nil, visPK)
+}
+
+// A hop key stored in upper case is the same identity.
+func TestHiddenHops1023_UpperCaseHop(t *testing.T) {
+	up, v := strings.ToUpper(hidPK), visPK
+	p := &hiddenPredicate{snap: &hiddenIdentitySnapshot{pk: map[string]struct{}{hidPK: {}}}}
+	if out := p.redactPath([]*string{&up, &v}); out[0] != nil || out[1] == nil {
+		t.Fatalf("redactPath(upper-case hidden key) = %v", out)
 	}
 }

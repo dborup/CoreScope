@@ -2737,9 +2737,10 @@ func (s *PacketStore) groupedPageWithRP(txs []*StoreTx, total, offset, limit int
 		return res
 	}
 	rps := s.fetchResolvedPathsForObsIDs(ids)
+	hops := s.hiddenHopPredicate() // #1023 M2
 	for i, id := range ids {
 		if rp := rps[id]; rp != nil {
-			res.Packets[i]["resolved_path"] = rp
+			res.Packets[i]["resolved_path"] = hops.redactRaw(rp)
 		}
 	}
 	return res
@@ -4870,7 +4871,7 @@ func snapObsTx(tx *StoreTx) obsTx {
 func (s *PacketStore) enrichObsWithTx(obs *StoreObs, t obsTx) map[string]interface{} {
 	m := enrichObsFields(obs, t)
 	if rp := s.fetchResolvedPathForObs(obs.ID); rp != nil {
-		m["resolved_path"] = rp
+		m["resolved_path"] = s.hiddenHopPredicate().redactPath(rp) // #1023 M2
 	}
 	return m
 }

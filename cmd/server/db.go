@@ -863,6 +863,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
+	hops := hiddenKeysPredicate(q.HiddenSenders) // #1023 M2
 
 	where, args := db.buildTransmissionWhere(q)
 	w := ""
@@ -976,9 +977,10 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		}
 		// #165 — the displayed observation's resolved_path, as the in-memory
 		// store sends it (groupedPageWithRP).
+		// #1023 M2: a hidden identity's hop is served as null.
 		if resolvedPath.Valid {
 			if rp := resolvedPathRaw(resolvedPath.String); rp != nil {
-				row["resolved_path"] = rp
+				row["resolved_path"] = hops.redactRaw(rp)
 			}
 		}
 		packets = append(packets, row)
@@ -2983,6 +2985,14 @@ func buildPacketPathResponseFromReduction(
 // deliberately no always-estimating exported wrapper: a caller that did
 // not state a policy would bypass the operator's #315 setting.
 func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled bool) (*PacketPathResponse, error) {
+	return db.getVisiblePacketPath(hash, maxEdgeKm, estimatesEnabled, nil)
+}
+
+// getVisiblePacketPath is getPacketPath for /api/packets/{hash}/path (#1023
+// M2): a hidden identity's hop is left out like a hop that did not resolve
+// (the branch keeps its hop count), and a visible hop's estimated position
+// is not taken from a hidden neighbour. A nil hidden keeps everything.
+func (db *DB) getVisiblePacketPath(hash string, maxEdgeKm float64, estimatesEnabled bool, hidden *hiddenPredicate) (*PacketPathResponse, error) {
 	if !db.hasResolvedPath() {
 		return nil, fmt.Errorf("resolved_path not available on this server")
 	}
@@ -3022,6 +3032,7 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 		if !ok {
 			continue
 		}
+		branch.resolvedPath = hidden.redactPath(branch.resolvedPath)
 		red.fold(key, branch, ts.Valid, ts.Int64)
 	}
 	if err := rows.Err(); err != nil {
@@ -3031,6 +3042,7 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 	if len(red.best) == 0 {
 		return &PacketPathResponse{Hash: hash, Branches: []PacketPathBranch{}, TxID: red.txID}, nil
 	}
+	hiddenNeighbour := hidden.hidesNeighbour()
 
 	pubkeySet := collectPacketPathPubkeys(red.first, red.best)
 	pubkeys := make([]string, 0, len(pubkeySet))
@@ -3054,7 +3066,7 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 		if !estimatesEnabled {
 			return neighborEstimate{}, false
 		}
-		_, nLat, nLon, nCount, nSpread, ok := db.nearestPositionedNeighbor(pk, maxEdgeKm)
+		_, nLat, nLon, nCount, nSpread, ok := db.nearestVisiblePositionedNeighbor(pk, maxEdgeKm, hiddenNeighbour)
 		if !ok {
 			return neighborEstimate{}, false
 		}
