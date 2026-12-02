@@ -12,7 +12,7 @@ import (
 // Issue #741 M2: Natur- og Friluftskort is one more Dataforsyningen style in
 // public/map-tile-providers.js, on the Skærmkort gate and token (#805). The
 // server's half of that gate (warnGatedTileDefaults, dropUngatedTileTokens,
-// dropDHMTokenFromTiles) is keyed on the provider and on the style-id
+// dropServerSecrets) is keyed on the provider and on the style-id
 // prefix, not on the styles, so M2 adds no server code. These tests pin
 // that the new style really is covered by it.
 
