@@ -66,6 +66,30 @@ Signed in, you can prove that you control a repeater or room server and link it 
 
 Still using the factory admin password `password`? Anyone in radio range can then log in to your node and link it too. Change it with the node's `password <new>` command.
 
+### Linking in one go, with Bluetooth or USB
+
+In Chrome, Edge or Brave you can link a node with its admin password instead (**Link with Bluetooth or USB**, above the steps by hand): your browser logs in to the node as admin through your companion radio, logs out again, and MeshView links the node to your account. Nothing on the node is changed: no rename, no advert. Safari, Firefox, every iPhone and WiFi companions cannot do this: use the steps by hand there.
+
+A link made this way is an **owner by admin login (self-reported)**, not a verified owner. MeshView cannot check the login itself (it only hears what your browser tells it), so:
+
+- your node card says **Admin login (self-reported)**, and the public "N verified owners" count leaves it out;
+- a verified owner who was there before you may object to it, like to any new co-owner;
+- when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
+- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
+- it never stands in a verified owner's way: self-reported links do not count towards the node's new verified owners per day;
+- if you leave a node (or your link to it ends), you can link it again this way the next day, not at once. The steps by hand still work.
+
+1. Close the MeshCore app on your phone: a companion talks to one app at a time.
+2. Choose the node, type its **admin password** and tap **Link over Bluetooth** or **Link over USB** (the page shows the ones your browser has). Your browser asks which radio to use; if you close that window, nothing happens and you can tap again.
+3. The page shows three steps: **Log in to the node as admin**, **Log out of the node**, **Link it to your account**. Only an admin login links: a guest login logs out and stops.
+
+- **Change the factory password first.** A blank password and the factory admin password `password` are refused before anything is sent: anyone can try those, so they prove nothing. Change it with the node's `password <new>` command (in the MeshCore app's remote admin), then link.
+- **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. MeshView gets the node and what the node's answer to the login said (its admin permission and firmware level), nothing else. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
+- **Your companion's clock.** If your companion's clock is behind your computer's, the page sets it to your computer's time first, as the MeshCore app does when it connects. A node ignores a login stamped earlier than the last one it had from your companion, without a word, so a companion that lost its time (one without a clock chip forgets it when it restarts, and some restart when you plug them in over USB) would otherwise get no answer. The page never sets the clock back.
+- **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
+- The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
+- The page does not read or remove messages waiting in your companion: the MeshCore app still shows them.
+
 ### Several owners
 
 A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
