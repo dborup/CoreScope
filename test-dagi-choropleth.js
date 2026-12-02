@@ -204,7 +204,8 @@ test('show() fetches the layer once and draws one polygon per row key (a group\'
   const grp = w.made.find((p) => p.key === '1050');
   assert.strictEqual(grp.rings.length, 2, 'the street-postcode group is one shape');
   const ll = aarhus.rings[0][0];
-  assert.ok(Math.abs(ll[0] - 56.1) < 1e-9 && Math.abs(ll[1] - 10.1) < 1e-9, 'decoded by DagiFilter.decodeRings to [lat, lon]: ' + ll);
+  assert.ok(ll instanceof w.L.LatLng, 'the decoder makes the LatLngs the shape keeps: ' + JSON.stringify(ll));
+  assert.ok(Math.abs(ll.lat - 56.1) < 1e-9 && Math.abs(ll.lng - 10.1) < 1e-9, 'decoded by DagiFilter.decodeRings: ' + JSON.stringify(ll));
   const made = w.made.length;
   await w.ch.show('kommune', KROWS, valueOf, String);
   assert.deepStrictEqual(w.fetched, ['layer=kommune'], 'a second show of the same layer fetched again');
@@ -261,14 +262,15 @@ test('the tooltip is a DOM node with textContent (a name cannot inject markup)',
   const rows = [{ code: '0751', name: '<img src=x onerror=alert(1)>', v: 3 }];
   await w.ch.show('kommune', rows, valueOf, (v) => v.toFixed(2));
   const p = w.made.find((x) => x.key === '0751');
-  assert.strictEqual(typeof p.tooltip, 'function', 'the tooltip DOM is built at draw time, not when it opens');
-  const tip = p.tooltip(p); // Leaflet calls a content function when the tooltip opens
+  const grp = w.map.layers.find((l) => l.list);
+  assert.strictEqual(typeof grp.tooltip, 'function', 'the tooltip DOM is built at draw time, not when it opens');
+  const tip = grp.tooltip(p); // Leaflet calls a group's content function with the shape under the pointer
   assert.ok(tip && typeof tip.tagName === 'string', 'tooltip is not an element');
   assert.ok(tip.textContent.includes('<img src=x onerror=alert(1)>'));
   assert.ok(tip.textContent.includes('3.00'), 'the value in the metric\'s format: ' + tip.textContent);
   assert.ok(!tip.all().some((e) => e.tagName === 'IMG'), 'markup became an element');
   w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 7 }], valueOf, (v) => v.toFixed(2));
-  const again = p.tooltip(p).textContent;
+  const again = grp.tooltip(p).textContent;
   assert.ok(again.includes('Aarhus') && again.includes('7.00'), 'the tooltip does not follow a restyle: ' + again);
 });
 
@@ -294,6 +296,32 @@ test('each shape carries a class with its key (for the browser check), stripped 
   await w.ch.show('kommune', KROWS, valueOf, String);
   assert.strictEqual(w.made.find((p) => p.key === '0411').style.className, 'dagi-choro-shape dagi-choro-k-0411');
   w.made.forEach((p) => assert.ok(/^dagi-choro-shape dagi-choro-k-[\w-]+$/.test(p.style.className), p.style.className));
+});
+
+test('each shape keeps the decoder\'s LatLngs and bounds, so Leaflet converts no vertex a second time (#1002 M3 perf)', async () => {
+  const w = instance();
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  const resp = polygons('kommune');
+  const shapes = w.made.filter((p) => p.key);
+  assert.strictEqual(shapes.length, 4);
+  shapes.forEach((p) => {
+    assert.ok(p.proto, p.key + ': made with L.polygon, not the choropleth\'s Polygon subclass');
+    const feats = resp.features.filter((f) => String(f.group || f.code) === p.key);
+    eq(p.bounds, plain(decodeRings({ quantum: resp.quantum, features: feats }).bounds), p.key + ': bounds');
+    assert.ok(p.rings.every((r) => r.every((v) => v instanceof w.L.LatLng)), p.key + ': a vertex is not an L.LatLng');
+  });
+});
+
+test('one tooltip for the whole map (sticky), none per shape (#1002 M3 perf)', async () => {
+  const w = instance();
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  const grp = w.map.layers.find((l) => l.list);
+  assert.ok(grp.proto, 'the group is a plain L.featureGroup, not the choropleth\'s subclass');
+  assert.strictEqual(typeof grp.tooltip, 'function');
+  assert.strictEqual(grp.tooltipOptions && grp.tooltipOptions.sticky, true, 'not sticky');
+  assert.ok(w.made.every((p) => p.tooltip === null), 'a shape has its own tooltip');
+  const tip = grp.tooltip(w.made.find((p) => p.key === '1050'));
+  assert.ok(tip.textContent.length > 0, 'a shape with no row has no tooltip text');
 });
 
 test('a click on a shape picks that row\'s key', async () => {

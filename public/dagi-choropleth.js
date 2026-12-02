@@ -8,8 +8,9 @@
  * create({ L, map, doc, fetchJson, decode, readVar, escape, onPick }):
  *   fetchJson(query)  a Promise of GET /api/config/dagi/polygons?<query>
  *                     (the browser caches it: max-age plus an ETag).
- *   decode(resp)      DagiFilter.decodeRings, called once per area with that
- *                     area's features (no second decoder).
+ *   decode(resp, vertex)  DagiFilter.decodeRings, called once per area with
+ *                     that area's features (no second decoder); vertex makes
+ *                     Leaflet's own LatLngs.
  *   readVar(name)     a CSS variable's value (--dagi-choro-1…5, -none).
  *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
  *                     control renders as HTML.
@@ -128,12 +129,83 @@
 
   /* ---------- the layer ---------- */
 
+  /**
+   * Leaflet's Polygon and FeatureGroup, minus work a choropleth of 605
+   * postnummer shapes (44K vertices) does not need; what they draw is what
+   * L.polygon draws (the E2E compares every path's d on one map):
+   *
+   *  Shape(rings, options, bounds): rings of L.LatLng from the decoder, and
+   *    its bounds. Leaflet's _setLatLngs converts and bounds every vertex
+   *    again; this keeps them (the decoder's rings leave the closing vertex
+   *    implicit, so there is none to drop).
+   *    _projectLatlngs makes the same points in the same order as
+   *    latLngToLayerPoint (project, transform at the zoom's scale, round,
+   *    minus the pixel origin) without the per-vertex scale and origin
+   *    lookups. _clipPoints skips the clipping pass for a shape that lies
+   *    inside the clip box (the fitted map): there every point is inside,
+   *    and the clipper hands back the same points. The shapes keep
+   *    Leaflet's focus listeners: Chromium makes an SVG path focusable
+   *    once it has them, which is what puts every shape in the Tab order
+   *    and gives a tapped one its focus ring.
+   *  Group: the map's one tooltip (one per shape cost a tooltip and its
+   *    listeners per shape). Leaflet marks every shape of a group as
+   *    described by the tooltip when it opens; this marks the one under the
+   *    pointer, as a shape's own tooltip does.
+   */
+  function shapeClasses(L) {
+    var Polygon = L.Polygon, LatLng = L.LatLng;
+    var Shape = Polygon.extend({
+      initialize: function (rings, options, bounds) {
+        this._decodedBounds = bounds;
+        Polygon.prototype.initialize.call(this, rings, options);
+      },
+      _setLatLngs: function (rings) {
+        var b = this._decodedBounds;
+        this._decodedBounds = null;
+        if (!b) return Polygon.prototype._setLatLngs.call(this, rings); // a later setLatLngs
+        this._bounds = L.latLngBounds(b[0], b[1]);
+        this._latlngs = rings; // the decoder's rings never repeat their first vertex
+      },
+      _projectLatlngs: function (latlngs, result, pxBounds) {
+        if (!(latlngs[0] && latlngs[0][0] instanceof LatLng)) {
+          return Polygon.prototype._projectLatlngs.call(this, latlngs, result, pxBounds);
+        }
+        var m = this._map, crs = m.options.crs, proj = crs.projection, tr = crs.transformation;
+        var scale = crs.scale(m.getZoom()), origin = m.getPixelOrigin();
+        for (var r = 0; r < latlngs.length; r++) {
+          var src = latlngs[r], ring = new Array(src.length);
+          for (var i = 0; i < src.length; i++) {
+            ring[i] = tr._transform(proj.project(src[i]), scale)._round()._subtract(origin);
+            pxBounds.extend(ring[i]);
+          }
+          result.push(ring);
+        }
+      },
+      _clipPoints: function () {
+        var b = this._renderer._bounds, w = this.options.weight, r = this._rawPxBounds;
+        if (r && r.min.x >= b.min.x - w && r.min.y >= b.min.y - w && r.max.x <= b.max.x + w && r.max.y <= b.max.y + w) {
+          this._parts = this._rings.slice();
+          return;
+        }
+        Polygon.prototype._clipPoints.call(this);
+      },
+    });
+    var Group = L.FeatureGroup.extend({
+      _setAriaDescribedByOnLayer: function (layer) {
+        if (this._tooltip && layer === this._tooltip._source) L.FeatureGroup.prototype._setAriaDescribedByOnLayer.call(this, layer);
+      },
+    });
+    return { Shape: Shape, Group: Group };
+  }
+
   function now() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
   }
 
   function create(opts) {
     var L = opts.L, map = opts.map, doc = opts.doc || document;
+    var cls = shapeClasses(L);
+    function latLng(lat, lon) { return new L.LatLng(lat, lon); }
     // layer → the Promise of its polygon answer, set when the request starts,
     // so a second show() during the load waits on the same request (one
     // entry per layer seen, at most the 4 layers; a failure drops it).
@@ -167,9 +239,10 @@
       shapes = new Map();
     }
 
-    /** A shape's tooltip, built when it opens (Leaflet calls a content
-     *  function then), so a draw makes no tooltip DOM: name and value as
-     *  textContent, so an area name cannot inject markup. */
+    /** The tooltip of shape sh, built when it opens (Leaflet calls the
+     *  group's content function then, with the shape under the pointer),
+     *  so a draw makes no tooltip DOM: name and value as textContent, so an
+     *  area name cannot inject markup. */
     function tooltipOf(sh) {
       var tip = doc.createElement('div');
       tip.className = 'dagi-choro-tip';
@@ -201,7 +274,7 @@
       });
       var decoded = [];
       byKey.forEach(function (e, k) {
-        var d = opts.decode({ quantum: resp.quantum, features: e.features });
+        var d = opts.decode({ quantum: resp.quantum, features: e.features }, latLng);
         if (d.rings.length) decoded.push({ key: k, name: e.name, d: d });
       });
       var t1 = now();
@@ -209,9 +282,8 @@
       var s = Infinity, w = Infinity, n = -Infinity, ea = -Infinity;
       decoded.forEach(function (x) {
         var sh = { poly: null, name: x.name, label: '' };
-        var p = sh.poly = L.polygon(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: col.line, fillColor: col.pal[sc.slotOf.get(x.key) || 0] });
+        var p = sh.poly = new cls.Shape(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: col.line, fillColor: col.pal[sc.slotOf.get(x.key) || 0] }, x.d.bounds);
         p.key = x.key;
-        p.bindTooltip(function () { return tooltipOf(sh); }, { sticky: true });
         p.on('click', function () { if (opts.onPick) opts.onPick(x.key); });
         shapes.set(x.key, sh);
         list.push(p);
@@ -221,7 +293,8 @@
       });
       var gopts = {};
       if (typeof resp.credit === 'string' && resp.credit) gopts.attribution = opts.escape(resp.credit);
-      group = L.featureGroup(list, gopts);
+      group = new cls.Group(list, gopts);
+      group.bindTooltip(function (layer) { return tooltipOf(shapes.get(layer.key)); }, { sticky: true });
       group.addTo(map);
       if (list.length && map.fitBounds) map.fitBounds([[s, w], [n, ea]], { padding: [8, 8] });
       var t = lastTiming = { layer: layer, decodeMs: t1 - t0, drawMs: now() - t1, shapes: list.length, paintMs: null };
@@ -285,6 +358,6 @@
   window.DagiChoropleth = {
     create: create,
     THEME_VARS: THEME_VARS,
-    _test: { quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend },
+    _test: { shapeClasses: shapeClasses, quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend },
   };
 })();

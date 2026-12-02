@@ -1,6 +1,7 @@
 package account
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +27,9 @@ func lnkCmd(op string) Command {
 		c.Code, c.PubKeys = "3HQ7ZB", []string{lnkPK, lnkPK2}
 	case OpLeave:
 		c.PubKey = lnkPK
+	case OpLinkAdminLogin:
+		perms, fw := PermACLAdmin, 2
+		c.PubKey, c.Perms, c.FwLevel = lnkPK, &perms, &fw
 	case OpLinkVisibility:
 		on := true
 		c.PubKey, c.ShowPublic = lnkPK, &on
@@ -44,7 +48,7 @@ func lnkCmd(op string) Command {
 }
 
 func TestLinks1018_ValidCommands(t *testing.T) {
-	for _, op := range []string{OpLink, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw,
+	for _, op := range []string{OpLink, OpLeave, OpLinkAdminLogin, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw,
 		OpAdminLinkRemove, OpAdminObjectionDecide} {
 		if err := lnkCmd(op).Validate(); err != nil {
 			t.Errorf("%s: %v", op, err)
@@ -54,6 +58,79 @@ func TestLinks1018_ValidCommands(t *testing.T) {
 	c.Note = &lnkNote
 	if err := c.Validate(); err != nil {
 		t.Errorf("object with a note: %v", err)
+	}
+	// The firmware level is optional: a node may not report one.
+	c = lnkCmd(OpLinkAdminLogin)
+	c.FwLevel = nil
+	if err := c.Validate(); err != nil {
+		t.Errorf("admin-login link without a firmware level: %v", err)
+	}
+	// Admin is the role bits; the higher bits are other ACL flags.
+	c = lnkCmd(OpLinkAdminLogin)
+	perms := 0x80 | PermACLAdmin
+	c.Perms = &perms
+	if err := c.Validate(); err != nil {
+		t.Errorf("admin-login link with other ACL bits: %v", err)
+	}
+}
+
+// #1018 M2b (owner decision 2026-12-02): an admin login to the node is the
+// proof of the one-click link. The command carries the login answer's
+// permissions, which must be the admin role, and nothing a code link has.
+func TestLinks1018_AdminLoginLinkCommand(t *testing.T) {
+	bad := func(name string, c Command) {
+		t.Helper()
+		if c.Validate() == nil {
+			t.Errorf("%s: accepted %+v", name, c)
+		}
+	}
+	for _, role := range []int{0, 1, 2} { // guest, read-only, read-write (src/helpers/ClientACL.h)
+		c := lnkCmd(OpLinkAdminLogin)
+		p := role
+		c.Perms = &p
+		bad(fmt.Sprintf("role %d", role), c)
+	}
+	for _, v := range []int{-1, 256} {
+		c := lnkCmd(OpLinkAdminLogin)
+		p := v
+		c.Perms = &p
+		bad(fmt.Sprintf("perms %d", v), c)
+		c = lnkCmd(OpLinkAdminLogin)
+		c.FwLevel = &p
+		bad(fmt.Sprintf("fw level %d", v), c)
+	}
+	c := lnkCmd(OpLinkAdminLogin)
+	c.Perms = nil
+	bad("no permissions", c)
+	c = lnkCmd(OpLinkAdminLogin)
+	c.PubKey = "zz"
+	bad("bad key", c)
+	c = lnkCmd(OpLinkAdminLogin)
+	c.Code = "3HQ7ZB"
+	bad("with a code", c)
+	c = lnkCmd(OpLinkAdminLogin)
+	c.PubKeys = []string{lnkPK}
+	bad("with a node list", c)
+	c = lnkCmd(OpLinkAdminLogin)
+	c.AccountID = ""
+	bad("without an account", c)
+	// Only this op carries a login answer.
+	perms := PermACLAdmin
+	c = lnkCmd(OpLeave)
+	c.Perms = &perms
+	bad("leave with permissions", c)
+	c = lnkCmd(OpLink)
+	c.FwLevel = &perms
+	bad("code link with a firmware level", c)
+	if !AdminPerms(3) || !AdminPerms(0x83) || AdminPerms(2) || AdminPerms(0) || AdminPerms(-1) || AdminPerms(0x103) {
+		t.Error("AdminPerms")
+	}
+	found := false
+	for _, op := range AccountOps() {
+		found = found || op == OpLinkAdminLogin
+	}
+	if !found || IsAdminOp(OpLinkAdminLogin) || SkipsWriteBudget(OpLinkAdminLogin) {
+		t.Error("an account op, charged like any other write")
 	}
 }
 

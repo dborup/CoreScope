@@ -399,7 +399,7 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if err := deleteAccounts(ctx, tx, nowMs, `account_id = ?`, aid); err != nil {
 			return err
 		}
-	case account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
+	case account.OpLinkAdminLogin, account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
 		if err := applyLinkWrite(ctx, tx, cmd, l, nowMs); err != nil {
 			return err
 		}

@@ -1,0 +1,529 @@
+/* === CoreScope — account-oneclick.js (#1018 M2b) === */
+'use strict';
+
+// One-click linking of a repeater or room server, in Chrome, Edge or Brave:
+// the browser logs in to the node as admin through the owner's companion
+// (node-login.js), logs out again, and asks MeshView to link the node to
+// the account. Owner decision 2026-12-02 on #1018: a successful ADMIN login
+// is enough proof of ownership. MeshView cannot check that login (a script
+// could claim one), so the link is self-reported (method admin_login) and
+// never counts as a verified owner. A link grants nothing yet: station data
+// through links is M2d, which must decide whether a self-reported link may
+// write it (anyone can make one). Nothing on the node is changed. The
+// manual flow (account-links.js: the code in the node's name and an advert,
+// the verified proof) stays, and is the only one offered when the browser
+// cannot do this.
+//
+//   runLink(deps)    the flow; deps = { session, api: {linkAdminLogin(pubkey,
+//                    perms, fwLevel) → {requestId}, waitApplied(requestId) →
+//                    the write's last status}, node: {pubkey, name, role},
+//                    password, onStep(id, state), onWarn(kind) }
+//   render(host, d)  the section on the account page
+//
+// Rules:
+//   - the admin password goes from this page to the companion only, in the
+//     login frame; it is never stored, logged or sent to MeshView;
+//   - no password, or the firmware's factory password `password`
+//     (simple_repeater/MyMesh.cpp:32-33), is refused before anything is
+//     sent: anyone can try those, so they prove nothing (owner decision
+//     2026-12-02); a password over 15 bytes gets a warning (only 15 are
+//     sent, src/helpers/BaseChatMesh.cpp:578-605);
+//   - only an admin login links: is_admin and the admin role in the
+//     permissions byte of the node's answer; a guest login logs out and
+//     stops;
+//   - a login with no answer is "wrong password, or out of reach": the node
+//     never answers a wrong password (simple_repeater/MyMesh.cpp:100-110).
+//     A login the node takes for a replay gets no answer either; setClock()
+//     prevents that (node-login.js);
+//   - the run takes the password off deps at once, and the session drops it
+//     once the login frame is built (plan §4.3B.4);
+//   - MeshView gets the node key and the login answer's permissions byte
+//     and firmware level, nothing else; the page then waits for the
+//     ingestor to apply the link (GET /api/account/requests/{id}), as every
+//     account write does.
+//
+// Transport: public/companion-link.js (M1b, #1070), the namespace
+// window.CompanionLink. Without it this section is not shown at all. This
+// page uses, and test-1018-m2b-oneclick.js checks against the real module:
+//   - CompanionLink.support() → {serial, bluetooth, any}: one button per
+//     transport this browser has (none: one line and the manual flow);
+//   - CompanionLink.serial() / .bluetooth() → a new link {kind, connect,
+//     send, onFrame, close, connected}, made inside the tap: connect() opens
+//     the browser's port or device picker, so it needs the user gesture;
+//   - link.send(frame): one companion payload, without the USB header (the
+//     link frames it); it copies frame (the login frame is zeroed afterwards)
+//     and rejects when not connected; after a drop the browser API rejects
+//     the write, and the flow stops on that;
+//   - link.onFrame(cb) → unsubscribe; every incoming frame, pushes too;
+//   - link.close(): never throws;
+//   - CompanionLink.errorText(err): the owner's words for a failed connect,
+//     '' when the owner only closed the picker (then nothing is shown).
+
+(function (root) {
+  var STEPS = [
+    ['login', 'Log in to the node as admin'],
+    ['logout', 'Log out of the node'],
+    ['link', 'Link it to your account']
+  ];
+  var GUIDE_URL = 'https://github.com/meshcore-dev/MeshCore/blob/main/docs/cli_commands.md';
+  var ROLES = { repeater: true, room: true };
+  var KINDS = ['bluetooth', 'serial'];
+  var KIND_TEXT = { bluetooth: 'Bluetooth', serial: 'USB' };
+
+  function NL() { return root.NodeLogin; }
+  function noop() {}
+
+  // ── The flow ──────────────────────────────────────────────────────────
+
+  // takePassword: the run's only reference; the caller's deps lose theirs.
+  function takePassword(d) {
+    var pw = d.password;
+    d.password = null;
+    return pw;
+  }
+
+  // writeStatus maps the link write's last status to an outcome; the
+  // account page's own rule (AccountLinks.writeOutcome) when it is loaded.
+  function writeStatus(st) {
+    var AL = root.AccountLinks;
+    var o = AL && typeof AL.writeOutcome === 'function' ? AL.writeOutcome(st)
+      : { ok: !!st && st.status === 'done', unknown: !st || (st.status !== 'done' && st.status !== 'error'), error: (st && st.error) || '' };
+    if (o.ok) return { outcome: 'linked' };
+    if (o.unknown) return { outcome: 'link-unconfirmed' };
+    return { outcome: 'link-refused', message: o.error || '' };
+  }
+
+  // linkErrorText: the server's refusal of the link request, in the owner's
+  // words.
+  function linkErrorText(err) {
+    var st = err && err.status;
+    if (st === 404) return 'MeshView has not heard this node as a repeater or room server. Send an advert from it, then try again.';
+    if (st === 409) return (err && err.message) || 'The node cannot get another owner right now.';
+    if (st === 429) return 'Too many links right now. Try again later.';
+    if (st === 503) return 'Linking is not available right now. Try again in a few minutes.';
+    return (err && err.message) || 'The request did not reach MeshView.';
+  }
+
+  async function logoutStep(s, step) {
+    step('logout', 'active');
+    var ok = false;
+    try { ok = await s.logout(); } catch (e) { ok = false; }
+    step('logout', ok ? 'done' : 'failed');
+  }
+
+  async function runLink(d) {
+    var step = d.onStep || noop, warn = d.onWarn || noop;
+    var s = d.session;
+    var pw = takePassword(d);
+    var refusal = NL().passwordRefusal(pw);
+    if (refusal) return { outcome: refusal };
+    if (NL().passwordWarning(pw)) warn('long-password');
+    step('login', 'active');
+    var login;
+    try {
+      await s.setClock();
+      var loggingIn = s.login(pw);
+      pw = null;
+      login = await loggingIn;
+    } catch (e) {
+      step('login', 'failed');
+      return { outcome: 'error', message: (e && e.message) || '' };
+    }
+    if (!login.ok) {
+      step('login', 'failed');
+      return login.reason === 'companion-refused' ? { outcome: login.reason, code: login.code } : { outcome: login.reason || 'error' };
+    }
+    if (!login.isAdmin) {
+      step('login', 'failed');
+      await logoutStep(s, step);
+      return { outcome: 'guest' };
+    }
+    step('login', 'done');
+    await logoutStep(s, step);
+    step('link', 'active');
+    var res;
+    try { res = await d.api.linkAdminLogin(d.node.pubkey, login.perms, login.fwLevel); } catch (e) {
+      step('link', 'failed');
+      return { outcome: 'link-error', message: linkErrorText(e) };
+    }
+    var r = writeStatus(await d.api.waitApplied(res && res.requestId));
+    step('link', r.outcome === 'linked' ? 'done' : 'failed');
+    return r;
+  }
+
+  // outcomeText: the result in the owner's words.
+  function outcomeText(r) {
+    var o = r && r.outcome;
+    switch (o) {
+      case 'linked': return 'Linked. You are an owner of this node by admin login (self-reported).';
+      case 'empty-password':
+      case 'default-password':
+        return 'Change the node’s admin password first. A blank password or the factory password “password” does not prove that you own the node: anyone can try it. Nothing was sent to the node.';
+      case 'no-answer': return 'No answer from the node: wrong password, or the node is out of reach of your companion.';
+      case 'silent': return 'Your companion did not answer. Reconnect it and try again.';
+      case 'not-contact': return 'The node is not in your companion’s contacts. Let your companion hear one of its adverts (or add it in the MeshCore app), then try again.';
+      case 'companion-refused': return companionRefusedText(r.code);
+      case 'fail': return 'The node answered the login in a way this page does not understand. Use the steps by hand.';
+      case 'guest': return 'Logged in as a guest: linking needs the node’s admin password.';
+      case 'link-error': return 'You logged in as admin, but MeshView did not link the node: ' + (r.message || 'the request failed') + '.';
+      case 'link-refused': return 'You logged in as admin, but MeshView did not link the node' + (r.message ? ': ' + r.message : '') + '.';
+      case 'link-unconfirmed': return 'You logged in as admin. MeshView has not confirmed the link yet: reload the page in a moment.';
+    }
+    return 'The connection to your companion was lost' + (r && r.message ? ' (' + r.message + ')' : '') + '.';
+  }
+
+  // companionRefusedText: the companion's ERR answer to the login frame
+  // (node-login.js CODES), in the owner's words. Nothing reached the node.
+  function companionRefusedText(code) {
+    var C = NL().CODES;
+    if (code === C.ERR_TABLE_FULL) return 'Your companion has no room to send the login right now (its send queue is full). Wait a moment and try again.';
+    if (code === C.ERR_UNSUPPORTED) return 'Your companion’s firmware does not support logging in to a node. Update it, or use the steps by hand.';
+    return 'Your companion refused the login (error code ' + code + '). Restart it and try again, or use the steps by hand.';
+  }
+
+  // ── Support ───────────────────────────────────────────────────────────
+
+  // linkModule is the M1b seam: the CompanionLink namespace, or null.
+  function linkModule(r) {
+    var CL = r && r.CompanionLink;
+    var ok = CL && ['serial', 'bluetooth', 'support', 'errorText'].every(function (k) { return typeof CL[k] === 'function'; });
+    return ok ? CL : null;
+  }
+
+  // support: the module, and the transports this browser has, Bluetooth
+  // first (a phone has no USB serial).
+  function support(r) {
+    var CL = linkModule(r);
+    if (!CL) return { module: false, kinds: [] };
+    var s = CL.support() || {};
+    return { module: true, kinds: KINDS.filter(function (k) { return !!s[k]; }) };
+  }
+
+  // openLink makes a new link of that kind; it throws when the module's
+  // link lacks a member this page uses.
+  function openLink(r, kind) {
+    var CL = linkModule(r);
+    if (!CL || KINDS.indexOf(kind) < 0) throw new Error('no ' + kind + ' link');
+    var link = CL[kind]();
+    var ok = link && ['connect', 'send', 'onFrame', 'close'].every(function (k) { return typeof link[k] === 'function'; });
+    if (!ok) throw new Error('CompanionLink.' + kind + '() is not a link');
+    return link;
+  }
+
+  // connectText: the owner's words for a failed connect; '' for a closed
+  // picker. kind is the link's transport, so CompanionLink.errorText can add
+  // its firmware hint (a silent USB companion may run Bluetooth firmware).
+  function connectText(r, err, kind) {
+    var CL = linkModule(r);
+    var t = CL ? CL.errorText(err, kind) : null;
+    return typeof t === 'string' ? t : 'The connection to your companion failed.';
+  }
+
+  // resultText: the status line after a run. A silent companion gets
+  // CompanionLink.errorText's words for a timeout (as at sign-in), with its
+  // firmware hint for a USB link when Bluetooth is offered; the rest is
+  // outcomeText.
+  function resultText(r, result, linkKind) {
+    if (result && result.outcome === 'silent' && linkModule(r)) return connectText(r, { timeout: true }, linkKind);
+    return outcomeText(result);
+  }
+
+  // candidates: the account's repeaters and rooms in My nodes that it does
+  // not own yet, in either tier (account-links.js linkable() leaves out only
+  // the verified ones: a code upgrades a self-reported link).
+  function candidates(account, liveKeys) {
+    var AL = root.AccountLinks;
+    if (!AL) return [];
+    var own = {};
+    (account.links || []).forEach(function (l) { if (l) own[l.pubkey] = true; });
+    return AL.linkable(account.myNodes, account.links, liveKeys).filter(function (n) {
+      return ROLES[String(n.role || '').toLowerCase()] && !own[n.pubkey];
+    });
+  }
+
+  // ── The section on the account page ───────────────────────────────────
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function setStatus(line, text, kind) {
+    line.textContent = text || '';
+    line.setAttribute('data-kind', kind || 'info');
+  }
+  function guideLink() {
+    var a = el('a', 'acct-oneclick-guide', 'How to change the admin password (MeshCore CLI guide)');
+    a.setAttribute('href', GUIDE_URL);
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener');
+    a.setAttribute('data-testid', 'account-oneclick-guide');
+    return a;
+  }
+
+  var running = null; // the panel of the run in progress: kept across redraws
+
+  // render adds the one-click section to host. d: { call, account,
+  // myNodeKeys, refresh, waitApplied(id, onDone) }. Nothing is shown
+  // without the transport module.
+  function render(host, d) {
+    var sup = support(root);
+    if (!sup.module) return;
+    if (running) { host.appendChild(running); return; }
+    var sec = el('div', 'acct-oneclick');
+    sec.setAttribute('data-testid', 'account-oneclick');
+    sec.appendChild(el('h3', 'acct-h3', 'Link with Bluetooth or USB'));
+    if (!sup.kinds.length) {
+      sec.appendChild(el('p', 'acct-muted', 'One-click linking needs Chrome, Edge or Brave with Bluetooth or USB. Use the steps below.'));
+      host.appendChild(sec);
+      return;
+    }
+    var cands = candidates(d.account, d.myNodeKeys);
+    if (!cands.length) {
+      sec.appendChild(el('p', 'acct-muted', 'Add a repeater or room server you do not own yet to My nodes first, then link it here in one go.'));
+      host.appendChild(sec);
+      return;
+    }
+    sec.appendChild(el('p', 'acct-note', 'Your browser logs in to the node as admin through your companion radio, logs out again, and links the node to your account. Nothing on the node is changed. MeshView cannot check the login, so this makes you an owner by admin login (self-reported); the steps below make you a verified owner. If your companion’s clock is behind, it is set to this computer’s time first, as the MeshCore app does. Close the MeshCore app on your phone first: a companion talks to one app at a time.'));
+    var form = el('form', 'acct-oneclick-form');
+    var nodeLab = el('label', 'acct-label', 'Node');
+    var pick = el('select', 'acct-input');
+    pick.id = 'acct-oneclick-node';
+    nodeLab.htmlFor = pick.id;
+    pick.setAttribute('data-testid', 'account-oneclick-node');
+    cands.forEach(function (n) {
+      var opt = el('option', null, (n.name || String(n.pubkey).slice(0, 12)) + ' (' + n.role + ')');
+      opt.value = n.pubkey;
+      pick.appendChild(opt);
+    });
+    form.appendChild(nodeLab);
+    form.appendChild(pick);
+    var pw = passwordField('acct-oneclick-pw', 'account-oneclick-password');
+    form.appendChild(pw.label);
+    form.appendChild(pw.input);
+    form.appendChild(pw.note);
+    form.appendChild(pw.warn);
+    var conn = connectControls(form, sup.kinds, 'Link over ', 'account-oneclick-start-', 'btn btn-primary');
+    // A refusal or a failed connect is about the password or the tap
+    // before; a new password clears it.
+    pw.input.addEventListener('input', function () { if (conn.line.getAttribute('data-kind') === 'error') setStatus(conn.line, '', 'info'); });
+    sec.appendChild(form);
+    onConnect(form, conn, sup.kinds, function () {
+      // Checked before the picker opens: nothing reaches the companion.
+      var refusal = NL().passwordRefusal(pw.input.value);
+      if (!refusal) return true;
+      setStatus(conn.line, outcomeText({ outcome: refusal }), 'error');
+      conn.line.appendChild(document.createTextNode(' '));
+      conn.line.appendChild(guideLink());
+      showNow(conn.line);
+      return false;
+    }, function (link) {
+      var node = cands.filter(function (n) { return n.pubkey === pick.value; })[0];
+      if (!node) return false;
+      var password = pw.input.value;
+      pw.input.value = '';
+      pw.warn.hidden = true;
+      start(sec, d, { pubkey: node.pubkey, name: node.name || '', role: String(node.role || '').toLowerCase() }, password, link);
+      return true;
+    });
+    host.appendChild(sec);
+  }
+
+  // connectControls adds one submit button per transport and the line that
+  // says how the connect went.
+  function connectControls(form, kinds, label, testid, cls) {
+    var row = el('div', 'acct-actions');
+    kinds.forEach(function (k) {
+      var b = el('button', cls, label + KIND_TEXT[k]);
+      b.type = 'submit';
+      b.setAttribute('data-kind', k);
+      b.setAttribute('data-testid', testid + k);
+      row.appendChild(b);
+    });
+    form.appendChild(row);
+    var line = el('p', 'acct-status');
+    line.setAttribute('aria-live', 'polite');
+    line.setAttribute('data-testid', testid + 'status');
+    form.appendChild(line);
+    return { row: row, line: line };
+  }
+
+  // onConnect: a tap on a transport button runs ready() (false: stop, it
+  // said why), then makes that link and connects it inside the tap (the
+  // browser's picker needs the gesture), then hands it to go(link). A
+  // closed picker shows nothing and leaves the form as it was; another
+  // failure shows CompanionLink.errorText. go returns false when it did not
+  // take the link.
+  function onConnect(form, conn, kinds, ready, go) {
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (!ready()) return;
+      var b = e.submitter;
+      var kind = b && b.getAttribute('data-kind') || kinds[0];
+      var buttons = conn.row.querySelectorAll('button');
+      var busy = function (on) { for (var i = 0; i < buttons.length; i++) buttons[i].disabled = on; };
+      var link = null, connecting;
+      try { link = openLink(root, kind); connecting = Promise.resolve(link.connect()); } catch (err) { connecting = Promise.reject(err); }
+      busy(true);
+      setStatus(conn.line, 'Connecting to your companion…', 'info');
+      connecting.then(function () {
+        busy(false);
+        setStatus(conn.line, '', 'info');
+        if (!go(link)) closeLink(link);
+      }, function (err) {
+        busy(false);
+        closeLink(link);
+        var t = connectText(root, err, kind);
+        setStatus(conn.line, t, t ? 'error' : 'info');
+        if (t) showNow(conn.line);
+      });
+    });
+  }
+
+  // showNow scrolls e into view, clear of the fixed bars (scroll-margin in
+  // account.css), only as far as needed: the result panel, and the line
+  // under the buttons for a refusal or a failed connect (it can sit under
+  // the bottom nav right after the tap).
+  // block 'nearest' is not enough: a browser leaves an element that is
+  // inside the window alone, even under the bottom nav, so the bars are
+  // measured here by e's scroll margins.
+  function showNow(e) {
+    if (!e.isConnected || typeof e.scrollIntoView !== 'function') return;
+    var r = e.getBoundingClientRect();
+    var cs = typeof root.getComputedStyle === 'function' ? root.getComputedStyle(e) : null;
+    var top = cs ? parseFloat(cs.scrollMarginTop) || 0 : 0;
+    var bottom = cs ? parseFloat(cs.scrollMarginBottom) || 0 : 0;
+    var h = root.innerHeight || document.documentElement.clientHeight;
+    if (r.top < top) e.scrollIntoView({ block: 'start' });
+    else if (r.bottom > h - bottom) e.scrollIntoView({ block: r.height <= h - top - bottom ? 'end' : 'start' });
+  }
+
+  function closeLink(link) {
+    if (!link) return Promise.resolve();
+    return Promise.resolve().then(function () { return link.close(); }).catch(noop);
+  }
+
+  function passwordField(id, testid) {
+    var label = el('label', 'acct-label', 'The node’s admin password');
+    var input = el('input', 'acct-input');
+    input.type = 'password';
+    input.id = id;
+    input.autocomplete = 'off';
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('data-testid', testid);
+    label.htmlFor = id;
+    var note = el('p', 'acct-muted', 'It never leaves this browser: your radio sends it to the node, encrypted. MeshView never sees it.');
+    var warn = el('p', 'acct-owner-warn');
+    warn.setAttribute('data-testid', testid + '-warn');
+    warn.hidden = true;
+    input.addEventListener('input', function () {
+      var w = NL().passwordWarning(input.value);
+      warn.textContent = w;
+      warn.hidden = !w;
+    });
+    return { label: label, input: input, note: note, warn: warn };
+  }
+
+  // start runs the flow with the progress list on a connected link.
+  function start(sec, d, node, password, link) {
+    sec.textContent = '';
+    running = sec;
+    sec.appendChild(el('h3', 'acct-h3', 'Linking ' + (node.name || 'the node')));
+    var steps = el('ol', 'acct-oneclick-steps');
+    steps.setAttribute('data-testid', 'account-oneclick-steps');
+    steps.setAttribute('aria-live', 'polite');
+    var rows = {};
+    STEPS.forEach(function (s) {
+      var li = el('li', 'acct-oneclick-step');
+      li.setAttribute('data-step', s[0]);
+      li.setAttribute('data-state', 'pending');
+      li.appendChild(el('span', null, s[1]));
+      var chip = el('span', 'acct-chip');
+      li.appendChild(document.createTextNode(' '));
+      li.appendChild(chip);
+      rows[s[0]] = { li: li, chip: chip };
+      steps.appendChild(li);
+    });
+    sec.appendChild(steps);
+    var line = el('p', 'acct-status');
+    line.setAttribute('aria-live', 'polite');
+    line.setAttribute('data-testid', 'account-oneclick-status');
+    sec.appendChild(line);
+    var warnBox = el('div', 'acct-oneclick-warnings');
+    sec.appendChild(warnBox);
+    var actions = el('div', 'acct-actions');
+    sec.appendChild(actions);
+    // The panel is much shorter than the form it replaces: on a phone the
+    // page would be left below it.
+    showNow(sec);
+
+    var STATE_TEXT = { active: 'Working…', done: 'Done', failed: 'Failed' };
+    function onStep(id, state) {
+      var r = rows[id];
+      if (!r) return;
+      r.li.setAttribute('data-state', state);
+      r.chip.textContent = STATE_TEXT[state] || '';
+      r.chip.setAttribute('data-kind', state === 'done' ? 'success' : state === 'failed' ? 'error' : 'info');
+    }
+    function onWarn(kind) {
+      if (kind !== 'long-password') return;
+      var p = el('p', 'acct-owner-warn', 'Only the first 15 bytes of the password were sent: a MeshCore limit.');
+      p.setAttribute('data-testid', 'account-oneclick-long-pw');
+      warnBox.appendChild(p);
+    }
+    function done(result, kind) {
+      running = null;
+      setStatus(line, resultText(root, result, link && link.kind), kind);
+      var close = el('button', 'btn btn-secondary', 'Done');
+      close.type = 'button';
+      close.setAttribute('data-testid', 'account-oneclick-done');
+      close.addEventListener('click', function () { d.refresh(); });
+      actions.appendChild(close);
+      showNow(actions);
+      showNow(line);
+    }
+
+    setStatus(line, 'Working: keep this page open.', 'info');
+    Promise.resolve().then(function () {
+      var session = NL().createSession({ transport: link, pubkey: node.pubkey });
+      var deps = {
+        session: session,
+        api: {
+          linkAdminLogin: function (pk, perms, fwLevel) {
+            var body = { pubkey: pk, perms: perms };
+            if (fwLevel != null) body.fwLevel = fwLevel;
+            return d.call('POST', '/account/admin-login-links', body);
+          },
+          waitApplied: function (id) { return new Promise(function (resolve) { d.waitApplied(id, resolve); }); }
+        },
+        node: node, password: password,
+        onStep: onStep, onWarn: onWarn
+      };
+      password = null;
+      return runLink(deps).then(function (result) {
+        session.dispose();
+        return closeLink(link).then(function () {
+          done(result, result.outcome === 'linked' ? 'success' : result.outcome === 'link-unconfirmed' ? 'warn' : 'error');
+        });
+      });
+    }).catch(function (err) {
+      password = null;
+      closeLink(link);
+      done({ outcome: 'error', message: (err && err.message) || '' }, 'error');
+    });
+  }
+
+  root.AccountOneClick = {
+    runLink: runLink,
+    outcomeText: outcomeText,
+    resultText: resultText,
+    linkErrorText: linkErrorText,
+    candidates: candidates,
+    support: support,
+    linkModule: linkModule,
+    openLink: openLink,
+    connectText: connectText,
+    render: render
+  };
+})(typeof window !== 'undefined' ? window : this);

@@ -544,6 +544,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).
 	r.HandleFunc("/api/account/links", s.handleAccountLinks).Methods("POST")
+	r.HandleFunc("/api/account/admin-login-links", s.handleAccountLinkAdminLogin).Methods("POST")
 	r.HandleFunc("/api/account/links/requests/{requestId}", s.handleAccountLinkStatus).Methods("GET")
 	r.HandleFunc("/api/account/links/{pubkey}", s.handleAccountLinkLeave).Methods("DELETE")
 	r.HandleFunc("/api/account/links/{pubkey}/visibility", s.handleAccountLinkVisibility).Methods("POST")

@@ -162,3 +162,20 @@
 .owners-key { overflow-wrap: anywhere; word-break: break-all; }
 .owners-objection { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--status-amber-text); font-size: 14px; overflow-wrap: anywhere; }
 .owners-note { font-style: italic; margin: 4px 0; }
+
+/* #1018 M2b — one-click linking over Bluetooth or USB (account-oneclick.js):
+ * the form, the progress list and the warnings. */
+.acct-oneclick { margin: 8px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+/* The progress panel replaces the taller form: it and its result are
+ * scrolled into view clear of the fixed bars. */
+.acct-oneclick, .acct-oneclick .acct-status {
+  scroll-margin-top: 64px;
+  scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
+}
+.acct-oneclick-form .btn { margin-top: 10px; }
+.acct-oneclick-steps { margin: 8px 0; padding-left: 20px; font-size: 14px; }
+.acct-oneclick-step { margin-bottom: 6px; }
+.acct-oneclick-step[data-state="pending"] { color: var(--text-muted); }
+.acct-oneclick-step .acct-chip:empty { display: none; }
+.acct-oneclick-step[data-state="failed"] { color: var(--danger); }
+.acct-oneclick-guide { min-height: 44px; display: flex; align-items: center; }

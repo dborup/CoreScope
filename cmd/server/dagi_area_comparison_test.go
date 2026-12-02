@@ -101,16 +101,19 @@ func TestDagiAreaComparisonPostnummerGroups(t *testing.T) {
 	if rowByCode(rows, "1051") != nil || rowByCode(rows, "1801") != nil {
 		t.Error("a street-postcode member is its own row")
 	}
-	if g := rowByCode(rows, "1050"); g == nil || g.Nodes != 1 || g.RepeatersPer100Km2 == nil {
-		t.Errorf("1050 group %+v, want Kbh K counted, with a density", g)
+	// No density for postnumre (owner, 2026-12-02), the groups included.
+	if g := rowByCode(rows, "1050"); g == nil || g.Nodes != 1 || g.Repeaters != 1 || g.RepeatersPer100Km2 != nil || g.ObserversPer100Km2 != nil {
+		t.Errorf("1050 group %+v, want Kbh K counted, with no density", g)
 	}
 }
 
-// Christiansø is a row with no density (nil, "—" in the UI); every other
-// area has one, postnumre included (#1032: their areaM2 is land).
+// Density (owner, 2026-12-02): kommuner, landsdele and regioner have
+// repeaters per 100 km² over the active repeaters only, and observers per
+// 100 km²; Christiansø has none (nil, "—" in the UI); postnumre have none
+// at all, the street-postcode groups included, though their counts stay.
 func TestDagiAreaComparisonDensity(t *testing.T) {
 	w := newWorld1002(t, cfg1002())
-	for _, layer := range []string{"kommune", "landsdel", "region", "postnummer"} {
+	for _, layer := range []string{"kommune", "landsdel", "region"} {
 		for _, r := range w.comparison(layer).Rows {
 			if r.OutsideKommune {
 				continue
@@ -119,26 +122,50 @@ func TestDagiAreaComparisonDensity(t *testing.T) {
 				t.Errorf("%s %s: density nil", layer, r.Code)
 				continue
 			}
-			if want := float64(r.Repeaters) / (r.AreaKm2 / 100); math.Abs(*r.RepeatersPer100Km2-want) > 1e-9 {
-				t.Errorf("%s %s: repeaters/100 km² %v, want %v (unrounded)", layer, r.Code, *r.RepeatersPer100Km2, want)
+			if r.ActiveRepeaters > r.Repeaters || r.ActiveRepeaters < 0 {
+				t.Errorf("%s %s: %d active of %d repeaters", layer, r.Code, r.ActiveRepeaters, r.Repeaters)
+			}
+			if want := float64(r.ActiveRepeaters) / (r.AreaKm2 / 100); math.Abs(*r.RepeatersPer100Km2-want) > 1e-9 {
+				t.Errorf("%s %s: repeaters/100 km² %v, want %v (active only, unrounded)", layer, r.Code, *r.RepeatersPer100Km2, want)
 			}
 			if want := float64(r.Observers) / (r.AreaKm2 / 100); math.Abs(*r.ObserversPer100Km2-want) > 1e-9 {
 				t.Errorf("%s %s: observers/100 km² %v, want %v", layer, r.Code, *r.ObserversPer100Km2, want)
 			}
 		}
 	}
+	counted := 0
+	for _, r := range w.comparison("postnummer").Rows {
+		if r.RepeatersPer100Km2 != nil || r.ObserversPer100Km2 != nil {
+			t.Errorf("postnummer %s (group %v): density %v / %v, want none", r.Code, r.Group, r.RepeatersPer100Km2, r.ObserversPer100Km2)
+		}
+		counted += r.Repeaters
+		if r.ActiveRepeaters > r.Repeaters {
+			t.Errorf("postnummer %s: %d active of %d repeaters", r.Code, r.ActiveRepeaters, r.Repeaters)
+		}
+	}
+	if counted == 0 {
+		t.Error("postnumre count no repeater: the counts must stay")
+	}
 	chr := rowByCode(w.comparison("kommune").Rows, "0411")
-	if chr == nil || !chr.OutsideKommune || chr.Nodes != 1 || chr.RepeatersPer100Km2 != nil || chr.ObserversPer100Km2 != nil {
+	if chr == nil || !chr.OutsideKommune || chr.Nodes != 1 || chr.Repeaters != 1 || chr.ActiveRepeaters != 1 || chr.RepeatersPer100Km2 != nil || chr.ObserversPer100Km2 != nil {
 		t.Errorf("Christiansø %+v", chr)
 	}
-	body := w.get("/api/analytics/dagi-areas?layer=kommune").Body.String()
-	i := strings.Index(body, `"code":"0411"`)
-	if i < 0 || !strings.Contains(body[i:i+800], `"repeatersPer100Km2":null`) || !strings.Contains(body[i:i+800], `"observersPer100Km2":null`) {
-		t.Errorf("Christiansø densities are not null in the body")
+	for _, layer := range []string{"kommune", "postnummer"} {
+		body := w.get("/api/analytics/dagi-areas?layer=" + layer).Body.String()
+		if strings.Contains(body, `"repeatersPer100Km2":0`) && layer == "postnummer" {
+			t.Errorf("postnummer body has a zero density, want null")
+		}
+		code := map[string]string{"kommune": `"code":"0411"`, "postnummer": `"code":"8200"`}[layer]
+		i := strings.Index(body, code)
+		if i < 0 || !strings.Contains(body[i:i+800], `"repeatersPer100Km2":null`) || !strings.Contains(body[i:i+800], `"observersPer100Km2":null`) {
+			t.Errorf("%s %s: densities are not null in the body", layer, code)
+		}
+		if !strings.Contains(body[i:i+800], `"activeRepeaters":`) {
+			t.Errorf("%s %s: no activeRepeaters in the body", layer, code)
+		}
 	}
 }
 
-// The gap flags, from a row's numbers (research §2 "Coverage gaps").
 func TestDagiAreaGaps(t *testing.T) {
 	for _, c := range []struct {
 		name string

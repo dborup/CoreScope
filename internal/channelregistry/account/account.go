@@ -204,6 +204,9 @@ type Command struct {
 	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
 	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
 	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
+	// M2b admin-login link: what the node's login answer reported.
+	Perms   *int `json:"perms,omitempty"`   // OpLinkAdminLogin: the ACL permissions byte (admin role)
+	FwLevel *int `json:"fwLevel,omitempty"` // OpLinkAdminLogin: FIRMWARE_VER_LEVEL, when reported
 	// M1b signed sign-in.
 	Challenge string `json:"challenge,omitempty"` // OpLoginSigned: the signed message
 	Signature string `json:"signature,omitempty"` // OpLoginSigned: hex ed25519
@@ -214,7 +217,7 @@ type Command struct {
 var ErrInvalidCommand = errors.New("invalid account command")
 
 // cmdField is one optional field of a Command, for opFields.
-type cmdField uint16
+type cmdField uint32
 
 const (
 	fPubKey cmdField = 1 << iota
@@ -233,6 +236,8 @@ const (
 	fDecision
 	fChallenge
 	fSignature
+	fPerms
+	fFwLevel
 )
 
 func (c Command) fields() cmdField {
@@ -258,6 +263,8 @@ func (c Command) fields() cmdField {
 	set(c.Decision != "", fDecision)
 	set(c.Challenge != "", fChallenge)
 	set(c.Signature != "", fSignature)
+	set(c.Perms != nil, fPerms)
+	set(c.FwLevel != nil, fFwLevel)
 	return f
 }
 
@@ -274,6 +281,7 @@ var opFields = map[string]cmdField{
 	OpDelete:               0,
 	OpRedeem:               fProofID,
 	OpLink:                 fCode | fPubKeys,
+	OpLinkAdminLogin:       fPubKey | fPerms | fFwLevel,
 	OpLeave:                fPubKey,
 	OpLinkVisibility:       fPubKey | fShowPublic,
 	OpNoticesRead:          fNoticeID,
@@ -318,6 +326,8 @@ func (c Command) Validate() error {
 		ok = validRequestID(c.ProofID)
 	case OpLink:
 		ok = antennaclaim.ValidCode(c.Code) && validLinkKeys(c.PubKeys)
+	case OpLinkAdminLogin:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && c.Perms != nil && AdminPerms(*c.Perms) && validByte(c.FwLevel)
 	case OpLinkVisibility:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil
 	case OpNoticesRead:
