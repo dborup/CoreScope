@@ -231,8 +231,32 @@ function populate(resp) {
     const described = await page.evaluate(() => [...document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape[aria-describedby]')]
       .map((p) => (p.getAttribute('class').match(/dagi-choro-k-(\S+)/) || [])[1]));
     assert(described.sort().join(',') === '0461,0751', 'shapes described by the tooltip (only the two hovered, not all 99): ' + described.join(','));
+    // The shapes stay in the keyboard Tab order, as on master (#1091 review
+    // F1): Tab from "Hide map" reaches the first shapes, and focusing one
+    // opens its tooltip and marks it as described by it.
+    await page.mouse.move(0, 0);
+    await page.focus('.analytics-dagi-map-toggle');
+    const tabbed = [];
+    for (let i = 0; i < 4; i++) { // the map itself, then the first three shapes
+      await page.keyboard.press('Tab');
+      tabbed.push(await page.evaluate(() => {
+        const a = document.activeElement;
+        return { shape: !!(a && a.matches && a.matches('path.dagi-choro-shape')),
+          key: a && a.getAttribute && ((a.getAttribute('class') || '').match(/dagi-choro-k-(\S+)/) || [])[1],
+          described: a && a.getAttribute && a.getAttribute('aria-describedby') };
+      }));
+    }
+    assert(!tabbed[0].shape && tabbed.slice(1).every((t) => t.shape), 'Tab from "Hide map" did not go map, then the first three shapes: ' + JSON.stringify(tabbed));
+    assert(tabbed.slice(1).every((t) => t.described), 'a focused shape is not described by the tooltip: ' + JSON.stringify(tabbed));
+    const focusKey = tabbed[3].key;
+    await page.waitForFunction(() => !!document.querySelector('.leaflet-tooltip .dagi-choro-tip strong'));
+    const focusTip = await tipText(page);
+    assert(focusTip && focusTip.length > 0 && await page.evaluate((id) => !!document.getElementById(id) && document.getElementById(id).textContent.includes(
+      document.querySelector('.leaflet-tooltip .dagi-choro-tip strong').textContent), tabbed[3].described), 'the focused shape (' + focusKey + ') has no tooltip named ' + focusTip);
     await page.locator('path.dagi-choro-k-0751').click({ force: true });
     await page.waitForFunction(() => /kommune=0751/.test(location.hash));
+    // A click leaves the focus (and its ring) on the shape, as on master.
+    assert(await page.evaluate(() => { const a = document.activeElement; return !!(a && a.matches && a.matches('path.dagi-choro-k-0751')); }), 'a clicked shape does not take the focus');
     await page.waitForSelector('.analytics-dagi-card', { state: 'visible' });
     assert(await page.evaluate(() => document.querySelector('.analytics-dagi-title').textContent) === 'Aarhus', 'the card is not Aarhus');
     assert(polys.length === 1, 'the pick fetched polygons again');
@@ -406,6 +430,10 @@ function populate(resp) {
           ['fitted', () => map.fitBounds(all, { padding: [8, 8], animate: false })],
           ['Aarhus z11', () => map.setView([56.16, 10.2], 11, { animate: false })],
           ['København z13', () => map.setView([55.68, 12.57], 13, { animate: false })],
+          // zoomSnap 0.25, as the app's map: a projection at a rounded zoom
+          // draws other points (#1091 review F2)
+          ['Aarhus z9.25', () => map.setView([56.16, 10.2], 9.25, { animate: false })],
+          ['Fanø z11.75', () => map.setView([55.43, 8.4], 11.75, { animate: false })],
         ];
         for (const [name, go] of views) {
           go();
@@ -420,15 +448,45 @@ function populate(resp) {
           });
           out.push({ layer, view: name, shapes: pairs.length, differ, drawn, clipped, first });
         }
+        if (layer === 'postnummer') {
+          // The clip fast path's boundary (#1091 review F3): a shape whose
+          // box overhangs the clip box by more than the stroke weight must
+          // be clipped, one that overhangs by less must not change. Skagen
+          // (9493) at z8.5, panned so each of its four sides crosses the
+          // clip box edge by -3 .. +3 px.
+          const sk = pairs.find((p) => p.k === '9493');
+          const w = 0.6;
+          let cases = 0, differ = 0, first = null, overhangs = 0;
+          const sides = [['x', 'max', 1], ['x', 'min', -1], ['y', 'max', 1], ['y', 'min', -1]];
+          map.setView(sk.fast.getBounds().getCenter(), 8.5, { animate: false });
+          for (const [axis, edge, sign] of sides) {
+            for (let t = -3; t <= 3; t++) {
+              map.setView(sk.fast.getBounds().getCenter(), 8.5, { animate: false });
+              const r = sk.fast._rawPxBounds, rb = sk.fast._renderer._bounds;
+              const gap = (r[edge][axis] - rb[edge][axis]) * sign; // + : the shape overhangs the clip box
+              const d = Math.round(gap - t) * sign;               // pan until it overhangs by t px
+              map.panBy(axis === 'x' ? [d, 0] : [0, d], { animate: false });
+              const r2 = sk.fast._rawPxBounds, rb2 = sk.fast._renderer._bounds;
+              const over = (r2[edge][axis] - rb2[edge][axis]) * sign;
+              if (over > w && over <= 3 * w + 1) overhangs++;
+              pairs.forEach(({ k, ref, fast }) => {
+                if (ref._path.getAttribute('d') !== fast._path.getAttribute('d')) { differ++; if (!first) first = k; }
+              });
+              cases++;
+            }
+          }
+          out.push({ layer, view: 'Skagen edge z8.5', shapes: pairs.length, differ, drawn: cases, clipped: overhangs, first, edge: true });
+        }
         pairs.forEach(({ ref, fast }) => { map.removeLayer(ref); map.removeLayer(fast); });
       }
       map.remove(); el.remove();
       return out;
     });
     res.forEach((r) => console.log(`    ${r.layer} ${r.view}: ${r.shapes} shapes, ${r.drawn} drawn, ${r.clipped} cut by the clip box, ${r.differ} differ${r.first ? ' (' + r.first + ')' : ''}`));
-    assert(res.length === 6, 'views measured: ' + res.length);
+    assert(res.length === 11, 'views measured: ' + res.length);
     res.forEach((r) => assert(r.differ === 0, `${r.layer} ${r.view}: ${r.differ} paths differ from L.polygon: ${r.first}`));
-    assert(res.filter((r) => r.view !== 'fitted').every((r) => r.clipped > 0), 'a zoomed view clipped nothing: the clipping branch was not exercised');
+    assert(res.filter((r) => r.view !== 'fitted' && !r.edge).every((r) => r.clipped > 0), 'a zoomed view clipped nothing: the clipping branch was not exercised');
+    assert(res.filter((r) => r.edge).every((r) => r.clipped > 0), 'no pan put Skagen between 1x and 3x the stroke weight over the clip box edge: the tolerance was not exercised');
     assert(res.filter((r) => r.view === 'fitted').every((r) => r.drawn === r.shapes), 'the fitted view did not draw every shape');
     await ctx.close();
   });

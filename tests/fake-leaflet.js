@@ -13,7 +13,6 @@
 function fakeLeaflet() {
   const made = [];
   function LatLng(lat, lng) { this.lat = +lat; this.lng = +lng; }
-  LatLng.prototype.equals = function (o) { return Math.max(Math.abs(this.lat - o.lat), Math.abs(this.lng - o.lng)) <= 1e-9; };
   function polygon(rings, style, bounds, proto) {
     const p = {
       rings, bounds: bounds || null, proto: proto || null, style: Object.assign({}, style), handlers: {}, tooltip: null, onMap: false,

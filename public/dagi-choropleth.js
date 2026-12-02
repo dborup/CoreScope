@@ -136,15 +136,17 @@
    *
    *  Shape(rings, options, bounds): rings of L.LatLng from the decoder, and
    *    its bounds. Leaflet's _setLatLngs converts and bounds every vertex
-   *    again; this keeps them (dropping a closing vertex the same way).
+   *    again; this keeps them (the decoder's rings leave the closing vertex
+   *    implicit, so there is none to drop).
    *    _projectLatlngs makes the same points in the same order as
    *    latLngToLayerPoint (project, transform at the zoom's scale, round,
    *    minus the pixel origin) without the per-vertex scale and origin
    *    lookups. _clipPoints skips the clipping pass for a shape that lies
    *    inside the clip box (the fitted map): there every point is inside,
-   *    and the clipper hands back the same points. The shapes are SVG
-   *    paths, which Leaflet never makes focusable, so the focus listeners
-   *    a tooltip adds to each are left out.
+   *    and the clipper hands back the same points. The shapes keep
+   *    Leaflet's focus listeners: Chromium makes an SVG path focusable
+   *    once it has them, which is what puts every shape in the Tab order
+   *    and gives a tapped one its focus ring.
    *  Group: the map's one tooltip (one per shape cost a tooltip and its
    *    listeners per shape). Leaflet marks every shape of a group as
    *    described by the tooltip when it opens; this marks the one under the
@@ -162,9 +164,7 @@
         this._decodedBounds = null;
         if (!b) return Polygon.prototype._setLatLngs.call(this, rings); // a later setLatLngs
         this._bounds = L.latLngBounds(b[0], b[1]);
-        this._latlngs = rings.map(function (r) {
-          return r.length >= 2 && r[0].equals(r[r.length - 1]) ? r.slice(0, -1) : r;
-        });
+        this._latlngs = rings; // the decoder's rings never repeat their first vertex
       },
       _projectLatlngs: function (latlngs, result, pxBounds) {
         if (!(latlngs[0] && latlngs[0][0] instanceof LatLng)) {
@@ -189,10 +189,8 @@
         }
         Polygon.prototype._clipPoints.call(this);
       },
-      _addFocusListeners: function () {},
     });
     var Group = L.FeatureGroup.extend({
-      _addFocusListeners: function () {},
       _setAriaDescribedByOnLayer: function (layer) {
         if (this._tooltip && layer === this._tooltip._source) L.FeatureGroup.prototype._setAriaDescribedByOnLayer.call(this, layer);
       },
