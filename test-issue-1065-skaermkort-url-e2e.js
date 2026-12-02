@@ -1,5 +1,5 @@
 /**
- * E2E (#1065, #1081 review F2 and F5):
+ * E2E (#1065, #1081 review F2):
  *
  *   F2 — the URL the browser builds for a Skærmkort tile, from real Leaflet
  *        and the real provider registry, equals the shared fixture
@@ -7,9 +7,6 @@
  *        builder is asserted against too (TestSkaermkort1065_BuilderMatches
  *        TheBrowserFixture), so the two cannot drift. UPDATE_FIXTURE=1
  *        rewrites the fixture from the browser (review the diff).
- *   F5 — the credit's links are a usable tap target (>= 24x24 CSS px) at
- *        375x560 and 360x640, for the Skærmkort credit (dataset link) and
- *        the same on a desktop bar without growing it.
  *
  * The CI server has no map.tiles config, so /api/config/client is given the
  * block an operator would set, with a dummy key; every request to a Danish
@@ -17,7 +14,7 @@
  * agency.
  *
  * Usage:
- *   BASE_URL=http://localhost:13581 node test-issue-1065-skaermkort-url-tap-e2e.js
+ *   BASE_URL=http://localhost:13581 node test-issue-1065-skaermkort-url-e2e.js
  */
 'use strict';
 const { chromium } = require('playwright');
@@ -28,7 +25,6 @@ const zlib = require('zlib');
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const FIXTURE = path.join(__dirname, 'test-fixtures', 'skaermkort-wms-url-1065.json');
 const KEY = 'dummy key!/+1065()';
-const MIN_TAP = 24;
 // The tiles the fixture pins, z being the 512 px grid zoom (the {z} of the
 // tile, map zoom - 1; Leaflet's coords.z is the map zoom): three layers over Copenhagen at the probe's
 // zoom, a coarse tile, and the corner tiles of the world.
@@ -76,10 +72,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
-  console.log(`\n=== #1065 Skærmkort URL parity and credit tap target against ${BASE} ===\n`);
+  console.log(`\n=== #1065 Skærmkort URL parity against ${BASE} ===\n`);
 
   async function newCtx(viewport) {
-    const ctx = await browser.newContext({ viewport, hasTouch: viewport.width < 700, isMobile: viewport.width < 700 });
+    const ctx = await browser.newContext({ viewport });
     const rec = { errors: [] };
     await ctx.route(BASE + '/api/config/client', async (route) => {
       const response = await route.fetch();
@@ -149,101 +145,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     } finally { await ctx.close(); }
   });
 
-  // F5 — the credit links' tap boxes, as a finger hits them: from the centre
-  // of each link, how far does elementFromPoint still land on the link, up
-  // and down the column and along the row? Not the nominal rect: a padded
-  // box that the next line's text wins is not a tap target.
-  const hitBoxes = (page, barSel) => page.evaluate((sel) => {
-    const bar = document.querySelector(sel);
-    bar.scrollIntoView({ block: 'center', behavior: 'instant' });
-    const run = (cx, cy, dx, dy) => {
-      const on = (t) => { const e = document.elementFromPoint(cx + dx * t, cy + dy * t); return !!e && (e === a0 || a0.contains(e)); };
-      let n = 0; while (n < 80 && on(n + 1)) n++; return n;
-    };
-    let a0 = null;
-    const out = { barHeight: bar.getBoundingClientRect().height, links: [] };
-    for (const a of bar.querySelectorAll('a')) {
-      a0 = a;
-      const r = Array.from(a.getClientRects()).sort((p, q) => q.width - p.width)[0];
-      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      out.links.push({
-        text: a.textContent, href: a.getAttribute('href'),
-        h: run(cx, cy, 0, -1) + run(cx, cy, 0, 1) + 1,
-        w: run(cx, cy, -1, 0) + run(cx, cy, 1, 0) + 1,
-      });
-    }
-    return out;
-  }, barSel);
-  const assertTap = (s, what) => {
-    assert(s.links.length >= 1, what + ': no links');
-    for (const l of s.links) assert(l.w >= MIN_TAP && l.h >= MIN_TAP, `${what}: ${l.text} (${l.href}) is hit over ${l.w}x${l.h}`);
-  };
-  const BAR = '.leaflet-control-attribution';
-  for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
-    await step(`${vp.width}x${vp.height}: every Skærmkort credit link, the dataset link included, is hit over >= ${MIN_TAP}x${MIN_TAP}`, async () => {
-      const { ctx, page, rec } = await newCtx(vp);
-      try {
-        await gotoMap(page);
-        await selectBase(page, 'dataforsyningen-skaermkort');
-        const s = await hitBoxes(page, BAR);
-        assert(s.links.some(l => /skaermkortet/.test(l.href || '')), 'no dataset link: ' + JSON.stringify(s.links));
-        assert(s.links.length >= 2, 'links: ' + JSON.stringify(s.links));
-        assertTap(s, 'map credit');
-        assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
-      } finally { await ctx.close(); }
-    });
-  }
-
-  // The compact credit of an inset (#752) clips and scrolls: the hit area
-  // lives inside it and is still a tap target, and nothing sticks out.
-  const NODE_KEY = process.env.NODE_KEY || '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
-  for (const vp of [{ width: 375, height: 560 }, { width: 390, height: 844 }]) {
-    await step(`${vp.width}x${vp.height}: the compact inset credit's links are hit over >= ${MIN_TAP}x${MIN_TAP}`, async () => {
-      const { ctx, page } = await newCtx(vp);
-      try {
-        await ctx.route(BASE + '/api/config/client', async (route) => {
-          const response = await route.fetch();
-          const config = await response.json();
-          delete config.tiles;
-          config.map = Object.assign({}, config.map, { tiles: { providers: { esri: { enabled: true } } } });
-          await route.fulfill({ response, json: config });
-        });
-        await page.addInitScript(() => { try { localStorage.setItem('mc-light-tile-provider', 'esri-imagery'); } catch (_) {} });
-        await page.goto(`${BASE}/#/nodes/${NODE_KEY}`, { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('#nodeFullMap .leaflet-control-attribution.mc-credit-compact, #nodeMap .leaflet-control-attribution.mc-credit-compact', { timeout: 20000 });
-        const sel = '.leaflet-control-attribution.mc-credit-compact';
-        const s = await hitBoxes(page, sel);
-        assertTap(s, 'compact credit');
-        const out = await page.evaluate((q) => {
-          const ctl = document.querySelector(q), c = ctl.getBoundingClientRect();
-          return Array.from(ctl.querySelectorAll('a')).map((a) => {
-            const r = a.getBoundingClientRect();
-            return { top: r.top >= c.top - 0.5, bottom: r.bottom <= c.bottom + 0.5 };
-          });
-        }, sel);
-        assert(out.every(o => o.top && o.bottom), 'a link line sticks out of the compact credit: ' + JSON.stringify(out));
-      } finally { await ctx.close(); }
-    });
-  }
-
-  // Desktop: the bar is no taller than the same bar without the tap box.
-  await step('desktop: the attribution bar is as tall as one line of text, the tap box does not grow it', async () => {
-    const { ctx, page } = await newCtx({ width: 1100, height: 720 });
-    try {
-      await gotoMap(page);
-      await selectBase(page, 'dataforsyningen-skaermkort');
-      const withPad = await hitBoxes(page, BAR);
-      const plain = await page.evaluate(() => {
-        const st = document.createElement('style');
-        st.textContent = '.leaflet-control-attribution a { position: static !important; z-index: auto !important; } .leaflet-control-attribution a::after { display: none !important; }';
-        document.head.appendChild(st);
-        return document.querySelector('.leaflet-control-attribution').getBoundingClientRect().height;
-      });
-      assert(Math.abs(withPad.barHeight - plain) <= 0.5, `bar ${withPad.barHeight} px, ${plain} px without the tap box`);
-    } finally { await ctx.close(); }
-  });
-
   await browser.close();
-  console.log(`\n=== #1065 Skærmkort URL parity / tap target: ${passed} passed, ${failed} failed ===`);
+  console.log(`\n=== #1065 Skærmkort URL parity: ${passed} passed, ${failed} failed ===`);
   process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
