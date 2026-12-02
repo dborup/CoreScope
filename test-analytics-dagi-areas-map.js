@@ -282,6 +282,14 @@ test('a layer change with the map shown loads that layer\'s polygons; without th
   assert.ok(!/sea/i.test(note), 'a stale "include sea" legend note: ' + note);
 });
 
+test('postnumre have no density (owner, 2026-12-02): sorted by name, the map colours by the repeater count', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=postnummer&map=1' });
+  await w.render(); await settle();
+  const title = w.q('analytics-dagi-legend-title').textContent;
+  assert.ok(/^Colour: Repeaters \(/.test(title) && !/100 km²/.test(title), title);
+  assert.strictEqual(w.fill('0751'), 'c5', 'Aarhus has the most repeaters');
+});
+
 test('a link with map=1 shows the map with the table (the choice is in the URL)', async () => {
   const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune&map=1' });
   await w.render(); await settle();

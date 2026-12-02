@@ -229,7 +229,7 @@ function populate(resp) {
     assert(await sameNodes(page), 'the rows were rebuilt by the pick');
     const cur = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-row[aria-current="true"]')).map((r) => r.getAttribute('data-code')));
     assert(cur.length === 1 && cur[0] === '0751', 'marked ' + cur.join(','));
-    assert(await page.evaluate(() => document.querySelector('.analytics-dagi-card .stat-card[data-stat="density"]').getAttribute('title').includes('every repeater with a position')), 'density card tooltip');
+    assert(await page.evaluate(() => document.querySelector('.analytics-dagi-card .stat-card[data-stat="density"]').getAttribute('title').includes('the active repeaters with a position')), 'density card tooltip');
     await shot(page, 'm2-phone-picked');
     // N3: on a phone the shown number carries its label, visibly and in
     // the accessibility tree (the header row is only visually hidden).
@@ -326,7 +326,9 @@ function populate(resp) {
       await page.waitForFunction(() => performance.getEntriesByName('dagi-areas:render:frame').length > 0);
       const render = await entries('dagi-areas:render:frame');
       const renderJs = await entries('dagi-areas:render');
-      await page.locator('.analytics-dagi-sort-select select').selectOption('repeatersPer100Km2');
+      // Postnumre have no density (owner, 2026-12-02): the re-sort is by the
+      // repeater count, the same numeric sort over the same 605 rows.
+      await page.locator('.analytics-dagi-sort-select select').selectOption('repeaters');
       await page.waitForFunction(() => performance.getEntriesByName('dagi-areas:sort:frame').length > 0);
       const sort = await entries('dagi-areas:sort:frame');
       const sortJs = await entries('dagi-areas:sort');
