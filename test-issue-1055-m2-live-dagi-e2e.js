@@ -198,7 +198,9 @@ async function liveReady(page) {
     window._liveMemberScopesReady && window._liveMemberScopesReady(), null, { timeout: 20000 });
 }
 const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
-const notice = (page) => page.evaluate(() => { const e = document.getElementById('liveScopeNotice'); return e.hidden ? '' : e.textContent; });
+// The notice's full text: since the #1055 owner report it is the
+// explanation under the one-line notice ("why?"), word for word as before.
+const notice = (page) => page.evaluate(() => { const e = document.getElementById('liveScopeNotice'); return e.hidden ? '' : document.getElementById('liveScopeWhy').textContent; });
 const outlines = (page) => page.evaluate(() => {
   const out = { dagi: 0, area: 0 };
   window._liveGetMap().eachLayer(l => {
@@ -313,7 +315,7 @@ async function main() {
       assert.equal(req.members[0].get('kommune'), '0751');
       await page.waitForFunction(() => { let n = 0; window._liveGetMap().eachLayer(l => { if (l.options && l.options.className === 'dagi-outline') n++; }); return n === 1; }, null, { timeout: 8000 });
       assert(await page.evaluate(() => !window._liveGetMap().getBounds().contains([56.1572, 10.2107])), 'a cold link moved the map');
-      await page.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI);
+      await page.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_DAGI);
       assert.equal(await page.evaluate(() => document.getElementById('liveScopeNotice').hidden), false);
     });
 
@@ -416,14 +418,14 @@ async function main() {
     await step('Area AND DAGI: nobody in both passes; the Area outline keeps the slot; clearing Area hands it to DAGI', async () => {
       await pickDagi(page, 'køb', 'København');
       await liveReady(page);
-      await page.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_BOTH);
+      await page.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_BOTH);
       await expectNone(page, [advert(A1, 56.1572, 10.2107), advert(B1, 55.6761, 12.5683), grpTxt()]);
       assert.deepEqual(await outlines(page), { dagi: 0, area: 1 });
       await page.click('#liveAreaFilter .region-dropdown-trigger');
       await page.click('#liveAreaFilter [data-area="__all__"]');
       await page.waitForFunction(() => { let d = 0, a = 0; window._liveGetMap().eachLayer(l => { if (!l.options) return; if (l.options.className === 'dagi-outline') d++; else if (l.options.dashArray === '2 4') a++; }); return d === 1 && a === 0; });
       await expectFeed(page, [advert(A1, 56.1572, 10.2107)], advert(B1, 55.6761, 12.5683));
-      await page.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI);
+      await page.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_DAGI);
       await page.click('#liveDagiFilter .dagi-clear');
     });
 
@@ -513,7 +515,7 @@ async function main() {
       await p.goto(BASE + '/#/live?kommune=0751');
       await p.waitForFunction(() => window._liveWSHandler && window._liveWSHandler());
       // startsWith: the DAGI hidden-node count may follow the text.
-      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI_LOADING, { timeout: 8000 });
+      await p.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_DAGI_LOADING, { timeout: 8000 });
       assert.equal(await p.evaluate(() => window._liveMemberScopesReady()), false);
       // Review N2: the panel is closed, so its notice is not seen; the chip
       // under the header bar and the feed's placeholder say it instead.
@@ -561,7 +563,7 @@ async function main() {
       assert.equal(at.length, 3, 'no backoff retry of the failed member request');
       release();
       await p.waitForFunction(() => window._liveMemberScopesReady(), null, { timeout: 10000 });
-      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent.startsWith(t), NOTICE_DAGI, { timeout: 8000 });
+      await p.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_DAGI, { timeout: 8000 });
       const after = await p.evaluate(() => ({
         chip: document.getElementById('liveMemberLoading').checkVisibility(),
         placeholder: document.querySelector('#liveFeed .live-feed-empty').textContent,
@@ -684,7 +686,7 @@ async function main() {
       await p.click('#liveAreaFilter [data-area="EMPTY"]');
       await liveReady(p);
       assert.equal(r.members.at(-1).get('area'), 'EMPTY');
-      await p.waitForFunction(t => document.getElementById('liveScopeNotice').textContent === t, NOTICE_AREA_EMPTY, { timeout: 8000 });
+      await p.waitForFunction(t => document.getElementById('liveScopeWhy').textContent === t, NOTICE_AREA_EMPTY, { timeout: 8000 });
       await expectFeed(p, [], grpTxt());
       await c.close();
     });

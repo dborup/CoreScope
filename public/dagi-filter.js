@@ -174,6 +174,14 @@
       '. The count covers all nodes, before the other filters.';
   }
 
+  /** hiddenNotice's count in a few words, for a one-line notice (Live,
+   *  #1055 owner report). '' for none. */
+  function hiddenShort(n) {
+    n = Number(n) || 0;
+    if (n <= 0) return '';
+    return (n === 1 ? '1 node' : n + ' nodes') + ' without position';
+  }
+
   /** GET /api/config/dagi/polygons as Leaflet rings: every feature's
    *  rings, each [lon0, lat0, dlon, dlat, …] in quantum degrees with the
    *  closing vertex implicit, summed and swapped to [lat, lon]. The rings
@@ -990,6 +998,7 @@
     selectedEntry: selectedEntry,
     creditElement: creditElement,
     hiddenNotice: hiddenNotice,
+    hiddenShort: hiddenShort,
     hiddenCount: hiddenCount,
     notAppliedNotice: notAppliedNotice,
     search: search,

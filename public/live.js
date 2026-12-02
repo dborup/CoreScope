@@ -322,23 +322,34 @@
   // #1055 M2 (owner decision 1): Area and DAGI filter the Live feed by the
   // Packets rule (the ADVERT sender is a member), so the feed says so, as
   // Packets does; with DAGI it adds the count of nodes no area can hold.
+  // #1055 owner report: the panel shows that in one line (the rule, the
+  // count); the Packets wording is the line's title and opens under "why?".
   function renderLiveScopeNotice() {
     const el = document.getElementById('liveScopeNotice');
     if (!el) return;
     const sel = liveScopeSelection();
     const text = ScopeMemberFilter.advertsOnlyNotice(sel);
+    const rule = ScopeMemberFilter.advertsOnlyShort(sel);
     const gen = ++liveNoticeGeneration;
-    const show = function (t) {
-      if (el.textContent !== t) el.textContent = t;
-      el.hidden = !t;
+    const setText = function (id, t) {
+      const part = document.getElementById(id);
+      if (part && part.textContent !== t) part.textContent = t;
     };
-    show(text);
+    const show = function (why, count) {
+      setText('liveScopeRule', rule);
+      setText('liveScopeCount', count);
+      setText('liveScopeWhy', why);
+      const line = document.getElementById('liveScopeLine');
+      if (line && line.title !== why) line.title = why;
+      el.hidden = !why;
+    };
+    show(text, '');
     renderMemberLoading(sel.loading && text ? text : '');
     if (!sel.dagi) return;
     DagiFilter.hiddenCount().then(function (n) {
       if (gen !== liveNoticeGeneration) return;
       const hidden = DagiFilter.hiddenNotice(n);
-      show(hidden ? text + ' ' + hidden : text);
+      show(hidden ? text + ' ' + hidden : text, DagiFilter.hiddenShort(n));
     });
   }
 
@@ -361,6 +372,19 @@
     if (ph) ph.textContent = feedEmptyText();
   }
   function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
+
+  // "why?" opens and closes the notice's explanation (a button, so Enter and
+  // Space work too); the line's title carries the same text on hover.
+  function wireLiveScopeWhy() {
+    const btn = document.getElementById('liveScopeWhyBtn');
+    const why = document.getElementById('liveScopeWhy');
+    if (!btn || !why) return;
+    btn.addEventListener('click', function () {
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      why.hidden = !open;
+    });
+  }
 
   // #1055 M2: one member set per selection (none fetched again for the same
   // one), made on the first selection, so Live with no filter keeps no set.
@@ -911,6 +935,50 @@
       window.removeEventListener('resize', fit);
       rail.removeEventListener('scroll', railToBody);
       body.removeEventListener('scroll', bodyToRail);
+    };
+  }
+
+  // #1055 owner report: the MESH LIVE panel stops short of the map's
+  // right-hand button column (zoom, layers, Fullscreen, Settings, Legend; a
+  // row in short landscape, #666). Its width is measured here, from the
+  // page's right edge to the leftmost shown control, plus the 6px gap the
+  // panel kept from the column since #664, and published as --live-map-rail
+  // on the page (live.css), so the reserve follows whatever controls are
+  // shown. An open layers list is a
+  // menu over the map, not the column, and does not count. The panel's
+  // bottom edge is published too (--live-panel-bottom), so a legend in a
+  // bottom corner stops under the panel instead of growing beneath it.
+  var PANEL_RAIL_GAP = 6;
+  var _panelReserveCleanup = null;
+  function initPanelReserveTracker() {
+    if (_panelReserveCleanup) { try { _panelReserveCleanup(); } catch (_) {} _panelReserveCleanup = null; }
+    var page = document.querySelector('.live-page');
+    var rail = page && page.querySelector('#liveMap .leaflet-top.leaflet-right');
+    var header = document.getElementById('liveHeader');
+    if (!rail || !header) return;
+    var raf = 0;
+    function measure() {
+      raf = 0;
+      var box = page.getBoundingClientRect();
+      var reserve = 0;
+      for (var c = rail.firstElementChild; c; c = c.nextElementSibling) {
+        if (!c.getClientRects().length || c.classList.contains('leaflet-control-layers-expanded')) continue;
+        reserve = Math.max(reserve, box.right - c.getBoundingClientRect().left + PANEL_RAIL_GAP);
+      }
+      page.style.setProperty('--live-map-rail', Math.ceil(reserve) + 'px');
+      page.style.setProperty('--live-panel-bottom', Math.ceil(header.getBoundingClientRect().bottom - box.top) + 'px');
+    }
+    function schedule() { if (!raf) raf = requestAnimationFrame(measure); }
+    var ro = null;
+    if (typeof ResizeObserver === 'function') {
+      try { ro = new ResizeObserver(schedule); ro.observe(rail); ro.observe(header); } catch (_) { ro = null; }
+    }
+    window.addEventListener('resize', schedule);
+    measure();
+    _panelReserveCleanup = function() {
+      if (raf) cancelAnimationFrame(raf);
+      if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
+      window.removeEventListener('resize', schedule);
     };
   }
 
@@ -1740,6 +1808,7 @@
    */
   function wireLiveControls() {
     resolveScopeParams();
+    wireLiveScopeWhy();
     const TOGGLES = [
       { id: 'liveHeatToggle', restore: () => heatEnabled, onChange: (v) => {
         heatEnabled = v;
@@ -2195,11 +2264,19 @@
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
             <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
-            <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden></div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
                  typeahead keep their geometry, #670/#671). -->
             <div class="live-toggles live-scope-toggles">
+              <!-- #1055 owner report: one line (the rule, and the count for
+                   DAGI) at the start of the scope row, so a selection adds no
+                   row of its own; the explanation is its title and opens under
+                   "why?". -->
+              <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden>
+                <span id="liveScopeLine" class="live-scope-notice-line"><span id="liveScopeRule" class="live-scope-notice-rule"></span><span id="liveScopeCount" class="live-scope-notice-count"></span></span>
+                <button type="button" id="liveScopeWhyBtn" class="live-scope-notice-why-btn" aria-expanded="false" aria-controls="liveScopeWhy">why?</button>
+                <span id="liveScopeWhy" class="live-scope-notice-why" hidden></span>
+              </div>
               <label><input type="checkbox" id="liveColorScopeToggle" aria-describedby="colorScopeDesc"> Color by scope</label>
               <span id="colorScopeDesc" class="sr-only">Color packet routes by their scope (region). Takes precedence over Color by hash; foreign-origin red still wins</span>
               <label title="Show only scoped packets"><input type="checkbox" id="liveScopedOnlyToggle" aria-describedby="scopedOnlyDesc"> Scoped only</label>
@@ -2603,6 +2680,7 @@
       }
     });
     map.addControl(new LiveLegendControl());
+    initPanelReserveTracker(); // #1055: the panel stops short of these controls
 
 
 
@@ -6809,6 +6887,7 @@
     }
     if (_vcrHeightCleanup) { try { _vcrHeightCleanup(); } catch (_) {} _vcrHeightCleanup = null; }
     if (_controlsFitCleanup) { try { _controlsFitCleanup(); } catch (_) {} _controlsFitCleanup = null; }
+    if (_panelReserveCleanup) { try { _panelReserveCleanup(); } catch (_) {} _panelReserveCleanup = null; }
     if (_legendScrollCleanup) { try { _legendScrollCleanup(); } catch (_) {} _legendScrollCleanup = null; }
     // Restore #app height to CSS default
     const appEl = document.getElementById('app');

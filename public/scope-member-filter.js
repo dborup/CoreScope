@@ -63,6 +63,9 @@
  *   areaEmpty  the Area has no member, so it filters nothing: the line names
  *              only the filters that still filter.
  *
+ * advertsOnlyShort(sel) is that line in a few words ("Adverts only"), for
+ * Live's one-line notice (#1055 owner report); '' where the line is ''.
+ *
  * packetSender(p, parseRow) is the shared sender key for both packet shapes:
  * a Live-shaped packet (a WS message or a replay packet) carries a parsed
  * decoded.payload; a row-shaped one (/api/packets, the Packets WS rows) only
@@ -151,6 +154,18 @@
     return filterName(area, dagi) + ': only adverts are shown, because other packets do not name their sender.';
   }
 
+  // #1055 owner report: advertsOnlyNotice's state in a few words, for a
+  // page that shows one line and the full text on request. The trigger
+  // beside it names the filter; '' where advertsOnlyNotice is ''.
+  function advertsOnlyShort(sel) {
+    var area = !!(sel && sel.area);
+    var dagi = !!(sel && sel.dagi);
+    if (!area && !dagi) return '';
+    if (sel.loading) return 'Loading member nodes\u2026';
+    if (area && sel.areaEmpty && !dagi) return 'Empty area: not filtering';
+    return 'Adverts only';
+  }
+
   function createScopes(opts) {
     var fetchAllNodes = opts.fetchAllNodes;
     var keyOf = opts.keyOf;
@@ -206,5 +221,6 @@
     advertSender: advertSender,
     packetSender: packetSender,
     advertsOnlyNotice: advertsOnlyNotice,
+    advertsOnlyShort: advertsOnlyShort,
   };
 })();
