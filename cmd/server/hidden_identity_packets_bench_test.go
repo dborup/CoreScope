@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 // #1023 perf proof (AGENTS.md rule 0): the hidden-identity predicate on the
@@ -147,15 +148,44 @@ func BenchmarkHiddenRebuild30K(b *testing.B) {
 	}
 }
 
+// hidNoiseSink keeps hidAllocNoise's allocations on the heap.
+var hidNoiseSink []byte
+
+// hidAllocNoise allocates in the background until the test ends. It stands
+// in for the goroutines earlier tests leave running in the same binary: in
+// the -race shard (#1088) 95 schema healers, each re-probing its DB every
+// 2 s, allocated 5-11 times per filter call while it was measured.
+func hidAllocNoise(t *testing.T) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(stop); <-done })
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				for i := 0; i < 1000; i++ {
+					hidNoiseSink = make([]byte, 16)
+				}
+			}
+		}
+	}()
+}
+
 // TestHiddenFilterPacketsNoExtraAllocs enforces the per-packet claim: the
 // filter over 30K packets allocates no more per call with nothing hidden,
 // or with 50 hidden identities, than with no hiding configured — a few
-// constant allocations at most (the predicate), never one per packet.
-// AllocsPerRun counts every goroutine's allocations, and a full test run
-// leaves background goroutines behind, so each mode takes the least of a
-// few measurements and a small constant slack is allowed.
+// constant allocations at most (the predicate), never one per packet — and
+// with no hiding configured less than one per 500 packets (the result slice
+// grows 23 times to 30K). AllocsPerRun counts every goroutine's allocations, and
+// a full test run leaves background goroutines behind, so each mode takes
+// the least of a few measurements and a small constant slack is allowed.
 func TestHiddenFilterPacketsNoExtraAllocs(t *testing.T) {
 	const slack = 3
+	hidAllocNoise(t)
 	s := hidBenchStore(t, 30000, 2000, 50, "off")
 	allocs := func(prefixes []string) (float64, int) {
 		hidBenchConfigure(s, prefixes)
@@ -176,6 +206,9 @@ func TestHiddenFilterPacketsNoExtraAllocs(t *testing.T) {
 	off, nOff := allocs(hidBenchModes[0].prefixes)
 	none, nNone := allocs(hidBenchModes[1].prefixes)
 	hid, nHid := allocs(hidBenchModes[2].prefixes)
+	if off > float64(nOff)/500 {
+		t.Errorf("no config: %v allocs for %d packets", off, nOff)
+	}
 	if none > off+slack || nNone != nOff {
 		t.Errorf("nothing hidden: %v allocs / %d packets, no config: %v / %d", none, nNone, off, nOff)
 	}
