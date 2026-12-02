@@ -10,7 +10,9 @@
  */
 
 // makeJpeg: a w × h JPEG drawn in the page. The picture is a gradient with
-// a dark band along the top edge, so a rotation shows in the pixels too.
+// a dark band along the top edge and a red block in the top-left corner,
+// so a rotation or a flip shows in the pixels (pixelAt), not only in the
+// size.
 async function makeJpeg(page, w, h, quality) {
   const b64 = await page.evaluate(async ([w, h, q]) => {
     const c = document.createElement('canvas');
@@ -23,6 +25,8 @@ async function makeJpeg(page, w, h, quality) {
     g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgb(10,10,10)';
     g.fillRect(0, 0, w, Math.max(1, Math.round(h / 10)));
+    g.fillStyle = 'rgb(220,20,20)';
+    g.fillRect(0, 0, Math.max(1, Math.round(w / 6)), Math.max(1, Math.round(h / 5)));
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
     const buf = new Uint8Array(await blob.arrayBuffer());
     let s = '';
@@ -146,4 +150,22 @@ function hasMetadata(jpeg, marker, opts) {
   return '';
 }
 
-module.exports = { makeJpeg, makePng, exifSegment, withExif, segments, size, hasMetadata };
+// pixelAt decodes an image in the page and reads [r, g, b] at the fraction
+// (fx, fy) of its size.
+function pixelAt(page, buf, fx, fy, type) {
+  return page.evaluate(async ([b64, fx, fy, type]) => {
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bmp = await createImageBitmap(new Blob([bytes], { type }));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d');
+    g.drawImage(bmp, 0, 0);
+    return Array.from(g.getImageData(Math.floor(bmp.width * fx), Math.floor(bmp.height * fy), 1, 1).data).slice(0, 3);
+  }, [buf.toString('base64'), fx, fy, type || 'image/jpeg']);
+}
+
+// isRed: the fixture's corner block after a JPEG round trip.
+const isRed = (px) => px[0] > 150 && px[1] < 90 && px[2] < 90;
+
+module.exports = { makeJpeg, makePng, exifSegment, withExif, segments, size, hasMetadata, pixelAt, isRed };

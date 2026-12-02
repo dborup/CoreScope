@@ -241,6 +241,10 @@ async function main() {
       assert(up.type === 'image/jpeg', 'content-type ' + up.type);
       const dims = JPEG.size(body);
       assert(dims && dims.width === 1536 && dims.height === 2048, 'sent ' + JSON.stringify(dims));
+      // Orientation 6 turns the stored top-left corner to the top right:
+      // the red block is there, and not at the bottom right (a flip).
+      const tr = await JPEG.pixelAt(ownerPage, body, 0.95, 0.04), br = await JPEG.pixelAt(ownerPage, body, 0.95, 0.96);
+      assert(JPEG.isRed(tr) && !JPEG.isRed(br), 'not upright: top right ' + tr + ', bottom right ' + br);
       assert(Math.max(dims.width, dims.height) <= 2048, 'more than 2048 px sent');
       // No EXIF, GPS, XMP or comment leaves the browser (its sRGB ICC
       // profile may: colour data only).
@@ -351,8 +355,11 @@ async function main() {
         const meta = JPEG.hasMetadata(got.body, GPS_MARKER);
         assert(!meta, 'public image' + q + ' carries metadata: ' + meta);
       }
-      const dims = JPEG.size((await getBytes('/api/nodes/' + PK + '/photo/' + second + '.jpg')).body);
+      const fullBody = (await getBytes('/api/nodes/' + PK + '/photo/' + second + '.jpg')).body;
+      const dims = JPEG.size(fullBody);
       assert(dims.width === 600 && dims.height === 800, 'not upright: ' + JSON.stringify(dims));
+      const tr = await JPEG.pixelAt(nodePage, fullBody, 0.95, 0.04), br = await JPEG.pixelAt(nodePage, fullBody, 0.95, 0.96);
+      assert(JPEG.isRed(tr) && !JPEG.isRed(br), 'the server did not turn it upright: top right ' + tr + ', bottom right ' + br);
     });
 
     await step('node page 375x560 dark, cold start: both photos fit, a real tap opens the full image', async () => {

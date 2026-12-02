@@ -134,18 +134,6 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     assert(b.height >= 44 && b.x >= 0 && b.x + b.width <= vpWidth + 0.5, sel + ' ' + JSON.stringify(b));
   }
   const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
-  // whiteAt decodes a JPEG in the page and reads the pixel at (fx, fy) of
-  // its size.
-  const pixelAt = (page, buf, fx, fy) => page.evaluate(async ([b64, fx, fy]) => {
-    const bin = atob(b64), bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-    const c = document.createElement('canvas');
-    c.width = bmp.width; c.height = bmp.height;
-    const g = c.getContext('2d');
-    g.drawImage(bmp, 0, 0);
-    return Array.from(g.getImageData(Math.floor(bmp.width * fx), Math.floor(bmp.height * fy), 1, 1).data).slice(0, 3);
-  }, [buf.toString('base64'), fx, fy]);
 
   // ── 1. The same sitting ─────────────────────────────────────────────────
   await step('phone 375x560 dark, cold start on Home, real taps: details, code, proof, then a photo in the same view', async () => {
@@ -186,10 +174,10 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     assert(rec.uploads.length === 1 && rec.uploads[0].type === 'image/jpeg', 'upload ' + JSON.stringify(rec.uploads.map(u => u.type)));
     const sent = JPEG.size(rec.uploads[0].body);
     assert(sent.width === 300 && sent.height === 200, 'sent ' + JSON.stringify(sent));
-    const left = await pixelAt(page, rec.uploads[0].body, 0.25, 0.5);
+    const left = await JPEG.pixelAt(page, rec.uploads[0].body, 0.25, 0.5);
     assert(left.every(v => v >= 245), 'the transparent half is not white: ' + left);
-    const right = await pixelAt(page, rec.uploads[0].body, 0.75, 0.5);
-    assert(right[0] > 150 && right[1] < 90, 'the red half is ' + right);
+    const right = await JPEG.pixelAt(page, rec.uploads[0].body, 0.75, 0.5);
+    assert(JPEG.isRed(right), 'the red half is ' + right);
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });
