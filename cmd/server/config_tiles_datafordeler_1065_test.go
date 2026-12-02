@@ -160,9 +160,12 @@ func TestSkaermkortServerKeyRefusedEverywhere1065(t *testing.T) {
 					t.Errorf("%s logged %d times:\n%s", p, n, logged)
 				}
 			}
+			// The hint follows the place (M6 review F4): only a key found in
+			// the Skærmkort block says where the browser key goes.
 			for _, l := range lines {
-				if !strings.Contains(l, "map.tiles.providers.datafordeler.apiKey") || !strings.Contains(l, "IT-system") {
-					t.Errorf("the line does not say where the browser key goes: %s", l)
+				inBlock := strings.Contains(l, "config map.tiles.providers.datafordeler.") || strings.Contains(l, "config tiles.providers.datafordeler.")
+				if hinted := strings.Contains(l, "map.tiles.providers.datafordeler.apiKey, from a separate IT-system"); hinted != inBlock {
+					t.Errorf("Skærmkort hint = %v, want %v: %s", hinted, inBlock, l)
 				}
 			}
 		})

@@ -986,8 +986,8 @@ func LoadConfig(baseDirs ...string) (*Config, error) {
 		}
 		cfg.NormalizeTimestampConfig()
 		cfg.migrateDeprecatedConfig()
-		cfg.warnGatedTileDefaults(log.Printf)
 		cfg.extractTypedMapBlocks()
+		cfg.warnGatedTileDefaults(log.Printf)
 		cfg.applyListLimitsDefaults()
 		cfg.normalizeMoments()
 		cfg.RegionGroups = normalizeRegionGroups(cfg.RegionGroups, log.Printf)
@@ -1396,17 +1396,22 @@ func cloneJSON(v interface{}) interface{} {
 // key (the browser-visible key the provider's tiles are fetched with).
 type gatedTileProvider struct {
 	key, prefix, warning, tokenKey string
+	// leakHint is where the browser key belongs, for a server secret found
+	// in this provider's block (dropServerSecrets).
+	leakHint string
 }
 
 var gatedTileProviders = []gatedTileProvider{
 	{key: "esri", prefix: "esri-",
 		warning: "Esri styles are opt-in since #728 and map.tiles.providers.esri.enabled is not true: browsers will skip it and show the fallback base map. Set map.tiles.providers.esri.enabled to true to keep it."},
 	{key: "dataforsyningen", prefix: "dataforsyningen-natur-", tokenKey: "token",
-		warning: "the Dataforsyningen styles are opt-in (#741) and need map.tiles.providers.dataforsyningen.enabled set to true and a non-empty map.tiles.providers.dataforsyningen.token: browsers will skip it and show the fallback base map."},
+		leakHint: "the Natur- og Friluftskort base map needs a token of its own in map.tiles.providers.dataforsyningen.token",
+		warning:  "the Dataforsyningen styles are opt-in (#741) and need map.tiles.providers.dataforsyningen.enabled set to true and a non-empty map.tiles.providers.dataforsyningen.token: browsers will skip it and show the fallback base map."},
 	// #1065 M6: Skærmkort moved to Datafordeleren; its style ids kept their
 	// dataforsyningen- prefix so saved choices survive.
 	{key: "datafordeler", prefix: "dataforsyningen-skaermkort", tokenKey: "apiKey",
-		warning: "the Skærmkort styles come from Datafordeleren since #1065 and need map.tiles.providers.datafordeler.enabled set to true and a non-empty map.tiles.providers.datafordeler.apiKey (a browser key from its own IT-system, never map.datafordeler.apiKey): browsers will skip it and show the fallback base map."},
+		leakHint: "the Skærmkort base maps need a key of their own in map.tiles.providers.datafordeler.apiKey, from a separate IT-system",
+		warning:  "the Skærmkort styles come from Datafordeleren since #1065 and need map.tiles.providers.datafordeler.enabled set to true and a non-empty map.tiles.providers.datafordeler.apiKey (a browser key from its own IT-system, never map.datafordeler.apiKey): browsers will skip it and show the fallback base map."},
 }
 
 // on reports whether block switches g on, read as map-tile-providers.js
@@ -1501,11 +1506,13 @@ func dropUngatedTokensIn(tiles jsonObject, path string, readable bool, dropped *
 // operator who upgraded with Esri Dark Gray as the dark default should find
 // out from the server log, not from a changed map. It runs after
 // migrateDeprecatedConfig, so a legacy top-level mapDarkTileProvider is
-// checked too. It only looks (dropUngatedTileTokens edits, later), and
-// reads the keys exactly as map-tile-providers.js does: exact-case keys
-// (encoding/json would match them case-insensitively), only the JSON
-// boolean true enables a provider, and a default that is not a string is
-// ignored without hiding the other one.
+// checked too, and after extractTypedMapBlocks, so it judges the gate the
+// browser gets: a server key pasted as the browser key is gone by then
+// (dropServerSecrets, #1065 M6 review F3). It only looks, and reads the
+// keys exactly as map-tile-providers.js does: exact-case keys (encoding/json
+// would match them case-insensitively), only the JSON boolean true enables
+// a provider, and a default that is not a string is ignored without hiding
+// the other one.
 func (c *Config) warnGatedTileDefaults(logf func(string, ...interface{})) {
 	if c == nil {
 		return

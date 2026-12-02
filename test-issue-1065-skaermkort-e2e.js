@@ -24,7 +24,8 @@
  *      invert filter in dark), on Map: every tile is a GetMap to the fake
  *      Datafordeleren WMS with the variant's layer, apikey exactly once and
  *      equal to the client key, no token, EPSG:3857, WMS 1.3.0, 512x512;
- *      the tiles render; the credit links the Datafordeleren product page.
+ *      the tiles render; the credit links GeoDanmark's terms (its handle,
+ *      from the server's geoDanmark block) and the Datafordeleren product page.
  *   4. Live: the same for one variant.
  *   5. Natur picked next to it: Dataforsyningen with the token, never the
  *      Datafordeleren key.
@@ -43,7 +44,9 @@ const SK_WMS = 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/w
 const OLD_SK = 'https://api.dataforsyningen.dk/topo_skaermkort_DAF';
 const NATUR_WMS = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
 const DATASET_URL = 'https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/';
-const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
+// The server's geoDanmark block adds GeoDanmark's handle, linked to its terms.
+const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (@geodanmark), Skærmkort, CC BY 4.0';
+const GEODANMARK_TERMS = 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/';
 const INVERT = 'invert(1) hue-rotate(180deg) brightness(0.9) contrast(1.05)';
 const DFS = { enabled: true, token: TOKEN };
 const DAF = { enabled: true, apiKey: KEY };
@@ -237,7 +240,7 @@ function checkSkaermkortGetMap(url, layer) {
         for (const u of s.srcs) checkSkaermkortGetMap(u, v.layer);
         assert(rec.old.length === 0 && rec.natur.length === 0, 'other Danish requests: ' + rec.old.length + '/' + rec.natur.length);
         assert(s.credit.includes(CREDIT), 'credit: ' + s.credit);
-        assert(s.links.includes(DATASET_URL), 'dataset link: ' + s.links.join(' '));
+        assert(s.links.indexOf(GEODANMARK_TERMS) >= 0 && s.links.indexOf(GEODANMARK_TERMS) + 1 === s.links.indexOf(DATASET_URL), 'the GeoDanmark terms, then the dataset: ' + s.links.join(' '));
         assert(!s.links.some(h => /dataforsyningen\.dk\/data\/962/.test(h)), 'the dead dataset link: ' + s.links.join(' '));
         assert(s.filter === (v.theme === 'dark' ? INVERT : 'none'), 'filter: ' + s.filter);
         assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));

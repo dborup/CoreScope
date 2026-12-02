@@ -933,6 +933,8 @@
       (cfg.map && cfg.map.tiles && cfg.map.tiles.darkUrl) || null;
     // #680 — terrain overlay offer; absent unless the server's DHM proxy is on.
     window.MC_DHM_CFG = cfg.dhm || null;
+    // #1065 M6 — GeoDanmark's handle and terms page, for the Skærmkort credit.
+    window.MC_GEODANMARK_CFG = cfg.geoDanmark || null;
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
