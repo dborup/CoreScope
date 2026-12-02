@@ -14,10 +14,11 @@
  * the same factor. Budgets themselves do not change; callers log the
  * returned line (factor, rate) with their result.
  *
- * Used only by test-issue-1002-m2-dagi-comparison-e2e.js. The #1002 M3
- * choropleth E2E (#1071) does not use it: since 6fcba31c it throttles at a
- * plain 4x with no calibration. Which convention #1002 keeps (this module,
- * or plain 4x with restated budgets) is an open owner decision (#1069 F1).
+ * No suite uses it at present. The owner decided on 2026-12-02 (#1069 F1)
+ * that the #1002 perf budgets (M2 comparison, M3 choropleth) are asserted at
+ * a plain 4x CPU throttle (setCPUThrottlingRate rate 4) with unscaled
+ * budgets, so both suites throttle directly. The module is kept unchanged
+ * for any suite that wants a host-relative throttle.
  */
 'use strict';
 

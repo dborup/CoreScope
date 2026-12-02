@@ -26,12 +26,13 @@
  *     labels them ("1050–1473 København K").
  *  4. Deep link #/analytics?tab=dagi-areas&layer=region&sort=heard restores
  *     both; another tab drops layer= and sort= from the URL.
- *  5. Perf (AGENTS.md rule 0), 375x560 on a phone 4x slower than the
- *     reference machine (CPU throttle relative to the host's measured
- *     speed, tests/e2e-phone-cpu.js): the first render of the 605
- *     postnummer rows <= 250 ms and one re-sort <= 100 ms to the next
- *     painted frame (the tab's `:frame` measures, which include style,
- *     layout and paint; the JS-only part is printed too); best of 3.
+ *  5. Perf (AGENTS.md rule 0), 375x560 at a plain 4x CPU throttle
+ *     (CDP Emulation.setCPUThrottlingRate rate 4, not relative to the host,
+ *     as the #1002 M3 suite does): the first render of the 605 postnummer
+ *     rows <= 250 ms and one re-sort <= 100 ms to the next painted frame
+ *     (the tab's `:frame` measures, which include style, layout and paint;
+ *     the JS-only part is printed too); best of 3. The budgets are asserted
+ *     unscaled; the measured times and the throttle are logged.
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -42,14 +43,14 @@ const path = require('path');
 const { chromium } = require('playwright');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const { AxeBuilder } = require('@axe-core/playwright');
-const { phoneCpu } = require('./tests/e2e-phone-cpu');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
-// Owner decision 2026-12-02 (PR #1069 fix round 3, F1, option a): the budgets at
-// the 4x CPU throttle are 250 ms (render) and 100 ms (re-sort), raised from
-// 150 / 50 after the CI runners measured render 180 ms and re-sort 86 ms.
-// The throttle itself is unchanged.
+// Owner decision 2026-12-02 (PR #1069 fix rounds 3-4, F1): the budgets at a
+// plain 4x CPU throttle are 250 ms (render) and 100 ms (re-sort), raised from
+// 150 / 50 after CI measured render 180 ms and re-sort 86 ms. They are asserted
+// as written: no host calibration, no scaling.
+const CPU_THROTTLE = 4;
 const RENDER_BUDGET_MS = 250;
 const SORT_BUDGET_MS = 100;
 
@@ -312,18 +313,13 @@ function populate(resp) {
     await ctx.close();
   });
 
-  await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame on a phone 4x slower than the reference machine`, async () => {
+  await step(`perf: 605 postnummer rows render <= ${RENDER_BUDGET_MS} ms and re-sort <= ${SORT_BUDGET_MS} ms to the next frame at a plain ${CPU_THROTTLE}x CPU throttle`, async () => {
     let bestRender = Infinity, bestSort = Infinity, bestRenderJs = 0, bestSortJs = 0;
-    const probe = await cold({ width: 375, height: 560 }, true);
-    await probe.page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-    const cpu = await phoneCpu(probe.page);
-    await probe.ctx.close();
-    const renderBudget = cpu.scale(RENDER_BUDGET_MS), sortBudget = cpu.scale(SORT_BUDGET_MS);
-    console.log(`    ${cpu.line}, budgets ${renderBudget.toFixed(0)} / ${sortBudget.toFixed(0)} ms`);
+    console.log(`    CPU throttle ${CPU_THROTTLE}x (CDP Emulation.setCPUThrottlingRate), budgets ${RENDER_BUDGET_MS} / ${SORT_BUDGET_MS} ms`);
     for (let run = 0; run < 3; run++) {
       const { ctx, page } = await cold({ width: 375, height: 560 }, true, { populate: true });
       const cdp = await ctx.newCDPSession(page);
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu.rate });
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
       await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=postnummer', { waitUntil: 'domcontentloaded' });
       await rowsShown(page, 605);
       const entries = (name) => page.evaluate((n) => performance.getEntriesByName(n).map((e) => e.duration), name);
@@ -342,9 +338,9 @@ function populate(resp) {
       if (sort[0] < bestSort) { bestSort = sort[0]; bestSortJs = sortJs[0]; }
       await ctx.close();
     }
-    console.log(`    605 rows at ${cpu.rate.toFixed(2)}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
-    assert(bestRender <= renderBudget, `first render ${bestRender.toFixed(1)} ms > ${renderBudget.toFixed(0)} (throttle ${cpu.rate.toFixed(2)}x)`);
-    assert(bestSort <= sortBudget, `re-sort ${bestSort.toFixed(1)} ms > ${sortBudget.toFixed(0)} (throttle ${cpu.rate.toFixed(2)}x)`);
+    console.log(`    605 rows at ${CPU_THROTTLE}x throttling, best of 3 to the next frame: first render ${bestRender.toFixed(1)} ms (JS ${bestRenderJs.toFixed(1)}), re-sort ${bestSort.toFixed(1)} ms (JS ${bestSortJs.toFixed(1)})`);
+    assert(bestRender <= RENDER_BUDGET_MS, `first render ${bestRender.toFixed(1)} ms > ${RENDER_BUDGET_MS} (throttle ${CPU_THROTTLE}x)`);
+    assert(bestSort <= SORT_BUDGET_MS, `re-sort ${bestSort.toFixed(1)} ms > ${SORT_BUDGET_MS} (throttle ${CPU_THROTTLE}x)`);
   });
 
   await step('no page errors', async () => {
