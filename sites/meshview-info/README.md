@@ -56,9 +56,13 @@ hertil i en PR, før næste deploy herfra. Ellers overskriver deployet rettelsen
 - Skriv i PR'en, hvor filerne her afviger fra serveren, og hvorfor.
 
 Sidst afstemt med serveren 2026-12-02: alle sider og assets svarede byte for byte til
-serverens filer. Eneste forskel den dag var `faq.html`, som her har
-`scroll-margin-top:180px` på `.faq-group` og `.faq-item` (130px på serveren), så et dybt
-link ikke lander under menuen på en smal telefon.
+serverens filer, bortset fra to rettelser, som den dag kun fandtes her:
+
+- `faq.html` har `scroll-margin-top:180px` på `.faq-group` og `.faq-item` (130px på
+  serveren), så et dybt link ikke lander under menuen på en smal telefon.
+- `index.html` har `html { scroll-padding-top:110px; }` ved bredder op til 900 px (reglen
+  findes ikke på serveren), så overskriften i guide-afsnittet ikke lander under menuen
+  efter "Kom i gang".
 
 ## Menu og footer
 
@@ -74,7 +78,10 @@ hvis en side afviger:
 - Egne sider og visninger i appen åbner i samme fane. Andre sites åbner i ny fane med
   `rel="noopener"`; statussiden er MeshViews egen og åbner i samme fane.
 - "Kom i gang" går til guide-afsnittet på `/velkommen/`. Siden ruller derhen og fjerner
-  `#guide` fra adressen igen.
+  `#guide` fra adressen igen. Op til 900 px ombrydes menuen og bliver op til 170 px høj;
+  `scroll-padding-top` på `html` holder afsnittets overskrift fri af den. Brug ikke
+  `scroll-margin-top` på afsnittet i stedet: panelerne lige over henter data, efter siden
+  har rullet, og så flytter afsnittet sig op under menuen igen.
 
 ## Værktøjer (/vaerktoejer/)
 

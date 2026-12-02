@@ -39,17 +39,19 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   const origin = site.origin;
   browser = await chromium.launch({ headless: true });
 
-  async function open(width, { apiDown = false } = {}) {
+  // apiDown: every /api/ request fails. apiDelay: every /api/ answer is held back that long.
+  async function open(width, { apiDown = false, apiDelay = 0 } = {}) {
     const context = await browser.newContext({ viewport: { width, height: 740 } });
     const page = await context.newPage();
     const state = { context, page, errors: [], external: [], health: 0 };
     page.on('pageerror', e => state.errors.push(e.message));
-    await page.route('**/*', route => {
+    await page.route('**/*', async route => {
       const url = route.request().url();
       if (!url.startsWith(origin)) { state.external.push(url); return route.abort(); }
       if (new URL(url).pathname.startsWith('/api/')) {
         if (new URL(url).pathname === '/api/health') state.health++;
         if (apiDown) return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+        if (apiDelay) await new Promise(resolve => setTimeout(resolve, apiDelay));
       }
       return route.continue();
     });
@@ -136,41 +138,55 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
     await view.context.close();
   }
 
-  // 4. "Kom i gang" shows the guide section of the welcome page and leaves no "#guide" in the address.
-  for (const width of [1280, 375]) {
-    const view = await open(width);
+  // 4. "Kom i gang" shows the guide section of the welcome page with its heading below the
+  //    sticky menu, and leaves no "#guide" in the address. The menu is 61 to 170 px tall across
+  //    these widths. An old "#guide" link is tried at every width, the other ways at two.
+  //    The live panels above the guide fill in after the page has scrolled (the API answers
+  //    late here), and the heading must still be below the menu when they have.
+  for (const width of [1280, 768, 600, 390, 375, 320]) {
+    const view = await open(width, { apiDelay: 300 });
     const { page } = view;
     const guideTop = () => page.evaluate(() => Math.round(document.getElementById('guide').getBoundingClientRect().top));
-    // "At the guide": the section starts in the upper half of the window and the address has no hash.
-    const atGuide = () => page.waitForFunction(() => {
-      const top = document.getElementById('guide').getBoundingClientRect().top;
-      return top >= -2 && top <= innerHeight / 2 && !location.href.includes('#');
-    }, null, { timeout: 5000 });
-    // From another page: the menu link.
-    await page.goto(origin + '/faq/');
-    await page.locator('nav .nav-links a', { hasText: 'Kom i gang' }).click();
-    await page.waitForURL(origin + '/velkommen/', { timeout: 10000 });
-    await atGuide();
-    assert.equal(page.url(), origin + '/velkommen/', `${width} px: from /faq/ the address is the welcome page without a hash`);
+    // "At the guide": the address has no hash, the panels above have their data, the section
+    // has come to rest in the upper half of the window, and its heading is not behind the menu.
+    const atGuide = async how => {
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForFunction(() => !document.getElementById('pkt-feed').textContent.includes('Henter'), null, { timeout: 5000 });
+      await page.waitForFunction(() => {
+        const top = Math.round(document.getElementById('guide').getBoundingClientRect().top);
+        const resting = window.__guideTop === top;
+        window.__guideTop = top;
+        return resting && top >= -2 && top <= innerHeight / 2 && !location.href.includes('#');
+      }, null, { timeout: 5000, polling: 150 });
+      const at = await page.evaluate(() => ({ menu: Math.round(document.querySelector('nav').getBoundingClientRect().bottom), heading: Math.round(document.querySelector('#guide .section-tag').getBoundingClientRect().top) }));
+      assert(at.heading >= at.menu, `${width} px, ${how}: the guide heading starts below the ${at.menu} px menu (it starts at ${at.heading} px)`);
+    };
     // An old link that still has the hash.
-    await page.goto('about:blank');
     await page.goto(origin + '/velkommen/#guide');
-    await atGuide();
-    // On the welcome page: the menu link and the button in the hero.
-    for (const link of ['nav .nav-links a[href="#guide"]', 'a.btn[href="#guide"]']) {
-      await page.goto('about:blank');
-      await page.goto(origin + '/velkommen/');
-      assert(await guideTop() > 740, `${width} px: the guide section starts below the window`);
-      assert.equal(await page.locator(link).count(), 1, `${width} px: one ${link}`);
-      await page.locator(link).click();
-      await atGuide();
-      assert.equal(page.url(), origin + '/velkommen/', `${width} px: ${link} leaves the address without a hash`);
+    await atGuide('an old #guide link');
+    if (width === 1280 || width === 375) {
+      // From another page: the menu link.
+      await page.goto(origin + '/faq/');
+      await page.locator('nav .nav-links a', { hasText: 'Kom i gang' }).click();
+      await page.waitForURL(origin + '/velkommen/', { timeout: 10000 });
+      await atGuide('the menu link on /faq/');
+      assert.equal(page.url(), origin + '/velkommen/', `${width} px: from /faq/ the address is the welcome page without a hash`);
+      // On the welcome page: the menu link and the button in the hero.
+      for (const link of ['nav .nav-links a[href="#guide"]', 'a.btn[href="#guide"]']) {
+        await page.goto('about:blank');
+        await page.goto(origin + '/velkommen/');
+        assert(await guideTop() > 740, `${width} px: the guide section starts below the window`);
+        assert.equal(await page.locator(link).count(), 1, `${width} px: one ${link}`);
+        await page.locator(link).click();
+        await atGuide(link);
+        assert.equal(page.url(), origin + '/velkommen/', `${width} px: ${link} leaves the address without a hash`);
+      }
     }
     assert.deepEqual(view.errors, [], 'no JS error');
     await view.context.close();
   }
 
-  console.log('PASS: same menu and footer on all ' + routes.length + ' pages, link rules, LIVE/OFFLINE dot, menu position, "Kom i gang" lands on the guide with a clean address');
+  console.log('PASS: same menu and footer on all ' + routes.length + ' pages, link rules, LIVE/OFFLINE dot, menu position, "Kom i gang" lands on the guide below the menu with a clean address');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
   if (site) await site.close();
