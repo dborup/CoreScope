@@ -76,7 +76,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"log"
@@ -452,6 +454,79 @@ func (c *Config) extractTypedMapBlocks() {
 // serverSecret is a server-only value, by its config key.
 type serverSecret struct{ key, value string }
 
+// serverSecretsOf returns the server's secrets that are set, trimmed, so an
+// unpadded copy of a padded value is matched too: the DHM token
+// (map.dhm.token) and the Datafordeleren API key (map.datafordeler.apiKey,
+// #1065).
+func serverSecretsOf(token, apiKey string) []serverSecret {
+	var out []serverSecret
+	for _, s := range []serverSecret{{"map.dhm.token", token}, {"map.datafordeler.apiKey", apiKey}} {
+		if s.value = strings.TrimSpace(s.value); s.value != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// peekServerSecrets returns the secrets m holds, read as
+// extractTypedMapBlocks will lift them, without lifting anything: the
+// config warnings that run before the lift redact them too (#1065).
+func peekServerSecrets(m jsonObject) []serverSecret {
+	var d DHMConfig
+	var f DatafordelerConfig
+	if raw, ok := m["dhm"]; ok {
+		_ = decodeMapBlock(raw, &d)
+	}
+	if raw, ok := m["datafordeler"]; ok {
+		_ = decodeMapBlock(raw, &f)
+	}
+	return serverSecretsOf(d.Token, f.APIKey)
+}
+
+// logf is log.Printf for a config warning that echoes operator values: an
+// argument that holds a server secret is logged as a note that names the
+// secret's config key, never as the value (#1065), and every other
+// argument as it is.
+func (c *Config) logf(format string, args ...interface{}) {
+	log.Printf(format, redactSecretArgs(c.logSecrets, args)...)
+}
+
+// redactSecretArgs returns args with each one that holds one of secrets
+// replaced; a list keeps its other elements.
+func redactSecretArgs(secrets []serverSecret, args []interface{}) []interface{} {
+	if len(secrets) == 0 {
+		return args
+	}
+	w := secretWalker{secrets: secrets}
+	redact := func(s string) (string, bool) {
+		if x, ok := w.in(s); ok {
+			return "(redacted: holds the " + x.key + " value)", true
+		}
+		return s, false
+	}
+	out := make([]interface{}, len(args))
+	for i, a := range args {
+		out[i] = a
+		switch v := a.(type) {
+		case []string:
+			l := make([]string, len(v))
+			for j, e := range v {
+				l[j], _ = redact(e)
+			}
+			out[i] = l
+		case json.RawMessage:
+			if r, ok := redact(string(v)); ok {
+				out[i] = r
+			}
+		default:
+			if r, ok := redact(fmt.Sprint(v)); ok {
+				out[i] = r
+			}
+		}
+	}
+	return out
+}
+
 // dropServerSecrets keeps the server's secrets, the DHM token (map.dhm.token)
 // and the Datafordeleren API key (map.datafordeler.apiKey, #1065), out of
 // /api/config/client, which ships operator values as written: all of map
@@ -472,14 +547,9 @@ type serverSecret struct{ key, value string }
 // place is in a keyed provider block, never with the value. The DHM proxy
 // keeps both. Runs once, at load, on a config of a few kilobytes.
 func (c *Config) dropServerSecrets() {
-	w := secretWalker{found: func(path string, s serverSecret) {
+	w := secretWalker{secrets: serverSecretsOf(c.DHM.Token, c.DHM.DatafordelerAPIKey), found: func(path string, s serverSecret) {
 		log.Printf("[dhm] config %s holds the %s value and was removed from the client config: %s is server-only%s", path, s.key, s.key, leakHint(path))
 	}}
-	for _, s := range []serverSecret{{"map.dhm.token", c.DHM.Token}, {"map.datafordeler.apiKey", c.DHM.DatafordelerAPIKey}} {
-		if s.value = strings.TrimSpace(s.value); s.value != "" {
-			w.secrets = append(w.secrets, s)
-		}
-	}
 	if len(w.secrets) == 0 {
 		return
 	}
@@ -527,6 +597,16 @@ func (w secretWalker) in(s string) (serverSecret, bool) {
 	return serverSecret{}, false
 }
 
+// report hands found the place of s. A path whose member names spell a
+// secret together, as a secret with a '.' can, is reported as a member
+// name, so the log line never spells it (#1065, #1083 review N2).
+func (w secretWalker) report(path string, s serverSecret) {
+	if _, ok := w.in(path); ok {
+		path = secretMember
+	}
+	w.found(path, s)
+}
+
 // walk deletes from a decoded JSON value every object member whose name or
 // string value holds a secret, and blanks every such array element. A
 // member is deleted before the walk would enter it, so no path it reports
@@ -536,13 +616,13 @@ func (w secretWalker) walk(v interface{}, path string) {
 		for k, e := range m {
 			if s, ok := w.in(k); ok {
 				delete(m, k)
-				w.found(path+"."+secretMember, s)
+				w.report(path+"."+secretMember, s)
 				continue
 			}
 			if str, ok := e.(string); ok {
 				if s, ok := w.in(str); ok {
 					delete(m, k)
-					w.found(path+"."+k, s)
+					w.report(path+"."+k, s)
 				}
 				continue
 			}
@@ -556,7 +636,7 @@ func (w secretWalker) walk(v interface{}, path string) {
 		if str, ok := e.(string); ok {
 			if s, ok := w.in(str); ok {
 				a[i] = ""
-				w.found(p, s)
+				w.report(p, s)
 			}
 			continue
 		}
@@ -568,7 +648,7 @@ func (w secretWalker) walk(v interface{}, path string) {
 func (w secretWalker) str(path string, p *string, def string) {
 	if s, ok := w.in(*p); ok {
 		*p = def
-		w.found(path, s)
+		w.report(path, s)
 	}
 }
 
@@ -577,7 +657,7 @@ func (w secretWalker) list(path string, l []string) []string {
 	out := l[:0]
 	for i, e := range l {
 		if s, ok := w.in(e); ok {
-			w.found(path+"["+strconv.Itoa(i)+"]", s)
+			w.report(path+"["+strconv.Itoa(i)+"]", s)
 			continue
 		}
 		out = append(out, e)
