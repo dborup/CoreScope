@@ -315,6 +315,7 @@ run test-analytics-dagi-areas-compare.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
+run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js
