@@ -329,6 +329,7 @@ function makeSandbox(opts) {
   if (opts.heritage !== undefined) ctx.window.MC_HERITAGE_CFG = opts.heritage;
   if (opts.mapCfg !== undefined) ctx.window.MC_MAP_CFG = opts.mapCfg;
   if (opts.masts !== undefined) ctx.window.MC_MASTS_CFG = opts.masts;
+  if (opts.geoDanmark !== undefined) ctx.window.MC_GEODANMARK_CFG = opts.geoDanmark;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   if (opts.masts !== undefined && !opts.noMastsLayer) {

@@ -244,6 +244,39 @@ test('C every Skærmkort style credits Klimadatastyrelsen and GeoDanmark with th
   }
 });
 
+const GEODANMARK = { sourceName: '@geodanmark', sourceUrl: 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/' };
+
+test('C with the server\'s GeoDanmark source the handle leads the links, to the terms page, as on the orthophoto', () => {
+  const ctx = makeSandbox({ mapCfg: cfg({ datafordeler: DAF }), geoDanmark: GEODANMARK });
+  const want = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (' +
+    '<a href="' + GEODANMARK.sourceUrl + '" target="_blank" rel="noopener noreferrer">@geodanmark</a>), ' +
+    '<a href="' + DATASET_URL + '" target="_blank" rel="noopener noreferrer">Skærmkort</a>, ' +
+    '<a href="' + LICENSE_URL + '" target="_blank" rel="noopener noreferrer license">CC BY 4.0</a>';
+  for (const id of SK_IDS) assert.strictEqual(ctx.window.MC_TILE_PROVIDERS[id].attribution, want, id);
+});
+
+test('C the GeoDanmark source leaves the Natur credit alone', () => {
+  const plainCtx = makeSandbox({ mapCfg: cfg({ dataforsyningen: DFS }) });
+  const ctx = makeSandbox({ mapCfg: cfg({ dataforsyningen: DFS }), geoDanmark: GEODANMARK });
+  assert.strictEqual(ctx.window.MC_TILE_PROVIDERS[NATUR_ID].attribution, plainCtx.window.MC_TILE_PROVIDERS[NATUR_ID].attribution);
+  assert.ok(ctx.window.MC_TILE_PROVIDERS[NATUR_ID].attribution.indexOf('geodanmark') < 0);
+});
+
+test('C a malformed GeoDanmark source keeps the credit as it was (no link, no handle)', () => {
+  for (const g of [null, {}, { sourceName: '' , sourceUrl: GEODANMARK.sourceUrl }, { sourceName: 5, sourceUrl: GEODANMARK.sourceUrl },
+    { sourceName: '@geodanmark', sourceUrl: 'javascript:alert(1)' }, { sourceName: '@geodanmark' }, 'x']) {
+    const ctx = makeSandbox({ mapCfg: cfg({ datafordeler: DAF }), geoDanmark: g });
+    const html = ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'].attribution;
+    assert.strictEqual(html.replace(/<[^>]+>/g, ''), CREDIT, JSON.stringify(g));
+  }
+});
+
+test('C the handle is text, never markup', () => {
+  const ctx = makeSandbox({ mapCfg: cfg({ datafordeler: DAF }), geoDanmark: { sourceName: '<b>x</b>', sourceUrl: GEODANMARK.sourceUrl } });
+  const html = ctx.window.MC_TILE_PROVIDERS['dataforsyningen-skaermkort'].attribution;
+  assert.ok(html.indexOf('<b>') < 0 && html.indexOf('&lt;b&gt;x&lt;/b&gt;') > 0, html);
+});
+
 // ── D ─────────────────────────────────────────────────────────────────────
 console.log('\n── #1065 M6 D: a gated-off Skærmkort default names the Datafordeleren switch ──');
 
