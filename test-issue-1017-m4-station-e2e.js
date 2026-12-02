@@ -301,6 +301,13 @@ function profile(q) {
       const s = await read(page);
       assert(s.power === '30.5 dBm (owner)' && s.gain === '8 dBi (owner)' && s.loss === '1.5 dB (owner)', JSON.stringify(s));
       assert(/ · Owner's radio in use$/.test(s.centre) && s.centreInView, 'header line ' + JSON.stringify([s.centre, s.centreInView]));
+      // The note ends the header line: its last line is on top, not under a control.
+      const onTop = await page.evaluate(() => {
+        const e = document.querySelector('[data-testid="reach-centre"]'), r = e.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + 10, r.bottom - 4);
+        return !!(hit && e.contains(hit));
+      });
+      assert(onTop, 'the header line is covered');
       assert(/,255$/.test(s.east) && /,0$/.test(s.west), 'east ' + s.east + ' west ' + s.west);
       if (SHOTS) await page.screenshot({ path: SHOTS + '/m4-cold-reach-375.jpg', type: 'jpeg', quality: 60 });
     });
@@ -315,12 +322,17 @@ function profile(q) {
         // Open map: clear of the header above and the tool bar and sheet below.
         return { x: r.left + r.width * 0.75, y: r.top + Math.min(r.height * 0.3, 140) };
       });
+      const asked = () => rec.api.filter(u => new URL(u).pathname === PROFILE_PATH).map(u => new URL(u).searchParams);
+      const before = asked().length;
       let shown = false;
       for (let i = 0; i < 3 && !shown; i++) { // a first tap may land on a marker; a second picks B
         await page.touchscreen.tap(box.x - 30 * i, box.y + 20 * i);
         shown = await page.waitForSelector('[data-testid="tp-link"]:not([hidden])', { timeout: 6000 }).then(() => true, () => false);
       }
       assert(shown, 'no link line after tapping B');
+      // Picking B asked once, for this node as A (a tap on a marker asks nothing).
+      const q = asked().slice(before);
+      assert(q.length === 1 && q[0].get('a') === PK && !!q[0].get('b'), 'profile requests: ' + q.map(x => x.toString()).join(' | '));
       assert(await page.textContent('[data-testid="tp-link"]') === LINK_LINE, await page.textContent('[data-testid="tp-link"]'));
       const sw = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert(sw <= 0, 'horizontal scroll ' + sw);

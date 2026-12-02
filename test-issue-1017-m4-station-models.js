@@ -154,6 +154,58 @@ test('colour table: a repaint with the same budget, pattern and colours builds n
   assert.deepStrictEqual(Array.from(recoloured.lut.slice(180 * 1024, 180 * 1024 + 4)), [1, 2, 3, 255], 'a theme change recolours');
 });
 
+/* One walk of successive calls, every row of every table checked: each
+ * step changes one thing the kept table depends on — the beamwidth alone,
+ * noData alone, a non-finite budget, a noData outside 0–255 — so a kept
+ * table keyed on too little, or a row filled from cuts where byteClass says
+ * otherwise, shows up here (#1093 fix round: four such mutants survived the
+ * sampled test above). */
+test('colour table: a walk through beamwidth-only, noData-only and non-finite changes matches buildLut / byteClass on all 720 rows', () => {
+  const colors = Object.assign({ none: [9, 9, 9] }, COLORS);
+  // Consecutive metas differ in noData alone where they can.
+  const metas = [META, { lossBaseDb: 60, lossStepDb: 0.5, noData: 256 }, { lossBaseDb: 60, lossStepDb: 0.5, noData: 300 },
+    { lossBaseDb: 60, lossStepDb: 0.5, noData: 0 }, { lossBaseDb: 60, lossStepDb: 0.5 }, { lossBaseDb: 40.3, lossStepDb: 0.37, noData: 100 },
+    { lossBaseDb: 200, lossStepDb: -0.5, noData: 255 }, { lossBaseDb: 90, lossStepDb: 0, noData: 255 }, { lossBaseDb: 'x', lossStepDb: 0.5, noData: 255 }];
+  // 230 dB: every byte of a 60 + 0.5·v raster has margin, so the clamped byte must be overridden.
+  const budgets = [150, 140.25, 139.99999999999997, 230, -1e9, NaN, Infinity, 150];
+  const n = 6000, raster = new Uint8Array(n), bins = new Uint16Array(n);
+  for (let i = 0; i < n; i++) { raster[i] = (i * 37 + (i >> 8)) % 256; bins[i] = (i * 13) % 720; }
+  const cum = PR.binCounts(raster, bins);
+  const ids = ['good', 'marginal', 'weak', 'none'];
+  let steps = 0;
+  const check = (budget, meta, az, bw) => {
+    const t = PR.directionalTable(budget, meta, colors, az, bw);
+    const what = JSON.stringify([meta, budget, az, bw]);
+    const memo = new Map();
+    for (let k = 0; k < 720; k++) {
+      const b = budget + PR.patternDb((k + 0.5) / 2 - az, bw);
+      let want = memo.get(b);
+      if (!want) {
+        want = { lut: PR.buildLut(b, meta, colors), cls: new Uint8Array(256) };
+        for (let v = 0; v < 256; v++) { const c = PR.byteClass(v, b, meta); want.cls[v] = c ? ids.indexOf(c) + 1 : 0; }
+        memo.set(b, want);
+      }
+      for (let j = 0; j < 1024; j++) if (t.lut[k * 1024 + j] !== want.lut[j]) assert.fail('lut ' + what + ' row ' + k + ' byte ' + j);
+      for (let v = 0; v < 256; v++) if (t.cls[k * 256 + v] !== want.cls[v]) assert.fail('cls ' + what + ' row ' + k + ' byte ' + v);
+    }
+    const share = { good: 0, marginal: 0, weak: 0, none: 0, total: 0 };
+    for (let i = 0; i < n; i++) {
+      const c = PR.byteClass(raster[i], budget + PR.patternDb((bins[i] + 0.5) / 2 - az, bw), meta);
+      if (c) { share[c]++; share.total++; }
+    }
+    assert.deepStrictEqual(J(PR.directionalShares(cum, t, meta)), share, 'shares ' + what);
+    steps++;
+  };
+  for (const meta of metas) {
+    check(150, meta, 90, 30); // the previous step's budget and pattern: only the meta changed
+    for (const budget of budgets) {
+      check(budget, meta, 90, 60);
+      check(budget, meta, 90, 30); // only the beamwidth changed
+    }
+  }
+  assert.strictEqual(steps, metas.length * (1 + 2 * budgets.length));
+});
+
 test('directional shares equal a per-pixel count, across raster metas (noData bytes, rows without cuts)', () => {
   const n = 6000;
   const raster = new Uint8Array(n), bins = new Uint16Array(n);
