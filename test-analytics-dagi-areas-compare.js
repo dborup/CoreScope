@@ -21,7 +21,7 @@ function test(name, fn) { queue.push([name, fn]); }
 const realDagi = loadPublic('dagi-filter.js', { document: makeDoc(), Intl, fetch: () => new Promise(() => {}), localStorage: { getItem: () => null, setItem() {}, removeItem() {} } }).DagiFilter;
 
 function row(code, name, over) {
-  return Object.assign({ code, name, areaKm2: 100, nodes: 0, repeaters: 0, rooms: 0, companions: 0, sensors: 0, otherRoles: 0, active: 0, degraded: 0,
+  return Object.assign({ code, name, areaKm2: 100, nodes: 0, repeaters: 0, activeRepeaters: 0, rooms: 0, companions: 0, sensors: 0, otherRoles: 0, active: 0, degraded: 0,
     silent: 0, new7d: 0, observers: 0, heard: 0, relayed: 0, avgHopsHeard: null, avgHopsRelayed: null, repeatersPer100Km2: 0, observersPer100Km2: 0, gaps: ['no-nodes'] }, over || {});
 }
 
@@ -30,11 +30,11 @@ function kommuner() {
     layer: 'kommune', param: 'kommune', generatedAt: '2026-12-01T10:00:00Z', windowFrom: '2026-11-30T10:00:00Z', windowTo: '2026-12-01T10:00:00Z',
     partialWindow: false, coveredHours: 24, credit: 'DAGI credit', totals: { nodes: 120, unpositioned: 3, outsideDenmark: 2 },
     rows: [
-      row('0101', 'København', { nodes: 30, repeaters: 22, areaKm2: 90.1, repeatersPer100Km2: 22 / 0.901, observers: 4, heard: 900, active: 20, gaps: undefined }),
-      row('0147', 'Frederiksberg', { nodes: 5, repeaters: 4, areaKm2: 8.7, repeatersPer100Km2: 4 / 0.087, heard: 300, active: 4, gaps: ['no-observer'] }),
-      row('0411', 'Christiansø', { outsideKommune: true, nodes: 1, repeaters: 1, areaKm2: 0.35, repeatersPer100Km2: null, observersPer100Km2: null, gaps: ['no-observer', 'nothing-heard'] }),
-      row('0751', 'Aarhus', { nodes: 80, repeaters: 71, areaKm2: 468.9, repeatersPer100Km2: 71 / 4.689, observers: 12, heard: 14233, active: 64, avgHopsHeard: 4.24, gaps: undefined }),
-      row('0580', 'Aabenraa', { nodes: 4, repeaters: 4, areaKm2: 940, repeatersPer100Km2: 4 / 9.4, heard: 0, gaps: ['no-observer', 'nothing-heard'] }),
+      row('0101', 'København', { nodes: 30, repeaters: 22, activeRepeaters: 19, areaKm2: 90.1, repeatersPer100Km2: 19 / 0.901, observers: 4, heard: 900, active: 20, gaps: undefined }),
+      row('0147', 'Frederiksberg', { nodes: 5, repeaters: 4, activeRepeaters: 4, areaKm2: 8.7, repeatersPer100Km2: 4 / 0.087, heard: 300, active: 4, gaps: ['no-observer'] }),
+      row('0411', 'Christiansø', { outsideKommune: true, nodes: 1, repeaters: 1, activeRepeaters: 1, areaKm2: 0.35, repeatersPer100Km2: null, observersPer100Km2: null, gaps: ['no-observer', 'nothing-heard'] }),
+      row('0751', 'Aarhus', { nodes: 80, repeaters: 71, activeRepeaters: 60, areaKm2: 468.9, repeatersPer100Km2: 60 / 4.689, observers: 12, heard: 14233, active: 64, avgHopsHeard: 4.24, gaps: undefined }),
+      row('0580', 'Aabenraa', { nodes: 4, repeaters: 4, activeRepeaters: 4, areaKm2: 940, repeatersPer100Km2: 4 / 9.4, heard: 0, gaps: ['no-observer', 'nothing-heard'] }),
       row('0727', 'Odder', { areaKm2: 224 }),
       row('0400', 'Bornholm', { areaKm2: 588 }),
     ],
@@ -125,13 +125,14 @@ test('density: two decimals everywhere, a dash for none', () => {
 
 test('density tooltip: how it is computed, with the area\'s own numbers', () => {
   const t = world().mod._test;
-  const s = t.densityTitle({ repeaters: 83, areaKm2: 8649.2, repeatersPer100Km2: 83 / 86.492 });
+  const s = t.densityTitle({ repeaters: 90, activeRepeaters: 83, areaKm2: 8649.2, repeatersPer100Km2: 83 / 86.492 });
   assert.ok(s.includes(t.DENSITY_HOW), s);
-  assert.ok(/every repeater with a position in the area, active or silent/.test(t.DENSITY_HOW), t.DENSITY_HOW);
+  assert.ok(/the active repeaters with a position in the area \(not degraded or silent\)/.test(t.DENSITY_HOW), t.DENSITY_HOW);
   assert.ok(/DAGI land area in units of 100 km²/.test(t.DENSITY_HOW), t.DENSITY_HOW);
-  assert.ok(s.includes('83 repeaters ÷ 86.49 (8,649 km²) = 0.96'), s);
+  assert.ok(s.includes('83 active repeaters ÷ 86.49 (8,649 km²) = 0.96'), s);
+  assert.ok(s.includes('7 inactive'), 'the inactive ones are named: ' + s);
   assert.ok(/unrounded/.test(s), s);
-  assert.ok(t.densityTitle({ repeaters: 1, areaKm2: 200, repeatersPer100Km2: 0.5 }).includes('1 repeater ÷ 2.00 (200 km²) = 0.50'));
+  assert.ok(t.densityTitle({ repeaters: 1, activeRepeaters: 1, areaKm2: 200, repeatersPer100Km2: 0.5 }).includes('1 active repeater ÷ 2.00 (200 km²) = 0.50'));
   const chr = t.densityTitle({ outsideKommune: true, repeaters: 1, areaKm2: 0.35, repeatersPer100Km2: null });
   assert.ok(/Christiansø is outside the kommune division/.test(chr), chr);
 });
@@ -150,8 +151,103 @@ test('the overview density card uses the same convention and the tooltip', async
   await w.render();
   await settle();
   const card = w.box.all().find((e) => e.getAttribute('data-stat') === 'density');
-  assert.strictEqual(card.children[0].textContent, (71 / 4.689).toFixed(2));
-  assert.ok(card.getAttribute('title').includes('71 repeaters ÷ 4.69 (469 km²)'), card.getAttribute('title'));
+  assert.strictEqual(card.children[0].textContent, (60 / 4.689).toFixed(2));
+  assert.ok(card.getAttribute('title').includes('60 active repeaters ÷ 4.69 (469 km²)'), card.getAttribute('title'));
+});
+
+/* ---------- active-only density, no density for postnumre (owner, 2026-12-02) ---------- */
+
+function postnumre() {
+  return Object.assign(kommuner(), {
+    layer: 'postnummer', param: 'postnr',
+    rows: [
+      row('8000', 'Aarhus C', { nodes: 12, repeaters: 12, activeRepeaters: 9, areaKm2: 12.3, repeatersPer100Km2: null, observersPer100Km2: null, heard: 500, gaps: undefined }),
+      row('1050', 'København K', { group: true, nodes: 3, repeaters: 2, activeRepeaters: 2, areaKm2: 6.6, repeatersPer100Km2: null, observersPer100Km2: null, heard: 900, gaps: undefined }),
+      row('4970', 'Rødby', { nodes: 1, repeaters: 1, activeRepeaters: 0, areaKm2: 210, repeatersPer100Km2: null, observersPer100Km2: null, heard: 0 }),
+    ],
+  });
+}
+
+test('the repeaters cell keeps the total and names the inactive ones; it sorts on the total', async () => {
+  const w = world();
+  await w.render();
+  await settle();
+  assert.strictEqual(w.cell('0101', 'repeaters').textContent, '22 (3 inactive)');
+  assert.strictEqual(w.cell('0751', 'repeaters').textContent, '71 (11 inactive)');
+  assert.strictEqual(w.cell('0147', 'repeaters').textContent, '4', 'none inactive: the plain count');
+  assert.strictEqual(w.cell('0727', 'repeaters').textContent, '0');
+  w.header('repeaters').children[0].click();
+  assert.deepStrictEqual(w.codes().slice(0, 2), ['0751', '0101'], 'sorted on the total');
+  const t = w.mod._test;
+  assert.strictEqual(t.metricFormat('repeaters')(12), '12', 'a legend value has no inactive part');
+  assert.strictEqual(t.inactiveRepeaters({ repeaters: 5, activeRepeaters: 7 }), 0, 'never negative');
+  assert.strictEqual(t.inactiveRepeaters({ repeaters: 5 }), 0, 'no active count: no inactive part');
+});
+
+test('the overview: the repeaters card names the inactive ones; a postnummer has no density card', async () => {
+  const kom = world({ entry: { layer: 'kommune', param: 'kommune', code: '0751', name: 'Aarhus', label: 'Aarhus', title: 'Kommune' } });
+  await kom.render();
+  await settle();
+  const card = (w, k) => w.box.all().find((e) => e.getAttribute('data-stat') === k);
+  assert.ok(card(kom, 'repeaters').textContent.includes('11 inactive'), card(kom, 'repeaters').textContent);
+  assert.strictEqual(card(kom, 'repeaters').children[0].textContent, '71');
+  assert.ok(card(kom, 'density'));
+  const t = kom.mod._test;
+  const pn = Object.assign({}, postnumre().rows[0]);
+  const keys = t.statCards({ layer: 'postnummer', coveredHours: 24, row: pn }).map((c) => c[0]);
+  assert.ok(keys.indexOf('density') < 0, 'a postnummer density card: ' + keys);
+  assert.ok(keys.indexOf('repeaters') >= 0);
+  const kkeys = t.statCards({ layer: 'kommune', coveredHours: 24, row: kommuner().rows[0] }).map((c) => c[0]);
+  assert.ok(kkeys.indexOf('density') >= 0, 'a kommune lost its density card');
+});
+
+test('postnummer layer: no density column, sort option or map metric; the counts, sorting and note still work', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=postnummer&sort=repeatersPer100Km2', answers: { postnummer: postnumre() } });
+  await w.render();
+  await settle();
+  const t = w.mod._test;
+  const table = w.box.find('analytics-dagi-table')[0];
+  assert.strictEqual(table.getAttribute('data-layer'), 'postnummer');
+  assert.strictEqual(table.getAttribute('data-sort'), 'repeaters', 'a density link falls back to the repeater count');
+  assert.deepStrictEqual(w.codes(), ['8000', '1050', '4970']);
+  assert.strictEqual(w.cell('8000', 'repeaters').textContent, '12 (3 inactive)');
+  assert.strictEqual(w.cell('4970', 'repeaters').textContent, '1 (1 inactive)');
+  const sel = w.box.find('analytics-dagi-sort-select')[0].children.find((c) => c.tagName === 'SELECT');
+  const opt = sel.children.find((o) => o.value === 'repeatersPer100Km2');
+  assert.ok(opt.hidden && opt.disabled, 'the density option is offered for postnumre');
+  assert.ok(sel.children.filter((o) => o.value !== 'repeatersPer100Km2').every((o) => !o.hidden && !o.disabled));
+  const note = w.box.find('analytics-dagi-density-note')[0].textContent;
+  assert.ok(/Postnumre have no density/.test(note) && !note.includes(t.DENSITY_HOW), note);
+  // A density sort cannot be reached; the other sorts work.
+  w.header('repeatersPer100Km2').children[0].click();
+  assert.strictEqual(table.getAttribute('data-sort'), 'repeaters');
+  w.header('heard').children[0].click();
+  assert.deepStrictEqual(w.codes(), ['1050', '8000', '4970']);
+  assert.strictEqual(t.mapMetric('name', 'postnummer'), 'repeaters');
+  assert.strictEqual(t.mapMetric('repeatersPer100Km2', 'postnummer'), 'repeaters');
+  assert.strictEqual(t.mapMetric('heard', 'postnummer'), 'heard');
+  assert.strictEqual(t.mapMetric('name', 'kommune'), 'repeatersPer100Km2');
+  assert.strictEqual(t.mapMetric('repeatersPer100Km2', 'region'), 'repeatersPer100Km2');
+  assert.strictEqual(t.LAYERS.filter(t.hasDensity).join(','), 'region,landsdel,kommune');
+  // Back to kommuner: the density is there again.
+  w.box.all().find((e) => e.getAttribute && e.getAttribute('data-layer') === 'kommune' && e.tagName === 'BUTTON').click();
+  await settle();
+  assert.strictEqual(table.getAttribute('data-layer'), 'kommune');
+  assert.ok(!opt.hidden && !opt.disabled);
+  assert.ok(w.box.find('analytics-dagi-density-note')[0].textContent.includes(t.DENSITY_HOW));
+  sel.value = 'repeatersPer100Km2';
+  sel.fire('change', { target: sel });
+  assert.strictEqual(table.getAttribute('data-sort'), 'repeatersPer100Km2');
+  // A switch to postnumre with the density sort writes the fallback.
+  w.box.all().find((e) => e.getAttribute && e.getAttribute('data-layer') === 'postnummer' && e.tagName === 'BUTTON').click();
+  await settle();
+  assert.strictEqual(table.getAttribute('data-sort'), 'repeaters');
+  assert.ok(/layer=postnummer/.test(w.hash) && /sort=repeaters(&|$)/.test(w.hash), w.hash);
+});
+
+test('style.css hides the density column for the postnummer layer (header and cells)', () => {
+  const css = require('fs').readFileSync(require('path').join(__dirname, 'public/style.css'), 'utf8');
+  assert.ok(/\.analytics-dagi-table\[data-layer="postnummer"\] \[data-k="repeatersPer100Km2"\]\s*\{\s*display:\s*none;?\s*\}/.test(css), 'no hide rule');
 });
 
 /* ---------- sorting ---------- */
@@ -185,7 +281,9 @@ test('layer and sort round-trip through the URL; bad values fall back', () => {
     for (const m of t.METRICS) {
       const hash = URLState.updateHashParams(t.viewParams({ layer, sort: m.key }), '#/analytics?tab=dagi-areas&kommune=0751');
       const v = t.parseView(hash, null);
-      assert.deepStrictEqual([v.layer, v.sort], [layer, m.key], hash);
+      // Postnumre have no density: that sort falls back to the count.
+      const want = layer === 'postnummer' && m.key === 'repeatersPer100Km2' ? 'repeaters' : m.key;
+      assert.deepStrictEqual([v.layer, v.sort], [layer, want], hash);
       assert.ok(hash.includes('kommune=0751') && hash.includes('tab=dagi-areas'), hash);
     }
   }
@@ -209,9 +307,9 @@ test('no selection: the kommune comparison, every row, values and gaps as text',
   await settle();
   assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune']);
   assert.deepStrictEqual(w.codes(), ['0400', '0411', '0147', '0101', '0727', '0580', '0751'], 'name order (Danish: aa is å, last)');
-  assert.strictEqual(w.cell('0101', 'repeatersPer100Km2').textContent, (22 / 0.901).toFixed(2));
+  assert.strictEqual(w.cell('0101', 'repeatersPer100Km2').textContent, (19 / 0.901).toFixed(2));
   assert.strictEqual(w.cell('0411', 'repeatersPer100Km2').textContent, '—');
-  assert.ok(w.cell('0751', 'repeatersPer100Km2').getAttribute('title').includes('71 repeaters ÷ 4.69'));
+  assert.ok(w.cell('0751', 'repeatersPer100Km2').getAttribute('title').includes('60 active repeaters ÷ 4.69'));
   assert.strictEqual(w.cell('0751', 'heard').textContent, '14,233');
   assert.strictEqual(w.cell('0580', 'gaps').textContent, 'No observerNothing heard');
   assert.strictEqual(w.cell('0751', 'gaps').textContent, '');
@@ -404,7 +502,7 @@ test('R1: revealNode scrolls only a card that is out of view, smooth unless redu
 test('N1: an overview from a newer pass patches the same row nodes and re-sorts; the same pass fetches nothing', async () => {
   const newer = kommuner();
   newer.generatedAt = '2026-12-01T10:05:00Z';
-  newer.rows[0] = row('0101', 'København', { nodes: 31, repeaters: 23, areaKm2: 90.1, repeatersPer100Km2: 23 / 0.901, observers: 4, heard: 99999, active: 20, gaps: ['no-observer'] });
+  newer.rows[0] = row('0101', 'København', { nodes: 31, repeaters: 23, activeRepeaters: 23, areaKm2: 90.1, repeatersPer100Km2: 23 / 0.901, observers: 4, heard: 99999, active: 20, gaps: ['no-observer'] });
   newer.rows[1].gaps = ['nothing-heard']; // Frederiksberg: No observer -> Nothing heard
   newer.rows[4].gaps = []; // F4: Aabenraa loses its gaps
   const w = world({ hash: '#/analytics?tab=dagi-areas&sort=heard', overviewGeneratedAt: '2026-12-01T10:05:00Z' });
@@ -423,7 +521,7 @@ test('N1: an overview from a newer pass patches the same row nodes and re-sorts;
   assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune', '/api/analytics/dagi-area?kommune=0101', '/api/analytics/dagi-areas?layer=kommune']);
   assert.strictEqual(w.cell('0101', 'heard').textContent, '99,999', 'the cell was not patched');
   assert.strictEqual(w.cell('0101', 'repeatersPer100Km2').textContent, (23 / 0.901).toFixed(2));
-  assert.ok(w.cell('0101', 'repeatersPer100Km2').getAttribute('title').includes('23 repeaters'));
+  assert.ok(w.cell('0101', 'repeatersPer100Km2').getAttribute('title').includes('23 active repeaters'));
   assert.strictEqual(w.cell('0101', 'gaps').textContent, 'No observer');
   assert.strictEqual(w.cell('0147', 'gaps').textContent, 'Nothing heard', 'the old gaps were kept');
   assert.strictEqual(cls('0101'), 'analytics-dagi-row analytics-dagi-row-gaps', 'a row that gained gaps');
