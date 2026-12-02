@@ -227,10 +227,13 @@ func (c Config) OrthoActive() bool {
 
 // KeyFeatures lists, in one place, every feature that needs
 // map.datafordeler.apiKey (#1065) and is therefore off while Active is
-// false. The startup line names all of them.
+// false. The startup line names all of them. Profile sharing (/p and its
+// card, map.dhm.profile.share) is served from the terrain profile, so it
+// is off with it.
 var KeyFeatures = []string{
 	"the DHM overlays",
 	"the terrain profile",
+	"profile sharing",
 	"the predicted reach from DHM",
 	"colour by elevation",
 	"the orthophoto",
