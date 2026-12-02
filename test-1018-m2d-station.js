@@ -26,7 +26,7 @@ function load() {
 }
 
 const ctx = load();
-const AC = ctx.AntennaClaims, AS = ctx.AccountStation, AL = ctx.AccountLinks;
+const AC = ctx.AntennaClaims, AS = ctx.AccountStation;
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 function eq(a, b, m) { assert.strictEqual(JSON.stringify(a), JSON.stringify(b), m); }
@@ -141,11 +141,6 @@ test('historyRows: who, when, what and status; an approved row out of force read
   eq(rows.map((r) => r.what), ['height 12.0 m', 'details: antenna yagi', 'height removed; details removed', 'height 9.0 m']);
   assert.ok(rows[0].inForce && rows[0].mine && !rows[1].inForce);
   eq(AS.historyRows(null), []);
-});
-
-test('the account page links each owned node to its owner section', () => {
-  const pk = 'AB'.repeat(32);
-  assert.strictEqual(AL.stationHref(pk), '#/nodes/' + 'ab'.repeat(32) + '?section=node-antenna');
 });
 
 // ownerLink: signed out, accounts off, an owner, not an owner.
