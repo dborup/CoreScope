@@ -613,7 +613,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.live-scope-notice-count:not(:empty)::before { content: " \00b7 "; }
+.live-scope-notice-count:not(:empty)::before { content: " \00b7  "; /* the escape takes one space */ }
 .live-scope-notice-why-btn {
   flex: none;
   position: relative;
