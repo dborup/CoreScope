@@ -65,6 +65,12 @@
     });
   }
 
+  // stationHref is the node page's owner section, where a linked owner
+  // edits the station data (#1018 M2d).
+  function stationHref(pubkey) {
+    return '#/nodes/' + encodeURIComponent(String(pubkey || '').toLowerCase()) + '?section=node-antenna';
+  }
+
   // chip is a node's state in the linking flow.
   function chip(status, refusal) {
     switch (status) {
@@ -289,6 +295,12 @@
       li.appendChild(ul);
     }
     var actions = el('div', 'acct-actions');
+    // #1018 M2d: the owner edits the station data on the node page, with
+    // no code and no advert.
+    var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
+    edit.setAttribute('href', stationHref(l.pubkey));
+    edit.setAttribute('data-testid', 'account-edit-station');
+    actions.appendChild(edit);
     if (l.tier === 'verified') {
       var lab = el('label', 'acct-check');
       var box = el('input');
@@ -642,6 +654,7 @@
     scrollToTab: scrollToTab,
     mountNodeOwners: mountNodeOwners,
     tierLabel: tierLabel,
+    stationHref: stationHref,
     linkable: linkable,
     chip: chip,
     batchDone: batchDone,

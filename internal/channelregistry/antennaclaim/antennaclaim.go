@@ -287,21 +287,62 @@ const ContactLiveSQL = `(status IN ('pending','proven') OR (status = 'approved' 
 type Parts struct{ Height, Details string }
 
 // Parts returns what c carries.
-func (c Command) Parts() Parts {
+func (c Command) Parts() Parts { return c.Edit().Parts() }
+
+// Edit is the station data one change carries: a height part (heightM or
+// clear) and a details part (details or clearDetails), each optional, at
+// least one. A claim carries one (Command.Edit), and so does an owner's
+// edit through an account link (#1018 M2d, account.OpStationSet).
+type Edit struct {
+	HeightM      *float64      `json:"heightM,omitempty"`
+	Clear        bool          `json:"clear,omitempty"`
+	Details      *DetailsInput `json:"details,omitempty"`
+	ClearDetails bool          `json:"clearDetails,omitempty"`
+}
+
+// Edit is the station data c carries.
+func (c Command) Edit() Edit {
+	return Edit{HeightM: c.HeightM, Clear: c.Clear, Details: c.Details, ClearDetails: c.ClearDetails}
+}
+
+// Parts is which parts e carries and how.
+func (e Edit) Parts() Parts {
 	var p Parts
 	switch {
-	case c.HeightM != nil:
+	case e.HeightM != nil:
 		p.Height = PartSet
-	case c.Clear:
+	case e.Clear:
 		p.Height = PartClear
 	}
 	switch {
-	case c.Details != nil:
+	case e.Details != nil:
 		p.Details = PartSet
-	case c.ClearDetails:
+	case e.ClearDetails:
 		p.Details = PartClear
 	}
 	return p
+}
+
+// Validate accepts at least one part, each a set or a clear but not both,
+// with a valid height and valid details.
+func (e Edit) Validate() error {
+	if (e.HeightM != nil && e.Clear) || (e.Details != nil && e.ClearDetails) || (e.Parts() == Parts{}) {
+		return ErrInvalidCommand
+	}
+	if e.HeightM != nil && !ValidHeight(*e.HeightM) {
+		return ErrInvalidCommand
+	}
+	if e.Details != nil && e.Details.Validate() != nil {
+		return ErrInvalidCommand
+	}
+	return nil
+}
+
+// ClearOnly reports whether every part e carries is a clear: the owner
+// withdraws their own data, which needs no position.
+func (e Edit) ClearOnly() bool {
+	p := e.Parts()
+	return p.Height != PartSet && p.Details != PartSet
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -312,14 +353,7 @@ func (c Command) Validate() error {
 	}
 	switch c.Op {
 	case OpClaim:
-		if !ValidPubKey(c.PubKey) || !ValidCode(c.Code) || (c.HeightM != nil && c.Clear) ||
-			(c.Details != nil && c.ClearDetails) || (c.Parts() == Parts{}) {
-			return ErrInvalidCommand
-		}
-		if c.HeightM != nil && !ValidHeight(*c.HeightM) {
-			return ErrInvalidCommand
-		}
-		if c.Details != nil && c.Details.Validate() != nil {
+		if !ValidPubKey(c.PubKey) || !ValidCode(c.Code) || c.Edit().Validate() != nil {
 			return ErrInvalidCommand
 		}
 	case OpApprove, OpReject, OpRevoke:

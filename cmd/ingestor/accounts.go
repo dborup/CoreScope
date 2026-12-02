@@ -403,6 +403,10 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if err := applyLinkWrite(ctx, tx, cmd, l, nowMs); err != nil {
 			return err
 		}
+	case account.OpStationSet:
+		if err := applyStationEdit(ctx, tx, cmd, l, nowMs); err != nil {
+			return err
+		}
 	default:
 		return account.ErrInvalidCommand
 	}

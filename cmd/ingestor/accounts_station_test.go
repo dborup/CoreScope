@@ -1,0 +1,437 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+)
+
+// #1018 M2d — station data through owner links, the writer side. A linked
+// owner (verified or self-reported, owner decision 2026-12-02) edits the
+// node's station data with no advert claim: every edit is a claim row with
+// account_id, link_id and via = 'link'; the last write wins by created_at,
+// then request_id; structured values apply at once; new free text waits for
+// the administrator; a new co-owner's probation and an open objection send
+// the whole edit to review.
+
+var probationOff = 0
+
+func stationRig(t *testing.T, probation *int) *linkRig {
+	t.Helper()
+	return newLinkRig(t, &account.Config{ProbationHours: probation})
+}
+
+func heightEdit(h float64) *antennaclaim.Edit { return &antennaclaim.Edit{HeightM: &h} }
+
+func detailsEdit(d antennaclaim.StationDetails, admin string) *antennaclaim.Edit {
+	return &antennaclaim.Edit{Details: &antennaclaim.DetailsInput{StationDetails: d, ContactAdmin: admin}}
+}
+
+// edit sends OpStationSet for node from aid with request id id (random
+// when empty) and edit time at (the clock when 0).
+func (r *linkRig) edit(aid string, node int, e *antennaclaim.Edit, id string, at int64) account.Result {
+	r.t.Helper()
+	if id == "" {
+		id = r.id()
+	}
+	if at == 0 {
+		at = r.clock.UnixMilli()
+	}
+	r.send(account.Command{RequestID: id, Op: account.OpStationSet, AccountID: aid, Gen: 1, PubKey: r.nodes[node].pk, Station: e, CreatedAt: at})
+	res := r.res(id)
+	r.clock = r.clock.Add(time.Second)
+	return res
+}
+
+func (r *linkRig) mustEdit(aid string, node int, e *antennaclaim.Edit) string {
+	r.t.Helper()
+	id := r.id()
+	if res := r.edit(aid, node, e, id, 0); res.Status != account.RequestDone {
+		r.t.Fatalf("edit by %s: %+v", aid, res)
+	}
+	return id
+}
+
+type claimState struct {
+	status, approvedBy, via, account, link string
+	heightInForce, detailsInForce          bool
+	contact                                string
+}
+
+func (r *linkRig) stationRow(id string) claimState {
+	r.t.Helper()
+	var c claimState
+	var by, via, acc, link, contact sql.NullString
+	if err := r.store.db.QueryRow(`SELECT status, approved_by, via, account_id, link_id, height_in_force, details_in_force, contact_public
+		FROM node_antenna_claims WHERE request_id = ?`, id).Scan(&c.status, &by, &via, &acc, &link, &c.heightInForce, &c.detailsInForce, &contact); err != nil {
+		r.t.Fatalf("claim %s: %v", id, err)
+	}
+	c.approvedBy, c.via, c.account, c.link, c.contact = by.String, via.String, acc.String, link.String, contact.String
+	return c
+}
+
+// heightInForce is node i's height in force, or -1.
+func (r *linkRig) heightInForce(i int) float64 {
+	r.t.Helper()
+	var h float64
+	err := r.store.db.QueryRow(`SELECT height_m FROM node_antenna_claims WHERE pubkey = ? AND status = 'approved' AND height_in_force = 1`,
+		r.nodes[i].pk).Scan(&h)
+	if err == sql.ErrNoRows {
+		return -1
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return h
+}
+
+func (r *linkRig) detailsInForce(i int) (typ, contact string) {
+	r.t.Helper()
+	var t, c sql.NullString
+	err := r.store.db.QueryRow(`SELECT antenna_type, contact_public FROM node_antenna_claims WHERE pubkey = ? AND status = 'approved' AND details_in_force = 1`,
+		r.nodes[i].pk).Scan(&t, &c)
+	if err != nil && err != sql.ErrNoRows {
+		r.t.Fatal(err)
+	}
+	return t.String, c.String
+}
+
+// Two co-owners edit one after the other: the later edit is in force, and
+// both rows stay, each naming its account and link.
+func TestStation1018_LastWriteWinsAcrossCoOwners(t *testing.T) {
+	r := stationRig(t, &probationOff)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	r.linked(b, 0)
+	first := r.mustEdit(a, 0, heightEdit(10))
+	if h := r.heightInForce(0); h != 10 {
+		t.Fatalf("after a's edit: %v", h)
+	}
+	second := r.mustEdit(b, 0, heightEdit(12))
+	if h := r.heightInForce(0); h != 12 {
+		t.Fatalf("after b's edit: %v", h)
+	}
+	ca, cb := r.stationRow(first), r.stationRow(second)
+	if ca.status != antennaclaim.StatusSuperseded || cb.status != antennaclaim.StatusApproved || cb.approvedBy != antennaclaim.ApprovedByAuto {
+		t.Fatalf("rows %+v %+v", ca, cb)
+	}
+	if ca.via != account.ViaLink || ca.account != a || ca.link != r.linkID(a, 0) || cb.account != b || cb.link != r.linkID(b, 0) {
+		t.Fatalf("who: %+v %+v", ca, cb)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ? AND via = 'link'`, r.nodes[0].pk); n != 2 {
+		t.Fatalf("%d link rows, want both edits kept", n)
+	}
+}
+
+// An edit applied after a newer one (the queue's order is not the edit
+// order) takes no part from it: last write wins by edit time.
+func TestStation1018_AnOlderEditAppliedLaterLoses(t *testing.T) {
+	r := stationRig(t, &probationOff)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	r.linked(b, 0)
+	t0 := r.clock.UnixMilli()
+	newer := r.id()
+	if res := r.edit(b, 0, heightEdit(12), newer, t0+5000); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	older := r.id()
+	if res := r.edit(a, 0, &antennaclaim.Edit{HeightM: ptrF(10), Details: &antennaclaim.DetailsInput{StationDetails: antennaclaim.StationDetails{AntennaType: "yagi"}}}, older, t0); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	if h := r.heightInForce(0); h != 12 {
+		t.Fatalf("height %v, want the newer edit's 12", h)
+	}
+	// The older edit still takes the part the newer one did not carry.
+	if typ, _ := r.detailsInForce(0); typ != "yagi" {
+		t.Fatalf("details %q, want the older edit's, which nothing newer replaced", typ)
+	}
+	if c := r.stationRow(older); c.status != antennaclaim.StatusApproved || c.heightInForce || !c.detailsInForce {
+		t.Fatalf("older edit %+v", c)
+	}
+	// One carrying only what a newer edit holds is superseded at once.
+	oldest := r.id()
+	if res := r.edit(a, 0, heightEdit(8), oldest, t0-1000); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	if c := r.stationRow(oldest); c.status != antennaclaim.StatusSuperseded || c.heightInForce {
+		t.Fatalf("oldest edit %+v", c)
+	}
+	if h := r.heightInForce(0); h != 12 {
+		t.Fatalf("height %v", h)
+	}
+}
+
+// The tie-break: two edits with the same edit time; the greater request id
+// wins, whichever the ingestor applies first.
+func TestStation1018_TieBreakByRequestID(t *testing.T) {
+	for _, order := range []string{"low first", "high first"} {
+		t.Run(order, func(t *testing.T) {
+			r := stationRig(t, &probationOff)
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			r.linked(b, 0)
+			at := r.clock.UnixMilli()
+			low, high := strings.Repeat("1", 32), strings.Repeat("9", 32)
+			if order == "low first" {
+				r.edit(a, 0, heightEdit(10), low, at)
+				r.edit(b, 0, heightEdit(12), high, at)
+			} else {
+				r.edit(b, 0, heightEdit(12), high, at)
+				r.edit(a, 0, heightEdit(10), low, at)
+			}
+			if h := r.heightInForce(0); h != 12 {
+				t.Fatalf("height %v, want the greater request id's 12", h)
+			}
+			if c := r.stationRow(low); c.status != antennaclaim.StatusSuperseded {
+				t.Fatalf("low %+v", c)
+			}
+		})
+	}
+}
+
+// Owner decision 2026-12-02: a self-reported owner (the one-click admin
+// login) writes structured station data like a verified one: approved at
+// once, by 'auto'.
+func TestStation1018_SelfReportedStructuredFieldsAutoApproved(t *testing.T) {
+	r := stationRig(t, nil)
+	a := r.acct(1)
+	r.heard(0, advRepeater)
+	if res := r.adminLogin(a, 0); res.Status != account.RequestDone {
+		t.Fatal(res)
+	}
+	gain, tx := 6.0, 22.0
+	id := r.mustEdit(a, 0, &antennaclaim.Edit{HeightM: ptrF(18.5), Details: &antennaclaim.DetailsInput{StationDetails: antennaclaim.StationDetails{
+		AntennaType: "omni", GainDBi: &gain, Hardware: "heltec-mesh-solar", TxPowerDbm: &tx, Power: []string{"mains"}, Installation: "mast"}}})
+	c := r.stationRow(id)
+	if c.status != antennaclaim.StatusApproved || c.approvedBy != antennaclaim.ApprovedByAuto || !c.heightInForce || !c.detailsInForce {
+		t.Fatalf("self-reported edit %+v", c)
+	}
+	if h := r.heightInForce(0); h != 18.5 {
+		t.Fatalf("height %v", h)
+	}
+	// The node page reads it: a position to serve it at.
+	var lat sql.NullFloat64
+	if err := r.store.db.QueryRow(`SELECT proof_lat FROM node_antenna_claims WHERE request_id = ?`, id).Scan(&lat); err != nil || !lat.Valid {
+		t.Fatalf("no position on the row: %v %v", lat, err)
+	}
+}
+
+// Probation: for probationHours after joining a node that already had an
+// owner, a new co-owner's edits go to review whole, whatever the tier. The
+// first owner is never on probation; after the window the new one is not.
+func TestStation1018_ProbationForcesReview(t *testing.T) {
+	for _, tier := range []string{account.TierVerified, account.TierSelfReported} {
+		t.Run(tier, func(t *testing.T) {
+			r := stationRig(t, nil)
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			if tier == account.TierVerified {
+				r.linked(b, 0)
+			} else if res := r.adminLogin(b, 0); res.Status != account.RequestDone {
+				t.Fatal(res)
+			}
+			r.mustEdit(a, 0, heightEdit(10))
+			id := r.mustEdit(b, 0, heightEdit(30))
+			if c := r.stationRow(id); c.status != antennaclaim.StatusProven || c.heightInForce || c.approvedBy != "" {
+				t.Fatalf("on probation: %+v", c)
+			}
+			if h := r.heightInForce(0); h != 10 {
+				t.Fatalf("height %v, want the first owner's 10 still", h)
+			}
+			if n := r.count(`SELECT needs_review FROM node_antenna_claims WHERE request_id = ?`, id); n != 1 {
+				t.Fatal("not flagged for review")
+			}
+			// The administrator approves it through the claim queue.
+			r.decide898(antennaclaim.OpApprove, id)
+			if h := r.heightInForce(0); h != 30 {
+				t.Fatalf("after approval: %v", h)
+			}
+			r.clock = r.clock.Add(account.DefaultProbationHours * time.Hour)
+			later := r.mustEdit(b, 0, heightEdit(31))
+			if c := r.stationRow(later); c.status != antennaclaim.StatusApproved {
+				t.Fatalf("after probation: %+v", c)
+			}
+		})
+	}
+}
+
+// The first owner of a node, and a co-owner who joined after every earlier
+// owner had left, are not on probation.
+func TestStation1018_NoProbationWithoutAnEarlierOwner(t *testing.T) {
+	r := stationRig(t, nil)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	if c := r.stationRow(r.mustEdit(a, 0, heightEdit(10))); c.status != antennaclaim.StatusApproved {
+		t.Fatalf("first owner: %+v", c)
+	}
+	r.cmd(account.Command{Op: account.OpLeave, AccountID: a, PubKey: r.nodes[0].pk})
+	r.linked(b, 0)
+	if c := r.stationRow(r.mustEdit(b, 0, heightEdit(11))); c.status != antennaclaim.StatusApproved {
+		t.Fatalf("after the earlier owner left: %+v", c)
+	}
+}
+
+// An open objection against an owner's link sends their edits to review,
+// verified or self-reported; once withdrawn, they apply again.
+func TestStation1018_ObjectionForcesReview(t *testing.T) {
+	for _, tier := range []string{account.TierVerified, account.TierSelfReported} {
+		t.Run(tier, func(t *testing.T) {
+			r := stationRig(t, &probationOff)
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			if tier == account.TierVerified {
+				r.linked(b, 0)
+			} else {
+				r.adminLogin(b, 0)
+			}
+			if res := r.cmd(account.Command{Op: account.OpObject, AccountID: a, LinkID: r.linkID(b, 0), Reason: account.ObjectionNotAnOwner}); res.Status != account.RequestDone {
+				t.Fatalf("objection: %+v", res)
+			}
+			obj := r.objection(a, r.linkID(b, 0))
+			id := r.mustEdit(b, 0, heightEdit(30))
+			if c := r.stationRow(id); c.status != antennaclaim.StatusProven {
+				t.Fatalf("with an open objection: %+v", c)
+			}
+			if h := r.heightInForce(0); h != -1 {
+				t.Fatalf("height in force %v", h)
+			}
+			if res := r.cmd(account.Command{Op: account.OpObjectionWithdraw, AccountID: a, ObjectionID: obj}); res.Status != account.RequestDone {
+				t.Fatal(res)
+			}
+			if c := r.stationRow(r.mustEdit(b, 0, heightEdit(31))); c.status != antennaclaim.StatusApproved {
+				t.Fatalf("after the withdrawal: %+v", c)
+			}
+		})
+	}
+}
+
+// Free text waits for the administrator for everyone (decision 7): an edit
+// with a new public contact applies its structured part now and keeps the
+// whole edit for review; approving it puts the contact in force. A contact
+// already in force does not wait again. The admin contact stays admin-only.
+func TestStation1018_FreeTextGoesToReview(t *testing.T) {
+	r := stationRig(t, nil)
+	a := r.acct(1)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	id := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC"}, "ring me"))
+	review := account.ReviewClaimID(id)
+	if c := r.stationRow(id); c.status != antennaclaim.StatusApproved || !c.detailsInForce || c.contact != "" {
+		t.Fatalf("structured part %+v", c)
+	}
+	if c := r.stationRow(review); c.status != antennaclaim.StatusProven || c.contact != "OZ1ABC" || c.account != a || c.via != account.ViaLink {
+		t.Fatalf("review part %+v", c)
+	}
+	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "" {
+		t.Fatalf("in force %q %q, want the type without the unreviewed contact", typ, contact)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM node_claim_admin_contacts WHERE contact = 'ring me' AND request_id IN (?, ?)`, id, review); n != 2 {
+		t.Fatalf("admin contact on %d rows", n)
+	}
+	r.decide898(antennaclaim.OpApprove, review)
+	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "OZ1ABC" {
+		t.Fatalf("after approval %q %q", typ, contact)
+	}
+	// The same contact again: nothing waits.
+	again := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "panel", ContactPublic: "OZ1ABC"}, ""))
+	if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE request_id = ?`, account.ReviewClaimID(again)); n != 0 {
+		t.Fatal("an unchanged contact went to review")
+	}
+	if typ, contact := r.detailsInForce(0); typ != "panel" || contact != "OZ1ABC" {
+		t.Fatalf("unchanged contact: %q %q", typ, contact)
+	}
+	// A hardware model typed under "other" is free text too.
+	model := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{Hardware: "other", HardwareModel: "Homebrew 1"}, ""))
+	if c := r.stationRow(account.ReviewClaimID(model)); c.status != antennaclaim.StatusProven {
+		t.Fatalf("model review %+v", c)
+	}
+	var hwModel sql.NullString
+	if err := r.store.db.QueryRow(`SELECT hardware_model FROM node_antenna_claims WHERE request_id = ?`, model).Scan(&hwModel); err != nil || hwModel.Valid {
+		t.Fatalf("structured part carries the model %v %v", hwModel, err)
+	}
+}
+
+// Only an active owner of the node edits; a node without a position takes
+// no values (only clears); a node's link edits per day are bounded; a
+// replayed command adds nothing.
+func TestStation1018_Refusals(t *testing.T) {
+	r := stationRig(t, &probationOff)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.heard(1, advRepeater)
+	r.linked(a, 0)
+	if res := r.edit(b, 0, heightEdit(10), "", 0); res.Status != account.RequestError || res.Error != errNotAnOwner.Error() {
+		t.Fatalf("not an owner: %+v", res)
+	}
+	if res := r.edit(a, 1, heightEdit(10), "", 0); res.Status != account.RequestError || res.Error != errNotAnOwner.Error() {
+		t.Fatalf("another node: %+v", res)
+	}
+	if res := r.cmd(account.Command{Op: account.OpStationSet, AccountID: a, Gen: 2, PubKey: r.nodes[0].pk, Station: heightEdit(10)}); res.Error != errSessionEnded.Error() {
+		t.Fatalf("old generation: %+v", res)
+	}
+	if _, err := r.store.db.Exec(`UPDATE nodes SET lat = NULL, lon = NULL WHERE public_key = ?`, r.nodes[0].pk); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.edit(a, 0, heightEdit(10), "", 0); res.Status != account.RequestError || res.Error != errNoPosition.Error() {
+		t.Fatalf("no position: %+v", res)
+	}
+	if res := r.edit(a, 0, &antennaclaim.Edit{Clear: true}, "", 0); res.Status != account.RequestDone {
+		t.Fatalf("a clear needs no position: %+v", res)
+	}
+	if _, err := r.store.db.Exec(`UPDATE nodes SET lat = ?, lon = ? WHERE public_key = ?`, claimLat, claimLon, r.nodes[0].pk); err != nil {
+		t.Fatal(err)
+	}
+	// Replay: the same command applied twice is one row.
+	cmd := account.Command{RequestID: strings.Repeat("e", 32), Op: account.OpStationSet, AccountID: a, Gen: 1, PubKey: r.nodes[0].pk,
+		Station: heightEdit(15), CreatedAt: r.clock.UnixMilli()}
+	for i := 0; i < 2; i++ {
+		if err := r.store.applyAccountWrite(context.Background(), cmd, r.acc.limits, r.clock.UnixMilli()); err != nil {
+			t.Fatalf("apply %d: %v", i, err)
+		}
+	}
+	if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE request_id = ?`, cmd.RequestID); n != 1 {
+		t.Fatalf("%d rows after a replay", n)
+	}
+	// The per-node day bound, all owners together.
+	for i := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ? AND via = 'link'`, r.nodes[0].pk); i < account.MaxStationEditsPerNodePerDay; i++ {
+		if _, err := r.store.db.Exec(`INSERT INTO node_antenna_claims (request_id, pubkey, height_m, height_op, code, status, created_at, expires_at, via, account_id, link_id)
+			VALUES (?, ?, 1, 'set', '', 'superseded', ?, ?, 'link', ?, ?)`, fmt.Sprintf("%032x", 0xf00000+i), r.nodes[0].pk, r.clock.UnixMilli(), r.clock.UnixMilli(), a, r.linkID(a, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res := r.edit(a, 0, heightEdit(10), "", 0); res.Status != account.RequestError || res.Error != errTooManyEdits.Error() {
+		t.Fatalf("over the day bound: %+v", res)
+	}
+	r.clock = r.clock.Add(25 * time.Hour)
+	if res := r.edit(a, 0, heightEdit(10), "", 0); res.Status != account.RequestDone {
+		t.Fatalf("next day: %+v", res)
+	}
+}
+
+// A direct advert claim is unchanged: no via, no account, no link.
+func TestStation1018_AdvertClaimUnchanged(t *testing.T) {
+	r := stationRig(t, nil)
+	r.claim("1111111111111111", 12, "7KX9QM")
+	var via, acc sql.NullString
+	if err := r.store.db.QueryRow(`SELECT via, account_id FROM node_antenna_claims WHERE request_id = '1111111111111111'`).Scan(&via, &acc); err != nil {
+		t.Fatal(err)
+	}
+	if via.Valid || acc.Valid {
+		t.Fatalf("advert claim via=%v account=%v", via, acc)
+	}
+}
+
+func ptrF(f float64) *float64 { return &f }

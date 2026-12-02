@@ -184,7 +184,13 @@
       var p = powerList(d.power);
       if (p) det.power = p;
       if (labelOf(INSTALLATIONS, d.installation)) det.installation = d.installation;
-      addKept(det, d.kept);
+      var kept = d.kept;
+      if (d.stationRaw) {
+        var sf = parseStationFields(d.stationRaw);
+        if (sf.error) return { error: sf.error, field: sf.field };
+        kept = sf.values;
+      }
+      addKept(det, kept);
       if (d.hardware) {
         if (!validHardwareKey(d.hardware)) return { error: 'Choose the hardware from the list.', field: 'hardware' };
         det.hardware = d.hardware;
@@ -307,6 +313,55 @@
     var power = det.power || [];
     if (power.indexOf('battery') >= 0 && isNum(kept.batteryWh)) det.batteryWh = kept.batteryWh;
     if (power.indexOf('solar') >= 0 && isNum(kept.solarW)) det.solarW = kept.solarW;
+  }
+
+  // STATION_FIELDS are the form's inputs for the #1017 M3 values (#1018
+  // M2d: an owner fills in everything in one sitting): [key, label, unit,
+  // min, max, step (0.1 or 1), example], with the bounds of
+  // antennaclaim.DetailsInput.Validate. A value off its grid is refused,
+  // never rounded, like a height; empty means "not given".
+  var STATION_FIELDS = [
+    ['txPowerDbm', 'TX power at the antenna port', 'dBm', -9, 37, 0.1, '22'],
+    ['cableLossDb', 'Cable and connector loss', 'dB', 0, 20, 0.1, '1.5'],
+    ['azimuthDeg', 'Direction the antenna points', '\u00b0 from north', 0, 359, 1, '270'],
+    ['beamwidthDeg', 'Beamwidth', '\u00b0', 10, 180, 1, '60'],
+    ['batteryWh', 'Battery capacity', 'Wh', 0.1, 5000, 0.1, '100'],
+    ['solarW', 'Solar panel', 'W', 0.1, 500, 0.1, '20']
+  ];
+
+  // parseStationFields reads the raw inputs ({txPowerDbm: '22', …}) into
+  // numbers: → { values } or { error, field }. A decimal comma and a minus
+  // sign (U+2212) are accepted. Which values are sent is addKept's rule.
+  function parseStationFields(raw) {
+    var values = {};
+    raw = raw || {};
+    for (var i = 0; i < STATION_FIELDS.length; i++) {
+      var f = STATION_FIELDS[i];
+      var s = String(raw[f[0]] == null ? '' : raw[f[0]]).trim().replace(',', '.').replace(/^\u2212/, '-');
+      if (!s) continue;
+      var whole = f[5] === 1;
+      var ok = whole ? /^-?[0-9]{1,4}$/.test(s) : /^-?[0-9]{1,4}(\.[0-9]+)?$/.test(s);
+      var unit = f[2].charAt(0) === '\u00b0' ? '\u00b0' : ' ' + f[2];
+      var range = f[1] + ' must be ' + f[3] + ' to ' + f[4] + unit + (whole ? ', a whole number.' : ', in steps of 0.1.');
+      if (!ok || (!whole && /\.[0-9]{2,}$/.test(s) && !/\.[0-9]0+$/.test(s))) return { error: range, field: f[0] };
+      var n = whole ? Number(s) : Math.round(Number(s) * 10) / 10;
+      if (n === 0) n = 0; // no -0 on the wire
+      if (!(n >= f[3] && n <= f[4])) return { error: range, field: f[0] };
+      values[f[0]] = n;
+    }
+    if (isNum(values.beamwidthDeg) && !isNum(values.azimuthDeg)) return { error: 'Give the direction too, or leave the beamwidth empty.', field: 'beamwidthDeg' };
+    return { values: values };
+  }
+
+  // stationFieldsShown is which of the M3 inputs apply to the form's other
+  // choices: the direction and beamwidth for yagi or panel, the battery with
+  // power battery, the solar panel with power solar (the server's
+  // cross-field rules). A hidden input is not sent.
+  function stationFieldsShown(antennaType, power) {
+    var directional = antennaType === 'yagi' || antennaType === 'panel';
+    power = power || {};
+    return { txPowerDbm: true, cableLossDb: true, azimuthDeg: directional, beamwidthDeg: directional,
+      batteryWh: !!power.battery, solarW: !!power.solar };
   }
 
   // keptValues is the admin row's text for the M3 values a claim sets.
@@ -952,7 +1007,39 @@
       body.appendChild(el('p', 'text-muted', NO_POSITION));
       return;
     }
-    renderForm(body, n, view);
+    // An owner linked to this node through their account (#1018 M2d)
+    // saves without a code; everyone else gets the claim form.
+    var AS = root.AccountStation;
+    if (!AS) { renderForm(body, n, view); return; }
+    AS.ownerLink(n.public_key).then(function (link) {
+      if (!view.alive || !body.isConnected) return;
+      view.link = link;
+      renderForm(body, n, view);
+      if (!link) return;
+      var hist = el('div', 'acst-history-host');
+      hist.hidden = true;
+      section.appendChild(hist);
+      var H = hw();
+      (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
+        AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
+          var line = body.querySelector('.acst-review');
+          if (line) { line.textContent = text; line.hidden = !text; }
+        });
+      });
+    });
+  }
+
+  // detailsText is a details set in one line, for the owner's change log.
+  function detailsText(d, entries) {
+    if (!d) return '';
+    var out = [];
+    var hwText = hardwareText(entries, typeof d.hardware === 'string' ? d.hardware : '', d.hardwareModel);
+    if (hwText) out.push(hwText);
+    else if (d.hardware) out.push(String(d.hardware) + (d.hardwareModel ? ' ' + String(d.hardwareModel) : ''));
+    detailValues(d).forEach(function (r) { out.push(r[0].toLowerCase() + ' ' + r[1]); });
+    out = out.concat(keptValues(d));
+    if (typeof d.contactPublic === 'string' && d.contactPublic) out.push('public contact ' + d.contactPublic);
+    return out.join(', ');
   }
 
   // radioGroup builds one fieldset of Keep/Set/Remove-style radios. It
@@ -1167,6 +1254,30 @@
     wrap.appendChild(powerSet);
     var inst = selectOf(INSTALLATIONS, 'ac-installation');
     wrap.appendChild(field('Installation', inst, null, 'acInstallation'));
+    // The radio, direction and power values (#1017 M3), each shown only
+    // where the server's rules let it apply.
+    var radio = el('fieldset', 'ac-fieldset ac-radio');
+    radio.appendChild(el('legend', 'ac-label', 'Radio and power (optional)'));
+    var sfInputs = {}, sfRows = {};
+    STATION_FIELDS.forEach(function (f) {
+      var inp = textInput('ac-' + f[0], { inputmode: f[3] < 0 ? 'text' : (f[5] === 1 ? 'numeric' : 'decimal'), placeholder: f[6] });
+      inp.className = 'input ac-num';
+      var id = 'ac' + f[0].charAt(0).toUpperCase() + f[0].slice(1);
+      var row = field(f[1] + ' (' + f[2] + ')', inp, null, id);
+      sfInputs[f[0]] = inp;
+      sfRows[f[0]] = row;
+      radio.appendChild(row);
+    });
+    wrap.appendChild(radio);
+    function syncShown() {
+      var ticked = {};
+      POWER.forEach(function (p) { ticked[p[0]] = powerBoxes[p[0]].checked; });
+      var shown = stationFieldsShown(type.value, ticked);
+      STATION_FIELDS.forEach(function (f) { sfRows[f[0]].hidden = !shown[f[0]]; });
+    }
+    type.addEventListener('change', syncShown);
+    powerSet.addEventListener('change', syncShown);
+    syncShown();
     var pub = textInput('ac-contact-public', { maxlength: '64' });
     pub.className = 'input ac-contact';
     var pubRow = field('Public contact (optional)', pub, 'Shown publicly to everyone on this node\u2019s page.', 'acContactPublic', 'Shown publicly');
@@ -1182,7 +1293,6 @@
     wrap.appendChild(el('p', 'ac-field-hint ac-replace-note', 'Saving details replaces all of them: an administrator contact you leave empty is removed.'));
 
     var dirty = false;
-    var kept = {};
     wrap.addEventListener('input', function () { dirty = true; });
     wrap.addEventListener('change', function () { dirty = true; });
     loadStation(n, view).then(function (r) {
@@ -1194,25 +1304,42 @@
       inst.value = pf.installation;
       pub.value = pf.contactPublic;
       hwp.set(pf.hardware, pf.hardwareModel);
-      kept = keptStationFields(r);
+      var kept = keptStationFields(r);
+      STATION_FIELDS.forEach(function (f) {
+        var v = kept[f[0]];
+        sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
+      });
+      syncShown();
     });
     return {
       el: wrap,
       read: function () {
         var power = {};
         POWER.forEach(function (p) { power[p[0]] = powerBoxes[p[0]].checked; });
+        var shown = stationFieldsShown(type.value, power);
+        var stationRaw = {};
+        STATION_FIELDS.forEach(function (f) { if (shown[f[0]]) stationRaw[f[0]] = sfInputs[f[0]].value; });
         return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
-          contactPublic: pub.value, contactAdmin: adm.value, kept: kept }, hwp.read());
+          contactPublic: pub.value, contactAdmin: adm.value, stationRaw: stationRaw }, hwp.read());
       },
       activate: hwp.activate,
-      focus: { gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }
+      focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }, sfInputs)
     };
   }
 
   function renderForm(body, n, view) {
     body.textContent = '';
     var details = !!view.detailsEnabled;
-    body.appendChild(el('p', 'ac-hint', details
+    var link = view.link || null;
+    if (link) {
+      var hint = el('p', 'ac-hint acst-owner-hint', root.AccountStation.ownerHint(link));
+      hint.setAttribute('data-testid', 'acst-owner-hint');
+      body.appendChild(hint);
+      var review = el('p', 'acst-review');
+      review.setAttribute('data-testid', 'acst-review');
+      review.hidden = true;
+      body.appendChild(review);
+    } else body.appendChild(el('p', 'ac-hint', details
       ? 'Own this node? Tell this site how high its antenna is and how the station is built. Terrain profiles use the height instead of an estimate; the station details are shown on this page. ' +
         'You prove you control the node by putting a short code into its name and sending an advert. One code covers everything you change here.'
       : 'Own this node? Tell this site how high its antenna is. Terrain profiles use it instead of an estimate. ' +
@@ -1250,7 +1377,7 @@
       form.appendChild(detailModes.fieldset);
     }
     var actions = el('div', 'ac-row ac-submit-row');
-    var submit = el('button', 'btn btn-primary ac-submit', 'Get code');
+    var submit = el('button', 'btn btn-primary ac-submit', link ? 'Save' : 'Get code');
     submit.type = 'submit';
     submit.setAttribute('data-testid', 'ac-submit');
     actions.appendChild(submit);
@@ -1285,6 +1412,11 @@
     heightModes.on(sync);
     if (detailModes) detailModes.on(sync);
     sync();
+    if (view.flash) {
+      setStatus(status, view.flash);
+      status.setAttribute('data-testid', 'ac-form-status');
+      view.flash = null;
+    }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var built = buildClaimBody(choice());
@@ -1295,6 +1427,7 @@
         return;
       }
       var claim = built.body;
+      if (link) { saveAsOwner(claim); return; }
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Asking for a code…', kind: 'info' });
@@ -1322,6 +1455,27 @@
         setStatus(status, { text: msg, kind: 'error' });
       }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
     });
+
+    // saveAsOwner sends the edit through the account link and, once the
+    // ingestor applied it, draws the section again: the height line, the
+    // Station block and the change log then show the new values.
+    function saveAsOwner(claim) {
+      var AS = root.AccountStation;
+      submit.disabled = true;
+      status.setAttribute('data-busy', '');
+      setStatus(status, { text: 'Saving\u2026', kind: 'info' });
+      loadStation(n, view).then(function (r) {
+        var held = AS.heldFreeText(claim, r && !r.stale ? r.details : null);
+        return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
+          if (!view.alive) return;
+          view.station = null;
+          view.flash = AS.savedText(res.review, held);
+          renderOwnerSection(view.section, n, view);
+        });
+      }).then(null, function (err) {
+        if (view.alive && status.isConnected) setStatus(status, { text: err.message, kind: 'error' });
+      }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
+    }
   }
 
   function renderClaim(body, n, view, id, info) {
@@ -1757,6 +1911,9 @@
     stationView: stationView,
     stationPrefill: stationPrefill,
     keptStationFields: keptStationFields,
+    parseStationFields: parseStationFields,
+    stationFieldsShown: stationFieldsShown,
+    STATION_FIELDS: STATION_FIELDS,
     stationHardwareKey: stationHardwareKey,
     checkHardwareModel: checkHardwareModel,
     adminNeedsHardware: adminNeedsHardware,

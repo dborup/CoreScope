@@ -174,7 +174,7 @@ func SkipsWriteBudget(op string) bool {
 // AccountOps lists every op a signed-in account can send.
 func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
-		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw}
+		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet}
 }
 
 // ValidObjectionReason accepts the fixed reasons.

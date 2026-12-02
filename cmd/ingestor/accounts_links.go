@@ -52,7 +52,7 @@ var (
 func isLinkOutcome(err error) bool {
 	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
 		errAlreadyOwner, errNodeFull, errNodeRate, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
-		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon} {
+		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon, errNotAnOwner, errNoPosition, errTooManyEdits} {
 		if errors.Is(err, e) {
 			return true
 		}

@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+/* E2E (#1018 M2d): the owner's golden path with the real binaries — link a
+ * repeater, fill in its station data, and the node page shows it.
+ *
+ * Starts its own ingestor and server (both built from this repo) against a
+ * temp copy of the E2E fixture database with accounts, antenna claims and
+ * station details on, plus a minimal MQTT broker (tests/e2e-real-stack.js).
+ * Two seeded companions (test keys) and two seeded repeaters with a
+ * position. For each viewport (375x560 light with real taps; 1280x900 dark
+ * with the mouse), one owner:
+ *
+ *   1. signs in with a signed challenge (#1018 M1b, done through the API in
+ *      the page: the sign-in UI has its own suite) and has the repeater in
+ *      My nodes;
+ *   2. links it on the Account page with the one-click admin login (#1018
+ *      M2b) through the fake companion of tests/fake-companion.js: the real
+ *      server queues it and the real ingestor links it self-reported;
+ *   3. taps "Edit station data" on the owner card: the node page's owner
+ *      section says "You own this node", asks for no code, and its button
+ *      is Save;
+ *   4. sets the height and every station detail in one go (antenna, gain,
+ *      power, installation, TX power, cable loss, direction, beamwidth,
+ *      battery, solar panel and a public contact) and taps Save: the page
+ *      waits for the ingestor, says the contact waits for an administrator,
+ *      and draws the Station block with the new values at once (the claim
+ *      snapshot is dropped on "done") without the unreviewed contact;
+ *   5. the change log lists the edit (in use) and the contact (waiting),
+ *      by "You (admin login)", and never the administrator contact;
+ *   6. a signed-out visitor sees the same Station block on the node page;
+ *   7. at 375x560 every control in the owner section is at least 44 px
+ *      high and nothing scrolls sideways; no uncaught page error.
+ *
+ * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
+ * CHROMIUM_PATH, CHROMIUM_REQUIRE=1, SCREENSHOT_DIR (optional PR shots).
+ */
+'use strict';
+
+const assert = require('assert');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+
+const ROOT = __dirname;
+const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
+const INGESTOR_BIN = path.resolve(process.env.CORESCOPE_INGESTOR_BIN || path.join(ROOT, 'corescope-ingestor'));
+const FIXTURE_DB = path.resolve(process.env.FIXTURE_DB || path.join(ROOT, 'test-fixtures', 'e2e-fixture.db'));
+const PUBLIC_DIR = path.resolve(process.env.PUBLIC_DIR || path.join(ROOT, 'public'));
+const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
+const API_KEY = 'e2e-m2d-station-admin-key-0123456789';
+const PW = 'Hill-top-91';
+const ADMIN_CONTACT = 'ZZadmin-only-7';
+const FAKE_SRC = fs.readFileSync(path.join(ROOT, 'tests', 'fake-companion.js'), 'utf8');
+const NAME = 'test-1018-m2d-station-e2e.js';
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + ((e && e.stack) || e)); }
+}
+
+// A test companion: an ed25519 key pair; the public key is its node key.
+function companion() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const raw = publicKey.export({ format: 'jwk' }).x;
+  return { pk: Buffer.from(raw, 'base64url').toString('hex'), privateKey };
+}
+
+const RUNS = [
+  { label: '375x560 light', vp: { width: 375, height: 560 }, theme: 'light', phone: true, rep: '5d' + '1a'.repeat(31), name: 'M2d Hilltop' },
+  { label: '1280x900 dark', vp: { width: 1280, height: 900 }, theme: 'dark', phone: false, rep: '5d' + '2b'.repeat(31), name: 'M2d Harbour' },
+];
+
+async function main() {
+  for (const f of [SERVER_BIN, INGESTOR_BIN, FIXTURE_DB]) {
+    if (!fs.existsSync(f)) { console.error(NAME + ': FAIL — missing ' + f); process.exit(1); }
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined,
+      args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
+  } catch (err) {
+    if (process.env.CHROMIUM_REQUIRE === '1') { console.error(NAME + ': FAIL — Chromium unavailable: ' + err.message); process.exit(1); }
+    console.log(NAME + ': SKIP (Chromium unavailable)');
+    process.exit(0);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-m2d-e2e-'));
+  const procs = createProcesses(dir);
+  const broker = await startFakeBroker();
+  const port = await portFrom(13700);
+  const base = 'http://localhost:' + port; // a Secure session cookie needs a secure context
+  const db = path.join(dir, 'meshcore.db');
+  fs.copyFileSync(FIXTURE_DB, db);
+  // The ingestor migrates the database first (it owns every write); the
+  // seed rows go in after, before the server reads its node cache.
+  const owners = RUNS.map(() => companion());
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const serverDir = path.join(dir, 'server');
+  fs.mkdirSync(serverDir);
+  fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
+  const ingestorConfig = path.join(dir, 'ingestor.json');
+  fs.writeFileSync(ingestorConfig, JSON.stringify(Object.assign({ dbPath: db,
+    mqttSources: [{ name: 'e2e', broker: 'mqtt://127.0.0.1:' + broker.port, topics: ['meshcore/#'], connectTimeoutSec: 5 }] }, cfg)));
+
+  const pageErrors = [];
+  try {
+    const ingestor = procs.start('ingestor', INGESTOR_BIN, ['-config', ingestorConfig]);
+    await waitFor('ingestor MQTT subscription', () => {
+      if (ingestor.exitCode !== null) throw new Error('ingestor exited: see ' + ingestor.logFile);
+      return procs.logHas(ingestor, /MQTT \[e2e\] subscribed/);
+    }, 60000);
+    const sql = (s) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, s], { encoding: 'utf8' }).trim();
+    const now = new Date().toISOString();
+    owners.forEach((o, i) => {
+      sql(`INSERT INTO nodes (public_key, name, role, last_seen, first_seen, advert_count) VALUES ('${o.pk}', 'E2E Companion ${i}', 'companion', '${now}', '${now}', 1)`);
+    });
+    RUNS.forEach((r, i) => {
+      sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.rep}', '${r.name}', 'repeater', ${55.70 + i / 100}, ${12.50 + i / 100}, '${now}', '${now}', 1)`);
+    });
+    const server = procs.start('server', SERVER_BIN, ['-port', String(port), '-db', db, '-public', PUBLIC_DIR, '-config-dir', serverDir]);
+    await waitFor('server health', async () => {
+      if (server.exitCode !== null) throw new Error('server exited: see ' + server.logFile);
+      return (await fetch(base + '/api/healthz')).ok;
+    }, 60000);
+    await waitFor('accounts available (session key)', async () => (await (await fetch(base + '/api/account/config')).json()).available, 30000);
+    console.log(`\n=== ${NAME} against ${base} ===\n`);
+
+    for (let i = 0; i < RUNS.length; i++) {
+      const run = RUNS[i], me = owners[i];
+      const ctx = await browser.newContext({ viewport: run.vp, hasTouch: run.phone, isMobile: run.phone });
+      await ctx.addInitScript((t) => {
+        try {
+          if (!sessionStorage.getItem('e2e-init')) {
+            sessionStorage.setItem('e2e-init', '1');
+            localStorage.setItem('meshcore-theme', t);
+            localStorage.setItem('meshcore-user-level', 'experienced');
+            for (const h of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) localStorage.setItem('meshcore-gesture-hints-' + h, 'seen');
+          }
+        } catch (_) {}
+      }, run.theme);
+      await ctx.addInitScript({ content: FAKE_SRC });
+      await ctx.addInitScript((c) => {
+        const clock = { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms) };
+        window.__fake = window.FakeCompanion.create({ clock, nodeKey: c.node, adminPassword: c.pw });
+        const apis = window.FakeCompanion.browserApis(window.__fake, { errors: [], onPicker: () => {} });
+        for (const k of ['bluetooth', 'serial']) {
+          try { delete navigator[k]; } catch (_) {}
+          Object.defineProperty(Navigator.prototype, k, { get: () => apis[k], configurable: true });
+        }
+      }, { node: run.rep, pw: PW });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(20000);
+      page.on('pageerror', (e) => pageErrors.push(run.label + ': ' + e.message));
+      const tap = (sel) => (run.phone ? tapWhenSettled(page, sel) : page.click(sel));
+      const api = (method, p, body) => page.evaluate(async ([m, u, b]) => {
+        const r = await fetch('/api' + u, { method: m, credentials: 'same-origin', headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
+        return { status: r.status, body: await r.json().catch(() => null) };
+      }, [method, p, body]);
+      const shot = async (n) => { if (SHOT_DIR) { await page.waitForTimeout(300); await page.screenshot({ path: path.join(SHOT_DIR, n + '.png') }); } };
+
+      await step(`${run.label}: sign in with the companion and put the repeater in My nodes`, async () => {
+        await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
+        const ch = await api('POST', '/account/login/challenge', { pubkey: me.pk });
+        assert.strictEqual(ch.status, 200, JSON.stringify(ch));
+        const sig = crypto.sign(null, Buffer.from(ch.body.challenge), me.privateKey).toString('hex');
+        const signed = await api('POST', '/account/login/signed', { challengeId: ch.body.challengeId, signature: sig });
+        assert.strictEqual(signed.status, 202, JSON.stringify(signed));
+        await waitFor('the sign-in proven', async () => (await api('GET', '/account/login/' + signed.body.requestId)).body.status === 'proven');
+        const sess = await api('POST', '/account/session', { requestId: signed.body.requestId, redeemSecret: signed.body.redeemSecret });
+        assert.strictEqual(sess.status, 200, JSON.stringify(sess));
+        const add = await api('POST', '/account/my-nodes', { op: 'add', nodes: [{ pubkey: run.rep, name: run.name }] });
+        assert.strictEqual(add.status, 202, JSON.stringify(add));
+        await waitFor('My nodes saved', async () => (await api('GET', '/account/requests/' + add.body.requestId)).body.status === 'done');
+      });
+
+      await step(`${run.label}: link it with the one-click admin login; the real ingestor links it`, async () => {
+        await page.goto(base + '/#/account?tab=links', { waitUntil: 'domcontentloaded' });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-testid="account-oneclick"]');
+        await page.selectOption('[data-testid="account-oneclick-node"]', run.rep);
+        const pw = '[data-testid="account-oneclick-password"]';
+        if (run.phone) await tapWhenSettled(page, pw); else await page.click(pw);
+        await page.fill(pw, PW);
+        await tap('[data-testid="account-oneclick-start-serial"]');
+        await page.waitForSelector('[data-testid="account-oneclick-done"]', { timeout: 60000 });
+        const st = await page.locator('[data-testid="account-oneclick-status"]').textContent();
+        assert.ok(/^Linked\./.test(st), 'status: ' + st);
+        await tap('[data-testid="account-oneclick-done"]');
+        await page.waitForSelector(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-edit-station"]`);
+      });
+
+      const OWNER = '#node-antenna';
+      await step(`${run.label}: "Edit station data" opens the node page's owner form: no code, a Save button`, async () => {
+        await tap(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-edit-station"]`);
+        await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+        assert.ok(new RegExp('#/nodes/' + run.rep + '\\?section=node-antenna$').test(page.url()), 'deep link: ' + page.url());
+        const hint = await page.locator(OWNER + ' [data-testid="acst-owner-hint"]').textContent();
+        assert.ok(/You own this node \(linked by an admin login\)/.test(hint) && /no code/.test(hint), 'hint: ' + hint);
+        assert.strictEqual((await page.locator(OWNER + ' [data-testid="ac-submit"]').textContent()).trim(), 'Save');
+      });
+
+      await step(`${run.label}: everything in one go — Save applies it and the Station block shows it at once`, async () => {
+        const posts = [];
+        const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };
+        page.on('request', onReq);
+        await tap(OWNER + ' label:has([data-testid="ac-mode-set"])');
+        await page.fill(OWNER + ' [data-testid="ac-height"]', '18.5');
+        await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+        await page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'yagi');
+        await page.fill(OWNER + ' [data-testid="ac-gain"]', '9');
+        await tap(OWNER + ' label:has([data-testid="ac-power-solar"])');
+        await tap(OWNER + ' label:has([data-testid="ac-power-battery"])');
+        await page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
+        for (const [k, v] of [['txPowerDbm', '22'], ['cableLossDb', '1,5'], ['azimuthDeg', '270'], ['beamwidthDeg', '60'], ['batteryWh', '100'], ['solarW', '20']]) {
+          await page.fill(OWNER + ` [data-testid="ac-${k}"]`, v);
+        }
+        await page.fill(OWNER + ' [data-testid="ac-contact-public"]', 'OZ1ABC');
+        await page.fill(OWNER + ' [data-testid="ac-contact-admin"]', ADMIN_CONTACT);
+        if (run.phone) await shot('m2d-1-form-' + run.theme);
+        await tap(OWNER + ' [data-testid="ac-submit"]');
+        await page.waitForFunction((sel) => {
+          const s = document.querySelector(sel + ' [data-testid="ac-form-status"]');
+          return s && /^Saved\./.test(s.textContent);
+        }, OWNER, { timeout: 30000 });
+        page.off('request', onReq);
+        const status = await page.locator(OWNER + ' [data-testid="ac-form-status"]').textContent();
+        assert.ok(/public contact or model text is shown once an administrator has checked it/.test(status), 'status: ' + status);
+        const station = posts.filter((p) => p.url.endsWith('/station'));
+        assert.strictEqual(station.length, 1, 'one station POST: ' + JSON.stringify(posts.map((p) => p.url)));
+        const sent = JSON.parse(station[0].body);
+        assert.deepStrictEqual(sent, { heightM: 18.5, details: { antennaType: 'yagi', gainDbi: 9, power: ['solar', 'battery'], installation: 'mast',
+          txPowerDbm: 22, cableLossDb: 1.5, azimuthDeg: 270, beamwidthDeg: 60, batteryWh: 100, solarW: 20, contactPublic: 'OZ1ABC', contactAdmin: ADMIN_CONTACT } });
+        assert.ok(!posts.some((p) => /antenna-claims/.test(p.url)), 'no code was asked for');
+        await page.waitForSelector(OWNER + ' [data-testid="ac-station"]:not([hidden])');
+        const block = await page.locator(OWNER + ' [data-testid="ac-station"]').textContent();
+        for (const want of ['Yagi', '9.0 dBi', 'Solar + Battery', 'Mast']) assert.ok(block.includes(want), want + ' missing: ' + block);
+        assert.ok(!block.includes('OZ1ABC'), 'the unreviewed contact is shown: ' + block);
+        await shot('m2d-2-saved-' + (run.phone ? run.theme : 'desktop'));
+      });
+
+      await step(`${run.label}: the change log lists the edit in use and the contact waiting, by You (admin login)`, async () => {
+        await page.waitForSelector(OWNER + ' [data-testid="acst-history"]');
+        const box = page.locator(OWNER + ' [data-testid="acst-history"]');
+        await tap(OWNER + ' [data-testid="acst-history"] summary');
+        const entries = await box.locator('[data-testid="acst-entry"]').allTextContents();
+        assert.strictEqual(entries.length, 2, 'entries: ' + JSON.stringify(entries));
+        assert.ok(entries.every((e) => /You \(admin login\)/.test(e)), JSON.stringify(entries));
+        assert.ok(entries.some((e) => /In use/.test(e) && /height 18\.5 m/.test(e) && /TX 22\.0 dBm/.test(e) && /direction 270/.test(e)), JSON.stringify(entries));
+        assert.ok(entries.some((e) => /Waiting for the administrator/.test(e) && /public contact OZ1ABC/.test(e)), JSON.stringify(entries));
+        const html = await page.content();
+        assert.ok(!html.includes(ADMIN_CONTACT), 'the administrator contact reached the page');
+        if (run.phone) await shot('m2d-3-history-' + run.theme);
+      });
+
+      await step(`${run.label}: a signed-out visitor sees the same Station block`, async () => {
+        const anon = await browser.newContext({ viewport: run.vp });
+        const p2 = await anon.newPage();
+        await p2.goto(base + '/#/nodes/' + run.rep, { waitUntil: 'domcontentloaded' });
+        await p2.waitForSelector('#node-antenna [data-testid="ac-station"]:not([hidden])', { timeout: 20000 });
+        const block = await p2.locator('#node-antenna [data-testid="ac-station"]').textContent();
+        assert.ok(block.includes('Yagi') && block.includes('9.0 dBi'), block);
+        assert.strictEqual(await p2.locator('[data-testid="acst-owner-hint"]').count(), 0, 'a visitor gets the owner form');
+        assert.strictEqual(await p2.locator('[data-testid="acst-history"]').count(), 0, 'a visitor gets the change log');
+        await anon.close();
+      });
+
+      if (run.phone) {
+        await step(`${run.label}: 44 px controls in the owner section, no sideways scroll`, async () => {
+          await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+          const small = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' button, ' + sel + ' input[type=radio], ' + sel + ' input[type=checkbox], ' + sel + ' summary')]
+            .map((b) => b.closest('label') || b)
+            .filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44)
+            .map((b) => (b.textContent || b.tagName).trim().slice(0, 40)), OWNER);
+          assert.deepStrictEqual(small, [], 'under 44 px: ' + small.join(', '));
+          const w = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+          assert.ok(w <= 1, 'scrolls sideways by ' + w + ' px');
+        });
+      }
+      await ctx.close();
+    }
+
+    await step('no uncaught page errors', async () => assert.deepStrictEqual(pageErrors, []));
+  } finally {
+    await browser.close().catch(() => {});
+    await procs.stopAll();
+    broker.close();
+    if (failed) console.error('logs kept in ' + dir);
+    else fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${NAME}: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => { console.error(NAME + ': FAIL — ' + ((e && e.stack) || e)); process.exit(1); });

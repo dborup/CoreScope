@@ -288,6 +288,32 @@
     });
   }
 
+  // waitApplied polls a queued write's status until the ingestor has
+  // applied or refused it, then calls onDone with the last status. One
+  // poller per write, ended when isAlive() turns false.
+  function waitApplied(id, isAlive, onDone) {
+    var AL = root.AccountLinks, AC = root.AntennaClaims;
+    if (!id || !AL || !AC) { onDone(null); return; }
+    AC.createStatusPoller({
+      settings: AC.DEFAULT_SETTINGS,
+      isAlive: isAlive,
+      fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
+      keepGoing: function (st) { return !AL.writeOutcome(st).done; },
+      onUpdate: function (st) { if (AL.writeOutcome(st).done) onDone(st); },
+      onGiveUp: function () { onDone({ status: 'timeout' }); }
+    }).start(id);
+  }
+
+  // linkFor is the signed-in account's active link to pubkey, or null
+  // (#1018 M2d: the node page offers the owner's form).
+  function linkFor(pubkey) {
+    var links = state.account && state.account.links;
+    var pk = String(pubkey || '').toLowerCase();
+    if (!Array.isArray(links)) return null;
+    for (var i = 0; i < links.length; i++) if (links[i] && links[i].pubkey === pk) return links[i];
+    return null;
+  }
+
   function linkSignature() {
     var AL = root.AccountLinks;
     if (!AL || !state.account) return '';
@@ -727,21 +753,7 @@
         v.linkPoller.start(id);
       },
       stopPoll: function () { if (v.linkPoller) v.linkPoller.cancel(); },
-      // waitApplied polls a queued write's status until the ingestor has
-      // applied or refused it, then calls onDone with the last status. One
-      // poller per write, ended with the page (isAlive).
-      waitApplied: function (id, onDone) {
-        var AL = root.AccountLinks, AC = root.AntennaClaims;
-        if (!id) { onDone(null); return; }
-        AC.createStatusPoller({
-          settings: AC.DEFAULT_SETTINGS,
-          isAlive: function () { return v.alive; },
-          fetchStatus: function (rid) { return call('GET', '/account/requests/' + encodeURIComponent(rid)); },
-          keepGoing: function (st) { return !AL.writeOutcome(st).done; },
-          onUpdate: function (st) { if (AL.writeOutcome(st).done) onDone(st); },
-          onGiveUp: function () { onDone({ status: 'timeout' }); }
-        }).start(id);
-      }
+      waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); }
     });
     root.AccountLinks.scrollToTab(el);
   }
@@ -893,6 +905,9 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    call: call,
+    waitApplied: waitApplied,
+    linkFor: linkFor,
     mountEntry: mountEntry,
     utf8Bytes: utf8Bytes,
     utf8Prefix: utf8Prefix,

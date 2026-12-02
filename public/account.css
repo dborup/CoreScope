@@ -179,3 +179,4 @@
 .acct-oneclick-step .acct-chip:empty { display: none; }
 .acct-oneclick-step[data-state="failed"] { color: var(--danger); }
 .acct-oneclick-guide { min-height: 44px; display: flex; align-items: center; }
+.acct-edit-station { display: inline-flex; align-items: center; text-decoration: none; }
