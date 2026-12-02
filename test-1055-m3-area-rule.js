@@ -41,6 +41,13 @@ function liveFn(name) {
   return (next ? rest.slice(0, next.index + 10) : rest) + '\n';
 }
 
+// One top-level one-line const of live.js, as a var for the vm context.
+function liveConst(name) {
+  const m = new RegExp('\\n  const ' + name + ' = [^\\n]*;\\n').exec(LIVE);
+  assert.ok(m, 'live.js has no const ' + name);
+  return m[0].replace('const ', 'var ');
+}
+
 function loadScopeFilter() {
   const ctx = { window: {}, Set, Promise, console };
   vm.createContext(ctx);
@@ -357,7 +364,7 @@ test('Live: setLiveAreaRule switches the rule, writes the hash, re-renders the n
   assert.deepStrictEqual(t.hashWrites, [['areaRule', 'touches']]);
   assert.strictEqual(t.ctx.rebuilds, 1);
   assert.ok(/Rule: Touches the area\.$/.test(t.els.liveScopeWhy.textContent), t.els.liveScopeWhy.textContent);
-  assert.strictEqual(t.els.liveScopeRule.textContent, 'Touches the area: any packet type', 'the one line names the rule');
+  assert.strictEqual(t.els.liveScopeRule.textContent, 'Touches the area: any type', 'the one line names the rule');
   t.ctx.setLiveAreaRule('touches');
   assert.strictEqual(t.ctx.rebuilds, 1, 'the same rule again does nothing');
   t.ctx.setLiveAreaRule('from');
@@ -392,6 +399,51 @@ test('Live: the selector is hidden with no filter and shows the active rule with
   assert.deepStrictEqual(checked(), ['false', 'true']);
 });
 
+test('Live: only the checked radio is a Tab stop (roving tabindex, #1087 review N3)', async () => {
+  const t = liveCtx({ area: () => '', dagi: () => '&kommune=0751' });
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  t.ctx.renderLiveScopeNotice();
+  const tabs = () => t.els.liveAreaRule.buttons.map(b => b.getAttribute('tabindex'));
+  assert.deepStrictEqual(tabs(), ['0', '-1']);
+  t.ctx.setLiveAreaRule('touches');
+  assert.deepStrictEqual(tabs(), ['-1', '0']);
+});
+
+test('Live: the arrow keys check and focus the next radio, wrapping; other keys do nothing (#1087 review N3)', async () => {
+  const t = liveCtx({ area: () => '', dagi: () => '&kommune=0751' });
+  const on = {};
+  const el = t.els.liveAreaRule;
+  el.addEventListener = (type, fn) => { on[type] = fn; };
+  let focused = null;
+  el.buttons.forEach(b => { b.focus = () => { focused = b; }; });
+  vm.runInContext(liveConst('AREA_RULE_KEYS') + liveFn('wireAreaRule'), t.ctx);
+  t.ctx.syncLiveMemberScopes();
+  await settle();
+  t.ctx.wireAreaRule();
+  assert.strictEqual(typeof on.keydown, 'function', 'no keydown listener on the selector');
+  const [from, touches] = el.buttons;
+  const key = (k, target) => { const e = { key: k, target, prevented: false, preventDefault() { this.prevented = true; } }; on.keydown(e); return e; };
+  assert.ok(key('ArrowRight', from).prevented);
+  assert.strictEqual(t.ctx.areaRule, 'touches');
+  assert.strictEqual(focused, touches);
+  assert.deepStrictEqual(t.hashWrites.at(-1), ['areaRule', 'touches']);
+  key('ArrowRight', touches);
+  assert.strictEqual(t.ctx.areaRule, 'from', 'ArrowRight wraps from the last radio to the first');
+  assert.strictEqual(focused, from);
+  key('ArrowLeft', from);
+  assert.strictEqual(t.ctx.areaRule, 'touches', 'ArrowLeft wraps from the first radio to the last');
+  key('ArrowUp', touches);
+  assert.strictEqual(t.ctx.areaRule, 'from');
+  key('ArrowDown', from);
+  assert.strictEqual(t.ctx.areaRule, 'touches');
+  const rebuilds = t.ctx.rebuilds;
+  assert.strictEqual(key('Tab', touches).prevented, false, 'Tab leaves the group');
+  assert.strictEqual(key('a', touches).prevented, false);
+  assert.strictEqual(key('ArrowLeft', el).prevented, false, 'a key on the group itself, not a radio');
+  assert.strictEqual(t.ctx.rebuilds, rebuilds);
+});
+
 test('Live init: the rule is read from the hash after kioskOn, before the first member sync', () => {
   const init = liveFn('init');
   const kiosk = init.indexOf('kioskOn = !!');
@@ -408,8 +460,20 @@ test('Live markup: #liveAreaRule is a radiogroup of two radios between the DAGI 
   assert.ok(a > 0 && r > a && n > r, 'order');
   const block = LIVE.slice(r, n);
   assert.ok(/role="radiogroup"/.test(block));
-  assert.ok(/role="radio" data-rule="from"[^>]*>From the area</.test(block), block);
-  assert.ok(/role="radio" data-rule="touches"[^>]*>Touches the area</.test(block), block);
+  // The full name is the accessible name; the visible label shortens to its
+  // first word on a phone (#1087 review N2), the rest in .live-area-rule-more.
+  assert.ok(/role="radio" data-rule="from" aria-checked="true" tabindex="0" aria-label="From the area"[^>]*>From<span class="live-area-rule-more"> the area<\/span></.test(block), block);
+  assert.ok(/role="radio" data-rule="touches" aria-checked="false" tabindex="-1" aria-label="Touches the area"[^>]*>Touches<span class="live-area-rule-more"> the area<\/span></.test(block), block);
+});
+
+test('Live CSS: the selector is display: none while hidden, and its short labels and shared row are for phones only (#1087 review N1, N2)', () => {
+  const CSS = fs.readFileSync(__dirname + '/public/live.css', 'utf8');
+  assert.ok(/\.live-controls-body \.live-area-rule\[hidden\] \{ display: none; \}/.test(CSS), 'the class rule beats the [hidden] attribute');
+  const phone = CSS.slice(CSS.indexOf('.live-dagi-rule { display: contents; }'));
+  assert.ok(/^\.live-dagi-rule \{ display: contents; \}\s*@media \(max-width: 640px\) \{/.test(phone), 'the row is not phone-only');
+  const block = phone.slice(0, phone.indexOf('\n}\n') + 3);
+  assert.ok(/\.live-dagi-rule:has\(> \.live-area-rule:not\(\[hidden\]\)\) \{[^}]*display: flex;/.test(block), block);
+  assert.ok(/\.live-area-rule-more \{ display: none; \}/.test(block), block);
 });
 
 test('Live: the selector listener is on its own element (gone with the page), none on window or document', () => {

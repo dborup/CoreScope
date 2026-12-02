@@ -106,7 +106,7 @@ function noticeCtx(o) {
       queryString: () => o.dagi,
       hiddenCount: () => { hiddenCalls++; return Promise.resolve(o.hidden || 0); },
       hiddenNotice: (n) => (n > 0 ? n + ' nodes have no position.' : ''),
-      hiddenShort: (n) => (n > 0 ? n + ' nodes without position' : ''),
+      hiddenShort: (n) => (n > 0 ? n + ' nodes not on map' : ''),
     };
   }
   vm.createContext(ctx);
@@ -153,7 +153,7 @@ test('Live notice: a checked DAGI code shows the Packets text (and its rule, #10
   assert.strictEqual(t.why.textContent, LIVE_FROM_TEXT + ' 4 nodes have no position.');
   assert.strictEqual(t.line.title, t.why.textContent, 'the explanation is the line\'s title');
   assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
-  assert.strictEqual(t.count.textContent, '4 nodes without position');
+  assert.strictEqual(t.count.textContent, '4 nodes not on map');
   assert.strictEqual(t.el.hidden, false);
 });
 
@@ -191,7 +191,7 @@ test('advertsOnlyShort: the one-line rule for each state, named after the area r
   assert.strictEqual(S.advertsOnlyShort({ dagi: true }), 'From the area: adverts only', 'From unless a rule is given');
   assert.strictEqual(S.advertsOnlyShort({ area: true, rule: 'from' }), 'From the area: adverts only');
   assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, rule: 'from' }), 'From the area: adverts only');
-  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'touches' }), 'Touches the area: any packet type');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'touches' }), 'Touches the area: any type');
   assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'bogus' }), 'From the area: adverts only');
   assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true }), 'From the area: loading member nodes…');
   assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true, rule: 'touches' }), 'Touches the area: loading member nodes…');
@@ -213,8 +213,8 @@ test('advertsOnlyShort and advertsOnlyNotice agree on when there is a notice', (
 
 test('DagiFilter.hiddenShort: the count for the one-line notice', () => {
   const D = loadDagi('#/live').DF;
-  assert.strictEqual(D.hiddenShort(18), '18 nodes without position');
-  assert.strictEqual(D.hiddenShort(1), '1 node without position');
+  assert.strictEqual(D.hiddenShort(18), '18 nodes not on map');
+  assert.strictEqual(D.hiddenShort(1), '1 node not on map');
   assert.strictEqual(D.hiddenShort(0), '');
   assert.strictEqual(D.hiddenShort('x'), '');
 });
@@ -770,7 +770,9 @@ test('live.js markup: #liveDagiFilter right after #liveAreaFilter, and the notic
   const area = LIVE.indexOf('<div id="liveAreaFilter"');
   const dagi = LIVE.indexOf('<div id="liveDagiFilter"');
   assert.ok(area > 0 && dagi > area, 'no #liveDagiFilter after #liveAreaFilter');
-  assert.strictEqual(LIVE.slice(area, dagi).replace(/^<div id="liveAreaFilter"[^>]*><\/div>/, '').trim(), '',
+  // Only the opening of its row with the area rule (#1087 review N2).
+  assert.strictEqual(LIVE.slice(area, dagi).replace(/^<div id="liveAreaFilter"[^>]*><\/div>/, '')
+    .replace(/<!--[\s\S]*?-->/g, '').trim(), '<div class="live-dagi-rule">',
     'something sits between the two controls');
   assert.ok(/id="liveScopeNotice"[^>]*class="dagi-notice[^"]*"[^>]*role="status"[^>]*hidden/.test(LIVE), 'no hidden status notice');
 });

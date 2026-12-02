@@ -1,7 +1,8 @@
 'use strict';
 /**
  * Shared harness of the #1055 Live area-filter E2E suites (M2:
- * test-issue-1055-m2-live-dagi-e2e.js, M3: test-issue-1055-m3-area-rule-e2e.js):
+ * test-issue-1055-m2-live-dagi-e2e.js, M3: test-issue-1055-m3-area-rule-e2e.js,
+ * the panel: test-issue-1055-live-panel-e2e.js):
  * an own Go server on a migrated copy of the fixture seeded with
  * test-fixtures/seed-1055-live-dagi-nodes.sql, and the Live page helpers.
  * Moved here from the M2 suite unchanged (startServer takes the areas).
@@ -101,10 +102,27 @@ async function openControls(page) {
 // own container (the gear sits in it) and shifts the map pane; here the
 // control must already be on screen, be the element at its centre, and be
 // tall enough (the 30 px Live clear has a 48 px hit area, so minHeight).
+// Before the box is read the control must hold still for three animation
+// frames as the element at its centre (#1087 review N5: a list still laying
+// out or scrolling moved the row under the tap); polled per frame, no fixed
+// sleep, and the asserts below report a control that never settles.
 async function tapInPlace(page, sel, minHeight) {
   const loc = page.locator(sel).first();
   await loc.waitFor({ state: 'visible', timeout: 10000 });
   await loc.scrollIntoViewIfNeeded();
+  await loc.evaluate(el => new Promise(resolve => {
+    const end = performance.now() + 5000;
+    let last = '', still = 0;
+    (function tick() {
+      const r = el.getBoundingClientRect();
+      const at = [r.left, r.top, r.width, r.height].map(Math.round).join();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      still = at === last && !!hit && el.contains(hit) ? still + 1 : 0;
+      last = at;
+      if (still >= 3 || performance.now() > end) resolve();
+      else requestAnimationFrame(tick);
+    })();
+  }));
   const b = await loc.boundingBox();
   const vp = page.viewportSize();
   assert(b && b.x >= 0 && b.x + b.width <= vp.width && b.y >= 0 && b.y + b.height <= vp.height, sel + ' off screen ' + JSON.stringify(b));

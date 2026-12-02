@@ -611,6 +611,10 @@ async function main() {
       assert(sheet.onTop, 'the sheet is covered: ' + JSON.stringify(sheet));
       assert(sheet.left >= 0 && sheet.right <= 375, 'the sheet is off screen: ' + JSON.stringify(sheet));
       await p.fill('#liveDagiFilter .dagi-search', 'aar');
+      // The search applies after its debounce and lays the list out again
+      // (the tabs go, the rows filter), so the row is picked once it has;
+      // tapInPlace then waits for it to hold still (#1087 review N5).
+      await p.waitForFunction(() => { const t = document.querySelector('#liveDagiFilter .dagi-tabs'); return !!t && t.hidden; });
       await p.evaluate(() => {
         const b = [...document.querySelectorAll('#liveDagiFilter .dagi-option')].find(x => !x.hidden && /^Aarhus\b/.test(x.textContent));
         b.setAttribute('data-e2e-pick', '1');
