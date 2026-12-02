@@ -8,7 +8,7 @@ import (
 )
 
 // #1076 M1 — config.json nodes.recommendedAdverts: the recommended repeater
-// advert settings (e.g. meshguide.dk) the My Mesh card and the health panel
+// advert settings the My Mesh card and the health panel
 // compare a repeater's or room server's observed advert intervals with
 // (public/recommended-adverts.js; both roles run the same CommonCLI advert
 // timers, and /health attaches advertIntervals for both). Recommendations
@@ -20,23 +20,31 @@ import (
 // flood.advert.interval 0 (off) or 3-168 hours, advert.interval 0 (off) or
 // 60-240 minutes, stored as minutes / 2 (an odd value is rounded down to
 // the even minutes the firmware actually runs, with a warning). A value
-// outside them logs one warning and takes the default. Exposed in the
-// customizer in a later milestone (AGENTS.md rule 8).
+// outside them logs one warning and takes the default.
+//
+// #1076 M2 (owner, 2026-12-02): the defaults are this deployment's
+// recommendation, advert.interval 240 min and flood.advert.interval 47 h
+// (the firmware's default for new installs, examples/simple_repeater
+// MyMesh.cpp). The recommendation is the admin's, so it lives only here:
+// there is no customizer section, viewers cannot change it. The default
+// source is "this server's admin" with no link; an admin whose
+// recommendation is published elsewhere names it in sourceName/sourceUrl.
 const (
-	recAdvertsFloodMinH      = 3
-	recAdvertsFloodMaxH      = 168
-	recAdvertsZeroHopMinMin  = 60
-	recAdvertsZeroHopMaxMin  = 240
-	recAdvertsMinObsLow      = 3  // advertIntervalMinSamples: fewer is never estimated
-	recAdvertsMinObsHigh     = 20 // nodeAdvertRouteLimit: the most adverts per class used
-	recAdvertsTolMaxPercent  = 50
-	recAdvertsSourceNameMax  = 64
-	recAdvertsSourceURLMax   = 512
-	recAdvertsDefaultSource  = "meshguide.dk"
-	recAdvertsDefaultURL     = "https://meshguide.dk/#/defaults"
-	recAdvertsDefaultFloodH  = 66
-	recAdvertsDefaultMinObs  = 3
-	recAdvertsDefaultTolPerc = 10
+	recAdvertsFloodMinH         = 3
+	recAdvertsFloodMaxH         = 168
+	recAdvertsZeroHopMinMin     = 60
+	recAdvertsZeroHopMaxMin     = 240
+	recAdvertsMinObsLow         = 3  // advertIntervalMinSamples: fewer is never estimated
+	recAdvertsMinObsHigh        = 20 // nodeAdvertRouteLimit: the most adverts per class used
+	recAdvertsTolMaxPercent     = 50
+	recAdvertsSourceNameMax     = 64
+	recAdvertsSourceURLMax      = 512
+	recAdvertsDefaultSource     = "this server's admin"
+	recAdvertsDefaultURL        = "" // no link
+	recAdvertsDefaultZeroHopMin = 240
+	recAdvertsDefaultFloodH     = 47
+	recAdvertsDefaultMinObs     = 3
+	recAdvertsDefaultTolPerc    = 10
 )
 
 // RecommendedAdvertsConfig is nodes.recommendedAdverts, resolved: every
@@ -69,7 +77,7 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		return nil
 	}
 	c := RecommendedAdvertsConfig{
-		Enabled: true, FloodIntervalHours: recAdvertsDefaultFloodH, MinObservations: recAdvertsDefaultMinObs,
+		Enabled: true, ZeroHopIntervalMinutes: recAdvertsDefaultZeroHopMin, FloodIntervalHours: recAdvertsDefaultFloodH, MinObservations: recAdvertsDefaultMinObs,
 		TolerancePercent: recAdvertsDefaultTolPerc, SourceName: recAdvertsDefaultSource, SourceURL: recAdvertsDefaultURL,
 	}
 	// read decodes the member into v (null refused) and keeps it when ok
@@ -86,7 +94,7 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 	var zh, fl, mo int
 	var tol float64
 	var name, link string
-	read("zeroHopIntervalMinutes", "0 or a whole number of minutes in 60-240", "0", &zh, func() bool {
+	read("zeroHopIntervalMinutes", "0 or a whole number of minutes in 60-240", "240", &zh, func() bool {
 		if zh == 0 || (zh >= recAdvertsZeroHopMinMin && zh <= recAdvertsZeroHopMaxMin) {
 			// The firmware stores advert_interval = mins / 2 and runs the
 			// timer every advert_interval * 2 minutes, so an odd value runs
@@ -100,7 +108,7 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		}
 		return false
 	})
-	read("floodIntervalHours", "0 or a whole number of hours in 3-168", "66", &fl, func() bool {
+	read("floodIntervalHours", "0 or a whole number of hours in 3-168", "47", &fl, func() bool {
 		if fl == 0 || (fl >= recAdvertsFloodMinH && fl <= recAdvertsFloodMaxH) {
 			c.FloodIntervalHours = fl
 			return true
@@ -128,8 +136,8 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		}
 		return false
 	})
-	read("sourceUrl", "an absolute http(s) URL", recAdvertsDefaultURL, &link, func() bool {
-		if validSourceURL(link) {
+	read("sourceUrl", "an absolute http(s) URL or empty (no link)", "(no link)", &link, func() bool {
+		if link == "" || validSourceURL(link) {
 			c.SourceURL = link
 			return true
 		}
