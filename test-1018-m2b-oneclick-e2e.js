@@ -11,7 +11,8 @@
  * The CI server runs with accounts off, so /api/account* is answered by
  * Playwright in the shapes of cmd/server/accounts_links.go; nothing is
  * written anywhere and no radio is involved. Real taps (tapWhenSettled) at
- * 375x560 in light (USB) and dark (Bluetooth), and mouse clicks at 1280x900.
+ * 375x560 in light (USB) and 360x640 in dark (Bluetooth), and mouse clicks
+ * at 1280x900.
  *
  * Asserts:
  *   1. the section "Link with Bluetooth or USB" sits next to the manual
@@ -20,7 +21,8 @@
  *      password over 15 bytes;
  *   2. a blank password and the factory `password` are refused before the
  *      picker opens: "Change the node's admin password first", a link to
- *      the guide, no frame, no request;
+ *      the guide, scrolled into view clear of the bottom nav, no frame, no
+ *      request;
  *   3. Link over USB / Bluetooth: one picker of that kind; the companion's
  *      clock is set when it is behind; login, logout and link reach Done in
  *      order; only frames 5, 6, 26, 29 are written (no CLI line, no message
@@ -173,6 +175,35 @@ function accountBody(rec) {
       .filter((b) => b.offsetParent && b.getBoundingClientRect().height < 44)
       .map((b) => (b.textContent || b.getAttribute('aria-label') || b.tagName).trim().slice(0, 40)), scope);
   }
+  // inView: every element of sel is the topmost element at its own
+  // corners, so it is on screen and not under the fixed bars.
+  async function inView(page, sels) {
+    return page.evaluate((list) => list.map((sel) => {
+      const e = document.querySelector(sel);
+      const r = e.getBoundingClientRect();
+      return [[r.left + 2, r.top + 2], [r.right - 2, r.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
+    }), sels);
+  }
+  // tapAtTheBottom: a finger that scrolled only until the control showed:
+  // the control is left just above the bottom nav (or the window's bottom
+  // edge), then tapped there (review PR#1067 F3: the line under it was
+  // then hidden by the nav). tapWhenSettled centres the control instead.
+  async function tapAtTheBottom(page, sel, phone) {
+    const pt = await page.evaluate((q) => {
+      const b = document.querySelector(q);
+      let sc = b.parentElement;
+      while (sc && !(sc.scrollHeight > sc.clientHeight && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
+      sc = sc || document.scrollingElement;
+      const nav = document.querySelector('.bottom-nav');
+      const navTop = nav && nav.getBoundingClientRect().height ? nav.getBoundingClientRect().top : window.innerHeight;
+      sc.scrollTop += b.getBoundingClientRect().bottom - (navTop - 6);
+      const r = b.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return b.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    }, sel);
+    assert(pt, 'the control is not tappable at the bottom');
+    if (phone) await page.touchscreen.tap(pt.x, pt.y); else await page.mouse.click(pt.x, pt.y);
+  }
   async function shot(page, name) {
     if (!SHOT_DIR) return;
     await page.waitForTimeout(300);
@@ -202,7 +233,7 @@ function accountBody(rec) {
 
   const RUNS = [
     { theme: 'light', vp: { width: 375, height: 560 }, kind: 'serial', fake: { companionAheadS: -3600 } },
-    { theme: 'dark', vp: { width: 375, height: 560 }, kind: 'bluetooth', fake: {} },
+    { theme: 'dark', vp: { width: 360, height: 640 }, kind: 'bluetooth', fake: {} },
     { theme: 'light', vp: { width: 1280, height: 900 }, kind: 'bluetooth', fake: { companionAheadS: -90 } },
   ];
   for (const run of RUNS) {
@@ -240,12 +271,17 @@ function accountBody(rec) {
       const line = page.locator(`[data-testid="account-oneclick-start-status"]`);
       for (const pw of ['', 'password']) {
         await page.fill(PWSEL, pw);
-        await u.tap(START);
+        await tapAtTheBottom(page, START, phone);
         await page.waitForFunction(() => /admin password first/.test(document.querySelector('[data-testid="account-oneclick-start-status"]').textContent), null, { timeout: 5000 });
         const t = await line.textContent();
         assert(/^Change the node’s admin password first\./.test(t), 'text: ' + t);
         assert(await line.getAttribute('data-kind') === 'error', 'shown as an error');
         assert(/github\.com\/meshcore-dev\/MeshCore/.test(await line.locator('a').getAttribute('href')), 'links to the guide');
+        // Review PR#1067 F3: the refusal and its guide link are scrolled
+        // into view, clear of the bottom nav, like the result panel.
+        await page.waitForTimeout(300);
+        const seen = await inView(page, ['[data-testid="account-oneclick-start-status"]']);
+        assert(seen[0], `the refusal of "${pw}" is out of view`);
       }
       if (run.theme === 'dark') await shot(page, `oneclick-1-default-password-${run.theme}`);
       const fs0 = await fakeState(page);
@@ -262,8 +298,12 @@ function accountBody(rec) {
       await u.type(PWSEL, PW);
       assert(await page.locator('[data-testid="account-oneclick-start-status"]').textContent() === '', 'a new password clears the refusal');
       if (!phone) await shot(page, `oneclick-2-form-desktop`);
+      const pwField = await page.$(PWSEL);
       await u.tap(START);
       await page.waitForSelector('[data-testid="account-oneclick-steps"]', { timeout: 5000 });
+      // Review PR#1067 N2: the field the password was typed in is cleared
+      // at the tap (the form is then taken off the page).
+      assert(await pwField.evaluate((e) => e.value) === '', 'the password field kept the password');
       if (run.theme === 'light' && phone) await shot(page, `oneclick-3-progress-${run.theme}`);
       await waitFinished(page);
       const st = await statusText(page);
@@ -281,11 +321,7 @@ function accountBody(rec) {
       assert(rec.polls >= 2, 'waited for the write: ' + rec.polls);
       // The result and Done are on screen, not under the fixed bars: each is
       // the topmost element at its own corners.
-      const onScreen = await page.evaluate(() => ['[data-testid="account-oneclick-status"]', '[data-testid="account-oneclick-done"]'].map((sel) => {
-        const e = document.querySelector(sel);
-        const r = e.getBoundingClientRect();
-        return [[r.left + 2, r.top + 2], [r.right - 2, r.bottom - 2]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
-      }));
+      const onScreen = await inView(page, ['[data-testid="account-oneclick-status"]', '[data-testid="account-oneclick-done"]']);
       assert(onScreen.every(Boolean), 'the result or Done is out of view: ' + onScreen);
       await shot(page, `oneclick-4-linked-${phone ? run.theme : 'desktop'}`);
       await noSideScroll(page);
@@ -406,9 +442,11 @@ function accountBody(rec) {
       assert(await page.inputValue(PWSEL) === PW, 'the typed password stays in the form');
       assert(await page.locator('[data-testid="account-oneclick-steps"]').count() === 0, 'no run started');
       assert(await page.evaluate(() => window.__fake.state.sent.length) === 0, 'frames written');
-      await u.tap(GO);
+      await tapAtTheBottom(page, GO, true);
       await page.waitForFunction(() => /USB port is busy/.test(document.querySelector('[data-testid="account-oneclick-start-status"]').textContent), null, { timeout: 5000 });
       assert(await page.locator(LINE).getAttribute('data-kind') === 'error', 'shown as an error');
+      await page.waitForTimeout(300);
+      assert((await inView(page, [LINE]))[0], 'the failed connect is out of view (review PR#1067 F3)');
       await shot(page, 'oneclick-7-usb-busy-light');
       await noSideScroll(page);
       await u.tap(GO);

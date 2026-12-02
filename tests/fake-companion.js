@@ -97,6 +97,9 @@
       // test knobs
       loginReply: o.loginReply || 'normal', // normal | none | fail | legacy
       loginLost: o.loginLost || 0,          // how many logins never reach the node
+      // ERR codes for the next logins: 3 ERR_CODE_TABLE_FULL when sendLogin
+      // cannot get a packet (companion :1535-1537), 1 an unsupported command
+      loginErrors: (o.loginErrors || []).slice(),
       answerLost: o.answerLost || 0,        // how many login answers never come back
       answerDelayMs: o.answerDelayMs || {}, // frame code → the companion's answer delay
       loginAnswerMs: o.loginAnswerMs == null ? rtt : o.loginAnswerMs,
@@ -155,6 +158,7 @@
 
     function onLogin(f) {
       if (!state.contact) { answer(26, [1, 2]); return; }
+      if (state.loginErrors.length) { answer(26, [1, state.loginErrors.shift()]); return; }
       var pw = f.slice(33, 33 + 15); // BaseChatMesh::sendLogin sends at most 15 bytes
       state.loginPasswords.push(dec.decode(pw));
       var ts = companionUnique();

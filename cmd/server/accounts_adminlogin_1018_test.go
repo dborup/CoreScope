@@ -142,3 +142,25 @@ func TestLinks1018_AdminLoginAccountsOff(t *testing.T) {
 		t.Fatalf("accounts off: %d %s", w.Code, w.Body)
 	}
 }
+
+// Review PR#1067 N1: a request the write window refuses after the link
+// window was charged gets that charge back: with one link an hour, the
+// next request links once the write window has room.
+func TestLinks1018_AdminLoginRefundsTheLinkWindow(t *testing.T) {
+	e, tok := linksEnv(t, func(c *account.Config) { c.LinkCodesPerHourPerAcct = 1; c.WritesPerHour = 1 })
+	hill := pk789("1")
+	e.addNode(hill, "Hilltop", "repeater", true)
+	if w := e.req("POST", "/api/account/profile", `{"displayName":"Anna"}`, withCookie(tok)); w.Code != http.StatusAccepted {
+		t.Fatalf("a write: %d %s", w.Code, w.Body)
+	}
+	if w := e.req("POST", adminLoginPath, adminLoginBody(hill, 3), withCookie(tok)); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("with the write window full: %d %s", w.Code, w.Body)
+	}
+	e.svc.limits.WritesPerHour = 100
+	if w := e.req("POST", adminLoginPath, adminLoginBody(hill, 3), withCookie(tok)); w.Code != http.StatusAccepted {
+		t.Fatalf("once the write window has room: %d %s, want the link window refunded", w.Code, w.Body)
+	}
+	if n := e.countOp(account.OpLinkAdminLogin); n != 1 {
+		t.Fatalf("%d queued", n)
+	}
+}

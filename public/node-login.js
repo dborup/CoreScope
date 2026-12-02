@@ -15,7 +15,9 @@
 // Firmware (MeshCore a366955, firmware/):
 //   CMD_SEND_LOGIN (26) [pubkey(32), password] → RESP_CODE_SENT (6)
 //     [flood, tag(4), est_timeout(4)], or ERR_CODE_NOT_FOUND (2) when the node
-//     is not a contact (examples/companion_radio/MyMesh.cpp:1528-1549); the
+//     is not a contact, ERR_CODE_TABLE_FULL (3) when it cannot get a packet
+//     to send (examples/companion_radio/MyMesh.cpp:1528-1549), or
+//     ERR_CODE_UNSUPPORTED_CMD (1) from a companion without this command; the
 //     answer is PUSH_CODE_LOGIN_SUCCESS (0x85) [is_admin, prefix(6), ts(4),
 //     perms, fw_level] (:676-709); perms is the node's ACL byte, admin when
 //     its low two bits are 3 (src/helpers/ClientACL.h:7-11). Only the first
@@ -56,7 +58,7 @@
     CMD_GET_DEVICE_TIME: 5, CMD_SET_DEVICE_TIME: 6, CMD_SEND_LOGIN: 26, CMD_LOGOUT: 29,
     RESP_OK: 0, RESP_ERR: 1, RESP_SENT: 6, RESP_CURR_TIME: 9,
     PUSH_LOGIN_SUCCESS: 0x85, PUSH_LOGIN_FAIL: 0x86,
-    ERR_NOT_FOUND: 2, PERM_ROLE_MASK: 3, PERM_ADMIN: 3
+    ERR_UNSUPPORTED: 1, ERR_NOT_FOUND: 2, ERR_TABLE_FULL: 3, PERM_ROLE_MASK: 3, PERM_ADMIN: 3
   };
   var ALLOWED_FRAME_CODES = [C.CMD_GET_DEVICE_TIME, C.CMD_SET_DEVICE_TIME, C.CMD_SEND_LOGIN, C.CMD_LOGOUT];
   var ATTEMPTS = 3;
@@ -241,7 +243,7 @@
         lists.push = lists.push.filter(function (f) { return !isLoginPush(f); });
         var r = await request(frame, [C.RESP_SENT, C.RESP_ERR]);
         if (!r) { reason = 'silent'; continue; }
-        if (r[0] === C.RESP_ERR) return { ok: false, isAdmin: false, reason: r[1] === C.ERR_NOT_FOUND ? 'not-contact' : 'error', code: r[1] };
+        if (r[0] === C.RESP_ERR) return { ok: false, isAdmin: false, reason: r[1] === C.ERR_NOT_FOUND ? 'not-contact' : 'companion-refused', code: r[1] };
         reason = 'no-answer';
         var sent = parseSent(r);
         var push = await waitFrame('push', function (f) {

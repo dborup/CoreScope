@@ -46,12 +46,13 @@ var (
 	errAlreadyObjected    = errors.New("you already have an open objection to this owner")
 	errObjectionNotOpen   = errors.New("the objection is not open")
 	errLinkNotActive      = errors.New("the link is not active")
+	errRelinkTooSoon      = errors.New("your link to this node ended less than a day ago, please try again tomorrow")
 )
 
 func isLinkOutcome(err error) bool {
 	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
 		errAlreadyOwner, errNodeFull, errNodeRate, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
-		errObjectionNotOpen, errLinkNotActive} {
+		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -149,9 +150,12 @@ func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l a
 	if ownTier == account.TierVerified {
 		return finish("") // proven again: already an owner
 	}
+	// Only verified links count (review PR#1067 F1): anyone can create a
+	// self-reported one, so those must never use up a verified owner's
+	// budget. linkAdminLogin counts every tier.
 	var recent int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT account_id) FROM account_node_links
-		WHERE pubkey = ? AND account_id != ? AND created_at > ?`, pubkey, aid, nowMs-dayMs).Scan(&recent); err != nil {
+		WHERE pubkey = ? AND account_id != ? AND tier = 'verified' AND created_at > ?`, pubkey, aid, nowMs-dayMs).Scan(&recent); err != nil {
 		return "", err
 	}
 	if recent >= l.NewOwnersPerNodePerDay {
@@ -389,7 +393,9 @@ func linkable(ctx context.Context, tx *sql.Tx, aid, pk string, l account.Limits,
 // browser reports, so the link is self-reported. The bounds of a code apply
 // (a repeater or room heard here, the account's linked nodes, the node's new
 // owners per day and its cap), except that it never evicts anyone: only a
-// verified proof does. A repeat adds nothing; a verified owner is told so.
+// verified proof does, and that an account whose own link to the node
+// ended in the last 24 h waits out the day. A repeat adds nothing; a
+// verified owner is told so.
 func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
 	aid, pk := cmd.AccountID, cmd.PubKey
 	var role sql.NullString
@@ -410,6 +416,17 @@ func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 		return errAlreadyOwner
 	case account.TierSelfReported:
 		return nil
+	}
+	// A day's cooldown after the account's own link to the node ended
+	// (review PR#1067 F2): leaving and linking again in a loop would send
+	// the other owners a notice each way, and no proof is needed here.
+	var ended int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_links
+		WHERE account_id = ? AND pubkey = ? AND status != 'active' AND ended_at > ?`, aid, pk, nowMs-dayMs).Scan(&ended); err != nil {
+		return err
+	}
+	if ended > 0 {
+		return errRelinkTooSoon
 	}
 	var owned, pending int
 	if err := tx.QueryRowContext(ctx, `SELECT
@@ -448,11 +465,12 @@ func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 	return noticeOtherOwners(ctx, tx, pk, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierSelfReported}, nowMs)
 }
 
-func nullInt(p *int) interface{} {
+// nullInt is p as a nullable column, like nullString.
+func nullInt(p *int) sql.NullInt64 {
 	if p == nil {
-		return nil
+		return sql.NullInt64{}
 	}
-	return *p
+	return sql.NullInt64{Int64: int64(*p), Valid: true}
 }
 
 // checkGen refuses a command for an account that is gone or whose session

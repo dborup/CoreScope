@@ -337,6 +337,22 @@ test('login: LOGIN_FAIL → "fail" at once; not a contact → "not-contact" with
   assert.strictEqual((await q.clock.run(q.session.login(PW))).reason, 'silent');
 });
 
+test('login: the companion refuses the login (ERR, not NOT_FOUND) → no retry; the flow says what the code means, never "connection lost"', async () => {
+  const s = setup({ fake: { loginErrors: [3] } });
+  const r = await s.clock.run(s.session.login(PW));
+  assert.strictEqual(r.reason, 'companion-refused');
+  assert.strictEqual(r.code, 3);
+  assert.strictEqual(codes(s.fake).filter((c) => c === 26).length, 1);
+  for (const [code, re] of [[3, /no room to send/], [1, /firmware does not support/], [4, /refused the login \(error code 4\)/]]) {
+    const f = setup({ fake: { loginErrors: [code] } });
+    const res = await f.clock.run(O.runLink(f.deps));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(res)), { outcome: 'companion-refused', code });
+    assert.deepStrictEqual(f.api.posted, [], 'MeshView never asked');
+    const t = O.outcomeText(res);
+    assert.ok(re.test(t) && !/connection to your companion was lost/.test(t), t);
+  }
+});
+
 test('login: an answer lost once → the second attempt (a new login, a new timestamp) logs in', async () => {
   const s = setup({ fake: { answerLost: 1 } });
   const r = await s.clock.run(s.session.login(PW));

@@ -75,7 +75,9 @@ A link made this way is an **owner by admin login (self-reported)**, not a verif
 - your node card says **Admin login (self-reported)**, and the public "N verified owners" count leaves it out;
 - a verified owner who was there before you may object to it, like to any new co-owner;
 - when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
-- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one.
+- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
+- it never stands in a verified owner's way: self-reported links do not count towards the node's new verified owners per day;
+- if you leave a node (or your link to it ends), you can link it again this way the next day, not at once. The steps by hand still work.
 
 1. Close the MeshCore app on your phone: a companion talks to one app at a time.
 2. Choose the node, type its **admin password** and tap **Link over Bluetooth** or **Link over USB** (the page shows the ones your browser has). Your browser asks which radio to use; if you close that window, nothing happens and you can tap again.

@@ -169,3 +169,62 @@ func TestLinks1018_AdminLoginUpgradedByTheCode(t *testing.T) {
 		t.Fatalf("%d upgraded admin-login links", n)
 	}
 }
+
+// Review PR#1067 F1: self-reported links never use up a node's verified
+// budget. Three scripted admin-login links from other accounts must not
+// refuse the real owner's advert proof (by rate) or burn their code; the
+// admin-login path itself still counts every tier.
+func TestLinks1018_SelfReportedNeverBlocksAVerifiedProof(t *testing.T) {
+	r := newLinkRig(t, nil) // the default NewOwnersPerNodePerDay (3)
+	r.heard(0, advRepeater)
+	for i := 1; i <= 3; i++ {
+		if res := r.adminLogin(r.acct(i), 0); res.Status != account.RequestDone {
+			t.Fatalf("admin login %d: %+v", i, res)
+		}
+	}
+	owner := r.acct(4)
+	r.linked(owner, 0) // fails the test on a refusal (rate)
+	if o := r.owners(0); o[owner] != account.TierVerified || len(o) != 4 {
+		t.Fatalf("owners %v", o)
+	}
+	if res := r.adminLogin(r.acct(5), 0); res.Status != account.RequestError || res.Error != errNodeRate.Error() {
+		t.Fatalf("a fourth new owner by admin login: %+v", res)
+	}
+}
+
+// Review PR#1067 F2: an account that leaves a node cannot link it again by
+// admin login for 24 h, so it cannot spam the other owners with
+// co_owner_added / co_owner_left notices. Another account is not held back,
+// and the cooldown is over a day later.
+func TestLinks1018_AdminLoginCooldownAfterLeaving(t *testing.T) {
+	r := newLinkRig(t, nil)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(b, 0)
+	for round := 0; round < 5; round++ {
+		res := r.adminLogin(a, 0)
+		if round > 0 {
+			if res.Status != account.RequestError || res.Error != errRelinkTooSoon.Error() {
+				t.Fatalf("round %d: %+v", round, res)
+			}
+			continue
+		}
+		if res.Status != account.RequestDone {
+			t.Fatalf("first link: %+v", res)
+		}
+		if res := r.cmd(account.Command{Op: account.OpLeave, AccountID: a, PubKey: r.nodes[0].pk}); res.Status != account.RequestDone {
+			t.Fatalf("leave: %+v", res)
+		}
+		r.clock = r.clock.Add(time.Minute)
+	}
+	if added, left := r.notices(b, account.NoticeCoOwnerAdded), r.notices(b, account.NoticeCoOwnerLeft); added != 1 || left != 1 {
+		t.Fatalf("the verified owner got added=%d left=%d", added, left)
+	}
+	if res := r.adminLogin(r.acct(3), 0); res.Status != account.RequestDone {
+		t.Fatalf("another account: %+v", res)
+	}
+	r.clock = r.clock.Add(24 * time.Hour)
+	if res := r.adminLogin(a, 0); res.Status != account.RequestDone {
+		t.Fatalf("a day later: %+v", res)
+	}
+}

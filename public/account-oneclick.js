@@ -7,8 +7,9 @@
 // the account. Owner decision 2026-12-02 on #1018: a successful ADMIN login
 // is enough proof of ownership. MeshView cannot check that login (a script
 // could claim one), so the link is self-reported (method admin_login) and
-// never counts as a verified owner; ownership only lets the owner set
-// things like the antenna height. Nothing on the node is changed. The
+// never counts as a verified owner. A link grants nothing yet: station data
+// through links is M2d, which must decide whether a self-reported link may
+// write it (anyone can make one). Nothing on the node is changed. The
 // manual flow (account-links.js: the code in the node's name and an advert,
 // the verified proof) stays, and is the only one offered when the browser
 // cannot do this.
@@ -128,7 +129,10 @@
       step('login', 'failed');
       return { outcome: 'error', message: (e && e.message) || '' };
     }
-    if (!login.ok) { step('login', 'failed'); return { outcome: login.reason || 'error' }; }
+    if (!login.ok) {
+      step('login', 'failed');
+      return login.reason === 'companion-refused' ? { outcome: login.reason, code: login.code } : { outcome: login.reason || 'error' };
+    }
     if (!login.isAdmin) {
       step('login', 'failed');
       await logoutStep(s, step);
@@ -158,6 +162,7 @@
       case 'no-answer': return 'No answer from the node: wrong password, or the node is out of reach of your companion.';
       case 'silent': return 'Your companion did not answer. Reconnect it and try again.';
       case 'not-contact': return 'The node is not in your companion’s contacts. Let your companion hear one of its adverts (or add it in the MeshCore app), then try again.';
+      case 'companion-refused': return companionRefusedText(r.code);
       case 'fail': return 'The node answered the login in a way this page does not understand. Use the steps by hand.';
       case 'guest': return 'Logged in as a guest: linking needs the node’s admin password.';
       case 'link-error': return 'You logged in as admin, but MeshView did not link the node: ' + (r.message || 'the request failed') + '.';
@@ -165,6 +170,15 @@
       case 'link-unconfirmed': return 'You logged in as admin. MeshView has not confirmed the link yet: reload the page in a moment.';
     }
     return 'The connection to your companion was lost' + (r && r.message ? ' (' + r.message + ')' : '') + '.';
+  }
+
+  // companionRefusedText: the companion's ERR answer to the login frame
+  // (node-login.js CODES), in the owner's words. Nothing reached the node.
+  function companionRefusedText(code) {
+    var C = NL().CODES;
+    if (code === C.ERR_TABLE_FULL) return 'Your companion has no room to send the login right now (its send queue is full). Wait a moment and try again.';
+    if (code === C.ERR_UNSUPPORTED) return 'Your companion’s firmware does not support logging in to a node. Update it, or use the steps by hand.';
+    return 'Your companion refused the login (error code ' + code + '). Restart it and try again, or use the steps by hand.';
   }
 
   // ── Support ───────────────────────────────────────────────────────────
@@ -302,6 +316,7 @@
       setStatus(conn.line, outcomeText({ outcome: refusal }), 'error');
       conn.line.appendChild(document.createTextNode(' '));
       conn.line.appendChild(guideLink());
+      showNow(conn.line);
       return false;
     }, function (link) {
       var node = cands.filter(function (n) { return n.pubkey === pick.value; })[0];
@@ -361,14 +376,27 @@
         closeLink(link);
         var t = connectText(root, err, kind);
         setStatus(conn.line, t, t ? 'error' : 'info');
+        if (t) showNow(conn.line);
       });
     });
   }
 
   // showNow scrolls e into view, clear of the fixed bars (scroll-margin in
-  // account.css), only as far as needed.
+  // account.css), only as far as needed: the result panel, and the line
+  // under the buttons for a refusal or a failed connect (it can sit under
+  // the bottom nav right after the tap).
+  // block 'nearest' is not enough: a browser leaves an element that is
+  // inside the window alone, even under the bottom nav, so the bars are
+  // measured here by e's scroll margins.
   function showNow(e) {
-    if (e.isConnected && typeof e.scrollIntoView === 'function') e.scrollIntoView({ block: 'nearest' });
+    if (!e.isConnected || typeof e.scrollIntoView !== 'function') return;
+    var r = e.getBoundingClientRect();
+    var cs = typeof root.getComputedStyle === 'function' ? root.getComputedStyle(e) : null;
+    var top = cs ? parseFloat(cs.scrollMarginTop) || 0 : 0;
+    var bottom = cs ? parseFloat(cs.scrollMarginBottom) || 0 : 0;
+    var h = root.innerHeight || document.documentElement.clientHeight;
+    if (r.top < top) e.scrollIntoView({ block: 'start' });
+    else if (r.bottom > h - bottom) e.scrollIntoView({ block: r.height <= h - top - bottom ? 'end' : 'start' });
   }
 
   function closeLink(link) {
