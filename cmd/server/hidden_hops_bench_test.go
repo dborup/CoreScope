@@ -83,6 +83,10 @@ func BenchmarkHiddenHopsBroadcast600(b *testing.B) {
 // TestHiddenHopsRedactAllocs enforces the claim: with no hiding configured
 // or nobody hidden the predicate is nil and serving 30K paths allocates
 // nothing; with 50 hidden only the paths that have a hidden hop are copied.
+// AllocsPerRun counts every goroutine's allocations, and on a busy CI
+// runner under -race a full test run adds a few (37 on 1365 copies were
+// seen), so the bound has a constant plus 10 % slack: still far below one
+// allocation per hop (about 4.5 per path), the regression it guards.
 func TestHiddenHopsRedactAllocs(t *testing.T) {
 	s := hidBenchStore(t, 30000, 2000, 50, "off")
 	paths := hopBenchPaths(30000, 2000)
@@ -109,7 +113,7 @@ func TestHiddenHopsRedactAllocs(t *testing.T) {
 		return least, copied
 	}
 	for _, m := range hidBenchModes[:2] {
-		if a, c := run(m.prefixes); a > 2 || c != 0 {
+		if a, c := run(m.prefixes); a > 5 || c != 0 {
 			t.Errorf("%s: %v allocs, %d paths copied; want none", m.name, a, c)
 		}
 		// Nothing can be hidden: no predicate, one pointer test per path.
@@ -118,7 +122,7 @@ func TestHiddenHopsRedactAllocs(t *testing.T) {
 		}
 	}
 	a, c := run(hidBenchModes[2].prefixes)
-	if c == 0 || a > float64(c)+3 {
+	if c == 0 || a > float64(c)*1.1+5 {
 		t.Errorf("50 hidden: %v allocs for %d copied paths; want one per copied path", a, c)
 	}
 	if s.hiddenHopPredicate() == nil {
