@@ -433,6 +433,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/channel-proposals/{id}/reject", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject))).Methods("POST")
 	r.Handle("/api/admin/channel-proposals/{id}/revoke", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims", s.requireAPIKey(http.HandlerFunc(s.handleAdminAntennaClaims))).Methods("GET")
+	// Station photos (#1017 M5): review, queued for the ingestor.
+	r.Handle("/api/admin/antenna-claims/photos", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotos))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
@@ -527,6 +532,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/station", s.handleNodeStation).Methods("GET")
 	r.HandleFunc("/api/hardware", s.handleHardwareCatalogue).Methods("GET")
 	r.HandleFunc("/api/antenna-claims/requests/{requestId}", s.handleAntennaClaimRequest).Methods("GET")
+	// Station photos (#1017 M5): the owner's upload and its status, and the
+	// public approved photo.
+	r.HandleFunc("/api/antenna-claims/requests/{requestId}/photo", s.handleStationPhotoUpload).Methods("POST")
+	r.HandleFunc("/api/antenna-claims/photos/{photoId}", s.handleStationPhotoStatus).Methods("GET")
+	r.HandleFunc("/api/nodes/{pubkey}/photo/{file}", s.handleStationPhotoPublic).Methods("GET")
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")

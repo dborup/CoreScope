@@ -212,6 +212,7 @@ An administrator can also revoke a previously approved channel (see [Channels](c
 | `pollMaxMs` | `30000` | The longest single wait. Never below `pollInitialMs`; at most 600000. |
 | `pollMaxAttempts` | `60` | Status checks before the page stops and offers **Check again**. At most 1000. |
 | `adminDefaultFilter` | `proven` | The admin queue's first view (`#/tools/antenna-claims`): `proven`, `pending`, `approved`, `rejected`, `revoked`, `expired` or `superseded`. |
+| `photos` | see below | Station photos (#1017): an object with the keys below. See [Station photos](#station-photos). |
 
 A value outside its range falls back to its default. The page reads the last five from `GET /api/antenna-claims/config`, so they need only a server restart.
 
@@ -235,6 +236,30 @@ With `detailsEnabled`, a claim can carry station details next to the height, und
 - **Backups and logical deletion.** `GET /api/backup` and `scripts/backup-sqlite.sh` copy the whole database, contacts included, while they exist. See [Deployment → Owner contacts in backups](../deployment.md#owner-contacts-in-backups).
 
 An approved height ranks below a per-node height in `radio.antennaHeightsM` and above the surface estimate and the role heights in `radio.antennaHeightsM`. In full, a profile takes the first of: the request (a typed height or a link), the operator's height for the node, the owner's approved height, the surface estimate (only where it is above the role height), the operator's height for the role, the built-in role default. A height a viewer types or opens from a link still wins for that viewer, and each viewer can turn **Prefer owner heights** off in the customizer (see [Customization](customization.md#terrain-profile-display-tab)).
+
+### Station photos
+
+With `detailsEnabled`, an owner can add a photo of the installation (the mast, the antenna, the view) to a claim that sets station details. Owners follow [Station photos](antenna-height-claims.md#station-photos). The keys live in `antennaClaims.photos`; the server and the ingestor read them, and a change needs a restart of both. They are operator settings, not customizer settings.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `photos.enabled` | `true` | On once `detailsEnabled` is (and `enabled` with a strong `apiKey`). Only a canonical `false` turns it off; `Enabled` is ignored and logged like the other gates. Off, uploads and approvals are refused, no photo is shown, and an administrator can still reject (delete) photos. |
+| `photos.maxApprovedPerNode` | `3` | Approved photos shown per node. Approving one more deletes the oldest. At most 10. |
+| `photos.maxPending` | `32` | Photos waiting for review, over all nodes. Each node has at most one: a new upload replaces it. At most 1024. |
+| `photos.maxStoreMiB` | `512` | Stored photo bytes in all (both files of every photo). An upload over it is refused with "photo storage is full". |
+| `photos.maxUploadMiB` | `8` | The largest upload accepted. At most 16. |
+| `photos.maxMegapixels` | `16` | The most pixels an upload may have; each side is also at most 8192 px. Checked from the header before any decoding. At most 16. |
+| `photos.uploadsPerHourPerIP` | `10` | Uploads per client and hour; a refused upload is refunded. Behind a reverse proxy it needs `webSocket.trustedProxies`. |
+| `photos.uploadWindowDays` | `7` | How long after the claim's proof the owner may add photos. At most 90. |
+
+A value outside its range falls back to its default.
+
+- **Never automatic.** Every photo waits for an administrator, whatever `autoApproveProven` and `autoApproveDetails` say. The admin queue lists photos (`GET /api/admin/antenna-claims/photos`) and serves each one for review with the API key. A photo can be approved only once its claim is approved. Reject anything that shows people or faces, house numbers, number plates, screens, or text other than the equipment.
+- **No metadata.** The server decodes the upload and encodes a new JPEG (at most 1600 px on the long edge and a 480 px thumbnail, together at most 1 MiB), turned upright from the EXIF orientation. EXIF, XMP, GPS, ICC profiles and comments are not copied. The raw upload is never written to disk. At most two uploads are decoded at once; a third gets 503 with `Retry-After`.
+- **Where the files are.** In `station-photos/` next to the database. The server writes only to `station-photos/inbox/`; the ingestor checks each photo again, moves it into `station-photos/<id>/`, and owns every deletion. Directories are `0700` and files `0600`.
+- **Deletion.** A photo is deleted, row and files, when an administrator rejects it, when a newer approved photo replaces it, and when its claim is rejected, revoked, has its details removed or replaced (unless the new claim keeps the photos, `"photo": "keep"`), or is deleted by retention. At every retention run the ingestor also removes files without a row, rows without files, and uploads that waited more than 24 hours.
+- **Public.** An approved photo is served at `GET /api/nodes/{pubkey}/photo/{id}.jpg` with a one-year immutable cache, only while the claim's details are shown. It is not in node cards, link previews, `/api/nodes` or exports. Because browsers and CDNs may keep a served photo, a rejection removes it from this site, not from caches that already hold it.
+- **Backups.** `GET /api/backup` and `scripts/backup-sqlite.sh` copy only the database. Back up `station-photos/` together with it (a volume backup of the data directory has both). After restoring only the database, the ingestor removes the rows whose files are missing and the owners upload again. See [Deployment → Station photos in backups](../deployment.md#station-photos-in-backups).
 
 ## Owner accounts
 
