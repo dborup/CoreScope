@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/packetpath"
 )
 
 // Issue #470: readers that take a transmission from the store and read its
@@ -406,4 +408,31 @@ func TestLoadChunkedPublishesParsedPath470(t *testing.T) {
 	if chunks < 2 {
 		t.Fatalf("%d chunk callbacks, want several", chunks)
 	}
+}
+
+// The neighbor-graph build decides which observations are flood from the
+// transmission's route type and route mask (isFloodObservation, #952). It read
+// them after releasing s.mu, while the content-hash migration (and a merge into
+// the transmission) rewrites both under it.
+func TestNeighborGraphBuildConcurrentRouteTypeRewrite1008(t *testing.T) {
+	const readers, reads = 2, 40
+
+	srv, _ := setupTestServer(t)
+	store := srv.store
+	txs := storeTxs470(store)
+	if len(txs) == 0 {
+		t.Fatal("test server has no transmissions")
+	}
+	raceIngest470(t, readers, reads, 4*len(txs), func(r, i int) error {
+		BuildFromStoreWithOptions(store, BuildOptions{})
+		return nil
+	}, func(n int) {
+		tx := txs[n%len(txs)]
+		store.mu.Lock()
+		rt := RouteFlood
+		tx.RouteType = &rt
+		tx.routeMask |= uint8(packetpath.RouteMaskFlood)
+		tx.routeMaskKnown = true
+		store.mu.Unlock()
+	})
 }

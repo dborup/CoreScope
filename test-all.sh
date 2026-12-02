@@ -73,6 +73,7 @@ run test-issue-807-hash-size-unknown.js
 run test-url-state.js
 run test-page-title-563.js
 run test-node-adverts.js
+run test-recommended-adverts.js
 run test-advert-interval-analytics.js
 run test-heard-by.js
 run test-issue-262-mymesh-observer.js
@@ -146,6 +147,7 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
+run test-issue-1017-station-block.js
 run test-1018-account.js
 run test-1018-companion-link.js
 run test-1018-m2a-links.js
@@ -230,6 +232,7 @@ run test-issue-752-inset-attribution.js
 run test-issue-741-base-layer-factory.js
 run test-issue-741-skaermkort.js
 run test-issue-741-natur-friluft.js
+run test-issue-1065-skaermkort-datafordeler.js
 run test-issue-741-customizer-base-maps.js
 run test-issue-839-map-chrome-fit.js
 run test-issue-839-map-polish.js
@@ -307,8 +310,15 @@ run test-pull-to-reconnect-1091.js
 run test-issue-1279-p2-code-filter.js
 run test-area-filter.js
 run test-scope-member-filter.js
+run test-1055-live-dagi.js
+run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-analytics-dagi-areas.js
+run test-analytics-dagi-areas-compare.js
+run test-dagi-choropleth.js
+run test-analytics-dagi-areas-map.js
+run test-1002-m3-choropleth-customizer.js
+run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js

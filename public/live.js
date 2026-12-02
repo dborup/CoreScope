@@ -263,6 +263,26 @@
   // #531: AreaFilter subscriptions, removed in destroy() like the region one.
   let areaNodesChangeHandler = null;
   let areaOutlineChangeHandler = null;
+  // #1055 M2: the DAGI control's listener, the selected Danish area's
+  // outline (DagiOutline), and the Area/DAGI member sets the feed is checked
+  // against (ScopeMemberFilter.createScopes, made on the first selection).
+  let dagiChangeHandler = null;
+  let dagiOutline = null;
+  let memberScopes = null;
+  // #1055 M2 review F1: a member set that failed to load is asked for again
+  // on a backoff (2 s doubling to 60 s, one timer at a time) until it loads.
+  const MEMBER_RETRY_MIN_MS = 2000;
+  const MEMBER_RETRY_MAX_MS = 60000;
+  let memberRetryTimer = null;
+  let memberRetryDelay = 0;
+  // The selection the backoff belongs to: a new one starts at 2 s (N5).
+  let memberSelectionKey = null;
+  let liveNoticeGeneration = 0;
+  let areaOutlinePending = false; // an Area outline is loading: it wins the slot
+  // #1055 M3: the rule the Area/DAGI member sets apply to the feed: 'from'
+  // (the Packets rule) or 'touches'. Read from the hash's areaRule= on each
+  // mount (kiosk: Touches unless it says from); the selector switches it.
+  let areaRule = 'from';
 
   /**
    * Returns true if the packet group matches the selected regions.
@@ -284,6 +304,196 @@
     return false;
   }
   function setObserverIataMap(m) { observerIataMap = m || {}; }
+
+  // #1055 M2: what the Area and DAGI filters select now. dagi is the checked
+  // query only ('' until /api/config/dagi knows the code), as on Packets.
+  // loading: a set is not loaded yet (or failed and waits for a retry), so
+  // the feed shows nothing (F1). areaEmpty: the Area has no member and
+  // filters nothing (F3).
+  function liveScopeSelection() {
+    return {
+      area: !!AreaFilter.getAreaParam(),
+      dagi: !!(window.DagiFilter && DagiFilter.queryString()),
+      loading: !liveMemberScopesReady(),
+      areaEmpty: !!memberScopes && memberScopes.areaEmpty(),
+      rule: areaRule,
+    };
+  }
+
+  function liveMemberScopesReady() {
+    return !memberScopes || (memberScopes.areaReady() && memberScopes.dagiReady());
+  }
+
+  // #1055 M2 (owner decision 1): Area and DAGI filter the Live feed by the
+  // Packets rule (the ADVERT sender is a member), so the feed says so, as
+  // Packets does; with DAGI it adds the count of nodes no area can hold.
+  function renderLiveScopeNotice() {
+    const el = document.getElementById('liveScopeNotice');
+    if (!el) return;
+    const sel = liveScopeSelection();
+    const text = ScopeMemberFilter.advertsOnlyNotice(sel);
+    const gen = ++liveNoticeGeneration;
+    const show = function (t) {
+      if (el.textContent !== t) el.textContent = t;
+      el.hidden = !t;
+    };
+    show(text);
+    renderAreaRule(sel.area || sel.dagi);
+    renderMemberLoading(sel.loading && text ? text : '');
+    if (!sel.dagi) return;
+    DagiFilter.hiddenCount().then(function (n) {
+      if (gen !== liveNoticeGeneration) return;
+      const hidden = DagiFilter.hiddenNotice(n);
+      show(hidden ? text + ' ' + hidden : text);
+    });
+  }
+
+  // #1055 M2 review N2: the notice sits in the controls panel, collapsed
+  // most of the time, and the feed is hidden on phones. While a member set
+  // loads, a chip under the header bar (absolute, so nothing moves) and the
+  // feed's empty placeholder say so; the chip hides while the panel's own
+  // notice is open (CSS).
+  const FEED_EMPTY_TEXT = 'Waiting for packets…';
+  const FEED_LOADING_TEXT = 'Loading the area\u2019s member nodes…';
+  let memberLoadingText = '';
+  function renderMemberLoading(text) {
+    memberLoadingText = text;
+    const chip = document.getElementById('liveMemberLoading');
+    if (chip) {
+      if (chip.textContent !== text) chip.textContent = text;
+      chip.hidden = !text;
+    }
+    const ph = document.querySelector('#liveFeed .live-feed-empty');
+    if (ph) ph.textContent = feedEmptyText();
+  }
+  function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
+
+  // #1055 M3: the selector shows while a filter is on, with the active rule
+  // checked.
+  function renderAreaRule(on) {
+    const el = document.getElementById('liveAreaRule');
+    if (!el) return;
+    el.hidden = !on;
+    el.querySelectorAll('[data-rule]').forEach(function (b) {
+      const checked = b.dataset.rule === areaRule ? 'true' : 'false';
+      if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+    });
+  }
+
+  // #1055 M3: a switch of rule. The member sets stay (nothing is fetched);
+  // the hash carries the rule unless it is the mode's default; the feed is
+  // rebuilt from the VCR buffer under the new rule, without a reload.
+  function setLiveAreaRule(rule) {
+    rule = ScopeMemberFilter.parseAreaRule(rule, kioskOn);
+    if (rule === areaRule) return;
+    areaRule = rule;
+    if (memberScopes) memberScopes.setRule(rule);
+    setLiveHashParam(ScopeMemberFilter.AREA_RULE_PARAM, ScopeMemberFilter.areaRuleParam(rule, kioskOn));
+    renderLiveScopeNotice();
+    rebuildFeedList();
+  }
+
+  // One click listener on the selector itself, so it goes with the page.
+  function wireAreaRule() {
+    const el = document.getElementById('liveAreaRule');
+    if (!el) return;
+    el.addEventListener('click', function (e) {
+      const b = e.target && e.target.closest ? e.target.closest('[data-rule]') : null;
+      if (b && el.contains(b)) setLiveAreaRule(b.dataset.rule);
+    });
+  }
+
+  // #1055 M2: one member set per selection (none fetched again for the same
+  // one), made on the first selection, so Live with no filter keeps no set.
+  // A set that failed to load is fetched again by the next call (setScope),
+  // which loadNodes, a WS (re)open and the backoff timer make (review F1).
+  // Until it loads the feed drops every packet - none is shown unchecked and
+  // none is queued - and the notice says it is loading.
+  function syncLiveMemberScopes() {
+    const area = AreaFilter.getAreaParam();
+    const dagi = window.DagiFilter ? DagiFilter.queryString() : '';
+    // A new selection does not inherit an old outage's backoff (N5).
+    const key = area + '\n' + dagi;
+    if (key !== memberSelectionKey) {
+      memberSelectionKey = key;
+      resetMemberRetry();
+    }
+    if (!memberScopes) {
+      if (!area && !dagi) return Promise.resolve();
+      memberScopes = ScopeMemberFilter.createScopes({
+        fetchAllNodes: fetchAllNodes,
+        keyOf: function (p) { return ScopeMemberFilter.packetSender(p, getParsedDecoded); },
+      });
+      memberScopes.setRule(areaRule);
+    }
+    const scopes = memberScopes;
+    return Promise.all([scopes.syncArea(area), scopes.syncDagi(dagi)]).then(function () {
+      if (scopes !== memberScopes) return; // the page was left
+      renderLiveScopeNotice();
+      scheduleMemberRetry();
+    });
+  }
+
+  // One retry timer at most; a loaded set resets the backoff.
+  function scheduleMemberRetry() {
+    if (liveMemberScopesReady()) {
+      resetMemberRetry();
+      return;
+    }
+    if (memberRetryTimer) return;
+    memberRetryDelay = memberRetryDelay ? Math.min(memberRetryDelay * 2, MEMBER_RETRY_MAX_MS) : MEMBER_RETRY_MIN_MS;
+    memberRetryTimer = liveLater(function () {
+      memberRetryTimer = null;
+      syncLiveMemberScopes();
+    }, memberRetryDelay);
+  }
+
+  // No retry pending and the backoff back at its start. The handle is
+  // dropped too: a stale one would make scheduleMemberRetry think a retry
+  // is still pending and never schedule one (review N3).
+  function resetMemberRetry() {
+    if (memberRetryTimer) { clearTimeout(memberRetryTimer); liveTimeouts.delete(memberRetryTimer); }
+    memberRetryTimer = null;
+    memberRetryDelay = 0;
+  }
+
+  // A WS (re)open is when the server is back: retry a failed set (F1). One
+  // named function, so adding it twice registers it once and destroy()
+  // removes it.
+  function onLiveMemberWsOpen() { syncLiveMemberScopes(); }
+
+  // Everything the member sets hold, for destroy(): the sets, the retry
+  // timer and its handle, the backoff, the selection key, the listener.
+  function releaseLiveMemberScopes() {
+    memberScopes = null;
+    memberSelectionKey = null;
+    resetMemberRetry();
+    window.removeEventListener('corescope:ws-open', onLiveMemberWsOpen);
+    memberLoadingText = '';
+  }
+
+  // Area AND DAGI under the active rule (#1055 M3). From: O(1), the first
+  // observation names the sender for all. Touches: O(observations x hops)
+  // Set lookups, as each observation has its own observer and path.
+  function passesLiveMemberFilters(packets) {
+    return !memberScopes || memberScopes.acceptsGroup(packets);
+  }
+
+  // #1055 M2: one selected boundary in the Live map's slot (#740 plan §4.6):
+  // the Area outline when an Area has one, else the DAGI outline, shown or
+  // hidden by the one "Selected area outline" checkbox. fit: a user's pick.
+  function refreshLiveBoundary(fit) {
+    if (!map) return;
+    const on = localStorage.getItem('meshcore-map-selected-area-outline') !== 'false';
+    const drawable = DagiOutline.applyBoundary({
+      map: map, areaLayer: selectedAreaLayer, areaPending: areaOutlinePending, outline: dagiOutline,
+      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on: on, fit: fit,
+    });
+    const label = document.getElementById('liveSelectedAreaLabel');
+    const checkbox = document.getElementById('liveSelectedAreaToggle');
+    if (label) label.style.display = drawable ? '' : 'none';
+    if (checkbox) checkbox.checked = on;
+  }
 
   // #1189 R2 mesh-operator fix: live feed must show the observer's IATA pill
   // alongside the existing observation-count badge so operators on /live can tell SAME-
@@ -1900,6 +2110,43 @@
     if (!kioskDisplayListening) { window.addEventListener('theme-changed', applyKioskDisplay); kioskDisplayListening = true; }
   }
 
+  // #1055 M2: the Danish areas (DAGI) filter on Live. A link's param is
+  // already the selection (the router's DagiFilter.syncFromUrl); a saved
+  // choice is written into the hash, beside kiosk= and follow=. A pick or a
+  // clear reloads the map's nodes and the member sets and redraws the
+  // outline; only a user's pick fits the map to it, never in kiosk mode.
+  function initLiveDagi(generation) {
+    if (!window.DagiFilter) return;
+    DagiFilter.writeHash();
+    // #1030 M3's Share hands out a /p link that lands on #/map (a preview
+    // card for Map, Nodes and Packets); Live has no card, and its own link
+    // is the address bar's, so Live shows no Share (review N6).
+    DagiFilter.init(document.getElementById('liveDagiFilter'), { share: false });
+    if (window.DagiOutline) {
+      dagiOutline = DagiOutline.create({
+        L: L, map: map,
+        fetchJson: function (q) {
+          return fetch('/api/config/dagi/polygons?' + q)
+            .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
+        },
+        decode: DagiFilter.decodeRings,
+        color: function () { return cssVar('--geo-filter-color'); },
+        escape: escapeHtml,
+      });
+    }
+    dagiChangeHandler = DagiFilter.onChange(function () {
+      syncLiveMemberScopes();
+      renderLiveScopeNotice();
+      loadNodes();
+      refreshLiveBoundary(!kioskOn);
+      // On a phone the open controls cover the map (#740 M3b review F1).
+      if (DagiFilter.polygonQuery()) collapseControlsOnPhone();
+    });
+    DagiFilter.ready().then(function () {
+      if (generation === liveGeneration) refreshLiveBoundary(false);
+    });
+  }
+
   async function init(app) {
     const generation = ++liveGeneration;
     // Only the link's kiosk=1 turns kiosk on; the preset (#968) never does.
@@ -1913,6 +2160,8 @@
       // the preset's theme when /api/config/client has already answered.
       if (!kioskHandover) setKioskTheme(window.LiveKiosk.parseKioskParams(getHashParams(), window.MC_KIOSK_CFG).theme);
     }
+    // #1055 M3: the link's areaRule=, else the mode's default.
+    areaRule = ScopeMemberFilter.parseAreaRule(getHashParams ? getHashParams().get(ScopeMemberFilter.AREA_RULE_PARAM) : null, kioskOn);
     app.innerHTML = `
       <div class="live-page">
         <div id="liveMap" style="width:100%;height:100%;position:absolute;top:0;left:0;z-index:1"></div>
@@ -1990,6 +2239,12 @@
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
+            <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
+            <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
+              <button type="button" role="radio" data-rule="from" aria-checked="true" title="Only adverts sent by a node in the area">From the area</button>
+              <button type="button" role="radio" data-rule="touches" aria-checked="false" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches the area</button>
+            </div>
+            <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden></div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
                  typeahead keep their geometry, #670/#671). -->
@@ -2012,6 +2267,7 @@
             </div>
           </div>
         </div>
+          <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
         <div class="live-overlay live-feed" id="liveFeed">
           <div class="panel-header">
@@ -2437,9 +2693,20 @@
 
     injectSVGFilters();
     AreaFilter.init(document.getElementById('liveAreaFilter'));
-    areaNodesChangeHandler = AreaFilter.onChange(function () { loadNodes(); });
+    areaNodesChangeHandler = AreaFilter.onChange(function () {
+      syncLiveMemberScopes();
+      renderLiveScopeNotice();
+      loadNodes();
+    });
+    initLiveDagi(generation);
+    wireAreaRule();
     await loadNodes();
     if (generation !== liveGeneration) return;
+    // loadNodes waited for the DAGI check and synced the member sets, so
+    // they are keyed on the checked code before the first packet arrives.
+    renderLiveScopeNotice();
+    // A WS (re)open is when the server is back: retry a failed set (F1).
+    window.addEventListener('corescope:ws-open', onLiveMemberWsOpen);
     applyLiveControlEffects();
     connectWS();
     initMoments(generation);
@@ -2749,37 +3016,31 @@
         }
         return null;
       }
+      // #1055 M2: the layer is made here and drawn by refreshLiveBoundary,
+      // which gives the slot to it over a DAGI outline.
       async function refresh() {
-        var label = document.getElementById('liveSelectedAreaLabel');
-        var checkbox = document.getElementById('liveSelectedAreaToggle');
         if (selectedAreaLayer) { map.removeLayer(selectedAreaLayer); selectedAreaLayer = null; }
         var key = AreaFilter.getSelected();
-        if (!key) {
-          if (label) label.style.display = 'none';
-          return;
-        }
+        areaOutlinePending = !!key;
+        if (!key) { refreshLiveBoundary(false); return; }
         var areas = await fetchAreaPolygons();
+        if (!map) return;
+        areaOutlinePending = false;
         var entry = areas.find(function (a) { return a.key === key; });
         var latlngs = entry && latLngsFor(entry);
-        if (!latlngs) {
-          if (label) label.style.display = 'none';
-          return;
+        if (latlngs) {
+          selectedAreaLayer = L.polygon(latlngs, {
+            color: areaColor, weight: 2, opacity: 0.8, dashArray: '2 4',
+            fillColor: areaColor, fillOpacity: 0.06
+          });
         }
-        selectedAreaLayer = L.polygon(latlngs, {
-          color: areaColor, weight: 2, opacity: 0.8, dashArray: '2 4',
-          fillColor: areaColor, fillOpacity: 0.06
-        });
-        if (label) label.style.display = '';
-        var saved = localStorage.getItem('meshcore-map-selected-area-outline') !== 'false';
-        if (checkbox) checkbox.checked = saved;
-        if (saved) selectedAreaLayer.addTo(map);
+        refreshLiveBoundary(false);
       }
       var checkbox = document.getElementById('liveSelectedAreaToggle');
       if (checkbox) {
         checkbox.addEventListener('change', function (e) {
           localStorage.setItem('meshcore-map-selected-area-outline', e.target.checked);
-          if (!selectedAreaLayer) return;
-          if (e.target.checked) { selectedAreaLayer.addTo(map); } else { map.removeLayer(selectedAreaLayer); }
+          refreshLiveBoundary(false);
         });
       }
       areaOutlineChangeHandler = AreaFilter.onChange(refresh);
@@ -3610,6 +3871,15 @@
   async function loadNodes(beforeTs) {
     const generation = liveGeneration;
     try {
+      // #1055 M2: a DAGI code is sent only once /api/config/dagi has checked it.
+      if (window.DagiFilter) {
+        await DagiFilter.ready();
+        if (generation !== liveGeneration) return;
+      }
+      // #1055 M2 review F1: every node reload (init, a filter change, a VCR
+      // resume) also retries a member set that failed; a loaded one is free.
+      syncLiveMemberScopes();
+      const dqs = window.DagiFilter ? DagiFilter.queryString() : '';
       const aqs = AreaFilter.areaQueryString();
       // #1108 — honor region selector for visible map nodes unless
       // "Show all nodes" is enabled. Empty string when no region set.
@@ -3629,7 +3899,7 @@
       // so the live map isn't truncated to the top-N by advert. LIVE_MAP_MAX_NODES
       // is passed as safetyCap, which fetchAllNodes enforces as a hard ceiling on
       // returned nodes — so the live map never renders more than the configured max.
-      const { nodes: list } = await fetchAllNodes(`${beforeQs}${aqs}${rqs}`, {
+      const { nodes: list } = await fetchAllNodes(`${beforeQs}${aqs}${dqs}${rqs}`, {
         safetyCap: window.LIVE_MAP_MAX_NODES || 10000,
       });
       if (generation !== liveGeneration) return;
@@ -3886,6 +4156,31 @@
     ).join('');
   }
 
+  // The VCR buffer grouped by hash, newest first, and the first `limit`
+  // groups `keep` accepts. O(n log n) over the buffer (at most its cap),
+  // run only on a rebuild, never per packet.
+  function newestFeedGroups(buffer, limit, keep) {
+    const byHash = new Map();
+    for (const entry of buffer) {
+      const pkt = entry.pkt;
+      const hash = pkt.hash;
+      if (hash && byHash.has(hash)) {
+        const existing = byHash.get(hash);
+        existing.packets.push(pkt);
+        existing.count++;
+        if (entry.ts > existing.latestTs) { existing.latestTs = entry.ts; existing.latestPkt = pkt; }
+      } else {
+        byHash.set(hash || ('nohash-' + byHash.size), { packets: [pkt], count: 1, latestTs: entry.ts, latestPkt: pkt, hash });
+      }
+    }
+    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs);
+    const out = [];
+    for (let i = 0; i < sorted.length && out.length < limit; i++) {
+      if (keep(sorted[i])) out.push(sorted[i]);
+    }
+    return out;
+  }
+
   function rebuildFeedList() {
     const feed = document.getElementById('liveFeed');
     if (!feed) return;
@@ -3899,31 +4194,22 @@
       var _ph = document.createElement('div');
       _ph.className = 'live-feed-empty';
       _ph.setAttribute('aria-hidden', 'true');
-      _ph.textContent = 'Waiting for packets…';
+      _ph.textContent = feedEmptyText();
       feedContent.appendChild(_ph);
     }
 
-    // Aggregate VCR buffer by hash, then create one feed item per unique hash
-    const byHash = new Map();
-    for (const entry of VCR.buffer) {
-      const pkt = entry.pkt;
-      const hash = pkt.hash;
-      if (hash && byHash.has(hash)) {
-        const existing = byHash.get(hash);
-        existing.packets.push(pkt);
-        existing.count++;
-        if (entry.ts > existing.latestTs) { existing.latestTs = entry.ts; existing.latestPkt = pkt; }
-      } else {
-        byHash.set(hash || ('nohash-' + byHash.size), { packets: [pkt], count: 1, latestTs: entry.ts, latestPkt: pkt, hash });
-      }
-    }
-
-    // Sort by latest timestamp desc, take top 25
-    const sorted = [...byHash.values()].sort((a, b) => b.latestTs - a.latestTs).slice(0, 25);
+    // The 25 newest groups the feed's filters keep (review N4: filtered
+    // before the cap, so non-members among the newest leave no hole).
+    const sorted = newestFeedGroups(VCR.buffer, 25, function (group) {
+      if (multibyteOnly && !groupIsMultibyte(group.packets)) return false;
+      if (isScopedHidden(group.latestPkt)) return false;
+      // #1055 M2: a rebuild (theme refresh, a feed toggle) must not bring
+      // back what the Area/DAGI member sets drop, nor show a packet before
+      // the sets have loaded. O(1) per group.
+      return passesLiveMemberFilters(group.packets);
+    });
 
     for (const group of sorted) {
-      if (multibyteOnly && !groupIsMultibyte(group.packets)) continue;
-      if (isScopedHidden(group.latestPkt)) continue;
       const pkt = Object.assign({}, group.latestPkt, { observation_count: group.count });
       const decoded = pkt.decoded || {};
       const header = decoded.header || {};
@@ -4229,6 +4515,11 @@
   window._livePacketInvolvesFilterNode = packetInvolvesFilterNode;
   window._liveGetNodeFilterKeys = function() { return nodeFilterKeys; };
   window._livePacketMatchesRegion = packetMatchesRegion;
+  // #1055 M2 E2E: the member-set check and whether its sets have loaded.
+  window._livePassesMemberFilters = passesLiveMemberFilters;
+  window._liveMemberScopesReady = liveMemberScopesReady;
+  // #1055 M3 E2E: the active area rule.
+  window._liveAreaRule = function () { return areaRule; };
   window._liveSetObserverIataMap = setObserverIataMap;
   window._liveBuildObserverIataMap = buildObserverIataMap;
   window._liveGetObserverIataMap = function() { return observerIataMap; };
@@ -4650,6 +4941,11 @@
       var _regionSel = RegionFilter.getSelected();
       if (_regionSel && _regionSel.length && !packetMatchesRegion(packets, observerIataMap, _regionSel)) return;
     }
+
+    // --- #1055 M2: Area AND DAGI (the Packets rule): the ADVERT sender must
+    // be a member of each selection. After region, before follow, so WS,
+    // replay and VCR all pass through it.
+    if (!passesLiveMemberFilters(packets)) return;
 
     // #882 — scope colour for this transmission (registers the scope for the
     // legend in every colour mode); null unless "Color by scope" is on.
@@ -6530,6 +6826,12 @@
     if (window.AreaFilter && AreaFilter.release) AreaFilter.release(document.getElementById('liveAreaFilter'));
     if (areaNodesChangeHandler) { AreaFilter.offChange(areaNodesChangeHandler); areaNodesChangeHandler = null; }
     if (areaOutlineChangeHandler) { AreaFilter.offChange(areaOutlineChangeHandler); areaOutlineChangeHandler = null; }
+    if (dagiChangeHandler) { DagiFilter.offChange(dagiChangeHandler); dagiChangeHandler = null; }
+    if (window.DagiFilter) DagiFilter.release(document.getElementById('liveDagiFilter'));
+    if (dagiOutline) { dagiOutline.clear(); dagiOutline = null; }
+    releaseLiveMemberScopes();
+    areaOutlinePending = false;
+    liveNoticeGeneration++;
     if (map) { map.remove(); map = null; }
     if (_onResize) {
       window.removeEventListener('resize', _onResize);

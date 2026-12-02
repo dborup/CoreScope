@@ -798,13 +798,13 @@ func TestTerrainBuildings_ConfigIsOffByDefault(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"enabled":true,"buildings":{"enabled":true}}`), &pc); err != nil || !resolveTerrainSettings(pc, func(string, ...interface{}) {}).buildings {
 		t.Fatalf("enabled not read: %v", err)
 	}
-	// Enabled, the profiler builds the INSPIRE Fetcher itself (no request
+	// Enabled, the profiler builds the buildings Fetcher itself (no request
 	// is made until a profile needs one); off, it has no source at all.
 	deps := terrainProfilerDeps{src: newFakeElevation(t, flatElev(0)), logf: func(string, ...interface{}) {}}
 	if p := newTerrainProfiler(pc, nil, deps); p == nil || p.buildings == nil {
 		t.Fatal("enabled classification without a source")
 	} else if _, ok := p.buildings.(*buildings.Fetcher); !ok {
-		t.Fatalf("source %T, want the INSPIRE Fetcher", p.buildings)
+		t.Fatalf("source %T, want the buildings Fetcher", p.buildings)
 	}
 	pc.Buildings.Enabled = false
 	deps.buildings = newStubOGC(t).source(terrainSettings{maxInFlight: 1})

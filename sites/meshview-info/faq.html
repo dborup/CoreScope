@@ -137,10 +137,10 @@
     .faq-toc { display:flex; flex-wrap:wrap; gap:10px 22px; margin-top:26px; }
     .faq-toc a { font-family:var(--mono); font-size:.78rem; color:var(--accent); text-decoration:none; letter-spacing:.06em; min-height:44px; display:inline-flex; align-items:center; }
     .faq-toc a:hover { text-decoration:underline; }
-    .faq-group { margin-top:44px; scroll-margin-top:130px; }
+    .faq-group { margin-top:44px; scroll-margin-top:180px; }
     .faq-group h2 { font-size:1.35rem; font-weight:700; margin-bottom:14px; }
     .faq-group h2 em { font-style:normal; color:var(--accent); }
-    .faq-item { border:1px solid var(--border); border-radius:6px; background:var(--bg2); margin-bottom:10px; scroll-margin-top:130px; }
+    .faq-item { border:1px solid var(--border); border-radius:6px; background:var(--bg2); margin-bottom:10px; scroll-margin-top:180px; }
     .faq-item summary { cursor:pointer; list-style:none; padding:14px 46px 14px 18px; min-height:48px; position:relative; font-weight:700; font-size:1rem; line-height:1.45; }
     .faq-item summary::-webkit-details-marker { display:none; }
     .faq-item summary::after { content:'+'; position:absolute; right:18px; top:12px; font-family:var(--mono); color:var(--accent); font-size:1.2rem; }
@@ -156,31 +156,42 @@
     .faq-a code { font-family:var(--mono); font-size:.9em; color:var(--accent2); }
     .faq-more { margin-top:44px; font-family:var(--mono); font-size:.8rem; color:var(--muted); line-height:1.7; border-left:2px solid var(--border); padding-left:14px; }
     .faq-more a { color:var(--accent); }
+    .faq-item:target { border-color:var(--accent); }
+    .faq-link { margin-top:14px; }
+    .faq-link a { font-family:var(--mono); font-size:.74rem; letter-spacing:.06em; color:var(--muted); border-bottom:none; display:inline-flex; align-items:center; min-height:32px; }
+    .faq-link a:hover, .faq-link a:focus-visible { color:var(--accent); }
   </style>
 </head>
 <body>
 
 <nav>
   <div class="nav-inner">
-    <a href="/velkommen" class="logo">mesh<span>view</span>.dk</a>
+    <div class="nav-brand">
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
+    </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="/velkommen#noder">Noder</a></li>
-      <li><a href="/velkommen#guide">Kom i gang</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
+      <li><a href="/velkommen/#guide">Kom i gang</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/faq/" aria-current="page">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
+    <div class="nav-status">
+      <span class="live-dot" id="api-dot"></span>
+      <span id="api-status-text">Forbinder…</span>
+    </div>
   </div>
 </nav>
 
 <section class="doc-hero">
   <div class="wrap">
-    <a href="/velkommen#" class="back-link">← Tilbage til forsiden</a>
+    <a href="/velkommen/" class="back-link">← Tilbage til forsiden</a>
     <div class="doc-tag" style="margin-top:18px">// ofte stillede spørgsmål</div>
     <h1>Spørgsmål og <em>svar</em></h1>
     <p class="lead">
       Korte svar på det, vi oftest bliver spurgt om. Vil du se det vist, så prøv
-      <a class="inline" href="/guider">videoguiderne</a>.
+      <a class="inline" href="/guider/">videoguiderne</a>.
     </p>
     <div class="faq-toc">
       <a href="#kom-i-gang">Kom i gang</a>
@@ -209,7 +220,7 @@
         <summary>Koster det noget, og skal jeg have licens?</summary>
         <div class="faq-a">
           <p>Netværket og MeshView er gratis og drives af frivillige. Du betaler kun for din egen hardware, typisk et par hundrede kroner for en lille node.</p>
-          <p>MeshCore bruger et licensfrit radiobånd ved 868 MHz, så du skal ikke have licens. Brug de danske <a href="/radio">radio-indstillinger</a>, så du holder dig inden for reglerne og kan tale med resten af netværket.</p>
+          <p>MeshCore bruger et licensfrit radiobånd ved 868 MHz, så du skal ikke have licens. Brug de danske <a href="/radio/">radio-indstillinger</a>, så du holder dig inden for reglerne og kan tale med resten af netværket.</p>
         </div>
       </details>
       <details class="faq-item" id="hvilken-hardware">
@@ -220,7 +231,7 @@
             <li><strong>Repeater:</strong> Seeed SenseCAP Solar Node P1 Pro. Den har solpanel, batteri og et vandtæt kabinet, så den kræver hverken strøm eller kabler.</li>
             <li><strong>Observer:</strong> en radio med WiFi, fx Heltec V3. P1 Pro har ikke WiFi og kan derfor ikke selv være observer.</li>
           </ul>
-          <p>Køb altid 868 MHz-udgaven. Flere enheder, delt op efter brug, står på <a href="/hardware">hardware-siden</a>.</p>
+          <p>Køb altid 868 MHz-udgaven. Flere enheder, delt op efter brug, står på <a href="/hardware/">hardware-siden</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="meshcore-eller-meshtastic">
@@ -233,7 +244,7 @@
       <details class="faq-item" id="radio-indstillinger">
         <summary>Hvilke radio-indstillinger skal jeg bruge?</summary>
         <div class="faq-a">
-          <p>869,618 MHz, båndbredde 62,5 kHz, SF8 og coding rate 8. Tjek værdierne, ikke kun preset-navnet (<strong>EU/UK (Narrow)</strong>). Alle detaljer, også til repeatere, står på <a href="/radio">radio-indstillingerne</a>.</p>
+          <p>869,618 MHz, båndbredde 62,5 kHz, SF8 og coding rate 8. Tjek værdierne, ikke kun preset-navnet (<strong>EU/UK (Narrow)</strong>). Grundindstillingerne står på <a href="/radio/">radio-indstillingerne</a>. Repeaterens øvrige indstillinger følger den fælles danske anbefaling på <a href="https://meshguide.dk/#/defaults" target="_blank" rel="noopener">meshguide.dk</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="kun-sent">
@@ -241,7 +252,7 @@
         <div class="faq-a">
           <p>"sent" betyder, at din radio har sendt beskeden, ikke at nogen har hørt den. Tjek:</p>
           <ul>
-            <li>at du bruger de danske <a href="/radio">radio-indstillinger</a>;</li>
+            <li>at du bruger de danske <a href="/radio/">radio-indstillinger</a>;</li>
             <li>at der er en repeater inden for rækkevidde (kig på <a href="https://meshview.dk/#/map">kortet</a>);</li>
             <li>at antennen sidder ordentligt på. Send aldrig uden antenne.</li>
           </ul>
@@ -252,8 +263,9 @@
         <summary>Hvor kan jeg få hjælp på dansk?</summary>
         <div class="faq-a">
           <ul>
-            <li><a href="https://meshguide.dk" target="_blank" rel="noopener">meshguide.dk</a>: trin-for-trin-vejledning på dansk.</li>
-            <li>Vores <a href="/guider">videoguider</a>.</li>
+            <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">meshguide.dk</a>: guidet opsætning af companion og repeater og de anbefalede danske indstillinger.</li>
+            <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">wiki.meshnet.dk</a>: dansk wiki om MeshCore, hardware og indstillinger.</li>
+            <li>Vores <a href="/guider/">videoguider</a>.</li>
             <li>Det danske <a href="https://discord.gg/YJWpszjT23" target="_blank" rel="noopener">MeshCore-Discord</a>.</li>
             <li>Lokale Facebook-grupper, fx MeshCore Østjylland, MeshCore Nordsjælland og MeshCore Fyn.</li>
           </ul>
@@ -277,7 +289,7 @@
           <p>De mest almindelige grunde:</p>
           <ul>
             <li><strong>Ingen position.</strong> Noden skal have en position i sine adverts, enten fra GPS eller sat i appen eller CLI'en.</li>
-            <li><strong>Ingen observer hører den.</strong> MeshView ser kun det, som en observer har hørt, direkte eller via repeatere. Står du langt fra andre, kan du selv <a href="/observer">blive observer</a>.</li>
+            <li><strong>Ingen observer hører den.</strong> MeshView ser kun det, som en observer har hørt, direkte eller via repeatere. Står du langt fra andre, kan du selv <a href="/observer/">blive observer</a>.</li>
             <li><strong>Den har ikke sendt et advert endnu.</strong> Repeatere sender adverts med lange mellemrum. Send et advert manuelt fra appen, så ses noden med det samme.</li>
             <li><strong>Den står uden for Danmark.</strong> Kortet viser kun noder i og omkring Danmark.</li>
             <li><strong>Navnet starter med 🚫.</strong> Så er noden bevidst skjult (se <a href="#skjul-node">skjul din node</a>).</li>
@@ -288,7 +300,7 @@
         <summary>Hvad er en observer, og hvordan bliver jeg en?</summary>
         <div class="faq-a">
           <p>En observer er en node, der lytter med og sender det, den hører, til MeshView over internettet. Uden observere er der intet at vise, så hver ny observer gør kortet bedre, især hvor der er få i forvejen.</p>
-          <p>Det kræver en repeater eller room server med WiFi og firmware, der kan sende til MQTT. Guiden <a href="/observer">Bliv observer</a> tager dig igennem det trin for trin, og <a href="#observer-og-mqtt">Observer og MQTT</a> herunder svarer på de typiske problemer.</p>
+          <p>Det kræver en repeater eller room server med WiFi og firmware, der kan sende til MQTT. Guiden <a href="/observer/">Bliv observer</a> tager dig igennem det trin for trin, og <a href="#observer-og-mqtt">Observer og MQTT</a> herunder svarer på de typiske problemer.</p>
         </div>
       </details>
     </div>
@@ -298,7 +310,7 @@
       <details class="faq-item" id="observer-adgangskode">
         <summary>Skal jeg have et brugernavn og en adgangskode til min observer?</summary>
         <div class="faq-a">
-          <p>Nej, ikke til nye observere. De logger ind med <strong>device auth</strong>: radioen beviser, hvem den er, med sin egen MeshCore-nøgle. Du skal ikke oprette dig nogen steder og ikke vente på os. Følg guiden <a href="/observer">Bliv observer</a>.</p>
+          <p>Nej, ikke til nye observere. De logger ind med <strong>device auth</strong>: radioen beviser, hvem den er, med sin egen MeshCore-nøgle. Du skal ikke oprette dig nogen steder og ikke vente på os. Følg guiden <a href="/observer/">Bliv observer</a>.</p>
           <p>Den gamle løsning med brugernavn og adgangskode på port 8883 kører stadig for de observere, der allerede bruger den. Har du en forbindelse, der virker, så lad den være.</p>
         </div>
       </details>
@@ -323,7 +335,7 @@
             <li><strong>Topic:</strong> <code>meshcore/{iata}/{device}/{type}</code></li>
             <li><strong>Login:</strong> device auth (Ed25519 JWT)</li>
           </ul>
-          <p>Bruger du en PC eller en Raspberry Pi (fx meshcore-packet-capture), skal klienten bruge WebSocket på port 443 med stien <code>/mqtt</code>. Port 8883 er den gamle adgang med brugernavn og adgangskode og tager ikke imod device auth. Kommandoerne til radioen står i <a href="/observer">guiden</a>.</p>
+          <p>Bruger du en PC eller en Raspberry Pi (fx meshcore-packet-capture), skal klienten bruge WebSocket på port 443 med stien <code>/mqtt</code>. Port 8883 er den gamle adgang med brugernavn og adgangskode og tager ikke imod device auth. Kommandoerne til radioen står i <a href="/observer/">guiden</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="not-authorized">
@@ -360,7 +372,7 @@
       <details class="faq-item" id="efter-opdatering">
         <summary>Jeg har opdateret firmwaren, og nu forbinder den ikke. Hvad skal jeg gøre?</summary>
         <div class="faq-a">
-          <p>En opdatering kan nulstille MQTT-opsætningen. Indtast kommandoerne fra <a href="/observer">guiden</a> igen, og genstart. Har du valgt "Erase device", har radioen fået en ny identitet. Så kommer den frem som en ny node, og den gamle forsvinder fra kort og lister, når den ikke har sendt et advert i 7 dage.</p>
+          <p>En opdatering kan nulstille MQTT-opsætningen. Indtast kommandoerne fra <a href="/observer/">guiden</a> igen, og genstart. Har du valgt "Erase device", har radioen fået en ny identitet. Så kommer den frem som en ny node, og den gamle forsvinder fra kort og lister, når den ikke har sendt et advert i 7 dage.</p>
         </div>
       </details>
       <details class="faq-item" id="iata">
@@ -383,7 +395,7 @@
         <summary>Hvad betyder 1-, 2- og 3-byte hash?</summary>
         <div class="faq-a">
           <p>Når en pakke sendes videre, skriver hver repeater et kort id i pakkens rute: de første 1, 2 eller 3 bytes af sin offentlige nøgle. Det kaldes path hash mode.</p>
-          <p>Med 1 byte er der kun 256 mulige id'er, så mange repeatere deler samme id, og MeshView kan ikke altid vide, hvilken repeater en pakke gik igennem. Derfor anbefaler vi 2-byte på både repeatere og companions. Se <a href="/radio">radio-indstillingerne</a>.</p>
+          <p>Med 1 byte er der kun 256 mulige id'er, så mange repeatere deler samme id, og MeshView kan ikke altid vide, hvilken repeater en pakke gik igennem. Derfor anbefaler vi 2-byte på både repeatere og companions. Se <a href="/radio/">radio-indstillingerne</a> og <a href="https://wiki.meshnet.dk/wiki/Path.hash.mode" target="_blank" rel="noopener">wikien om path.hash.mode</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="graa-noder">
@@ -408,7 +420,7 @@
         <summary>Hvorfor virker skråfoto, luftfoto eller terrænprofil ikke?</summary>
         <div class="faq-a">
           <p>Skråfoto, luftfoto, Skærmkort og højdedata kommer fra Klimadatastyrelsens Dataforsyningen. Når deres tjenester er nede eller under vedligehold, kan MeshView ikke vise dem. Prøv igen senere; resten af MeshView virker som normalt.</p>
-          <p>Se også videoguiderne til <a href="/guider">skråfoto og terrænprofil</a>.</p>
+          <p>Se også videoguiderne til <a href="/guider/">skråfoto og terrænprofil</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="antennehoejde">
@@ -433,7 +445,7 @@
       <details class="faq-item" id="scope">
         <summary>Hvad er scope (region)?</summary>
         <div class="faq-a">
-          <p>Scope bestemmer, hvilke pakker en repeater sender videre. En repeater med <code>#dk</code> sender pakker videre, som er mærket <code>#dk</code>. Scope gælder kun pakker, der sendes ud til alle (flood), ikke direkte rutede pakker. Pakker uden scope sender en repeater også videre, medmindre den er sat til at afvise dem. Scope bestemmer ikke, hvad der kan høres: alle i nærheden kan stadig høre pakken. Se anbefalingerne på <a href="https://meshguide.dk" target="_blank" rel="noopener">meshguide.dk</a>.</p>
+          <p>Scope bestemmer, hvilke pakker en repeater sender videre. En repeater med <code>#dk</code> sender pakker videre, som er mærket <code>#dk</code>. Scope gælder kun pakker, der sendes ud til alle (flood), ikke direkte rutede pakker. Pakker uden scope sender en repeater også videre, medmindre den er sat til at afvise dem. Scope bestemmer ikke, hvad der kan høres: alle i nærheden kan stadig høre pakken. Se de anbefalede regioner på <a href="https://meshguide.dk/#/defaults/regioner" target="_blank" rel="noopener">meshguide.dk</a> og forklaringen i <a href="https://wiki.meshnet.dk/wiki/Regioner" target="_blank" rel="noopener">wikien</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="hash-kollisioner">
@@ -449,7 +461,7 @@
       <details class="faq-item" id="daekning">
         <summary>Er der dækning, hvor jeg bor?</summary>
         <div class="faq-a">
-          <p>Kig på <a href="https://meshview.dk/#/map">kortet</a>. Står der aktive repeatere inden for 10–20 km, har du en god chance. Med terrænprofilen på kortet kan du se, om bakker eller bygninger står i vejen mellem dig og en repeater (se <a href="/guider">videoguiden</a>). Er du i tvivl, så skriv til os med din by, så kigger vi på det.</p>
+          <p>Kig på <a href="https://meshview.dk/#/map">kortet</a>. Står der aktive repeatere inden for 10–20 km, har du en god chance. Med terrænprofilen på kortet kan du se, om bakker eller bygninger står i vejen mellem dig og en repeater (se <a href="/guider/">videoguiden</a>). Er du i tvivl, så skriv til os med din by, så kigger vi på det.</p>
         </div>
       </details>
       <details class="faq-item" id="ingen-noder">
@@ -462,6 +474,7 @@
         <summary>Har antennens højde betydning?</summary>
         <div class="faq-a">
           <p>Ja, det er det vigtigste af det hele. Signalet på 868 MHz skal helst kunne "se" hen over landskabet. Et par meter ekstra højde gør mere end en større antenne. Tag, stald, mast og silo er gode steder.</p>
+          <p>Wikien har mere om <a href="https://wiki.meshnet.dk/wiki/Antenne" target="_blank" rel="noopener">antenner</a> og <a href="https://wiki.meshnet.dk/wiki/Line_of_sight" target="_blank" rel="noopener">frit udsyn (line of sight)</a>.</p>
         </div>
       </details>
       <details class="faq-item" id="flere-repeatere">
@@ -574,9 +587,12 @@
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="/faq">FAQ</a></li>
-      <li><a href="/observer">Bliv observer</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
@@ -604,5 +620,39 @@
     openHash();
   })();
 </script>
+<script>
+  // Each answer gets a "Kopiér link" link; opening a question puts its #id in the address bar,
+  // so the address can be shared straight to that question.
+  (function () {
+    var items = document.querySelectorAll('details.faq-item[id]');
+    function urlFor(id) { return location.origin + location.pathname + '#' + id; }
+    items.forEach(function (d) {
+      var box = d.querySelector('.faq-a');
+      if (!box) return;
+      var p = document.createElement('p');
+      p.className = 'faq-link';
+      var a = document.createElement('a');
+      a.href = '#' + d.id;
+      a.textContent = '# Kopiér link til svaret';
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        history.replaceState(null, '', '#' + d.id);
+        var done = function () { a.textContent = '✓ Link kopieret'; setTimeout(function () { a.textContent = '# Kopiér link til svaret'; }, 2000); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(urlFor(d.id)).then(done, function () { a.textContent = 'Kopiér adressen fra adresselinjen'; });
+        } else {
+          a.textContent = 'Kopiér adressen fra adresselinjen';
+        }
+      });
+      p.appendChild(a);
+      box.appendChild(p);
+      d.addEventListener('toggle', function () {
+        if (d.open) history.replaceState(null, '', '#' + d.id);
+        else if (location.hash === '#' + d.id) history.replaceState(null, '', location.pathname + location.search);
+      });
+    });
+  })();
+</script>
+<script src="/meshview-info-assets/nav-status.js"></script>
 </body>
 </html>

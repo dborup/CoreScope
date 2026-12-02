@@ -39,7 +39,8 @@ const JELLING = '#/map?lat=55.7565&lon=9.4195&zoom=15';
 const NATUR_BASE = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
 const DHM_PATH = '/api/map/dhm/wms';
 const DHM_CREDIT = 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel, CC BY 4.0';
-const SK_CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
+// #1065 M6: the server's geoDanmark block adds the handle, linked to the terms.
+const SK_CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (@geodanmark), Skærmkort, CC BY 4.0';
 const DATASET = { terrain: 'https://dataforsyningen.dk/data/930', contours: 'https://dataforsyningen.dk/data/926' };
 const DHM_BLOCK = {
   enabled: true, url: DHM_PATH, layer: 'dhm_terraen_skyggekort',
@@ -56,6 +57,7 @@ const TILES = {
   providers: {
     osm: { enabled: true }, esri: { enabled: true },
     dataforsyningen: { enabled: true, token: TOKEN },
+    datafordeler: { enabled: true, apiKey: TOKEN }, // #1065 M6: Skærmkort
   },
 };
 const INVERT = 'invert(1) hue-rotate(180deg) brightness(0.9) contrast(1.05)';
@@ -129,7 +131,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await route.fulfill({ status: 200, contentType: 'image/png', body: WMS_512 });
         return;
       }
-      if (url.indexOf('https://api.dataforsyningen.dk/') === 0) {
+      if (/^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//.test(url)) {
         await route.fulfill({ status: 200, contentType: 'image/png', body: WMS_512 });
         return;
       }

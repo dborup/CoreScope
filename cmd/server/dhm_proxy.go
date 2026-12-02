@@ -76,7 +76,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"log"
@@ -291,6 +293,19 @@ type DHMOrthoClientConfig struct {
 	ForeignMask *dhm.TileMask `json:"foreignMask"`
 }
 
+// GeoDanmarkSource is /api/config/client's geoDanmark (#1065 M6):
+// GeoDanmark's credit as its terms ask for it, the handle linked to the
+// terms page, as in the orthophoto block (M4), for the credit the browser
+// builds itself: the Skærmkort base maps.
+type GeoDanmarkSource struct {
+	SourceName string `json:"sourceName"`
+	SourceURL  string `json:"sourceUrl"`
+}
+
+func geoDanmarkSource() GeoDanmarkSource {
+	return GeoDanmarkSource{SourceName: dhm.GeoDanmarkHandle, SourceURL: dhm.GeoDanmarkTermsURL}
+}
+
 // dhmCoverageBounds is dhm.Coverage as Leaflet bounds.
 func dhmCoverageBounds() [2][2]float64 {
 	c := dhm.Coverage
@@ -422,11 +437,11 @@ func (c *Config) extractDatafordelerConfig() {
 // extractTypedMapBlocks lifts every typed block out of the client-visible
 // Map: map.dhm (#680), map.datafordeler (#1065), map.heritage (#723),
 // map.masts (#724), map.skraafoto (#737) and map.coverage (#941), and
-// drops the tokens the client must not get (#741).
+// drops the tokens the client must not get (#741, #1065).
 func (c *Config) extractTypedMapBlocks() {
 	c.extractDHMConfig()
 	c.extractDatafordelerConfig()
-	c.dropDHMTokenFromTiles()
+	c.dropServerSecrets()
 	c.dropUngatedTileTokens()
 	c.extractHeritageConfig()
 	c.extractMastsConfig()
@@ -436,65 +451,237 @@ func (c *Config) extractTypedMapBlocks() {
 	c.keys = nil
 }
 
-// dropDHMTokenFromTiles keeps the DHM token out of the tile config, which
-// /api/config/client ships verbatim (map.tiles, and the legacy top-level
-// tiles and mapDarkTileProvider). The Dataforsyningen base maps (#741)
-// take a token of their own, map.tiles.providers.dataforsyningen.token,
-// client-visible while that provider is on (dropUngatedTileTokens);
-// it comes from the same Dataforsyningen account as map.dhm.token, so the
-// likeliest leak is the DHM token pasted there as well. Every string value
-// in those blocks that contains the DHM token is deleted (an array element
-// is blanked), wherever and however its key is spelled, and the key is
-// logged, never the value. The DHM proxy keeps its token. Runs once, at
-// load, on a config of a few kilobytes.
-//
-// The Datafordeleren API key (map.datafordeler.apiKey, #1065) is server-only
-// too and is dropped the same way.
-func (c *Config) dropDHMTokenFromTiles() {
-	for _, s := range []struct{ key, value, hint string }{
-		{"map.dhm.token", c.DHM.Token, "so the Dataforsyningen base maps need a token of their own in map.tiles.providers.dataforsyningen.token"},
-		{"map.datafordeler.apiKey", c.DHM.DatafordelerAPIKey, "so a base map needs a key of its own"},
-	} {
-		secret := strings.TrimSpace(s.value)
-		if secret == "" {
-			continue
+// serverSecret is a server-only value, by its config key.
+type serverSecret struct{ key, value string }
+
+// serverSecretsOf returns the server's secrets that are set, trimmed, so an
+// unpadded copy of a padded value is matched too: the DHM token
+// (map.dhm.token) and the Datafordeleren API key (map.datafordeler.apiKey,
+// #1065).
+func serverSecretsOf(token, apiKey string) []serverSecret {
+	var out []serverSecret
+	for _, s := range []serverSecret{{"map.dhm.token", token}, {"map.datafordeler.apiKey", apiKey}} {
+		if s.value = strings.TrimSpace(s.value); s.value != "" {
+			out = append(out, s)
 		}
-		var dropped []string
-		dropString(c.Map["tiles"], secret, "map.tiles", &dropped)
-		dropString(c.Tiles, secret, "tiles", &dropped)
-		if strings.Contains(c.MapDarkTileProvider, secret) {
-			c.MapDarkTileProvider = ""
-			dropped = append(dropped, "mapDarkTileProvider")
+	}
+	return out
+}
+
+// peekServerSecrets returns the secrets m holds, read as
+// extractTypedMapBlocks will lift them, without lifting anything: the
+// config warnings that run before the lift redact them too (#1065).
+func peekServerSecrets(m jsonObject) []serverSecret {
+	var d DHMConfig
+	var f DatafordelerConfig
+	if raw, ok := m["dhm"]; ok {
+		_ = decodeMapBlock(raw, &d)
+	}
+	if raw, ok := m["datafordeler"]; ok {
+		_ = decodeMapBlock(raw, &f)
+	}
+	return serverSecretsOf(d.Token, f.APIKey)
+}
+
+// logf is log.Printf for a config warning that echoes operator values: an
+// argument that holds a server secret is logged as a note that names the
+// secret's config key, never as the value (#1065), and every other
+// argument as it is.
+func (c *Config) logf(format string, args ...interface{}) {
+	log.Printf(format, redactSecretArgs(c.logSecrets, args)...)
+}
+
+// redactSecretArgs returns args with each one that holds one of secrets
+// replaced; a list keeps its other elements.
+func redactSecretArgs(secrets []serverSecret, args []interface{}) []interface{} {
+	if len(secrets) == 0 {
+		return args
+	}
+	w := secretWalker{secrets: secrets}
+	redact := func(s string) (string, bool) {
+		if x, ok := w.in(s); ok {
+			return "(redacted: holds the " + x.key + " value)", true
 		}
-		for _, p := range dropped {
-			log.Printf("[dhm] config %s holds the %s value and was removed from the client config: %s is server-only, %s", p, s.key, s.key, s.hint)
+		return s, false
+	}
+	out := make([]interface{}, len(args))
+	for i, a := range args {
+		out[i] = a
+		switch v := a.(type) {
+		case []string:
+			l := make([]string, len(v))
+			for j, e := range v {
+				l[j], _ = redact(e)
+			}
+			out[i] = l
+		case json.RawMessage:
+			if r, ok := redact(string(v)); ok {
+				out[i] = r
+			}
+		default:
+			if r, ok := redact(fmt.Sprint(v)); ok {
+				out[i] = r
+			}
 		}
+	}
+	return out
+}
+
+// dropServerSecrets keeps the server's secrets, the DHM token (map.dhm.token)
+// and the Datafordeleren API key (map.datafordeler.apiKey, #1065), out of
+// /api/config/client, which ships operator values as written: all of map
+// once the typed blocks are lifted, the legacy top-level tiles and
+// mapDarkTileProvider, the free-form roles, snrThresholds, distThresholds,
+// limits and externalUrls, and the free text of timestamps.customFormat,
+// customizer.disabledTabs, kiosk.tour and nodes.recommendedAdverts'
+// sourceName and sourceUrl (#1065 M6 review F1). The browser base maps take
+// keys of their own (map.tiles.providers.dataforsyningen.token, #741, and
+// map.tiles.providers.datafordeler.apiKey, #1065 M6, client-visible while
+// their provider is on: dropUngatedTileTokens), from the same accounts, so
+// the likeliest leak is a server secret pasted there; with it dropped that
+// gate is off and the browser hides the provider's styles. Wherever it is,
+// a value that contains a secret goes: an object member whose name or
+// string value holds it is deleted, an array element blanked, and a typed
+// field reset to its default (a list loses the element). Each place is
+// logged by its path, with a hint where a browser key belongs when the
+// place is in a keyed provider block, never with the value. The DHM proxy
+// keeps both. Runs once, at load, on a config of a few kilobytes.
+func (c *Config) dropServerSecrets() {
+	w := secretWalker{secrets: serverSecretsOf(c.DHM.Token, c.DHM.DatafordelerAPIKey), found: func(path string, s serverSecret) {
+		log.Printf("[dhm] config %s holds the %s value and was removed from the client config: %s is server-only%s", path, s.key, s.key, leakHint(path))
+	}}
+	if len(w.secrets) == 0 {
+		return
+	}
+	for _, b := range []struct {
+		path string
+		v    interface{}
+	}{{"map", c.Map}, {"tiles", c.Tiles}, {"roles", c.Roles}, {"snrThresholds", c.SnrThresholds},
+		{"distThresholds", c.DistThresholds}, {"limits", c.Limits}, {"externalUrls", c.ExternalUrls}} {
+		w.walk(b.v, b.path)
+	}
+	w.str("mapDarkTileProvider", &c.MapDarkTileProvider, "")
+	if t := c.Timestamps; t != nil {
+		w.str("timestamps.customFormat", &t.CustomFormat, "")
+	}
+	if cz := c.Customizer; cz != nil {
+		cz.DisabledTabs = w.list("customizer.disabledTabs", cz.DisabledTabs)
+	}
+	if k := c.Kiosk; k != nil {
+		k.Tour = w.list("kiosk.tour", k.Tour)
+	}
+	if r := c.RecommendedAdverts; r != nil {
+		w.str("nodes.recommendedAdverts.sourceName", &r.SourceName, recAdvertsDefaultSource)
+		w.str("nodes.recommendedAdverts.sourceUrl", &r.SourceURL, recAdvertsDefaultURL)
 	}
 }
 
-// dropString deletes from a decoded JSON value every string that contains
-// s, appending the path of each to dropped.
-func dropString(v interface{}, s, path string, dropped *[]string) {
+// secretMember stands in the logged path for a member whose name holds a
+// secret: the path names the place, never the value.
+const secretMember = "(a member name)"
+
+// secretWalker drops the values that hold one of secrets, and reports
+// each place to found.
+type secretWalker struct {
+	secrets []serverSecret
+	found   func(path string, s serverSecret)
+}
+
+// in returns the first secret that s contains.
+func (w secretWalker) in(s string) (serverSecret, bool) {
+	for _, x := range w.secrets {
+		if strings.Contains(s, x.value) {
+			return x, true
+		}
+	}
+	return serverSecret{}, false
+}
+
+// report hands found the place of s. A path whose member names spell a
+// secret together, as a secret with a '.' can, is reported as a member
+// name, so the log line never spells it (#1065, #1083 review N2).
+func (w secretWalker) report(path string, s serverSecret) {
+	if _, ok := w.in(path); ok {
+		path = secretMember
+	}
+	w.found(path, s)
+}
+
+// walk deletes from a decoded JSON value every object member whose name or
+// string value holds a secret, and blanks every such array element. A
+// member is deleted before the walk would enter it, so no path it reports
+// spells out a secret.
+func (w secretWalker) walk(v interface{}, path string) {
 	if m := jsonObjectAt(v); m != nil {
 		for k, e := range m {
-			if str, ok := e.(string); ok && strings.Contains(str, s) {
+			if s, ok := w.in(k); ok {
 				delete(m, k)
-				*dropped = append(*dropped, path+"."+k)
+				w.report(path+"."+secretMember, s)
 				continue
 			}
-			dropString(e, s, path+"."+k, dropped)
+			if str, ok := e.(string); ok {
+				if s, ok := w.in(str); ok {
+					delete(m, k)
+					w.report(path+"."+k, s)
+				}
+				continue
+			}
+			w.walk(e, path+"."+k)
 		}
 		return
 	}
 	a, _ := v.([]interface{})
 	for i, e := range a {
-		if str, ok := e.(string); ok && strings.Contains(str, s) {
-			a[i] = ""
-			*dropped = append(*dropped, path+"["+strconv.Itoa(i)+"]")
+		p := path + "[" + strconv.Itoa(i) + "]"
+		if str, ok := e.(string); ok {
+			if s, ok := w.in(str); ok {
+				a[i] = ""
+				w.report(p, s)
+			}
 			continue
 		}
-		dropString(e, s, path+"["+strconv.Itoa(i)+"]", dropped)
+		w.walk(e, p)
 	}
+}
+
+// str resets *p to def when it holds a secret.
+func (w secretWalker) str(path string, p *string, def string) {
+	if s, ok := w.in(*p); ok {
+		*p = def
+		w.report(path, s)
+	}
+}
+
+// list returns l without the elements that hold a secret.
+func (w secretWalker) list(path string, l []string) []string {
+	out := l[:0]
+	for i, e := range l {
+		if s, ok := w.in(e); ok {
+			w.report(path+"["+strconv.Itoa(i)+"]", s)
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// leakHint says where a browser key belongs when path is inside a keyed
+// provider block of map.tiles or the legacy tiles, in any spelling, and
+// nothing elsewhere: the hint follows the place, not the secret (#1065 M6
+// review F4).
+func leakHint(path string) string {
+	lower := strings.ToLower(path)
+	for _, g := range gatedTileProviders {
+		if g.leakHint == "" {
+			continue
+		}
+		for _, block := range []string{"map.tiles.providers." + g.key, "tiles.providers." + g.key} {
+			if rest, ok := strings.CutPrefix(lower, block); ok && (rest == "" || rest[0] == '.' || rest[0] == '[') {
+				return ", so " + g.leakHint
+			}
+		}
+	}
+	return ""
 }
 
 // ── Proxy ──────────────────────────────────────────────────────────────────
@@ -701,7 +888,7 @@ func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 	client := dhm.NewClient(cfg, opts.client)
 	if client == nil {
 		if cfg.Enabled {
-			opts.client.Logf("[dhm] DHM moved to Datafordeleren on 2026-11-30; set map.datafordeler.apiKey (map.dhm.token is a Dataforsyningen token and is no longer enough). Terrain features are off.")
+			opts.client.Logf("[dhm] DHM moved to Datafordeleren on 2026-11-30; set map.datafordeler.apiKey (map.dhm.token is a Dataforsyningen token and is no longer enough). Features that are off: %s.", strings.Join(dhm.KeyFeatures, ", "))
 		}
 		return nil
 	}

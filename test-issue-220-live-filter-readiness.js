@@ -17,6 +17,9 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
     liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {},
     fetch: () => new Promise(resolve => { releaseConfig = resolve; }),
     location: { hash: '#/live' }, continued: false,
+    // #1055 M3: init reads the area rule from the hash before its first await.
+    ScopeMemberFilter: { AREA_RULE_PARAM: 'areaRule', parseAreaRule: () => 'from' },
+    getHashParams: () => new URLSearchParams(''),
   };
   vm.createContext(configCtx);
   // Stop immediately before Leaflet construction; everything before that is
@@ -42,6 +45,8 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
     fetchAllNodes: () => new Promise(resolve => { release = resolve; }),
     document: { getElementById() { updates++; return null; } },
     addNodeMarker() { updates++; }, startAffinityRefresh() { updates++; }, console, Date,
+    // #1055 M2: loadNodes also retries a failed member set (no selection here).
+    syncLiveMemberScopes() { return Promise.resolve(); },
   };
   vm.createContext(ctx);
   vm.runInContext(src.slice(start, end), ctx);

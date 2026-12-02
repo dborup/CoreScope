@@ -63,17 +63,19 @@ func TestBuildingsProbeSkipsWithoutTheKey(t *testing.T) {
 	}
 }
 
-// A refused key (401) or an exception report fails the run, and nothing
-// printed holds the key, even when upstream echoes the request URL.
+// A refused key (401 or 403: REFUSED, #1065 M2) or an exception report
+// (FAIL) fails the run, and nothing printed holds the key, even when
+// upstream echoes the request URL.
 func TestBuildingsProbeRefusalFailsRedacted(t *testing.T) {
 	for _, c := range []struct {
-		status int
-		ct     string
-		want   string
+		status  int
+		ct      string
+		verdict string
+		want    string
 	}{
-		{http.StatusUnauthorized, "text/plain", "status 401"},
-		{http.StatusForbidden, "application/xml", "status 403"},
-		{http.StatusOK, "application/xml", "content type"},
+		{http.StatusUnauthorized, "text/plain", "REFUSED", "status=401"},
+		{http.StatusForbidden, "application/xml", "REFUSED", "status=403"},
+		{http.StatusOK, "application/xml", "FAIL", "content type"},
 	} {
 		f := newFake(t)
 		f.override = func(w http.ResponseWriter, r *http.Request) bool {
@@ -86,7 +88,7 @@ func TestBuildingsProbeRefusalFailsRedacted(t *testing.T) {
 			return true
 		}
 		code, out := runSmoke(t, f, "-config", bothKeysConfig(t))
-		if l := resultLine(t, out, buildingsProbe); code != 1 || !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, c.want) {
+		if l := resultLine(t, out, buildingsProbe); code != 1 || !strings.HasPrefix(l, c.verdict) || !strings.Contains(l, c.want) {
 			t.Errorf("%d: exit %d %q", c.status, code, l)
 		}
 		if strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) {

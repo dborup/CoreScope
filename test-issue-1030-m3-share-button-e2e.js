@@ -15,8 +15,8 @@
  *     target, between the trigger and ✕, the trigger label still readable,
  *     no sideways scroll); a tap copies /p?kommune=0665, the icon turns
  *     into a check with "Link copied" and back after ~1.5 s. Then the
- *     postnummer 7620: its tooltip says postnummer links have no preview,
- *     and a tap copies the plain #/map?postnr=7620 link. ✕ hides Share.
+ *     postnummer 7620 (#1030 M4): the same tooltip, and a tap copies
+ *     /p?postnr=7620. ✕ hides Share.
  *  2. Phone 375x560 with navigator.share (recorded): a tap opens the share
  *     sheet with the area's title and /p link, and copies nothing.
  *  3. 1440x900 on Nodes, Packets and Analytics (a cold area link each):
@@ -174,9 +174,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await pickOnPhone(page, '7620', '7620 Lemvig');
         await page.waitForFunction(() => /[?&]postnr=7620(&|$)/.test(location.hash));
         const title = await page.getAttribute('#mapDagiFilter .dagi-share', 'title');
-        assert(/postnummer/.test(title) && /no preview/.test(title), 'postnummer tooltip: ' + title);
+        assert(title === 'Share a link to this area', 'postnummer tooltip: ' + title);
         await tapWhenSettled(page, '#mapDagiFilter .dagi-share');
-        await clipIs(page, BASE + '/#/map?postnr=7620');
+        await clipIs(page, BASE + '/p?postnr=7620');
 
         await tapWhenSettled(page, '#mapDagiFilter .dagi-clear');
         await page.waitForSelector('#mapDagiFilter .dagi-share', { state: 'hidden' });

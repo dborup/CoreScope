@@ -34,7 +34,6 @@
   var BESIDE_GAP = 8;            // px between a `beside` popover and its anchor
   var SHARE_FEEDBACK_MS = 1500;  // the Share button's check after a copy (#1030 M3)
   var SHARE_LABEL = 'Share a link to this area';
-  var SHARE_PLAIN_TITLE = 'Copy a map link to this postnummer (postnummer links have no preview yet)';
 
   var _sel = null;       // {param, code}, or null for all of Denmark
   var _valid = false;    // _sel has been checked against the config
@@ -178,8 +177,11 @@
    *  rings, each [lon0, lat0, dlon, dlat, …] in quantum degrees with the
    *  closing vertex implicit, summed and swapped to [lat, lon]. The rings
    *  are one even-odd shape (holes and islands alike), so they are drawn as
-   *  one polygon. bounds is [[south, west], [north, east]], null for none. */
-  function decodeRings(resp) {
+   *  one polygon. bounds is [[south, west], [north, east]], null for none.
+   *  vertex(lat, lon), when given, makes each vertex instead of [lat, lon]
+   *  (the choropleth makes Leaflet's own LatLngs, so Leaflet does not
+   *  convert 44K postnummer vertices a second time). */
+  function decodeRings(resp, vertex) {
     var out = { rings: [], bounds: null, vertices: 0 };
     var q = resp && Number(resp.quantum);
     if (!q || !isFinite(q) || q <= 0 || !Array.isArray(resp.features)) return out;
@@ -193,7 +195,7 @@
         for (var i = 0, k = 0; i + 1 < r.length; i += 2, k++) {
           x += r[i]; y += r[i + 1];
           var lat = y * q, lon = x * q;
-          ring[k] = [lat, lon];
+          ring[k] = vertex ? vertex(lat, lon) : [lat, lon];
           if (lat < s) s = lat; if (lat > n) n = lat;
           if (lon < w) w = lon; if (lon > e) e = lon;
         }
@@ -279,6 +281,17 @@
     var next = window.URLState.updateHashParams(upd, hash);
     if (next === hash) return;
     try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
+  /** writeUrl() for a page with no URL builder of its own (Live, #1055 M2),
+   *  so a saved choice is in the link the page shows. A hash that already
+   *  says what is selected (or, with none, has no DAGI param) is left as
+   *  written: a rebuild through URLState re-encodes commas (tour=A,B) and
+   *  drops empty params (region=), which other links rely on (#998, #883). */
+  function writeHash() {
+    var u = parseUrl(window.location && window.location.hash);
+    if (_sel ? sameSel(u.sel, _sel) : !u.present) return;
+    writeUrl();
   }
 
   /** Check the selection against the loaded config. Unknown: dropped from
@@ -401,6 +414,39 @@
     return true;
   }
 
+  /** #1002 M2: pick an area from outside the control (a row of the Areas
+   *  (DAGI) comparison), the same path as a pick in the panel. Before the
+   *  config has loaded, or for a code it does not know, nothing changes.
+   *  Returns whether the selection changed. */
+  function select(sel) {
+    var next = cleanSel(sel);
+    if (!next || !_config || !findEntry(next)) return false;
+    return applySelection(next);
+  }
+
+  // labelFor()'s maps, {param: {code: label}}. The config is fetched once
+  // per page session, so they are never stale.
+  var _labels = {};
+
+  /** #1002 M2: the label the control shows for an area of `param`
+   *  (makeEntry's rule: "1050–1473 København K" for a street-postcode
+   *  group, "8000 Aarhus C" for a postnummer, "Christiansø (outside the
+   *  kommune division)"), so a page that lists areas reads as the filter
+   *  does. The code is a config code (a group's key, not a member). One
+   *  map per param, built on the first call: O(1) per lookup. '' before
+   *  the config or for an unknown code. */
+  function labelFor(param, code) {
+    if (!_config) return '';
+    var m = _labels[param];
+    if (!m) {
+      m = _labels[param] = {};
+      _config.layers.forEach(function (l) {
+        if (l.param === param) l.entries.forEach(function (e) { m[e.code] = e.label; });
+      });
+    }
+    return m[String(code)] || '';
+  }
+
   /** #740 M3c: for a page part (an Analytics tab) that does not filter by
    *  the selection, the line that says so; '' without a checked one. */
   function notAppliedNotice() {
@@ -473,10 +519,7 @@
     ui.label.textContent = triggerLabel();
     var on = !!findEntry(_sel);
     setHidden(ui.clear, !on);
-    setHidden(ui.share, !on);
-    var AS = window.AreaShare;
-    var plain = on && !(AS && AS.previewed(_sel.param));
-    ui.share.setAttribute('title', plain ? SHARE_PLAIN_TITLE : SHARE_LABEL);
+    setHidden(ui.share, !on || ui.noShare);
     if (on) ui.wrap.classList.add('dagi-active');
     else ui.wrap.classList.remove('dagi-active');
     if (ui.panel) markSelected();
@@ -517,6 +560,7 @@
     var share = el('button', 'dagi-share');
     share.type = 'button';
     share.setAttribute('aria-label', SHARE_LABEL);
+    share.setAttribute('title', SHARE_LABEL);
     share.appendChild(shareIcon());
     var status = el('span', 'sr-only dagi-share-status');
     status.setAttribute('role', 'status');
@@ -528,7 +572,8 @@
     container.appendChild(wrap);
 
     _ui = { container: container, wrap: wrap, trigger: trigger, label: label, clear: clear, share: share, status: status,
-      panel: null, rows: null, timer: null, shareTimer: null, offs: [], beside: (opts && opts.beside) || null };
+      panel: null, rows: null, timer: null, shareTimer: null, offs: [], beside: (opts && opts.beside) || null,
+      noShare: !!(opts && opts.share === false) };
     share.addEventListener('click', function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
       close(false);
@@ -553,7 +598,7 @@
    *  copies, with a check and a polite "Link copied" for a moment. */
   function shareSelection() {
     var AS = window.AreaShare;
-    if (!_valid || !_sel || !AS) return;
+    if (!_valid || !_sel || !AS || !_ui || _ui.noShare) return;
     var link = AS.copyURL(_sel);
     var nav = window.navigator;
     if (isTouch() && nav && typeof nav.share === 'function') {
@@ -950,7 +995,9 @@
   /** Renders the control into container once the config has loaded.
    *  opts.beside (optional): an element the control sits in that scrolls
    *  (the Map's controls panel); on desktop the picker then opens beside
-   *  it instead of under the trigger, where the panel would clip it. */
+   *  it instead of under the trigger, where the panel would clip it.
+   *  opts.share === false: no Share button (#1030 M3's /p link lands on
+   *  #/map, so a page without a preview card, such as Live, leaves it out). */
   function initFilter(container, opts) {
     if (_container && _container !== container) release(_container);
     _container = container;
@@ -967,6 +1014,7 @@
     syncFromUrl: syncFromUrl,
     getSelected: getSelected,
     hashParam: hashParam,
+    writeHash: writeHash,
     queryString: queryString,
     polygonQuery: polygonQuery,
     decodeRings: decodeRings,
@@ -979,6 +1027,9 @@
     notAppliedNotice: notAppliedNotice,
     search: search,
     normalize: normalize,
+    compareNames: compareNames,
+    select: select,
+    labelFor: labelFor,
     onChange: onChange,
     offChange: offChange
   };

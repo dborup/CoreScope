@@ -40,6 +40,7 @@ const ALL_ON = {
     providers: {
       osm: { enabled: true }, esri: { enabled: true }, stamen: { enabled: true, token: 't' },
       dataforsyningen: { enabled: true, token: 'e2e-839-dummy' },
+      datafordeler: { enabled: true, apiKey: 'e2e-839-dummy' }, // #1065 M6: Skærmkort
     },
   },
 };

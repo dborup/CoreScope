@@ -933,6 +933,8 @@
       (cfg.map && cfg.map.tiles && cfg.map.tiles.darkUrl) || null;
     // #680 — terrain overlay offer; absent unless the server's DHM proxy is on.
     window.MC_DHM_CFG = cfg.dhm || null;
+    // #1065 M6 — GeoDanmark's handle and terms page, for the Skærmkort credit.
+    window.MC_GEODANMARK_CFG = cfg.geoDanmark || null;
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
@@ -956,6 +958,9 @@
     // the server); it fills what a #/live?kiosk=1 link does not say. null
     // when the server has none (undefined until this fetch resolves).
     window.MC_KIOSK_CFG = cfg.kiosk || null;
+    // #1076 — the recommended advert settings check (public/recommended-adverts.js);
+    // absent unless nodes.recommendedAdverts.enabled is on.
+    window.MC_RECOMMENDED_ADVERTS_CFG = (cfg.nodes && cfg.nodes.recommendedAdverts) || null;
     if (typeof window.MC_initTileRegistry === 'function') window.MC_initTileRegistry(true);
     if (cfg.snrThresholds) Object.assign(SNR_THRESHOLDS, cfg.snrThresholds);
     if (cfg.distThresholds) Object.assign(DIST_THRESHOLDS, cfg.distThresholds);

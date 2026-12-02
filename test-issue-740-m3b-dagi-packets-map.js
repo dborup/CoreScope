@@ -108,6 +108,22 @@ test('decodeRings: deltas summed, times the quantum, swapped to [lat, lon]; hole
   sameLatLngs(d.bounds, [[55, 10], [57, 12.5]], 'bounds');
 });
 
+test('decodeRings(resp, vertex): every vertex is vertex(lat, lon), in the same order, with the same numbers and bounds as the default (#1002 M3 perf)', () => {
+  const { DF } = loadDagi();
+  const plainD = DF.decodeRings(squareResponse());
+  const calls = [];
+  const d = DF.decodeRings(squareResponse(), (lat, lon) => { calls.push([lat, lon]); return { lat, lon }; });
+  assert.strictEqual(calls.length, plainD.vertices, 'one call per vertex');
+  assert.strictEqual(d.rings.length, plainD.rings.length);
+  d.rings.forEach((r, i) => {
+    assert.strictEqual(r.length, plainD.rings[i].length, 'ring ' + i);
+    r.forEach((v, k) => assert.ok(v.lat === plainD.rings[i][k][0] && v.lon === plainD.rings[i][k][1],
+      'ring ' + i + ' vertex ' + k + ': ' + JSON.stringify(v) + ' vs ' + JSON.stringify(plainD.rings[i][k])));
+  });
+  same(d.bounds, plainD.bounds, 'bounds');
+  assert.strictEqual(d.vertices, plainD.vertices);
+});
+
 test('decodeRings: the closing vertex stays implicit (no first point repeated)', () => {
   const { DF } = loadDagi();
   const r = DF.decodeRings(squareResponse()).rings[0];
@@ -433,9 +449,11 @@ test('map.js: one selected-boundary layer: one checkbox and storage key for Area
   assert.strictEqual((src.match(/id="mcSelectedArea"/g) || []).length, 1, 'one checkbox');
   assert.strictEqual((src.match(/'meshcore-map-selected-area-outline'/g) || []).length, 1, 'the storage key is written in one place');
   const sync = slice(src, 'function refreshBoundary(', '\n  }\n');
-  assert.ok(/DagiOutline\.chooseBoundary\(/.test(sync), 'the layer is not chosen by chooseBoundary');
-  assert.ok(/dagiOutline\.setVisible\(/.test(sync), 'the checkbox does not hide the DAGI outline');
-  assert.ok(/dagiOutline\.clear\(\)/.test(sync), 'the DAGI outline stays when the Area wins');
+  // #1055 M2: the choice, the checkbox and the clear moved into the shared
+  // DagiOutline.applyBoundary (Map and Live), tested in test-1055-live-dagi.js.
+  assert.ok(/DagiOutline\.applyBoundary\(\{/.test(sync), 'the layer is not chosen by DagiOutline.applyBoundary');
+  assert.ok(/areaLayer: selectedAreaLayer, areaPending: areaBoundaryPending, outline: dagiOutline/.test(sync), 'not both layers in the one slot');
+  assert.ok(/\bon, fit\b/.test(sync), 'the checkbox or the fit is not passed');
 });
 
 test('map.js: both outlines take the colour from --geo-filter-color through one helper, and the DAGI credit is escaped with safeEsc', () => {

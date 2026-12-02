@@ -19,12 +19,13 @@ import (
 const testAPIKey = "dafkey-1065-SECRET/+= do-not-leak"
 
 // newPlatformClient is a client whose Dataforsyningen base is dfs and whose
-// Datafordeleren WMS base is daf.
+// Datafordeleren bases (WMS, WCS, WMTS) are daf.
 func newPlatformClient(t *testing.T, dfs, daf *upstream, cfg Config, logs *logSink) *Client {
 	t.Helper()
 	o := DefaultClientOptions()
 	o.BaseURL = dfs.srv.URL + "/"
 	o.WMSBaseURL = daf.srv.URL + "/"
+	o.WCSBaseURL = daf.srv.URL + "/"
 	o.WMTSBaseURL = daf.srv.URL + "/" // #1065 M4: never the real host
 	o.Timeout = 2 * time.Second
 	o.Logf = logs.logf
@@ -69,8 +70,11 @@ func TestDHM1065_ServicesAndBases(t *testing.T) {
 		t.Fatalf("DefaultWMSBaseURL %q", DefaultWMSBaseURL)
 	}
 	o := DefaultClientOptions()
-	if o.WMSBaseURL != DefaultWMSBaseURL || o.WMTSBaseURL != DefaultWMTSBaseURL || o.BaseURL != DefaultBaseURL {
-		t.Fatalf("default bases %q %q %q", o.BaseURL, o.WMSBaseURL, o.WMTSBaseURL)
+	if o.WMSBaseURL != DefaultWMSBaseURL || o.WMTSBaseURL != DefaultWMTSBaseURL || o.BaseURL != DefaultBaseURL || o.WCSBaseURL != DefaultWCSBaseURL {
+		t.Fatalf("default bases %q %q %q %q", o.BaseURL, o.WMSBaseURL, o.WMTSBaseURL, o.WCSBaseURL)
+	}
+	if DefaultWCSBaseURL != "https://wcs.datafordeler.dk/" {
+		t.Fatalf("DefaultWCSBaseURL %q", DefaultWCSBaseURL)
 	}
 	cases := []struct {
 		service string
@@ -79,7 +83,7 @@ func TestDHM1065_ServicesAndBases(t *testing.T) {
 	}{
 		{WMSService, "https://wms.datafordeler.dk/", true},
 		{ExaggeratedWMSService, "https://api.dataforsyningen.dk/", false},
-		{WCSService, "https://api.dataforsyningen.dk/", false},
+		{WCSService, "https://wcs.datafordeler.dk/", true}, // #1065 M2: not the WMS host
 		// #1065 M4: the orthophoto is on Datafordeleren's WMTS host.
 		{OrthoWMTSService, "https://wmts.datafordeler.dk/", true},
 	}

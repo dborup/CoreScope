@@ -208,6 +208,16 @@
      these). Dark values live in BOTH dark blocks below. */
   --mast-site: #0e7490;                          /* every antenna site */
   --mast-interference: #c2410c;                  /* 700/800/900 MHz ring */
+  /* #1002 M3 — the Areas (DAGI) choropleth: five quantile steps, low to
+     high (yellow -> green -> blue), and the no-data fill (an area with no
+     value, and Christiansø, which is outside the scale). Read by
+     public/dagi-choropleth.js. Dark values live in BOTH dark blocks below. */
+  --dagi-choro-1: #ffffcc;
+  --dagi-choro-2: #a1dab4;
+  --dagi-choro-3: #41b6c4;
+  --dagi-choro-4: #2c7fb8;
+  --dagi-choro-5: #253494;
+  --dagi-choro-none: var(--border);
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -557,6 +567,12 @@
     /* #724 M3 — antenna sites on dark tiles. */
     --mast-site: #22d3ee;
     --mast-interference: #fb923c;
+    /* #1002 M3 — the Areas (DAGI) choropleth on dark tiles: dark -> bright. */
+    --dagi-choro-1: #253a5e;
+    --dagi-choro-2: #23698f;
+    --dagi-choro-3: #2a9d9a;
+    --dagi-choro-4: #74c69d;
+    --dagi-choro-5: #f1f5a3;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -668,6 +684,13 @@
   /* #724 M3 — antenna sites on dark tiles (mirror of the @media block). */
   --mast-site: #22d3ee;
   --mast-interference: #fb923c;
+  /* #1002 M3 — the Areas (DAGI) choropleth on dark tiles (mirror of the
+     @media block). */
+  --dagi-choro-1: #253a5e;
+  --dagi-choro-2: #23698f;
+  --dagi-choro-3: #2a9d9a;
+  --dagi-choro-4: #74c69d;
+  --dagi-choro-5: #f1f5a3;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -7823,7 +7846,9 @@ body.embed .warmup-pills { display: none !important; }
 /* #1002 M1 — Analytics › Areas (DAGI): the overview of one area. */
 .analytics-dagi-note { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--section-bg); color: var(--text-muted); font-size: 13px; }
 .analytics-dagi-prompt { color: var(--text-muted); }
-.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.analytics-dagi-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; scroll-margin-top: 64px; /* #1002 M2: a row tap scrolls it into view below the 52 px sticky .top-nav */ }
+.analytics-dagi-title:focus { outline: none; }
+.analytics-dagi-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .analytics-dagi-head { margin-bottom: 12px; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
@@ -7843,7 +7868,106 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-busiest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 .analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
 .analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
+/* #1002 M2 — the comparison across areas: a sortable table on a desktop; on
+   a phone the same rows read as a list (name, the sorted metric, the gaps)
+   with a sort select. */
+.analytics-dagi-compare { margin-top: 16px; }
+.analytics-dagi-compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.analytics-dagi-compare-label { font-weight: var(--fw-medium); color: var(--text); }
+.analytics-dagi-layers { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.analytics-dagi-layer { min-height: 36px; padding: 4px 12px; border: 0; border-right: 1px solid var(--border); background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-layer:last-child { border-right: 0; }
+.analytics-dagi-layer[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+.analytics-dagi-sort-select { display: none; align-items: center; gap: 6px; color: var(--text-muted); }
+.analytics-dagi-sort-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.analytics-dagi-table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.analytics-dagi-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.analytics-dagi-table th { position: sticky; top: 0; z-index: 1; background: var(--card-bg); border-bottom: 2px solid var(--border); padding: 0; text-align: right; }
+.analytics-dagi-table th[data-k="name"], .analytics-dagi-table th[data-k="gaps"] { text-align: left; }
+.analytics-dagi-table th[data-k="gaps"] { padding: 6px 8px; font-size: 12px; text-transform: uppercase; color: var(--text-muted); font-weight: normal; }
+.analytics-dagi-sort { width: 100%; min-height: 32px; padding: 6px 8px; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 12px; text-transform: uppercase; text-align: inherit; cursor: pointer; white-space: nowrap; }
+.analytics-dagi-sort:hover, .analytics-dagi-table th[aria-sort] .analytics-dagi-sort { color: var(--link-color); }
+.analytics-dagi-table th[aria-sort] .analytics-dagi-sort::after { content: "▼"; display: inline-block; margin-left: 4px; font-size: 10px; }
+.analytics-dagi-table th[aria-sort="ascending"] .analytics-dagi-sort::after { transform: rotate(180deg); }
+.analytics-dagi-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.analytics-dagi-table td[data-k="name"], .analytics-dagi-table td[data-k="gaps"] { text-align: left; white-space: normal; }
+.analytics-dagi-row { cursor: pointer; }
+.analytics-dagi-row:hover { background: var(--row-hover); }
+.analytics-dagi-row[aria-current="true"] { background: var(--selected-bg); }
+.analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
+.analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
+.analytics-dagi-density-note { margin: 6px 0 0; font-size: 12px; }
+/* #1002 (owner, 2026-12-02): postnumre have no density, so no density column. */
+.analytics-dagi-table[data-layer="postnummer"] [data-k="repeatersPer100Km2"] { display: none; }
+/* #1002 M3 — Areas (DAGI) choropleth: the "Show map" button, the map and
+   its legend (public/dagi-choropleth.js fills the shapes from the
+   --dagi-choro-* tokens). */
+.analytics-dagi-map-toggle { min-height: 36px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-map-toggle[aria-pressed="true"] { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--text-on-accent); }
+.analytics-dagi-map[hidden], .analytics-dagi-map-status[hidden] { display: none; }
+.analytics-dagi-map { margin: 0 0 12px; }
+.analytics-dagi-map-canvas { height: 420px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.analytics-dagi-map-status { margin: 6px 0 0; font-size: 13px; }
+.analytics-dagi-legend-title { margin: 8px 0 4px; font-size: 12px; font-weight: var(--fw-medium); color: var(--text); }
+.analytics-dagi-legend-list { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
+.analytics-dagi-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.analytics-dagi-swatch { display: inline-block; width: 14px; height: 14px; border: 1px solid var(--text-muted); border-radius: 3px; }
+.swatch-dagi-choro-1 { background: var(--dagi-choro-1); }
+.swatch-dagi-choro-2 { background: var(--dagi-choro-2); }
+.swatch-dagi-choro-3 { background: var(--dagi-choro-3); }
+.swatch-dagi-choro-4 { background: var(--dagi-choro-4); }
+.swatch-dagi-choro-5 { background: var(--dagi-choro-5); }
+.swatch-dagi-choro-none { background: var(--dagi-choro-none); }
+.analytics-dagi-legend-note { margin: 4px 0 0; font-size: 12px; }
+.dagi-choro-tip strong { display: block; }
+/* end #1002 M3 */
 @media (max-width: 600px) {
   .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-dagi-card { padding: 10px; }
+  .analytics-dagi-sort-select { display: inline-flex; }
+  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-map-toggle { min-height: 44px; }
+  .analytics-dagi-map-canvas { height: 300px; }
+  .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
+  .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }
+  /* Visually hidden, not display:none: screen readers keep the column
+     headers (N3), and the sort buttons stay reachable. */
+  .analytics-dagi-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  /* R3 (#1002 M2): a row off screen skips style, layout and paint until
+     it scrolls near the viewport; 605 postnumre cost one screen of rows.
+     The estimate is a row's real height, border included: 53 px (the 44 px
+     name button + padding), 77 px with a line of gap chips (pinned to 20 px
+     below, so no font's line metrics change it), so the page does not grow
+     or shrink as rows are drawn; auto then keeps the drawn size. */
+  .analytics-dagi-row { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border); content-visibility: auto; contain-intrinsic-size: auto 52px; }
+  .analytics-dagi-row.analytics-dagi-row-gaps { contain-intrinsic-size: auto 76px; }
+  .analytics-dagi-table td { display: none; border-bottom: 0; }
+  .analytics-dagi-table td[data-k="name"] { display: block; flex: 1 1 0; min-width: 0; }
+  .analytics-dagi-pick { min-height: 44px; width: 100%; }
+  .analytics-dagi-table[data-sort="nodes"] td[data-k="nodes"],
+  .analytics-dagi-table[data-sort="repeaters"] td[data-k="repeaters"],
+  .analytics-dagi-table[data-sort="repeatersPer100Km2"] td[data-k="repeatersPer100Km2"],
+  .analytics-dagi-table[data-sort="active"] td[data-k="active"],
+  .analytics-dagi-table[data-sort="observers"] td[data-k="observers"],
+  .analytics-dagi-table[data-sort="heard"] td[data-k="heard"],
+  .analytics-dagi-table[data-sort="relayed"] td[data-k="relayed"],
+  .analytics-dagi-table[data-sort="avgHopsHeard"] td[data-k="avgHopsHeard"],
+  .analytics-dagi-table[data-sort="name"] td[data-k="nodes"] { display: block; font-size: 14px; }
+  /* A flex line of fixed-height chips: the row's height does not depend on
+     the font's line metrics (the content-visibility estimate below). */
+  .analytics-dagi-table td.analytics-dagi-gaps { display: flex; flex-wrap: wrap; flex-basis: 100%; padding-top: 0; }
+  .analytics-dagi-table td.analytics-dagi-gaps .analytics-dagi-gap { line-height: 16px; }
+  .analytics-dagi-table td.analytics-dagi-gaps:empty { display: none; }
+  /* N3: the shown number's label (the header row is hidden on a phone).
+     The same texts as METRICS[].label in analytics-dagi-areas.js;
+     test-analytics-dagi-areas-compare.js keeps the two in step. */
+  .analytics-dagi-table td::before { margin-right: 6px; font-size: 11px; text-transform: uppercase; color: var(--text-muted); }
+  .analytics-dagi-table td[data-k="nodes"]::before { content: "Nodes"; }
+  .analytics-dagi-table td[data-k="repeaters"]::before { content: "Repeaters"; }
+  .analytics-dagi-table td[data-k="repeatersPer100Km2"]::before { content: "Rep. / 100 km²"; }
+  .analytics-dagi-table td[data-k="active"]::before { content: "Active"; }
+  .analytics-dagi-table td[data-k="observers"]::before { content: "Observers"; }
+  .analytics-dagi-table td[data-k="heard"]::before { content: "Heard"; }
+  .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
+  .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
 }

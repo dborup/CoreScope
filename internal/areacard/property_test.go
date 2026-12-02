@@ -282,36 +282,46 @@ func TestCardSizeBound(t *testing.T) {
 
 const maxCardBytes = 192 << 10
 
-// Every area /p previews (99 kommuner, 11 landsdele, 5 regioner) renders
-// under the size bound, in both themes. Skipped with -short and -race.
+// Every area /p previews (99 kommuner, 11 landsdele, 5 regioner and,
+// since #1030 M4, 605 postnummer cards) renders under the size bound, in
+// both themes. Skipped with -short and -race.
 func TestEveryAreaRenders(t *testing.T) {
 	if testing.Short() || raceEnabled {
 		t.Skip("renders every area; skipped with -short and under -race (CI runs it in the non-race step)")
 	}
 	base := basemap(t)
-	n, largest, start := 0, 0, time.Now()
+	var areas []AreaCardInput
 	for _, layer := range []string{"kommune", "landsdel", "region"} {
 		for _, ft := range loadDagi(t)[layer].Features {
-			in := fxArea(t, layer, ft.Code)
-			in.Counts = fxCounts()
-			for _, dark := range []bool{true, false} {
-				pal := DefaultPalette(dark)
-				out, err := Render(in, Options{Palette: &pal, Site: "meshview.dk", Base: base})
-				if err != nil {
-					t.Fatalf("%s %s: %v", layer, ft.Code, err)
-				}
-				n++
-				largest = max(largest, len(out))
-				if len(out) > maxCardBytes {
-					t.Errorf("%s %s (%s): %d bytes, bound %d", layer, ft.Code, ft.Name, len(out), maxCardBytes)
-				}
+			areas = append(areas, fxArea(t, layer, ft.Code))
+		}
+	}
+	postnr := fxPostnrKeys(t)
+	areas = append(areas, postnr...)
+	n, largest, start := 0, 0, time.Now()
+	var postStart time.Time
+	for i, in := range areas {
+		if i == len(areas)-len(postnr) {
+			postStart = time.Now()
+		}
+		in.Counts = fxCounts()
+		for _, dark := range []bool{true, false} {
+			pal := DefaultPalette(dark)
+			out, err := Render(in, Options{Palette: &pal, Site: "meshview.dk", Base: base})
+			if err != nil {
+				t.Fatalf("%s %s: %v", in.Layer, in.Name, err)
+			}
+			n++
+			largest = max(largest, len(out))
+			if len(out) > maxCardBytes {
+				t.Errorf("%s %s: %d bytes, bound %d", in.Layer, in.Name, len(out), maxCardBytes)
 			}
 		}
 	}
-	if n != 2*(99+11+5) {
-		t.Errorf("%d cards, want %d", n, 2*(99+11+5))
+	if want := 2 * (99 + 11 + 5 + 605); n != want {
+		t.Errorf("%d cards, want %d", n, want)
 	}
-	t.Logf("%d cards in %v, largest %d bytes", n, time.Since(start), largest)
+	t.Logf("%d cards in %v (postnummer %d in %v), largest %d bytes", n, time.Since(start), 2*len(postnr), time.Since(postStart), largest)
 }
 
 // The per-card budget, the mechanism of #755 and #837: the target is

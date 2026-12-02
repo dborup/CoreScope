@@ -240,21 +240,76 @@
   }
 
   // detailValues lists a StationDetails' public values in display order:
-  // [label, text] pairs, unknown enum values left out.
-  function detailValues(d) {
+  // [label, text] pairs, unknown enum values left out. full (the public
+  // Station block, #1017) adds the M3 radio, direction and power values;
+  // the admin row lists those through keptValues instead.
+  function detailValues(d, full) {
     var out = [];
     if (!d) return out;
     var t = labelOf(ANTENNA_TYPES, d.antennaType);
     if (t) out.push(['Antenna', t]);
     var g = fmtGain(d.gainDbi);
     if (g) out.push(['Gain', g]);
+    if (full) {
+      var dir = directionText(d);
+      if (dir) out.push(['Direction', dir]);
+      var radio = radioText(d);
+      if (radio) out.push(['Radio', radio]);
+    }
+    var power = [];
     if (Array.isArray(d.power)) {
       var p = d.power.map(function (v) { return labelOf(POWER, v); }).filter(Boolean);
-      if (p.length) out.push(['Power', p.join(' + ')]);
+      if (p.length) power.push(p.join(' + '));
     }
+    if (full) {
+      if (isNum(d.batteryWh)) power.push(fmtOne(d.batteryWh) + ' Wh battery');
+      if (isNum(d.solarW)) power.push(fmtOne(d.solarW) + ' W solar panel');
+    }
+    if (power.length) out.push(['Power', power.join(SEP)]);
     var inst = labelOf(INSTALLATIONS, d.installation);
     if (inst) out.push(['Installation', inst]);
     return out;
+  }
+
+  var SEP = ' · ';
+  var COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+  // fmtOne is a value on the 0.1 grid as text, without "-0.0".
+  function fmtOne(v) {
+    var s = v.toFixed(1);
+    return s === '-0.0' ? '0.0' : s;
+  }
+
+  // compassPoint is the eight-point compass name of a whole number of
+  // degrees 0-359 from true north, or '' for anything else.
+  function compassPoint(deg) {
+    if (typeof deg !== 'number' || deg % 1 !== 0 || deg < 0 || deg > 359) return '';
+    return COMPASS[Math.round(deg / 45) % 8];
+  }
+
+  // directionText is "135° (SE) · 40° beam", or '' without a direction:
+  // a beamwidth alone says nothing (it needs azimuthDeg, #1017 M3).
+  function directionText(d) {
+    var c = compassPoint(d.azimuthDeg);
+    if (!c) return '';
+    var s = d.azimuthDeg + '° (' + c + ')';
+    if (isNum(d.beamwidthDeg)) s += SEP + d.beamwidthDeg + '° beam';
+    return s;
+  }
+
+  // radioText is the TX power at the antenna port, the cable loss and,
+  // with a TX power, the EIRP it gives (TX − cable loss + gain; a missing
+  // gain is counted as 0 dBi and said so, #1017 M0 §9.2), or ''.
+  function radioText(d) {
+    var parts = [];
+    var tx = isNum(d.txPowerDbm), loss = isNum(d.cableLossDb), gain = isNum(d.gainDbi);
+    if (tx) parts.push(fmtOne(d.txPowerDbm) + ' dBm at the antenna port');
+    if (loss) parts.push('cable loss ' + fmtOne(d.cableLossDb) + ' dB');
+    if (tx) {
+      var eirp = d.txPowerDbm - (loss ? d.cableLossDb : 0) + (gain ? d.gainDbi : 0);
+      parts.push('≈ ' + fmtOne(eirp) + ' dBm EIRP' + (gain ? '' : ' (0 dBi antenna assumed)'));
+    }
+    return parts.join(SEP);
   }
 
   // stationHardwareKey is the hardware key a /station answer shows, or '':
@@ -273,7 +328,7 @@
     // The server answers details:null when stale; the guard holds even if a
     // stale answer ever carries them (review PR#908 F4).
     if (!d || typeof d !== 'object' || r.stale) return null;
-    var rows = detailValues(d);
+    var rows = detailValues(d, true);
     var hwText = hardwareText(entries, stationHardwareKey(r), d.hardwareModel);
     if (hwText) rows.unshift(['Hardware', hwText]);
     var contact = typeof d.contactPublic === 'string' && d.contactPublic ? d.contactPublic : '';
@@ -1909,6 +1964,7 @@
     partsOf: partsOf,
     describeClaim: describeClaim,
     stationView: stationView,
+    compassPoint: compassPoint,
     stationPrefill: stationPrefill,
     keptStationFields: keptStationFields,
     parseStationFields: parseStationFields,

@@ -118,12 +118,10 @@ func TestDHMOrtho1065_FetchesFromDatafordelerenWithKey(t *testing.T) {
 	}
 }
 
-// A refused key (401, 403) or an upstream error (500) is the 75-byte
+// A refused key (401, 403) or an upstream error (500) is the 1x1
 // transparent stand-in, no-store, and the key appears nowhere.
 func TestDHMOrtho1065_RefusedOrFailedIsTheStandIn(t *testing.T) {
-	if len(dhmTransparentPNG) != 75 {
-		t.Fatalf("the stand-in is %d bytes, want the 75-byte transparent PNG", len(dhmTransparentPNG))
-	}
+	assertTransparentStandIn(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			up := newDAFUpstream(t, status)

@@ -113,3 +113,9 @@ func fxHiddenFirst() PacketCardInput {
 	in.AirtimeMs = nil
 	return in
 }
+
+// fxScoped is in with a known scope (#1075).
+func fxScoped(in PacketCardInput, scope string) PacketCardInput {
+	in.Scope = scope
+	return in
+}

@@ -42,7 +42,9 @@ const TOKEN = 'e2e-741-dummy-token';
 const LIGHT_DF = ['dataforsyningen-skaermkort', 'dataforsyningen-skaermkort-graa',
   'dataforsyningen-skaermkort-daempet', 'dataforsyningen-natur-friluft'];
 const DARK_DF = ['dataforsyningen-skaermkort-graa-dark'];
-const ON = { tiles: { providers: { dataforsyningen: { enabled: true, token: TOKEN } } } };
+// #1065 M6: Skærmkort is behind map.tiles.providers.datafordeler, Natur
+// behind map.tiles.providers.dataforsyningen; both on here.
+const ON = { tiles: { providers: { dataforsyningen: { enabled: true, token: TOKEN }, datafordeler: { enabled: true, apiKey: TOKEN } } } };
 const OFF_CASES = {
   'no map.tiles block': undefined,
   'enabled: false': { tiles: { providers: { dataforsyningen: { enabled: false, token: TOKEN } } } },

@@ -127,6 +127,10 @@ func TestAreaShare_EachLayer(t *testing.T) {
 		{"kommune=0411", "Christiansø on MeshView", "/p?kommune=0411", "Outside the kommune division, Denmark"},
 		{"landsdel=218540", "Landsdel Fyn on MeshView", "/p?landsdel=218540", "Landsdel of Denmark"},
 		{"dkregion=1082", "Region Midtjylland on MeshView", "/p?dkregion=1082", "Region of Denmark"},
+		// #1030 M4: postnumre, clipped to land (#1032). A street-postcode
+		// member is the group, by its filter key and its code range.
+		{"postnr=7620", "7620 Lemvig on MeshView", "/p?postnr=7620", "Postnummer in Denmark"},
+		{"postnr=1051", "1050–1473 København K on MeshView", "/p?postnr=1050", "Postnummer group in Denmark"},
 	} {
 		t.Run(c.query, func(t *testing.T) {
 			w := e.get("/p?" + c.query)
@@ -171,8 +175,8 @@ func TestAreaShare_EachLayer(t *testing.T) {
 			// #1030 M2: the area's card, 1200×630, with alt text naming
 			// the area and the credit (no counts without a store).
 			layer, code, _ := strings.Cut(strings.TrimPrefix(c.url, "/p?"), "=")
-			if layer == "dkregion" {
-				layer = "region"
+			if asset, ok := map[string]string{"dkregion": "region", "postnr": "postnummer"}[layer]; ok {
+				layer = asset
 			}
 			if img := mustMeta(t, body, "og:image"); !regexp.MustCompile(`^http://example\.test/api/dagi/` + layer + `/` + code + `/card\.png\?v=[0-9a-f]{12}$`).MatchString(img) {
 				t.Errorf("og:image %q is not the area card", img)
@@ -261,9 +265,11 @@ func TestAreaShare_Refused(t *testing.T) {
 		{"dkregion=1099", 404},
 		{"dkregion=0665", 404}, // a kommune code is no region
 		{"kommune=1082", 404},  // and a region code no kommune
-		// Postnummer waits for the land clipping (#1030 M4).
-		{"postnr=7620", 404},
-		{"postnr=1050", 404},
+		// #1030 M4: postnummer is previewed; an unknown one is a 404.
+		{"postnr=9999", 404},
+		{"postnr=0", 404},
+		{"postnr=0665", 404}, // a kommune code is no postnummer
+		{"postnr=7620&kommune=0665", 400},
 	} {
 		w := e.get("/p?" + c.query)
 		if w.Code != c.code {

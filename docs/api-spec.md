@@ -939,13 +939,14 @@ buckets before `coverageStart` represent unknown history rather than confirmed
 silence. A null `coverageStart` means coverage cannot be established (for
 example during startup or after a failed load).
 
-With `?include=advertIntervals`, repeater health may also return
+With `?include=advertIntervals`, repeater and room-server health may also return
 `advertIntervals` in the same shape as the node-detail `include=advertRoutes`
 response: `{ "window": 20, "flood": AdvertIntervalEstimate,
 "zero_hop": AdvertIntervalEstimate }`, plus `advertRouteBackfill` as a
 `RouteMaskBackfillStatus` (`status`: `pending`, `backfilling`, or `complete`;
 `remaining`: number or null). Both fields are absent by default, for
-non-repeaters, and for hidden identities. If the backfill status is anything
+roles other than `repeater` and `room` (#1076: room servers run the same
+advert timers), and for hidden identities. If the backfill status is anything
 other than `complete`, including absent in an older response, route classes
 and their estimated intervals are provisional. The server reuses the bounded,
 per-node cached advert-route scan; this is an opt-in because a cold scan of a
@@ -3084,9 +3085,41 @@ Client-side configuration values.
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
+  },
+  "nodes": {                     // #1076; omitted unless nodes.recommendedAdverts.enabled is true
+    "recommendedAdverts": {
+      "enabled":                true,
+      "zeroHopIntervalMinutes": number,  // recommended advert.interval: 0 (off) or 60-240, even (odd is rounded down, as the firmware stores minutes/2); default 240
+      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 47
+      "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
+      "tolerancePercent":       number,  // 0-50; default 10
+      "sourceName":             string,  // who the recommendation is credited to; default "this server's admin"
+      "sourceUrl":              string   // absolute http(s) URL, or "" for no link; default ""
+    }
   }
 }
 ```
+
+`nodes.recommendedAdverts` (#1076) feeds the recommended advert settings
+check on the My Mesh card and the health panel (`public/recommended-adverts.js`)
+for repeaters and room servers. It compares the recommendation with the
+`advertIntervals` estimate the health request already carries, so it costs
+no request. An observed interval clearly shorter than recommended, or a
+regular interval for a class recommended off, is a deviation; anything
+longer is only "not in conflict", since missed receptions make an interval
+look longer. Lone adverts with no regular interval are "unknown": a boot or
+a manual `advert` / `advert.zerohop` sends one without a timer. While
+`advertRouteBackfill.status` is not `complete` the flood / zero-hop split
+may still change, so a deviation is shown only as possible ("may differ
+(provisional)"). The check is one summary line (a closed `<details>`); the
+per-class lines, the CLI command and the source link open on tap.
+
+The defaults (240 min zero-hop, 47 h flood) are this deployment's
+recommendation (#1076 M2), not meshguide.dk's. Only the admin sets the
+recommendation, in `config.json`; there is no customizer setting for it.
+A zero-hop advert is never relayed (`path_len` 0), so only observers in
+direct radio range hear one: with zero-hop recommended on, "no zero-hop
+adverts heard" is "not enough data", never a deviation.
 
 ---
 

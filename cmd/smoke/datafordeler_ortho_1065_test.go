@@ -48,7 +48,7 @@ func TestOrtho1065_ProbeSendsTheKeyAndNeverPrintsIt(t *testing.T) {
 	for _, s := range f.requests() {
 		q, _ := url.ParseQuery(s.rawQuery)
 		if s.host != wmtsHost {
-			if strings.Contains(s.rawQuery, url.QueryEscape(testAPIKey)) && s.host != "wms.datafordeler.dk" && s.host != "wfs.datafordeler.dk" {
+			if strings.Contains(s.rawQuery, url.QueryEscape(testAPIKey)) && s.host != "wms.datafordeler.dk" && s.host != "wcs.datafordeler.dk" && s.host != "wfs.datafordeler.dk" {
 				t.Errorf("key sent to %s%s", s.host, s.path)
 			}
 			continue
@@ -89,8 +89,8 @@ func TestOrtho1065_NoKeySkips(t *testing.T) {
 	}
 }
 
-// A refused key (401, with the request echoed back) fails the run and is
-// never printed.
+// A refused key (401 or 403, with the request echoed back) is REFUSED with
+// Datafordeleren's hint (#1065 M2), fails the run, and is never printed.
 func TestOrtho1065_RefusedKeyFailsRedacted(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		f := newFake(t)
@@ -107,7 +107,7 @@ func TestOrtho1065_RefusedKeyFailsRedacted(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("%d: exit %d\n%s", status, code, out)
 		}
-		if l := resultLine(t, out, "dhm-ortho-wmts"); !strings.HasPrefix(l, "FAIL") || !strings.Contains(l, "status="+strconv.Itoa(status)) {
+		if l := resultLine(t, out, "dhm-ortho-wmts"); !strings.HasPrefix(l, "REFUSED") || !strings.Contains(l, "status="+strconv.Itoa(status)) || !strings.Contains(l, "Datafordeleren") {
 			t.Fatalf("%d: %q", status, l)
 		}
 		if strings.Contains(out, testAPIKey) || strings.Contains(out, url.QueryEscape(testAPIKey)) {

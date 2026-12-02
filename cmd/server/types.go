@@ -1708,8 +1708,14 @@ type ClientConfigResponse struct {
 	EstimatedPositions EstimatedPositionsClientConfig `json:"estimatedPositions"`
 
 	// DHM offers the #680 terrain hillshade overlay. Omitted unless map.dhm
-	// is enabled with a token; it never carries the token itself.
+	// is enabled with map.datafordeler.apiKey (#1065); it never carries
+	// the key or the token.
 	DHM *DHMClientConfig `json:"dhm,omitempty"`
+
+	// GeoDanmark is GeoDanmark's handle and the terms page its credit
+	// links, for the Skærmkort credit the browser builds (#1065 M6).
+	// Always present: constants only.
+	GeoDanmark GeoDanmarkSource `json:"geoDanmark"`
 
 	// Heritage offers the #723 protected ancient monuments overlay. Omitted
 	// unless map.heritage.enabled is true.
@@ -1731,6 +1737,10 @@ type ClientConfigResponse struct {
 	// Share offers node share links (#811 M4). Omitted unless
 	// share.nodes.enabled is on.
 	Share *ShareClientConfig `json:"share,omitempty"`
+
+	// Nodes carries the #1076 recommended advert settings check
+	// (nodes.recommendedAdverts). Omitted unless it is on.
+	Nodes *NodesClientConfig `json:"nodes,omitempty"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

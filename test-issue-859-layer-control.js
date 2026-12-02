@@ -86,7 +86,8 @@ test('D1 config.example.json: the defaults comment says CARTO is opt-in, migrate
 
 // ── N: nothing hidden by the theme filter ───────────────────────────────────
 const DF = { enabled: true, token: 'e2e-859-dummy' };
-const PROVIDERS = { osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF };
+const PROVIDERS = { osm: { enabled: true }, esri: { enabled: true }, opentopomap: { enabled: true }, dataforsyningen: DF,
+  datafordeler: { enabled: true, apiKey: 'e2e-859-dummy-key' } }; // #1065 M6: Skærmkort's own key
 
 // The base maps the real control lists on a stub map, in `theme`.
 function listed(theme, pick) {

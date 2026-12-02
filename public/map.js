@@ -1955,26 +1955,15 @@
   // user's DAGI pick, and only when the DAGI outline is the one drawn.
   function refreshBoundary(fit) {
     if (!map) return;
-    const dagiQ = dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '';
-    const sel = { area: !!selectedAreaLayer || areaBoundaryPending, dagi: dagiQ };
-    const which = window.DagiOutline ? DagiOutline.chooseBoundary(sel) : (sel.area ? 'area' : 'none');
     const on = localStorage.getItem(BOUNDARY_KEY) !== 'false';
+    const drawable = DagiOutline.applyBoundary({
+      map, areaLayer: selectedAreaLayer, areaPending: areaBoundaryPending, outline: dagiOutline,
+      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on, fit,
+    });
     const label = document.getElementById('mcSelectedAreaLabel');
     const checkbox = document.getElementById('mcSelectedArea');
-    const drawable = which === 'dagi' || (which === 'area' && !!selectedAreaLayer);
     if (label) label.style.display = drawable ? '' : 'none';
     if (checkbox) checkbox.checked = on;
-    if (selectedAreaLayer) {
-      if (which === 'area' && on) selectedAreaLayer.addTo(map);
-      else map.removeLayer(selectedAreaLayer);
-    }
-    if (!dagiOutline) return;
-    if (which === 'dagi') {
-      dagiOutline.setVisible(on);
-      dagiOutline.show(dagiQ, { fit: fit });
-    } else {
-      dagiOutline.clear();
-    }
   }
 
   async function loadNodesRequest(req, alive) {

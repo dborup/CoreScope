@@ -1,6 +1,10 @@
 /**
- * E2E (#741 M1b): the Dataforsyningen Skærmkort base maps through WMS in
- * EPSG:3857, behind map.tiles.providers.dataforsyningen.
+ * E2E (#741 M1b): the Skærmkort base maps through WMS in EPSG:3857.
+ * #1065 M6 moved them to Datafordeleren's WMS behind
+ * map.tiles.providers.datafordeler and its browser key (apikey); Natur
+ * stays behind map.tiles.providers.dataforsyningen and its token. The
+ * steps below are #741's, with the hosts, keys and gates of the move;
+ * test-issue-1065-skaermkort-e2e.js pins the move itself.
  *
  * The CI server has no map.tiles config, so /api/config/client is
  * intercepted and given the block an operator would set, with a dummy
@@ -76,16 +80,22 @@ const path = require('path');
 const BASE = process.env.BASE_URL || 'http://localhost:13741';
 const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
 const TOKEN = 'e2e-741-dummy-token';
-const WMS_BASE = 'https://api.dataforsyningen.dk/topo_skaermkort_DAF';
-const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
-const DATASET_URL = 'https://dataforsyningen.dk/data/962';
+const WMS_BASE = 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/wms';
+const KEY = 'e2e-1065-dummy-client-key';
+const DAF_ON = { enabled: true, apiKey: KEY };
+const DANISH_WMS = /^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//;
+const DANISH_IMG = 'img.leaflet-tile[src^="https://api.dataforsyningen.dk/"], img.leaflet-tile[src^="https://wms.datafordeler.dk/"]';
+// #1065 M6: the server's geoDanmark block adds the handle, linked to the terms.
+const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (@geodanmark), Skærmkort, CC BY 4.0';
+const GEODANMARK_TERMS = 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/';
+const DATASET_URL = 'https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/';
 const LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
 const OSM_CREDIT = '© OpenStreetMap contributors';
 // #741 M2
 const NATUR_ID = 'dataforsyningen-natur-friluft';
 const NATUR_BASE = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
 const NATUR_LAYER = 'Natur_Friluft_basis';
-const SK_CREDIT = { text: CREDIT, dataset: DATASET_URL, datasetText: 'Skærmkort' };
+const SK_CREDIT = { text: CREDIT, dataset: DATASET_URL, datasetText: 'Skærmkort', source: GEODANMARK_TERMS };
 const NATUR_CREDIT = { text: 'Indeholder data fra Klimadatastyrelsen, Natur- og Friluftskort, CC BY 4.0',
   dataset: 'https://dataforsyningen.dk/data/2683', datasetText: 'Natur- og Friluftskort' };
 // The owner's cold timing for a Natur GetMap (#741 token checks).
@@ -159,13 +169,16 @@ async function step(name, fn) {
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
 // The GetMap parameters Leaflet sends for these layers, and nothing else.
-const PARAMS = ['token', 'service', 'request', 'layers', 'styles', 'format', 'transparent', 'version', 'width', 'height', 'crs', 'bbox'];
+// #1065 M6: Skærmkort carries the Datafordeleren key as apikey, Natur the
+// Dataforsyningen token as token.
+const PARAMS = ['service', 'request', 'layers', 'styles', 'format', 'transparent', 'version', 'width', 'height', 'crs', 'bbox'];
 function checkGetMap(url, layer, base = WMS_BASE) {
   const u = new URL(url);
   assert(u.origin + u.pathname === base, 'wrong service: ' + url);
+  const [keyParam, keyValue] = base === WMS_BASE ? ['apikey', KEY] : ['token', TOKEN];
   const keys = Array.from(u.searchParams.keys());
-  assert(keys.slice().sort().join() === PARAMS.slice().sort().join(), 'parameters ' + keys.join(',') + ' in ' + url);
-  assert(u.searchParams.getAll('token').length === 1 && u.searchParams.get('token') === TOKEN, 'token: ' + url);
+  assert(keys.slice().sort().join() === PARAMS.concat(keyParam).sort().join(), 'parameters ' + keys.join(',') + ' in ' + url);
+  assert(u.searchParams.getAll(keyParam).length === 1 && u.searchParams.get(keyParam) === keyValue, keyParam + ': ' + url);
   const want = { service: 'WMS', request: 'GetMap', styles: '', format: 'image/png', transparent: 'FALSE', version: '1.3.0', width: '512', height: '512', crs: 'EPSG:3857' };
   for (const k of Object.keys(want)) assert(u.searchParams.get(k) === want[k], k + '=' + u.searchParams.get(k) + ' in ' + url);
   if (layer) assert(u.searchParams.get('layers') === layer, 'layers=' + u.searchParams.get('layers') + ', want ' + layer);
@@ -209,8 +222,8 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     });
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, async (route) => {
       const url = route.request().url();
-      if (/[?&]token=/i.test(url)) rec.tokens.push(url);
-      if (url.indexOf('https://api.dataforsyningen.dk/') === 0) {
+      if (/[?&](token|apikey)=/i.test(url)) rec.tokens.push(url);
+      if (DANISH_WMS.test(url)) {
         rec.wms.push(url);
         rec.wmsPending++;
         try {
@@ -329,11 +342,11 @@ function checkGetMap(url, layer, base = WMS_BASE) {
     }
   }
   function waitCovered(page, span) {
-    return page.waitForFunction((want) => {
+    return page.waitForFunction(({ want, sel }) => {
       const c = document.querySelector('.leaflet-container');
       if (!c || document.querySelector('.leaflet-map-pane.leaflet-zoom-anim')) return false;
       const layer = Array.from(document.querySelectorAll('.leaflet-tile-pane .leaflet-layer'))
-        .find(l => l.querySelector('img.leaflet-tile[src^="https://api.dataforsyningen.dk/"]'));
+        .find(l => l.querySelector(sel));
       if (!layer) return false;
       const levels = Array.from(layer.querySelectorAll('.leaflet-tile-container'));
       const level = levels.reduce((a, b) => (Number(b.style.zIndex) > Number(a.style.zIndex) ? b : a));
@@ -348,7 +361,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       }
       return true;
       function tileSpanOf(src) { const b = new URL(src).searchParams.get('bbox').split(',').map(Number); return b[2] - b[0]; }
-    }, span || 0, { timeout: 20000 });
+    }, { want: span || 0, sel: DANISH_IMG }, { timeout: 20000 });
   }
   // mapSettled: the view is covered and every GetMap the stub was asked for
   // is answered.
@@ -391,11 +404,11 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   }
   // zoomInSettled clicks + and waits for the next zoom level's view.
   async function zoomInSettled(page, rec) {
-    const span = await page.evaluate(() => {
-      const img = document.querySelector('.leaflet-tile-pane img.leaflet-tile[src^="https://api.dataforsyningen.dk/"]');
+    const span = await page.evaluate((sel) => {
+      const img = document.querySelector(sel.split(', ').map(s => '.leaflet-tile-pane ' + s).join(', '));
       const b = new URL(img.src).searchParams.get('bbox').split(',').map(Number);
       return b[2] - b[0];
-    });
+    }, DANISH_IMG);
     await page.click('.leaflet-control-zoom-in');
     await mapSettled(page, rec, span / 2);
   }
@@ -412,21 +425,26 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(l.target === '_blank' && /noopener/.test(l.rel), label + ': link attributes: ' + JSON.stringify(l));
     }
     assert(/license/.test(li[0].rel), label + ': licence rel: ' + li[0].rel);
+    const so = s.links.filter(l => l.href === GEODANMARK_TERMS);
+    if (c.source) assert(so.length === 1 && so[0].text === '@geodanmark' && /noopener/.test(so[0].rel), label + ': GeoDanmark terms link: ' + JSON.stringify(s.links));
+    else assert(so.length === 0, label + ': a GeoDanmark link on another credit: ' + JSON.stringify(s.links));
   }
   function checkTokens(rec, label) {
     for (const u of rec.tokens) {
-      assert(u.indexOf(WMS_BASE + '?token=' + TOKEN + '&') === 0 || u.indexOf(NATUR_BASE + '?token=' + TOKEN + '&') === 0,
-        label + ': a token went somewhere else: ' + u);
+      assert(u.indexOf(WMS_BASE + '?apikey=' + KEY + '&') === 0 || u.indexOf(NATUR_BASE + '?token=' + TOKEN + '&') === 0,
+        label + ': a key went somewhere else: ' + u);
     }
   }
 
   // 1 — off by default and for every near miss
   const OFF_CONFIGS = [
     ['no config', {}],
-    ['enabled without a token', { providers: { dataforsyningen: { enabled: true } } }],
-    ['enabled "true" (a string) with a token', { providers: { dataforsyningen: { enabled: 'true', token: TOKEN } } }],
+    ['enabled without a token or key', { providers: { dataforsyningen: { enabled: true }, datafordeler: { enabled: true } } }],
+    ['enabled "true" (a string) with a token and key', { providers: { dataforsyningen: { enabled: 'true', token: TOKEN }, datafordeler: { enabled: 'true', apiKey: KEY } } }],
+    // #1065 M6: the Dataforsyningen token alone no longer offers Skærmkort.
+    ['the Dataforsyningen token only (Skærmkort)', { providers: { dataforsyningen: ON } }, ALL_IDS],
   ];
-  for (const [name, tiles] of OFF_CONFIGS) {
+  for (const [name, tiles, hidden = ALL_IDS.concat(NATUR_ID)] of OFF_CONFIGS) {
     for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
       await step(`${p.name}, ${name}: no Skærmkort entry and no Dataforsyningen request`, async () => {
         const { ctx, page, rec } = await newCtx({ tiles });
@@ -434,10 +452,10 @@ function checkGetMap(url, layer, base = WMS_BASE) {
           await gotoMap(page, p.hash);
           const ids = await offeredIds(page);
           assert(ids.length > 0, 'control not populated');
-          for (const id of ALL_IDS.concat(NATUR_ID)) assert(!ids.includes(id), id + ' offered');
+          for (const id of hidden) assert(!ids.includes(id), id + ' offered');
           await pan(page, 250, 0);
           await zoomIn(page);
-          assert(rec.wms.length === 0, 'Dataforsyningen requests: ' + rec.wms.length);
+          assert(rec.wms.length === 0, 'Danish WMS requests: ' + rec.wms.length);
           assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
         } finally { await ctx.close(); }
       });
@@ -445,7 +463,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   }
 
   await step('Customizer, enabled without a token: no Skærmkort option in either provider select', async () => {
-    const { ctx, page } = await newCtx({ tiles: { providers: { dataforsyningen: { enabled: true, token: '  ' } } } });
+    const { ctx, page } = await newCtx({ tiles: { providers: { dataforsyningen: { enabled: true, token: '  ' }, datafordeler: { enabled: true, apiKey: '  ' } } } });
     try {
       await gotoMap(page, '#/map');
       await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone, null, { timeout: 15000 });
@@ -461,7 +479,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
   await step('Map: Skærmkort defaults and a stored choice while it is off → OSM, a warning naming both switches, no request', async () => {
     const { ctx, page, rec } = await newCtx({
-      tiles: { lightDefault: 'dataforsyningen-skaermkort', providers: { dataforsyningen: { enabled: true } } },
+      tiles: { lightDefault: 'dataforsyningen-skaermkort', providers: { datafordeler: { enabled: true } } },
       storage: { 'mc-light-tile-provider': 'dataforsyningen-skaermkort-graa' },
     });
     try {
@@ -473,7 +491,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(s.attribution.includes(OSM_CREDIT), 'fallback credit: ' + s.attribution);
       const w = rec.warnings.filter(m => /dataforsyningen-skaermkort/.test(m));
       assert(w.length >= 1, 'no console warning: ' + rec.warnings.join(' | '));
-      assert(/providers\.dataforsyningen\.enabled/.test(w[0]) && /providers\.dataforsyningen\.token/.test(w[0]), 'warning does not name both switches: ' + w[0]);
+      assert(/providers\.datafordeler\.enabled/.test(w[0]) && /providers\.datafordeler\.apiKey/.test(w[0]), 'warning does not name both switches: ' + w[0]);
       assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
     } finally { await ctx.close(); }
   });
@@ -481,7 +499,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   // 2 — on: offered, nothing requested until picked
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
     await step(`${p.name}: on → the four styles are offered, and nothing is requested until one is picked`, async () => {
-      const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+      const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
         await gotoMap(page, p.hash);
         const ids = await offeredIds(page);
@@ -509,7 +527,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   // 3 — picked: the request shape, the tiles, the credit
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
     await step(`${p.name}: picking Skærmkort loads 512 px EPSG:3857 GetMap tiles with the exact credit; Auto stops them`, async () => {
-      const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+      const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
         await gotoMap(page, p.hash);
         await selectBase(page, 'dataforsyningen-skaermkort');
@@ -543,7 +561,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   }
 
   await step('Map: grå and dæmpet request their own layers', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
     try {
       await gotoMap(page, '#/map');
       for (const [id, layer] of [['dataforsyningen-skaermkort-graa', 'dtk_skaermkort_graa'], ['dataforsyningen-skaermkort-daempet', 'dtk_skaermkort_daempet']]) {
@@ -559,7 +577,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   // 4 — dark: grey under the invert filter, through Auto
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
     await step(`${p.name} (dark): the Auto map with the grey dark default requests dtk_skaermkort_graa under the invert filter`, async () => {
-      const { ctx, page, rec } = await newCtx({ theme: 'dark', tiles: { darkDefault: 'dataforsyningen-skaermkort-graa-dark', providers: { dataforsyningen: ON } } });
+      const { ctx, page, rec } = await newCtx({ theme: 'dark', tiles: { darkDefault: 'dataforsyningen-skaermkort-graa-dark', providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
         await gotoMap(page, p.hash);
         assert(await checkedId(page) === '__auto__', 'Auto is the selection');
@@ -580,7 +598,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   await step('Map: the DHM hillshade loads above Skærmkort, both credits shown', async () => {
     const { ctx, page, rec } = await newCtx({
       dhm: true,
-      tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet', providers: { dataforsyningen: ON } },
+      tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet', providers: { dataforsyningen: ON, datafordeler: DAF_ON } },
       storage: { 'mc-terrain-dhm': '1' },
     });
     try {
@@ -598,7 +616,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   // 6 — Auto across a theme switch, WMS ↔ tile, both ways
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {
     await step(`${p.name}: Auto swaps Skærmkort (light) and OSM (dark) on a theme switch, both ways, with the credit`, async () => {
-      const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet', providers: { dataforsyningen: ON } } });
+      const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort-daempet', providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
       try {
         await gotoMap(page, p.hash);
         let s = await state(page);
@@ -632,7 +650,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
   // 7 — the customizer: in place, then across a reload
   await step('Customizer: picking Skærmkort grå applies in place, and after a reload Map and Live load it', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
     try {
       await gotoMap(page, '#/map');
       assert(rec.wms.length === 0, 'requests before choosing it');
@@ -665,7 +683,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
   // 8 — the phone flow
   await step('Phone 375x560: pick Skærmkort in the layer control; it survives a theme switch, a rebuild and SPA navigation; a reload of the bare #/map is Auto', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } }, viewport: { width: 375, height: 560 }, phone: true });
+    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, viewport: { width: 375, height: 560 }, phone: true });
     try {
       await gotoMap(page, '#/map');
       for (const b of await page.$$('text=Got it')) { try { await b.tap(); } catch (_) {} }
@@ -754,7 +772,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
   // 10 — outside the coverage nothing is requested
   await step('Map: with Skærmkort picked, a view outside its bounds (Berlin) requests nothing', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
     try {
       await gotoMap(page, '#/map', { lat: 52.52, lon: 13.4, zoom: 12 });
       await selectBase(page, 'dataforsyningen-skaermkort');
@@ -769,7 +787,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   // minZoom is above the map's zoom, so below 6 the styles cannot be
   // picked; once picked, the map cannot be zoomed out below 6.
   await step('Map: below zoom 6 the Skærmkort entries are disabled; at 6 a pick loads, and the map stays at 6 or above', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON } } });
+    const { ctx, page, rec } = await newCtx({ tiles: { providers: { dataforsyningen: ON, datafordeler: DAF_ON } } });
     const disabled = () => page.$$eval('.leaflet-control-layers-base label[data-tile-id^="dataforsyningen-skaermkort"] input', is => is.map(i => i.disabled));
     try {
       await gotoMap(page, '#/map', { lat: 56.0, lon: 10.5, zoom: 5 });
@@ -797,7 +815,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
 
   // 9 — perf: requests per full view
   await step('Perf: a full 1920x1080 view of Skærmkort is at most 20 GetMap requests (256 px tiles: up to 54)', async () => {
-    const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort', providers: { dataforsyningen: ON } }, viewport: { width: 1920, height: 1080 } });
+    const { ctx, page, rec } = await newCtx({ tiles: { lightDefault: 'dataforsyningen-skaermkort', providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, viewport: { width: 1920, height: 1080 } });
     try {
       await gotoMap(page, '#/map');
       await page.waitForTimeout(600);
@@ -812,7 +830,7 @@ function checkGetMap(url, layer, base = WMS_BASE) {
   });
 
   // ── #741 M2: Natur- og Friluftskort ──────────────────────────────────────
-  const naturOn = (extra) => Object.assign({ providers: { dataforsyningen: ON } }, extra || {});
+  const naturOn = (extra) => Object.assign({ providers: { dataforsyningen: ON, datafordeler: DAF_ON } }, extra || {});
 
   // 12 — offered as a light style only, nothing requested until picked
   for (const p of [{ name: 'Map', hash: '#/map' }, { name: 'Live', hash: '#/live' }]) {

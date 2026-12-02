@@ -51,6 +51,10 @@ func goldenCases(t testing.TB) []goldenCase {
 	fyn.Kind, fyn.Counts = "Landsdel of Denmark", fxCounts()
 	long := fxArea(t, "kommune", "0400")
 	long.Name, long.Kind, long.Counts = "Bornholms Regionskommune", "Kommune in Region Hovedstaden", fxCounts()
+	postLemvig := fxArea(t, "postnummer", "7620")
+	postLemvig.Kind, postLemvig.Counts = "Postnummer in Denmark", fxCounts()
+	kbhK := fxPostnrGroup(t, "København K")
+	kbhK.Counts = fxCounts()
 	return []goldenCase{
 		{name: "kommune-lemvig", in: fxLemvig(t), opt: opt, lightPNG: true,
 			want: map[string]string{"layer": "Kommune", "title": "Lemvig Kommune", "kind": "Kommune in Region Midtjylland",
@@ -78,6 +82,13 @@ func goldenCases(t testing.TB) []goldenCase {
 			want: map[string]string{"title": "Bornholms Regionskommune"}},
 		{name: "no-basemap", in: fxLemvig(t), opt: Options{Site: "meshview.dk"},
 			absent: map[string]string{"credit": "Natural Earth"}},
+		// #1030 M4: postnumre, clipped to land (#1032). 7620 Lemvig was a
+		// ~60 km wedge into the North Sea; København K is the largest
+		// street-postcode group (232 members, one card).
+		{name: "postnummer-lemvig", in: postLemvig, opt: opt, lightPNG: true,
+			want: map[string]string{"layer": "Postnummer", "title": "7620 Lemvig", "kind": "Postnummer in Denmark"}},
+		{name: "postnummer-kobenhavn-k", in: kbhK, opt: opt,
+			want: map[string]string{"layer": "Postnummer", "title": "1050–1473 København K", "kind": "Postnummer group in Denmark"}},
 		{name: "operator-palette", in: fxLemvig(t), opt: opt, operator: true,
 			want: map[string]string{"site": "meshview.dk"}},
 	}

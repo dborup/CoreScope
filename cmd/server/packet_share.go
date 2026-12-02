@@ -202,6 +202,9 @@ type packetShareMeta struct {
 	PayloadType, RouteType int // -1 when unknown
 	FirstSeen              string
 	Decoded                string
+	// Scope is the packet's scope name, "" when unknown (#1075): the same
+	// transmissions.scope_name the packet page shows.
+	Scope string
 }
 
 // packetShareMeta is hash's entry in the store, copied under the read lock.
@@ -219,6 +222,7 @@ func (s *PacketStore) packetShareMeta(hash string) (packetShareMeta, bool) {
 	if tx.RouteType != nil {
 		m.RouteType = *tx.RouteType
 	}
+	m.Scope = tx.ScopeName
 	if m.PayloadType == payloadTypeAdvert {
 		m.Decoded = tx.DecodedJSON
 	}
@@ -227,18 +231,22 @@ func (s *PacketStore) packetShareMeta(hash string) (packetShareMeta, bool) {
 
 // packetShareMeta is hash's transmission row: one indexed lookup.
 func (db *DB) packetShareMeta(hash string) (packetShareMeta, bool, error) {
-	var firstSeen, decoded sql.NullString
+	var firstSeen, decoded, scope sql.NullString
 	var pt, rt sql.NullInt64
+	scopeCol := "NULL"
+	if db.hasScopeName() {
+		scopeCol = "scope_name"
+	}
 	err := db.conn.QueryRow(`SELECT first_seen, payload_type, route_type,
-		CASE WHEN payload_type = ? THEN decoded_json END
-		FROM transmissions WHERE hash = ?`, payloadTypeAdvert, hash).Scan(&firstSeen, &pt, &rt, &decoded)
+		CASE WHEN payload_type = ? THEN decoded_json END, `+scopeCol+`
+		FROM transmissions WHERE hash = ?`, payloadTypeAdvert, hash).Scan(&firstSeen, &pt, &rt, &decoded, &scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return packetShareMeta{}, false, nil
 	}
 	if err != nil {
 		return packetShareMeta{}, false, err
 	}
-	m := packetShareMeta{PayloadType: -1, RouteType: -1, FirstSeen: firstSeen.String, Decoded: decoded.String}
+	m := packetShareMeta{PayloadType: -1, RouteType: -1, FirstSeen: firstSeen.String, Decoded: decoded.String, Scope: scope.String}
 	if pt.Valid {
 		m.PayloadType = int(pt.Int64)
 	}
@@ -308,7 +316,8 @@ func (s *Server) resolvePacketShare(r *http.Request, c *packetCards, hash string
 	}
 	now := c.now()
 	firstHeard, _ := parseObsTimestamp(meta.FirstSeen)
-	in := packetcard.PacketCardInput{PayloadType: meta.PayloadType, RouteType: meta.RouteType, FirstHeard: firstHeard}
+	in := packetcard.PacketCardInput{PayloadType: meta.PayloadType, RouteType: meta.RouteType, FirstHeard: firstHeard,
+		Scope: ogClip(meta.Scope, shareNameMaxRunes)}
 	if meta.PayloadType == payloadTypeAdvert {
 		var o sharedAdvertOrigin
 		if json.Unmarshal([]byte(meta.Decoded), &o) != nil || !isHexPubkey(strings.ToLower(o.PubKey)) {

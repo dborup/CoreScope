@@ -28,6 +28,13 @@
  * time (#740 plan §4.6): 'area' when an Area with an outline is selected
  * (area: true), otherwise 'dagi' when DAGI has a polygon query, else 'none'.
  *
+ * applyBoundary({ map, areaLayer, areaPending, outline, dagiQuery, on, fit })
+ * puts chooseBoundary's answer on a map (Map and Live, #1055 M2): the Area
+ * layer (a Leaflet layer or null) is added or removed, the DAGI outline (a
+ * create() instance or null) shown or cleared; on is the outline checkbox,
+ * fit a user's pick. Returns whether a boundary is drawable, i.e. whether
+ * the checkbox should show.
+ *
  * One request per area: decoded areas are kept (at most CACHE_MAX), and
  * nothing is fetched on a pan or a zoom.
  */
@@ -117,5 +124,22 @@
     return 'none';
   }
 
-  window.DagiOutline = { create: create, chooseBoundary: chooseBoundary };
+  function applyBoundary(o) {
+    var which = chooseBoundary({ area: !!o.areaLayer || !!o.areaPending, dagi: o.dagiQuery });
+    if (o.areaLayer) {
+      if (which === 'area' && o.on) o.areaLayer.addTo(o.map);
+      else o.map.removeLayer(o.areaLayer);
+    }
+    if (o.outline) {
+      if (which === 'dagi') {
+        o.outline.setVisible(o.on);
+        o.outline.show(o.dagiQuery, { fit: !!o.fit });
+      } else {
+        o.outline.clear();
+      }
+    }
+    return which === 'dagi' || (which === 'area' && !!o.areaLayer);
+  }
+
+  window.DagiOutline = { create: create, chooseBoundary: chooseBoundary, applyBoundary: applyBoundary };
 })();

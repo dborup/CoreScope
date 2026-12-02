@@ -393,6 +393,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/ping-scores/{hash}/path", s.handlePingScorePath).Methods("GET")
 	r.HandleFunc("/api/analytics/areas", s.handleAreaAnalytics).Methods("GET")
 	r.HandleFunc("/api/analytics/dagi-area", s.handleAnalyticsDagiArea).Methods("GET")
+	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
@@ -745,11 +746,13 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Retention:           s.cfg.retentionClientConfig(),
 		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled()},
 		DHM:                 s.dhmClientConfig(),
+		GeoDanmark:          geoDanmarkSource(),
 		Heritage:            s.heritageClientConfig(),
 		Masts:               s.mastsClientConfig(),
 		Skraafoto:           s.skraafotoClientConfig(),
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
+		Nodes:               s.cfg.nodesClientConfig(),
 	})
 }
 
@@ -2479,6 +2482,13 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// advertTimerRole: the roles whose firmware sends adverts on the
+// advert.interval / flood.advert.interval timers (repeaters and room
+// servers), the only ones the health advertIntervals opt-in scans for.
+func advertTimerRole(role string) bool {
+	return strings.EqualFold(role, "repeater") || strings.EqualFold(role, "room")
+}
+
 func (s *Server) handleNodeHealth(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
 	if s.cfg.IsBlacklisted(pubkey) {
@@ -2497,10 +2507,14 @@ func (s *Server) handleNodeHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		// My Mesh opts into the existing node-detail estimator on the same
 		// health request. Keep the expensive route scan/cache out of default
-		// health calls and non-repeater cards, and apply its privacy gate first.
+		// health calls and out of roles without advert timers, and apply its
+		// privacy gate first. Room servers run the same CommonCLI advert
+		// timers as repeaters (MeshCore examples/simple_room_server,
+		// updateAdvertTimer / updateFloodAdvertTimer), so the #1076 check
+		// needs their intervals too.
 		if wantsNodeInclude(r, "advertIntervals") {
 			node, _ := result["node"].(map[string]interface{})
-			if role, _ := node["role"].(string); strings.EqualFold(role, "repeater") {
+			if role, _ := node["role"].(string); advertTimerRole(role) {
 				hidden, hideErr := s.isIdentityHidden(r.Context(), pubkey)
 				if hideErr != nil {
 					log.Printf("WARN isIdentityHidden(%s): %v", pubkey, hideErr)

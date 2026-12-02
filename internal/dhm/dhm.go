@@ -10,7 +10,8 @@
 //     tile rate limit, terrain profile, orthophoto), plus the
 //     Datafordeleren API key from `map.datafordeler.apiKey` (#1065).
 //   - Client: the upstream HTTP client. Datafordeleren's services (the
-//     WMS overlays, #1065 M3) take the API key as the `apikey` query
+//     WMS overlays, #1065 M3; the elevation WCS, M2; the orthophoto WMTS,
+//     M4), each on its own host, take the API key as the `apikey` query
 //     parameter, the only way that platform accepts one; the client adds
 //     it last, at send time, so no cache key, coalescing key, error or log
 //     line holds it. Dataforsyningen's services take the map.dhm.token in
@@ -105,8 +106,9 @@ type Config struct {
 	Enabled bool `json:"enabled"`
 	// Token is a Dataforsyningen token (#1065): since 2026-11-30 it only
 	// serves wms/dhm_temp (the exaggerated hillshade) and the Skråfoto
-	// search; the orthophoto moved to Datafordeleren too (#1065 M4). It is optional; without it the terrain id is
-	// served from the terrain hillshade.
+	// search. The orthophoto moved to Datafordeleren too (#1065 M4) and
+	// needs map.datafordeler.apiKey, not this token. The token is optional;
+	// without it the terrain id is served from the terrain hillshade.
 	Token string `json:"token"`
 	// DatafordelerAPIKey is config.json `map.datafordeler.apiKey`
 	// (DatafordelerConfig), copied in by the server when it loads the
@@ -127,8 +129,9 @@ type Config struct {
 }
 
 // OrthoConfig is config.json `map.dhm.ortho` (#728). Off unless Enabled;
-// since #1065 M4 it is on Datafordeleren's WMTS with the map.dhm API key,
-// so it is also off while map.dhm is inactive (Config.OrthoActive).
+// since #1065 M4 it is on Datafordeleren's WMTS with the Datafordeleren
+// API key (map.datafordeler.apiKey; map.dhm.token plays no part), so it is
+// also off while map.dhm is inactive (Config.OrthoActive).
 type OrthoConfig struct {
 	Enabled bool `json:"enabled"`
 	// MaxZoom lowers the top zoom served and offered (#1065 M4): nil is
@@ -220,6 +223,21 @@ func (c Config) Active() bool {
 // API key) and nothing else; map.dhm.token plays no part.
 func (c Config) OrthoActive() bool {
 	return c.Ortho.Enabled && c.Active()
+}
+
+// KeyFeatures lists, in one place, every feature that needs
+// map.datafordeler.apiKey (#1065) and is therefore off while Active is
+// false. The startup line names all of them. Profile sharing (/p and its
+// card, map.dhm.profile.share) is served from the terrain profile, so it
+// is off with it.
+var KeyFeatures = []string{
+	"the DHM overlays",
+	"the terrain profile",
+	"profile sharing",
+	"the predicted reach from DHM",
+	"colour by elevation",
+	"the orthophoto",
+	"the building classification",
 }
 
 // Bounds is a geographic extent in degrees (WGS84).

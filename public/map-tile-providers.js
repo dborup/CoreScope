@@ -2,9 +2,10 @@
  *
  * Scope:
  *   - Multiple providers: OSM (default), Carto, Stamen, OpenTopoMap, USGS,
- *     Esri, Dataforsyningen (#741 Skærmkort and Natur- og Friluftskort,
- *     WMS). Carto (#845), OpenTopoMap, USGS, Esri and Dataforsyningen are
- *     opt-in (map.tiles.providers.*.enabled).
+ *     Esri, Datafordeleren (#1065 Skærmkort, WMS), Dataforsyningen (#741
+ *     Natur- og Friluftskort, WMS). Carto (#845), OpenTopoMap, USGS, Esri,
+ *     Datafordeleren and Dataforsyningen are opt-in
+ *     (map.tiles.providers.*.enabled).
  *   - MC_setDarkTileProvider(id) / MC_setLightTileProvider(id) persist per-browser
  *     to localStorage and dispatch `mc-tile-provider-changed`.
  *   - Resolves localStorage → server default → 'osm-dark' / 'osm-standard' (#332).
@@ -87,16 +88,20 @@
   var ESRI_IMAGERY_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
   var ESRI_IMAGERY_ATTRIBUTION = ESRI_POWERED_BY + 'Tiles © Esri — Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
 
-  /* #741 M1b — Skærmkortet from Klimadatastyrelsen / Dataforsyningen. It
-   * has no Web Mercator WMTS, so it comes from the one WMS that serves all
-   * three variants in EPSG:3857 (topo_skaermkort_DAF), built by the shared
-   * factory's WMS branch.
-   *   - The browser fetches the tiles itself, like Carto and Esri, with the
-   *     operator's base-map token: map.tiles.providers.dataforsyningen.token,
-   *     client-visible by design and never map.dhm.token (the server drops
-   *     a value that contains the DHM token). The gateway accepts the
-   *     parameter only as `token`/`TOKEN`, so it sits on the base URL, where
-   *     no Leaflet option can rename it.
+  /* #741 M1b — Skærmkortet from Klimadatastyrelsen. It has no Web
+   * Mercator WMTS, so it comes from the one WMS that serves all three
+   * variants in EPSG:3857, built by the shared factory's WMS branch.
+   *   - #1065 M6: Dataforsyningen closed topo_skaermkort_DAF on 2026-11-30;
+   *     the same layers are on Datafordeleren's WMS (Dkskaermkort/
+   *     topo_skaermkort). The browser fetches the tiles itself, like Carto
+   *     and Esri, with a key of its own (owner decision Q2): map.tiles.
+   *     providers.datafordeler.apiKey, from a separate IT-system,
+   *     client-visible by design and never the server's
+   *     map.datafordeler.apiKey (the server drops a value that contains
+   *     it). Datafordeleren takes a key only as the `apikey` query
+   *     parameter, so it sits on the base URL, where no Leaflet option can
+   *     rename it. The style ids keep their dataforsyningen- prefix, so
+   *     saved choices survive the move.
    *   - 512 px tiles: a 256 px GetMap renders each tile alone and cuts the
    *     labels at its edges; 512 px halves the cuts and is a quarter of the
    *     requests (there are no cache headers, so every pan is a fresh
@@ -111,9 +116,10 @@
    *
    * #741 M2 — Natur- og Friluftskort, the same way: its WMTS is EPSG:25832
    * only, and wms/natur_friluftskort serves EPSG:3857 (owner token checks).
-   * Same gate, same token, same tile options as Skærmkort, so the same
-   * number of requests per view and no tile churn of its own; only the
-   * service, the layer and the credit differ.
+   * It stays on Dataforsyningen, behind map.tiles.providers.dataforsyningen
+   * and its token (#1065: that service did not move). Same tile options as
+   * Skærmkort, so the same number of requests per view and no tile churn
+   * of its own; only the host, the key, the layer and the credit differ.
    *   - Natur_Friluft_basis only: the service's Vejdirektoratet layer comes
    *     under a second terms document nobody has read yet, and the place
    *     and road names are separate layers (Stednavne, Vejnavne) that would
@@ -125,12 +131,13 @@
    *   - The bounds are Skærmkort's: the Natur capabilities need a token, so
    *     its own box was not read; both cover Denmark. */
   var DATAFORSYNINGEN_API    = 'https://api.dataforsyningen.dk/';
+  var SKAERMKORT_WMS         = 'https://wms.datafordeler.dk/Dkskaermkort/topo_skaermkort/1.0.0/wms';
   var DATAFORSYNINGEN_BOUNDS = [[53.015, 2.47842], [58.6403, 17.5578]];
   // The CC BY 4.0 credits, with their dataset and licence links (#733).
   var DATAFORSYNINGEN_CREDITS = {
     skaermkort: {
       attribution: 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0',
-      datasetName: 'Skærmkort', datasetUrl: 'https://dataforsyningen.dk/data/962',
+      datasetName: 'Skærmkort', datasetUrl: 'https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/',
       licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/'
     },
     naturFriluft: {
@@ -139,19 +146,24 @@
       licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/'
     }
   };
-  // The base-map token as the gate reads it: a non-blank string, trimmed;
-  // '' otherwise. Exact-case keys only, like every other provider block.
-  var _getDataforsyningenToken = function() {
-    var p = _cfg && _cfg.providers && _cfg.providers.dataforsyningen;
-    return (p && typeof p.token === 'string') ? p.token.trim() : '';
-  };
-  // A WMS descriptor for one layer of a Dataforsyningen service, with the
-  // base-map token on its base URL, re-read whenever the URL is resolved.
+  // A provider block's key as the gate reads it: a non-blank string,
+  // trimmed; '' otherwise. Exact-case keys only, like every other block.
+  function _providerKey(provider, field) {
+    var p = _cfg && _cfg.providers && _cfg.providers[provider];
+    return (p && typeof p[field] === 'string') ? p[field].trim() : '';
+  }
+  var _getDataforsyningenToken = function() { return _providerKey('dataforsyningen', 'token'); };
+  var _getDatafordelerApiKey = function() { return _providerKey('datafordeler', 'apiKey'); };
+  // A 512 px WMS descriptor for one layer, with the key on its base URL
+  // (re-read whenever the URL is resolved).
+  function _keyedWms(url, layer) {
+    return { url: url, layers: layer, tileSize: 512, zoomOffset: -1, minZoom: 6, maxZoom: 19, bounds: DATAFORSYNINGEN_BOUNDS };
+  }
   function _dataforsyningenWms(service, layer) {
-    return {
-      url: function() { return DATAFORSYNINGEN_API + service + '?token=' + encodeURIComponent(_getDataforsyningenToken()); },
-      layers: layer, tileSize: 512, zoomOffset: -1, minZoom: 6, maxZoom: 19, bounds: DATAFORSYNINGEN_BOUNDS
-    };
+    return _keyedWms(function() { return DATAFORSYNINGEN_API + service + '?token=' + encodeURIComponent(_getDataforsyningenToken()); }, layer);
+  }
+  function _skaermkortWms(layer) {
+    return _keyedWms(function() { return SKAERMKORT_WMS + '?apikey=' + encodeURIComponent(_getDatafordelerApiKey()); }, layer);
   }
 
   var BASE_STYLES = {
@@ -173,12 +185,13 @@
     'esri-imagery-dark': { provider: 'esri', label: 'Esri World Imagery', url: function() { return ESRI_IMAGERY_URL; }, invertFilter: null, type: 'dark', attribution: ESRI_IMAGERY_ATTRIBUTION, maxZoom: 19 },
     // #741 M1b — WMS styles: a `wms` descriptor instead of a tile `url`,
     // and a `credit` the registry builds the linked attribution from.
-    'dataforsyningen-skaermkort': { provider: 'dataforsyningen', label: 'Skærmkort (Denmark)', wms: _dataforsyningenWms('topo_skaermkort_DAF', 'dtk_skaermkort'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
-    'dataforsyningen-skaermkort-graa': { provider: 'dataforsyningen', label: 'Skærmkort grå (Denmark)', wms: _dataforsyningenWms('topo_skaermkort_DAF', 'dtk_skaermkort_graa'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
-    'dataforsyningen-skaermkort-daempet': { provider: 'dataforsyningen', label: 'Skærmkort dæmpet (Denmark)', wms: _dataforsyningenWms('topo_skaermkort_DAF', 'dtk_skaermkort_daempet'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
+    // #1065 M6 — Skærmkort from Datafordeleren (see above).
+    'dataforsyningen-skaermkort': { provider: 'datafordeler', label: 'Skærmkort (Denmark)', wms: _skaermkortWms('dtk_skaermkort'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
+    'dataforsyningen-skaermkort-graa': { provider: 'datafordeler', label: 'Skærmkort grå (Denmark)', wms: _skaermkortWms('dtk_skaermkort_graa'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
+    'dataforsyningen-skaermkort-daempet': { provider: 'datafordeler', label: 'Skærmkort dæmpet (Denmark)', wms: _skaermkortWms('dtk_skaermkort_daempet'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 },
     // #741 M2 — light only (see above).
     'dataforsyningen-natur-friluft': { provider: 'dataforsyningen', label: 'Natur- og Friluftskort (Denmark)', wms: _dataforsyningenWms('wms/natur_friluftskort', 'Natur_Friluft_basis'), invertFilter: null, type: 'light', credit: DATAFORSYNINGEN_CREDITS.naturFriluft, maxZoom: 19 },
-    'dataforsyningen-skaermkort-graa-dark': { provider: 'dataforsyningen', label: 'Skærmkort grå (Denmark)', wms: _dataforsyningenWms('topo_skaermkort_DAF', 'dtk_skaermkort_graa'), invertFilter: INVERT_CSS, type: 'dark', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 }
+    'dataforsyningen-skaermkort-graa-dark': { provider: 'datafordeler', label: 'Skærmkort grå (Denmark)', wms: _skaermkortWms('dtk_skaermkort_graa'), invertFilter: INVERT_CSS, type: 'dark', credit: DATAFORSYNINGEN_CREDITS.skaermkort, maxZoom: 19 }
   };
 
   var REGISTRY = {};
@@ -215,7 +228,8 @@
   var _warnedDefaults = {};
   // What switches a gated provider on, when it is more than `enabled`.
   var GATE_HINT = {
-    dataforsyningen: 'set map.tiles.providers.dataforsyningen.enabled: true and a non-empty map.tiles.providers.dataforsyningen.token'
+    dataforsyningen: 'set map.tiles.providers.dataforsyningen.enabled: true and a non-empty map.tiles.providers.dataforsyningen.token',
+    datafordeler: 'set map.tiles.providers.datafordeler.enabled: true and a non-empty map.tiles.providers.datafordeler.apiKey'
   };
   /* #859 — the warning names the id the operator configured, not the one
    * it was migrated to (#845), and says why: a CARTO default resolves to
@@ -267,9 +281,12 @@
     // to switch it on deliberately; only the JSON boolean true counts.
     var HAS_ESRI = !!(_cfg && _cfg.providers && _cfg.providers.esri && _cfg.providers.esri.enabled === true);
     // #741 — the same JSON-boolean opt-in, and a token, like Stamen: without
-    // one every Skærmkort tile is a 403.
+    // one every Natur tile is refused. #1065 M6 — Skærmkort the same way,
+    // with the Datafordeleren key: without one its styles are not offered.
     var HAS_DATAFORSYNINGEN = !!(_cfg && _cfg.providers && _cfg.providers.dataforsyningen &&
       _cfg.providers.dataforsyningen.enabled === true && _getDataforsyningenToken());
+    var HAS_DATAFORDELER = !!(_cfg && _cfg.providers && _cfg.providers.datafordeler &&
+      _cfg.providers.datafordeler.enabled === true && _getDatafordelerApiKey());
 
     // #332 — resolve the OSM credit against the configured vendor before
     // the registry is handed out. Keeping `attribution` a plain string here
@@ -288,9 +305,10 @@
       if (style.provider === 'usgs' && HAS_USGS) REGISTRY[key] = style;
       if (style.provider === 'esri' && HAS_ESRI) REGISTRY[key] = style;
       if (style.provider === 'dataforsyningen' && HAS_DATAFORSYNINGEN) REGISTRY[key] = style;
+      if (style.provider === 'datafordeler' && HAS_DATAFORDELER) REGISTRY[key] = style;
       // #741 — a style's CC BY 4.0 credit, its dataset and licence linked
       // by the shared walker (#733); built here, where the DOM is ready.
-      if (style.credit) style.attribution = buildCredit(style.credit.attribution, creditLinks(style.credit));
+      if (style.credit) style.attribution = _baseMapCredit(style.credit);
     }
 
     // #332 — the fallback defaults must stay resolvable no matter how the
@@ -1251,6 +1269,24 @@
     ];
   }
 
+  /* A base map's credit (#741). #1065 M6: GeoDanmark's terms ask for its
+   * handle linked to their page, as on the orthophoto (M4). The server
+   * sends both (/api/config/client geoDanmark, from internal/dhm), so a
+   * credit that names GeoDanmark (Skærmkort's) gets the handle after the
+   * name, and the links lead with it (sourceCreditLinks); in any other
+   * credit neither the name nor the mark is found, so it is unchanged.
+   * Without a usable pair (an older server) every credit stays as it was. */
+  function _baseMapCredit(c) {
+    var g = (typeof window !== 'undefined' && window.MC_GEODANMARK_CFG) || null;
+    if (!g || typeof g.sourceName !== 'string' || !g.sourceName ||
+        typeof g.sourceUrl !== 'string' || g.sourceUrl.indexOf('https://') !== 0) {
+      return buildCredit(c.attribution, creditLinks(c));
+    }
+    var text = c.attribution.replace('GeoDanmark', function (m) { return m + ' (' + g.sourceName + ')'; });
+    return buildCredit(text, sourceCreditLinks({ sourceName: g.sourceName, sourceUrl: g.sourceUrl,
+      datasetName: c.datasetName, datasetUrl: c.datasetUrl, licenseName: c.licenseName, licenseUrl: c.licenseUrl }));
+  }
+
   // The marks are consumed in text order: see the ordering contract above.
   function _overlayCredit(cfg) {
     return buildCredit(cfg.attribution, creditLinks(cfg));
@@ -1579,7 +1615,7 @@
    *     are not remembered, as before.
    *   - Its credit is the block's own, through the #733 walker. #1065:
    *     GeoDanmark's terms ask for its handle linked to their page, so
-   *     the block's sourceName/sourceUrl lead the links (orthoCreditLinks).
+   *     the block's sourceName/sourceUrl lead the links (sourceCreditLinks).
    */
   var ORTHO_ID    = 'dhm-ortho';
   var ORTHO_GROUP_LABEL = 'Aerial photo'; // #845: its row in the Denmark group
@@ -1598,10 +1634,11 @@
     return c;
   }
 
-  // #1065 M4: the ortho credit's links in text order (#765): GeoDanmark's
+  // #1065 M4: a GeoDanmark credit's links in text order (#765): GeoDanmark's
   // handle to its terms, then the dataset and the licence. A block without
   // the source parts (a server before #1065) links the other two only.
-  function orthoCreditLinks(cfg) {
+  // The orthophoto and, since M6, the Skærmkort credit use it.
+  function sourceCreditLinks(cfg) {
     return [{ key: 'source', mark: cfg.sourceName, href: cfg.sourceUrl, rel: 'noopener noreferrer' }]
       .concat(creditLinks(cfg));
   }
@@ -1666,7 +1703,7 @@
       minZoom: cfg.minZoom,
       maxZoom: cfg.maxZoom,
       bounds: L.latLngBounds(cfg.bounds),
-      attribution: buildCredit(cfg.attribution, orthoCreditLinks(cfg)),
+      attribution: buildCredit(cfg.attribution, sourceCreditLinks(cfg)),
       className: 'mc-ortho-tiles'
     });
     // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
@@ -1730,7 +1767,8 @@
     reg = reg || REGISTRY;
     if (id === ORTHO_ID) return true;
     var p = Object.prototype.hasOwnProperty.call(reg, id) ? reg[id] : null;
-    return !!p && p.provider === 'dataforsyningen';
+    // #1065 M6: Skærmkort is a datafordeler style now, still a Danish map.
+    return !!p && (p.provider === 'dataforsyningen' || p.provider === 'datafordeler');
   }
 
   // The base-map ids the control lists for one theme, in registry order:

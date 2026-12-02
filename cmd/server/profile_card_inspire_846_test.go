@@ -12,7 +12,7 @@ import (
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// #846: the share card credits the INSPIRE building footprints and colours
+// #846: the share card credits the GeoDanmark building footprints and colours
 // its surface band by class (internal/profilecard). Here: the card's
 // identity — its cache key and the v of its immutable URL — follows the
 // classification and the credit, and og:image:alt names the footprints.

@@ -388,7 +388,8 @@ test('the one exempted block is the Dataforsyningen base-map credits and carries
   assert.ok(i >= 0, 'DATAFORSYNINGEN_CREDITS not found: update the exemption with it');
   assert.strictEqual(src.indexOf(SKAERMKORT_START, i + 1), -1, 'one definition');
   const block = src.slice(i, src.indexOf('};', i) + 2);
-  assert.ok(block.indexOf('https://dataforsyningen.dk/data/962') >= 0, block);
+  // #1065 M6: Skærmkort is credited with its live Datafordeleren page.
+  assert.ok(block.indexOf('https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/') >= 0, block);
   assert.ok(block.indexOf('https://dataforsyningen.dk/data/2683') >= 0, block);
   for (const s of [GO.DatasetURL, GO.DatasetName, GO.DerivedNote]) {
     assert.strictEqual(block.indexOf(s), -1, 'the Skærmkort credit copies the DHM credit\'s ' + s);
