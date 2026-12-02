@@ -3222,7 +3222,8 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
    positioned above the credit's text, so the box wins the hit test over the
    text of the credit. Boxes of different lines must not overlap, or the
    later one steals the taps of the earlier one: on a touch screen or a
-   narrow one the credit therefore gives every line a --mc-credit-tap-min
+   narrow one, tall enough to spare the height (a landscape phone, #839,
+   cannot), the credit therefore gives every line a --mc-credit-tap-min
    slot (--mc-credit-tap-slot, a little over the minimum so that rounding
    cannot drop the box under it) and the box fills its own slot. The compact credit of
    an inset (#752) clips and scrolls instead: its box is clipped with it, so
@@ -3248,7 +3249,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   min-width: var(--mc-credit-tap-min);
   min-height: var(--mc-credit-tap-min);
 }
-@media (pointer: coarse), (max-width: 640px) {
+@media ((pointer: coarse) or (max-width: 640px)) and (min-height: 500px) {
   .leaflet-container .leaflet-control.leaflet-control-attribution:not(.mc-credit-compact) {
     line-height: var(--mc-credit-tap-slot);
   }
