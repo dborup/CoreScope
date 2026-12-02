@@ -223,6 +223,7 @@ run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
 run test-issue-962-reach-env-loss.js
+run test-issue-1017-m4-station-models.js
 run test-968-m3-customizer-reach.js
 run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js

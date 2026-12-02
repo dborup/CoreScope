@@ -28,6 +28,23 @@ type TerrainProfileResponse struct {
 	// Classification is the building classification of the surface
 	// (#730 M2); nil without it.
 	Classification *TerrainClassification `json:"classification,omitempty"`
+	// Link is the path loss over the terrain samples and the margins it
+	// leaves each way (#1017 M4); nil while a sample lacks a height. The
+	// share card does not render it.
+	Link *TerrainLink `json:"link,omitempty"`
+}
+
+// TerrainLink is the profile's link budget (#1017 M4): the predicted
+// reach's path loss (free space plus its diffraction model) over the
+// profile's own terrain samples, and the margin of each direction at the
+// operator's sensitivity and environment loss, with each end's Radio.
+type TerrainLink struct {
+	LossDb            float64 `json:"lossDb"`
+	Model             string  `json:"model"` // the reach's versioned model id
+	SensitivityDbm    float64 `json:"sensitivityDbm"`
+	EnvironmentLossDb float64 `json:"environmentLossDb"`
+	MarginABDb        float64 `json:"marginABDb"` // A transmits, B receives
+	MarginBADb        float64 `json:"marginBADb"` // B transmits, A receives
 }
 
 // TerrainClassification is the state of the building classification:
@@ -53,6 +70,27 @@ type TerrainEndpoint struct {
 	// operator-role, role-default, point-default.
 	AntennaSource string `json:"antennaSource"`
 	Assumed       bool   `json:"assumed"` // the height is a default, not a known value
+	// Radio is the radio the link margins use at this end (#1017 M4); the
+	// share card does not render it.
+	Radio *EndpointRadio `json:"radio,omitempty"`
+}
+
+// EndpointRadio is one end's radio in the link budget (#1017 M4): the
+// values of the node owner's approved station details where stated
+// (Source "owner"), else the operator's radio block (Source "operator").
+type EndpointRadio struct {
+	TxPowerDbm  float64 `json:"txPowerDbm"` // at the antenna port
+	GainDBi     float64 `json:"gainDbi"`
+	CableLossDb float64 `json:"cableLossDb"`
+	// The direction of a yagi or panel: its azimuth, its beamwidth (the
+	// owner's, else the type default, then BeamwidthAssumed) and the
+	// pattern's gain toward the other end relative to boresight. Absent
+	// for an omni antenna.
+	AzimuthDeg       *int     `json:"azimuthDeg,omitempty"`
+	BeamwidthDeg     *int     `json:"beamwidthDeg,omitempty"`
+	BeamwidthAssumed bool     `json:"beamwidthAssumed,omitempty"`
+	PatternDb        *float64 `json:"patternDb,omitempty"`
+	Source           string   `json:"source"` // owner or operator
 }
 
 // TerrainCoverage is how much of the path the deciding model covers.

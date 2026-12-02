@@ -824,6 +824,33 @@
   /* verdictChip maps the server's verdict to the chip. Anything the server
    * may add later lands on "No verdict" rather than on a confident tone:
    * guessing green on an unknown state is the one harmful failure here. */
+  /* #1017 M4 — linkText is the profile's link budget line: the predicted
+   * reach's path loss over this profile's terrain, and the margin each way
+   * at the operator's sensitivity and environment loss, with each end's
+   * radio (its owner's approved values where stated). '' without a link. */
+  function linkText(data) {
+    var l = data && data.link;
+    if (!l || !isFinite(Number(l.lossDb)) || !isFinite(Number(l.marginABDb)) || !isFinite(Number(l.marginBADb))) return '';
+    function signed(v) { v = round(Number(v), 0); return (v >= 0 ? '+' : '−') + Math.abs(v) + ' dB'; }
+    var parts = ['Path loss ' + round(Number(l.lossDb), 0) + ' dB',
+      'margin A→B ' + signed(l.marginABDb) + ', B→A ' + signed(l.marginBADb)];
+    var owners = [];
+    [['a', 'A'], ['b', 'B']].forEach(function (s) {
+      var r = data[s[0]] && data[s[0]].radio;
+      if (!r || r.source !== 'owner') return;
+      var t = s[1] + ': owner\'s radio, ' + round(Number(r.txPowerDbm), 1) + ' dBm, ' + round(Number(r.gainDbi), 1) + ' dBi';
+      if (isFinite(Number(r.patternDb)) && isFinite(Number(r.azimuthDeg))) {
+        var p = round(Number(r.patternDb), 0);
+        t += ', aimed ' + Math.round(Number(r.azimuthDeg)) + '° (' + (p ? signed(p) : '0 dB') + ' toward ' + (s[1] === 'A' ? 'B' : 'A') + ')';
+      }
+      owners.push(t);
+    });
+    function num(v) { v = round(Number(v), 0); return (v < 0 ? '−' : '') + Math.abs(v); }
+    var tail = isFinite(Number(l.sensitivityDbm)) && isFinite(Number(l.environmentLossDb))
+      ? ' (sensitivity ' + num(l.sensitivityDbm) + ' dBm, ' + num(l.environmentLossDb) + ' dB environment loss)' : '';
+    return parts.join(' · ') + tail + (owners.length ? '. ' + owners.join('; ') : '') + '.';
+  }
+
   function verdictChip(data) {
     var v = (data && data.verdict) || {};
     var cov = (data && data.coverage) || {};
@@ -2022,6 +2049,11 @@
       ui.meta = el('p', 'tp-meta');
       ui.meta.setAttribute('data-testid', 'tp-meta');
       controls.appendChild(ui.meta);
+      // #1017 M4: the link budget line.
+      ui.link = el('p', 'tp-meta');
+      ui.link.setAttribute('data-testid', 'tp-link');
+      ui.link.hidden = true;
+      controls.appendChild(ui.link);
       body.appendChild(controls);
 
       panel.appendChild(body);
@@ -2518,6 +2550,8 @@
       if (isFinite(Number(phys.k))) parts.push('k = ' + round(Number(phys.k), 2));
       if (isFinite(Number(phys.f1MaxM))) parts.push('widest Fresnel radius ' + round(Number(phys.f1MaxM), 1) + ' m');
       ui.meta.textContent = parts.join(' · ');
+      ui.link.textContent = linkText(data);
+      ui.link.hidden = !ui.link.textContent;
       [['a', ui.endA], ['b', ui.endB]].forEach(function (pair) {
         var side = pair[0], c = pair[1];
         var end = data[side] || {};
@@ -2755,6 +2789,7 @@
   }
 
   global.TerrainProfile = {
+    linkText: linkText,
     footerCredit: footerCredit,
     fillCredit: fillCredit,
     mixedNote: mixedNote,

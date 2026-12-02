@@ -6993,6 +6993,12 @@ body.embed .warmup-pills { display: none !important; }
   cursor: pointer;
 }
 .reach-env-reset:hover:not(:disabled) { background: var(--row-hover); }
+/* #1017 M4 — the owner's station values: marked where they are the
+ * starting value, and a per-viewer switch. */
+.reach-field-value.is-owner { color: var(--accent); }
+.reach-owner { margin: 4px 0 0; }
+.reach-owner-toggle { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; overflow-wrap: anywhere; }
+.reach-owner-toggle input { width: 20px; height: 20px; margin: 0; flex: none; }
 .reach-env-reset:disabled { color: var(--text-muted); cursor: default; }
 .reach-env-reset:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 .reach-credit { color: var(--text-muted); }
