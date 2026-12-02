@@ -178,8 +178,11 @@
    *  rings, each [lon0, lat0, dlon, dlat, …] in quantum degrees with the
    *  closing vertex implicit, summed and swapped to [lat, lon]. The rings
    *  are one even-odd shape (holes and islands alike), so they are drawn as
-   *  one polygon. bounds is [[south, west], [north, east]], null for none. */
-  function decodeRings(resp) {
+   *  one polygon. bounds is [[south, west], [north, east]], null for none.
+   *  vertex(lat, lon), when given, makes each vertex instead of [lat, lon]
+   *  (the choropleth makes Leaflet's own LatLngs, so Leaflet does not
+   *  convert 44K postnummer vertices a second time). */
+  function decodeRings(resp, vertex) {
     var out = { rings: [], bounds: null, vertices: 0 };
     var q = resp && Number(resp.quantum);
     if (!q || !isFinite(q) || q <= 0 || !Array.isArray(resp.features)) return out;
@@ -193,7 +196,7 @@
         for (var i = 0, k = 0; i + 1 < r.length; i += 2, k++) {
           x += r[i]; y += r[i + 1];
           var lat = y * q, lon = x * q;
-          ring[k] = [lat, lon];
+          ring[k] = vertex ? vertex(lat, lon) : [lat, lon];
           if (lat < s) s = lat; if (lat > n) n = lat;
           if (lon < w) w = lon; if (lon > e) e = lon;
         }

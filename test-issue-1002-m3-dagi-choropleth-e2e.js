@@ -18,7 +18,9 @@
  *     (the legend follows) and sends no request.
  *  2. Desktop 1440x900: the deep link …&layer=kommune&map=1 shows the map
  *     with one polygon request; a header click (Heard) restyles with no
- *     request; a click on Aarhus picks it (kommune=0751 in the URL).
+ *     request; the map's one tooltip names Aarhus, then Odense under the
+ *     pointer, and marks only those two shapes as described by it; a click
+ *     on Aarhus picks it (kommune=0751 in the URL).
  *  3. A theme change restyles the drawn map (#1071 review F1): with the map
  *     shown at 1440x900, the dark-mode toggle (which sends no event) puts
  *     every fill in the dark ramp and every outline on --text-muted, and a
@@ -31,6 +33,10 @@
  *     each pick the area (URL, card) while the map's top on screen moves
  *     by 2 px or less; a row tap afterwards still brings the overview up
  *     (#1069 R1).
+ *  4c. The choropleth's Polygon subclass draws exactly what L.polygon
+ *     draws from the same answer: every path's d attribute on one map,
+ *     fitted and zoomed in on Aarhus and København (shapes clipped by
+ *     Leaflet), kommune and postnummer.
  *  5. Perf (AGENTS.md rule 0), 375x560 at a plain 4x CDP CPU throttle
  *     (Emulation.setCPUThrottlingRate, not relative to the host): decode +
  *     draw of the kommune and postnummer layers <= PERF_BUDGET_MS, from the
@@ -123,6 +129,23 @@ function populate(resp) {
     });
     return { ctx, page, polys };
   }
+  // A screen point inside the shape `key` where it is the hit element.
+  const pointIn = (page, key) => page.evaluate((k) => {
+    const p = document.querySelector('.analytics-dagi-map path.dagi-choro-k-' + k);
+    const b = p && p.getBoundingClientRect();
+    if (!b) return null;
+    for (let fy = 0.5, i = 0; i < 9; i++, fy = 0.5 + ((i % 2 ? 1 : -1) * Math.ceil(i / 2)) / 10) {
+      for (let fx = 0.5, j = 0; j < 9; j++, fx = 0.5 + ((j % 2 ? 1 : -1) * Math.ceil(j / 2)) / 10) {
+        const x = b.left + b.width * fx, y = b.top + b.height * fy;
+        if (document.elementFromPoint(x, y) === p) return { x, y };
+      }
+    }
+    return null;
+  }, key);
+  const tipText = (page) => page.evaluate(() => {
+    const t = document.querySelector('.leaflet-tooltip .dagi-choro-tip strong');
+    return t ? t.textContent : null;
+  });
   async function shot(page, name) { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: false }); }
   const rowsShown = (page, n) => page.waitForFunction((count) => document.querySelectorAll('.analytics-dagi-row').length === count, n);
   const shapesShown = (page, n) => page.waitForFunction((count) => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === count, n);
@@ -195,6 +218,19 @@ function populate(resp) {
     const f2 = await fills(page);
     assert(Object.keys(f1).some((k) => f1[k] !== f2[k]), 'the header sort changed no colour');
     await shot(page, 'm3-desktop-map');
+    // One sticky tooltip for the map (#1002 M3 perf): it names the shape
+    // under the pointer and follows it from one shape to the next.
+    const inAarhus = await pointIn(page, '0751'), inOdense = await pointIn(page, '0461');
+    assert(inAarhus && inOdense, 'no point inside Aarhus/Odense on the map');
+    await page.mouse.move(inAarhus.x, inAarhus.y);
+    await page.waitForFunction(() => !!document.querySelector('.leaflet-tooltip .dagi-choro-tip'));
+    assert(await tipText(page) === 'Aarhus', 'tooltip over Aarhus: ' + await tipText(page));
+    await page.mouse.move(inOdense.x, inOdense.y); // one move: out of Aarhus, into Odense
+    await page.waitForFunction(() => ((document.querySelector('.leaflet-tooltip .dagi-choro-tip strong') || {}).textContent) === 'Odense');
+    assert(await page.evaluate(() => document.querySelectorAll('.leaflet-tooltip').length) === 1, 'more than one tooltip open');
+    const described = await page.evaluate(() => [...document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape[aria-describedby]')]
+      .map((p) => (p.getAttribute('class').match(/dagi-choro-k-(\S+)/) || [])[1]));
+    assert(described.sort().join(',') === '0461,0751', 'shapes described by the tooltip (only the two hovered, not all 99): ' + described.join(','));
     await page.locator('path.dagi-choro-k-0751').click({ force: true });
     await page.waitForFunction(() => /kommune=0751/.test(location.hash));
     await page.waitForSelector('.analytics-dagi-card', { state: 'visible' });
@@ -333,6 +369,67 @@ function populate(resp) {
     await page.waitForFunction(() => (document.querySelector('.analytics-dagi-title') || {}).textContent === 'København');
     await page.waitForFunction(() => { const c = document.querySelector('.analytics-dagi-card'); const t = c && c.getBoundingClientRect().top; return t >= 0 && t < 120; });
     assert(await noSideways(page, 375), 'sideways scroll');
+    await ctx.close();
+  });
+
+  // The choropleth's own Polygon subclass (#1002 M3 perf: the decoder's
+  // LatLngs and bounds kept, one projection pass, no clipping pass for a
+  // ring that lies inside the clip box) must draw exactly what Leaflet's
+  // L.polygon draws from the same answer: every path's d attribute, on one
+  // map, fitted (nothing clipped) and zoomed in on Aarhus and on København
+  // (most shapes off screen or clipped by Leaflet).
+  await step('the choropleth\'s shapes draw exactly what L.polygon draws (every path, fitted and zoomed in; kommune, postnummer)', async () => {
+    const { ctx, page } = await cold({ width: 375, height: 560 }, true);
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune', { waitUntil: 'domcontentloaded' });
+    await rowsShown(page, 99);
+    const res = await page.evaluate(async () => {
+      const L = window.L, out = [];
+      const { Shape } = window.DagiChoropleth._test.shapeClasses(L);
+      const el = document.createElement('div');
+      el.style.cssText = 'position:fixed;left:0;top:0;width:375px;height:320px';
+      document.body.appendChild(el);
+      const map = L.map(el, { zoomSnap: 0.25, zoomAnimation: false, fadeAnimation: false });
+      for (const layer of ['kommune', 'postnummer']) {
+        const resp = await (await fetch('/api/config/dagi/polygons?layer=' + layer)).json();
+        const byKey = new Map();
+        resp.features.forEach((f) => { const k = String(f.group || f.code); if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(f); });
+        const pairs = [], all = L.latLngBounds([]);
+        byKey.forEach((features, k) => {
+          const a = window.DagiFilter.decodeRings({ quantum: resp.quantum, features });
+          const b = window.DagiFilter.decodeRings({ quantum: resp.quantum, features }, (lat, lon) => new L.LatLng(lat, lon));
+          if (!a.rings.length) return;
+          const style = { weight: 0.6, opacity: 0.9, fillOpacity: 0.72 };
+          pairs.push({ k, ref: L.polygon(a.rings, style).addTo(map), fast: new Shape(b.rings, style, b.bounds).addTo(map) });
+          all.extend(a.bounds);
+        });
+        const views = [
+          ['fitted', () => map.fitBounds(all, { padding: [8, 8], animate: false })],
+          ['Aarhus z11', () => map.setView([56.16, 10.2], 11, { animate: false })],
+          ['København z13', () => map.setView([55.68, 12.57], 13, { animate: false })],
+        ];
+        for (const [name, go] of views) {
+          go();
+          let differ = 0, drawn = 0, clipped = 0, first = null;
+          const rb = pairs[0].fast._renderer._bounds;
+          pairs.forEach(({ k, ref, fast }) => {
+            const da = ref._path.getAttribute('d'), db = fast._path.getAttribute('d');
+            if (da !== db) { differ++; if (!first) first = k + ': ' + String(da).slice(0, 80) + ' | ' + String(db).slice(0, 80); }
+            if (db && db !== 'M0 0') drawn++;
+            const r = fast._rawPxBounds;
+            if (r && r.intersects(rb) && !rb.contains(r)) clipped++;
+          });
+          out.push({ layer, view: name, shapes: pairs.length, differ, drawn, clipped, first });
+        }
+        pairs.forEach(({ ref, fast }) => { map.removeLayer(ref); map.removeLayer(fast); });
+      }
+      map.remove(); el.remove();
+      return out;
+    });
+    res.forEach((r) => console.log(`    ${r.layer} ${r.view}: ${r.shapes} shapes, ${r.drawn} drawn, ${r.clipped} cut by the clip box, ${r.differ} differ${r.first ? ' (' + r.first + ')' : ''}`));
+    assert(res.length === 6, 'views measured: ' + res.length);
+    res.forEach((r) => assert(r.differ === 0, `${r.layer} ${r.view}: ${r.differ} paths differ from L.polygon: ${r.first}`));
+    assert(res.filter((r) => r.view !== 'fitted').every((r) => r.clipped > 0), 'a zoomed view clipped nothing: the clipping branch was not exercised');
+    assert(res.filter((r) => r.view === 'fitted').every((r) => r.drawn === r.shapes), 'the fitted view did not draw every shape');
     await ctx.close();
   });
 
