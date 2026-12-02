@@ -17,6 +17,9 @@ const src = fs.readFileSync(__dirname + '/public/live.js', 'utf8');
     liveGeneration: 0, window: {}, buildLegendHtml: () => '', wireLiveControls() {},
     fetch: () => new Promise(resolve => { releaseConfig = resolve; }),
     location: { hash: '#/live' }, continued: false,
+    // #1055 M3: init reads the area rule from the hash before its first await.
+    ScopeMemberFilter: { AREA_RULE_PARAM: 'areaRule', parseAreaRule: () => 'from' },
+    getHashParams: () => new URLSearchParams(''),
   };
   vm.createContext(configCtx);
   // Stop immediately before Leaflet construction; everything before that is

@@ -308,6 +308,7 @@ run test-issue-1279-p2-code-filter.js
 run test-area-filter.js
 run test-scope-member-filter.js
 run test-1055-live-dagi.js
+run test-1055-m3-area-rule.js
 run test-dagi-filter.js
 run test-analytics-dagi-areas.js
 run test-issue-740-m3b-dagi-packets-map.js

@@ -279,6 +279,10 @@
   let memberSelectionKey = null;
   let liveNoticeGeneration = 0;
   let areaOutlinePending = false; // an Area outline is loading: it wins the slot
+  // #1055 M3: the rule the Area/DAGI member sets apply to the feed: 'from'
+  // (the Packets rule) or 'touches'. Read from the hash's areaRule= on each
+  // mount (kiosk: Touches unless it says from); the selector switches it.
+  let areaRule = 'from';
 
   /**
    * Returns true if the packet group matches the selected regions.
@@ -312,6 +316,7 @@
       dagi: !!(window.DagiFilter && DagiFilter.queryString()),
       loading: !liveMemberScopesReady(),
       areaEmpty: !!memberScopes && memberScopes.areaEmpty(),
+      rule: areaRule,
     };
   }
 
@@ -333,6 +338,7 @@
       el.hidden = !t;
     };
     show(text);
+    renderAreaRule(sel.area || sel.dagi);
     renderMemberLoading(sel.loading && text ? text : '');
     if (!sel.dagi) return;
     DagiFilter.hiddenCount().then(function (n) {
@@ -362,6 +368,41 @@
   }
   function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
 
+  // #1055 M3: the selector shows while a filter is on, with the active rule
+  // checked.
+  function renderAreaRule(on) {
+    const el = document.getElementById('liveAreaRule');
+    if (!el) return;
+    el.hidden = !on;
+    el.querySelectorAll('[data-rule]').forEach(function (b) {
+      const checked = b.dataset.rule === areaRule ? 'true' : 'false';
+      if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+    });
+  }
+
+  // #1055 M3: a switch of rule. The member sets stay (nothing is fetched);
+  // the hash carries the rule unless it is the mode's default; the feed is
+  // rebuilt from the VCR buffer under the new rule, without a reload.
+  function setLiveAreaRule(rule) {
+    rule = ScopeMemberFilter.parseAreaRule(rule, kioskOn);
+    if (rule === areaRule) return;
+    areaRule = rule;
+    if (memberScopes) memberScopes.setRule(rule);
+    setLiveHashParam(ScopeMemberFilter.AREA_RULE_PARAM, ScopeMemberFilter.areaRuleParam(rule, kioskOn));
+    renderLiveScopeNotice();
+    rebuildFeedList();
+  }
+
+  // One click listener on the selector itself, so it goes with the page.
+  function wireAreaRule() {
+    const el = document.getElementById('liveAreaRule');
+    if (!el) return;
+    el.addEventListener('click', function (e) {
+      const b = e.target && e.target.closest ? e.target.closest('[data-rule]') : null;
+      if (b && el.contains(b)) setLiveAreaRule(b.dataset.rule);
+    });
+  }
+
   // #1055 M2: one member set per selection (none fetched again for the same
   // one), made on the first selection, so Live with no filter keeps no set.
   // A set that failed to load is fetched again by the next call (setScope),
@@ -383,6 +424,7 @@
         fetchAllNodes: fetchAllNodes,
         keyOf: function (p) { return ScopeMemberFilter.packetSender(p, getParsedDecoded); },
       });
+      memberScopes.setRule(areaRule);
     }
     const scopes = memberScopes;
     return Promise.all([scopes.syncArea(area), scopes.syncDagi(dagi)]).then(function () {
@@ -430,10 +472,11 @@
     memberLoadingText = '';
   }
 
-  // Area AND DAGI, O(1). The observations of a group share one transmission,
-  // so the first one names the sender for all of them.
+  // Area AND DAGI under the active rule (#1055 M3). From: O(1), the first
+  // observation names the sender for all. Touches: O(observations x hops)
+  // Set lookups, as each observation has its own observer and path.
   function passesLiveMemberFilters(packets) {
-    return !memberScopes || memberScopes.accepts(packets[0]);
+    return !memberScopes || memberScopes.acceptsGroup(packets);
   }
 
   // #1055 M2: one selected boundary in the Live map's slot (#740 plan §4.6):
@@ -2117,6 +2160,8 @@
       // the preset's theme when /api/config/client has already answered.
       if (!kioskHandover) setKioskTheme(window.LiveKiosk.parseKioskParams(getHashParams(), window.MC_KIOSK_CFG).theme);
     }
+    // #1055 M3: the link's areaRule=, else the mode's default.
+    areaRule = ScopeMemberFilter.parseAreaRule(getHashParams ? getHashParams().get(ScopeMemberFilter.AREA_RULE_PARAM) : null, kioskOn);
     app.innerHTML = `
       <div class="live-page">
         <div id="liveMap" style="width:100%;height:100%;position:absolute;top:0;left:0;z-index:1"></div>
@@ -2195,6 +2240,10 @@
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
             <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
+            <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
+              <button type="button" role="radio" data-rule="from" aria-checked="true" title="Only adverts sent by a node in the area">From the area</button>
+              <button type="button" role="radio" data-rule="touches" aria-checked="false" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches the area</button>
+            </div>
             <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden></div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
@@ -2650,6 +2699,7 @@
       loadNodes();
     });
     initLiveDagi(generation);
+    wireAreaRule();
     await loadNodes();
     if (generation !== liveGeneration) return;
     // loadNodes waited for the DAGI check and synced the member sets, so
@@ -4468,6 +4518,8 @@
   // #1055 M2 E2E: the member-set check and whether its sets have loaded.
   window._livePassesMemberFilters = passesLiveMemberFilters;
   window._liveMemberScopesReady = liveMemberScopesReady;
+  // #1055 M3 E2E: the active area rule.
+  window._liveAreaRule = function () { return areaRule; };
   window._liveSetObserverIataMap = setObserverIataMap;
   window._liveBuildObserverIataMap = buildObserverIataMap;
   window._liveGetObserverIataMap = function() { return observerIataMap; };
