@@ -1,0 +1,354 @@
+/**
+ * E2E (#1017 M6): the station photo UI against a running server with the CI
+ * fixture, the claim and photo routes answered by Playwright in the shapes
+ * of cmd/server/antenna_claims.go and station_photos.go (the CI server runs
+ * with antenna claims off; nothing is written). The real upload, review and
+ * node-page flow with the real server and ingestor is
+ * test-issue-1017-m6-photo-e2e.js.
+ *
+ * Asserts:
+ *   1. the same sitting, phone 375x560 dark, cold start on Home, real taps:
+ *      Set the details, Get code, and once the claim is proven the photo
+ *      part is in the claim view; a transparent PNG is sent as a JPEG with
+ *      white where it was transparent; the status follows the photo;
+ *   2. nothing is offered before the proof, for a height-only claim, or
+ *      while photos are off; then no photo request at all;
+ *   3. the upload route's refusals (409, 413, 503) say what to do, and the
+ *      owner can choose again;
+ *   4. "Keep the current photos": shown only when the node has photos,
+ *      ticked by default, so a details set sends photo:"keep"; unticked it
+ *      sends nothing; no checkbox, no key without photos;
+ *   5. the node page: +0 photo requests without photos; with 3 photos
+ *      exactly 3 thumbnail requests and none for the full images;
+ *   6. desktop 1280x800 light: the photo controls are 44 px and the page
+ *      does not scroll sideways;
+ *   7. the admin Photos view: Approve stays off for a photo whose claim is
+ *      not approved yet, saying why; an image that does not load says so.
+ *
+ * Usage:
+ *   BASE_URL=http://localhost:13581 node test-issue-1017-m6-photo-ui-e2e.js
+ *   E2E_SHOTS=/some/dir … also writes screenshots for browser validation.
+ */
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+const JPEG = require('./tests/jpeg-fixture');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const SHOTS = process.env.E2E_SHOTS || '';
+const ADMIN_KEY = 'e2e-antenna-admin-key-0123456789';
+const REQ_ID = 'abcdef0123456789';
+const PHOTO_ID = '0f1e2d3c4b5a6978';
+const CODE = '7KX9QM';
+const SECTION = '[data-testid="antenna-claim"]';
+const UPLOAD = '[data-testid="ac-photo-upload"]';
+const CHOOSE = '[data-testid="ac-photo-choose"]';
+const PREVIEW = '[data-testid="ac-photo-preview"]';
+const SEND = '[data-testid="ac-photo-send"]';
+const PSTATUS = '[data-testid="ac-photo-status"]';
+const KEEP = '[data-testid="ac-keep-photos"]';
+const PHOTOS = '[data-testid="ac-photos"]';
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+function pathOf(url) { return new URL(url).pathname; }
+const json = (body, status) => ({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
+const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200, approvedAt: Date.UTC(2026, 11, 1) });
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  console.log(`\n=== #1017 M6 station photo UI against ${BASE} ===\n`);
+
+  const nodes = await (await fetch(BASE + '/api/nodes?limit=500')).json();
+  const list = nodes.nodes || [];
+  const positioned = new Set(list.filter(n => (n.role === 'repeater' || n.role === 'room') && n.lat && n.lon).map(n => n.public_key));
+  const PK = list.find(n => positioned.has(n.public_key)).public_key;
+  let tinyJpeg = null;
+
+  // newCtx answers the claim and photo routes. o.photosEnabled (default
+  // true); o.station: the /station answer; o.claimStatus: a function of the
+  // poll count giving the claim status; o.upload: the upload answer.
+  async function newCtx(o) {
+    o = o || {};
+    const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 }, hasTouch: !!o.touch, isMobile: !!o.touch });
+    const rec = { posts: [], uploads: [], photoReqs: [], claimPolls: 0, photoPolls: 0 };
+    await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({
+      enabled: true, detailsEnabled: true, photosEnabled: o.photosEnabled !== false,
+      pollInitialMs: 200, pollBackoff: 1, pollMaxMs: 200, pollMaxAttempts: 600 })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r => r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => r.fulfill(json(o.station || { details: null })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna-claims$/.test(pathOf(u)), r => {
+      rec.posts.push(JSON.parse(r.request().postData() || 'null'));
+      return r.fulfill(json({ requestId: REQ_ID, code: CODE, expiresAt: Date.now() + 86400000, nameBudgetBytes: 23, suggestedName: 'Roof ' + CODE }, 202));
+    });
+    await ctx.route(u => pathOf(u) === '/api/antenna-claims/requests/' + REQ_ID, r =>
+      r.fulfill(json({ status: (o.claimStatus || (() => 'approved'))(++rec.claimPolls) })));
+    await ctx.route(u => pathOf(u) === '/api/antenna-claims/requests/' + REQ_ID + '/photo', r => {
+      rec.uploads.push({ type: r.request().headers()['content-type'], body: r.request().postDataBuffer() });
+      const a = o.upload ? o.upload(rec.uploads.length) : { status: 202, body: { photoId: PHOTO_ID, status: 'queued', width: 64, height: 32 } };
+      return r.fulfill(json(a.body, a.status));
+    });
+    await ctx.route(u => pathOf(u) === '/api/antenna-claims/photos/' + PHOTO_ID, r =>
+      r.fulfill(json({ status: ++rec.photoPolls < 3 ? 'queued' : 'pending' })));
+    await ctx.route(u => /\/photo\/[0-9a-f]{16}\.jpg$/.test(pathOf(u)), r => {
+      rec.photoReqs.push(r.request().url());
+      return r.fulfill({ status: 200, contentType: 'image/jpeg', body: tinyJpeg });
+    });
+    await ctx.addInitScript((theme) => {
+      try {
+        localStorage.setItem('meshcore-theme', theme);
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      } catch (_) {}
+      const apply = () => document.documentElement && document.documentElement.setAttribute('data-theme', theme);
+      apply();
+      document.addEventListener('DOMContentLoaded', apply);
+    }, o.theme || 'light');
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    if (!tinyJpeg) tinyJpeg = await JPEG.makeJpeg(page, 64, 48, 0.8);
+    return { ctx, page, rec, errors };
+  }
+  async function openNode(page, pk, hash) {
+    await page.goto(BASE + '/#/nodes/' + pk + (hash || ''), { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+  }
+  async function shot(page, name) {
+    if (!SHOTS) return;
+    fs.mkdirSync(SHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(SHOTS, 'm6-ui-' + name + '.png') });
+  }
+  async function box(page, sel, vpWidth) {
+    const b = await page.locator(sel).first().boundingBox();
+    assert(b, sel + ' not visible');
+    assert(b.height >= 44 && b.x >= 0 && b.x + b.width <= vpWidth + 0.5, sel + ' ' + JSON.stringify(b));
+  }
+  const sideways = (page) => page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
+  // whiteAt decodes a JPEG in the page and reads the pixel at (fx, fy) of
+  // its size.
+  const pixelAt = (page, buf, fx, fy) => page.evaluate(async ([b64, fx, fy]) => {
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d');
+    g.drawImage(bmp, 0, 0);
+    return Array.from(g.getImageData(Math.floor(bmp.width * fx), Math.floor(bmp.height * fy), 1, 1).data).slice(0, 3);
+  }, [buf.toString('base64'), fx, fy]);
+
+  // ── 1. The same sitting ─────────────────────────────────────────────────
+  await step('phone 375x560 dark, cold start on Home, real taps: details, code, proof, then a photo in the same view', async () => {
+    const vp = { width: 375, height: 560 };
+    const { ctx, page, rec, errors } = await newCtx({ viewport: vp, touch: true, theme: 'dark',
+      claimStatus: (n) => n < 3 ? 'pending' : 'proven' });
+    const tap = (sel, minH) => tapWhenSettled(page, sel, { minHeight: minH });
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-bottom-nav-tab="more"]', { timeout: 15000 });
+    await tap('[data-bottom-nav-tab="more"]');
+    await tap('[data-bottom-nav-more-route="nodes"]');
+    await page.waitForSelector('tr[data-key]', { timeout: 15000 });
+    const keys = await page.$$eval('tr[data-key]', rs => rs.map(r => r.getAttribute('data-key')));
+    const pk = keys.find(k => positioned.has(k));
+    assert(pk, 'no positioned repeater or room in the list');
+    await tap('tr[data-key="' + pk + '"]', 30);
+    await page.waitForSelector(SECTION + ':visible', { timeout: 15000 });
+    await tap('label:has([data-testid="ac-details-set"])');
+    await tap('[data-testid="ac-antenna-type"]');
+    await page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
+    await tap('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]', { timeout: 10000 });
+    assert(JSON.stringify(rec.posts) === '[{"details":{"antennaType":"omni"}}]', JSON.stringify(rec.posts));
+    assert(await page.locator(UPLOAD).count() === 0, 'the photo part is offered before the proof');
+    await page.waitForSelector(UPLOAD + ':visible', { timeout: 15000 });
+    await box(page, CHOOSE, vp.width);
+    const png = await JPEG.makePng(page, 300, 200);
+    const chooser = page.waitForEvent('filechooser');
+    await tap(CHOOSE);
+    await (await chooser).setFiles({ name: 'mast.png', mimeType: 'image/png', buffer: png });
+    await page.waitForSelector(PREVIEW + ':visible', { timeout: 15000 });
+    await box(page, SEND, vp.width);
+    const side = await sideways(page);
+    assert(side <= 0, 'the page scrolls sideways by ' + side + ' px');
+    await shot(page, 'same-sitting-375-dark');
+    await tap(SEND);
+    await page.waitForFunction((s) => /waiting for review/i.test((document.querySelector(s) || {}).textContent || ''), PSTATUS, { timeout: 10000 });
+    assert(rec.uploads.length === 1 && rec.uploads[0].type === 'image/jpeg', 'upload ' + JSON.stringify(rec.uploads.map(u => u.type)));
+    const sent = JPEG.size(rec.uploads[0].body);
+    assert(sent.width === 300 && sent.height === 200, 'sent ' + JSON.stringify(sent));
+    const left = await pixelAt(page, rec.uploads[0].body, 0.25, 0.5);
+    assert(left.every(v => v >= 245), 'the transparent half is not white: ' + left);
+    const right = await pixelAt(page, rec.uploads[0].body, 0.75, 0.5);
+    assert(right[0] > 150 && right[1] < 90, 'the red half is ' + right);
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // ── 2. Not offered ──────────────────────────────────────────────────────
+  for (const [what, o] of [
+    ['before the proof', { claimStatus: () => 'pending' }],
+    ['while photos are off', { photosEnabled: false }],
+  ]) {
+    await step('nothing offered ' + what + ', and no photo request', async () => {
+      const { ctx, page, rec } = await newCtx(o);
+      await openNode(page, PK, '?section=node-antenna&claim=' + REQ_ID);
+      await page.waitForFunction(() => /./.test((document.querySelector('[data-testid="ac-status"]') || {}).textContent || ''));
+      await page.waitForTimeout(800);
+      assert(await page.locator(UPLOAD).count() === 0, 'the photo part is shown ' + what);
+      assert(rec.uploads.length === 0 && rec.photoPolls === 0, JSON.stringify(rec));
+      await ctx.close();
+    });
+  }
+  await step('nothing offered for a height-only claim', async () => {
+    const { ctx, page, rec } = await newCtx({ claimStatus: (n) => n < 2 ? 'pending' : 'approved' });
+    await openNode(page, PK);
+    await page.check('[data-testid="ac-mode-set"]');
+    await page.fill('[data-testid="ac-height"]', '12');
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForFunction(() => /approved/i.test((document.querySelector('[data-testid="ac-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+    await page.waitForTimeout(500);
+    assert(await page.locator(UPLOAD).count() === 0, 'the photo part is shown for a height-only claim');
+    await ctx.close();
+  });
+
+  // ── 3. Refusals ─────────────────────────────────────────────────────────
+  await step('the upload refusals say what to do, and the owner can choose again', async () => {
+    const answers = [
+      { status: 409, body: { error: 'a photo can be added only …' }, re: /proven or approved/i },
+      { status: 413, body: { error: 'the photo is too large to upload' }, re: /too large/i },
+      { status: 503, body: { error: 'photo processing is busy' }, re: /busy/i },
+    ];
+    const { ctx, page, rec } = await newCtx({ upload: (n) => answers[n - 1] });
+    await openNode(page, PK, '?section=node-antenna&claim=' + REQ_ID);
+    await page.waitForSelector(UPLOAD + ':visible', { timeout: 10000 });
+    for (const a of answers) {
+      const chooser = page.waitForEvent('filechooser');
+      await page.click(CHOOSE);
+      await (await chooser).setFiles({ name: 'a.jpg', mimeType: 'image/jpeg', buffer: tinyJpeg });
+      await page.waitForSelector(SEND + ':visible:enabled');
+      await page.click(SEND);
+      await page.waitForFunction(([s, src]) => {
+        const e = document.querySelector(s);
+        return e && e.getAttribute('data-kind') === 'error' && new RegExp(src, 'i').test(e.textContent);
+      }, [PSTATUS, a.re.source], { timeout: 10000 });
+    }
+    assert(rec.uploads.length === 3, 'uploads ' + rec.uploads.length);
+    await ctx.close();
+  });
+
+  await step('a file the browser cannot read is refused before any request', async () => {
+    const { ctx, page, rec } = await newCtx();
+    await openNode(page, PK, '?section=node-antenna&claim=' + REQ_ID);
+    await page.waitForSelector(UPLOAD + ':visible', { timeout: 10000 });
+    const chooser = page.waitForEvent('filechooser');
+    await page.click(CHOOSE);
+    await (await chooser).setFiles({ name: 'notes.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not an image at all') });
+    await page.waitForFunction((s) => /JPEG or PNG/.test((document.querySelector(s) || {}).textContent || ''), PSTATUS, { timeout: 10000 });
+    assert(await page.locator(SEND + ':visible').count() === 0, 'Upload offered for an unreadable file');
+    assert(rec.uploads.length === 0, 'an unreadable file was sent');
+    await ctx.close();
+  });
+
+  // ── 4. Keep the current photos ──────────────────────────────────────────
+  await step('a details set keeps the node’s photos unless the owner unticks it', async () => {
+    const station = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 11, 1), photos: [photo(1)] };
+    const { ctx, page, rec } = await newCtx({ station, claimStatus: () => 'pending' });
+    await openNode(page, PK);
+    await page.check('[data-testid="ac-details-set"]');
+    await page.waitForSelector(KEEP + ':visible');
+    assert(await page.isChecked(KEEP), 'keep is not ticked by default');
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    await page.click('[data-testid="ac-new"]');
+    await page.check('[data-testid="ac-details-set"]');
+    await page.uncheck(KEEP);
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    assert(rec.posts.length === 2 && rec.posts[0].photo === 'keep' && !('photo' in rec.posts[1]), JSON.stringify(rec.posts));
+    await ctx.close();
+    const plain = await newCtx({ station: { details: { antennaType: 'omni' }, approvedAt: 1 }, claimStatus: () => 'pending' });
+    await openNode(plain.page, PK);
+    await plain.page.check('[data-testid="ac-details-set"]');
+    await plain.page.waitForSelector('[data-testid="ac-details-fields"]:visible');
+    assert(await plain.page.locator(KEEP + ':visible').count() === 0, 'keep offered without photos');
+    await plain.page.click('[data-testid="ac-submit"]');
+    await plain.page.waitForSelector('[data-testid="ac-code"]');
+    assert(!('photo' in plain.rec.posts[0]), JSON.stringify(plain.rec.posts));
+    await plain.ctx.close();
+  });
+
+  // ── 5. Node page requests ───────────────────────────────────────────────
+  await step('node page: +0 photo requests without photos; 3 photos are 3 thumbnail requests, no full image', async () => {
+    let { ctx, page, rec } = await newCtx({ station: { details: { installation: 'mast' }, approvedAt: 1 } });
+    await openNode(page, PK);
+    await page.waitForSelector('[data-testid="ac-station"]:visible');
+    await page.waitForLoadState('networkidle').catch(() => {});
+    assert(rec.photoReqs.length === 0 && await page.locator(PHOTOS).count() === 0, 'photo requests ' + rec.photoReqs.length);
+    await ctx.close();
+    ({ ctx, page, rec } = await newCtx({ station: { details: { installation: 'mast' }, approvedAt: 1, photos: [photo(1), photo(2), photo(3)] } }));
+    await openNode(page, PK);
+    await page.waitForFunction((s) => document.querySelectorAll(s + ' img').length === 3, PHOTOS);
+    await page.locator(PHOTOS).evaluate(e => e.scrollIntoView({ block: 'center' }));
+    await page.waitForFunction((s) => Array.from(document.querySelectorAll(s + ' img')).every(i => i.complete && i.naturalWidth > 0), PHOTOS);
+    await page.waitForLoadState('networkidle').catch(() => {});
+    assert(rec.photoReqs.length === 3 && rec.photoReqs.every(u => /\?size=thumb$/.test(u)), JSON.stringify(rec.photoReqs));
+    const caption = await page.textContent(PHOTOS);
+    assert(/confirmed by the owner/i.test(caption), 'caption: ' + caption);
+    await ctx.close();
+  });
+
+  // ── 6. Desktop layout ───────────────────────────────────────────────────
+  await step('desktop 1280x800 light: 44 px photo controls, no sideways scroll', async () => {
+    const { ctx, page } = await newCtx({ theme: 'light' });
+    await openNode(page, PK, '?section=node-antenna&claim=' + REQ_ID);
+    await page.waitForSelector(UPLOAD + ':visible', { timeout: 10000 });
+    await box(page, CHOOSE, 1280);
+    const chooser = page.waitForEvent('filechooser');
+    await page.click(CHOOSE);
+    await (await chooser).setFiles({ name: 'a.jpg', mimeType: 'image/jpeg', buffer: tinyJpeg });
+    await page.waitForSelector(SEND + ':visible');
+    await box(page, SEND, 1280);
+    const side = await sideways(page);
+    assert(side <= 0, 'sideways by ' + side);
+    await shot(page, 'upload-1280-light');
+    await ctx.close();
+  });
+
+  // ── 7. Admin Photos view ────────────────────────────────────────────────
+  await step('admin: Approve stays off until the claim is approved, and a missing image says so', async () => {
+    const { ctx, page } = await newCtx({ theme: 'dark' });
+    const rows = [
+      { id: PHOTO_ID, claimId: REQ_ID, pubkey: PK, name: 'Roof <b>x</b>', role: 'repeater', status: 'pending', claimStatus: 'proven', servable: false, bytes: 200000, width: 1600, height: 1200, createdAt: Date.now() },
+    ];
+    await ctx.route(u => pathOf(u) === '/api/admin/antenna-claims/photos', r => {
+      if (r.request().headers()['x-api-key'] !== ADMIN_KEY) return r.fulfill(json({ error: 'unauthorized' }, 401));
+      return r.fulfill(json({ photos: rows, enabled: true }));
+    });
+    await ctx.route(u => pathOf(u).startsWith('/api/admin/antenna-claims/photos/'), r => r.fulfill(json({ error: 'photo not found' }, 404)));
+    await page.goto(BASE + '/#/tools/antenna-claims?filter=photos', { waitUntil: 'domcontentloaded' });
+    await page.fill('[data-testid="ac-admin-key"]', ADMIN_KEY);
+    await page.press('[data-testid="ac-admin-key"]', 'Enter');
+    const row = '.ac-photo-item[data-photo-id="' + PHOTO_ID + '"]';
+    await page.waitForSelector(row);
+    assert((await page.textContent(row + ' .ac-item-name')) === 'Roof <b>x</b>', 'the node name is not plain text');
+    await page.check(row + ' [data-testid="ac-photo-checked"]');
+    assert(await page.isDisabled(row + ' [data-decide="approve"]'), 'Approve is on for a claim that is not approved');
+    assert(/approve the claim/i.test(await page.textContent(row)), 'no reason given');
+    await page.waitForFunction((s) => /could not be loaded/i.test((document.querySelector(s) || {}).textContent || ''), row);
+    await ctx.close();
+  });
+
+  await browser.close();
+  console.log(`\ntest-issue-1017-m6-photo-ui-e2e.js: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
