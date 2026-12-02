@@ -79,6 +79,10 @@
     // the unreliable-clock flag.
     followRing: '--follow-ring', followRelay: '--follow-relay',
     followObserver: '--follow-observer', followFlag: '--follow-flag',
+    // #1002 M3 — the Analytics Areas (DAGI) choropleth: five quantile steps,
+    // low to high, and the no-data fill (public/dagi-choropleth.js).
+    dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
+    dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
     // #882 M2 — the Live "Color by scope" palette: 12 slots, then no scope,
     // unknown scope and the overflow colour (public/live-scope-color.js).
     scope1: '--scope-1', scope2: '--scope-2', scope3: '--scope-3', scope4: '--scope-4',
@@ -142,6 +146,8 @@
   // #880 M3 — likewise: the relay and observer colours follow the
   // colourblind preset (cb-presets.js followAccents), not the theme preset.
   var FOLLOW_COLOR_KEYS = ['followRing', 'followRelay', 'followObserver', 'followFlag'];
+  // #1002 M3 — likewise outside preset detection: no preset defines them.
+  var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone'];
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -152,7 +158,7 @@
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) {
     return k !== 'font' && k !== 'mono' && TERRAIN_COLOR_KEYS.indexOf(k) === -1 && MASTS_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
-      FOLLOW_COLOR_KEYS.indexOf(k) === -1;
+      FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -442,6 +448,8 @@
     momentRecordLink: 'Record Link', momentBusiest: 'Busiest Repeater',
     kioskTileBg: 'Tile Fill', kioskNumber: 'Numbers',
     followRing: 'Rings and Card', followRelay: 'Relays', followObserver: 'Observers', followFlag: 'Clock Flag',
+    dagiChoro1: 'Step 1 (lowest)', dagiChoro2: 'Step 2', dagiChoro3: 'Step 3', dagiChoro4: 'Step 4',
+    dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -489,6 +497,12 @@
     followRelay: 'Live, Follow a packet: a relay that retransmitted the packet',
     followObserver: 'Live, Follow a packet: an observer that heard the packet',
     followFlag: 'Live, Follow a packet: the flag on an observer with an unreliable clock',
+    dagiChoro1: 'Analytics, Areas (DAGI) map: the lowest of five quantile steps',
+    dagiChoro2: 'Analytics, Areas (DAGI) map: quantile step 2',
+    dagiChoro3: 'Analytics, Areas (DAGI) map: quantile step 3 (also a single step)',
+    dagiChoro4: 'Analytics, Areas (DAGI) map: quantile step 4',
+    dagiChoro5: 'Analytics, Areas (DAGI) map: the highest of five quantile steps',
+    dagiChoroNone: 'Analytics, Areas (DAGI) map: an area with no value, and Christiansø (outside the scale)',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -2421,6 +2435,11 @@
       var fck = FOLLOW_COLOR_KEYS[fci];
       followRows += _renderColorRow(fck, section, current[fck] || _cssVarValue(fck), serverCurrent[fck]);
     }
+    var choroRows = '';
+    for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
+      var dck = DAGI_CHORO_COLOR_KEYS[dci];
+      choroRows += _renderColorRow(dck, section, current[dck] || _cssVarValue(dck), serverCurrent[dck]);
+    }
     // #882 M2 — no server default here either: show what the page draws
     // with (a colourblind preset's palette included).
     var scopeRows = '';
@@ -2441,6 +2460,7 @@
       '<details class="cust-moments-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live moments cards (' + MOMENTS_COLOR_KEYS.length + ' options)</summary>' + momentsRows + '</details>' +
       '<details class="cust-kiosk-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live kiosk tiles (' + KIOSK_COLOR_KEYS.length + ' options)</summary>' + kioskRows + '</details>' +
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
+      '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
       '<details class="cust-fonts" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Fonts</summary>' + fontRows + '</details>' +
     '</div>';
@@ -5034,6 +5054,7 @@
     // #880 M3 — exposed for tests; see test-880-m3-follow-customizer.js. A
     // getter: public/live-follow.js loads after this file (index.html).
     FOLLOW_COLOR_KEYS: FOLLOW_COLOR_KEYS,
+    DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,

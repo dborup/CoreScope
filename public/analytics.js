@@ -405,8 +405,9 @@
       // applied during the load. Closing that needs a "load in flight"
       // sentinel, which is deliberately left out of this port.
       if (_currentTab === 'neighbor-graph' && _ngState) { startGraphRenderer(); return; }
-      // #1002: Areas (DAGI) draws with CSS variables only, so a theme change
-      // restyles it as it is; a redraw would only fetch the overview again.
+      // #1002: Areas (DAGI) needs no redraw, which would only fetch the
+      // overview again: its table uses CSS variables, and its map restyles
+      // itself through ThemeWatch (theme-watch.js), dark-mode toggle included.
       if (_currentTab === 'dagi-areas') return;
       renderTab(_currentTab);
     };
@@ -528,8 +529,9 @@
     'repeater-metrics': [BUSIEST_SORT.param, BUSIEST_OBSERVERS.param, BUSIEST_LIMIT.param],
     // #896 — the open distribution bucket (#896 M1 block below).
     'advert-intervals': ['bucket'],
-    // #1002 M2 — the Areas (DAGI) comparison's layer and sort.
-    'dagi-areas': ['layer', 'sort'],
+    // #1002 M2/M3 — the Areas (DAGI) comparison's layer and sort, and
+    // whether its map is shown.
+    'dagi-areas': ['layer', 'sort', 'map'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
