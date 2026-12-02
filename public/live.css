@@ -1590,6 +1590,27 @@ body.live-fullscreen #liveFullscreenToggle:hover,
   /* #1055 M3: the area rule selector at the house size. */
   .live-area-rule button { height: 48px; }
 }
+/* #1087 review N2: the DAGI control and the area rule sit in one wrapper.
+   Above 640px it lays nothing out (display: contents), so both stay items
+   of the controls row. At 640px and below they share one row instead of
+   the selector taking a 48 px row of its own: the radios show their short
+   labels ("From", "Touches"; the full name is each radio's aria-label, and
+   the notice line names the rule in full), and the DAGI label gives way
+   (its ellipsis) before the selector would wrap. */
+.live-dagi-rule { display: contents; }
+@media (max-width: 640px) {
+  .live-controls-body .live-dagi-rule:has(> .live-area-rule:not([hidden])) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .live-dagi-rule > .live-dagi-filter-container { min-width: 0; }
+  .live-dagi-rule > .live-area-rule { flex: none; }
+  .live-area-rule-more { display: none; }
+  .live-area-rule button { padding: 2px 6px; }
+}
 .live-controls.is-expanded.is-capped .live-controls-body :is(.live-region-filter-container, .live-area-filter-container):has(.region-dropdown-menu:not([hidden])) { flex: 0 0 100%; }
 .live-controls.is-expanded.is-capped .live-controls-body .region-dropdown-wrap:has(> .region-dropdown-menu:not([hidden])) { flex: 0 0 100%; }
 .live-controls.is-expanded.is-capped .live-controls-body .region-dropdown-menu { min-width: 0; max-width: 100%; }

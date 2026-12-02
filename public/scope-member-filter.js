@@ -233,7 +233,7 @@
     if (area && sel.areaEmpty && !dagi && !sel.loading) return 'Empty area: not filtering';
     var rule = parseAreaRule(sel.rule, false);
     var state = sel.loading ? 'loading member nodes\u2026'
-      : rule === RULE_TOUCHES ? 'any packet type' : 'adverts only';
+      : rule === RULE_TOUCHES ? 'any type' : 'adverts only';
     return RULE_LABELS[rule] + ': ' + state;
   }
 

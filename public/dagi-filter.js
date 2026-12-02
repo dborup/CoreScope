@@ -174,11 +174,12 @@
   }
 
   /** hiddenNotice's count in a few words, for a one-line notice (Live,
-   *  #1055 owner report). '' for none. */
+   *  #1055 owner report): short enough that the line, with the rule, fits
+   *  a 360 px phone. '' for none. */
   function hiddenShort(n) {
     n = Number(n) || 0;
     if (n <= 0) return '';
-    return (n === 1 ? '1 node' : n + ' nodes') + ' without position';
+    return (n === 1 ? '1 node' : n + ' nodes') + ' not on map';
   }
 
   /** GET /api/config/dagi/polygons as Leaflet rings: every feature's

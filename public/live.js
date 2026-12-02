@@ -393,14 +393,18 @@
   }
 
   // #1055 M3: the selector shows while a filter is on, with the active rule
-  // checked.
+  // checked. Only the checked radio is a Tab stop (roving tabindex, the
+  // radio group pattern; #1087 review N3).
   function renderAreaRule(on) {
     const el = document.getElementById('liveAreaRule');
     if (!el) return;
     el.hidden = !on;
     el.querySelectorAll('[data-rule]').forEach(function (b) {
-      const checked = b.dataset.rule === areaRule ? 'true' : 'false';
+      const active = b.dataset.rule === areaRule;
+      const checked = active ? 'true' : 'false';
       if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+      const tab = active ? '0' : '-1';
+      if (b.getAttribute('tabindex') !== tab) b.setAttribute('tabindex', tab);
     });
   }
 
@@ -417,13 +421,27 @@
     rebuildFeedList();
   }
 
-  // One click listener on the selector itself, so it goes with the page.
+  // The click and key listeners are on the selector itself, so they go with
+  // the page. The arrow keys check and focus the next radio, wrapping
+  // (#1087 review N3); Space and Enter click the focused one.
+  const AREA_RULE_KEYS = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
   function wireAreaRule() {
     const el = document.getElementById('liveAreaRule');
     if (!el) return;
     el.addEventListener('click', function (e) {
       const b = e.target && e.target.closest ? e.target.closest('[data-rule]') : null;
       if (b && el.contains(b)) setLiveAreaRule(b.dataset.rule);
+    });
+    el.addEventListener('keydown', function (e) {
+      const step = AREA_RULE_KEYS[e.key];
+      if (!step) return;
+      const radios = Array.prototype.slice.call(el.querySelectorAll('[data-rule]'));
+      const at = radios.indexOf(e.target);
+      if (at < 0) return;
+      e.preventDefault();
+      const next = radios[(at + step + radios.length) % radios.length];
+      setLiveAreaRule(next.dataset.rule);
+      next.focus();
     });
   }
 
@@ -499,6 +517,10 @@
   // Area AND DAGI under the active rule (#1055 M3). From: O(1), the first
   // observation names the sender for all. Touches: O(observations x hops)
   // Set lookups, as each observation has its own observer and path.
+  // Under Touches a WS observation is judged alone (without Realistic) while
+  // rebuildFeedList judges the whole hash group, so a transmission whose
+  // Area and DAGI are each touched only by different observations shows
+  // after a rebuild but not live (#1087 review N4).
   function passesLiveMemberFilters(packets) {
     return !memberScopes || memberScopes.acceptsGroup(packets);
   }
@@ -1025,6 +1047,10 @@
     };
   }
 
+  // The capped body's least height (#672: 150 px in short landscape) and
+  // the least gutter under it (live.css --live-ctrl-gutter).
+  var CTRL_BOX_MIN = 150;
+  var CTRL_GUTTER_MIN = 12;
   var _controlsFitCleanup = null;
   function initControlsFitTracker() {
     if (_controlsFitCleanup) { try { _controlsFitCleanup(); } catch (_) {} _controlsFitCleanup = null; }
@@ -1034,6 +1060,7 @@
     var page = document.querySelector('.live-page');
     var bar = document.getElementById('vcrBar');
     if (!root || !body || !page) return;
+    function creditEl() { return page.querySelector('#liveMap .leaflet-control-attribution'); }
     var raf = 0;
     function fit() {
       raf = 0;
@@ -1043,7 +1070,18 @@
       }
       var top = body.getBoundingClientRect().top;
       var barH = bar && bar.getClientRects().length ? bar.getBoundingClientRect().height : 0;
-      var reserve = window.innerHeight - (page.getBoundingClientRect().bottom - barH);
+      var limit = page.getBoundingClientRect().bottom - barH;
+      // #1055: the map credit sits on the VCR bar; on a phone it wraps under
+      // the panel's x range, so a capped panel stops above it too, unless
+      // that leaves less than #672's minimum scroll box (short landscape):
+      // reaching the controls comes first.
+      var credit = creditEl();
+      if (credit && credit.getClientRects().length && header) {
+        var cr = credit.getBoundingClientRect(), hr = header.getBoundingClientRect();
+        if (cr.left < hr.right && cr.right > hr.left && cr.top < limit &&
+            cr.top - top - CTRL_GUTTER_MIN >= CTRL_BOX_MIN) limit = cr.top;
+      }
+      var reserve = window.innerHeight - limit;
       page.style.setProperty('--live-ctrl-top', Math.round(top) + 'px');
       page.style.setProperty('--live-ctrl-reserve', Math.max(0, Math.ceil(reserve)) + 'px');
       // Measure under the cap; in-flow children only, so an open dropdown
@@ -1089,7 +1127,7 @@
     if (typeof ResizeObserver === 'function') {
       try {
         ro = new ResizeObserver(schedule);
-        [header, page, bar].concat([].slice.call(body.children)).forEach(function(el) { if (el) ro.observe(el); });
+        [header, page, bar, creditEl()].concat([].slice.call(body.children)).forEach(function(el) { if (el) ro.observe(el); });
       } catch (_) { ro = null; }
     }
     schedule();
@@ -2308,10 +2346,14 @@
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
-            <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
-            <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
-              <button type="button" role="radio" data-rule="from" aria-checked="true" title="Only adverts sent by a node in the area">From the area</button>
-              <button type="button" role="radio" data-rule="touches" aria-checked="false" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches the area</button>
+            <!-- #1087 review N2: the DAGI control and the area rule share a row
+                 on a phone (live.css), so the selector adds no row there. -->
+            <div class="live-dagi-rule">
+              <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
+              <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
+                <button type="button" role="radio" data-rule="from" aria-checked="true" tabindex="0" aria-label="From the area" title="Only adverts sent by a node in the area">From<span class="live-area-rule-more"> the area</span></button>
+                <button type="button" role="radio" data-rule="touches" aria-checked="false" tabindex="-1" aria-label="Touches the area" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches<span class="live-area-rule-more"> the area</span></button>
+              </div>
             </div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
