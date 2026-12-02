@@ -29,7 +29,7 @@
  *  5. Perf (AGENTS.md rule 0), 375x560 on a phone 4x slower than the
  *     reference machine (CPU throttle relative to the host's measured
  *     speed, tests/e2e-phone-cpu.js): the first render of the 605
- *     postnummer rows <= 150 ms and one re-sort <= 50 ms to the next
+ *     postnummer rows <= 250 ms and one re-sort <= 100 ms to the next
  *     painted frame (the tab's `:frame` measures, which include style,
  *     layout and paint; the JS-only part is printed too); best of 3.
  *
@@ -46,8 +46,12 @@ const { phoneCpu } = require('./tests/e2e-phone-cpu');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOTS = process.env.DAGI_SHOTS_DIR || '';
-const RENDER_BUDGET_MS = 150;
-const SORT_BUDGET_MS = 50;
+// Owner decision 2026-12-02 (PR #1069 fix round 3, F1, option a): the budgets at
+// the 4x CPU throttle are 250 ms (render) and 100 ms (re-sort), raised from
+// 150 / 50 after the CI runners measured render 180 ms and re-sort 86 ms.
+// The throttle itself is unchanged.
+const RENDER_BUDGET_MS = 250;
+const SORT_BUDGET_MS = 100;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
