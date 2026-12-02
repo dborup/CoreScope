@@ -187,13 +187,22 @@ func (c *antennaClaimService) ownerRadioAt(ctx context.Context, pubkey string, p
 }
 
 // endpointRadio is an endpoint's radio in a terrain profile: the owner's
-// values where stated, the operator's link budget otherwise, and the
-// pattern toward the other end (bearingDeg) for a directional antenna.
+// values where stated (named in OwnerStated), the operator's link budget
+// otherwise, and the pattern toward the other end (bearingDeg) for a
+// directional antenna.
 func endpointRadio(op CoverageRadio, o *ownerRadio, bearingDeg float64) *EndpointRadio {
 	r := op.over(o)
 	out := &EndpointRadio{TxPowerDbm: r.TxPowerDbm, GainDBi: r.AntennaGainDbi, CableLossDb: r.LossDb, Source: "operator"}
 	if o != nil {
 		out.Source = "owner"
+		for _, f := range []struct {
+			name   string
+			stated bool
+		}{{"txPowerDbm", o.txPowerDbm != nil}, {"gainDbi", o.gainDbi != nil}, {"cableLossDb", o.cableLossDb != nil}} {
+			if f.stated {
+				out.OwnerStated = append(out.OwnerStated, f.name)
+			}
+		}
 	}
 	if o.directional() {
 		bw, p := o.beamwidthDeg, round2(o.patternToward(bearingDeg))

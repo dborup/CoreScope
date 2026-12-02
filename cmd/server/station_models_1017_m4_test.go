@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -379,6 +380,9 @@ func TestProfile1017M4_EndpointRadioAndLink(t *testing.T) {
 	if rb.Source != "operator" || rb.TxPowerDbm != 22 || rb.GainDBi != 3 || rb.CableLossDb != 0 || rb.PatternDb != nil {
 		t.Fatalf("B radio %+v", rb)
 	}
+	if !reflect.DeepEqual(ra.OwnerStated, []string{"txPowerDbm", "gainDbi", "cableLossDb"}) || rb.OwnerStated != nil {
+		t.Fatalf("owner-stated fields: A %v, B %v", ra.OwnerStated, rb.OwnerStated)
+	}
 	if l.Model != dhm.CoverageModelDelta || l.SensitivityDbm != -130 || l.EnvironmentLossDb != coverageEnvLossDefaultDb {
 		t.Fatalf("link %+v", l)
 	}
@@ -410,6 +414,26 @@ func TestProfile1017M4_EndpointRadioAndLink(t *testing.T) {
 	resp = decodeProfile(t, toward.get(pathQuery(pk, b)))
 	if resp.A.Radio == nil || resp.A.Radio.Source != "operator" || resp.A.Radio.PatternDb != nil {
 		t.Fatalf("stale claim still used: %+v", resp.A.Radio)
+	}
+}
+
+// TestProfile1017M4_OnlyGainStated (#1093 review F2): an owner who stated
+// only the antenna gain makes the end Source "owner", but its TX power and
+// cable loss stay the operator's, and OwnerStated says so field by field.
+func TestProfile1017M4_OnlyGainStated(t *testing.T) {
+	op := CoverageRadio{TxPowerDbm: 22, AntennaGainDbi: 3, RxGainDbi: 3, LossDb: 0, SensitivityDbm: -130}
+	if got := endpointRadio(op, &ownerRadio{gainDbi: f64p(8)}, 0); got.Source != "owner" || got.TxPowerDbm != 22 || got.GainDBi != 8 ||
+		got.CableLossDb != 0 || !reflect.DeepEqual(got.OwnerStated, []string{"gainDbi"}) {
+		t.Fatalf("only gain: %+v", got)
+	}
+	if got := endpointRadio(op, &ownerRadio{azimuthDeg: intp(90), beamwidthDeg: 60}, 0); got.Source != "owner" || got.OwnerStated != nil {
+		t.Fatalf("only a direction: %+v", got)
+	}
+
+	env, pk := profileClaimEnv(t, nil) // the fixture states gain 8 dBi and nothing else of the radio
+	ra := decodeProfile(t, env.get(pathQuery(pk, offsetPt(est789Lat, est789Lon, 3000, 0)))).A.Radio
+	if ra == nil || ra.Source != "owner" || ra.TxPowerDbm != 22 || ra.GainDBi != 8 || !reflect.DeepEqual(ra.OwnerStated, []string{"gainDbi"}) {
+		t.Fatalf("A radio %+v", ra)
 	}
 }
 

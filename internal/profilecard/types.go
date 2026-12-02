@@ -77,7 +77,8 @@ type TerrainEndpoint struct {
 
 // EndpointRadio is one end's radio in the link budget (#1017 M4): the
 // values of the node owner's approved station details where stated
-// (Source "owner"), else the operator's radio block (Source "operator").
+// (Source "owner", each such field in OwnerStated), else the operator's
+// radio block (Source "operator").
 type EndpointRadio struct {
 	TxPowerDbm  float64 `json:"txPowerDbm"` // at the antenna port
 	GainDBi     float64 `json:"gainDbi"`
@@ -91,6 +92,11 @@ type EndpointRadio struct {
 	BeamwidthAssumed bool     `json:"beamwidthAssumed,omitempty"`
 	PatternDb        *float64 `json:"patternDb,omitempty"`
 	Source           string   `json:"source"` // owner or operator
+	// OwnerStated names the radio fields above that are the owner's stated
+	// values ("txPowerDbm", "gainDbi", "cableLossDb"), in that order; the
+	// others are the operator's. An owner may state one and not another,
+	// so Source "owner" alone does not say whose a value is.
+	OwnerStated []string `json:"ownerStated,omitempty"`
 }
 
 // TerrainCoverage is how much of the path the deciding model covers.

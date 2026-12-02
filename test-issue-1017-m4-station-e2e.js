@@ -23,7 +23,13 @@
  *   4. the profile shows the link line with both margins and the owner's
  *      aim;
  *   5. at 375×560 there is no horizontal scroll and the switch is a 44 px
- *      target on top; no console error.
+ *      target on top; no console error;
+ *   6. the panel's header line says "Owner's radio in use", in the first
+ *      view on a phone too (#1093 review F3);
+ *   7. cold start on a phone, real taps only (#1093 review F4): Home →
+ *      More → Nodes → search → the node → Predicted reach shows the
+ *      owner's values; back → Terrain profile → tap the map for B shows
+ *      the link line.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m4-station-e2e.js
@@ -39,6 +45,8 @@ const RASTER_PATH = '/api/terrain/coverage/raster';
 const PROFILE_PATH = '/api/terrain/profile';
 // A positioned repeater of the e2e fixture, so the Map page's own node lookup finds it.
 const PK = '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
+const PK_NAME = 'KN6PLV-BrkOxfLA-Yebes';
+const PK_POS = [37.888, -122.268];
 const AARHUS = { lat: 56.1629, lon: 10.2039 };
 const RADIO = { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130 };
 const COVERAGE_BLOCK = {
@@ -62,6 +70,8 @@ const REACH = {
     { pubkey: 'f1'.repeat(32), name: 'West mast', role: 'repeater', distanceKm: 9, heightM: 10, heightSource: 'role-default', lossDb: 155, bearingDeg: 270 },
   ],
 };
+const LINK_LINE = 'Path loss 122 dB · margin A→B +19 dB, B→A +11 dB (sensitivity −130 dBm, 25 dB environment loss).'
+  + ' A: owner\'s radio, 30 dBm, 8 dBi, 1 dB cable loss, aimed 135° (0 dB toward B).';
 const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4ceIEAAS0AlkWLoFAAAAAAElFTkSuQmCC', 'base64');
 const P = '56.17000,10.12000,56.12000,10.22000';
 
@@ -95,13 +105,15 @@ function raster(c, radiusKm) {
 
 function profile(q) {
   const end = (side, radio) => {
-    const ll = (q.get(side) || '').split(',').map(Number);
+    let ll = (q.get(side) || '').split(',').map(Number);
+    if (ll.length !== 2 || !ll.every(isFinite)) ll = PK_POS; // a node end
     return { lat: ll[0], lon: ll[1], kind: 'point', groundM: 30, antennaM: 10, antennaSource: 'point-default', assumed: true, radio };
   };
   const N = 101, D = 8400, samples = [];
   for (let i = 0; i < N; i++) samples.push({ d: D * i / (N - 1), dtm: 30 + 20 * Math.exp(-Math.pow((i - 50) / 9, 2)) });
   return {
-    a: end('a', { txPowerDbm: 30, gainDbi: 8, cableLossDb: 1, azimuthDeg: 135, beamwidthDeg: 60, beamwidthAssumed: true, patternDb: -0.1, source: 'owner' }),
+    a: end('a', { txPowerDbm: 30, gainDbi: 8, cableLossDb: 1, azimuthDeg: 135, beamwidthDeg: 60, beamwidthAssumed: true, patternDb: -0.1, source: 'owner',
+      ownerStated: ['txPowerDbm', 'gainDbi', 'cableLossDb'] }),
     b: end('b', { txPowerDbm: 22, gainDbi: 3, cableLossDb: 0, source: 'operator' }),
     distanceM: D, stepM: 84, sampleCount: N, model: 'dtm', coverage: { state: 'full', pct: 100, firstGapM: null }, samples,
     physics: { freqMHz: 869.618, freqSource: 'firmware', lambdaM: 0.34474, k: 4 / 3, kSource: 'default', f1MaxM: 13.4 },
@@ -197,6 +209,10 @@ function profile(q) {
         // 9.5 km at 20 km radius: 45 px from the centre of the 200 px disk.
         east: px(145, 100), west: px(55, 100), toggle: document.querySelector('[data-testid="reach-owner-toggle"]').checked,
         colours: { good: css('--reach-good'), marginal: css('--reach-marginal') },
+        centre: t('reach-centre'), centreInView: (() => {
+          const r = document.querySelector('[data-testid="reach-centre"]').getBoundingClientRect();
+          return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth;
+        })(),
       };
     });
   }
@@ -212,6 +228,7 @@ function profile(q) {
       // East: good (opaque); west: 20 dB down, below 0 dB, uncoloured.
       assert(/,255$/.test(s.east) && /,0$/.test(s.west), 'east ' + s.east + ' west ' + s.west);
       assert(s.toggle === true, 'switch off');
+      assert(/ · Owner's radio in use$/.test(s.centre) && s.centreInView, 'header line ' + JSON.stringify([s.centre, s.centreInView]));
       if (SHOTS) await page.screenshot({ path: SHOTS + '/m4-reach-' + v.viewport.width + '.jpg', type: 'jpeg', quality: 60 });
     });
     await step(v.name + ': turning the owner\'s values off returns the operator\'s, with no request, and is remembered', async () => {
@@ -221,6 +238,7 @@ function profile(q) {
       const s = await read(page);
       assert(s.power === '22 dBm' && s.gain === '3 dBi' && s.loss === '0 dB', JSON.stringify(s));
       assert(s.dirHidden, 'direction still shown');
+      assert(!/Owner/.test(s.centre), 'header line still says owner: ' + s.centre);
       assert(s.marginal === '2' && s.all === '2', 'chips ' + JSON.stringify(s));
       assert(s.east === s.west && /,255$/.test(s.west), 'omni: east ' + s.east + ' west ' + s.west);
       assert(rec.api.length === before, 'requests: ' + rec.api.slice(before).join(' '));
@@ -246,8 +264,7 @@ function profile(q) {
       await page.goto(`${BASE}/#/map?profile=${P}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-testid="tp-link"]:not([hidden])', { timeout: 20000 });
       const txt = await page.textContent('[data-testid="tp-link"]');
-      assert(txt === 'Path loss 122 dB · margin A→B +19 dB, B→A +11 dB (sensitivity −130 dBm, 25 dB environment loss).'
-        + ' A: owner\'s radio, 30 dBm, 8 dBi, aimed 135° (0 dB toward B).', txt);
+      assert(txt === LINK_LINE, txt);
       const sw = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert(sw <= 0, 'horizontal scroll ' + sw);
       if (SHOTS) {
@@ -256,6 +273,60 @@ function profile(q) {
       }
     });
     await step(v.name + ': no console error', async () => {
+      assert(rec.consoleErrors.length === 0, rec.consoleErrors.join('\n'));
+    });
+    await ctx.close();
+  }
+
+  /* Cold start on a phone, real taps only (#1093 review F4): no deep link,
+   * no state set beforehand, nothing scrolled by script. */
+  {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true });
+    await step('375x560 cold start: Home → More → Nodes → the node → Predicted reach shows the owner\'s values', async () => {
+      await page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-bottom-nav-tab="more"]', { state: 'visible', timeout: 20000 });
+      await page.tap('[data-bottom-nav-tab="more"]');
+      await page.waitForSelector('[data-bottom-nav-more-route="nodes"]', { state: 'visible' });
+      await page.tap('[data-bottom-nav-more-route="nodes"]');
+      await page.waitForSelector('#nodeSearch', { state: 'visible', timeout: 20000 });
+      await page.tap('#nodeSearch');
+      await page.keyboard.type(PK_NAME.slice(0, 6));
+      await page.waitForSelector(`tr[data-key="${PK}"]`, { state: 'visible', timeout: 20000 });
+      await page.tap(`tr[data-key="${PK}"]`);
+      await page.waitForSelector('[data-testid="node-predicted-reach"]', { state: 'visible', timeout: 20000 });
+      await page.tap('[data-testid="node-predicted-reach"]');
+      await page.waitForSelector('[data-testid="reach-panel"]:not([hidden])', { timeout: 20000 });
+      await page.waitForFunction(() => /\(owner\)/.test((document.querySelector('[data-testid="reach-power-value"]') || {}).textContent || '')
+        && !document.querySelector('[data-testid="reach-panel"].is-busy'), null, { timeout: 15000 });
+      const s = await read(page);
+      assert(s.power === '30.5 dBm (owner)' && s.gain === '8 dBi (owner)' && s.loss === '1.5 dB (owner)', JSON.stringify(s));
+      assert(/ · Owner's radio in use$/.test(s.centre) && s.centreInView, 'header line ' + JSON.stringify([s.centre, s.centreInView]));
+      assert(/,255$/.test(s.east) && /,0$/.test(s.west), 'east ' + s.east + ' west ' + s.west);
+      if (SHOTS) await page.screenshot({ path: SHOTS + '/m4-cold-reach-375.jpg', type: 'jpeg', quality: 60 });
+    });
+    await step('375x560 cold start: back → Terrain profile → tap B on the map shows the link line', async () => {
+      await page.goBack({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('[data-testid="node-terrain-profile"]', { state: 'visible', timeout: 20000 });
+      await page.tap('[data-testid="node-terrain-profile"]');
+      await page.waitForSelector('#leaflet-map', { state: 'visible', timeout: 20000 });
+      await page.waitForTimeout(800); // the map settles on A
+      const box = await page.evaluate(() => {
+        const r = document.getElementById('leaflet-map').getBoundingClientRect();
+        // Open map: clear of the header above and the tool bar and sheet below.
+        return { x: r.left + r.width * 0.75, y: r.top + Math.min(r.height * 0.3, 140) };
+      });
+      let shown = false;
+      for (let i = 0; i < 3 && !shown; i++) { // a first tap may land on a marker; a second picks B
+        await page.touchscreen.tap(box.x - 30 * i, box.y + 20 * i);
+        shown = await page.waitForSelector('[data-testid="tp-link"]:not([hidden])', { timeout: 6000 }).then(() => true, () => false);
+      }
+      assert(shown, 'no link line after tapping B');
+      assert(await page.textContent('[data-testid="tp-link"]') === LINK_LINE, await page.textContent('[data-testid="tp-link"]'));
+      const sw = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert(sw <= 0, 'horizontal scroll ' + sw);
+      if (SHOTS) await page.screenshot({ path: SHOTS + '/m4-cold-profile-375.jpg', type: 'jpeg', quality: 60 });
+    });
+    await step('375x560 cold start: no console error', async () => {
       assert(rec.consoleErrors.length === 0, rec.consoleErrors.join('\n'));
     });
     await ctx.close();

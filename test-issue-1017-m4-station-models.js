@@ -15,7 +15,8 @@
  *      the switch, and the bins built once per raster — never on a slider
  *      move;
  *   7. the profile's link line;
- *   8. perf: a recolour at 7.1 M px, directional at most 1.5× omni.
+ *   8. perf: a steady-state recolour at 1008² and 7.1 M px, directional
+ *      at most 1.5× omni.
  *
  * Runs via: node test-issue-1017-m4-station-models.js
  */
@@ -114,11 +115,70 @@ test('colour table: each 256-entry row is buildLut at budget + pattern(bin)', ()
   assert.deepStrictEqual(Array.from(t.lut.slice(540 * 1024, 541 * 1024)), Array.from(PR.buildLut(130, META, COLORS)));
 });
 
+/* The table and shares are built from row cuts and running sums (F1 of the
+ * #1093 review); the spec is still buildLut / byteClass per cell. */
+function specRow(b, meta, colors) {
+  const lut = Array.from(PR.buildLut(b, meta, colors));
+  const cls = [];
+  for (let v = 0; v < 256; v++) { const c = PR.byteClass(v, b, meta); cls.push(c ? ['good', 'marginal', 'weak', 'none'].indexOf(c) + 1 : 0); }
+  return { lut, cls };
+}
+test('colour table: every cell equals buildLut / byteClass, across budgets, patterns and raster metas', () => {
+  const metas = [META, { lossBaseDb: 60, lossStepDb: 0.5, noData: 0 }, { lossBaseDb: 60, lossStepDb: 0.5, noData: 1 },
+    { lossBaseDb: 47.3, lossStepDb: 0.37, noData: 200 }, { lossBaseDb: 60, lossStepDb: 0, noData: 255 },
+    { lossBaseDb: 140, lossStepDb: -0.5, noData: 255 }, { lossBaseDb: NaN, lossStepDb: 0.5, noData: 255 },
+    { lossBaseDb: 60, lossStepDb: 0.5, noData: 254.5 }, { lossBaseDb: 60, lossStepDb: 0.5 }];
+  const colorSets = [COLORS, Object.assign({ none: [9, 9, 9] }, COLORS), { good: [1, 2, 3] }];
+  let cells = 0;
+  for (const meta of metas) for (const colors of colorSets) for (const budget of [95, 140.25, 150, 173.7, 230]) {
+    for (const [az, bw] of [[90, 60], [0, 90], [313.3, 7], [180, 360]]) {
+      const t = PR.directionalTable(budget, meta, colors, az, bw);
+      for (let k = 0; k < 720; k += 7) {
+        const want = specRow(budget + PR.patternDb((k + 0.5) / 2 - az, bw), meta, colors);
+        assert.deepStrictEqual(Array.from(t.lut.slice(k * 1024, k * 1024 + 1024)), want.lut, 'lut ' + JSON.stringify([meta, budget, az, bw, k]));
+        assert.deepStrictEqual(Array.from(t.cls.slice(k * 256, k * 256 + 256)), want.cls, 'cls ' + JSON.stringify([meta, budget, az, bw, k]));
+        cells += 256;
+      }
+    }
+  }
+  assert.ok(cells > 1e6, String(cells));
+});
+
+test('colour table: a repaint with the same budget, pattern and colours builds nothing; a new budget builds a new one', () => {
+  const a = PR.directionalTable(150, META, COLORS, 90, 60);
+  assert.strictEqual(PR.directionalTable(150, META, Object.assign({}, COLORS), 90, 60), a);
+  const b = PR.directionalTable(150.5, META, COLORS, 90, 60);
+  assert.notStrictEqual(b, a);
+  assert.notStrictEqual(PR.directionalTable(150.5, META, COLORS, 91, 60), b);
+  const recoloured = PR.directionalTable(150.5, META, Object.assign({}, COLORS, { good: [1, 2, 3] }), 91, 60);
+  assert.deepStrictEqual(Array.from(recoloured.lut.slice(180 * 1024, 180 * 1024 + 4)), [1, 2, 3, 255], 'a theme change recolours');
+});
+
+test('directional shares equal a per-pixel count, across raster metas (noData bytes, rows without cuts)', () => {
+  const n = 6000;
+  const raster = new Uint8Array(n), bins = new Uint16Array(n);
+  for (let i = 0; i < n; i++) { raster[i] = (i * 37 + (i >> 8)) % 256; bins[i] = (i * 13) % 720; }
+  const cum = PR.binCounts(raster, bins);
+  for (const meta of [META, { lossBaseDb: 60, lossStepDb: 0.5, noData: 0 }, { lossBaseDb: 47.3, lossStepDb: 0.37, noData: 200 },
+    { lossBaseDb: 140, lossStepDb: -0.5, noData: 255 }, { lossBaseDb: NaN, lossStepDb: 0.5, noData: 255 }]) {
+    for (const budget of [120, 150.3, 190]) {
+      const t = PR.directionalTable(budget, meta, COLORS, 45, 40);
+      const want = { good: 0, marginal: 0, weak: 0, none: 0, total: 0 };
+      for (let i = 0; i < n; i++) {
+        const c = PR.byteClass(raster[i], budget + PR.patternDb((bins[i] + 0.5) / 2 - 45, 40), meta);
+        if (!c) continue;
+        want[c]++; want.total++;
+      }
+      assert.deepStrictEqual(J(PR.directionalShares(cum, t, meta)), want, JSON.stringify([meta, budget]));
+    }
+  }
+});
+
 test('directional paint is one lookup per pixel at (bin, byte), and the shares match a per-pixel count', () => {
   const n = 4000;
   const raster = new Uint8Array(n), bins = new Uint16Array(n);
   for (let i = 0; i < n; i++) { raster[i] = (i * 37) % 256; bins[i] = (i * 13) % 720; }
-  const dir = { bins, hist: PR.binHistogram(raster, bins), azimuthDeg: 45, beamwidthDeg: 40 };
+  const dir = { bins, cum: PR.binCounts(raster, bins), azimuthDeg: 45, beamwidthDeg: 40 };
   const rgba = new Uint8ClampedArray(n * 4);
   const share = PR.recolourPixels(rgba, raster, 140, META, COLORS, dir);
   const want = { good: 0, marginal: 0, weak: 0, none: 0, total: 0 };
@@ -279,6 +339,16 @@ function panelHarness(o) {
   };
 }
 
+test('ownerInUse: on while the direction or a stated value no slider replaced is used (#1093 review F3)', () => {
+  assert.strictEqual(PR.ownerInUse(STATION, true, {}), true);
+  assert.strictEqual(PR.ownerInUse(STATION, false, {}), false);
+  assert.strictEqual(PR.ownerInUse(null, true, {}), false);
+  const omni = { txPowerDbm: 30, antennaGainDbi: 8 };
+  assert.strictEqual(PR.ownerInUse(omni, true, { power: 14 }), true, 'the gain is still the owner\'s');
+  assert.strictEqual(PR.ownerInUse(omni, true, { power: 14, txGain: 2 }), false, 'every stated value replaced');
+  assert.strictEqual(PR.ownerInUse(STATION, true, { power: 14, txGain: 2, loss: 0 }), true, 'the direction stays');
+});
+
 test('panel: the owner\'s values are the starting values, marked; a slider wins; the switch returns the operator\'s', async () => {
   const h = panelHarness({ station: STATION });
   await h.settle();
@@ -289,6 +359,7 @@ test('panel: the owner\'s values are the starting values, marked; a slider wins;
   assert.strictEqual(h.q('reach-budget').textContent, 'Maximum path loss ' + Math.round(30.5 + 8 + 3 - 1.5 + 130 - 25) + ' dB');
   assert.strictEqual(h.q('reach-owner').hidden, false);
   assert.ok(/points 90°/.test(h.q('reach-direction').textContent), h.q('reach-direction').textContent);
+  assert.ok(/ · Owner's radio in use$/.test(h.q('reach-centre').textContent), 'header: ' + h.q('reach-centre').textContent);
   h.slide('reach-power', 14);
   assert.strictEqual(h.q('reach-power-value').textContent, '14 dBm');
   assert.strictEqual(h.q('reach-budget').textContent, 'Maximum path loss ' + Math.round(14 + 8 + 3 - 1.5 + 130 - 25) + ' dB');
@@ -299,6 +370,7 @@ test('panel: the owner\'s values are the starting values, marked; a slider wins;
   assert.strictEqual(h.q('reach-txgain-value').textContent, '3 dBi');
   assert.strictEqual(h.q('reach-direction').hidden, true);
   assert.strictEqual(h.q('reach-budget').textContent, 'Maximum path loss ' + (14 + 3 + 3 - 0 + 130 - 25) + ' dB');
+  assert.ok(!/Owner/.test(h.q('reach-centre').textContent), 'header after off: ' + h.q('reach-centre').textContent);
   assert.strictEqual(h.urls.length, 2, 'a budget change asked the server: ' + h.urls.join(' '));
 });
 
@@ -354,13 +426,28 @@ const TP = loadProfile();
 
 test('profile: the link line names the loss, both margins and an owner\'s radio and aim', () => {
   const data = {
-    a: { radio: { txPowerDbm: 30, gainDbi: 8, cableLossDb: 1, azimuthDeg: 270, beamwidthDeg: 60, patternDb: -20, source: 'owner' } },
+    a: { radio: { txPowerDbm: 30, gainDbi: 8, cableLossDb: 1, azimuthDeg: 270, beamwidthDeg: 60, patternDb: -20, source: 'owner',
+      ownerStated: ['txPowerDbm', 'gainDbi', 'cableLossDb'] } },
     b: { radio: { txPowerDbm: 22, gainDbi: 3, cableLossDb: 0, source: 'operator' } },
     link: { lossDb: 118.26, model: 'delta-bullington-p526-v1', sensitivityDbm: -130, environmentLossDb: 25, marginABDb: -1.3, marginBADb: -9.3 },
   };
   assert.strictEqual(TP.linkText(data),
     'Path loss 118 dB · margin A→B −1 dB, B→A −9 dB (sensitivity −130 dBm, 25 dB environment loss).'
-      + ' A: owner\'s radio, 30 dBm, 8 dBi, aimed 270° (−20 dB toward B).');
+      + ' A: owner\'s radio, 30 dBm, 8 dBi, 1 dB cable loss, aimed 270° (−20 dB toward B).');
+});
+
+test('profile: only the values the owner stated are named as the owner\'s (#1093 review F2)', () => {
+  const link = { lossDb: 118, sensitivityDbm: -130, environmentLossDb: 25, marginABDb: 5, marginBADb: 5 };
+  const line = (radio) => TP.linkText({ a: { radio }, b: {}, link });
+  const head = 'Path loss 118 dB · margin A→B +5 dB, B→A +5 dB (sensitivity −130 dBm, 25 dB environment loss).';
+  // Only the gain stated: the 22 dBm and 0 dB are the operator's, not named.
+  assert.strictEqual(line({ txPowerDbm: 22, gainDbi: 8, cableLossDb: 0, source: 'owner', ownerStated: ['gainDbi'] }),
+    head + ' A: owner\'s radio, 8 dBi.');
+  assert.strictEqual(line({ txPowerDbm: 30.5, gainDbi: 3, cableLossDb: 1.5, source: 'owner', ownerStated: ['txPowerDbm', 'cableLossDb'] }),
+    head + ' A: owner\'s radio, 30.5 dBm, 1.5 dB cable loss.');
+  // Only a direction: no radio value is the owner's.
+  assert.strictEqual(line({ txPowerDbm: 22, gainDbi: 3, cableLossDb: 0, azimuthDeg: 90, patternDb: 0, source: 'owner' }),
+    head + ' A: owner\'s radio, aimed 90° (0 dB toward B).');
 });
 
 test('profile: no link, no line; an operator-only link has no owner note', () => {
@@ -372,29 +459,36 @@ test('profile: no link, no line; an operator-only link has no owner note', () =>
 
 // ── 8. Perf ──────────────────────────────────────────────────────────────
 
-test('perf: a recolour at 7.1 M px, directional at most 1.5× omni (bins and histogram prebuilt once)', () => {
-  const side = 2667, n = side * side; // 40 km at 30 m: ≈ 7.1 M px (M0 §6)
-  const raster = new Uint8Array(n);
-  for (let i = 0; i < n; i++) raster[i] = (i * 2654435761 >>> 24) & 0xff;
-  const meta = { width: side, height: side, bounds: [[55.8, 9.6], [56.5, 10.8]], lossBaseDb: 60, lossStepDb: 0.5, noData: 255 };
-  const t0 = Date.now();
-  const bins = PR.bearingBins(meta, { lat: 56.15, lon: 10.2 });
-  const hist = PR.binHistogram(raster, bins);
-  const buildMs = Date.now() - t0;
-  const dir = { bins, hist, azimuthDeg: 90, beamwidthDeg: 60 };
-  const rgba = new Uint8ClampedArray(n * 4);
-  const time = (d, budget) => { const s = process.hrtime.bigint(); PR.recolourPixels(rgba, raster, budget, meta, COLORS, d); return Number(process.hrtime.bigint() - s) / 1e6; };
-  time(null, 150); time(dir, 150); // warm up
-  let omni = Infinity, directional = Infinity;
-  for (let k = 0; k < 7; k++) {
-    omni = Math.min(omni, time(null, 140 + k));
-    directional = Math.min(directional, time(dir, 140 + k));
-  }
-  const ratio = directional / omni;
-  console.log('     recolour 7.1 M px: omni ' + omni.toFixed(1) + ' ms, directional ' + directional.toFixed(1) + ' ms (×' + ratio.toFixed(2)
-    + '); bins + histogram once per raster ' + buildMs + ' ms, ' + (bins.byteLength / 1e6).toFixed(1) + ' MB');
-  assert.ok(ratio <= 1.5, 'directional ×' + ratio.toFixed(2) + ' omni');
-});
+/* Perf (F1 of the #1093 review): the steady-state recolour, a slider move,
+ * after the once-per-raster bins and counts and a warm-up of both paths.
+ * At 1008² (the largest raster served today), where a fixed per-recolour
+ * cost shows most, and at 7.1 M px (M0 §6). The best of 9 moves each, at
+ * budgets no earlier move used, so no table is reused. */
+for (const side of [1008, 2667]) {
+  test('perf: a recolour at ' + side + '² px, directional at most 1.5× omni (bins and counts prebuilt once)', () => {
+    const n = side * side;
+    const raster = new Uint8Array(n);
+    for (let i = 0; i < n; i++) raster[i] = (i * 2654435761 >>> 24) & 0xff;
+    const meta = { width: side, height: side, bounds: [[55.8, 9.6], [56.5, 10.8]], lossBaseDb: 60, lossStepDb: 0.5, noData: 255 };
+    const t0 = Date.now();
+    const bins = PR.bearingBins(meta, { lat: 56.15, lon: 10.2 });
+    const cum = PR.binCounts(raster, bins);
+    const buildMs = Date.now() - t0;
+    const dir = { bins, cum, azimuthDeg: 90, beamwidthDeg: 60 };
+    const rgba = new Uint8ClampedArray(n * 4);
+    const time = (d, budget) => { const s = process.hrtime.bigint(); PR.recolourPixels(rgba, raster, budget, meta, COLORS, d); return Number(process.hrtime.bigint() - s) / 1e6; };
+    for (let w = 0; w < 5; w++) { time(null, 150 + w); time(dir, 150 + w); } // warm up
+    let omni = Infinity, directional = Infinity;
+    for (let k = 0; k < 9; k++) {
+      omni = Math.min(omni, time(null, 140 + k * 0.37));
+      directional = Math.min(directional, time(dir, 140 + k * 0.37));
+    }
+    const ratio = directional / omni;
+    console.log('     recolour ' + side + '² px: omni ' + omni.toFixed(2) + ' ms, directional ' + directional.toFixed(2) + ' ms (×' + ratio.toFixed(2)
+      + '); bins + counts once per raster ' + buildMs + ' ms, ' + ((bins.byteLength + cum.byteLength) / 1e6).toFixed(1) + ' MB');
+    assert.ok(ratio <= 1.5, 'directional ×' + ratio.toFixed(2) + ' omni');
+  });
+}
 
 Promise.all(pending).then(() => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed\n');

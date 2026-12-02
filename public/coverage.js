@@ -427,6 +427,17 @@
     return out;
   }
 
+  /* ownerInUse: whether the panel uses any of the owner's values now —
+   * the direction, or a stated value no slider has replaced. The panel's
+   * header line says so (#1093 review F3), so a phone shows it in the
+   * first view. */
+  function ownerInUse(station, useOwner, st) {
+    if (!useOwner || !station) return false;
+    if (directional(station)) return true;
+    var own = ownerFields(station, useOwner);
+    return Object.keys(own).some(function (f) { return !(st && typeof st[f] === 'number'); });
+  }
+
   function mercY(latDeg) {
     var r = latDeg * Math.PI / 180;
     return Math.log(Math.tan(Math.PI / 4 + r / 2));
@@ -457,42 +468,125 @@
     return bins;
   }
 
-  /* binHistogram counts a raster's pixels per (bearing bin, byte), once per
-   * raster: the directional legend's shares are then a sum over the
-   * 720 × 256 cells, whatever the raster's size. */
-  function binHistogram(raster, bins) {
-    var hist = new Uint32Array(BIN_COUNT * 256);
-    for (var i = 0; i < raster.length; i++) hist[(bins[i] << 8) | raster[i]]++;
-    return hist;
+  /* binCounts counts a raster's pixels per (bearing bin, byte), once per
+   * raster, as running sums: cum[k·257 + v] is the number of bin k's pixels
+   * with a byte below v. A bin's pixels in a byte range are then one
+   * subtraction, so the directional legend's shares take a few lookups per
+   * bin on a slider move, whatever the raster's size. */
+  function binCounts(raster, bins) {
+    var cum = new Uint32Array(BIN_COUNT * 257);
+    for (var i = 0; i < raster.length; i++) cum[bins[i] * 257 + raster[i] + 1]++;
+    for (var k = 0; k < BIN_COUNT; k++) {
+      for (var v = 1, o = k * 257; v <= 256; v++) cum[o + v] += cum[o + v - 1];
+    }
+    return cum;
   }
 
+  // A cell's class code: 1 + its index here; 0 for no data. CLASSES' order,
+  // then 'none'.
   var CLASS_IDS = ['good', 'marginal', 'weak', 'none'];
+  var NONE_CODE = CLASS_IDS.length;
+
+  function noDataOf(meta) { return meta && typeof meta.noData === 'number' ? meta.noData : 255; }
+
+  /* rowCuts is a colour-table row in CLASSES.length numbers: at budget b,
+   * byte v is CLASSES[i] for the first i with v < cuts[i], else 'none'
+   * (the noData bytes aside, as in byteClass). The margin b − (base + v·step)
+   * never rises with v when step ≥ 0, so each cut is a binary search over
+   * the very expression byteClass evaluates: the same classes, from ~8
+   * evaluations per class instead of 256 per row. null when that does not
+   * hold (a negative step, a margin that is not finite): the row is then
+   * classed byte by byte. */
+  function rowCuts(b, meta) {
+    var base = Number(meta && meta.lossBaseDb), step = Number(meta && meta.lossStepDb);
+    var cuts = [], i;
+    if (!isFinite(base) || !isFinite(step)) {
+      for (i = 0; i < CLASSES.length; i++) cuts.push(0);
+      return cuts;
+    }
+    if (!(step >= 0) || !isFinite(b - base) || !isFinite(b - (base + 255 * step))) return null;
+    for (i = 0; i < CLASSES.length; i++) {
+      var lo = 0, hi = 256, t = CLASSES[i].min;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (b - (base + mid * step) >= t) lo = mid + 1; else hi = mid;
+      }
+      cuts.push(lo);
+    }
+    return cuts;
+  }
+
+  /* classWords is the RGBA word, as paint reads it, of each class code,
+   * coloured as buildLut colours it (code 0 and an uncoloured class are
+   * transparent). */
+  function classWords(colors) {
+    var px = new Uint8ClampedArray(4), word = new Uint32Array(px.buffer), out = [0];
+    CLASS_IDS.forEach(function (id) {
+      var c = colors && colors[id];
+      px[0] = px[1] = px[2] = px[3] = 0;
+      if (c) { px[0] = c[0]; px[1] = c[1]; px[2] = c[2]; px[3] = 255; }
+      out.push(word[0]);
+    });
+    return out;
+  }
+
+  /* fillRow writes row k of a table from its cuts: one fill per class, then
+   * the noData byte (no data) and the byte below it ('none'). */
+  function fillRow(words, cls, k, cuts, meta, wordOf) {
+    var o = k * 256, from = 0;
+    for (var i = 0; i <= cuts.length; i++) {
+      var to = i < cuts.length ? cuts[i] : 256;
+      if (to > from) {
+        words.fill(wordOf[i + 1], o + from, o + to);
+        cls.fill(i + 1, o + from, o + to);
+        from = to;
+      }
+    }
+    var nd = noDataOf(meta);
+    if (nd === Math.floor(nd) && nd >= 1 && nd <= 256) { words[o + nd - 1] = wordOf[NONE_CODE]; cls[o + nd - 1] = NONE_CODE; }
+    if (nd === Math.floor(nd) && nd >= 0 && nd <= 255) { words[o + nd] = 0; cls[o + nd] = 0; }
+  }
 
   /* directionalTable is the 720 × 256 colour table of a directional
    * station at a budget: row k is buildLut at budget + the pattern at bin
-   * k's centre bearing. cls holds each cell's class (1 + its index in
-   * CLASS_IDS; 0 for no data). Rows with the same pattern value are built
-   * once and copied. */
+   * k's centre bearing, cell for cell. cls holds each cell's class code
+   * (1 + its index in CLASS_IDS; 0 for no data) and cuts each row's
+   * rowCuts (−1s for a row classed byte by byte). A row is keyed by its
+   * cuts, so each distinct row is built once (a few dozen of the 720) and
+   * copied; the last table is kept, so a repaint at the same budget,
+   * pattern and colours builds nothing. */
+  var lastTable = null;
   function directionalTable(budget, meta, colors, azimuthDeg, beamwidthDeg) {
+    var key = [budget, azimuthDeg, beamwidthDeg, meta && meta.lossBaseDb, meta && meta.lossStepDb, noDataOf(meta), JSON.stringify(colors || null)].join('|');
+    if (lastTable && lastTable.key === key) return lastTable.table;
+    var n = CLASSES.length;
     var lut = new Uint8ClampedArray(BIN_COUNT * 256 * 4);
+    var words = new Uint32Array(lut.buffer);
     var cls = new Uint8Array(BIN_COUNT * 256);
-    var built = {};
+    var cutsAll = new Int16Array(BIN_COUNT * n).fill(-1);
+    var wordOf = classWords(colors), built = {};
     for (var k = 0; k < BIN_COUNT; k++) {
-      var p = patternDb((k + 0.5) * 360 / BIN_COUNT - azimuthDeg, beamwidthDeg);
-      var first = built[p];
+      var b = budget + patternDb((k + 0.5) * 360 / BIN_COUNT - azimuthDeg, beamwidthDeg);
+      var cuts = rowCuts(b, meta);
+      if (cuts) cutsAll.set(cuts, k * n);
+      var rowKey = cuts ? cuts.join(',') : 'b' + b;
+      var first = built[rowKey];
       if (first !== undefined) {
-        lut.copyWithin(k * 1024, first * 1024, first * 1024 + 1024);
+        words.copyWithin(k * 256, first * 256, first * 256 + 256);
         cls.copyWithin(k * 256, first * 256, first * 256 + 256);
         continue;
       }
-      built[p] = k;
-      lut.set(buildLut(budget + p, meta, colors), k * 1024);
+      built[rowKey] = k;
+      if (cuts) { fillRow(words, cls, k, cuts, meta, wordOf); continue; }
       for (var v = 0; v < 256; v++) {
-        var c = byteClass(v, budget + p, meta);
-        cls[k * 256 + v] = c ? CLASS_IDS.indexOf(c) + 1 : 0;
+        var c = byteClass(v, b, meta), code = c ? CLASS_IDS.indexOf(c) + 1 : 0;
+        cls[k * 256 + v] = code;
+        words[k * 256 + v] = wordOf[code];
       }
     }
-    return { lut: lut, cls: cls };
+    var table = { lut: lut, cls: cls, cuts: cutsAll };
+    lastTable = { key: key, table: table };
+    return table;
   }
 
   /* paintDirectional fills an RGBA buffer through the directional table:
@@ -504,23 +598,46 @@
     return rgba;
   }
 
-  /* directionalShares is classShares from a binHistogram and a table's
-   * classes. */
-  function directionalShares(hist, cls) {
-    var out = { good: 0, marginal: 0, weak: 0, none: 0, total: 0 };
-    for (var j = 0; j < hist.length; j++) {
-      var n = hist[j];
-      if (!n || !cls[j]) continue;
-      out[CLASS_IDS[cls[j] - 1]] += n;
-      out.total += n;
+  /* directionalShares is classShares from a raster's binCounts and a
+   * directionalTable: per bin, one subtraction per class range from the
+   * row's cuts, then the two noData bytes moved to their own class; a row
+   * without cuts is summed byte by byte. */
+  function directionalShares(cum, table, meta) {
+    var acc = [0, 0, 0, 0, 0], n = CLASSES.length, nd = noDataOf(meta);
+    var special = [];
+    if (nd === Math.floor(nd) && nd >= 1 && nd <= 256) special.push(nd - 1);
+    if (nd === Math.floor(nd) && nd >= 0 && nd <= 255) special.push(nd);
+    for (var k = 0; k < BIN_COUNT; k++) {
+      var o = k * 257, v;
+      if (!cum[o + 256]) continue;
+      if (table.cuts[k * n] < 0) {
+        for (v = 0; v < 256; v++) acc[table.cls[k * 256 + v]] += cum[o + v + 1] - cum[o + v];
+        continue;
+      }
+      var from = 0, i;
+      for (i = 0; i <= n; i++) {
+        var to = i < n ? table.cuts[k * n + i] : 256;
+        acc[i + 1] += cum[o + to] - cum[o + from];
+        from = to;
+      }
+      for (var s = 0; s < special.length; s++) {
+        v = special[s];
+        var cnt = cum[o + v + 1] - cum[o + v];
+        if (!cnt) continue;
+        for (i = 0; i < n && v >= table.cuts[k * n + i]; i++) { /* the range v was summed in */ }
+        acc[i + 1] -= cnt;
+        acc[table.cls[k * 256 + v]] += cnt;
+      }
     }
+    var out = { good: acc[1], marginal: acc[2], weak: acc[3], none: acc[4], total: 0 };
+    out.total = out.good + out.marginal + out.weak + out.none;
     return out;
   }
 
   /* recolourPixels paints rgba from the raster at a budget and returns the
-   * legend's class shares. dir, for a directional station, is {bins, hist,
-   * azimuthDeg, beamwidthDeg}: the raster's bearing bins and histogram,
-   * built once per raster, so a budget change builds only the tables. */
+   * legend's class shares. dir, for a directional station, is {bins, cum,
+   * azimuthDeg, beamwidthDeg}: the raster's bearing bins and binCounts,
+   * built once per raster, so a budget change builds only the table. */
   function recolourPixels(rgba, raster, budget, meta, colors, dir) {
     if (!dir) {
       paint(rgba, raster, buildLut(budget, meta, colors));
@@ -528,7 +645,7 @@
     }
     var t = directionalTable(budget, meta, colors, dir.azimuthDeg, dir.beamwidthDeg);
     paintDirectional(rgba, raster, dir.bins, t.lut);
-    return directionalShares(dir.hist, t.cls);
+    return directionalShares(dir.cum, t, meta);
   }
 
   /* directionText describes a directional station for the panel. */
@@ -722,7 +839,7 @@
     function radio() { return withOwner(defaultRadio(cfg, viewer()), stationOf(data), useOwner); }
     // The bearing bins and histogram of the current raster: built once per
     // raster, only for a directional station, dropped with the raster.
-    var dirFor = null, dirBins = null, dirHist = null, binBuilds = 0;
+    var dirFor = null, dirBins = null, dirCum = null, binBuilds = 0;
     var fetchFn = opts.fetchFn || (global.fetch ? global.fetch.bind(global) : null);
     var state = null, armed = false, panel = null, ui = {}, btn = null, hint = null;
     var overlay = null, canvas = null, centreDot = null, raster = null, meta = null, data = null;
@@ -1147,6 +1264,7 @@
       if (data && data.params) {
         label += ' · antenna ' + data.params.txHeightM + ' m' + (data.params.txAssumed ? ' (assumed)' : '');
       }
+      if (ownerInUse(stationOf(data), useOwner, state)) label += ' · Owner\'s radio in use';
       ui.centre.textContent = label;
     }
 
@@ -1205,11 +1323,11 @@
       if (!directional(st) || !data || !data.center) return null;
       if (dirFor !== raster) {
         dirBins = bearingBins(meta, data.center);
-        dirHist = binHistogram(raster, dirBins);
+        dirCum = binCounts(raster, dirBins);
         dirFor = raster;
         binBuilds++;
       }
-      return { bins: dirBins, hist: dirHist, azimuthDeg: st.azimuthDeg, beamwidthDeg: st.beamwidthDeg };
+      return { bins: dirBins, cum: dirCum, azimuthDeg: st.azimuthDeg, beamwidthDeg: st.beamwidthDeg };
     }
 
     function recolor() {
@@ -1263,7 +1381,7 @@
       if (map && centreDot && map.hasLayer(centreDot)) map.removeLayer(centreDot);
       raster = null;
       meta = null;
-      dirFor = dirBins = dirHist = null;
+      dirFor = dirBins = dirCum = null;
     }
 
     // ── Requests ──
@@ -1376,6 +1494,7 @@
 
     function budgetChanged() {
       syncInputs();
+      syncCentre();
       writeHash();
       // One repaint per frame, however fast the slider moves.
       if (recolorFrame) return;
@@ -1485,8 +1604,10 @@
     stationOf: stationOf,
     withOwner: withOwner,
     ownerFields: ownerFields,
+    ownerInUse: ownerInUse,
     bearingBins: bearingBins,
-    binHistogram: binHistogram,
+    binCounts: binCounts,
+    rowCuts: rowCuts,
     directionalTable: directionalTable,
     paintDirectional: paintDirectional,
     directionalShares: directionalShares,
@@ -1495,6 +1616,7 @@
     parseColor: parseColor,
     themeColors: themeColors,
     buildLut: buildLut,
+    byteClass: byteClass,
     paint: paint,
     classShares: classShares,
     refusal: refusal,

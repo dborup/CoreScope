@@ -824,33 +824,6 @@
   /* verdictChip maps the server's verdict to the chip. Anything the server
    * may add later lands on "No verdict" rather than on a confident tone:
    * guessing green on an unknown state is the one harmful failure here. */
-  /* #1017 M4 — linkText is the profile's link budget line: the predicted
-   * reach's path loss over this profile's terrain, and the margin each way
-   * at the operator's sensitivity and environment loss, with each end's
-   * radio (its owner's approved values where stated). '' without a link. */
-  function linkText(data) {
-    var l = data && data.link;
-    if (!l || !isFinite(Number(l.lossDb)) || !isFinite(Number(l.marginABDb)) || !isFinite(Number(l.marginBADb))) return '';
-    function signed(v) { v = round(Number(v), 0); return (v >= 0 ? '+' : '−') + Math.abs(v) + ' dB'; }
-    var parts = ['Path loss ' + round(Number(l.lossDb), 0) + ' dB',
-      'margin A→B ' + signed(l.marginABDb) + ', B→A ' + signed(l.marginBADb)];
-    var owners = [];
-    [['a', 'A'], ['b', 'B']].forEach(function (s) {
-      var r = data[s[0]] && data[s[0]].radio;
-      if (!r || r.source !== 'owner') return;
-      var t = s[1] + ': owner\'s radio, ' + round(Number(r.txPowerDbm), 1) + ' dBm, ' + round(Number(r.gainDbi), 1) + ' dBi';
-      if (isFinite(Number(r.patternDb)) && isFinite(Number(r.azimuthDeg))) {
-        var p = round(Number(r.patternDb), 0);
-        t += ', aimed ' + Math.round(Number(r.azimuthDeg)) + '° (' + (p ? signed(p) : '0 dB') + ' toward ' + (s[1] === 'A' ? 'B' : 'A') + ')';
-      }
-      owners.push(t);
-    });
-    function num(v) { v = round(Number(v), 0); return (v < 0 ? '−' : '') + Math.abs(v); }
-    var tail = isFinite(Number(l.sensitivityDbm)) && isFinite(Number(l.environmentLossDb))
-      ? ' (sensitivity ' + num(l.sensitivityDbm) + ' dBm, ' + num(l.environmentLossDb) + ' dB environment loss)' : '';
-    return parts.join(' · ') + tail + (owners.length ? '. ' + owners.join('; ') : '') + '.';
-  }
-
   function verdictChip(data) {
     var v = (data && data.verdict) || {};
     var cov = (data && data.coverage) || {};
@@ -874,6 +847,46 @@
       detail = 'No elevation data for this path, so there is no clearance verdict.';
     }
     return { state: 'unknown', label: 'No verdict', tone: 'unknown', detail: detail };
+  }
+
+  /* #1017 M4 — linkText is the profile's link budget line: the predicted
+   * reach's path loss over this profile's terrain, and the margin each way
+   * at the operator's sensitivity and environment loss, with each end's
+   * radio (its owner's approved values where stated: only those are named
+   * as the owner's). '' without a link. */
+  var OWNER_RADIO_FIELDS = [
+    ['txPowerDbm', function (v) { return v + ' dBm'; }],
+    ['gainDbi', function (v) { return v + ' dBi'; }],
+    ['cableLossDb', function (v) { return v + ' dB cable loss'; }]
+  ];
+  function linkText(data) {
+    var l = data && data.link;
+    if (!l || !isFinite(Number(l.lossDb)) || !isFinite(Number(l.marginABDb)) || !isFinite(Number(l.marginBADb))) return '';
+    function signed(v) { v = round(Number(v), 0); return (v >= 0 ? '+' : '−') + Math.abs(v) + ' dB'; }
+    var parts = ['Path loss ' + round(Number(l.lossDb), 0) + ' dB',
+      'margin A→B ' + signed(l.marginABDb) + ', B→A ' + signed(l.marginBADb)];
+    var owners = [];
+    [['a', 'A'], ['b', 'B']].forEach(function (s) {
+      var r = data[s[0]] && data[s[0]].radio;
+      if (!r || r.source !== 'owner') return;
+      // Only the values the owner stated are the owner's (#1093 review
+      // F2): the others are the operator's and are not named here.
+      var stated = Array.isArray(r.ownerStated) ? r.ownerStated : [];
+      var vals = [];
+      OWNER_RADIO_FIELDS.forEach(function (f) {
+        if (stated.indexOf(f[0]) >= 0 && isFinite(Number(r[f[0]]))) vals.push(f[1](round(Number(r[f[0]]), 1)));
+      });
+      var t = s[1] + ': owner\'s radio' + (vals.length ? ', ' + vals.join(', ') : '');
+      if (isFinite(Number(r.patternDb)) && isFinite(Number(r.azimuthDeg))) {
+        var p = round(Number(r.patternDb), 0);
+        t += ', aimed ' + Math.round(Number(r.azimuthDeg)) + '° (' + (p ? signed(p) : '0 dB') + ' toward ' + (s[1] === 'A' ? 'B' : 'A') + ')';
+      }
+      owners.push(t);
+    });
+    function num(v) { v = round(Number(v), 0); return (v < 0 ? '−' : '') + Math.abs(v); }
+    var tail = isFinite(Number(l.sensitivityDbm)) && isFinite(Number(l.environmentLossDb))
+      ? ' (sensitivity ' + num(l.sensitivityDbm) + ' dBm, ' + num(l.environmentLossDb) + ' dB environment loss)' : '';
+    return parts.join(' · ') + tail + (owners.length ? '. ' + owners.join('; ') : '') + '.';
   }
 
   /* surfaceState is the DSM state the panel is allowed to speak, which is
