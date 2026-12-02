@@ -3217,23 +3217,41 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 
 /* #1065 (#1081 review F5) — a credit link is a tap target of at least
    --mc-credit-tap-min square CSS px: the dataset link of the Skærmkort and
-   orthophoto credits was a 52x12 px box at 375x560. The box is padding
-   the link takes back with an equal negative margin, so the line the
-   attribution lays out, and with it the bar, is exactly as tall and wide as
-   before (the padding is part of the link's hit area, not of the layout). */
+   orthophoto credits was a 52x12 px box at 375x560. The link stays an
+   inline box; its hit area is a ::after box around it, and the link is
+   positioned above the credit's text, so the box wins the hit test over the
+   text of the credit. Boxes of different lines must not overlap, or the
+   later one steals the taps of the earlier one: on a touch screen or a
+   narrow one the credit therefore gives every line a --mc-credit-tap-min
+   slot (--mc-credit-tap-slot, a little over the minimum so that rounding
+   cannot drop the box under it) and the box fills its own slot. The compact credit of
+   an inset (#752) clips and scrolls instead: its box is clipped with it, so
+   it never sticks out, and the credit is at least one tap target tall; a
+   compact credit with several links on its two lines shares its height. */
 :root {
   --mc-credit-tap-min: 24px;
-  --mc-credit-tap-pad-v: 6px;
+  --mc-credit-tap-slot: 26px;
+  --mc-credit-tap-pad-v: 7px;
   --mc-credit-tap-pad-h: 4px;
 }
 .leaflet-container .leaflet-control.leaflet-control-attribution a {
-  display: inline-block;
-  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+}
+.leaflet-container .leaflet-control.leaflet-control-attribution a::after {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--mc-credit-tap-pad-v));
+  bottom: calc(-1 * var(--mc-credit-tap-pad-v));
+  left: calc(-1 * var(--mc-credit-tap-pad-h));
+  right: calc(-1 * var(--mc-credit-tap-pad-h));
   min-width: var(--mc-credit-tap-min);
   min-height: var(--mc-credit-tap-min);
-  padding: var(--mc-credit-tap-pad-v) var(--mc-credit-tap-pad-h);
-  margin: calc(-1 * var(--mc-credit-tap-pad-v)) calc(-1 * var(--mc-credit-tap-pad-h));
-  text-align: center;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .leaflet-container .leaflet-control.leaflet-control-attribution:not(.mc-credit-compact) {
+    line-height: var(--mc-credit-tap-slot);
+  }
 }
 
 /* #752 — the inset maps credit the viewer's active base map through the
@@ -3252,6 +3270,9 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: var(--mc-credit-compact-padding);
+  /* issue 1065: one tap target tall, the links boxes fill it (clipped with it) */
+  min-height: var(--mc-credit-tap-min);
+  --mc-credit-tap-pad-v: 12px;
   background: color-mix(in srgb, var(--surface-1) 88%, transparent) !important;
   color: var(--text-muted) !important;
 }

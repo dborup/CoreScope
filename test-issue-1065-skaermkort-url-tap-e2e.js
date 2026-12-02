@@ -149,53 +149,97 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     } finally { await ctx.close(); }
   });
 
-  // F5 — the credit links' tap boxes
-  const tapBoxes = (page) => page.evaluate(() => {
-    const bar = document.querySelector('.leaflet-control-attribution');
-    const r = bar.getBoundingClientRect();
-    return {
-      barHeight: r.height,
-      links: Array.from(bar.querySelectorAll('a')).map((a) => {
-        const b = a.getBoundingClientRect();
-        // The box must be what a tap hits: probe its centre.
-        const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
-        return { text: a.textContent, href: a.getAttribute('href'), w: b.width, h: b.height, hit: hit === a || a.contains(hit) };
-      }),
+  // F5 — the credit links' tap boxes, as a finger hits them: from the centre
+  // of each link, how far does elementFromPoint still land on the link, up
+  // and down the column and along the row? Not the nominal rect: a padded
+  // box that the next line's text wins is not a tap target.
+  const hitBoxes = (page, barSel) => page.evaluate((sel) => {
+    const bar = document.querySelector(sel);
+    bar.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const run = (cx, cy, dx, dy) => {
+      const on = (t) => { const e = document.elementFromPoint(cx + dx * t, cy + dy * t); return !!e && (e === a0 || a0.contains(e)); };
+      let n = 0; while (n < 80 && on(n + 1)) n++; return n;
     };
-  });
+    let a0 = null;
+    const out = { barHeight: bar.getBoundingClientRect().height, links: [] };
+    for (const a of bar.querySelectorAll('a')) {
+      a0 = a;
+      const r = Array.from(a.getClientRects()).sort((p, q) => q.width - p.width)[0];
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      out.links.push({
+        text: a.textContent, href: a.getAttribute('href'),
+        h: run(cx, cy, 0, -1) + run(cx, cy, 0, 1) + 1,
+        w: run(cx, cy, -1, 0) + run(cx, cy, 1, 0) + 1,
+      });
+    }
+    return out;
+  }, barSel);
+  const assertTap = (s, what) => {
+    assert(s.links.length >= 1, what + ': no links');
+    for (const l of s.links) assert(l.w >= MIN_TAP && l.h >= MIN_TAP, `${what}: ${l.text} (${l.href}) is hit over ${l.w}x${l.h}`);
+  };
+  const BAR = '.leaflet-control-attribution';
   for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
-    await step(`${vp.width}x${vp.height}: every Skærmkort credit link, the dataset link included, is a >= ${MIN_TAP}x${MIN_TAP} tap box`, async () => {
+    await step(`${vp.width}x${vp.height}: every Skærmkort credit link, the dataset link included, is hit over >= ${MIN_TAP}x${MIN_TAP}`, async () => {
       const { ctx, page, rec } = await newCtx(vp);
       try {
         await gotoMap(page);
         await selectBase(page, 'dataforsyningen-skaermkort');
-        const s = await tapBoxes(page);
+        const s = await hitBoxes(page, BAR);
         assert(s.links.some(l => /skaermkortet/.test(l.href || '')), 'no dataset link: ' + JSON.stringify(s.links));
         assert(s.links.length >= 2, 'links: ' + JSON.stringify(s.links));
-        for (const l of s.links) {
-          assert(l.w >= MIN_TAP && l.h >= MIN_TAP, `${l.text} (${l.href}) is ${l.w.toFixed(1)}x${l.h.toFixed(1)}`);
-          assert(l.hit, `${l.text}: its centre is covered by another element`);
-        }
+        assertTap(s, 'map credit');
         assert(rec.errors.length === 0, 'console errors: ' + rec.errors.join(' | '));
       } finally { await ctx.close(); }
     });
   }
 
-  // Desktop: the bar is no taller than the same bar without the tap padding.
-  await step('desktop: the attribution bar is as tall as one line of text, the padding does not grow it', async () => {
+  // The compact credit of an inset (#752) clips and scrolls: the hit area
+  // lives inside it and is still a tap target, and nothing sticks out.
+  const NODE_KEY = process.env.NODE_KEY || '988396af0ff369c2178a8c2a303661bf26193257136ed4452b6eadd9547011e9';
+  for (const vp of [{ width: 375, height: 560 }, { width: 390, height: 844 }]) {
+    await step(`${vp.width}x${vp.height}: the compact inset credit's links are hit over >= ${MIN_TAP}x${MIN_TAP}`, async () => {
+      const { ctx, page } = await newCtx(vp);
+      try {
+        await ctx.route(BASE + '/api/config/client', async (route) => {
+          const response = await route.fetch();
+          const config = await response.json();
+          delete config.tiles;
+          config.map = Object.assign({}, config.map, { tiles: { providers: { esri: { enabled: true } } } });
+          await route.fulfill({ response, json: config });
+        });
+        await page.addInitScript(() => { try { localStorage.setItem('mc-light-tile-provider', 'esri-imagery'); } catch (_) {} });
+        await page.goto(`${BASE}/#/nodes/${NODE_KEY}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#nodeFullMap .leaflet-control-attribution.mc-credit-compact, #nodeMap .leaflet-control-attribution.mc-credit-compact', { timeout: 20000 });
+        const sel = '.leaflet-control-attribution.mc-credit-compact';
+        const s = await hitBoxes(page, sel);
+        assertTap(s, 'compact credit');
+        const out = await page.evaluate((q) => {
+          const ctl = document.querySelector(q), c = ctl.getBoundingClientRect();
+          return Array.from(ctl.querySelectorAll('a')).map((a) => {
+            const r = a.getBoundingClientRect();
+            return { top: r.top >= c.top - 0.5, bottom: r.bottom <= c.bottom + 0.5 };
+          });
+        }, sel);
+        assert(out.every(o => o.top && o.bottom), 'a link line sticks out of the compact credit: ' + JSON.stringify(out));
+      } finally { await ctx.close(); }
+    });
+  }
+
+  // Desktop: the bar is no taller than the same bar without the tap box.
+  await step('desktop: the attribution bar is as tall as one line of text, the tap box does not grow it', async () => {
     const { ctx, page } = await newCtx({ width: 1100, height: 720 });
     try {
       await gotoMap(page);
       await selectBase(page, 'dataforsyningen-skaermkort');
-      const withPad = await tapBoxes(page);
+      const withPad = await hitBoxes(page, BAR);
       const plain = await page.evaluate(() => {
         const st = document.createElement('style');
-        st.textContent = '.leaflet-control-attribution a { display: inline !important; padding: 0 !important; margin: 0 !important; min-width: 0 !important; min-height: 0 !important; }';
+        st.textContent = '.leaflet-control-attribution a { position: static !important; z-index: auto !important; } .leaflet-control-attribution a::after { display: none !important; }';
         document.head.appendChild(st);
         return document.querySelector('.leaflet-control-attribution').getBoundingClientRect().height;
       });
-      assert(Math.abs(withPad.barHeight - plain) <= 0.5, `bar ${withPad.barHeight} px, ${plain} px without the tap padding`);
-      for (const l of withPad.links) assert(l.h >= MIN_TAP, `${l.text}: ${l.h}`);
+      assert(Math.abs(withPad.barHeight - plain) <= 0.5, `bar ${withPad.barHeight} px, ${plain} px without the tap box`);
     } finally { await ctx.close(); }
   });
 
