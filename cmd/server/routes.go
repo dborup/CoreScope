@@ -742,6 +742,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Retention:           s.cfg.retentionClientConfig(),
 		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled()},
 		DHM:                 s.dhmClientConfig(),
+		GeoDanmark:          geoDanmarkSource(),
 		Heritage:            s.heritageClientConfig(),
 		Masts:               s.mastsClientConfig(),
 		Skraafoto:           s.skraafotoClientConfig(),

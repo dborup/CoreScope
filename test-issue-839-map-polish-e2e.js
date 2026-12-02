@@ -39,7 +39,8 @@ const JELLING = '#/map?lat=55.7565&lon=9.4195&zoom=15';
 const NATUR_BASE = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
 const DHM_PATH = '/api/map/dhm/wms';
 const DHM_CREDIT = 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel, CC BY 4.0';
-const SK_CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
+// #1065 M6: the server's geoDanmark block adds the handle, linked to the terms.
+const SK_CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (@geodanmark), Skærmkort, CC BY 4.0';
 const DATASET = { terrain: 'https://dataforsyningen.dk/data/930', contours: 'https://dataforsyningen.dk/data/926' };
 const DHM_BLOCK = {
   enabled: true, url: DHM_PATH, layer: 'dhm_terraen_skyggekort',

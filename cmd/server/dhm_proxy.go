@@ -291,6 +291,19 @@ type DHMOrthoClientConfig struct {
 	ForeignMask *dhm.TileMask `json:"foreignMask"`
 }
 
+// GeoDanmarkSource is /api/config/client's geoDanmark (#1065 M6):
+// GeoDanmark's credit as its terms ask for it, the handle linked to the
+// terms page, as in the orthophoto block (M4), for the credit the browser
+// builds itself: the Skærmkort base maps.
+type GeoDanmarkSource struct {
+	SourceName string `json:"sourceName"`
+	SourceURL  string `json:"sourceUrl"`
+}
+
+func geoDanmarkSource() GeoDanmarkSource {
+	return GeoDanmarkSource{SourceName: dhm.GeoDanmarkHandle, SourceURL: dhm.GeoDanmarkTermsURL}
+}
+
 // dhmCoverageBounds is dhm.Coverage as Leaflet bounds.
 func dhmCoverageBounds() [2][2]float64 {
 	c := dhm.Coverage

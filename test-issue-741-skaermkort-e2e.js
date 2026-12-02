@@ -85,7 +85,9 @@ const KEY = 'e2e-1065-dummy-client-key';
 const DAF_ON = { enabled: true, apiKey: KEY };
 const DANISH_WMS = /^https:\/\/(api\.dataforsyningen|wms\.datafordeler)\.dk\//;
 const DANISH_IMG = 'img.leaflet-tile[src^="https://api.dataforsyningen.dk/"], img.leaflet-tile[src^="https://wms.datafordeler.dk/"]';
-const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark, Skærmkort, CC BY 4.0';
+// #1065 M6: the server's geoDanmark block adds the handle, linked to the terms.
+const CREDIT = 'Indeholder data fra Klimadatastyrelsen og GeoDanmark (@geodanmark), Skærmkort, CC BY 4.0';
+const GEODANMARK_TERMS = 'https://www.geodanmark.dk/home/vejledninger/vilkaar-for-data-anvendelse/';
 const DATASET_URL = 'https://datafordeler.dk/dataoversigt/skaermkortet/skaermkortet-klassisk-plus-daempet-plus-graa-wms/';
 const LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
 const OSM_CREDIT = '© OpenStreetMap contributors';
@@ -93,7 +95,7 @@ const OSM_CREDIT = '© OpenStreetMap contributors';
 const NATUR_ID = 'dataforsyningen-natur-friluft';
 const NATUR_BASE = 'https://api.dataforsyningen.dk/wms/natur_friluftskort';
 const NATUR_LAYER = 'Natur_Friluft_basis';
-const SK_CREDIT = { text: CREDIT, dataset: DATASET_URL, datasetText: 'Skærmkort' };
+const SK_CREDIT = { text: CREDIT, dataset: DATASET_URL, datasetText: 'Skærmkort', source: GEODANMARK_TERMS };
 const NATUR_CREDIT = { text: 'Indeholder data fra Klimadatastyrelsen, Natur- og Friluftskort, CC BY 4.0',
   dataset: 'https://dataforsyningen.dk/data/2683', datasetText: 'Natur- og Friluftskort' };
 // The owner's cold timing for a Natur GetMap (#741 token checks).
@@ -423,6 +425,9 @@ function checkGetMap(url, layer, base = WMS_BASE) {
       assert(l.target === '_blank' && /noopener/.test(l.rel), label + ': link attributes: ' + JSON.stringify(l));
     }
     assert(/license/.test(li[0].rel), label + ': licence rel: ' + li[0].rel);
+    const so = s.links.filter(l => l.href === GEODANMARK_TERMS);
+    if (c.source) assert(so.length === 1 && so[0].text === '@geodanmark' && /noopener/.test(so[0].rel), label + ': GeoDanmark terms link: ' + JSON.stringify(s.links));
+    else assert(so.length === 0, label + ': a GeoDanmark link on another credit: ' + JSON.stringify(s.links));
   }
   function checkTokens(rec, label) {
     for (const u of rec.tokens) {

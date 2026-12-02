@@ -1712,6 +1712,11 @@ type ClientConfigResponse struct {
 	// the key or the token.
 	DHM *DHMClientConfig `json:"dhm,omitempty"`
 
+	// GeoDanmark is GeoDanmark's handle and the terms page its credit
+	// links, for the Skærmkort credit the browser builds (#1065 M6).
+	// Always present: constants only.
+	GeoDanmark GeoDanmarkSource `json:"geoDanmark"`
+
 	// Heritage offers the #723 protected ancient monuments overlay. Omitted
 	// unless map.heritage.enabled is true.
 	Heritage *HeritageClientConfig `json:"heritage,omitempty"`

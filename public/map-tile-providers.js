@@ -308,7 +308,7 @@
       if (style.provider === 'datafordeler' && HAS_DATAFORDELER) REGISTRY[key] = style;
       // #741 — a style's CC BY 4.0 credit, its dataset and licence linked
       // by the shared walker (#733); built here, where the DOM is ready.
-      if (style.credit) style.attribution = buildCredit(style.credit.attribution, creditLinks(style.credit));
+      if (style.credit) style.attribution = _baseMapCredit(style.credit);
     }
 
     // #332 — the fallback defaults must stay resolvable no matter how the
@@ -1269,6 +1269,24 @@
     ];
   }
 
+  /* A base map's credit (#741). #1065 M6: GeoDanmark's terms ask for its
+   * handle linked to their page, as on the orthophoto (M4). The server
+   * sends both (/api/config/client geoDanmark, from internal/dhm), so a
+   * credit that names GeoDanmark (Skærmkort's) gets the handle after the
+   * name, and the links lead with it (sourceCreditLinks); in any other
+   * credit neither the name nor the mark is found, so it is unchanged.
+   * Without a usable pair (an older server) every credit stays as it was. */
+  function _baseMapCredit(c) {
+    var g = (typeof window !== 'undefined' && window.MC_GEODANMARK_CFG) || null;
+    if (!g || typeof g.sourceName !== 'string' || !g.sourceName ||
+        typeof g.sourceUrl !== 'string' || g.sourceUrl.indexOf('https://') !== 0) {
+      return buildCredit(c.attribution, creditLinks(c));
+    }
+    var text = c.attribution.replace('GeoDanmark', function (m) { return m + ' (' + g.sourceName + ')'; });
+    return buildCredit(text, sourceCreditLinks({ sourceName: g.sourceName, sourceUrl: g.sourceUrl,
+      datasetName: c.datasetName, datasetUrl: c.datasetUrl, licenseName: c.licenseName, licenseUrl: c.licenseUrl }));
+  }
+
   // The marks are consumed in text order: see the ordering contract above.
   function _overlayCredit(cfg) {
     return buildCredit(cfg.attribution, creditLinks(cfg));
@@ -1597,7 +1615,7 @@
    *     are not remembered, as before.
    *   - Its credit is the block's own, through the #733 walker. #1065:
    *     GeoDanmark's terms ask for its handle linked to their page, so
-   *     the block's sourceName/sourceUrl lead the links (orthoCreditLinks).
+   *     the block's sourceName/sourceUrl lead the links (sourceCreditLinks).
    */
   var ORTHO_ID    = 'dhm-ortho';
   var ORTHO_GROUP_LABEL = 'Aerial photo'; // #845: its row in the Denmark group
@@ -1616,10 +1634,11 @@
     return c;
   }
 
-  // #1065 M4: the ortho credit's links in text order (#765): GeoDanmark's
+  // #1065 M4: a GeoDanmark credit's links in text order (#765): GeoDanmark's
   // handle to its terms, then the dataset and the licence. A block without
   // the source parts (a server before #1065) links the other two only.
-  function orthoCreditLinks(cfg) {
+  // The orthophoto and, since M6, the Skærmkort credit use it.
+  function sourceCreditLinks(cfg) {
     return [{ key: 'source', mark: cfg.sourceName, href: cfg.sourceUrl, rel: 'noopener noreferrer' }]
       .concat(creditLinks(cfg));
   }
@@ -1684,7 +1703,7 @@
       minZoom: cfg.minZoom,
       maxZoom: cfg.maxZoom,
       bounds: L.latLngBounds(cfg.bounds),
-      attribution: buildCredit(cfg.attribution, orthoCreditLinks(cfg)),
+      attribution: buildCredit(cfg.attribution, sourceCreditLinks(cfg)),
       className: 'mc-ortho-tiles'
     });
     // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
