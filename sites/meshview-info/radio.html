@@ -80,13 +80,11 @@
     .set-row .v.dim { color:var(--text); }
     .set-row .v small { color:var(--muted); font-size:.72rem; }
 
-    /* TABLE */
-    .tx-table { width:100%; border-collapse:collapse; margin:14px 0; background:var(--bg2); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
-    .tx-table th { font-family:var(--mono); font-size:.66rem; color:var(--muted); letter-spacing:.1em; text-transform:uppercase; text-align:left; padding:12px 18px; border-bottom:1px solid var(--border); background:var(--bg3); }
-    .tx-table td { font-family:var(--mono); font-size:.84rem; color:var(--text); padding:11px 18px; border-bottom:1px solid rgba(0,229,160,.05); }
-    .tx-table tr:last-child td { border-bottom:none; }
-    .tx-table td:first-child { color:var(--accent2); }
-    .tx-table td:not(:first-child) { color:var(--accent); }
+    /* EXTERNAL LINKS */
+    .ext-links { display:flex; flex-wrap:wrap; gap:4px 24px; margin:4px 0 0; }
+    .ext-links a { font-family:var(--mono); font-size:.76rem; color:var(--accent); text-decoration:none; letter-spacing:.04em; display:inline-flex; align-items:center; gap:6px; min-height:44px; }
+    .ext-links a::after { content:'→'; }
+    .ext-links a:hover, .ext-links a:focus-visible { text-decoration:underline; }
 
     /* REGION SCOPE */
     .scope-code { font-family:var(--mono); font-size:.82rem; color:var(--accent); background:var(--bg3); padding:1px 6px; border-radius:3px; }
@@ -129,24 +127,32 @@
 
 <nav>
   <div class="nav-inner">
-    <a href="/velkommen" class="logo">mesh<span>view</span>.dk</a>
+    <div class="nav-brand">
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
+    </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="/velkommen#noder">Noder</a></li>
-      <li><a href="/velkommen#guide">Kom i gang</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
+      <li><a href="/velkommen/#guide">Kom i gang</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
+    <div class="nav-status">
+      <span class="live-dot" id="api-dot"></span>
+      <span id="api-status-text">Forbinder…</span>
+    </div>
   </div>
 </nav>
 
 <section class="doc-hero">
   <div class="wrap">
-    <a href="/velkommen#" class="back-link">← Tilbage til forsiden</a>
+    <a href="/velkommen/" class="back-link">← Tilbage til forsiden</a>
     <div class="doc-tag" style="margin-top:18px">// anbefalede radio-indstillinger</div>
     <h1>Radio-<em>indstillinger</em></h1>
     <p class="lead">
-      Her er MeshViews hidtidige lokale indstillinger. Bekræft altid frekvens, bandwidth, spreading factor
+      Her er grundindstillingerne for det danske netværk. Resten af repeaterens indstillinger følger den fælles
+      danske anbefaling på <a class="inline" href="https://meshguide.dk/#/defaults" target="_blank" rel="noopener">MeshGuide.dk</a>. Bekræft altid frekvens, bandwidth, spreading factor
       og coding rate med dit lokale netværk; presetnavne og standardværdier kan ændre sig mellem appversioner.
       Brug ikke presetnavnet alene som kontrol. Appen kan vise "Custom", når du ændrer værdierne.
     </p>
@@ -171,7 +177,7 @@
     </div>
     <div class="callout warn">
       <span class="ico">⚠</span>
-      <p>For entydigt at kunne identificere repeatere anbefaler vi at sætte <strong>Path Hash Mode</strong> til <strong>2-Byte</strong>. På companion-noden finder du indstillingen direkte i MeshCore-appen under <em style="font-style:normal;color:var(--text)">Experimental Settings</em>.</p>
+      <p>For entydigt at kunne identificere repeatere anbefaler vi at sætte <strong>Path Hash Mode</strong> til <strong>2-Byte</strong>. På companion-noden finder du indstillingen direkte i MeshCore-appen under <em style="font-style:normal;color:var(--text)">Experimental Settings</em>. Læs mere om <a class="inline" href="https://wiki.meshnet.dk/wiki/Path.hash.mode" target="_blank" rel="noopener">path.hash.mode i wikien</a>.</p>
     </div>
   </div>
 </section>
@@ -185,7 +191,7 @@
     <p class="sec-sub">Indstillinger til stationære repeatere, der videresender trafik på netværket.</p>
     <div class="callout info">
       <span class="ico">ℹ</span>
-      <p>Indstillingerne herunder med <strong>set</strong> sættes via kommandolinjen (CLI) i MeshCore-appen under <em style="font-style:normal;color:var(--text)">Command Line</em>. Alle kommandoer skrives med små bogstaver — f.eks. <code class="scope-code">set loop.detect moderate</code>.</p>
+      <p>Indstillingerne herunder med <strong>set</strong> sættes via kommandolinjen (CLI) i MeshCore-appen under <em style="font-style:normal;color:var(--text)">Command Line</em>. Alle kommandoer skrives med små bogstaver — f.eks. <code class="scope-code">set path.hash.mode 1</code>.</p>
     </div>
     <div class="set-card">
       <div class="set-head repeater"><span class="dot"></span><span class="title">Repeater-indstillinger</span></div>
@@ -194,40 +200,18 @@
       <div class="set-row"><span class="k">Bandwidth</span><span class="v">62.5 kHz</span></div>
       <div class="set-row"><span class="k">Spread factor</span><span class="v">8</span></div>
       <div class="set-row"><span class="k">Coding rate</span><span class="v">8</span></div>
-      <div class="set-row"><span class="k">Byte path</span><span class="v">2</span></div>
-      <div class="set-row"><span class="k">Zero-hop adverts</span><span class="v">240 minutter</span></div>
-      <div class="set-row"><span class="k">Flood adverts</span><span class="v">47 timer</span></div>
-      <div class="set-row"><span class="k">set agc.reset.interval</span><span class="v">4</span></div>
-      <div class="set-row"><span class="k">set multi.acks</span><span class="v">1</span></div>
-      <div class="set-row"><span class="k">set rxdelay</span><span class="v">3</span></div>
-      <div class="set-row"><span class="k">set path.hash.mode</span><span class="v">1</span></div>
-      <div class="set-row"><span class="k">set loop.detect</span><span class="v">moderate</span></div>
-      <div class="set-row"><span class="k">set txdelay</span><span class="v dim"><small>se nedenfor</small></span></div>
-      <div class="set-row"><span class="k">set direct.txdelay</span><span class="v dim"><small>se nedenfor</small></span></div>
+      <div class="set-row"><span class="k">set path.hash.mode</span><span class="v">1 <small>(2-byte)</small></span></div>
     </div>
-  </div>
-</section>
-
-<div class="wrap"><div class="divider"></div></div>
-
-<!-- TX DELAY -->
-<section class="doc-section">
-  <div class="wrap">
-    <h2><span class="ico">⏱</span> TX Delay-indstillinger</h2>
-    <p class="sec-sub">
-      Observer trafikken og naboerne, før du justerer forsinkelserne. Tabellen er en lokal rettesnor,
-      ikke en automatisk firmwareberegning eller et krav om en uges indlæring. Justér sammen med dit lokale netværk.
-    </p>
-    <table class="tx-table">
-      <thead><tr><th>Antal naboer</th><th>TX Delay</th><th>Direct TX Delay</th></tr></thead>
-      <tbody>
-        <tr><td>0–1</td><td>0.3</td><td>0.1</td></tr>
-        <tr><td>2–4</td><td>0.5</td><td>0.5</td></tr>
-        <tr><td>5–9</td><td>1.0</td><td>0.5</td></tr>
-        <tr><td>10–14</td><td>1.5</td><td>1.0</td></tr>
-        <tr><td>&gt;14</td><td>2.0</td><td>2.0</td></tr>
-      </tbody>
-    </table>
+    <div class="callout info">
+      <span class="ico">ℹ</span>
+      <p><strong>Resten af indstillingerne:</strong> dutycycle, adverts, rxdelay og txdelay, loop.detect, flood.max.unscoped, owner.info og de øvrige repeater-indstillinger følger den fælles danske anbefaling på MeshGuide.dk. Med MeshGuide kan du også forbinde til din repeater fra browseren og få indstillingerne sammenlignet og rettet.</p>
+    </div>
+    <div class="ext-links">
+      <a href="https://meshguide.dk/#/defaults/indstillinger" target="_blank" rel="noopener">Se anbefalingerne</a>
+      <a href="https://meshguide.dk/#/defaults/def-delays" target="_blank" rel="noopener">rxdelay og txdelay efter antal naboer</a>
+      <a href="https://meshguide.dk/#/repeater" target="_blank" rel="noopener">Sæt en repeater op med MeshGuide</a>
+      <a href="https://wiki.meshnet.dk/wiki/Radioindstillinger" target="_blank" rel="noopener">Radioindstillinger i wikien</a>
+    </div>
   </div>
 </section>
 
@@ -285,7 +269,7 @@
 
     <div class="callout info">
       <span class="ico">ℹ</span>
-      <p>Find de opdaterede regioner og scopes for netop dit område på <a class="inline" href="https://meshguide.dk" target="_blank" rel="noopener" style="color:var(--accent2)">meshguide.dk</a>.</p>
+      <p>Find de opdaterede regioner og scopes for netop dit område på <a class="inline" href="https://meshguide.dk/#/defaults/regioner" target="_blank" rel="noopener" style="color:var(--accent2)">meshguide.dk</a>, og læs om regioner i <a class="inline" href="https://wiki.meshnet.dk/wiki/Regioner" target="_blank" rel="noopener" style="color:var(--accent2)">wikien</a>.</p>
     </div>
   </div>
 </section>
@@ -299,10 +283,6 @@
       <span class="ico">⚠</span>
       <p><strong>Kontrollér lokalt:</strong> De viste værdier er ikke en garanti for alle danske regioner. Bekræft frekvens, spreading factor, bandwidth og coding rate med dit lokale netværk. Valg af sendeeffekt og antenne skal også passe til de gældende regler.</p>
     </div>
-    <div class="callout info">
-      <span class="ico">ℹ</span>
-      <p><strong>Bemærk #2:</strong> Tjek med dine lokale MeshCore-grupper, da de kan have andre advert-intervaller. Værdierne her er gennemsnit af, hvad vi har set på netværket.</p>
-    </div>
   </div>
 </section>
 
@@ -311,14 +291,18 @@
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="/hardware">Hardware</a></li>
-      <li><a href="/observer">Bliv observer</a></li>
-      <li><a href="/faq">FAQ</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
   </div>
 </footer>
 
+<script src="/meshview-info-assets/nav-status.js"></script>
 </body>
 </html>

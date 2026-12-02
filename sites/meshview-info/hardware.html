@@ -130,32 +130,42 @@
       .dev-grid,.eq-grid { grid-template-columns:1fr; }
       .nav-links { display:none; }
     }
+    .wiki-more { font-family:var(--mono); font-size:.74rem; color:var(--muted); letter-spacing:.04em; margin-top:14px; }
+    .wiki-more a { color:var(--accent); text-decoration:none; display:inline-flex; align-items:center; min-height:32px; }
+    .wiki-more a:hover, .wiki-more a:focus-visible { text-decoration:underline; }
   </style>
 </head>
 <body>
 
 <nav>
   <div class="nav-inner">
-    <a href="/velkommen" class="logo">mesh<span>view</span>.dk</a>
+    <div class="nav-brand">
+      <a href="/velkommen/" class="logo">mesh<span>view</span>.dk</a>
+    </div>
     <ul class="nav-links">
-      <li><a href="https://meshview.dk/#/live" target="_blank" rel="noopener">Live</a></li>
-      <li><a href="/velkommen#noder">Noder</a></li>
-      <li><a href="/velkommen#guide">Kom i gang</a></li>
-      <li><a href="/guider">Guider</a></li>
-      <li><a href="https://tools.meshview.dk">Værktøjer</a></li>
+      <li><a href="https://meshview.dk/#/live">Live</a></li>
+      <li><a href="/#/nodes">Noder</a></li>
+      <li><a href="/velkommen/#guide">Kom i gang</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="/vaerktoejer/">Værktøjer</a></li>
     </ul>
+    <div class="nav-status">
+      <span class="live-dot" id="api-dot"></span>
+      <span id="api-status-text">Forbinder…</span>
+    </div>
   </div>
 </nav>
 
 <section class="doc-hero">
   <div class="wrap">
-    <a href="/velkommen#" class="back-link">← Tilbage til forsiden</a>
+    <a href="/velkommen/" class="back-link">← Tilbage til forsiden</a>
     <div class="doc-tag" style="margin-top:18px">// understøttet hardware</div>
     <h1>Hardware til <em>MeshCore</em></h1>
     <p class="lead">
       Herunder er en oversigt over relevante enheder, delt op efter brug. Kontrollér den præcise
-      hardwareversion, 868 MHz-variant og firmwareunderstøttelse før køb. Følg <a class="inline" href="/velkommen#guide">kom i gang-guiden</a>, og kontrollér derefter de
-      danske preset på <a class="inline" href="/radio">radio-indstillingerne</a>.
+      hardwareversion, 868 MHz-variant og firmwareunderstøttelse før køb. Følg <a class="inline" href="/velkommen/#guide">kom i gang-guiden</a>, og kontrollér derefter de
+      danske preset på <a class="inline" href="/radio/">radio-indstillingerne</a>.
     </p>
   </div>
 </section>
@@ -205,6 +215,7 @@
       </a>
 
     </div>
+    <p class="wiki-more">Mere i wikien: <a href="https://wiki.meshnet.dk/wiki/SenseCAP_Card_Tracker_T1000-E" target="_blank" rel="noopener">SenseCAP T1000-E</a> · <a href="https://wiki.meshnet.dk/wiki/Wio_Tracker_L1" target="_blank" rel="noopener">Wio Tracker L1</a></p>
   </div>
 </section>
 
@@ -236,6 +247,7 @@
       </a>
 
     </div>
+    <p class="wiki-more">Mere i wikien: <a href="https://wiki.meshnet.dk/wiki/SenseCAP_Solar_Node_P1-Pro" target="_blank" rel="noopener">SenseCAP Solar Node P1 Pro</a></p>
   </div>
 </section>
 
@@ -278,7 +290,7 @@
           <span class="dev-tag hot">Skærm</span>
         </div>
       </a>
-      <a class="dev-card" href="/velkommen#guide">
+      <a class="dev-card" href="https://heltec.org/project/wifi-lora-32-v3/" target="_blank" rel="noopener">
         <div class="dev-head">
           <div>
             <div class="dev-name">Heltec WiFi LoRa 32 V3/V4</div>
@@ -309,7 +321,7 @@
           <span class="dev-tag hot">Skærm</span>
         </div>
       </a>
-      <a class="dev-card" href="/velkommen#guide">
+      <a class="dev-card" href="https://lilygo.cc/products/t-beam" target="_blank" rel="noopener">
         <div class="dev-head">
           <div>
             <div class="dev-name">LilyGo T-Beam (v1.1+)</div>
@@ -324,7 +336,7 @@
           <span class="dev-tag hot">Repeatere</span>
         </div>
       </a>
-      <a class="dev-card" href="/velkommen#guide">
+      <a class="dev-card" href="https://store.rakwireless.com/products/rak4631-lpwan-node" target="_blank" rel="noopener">
         <div class="dev-head">
           <div>
             <div class="dev-name">RAK4631 / WisBlock</div>
@@ -341,7 +353,7 @@
           <span class="dev-tag hot">Companions</span>
         </div>
       </a>
-      <a class="dev-card" href="/velkommen#guide">
+      <a class="dev-card" href="https://wiki.bqvoy.com/en/meshtastic/station-g2" target="_blank" rel="noopener">
         <div class="dev-head">
           <div>
             <div class="dev-name">Station G2</div>
@@ -389,6 +401,7 @@
       </a>
 
     </div>
+    <p class="wiki-more">Mere i wikien: <a href="https://wiki.meshnet.dk/wiki/Heltec_V3" target="_blank" rel="noopener">Heltec V3</a> · <a href="https://wiki.meshnet.dk/wiki/Heltec_V4" target="_blank" rel="noopener">Heltec V4</a> · <a href="https://wiki.meshnet.dk/wiki/XIAO_ESP32S3_%26_Wio-SX1262_Kit" target="_blank" rel="noopener">XIAO ESP32S3 + Wio SX1262</a></p>
   </div>
 </section>
 
@@ -433,6 +446,7 @@
       </div>
 
     </div>
+    <p class="wiki-more">Mere i wikien: <a href="https://wiki.meshnet.dk/wiki/Antenne" target="_blank" rel="noopener">Antenner</a> · <a href="https://wiki.meshnet.dk/wiki/Line_of_sight" target="_blank" rel="noopener">Line of sight</a> · <a href="https://wiki.meshnet.dk/wiki/Noise_Floor" target="_blank" rel="noopener">Støjgulv</a></p>
   </div>
 </section>
 
@@ -441,14 +455,18 @@
     <div class="footer-logo">meshview.dk</div>
     <ul class="footer-links">
       <li><a href="https://meshcore.io" target="_blank" rel="noopener">MeshCore</a></li>
-      <li><a href="https://meshguide.dk" target="_blank" rel="noopener">Guide</a></li>
-      <li><a href="/observer">Bliv observer</a></li>
-      <li><a href="/faq">FAQ</a></li>
+      <li><a href="/guider/">Guider</a></li>
+      <li><a href="/observer/">Bliv observer</a></li>
+      <li><a href="/faq/">FAQ</a></li>
+      <li><a href="https://status.meshview.dk/">Status</a></li>
+      <li><a href="https://meshguide.dk/" target="_blank" rel="noopener">MeshGuide</a></li>
+      <li><a href="https://wiki.meshnet.dk/" target="_blank" rel="noopener">Wiki</a></li>
       <li><a href="mailto:kontakt@meshview.dk">Kontakt</a></li>
     </ul>
     <div class="footer-copy">© 2026 MeshView.dk — Frivilligt drevet</div>
   </div>
 </footer>
 
+<script src="/meshview-info-assets/nav-status.js"></script>
 </body>
 </html>

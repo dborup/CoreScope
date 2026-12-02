@@ -1,38 +1,30 @@
-// /faq: grouped <details> answers, a deep link opens its answer, every in-page and site link
-// resolves, and every info page links to /faq from its footer. No external request.
+// /faq: grouped <details> answers, a deep link opens its answer below the nav, every answer
+// has a copy-link, the address follows the open question, every in-page and site link
+// resolves, and every info page links to /faq/ from its footer. No external request.
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
-const pages = { '/velkommen': 'index.html', '/observer': 'observer.html', '/hardware': 'hardware.html', '/radio': 'radio.html', '/guider': 'guider.html', '/faq': 'faq.html' };
-const types = { '.css': 'text/css', '.js': 'text/javascript', '.ttf': 'font/ttf', '.jpg': 'image/jpeg' };
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-  if (url.pathname.startsWith('/api/')) { res.setHeader('Content-Type', 'application/json'); return res.end('[]'); }
-  let file = pages[url.pathname.replace(/\/$/, '')];
-  if (url.pathname.startsWith('/meshview-info-assets/')) file = 'assets/' + url.pathname.slice('/meshview-info-assets/'.length);
-  if (!file || file.includes('..') || !fs.existsSync(path.join(__dirname, file))) { res.statusCode = 404; return res.end(); }
-  res.setHeader('Content-Type', types[path.extname(file)] || 'text/html; charset=utf-8');
-  res.end(fs.readFileSync(path.join(__dirname, file)));
-});
+const { pages, start } = require('./site-server.cjs');
+let site;
 let browser;
 const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); }, 60000);
 (async () => {
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  site = await start();
+  const origin = site.origin;
   browser = await chromium.launch({ headless: true });
-  const page = await (await browser.newContext({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true })).newPage();
+  const context = await browser.newContext({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true, permissions: ['clipboard-read', 'clipboard-write'] });
+  const page = await context.newPage();
   const external = [], errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/*', r => { if (r.request().url().startsWith(origin)) return r.continue(); external.push(r.request().url()); return r.abort(); });
 
   for (const p of Object.keys(pages)) {
-    await page.goto(origin + p);
-    assert.equal(await page.locator('footer a[href="/faq"]').count(), 1, `${p}: one FAQ link in the footer`);
+    await page.goto(origin + p + '/');
+    assert.equal(await page.locator('footer a[href="/faq/"]').count(), 1, `${p}: one FAQ link in the footer`);
   }
 
-  await page.goto(origin + '/faq');
+  await page.goto(origin + '/faq/');
   const items = page.locator('details.faq-item');
   assert.equal(await items.count(), 45);
   assert.equal(await page.locator('details[open]').count(), 0, 'all answers closed without a hash');
@@ -45,23 +37,65 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   assert.deepEqual(broken, [], 'in-page anchors resolve');
   for (const s of await page.locator('summary').all()) assert((await s.boundingBox()).height >= 44, 'summary target >= 44 px');
 
-  // A tap opens an answer.
+  // A tap opens an answer and the address then points at it; closing it clears the address again.
   const first = items.first();
+  const firstId = await first.getAttribute('id');
   await first.locator('summary').tap();
   assert.equal(await first.evaluate(d => d.open), true);
+  await page.waitForFunction(id => location.hash === '#' + id, firstId, { timeout: 2000 });
+  await first.locator('summary').tap();
+  await page.waitForFunction(() => !location.href.includes('#'), null, { timeout: 2000 });
+  assert.equal(page.url(), origin + '/faq/', 'closing the answer leaves the plain page address');
+
+  // Every answer ends with one copy-link to itself.
+  const copyLinks = await page.evaluate(() => [...document.querySelectorAll('details.faq-item')].map(d => [d.id, [...d.querySelectorAll('.faq-a > .faq-link a')].map(a => a.getAttribute('href') + ' ' + a.textContent)]));
+  assert.equal(copyLinks.length, 45);
+  for (const [id, links] of copyLinks) assert.deepEqual(links, [`#${id} # Kopiér link til svaret`], `#${id} has one copy-link`);
+  // The copy-link copies the full address of the answer, says so, and leaves the answer open
+  // with its address in the address bar. The label comes back afterwards.
+  const label = () => page.locator('#roller .faq-link a').textContent();
+  await page.locator('#roller summary').tap();
+  await page.locator('#roller .faq-link a').tap();
+  await page.waitForFunction(() => document.querySelector('#roller .faq-link a').textContent === '✓ Link kopieret', null, { timeout: 2000 });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), origin + '/faq/#roller', 'the full address is copied');
+  assert.equal(page.url(), origin + '/faq/#roller');
+  assert.equal(await page.locator('#roller').evaluate(d => d.open), true, 'copying keeps the answer open');
+  await page.waitForFunction(() => document.querySelector('#roller .faq-link a').textContent === '# Kopiér link til svaret', null, { timeout: 4000 });
+  // Without a usable clipboard the link points the reader at the address bar instead.
+  for (const mode of ['missing', 'denied']) {
+    await page.evaluate(m => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: m === 'missing' ? undefined : { writeText: () => Promise.reject(new Error('denied')) } }), mode);
+    await page.locator('#roller .faq-link a').tap();
+    await page.waitForFunction(() => document.querySelector('#roller .faq-link a').textContent === 'Kopiér adressen fra adresselinjen', null, { timeout: 2000 });
+    assert.equal(page.url(), origin + '/faq/#roller', `clipboard ${mode}: the address bar has the answer's address`);
+    await page.goto('about:blank');
+    await page.goto(origin + '/faq/');
+    await page.locator('#roller summary').tap();
+    assert.equal(await label(), '# Kopiér link til svaret');
+  }
 
   // A deep link opens its answer and shows it below the sticky nav; an in-page link does too.
   await page.goto('about:blank');
-  await page.goto(origin + '/faq#hash-storrelse');
+  await page.goto(origin + '/faq/#hash-storrelse');
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
   assert.equal(await page.locator('#hash-storrelse').evaluate(d => d.open), true, 'deep link opens the answer');
+  // The linked question is marked with the accent colour; the others are not.
+  const borders = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement('span'));
+    probe.style.color = 'var(--accent)';
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    const border = id => getComputedStyle(document.getElementById(id)).borderTopColor;
+    return { accent, target: border('hash-storrelse'), other: border('roller') };
+  });
+  assert.equal(borders.target, borders.accent, 'the linked question has the accent border');
+  assert.notEqual(borders.other, borders.accent, 'other questions keep the normal border');
   // A deep link must land below the sticky nav: every question's scroll margin covers the nav height.
   // The nav wraps onto more rows on a narrow phone, so the narrow widths are measured too.
   for (const width of [320, 375, 390]) {
     await page.setViewportSize({ width, height: 740 });
     await page.goto('about:blank');
-    await page.goto(origin + '/faq#hash-storrelse');
+    await page.goto(origin + '/faq/#hash-storrelse');
     await page.evaluate(() => document.fonts.ready);
     const nav = await page.locator('nav').evaluate(n => n.getBoundingClientRect().height);
     const margins = await page.evaluate(() => [...document.querySelectorAll('details.faq-item, .faq-group')].map(e => parseFloat(getComputedStyle(e).scrollMarginTop)));
@@ -74,7 +108,7 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
     assert(top >= nav, `${width} px: the linked question lands below the ${nav} px nav (top ${top})`);
   }
   await page.setViewportSize({ width: 375, height: 740 });
-  await page.goto(origin + '/faq');
+  await page.goto(origin + '/faq/');
   await page.locator('#roller a[href="#observer"]').evaluate(a => a.closest('details').open = true);
   await page.locator('#roller a[href="#observer"]').tap();
   await page.waitForFunction(() => document.getElementById('observer').open);
@@ -144,17 +178,19 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior), 'auto');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // Site-relative links point at pages that exist.
-  const rel = await page.evaluate(() => [...new Set([...document.querySelectorAll('a[href^="/"]')].map(a => a.getAttribute('href').split('#')[0]))]);
+  // Site-relative links point at pages that exist. "/#/…" is a view in the app, not an info page.
+  const hrefs = await page.evaluate(() => [...new Set([...document.querySelectorAll('a[href^="/"]')].map(a => a.getAttribute('href')))]);
+  const rel = [...new Set(hrefs.filter(h => !h.startsWith('/#/')).map(h => h.split('#')[0]))];
+  assert(rel.length >= 6, 'the FAQ links to the other info pages');
   for (const href of rel) {
-    const r = await page.request.get(origin + href);
+    const r = await page.request.get(origin + href, { maxRedirects: 0 });
     assert.equal(r.status(), 200, `${href} exists`);
   }
   assert.deepEqual(external, [], 'no external request');
   assert.deepEqual(errors, []);
-  console.log('PASS: /faq 45 answers, deep links open answers below the nav, links resolve, footer link on every page');
+  console.log('PASS: /faq 45 answers, deep links open answers below the nav, copy-links and the address follow the open answer, links resolve, footer link on every page');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
-  await new Promise(resolve => server.close(resolve));
+  if (site) await site.close();
   clearTimeout(timeout);
 });
