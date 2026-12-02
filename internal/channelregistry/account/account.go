@@ -440,7 +440,7 @@ type Config struct {
 	LinkCodesPerHourPerAcct int `json:"linkCodesPerHourPerAccount,omitempty"`
 	NewOwnersPerNodePerDay  int `json:"newOwnersPerNodePerDay,omitempty"`
 	// Station data through links (#1018 M2d): a new co-owner's probation;
-	// unset is DefaultProbationHours, 0 turns it off.
+	// unset is DefaultProbationHours (0, off); a positive value turns it on.
 	ProbationHours *int `json:"probationHours,omitempty"`
 }
 

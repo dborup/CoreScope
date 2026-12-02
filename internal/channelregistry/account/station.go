@@ -47,8 +47,9 @@ const (
 // Bounds of the station edits.
 const (
 	// DefaultProbationHours is a new co-owner's probation; MaxProbationHours
-	// bounds it. probationHours: 0 turns it off.
-	DefaultProbationHours = 72
+	// bounds it. The default is 0 (off): owners keep it easy, and an operator
+	// turns the mechanism on with probationHours (e.g. 72).
+	DefaultProbationHours = 0
 	MaxProbationHours     = 720
 	// MaxStationEditsPerNodePerDay bounds the claim rows link edits add for
 	// one node in 24 h, all owners together, on top of the account write
@@ -78,7 +79,8 @@ func ReviewClaimID(requestID string) string {
 	return hex.EncodeToString(h[:16])
 }
 
-// probationLimit resolves probationHours: nil is the default, 0 is off.
+// probationLimit resolves probationHours: nil or out of range is the default
+// (0, off); a value from 1 to MaxProbationHours turns probation on.
 func probationLimit(p *int) time.Duration {
 	h := DefaultProbationHours
 	if p != nil && *p >= 0 && *p <= MaxProbationHours {

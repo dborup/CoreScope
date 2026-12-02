@@ -21,6 +21,7 @@ import (
 // the whole edit to review.
 
 var probationOff = 0
+var probationOn = 72
 
 func stationRig(t *testing.T, probation *int) *linkRig {
 	t.Helper()
@@ -232,7 +233,7 @@ func TestStation1018_SelfReportedStructuredFieldsAutoApproved(t *testing.T) {
 func TestStation1018_ProbationForcesReview(t *testing.T) {
 	for _, tier := range []string{account.TierVerified, account.TierSelfReported} {
 		t.Run(tier, func(t *testing.T) {
-			r := stationRig(t, nil)
+			r := stationRig(t, &probationOn)
 			a, b := r.acct(1), r.acct(2)
 			r.heard(0, advRepeater)
 			r.linked(a, 0)
@@ -257,7 +258,7 @@ func TestStation1018_ProbationForcesReview(t *testing.T) {
 			if h := r.heightInForce(0); h != 30 {
 				t.Fatalf("after approval: %v", h)
 			}
-			r.clock = r.clock.Add(account.DefaultProbationHours * time.Hour)
+			r.clock = r.clock.Add(time.Duration(probationOn) * time.Hour)
 			later := r.mustEdit(b, 0, heightEdit(31))
 			if c := r.stationRow(later); c.status != antennaclaim.StatusApproved {
 				t.Fatalf("after probation: %+v", c)
@@ -442,3 +443,21 @@ func TestStation1018_AdvertClaimUnchanged(t *testing.T) {
 }
 
 func ptrF(f float64) *float64 { return &f }
+
+// The default is off: a new co-owner's edit applies at once, with no
+// probationHours in the config.
+func TestStation1018_ProbationOffByDefault(t *testing.T) {
+	r := stationRig(t, nil)
+	a, b := r.acct(1), r.acct(2)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	r.linked(b, 0)
+	r.mustEdit(a, 0, heightEdit(10))
+	id := r.mustEdit(b, 0, heightEdit(30))
+	if c := r.stationRow(id); !c.heightInForce {
+		t.Fatalf("default config held a co-owner's edit: %+v", c)
+	}
+	if h := r.heightInForce(0); h != 30 {
+		t.Fatalf("height %v, want 30", h)
+	}
+}

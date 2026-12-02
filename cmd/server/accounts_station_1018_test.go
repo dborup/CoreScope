@@ -150,7 +150,8 @@ func TestStation1018_EditSwitches(t *testing.T) {
 // The answer says why the edit will wait: probation (a new co-owner of a
 // node that had an owner, within probationHours) or an open objection.
 func TestStation1018_EditSaysWhyItWaits(t *testing.T) {
-	e, tok := stationEnv(t, nil, detailsOn(nil))
+	// Probation is off by default; an operator turns it on with probationHours.
+	e, tok := stationEnv(t, func(c *account.Config) { on := 72; c.ProbationHours = &on }, detailsOn(nil))
 	hill, solo := pk789("1"), pk789("2")
 	e.addPlacedNode(hill, "Hilltop", true)
 	e.addPlacedNode(solo, "Solo", true)
@@ -188,13 +189,18 @@ func TestStation1018_EditSaysWhyItWaits(t *testing.T) {
 	if r := review(solo); r != ReviewObjection {
 		t.Fatalf("objected: %q", r)
 	}
-	// probationHours 0 turns probation off.
-	e2, tok2 := stationEnv(t, func(c *account.Config) { zero := 0; c.ProbationHours = &zero }, detailsOn(nil))
-	e2.addPlacedNode(hill, "Hilltop", true)
-	e2.linkFixture(lnkID(1), accOtherAID, hill, account.TierVerified, e2.now.Add(-48*time.Hour))
-	e2.linkFixture(lnkID(2), accAID, hill, account.TierVerified, e2.now.Add(-time.Hour))
-	if w := e2.req("POST", stationPath(hill), `{"heightM":10}`, withCookie(tok2)); !strings.Contains(w.Body.String(), `"requestId"`) || strings.Contains(w.Body.String(), "review") {
-		t.Fatalf("probation off: %s", w.Body)
+	// The default (probationHours unset) is off, and so is an explicit 0.
+	for name, mod := range map[string]func(*account.Config){
+		"default": nil,
+		"zero":    func(c *account.Config) { zero := 0; c.ProbationHours = &zero },
+	} {
+		e2, tok2 := stationEnv(t, mod, detailsOn(nil))
+		e2.addPlacedNode(hill, "Hilltop", true)
+		e2.linkFixture(lnkID(1), accOtherAID, hill, account.TierVerified, e2.now.Add(-48*time.Hour))
+		e2.linkFixture(lnkID(2), accAID, hill, account.TierVerified, e2.now.Add(-time.Hour))
+		if w := e2.req("POST", stationPath(hill), `{"heightM":10}`, withCookie(tok2)); !strings.Contains(w.Body.String(), `"requestId"`) || strings.Contains(w.Body.String(), "review") {
+			t.Fatalf("probation off (%s): %s", name, w.Body)
+		}
 	}
 }
 

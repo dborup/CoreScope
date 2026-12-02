@@ -57,25 +57,28 @@ func TestStation1018_InvalidCommands(t *testing.T) {
 	}
 }
 
-// probationHours: unset is the default, 0 turns it off, out of range is the
-// default.
+// probationHours: unset is the default (off), 0 is off, a value in range
+// turns it on, out of range is the default.
 func TestStation1018_ProbationLimit(t *testing.T) {
 	zero, ten, huge, neg := 0, 10, MaxProbationHours+1, -1
 	for _, c := range []struct {
 		in   *int
 		want time.Duration
 	}{
-		{nil, DefaultProbationHours * time.Hour},
+		{nil, 0},
 		{&zero, 0},
 		{&ten, 10 * time.Hour},
-		{&huge, DefaultProbationHours * time.Hour},
-		{&neg, DefaultProbationHours * time.Hour},
+		{&huge, 0},
+		{&neg, 0},
 	} {
 		if got := (&Config{ProbationHours: c.in}).Limits().Probation; got != c.want {
 			t.Errorf("probationHours %v: %v, want %v", c.in, got, c.want)
 		}
 	}
-	if got := (*Config)(nil).Limits().Probation; got != DefaultProbationHours*time.Hour {
+	if DefaultProbationHours != 0 {
+		t.Errorf("DefaultProbationHours = %d, want 0 (off)", DefaultProbationHours)
+	}
+	if got := (*Config)(nil).Limits().Probation; got != 0 {
 		t.Errorf("nil config: %v", got)
 	}
 }
