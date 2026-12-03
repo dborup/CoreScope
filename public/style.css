@@ -6809,6 +6809,21 @@ body.embed .warmup-pills { display: none !important; }
 }
 /* end #414 */
 
+/* #1035 M3 Scope Audit "Location" view (scope-audit.js). Information only,
+   so nothing here uses a status colour; chips are the node page's (M2). */
+.scope-location-table .scope-check-chips .badge-scope { font-size:11px; }
+.scope-location-table .badge-scope.scope-check-chip-muted { background:transparent; color:var(--text-muted); box-shadow:inset 0 0 0 1px var(--border); }
+.scope-location-table .scope-check-line { margin-top:4px; }
+.scope-location-table .scope-check-label { color:var(--text-muted); }
+.scope-location-table .scope-check-note { display:block; margin-top:2px; }
+#scope-audit-population a { color:var(--link-color, var(--accent)); }
+.scope-audit-controls select { max-width:100%; padding:6px 8px; background:var(--bg-secondary); color:var(--text); border:1px solid var(--border); border-radius:4px; }
+@media (max-width: 640px) {
+  .scope-audit-transport .scope-audit-controls label,
+  .scope-audit-transport .scope-audit-controls select { width:100%; }
+}
+/* end #1035 M3 */
+
 /* Regions map: an observed-relay footprint, deliberately distinct from RF coverage. */
 .regions-page { display: flex; flex-direction: column; height: 100%; min-height: 420px; padding: 16px; gap: 8px; }
 .regions-page h1, .regions-page p { margin: 0; }

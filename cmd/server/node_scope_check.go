@@ -40,17 +40,24 @@ type NodeScopeCheckSource struct {
 	Commit string `json:"commit"`
 }
 
-// NodeScopeCheckResponse is the endpoint's answer: M1's Verdict plus the
-// times of the node-side evidence.
-type NodeScopeCheckResponse struct {
+// NodeScopeCheck is one node's check: M1's Verdict plus the times of the
+// node-side evidence. The node endpoint answers one (with its source), the
+// Scope Audit list (#1035 M3, GET /api/scope-check) one per row: the same
+// helper (nodeScopeVerdict) builds both.
+type NodeScopeCheck struct {
 	Pubkey string `json:"pubkey"`
 	scopeguide.Verdict
 	// DefaultConfirmedAt is set when the firmware itself reported the
 	// default scope (nodes.default_scope_confirmed_at).
 	DefaultConfirmedAt string `json:"defaultConfirmedAt,omitempty"`
 	// ListReportedAt is when an observer last reported the allow-list.
-	ListReportedAt string               `json:"listReportedAt,omitempty"`
-	Source         NodeScopeCheckSource `json:"source"`
+	ListReportedAt string `json:"listReportedAt,omitempty"`
+}
+
+// NodeScopeCheckResponse is the node endpoint's answer.
+type NodeScopeCheckResponse struct {
+	NodeScopeCheck
+	Source NodeScopeCheckSource `json:"source"`
 }
 
 // nodeScopeRow is the part of a node row the check reads, cast at the
@@ -70,26 +77,53 @@ type nodeScopeRow struct {
 	ListAt    string
 }
 
-// nodeScopeRow reads one node's row by primary key, typed at the
-// boundary. The scope columns are optional (#899, #1865): a DB without them
-// reads as "not known". ok is false when there is no such node.
-func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok bool, err error) {
+// nodeScopeScan is the scan target of the node columns the check reads.
+type nodeScopeScan struct {
+	name, role, def, list, listAt, defAt sql.NullString
+	lat, lon                             sql.NullFloat64
+}
+
+// nodeScopeSelect returns the column list (after public_key) and the scan
+// destinations for sc. The scope columns are optional (#899, #1865): a DB
+// without them reads as "not known". Shared by the node read and the list's
+// bulk read, so both type a row the same way.
+func (db *DB) nodeScopeSelect(sc *nodeScopeScan) (string, []interface{}) {
 	cols := "name, role, lat, lon"
-	var nm, role, def, list, listAt, defAt sql.NullString
-	var lat, lon sql.NullFloat64
-	args := []interface{}{&nm, &role, &lat, &lon}
+	args := []interface{}{&sc.name, &sc.role, &sc.lat, &sc.lon}
 	if db.hasDefaultScope() {
 		cols += ", default_scope"
-		args = append(args, &def)
+		args = append(args, &sc.def)
 	}
 	if db.hasConfiguredScope() {
 		cols += ", configured_scope, configured_scope_at"
-		args = append(args, &list, &listAt)
+		args = append(args, &sc.list, &sc.listAt)
 	}
 	if db.hasDefaultScopeConfirmedAt() {
 		cols += ", default_scope_confirmed_at"
-		args = append(args, &defAt)
+		args = append(args, &sc.defAt)
 	}
+	return cols, args
+}
+
+// row types a scanned row at the boundary.
+func (sc *nodeScopeScan) row() nodeScopeRow {
+	var row nodeScopeRow
+	row.Role = sc.role.String
+	if sc.lat.Valid && sc.lon.Valid && isValidNodePosition(sc.lat.Float64, sc.lon.Float64) {
+		row.Lat, row.Lon, row.HasPosition = sc.lat.Float64, sc.lon.Float64, true
+	}
+	row.DefaultScope, row.DefaultKnown = sc.def.String, sc.def.Valid
+	row.DefaultConfirmedAt = sc.defAt.String
+	row.List, row.ListKnown = sc.list.String, sc.list.Valid
+	row.ListAt = sc.listAt.String
+	return row
+}
+
+// nodeScopeRow reads one node's row by primary key, typed at the
+// boundary. ok is false when there is no such node.
+func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok bool, err error) {
+	var sc nodeScopeScan
+	cols, args := db.nodeScopeSelect(&sc)
 	err = db.conn.QueryRow("SELECT "+cols+" FROM nodes WHERE public_key = ?", pubkey).Scan(args...)
 	if err == sql.ErrNoRows {
 		return row, "", false, nil
@@ -97,19 +131,13 @@ func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok boo
 	if err != nil {
 		return row, "", false, err
 	}
-	row.Role = role.String
-	if lat.Valid && lon.Valid && isValidNodePosition(lat.Float64, lon.Float64) {
-		row.Lat, row.Lon, row.HasPosition = lat.Float64, lon.Float64, true
-	}
-	row.DefaultScope, row.DefaultKnown = def.String, def.Valid
-	row.DefaultConfirmedAt = defAt.String
-	row.List, row.ListKnown = list.String, list.Valid
-	row.ListAt = listAt.String
-	return row, nm.String, true, nil
+	return sc.row(), sc.name.String, true, nil
 }
 
-// buildNodeScopeCheck is the pure part of the endpoint.
-func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheckResponse {
+// nodeScopeVerdict is the pure check of one node row: the DAGI postnummer
+// of its advertised position, M1's Recommend + Compare, and the evidence
+// times. Both endpoints use it.
+func nodeScopeVerdict(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheck {
 	var rec scopeguide.Recommendation
 	if row.HasPosition {
 		if p := idx.Lookup(row.Lat, row.Lon).Postnummer; p != nil {
@@ -126,12 +154,7 @@ func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row
 	if v.NotApplicable == scopeguide.NotApplicableOutside && !row.HasPosition {
 		v.NotApplicable = NotApplicablePosition
 	}
-	up := g.Upstream()
-	out := NodeScopeCheckResponse{
-		Pubkey:  pubkey,
-		Verdict: v,
-		Source:  NodeScopeCheckSource{Name: "meshguide.dk", URL: meshguideScopesURL, Repo: up.Repo, Commit: up.Commit},
-	}
+	out := NodeScopeCheck{Pubkey: pubkey, Verdict: v}
 	if v.Applicable {
 		if v.Default.Status != scopeguide.DefaultNone {
 			out.DefaultConfirmedAt = row.DefaultConfirmedAt
@@ -141,6 +164,17 @@ func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row
 		}
 	}
 	return out
+}
+
+// nodeScopeCheckSource names the vendored meshguide commit.
+func nodeScopeCheckSource(g *scopeguide.Guide) NodeScopeCheckSource {
+	up := g.Upstream()
+	return NodeScopeCheckSource{Name: "meshguide.dk", URL: meshguideScopesURL, Repo: up.Repo, Commit: up.Commit}
+}
+
+// buildNodeScopeCheck is the pure part of the node endpoint.
+func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheckResponse {
+	return NodeScopeCheckResponse{NodeScopeCheck: nodeScopeVerdict(g, idx, pubkey, row), Source: nodeScopeCheckSource(g)}
 }
 
 func (s *Server) handleNodeScopeCheck(w http.ResponseWriter, r *http.Request) {
