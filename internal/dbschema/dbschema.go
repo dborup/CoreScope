@@ -1612,7 +1612,7 @@ var accountDDL = []string{
 		ended_at INTEGER NULL,
 		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
 		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
-		show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0),
+		` + LinkConsentColumnDDL + `,
 		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
 		CHECK((status = 'active') = (ended_at IS NULL))
 	)`,
