@@ -76,6 +76,15 @@
   var DEFAULT_SORT = 'name';
   var GAP_LABELS = { 'no-nodes': 'No nodes', 'no-repeater': 'No repeater', 'no-observer': 'No observer', 'nothing-heard': 'Nothing heard' };
 
+  /** The badges for a row's gaps: an empty area (no-nodes) also has
+   *  no-repeater and no-observer (#1034, one definition with the gap
+   *  list), but "No nodes" alone says it. */
+  function gapBadges(gaps) {
+    var g = Array.isArray(gaps) ? gaps : [];
+    if (g.indexOf('no-nodes') >= 0) return g.filter(function (x) { return x !== 'no-repeater' && x !== 'no-observer'; });
+    return g.slice();
+  }
+
   var _token = 0;     // the latest render; an older answer is dropped
   var _abort = null;  // the request in flight
   var _view = null;   // the drawn tab: {container, root, body, cmp, notices}
@@ -634,7 +643,7 @@
       }
       var gtd = tds[METRICS.length];
       gtd.textContent = '';
-      (Array.isArray(r.gaps) ? r.gaps : []).forEach(function (g) {
+      gapBadges(r.gaps).forEach(function (g) {
         if (GAP_LABELS[g]) gtd.appendChild(make(doc, 'span', 'analytics-dagi-gap analytics-dagi-gap-' + g, GAP_LABELS[g]));
       });
       // The phone list's height estimate for a row not drawn yet (style.css).
@@ -1048,7 +1057,7 @@
     mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
-    _test: { fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
+    _test: { gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY }

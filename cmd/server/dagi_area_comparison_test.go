@@ -166,27 +166,31 @@ func TestDagiAreaComparisonDensity(t *testing.T) {
 	}
 }
 
+// The gap definition is #1034's (owner, 2026-12-03; more cases in
+// TestDagiAreaGapsSharedDefinition1034): any repeater and any listed
+// observer with a position counts, and an empty area misses both.
 func TestDagiAreaGaps(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		in   dagiAreaCounts
 		want []string
 	}{
-		{"empty", dagiAreaCounts{}, []string{"no-nodes"}},
-		{"companions only, heard", dagiAreaCounts{nodes: 2, companions: 2, heard: 3}, []string{"no-repeater"}},
-		{"companions only, nothing", dagiAreaCounts{nodes: 2, companions: 2}, []string{"no-repeater", "nothing-heard"}},
+		{"empty", dagiAreaCounts{}, []string{"no-nodes", "no-repeater", "no-observer"}},
+		{"companions only, heard", dagiAreaCounts{nodes: 2, companions: 2, observersTotal: 1, heard: 3}, []string{"no-repeater"}},
+		{"companions only, nothing", dagiAreaCounts{nodes: 2, companions: 2}, []string{"no-repeater", "no-observer", "nothing-heard"}},
 		{"repeaters, no observer, relays", dagiAreaCounts{nodes: 2, repeaters: 2, relayed: 4}, []string{"no-observer"}},
 		{"repeaters, nothing at all", dagiAreaCounts{nodes: 2, repeaters: 2}, []string{"no-observer", "nothing-heard"}},
-		{"covered", dagiAreaCounts{nodes: 3, repeaters: 2, observers: 1, heard: 9}, nil},
+		{"covered", dagiAreaCounts{nodes: 3, repeaters: 2, observers: 1, observersTotal: 1, heard: 9}, nil},
 	} {
 		if got := dagiAreaGaps(&c.in); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: gaps %v, want %v", c.name, got, c.want)
 		}
 	}
-	// Through the endpoint: Aarhus with no traffic, then heard by its own
-	// observer; an empty kommune; Hvide Sande relaying what only Aarhus heard.
+	// Through the endpoint: Aarhus with no traffic (its listed observer is
+	// silent, and counts), then heard by its own observer; an empty
+	// kommune; Hvide Sande relaying what only Aarhus heard.
 	w := newWorld1002(t, cfg1002())
-	if g := rowByCode(w.comparison("kommune").Rows, "0751").Gaps; !reflect.DeepEqual(g, []string{"no-observer", "nothing-heard"}) {
+	if g := rowByCode(w.comparison("kommune").Rows, "0751").Gaps; !reflect.DeepEqual(g, []string{"nothing-heard"}) {
 		t.Errorf("quiet Aarhus gaps %v", g)
 	}
 	w.addTx(time.Hour, 2, []obs1002{obsNamed(n1002AarC)}, n1002HvSande)
@@ -194,14 +198,14 @@ func TestDagiAreaGaps(t *testing.T) {
 	if g := rowByCode(rows, "0751").Gaps; g != nil {
 		t.Errorf("heard Aarhus gaps %v, want none", g)
 	}
-	if g := rowByCode(rows, "0860").Gaps; !reflect.DeepEqual(g, []string{"no-nodes"}) {
+	if g := rowByCode(rows, "0860").Gaps; !reflect.DeepEqual(g, []string{"no-nodes", "no-repeater", "no-observer"}) {
 		t.Errorf("empty kommune gaps %v", g)
 	}
 	if g := rowByCode(rows, "0760").Gaps; !reflect.DeepEqual(g, []string{"no-observer"}) {
 		t.Errorf("Ringkøbing-Skjern gaps %v, want no-observer (it relayed)", g)
 	}
-	if body := w.get("/api/analytics/dagi-areas?layer=kommune").Body.String(); !strings.Contains(body, `"gaps":["no-nodes"]`) {
-		t.Error(`no "gaps":["no-nodes"] in the body`)
+	if body := w.get("/api/analytics/dagi-areas?layer=kommune").Body.String(); !strings.Contains(body, `"gaps":["no-nodes","no-repeater","no-observer"]`) {
+		t.Error(`no "gaps":["no-nodes","no-repeater","no-observer"] in the body`)
 	}
 }
 
