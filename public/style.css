@@ -218,6 +218,18 @@
   --dagi-choro-4: #2c7fb8;
   --dagi-choro-5: #253494;
   --dagi-choro-none: var(--border);
+  /* #1017 M7 — Analytics Hardware groups and Power cut classes, read by
+     public/analytics-stations.js. Dark values live in BOTH dark blocks. */
+  --hw-esp: #b45309;
+  --hw-nrf: #1d4ed8;
+  --hw-other: #7c3aed;
+  --hw-unknown: var(--border);
+  --power-independent: #15803d;
+  --power-rides-through: #0369a1;
+  --power-battery-only: #a16207;
+  --power-daylight-only: #c2410c;
+  --power-goes-down: #b91c1c;
+  --power-unknown: var(--border);
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -573,6 +585,15 @@
     --dagi-choro-3: #2a9d9a;
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
+    /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
+    --hw-esp: #f59e0b;
+    --hw-nrf: #60a5fa;
+    --hw-other: #a78bfa;
+    --power-independent: #4ade80;
+    --power-rides-through: #38bdf8;
+    --power-battery-only: #facc15;
+    --power-daylight-only: #fb923c;
+    --power-goes-down: #f87171;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -691,6 +712,15 @@
   --dagi-choro-3: #2a9d9a;
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
+  /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
+  --hw-esp: #f59e0b;
+  --hw-nrf: #60a5fa;
+  --hw-other: #a78bfa;
+  --power-independent: #4ade80;
+  --power-rides-through: #38bdf8;
+  --power-battery-only: #facc15;
+  --power-daylight-only: #fb923c;
+  --power-goes-down: #f87171;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -7977,3 +8007,38 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
   .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
 }
+
+/* #1017 M7 — Analytics Hardware and Power cut (public/analytics-stations.js).
+   Colours come from --hw-* / --power-* only. */
+.st-an { display: flex; flex-direction: column; gap: 16px; }
+.st-an-intro, .st-an-note, .st-an-empty { color: var(--text-muted); font-size: 13px; margin: 0; }
+.st-an-src { padding: 16px; }
+.st-an-title { margin: 0 0 4px; font-size: 16px; }
+.st-an-total { color: var(--text-muted); font-weight: 400; }
+.st-an-sub { margin: 16px 0 8px; font-size: 14px; }
+.st-an-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; margin: 12px 0; font-size: 13px; }
+.st-an-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.st-an-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid var(--border); margin-right: 6px; vertical-align: -1px; }
+.st-an-chip .st-an-swatch { margin-right: 0; }
+.st-an-hint { color: var(--text-muted); font-size: 12px; display: block; }
+.st-an-chip .st-an-hint { display: inline; }
+.st-an-roles { display: flex; flex-direction: column; gap: 10px; }
+.st-an-row-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.st-an-role { font-weight: 600; }
+.st-an-n { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.st-an-bar { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--surface-2, var(--border)); margin: 4px 0; }
+.st-an-seg { display: block; height: 100%; min-width: 2px; }
+.st-an-counts { color: var(--text-muted); font-size: 12px; }
+.st-an-devices, .st-an-stations { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.st-an-devices th, .st-an-stations th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.st-an-devices td, .st-an-stations td { padding: 6px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.st-an-dev { overflow-wrap: anywhere; }
+.st-an-dev a { display: inline-block; min-height: 24px; }
+.st-an-group { white-space: nowrap; }
+.st-an-num, .st-an-devices th:last-child, .st-an-stations th:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 480px) {
+  .st-an-src { padding: 12px; }
+  .st-an-devices, .st-an-stations { font-size: 12px; }
+  .st-an-stations .st-an-group { white-space: normal; }
+}
+/* end #1017 M7 */

@@ -9,6 +9,7 @@
   },
   "globals": {
     "AnalyticsDagiAreas": "readonly",
+    "AnalyticsStations": "readonly",
     "AreaFilter": "readonly",
     "CACHE_INVALIDATE_MS": "readonly",
     "CLIENT_CONFIG": "readonly",

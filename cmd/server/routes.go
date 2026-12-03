@@ -216,6 +216,13 @@ type Server struct {
 	gpsSanityCache    *GPSSanityResponse
 	gpsSanityCachedAt time.Time
 
+	// Cached /api/analytics/stations response (#1017 M7), same 30s TTL and
+	// visibility-generation rule as areaAnalyticsCache.
+	stationAnalyticsMu    sync.Mutex
+	stationAnalyticsCache *StationAnalyticsResponse
+	stationAnalyticsAt    time.Time
+	stationAnalyticsGen   visibilityGen
+
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
 }
@@ -395,6 +402,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-area", s.handleAnalyticsDagiArea).Methods("GET")
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
+	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)

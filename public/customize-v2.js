@@ -83,6 +83,12 @@
     // low to high, and the no-data fill (public/dagi-choropleth.js).
     dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
     dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
+    // #1017 M7 — the Analytics Hardware groups and Power cut classes
+    // (public/analytics-stations.js).
+    hwEsp: '--hw-esp', hwNrf: '--hw-nrf', hwOther: '--hw-other', hwUnknown: '--hw-unknown',
+    powerIndependent: '--power-independent', powerRidesThrough: '--power-rides-through',
+    powerBatteryOnly: '--power-battery-only', powerDaylightOnly: '--power-daylight-only',
+    powerGoesDown: '--power-goes-down', powerUnknown: '--power-unknown',
     // #882 M2 — the Live "Color by scope" palette: 12 slots, then no scope,
     // unknown scope and the overflow colour (public/live-scope-color.js).
     scope1: '--scope-1', scope2: '--scope-2', scope3: '--scope-3', scope4: '--scope-4',
@@ -148,6 +154,9 @@
   var FOLLOW_COLOR_KEYS = ['followRing', 'followRelay', 'followObserver', 'followFlag'];
   // #1002 M3 — likewise outside preset detection: no preset defines them.
   var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone'];
+  // #1017 M7 — likewise outside preset detection: no preset defines them.
+  var STATION_AN_COLOR_KEYS = ['hwEsp', 'hwNrf', 'hwOther', 'hwUnknown', 'powerIndependent', 'powerRidesThrough',
+    'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -158,7 +167,8 @@
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) {
     return k !== 'font' && k !== 'mono' && TERRAIN_COLOR_KEYS.indexOf(k) === -1 && MASTS_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
-      FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1;
+      FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
+      STATION_AN_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -450,6 +460,9 @@
     followRing: 'Rings and Card', followRelay: 'Relays', followObserver: 'Observers', followFlag: 'Clock Flag',
     dagiChoro1: 'Step 1 (lowest)', dagiChoro2: 'Step 2', dagiChoro3: 'Step 3', dagiChoro4: 'Step 4',
     dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data',
+    hwEsp: 'ESP32', hwNrf: 'nRF52', hwOther: 'Other Chip', hwUnknown: 'Hardware Not Given',
+    powerIndependent: 'Independent', powerRidesThrough: 'Rides Through', powerBatteryOnly: 'Battery Only',
+    powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -503,6 +516,16 @@
     dagiChoro4: 'Analytics, Areas (DAGI) map: quantile step 4',
     dagiChoro5: 'Analytics, Areas (DAGI) map: the highest of five quantile steps',
     dagiChoroNone: 'Analytics, Areas (DAGI) map: an area with no value, and Christiansø (outside the scale)',
+    hwEsp: 'Analytics, Hardware: ESP32 boards (bars, legend, device chips)',
+    hwNrf: 'Analytics, Hardware: nRF52 boards',
+    hwOther: 'Analytics, Hardware: other chips (RP2040/RP2350, Other / not listed)',
+    hwUnknown: 'Analytics, Hardware: no hardware given, or an observer model not in the list',
+    powerIndependent: 'Analytics, Power cut: solar and battery',
+    powerRidesThrough: 'Analytics, Power cut: mains and battery',
+    powerBatteryOnly: 'Analytics, Power cut: battery without mains or solar',
+    powerDaylightOnly: 'Analytics, Power cut: solar without a battery',
+    powerGoesDown: 'Analytics, Power cut: mains only',
+    powerUnknown: 'Analytics, Power cut: no power sources given',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -2435,6 +2458,11 @@
       var fck = FOLLOW_COLOR_KEYS[fci];
       followRows += _renderColorRow(fck, section, current[fck] || _cssVarValue(fck), serverCurrent[fck]);
     }
+    var stationAnRows = '';
+    for (var sai = 0; sai < STATION_AN_COLOR_KEYS.length; sai++) {
+      var sak = STATION_AN_COLOR_KEYS[sai];
+      stationAnRows += _renderColorRow(sak, section, current[sak] || _cssVarValue(sak), serverCurrent[sak]);
+    }
     var choroRows = '';
     for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
       var dck = DAGI_CHORO_COLOR_KEYS[dci];
@@ -2461,6 +2489,7 @@
       '<details class="cust-kiosk-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live kiosk tiles (' + KIOSK_COLOR_KEYS.length + ' options)</summary>' + kioskRows + '</details>' +
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
+      '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
       '<details class="cust-fonts" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Fonts</summary>' + fontRows + '</details>' +
     '</div>';
@@ -5055,6 +5084,7 @@
     // getter: public/live-follow.js loads after this file (index.html).
     FOLLOW_COLOR_KEYS: FOLLOW_COLOR_KEYS,
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
+    STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,
