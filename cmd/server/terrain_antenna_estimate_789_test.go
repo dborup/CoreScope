@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -716,5 +717,10 @@ func sameEnd789(a, b TerrainEndpoint) bool {
 		return false
 	}
 	a.GroundM, b.GroundM = nil, nil
+	// The endpoint radio (#1017 M4) is a pointer too: compared by value.
+	if !reflect.DeepEqual(a.Radio, b.Radio) {
+		return false
+	}
+	a.Radio, b.Radio = nil, nil
 	return a == b
 }

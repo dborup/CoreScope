@@ -1200,7 +1200,8 @@
 
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}`;
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1258,6 +1259,15 @@
       else destroyAntennaClaimView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
+      // #1035 M2: meshguide.dk's recommended scopes for where the node stands
+      // (info only). Filled after one request; scrolls itself into view for
+      // ?section=node-scope-check, since it is still hidden at the generic
+      // deep-link scroll below.
+      if (window.NodeScopeCheck) {
+        window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n, {
+          scroll: new URLSearchParams(location.hash.split('?')[1] || '').get('section') === 'node-scope-check',
+        });
+      }
 
       bindNodeAdverts(document.getElementById('node-packets'));
 

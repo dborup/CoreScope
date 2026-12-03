@@ -166,6 +166,10 @@ type Config struct {
 	// embedded. Read from the canonical key dagi.enabled only.
 	Dagi *DagiConfig `json:"dagi,omitempty"`
 
+	// ScopeCheck configures the #1035 scope check; publicList switches the
+	// Scope Audit Location list (GET /api/scope-check) to API-key only.
+	ScopeCheck *ScopeCheckConfig `json:"scopeCheck,omitempty"`
+
 	// ChannelProposals configures publicly suggested hashtag channels
 	// (internal/channelregistry). Submissions open only when enabled AND a
 	// strong apiKey is set; the same block is read by the ingestor.
@@ -1258,6 +1262,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
 	c.AntennaClaims.ApplyGates(keys.On)
+	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
 	if c.Privacy != nil {
@@ -1276,6 +1281,10 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	if c.Dagi != nil {
 		// On by default: only a canonical boolean switches DAGI off (#740).
 		c.Dagi.Enabled = keys.Bool("dagi", "enabled")
+	}
+	if c.ScopeCheck != nil {
+		// Public by default: only a canonical boolean restricts it (#1035).
+		c.ScopeCheck.PublicList = keys.Bool("scopeCheck", "publicList")
 	}
 	c.applyTimestampKeys(keys)
 	c.Kiosk = readKioskConfig(keys, c.logf)

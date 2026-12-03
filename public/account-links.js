@@ -289,6 +289,13 @@
       li.appendChild(ul);
     }
     var actions = el('div', 'acct-actions');
+    // #1018 M2d: the owner edits the station data on the node page, with
+    // no code and no advert.
+    var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
+    var key = encodeURIComponent(l.pubkey); // a hex key, encoded: no markup and no scheme can reach the hash link
+    edit.setAttribute('href', '#/nodes/' + key + '?section=node-antenna');
+    edit.setAttribute('data-testid', 'account-edit-station');
+    actions.appendChild(edit);
     if (l.tier === 'verified') {
       var lab = el('label', 'acct-check');
       var box = el('input');

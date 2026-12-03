@@ -1,0 +1,234 @@
+package antennaclaim
+
+// Station photos (#1017 M5): an owner adds up to MaxApprovedPerNode photos
+// of the installation to a claim that sets station details. Photos are
+// never approved automatically, whatever the switches say: only an
+// administrator's decision shows one.
+//
+// Who writes what (#1283):
+//   - the read-only server decodes and re-encodes the upload in memory and
+//     writes the two JPEG files only under PhotoDir/inbox/<photoId>/, then
+//     queues an OpPhotoSubmit command in the claim queue;
+//   - the ingestor re-checks the claim, the files and the caps, moves the
+//     directory to PhotoDir/<photoId>/ and owns the node_claim_photos row,
+//     every deletion and the orphan sweep.
+//
+// Paths are never built from user input: a photo id is server-generated,
+// exactly 16 lowercase hex characters (ValidPhotoID), and the file names are
+// the constants below.
+
+import (
+	"path/filepath"
+	"time"
+)
+
+// PhotoDirName is the photo store next to the database; PhotoInboxName the
+// server's only writable directory inside it.
+const (
+	PhotoDirName   = "station-photos"
+	PhotoInboxName = "inbox"
+	PhotoFullName  = "full.jpg"
+	PhotoThumbName = "thumb.jpg"
+)
+
+// PhotoDir returns the photo store for a database path.
+func PhotoDir(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), PhotoDirName)
+}
+
+// Photo operations, in the claim queue. OpPhotoSubmit's request id is the
+// photo id, so the owner polls one id.
+const (
+	OpPhotoSubmit  = "photo-submit"  // server: files are in the inbox
+	OpPhotoApprove = "photo-approve" // admin: pending → approved
+	OpPhotoReject  = "photo-reject"  // admin: pending or approved → deleted
+)
+
+// Photo statuses, as stored in node_claim_photos.status. A rejected photo
+// is deleted; PhotoRejected is only a command result.
+const (
+	PhotoPending  = "pending"
+	PhotoApproved = "approved"
+	PhotoRejected = "rejected"
+)
+
+// PhotoStatuses lists the stored photo statuses.
+var PhotoStatuses = []string{PhotoPending, PhotoApproved}
+
+// Bounds of a stored photo: the server's re-encode output, re-checked by the
+// ingestor and by the table's CHECKs.
+const (
+	// PhotoFullMaxPx and PhotoThumbMaxPx bound the long edge.
+	PhotoFullMaxPx  = 1600
+	PhotoThumbMaxPx = 480
+	// PhotoFullQuality and PhotoThumbQuality are the first JPEG qualities
+	// tried; PhotoMinQuality the lowest the server steps down to before it
+	// refuses a photo that does not fit MaxPhotoStoredBytes.
+	PhotoFullQuality  = 80
+	PhotoThumbQuality = 75
+	PhotoMinQuality   = 50
+	// MaxPhotoStoredBytes bounds both files of one photo together.
+	MaxPhotoStoredBytes = 1 << 20
+	// MaxPhotoSidePx bounds each side of an upload, before decoding.
+	MaxPhotoSidePx = 8192
+	// PhotoInboxTTL is how long an inbox entry may wait before the sweep
+	// removes it.
+	PhotoInboxTTL = 24 * time.Hour
+	// MaxPendingPhotosPerNode: a new upload replaces the node's pending
+	// photo (owner decision 14 of 2026-11-29: "plus 1 pending").
+	MaxPendingPhotosPerNode = 1
+)
+
+// ValidPhotoID accepts a photo id: exactly 16 lowercase hex characters, as
+// channelregistry.NewID makes them.
+func ValidPhotoID(id string) bool { return len(id) == 16 && validID(id) }
+
+// PhotoFiles describes the two files of one photo, as the server wrote them
+// to the inbox. The ingestor re-reads the files and refuses the photo when
+// anything differs.
+type PhotoFiles struct {
+	FullSHA256  string `json:"fullSha256"`
+	ThumbSHA256 string `json:"thumbSha256"`
+	FullBytes   int    `json:"fullBytes"`
+	ThumbBytes  int    `json:"thumbBytes"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	ThumbWidth  int    `json:"thumbWidth"`
+	ThumbHeight int    `json:"thumbHeight"`
+}
+
+// Valid checks f against the stored-photo bounds.
+func (f PhotoFiles) Valid() bool {
+	return validSHA256(f.FullSHA256) && validSHA256(f.ThumbSHA256) &&
+		f.FullBytes > 0 && f.ThumbBytes > 0 && f.FullBytes+f.ThumbBytes <= MaxPhotoStoredBytes &&
+		validPhotoDims(f.Width, f.Height, PhotoFullMaxPx) && validPhotoDims(f.ThumbWidth, f.ThumbHeight, PhotoThumbMaxPx)
+}
+
+func validPhotoDims(w, h, maxPx int) bool { return w >= 1 && h >= 1 && w <= maxPx && h <= maxPx }
+
+func validSHA256(s string) bool { return len(s) == 64 && validID(s) }
+
+// StationPhoto is the public face of an approved photo, served by
+// GET /api/nodes/{pubkey}/station. It is filled by the server's snapshot,
+// never part of DetailsInput. The files are
+// /api/nodes/{pubkey}/photo/{id}.jpg?size=thumb|full.
+type StationPhoto struct {
+	ID         string `json:"id"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	ApprovedAt int64  `json:"approvedAt"`
+}
+
+// PhotoLiveSQL is true for a claim whose photos may exist: one that sets
+// details and is proven, or approved with its details in force. Every other
+// claim's photos are deleted, by the transition that ended it and by the
+// sweep at every prune.
+const PhotoLiveSQL = `(details_op = 'set' AND (status = 'proven' OR (status = 'approved' AND details_in_force = 1)))`
+
+// PhotoServableSQL is true for the claim whose photos can be approved and
+// shown: approved, its details set and in force.
+const PhotoServableSQL = `(details_op = 'set' AND status = 'approved' AND details_in_force = 1)`
+
+// PhotoUploadSQL is true for a claim an owner may add a photo to: live, and
+// proven at or after the one argument (now minus the upload window, ms).
+const PhotoUploadSQL = `(` + PhotoLiveSQL + ` AND proven_at IS NOT NULL AND proven_at >= ?)`
+
+// Photo defaults (owner decisions 14 and 16 of 2026-11-29) and the bounds
+// an operator value must stay within; a value outside is the default.
+const (
+	DefaultPhotoMaxApprovedPerNode  = 3
+	MaxPhotoMaxApprovedPerNode      = 10
+	DefaultPhotoMaxPending          = 32
+	MaxPhotoMaxPending              = 1024
+	DefaultPhotoMaxStoreMiB         = 512
+	MaxPhotoMaxStoreMiB             = 65536
+	DefaultPhotoMaxUploadMiB        = 8
+	MaxPhotoMaxUploadMiB            = 16
+	DefaultPhotoMaxMegapixels       = 16
+	MaxPhotoMaxMegapixels           = 16
+	DefaultPhotoUploadsPerHourPerIP = 10
+	MaxPhotoUploadsPerHourPerIP     = 1000
+	DefaultPhotoUploadWindowDays    = 7
+	MaxPhotoUploadWindowDays        = 90
+)
+
+// PhotoConfig is antennaClaims.photos in config.json, read by the server and
+// the ingestor. Operator config only, not the customizer.
+type PhotoConfig struct {
+	// Enabled is on by default (owner decision 16); it takes effect only
+	// with enabled, detailsEnabled and a strong apiKey. Every photo is
+	// still reviewed by an administrator.
+	Enabled             *bool `json:"enabled,omitempty"`
+	MaxApprovedPerNode  int   `json:"maxApprovedPerNode,omitempty"`
+	MaxPending          int   `json:"maxPending,omitempty"`
+	MaxStoreMiB         int   `json:"maxStoreMiB,omitempty"`
+	MaxUploadMiB        int   `json:"maxUploadMiB,omitempty"`
+	MaxMegapixels       int   `json:"maxMegapixels,omitempty"`
+	UploadsPerHourPerIP int   `json:"uploadsPerHourPerIP,omitempty"`
+	UploadWindowDays    int   `json:"uploadWindowDays,omitempty"`
+}
+
+// PhotoLimits are the resolved photo limits.
+type PhotoLimits struct {
+	MaxApprovedPerNode  int
+	MaxPending          int
+	MaxStoreBytes       int64
+	MaxUploadBytes      int64
+	MaxPixels           int
+	UploadsPerHourPerIP int
+	UploadWindow        time.Duration
+}
+
+// PhotoLimits resolves the photo limits. Safe on a nil *Config.
+func (c *Config) PhotoLimits() PhotoLimits {
+	var in PhotoConfig
+	if c != nil && c.Photos != nil {
+		in = *c.Photos
+	}
+	return PhotoLimits{
+		MaxApprovedPerNode:  bounded(in.MaxApprovedPerNode, MaxPhotoMaxApprovedPerNode, DefaultPhotoMaxApprovedPerNode),
+		MaxPending:          bounded(in.MaxPending, MaxPhotoMaxPending, DefaultPhotoMaxPending),
+		MaxStoreBytes:       int64(bounded(in.MaxStoreMiB, MaxPhotoMaxStoreMiB, DefaultPhotoMaxStoreMiB)) << 20,
+		MaxUploadBytes:      int64(bounded(in.MaxUploadMiB, MaxPhotoMaxUploadMiB, DefaultPhotoMaxUploadMiB)) << 20,
+		MaxPixels:           bounded(in.MaxMegapixels, MaxPhotoMaxMegapixels, DefaultPhotoMaxMegapixels) * 1_000_000,
+		UploadsPerHourPerIP: bounded(in.UploadsPerHourPerIP, MaxPhotoUploadsPerHourPerIP, DefaultPhotoUploadsPerHourPerIP),
+		UploadWindow:        time.Duration(bounded(in.UploadWindowDays, MaxPhotoUploadWindowDays, DefaultPhotoUploadWindowDays)) * 24 * time.Hour,
+	}
+}
+
+// bounded is v when 0 < v <= hi, else def.
+func bounded(v, hi, def int) int {
+	if v <= 0 || v > hi {
+		return def
+	}
+	return v
+}
+
+// PhotosRequested reports whether the operator left station photos on:
+// claims and details switched on, and antennaClaims.photos.enabled not
+// false. Callers must additionally require a strong admin API key.
+func (c *Config) PhotosRequested() bool {
+	if !c.SubmissionsRequested() || !c.DetailsRequested() {
+		return false
+	}
+	return c.Photos == nil || c.Photos.Enabled == nil || *c.Photos.Enabled
+}
+
+// ApplyPhotoGate sets antennaClaims.photos.enabled from get, which returns
+// the JSON boolean at a path of canonical, exact-case keys or nil when it is
+// missing (configkey.Doc.Bool). The gate is on by default, so only a
+// canonical false turns it off; `Enabled: false` is ignored like the other
+// gates' case variants (#884).
+func (c *Config) ApplyPhotoGate(get func(path ...string) *bool) {
+	if c == nil {
+		return
+	}
+	b := get("antennaClaims", "photos", "enabled")
+	if c.Photos == nil {
+		if b == nil {
+			return
+		}
+		c.Photos = &PhotoConfig{}
+	}
+	c.Photos.Enabled = b
+}

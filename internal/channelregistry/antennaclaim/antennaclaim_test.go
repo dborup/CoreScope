@@ -284,3 +284,31 @@ func TestStale789M3_ConfiguredDistance(t *testing.T) {
 		t.Fatal("default 50 m changed")
 	}
 }
+
+// #1017 M5 with #1018 M2d: Edit.Photo is "keep" or empty, and only with
+// details, for a claim and a link edit alike.
+func TestEditPhotoKeep(t *testing.T) {
+	h := 10.0
+	d := &DetailsInput{StationDetails: StationDetails{AntennaType: "omni"}}
+	for _, c := range []struct {
+		e    Edit
+		ok   bool
+		keep bool
+	}{
+		{Edit{Details: d}, true, false},
+		{Edit{Details: d, Photo: PhotoKeep}, true, true},
+		{Edit{Details: d, Photo: "drop"}, false, false},
+		{Edit{HeightM: &h, Photo: PhotoKeep}, false, false},
+		{Edit{ClearDetails: true, Photo: PhotoKeep}, false, false},
+	} {
+		if got := c.e.Validate() == nil; got != c.ok {
+			t.Errorf("%+v: valid %v, want %v", c.e, got, c.ok)
+		}
+		if c.e.KeepPhotos() != c.keep {
+			t.Errorf("%+v: KeepPhotos %v, want %v", c.e, c.e.KeepPhotos(), c.keep)
+		}
+	}
+	if e := (Command{Details: d, KeepPhotos: true}).Edit(); e.Photo != PhotoKeep {
+		t.Errorf("Command.Edit drops KeepPhotos: %+v", e)
+	}
+}

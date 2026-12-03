@@ -91,8 +91,10 @@ type coverageReachMeta struct {
 // CoverageReach is the response's nodes in reach.
 type CoverageReach struct {
 	Roles []string `json:"roles"` // the roles evaluated
-	// BudgetDb is the operator's link budget Counts are at: power plus
-	// both gains minus cable loss and sensitivity (config radio).
+	// BudgetDb is the link budget Counts are at: power plus both gains
+	// minus cable loss and sensitivity (config radio, with the centre
+	// owner's stated values over it, #1017 M4). With a directional station
+	// each node's margin also has the pattern toward it.
 	BudgetDb float64             `json:"budgetDb"`
 	Counts   CoverageReachCounts `json:"counts"`
 	// Nodes are the visible evaluated nodes, lowest loss first, whatever
@@ -125,6 +127,10 @@ type CoverageReachNode struct {
 	HeightSource string  `json:"heightSource"`
 	// LossDb is the predicted path loss; the margin is the budget minus it.
 	LossDb float64 `json:"lossDb"`
+	// BearingDeg is the bearing from the centre to the node, clockwise
+	// from true north (#1017 M4): where a directional station's pattern
+	// is read.
+	BearingDeg float64 `json:"bearingDeg"`
 }
 
 // coverageReachRole reports whether a node of role r is evaluated.
@@ -242,6 +248,22 @@ func (r CoverageRadio) budgetDb() float64 {
 // has none (the snapshot was not ready when it was computed) or when the
 // visibility lookup fails (fail closed).
 func (s *Server) coverageReachView(ctx context.Context, c *terrainCoverage, m *coverageReachMeta) *CoverageReach {
+	return s.coverageReachViewFrom(ctx, c, m, nil)
+}
+
+// reachOrigin is where a reach is seen from: its centre, and the centre
+// node owner's radio (#1017 M4), nil for none.
+type reachOrigin struct {
+	centre dhm.LatLon
+	radio  *ownerRadio
+}
+
+// coverageReachViewFrom is coverageReachView seen from o: each node gets
+// its bearing from the centre, and the counts are at the operator's budget
+// with the owner's values over it and, for a directional station, the
+// pattern toward each node (owner decision 8). O(nodes). A nil o is the
+// operator's budget, omni, with bearings left zero.
+func (s *Server) coverageReachViewFrom(ctx context.Context, c *terrainCoverage, m *coverageReachMeta, o *reachOrigin) *CoverageReach {
 	if m == nil {
 		return nil
 	}
@@ -273,7 +295,11 @@ func (s *Server) coverageReachView(ctx context.Context, c *terrainCoverage, m *c
 		}
 		return n
 	}
-	out := &CoverageReach{Roles: coverageReachRoles, BudgetDb: c.radio.budgetDb(), Nodes: []CoverageReachNode{}}
+	var owner *ownerRadio
+	if o != nil {
+		owner = o.radio
+	}
+	out := &CoverageReach{Roles: coverageReachRoles, BudgetDb: c.radio.over(owner).budgetDb(), Nodes: []CoverageReachNode{}}
 	for _, pk := range m.NoTerrain {
 		if visible(pk) != nil {
 			out.NoTerrain++
@@ -288,9 +314,15 @@ func (s *Server) coverageReachView(ctx context.Context, c *terrainCoverage, m *c
 			out.Omitted++
 			continue
 		}
-		out.Nodes = append(out.Nodes, CoverageReachNode{PublicKey: e.PubKey, Name: n.Name, Role: e.Role,
-			DistanceKm: math.Round(e.DistanceM/10) / 100, HeightM: e.HeightM, HeightSource: e.HeightSource, LossDb: e.LossDb})
-		switch coverageMarginClass(out.BudgetDb - e.LossDb) {
+		node := CoverageReachNode{PublicKey: e.PubKey, Name: n.Name, Role: e.Role,
+			DistanceKm: math.Round(e.DistanceM/10) / 100, HeightM: e.HeightM, HeightSource: e.HeightSource, LossDb: e.LossDb}
+		pattern := 0.0
+		if o != nil {
+			node.BearingDeg = math.Round(initialBearingDeg(o.centre, dhm.LatLon{Lat: n.Lat, Lon: n.Lon})*10) / 10
+			pattern = owner.patternToward(node.BearingDeg)
+		}
+		out.Nodes = append(out.Nodes, node)
+		switch coverageMarginClass(out.BudgetDb + pattern - e.LossDb) {
 		case "good":
 			out.Counts.Good++
 		case "marginal":

@@ -106,6 +106,8 @@ type Server struct {
 
 	// Cached /api/scope-audit response — per-window, recomputed at most once every 30s
 	scopeAudit scopeAuditCache[ScopeAuditResponse]
+	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
+	scopeCheckList scopeAuditCache[scopeCheckListBuild]
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
 	scopeTransport scopeAuditCache[scopeTransportScan]
 
@@ -215,6 +217,13 @@ type Server struct {
 	gpsSanityMu       sync.Mutex
 	gpsSanityCache    *GPSSanityResponse
 	gpsSanityCachedAt time.Time
+
+	// Cached /api/analytics/stations response (#1017 M7), same 30s TTL and
+	// visibility-generation rule as areaAnalyticsCache.
+	stationAnalyticsMu    sync.Mutex
+	stationAnalyticsCache *StationAnalyticsResponse
+	stationAnalyticsAt    time.Time
+	stationAnalyticsGen   visibilityGen
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
@@ -395,6 +404,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-area", s.handleAnalyticsDagiArea).Methods("GET")
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
+	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
@@ -406,6 +416,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/scope-stats", s.handleScopeStats).Methods("GET")
 	r.HandleFunc("/api/scope-audit", s.handleScopeAudit).Methods("GET")
 	r.HandleFunc("/api/scope-audit/transport", s.handleScopeTransport).Methods("GET")
+	// #1035 M3: every positioned repeater and room next to meshguide.dk's
+	// recommendation (Scope Audit "Location"). See scope_check_list.go.
+	r.HandleFunc("/api/scope-check", s.handleScopeCheckList).Methods("GET")
 	r.HandleFunc("/api/analytics/hop-depth", s.handleHopDepthAnalytics).Methods("GET")
 	r.HandleFunc("/api/analytics/observer-comparison", s.handleObserverComparison).Methods("GET")
 	r.HandleFunc("/api/analytics/wardriving", s.handleWardrivingStats).Methods("GET")
@@ -433,6 +446,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/channel-proposals/{id}/reject", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject))).Methods("POST")
 	r.Handle("/api/admin/channel-proposals/{id}/revoke", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims", s.requireAPIKey(http.HandlerFunc(s.handleAdminAntennaClaims))).Methods("GET")
+	// Station photos (#1017 M5): review, queued for the ingestor.
+	r.Handle("/api/admin/antenna-claims/photos", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotos))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
@@ -491,6 +509,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Declared-region reports (#126): always registered, 404 while the opt-in
 	// clientRegions flag is off. See declared_regions.go.
 	r.HandleFunc("/api/nodes/{pubkey}/declared-regions", s.handleNodeDeclaredRegions).Methods("GET")
+	// #1035 M2: meshguide.dk's recommended scopes for where the node stands,
+	// next to its own. 404 while dagi.enabled is off. See node_scope_check.go.
+	r.HandleFunc("/api/nodes/{pubkey}/scope-check", s.handleNodeScopeCheck).Methods("GET")
 	r.HandleFunc("/api/nodes/resolve", s.handleResolvePrefix).Methods("GET")
 	r.HandleFunc("/api/rx-coverage", s.handleRxCoverage).Methods("GET")
 	r.HandleFunc("/api/rx-leaderboard", s.handleRxLeaderboard).Methods("GET")
@@ -527,6 +548,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/station", s.handleNodeStation).Methods("GET")
 	r.HandleFunc("/api/hardware", s.handleHardwareCatalogue).Methods("GET")
 	r.HandleFunc("/api/antenna-claims/requests/{requestId}", s.handleAntennaClaimRequest).Methods("GET")
+	// Station photos (#1017 M5): the owner's upload and its status, and the
+	// public approved photo.
+	r.HandleFunc("/api/antenna-claims/requests/{requestId}/photo", s.handleStationPhotoUpload).Methods("POST")
+	r.HandleFunc("/api/antenna-claims/photos/{photoId}", s.handleStationPhotoStatus).Methods("GET")
+	r.HandleFunc("/api/nodes/{pubkey}/photo/{file}", s.handleStationPhotoPublic).Methods("GET")
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")
@@ -551,6 +577,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/notices/read", s.handleAccountNoticesRead).Methods("POST")
 	r.HandleFunc("/api/account/objections", s.handleAccountObject).Methods("POST")
 	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
+	r.HandleFunc("/api/account/nodes/{pubkey}/station", s.handleAccountStation).Methods("POST")
+	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")

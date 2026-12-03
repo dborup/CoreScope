@@ -52,7 +52,7 @@ var (
 func isLinkOutcome(err error) bool {
 	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
 		errAlreadyOwner, errNodeFull, errNodeRate, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
-		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon} {
+		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon, errNotAnOwner, errNoPosition, errTooManyEdits} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -192,10 +192,27 @@ func (s *Store) proveLink(ctx context.Context, proofID, pubkey, hash string, l a
 		VALUES (?, ?, ?, 'verified', 'manual', 'active', ?, ?, ?)`, linkID, aid, pubkey, proofID, hash, nowMs); err != nil {
 		return "", err
 	}
+	if err := carryObjections(ctx, tx, aid, pubkey, linkID); err != nil {
+		return "", err
+	}
 	if err := noticeOtherOwners(ctx, tx, pubkey, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierVerified}, nowMs); err != nil {
 		return "", err
 	}
 	return finish("")
+}
+
+// carryObjections moves the open objections against any earlier link of
+// account aid to node pubkey onto its new link linkID, inside the link's
+// transaction. An objection is about an account owning a node, so neither
+// proving the node by advert (an upgrade, review PR#1095 F1) nor leaving
+// and linking again, by code or by admin login (N2), settles it: it keeps
+// forcing review (account.ObjectedSQL) and an uphold removes the active
+// link. OR IGNORE keeps one open objection per objector on the new link
+// (idx_one_open_objection) should older data hold two.
+func carryObjections(ctx context.Context, tx *sql.Tx, aid, pubkey, linkID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE OR IGNORE link_objections SET link_id = ?1 WHERE status = 'open' AND link_id IN
+		(SELECT link_id FROM account_node_links WHERE account_id = ?2 AND pubkey = ?3 AND link_id != ?1)`, linkID, aid, pubkey)
+	return err
 }
 
 const dayMs = 24 * 3600 * 1000
@@ -460,6 +477,9 @@ func linkAdminLogin(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 	if _, err := tx.ExecContext(ctx, `INSERT INTO account_node_links
 		(link_id, account_id, pubkey, tier, method, status, reported_perms, reported_fw, created_at)
 		VALUES (?, ?, ?, 'self_reported', 'admin_login', 'active', ?, ?, ?)`, linkID, aid, pk, *cmd.Perms, nullInt(cmd.FwLevel), nowMs); err != nil {
+		return err
+	}
+	if err := carryObjections(ctx, tx, aid, pk, linkID); err != nil {
 		return err
 	}
 	return noticeOtherOwners(ctx, tx, pk, aid, notice{kind: account.NoticeCoOwnerAdded, linkID: linkID, tier: account.TierSelfReported}, nowMs)

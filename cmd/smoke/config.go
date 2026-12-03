@@ -20,6 +20,11 @@ const tokenDHM = "map.dhm.token"
 // the apikey query parameter.
 const keyDatafordeler = "map.datafordeler.apiKey"
 
+// keyClientSkaermkort is the config key of the browser key of the Skærmkort
+// base maps (#1065 M6), a key of its own from a separate IT-system, never
+// map.datafordeler.apiKey. The Skærmkort probe sends it as the browser does.
+const keyClientSkaermkort = "map.tiles.providers.datafordeler.apiKey"
+
 // tokens are the tokens read from the config, by config key; a missing
 // or blank one is "".
 type tokens map[string]string
@@ -51,7 +56,7 @@ func loadTokens(path string) (tokens, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("config %s: %s", path, describeDecodeError(err))
 	}
-	toks := tokens{tokenDHM: "", keyDatafordeler: ""}
+	toks := tokens{tokenDHM: "", keyDatafordeler: "", keyClientSkaermkort: clientSkaermkortKey(doc.Map["tiles"])}
 	if raw, ok := doc.Map["datafordeler"]; ok {
 		var d dhm.DatafordelerConfig
 		if err := json.Unmarshal(raw, &d); err != nil {
@@ -83,4 +88,21 @@ func describeDecodeError(err error) string {
 		return fmt.Sprintf("wrong JSON type for field %s", typeErr.Field)
 	}
 	return "it could not be decoded as JSON"
+}
+
+// clientSkaermkortKey is map.tiles.providers.datafordeler.apiKey in raw, trimmed;
+// "" for anything missing or of another shape (the browser ignores such a
+// block too, so it is a SKIP, not an error).
+func clientSkaermkortKey(raw json.RawMessage) string {
+	var tiles struct {
+		Providers struct {
+			Datafordeler struct {
+				APIKey string `json:"apiKey"`
+			} `json:"datafordeler"`
+		} `json:"providers"`
+	}
+	if raw == nil || json.Unmarshal(raw, &tiles) != nil {
+		return ""
+	}
+	return strings.TrimSpace(tiles.Providers.Datafordeler.APIKey)
 }

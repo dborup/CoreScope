@@ -78,6 +78,7 @@ const row = {publicKey: 'a'.repeat(64), name: '<img src=x onerror=alert(1)>', co
   assert.strictEqual(late.byId('scope-audit-rows').children.length, 0);
   console.log('Scope Audit DOM, bounded rendering, search, XSS and lifecycle tests passed');
   await transportTests();
+  await locationTests();
 })().catch(err => { console.error(err); process.exitCode = 1; });
 
 // #414 — transport-carrier view.
@@ -126,7 +127,7 @@ async function transportTests() {
   assert(calls.at(-1).endsWith('region=ARN'));
   const scopeInput = f.byId('scope-audit-scope'); scopeInput.value = '#eu'; await scopeInput.handlers.change();
   assert.strictEqual(calls.at(-1), '/scope-audit/transport?window=24h&scope=eu&region=ARN');
-  assert.deepStrictEqual(f.writes.at(-1).slice(2), ['transport', 'eu'], 'view and scope are written to the URL');
+  assert.deepStrictEqual(f.writes.at(-1).slice(2, 4), ['transport', 'eu'], 'view and scope are written to the URL');
   const w0 = f.writes.length; region = 'OAK'; await f.controller.load('24h');
   assert(f.writes.length > w0 && f.writes.at(-1)[2] === 'transport', 'a region change rewrites the transport link state');
   assert(f.container.classes.has('scope-audit-transport'), 'transport class set on the container');
@@ -164,4 +165,90 @@ async function transportTests() {
   assert(block.length > 30 && /@media \(max-width: ?640px\)/.test(block), 'mobile layout rule present');
   assert(!/#[0-9a-fA-F]{3,8}\b/.test(block.split('/* end #414 */')[0].replace(/\/\*[\s\S]*?\*\//g, '')), 'transport CSS uses variables only');
   console.log('Scope Audit transport view tests passed');
+}
+
+// #1035 M3 — the Location view: recommended scopes where each node stands, next to its own. Information only.
+function locRow(pk, name, extra) {
+  return Object.assign({pubkey: pk, name: name, role: 'repeater', applicable: true,
+    recommendation: {covered: true, postnummer: '5000', postnummerName: 'Odense C', postalData: true, default: 'dk',
+      scopes: [{name: 'eu', kind: 'fixed'}, {name: 'europe', kind: 'fixed'}, {name: 'dk', kind: 'fixed'}, {name: 'dk-fyn', kind: 'region'}, {name: 'dk5000', kind: 'postal'}]},
+    default: {scope: 'dk', status: 'recommended'}, list: {reported: false}}, extra || {});
+}
+const LOC = [
+  locRow('a1', 'Alpha', {default: {scope: 'dk-sjl', status: 'other_meshguide'}}),
+  locRow('b2', 'beta', {default: {scope: 'dk2100', status: 'not_meshguide'}, recommendation: {covered: true, postnummer: '2000', postnummerName: 'Frederiksberg', postalData: false, default: 'dk', scopes: [{name: 'dk', kind: 'fixed'}, {name: 'dk-kbh', kind: 'region'}]}}),
+  locRow('c3', 'Gamma', {default: {status: 'undecoded'}}),
+  locRow('d4', 'Delta', {default: {status: 'none'}, list: {reported: true, listed: ['dk-fyn'], notListed: [{name: 'dk', kind: 'fixed'}], notMeshguide: ['europa']}, listReportedAt: '2026-12-02T10:00:00Z'}),
+  locRow('e5', 'Epsilon', {list: {reported: true, wildcard: true, listed: ['dk', 'dk-fyn'], notListed: [{name: 'dk5000', kind: 'postal'}]}}),
+  locRow('f6', '<img src=x onerror=alert(1)>', {default: {scope: '<b>x</b>', status: 'not_meshguide'}})
+];
+async function locationTests() {
+  const st = audit.stateFromHash('#/analytics?tab=scopes&sub=audit&sav=location&slf=list-without-dk&sls=name');
+  assert.deepStrictEqual([st.view, st.filter, st.sort], ['location', 'list-without-dk', 'name']);
+  const bad = audit.stateFromHash('#/analytics?sav=location&slf=<x>&sls=evil');
+  assert.deepStrictEqual([bad.filter, bad.sort], ['', ''], 'unknown filter/sort fall back to the defaults');
+  const keys = rows => rows.map(r => r.pubkey).join(',');
+  const lr = (filter, extra) => keys(audit.locationRows(LOC, Object.assign({filter: filter, sort: '', query: ''}, extra || {})));
+  assert.strictEqual(lr(''), 'a1,b2,c3,d4,e5,f6', 'All keeps the server order');
+  assert.strictEqual(lr('default-elsewhere'), 'a1,b2,f6');
+  assert.strictEqual(lr('default-undecoded'), 'c3');
+  assert.strictEqual(lr('default-none'), 'd4');
+  assert.strictEqual(lr('list-reported'), 'd4,e5');
+  assert.strictEqual(lr('list-without-dk'), 'd4', 'a list that has dk is not "without dk"');
+  assert.strictEqual(lr('list-not-meshguide'), 'd4');
+  assert.strictEqual(lr('', {query: 'frederiksberg'}), 'b2', 'search matches the place name');
+  assert.strictEqual(lr('', {query: 'europa'}), 'd4', 'search matches list names');
+  assert.strictEqual(lr('', {query: '2000'}), 'b2', 'search matches the postnummer');
+  assert.strictEqual(lr('', {sort: 'name'}), 'f6,a1,b2,d4,e5,c3', 'Name sort (Danish collation, case-insensitive)');
+  assert.strictEqual(audit.listWithoutDefault(LOC[3]), true);
+  assert.strictEqual(audit.listWithoutDefault(LOC[0]), false, 'no report is not "without dk"');
+  assert(audit.locationFilters.every(f => !/\b(wrong|misconfig\w*|fault|error|warning|bad)\b/i.test(f.label)), 'filter labels are neutral');
+
+  // Hash: the Location state is written only in the Location view.
+  const base = '#/analytics?tab=scopes&sub=audit';
+  assert.strictEqual(audit.hashWithState(base, '', 0, 'location', '', '', {filter: 'list-without-dk', sort: 'name'}), base + '&sav=location&slf=list-without-dk&sls=name');
+  assert.strictEqual(audit.hashWithState(base + '&sav=location&slf=default-none&sls=name', '', 0, 'declared', '', '', {filter: 'default-none', sort: 'name'}), base, 'another view drops slf/sls');
+  assert.strictEqual(audit.hashWithState(base, '', 0, 'location', '', '', {filter: 'evil', sort: ''}), base + '&sav=location', 'unknown filter not written');
+  assert(/'slf', 'sls'/.test(require('fs').readFileSync(__dirname + '/public/analytics.js', 'utf8')), 'the scopes tab owns slf and sls');
+
+  // Mount: one request to /scope-check, rows written as text, controls for the view.
+  // The node page's own module words the default (#1035 M2, review F1 on #1106).
+  const nscCtx = {window: {}};
+  require('vm').runInNewContext(require('fs').readFileSync(__dirname + '/public/node-scope-check.js', 'utf8'), nscCtx);
+  globalThis.NodeScopeCheck = nscCtx.window.NodeScopeCheck;
+  const paths = [];
+  const f = fixture(async p => { paths.push(p); return {rows: LOC, summary: {total: 6, defaultRecommended: 0, outside: 2, unpositioned: 3, listReported: 2, listWithoutDk: 1},
+    source: {name: 'meshguide.dk', url: 'javascript:alert(1)', commit: '9a5d7f5fd210'}}; }, base + '&sav=location&slf=default-elsewhere');
+  await f.controller.load('24h');
+  assert.deepStrictEqual(paths, ['/scope-check'], 'one bulk request, no window, no per-node request');
+  const rowsEl = f.byId('scope-audit-rows');
+  assert.deepStrictEqual(rowsEl.children.map(c => c.dataset.publicKey), ['a1', 'b2', 'f6'], 'the URL filter applies on load');
+  const text = f.container.textContent;
+  assert(text.includes('<img src=x onerror=alert(1)>') && text.includes('<b>x</b>'), 'names and scopes are text, never HTML');
+  assert(text.includes('a meshguide.dk scope recommended for other positions'), 'default wording comes from the node page module');
+  assert(text.includes('2 with a position outside Denmark') && text.includes('3 without an advertised position'));
+  assert(text.includes('rules at commit 9a5d7f5'));
+  const link = descendants(f.container).find(e => e.tagName === 'a' && /meshguide/.test(e.textContent));
+  assert.strictEqual(link.href, 'https://meshguide.dk/', 'a non-https source URL is never used as a link');
+  assert(!/\b(misconfigured|wrong|fault)\b/i.test(text), 'no judging words');
+  assert(f.byId('scope-audit-location-filter-label').hidden === false && f.byId('scope-audit-scope-label').hidden === true);
+  assert(descendants(f.container).filter(e => e.dataset.auditWindow).every(b => b.hidden), 'no time window in the Location view');
+  assert(text.includes('3 of 6 nodes'));
+  // Filter change: page 0, URL written, rows re-rendered without a request.
+  const sel = f.byId('scope-audit-location-filter'); sel.value = 'list-reported'; sel.handlers.change();
+  assert.deepStrictEqual(rowsEl.children.map(c => c.dataset.publicKey), ['d4', 'e5']);
+  assert.deepStrictEqual(f.writes.at(-1).slice(2), ['location', '', {filter: 'list-reported', sort: ''}]);
+  assert.strictEqual(paths.length, 1, 'filtering is client-side');
+  const d4 = rowsEl.children[0].textContent;
+  assert(d4.includes('Has 1 of 2 recommended') && d4.includes('Not in the list: dk') && d4.includes('Not a meshguide.dk scope: europa') && d4.includes('2026-12-02'), d4);
+  // Undecoded default and an unreported list.
+  sel.value = 'default-undecoded'; sel.handlers.change();
+  assert(rowsEl.children[0].textContent.includes('cannot be decoded') && rowsEl.children[0].textContent.includes('Not reported by an observer'));
+  // A restricted list (scopeCheck.publicList=false) says so, neutrally.
+  const err = new Error('API 403: /scope-check'); err.status = 403;
+  const closed = fixture(async () => { throw err; }, base + '&sav=location');
+  await closed.controller.load('24h');
+  assert(closed.container.textContent.includes('The operator keeps this list private.'));
+  delete globalThis.NodeScopeCheck;
+  console.log('Scope Audit location view tests passed');
 }

@@ -250,6 +250,8 @@
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
+            <button class="tab-btn" data-tab="hardware">Hardware</button>
+            <button class="tab-btn" data-tab="power">Power cut</button>
             <button class="tab-btn" data-tab="dagi-areas" hidden>Areas (DAGI)</button>
             <button class="tab-btn" data-tab="prefix-tool">Prefix Tool</button>
           </div>
@@ -524,7 +526,7 @@
     'rf-health': ['range', 'observer', 'from', 'to'],
     collisions: ['section'],
     hashsizes: [HASHSTATS_MB_FILTER.param, HASHSTATS_MB_SORT.param, HASHSTATS_MB_DIR.param],
-    scopes: [SCOPES_SUBTAB.param, SCOPES_WINDOW.param, 'saq', 'sap', 'sav', 'scope'],
+    scopes: [SCOPES_SUBTAB.param, SCOPES_WINDOW.param, 'saq', 'sap', 'sav', 'scope', 'slf', 'sls'],
     wardriving: [WARDRIVING_WINDOW.param],
     'repeater-metrics': [BUSIEST_SORT.param, BUSIEST_OBSERVERS.param, BUSIEST_LIMIT.param],
     // #896 — the open distribution bucket (#896 M1 block below).
@@ -716,6 +718,8 @@
       case 'wardriving': await renderWardrivingTab(el); break;
       case 'areas': await renderAreasTab(el); break;
       case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
+      // #1017 M7 — public/analytics-stations.js, one cached /analytics/stations.
+      case 'hardware': case 'power': if (window.AnalyticsStations) await AnalyticsStations.render(el, tab, api, function () { return _currentTab === tab; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
@@ -5592,9 +5596,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         },
         // #414 — the transport view counts only observers in the global region selection.
         region: function() { return window.RegionFilter && RegionFilter.getRegionParam ? RegionFilter.getRegionParam() : ''; },
-        onState: function(query, page, view, scope) {
+        onState: function(query, page, view, scope, loc) {
           var region = view === 'transport' && window.RegionFilter && RegionFilter.getRegionParam ? RegionFilter.getRegionParam() : '';
-          history.replaceState(history.state, '', window.ScopeAudit.hashWithState(location.hash, query, page, view, scope, region));
+          history.replaceState(history.state, '', window.ScopeAudit.hashWithState(location.hash, query, page, view, scope, region, loc));
         }
       }) : null;
       _scopeAuditView = auditView;
