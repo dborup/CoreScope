@@ -20,7 +20,10 @@ package main
 //   - Completeness counts owned visible repeaters and rooms. Station data
 //     on unowned ones is one extra count. Direction counts only for
 //     directional antennas (yagi, panel).
-//   - The browser method is always in the method breakdown, at 0 too.
+//   - The method breakdown is the code in the name (manual) and the admin
+//     login only (decision update of 2026-12-03, replacing answer 10). The
+//     browser method can no longer be created; a legacy browser row still
+//     counts as a link, in no method.
 //   - The owner list has every owner, paginated.
 //
 // Hidden identities (#1023) are left out of every number and row: a node
@@ -76,8 +79,9 @@ const (
 	OwnerSortName  = "name"  // by public name, anonymous owners last
 )
 
-// ownerMethods is the method breakdown's order: every method, at 0 too.
-var ownerMethods = []string{account.MethodManual, account.MethodAdminLogin, account.MethodBrowser}
+// ownerMethods is the method breakdown's order, each at 0 too: the code in
+// the name (stored as manual) and the admin login.
+var ownerMethods = []string{account.MethodManual, account.MethodAdminLogin}
 
 // OwnerAnalyticsResponse is GET /api/analytics/owners.
 type OwnerAnalyticsResponse struct {
@@ -114,7 +118,7 @@ type OwnerTierCounts struct {
 
 // OwnerMethodCount is how many links one method made.
 type OwnerMethodCount struct {
-	Method string `json:"method"` // manual | admin_login | browser
+	Method string `json:"method"` // manual (the code in the name) | admin_login
 	Links  int    `json:"links"`
 }
 
@@ -800,7 +804,7 @@ func ownerAnalyticsSchemas() map[string]*openAPISchema {
 				"enabled": {Type: "boolean", Description: "False when owner accounts are off; every count is 0 then."},
 				"totals":  counts("", "owners", "linkedNodes", "links", "publicOwners", "publicLinks"),
 				"tiers":   counts("", "verifiedLinks", "selfReportedLinks", "nodesWithVerified", "nodesSelfReportedOnly"),
-				"methods": {Type: "array", Description: "manual, admin_login and browser, in that order, 0 included.", Items: &openAPISchema{Type: "object",
+				"methods": {Type: "array", Description: "manual (the code in the name) and admin_login, in that order, 0 included.", Items: &openAPISchema{Type: "object",
 					Properties: map[string]*openAPISchema{"method": {Type: "string", Enum: ownerMethods}, "links": {Type: "integer"}}}},
 				"ownersPerNode": counts("Linked nodes by their number of owners.", "one", "two", "threeToFive"),
 				"coverage": {Type: "object", Properties: map[string]*openAPISchema{

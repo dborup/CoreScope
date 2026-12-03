@@ -230,9 +230,9 @@ func TestOwnerAnalytics1114_CountsOnMixedFixture(t *testing.T) {
 	if want := (OwnerTierCounts{VerifiedLinks: 6, SelfReportedLinks: 4, NodesWithVerified: 4, NodesSelfReportedOnly: 3}); got.Tiers != want {
 		t.Errorf("tiers %+v, want %+v", got.Tiers, want)
 	}
-	wantMethods := []OwnerMethodCount{{"manual", 6}, {"admin_login", 4}, {"browser", 0}}
+	wantMethods := []OwnerMethodCount{{"manual", 6}, {"admin_login", 4}}
 	if !reflect.DeepEqual(got.Methods, wantMethods) {
-		t.Errorf("methods %+v, want %+v (browser always present)", got.Methods, wantMethods)
+		t.Errorf("methods %+v, want %+v (code in the name and admin login only)", got.Methods, wantMethods)
 	}
 	if want := (OwnersPerNodeCounts{One: 5, Two: 1, ThreeToFive: 1}); got.OwnersPerNode != want {
 		t.Errorf("owners per node %+v, want %+v", got.OwnersPerNode, want)
@@ -475,11 +475,29 @@ func TestOwnerAnalytics1114_PublicNameNewestOwnClaim(t *testing.T) {
 	}
 }
 
+// The browser method is not in the breakdown (owner decision update of
+// 2026-12-03, replacing answer 10): it can no longer be created. A legacy
+// row the schema still allows counts as a link, in no method.
+func TestOwnerAnalytics1114_NoBrowserMethod(t *testing.T) {
+	o := ownersFixture1114(t)
+	o.link(link1114{id: 60, acc: 12, node: n1002HvSande, tier: account.TierSelfReported, method: account.MethodBrowser, created: 40 * 24 * time.Hour})
+	got, body := o.owners("")
+	if want := []OwnerMethodCount{{"manual", 6}, {"admin_login", 4}}; !reflect.DeepEqual(got.Methods, want) {
+		t.Fatalf("methods %+v, want %+v", got.Methods, want)
+	}
+	if got.Totals.Links != 11 || got.Tiers.SelfReportedLinks != 5 {
+		t.Fatalf("the legacy link is not counted as a link: %+v %+v", got.Totals, got.Tiers)
+	}
+	if strings.Contains(body, "browser") {
+		t.Fatal("the answer names the browser method")
+	}
+}
+
 // Accounts off: no numbers, the shape stays.
 func TestOwnerAnalytics1114_AccountsOff(t *testing.T) {
 	o := newOwners1114(t, false)
 	got, body := o.owners("")
-	want := OwnerAnalyticsResponse{Methods: []OwnerMethodCount{{"manual", 0}, {"admin_login", 0}, {"browser", 0}},
+	want := OwnerAnalyticsResponse{Methods: []OwnerMethodCount{{"manual", 0}, {"admin_login", 0}},
 		Coverage: OwnerCoverage{Layers: []OwnerCoverageLayer{}}, Owners: OwnerListPage{Sort: "nodes", Limit: 50, Rows: []PublicOwnerRow{}},
 		GeneratedAt: got.GeneratedAt}
 	if !reflect.DeepEqual(got, want) {
@@ -590,9 +608,12 @@ func TestOwnerAnalytics1114_OpenAPI(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(s["OwnerAnalyticsResponse"])
-	for _, want := range []string{`"browser"`, `"coverage"`, `"completeness"`, `"activity"`} {
+	for _, want := range []string{`"manual"`, `"admin_login"`, `"coverage"`, `"completeness"`, `"activity"`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("the schema lacks %s", want)
 		}
+	}
+	if strings.Contains(string(b), "browser") || strings.Contains(m.Description, "browser") {
+		t.Error("the docs still name the browser method")
 	}
 }
