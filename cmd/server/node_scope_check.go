@@ -18,8 +18,8 @@ import (
 // (internal/scopeguide, Recommend + Compare), unchanged. Everything is
 // information, never a warning (owner decision 5 on #1035).
 //
-// Cost per request: one node row by primary key, the node's newest flood
-// advert (one probe of idx_transmissions_from_pubkey), one DAGI point lookup on
+// Cost per request: one node row by primary key with the node's newest
+// flood advert (one probe of idx_transmissions_from_pubkey), one DAGI point lookup on
 // the in-memory index and M1's Recommend + Compare on the embedded table
 // (TestScopeCheckComputeBudget). Nothing scales with nodes or packets, so
 // there is no cache. Read-only (#1283). Gated by dagi.enabled, like every
@@ -54,9 +54,11 @@ type NodeScopeCheckSource struct {
 	Commit string `json:"commit"`
 }
 
-// NodeScopeCheckResponse is the endpoint's answer: M1's Verdict plus the
-// times of the node-side evidence.
-type NodeScopeCheckResponse struct {
+// NodeScopeCheck is one node's check: M1's Verdict plus the times of the
+// node-side evidence. The node endpoint answers one (with its source), the
+// Scope Audit list (#1035 M3, GET /api/scope-check) one per row: the same
+// helper (nodeScopeVerdict) builds both.
+type NodeScopeCheck struct {
 	Pubkey string `json:"pubkey"`
 	scopeguide.Verdict
 	// DefaultSource is where Default comes from (DefaultSource*); empty
@@ -69,8 +71,13 @@ type NodeScopeCheckResponse struct {
 	// with DefaultSource "advert".
 	DefaultAdvertAt string `json:"defaultAdvertAt,omitempty"`
 	// ListReportedAt is when an observer last reported the allow-list.
-	ListReportedAt string               `json:"listReportedAt,omitempty"`
-	Source         NodeScopeCheckSource `json:"source"`
+	ListReportedAt string `json:"listReportedAt,omitempty"`
+}
+
+// NodeScopeCheckResponse is the node endpoint's answer.
+type NodeScopeCheckResponse struct {
+	NodeScopeCheck
+	Source NodeScopeCheckSource `json:"source"`
 }
 
 // nodeScopeRow is what the check reads about one node, typed at the
@@ -105,32 +112,14 @@ type nodeFloodAdvert struct {
 	At     string // first_seen
 }
 
-// nodeFloodAdvertSQL reads a node's newest flood advert. The "+" keeps the
-// planner on idx_transmissions_from_pubkey (only ADVERTs carry from_pubkey,
-// #1143) instead of the payload_type index, which would walk every advert.
-// Ordered by ingest id, not first_seen (#1345).
-const nodeFloodAdvertSQL = `SELECT scope_name, first_seen FROM transmissions
-	WHERE from_pubkey = ? AND +payload_type = 4 AND +route_type IN (0, 1)
-	ORDER BY id DESC LIMIT 1`
-
-// nodeFloodAdvert returns the newest flood advert of pubkey. A DB without
-// transmissions.scope_name (#899) cannot tell, so it reads as none seen.
-func (db *DB) nodeFloodAdvert(pubkey string) (nodeFloodAdvert, error) {
-	var a nodeFloodAdvert
-	if !db.hasScopeName() {
-		return a, nil
-	}
-	var scope, at sql.NullString
-	err := db.conn.QueryRow(nodeFloodAdvertSQL, pubkey).Scan(&scope, &at)
-	if err == sql.ErrNoRows {
-		return a, nil
-	}
-	if err != nil {
-		return a, err
-	}
-	a.Seen, a.Scoped, a.Scope, a.At = true, scope.Valid, scope.String, at.String
-	return a, nil
-}
+// nodeFloodAdvertJoin attaches each node's newest flood advert as "fa": one
+// probe of idx_transmissions_from_pubkey per node (only ADVERTs carry
+// from_pubkey, #1143), newest by ingest id, not first_seen (#1345). The
+// "+" keeps the planner off the payload_type index, which would walk every
+// advert (TestNodeFloodAdvertUsesPubkeyIndex).
+const nodeFloodAdvertJoin = ` LEFT JOIN transmissions fa ON fa.id = (SELECT t.id FROM transmissions t
+	WHERE t.from_pubkey = n.public_key AND +t.payload_type = 4 AND +t.route_type IN (0, 1)
+	ORDER BY t.id DESC LIMIT 1)`
 
 // nodeDefaultEvidence picks the evidence for a node's default scope,
 // strongest first (owner decision 9 on #1035, review F1 on #1106):
@@ -156,46 +145,78 @@ func nodeDefaultEvidence(row nodeScopeRow) (node scopeguide.Node, source string)
 	return node, source
 }
 
-// nodeScopeRow reads one node's row by primary key, typed at the
-// boundary. The scope columns are optional (#899, #1865): a DB without them
-// reads as "not known". ok is false when there is no such node.
-func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok bool, err error) {
-	cols := "name, role, lat, lon"
-	var nm, role, def, list, listAt, defAt sql.NullString
-	var lat, lon sql.NullFloat64
-	args := []interface{}{&nm, &role, &lat, &lon}
+// nodeScopeScan is the scan target of the columns the check reads.
+type nodeScopeScan struct {
+	name, role, def, list, listAt, defAt sql.NullString
+	lat, lon                             sql.NullFloat64
+	advID                                sql.NullInt64
+	advScope, advAt                      sql.NullString
+}
+
+// nodeScopeSelect returns the column list (after n.public_key), the FROM
+// clause (nodes n, with the newest flood advert joined) and the scan
+// destinations for sc. The scope columns are optional (#899, #1865): a DB
+// without them reads as "not known", one without transmissions.scope_name
+// as "no flood advert seen". Shared by the node read and the list's bulk
+// read (#1035 M3), so both type a row the same way.
+func (db *DB) nodeScopeSelect(sc *nodeScopeScan) (cols, from string, args []interface{}) {
+	cols = "n.name, n.role, n.lat, n.lon"
+	from = "nodes n"
+	args = []interface{}{&sc.name, &sc.role, &sc.lat, &sc.lon}
 	if db.hasDefaultScope() {
-		cols += ", default_scope"
-		args = append(args, &def)
+		cols += ", n.default_scope"
+		args = append(args, &sc.def)
 	}
 	if db.hasConfiguredScope() {
-		cols += ", configured_scope, configured_scope_at"
-		args = append(args, &list, &listAt)
+		cols += ", n.configured_scope, n.configured_scope_at"
+		args = append(args, &sc.list, &sc.listAt)
 	}
 	if db.hasDefaultScopeConfirmedAt() {
-		cols += ", default_scope_confirmed_at"
-		args = append(args, &defAt)
+		cols += ", n.default_scope_confirmed_at"
+		args = append(args, &sc.defAt)
 	}
-	err = db.conn.QueryRow("SELECT "+cols+" FROM nodes WHERE public_key = ?", pubkey).Scan(args...)
+	if db.hasScopeName() {
+		cols += ", fa.id, fa.scope_name, fa.first_seen"
+		args = append(args, &sc.advID, &sc.advScope, &sc.advAt)
+		from += nodeFloodAdvertJoin
+	}
+	return cols, from, args
+}
+
+// row types a scanned row at the boundary.
+func (sc *nodeScopeScan) row() nodeScopeRow {
+	var row nodeScopeRow
+	row.Role = sc.role.String
+	if sc.lat.Valid && sc.lon.Valid && isValidNodePosition(sc.lat.Float64, sc.lon.Float64) {
+		row.Lat, row.Lon, row.HasPosition = sc.lat.Float64, sc.lon.Float64, true
+	}
+	row.DefaultScope = sc.def.String
+	row.DefaultConfirmedAt = sc.defAt.String
+	row.Advert = nodeFloodAdvert{Seen: sc.advID.Valid, Scoped: sc.advScope.Valid, Scope: sc.advScope.String, At: sc.advAt.String}
+	row.List, row.ListKnown = sc.list.String, sc.list.Valid
+	row.ListAt = sc.listAt.String
+	return row
+}
+
+// nodeScopeRow reads one node's row by primary key, with its newest flood
+// advert, typed at the boundary. ok is false when there is no such node.
+func (db *DB) nodeScopeRow(pubkey string) (row nodeScopeRow, name string, ok bool, err error) {
+	var sc nodeScopeScan
+	cols, from, args := db.nodeScopeSelect(&sc)
+	err = db.conn.QueryRow("SELECT "+cols+" FROM "+from+" WHERE n.public_key = ?", pubkey).Scan(args...)
 	if err == sql.ErrNoRows {
 		return row, "", false, nil
 	}
 	if err != nil {
 		return row, "", false, err
 	}
-	row.Role = role.String
-	if lat.Valid && lon.Valid && isValidNodePosition(lat.Float64, lon.Float64) {
-		row.Lat, row.Lon, row.HasPosition = lat.Float64, lon.Float64, true
-	}
-	row.DefaultScope = def.String
-	row.DefaultConfirmedAt = defAt.String
-	row.List, row.ListKnown = list.String, list.Valid
-	row.ListAt = listAt.String
-	return row, nm.String, true, nil
+	return sc.row(), sc.name.String, true, nil
 }
 
-// buildNodeScopeCheck is the pure part of the endpoint.
-func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheckResponse {
+// nodeScopeVerdict is the pure check of one node row: the DAGI postnummer
+// of its advertised position, M1's Recommend + Compare, and the evidence
+// times. Both endpoints use it.
+func nodeScopeVerdict(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheck {
 	var rec scopeguide.Recommendation
 	if row.HasPosition {
 		if p := idx.Lookup(row.Lat, row.Lon).Postnummer; p != nil {
@@ -208,12 +229,7 @@ func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row
 	if v.NotApplicable == scopeguide.NotApplicableOutside && !row.HasPosition {
 		v.NotApplicable = NotApplicablePosition
 	}
-	up := g.Upstream()
-	out := NodeScopeCheckResponse{
-		Pubkey:  pubkey,
-		Verdict: v,
-		Source:  NodeScopeCheckSource{Name: "meshguide.dk", URL: meshguideScopesURL, Repo: up.Repo, Commit: up.Commit},
-	}
+	out := NodeScopeCheck{Pubkey: pubkey, Verdict: v}
 	if v.Applicable {
 		out.DefaultSource = source
 		switch source {
@@ -227,6 +243,17 @@ func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row
 		}
 	}
 	return out
+}
+
+// nodeScopeCheckSource names the vendored meshguide commit.
+func nodeScopeCheckSource(g *scopeguide.Guide) NodeScopeCheckSource {
+	up := g.Upstream()
+	return NodeScopeCheckSource{Name: "meshguide.dk", URL: meshguideScopesURL, Repo: up.Repo, Commit: up.Commit}
+}
+
+// buildNodeScopeCheck is the pure part of the node endpoint.
+func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheckResponse {
+	return NodeScopeCheckResponse{NodeScopeCheck: nodeScopeVerdict(g, idx, pubkey, row), Source: nodeScopeCheckSource(g)}
 }
 
 func (s *Server) handleNodeScopeCheck(w http.ResponseWriter, r *http.Request) {
@@ -256,10 +283,6 @@ func (s *Server) handleNodeScopeCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found || s.cfg.IsNameHidden(name) {
 		writeError(w, http.StatusNotFound, "Not found")
-		return
-	}
-	if row.Advert, err = s.db.nodeFloodAdvert(pubkey); err != nil {
-		writeError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
 	writeJSON(w, buildNodeScopeCheck(g, idx, pubkey, row))

@@ -394,7 +394,8 @@ func TestNodeDefaultEvidence(t *testing.T) {
 }
 
 // The advert read must stay on the from_pubkey index, never a walk of all
-// adverts through the payload_type index.
+// adverts through the payload_type index, for the node read and for the
+// list's bulk read (#1035 M3) alike.
 func TestNodeFloodAdvertUsesPubkeyIndex(t *testing.T) {
 	srv, _ := setupScopeCheckServer(t, nil)
 	for _, q := range []string{
@@ -405,22 +406,33 @@ func TestNodeFloodAdvertUsesPubkeyIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := srv.db.conn.Query("EXPLAIN QUERY PLAN "+nodeFloodAdvertSQL, scAarhusPK)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+	var sc nodeScopeScan
+	cols, from, _ := srv.db.nodeScopeSelect(&sc)
+	for _, c := range []struct {
+		name, sql string
+		args      []interface{}
+	}{
+		{"node", "SELECT " + cols + " FROM " + from + " WHERE n.public_key = ?", []interface{}{scAarhusPK}},
+		{"list", "SELECT n.public_key, " + cols + " FROM " + from + " WHERE lower(n.role) IN ('repeater','room')", nil},
+	} {
+		rows, err := srv.db.conn.Query("EXPLAIN QUERY PLAN "+c.sql, c.args...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		plan = append(plan, detail)
-	}
-	if got := strings.Join(plan, " | "); !strings.Contains(got, "idx_transmissions_from_pubkey") {
-		t.Fatalf("plan %q does not use idx_transmissions_from_pubkey", got)
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		got := strings.Join(plan, " | ")
+		if !strings.Contains(got, "idx_transmissions_from_pubkey") || strings.Contains(got, "idx_transmissions_payload_type") || strings.Contains(got, "SCAN t ") || strings.Contains(got, "SCAN fa") {
+			t.Errorf("%s plan %q: want one idx_transmissions_from_pubkey probe per node", c.name, got)
+		}
 	}
 }
 
