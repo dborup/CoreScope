@@ -25,10 +25,15 @@
  *      and draws the Station block with the new values at once (the claim
  *      snapshot is dropped on "done") without the unreviewed contact; the
  *      "Saved." line is in view, clear of the top bar and bottom nav;
+ *      the saved edit's request id is on the photo host, and the real
+ *      server takes a station photo for it (the #1017 M6 hook);
  *   5. the change log lists the edit (in use) and the contact (waiting),
  *      by "You (admin login)", and never the administrator contact;
  *   6. a signed-out visitor sees the same Station block on the node page;
- *   7. at 375x560 every control in the owner section is at least 44 px
+ *   7. at 375x560, with /station slowed down, the owner types the gain
+ *      before it answers and saves: every untouched input was still
+ *      pre-filled, so the approved values are kept (review PR#1095 N1);
+ *   8. at 375x560 every control in the owner section is at least 44 px
  *      high and nothing scrolls sideways; no uncaught page error.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
@@ -258,6 +263,20 @@ async function main() {
         await shot('m2d-2-saved-' + (run.phone ? run.theme : 'desktop'));
       });
 
+      // #1017 M6 hook (review PR#1102 F4): the saved edit's request id is a
+      // claim id the station photo upload takes, so M6 can offer "Add a
+      // photo" right after Save. The real server accepts a photo for it.
+      await step(`${run.label}: the saved edit offers its claim id to the photo upload, and the server takes a photo for it`, async () => {
+        const id = await page.getAttribute(OWNER + ' [data-testid="ac-owner-photo-host"]', 'data-claim-id');
+        assert.ok(/^[0-9a-f]{16,64}$/.test(id || ''), 'claim id: ' + id);
+        const jpeg = await page.screenshot({ type: 'jpeg', quality: 80, clip: { x: 0, y: 0, width: 200, height: 150 } });
+        const up = await page.evaluate(async ([u, bytes]) => {
+          const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(bytes) });
+          return { status: r.status, body: await r.json().catch(() => null) };
+        }, ['/api/antenna-claims/requests/' + id + '/photo', [...jpeg]]);
+        assert.strictEqual(up.status, 202, JSON.stringify(up));
+      });
+
       await step(`${run.label}: the change log lists the edit in use and the contact waiting, by You (admin login)`, async () => {
         await page.waitForSelector(OWNER + ' [data-testid="acst-history"]');
         const box = page.locator(OWNER + ' [data-testid="acst-history"]');
@@ -285,6 +304,51 @@ async function main() {
       });
 
       if (run.phone) {
+        // Review PR#1095 N1 (#1017 M4, M3 nit 3): the owner starts typing
+        // before a slow /station answers. Every input the owner has not
+        // touched is still pre-filled, so Save keeps the approved TX, cable
+        // loss, direction, beamwidth, battery and solar values.
+        await step(`${run.label}: typing before a slow /station answers keeps the approved values`, async () => {
+          const STATION = new RegExp('/api/nodes/' + run.rep + '/station$');
+          let delayed = 0;
+          const slow = async (r) => {
+            if (r.request().method() !== 'GET') return r.continue();
+            delayed++;
+            await new Promise((res) => setTimeout(res, 2500));
+            return r.continue().catch(() => {});
+          };
+          await page.route(STATION, slow);
+          const posts = [];
+          const onReq = (r) => { if (r.method() === 'POST' && r.url().endsWith('/station')) posts.push(r.postData() || ''); };
+          page.on('request', onReq);
+          try {
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+            await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+            await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]');
+            await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');
+            assert.ok(delayed > 0, '/station was not delayed');
+            await page.waitForFunction((sel) => document.querySelector(sel + ' [data-testid="ac-txPowerDbm"]').value === '22.0', OWNER, { timeout: 10000 });
+            await page.unroute(STATION, slow);
+            assert.strictEqual(await page.inputValue(OWNER + ' [data-testid="ac-gain"]'), '7', 'the typed gain was overwritten');
+            await tap(OWNER + ' [data-testid="ac-submit"]');
+            await page.waitForFunction((sel) => {
+              const s = document.querySelector(sel + ' [data-testid="ac-form-status"]');
+              return s && /^Saved\./.test(s.textContent);
+            }, OWNER, { timeout: 30000 });
+          } finally {
+            page.off('request', onReq);
+            await page.unroute(STATION, slow).catch(() => {});
+          }
+          assert.strictEqual(posts.length, 1, 'posts: ' + JSON.stringify(posts));
+          const det = JSON.parse(posts[0]).details;
+          assert.deepStrictEqual([det.antennaType, det.gainDbi, det.power, det.installation, det.txPowerDbm, det.cableLossDb, det.azimuthDeg, det.beamwidthDeg, det.batteryWh, det.solarW],
+            ['yagi', 7, ['solar', 'battery'], 'mast', 22, 1.5, 270, 60, 100, 20], posts[0]);
+          const st = await api('GET', '/nodes/' + run.rep + '/station');
+          const d = st.body && st.body.details;
+          assert.ok(d && d.gainDbi === 7 && d.txPowerDbm === 22 && d.cableLossDb === 1.5 && d.azimuthDeg === 270 && d.solarW === 20, JSON.stringify(st.body));
+        });
+
         await step(`${run.label}: 44 px controls in the owner section, no sideways scroll`, async () => {
           await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
           const small = await page.evaluate((sel) => [...document.querySelectorAll(sel + ' button, ' + sel + ' input[type=radio], ' + sel + ' input[type=checkbox], ' + sel + ' summary')]

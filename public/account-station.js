@@ -10,7 +10,9 @@
 //
 // Server contract (cmd/server/accounts_station.go):
 //   POST /api/account/nodes/{pubkey}/station  {heightM|clear, details|clearDetails}
-//        → 202 {requestId, review?: probation|objection}
+//        → 202 {requestId, review?: probation|objection}; requestId is also the
+//          id of the edit's claim row, which a station photo upload takes
+//          (#1017 M5/M6) while the edit sets details
 //          403 closed · 404 not your node / hidden / no position · 429
 //   GET  /api/account/requests/{id}           → {status: queued|done|error, error}
 //   GET  /api/account/nodes/{pubkey}/history  → {pubkey, entries: [{at, by, mine?, via, tier?,
@@ -128,14 +130,15 @@
   }
 
   // save sends the edit and resolves once the ingestor applied it with
-  // {review}, or rejects with an Error whose message is for the owner.
+  // {review, requestId}, or rejects with an Error whose message is for the
+  // owner.
   function save(pubkey, body, isAlive) {
     var A = acct();
     return A.call('POST', '/account/nodes/' + encodeURIComponent(pubkey) + '/station', body).then(function (res) {
       return new Promise(function (resolve, reject) {
         A.waitApplied(res && res.requestId, isAlive, function (st) {
           var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: st && st.status === 'done', error: st && st.error };
-          if (out.ok) resolve({ review: res.review || '' });
+          if (out.ok) resolve({ review: res.review || '', requestId: res.requestId });
           else reject(new Error(out.error || (out.unknown ? 'No answer yet. Reload the page in a moment to see whether it was saved.' : 'That did not work. Please try again.')));
         });
       });

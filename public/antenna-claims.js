@@ -2,7 +2,8 @@
  * and the administrator's queue (Tools → Antenna Height Claims).
  *
  * Server contract (cmd/server/antenna_claims.go, #789 M2a and M3):
- *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, pollInitialMs, pollBackoff,
+ *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, photosEnabled,
+ *        pollInitialMs, pollBackoff,
  *        pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
@@ -768,10 +769,11 @@
       configPromise = request('GET', '/antenna-claims/config').then(function (c) {
         settings = clientSettings(c);
         var enabled = !!(c && c.enabled === true);
-        return { enabled: enabled, detailsEnabled: enabled && c.detailsEnabled === true };
+        var details = enabled && c.detailsEnabled === true;
+        return { enabled: enabled, detailsEnabled: details, photosEnabled: details && c.photosEnabled === true };
       }, function () {
         configPromise = null;
-        return { enabled: false, detailsEnabled: false };
+        return { enabled: false, detailsEnabled: false, photosEnabled: false };
       });
     }
     return configPromise;
@@ -914,6 +916,7 @@
       if (!alive() || !cfg.enabled) return;
       var target = view.section;
       view.detailsEnabled = cfg.detailsEnabled;
+      view.photosEnabled = cfg.photosEnabled;
       renderOwnerSection(target, n, view);
       view.rendered = true;
       target.hidden = false;
@@ -1488,6 +1491,17 @@
       // the bottom nav (review PR#1095 F7).
       reveal(status);
       view.flashLine = status;
+      // #1017 M6 hook (review PR#1102 F4): the edit just saved set station
+      // details and photos are on, so its request id is a claim id the
+      // photo upload takes (POST /api/antenna-claims/requests/{id}/photo).
+      // M6 mounts its upload here: mountPhotoUpload(photoHost, id).
+      if (view.savedClaimId) {
+        var photoHost = el('div', 'ac-photo-host');
+        photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
+        photoHost.setAttribute('data-claim-id', view.savedClaimId);
+        status.parentNode.insertBefore(photoHost, status.nextSibling);
+        view.savedClaimId = null;
+      }
     }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -1542,12 +1556,21 @@
           if (!view.alive) return;
           view.station = null;
           view.flash = AS.savedText(res.review, held);
+          view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
           renderOwnerSection(view.section, n, view);
         });
       }).then(null, function (err) {
         if (view.alive && status.isConnected) setStatus(status, { text: err.message, kind: 'error' });
       }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
     }
+  }
+
+  // ownerPhotoClaim is the claim id an owner's saved edit offers a photo
+  // for (#1017 M6, review PR#1102 F4): the edit's request id is its claim
+  // row's id, which the photo upload takes while it sets station details;
+  // null without details or with photos off.
+  function ownerPhotoClaim(claim, requestId, cfg) {
+    return claim && claim.details && cfg && cfg.photosEnabled && ID_RE.test(String(requestId || '')) ? String(requestId) : null;
   }
 
   function renderClaim(body, n, view, id, info) {
@@ -1983,6 +2006,7 @@
     stationView: stationView,
     compassPoint: compassPoint,
     stationPrefill: stationPrefill,
+    ownerPhotoClaim: ownerPhotoClaim,
     keptStationFields: keptStationFields,
     parseStationFields: parseStationFields,
     stationFieldsShown: stationFieldsShown,

@@ -322,6 +322,16 @@ func TestStation1018_ProbationSurvivesUpgrade(t *testing.T) {
 	if st := r.stationRow(r.mustEdit(c, 0, heightEdit(11))); st.status != antennaclaim.StatusApproved {
 		t.Fatalf("window from the first link over: %+v", st)
 	}
+	// c leaves and joins again later while a is still an owner: a real
+	// re-join, so probation starts again from the new link. Only a link
+	// ended at the very millisecond the next one was made (an upgrade)
+	// continues the chain (review PR#1095 N3).
+	r.cmd(account.Command{Op: account.OpLeave, AccountID: c, PubKey: r.nodes[0].pk})
+	r.clock = r.clock.Add(time.Hour)
+	r.linked(c, 0)
+	if st := r.stationRow(r.mustEdit(c, 0, heightEdit(12))); st.status != antennaclaim.StatusProven {
+		t.Fatalf("re-joined after leaving: %+v", st)
+	}
 }
 
 // An open objection follows the objected owner's link when they prove it
@@ -351,6 +361,56 @@ func TestStation1018_ObjectionSurvivesUpgrade(t *testing.T) {
 	}
 	if n := r.count(`SELECT COUNT(*) FROM account_node_links WHERE account_id = ? AND status = 'active'`, b); n != 0 {
 		t.Fatalf("upholding left %d active links of the objected owner", n)
+	}
+}
+
+// An open objection is about an account owning a node, so leaving and
+// linking again does not escape it (review PR#1095 N2), whether the new
+// link comes from a code proof at once or from an admin login after the
+// day's cooldown: the next edit waits for review, and an uphold removes the
+// new link.
+func TestStation1018_ObjectionSurvivesLeaveAndRelink(t *testing.T) {
+	for _, how := range []string{"code proof", "admin login"} {
+		t.Run(how, func(t *testing.T) {
+			r := stationRig(t, &probationOff)
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			if res := r.adminLogin(b, 0); res.Status != account.RequestDone {
+				t.Fatal(res)
+			}
+			if res := r.cmd(account.Command{Op: account.OpObject, AccountID: a, LinkID: r.linkID(b, 0), Reason: account.ObjectionNotAnOwner}); res.Status != account.RequestDone {
+				t.Fatalf("objection: %+v", res)
+			}
+			obj := r.objection(a, r.linkID(b, 0))
+			if res := r.cmd(account.Command{Op: account.OpLeave, AccountID: b, PubKey: r.nodes[0].pk}); res.Status != account.RequestDone {
+				t.Fatalf("leave: %+v", res)
+			}
+			if how == "code proof" {
+				r.linked(b, 0)
+			} else {
+				r.clock = r.clock.Add(25 * time.Hour)
+				if res := r.adminLogin(b, 0); res.Status != account.RequestDone {
+					t.Fatalf("admin login again: %+v", res)
+				}
+			}
+			newLink := r.linkID(b, 0)
+			if n := r.count(`SELECT COUNT(*) FROM link_objections WHERE objection_id = ? AND link_id = ? AND status = 'open'`, obj, newLink); n != 1 {
+				t.Fatalf("the open objection is not on the new link (%d)", n)
+			}
+			if st := r.stationRow(r.mustEdit(b, 0, heightEdit(30))); st.status != antennaclaim.StatusProven {
+				t.Fatalf("relinked with the objection open: %+v", st)
+			}
+			if h := r.heightInForce(0); h != -1 {
+				t.Fatalf("height in force %v", h)
+			}
+			if res := r.cmd(account.Command{Op: account.OpAdminObjectionDecide, ObjectionID: obj, Decision: account.ObjectionUpheld}); res.Status != account.RequestDone {
+				t.Fatalf("uphold: %+v", res)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM account_node_links WHERE account_id = ? AND status = 'active'`, b); n != 0 {
+				t.Fatalf("upholding left %d active links of the objected owner", n)
+			}
+		})
 	}
 }
 

@@ -1,0 +1,63 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+)
+
+// #1018 M2d with #1017 M5: an owner's details edit through a link replaces
+// the details in force like an approved claim does, so the photos of the
+// replaced row go with them unless the edit says photo "keep"; then they
+// move to the edit's row. A dropped photo's files are removed after the
+// account write commits.
+func TestStation1018_LinkEditDropsOrKeepsPhotos(t *testing.T) {
+	r := stationRig(t, &probationOff)
+	a := r.acct(1)
+	r.heard(0, advRepeater)
+	r.linked(a, 0)
+	pk := r.nodes[0].pk
+	photo := func(id, claim string) {
+		t.Helper()
+		if _, err := r.store.db.Exec(`INSERT INTO node_claim_photos (photo_id, request_id, pubkey, status, sha256, thumb_sha256, bytes, width, height, created_at, reviewed_at)
+			VALUES (?, ?, ?, 'approved', ?, ?, 100, 10, 10, 1, 1)`, id, claim, pk, strings.Repeat("a", 64), strings.Repeat("b", 64)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(r.store.photoStored(id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(id string) (claim string, stored bool) {
+		t.Helper()
+		r.store.db.QueryRow(`SELECT request_id FROM node_claim_photos WHERE photo_id = ?`, id).Scan(&claim)
+		_, err := os.Stat(r.store.photoStored(id))
+		return claim, err == nil
+	}
+	omni := antennaclaim.StationDetails{AntennaType: "omni"}
+
+	first := r.mustEdit(a, 0, detailsEdit(omni, ""))
+	photo(photo1, first)
+	// A details edit without keep: the photo row and its files are gone.
+	second := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi"}, ""))
+	if c := r.stationRow(second); !c.detailsInForce {
+		t.Fatalf("second edit not in force: %+v", c)
+	}
+	if claim, stored := at(photo1); claim != "" || stored {
+		t.Fatalf("photo after a details edit without keep: claim %q, stored %v", claim, stored)
+	}
+	// With keep, the photo moves to the new row and its files stay.
+	photo(photo2, second)
+	keep := detailsEdit(omni, "")
+	keep.Photo = antennaclaim.PhotoKeep
+	third := r.mustEdit(a, 0, keep)
+	if claim, stored := at(photo2); claim != third || !stored {
+		t.Fatalf("photo after a details edit with keep: claim %q (want %q), stored %v", claim, third, stored)
+	}
+	// A height-only edit leaves the details, and their photo, alone.
+	r.mustEdit(a, 0, heightEdit(12))
+	if claim, stored := at(photo2); claim != third || !stored {
+		t.Fatalf("photo after a height edit: claim %q, stored %v", claim, stored)
+	}
+}

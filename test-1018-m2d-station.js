@@ -169,13 +169,27 @@ test('save waits for the ingestor and reports its outcome', async () => {
     waitApplied: (id, alive, done) => { assert.strictEqual(id, 'f'.repeat(32)); assert.ok(alive()); done(outcome); }
   };
   const r = await AS.save(pk, { heightM: 12 }, () => true);
-  eq(r, { review: '' });
+  eq(r, { review: '', requestId: 'f'.repeat(32) });
   eq(calls[0], ['POST', '/account/nodes/' + pk + '/station', { heightM: 12 }]);
   outcome = { status: 'error', error: 'you are not an owner of this node' };
   await assert.rejects(AS.save(pk, { heightM: 12 }, () => true), /not an owner of this node/);
   await assert.rejects(AS.save(pk, { heightM: 99 }, () => true), /not an owner of this node any more/);
   outcome = { status: 'timeout' };
   await assert.rejects(AS.save(pk, { heightM: 12 }, () => true), /No answer yet/);
+});
+
+// #1017 M6 hook (review PR#1102 F4): a saved edit that sets details offers
+// its request id, its claim row's id, to the photo upload while photos are
+// on; never without details, with photos off or with a malformed id.
+test('ownerPhotoClaim: the claim id of the saved edit, only with details and photos on', () => {
+  const id = 'a'.repeat(32), on = { photosEnabled: true }, d = { details: { antennaType: 'omni' } };
+  assert.strictEqual(AC.ownerPhotoClaim(d, id, on), id);
+  assert.strictEqual(AC.ownerPhotoClaim({ heightM: 12 }, id, on), null);
+  assert.strictEqual(AC.ownerPhotoClaim({ clearDetails: true }, id, on), null);
+  assert.strictEqual(AC.ownerPhotoClaim(d, id, { photosEnabled: false }), null);
+  assert.strictEqual(AC.ownerPhotoClaim(d, id, {}), null);
+  assert.strictEqual(AC.ownerPhotoClaim(d, 'not-an-id', on), null);
+  assert.strictEqual(AC.ownerPhotoClaim(d, undefined, on), null);
 });
 
 // No HTML sink: every server string reaches the page through textContent.

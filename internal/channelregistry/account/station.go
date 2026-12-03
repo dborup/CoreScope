@@ -82,8 +82,9 @@ const ProbationSQL = joinedCTE + `SELECT EXISTS(SELECT 1 FROM l
 	WHERE ?2 - l.joined < ?3
 	  AND o.created_at < l.joined AND (o.ended_at IS NULL OR o.ended_at > l.joined))`
 
-// ObjectedSQL is 1 when link ?1 has an open objection. An upgrade carries
-// the open objections of the old link to the new one (review PR#1095 F1).
+// ObjectedSQL is 1 when link ?1 has an open objection. Every new link of
+// an account to a node (an upgrade, or linking again after leaving) carries
+// the open objections of its earlier links (review PR#1095 F1, N2).
 const ObjectedSQL = `SELECT EXISTS(SELECT 1 FROM link_objections WHERE link_id = ?1 AND status = 'open')`
 
 // ReviewClaimID is the id of the review row of edit requestID: the whole
