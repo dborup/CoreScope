@@ -1490,9 +1490,29 @@ lists it neither as a candidate nor as `bestCandidate`. The ping-bot reply
 of `/api/channels/:hash/messages` (`botReply.text`) shows the hidden relay
 by its raw path prefix, never by its name or key. `/api/packets?node=` and
 `?nodes=` with a hidden identity's key or name answer an empty list (a
-`nodes` list keeps its visible entries). Not yet covered (#1023 M3/M4): the
-hidden identity as `observer_id`/`observer_name` of the packets it heard in
-the list, and `/api/nodes/:pubkey/paths`.
+`nodes` list keeps its visible entries).
+
+Aggregate and analytics endpoints and node-page sections never name, key or
+position a hidden identity either (#1023 M3). A hop through it is shown as
+its raw prefix, like a hop that resolves to no node: `/api/nodes/:pubkey/paths`
+(where it is grouped with the same route through an unresolved hop) and the
+`topHops` of `/api/analytics/hash-sizes`; `POST /api/paths/inspect` never
+picks it, as a hop or as an alternative. It is left out of the node lists of
+`/api/nodes/:pubkey/neighbors` (also as an ambiguous neighbour's candidate),
+`/api/analytics/neighbor-graph`, `/api/analytics/topology`,
+`/api/analytics/distance` (`topHops`, `topPaths`), `/api/analytics/hash-sizes`
+(`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
+(a collision left with one node is no longer listed), `/api/analytics/hop-depth`
+(`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
+per region, bridges, scope adoption per area) and `/api/nodes/clock-skew`;
+its own `/api/nodes/:pubkey/clock-skew` and `/battery` answer `404` like its
+detail. Counts, histograms and summaries keep their meaning over all traffic.
+Cached results are filtered when served, so hiding follows the identity's
+current state there as well. Not yet covered (#1023 M4): the hidden identity
+as `observer_id`/`observer_name` of the packets it heard in the list. A key
+that is only in `observerBlacklist` still has its node detail, node-page
+sections and node lists (`/api/nodes`, `/api/nodes/bulk-health`) served; the
+aggregates leave it out.
 
 ---
 

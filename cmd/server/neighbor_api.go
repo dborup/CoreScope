@@ -191,6 +191,7 @@ func (s *Server) handleNodeNeighbors(w http.ResponseWriter, r *http.Request) {
 
 	var entries []NeighborEntry
 	totalObs := 0
+	hidden := s.hiddenIdentities() // #1023 M3: once per request
 
 	for _, e := range edges {
 		score := e.Score(now)
@@ -201,13 +202,17 @@ func (s *Server) handleNodeNeighbors(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		totalObs += e.Count
-
 		// Determine the "other" node (neighbor of the queried pubkey).
 		neighborPK := e.NodeA
 		if strings.EqualFold(neighborPK, pubkey) {
 			neighborPK = e.NodeB
 		}
+		// #1023 M3: a hidden neighbour is left out, with its count.
+		if hidden != nil && !e.Ambiguous && neighborPK != "" && hidden.hidesIdentity(neighborPK, nodeMap[strings.ToLower(neighborPK)].Name) {
+			continue
+		}
+
+		totalObs += e.Count
 
 		entry := NeighborEntry{
 			Prefix:       e.Prefix,
@@ -226,17 +231,18 @@ func (s *Server) handleNodeNeighbors(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if e.Ambiguous {
-			if len(e.Candidates) == 0 {
-				entry.Unresolved = true
-			}
 			for _, cpk := range e.Candidates {
 				ce := CandidateEntry{Pubkey: cpk}
 				if info, ok := nodeMap[strings.ToLower(cpk)]; ok {
 					ce.Name = info.Name
 					ce.Role = info.Role
 				}
+				if hidden.hidesIdentity(cpk, ce.Name) {
+					continue // #1023 M3: never a candidate
+				}
 				entry.Candidates = append(entry.Candidates, ce)
 			}
+			entry.Unresolved = len(entry.Candidates) == 0
 		} else if neighborPK != "" {
 			entry.Pubkey = &neighborPK
 			if info, ok := nodeMap[strings.ToLower(neighborPK)]; ok {
@@ -353,6 +359,7 @@ func (s *Server) computeNeighborGraphResponse(minCount int, minScore float64, re
 	}
 
 	nodeMap := s.buildNodeInfoMap()
+	hidden := s.hiddenIdentities()
 	nodeSet := make(map[string]bool)
 	var filteredEdges []GraphEdge
 	ambiguousCount := 0
@@ -388,12 +395,11 @@ func (s *Server) computeNeighborGraphResponse(minCount int, minScore float64, re
 			}
 		}
 
-		// Filter blacklisted nodes from graph.
-		if s.cfg != nil && (s.cfg.IsBlacklisted(e.NodeA) || s.cfg.IsBlacklisted(e.NodeB)) {
-			continue
-		}
-		// #1181: also drop edges touching a hidden-prefix node.
-		if s.isPubkeyHidden(e.NodeA) || s.isPubkeyHidden(e.NodeB) {
+		// Drop edges touching a hidden identity (#742 blacklist, #1181
+		// hidden-name prefix, #1023 M3 the shared rule incl. the observer
+		// blacklist): a map lookup per side, no DB query per edge.
+		if hidden != nil && (hidden.hidesIdentity(e.NodeA, nodeMap[strings.ToLower(e.NodeA)].Name) ||
+			hidden.hidesIdentity(e.NodeB, nodeMap[strings.ToLower(e.NodeB)].Name)) {
 			continue
 		}
 

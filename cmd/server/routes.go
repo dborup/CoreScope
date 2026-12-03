@@ -2798,6 +2798,8 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		candidates = kept
 	}
 
+	hiddenHops := s.hiddenIdentities() // #1023 M3: once per request
+
 	// Re-acquire read lock for the aggregation phase that reads store data.
 	s.store.mu.RLock()
 
@@ -2984,6 +2986,15 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		}
 		totalTransmissions++
 
+		// #1023 M3: a hop through a hidden node is shown, and grouped, as
+		// its raw prefix like a hop that resolves to no node. Membership
+		// above is decided first: the target itself is never hidden here.
+		for i := range resolvedHops {
+			if h, ok := hiddenHops.redactPathHop(resolvedHops[i]); ok {
+				resolvedHops[i], sigParts[i] = h, h.Prefix
+			}
+		}
+
 		sig := strings.Join(sigParts, "→")
 		agg := pathGroups[sig]
 		if agg == nil {
@@ -3149,6 +3160,11 @@ func (s *Server) handleNodeHopAnalytics(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
+	// #1023 M3: a hidden node's section answers like its detail.
+	if s.cfg.IsBlacklisted(pubkey) || s.isPubkeyHidden(pubkey) {
+		writeError(w, 404, "Not found")
+		return
+	}
 	if s.store == nil {
 		writeError(w, 404, "Not found")
 		return
@@ -3211,7 +3227,8 @@ func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 	if area == "" {
 		setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompNodesClockSkew)) // #492
 	}
-	writeJSON(w, s.store.GetFleetClockSkew(area))
+	// #1023 M3: the snapshot is shared (roles reads it); filter a copy.
+	writeJSON(w, visibleOf(s.hiddenIdentities(), s.store.GetFleetClockSkew(area), hidesClockSkew))
 }
 
 // --- Analytics Handlers ---
@@ -3294,10 +3311,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		// The store hands out its shared cached result; the filter never
 		// writes to it and returns a filtered copy when anything is hidden.
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		if s.cfg != nil && (s.cfg.HasNodeBlacklist() || len(s.cfg.hiddenPrefixes()) > 0) {
-			data = s.filterBlacklistedFromTopology(data)
-		}
-		writeJSON(w, data)
+		writeJSON(w, s.filterBlacklistedFromTopology(data)) // nothing hidden: data itself
 		return
 	}
 	writeJSON(w, TopologyResponse{
@@ -3373,7 +3387,7 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompDistance)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsDistance(region, area))
+		writeJSON(w, visibleDistance(s.hiddenIdentities(), s.store.GetAnalyticsDistance(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, DistanceAnalyticsResponse{
@@ -3397,7 +3411,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompHashSizes)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsHashSizes(region, area))
+		writeJSON(w, visibleHashSizes(s.hiddenIdentities(), s.store.GetAnalyticsHashSizes(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, map[string]interface{}{
@@ -3421,7 +3435,7 @@ func (s *Server) handleAnalyticsHashCollisions(w http.ResponseWriter, r *http.Re
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompHashCollisions)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsHashCollisions(region, area))
+		writeJSON(w, visibleHashCollisions(s.hiddenIdentities(), s.store.GetAnalyticsHashCollisions(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, map[string]interface{}{
@@ -4922,6 +4936,15 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 			// and must be excluded below rather than falling back to
 			// showing the raw key as a fake "repeater".
 			names := s.db.GetRepeaterNamesByKeys(pubkeys)
+			// #1023 M3: a hidden repeater is left out like a key that is
+			// no repeater (the same existence filter below).
+			if hidden := s.hiddenIdentities(); hidden != nil {
+				for pk, name := range names {
+					if hidden.hidesIdentity(pk, name) {
+						delete(names, pk)
+					}
+				}
+			}
 
 			repeaters := make([]ScopeRegionRepeaters, 0, len(byRegion))
 			for region, pks := range byRegion {
@@ -4976,7 +4999,11 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	if byScope, err := s.db.GetNodesByDefaultScope(); err == nil {
 		if len(byScope) > 0 {
 			originating := make([]ScopeRegionRepeaters, 0, len(byScope))
+			hidden := s.hiddenIdentities() // #1023 M3
 			for region, refs := range byScope {
+				if refs = visibleOf(hidden, refs, hidesRepeaterRef); len(refs) == 0 {
+					continue
+				}
 				sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
 				originating = append(originating, ScopeRegionRepeaters{Region: region, Count: len(refs), Repeaters: refs})
 			}
@@ -4995,6 +5022,7 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg != nil && len(s.cfg.Areas) > 0 {
 		if nodes, err := s.db.GetNodesForScopeAdoption(); err == nil {
+			nodes = visibleOf(s.hiddenIdentities(), nodes, hidesScopeAdoptionNode) // #1023 M3
 			// Reuses the same cached relay-info map as RepeatersByRegion
 			// above (GetRepeaterRelayInfoMap never rebuilds inline on a
 			// populated cache) so a node relaying an area's region counts
@@ -5047,7 +5075,8 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 	if s.hopDepthCache != nil {
 		if cached, ok := s.hopDepthCache[window]; ok && time.Since(s.hopDepthCachedAt[window]) < hopDepthTTL {
 			s.hopDepthMu.Unlock()
-			writeJSON(w, cached)
+			// #1023 M3: the cache holds every repeater; filter a copy.
+			writeJSON(w, visibleHopDepth(s.hiddenIdentities(), cached))
 			return
 		}
 	}
@@ -5068,7 +5097,7 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 	s.hopDepthCachedAt[window] = time.Now()
 	s.hopDepthMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), resp))
 }
 
 // handleWardrivingStats serves activity/entry-point/coverage analytics for
