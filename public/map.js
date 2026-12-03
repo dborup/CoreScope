@@ -2616,6 +2616,24 @@
         const latLng = L.latLng(obs.lat, obs.lon);
         allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
       }
+      // #1122: an observer with no position of its own, placed by the server
+      // on its postnummer's label point: a dashed, see-through marker with
+      // "≈ <code> <town>", built as DOM (no HTML parsed), no coordinates.
+      if (window.ObserverApprox) {
+        for (const e of window.ObserverApprox.mapEntries(observers, displayedNodePubkeys)) {
+          const obs = e.obs;
+          const icon = L.divIcon({
+            html: window.ObserverApprox.markerElement(obs, document),
+            className: 'meshcore-marker obs-approx-icon',
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+            popupAnchor: [0, -12],
+          });
+          allMarkers.push({ latLng: L.latLng(e.lat, e.lon), node: obs, icon, isLabel: false, approx: true,
+            popupFn: function() { return window.ObserverApprox.popupElement(obs, timeAgo, document); },
+            alt: (obs.name || obs.id || 'Unknown') + ' (observer, approximate ' + window.ObserverApprox.label(obs) + ')' });
+        }
+      }
     }
 
     // Ensure map has correct pixel dimensions before deconfliction
