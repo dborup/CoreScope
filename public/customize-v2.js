@@ -83,6 +83,8 @@
     // low to high, and the no-data fill (public/dagi-choropleth.js).
     dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
     dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
+    // #1034 M2 — the same map's gap mode: the areas of the gap list.
+    dagiGap: '--dagi-gap',
     // #1017 M7 — the Analytics Hardware groups and Power cut classes
     // (public/analytics-stations.js).
     hwEsp: '--hw-esp', hwNrf: '--hw-nrf', hwOther: '--hw-other', hwUnknown: '--hw-unknown',
@@ -153,7 +155,7 @@
   // colourblind preset (cb-presets.js followAccents), not the theme preset.
   var FOLLOW_COLOR_KEYS = ['followRing', 'followRelay', 'followObserver', 'followFlag'];
   // #1002 M3 — likewise outside preset detection: no preset defines them.
-  var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone'];
+  var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone', 'dagiGap'];
   // #1017 M7 — likewise outside preset detection: no preset defines them.
   var STATION_AN_COLOR_KEYS = ['hwEsp', 'hwNrf', 'hwOther', 'hwUnknown', 'powerIndependent', 'powerRidesThrough',
     'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
@@ -459,7 +461,7 @@
     kioskTileBg: 'Tile Fill', kioskNumber: 'Numbers',
     followRing: 'Rings and Card', followRelay: 'Relays', followObserver: 'Observers', followFlag: 'Clock Flag',
     dagiChoro1: 'Step 1 (lowest)', dagiChoro2: 'Step 2', dagiChoro3: 'Step 3', dagiChoro4: 'Step 4',
-    dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data',
+    dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data', dagiGap: 'Gap Areas',
     hwEsp: 'ESP32', hwNrf: 'nRF52', hwOther: 'Other Chip', hwUnknown: 'Hardware Not Given',
     powerIndependent: 'Independent', powerRidesThrough: 'Rides Through', powerBatteryOnly: 'Battery Only',
     powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
@@ -516,6 +518,7 @@
     dagiChoro4: 'Analytics, Areas (DAGI) map: quantile step 4',
     dagiChoro5: 'Analytics, Areas (DAGI) map: the highest of five quantile steps',
     dagiChoroNone: 'Analytics, Areas (DAGI) map: an area with no value, and Christiansø (outside the scale)',
+    dagiGap: 'Analytics, Areas (DAGI) map with a Gaps filter: the areas without a repeater or observer (the rest use No Data)',
     hwEsp: 'Analytics, Hardware: ESP32 boards (bars, legend, device chips)',
     hwNrf: 'Analytics, Hardware: nRF52 boards',
     hwOther: 'Analytics, Hardware: other chips (RP2040/RP2350, Other / not listed)',

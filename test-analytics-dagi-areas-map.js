@@ -102,7 +102,11 @@ function world(opts) {
   const fetch = (url) => {
     calls.push(url);
     let m = /dagi-areas\?layer=(\w+)/.exec(url);
-    if (m) return json(Object.assign(kommuner(), { layer: m[1], param: m[1] }));
+    if (m) {
+      const body = Object.assign(kommuner(), { layer: m[1], param: m[1] });
+      if (opts.gaps) body.rows.forEach((r) => { r.gaps = opts.gaps[r.code]; }); // #1034 M2
+      return json(body);
+    }
     m = /dagi\/polygons\?layer=(\w+)/.exec(url);
     if (m && opts.holdPolygons) return new Promise((res) => w.held.push(() => res({ ok: true, status: 200, json: () => Promise.resolve(polygons(m[1])) })));
     if (m) return opts.failPolygons ? Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }) : json(polygons(m[1]));
@@ -372,6 +376,43 @@ test('leaving the tab removes the map', async () => {
   w.mod.leave();
   assert.ok(w.leaflet[0].map.gone, 'the Leaflet map was not removed');
   assert.strictEqual(w.theme.subscribed(), 0, 'the theme watch outlived the map');
+});
+
+test('#1034 a Gaps filter colours the gap areas in --dagi-gap and the rest neutral; a filter change restyles with no request', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&gap=observer&map=1', gaps: { '0147': ['no-observer'], '0580': ['no-observer', 'nothing-heard'], '0411': ['no-observer'] } });
+  w.vars['--dagi-gap'] = 'gp';
+  await w.render(); await settle();
+  assert.deepStrictEqual(w.polyCalls(), ['/api/config/dagi/polygons?layer=kommune']);
+  const fills = () => ['0101', '0147', '0411', '0751', '0580'].map(w.fill);
+  assert.deepStrictEqual(fills(), ['cn', 'gp', 'gp', 'cn', 'gp']);
+  assert.strictEqual(w.q('analytics-dagi-legend-title').textContent, 'Colour: No observer (the gap list)');
+  const legend = () => w.box.find('analytics-dagi-legend-item').map((li) => [li.textContent, li.find('analytics-dagi-swatch')[0].classList.contains('swatch-dagi-gap')]);
+  assert.deepStrictEqual(legend(), [['No observer (3)', true], ['Has an observer', false]]);
+  assert.strictEqual(w.box.find('analytics-dagi-legend-note').length, 0, 'the quantile note in the gap mode');
+  const shapes = w.shapes().slice(), calls = w.calls.length;
+  const sel = w.box.find('analytics-dagi-gap-select')[0].children.find((c) => c.tagName === 'SELECT');
+  sel.value = 'repeater';
+  sel.fire('change', { target: sel });
+  await settle();
+  assert.deepStrictEqual(fills(), ['cn', 'cn', 'cn', 'cn', 'cn'], 'no area here lacks a repeater');
+  assert.deepStrictEqual(legend()[0], ['No repeater (0)', true]);
+  // A theme change reaches the gap colour too.
+  sel.value = 'observer';
+  sel.fire('change', { target: sel });
+  w.vars['--dagi-gap'] = 'gp2';
+  w.theme.fire('theme-changed');
+  await settle();
+  assert.strictEqual(w.fill('0147'), 'gp2');
+  // All areas: the metric ramp again.
+  sel.value = '';
+  sel.fire('change', { target: sel });
+  await settle();
+  assert.strictEqual(w.fill('0147'), 'c5');
+  assert.ok(/Repeaters \/ 100 km²/.test(w.q('analytics-dagi-legend-title').textContent));
+  assert.strictEqual(w.calls.length, calls, 'a request on a gap change: ' + w.calls.slice(calls).join(' '));
+  assert.strictEqual(w.shapes().length, shapes.length, 'new shapes');
+  assert.ok(w.shapes().every((p, i) => p === shapes[i]), 'a shape was replaced');
+  assert.strictEqual(w.leaflet.length, 1, 'a second map');
 });
 
 test('index.html loads theme-watch.js and dagi-choropleth.js after dagi-filter.js and before the tab', () => {

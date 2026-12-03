@@ -398,7 +398,7 @@ test('restyle() also re-reads the outline colour (--text-muted), not only the fi
 });
 
 test('themeSignature() covers every colour variable the map reads, and moves when one changes', async () => {
-  eq(C.THEME_VARS, ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5', '--dagi-choro-none', '--border', '--text-muted']);
+  eq(C.THEME_VARS, ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5', '--dagi-choro-none', '--dagi-gap', '--border', '--text-muted']);
   const w = instance();
   const s0 = w.ch.themeSignature();
   assert.strictEqual(w.ch.themeSignature(), s0, 'not stable');
@@ -440,6 +440,57 @@ test('timing: paintMs is set two animation frames after the draw', async () => {
   assert.strictEqual(ch.timing().paintMs, null, 'set after one frame');
   frames.shift()();
   assert.ok(ch.timing().paintMs >= ch.timing().decodeMs + ch.timing().drawMs, JSON.stringify(ch.timing()));
+});
+
+/* ---------- 3. the gap mode (#1034 M2) ---------- */
+
+const GROWS = [
+  { code: '0101', name: 'København', g: 0 },
+  { code: '0411', name: 'Christiansø', outsideKommune: true, g: 1 },
+  { code: '0751', name: 'Aarhus', g: 1 },
+];
+const gapOf = (r) => r.g;
+const gapFmt = (v) => (v ? 'No observer' : 'Other areas');
+
+test('#1034 gap scale: a gap area takes the gap colour, any other the no-data colour; Christiansø is a kommune like any other', () => {
+  const s = T.gapScale(GROWS, gapOf);
+  assert.strictEqual(s.gap, true);
+  assert.strictEqual(s.count, 2);
+  assert.strictEqual(T.colorVar(s.slotOf.get('0751')), '--dagi-gap');
+  assert.strictEqual(T.colorVar(s.slotOf.get('0411')), '--dagi-gap', 'Christiansø left out of the gap colour');
+  assert.strictEqual(T.colorVar(s.slotOf.get('0101')), '--dagi-choro-none');
+  // scaleFor picks the mode; without it, the quantiles as before.
+  assert.strictEqual(T.scaleFor(GROWS, gapOf, { gap: true }).gap, true);
+  assert.ok(!T.scaleFor(GROWS, gapOf).gap);
+  assert.ok(!T.scaleFor(GROWS, gapOf, null).gap);
+});
+
+test('#1034 gap legend: the gap colour with its count, then the other areas', () => {
+  const items = T.legend(T.gapScale(GROWS, gapOf), gapFmt);
+  eq(items.map((i) => [i.cssVar, i.label]), [['--dagi-gap', 'No observer (2)'], ['--dagi-choro-none', 'Other areas']]);
+  eq(T.legend(T.gapScale([], gapOf), gapFmt).map((i) => i.label), ['No observer (0)', 'Other areas']);
+});
+
+test('#1034 show() and restyle() in the gap mode: two colours on the same shapes, no request', async () => {
+  const w = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  const before = w.made.slice();
+  w.ch.restyle(GROWS, gapOf, gapFmt, { gap: true });
+  assert.deepStrictEqual(w.fetched, ['layer=kommune']);
+  assert.strictEqual(w.made.length, before.length, 'new polygons made');
+  const by = (k) => w.made.find((p) => p.key === k).style.fillColor;
+  assert.strictEqual(by('0751'), 'gp');
+  assert.strictEqual(by('0411'), 'gp');
+  assert.strictEqual(by('0101'), 'cn');
+  // a draw in the gap mode (a new layer) colours the same way
+  const w2 = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w2.ch.show('kommune', GROWS, gapOf, gapFmt, { gap: true });
+  assert.strictEqual(w2.made.find((p) => p.key === '0751').style.fillColor, 'gp');
+  assert.strictEqual(w2.made.find((p) => p.key === '0101').style.fillColor, 'cn');
+  eq(w2.ch.legend(gapFmt).map((i) => i.label), ['No observer (2)', 'Other areas']);
+  // back to a metric: the quantile ramp again
+  w2.ch.restyle(KROWS, valueOf, String);
+  assert.strictEqual(w2.made.find((p) => p.key === '0101').style.fillColor, 'c5');
 });
 
 (async () => {

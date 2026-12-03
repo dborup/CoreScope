@@ -73,6 +73,7 @@ function world(opts) {
     select: (sel) => { picks.push(sel); return true; },
   };
   if (opts.labelFor) dagi.labelFor = opts.labelFor;
+  if (opts.gapLinks) dagi.gapLinks = () => opts.gapLinks;
   w.dagi = dagi;
   const fetch = (url) => {
     calls.push(url);
@@ -215,7 +216,10 @@ test('postnummer layer: no density column, sort option or map metric; the counts
   const sel = w.box.find('analytics-dagi-sort-select')[0].children.find((c) => c.tagName === 'SELECT');
   const opt = sel.children.find((o) => o.value === 'repeatersPer100Km2');
   assert.ok(opt.hidden && opt.disabled, 'the density option is offered for postnumre');
-  assert.ok(sel.children.filter((o) => o.value !== 'repeatersPer100Km2').every((o) => !o.hidden && !o.disabled));
+  // #1034 M2: the gap columns are offered only with a gap filter.
+  const gapOnly = t.METRICS.filter((m) => m.gap).map((m) => m.key);
+  assert.ok(sel.children.filter((o) => o.value !== 'repeatersPer100Km2' && !gapOnly.includes(o.value)).every((o) => !o.hidden && !o.disabled));
+  assert.ok(sel.children.filter((o) => gapOnly.includes(o.value)).every((o) => o.hidden && o.disabled), 'a gap column offered without a gap');
   const note = w.box.find('analytics-dagi-density-note')[0].textContent;
   assert.ok(/Postnumre have no density/.test(note) && !note.includes(t.DENSITY_HOW), note);
   // A density sort cannot be reached; the other sorts work.
@@ -278,7 +282,7 @@ test('sort on the unrounded value: 0.9649 above 0.9601, both shown as 0.96', () 
 test('layer and sort round-trip through the URL; bad values fall back', () => {
   const t = world().mod._test;
   for (const layer of t.LAYERS) {
-    for (const m of t.METRICS) {
+    for (const m of t.METRICS.filter((x) => !x.gap)) { // the gap columns: the #1034 round-trip test
       const hash = URLState.updateHashParams(t.viewParams({ layer, sort: m.key }), '#/analytics?tab=dagi-areas&kommune=0751');
       const v = t.parseView(hash, null);
       // Postnumre have no density: that sort falls back to the count.
@@ -653,6 +657,255 @@ test('leaving the tab drops a comparison still on its way', async () => {
   w.mod.leave();
   assert.strictEqual(w.trs().length, 0);
   assert.ok(w.box.find('analytics-dagi-compare-status')[0].textContent.includes('Loading'));
+});
+
+/* ---------- #1034 M2: the gap list ---------- */
+
+// The M1 fields on the kommune rows (GET /api/analytics/dagi-areas since
+// #1117): gaps on the shared definition, nearest distances on gap rows
+// only, population, the stale-repeater hint, the unpositioned observers
+// and the population credit.
+const POP_CREDIT = 'Kilde: Danmarks Statistik, Statistikbanken FOLK1A og POSTNR1, befolkningen 1. januar 2026';
+function gapKommuner() {
+  const k = kommuner();
+  const extra = {
+    '0101': { population: 667000 },
+    '0147': { population: 105000, nearestObserverKm: 2.4 },
+    '0411': { population: 90, nearestObserverKm: 18.3 },
+    '0751': { population: 375000 },
+    '0580': { population: 58000, nearestObserverKm: 12 },
+    '0727': { population: 23000, nearestRepeaterKm: 4.1, nearestObserverKm: 9.9 },
+    '0400': { population: 39000, nearestRepeaterKm: 37.5, nearestObserverKm: 37.5 },
+  };
+  k.rows.forEach((r) => Object.assign(r, extra[r.code]));
+  // Rødovre: one repeater, none active: not a repeater gap (owner Q1), but
+  // the hint says when it was last heard.
+  k.rows.push(row('0175', 'Rødovre', { nodes: 1, repeaters: 1, activeRepeaters: 0, areaKm2: 12, repeatersPer100Km2: 0, population: 41000,
+    staleRepeaterLastSeen: '2026-11-25T08:00:00Z', nearestObserverKm: 3.3, gaps: ['no-observer', 'nothing-heard'] }));
+  k.totals.observersUnpositioned = 19;
+  k.population = { credit: POP_CREDIT, owner: 'Danmarks Statistik', referenceDate: '2026-01-01' };
+  return k;
+}
+const shown = (w) => w.trs().filter((tr) => !tr.hidden).map((tr) => tr.getAttribute('data-code'));
+const gapSelect = (w) => w.box.find('analytics-dagi-gap-select')[0].children.find((c) => c.tagName === 'SELECT');
+const gapInfo = (w) => w.box.find('analytics-dagi-gapinfo')[0];
+
+test('#1034 gap filter helpers: gap=, membership on the server flags, default sorts, gap columns only with their gap', () => {
+  const t = world().mod._test;
+  assert.deepStrictEqual(['repeater', 'observer', '', 'x', null, 'constructor'].map(t.gapKey), ['repeater', 'observer', '', '', '', '']);
+  const r = row('1', 'A', { gaps: ['no-observer', 'nothing-heard'] });
+  assert.strictEqual(t.inGap(r, 'observer'), true);
+  assert.strictEqual(t.inGap(r, 'repeater'), false);
+  assert.strictEqual(t.inGap(r, ''), true, 'no filter: every row');
+  assert.strictEqual(t.inGap(row('2', 'B', { gaps: undefined }), 'observer'), false);
+  assert.strictEqual(t.inGap(row('3', 'C'), 'repeater'), true, 'an empty area misses a repeater (the server flag)');
+  assert.deepStrictEqual(['', 'repeater', 'observer'].map(t.defaultSort), ['name', 'nearestRepeaterKm', 'repeaters']);
+  assert.strictEqual(t.sortFor('kommune', '', 'population'), 'name', 'a gap column without a gap');
+  assert.strictEqual(t.sortFor('kommune', 'repeater', 'population'), 'population');
+  assert.strictEqual(t.sortFor('kommune', 'observer', 'population'), 'population');
+  assert.strictEqual(t.sortFor('kommune', 'observer', 'nearestRepeaterKm'), 'repeaters', 'the other gap\'s distance');
+  assert.strictEqual(t.sortFor('kommune', 'repeater', 'nearestObserverKm'), 'nearestRepeaterKm');
+  assert.strictEqual(t.sortFor('kommune', 'observer', 'nearestObserverKm'), 'nearestObserverKm');
+  assert.strictEqual(t.sortFor('kommune', 'repeater', 'bogus'), 'nearestRepeaterKm');
+  assert.strictEqual(t.sortFor('postnummer', 'observer', 'repeatersPer100Km2'), 'repeaters', 'no density for postnumre');
+  assert.strictEqual(t.sortFor('kommune', '', 'heard'), 'heard');
+});
+
+test('#1034 formats: population and distance cells, a dash for none; the stale hint; the count and note texts', () => {
+  const t = world().mod._test;
+  assert.strictEqual(t.cellText({ population: 58000 }, 'population'), '58,000');
+  assert.strictEqual(t.cellText({ population: 0 }, 'population'), '0');
+  assert.strictEqual(t.cellText({}, 'population'), '—');
+  assert.strictEqual(t.cellText({ population: null }, 'population'), '—');
+  assert.strictEqual(t.cellText({ nearestRepeaterKm: 4.149 }, 'nearestRepeaterKm'), '4.1');
+  assert.strictEqual(t.cellText({ nearestObserverKm: 37.5 }, 'nearestObserverKm'), '37.5');
+  assert.strictEqual(t.cellText({}, 'nearestObserverKm'), '—');
+  assert.strictEqual(t.agoText('2026-11-25T08:00:00Z', '2026-12-01T10:00:00Z'), '6 d');
+  assert.strictEqual(t.agoText('2026-11-29T10:00:00Z', '2026-12-01T10:00:00Z'), '2 d', 'from 48 h on: days');
+  assert.strictEqual(t.agoText('2026-11-29T10:30:00Z', '2026-12-01T10:00:00Z'), '48 h', 'under 48 h: hours');
+  assert.strictEqual(t.agoText('2026-12-01T09:50:00Z', '2026-12-01T10:00:00Z'), '1 h', 'at least 1 h');
+  assert.strictEqual(t.agoText('2026-12-02T10:00:00Z', '2026-12-01T10:00:00Z'), '', 'ahead of the pass');
+  assert.strictEqual(t.agoText('nonsense', '2026-12-01T10:00:00Z'), '');
+  assert.strictEqual(t.staleHint({ repeaters: 1, staleRepeaterLastSeen: '2026-11-25T08:00:00Z' }, '2026-12-01T10:00:00Z'), '1 repeater, last heard 6 d ago');
+  assert.strictEqual(t.staleHint({ repeaters: 3, staleRepeaterLastSeen: '2026-12-01T05:00:00Z' }, '2026-12-01T10:00:00Z'), '3 repeaters, last heard 5 h ago');
+  assert.strictEqual(t.staleHint({ repeaters: 0, staleRepeaterLastSeen: '2026-11-25T08:00:00Z' }, '2026-12-01T10:00:00Z'), '');
+  assert.strictEqual(t.staleHint({ repeaters: 2 }, '2026-12-01T10:00:00Z'), '');
+  assert.strictEqual(t.gapCountText(6, 8, 'kommune', 'observer'), '6 of 8 kommuner have no observer.');
+  assert.strictEqual(t.gapCountText(357, 605, 'postnummer', 'repeater'), '357 of 605 postnumre have no repeater.');
+  assert.strictEqual(t.gapCountText(0, 11, 'landsdel', 'repeater'), 'No gaps: every landsdel has a repeater.');
+  assert.strictEqual(t.gapCountText(3, 5, 'region', ''), '');
+  assert.strictEqual(t.unpositionedText(19), '19 observers have no position, so they count in no area: an area can show No observer while one runs there.');
+  assert.strictEqual(t.unpositionedText(1), '1 observer has no position, so it counts in no area: an area can show No observer while one runs there.');
+  assert.strictEqual(t.unpositionedText(0), '');
+  assert.strictEqual(t.unpositionedText(undefined), '');
+});
+
+test('#1034 recruiting links: http(s) URLs and site paths only; none by default', () => {
+  const t = world().mod._test;
+  ['https://meshview.dk/observer/', 'http://example.org/hw', '/observer/', '/hardware/?a=1#x', '  /observer/  '].forEach((u) => assert.strictEqual(t.safeLink(u), u.trim(), u));
+  ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', '//evil.example/', '/\\evil.example', 'data:text/html,x', 'observer/', 'https://', 'https:///x', 'https://a b', '', ' ', '/a b', null, undefined, 7, {}].forEach((u) => {
+    assert.strictEqual(t.safeLink(u), '', String(u));
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.gapLinkList(undefined))), []);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.gapLinkList({ observerGuideUrl: '', hardwareUrl: '' }))), []);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.gapLinkList({ observerGuideUrl: '/observer/', hardwareUrl: 'javascript:alert(1)' }))), [['Set up an observer', '/observer/']]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.gapLinkList({ observerGuideUrl: '/observer/', hardwareUrl: 'https://x.example/hw' }))),
+    [['Set up an observer', '/observer/'], ['Recommended hardware', 'https://x.example/hw']]);
+});
+
+test('#1034 sort: the distance sorts nearest first, an area without one last', () => {
+  const t = world().mod._test;
+  const rs = [row('1', 'A', { nearestRepeaterKm: 37.5 }), row('2', 'B', { nearestRepeaterKm: null }), row('3', 'C', { nearestRepeaterKm: 4.1 }), row('4', 'D', { nearestRepeaterKm: 4.1 })];
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sortOrder(rs, 'nearestRepeaterKm', realDagi.compareNames))), [2, 3, 0, 1]);
+  const ps = [row('1', 'A', { population: 90 }), row('2', 'B', { population: 58000 }), row('3', 'C')];
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(t.sortOrder(ps, 'population', realDagi.compareNames))), [1, 0, 2], 'population high first, none last');
+});
+
+test('#1034 a gap=observer link: only the observer gaps, most repeaters first, the gap columns, the notes and the credit, one request', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune&gap=observer', answers: { kommune: gapKommuner() } });
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(w.calls, ['/api/analytics/dagi-areas?layer=kommune']);
+  assert.strictEqual(w.trs().length, 8, 'every row is built once, the others hidden');
+  assert.deepStrictEqual(shown(w), ['0147', '0580', '0411', '0175', '0400', '0727']);
+  const table = w.box.find('analytics-dagi-table')[0];
+  assert.strictEqual(table.getAttribute('data-gap'), 'observer');
+  assert.strictEqual(table.getAttribute('data-sort'), 'repeaters');
+  assert.strictEqual(gapSelect(w).value, 'observer');
+  assert.strictEqual(w.cell('0147', 'population').textContent, '105,000');
+  assert.strictEqual(w.cell('0147', 'nearestObserverKm').textContent, '2.4');
+  assert.strictEqual(w.cell('0175', 'gaps').textContent, 'No observerNothing heard1 repeater, last heard 6 d ago');
+  assert.strictEqual(w.cell('0175', 'gaps').find('analytics-dagi-stale').length, 1);
+  assert.strictEqual(w.cell('0751', 'gaps').find('analytics-dagi-stale').length, 0);
+  const info = gapInfo(w);
+  assert.strictEqual(info.hidden, false);
+  assert.strictEqual(info.find('analytics-dagi-gap-count')[0].textContent, '6 of 8 kommuner have no observer.');
+  const un = info.find('analytics-dagi-gap-unpositioned')[0];
+  assert.ok(un.textContent.startsWith('19 observers have no position'), un.textContent);
+  const a = un.children.find((c) => c.tagName === 'A');
+  assert.strictEqual(a.href, w.mod._test.POSITION_HELP);
+  assert.strictEqual(a.rel, 'noopener');
+  assert.strictEqual(info.find('analytics-dagi-pop-credit')[0].textContent, 'Population: ' + POP_CREDIT);
+  assert.strictEqual(info.find('analytics-dagi-gap-links').length, 0, 'links without dagi.gapLinks');
+  assert.ok(w.perf.includes('dagi-areas:gap'));
+  const opts = (k) => w.box.find('analytics-dagi-sort-select')[0].children.find((c) => c.tagName === 'SELECT').children.find((o) => o.value === k);
+  assert.ok(!opts('population').hidden && !opts('nearestObserverKm').hidden, 'the gap columns are offered');
+  assert.ok(opts('nearestRepeaterKm').hidden && opts('nearestRepeaterKm').disabled, 'the other gap\'s distance is offered');
+});
+
+test('#1034 the Gaps select: switching hides and shows the same rows, re-sorts to the list\'s default, writes gap=, sends nothing', async () => {
+  const w = world({ answers: { kommune: gapKommuner() } });
+  await w.render();
+  await settle();
+  const made = w.made, calls = w.calls.length;
+  const table = w.box.find('analytics-dagi-table')[0];
+  assert.strictEqual(table.getAttribute('data-gap'), null);
+  assert.strictEqual(gapInfo(w).hidden, true);
+  assert.strictEqual(shown(w).length, 8);
+  const sel = gapSelect(w);
+  assert.deepStrictEqual(sel.children.map((o) => [o.value, o.textContent]), [['', 'All areas'], ['repeater', 'No repeater'], ['observer', 'No observer']]);
+  sel.value = 'repeater';
+  sel.fire('change', { target: sel });
+  assert.deepStrictEqual(shown(w), ['0727', '0400'], 'the nearest repeater first; a stale-only area (Rødovre) is not a gap');
+  assert.strictEqual(table.getAttribute('data-gap'), 'repeater');
+  assert.strictEqual(table.getAttribute('data-sort'), 'nearestRepeaterKm');
+  assert.strictEqual(w.header('nearestRepeaterKm').getAttribute('aria-sort'), 'ascending');
+  assert.ok(/[?&]gap=repeater(&|$)/.test(w.hash) && !/sort=/.test(w.hash), w.hash);
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, '2 of 8 kommuner have no repeater.');
+  // A sort of the user's own survives a gap change.
+  w.header('population').children[0].click();
+  assert.deepStrictEqual(shown(w), ['0400', '0727']);
+  assert.ok(/sort=population/.test(w.hash), w.hash);
+  sel.value = 'observer';
+  sel.fire('change', { target: sel });
+  assert.strictEqual(table.getAttribute('data-sort'), 'population');
+  assert.deepStrictEqual(shown(w), ['0147', '0580', '0175', '0400', '0727', '0411']);
+  // Back to all areas: every row, no gap columns or notes, gap= gone, and
+  // a gap column sort falls back to the default.
+  sel.value = '';
+  sel.fire('change', { target: sel });
+  assert.strictEqual(shown(w).length, 8);
+  assert.strictEqual(table.getAttribute('data-gap'), null);
+  assert.strictEqual(table.getAttribute('data-sort'), 'name');
+  assert.strictEqual(gapInfo(w).hidden, true);
+  assert.ok(!/gap=/.test(w.hash) && !/sort=/.test(w.hash), w.hash);
+  assert.strictEqual(w.made, made, 'rows were rebuilt');
+  assert.strictEqual(w.calls.length, calls, 'a request on a gap change');
+});
+
+test('#1034 gap, layer and sort round-trip through the URL; a bad gap falls back to all areas', () => {
+  const t = world().mod._test;
+  for (const layer of t.LAYERS) {
+    for (const gap of ['', 'repeater', 'observer']) {
+      for (const m of t.METRICS) {
+        const hash = URLState.updateHashParams(t.viewParams({ layer, sort: m.key, gap }), '#/analytics?tab=dagi-areas&kommune=0751');
+        const v = t.parseView(hash, null);
+        assert.deepStrictEqual([v.layer, v.gap, v.sort], [layer, gap, t.sortFor(layer, gap, m.key)], hash);
+        assert.strictEqual(/[?&]gap=/.test(hash), !!gap, hash);
+      }
+    }
+  }
+  // The gap's default sort stays out of the link.
+  assert.ok(!/sort=/.test(URLState.updateHashParams(t.viewParams({ layer: 'kommune', sort: 'nearestRepeaterKm', gap: 'repeater' }), '#/analytics')));
+  assert.ok(/sort=name/.test(URLState.updateHashParams(t.viewParams({ layer: 'kommune', sort: 'name', gap: 'observer' }), '#/analytics')), 'name is not the observer list\'s default');
+  const bad = t.parseView('#/analytics?tab=dagi-areas&gap=%3Cx%3E&sort=nearestRepeaterKm', null);
+  assert.deepStrictEqual([bad.gap, bad.sort], ['', 'name']);
+  assert.strictEqual(t.parseView('#/analytics?gap=repeater&sort=nearestObserverKm', null).sort, 'nearestRepeaterKm');
+});
+
+test('#1034 recruiting links from dagi.gapLinks: shown with a gap filter, unsafe ones dropped, text only', async () => {
+  const w = world({ hash: '#/analytics?tab=dagi-areas&gap=observer', answers: { kommune: gapKommuner() },
+    gapLinks: { observerGuideUrl: '/observer/', hardwareUrl: 'javascript:alert(1)' } });
+  await w.render();
+  await settle();
+  const lp = gapInfo(w).find('analytics-dagi-gap-links')[0];
+  const as = lp.find('analytics-dagi-gap-link');
+  assert.deepStrictEqual(as.map((a) => [a.textContent, a.href]), [['Set up an observer', '/observer/']]);
+  const w2 = world({ hash: '#/analytics?tab=dagi-areas&gap=repeater', answers: { kommune: gapKommuner() },
+    gapLinks: { observerGuideUrl: '', hardwareUrl: '' } });
+  await w2.render();
+  await settle();
+  assert.strictEqual(gapInfo(w2).find('analytics-dagi-gap-links').length, 0, 'empty gapLinks still linked');
+  assert.strictEqual(gapInfo(w2).find('analytics-dagi-gap-unpositioned').length, 0, 'the observer note on the repeater list');
+});
+
+test('#1034 postnumre: the same filter on the postnummer layer; a layer with no gaps says so', async () => {
+  const pn = postnumre();
+  pn.rows[0].gaps = ['no-observer']; pn.rows[0].nearestObserverKm = 6.5;
+  pn.rows[1].gaps = undefined;
+  pn.rows[2].gaps = ['no-repeater', 'no-observer']; pn.rows[2].nearestRepeaterKm = 2; pn.rows[2].nearestObserverKm = 8;
+  const lands = Object.assign(kommuner(), { layer: 'landsdel', param: 'landsdel' });
+  lands.rows.forEach((r) => { r.gaps = undefined; });
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=postnummer&gap=observer', answers: { postnummer: pn, landsdel: lands } });
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(shown(w), ['8000', '4970']);
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, '2 of 3 postnumre have no observer.');
+  w.box.all().find((e) => e.getAttribute && e.getAttribute('data-layer') === 'landsdel' && e.tagName === 'BUTTON').click();
+  await settle();
+  assert.deepStrictEqual(shown(w), []);
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, 'No gaps: every landsdel has an observer.');
+  assert.ok(/layer=landsdel/.test(w.hash) && /gap=observer/.test(w.hash), w.hash);
+});
+
+test('#1034 a newer pass moves a row into or out of the gap list (the same rows)', async () => {
+  const first = gapKommuner();
+  const w = world({ hash: '#/analytics?tab=dagi-areas&gap=repeater', answers: { kommune: first }, overviewGeneratedAt: '2026-12-01T10:05:00Z' });
+  w.entry = { layer: 'kommune', param: 'kommune', code: '0751', label: 'Aarhus' };
+  w.hash = '#/analytics?tab=dagi-areas&kommune=0751&layer=kommune&gap=repeater';
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(shown(w), ['0727', '0400']);
+  const next = gapKommuner();
+  next.generatedAt = '2026-12-01T10:05:00Z';
+  next.rows.find((r) => r.code === '0727').gaps = ['no-observer'];
+  w.answers.kommune = next;
+  const made = w.made;
+  await w.render();
+  await settle();
+  assert.deepStrictEqual(shown(w), ['0400'], 'Odder got a repeater');
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, '1 of 8 kommuner have no repeater.');
+  assert.strictEqual(w.made, made);
 });
 
 let finished = 0;

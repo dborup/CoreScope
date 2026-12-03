@@ -42,12 +42,26 @@
  * the URL. The legend uses the comparison's formats (fmtDensity for
  * density) and the colours are on the unrounded values.
  *
+ * #1034 M2, the gap list: a "Gaps" select (All areas / No repeater / No
+ * observer, gap= in the URL) hides the rows that do not have that gap
+ * (the server's `gaps`, the one definition the badges use) on the same
+ * <tr>s: no request, no rebuild. With a gap chosen the table also shows the
+ * population (with Danmarks Statistik's credit) and the distance from the
+ * area's border to the nearest repeater or observer; the default sort is
+ * the nearest repeater first ("No repeater", the cheapest gaps to close)
+ * or the most repeaters first ("No observer"). The map colours the gap
+ * areas in --dagi-gap and the rest neutral (a restyle). A note counts the
+ * observers without a position (they count in no area), and the recruiting
+ * links come from /api/config/dagi's gapLinks (none by default). A row
+ * whose repeaters are all inactive says when one was last heard.
+ *
  * Region and time-window filters do not apply: the numbers cover the whole
  * network and the last 24 h, which the tab says above the card.
  * Customizer (AGENTS.md rule 8, #1002 M4): the 24 h window, the 7-day
  * "new" age, the top 5, the default comparison layer (one finer than the
  * selection, kommune without one) and the default sort (name) are fixed
- * for now.
+ * for now. So are the gap colour's place in the customizer (it is in the
+ * Theme tab with the map's colours) and dagi.gapLinks (config only).
  */
 (function () {
   var API = '/api/analytics/dagi-area';
@@ -75,6 +89,17 @@
   var DEFAULT_LAYER = 'kommune';
   var DEFAULT_SORT = 'name';
   var GAP_LABELS = { 'no-nodes': 'No nodes', 'no-repeater': 'No repeater', 'no-observer': 'No observer', 'nothing-heard': 'Nothing heard' };
+
+  // #1034 M2: the gap filters (gap= in the URL): the server's gap flag, the
+  // select's text, the noun and its article, and the default sort.
+  var GAPS = {
+    repeater: { flag: 'no-repeater', option: 'No repeater', noun: 'repeater', a: 'a', sort: 'nearestRepeaterKm' },
+    observer: { flag: 'no-observer', option: 'No observer', noun: 'observer', a: 'an', sort: 'repeaters' },
+  };
+  var GAP_KEYS = ['repeater', 'observer'];
+  var LAYER_MANY = { region: 'regioner', landsdel: 'landsdele', kommune: 'kommuner', postnummer: 'postnumre' };
+  /** Where a node's position is set (the MeshCore CLI's set lat / set lon). */
+  var POSITION_HELP = 'https://github.com/meshcore-dev/MeshCore/blob/main/docs/cli_commands.md#view-or-change-this-nodes-latitude';
 
   /** The badges for a row's gaps: an empty area (no-nodes) also has
    *  no-repeater and no-observer (#1034, one definition with the gap
@@ -121,6 +146,70 @@
     var a = r && r.activeRepeaters;
     if (a == null || !isFinite(Number(a))) return 0;
     return Math.max(0, (Number(r.repeaters) || 0) - Number(a));
+  }
+
+  /** A gap= value checked: 'repeater', 'observer' or '' (all areas). */
+  function gapKey(g) { return GAP_KEYS.indexOf(g) >= 0 ? g : ''; }
+
+  /** Whether row r is in the gap list `gap` ('' : every row is). */
+  function inGap(r, gap) {
+    var G = GAPS[gap];
+    return !G || !!(r && Array.isArray(r.gaps) && r.gaps.indexOf(G.flag) >= 0);
+  }
+
+  /** How long ago `iso` was, seen from `refIso` (the pass), as "5 h" under
+   *  two days, else "6 d"; '' for a time that does not parse or lies ahead. */
+  function agoText(iso, refIso) {
+    var t = Date.parse(iso), ref = refIso ? Date.parse(refIso) : Date.now();
+    if (!isFinite(t) || !isFinite(ref) || ref < t) return '';
+    var h = (ref - t) / 3600000;
+    return h < 48 ? Math.max(1, Math.round(h)) + ' h' : Math.floor(h / 24) + ' d';
+  }
+
+  /** The stale-repeater hint (#1034): an area whose repeaters are all
+   *  inactive (staleRepeaterLastSeen) still has repeaters, so it is not a
+   *  gap; this says when one was last heard. '' without one. */
+  function staleHint(r, refIso) {
+    if (!r || !r.staleRepeaterLastSeen || !(Number(r.repeaters) > 0)) return '';
+    var ago = agoText(r.staleRepeaterLastSeen, refIso);
+    return ago ? plural(Number(r.repeaters), 'repeater', 'repeaters') + ', last heard ' + ago + ' ago' : '';
+  }
+
+  /** A recruiting link from dagi.gapLinks, or '' : an absolute http(s) URL
+   *  or a path on this site, as the server accepts (#1034 M1); anything
+   *  else (javascript:, //host, a non-string) is dropped. */
+  function safeLink(u) {
+    if (typeof u !== 'string') return '';
+    u = u.trim();
+    return /^https?:\/\/[^\s\/]\S*$/i.test(u) || /^\/(?![\/\\])\S*$/.test(u) ? u : '';
+  }
+
+  /** The gap list's links: [[text, href]], only the configured ones. */
+  function gapLinkList(links) {
+    links = links || {};
+    var out = [];
+    var obs = safeLink(links.observerGuideUrl), hw = safeLink(links.hardwareUrl);
+    if (obs) out.push(['Set up an observer', obs]);
+    if (hw) out.push(['Recommended hardware', hw]);
+    return out;
+  }
+
+  /** The count line of a gap list. */
+  function gapCountText(n, total, layer, gap) {
+    var G = GAPS[gap];
+    if (!G) return '';
+    if (!n) return 'No gaps: every ' + (LAYER_MANY[layer] ? layer : 'area') + ' has ' + G.a + ' ' + G.noun + '.';
+    return fmtInt(n) + ' of ' + fmtInt(total) + ' ' + (LAYER_MANY[layer] || 'areas') + ' have no ' + G.noun + '.';
+  }
+
+  /** The note on observers without a position (#1034, owner Q10): they
+   *  count in no area, so an area can show "No observer" while one runs
+   *  there. '' when there are none. */
+  function unpositionedText(n) {
+    n = Number(n) || 0;
+    if (!(n > 0)) return '';
+    return (n === 1 ? '1 observer has' : fmtInt(n) + ' observers have') + ' no position, so ' + (n === 1 ? 'it counts' : 'they count') +
+      ' in no area: an area can show No observer while one runs there.';
   }
 
   /** Repeater (or observer) density: per 100 km², two decimals, '—' for
@@ -324,8 +413,30 @@
     { key: 'heard', label: 'Heard', option: 'Packets heard (24 h)' },
     { key: 'relayed', label: 'Relayed', option: 'Packets relayed (24 h)' },
     { key: 'avgHopsHeard', label: 'Hops', option: 'Avg hops, heard' },
+    // #1034 M2: shown with a gap filter only (gap: true for both, else the
+    // one it belongs to); asc sorts low first (the nearest first).
+    { key: 'population', label: 'Population', option: 'Population', gap: true },
+    { key: 'nearestRepeaterKm', label: 'Nearest rep. (km)', option: 'Nearest repeater (km)', gap: 'repeater', asc: true },
+    { key: 'nearestObserverKm', label: 'Nearest obs. (km)', option: 'Nearest observer (km)', gap: 'observer', asc: true },
   ];
   var METRIC_KEYS = METRICS.map(function (m) { return m.key; });
+
+  function metricOf(key) {
+    for (var i = 0; i < METRICS.length; i++) if (METRICS[i].key === key) return METRICS[i];
+    return null;
+  }
+
+  /** The default sort of a gap list (name without one). */
+  function defaultSort(gap) { return GAPS[gap] ? GAPS[gap].sort : DEFAULT_SORT; }
+
+  /** A sort `layer` and `gap` can show: an unknown key, or a gap column
+   *  without its gap, falls back to the gap's default; the density to the
+   *  repeater count on a layer without one (layerSort). */
+  function sortFor(layer, gap, key) {
+    var m = metricOf(key);
+    if (!m || (m.gap && (!GAPS[gap] || (m.gap !== true && m.gap !== gap)))) key = defaultSort(gap);
+    return layerSort(layer, key);
+  }
 
   function cellText(r, key) {
     if (key === DENSITY_KEY) return fmtDensity(r[key]);
@@ -334,6 +445,8 @@
       return fmtInt(r[key]) + (off > 0 ? ' (' + fmtInt(off) + ' inactive)' : '');
     }
     if (key === 'avgHopsHeard') return fmtDec(r[key], 1);
+    if (key === 'population') return r[key] == null || !isFinite(Number(r[key])) ? '—' : fmtInt(r[key]);
+    if (key === 'nearestRepeaterKm' || key === 'nearestObserverKm') return fmtDec(r[key], 1);
     return fmtInt(r[key]);
   }
 
@@ -347,13 +460,15 @@
   }
 
   /** The row indexes in `key` order: numbers high first on the unrounded
-   *  value, a missing value (Christiansø's density) last, ties by name
-   *  (Danish collation) and code; names A→Å. ranks: nameRanks(), cached
-   *  per layer by the caller. */
+   *  value (low first for an asc metric: the nearest distance), a missing
+   *  value (Christiansø's density) last, ties by name (Danish collation)
+   *  and code; names A→Å. ranks: nameRanks(), cached per layer by the
+   *  caller. */
   function sortOrder(rows, key, compareNames, ranks) {
     ranks = ranks || nameRanks(rows, compareNames);
     var idx = rows.map(function (_, i) { return i; });
     if (key === 'name') return idx.sort(function (a, b) { return ranks[a] - ranks[b]; });
+    var asc = !!(metricOf(key) && metricOf(key).asc);
     var vals = rows.map(function (r) {
       var v = r[key];
       return v == null || v === '' || !isFinite(Number(v)) ? null : Number(v);
@@ -363,7 +478,7 @@
       if (va !== vb) {
         if (va == null) return 1;
         if (vb == null) return -1;
-        return vb - va;
+        return asc ? va - vb : vb - va;
       }
       return ranks[a] - ranks[b];
     });
@@ -381,25 +496,30 @@
     return sort === DENSITY_KEY && !hasDensity(layer) ? 'repeaters' : sort;
   }
 
-  /** The comparison's layer and sort from the hash, checked; the layer
-   *  defaults to one finer than the selected entry's (kommune without one). */
+  /** The comparison's layer, gap and sort from the hash, checked; the
+   *  layer defaults to one finer than the selected entry's (kommune
+   *  without one), the sort to the gap's default. */
   function parseView(hash, entry) {
     var p = hashQuery(hash);
-    var layer = p.get('layer'), sort = p.get('sort');
+    var layer = p.get('layer');
     var dflt = entry && FINER[entry.layer] ? FINER[entry.layer] : DEFAULT_LAYER;
     layer = LAYERS.indexOf(layer) >= 0 ? layer : dflt;
+    var gap = gapKey(p.get('gap'));
     return {
       layer: layer,
-      sort: layerSort(layer, METRIC_KEYS.indexOf(sort) >= 0 ? sort : DEFAULT_SORT),
+      sort: sortFor(layer, gap, p.get('sort')),
       map: p.get('map') === '1',
+      gap: gap,
     };
   }
 
   /** The hash params for a view (URLState.updateHashParams); the default
-   *  sort is left out. The layer is always written: it was chosen. */
+   *  sort (of the gap) and no gap are left out. The layer is always
+   *  written: it was chosen. */
   function viewParams(v) {
-    var out = { layer: v.layer, sort: v.sort === DEFAULT_SORT ? '' : v.sort };
+    var out = { layer: v.layer, sort: v.sort === defaultSort(v.gap) ? '' : v.sort };
     if (v.map != null) out.map = v.map ? '1' : '';
+    if (v.gap != null) out.gap = gapKey(v.gap);
     return out;
   }
 
@@ -410,6 +530,21 @@
    *  (postnumre) the repeater count instead. */
   function mapMetric(sort, layer) {
     return layerSort(layer, sort && sort !== 'name' && METRIC_KEYS.indexOf(sort) >= 0 ? sort : DENSITY_KEY);
+  }
+
+  /** What the map colours (#1034 M2): with a gap filter, the gap areas
+   *  (1) against the rest (0) in the gap mode; else mapMetric's metric.
+   *  {key, valueOf, fmt, mode, title}. */
+  function mapSpec(sort, layer, gap) {
+    var G = GAPS[gap];
+    if (G) {
+      return { key: null, mode: { gap: true }, title: 'Colour: ' + G.option + ' (the gap list)',
+        valueOf: function (r) { return inGap(r, gap) ? 1 : 0; },
+        fmt: function (v) { return v ? G.option : 'Has ' + G.a + ' ' + G.noun; } };
+    }
+    var key = mapMetric(sort, layer);
+    return { key: key, mode: null, title: 'Colour: ' + metricOption(key) + ' (quantile classes)',
+      valueOf: function (r) { return r[key]; }, fmt: metricFormat(key) };
   }
 
   /** A value of `key` in the comparison's own format. */
@@ -513,7 +648,7 @@
   function makeComparison(ctx) {
     var doc = ctx.doc;
     var cmp = { layer: null, sort: DEFAULT_SORT, rows: [], trs: [], ranks: null, param: '', token: 0, abort: null, selected: '',
-      mapOn: false, mapObj: null, mapToken: 0 };
+      mapOn: false, mapObj: null, mapToken: 0, gap: '', totals: null, population: null };
     var sec = make(doc, 'section', 'analytics-dagi-compare');
     sec.setAttribute('aria-label', 'Compare areas');
     var bar = make(doc, 'div', 'analytics-dagi-compare-bar');
@@ -533,16 +668,28 @@
     var selWrap = make(doc, 'label', 'analytics-dagi-sort-select');
     selWrap.appendChild(make(doc, 'span', '', 'Sort'));
     var select = make(doc, 'select');
-    var densityOpt = null;
+    var sortOpts = {};
     METRICS.forEach(function (m) {
       var o = make(doc, 'option', '', m.option);
       o.value = m.key;
-      if (m.key === DENSITY_KEY) densityOpt = o;
+      sortOpts[m.key] = o;
       select.appendChild(o);
     });
     select.addEventListener('change', function () { cmp.sortBy(select.value, true); });
     selWrap.appendChild(select);
     bar.appendChild(selWrap);
+    // #1034 M2: the gap filter, on every screen.
+    var gapWrap = make(doc, 'label', 'analytics-dagi-gap-select');
+    gapWrap.appendChild(make(doc, 'span', '', 'Gaps'));
+    var gapSel = make(doc, 'select');
+    [['', 'All areas']].concat(GAP_KEYS.map(function (g) { return [g, GAPS[g].option]; })).forEach(function (o) {
+      var opt = make(doc, 'option', '', o[1]);
+      opt.value = o[0];
+      gapSel.appendChild(opt);
+    });
+    gapSel.addEventListener('change', function () { cmp.setGap(gapSel.value, true); });
+    gapWrap.appendChild(gapSel);
+    bar.appendChild(gapWrap);
     var mapBtn = make(doc, 'button', 'analytics-dagi-map-toggle', 'Show map');
     mapBtn.type = 'button';
     mapBtn.setAttribute('aria-pressed', 'false');
@@ -562,6 +709,11 @@
     var legendBox = make(doc, 'div', 'analytics-dagi-legend');
     mapBox.appendChild(legendBox);
     sec.appendChild(mapBox);
+    // #1034 M2: the gap list's notes (count, unpositioned observers,
+    // recruiting links, the population credit), shown with a gap filter.
+    var gapBox = make(doc, 'div', 'analytics-dagi-gapinfo');
+    gapBox.hidden = true;
+    sec.appendChild(gapBox);
     var status = make(doc, 'p', 'analytics-dagi-compare-status text-muted', 'Loading…');
     status.setAttribute('role', 'status');
     sec.appendChild(status);
@@ -608,7 +760,7 @@
     function writeView() {
       if (!ctx.getHash || !ctx.setHash || !ctx.urlState) return;
       var hash = ctx.getHash();
-      var next = ctx.urlState.updateHashParams(viewParams({ layer: cmp.layer, sort: cmp.sort, map: cmp.mapOn }), hash);
+      var next = ctx.urlState.updateHashParams(viewParams({ layer: cmp.layer, sort: cmp.sort, map: cmp.mapOn, gap: cmp.gap }), hash);
       if (next !== hash) ctx.setHash(next);
     }
 
@@ -646,6 +798,8 @@
       gapBadges(r.gaps).forEach(function (g) {
         if (GAP_LABELS[g]) gtd.appendChild(make(doc, 'span', 'analytics-dagi-gap analytics-dagi-gap-' + g, GAP_LABELS[g]));
       });
+      var hint = staleHint(r, cmp.generatedAt);
+      if (hint) gtd.appendChild(make(doc, 'span', 'analytics-dagi-stale', hint));
       // The phone list's height estimate for a row not drawn yet (style.css).
       tr.className = gtd.firstChild ? 'analytics-dagi-row analytics-dagi-row-gaps' : 'analytics-dagi-row';
     }
@@ -653,24 +807,91 @@
     function markHeaders() {
       METRICS.forEach(function (m) {
         var th = ths[m.key];
-        if (m.key === cmp.sort) th.setAttribute('aria-sort', m.key === 'name' ? 'ascending' : 'descending');
+        if (m.key === cmp.sort) th.setAttribute('aria-sort', m.key === 'name' || m.asc ? 'ascending' : 'descending');
         else th.removeAttribute('aria-sort');
+        // An option the layer and gap cannot show (the density for
+        // postnumre, a gap column without its gap) is not offered.
+        sortOpts[m.key].hidden = sortOpts[m.key].disabled = sortFor(cmp.layer, cmp.gap, m.key) !== m.key;
       });
       table.setAttribute('data-sort', cmp.sort);
+      // The gap columns show by data-gap (style.css), one attribute.
+      if (cmp.gap) table.setAttribute('data-gap', cmp.gap);
+      else table.removeAttribute('data-gap');
+      gapSel.value = cmp.gap;
       // A layer without a density (postnumre): style.css hides its column
       // by data-layer (one attribute, no per-row work); the phone select
       // does not offer it, and the note says why.
       var dens = hasDensity(cmp.layer);
       if (cmp.layer) table.setAttribute('data-layer', cmp.layer);
-      densityOpt.hidden = densityOpt.disabled = !dens;
       densityNote.textContent = dens ? DENSITY_NOTE : NO_DENSITY;
       select.value = cmp.sort;
       layerBtns.forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-layer') === cmp.layer ? 'true' : 'false'); });
     }
 
+    /** #1034 M2: the gap list's notes, rebuilt when the filter, the layer
+     *  or the pass changes (a few nodes). */
+    function fillGapBox(shown) {
+      gapBox.textContent = '';
+      gapBox.hidden = !cmp.gap;
+      if (!cmp.gap) return;
+      gapBox.appendChild(make(doc, 'p', 'analytics-dagi-gap-count', gapCountText(shown, cmp.rows.length, cmp.layer, cmp.gap)));
+      // Only the observer list: an observer without a position is no repeater gap.
+      var un = cmp.gap === 'observer' ? unpositionedText(cmp.totals && cmp.totals.observersUnpositioned) : '';
+      if (un) {
+        var p = make(doc, 'p', 'analytics-dagi-gap-unpositioned text-muted', un + ' ');
+        var a = make(doc, 'a', '', 'How to set a node\'s position');
+        a.href = POSITION_HELP;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        p.appendChild(a);
+        gapBox.appendChild(p);
+      }
+      var links = gapLinkList(ctx.dagi.gapLinks && ctx.dagi.gapLinks());
+      if (links.length) {
+        var lp = make(doc, 'p', 'analytics-dagi-gap-links', 'Help close a gap: ');
+        links.forEach(function (l, i) {
+          if (i) lp.appendChild(make(doc, 'span', '', ' · '));
+          var la = make(doc, 'a', 'analytics-dagi-gap-link', l[0]);
+          la.href = l[1];
+          lp.appendChild(la);
+        });
+        gapBox.appendChild(lp);
+      }
+      var credit = cmp.population && typeof cmp.population.credit === 'string' ? cmp.population.credit : '';
+      if (credit) gapBox.appendChild(make(doc, 'p', 'analytics-dagi-pop-credit text-muted', 'Population: ' + credit));
+    }
+
+    /** Hide the rows outside the gap list (the same <tr>s, no rebuild). */
+    function applyGap() {
+      var t0 = perfNow();
+      var shown = 0;
+      for (var i = 0; i < cmp.trs.length; i++) {
+        var on = inGap(cmp.rows[i], cmp.gap);
+        if (cmp.trs[i].hidden !== !on) cmp.trs[i].hidden = !on;
+        if (on) shown++;
+      }
+      fillGapBox(shown);
+      perfMeasure('dagi-areas:gap', t0);
+      return shown;
+    }
+
+    /** Show the gap list `gap` ('' : every area). A sort that was the old
+     *  list's default becomes the new one's; one the new list cannot show
+     *  falls back to its default. */
+    cmp.setGap = function (gap, fromUser) {
+      gap = gapKey(gap);
+      if (gap === cmp.gap && !fromUser) return;
+      var sort = cmp.sort === defaultSort(cmp.gap) ? defaultSort(gap) : cmp.sort;
+      cmp.gap = gap;
+      cmp.sort = sortFor(cmp.layer, gap, sort);
+      if (cmp.trs.length) applyGap();
+      cmp.sortBy(cmp.sort, false);
+      if (fromUser) writeView();
+    };
+
     /** Put the existing rows in `sort` order: appendChild moves each node. */
     cmp.sortBy = function (key, fromUser) {
-      if (METRIC_KEYS.indexOf(key) < 0 || layerSort(cmp.layer, key) !== key) return;
+      if (sortFor(cmp.layer, cmp.gap, key) !== key) return;
       cmp.sort = key;
       markHeaders();
       if (fromUser) writeView();
@@ -682,11 +903,11 @@
       cmp.recolour();
     };
 
-    function buildLegend(key) {
+    function buildLegend(spec) {
       legendBox.textContent = '';
       if (!cmp.mapObj) return;
-      var fmt = metricFormat(key);
-      legendBox.appendChild(make(doc, 'div', 'analytics-dagi-legend-title', 'Colour: ' + metricOption(key) + ' (quantile classes)'));
+      var fmt = spec.fmt;
+      legendBox.appendChild(make(doc, 'div', 'analytics-dagi-legend-title', spec.title));
       var ul = make(doc, 'ul', 'analytics-dagi-legend-list');
       cmp.mapObj.choro.legend(fmt).forEach(function (it) {
         var li = make(doc, 'li', 'analytics-dagi-legend-item');
@@ -697,6 +918,7 @@
         ul.appendChild(li);
       });
       legendBox.appendChild(ul);
+      if (spec.mode) return; // the gap mode: two colours, no scale to explain
       var note = 'Coloured on the unrounded values.';
       if (cmp.rows.some(function (r) { return r && r.outsideKommune; })) {
         note += ' Christiansø (outside the kommune division) is left out of the scale.';
@@ -725,13 +947,13 @@
         if (watch) cmp.unwatchTheme = watch(cmp.mapObj.choro.themeSignature, function () { cmp.recolour(); });
       }
       var my = ++cmp.mapToken;
-      var key = mapMetric(cmp.sort, cmp.layer);
+      var spec = mapSpec(cmp.sort, cmp.layer, cmp.gap);
       mapStatus.hidden = false;
       mapStatus.textContent = 'Loading map…';
-      return cmp.mapObj.choro.show(cmp.layer, cmp.rows, function (r) { return r[key]; }, metricFormat(key)).then(function () {
+      return cmp.mapObj.choro.show(cmp.layer, cmp.rows, spec.valueOf, spec.fmt, spec.mode).then(function () {
         if (my !== cmp.mapToken) return;
         mapStatus.hidden = true;
-        buildLegend(key);
+        buildLegend(mapSpec(cmp.sort, cmp.layer, cmp.gap));
       }, function () {
         if (my !== cmp.mapToken) return;
         mapStatus.textContent = MAP_FAILED;
@@ -739,12 +961,12 @@
       });
     }
 
-    /** A metric or theme change: restyle the drawn shapes, no request. */
+    /** A metric, gap or theme change: restyle the drawn shapes, no request. */
     cmp.recolour = function () {
       if (!cmp.mapOn || !cmp.mapObj || cmp.mapObj.choro.layer() !== cmp.layer || !cmp.trs.length) return;
-      var key = mapMetric(cmp.sort, cmp.layer);
-      cmp.mapObj.choro.restyle(cmp.rows, function (r) { return r[key]; }, metricFormat(key));
-      buildLegend(key);
+      var spec = mapSpec(cmp.sort, cmp.layer, cmp.gap);
+      cmp.mapObj.choro.restyle(cmp.rows, spec.valueOf, spec.fmt, spec.mode);
+      buildLegend(spec);
     };
 
     /** Show or hide the map. The first show makes it; a hide keeps it. */
@@ -825,9 +1047,12 @@
             cmp.layer = null;
             return cmp.show(layer, cmp.sort, false).then(function () { return true; });
           }
+          cmp.generatedAt = String(resp.generatedAt || ''); // before fillRow: the stale hint's "ago"
           for (var i = 0; i < rows.length; i++) fillRow(cmp.trs[i], rows[i]);
           cmp.rows = rows;
-          cmp.generatedAt = String(resp.generatedAt || '');
+          cmp.totals = resp.totals || null;
+          cmp.population = resp.population || null;
+          applyGap(); // a row may have joined or left the gap list
           cmp.sortBy(cmp.sort, false); // the values may have moved rows
           if (ctx.onTotals) ctx.onTotals(resp);
           return true;
@@ -840,7 +1065,7 @@
     /** Show `layer` sorted by `sort`: the rows are fetched and built when
      *  the layer changes, else only re-sorted. */
     cmp.show = function (layer, sort, fromUser) {
-      sort = layerSort(layer, sort);
+      sort = sortFor(layer, cmp.gap, sort);
       if (layer === cmp.layer) {
         if (sort !== cmp.sort || fromUser) cmp.sortBy(sort, fromUser);
         cmp.markSelected(ctx.dagi.selectedEntry && ctx.dagi.selectedEntry());
@@ -868,8 +1093,11 @@
           cmp.rows = Array.isArray(resp.rows) ? resp.rows : [];
           cmp.param = String(resp.param || '');
           cmp.generatedAt = String(resp.generatedAt || '');
+          cmp.totals = resp.totals || null;
+          cmp.population = resp.population || null;
           cmp.ranks = nameRanks(cmp.rows, ctx.dagi.compareNames);
           cmp.trs = cmp.rows.map(buildRow);
+          applyGap();
           var order = sortOrder(cmp.rows, cmp.sort, ctx.dagi.compareNames, cmp.ranks);
           var frag = doc.createDocumentFragment();
           for (var i = 0; i < order.length; i++) frag.appendChild(cmp.trs[order[i]]);
@@ -986,6 +1214,7 @@
       var getHash = deps.getHash || locationHash;
       var pv = parseView(getHash(), entry);
       if (pv.map) view.cmp.setMap(true, false);
+      view.cmp.setGap(pv.gap, false);
       return view.cmp.show(pv.layer, pv.sort, false);
     }
     if (!dagi) { show(make(doc, 'p', 'text-muted', OFF)); return Promise.resolve(); }
@@ -1060,6 +1289,9 @@
     _test: { gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
-      hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY }
+      hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,
+      GAPS: GAPS, gapKey: gapKey, inGap: inGap, agoText: agoText, staleHint: staleHint, safeLink: safeLink, gapLinkList: gapLinkList,
+      gapCountText: gapCountText, unpositionedText: unpositionedText, defaultSort: defaultSort, sortFor: sortFor, mapSpec: mapSpec,
+      cellText: cellText, POSITION_HELP: POSITION_HELP }
   };
 })();

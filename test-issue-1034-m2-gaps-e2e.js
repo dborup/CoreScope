@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+/* Issue #1034 M2 — Analytics › Areas (DAGI): the gap list and its map mode.
+ *
+ * Against the real Go server: its real GET /api/config/dagi, its real
+ * GET /api/config/dagi/polygons (never stubbed) and its real
+ * GET /api/analytics/dagi-areas. The fixture has no node inside Denmark, so
+ * every real row is an empty area (all three gap flags); where the test
+ * needs a mix, the comparison is answered with the real rows (real codes,
+ * names, population, totals and credit) and synthetic numbers and gaps in
+ * the server's shape (populate below), as the #1002 suites do.
+ *
+ *  1. Phone 375x560 (touch), light and dark, cold start on #/analytics with
+ *     real taps: the Areas (DAGI) tab, the Gaps select (No observer) shows
+ *     exactly the observer-gap rows, most repeaters first, with gap=observer
+ *     in the URL and no request; the count, the unpositioned-observer note
+ *     with its help link and the population credit show, and no recruiting
+ *     link (none configured). "Show map" colours the gap areas in
+ *     --dagi-gap and the rest in --dagi-choro-none; No repeater restyles
+ *     the same paths with no request. Nothing scrolls sideways.
+ *  2. Phone, light: the Postnummer layer keeps the gap filter (605 rows,
+ *     the same filter); a filter switch over 605 rows takes < 10 ms of
+ *     script (the tab's dagi-areas:gap measure, best of 3) and sends no
+ *     request and adds no map layer.
+ *  3. Desktop 1440x900, dark: the deep link …&gap=repeater&map=1 restores
+ *     the filter, the nearest-repeater sort (ascending, nearest first), the
+ *     gap columns and the map mode; a Population header click sorts by it
+ *     (sort= in the URL); a reload keeps it all. All areas: the stale
+ *     repeater hint shows on its row.
+ *  4. The real rows, no routing: gap=repeater lists all 99 kommuner (every
+ *     fixture kommune is empty), the note counts the real unpositioned
+ *     observers, the credit is the real one, and no recruiting link shows
+ *     (the real /api/config/dagi has no gapLinks).
+ *  5. With gapLinks in /api/config/dagi (routed): the safe link shows, a
+ *     javascript: one does not.
+ *
+ * Screenshots go to DAGI_SHOTS_DIR when set.
+ * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
+ * Run: BASE_URL=http://localhost:13581 node test-issue-1034-m2-gaps-e2e.js
+ */
+'use strict';
+const path = require('path');
+const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const SHOTS = process.env.DAGI_SHOTS_DIR || '';
+// #1034 M0 §4 M2: switching the filter on 605 postnummer rows < 10 ms.
+const GAP_BUDGET_MS = 10;
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + e.message); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+
+const STALE_AGO_MS = 6 * 86400000 + 2 * 3600000; // "6 d"
+
+// Deterministic synthetic numbers and gaps on the real rows, consistent
+// with the server's one definition (#1117): no-repeater = no repeater with
+// a position (a stale one counts), no-observer = no listed observer, an
+// empty area has all three; distances only on gap rows.
+function populate(resp) {
+  const gen = Date.parse(resp.generatedAt) || Date.now();
+  resp.rows.forEach((r, i) => {
+    const n = (i * 37) % 23;
+    r.nodes = n;
+    r.repeaters = n % 5 === 0 ? 0 : Math.floor(n * 0.8);
+    r.activeRepeaters = r.repeaters;
+    delete r.staleRepeaterLastSeen;
+    if (r.repeaters > 0 && i % 7 === 3) {
+      r.activeRepeaters = 0;
+      r.staleRepeaterLastSeen = new Date(gen - STALE_AGO_MS).toISOString();
+    }
+    r.observersListed = n % 4;
+    r.observers = Math.min(r.observersListed, n % 3);
+    r.active = Math.floor(n * 0.6);
+    r.heard = r.observers ? (i * 811) % 5000 : 0;
+    r.relayed = r.repeaters ? (i * 97) % 900 : 0;
+    r.repeatersPer100Km2 = r.outsideKommune || resp.layer === 'postnummer' ? null : r.activeRepeaters / (r.areaKm2 / 100);
+    r.observersPer100Km2 = r.outsideKommune || resp.layer === 'postnummer' ? null : r.observers / (r.areaKm2 / 100);
+    const gaps = [];
+    if (!n) gaps.push('no-nodes', 'no-repeater', 'no-observer');
+    else {
+      if (!r.repeaters) gaps.push('no-repeater');
+      if (!r.observersListed) gaps.push('no-observer');
+    }
+    if (n && !r.heard && !r.relayed) gaps.push('nothing-heard');
+    if (gaps.length) r.gaps = gaps; else delete r.gaps;
+    delete r.nearestRepeaterKm; delete r.nearestObserverKm;
+    if (gaps.includes('no-repeater')) r.nearestRepeaterKm = 0.5 + ((i * 13) % 400) / 10;
+    if (gaps.includes('no-observer')) r.nearestObserverKm = 0.5 + ((i * 29) % 600) / 10;
+  });
+  return resp;
+}
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  console.log(`\n=== #1034 M2 Areas (DAGI) gap list against ${BASE} ===\n`);
+  const errors = [];
+
+  // The real answers, fetched once outside the browser, for the expectations.
+  const realGet = async (u) => {
+    const ctx = await browser.newContext();
+    const r = await ctx.request.get(BASE + u);
+    const j = await r.json();
+    await ctx.close();
+    return j;
+  };
+  const realKommune = await realGet('/api/analytics/dagi-areas?layer=kommune');
+  const realConfig = await realGet('/api/config/dagi');
+  const synth = populate(JSON.parse(JSON.stringify(realKommune)));
+  const byCode = new Map(synth.rows.map((r) => [r.code, r]));
+  const has = (r, f) => Array.isArray(r.gaps) && r.gaps.includes(f);
+  const obsGap = synth.rows.filter((r) => has(r, 'no-observer')).map((r) => r.code);
+  const repGap = synth.rows.filter((r) => has(r, 'no-repeater')).map((r) => r.code);
+  const staleRow = synth.rows.find((r) => r.staleRepeaterLastSeen);
+
+  async function cold(viewport, touch, theme, o) {
+    o = o || {};
+    const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
+    await ctx.addInitScript((t) => {
+      try {
+        localStorage.setItem('meshcore-theme', t);
+        localStorage.removeItem('meshcore-dagi-filter');
+        ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+          .forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+      } catch (_) {}
+    }, theme || 'light');
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(20000);
+    page.on('console', (m) => { if (m.type() === 'error' && !/tile|net::ERR|Failed to load resource/i.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', (e) => errors.push(String(e)));
+    const cmpReqs = [], polys = [];
+    page.on('request', (r) => {
+      if (/\/api\/analytics\/dagi-areas\?/.test(r.url())) cmpReqs.push(r.url());
+      if (/\/api\/config\/dagi\/polygons\?/.test(r.url())) polys.push(r.url());
+    });
+    if (!o.real) {
+      await ctx.route(/\/api\/analytics\/dagi-areas\?/, async (route) => {
+        const real = await (await route.fetch()).json();
+        route.fulfill({ json: populate(real) });
+      });
+    }
+    if (o.gapLinks) {
+      await ctx.route(/\/api\/config\/dagi$/, async (route) => {
+        const real = await (await route.fetch()).json();
+        route.fulfill({ json: Object.assign(real, { gapLinks: o.gapLinks }) });
+      });
+    }
+    return { ctx, page, cmpReqs, polys };
+  }
+  async function shot(page, name) { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: false }); }
+  const rowsBuilt = (page, n) => page.waitForFunction((c) => document.querySelectorAll('.analytics-dagi-row').length === c, n);
+  // What is drawn, not the hidden property: on a phone the rows are
+  // display:flex, which the [hidden] rule in style.css must override.
+  const shownCodes = (page) => page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-row'))
+    .filter((tr) => getComputedStyle(tr).display !== 'none').map((tr) => tr.getAttribute('data-code')));
+  const shapes = (page) => page.evaluate(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length);
+  const fills = (page) => page.evaluate(() => {
+    const out = {};
+    document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').forEach((p) => {
+      const k = (p.getAttribute('class').match(/dagi-choro-k-(\S+)/) || [])[1];
+      out[k] = p.getAttribute('fill');
+    });
+    return out;
+  });
+  const token = (page, n) => page.evaluate((x) => getComputedStyle(document.documentElement).getPropertyValue(x).trim(), n);
+  const text = (page, sel) => page.evaluate((s) => { const e = document.querySelector(s); return e ? e.textContent : null; }, sel);
+  const noSideways = (page, w) => page.evaluate((width) => document.documentElement.scrollWidth <= width, w);
+  const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+
+  for (const theme of ['light', 'dark']) {
+    await step(`375x560 ${theme}, cold start, real taps: No observer lists exactly those rows, no request; the map colours them, No repeater restyles`, async () => {
+      const { ctx, page, cmpReqs, polys } = await cold({ width: 375, height: 560 }, true, theme);
+      await page.goto(BASE + '/#/analytics', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.tab-btn[data-tab="dagi-areas"]:not([hidden])', { state: 'attached' });
+      await tapWhenSettled(page, '.tab-btn[data-tab="dagi-areas"]', { minHeight: 24 });
+      await rowsBuilt(page, 99);
+      assert((await shownCodes(page)).length === 99, 'rows hidden before a filter');
+      assert(await page.evaluate(() => document.querySelector('.analytics-dagi-gapinfo').hidden), 'the gap notes show without a filter');
+      const sel = page.locator('.analytics-dagi-gap-select select');
+      const box = await sel.boundingBox();
+      assert(box && box.height >= 44 && box.x >= 0 && box.x + box.width <= 375, 'the Gaps select is not a 44 px target on screen: ' + JSON.stringify(box));
+      await tapWhenSettled(page, '.analytics-dagi-gap-select select', { minHeight: 44 });
+      await sel.selectOption('observer');
+      await page.waitForFunction(() => /[?&]gap=observer\b/.test(location.hash));
+      const shown = await shownCodes(page);
+      assert(sameSet(shown, obsGap), `shown ${shown.length} vs expected ${obsGap.length}`);
+      const reps = shown.map((c) => byCode.get(c).repeaters);
+      assert(reps.every((v, i) => !i || reps[i - 1] >= v), 'not most repeaters first: ' + reps.join(','));
+      assert(!/sort=/.test(await page.evaluate(() => location.hash)), 'the default sort written');
+      assert(cmpReqs.length === 1, 'comparison requests ' + cmpReqs.length);
+      const count = await text(page, '.analytics-dagi-gap-count');
+      assert(count === `${obsGap.length} of 99 kommuner have no observer.`, count);
+      const un = await text(page, '.analytics-dagi-gap-unpositioned');
+      assert(un && un.startsWith(realKommune.totals.observersUnpositioned + ' observers have no position'), un);
+      const help = await page.getAttribute('.analytics-dagi-gap-unpositioned a', 'href');
+      assert(/cli_commands\.md#view-or-change-this-nodes-latitude$/.test(help), help);
+      assert((await text(page, '.analytics-dagi-pop-credit')) === 'Population: ' + realKommune.population.credit, 'credit');
+      assert(await page.evaluate(() => !document.querySelector('.analytics-dagi-gap-links')), 'a recruiting link without gapLinks');
+      // The phone list shows the sorted number (Repeaters) with its label.
+      const cell = await page.evaluate(() => {
+        const tr = Array.from(document.querySelectorAll('.analytics-dagi-row')).find((t) => !t.hidden);
+        const td = tr.querySelector('td[data-k="repeaters"]');
+        return getComputedStyle(td).display;
+      });
+      assert(cell !== 'none', 'the sorted number is not shown on the phone');
+      assert(await noSideways(page, 375), 'sideways scroll with the gap list');
+      await shot(page, `m2-phone-${theme}-gaps`);
+
+      await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44 });
+      await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 99);
+      await page.waitForSelector('.analytics-dagi-legend-item', { state: 'visible' });
+      const gapC = await token(page, '--dagi-gap'), noneC = await token(page, '--dagi-choro-none');
+      assert(gapC && noneC && gapC !== noneC, 'tokens ' + gapC + ' ' + noneC);
+      let f = await fills(page);
+      const wrong = Object.keys(f).filter((k) => f[k] !== (obsGap.includes(k) ? gapC : noneC));
+      assert(!wrong.length, 'wrong fills: ' + wrong.slice(0, 5).join(','));
+      assert((await text(page, '.analytics-dagi-legend-title')) === 'Colour: No observer (the gap list)', 'legend title');
+      const legend = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-legend-item')).map((li) => li.textContent));
+      assert(legend[0] === `No observer (${obsGap.length})` && legend[1] === 'Has an observer', 'legend ' + legend.join(' | '));
+      await page.evaluate(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').forEach((p) => { p.__mark = 1; }));
+      await page.locator('.analytics-dagi-map').scrollIntoViewIfNeeded();
+      await shot(page, `m2-phone-${theme}-map`);
+      await sel.selectOption('repeater');
+      await page.waitForFunction(() => /[?&]gap=repeater\b/.test(location.hash));
+      await page.waitForFunction(() => /No repeater/.test((document.querySelector('.analytics-dagi-legend-title') || {}).textContent || ''));
+      f = await fills(page);
+      const wrong2 = Object.keys(f).filter((k) => f[k] !== (repGap.includes(k) ? gapC : noneC));
+      assert(!wrong2.length, 'wrong fills after the switch: ' + wrong2.slice(0, 5).join(','));
+      assert(await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape')).every((p) => p.__mark === 1)), 'the paths were replaced');
+      assert((await shapes(page)) === 99, 'shapes ' + await shapes(page));
+      assert(polys.length === 1 && cmpReqs.length === 1, 'requests on a filter change: ' + polys.length + '/' + cmpReqs.length);
+      assert(sameSet(await shownCodes(page), repGap), 'the No repeater rows');
+      assert(await noSideways(page, 375), 'sideways scroll with the map');
+      await ctx.close();
+    });
+  }
+
+  await step('375x560 light: the Postnummer layer keeps the filter; a switch over 605 rows is < 10 ms of script, no request, no new map layer', async () => {
+    const { ctx, page, cmpReqs, polys } = await cold({ width: 375, height: 560 }, true, 'light');
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune&gap=repeater&map=1', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    await tapWhenSettled(page, '.analytics-dagi-layer[data-layer="postnummer"]', { minHeight: 44 });
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-row').length > 600);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length > 600);
+    assert(/layer=postnummer/.test(await page.evaluate(() => location.hash)) && /gap=repeater/.test(await page.evaluate(() => location.hash)), 'URL');
+    const pn = populate(await realGet('/api/analytics/dagi-areas?layer=postnummer'));
+    const pnRep = pn.rows.filter((r) => has(r, 'no-repeater')).map((r) => r.code);
+    assert(sameSet(await shownCodes(page), pnRep), 'postnummer No repeater rows');
+    assert((await text(page, '.analytics-dagi-gap-count')) === `${pnRep.length} of ${pn.rows.length} postnumre have no repeater.`, await text(page, '.analytics-dagi-gap-count'));
+    const nShapes = await shapes(page);
+    const reqs = cmpReqs.length + '/' + polys.length;
+    const sel = page.locator('.analytics-dagi-gap-select select');
+    const runs = [];
+    for (const g of ['observer', 'repeater', 'observer']) {
+      const before = await page.evaluate(() => performance.getEntriesByName('dagi-areas:gap').length);
+      await sel.selectOption(g);
+      await page.waitForFunction((n) => performance.getEntriesByName('dagi-areas:gap').length > n, before);
+      runs.push(await page.evaluate(() => { const e = performance.getEntriesByName('dagi-areas:gap'); return e[e.length - 1].duration; }));
+    }
+    const best = Math.min.apply(null, runs);
+    console.log(`    gap switch on ${pn.rows.length} rows: ${runs.map((r) => r.toFixed(2)).join(' / ')} ms (best ${best.toFixed(2)}, budget ${GAP_BUDGET_MS})`);
+    assert(best < GAP_BUDGET_MS, 'the gap switch took ' + best.toFixed(2) + ' ms');
+    assert(cmpReqs.length + '/' + polys.length === reqs, 'a request on a gap switch');
+    assert(await page.evaluate(() => !document.querySelector('.analytics-dagi-gap-unpositioned')) === false, 'the observer note on the observer list');
+    assert((await shapes(page)) === nShapes, 'map shapes ' + nShapes + ' -> ' + await shapes(page));
+    assert(await page.evaluate(() => document.querySelectorAll('.analytics-dagi-map .leaflet-overlay-pane svg g').length) === 1, 'more than one map layer');
+    await ctx.close();
+  });
+
+  await step('1440x900 dark: the gap=repeater&map=1 deep link, nearest first, the gap columns; Population sorts; a reload keeps it; the stale hint', async () => {
+    const { ctx, page, cmpReqs, polys } = await cold({ width: 1440, height: 900 }, false, 'dark');
+    const url = BASE + '/#/analytics?tab=dagi-areas&layer=kommune&gap=repeater&map=1';
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 99);
+    assert((await page.inputValue('.analytics-dagi-gap-select select')) === 'repeater', 'select');
+    const shown = await shownCodes(page);
+    const want = repGap.slice().sort((a, b) => byCode.get(a).nearestRepeaterKm - byCode.get(b).nearestRepeaterKm);
+    const dists = shown.map((c) => byCode.get(c).nearestRepeaterKm);
+    assert(sameSet(shown, want) && dists.every((v, i) => !i || dists[i - 1] <= v), 'not nearest first: ' + dists.join(','));
+    assert((await page.getAttribute('th[data-k="nearestRepeaterKm"]', 'aria-sort')) === 'ascending', 'aria-sort');
+    const vis = await page.evaluate(() => ['population', 'nearestRepeaterKm', 'nearestObserverKm'].map((k) => getComputedStyle(document.querySelector('th[data-k="' + k + '"]')).display !== 'none'));
+    assert(vis.join() === 'true,true,false', 'gap columns ' + vis.join());
+    assert(await page.evaluate(() => !document.querySelector('.analytics-dagi-gap-unpositioned')), 'the observer note on the repeater list');
+    const first = byCode.get(shown[0]);
+    const cell = await page.evaluate((c) => document.querySelector('.analytics-dagi-row[data-code="' + c + '"] td[data-k="nearestRepeaterKm"]').textContent, shown[0]);
+    assert(cell === first.nearestRepeaterKm.toFixed(1), 'distance cell ' + cell);
+    const gapC = await token(page, '--dagi-gap');
+    const f = await fills(page);
+    assert(repGap.every((k) => f[k] === gapC), 'a gap area without the gap colour');
+    await page.click('th[data-k="population"] .analytics-dagi-sort');
+    await page.waitForFunction(() => /sort=population/.test(location.hash));
+    const pops = (await shownCodes(page)).map((c) => byCode.get(c).population || 0);
+    assert(pops.every((v, i) => !i || pops[i - 1] >= v), 'not by population: ' + pops.slice(0, 8).join(','));
+    await shot(page, 'm2-desktop-dark-gaps');
+    const hash = await page.evaluate(() => location.hash);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    assert((await page.evaluate(() => location.hash)) === hash, 'the hash changed on reload');
+    assert((await page.getAttribute('.analytics-dagi-table', 'data-sort')) === 'population' && (await page.getAttribute('.analytics-dagi-table', 'data-gap')) === 'repeater', 'reload state');
+    assert(await page.evaluate(() => document.querySelector('.analytics-dagi-map-toggle').getAttribute('aria-pressed') === 'true'), 'map not shown after reload');
+    // All areas: the stale hint on its row.
+    await page.selectOption('.analytics-dagi-gap-select select', '');
+    await page.waitForFunction(() => !/gap=/.test(location.hash));
+    assert((await shownCodes(page)).length === 99, 'All areas hides rows');
+    if (staleRow) {
+      const hint = await text(page, '.analytics-dagi-row[data-code="' + staleRow.code + '"] .analytics-dagi-stale');
+      assert(/^\d+ repeaters?, last heard 6 d ago$/.test(hint || ''), 'stale hint ' + hint);
+    }
+    assert(polys.length >= 1 && cmpReqs.length >= 1, 'requests');
+    await ctx.close();
+  });
+
+  await step('the real rows (no routing): every fixture kommune is empty, so gap=observer lists all 99; the real note, credit, and no recruiting link', async () => {
+    assert(!('gapLinks' in realConfig), 'the fixture server serves gapLinks');
+    const { ctx, page } = await cold({ width: 1440, height: 900 }, false, 'light', { real: true });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&gap=observer', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    const realObs = realKommune.rows.filter((r) => has(r, 'no-observer')).length;
+    assert((await shownCodes(page)).length === realObs, 'shown vs real no-observer ' + realObs);
+    assert((await text(page, '.analytics-dagi-gap-count')) === `${realObs} of 99 kommuner have no observer.`, await text(page, '.analytics-dagi-gap-count'));
+    const n = realKommune.totals.observersUnpositioned;
+    const un = await text(page, '.analytics-dagi-gap-unpositioned');
+    assert(n > 0 ? un && un.startsWith(n + ' observer') : un === null, 'unpositioned ' + un);
+    assert((await text(page, '.analytics-dagi-pop-credit')) === 'Population: ' + realKommune.population.credit, 'credit');
+    assert(await page.evaluate(() => !document.querySelector('.analytics-dagi-gap-links')), 'a recruiting link by default');
+    await ctx.close();
+  });
+
+  await step('with dagi.gapLinks configured (routed config): the safe link shows, a javascript: one does not', async () => {
+    const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'light', { gapLinks: { observerGuideUrl: '/observer/', hardwareUrl: 'javascript:alert(1)' } });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&gap=observer', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    const links = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-gap-link')).map((a) => [a.textContent, a.getAttribute('href')]));
+    assert(JSON.stringify(links) === JSON.stringify([['Set up an observer', '/observer/']]), JSON.stringify(links));
+    await ctx.close();
+  });
+
+  await step('no page errors', async () => {
+    assert(!errors.length, errors.slice(0, 5).join(' | '));
+  });
+
+  await browser.close();
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });
