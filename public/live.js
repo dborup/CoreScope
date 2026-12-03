@@ -347,6 +347,9 @@
       const line = document.getElementById('liveScopeLine');
       if (line && line.title !== why) line.title = why;
       el.hidden = !why;
+      // A cleared filter closes the explanation, so the next pick shows the
+      // one line again (#1092 review F5).
+      if (!why) setLiveScopeWhyOpen(false);
     };
     show(text, '');
     renderAreaRule(sel.area || sel.dagi);
@@ -381,15 +384,30 @@
 
   // "why?" opens and closes the notice's explanation (a button, so Enter and
   // Space work too); the line's title carries the same text on hover.
-  function wireLiveScopeWhy() {
+  function setLiveScopeWhyOpen(open) {
     const btn = document.getElementById('liveScopeWhyBtn');
     const why = document.getElementById('liveScopeWhy');
     if (!btn || !why) return;
+    const expanded = open ? 'true' : 'false';
+    if (btn.getAttribute('aria-expanded') !== expanded) btn.setAttribute('aria-expanded', expanded);
+    why.hidden = !open;
+  }
+  function wireLiveScopeWhy() {
+    const btn = document.getElementById('liveScopeWhyBtn');
+    if (!btn) return;
     btn.addEventListener('click', function () {
-      const open = btn.getAttribute('aria-expanded') !== 'true';
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      why.hidden = !open;
+      setLiveScopeWhyOpen(btn.getAttribute('aria-expanded') !== 'true');
     });
+  }
+
+  // #1092 review F2: after a pick, the capped panel (a phone) scrolls to the
+  // area rule selector and the notice, which sit near the end of the panel
+  // and were under its fold. The fit tracker keeps them in view until the
+  // panel is touched, scrolled or typed in (a DAGI pick closes the panel on
+  // a phone, so that includes when the gear opens it again).
+  function revealLiveScopeAfterPick() {
+    const sel = liveScopeSelection();
+    if ((sel.area || sel.dagi) && _controlsRevealScope) _controlsRevealScope();
   }
 
   // #1055 M3: the selector shows while a filter is on, with the active rule
@@ -1052,6 +1070,17 @@
   var CTRL_BOX_MIN = 150;
   var CTRL_GUTTER_MIN = 12;
   var _controlsFitCleanup = null;
+  var _controlsRevealScope = null;
+
+  // The scrollTop that shows [top, bottom] (viewport px) in a scroll box
+  // whose visible part is [boxTop, boxBottom]: scrolled down just enough,
+  // or up just enough; a target taller than the box shows its top.
+  function scrollTopToShow(scrollTop, boxTop, boxBottom, top, bottom) {
+    var below = bottom - boxBottom;
+    if (below > 0) return scrollTop + Math.min(below, top - boxTop);
+    if (top < boxTop) return scrollTop - (boxTop - top);
+    return scrollTop;
+  }
   function initControlsFitTracker() {
     if (_controlsFitCleanup) { try { _controlsFitCleanup(); } catch (_) {} _controlsFitCleanup = null; }
     var root = document.getElementById('liveControls');
@@ -1062,11 +1091,12 @@
     if (!root || !body || !page) return;
     function creditEl() { return page.querySelector('#liveMap .leaflet-control-attribution'); }
     var raf = 0;
+    var revealArmed = false;
     function fit() {
       raf = 0;
       if (!root.classList.contains('is-expanded') || !body.getClientRects().length) {
         root.classList.remove('is-capped');
-        return;
+        return; // an armed reveal waits for the panel to open
       }
       var top = body.getBoundingClientRect().top;
       var barH = bar && bar.getClientRects().length ? bar.getBoundingClientRect().height : 0;
@@ -1093,8 +1123,30 @@
         if (r.height) content = Math.max(content, r.bottom - top + body.scrollTop);
       }
       if (content <= body.clientHeight + 1) root.classList.remove('is-capped');
+      if (revealArmed && root.classList.contains('is-capped')) revealScope();
     }
     function schedule() { if (!raf) raf = requestAnimationFrame(fit); }
+    // The selector and the notice's line (not its open explanation). Rows
+    // above them still settle after a pick (an Area pick adds the outline
+    // toggle once its polygon loads), so every fit until the user takes
+    // over the panel shows them again.
+    function revealScope() {
+      var top = Infinity, bottom = -Infinity;
+      ['#liveAreaRule', '#liveScopeNotice .live-scope-notice-head'].forEach(function(s) {
+        var el = body.querySelector(s);
+        if (!el || !el.getClientRects().length) return;
+        var r = el.getBoundingClientRect();
+        top = Math.min(top, r.top);
+        bottom = Math.max(bottom, r.bottom);
+      });
+      if (top === Infinity) return;
+      var boxTop = body.getBoundingClientRect().top + body.clientTop;
+      body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, top, bottom);
+    }
+    _controlsRevealScope = function() { revealArmed = true; schedule(); };
+    function disarmReveal() { revealArmed = false; }
+    var USER_EVENTS = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
+    USER_EVENTS.forEach(function(t) { body.addEventListener(t, disarmReveal, { capture: true, passive: true }); });
     // A menu opens below its trigger, which in a capped body can be below the
     // scroll box (43–83px tall in 641–768px landscape). Scroll the body just
     // enough to show the menu, or its top if it is taller than the box.
@@ -1113,8 +1165,7 @@
         if (menu.hidden || !root.classList.contains('is-capped')) return;
         var m = menu.getBoundingClientRect();
         var boxTop = body.getBoundingClientRect().top + body.clientTop;
-        var below = m.bottom - (boxTop + body.clientHeight);
-        if (below > 0) body.scrollTop += Math.min(below, m.top - boxTop);
+        body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, m.top, m.bottom);
       });
     }
     body.addEventListener('click', showOpenedMenu, true);
@@ -1137,7 +1188,9 @@
       if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
       body.removeEventListener('click', showOpenedMenu, true);
       body.removeEventListener('live-menu-open', showOpenedMenu);
+      USER_EVENTS.forEach(function(t) { body.removeEventListener(t, disarmReveal, { capture: true, passive: true }); });
       root.classList.remove('is-capped');
+      _controlsRevealScope = null;
     };
   }
 
@@ -2244,6 +2297,7 @@
     dagiChangeHandler = DagiFilter.onChange(function () {
       syncLiveMemberScopes();
       renderLiveScopeNotice();
+      revealLiveScopeAfterPick();
       loadNodes();
       refreshLiveBoundary(!kioskOn);
       // On a phone the open controls cover the map (#740 M3b review F1).
@@ -2362,10 +2416,10 @@
               <!-- #1055 owner report: one line (the rule, and the count for
                    DAGI) at the start of the scope row, so a selection adds no
                    row of its own; the explanation is its title and opens under
-                   "why?". -->
+                   "why?". The line and "why?" share a row that never wraps
+                   (#1092 review F1). -->
               <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden>
-                <span id="liveScopeLine" class="live-scope-notice-line"><span id="liveScopeRule" class="live-scope-notice-rule"></span><span id="liveScopeCount" class="live-scope-notice-count"></span></span>
-                <button type="button" id="liveScopeWhyBtn" class="live-scope-notice-why-btn" aria-expanded="false" aria-controls="liveScopeWhy">why?</button>
+                <span class="live-scope-notice-head"><span id="liveScopeLine" class="live-scope-notice-line"><span id="liveScopeRule" class="live-scope-notice-rule"></span><span id="liveScopeCount" class="live-scope-notice-count"></span></span><button type="button" id="liveScopeWhyBtn" class="live-scope-notice-why-btn" aria-expanded="false" aria-controls="liveScopeWhy">why?</button></span>
                 <span id="liveScopeWhy" class="live-scope-notice-why" hidden></span>
               </div>
               <label><input type="checkbox" id="liveColorScopeToggle" aria-describedby="colorScopeDesc"> Color by scope</label>
@@ -2816,6 +2870,7 @@
     areaNodesChangeHandler = AreaFilter.onChange(function () {
       syncLiveMemberScopes();
       renderLiveScopeNotice();
+      revealLiveScopeAfterPick();
       loadNodes();
     });
     initLiveDagi(generation);

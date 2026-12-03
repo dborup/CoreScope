@@ -337,7 +337,7 @@ function liveCtx(o) {
     liveFn('syncLiveMemberScopes') + liveFn('scheduleMemberRetry') + liveFn('liveMemberScopesReady') +
     liveFn('resetMemberRetry') + liveFn('passesLiveMemberFilters') + liveFn('liveScopeSelection') +
     liveFn('renderLiveScopeNotice') + liveFn('renderMemberLoading') + liveFn('feedEmptyText') +
-    liveFn('renderAreaRule') + liveFn('setLiveAreaRule'), ctx);
+    liveFn('setLiveScopeWhyOpen') + liveFn('renderAreaRule') + liveFn('setLiveAreaRule'), ctx);
   return { ctx, els, requests, hashWrites };
 }
 

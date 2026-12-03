@@ -591,21 +591,27 @@
 .live-controls-body .live-dagi-filter-container .dagi-clear::after { width: calc(100% + 8px); }
 /* #1055 owner report: the notice is one line at the start of the scope row
    (the rule, and the count for DAGI), not a paragraph on a row of its own;
-   the explanation (the line's title) opens under "why?" on its own line. */
+   the explanation (the line's title) opens under "why?" on its own line.
+   The line and "why?" share one row that never wraps (#1092 review F1):
+   with a wider font (Apple's system font) or a longer count the line ends
+   in its ellipsis and "why?" stays on the row. */
 .live-controls-body .live-scope-notice {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 6px;
   padding: 0;
   font-size: 11px;
 }
 .live-controls-body .live-scope-notice[hidden],
 .live-scope-notice-why[hidden] { display: none; }
 .live-controls-body .live-scope-notice:has(.live-scope-notice-why:not([hidden])) { flex-basis: 100%; }
+.live-scope-notice-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+}
 .live-scope-notice-line {
   flex: 0 1 auto;
   min-width: 0;
@@ -622,6 +628,7 @@
   background: none;
   color: var(--accent);
   font: inherit;
+  white-space: nowrap;
   text-decoration: underline;
   cursor: pointer;
 }
@@ -635,7 +642,7 @@
   height: 24px;
   transform: translate(-50%, -50%);
 }
-.live-scope-notice-why { flex: 0 0 100%; white-space: normal; }
+.live-scope-notice-why { display: block; white-space: normal; }
 /* #1055 M3: the area rule selector, two radios as one segmented control,
    next to the Area and DAGI filters. 30 px tall with the 48 px hit area of
    the controls beside it; 48 px on a touch screen (the pointer: coarse
@@ -1589,6 +1596,19 @@ body.live-fullscreen #liveFullscreenToggle:hover,
   .live-controls-body .live-dagi-filter-container .dagi-clear { width: 48px; height: 48px; }
   /* #1055 M3: the area rule selector at the house size. */
   .live-area-rule button { height: 48px; }
+  /* #1092 review F4: "why?" gets the 48 px hit area too, without making its
+     row 48 px tall. It ends at the link's right edge, so it reaches over the
+     line's text and not past the notice into the next control; it reaches
+     up into the DAGI row, whose controls stay on top. */
+  .live-scope-notice-why-btn::after {
+    left: auto;
+    right: 0;
+    width: max(100%, 48px);
+    height: 48px;
+    transform: translateY(-50%);
+  }
+  .live-controls-body .live-area-rule button,
+  .live-controls-body .live-dagi-filter-container :is(.dagi-trigger, .dagi-clear) { z-index: 1; }
 }
 /* #1087 review N2: the DAGI control and the area rule sit in one wrapper.
    Above 640px it lays nothing out (display: contents), so both stay items
@@ -1712,6 +1732,9 @@ input.live-node-filter-input:focus {
    that row overflow only while its list is open, so the toggles row and
    the closed filter row keep their scroll behaviour. */
 .live-toggles:has(> .live-node-filter-wrap > .live-node-filter-dropdown:not(.hidden)) { overflow: visible; }
+/* #1092 review F4: nor does the short scope row (the notice, two toggles)
+   clip the hit area of the notice's "why?". */
+.live-controls.is-expanded .live-toggles.live-scope-toggles { overflow: visible; }
 .live-node-filter-option {
   padding: 6px 10px;
   cursor: pointer;
