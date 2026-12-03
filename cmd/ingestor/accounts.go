@@ -67,8 +67,12 @@ var (
 	errChallengeUsed     = errors.New("this challenge was used already, please sign in again")
 )
 
+// pendingLogin is one code waiting for its companion's advert: a sign-in,
+// or adding the companion to a signed-in account (kind
+// account.ProofKindIdentity, #1129). Both prove the same way.
 type pendingLogin struct {
 	id        string
+	kind      string // account.ProofKindLogin or account.ProofKindIdentity
 	code      string
 	expiresAt int64 // Unix ms
 }
@@ -146,14 +150,18 @@ func (r *accountRunner) observeAdvert(p *Payload, hash string, isNew bool) {
 	if !ok {
 		return
 	}
-	proved, err := r.store.proveLogin(context.Background(), pl.id, pubkey, hash, r.now().UnixMilli())
+	prove, what := r.store.proveLogin, "sign-in"
+	if pl.kind == account.ProofKindIdentity {
+		prove, what = r.proveIdentity, "companion"
+	}
+	proved, err := prove(context.Background(), pl.id, pubkey, hash, r.now().UnixMilli())
 	if err != nil {
 		r.restore(pubkey, pl)
-		log.Printf("[accounts] proving sign-in %s failed: %v", pl.id, err)
+		log.Printf("[accounts] proving %s %s failed: %v", what, pl.id, err)
 		return
 	}
 	if proved {
-		log.Printf("[accounts] sign-in %s proven", pl.id)
+		log.Printf("[accounts] %s %s proven", what, pl.id)
 	}
 }
 
@@ -207,26 +215,40 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 }
 
 // signInAccount returns the account of the companion pubkey and its session
-// generation inside tx: it creates the account on a first sign-in, and
-// refreshes its last sign-in otherwise. Shared by both proofs: an advert
-// with the code (proveLogin) and a signed challenge (insertSignedLogin).
-func signInAccount(ctx context.Context, tx *sql.Tx, pubkey string, nowMs int64) (string, int64, error) {
-	var aid string
+// generation inside q (a transaction): the lookup goes pubkey →
+// account_identities → account (#1129), so any of the account's companions
+// lands on the same account. An unknown companion creates a new account
+// with it as the first companion; a known one refreshes the account's and
+// the companion's last sign-in. Three statements either way, one indexed
+// lookup among them. Shared by both proofs: an advert with the code
+// (proveLogin) and a signed challenge (insertSignedLogin).
+func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (string, int64, error) {
+	var aid, iid string
 	gen := int64(1) // a new account's first generation (the column default)
-	err := tx.QueryRowContext(ctx, `SELECT account_id, session_gen FROM accounts WHERE identity_pubkey = ?`, pubkey).Scan(&aid, &gen)
+	err := q.QueryRowContext(ctx, `SELECT a.account_id, a.session_gen, i.identity_id FROM account_identities i
+		JOIN accounts a ON a.account_id = i.account_id WHERE i.pubkey = ?`, pubkey).Scan(&aid, &gen, &iid)
 	switch {
 	case err == sql.ErrNoRows:
 		if aid, err = account.NewID(); err != nil {
 			return "", 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at)
-			VALUES (?, ?, ?, ?)`, aid, pubkey, nowMs, nowMs); err != nil {
+		if iid, err = account.NewID(); err != nil {
+			return "", 0, err
+		}
+		if _, err := q.ExecContext(ctx, `INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, ?, ?)`, aid, nowMs, nowMs); err != nil {
+			return "", 0, err
+		}
+		if _, err := q.ExecContext(ctx, `INSERT INTO account_identities (identity_id, account_id, pubkey, added_at, last_login_at)
+			VALUES (?, ?, ?, ?, ?)`, iid, aid, pubkey, nowMs, nowMs); err != nil {
 			return "", 0, err
 		}
 	case err != nil:
 		return "", 0, err
 	default:
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, nowMs, aid); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, nowMs, aid); err != nil {
+			return "", 0, err
+		}
+		if _, err := q.ExecContext(ctx, `UPDATE account_identities SET last_login_at = ? WHERE identity_id = ?`, nowMs, iid); err != nil {
 			return "", 0, err
 		}
 	}
@@ -303,16 +325,8 @@ func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.
 	if err != sql.ErrNoRows {
 		return "", err
 	}
-	var total, forKey int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(pubkey = ?), 0) FROM account_proofs
-		WHERE kind = 'login' AND status = 'pending' AND expires_at >= ?`, cmd.PubKey, nowMs).Scan(&total, &forKey); err != nil {
+	if err := checkPendingCaps(ctx, tx, cmd.PubKey, l, nowMs); err != nil {
 		return "", err
-	}
-	if total >= l.MaxPendingLogins {
-		return "", errTooManyLogins
-	}
-	if forKey >= l.MaxPendingPerKey {
-		return "", errTooManyKeyLogins
 	}
 	created := cmd.CreatedAt
 	if created <= 0 {
@@ -325,6 +339,26 @@ func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.
 		return "", err
 	}
 	return account.StatusPending, tx.Commit()
+}
+
+// checkPendingCaps refuses a new code for the companion pubkey when the
+// sign-in map is full: sign-in and add-companion codes (#1129) share it,
+// MaxPendingLogins in all and MaxPendingPerKey per companion. A code over a
+// cap is refused; it never evicts another, so a stranger cannot cancel the
+// owner's.
+func checkPendingCaps(ctx context.Context, q queryer, pubkey string, l account.Limits, nowMs int64) error {
+	var total, forKey int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(pubkey = ?), 0) FROM account_proofs
+		WHERE kind IN ('login', 'identity') AND status = 'pending' AND expires_at >= ?`, pubkey, nowMs).Scan(&total, &forKey); err != nil {
+		return err
+	}
+	if total >= l.MaxPendingLogins {
+		return errTooManyLogins
+	}
+	if forKey >= l.MaxPendingPerKey {
+		return errTooManyKeyLogins
+	}
+	return nil
 }
 
 // applyAccountWrite runs one account write in a transaction, after checking
@@ -387,13 +421,11 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 			return err
 		}
 	case account.OpSignOutAll:
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET session_gen = session_gen + 1 WHERE account_id = ?`, aid); err != nil {
+		if err := endSessions(ctx, tx, aid); err != nil {
 			return err
 		}
-		// A link code asked for under the old generation is a queued
-		// write too: it ends with the sessions (#1018 M2a).
-		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'expired'
-			WHERE account_id = ? AND kind = 'link' AND status = 'pending'`, aid); err != nil {
+	case account.OpIdentityRemove, account.OpIdentityLabel:
+		if err := applyIdentityWrite(ctx, tx, cmd); err != nil {
 			return err
 		}
 	case account.OpDelete:
@@ -435,6 +467,9 @@ func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode,
 func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, args ...interface{}) error {
 	sel := `SELECT account_id FROM accounts WHERE ` + where
 	if err := deleteAccountLinks(ctx, tx, sel, nowMs, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_identities WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_my_nodes WHERE account_id IN (`+sel+`)`, args...); err != nil {
@@ -526,8 +561,8 @@ func (r *accountRunner) hasExpired(nowMs int64) bool {
 // reload rebuilds the pending maps from the table, bounded by
 // MaxPendingLogins and MaxPendingLinks.
 func (r *accountRunner) reload(ctx context.Context, nowMs int64) {
-	rows, err := r.store.db.QueryContext(ctx, `SELECT request_id, pubkey, code, expires_at FROM account_proofs
-		WHERE kind = 'login' AND status = 'pending' AND expires_at >= ?
+	rows, err := r.store.db.QueryContext(ctx, `SELECT request_id, kind, pubkey, code, expires_at FROM account_proofs
+		WHERE kind IN ('login', 'identity') AND status = 'pending' AND expires_at >= ?
 		ORDER BY created_at LIMIT ?`, nowMs, r.limits.MaxPendingLogins)
 	if err != nil {
 		log.Printf("[accounts] loading pending sign-ins failed: %v", err)
@@ -538,7 +573,7 @@ func (r *accountRunner) reload(ctx context.Context, nowMs int64) {
 	for rows.Next() {
 		var pl pendingLogin
 		var pubkey string
-		if err := rows.Scan(&pl.id, &pubkey, &pl.code, &pl.expiresAt); err != nil {
+		if err := rows.Scan(&pl.id, &pl.kind, &pubkey, &pl.code, &pl.expiresAt); err != nil {
 			log.Printf("[accounts] loading pending sign-ins failed: %v", err)
 			return
 		}
@@ -573,20 +608,25 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		return fail(err)
 	}
 	ttl := r.limits.ResultTTL
-	if cmd.Op == account.OpLogin {
+	if cmd.Op == account.OpLogin || cmd.Op == account.OpIdentityAdd {
 		ttl = r.limits.LoginTTL
 	}
 	if cmd.CreatedAt > 0 && nowMs-cmd.CreatedAt > ttl.Milliseconds() {
 		return fail(errAccountReqExpired)
 	}
 	switch {
-	case cmd.Op == account.OpLogin || cmd.Op == account.OpLoginSigned || cmd.Op == account.OpLink:
+	case cmd.Op == account.OpLogin || cmd.Op == account.OpLoginSigned || cmd.Op == account.OpLink ||
+		cmd.Op == account.OpIdentityAdd || cmd.Op == account.OpIdentityAddSigned:
 		insert := r.store.insertLogin
 		switch cmd.Op {
 		case account.OpLoginSigned:
 			insert = r.store.insertSignedLogin
 		case account.OpLink:
 			insert = r.store.insertLinks
+		case account.OpIdentityAdd:
+			insert = r.store.insertIdentityAdd
+		case account.OpIdentityAddSigned:
+			insert = r.store.insertSignedIdentity
 		}
 		status, err := insert(ctx, cmd, r.limits, nowMs)
 		if err != nil {
@@ -613,7 +653,7 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err):
+		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)

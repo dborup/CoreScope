@@ -304,7 +304,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	hill := pk789("1")
 	e.addPlacedNode(hill, "Hilltop", true)
 	third := strings.Repeat("7c", 16)
-	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
+	seedAccount1129(e.t, e.srv.db.conn, third, pk789("9"), nil, 1)
 	t0 := e.now.Add(-10 * time.Hour)
 	e.linkFixture(lnkID(1), accOtherAID, hill, account.TierVerified, t0)
 	e.linkFixture(lnkID(2), accAID, hill, account.TierSelfReported, t0.Add(-time.Hour)) // the viewer joined first: the labels skip them

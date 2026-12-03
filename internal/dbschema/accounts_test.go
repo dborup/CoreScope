@@ -88,7 +88,7 @@ func TestEnsureAccountsNodeLinkTables(t *testing.T) {
 		}
 	}
 	for _, a := range []string{aid, other} {
-		mustExec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, a, a+a)
+		mustExec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, a)
 	}
 	link := `INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`

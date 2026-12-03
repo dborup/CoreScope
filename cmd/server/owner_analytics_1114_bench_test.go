@@ -64,8 +64,9 @@ func newOwnersBench1114(tb testing.TB) (*Server, *mux.Router) {
 	}
 	const accounts = 4000
 	for a := 0; a < accounts; a++ {
-		exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`,
-			fmt.Sprintf("%032x", a), fmt.Sprintf("%064x", 0xc000000+a))
+		exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, fmt.Sprintf("%032x", a))
+		exec(`INSERT INTO account_identities (identity_id, account_id, pubkey, added_at) VALUES (?, ?, ?, 1)`,
+			fmt.Sprintf("%032x", 0xd000000+a), fmt.Sprintf("%032x", a), fmt.Sprintf("%064x", 0xc000000+a))
 	}
 	acctOf := func(i int) int { return (i * 13) % accounts } // distinct within a node's five links
 	for i := 0; i < bench1114Links; i++ {

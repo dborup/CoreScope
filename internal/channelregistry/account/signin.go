@@ -57,7 +57,11 @@ const (
 // SignPrefix, the companion key, the nonce and the expiry (Unix ms), one per
 // line. ASCII only.
 func SignChallengeMessage(pubkey, nonce string, expiresAt int64) string {
-	return SignPrefix + pubkey + "\n" + nonce + "\n" + strconv.FormatInt(expiresAt, 10)
+	return challengeMessage(SignPrefix, pubkey, nonce, expiresAt)
+}
+
+func challengeMessage(prefix, pubkey, nonce string, expiresAt int64) string {
+	return prefix + pubkey + "\n" + nonce + "\n" + strconv.FormatInt(expiresAt, 10)
 }
 
 // NewSignChallenge returns a fresh random nonce and the message to sign.
@@ -71,7 +75,11 @@ func NewSignChallenge(pubkey string, expiresAt int64) (nonce, message string, er
 // ParseSignChallenge splits a message SignChallengeMessage made; ok is
 // false for anything else.
 func ParseSignChallenge(msg string) (pubkey, nonce string, expiresAt int64, ok bool) {
-	rest, found := strings.CutPrefix(msg, SignPrefix)
+	return parseChallenge(SignPrefix, msg)
+}
+
+func parseChallenge(prefix, msg string) (pubkey, nonce string, expiresAt int64, ok bool) {
+	rest, found := strings.CutPrefix(msg, prefix)
 	if !found {
 		return "", "", 0, false
 	}
@@ -90,7 +98,11 @@ func ParseSignChallenge(msg string) (pubkey, nonce string, expiresAt int64, ok b
 // VerifySignedChallenge reports whether sigHex is pubkey's ed25519
 // signature over msg, and msg is a sign-in challenge for pubkey.
 func VerifySignedChallenge(pubkey, msg, sigHex string) bool {
-	pk, _, _, ok := ParseSignChallenge(msg)
+	return verifyChallenge(SignPrefix, pubkey, msg, sigHex)
+}
+
+func verifyChallenge(prefix, pubkey, msg, sigHex string) bool {
+	pk, _, _, ok := parseChallenge(prefix, msg)
 	if !ok || pk != pubkey || len(sigHex) != SignatureHexLen || !isLowerHex(sigHex) {
 		return false
 	}

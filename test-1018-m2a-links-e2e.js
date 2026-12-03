@@ -214,9 +214,9 @@ function accountBody(rec) {
         if (req.headers()['x-api-key'] !== ADMIN_KEY) return json(r, 401, { error: 'unauthorized' });
         return json(r, 200, { links: [{
           linkId: L(3), pubkey: HILL, nodeName: 'Hilltop', role: 'repeater', accountId: '8b'.repeat(16), displayName: 'Bo',
-          companionPubkey: OTHER_COMPANION, tier: 'self_reported', method: 'admin_login', status: 'active', createdAt: Date.UTC(2026, 10, 28),
+          companionPubkeys: [OTHER_COMPANION], tier: 'self_reported', method: 'admin_login', status: 'active', createdAt: Date.UTC(2026, 10, 28),
           showPublic: false, reportedPerms: 3, reportedFw: 1,
-          objections: rec.decided ? [] : [{ id: L(90), byAccountId: '9a'.repeat(16), byCompanionPubkey: ID_PK, reason: 'default_password',
+          objections: rec.decided ? [] : [{ id: L(90), byAccountId: '9a'.repeat(16), byCompanionPubkeys: [ID_PK], reason: 'default_password',
             note: 'I run this repeater', status: 'open', createdAt: Date.UTC(2026, 10, 29) }],
         }] });
       }

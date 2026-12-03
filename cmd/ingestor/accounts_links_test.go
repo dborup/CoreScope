@@ -52,8 +52,12 @@ func newLinkRig(t *testing.T, cfg *account.Config) *linkRig {
 func (r *linkRig) acct(i int) string {
 	r.t.Helper()
 	aid := fmt.Sprintf("%032x", 0xa000+i)
-	if _, err := r.store.db.Exec(`INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, ?, ?)`,
-		aid, fmt.Sprintf("%064x", 0xb000+i), r.clock.UnixMilli(), r.clock.UnixMilli()); err != nil {
+	if _, err := r.store.db.Exec(`INSERT OR IGNORE INTO accounts (account_id, created_at, last_login_at) VALUES (?, ?, ?)`,
+		aid, r.clock.UnixMilli(), r.clock.UnixMilli()); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT OR IGNORE INTO account_identities (identity_id, account_id, pubkey, added_at) VALUES (?, ?, ?, ?)`,
+		fmt.Sprintf("%032x", 0xd000+i), aid, fmt.Sprintf("%064x", 0xb000+i), r.clock.UnixMilli()); err != nil {
 		r.t.Fatal(err)
 	}
 	return aid

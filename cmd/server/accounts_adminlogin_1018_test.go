@@ -96,7 +96,7 @@ func TestLinks1018_AdminLoginConflicts(t *testing.T) {
 	}
 	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
 	third := strings.Repeat("7c", 16)
-	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
+	seedAccount1129(e.t, e.srv.db.conn, third, pk789("9"), nil, 1)
 	e.linkFixture(lnkID(1), accAID, verified, account.TierVerified, e.now)
 	e.linkFixture(lnkID(2), accAID, self, account.TierSelfReported, e.now)
 	e.linkFixture(lnkID(3), accOtherAID, full, account.TierVerified, e.now)
