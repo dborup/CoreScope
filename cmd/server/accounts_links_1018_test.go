@@ -387,6 +387,22 @@ func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	if c := e.lastQueued(account.OpLinkVisibility); c.PubKey != hill || c.ShowPublic == nil || !*c.ShowPublic {
 		t.Fatalf("queued %+v", c)
 	}
+	// #1114 owner decision 1: a self-reported owner opts in too.
+	club := pk789("2")
+	e.addNode(club, "Club", "repeater", true)
+	e.linkFixture(lnkID(2), accAID, club, account.TierSelfReported, e.now)
+	if w := e.req("POST", "/api/account/links/"+club+"/visibility", `{"showPublic":false}`, withCookie(tok)); w.Code != http.StatusAccepted {
+		t.Fatalf("self-reported visibility: %d %s", w.Code, w.Body)
+	}
+	found := false
+	for _, c := range e.allQueued() {
+		if c.Op == account.OpLinkVisibility && c.PubKey == club {
+			found = c.ShowPublic != nil && !*c.ShowPublic
+		}
+	}
+	if !found {
+		t.Fatal("the self-reported owner's opt-out was not queued")
+	}
 	if w := e.req("POST", "/api/account/notices/read", `{"noticeId":"`+lnkID(80)+`"}`, withCookie(tok)); w.Code != http.StatusNotFound {
 		t.Fatalf("an unknown notice: %d", w.Code)
 	}
@@ -727,5 +743,87 @@ func TestLinks1018_LinkOwnerMemoryDropsTheOldestHalf(t *testing.T) {
 	a.rememberLinkOwner(id(limit), accAID)
 	if len(a.linkOwners) != len(a.linkOwnerOrder) {
 		t.Fatalf("a repeat id added a second entry: %d vs %d", len(a.linkOwners), len(a.linkOwnerOrder))
+	}
+}
+
+// #1114 (owner decision N1 on the #1115 review): the opt-in carries the
+// label it was given under. consent 1 is the owner-list label; 0 or absent
+// the old "N verified owners" one; an opt-out carries none, and any other
+// value is refused before queueing. GET /api/account serves the stored
+// label, and 0 on a table from before the column (an ingestor older than
+// #1114 adds it at start-up).
+func TestLinks1114_VisibilityConsent(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	hill := pk789("1")
+	e.addNode(hill, "Hilltop", "repeater", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now)
+	for _, c := range []struct {
+		body    string
+		code    int
+		consent int
+	}{
+		{`{"showPublic":true,"consent":1}`, http.StatusAccepted, account.ConsentOwnerList},
+		{`{"showPublic":true,"consent":0}`, http.StatusAccepted, account.ConsentNodeCount},
+		{`{"showPublic":true}`, http.StatusAccepted, account.ConsentNodeCount},
+		{`{"showPublic":false}`, http.StatusAccepted, account.ConsentNodeCount},
+		{`{"showPublic":false,"consent":1}`, http.StatusBadRequest, 0},
+		{`{"showPublic":true,"consent":2}`, http.StatusBadRequest, 0},
+		{`{"showPublic":true,"consent":-1}`, http.StatusBadRequest, 0},
+		{`{"showPublic":true,"consent":"1"}`, http.StatusBadRequest, 0},
+	} {
+		before := len(e.allQueued())
+		w := e.req("POST", "/api/account/links/"+hill+"/visibility", c.body, withCookie(tok))
+		if w.Code != c.code {
+			t.Fatalf("%s: %d %s, want %d", c.body, w.Code, w.Body, c.code)
+		}
+		if c.code != http.StatusAccepted {
+			if len(e.allQueued()) != before {
+				t.Fatalf("%s: a refused request was queued", c.body)
+			}
+			continue
+		}
+		var res struct {
+			RequestID string `json:"requestId"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.RequestID == "" {
+			t.Fatalf("%s: %s", c.body, w.Body)
+		}
+		found := false
+		for _, q := range e.allQueued() {
+			if q.RequestID == res.RequestID {
+				found = true
+				if q.Op != account.OpLinkVisibility || q.Consent != c.consent || q.Validate() != nil {
+					t.Fatalf("%s: queued %+v, want consent %d", c.body, q, c.consent)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("%s: request %s not queued", c.body, res.RequestID)
+		}
+	}
+	consentOf := func() int {
+		t.Helper()
+		var acc AccountResponse
+		w := e.req("GET", "/api/account", "", withCookie(tok))
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &acc) != nil || len(acc.Links) != 1 {
+			t.Fatalf("account: %d %s", w.Code, w.Body)
+		}
+		if !strings.Contains(w.Body.String(), `"showPublicConsent":`) {
+			t.Fatalf("no showPublicConsent in %s", w.Body)
+		}
+		return acc.Links[0].ShowPublicConsent
+	}
+	if _, err := e.srv.db.conn.Exec(`UPDATE account_node_links SET show_public = 1, show_public_consent = 1 WHERE link_id = ?`, lnkID(1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := consentOf(); got != account.ConsentOwnerList {
+		t.Fatalf("showPublicConsent %d, want %d", got, account.ConsentOwnerList)
+	}
+	// Test fixture only: the table as an ingestor older than #1114 left it.
+	if _, err := e.srv.db.conn.Exec(`ALTER TABLE account_node_links DROP COLUMN show_public_consent`); err != nil {
+		t.Fatal(err)
+	}
+	if got := consentOf(); got != account.ConsentNodeCount {
+		t.Fatalf("without the column: showPublicConsent %d, want 0", got)
 	}
 }

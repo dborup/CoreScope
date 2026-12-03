@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -204,6 +205,10 @@ type ownerStation struct {
 	details    antennaclaim.StationDetails
 	lat, lon   float64
 	approvedAt int64
+	// Who wrote the claim (#1114 M1): via is "link" for an owner's edit
+	// through a link, with that owner's accountID; anything else is an
+	// advert claim. requestID breaks ties. Internal only: never served.
+	via, accountID, requestID string
 }
 
 // staleAt reports whether a node standing at pt has moved more than
@@ -228,6 +233,9 @@ type antennaClaimService struct {
 	stations  claimSnapshot[ownerStation]
 	unknownHW unknownHardwareLog
 	photos    photoService // #1017 M5
+	// epoch counts invalidateOwners calls, so a cached pass built on the
+	// snapshots it dropped is rebuilt (#1114 M1).
+	epoch atomic.Uint64
 }
 
 // maxUnknownHardwareLogged bounds the keys unknownHardwareLog remembers.
@@ -381,6 +389,7 @@ func (c *antennaClaimService) ownerStations(ctx context.Context) map[string]owne
 // invalidateOwners drops the snapshots: an owner's station edit through a
 // link was applied (#1018 M2d), and tests.
 func (c *antennaClaimService) invalidateOwners() {
+	c.epoch.Add(1)
 	c.owners.invalidate()
 	c.stations.invalidate()
 	c.photos.set.invalidate()
@@ -421,7 +430,8 @@ func (c *antennaClaimService) readOwnerHeights(ctx context.Context) (map[string]
 // contactAdmin cannot reach the public snapshot.
 func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string]ownerStation, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT pubkey, antenna_type, gain_dbi, power_mask, installation, contact_public,
-		hardware, hardware_model, `+stationFieldsSQL+`, proof_lat, proof_lon, reviewed_at FROM node_antenna_claims
+		hardware, hardware_model, `+stationFieldsSQL+`, proof_lat, proof_lon, reviewed_at,
+		COALESCE(via, ''), COALESCE(account_id, ''), request_id FROM node_antenna_claims
 		WHERE status = 'approved' AND details_op = 'set' AND details_in_force = 1
 		  AND proof_lat IS NOT NULL AND proof_lon IS NOT NULL
 		ORDER BY reviewed_at LIMIT ?`, maxOwnerHeights)
@@ -436,7 +446,7 @@ func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string
 	// One set of scan targets and one dest slice for every row: Scan
 	// overwrites each target, and the values are copied out below.
 	var (
-		pk                              string
+		pk, via, accountID, requestID   string
 		typ, inst, contact, hw, hwModel sql.NullString
 		gain                            sql.NullFloat64
 		mask, reviewed                  sql.NullInt64
@@ -444,12 +454,12 @@ func (c *antennaClaimService) readOwnerStations(ctx context.Context) (map[string
 		lat, lon                        float64
 	)
 	dest := append([]interface{}{&pk, &typ, &gain, &mask, &inst, &contact, &hw, &hwModel}, sf.dest()...)
-	dest = append(dest, &lat, &lon, &reviewed)
+	dest = append(dest, &lat, &lon, &reviewed, &via, &accountID, &requestID)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		st := ownerStation{lat: lat, lon: lon}
+		st := ownerStation{lat: lat, lon: lon, via: via, accountID: accountID, requestID: requestID}
 		st.details = antennaclaim.StationDetails{
 			AntennaType: typ.String, GainDBi: claimFloat(gain), Power: antennaclaim.PowerList(int(mask.Int64)),
 			Installation: inst.String, ContactPublic: contact.String,

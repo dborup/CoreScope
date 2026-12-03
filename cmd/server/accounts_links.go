@@ -118,6 +118,10 @@ type AccountLink struct {
 	Method     string `json:"method"`
 	LinkedAt   int64  `json:"linkedAt"`
 	ShowPublic bool   `json:"showPublic"`
+	// ShowPublicConsent is the label the opt-in was given under (#1114):
+	// 0 "Show 'N verified owners'" (every opt-in before #1114), 1 the
+	// public owner list. An opt-out is 0.
+	ShowPublicConsent int `json:"showPublicConsent"`
 	// ObjectionOpen: another owner objected to this account's link and the
 	// administrator has not decided yet.
 	ObjectionOpen bool             `json:"objectionOpen,omitempty"`
@@ -139,6 +143,11 @@ type AccountNotice struct {
 // AccountLinkVisibilityRequest is POST /api/account/links/{pubkey}/visibility.
 type AccountLinkVisibilityRequest struct {
 	ShowPublic *bool `json:"showPublic"`
+	// Consent is the label the opt-in was given under (#1114): 0 or
+	// absent "Show 'N verified owners' on the node page", 1 "Show me as an
+	// owner of this node publicly (owner list and the node page count)".
+	// An opt-out carries none.
+	Consent int `json:"consent"`
 }
 
 // AccountNoticesReadRequest is POST /api/account/notices/read: every
@@ -554,8 +563,8 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 	nowMs := a.now().UnixMilli()
 	window := a.limits.ObjectionWindow.Milliseconds()
 	resp.Links, resp.Notices = []AccountLink{}, []AccountNotice{}
-	rows, err := a.db.QueryContext(ctx, `SELECT l.link_id, l.pubkey, l.account_id = ?1, l.tier, l.method, l.created_at, l.show_public,
-		COALESCE(n.name, ''), COALESCE(n.role, '')
+	rows, err := queryLinks(ctx, a.db, `SELECT l.link_id, l.pubkey, l.account_id = ?1, l.tier, l.method, l.created_at, l.show_public,
+		`+linkConsentCol+`, COALESCE(n.name, ''), COALESCE(n.role, '')
 		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
 		WHERE l.status = 'active' AND l.pubkey IN (SELECT pubkey FROM account_node_links WHERE account_id = ?1 AND status = 'active')
 		ORDER BY l.pubkey, l.created_at, l.link_id LIMIT ?2`, aid, a.limits.MaxLinkedNodes*account.HardMaxOwnersPerNode)
@@ -569,11 +578,12 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		link, pk, tier, method, name, role string
 		mine, public                       bool
 		created                            int64
+		consent                            int
 	}
 	var all []row
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.name, &x.role); err != nil {
+		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.consent, &x.name, &x.role); err != nil {
 			rows.Close()
 			return err
 		}
@@ -636,7 +646,7 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 			continue
 		}
 		l := AccountLink{PubKey: me.pk, Name: me.name, Role: me.role, LinkID: me.link, Tier: me.tier, Method: me.method,
-			LinkedAt: me.created, ShowPublic: me.public, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{}}
+			LinkedAt: me.created, ShowPublic: me.public, ShowPublicConsent: me.consent, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{}}
 		for _, x := range group {
 			if x.mine {
 				continue
@@ -751,11 +761,16 @@ func (s *Server) handleAccountLinkVisibility(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "showPublic must be true or false")
 			return false
 		}
-		pk, ok := linkPubKey(w, r)
-		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, true) {
+		if !account.ValidConsent(*body.ShowPublic, body.Consent) {
+			writeError(w, http.StatusBadRequest, "consent must be 0 or 1, and 0 with showPublic false")
 			return false
 		}
-		cmd.Op, cmd.PubKey, cmd.ShowPublic = account.OpLinkVisibility, pk, body.ShowPublic
+		pk, ok := linkPubKey(w, r)
+		// Either tier (#1114 owner decision 1).
+		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, false) {
+			return false
+		}
+		cmd.Op, cmd.PubKey, cmd.ShowPublic, cmd.Consent = account.OpLinkVisibility, pk, body.ShowPublic, body.Consent
 		return true
 	}, nil)
 }

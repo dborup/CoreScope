@@ -118,6 +118,8 @@ This works the same whether you linked the node with a code in its name (verifie
 
 Nothing, unless you choose it: tick **Show "N verified owners" on the node page** on the node's card. Once at least one owner has, the node page shows how many verified owners the node has, never who they are.
 
+That tick does not put you on any public list of owners. A public owner list needs its own, separate opt-in with a label that says so; a tick given under the label above never counts for it.
+
 ## Privacy
 
 - Nobody else can see that your companion has an account, or which nodes are on your list. The companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
