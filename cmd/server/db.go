@@ -863,6 +863,7 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
+	hops := hiddenKeysPredicate(q.HiddenSenders) // #1023 M2
 
 	where, args := db.buildTransmissionWhere(q)
 	w := ""
@@ -976,9 +977,10 @@ func (db *DB) QueryGroupedPackets(q PacketQuery) (*PacketResult, error) {
 		}
 		// #165 — the displayed observation's resolved_path, as the in-memory
 		// store sends it (groupedPageWithRP).
+		// #1023 M2: a hidden identity's hop is served as null.
 		if resolvedPath.Valid {
 			if rp := resolvedPathRaw(resolvedPath.String); rp != nil {
-				row["resolved_path"] = rp
+				row["resolved_path"] = hops.redactRaw(rp)
 			}
 		}
 		packets = append(packets, row)
@@ -2983,6 +2985,15 @@ func buildPacketPathResponseFromReduction(
 // deliberately no always-estimating exported wrapper: a caller that did
 // not state a policy would bypass the operator's #315 setting.
 func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled bool) (*PacketPathResponse, error) {
+	return db.getVisiblePacketPath(hash, maxEdgeKm, estimatesEnabled, nil)
+}
+
+// getVisiblePacketPath is getPacketPath for /api/packets/{hash}/path (#1023
+// M2): a hidden identity's hop is left out like a hop that did not resolve
+// (the branch keeps its hop count), an observation heard by a hidden
+// identity is left out whole, and a visible hop's estimated position is
+// not taken from a hidden neighbour. A nil hidden keeps everything.
+func (db *DB) getVisiblePacketPath(hash string, maxEdgeKm float64, estimatesEnabled bool, hidden *hiddenPredicate) (*PacketPathResponse, error) {
 	if !db.hasResolvedPath() {
 		return nil, fmt.Errorf("resolved_path not available on this server")
 	}
@@ -3022,6 +3033,13 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 		if !ok {
 			continue
 		}
+		// A hidden identity that is also an observer is left out whole,
+		// as filterPingScorePath drops its branch: its key and exact
+		// position must not be served as the observer.
+		if hidden.hidesIdentity(branch.observerPubkey, branch.observerName) {
+			continue
+		}
+		branch.resolvedPath = hidden.redactPath(branch.resolvedPath)
 		red.fold(key, branch, ts.Valid, ts.Int64)
 	}
 	if err := rows.Err(); err != nil {
@@ -3031,6 +3049,7 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 	if len(red.best) == 0 {
 		return &PacketPathResponse{Hash: hash, Branches: []PacketPathBranch{}, TxID: red.txID}, nil
 	}
+	hiddenNeighbour := hidden.hidesNeighbour()
 
 	pubkeySet := collectPacketPathPubkeys(red.first, red.best)
 	pubkeys := make([]string, 0, len(pubkeySet))
@@ -3054,7 +3073,7 @@ func (db *DB) getPacketPath(hash string, maxEdgeKm float64, estimatesEnabled boo
 		if !estimatesEnabled {
 			return neighborEstimate{}, false
 		}
-		_, nLat, nLon, nCount, nSpread, ok := db.nearestPositionedNeighbor(pk, maxEdgeKm)
+		_, nLat, nLon, nCount, nSpread, ok := db.nearestVisiblePositionedNeighbor(pk, maxEdgeKm, hiddenNeighbour)
 		if !ok {
 			return neighborEstimate{}, false
 		}
@@ -3619,6 +3638,19 @@ func pingBotReply(hops int, snr sql.NullFloat64, observer string, repeaterNames 
 }
 
 func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region ...string) ([]map[string]interface{}, int, error) {
+	r := ""
+	if len(region) > 0 {
+		r = region[0]
+	}
+	return db.getVisibleChannelMessages(channelHash, limit, offset, r, nil)
+}
+
+// getVisibleChannelMessages is GetChannelMessages for
+// /api/channels/{hash}/messages (#1023 M2): the ping-bot reply does not
+// name a hidden relay. Its hop is shown by its raw path prefix, as the
+// Packets page shows a hop that did not resolve, and its key is not
+// looked up. A nil hidden names every relay.
+func (db *DB) getVisibleChannelMessages(channelHash string, limit, offset int, regionParam string, hidden *hiddenPredicate) ([]jsonObject, int, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -3626,10 +3658,6 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		offset = 0
 	}
 
-	regionParam := ""
-	if len(region) > 0 {
-		regionParam = region[0]
-	}
 	regionCodes := normalizeRegionCodes(regionParam)
 	regionArgs := make([]interface{}, 0, len(regionCodes))
 	regionPlaceholders := ""
@@ -3790,6 +3818,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		hops         int
 		snr          sql.NullFloat64
 		resolvedPath []*string
+		pathHops     []string // the raw path prefixes, for a hidden relay (#1023 M2)
 		observers    map[string]bool
 		// observerPubkeys/firstPubkey/firstTS feed the "spread up to Nkm"
 		// reply text -- the same farthest-from-first-hearer distance View
@@ -3828,12 +3857,12 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		// reach can be tracked across every station that heard it.
 		var hops int
 		var entryPrefix string
+		var pathHops []string
 		if pathJSON.Valid {
-			var h []string
-			if json.Unmarshal([]byte(pathJSON.String), &h) == nil {
-				hops = len(h)
-				if len(h) > 0 {
-					entryPrefix = h[0]
+			if json.Unmarshal([]byte(pathJSON.String), &pathHops) == nil {
+				hops = len(pathHops)
+				if len(pathHops) > 0 {
+					entryPrefix = pathHops[0]
 				}
 			}
 		}
@@ -3869,7 +3898,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 					}
 				}
 				if hops > agg.hops {
-					agg.hops, agg.snr, agg.resolvedPath = hops, snr, resolvedPath
+					agg.hops, agg.snr, agg.resolvedPath, agg.pathHops = hops, snr, resolvedPath, pathHops
 				}
 			}
 			continue
@@ -3937,7 +3966,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		}
 		if isPingTrigger(displayText) {
 			agg := &pendingPing{
-				hops: hops, snr: snr, resolvedPath: resolvedPath,
+				hops: hops, snr: snr, resolvedPath: resolvedPath, pathHops: pathHops,
 				observers: map[string]bool{}, observerPubkeys: map[string]bool{},
 			}
 			if observerName != "" {
@@ -3965,7 +3994,7 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 		pubkeySet := map[string]bool{}
 		for _, p := range pendingPings {
 			for _, pk := range p.resolvedPath {
-				if pk != nil && *pk != "" {
+				if pk != nil && *pk != "" && !hidden.hidesKey(*pk) {
 					pubkeySet[*pk] = true
 				}
 			}
@@ -4025,8 +4054,17 @@ func (db *DB) GetChannelMessages(channelHash string, limit, offset int, region .
 
 		for txID, p := range pendingPings {
 			var repeaterNames []string
-			for _, pk := range p.resolvedPath {
+			for i, pk := range p.resolvedPath {
 				if pk == nil || *pk == "" {
+					continue
+				}
+				if hidden.hidesKey(*pk) {
+					// #1023 M2: the raw prefix, never the name or key.
+					prefix := "?"
+					if i < len(p.pathHops) && p.pathHops[i] != "" {
+						prefix = p.pathHops[i]
+					}
+					repeaterNames = append(repeaterNames, prefix)
 					continue
 				}
 				if name := names[*pk]; name != "" {

@@ -514,6 +514,7 @@ func LoadConfig(path string) (*Config, error) {
 		// read the same way as the server reads them (#884, #888).
 		keys := configkey.New(data, log.Printf)
 		cfg.AntennaClaims.ApplyGates(keys.On)
+		cfg.AntennaClaims.ApplyPhotoGate(keys.Bool)
 		cfg.Accounts.ApplyGates(keys.On)
 		cfg.ChannelProposals.ApplyGates(keys.On)
 		if cfg.ClientRxCoverage != nil {

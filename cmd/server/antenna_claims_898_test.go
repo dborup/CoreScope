@@ -435,9 +435,16 @@ func TestAntennaClaims898_PerPartConflict(t *testing.T) {
 // claim.
 func TestAntennaClaims898_NoPerPartDecisionRoute(t *testing.T) {
 	env := newClaim789Env(t, claimAdminKey, nil, nil)
-	var got []string
+	var got, photos []string
 	env.router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
-		if tpl, err := route.GetPathTemplate(); err == nil && strings.HasPrefix(tpl, "/api/admin/antenna-claims/") {
+		tpl, err := route.GetPathTemplate()
+		switch {
+		case err != nil:
+		case strings.HasPrefix(tpl, "/api/admin/antenna-claims/photos"):
+			// #1017 M5: station photos are their own resource, decided
+			// photo by photo; they decide no part of a claim.
+			photos = append(photos, tpl)
+		case strings.HasPrefix(tpl, "/api/admin/antenna-claims/"):
 			got = append(got, tpl)
 		}
 		return nil
@@ -446,6 +453,12 @@ func TestAntennaClaims898_NoPerPartDecisionRoute(t *testing.T) {
 	want := []string{"/api/admin/antenna-claims/{id}/approve", "/api/admin/antenna-claims/{id}/reject", "/api/admin/antenna-claims/{id}/revoke"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("admin decision routes %v, want exactly %v", got, want)
+	}
+	sort.Strings(photos)
+	wantPhotos := []string{"/api/admin/antenna-claims/photos", "/api/admin/antenna-claims/photos/{photoId}",
+		"/api/admin/antenna-claims/photos/{photoId}/approve", "/api/admin/antenna-claims/photos/{photoId}/reject"}
+	if !reflect.DeepEqual(photos, wantPhotos) {
+		t.Fatalf("admin photo routes %v, want exactly %v", photos, wantPhotos)
 	}
 }
 

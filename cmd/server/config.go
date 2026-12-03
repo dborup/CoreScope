@@ -1258,6 +1258,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.Share.Packets.Enabled = keys.On("share", "packets", "enabled")
 	c.Share.Areas.Enabled = keys.On("share", "areas", "enabled")
 	c.AntennaClaims.ApplyGates(keys.On)
+	c.AntennaClaims.ApplyPhotoGate(keys.Bool)
 	c.Accounts.ApplyGates(keys.On)
 	c.ChannelProposals.ApplyGates(keys.On)
 	if c.Privacy != nil {

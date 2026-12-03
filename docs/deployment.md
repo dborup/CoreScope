@@ -1510,6 +1510,10 @@ With `antennaClaims.detailsEnabled` (see [Owner antenna heights](user-guide/conf
 - Queued requests in `antenna-claim-requests/` carry both contacts until the ingestor next runs: command files are never pruned by age, so while the ingestor is down they stay. A request older than 24 hours is then refused without being applied, and its file is removed. The directory is `0700` and the files `0600`, owned by the service user (see [Running the Go services without root](#running-the-go-services-without-root-opt-in)). Copies of the data directory keep whatever access you give them.
 - The contacts are never written to the logs.
 
+### Station photos in backups
+
+With station photos (`antennaClaims.photos`, on by default with `detailsEnabled`; see [Station photos](user-guide/configuration.md#station-photos)), the photo files live in `station-photos/` next to the database, not in it. `GET /api/backup` and `scripts/backup-sqlite.sh` copy the database only. Back up `station-photos/` at the same time; a volume backup of `/app/data` already holds both. A database restored without its photo directory heals itself: at the next retention run the ingestor removes the rows whose files are gone, and owners upload again. Photo directories without a row are removed the same way. A photo is personal data if it shows people or an address, so the same retention thinking as for [owner contacts](#owner-contacts-in-backups) applies.
+
 ### Restore
 
 Restore both databases from **one complete, trusted backup directory**, with
