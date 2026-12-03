@@ -2085,13 +2085,12 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.ok(env.getApiCalls() > 0, 'api called because _allNodes was reset to null');
   });
 
-  test('ADVERT for known node upserts in-place without API fetch', () => {
+  test('ADVERT for known node never overwrites the cached node; reloads /api/nodes instead (#1023 M4)', () => {
     const env = makeNodesWsSandbox();
-    // Pre-populate _allNodes with a known node
     assert.ok(typeof env.ctx.window._nodesSetAllNodes === 'function', '_nodesSetAllNodes must be exposed');
-    env.ctx.window._nodesSetAllNodes([
-      { public_key: 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899', name: 'OldName', role: 'repeater', lat: null, lon: null, last_seen: '2024-01-01T00:00:00Z' }
-    ]);
+    const pk = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+    const cached = { public_key: pk, name: '\u{1F6AB}hidden', role: 'repeater', lat: null, lon: null, last_seen: '2024-01-01T00:00:00Z' };
+    env.ctx.window._nodesSetAllNodes([cached]);
     env.resetCounters();
 
     env.sendWS({
@@ -2100,20 +2099,35 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
         packet: { payload_type: 4, timestamp: '2024-06-01T12:00:00Z' },
         decoded: {
           header: { payloadTypeName: 'ADVERT' },
-          payload: { type: 'ADVERT', pubKey: 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899', name: 'NewName', lat: 50.85, lon: 4.35 }
+          payload: { type: 'ADVERT', pubKey: pk, name: 'LeakedName', lat: 50.85, lon: 4.35 }
         }
       }
     });
     env.fireTimers();
 
-    assert.strictEqual(env.getApiCalls(), 0, 'known node upsert must NOT trigger API fetch');
-    assert.strictEqual(env.getInvalidated().length, 0, 'no cache invalidation for known node upsert');
-    const nodes = env.ctx.window._nodesGetAllNodes();
-    assert.ok(nodes, '_nodesGetAllNodes must be exposed');
-    assert.strictEqual(nodes[0].name, 'NewName', 'name must be updated in place');
-    assert.strictEqual(nodes[0].lat, 50.85, 'lat must be updated in place');
-    assert.strictEqual(nodes[0].lon, 4.35, 'lon must be updated in place');
-    assert.strictEqual(nodes[0].last_seen, '2024-06-01T12:00:00Z', 'last_seen must be updated from packet timestamp');
+    assert.ok(env.getApiCalls() > 0, 'advert must trigger a /nodes reload');
+    assert.ok(env.getInvalidated().indexOf('/nodes') !== -1, '/nodes cache must be invalidated');
+    assert.strictEqual(cached.name, '\u{1F6AB}hidden', 'WS advert name must not overwrite the cached node');
+    assert.strictEqual(cached.lat, null, 'WS advert lat must not overwrite the cached node');
+    assert.strictEqual(cached.lon, null, 'WS advert lon must not overwrite the cached node');
+    assert.strictEqual(cached.last_seen, '2024-01-01T00:00:00Z', 'last_seen comes from the server reload, not the advert');
+  });
+
+  test('burst of ADVERTs causes one reload per debounce window, not one per advert (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    const pk = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+    env.ctx.window._nodesSetAllNodes([{ public_key: pk, name: 'N', role: 'repeater' }]);
+    env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 }, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { type: 'ADVERT', pubKey: pk } } } });
+    env.fireTimers();
+    const single = env.getApiCalls();
+    assert.ok(single > 0, 'a single advert reloads');
+    env.resetCounters();
+    for (let i = 0; i < 200; i++) {
+      env.sendWS({ type: 'packet', data: { packet: { payload_type: 4 }, decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { type: 'ADVERT', pubKey: pk, name: 'x' + i } } } });
+    }
+    assert.strictEqual(env.getApiCalls(), 0, 'no request before the debounce fires');
+    env.fireTimers();
+    assert.strictEqual(env.getApiCalls(), single, 'a 200-advert burst costs the same as one advert, got ' + env.getApiCalls() + ' vs ' + single);
   });
 
   test('ADVERT for unknown node falls back to full reload', () => {
@@ -4354,7 +4368,8 @@ console.log('\n=== live.js: packetTimestamp ===');
   };
   ctx.getComputedStyle = () => ({ getPropertyValue: () => '' });
   ctx.matchMedia = () => ({ matches: false, addEventListener: () => {} });
-  ctx.registerPage = () => {};
+  let _livePage = null;
+  ctx.registerPage = (n, m) => { if (n === 'live') _livePage = m; };
   ctx.onWS = () => {};
   ctx.offWS = () => {};
   ctx.connectWS = () => {};
@@ -4364,7 +4379,9 @@ console.log('\n=== live.js: packetTimestamp ===');
   ctx.bindFavStars = () => {};
   ctx.getFavorites = () => [];
   ctx.isFavorite = () => false;
-  ctx.HopResolver = { init: () => {}, resolve: () => ({}), ready: () => false };
+  const hopInitCalls = [];
+  ctx.HopResolver = { init: (nodes) => { hopInitCalls.push(nodes); }, resolve: () => ({}), ready: () => false };
+  ctx.window.HopResolver = ctx.HopResolver;
   ctx.MeshAudio = null;
   ctx.RegionFilter = { init: () => {}, getSelected: () => null, onRegionChange: () => {} };
   ctx.WebSocket = function() { this.close = () => {}; };
@@ -4381,6 +4398,13 @@ console.log('\n=== live.js: packetTimestamp ===');
   try { loadInCtx(ctx, 'public/live.js'); } catch (e) {
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }
+
+  test('leaving Live resets HopResolver so its node index does not outlive the page (#1023 M4)', () => {
+    assert.ok(_livePage && typeof _livePage.destroy === 'function', 'live page must register destroy()');
+    hopInitCalls.length = 0;
+    try { _livePage.destroy(); } catch (_) { /* partial DOM stub: only the reset matters */ }
+    assert.ok(hopInitCalls.some(a => Array.isArray(a) && a.length === 0), 'destroy() must call HopResolver.init([])');
+  });
 
   const packetTimestamp = ctx._live_packetTimestamp || ctx.window._live_packetTimestamp;
 

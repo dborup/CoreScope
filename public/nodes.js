@@ -867,45 +867,22 @@
       const advertMsgs = msgs.filter(isAdvertMessage);
       if (!advertMsgs.length) return;
 
+      // #1023 M4: never write a WS advert's name/position into a cached node.
+      // A hidden (🚫) node's advert still carries them; /api/nodes is the
+      // only source that applies the hide rules. The 5 s debounce above
+      // bounds this to one reload per window, however many adverts arrive.
+      //
       // #279: invalidateApiCache() clears only the TTL cache, so a plain
       // loadNodes(true) could still join a /nodes request that was already
       // in flight -- one the server may have answered before this advert
       // arrived, leaving the node that just advertised out of the list.
       // Same shape as the #243 /channels bug, and the same call-site fix:
       // bust never joins an in-flight request and takes its slot, so a
-      // later plain load joins this newer one. A refresh that fetches
-      // nothing (the in-place branch below) is unaffected.
-      if (!_allNodes) {
-        invalidateApiCache('/nodes');
-        loadNodes(true, { bust: true });
-        return;
-      }
-
-      let needReload = false;
-      for (const m of advertMsgs) {
-        const payload = m.data && m.data.decoded && m.data.decoded.payload;
-        const pubKey = payload && (payload.pubKey || payload.public_key);
-        if (!pubKey) { needReload = true; break; }
-
-        const existing = _allNodes.find(n => n.public_key === pubKey);
-        if (existing) {
-          if (payload.name) existing.name = payload.name;
-          if (payload.lat != null) existing.lat = payload.lat;
-          if (payload.lon != null) existing.lon = payload.lon;
-          const ts = m.data.packet && (m.data.packet.timestamp || m.data.packet.first_seen);
-          if (ts) existing.last_seen = ts;
-        } else {
-          needReload = true;
-          break;
-        }
-      }
-
-      if (needReload) {
-        _allNodes = null;
-        _fleetSkew = null;
-        invalidateApiCache('/nodes');
-      }
-      loadNodes(true, { bust: true });  // #279, as above
+      // later plain load joins this newer one.
+      _allNodes = null;
+      _fleetSkew = null;
+      invalidateApiCache('/nodes');
+      loadNodes(true, { bust: true });
     }, 5000);
   }
 

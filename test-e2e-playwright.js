@@ -662,6 +662,46 @@ async function run() {
   });
 
   // Test: Nodes page has WebSocket auto-update listener (#131)
+  // #1023 M4: a hidden node's advert still carries its name and position over
+  // the WebSocket. The Nodes page must not render them; it reloads /api/nodes,
+  // which applies the hide rules, and a burst costs one reload.
+  await test('Nodes list ignores name/position from a WS advert and reloads /api/nodes once (#1023 M4)', async () => {
+    const ctx = await browser.newContext();
+    const p = await ctx.newPage();
+    const pubkey = 'e'.repeat(64);
+    const served = { public_key: pubkey, name: 'Served name', role: 'repeater', lat: null, lon: null, last_seen: new Date().toISOString(), advert_count: 1 };
+    let listCalls = 0;
+    await p.route('**/api/nodes**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path !== '/api/nodes') return route.continue();
+      listCalls++;
+      await route.fulfill({ json: { nodes: [served], total: 1, counts: {} } });
+    });
+    try {
+      await p.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-loaded="true"]', { timeout: 15000 });
+      await p.waitForFunction(() => document.body.innerText.includes('Served name'), null, { timeout: 15000 });
+      const before = listCalls;
+      await p.evaluate((pk) => {
+        for (let i = 0; i < 50; i++) {
+          wsListeners.forEach(fn => fn({ type: 'packet', data: {
+            packet: { payload_type: 4, timestamp: new Date().toISOString() },
+            decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { type: 'ADVERT', pubKey: pk, name: 'LEAKED-HIDDEN-NAME', lat: 55.5, lon: 12.5 } } } }));
+        }
+      }, pubkey);
+      await p.waitForFunction(() => document.body.innerText.includes('Served name'), null, { timeout: 1000 });
+      await p.waitForTimeout(6500); // past the 5 s WS debounce
+      const text = await p.evaluate(() => document.body.innerText);
+      assert(!text.includes('LEAKED-HIDDEN-NAME'), 'WS advert name must never reach the node list');
+      assert(text.includes('Served name'), 'node list shows what /api/nodes served');
+      const reloads = listCalls - before;
+      assert(reloads >= 1, 'the advert must trigger a /api/nodes reload, got ' + reloads);
+      assert(reloads <= 2, '50 adverts must cost at most one reload (+1 for an overlapping fetch), got ' + reloads);
+    } finally {
+      await ctx.close();
+    }
+  });
+
   // NOTE: This test verifies the WS *infrastructure* exists on the Nodes page.
   // It deliberately does NOT wait for `table tbody tr` — that creates a flake
   // because rows arriving via WS push are timing-dependent in CI. The preceding

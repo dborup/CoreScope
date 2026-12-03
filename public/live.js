@@ -6739,6 +6739,8 @@
   function destroy() {
     liveGeneration++;
     closeTvMode();
+    // #1023 M4: the resolver's node index is Live's; don't leave it for other pages.
+    if (window.HopResolver) HopResolver.init([]);
     // #1514 S3 — drain onComplete callbacks BEFORE clearing the array. Audio
     // `onHop` hooks rely on these firing exactly once per queued animation;
     // previously destroy() dropped them silently when navigating away with
