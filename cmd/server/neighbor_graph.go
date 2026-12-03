@@ -294,12 +294,16 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 	// The fields the build reads off an observation, and the tx's payload
 	// type and decoded JSON, do not change once the tx is in the store, so
 	// they are read directly.
+	//
+	// The []graphTx is allocated (and zeroed) before the lock, sized from the
+	// previous build plus headroom for transmissions ingested since; only the
+	// reads run under it (#1082 review N1). A store that outgrew the buffer
+	// grows it by append, as before.
+	buf := make([]graphTx, 0, store.graphTxHint.Load()+graphTxHeadroom)
 	store.mu.RLock()
-	packets := make([]graphTx, len(store.packets))
-	for i, tx := range store.packets {
-		packets[i] = graphTx{tx: tx, observations: tx.Observations, route: snapshotTxRoute(tx)}
-	}
+	packets := snapshotGraphTxsLocked(store.packets, buf)
 	store.mu.RUnlock()
+	store.graphTxHint.Store(int64(len(packets)))
 
 	// Index node geo for upsertEdge geo-sanity checks (issue #1228).
 	geo := make(map[string]nodeGeoInfo, len(allNodes))
@@ -382,6 +386,20 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 	g.mu.Unlock()
 
 	return g
+}
+
+// graphTxHeadroom is the slack added to the previous build's size when
+// preallocating the snapshot buffer, so a store that grew a little between
+// builds does not reallocate under the lock.
+const graphTxHeadroom = 1024
+
+// snapshotGraphTxsLocked appends each tx with its observations and route state
+// to buf. The caller holds s.mu (read) and passes a buffer allocated outside it.
+func snapshotGraphTxsLocked(txs []*StoreTx, buf []graphTx) []graphTx {
+	for _, tx := range txs {
+		buf = append(buf, graphTx{tx: tx, observations: tx.Observations, route: snapshotTxRoute(tx)})
+	}
+	return buf
 }
 
 // graphTx is a transmission with its observations as of the build's snapshot.

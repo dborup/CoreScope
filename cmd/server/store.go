@@ -246,6 +246,7 @@ func (tx *StoreTx) ParsedDecoded() map[string]interface{} {
 // When adding new lock acquisitions, respect this ordering.
 type PacketStore struct {
 	mu               sync.RWMutex
+	graphTxHint      atomic.Int64 // transmissions in the last neighbor-graph build; sizes the next snapshot buffer outside s.mu (#1082)
 	db               *DB
 	packets          []*StoreTx             // sorted by first_seen ASC (oldest first; newest at tail)
 	byHash           map[string]*StoreTx    // hash → *StoreTx

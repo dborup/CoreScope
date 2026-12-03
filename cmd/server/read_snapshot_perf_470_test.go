@@ -57,14 +57,19 @@ func benchWriterWait470(b *testing.B, s *PacketStore, read func()) {
 	b.ReportMetric(float64(waits[0].Microseconds()), "writer-wait-max-µs")
 }
 
-func BenchmarkNeighborGraphBuild30K470(b *testing.B) {
+func BenchmarkNeighborGraphBuild30K470(b *testing.B) { benchNeighborGraphBuild(b, bench470Txs) }
+
+// 300K tx: the scale where the slice allocation under the lock showed up (#1082 review N1).
+func BenchmarkNeighborGraphBuild300K1082(b *testing.B) { benchNeighborGraphBuild(b, 10*bench470Txs) }
+
+func benchNeighborGraphBuild(b *testing.B, nTx int) {
 	nodes := []nodeInfo{
 		{Role: "repeater", PublicKey: "aaaa1111", Name: "NodeA"},
 		{Role: "repeater", PublicKey: "bbbb2222", Name: "NodeB"},
 		{Role: "repeater", PublicKey: "cccc3333", Name: "NodeC"},
 	}
 	pt := PayloadADVERT
-	packets := make([]*StoreTx, bench470Txs)
+	packets := make([]*StoreTx, nTx)
 	for i := range packets {
 		packets[i] = &StoreTx{ID: i + 1, PayloadType: &pt, DecodedJSON: `{"pubKey":"aaaa1111"}`, Observations: []*StoreObs{
 			{ObserverID: "bbbb2222", PathJSON: `["cccc"]`, Timestamp: nowStr, SNR: ngFloatPtr(-5)},
