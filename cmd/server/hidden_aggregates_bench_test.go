@@ -29,11 +29,13 @@ func m3BenchName(i int) string {
 func m3BenchCollisions() jsonObject {
 	nodes := make([]collisionNode, m3BenchNodes)
 	for i := range nodes {
-		nodes[i] = collisionNode{PublicKey: m3BenchKey(i * 977 % 65536 * 1), Name: m3BenchName(i), Role: "repeater", HashSize: 1}
-		nodes[i].PublicKey = fmt.Sprintf("%02x%062x", i%256, i)
+		// Spread over the 256 first bytes; the 50 hidden ones keep the
+		// hidden keys of m3BenchKey.
+		pk := fmt.Sprintf("%02x%062x", i%256, i)
 		if i < 50 {
-			nodes[i].PublicKey = m3BenchKey(i)
+			pk = m3BenchKey(i)
 		}
+		nodes[i] = collisionNode{PublicKey: pk, Name: m3BenchName(i), Role: "repeater", HashSize: 1}
 	}
 	cells := map[string][]collisionNode{}
 	two := map[string]*twoByteCellInfo{}
