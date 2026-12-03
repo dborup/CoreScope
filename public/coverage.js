@@ -22,6 +22,16 @@
  * request. Hidden nodes are in no list and no count: the server leaves
  * them out of all of them.
  *
+ * #1017 M4 — the owner's station: for a node centre with approved station
+ * details, the response's `station` block holds the owner's TX power,
+ * antenna gain, cable loss and, for a yagi or a panel, its direction. They
+ * are the panel's starting values (a slider wins, then the owner, then the
+ * operator), and a direction colours the raster and recounts the list
+ * through the antenna pattern (PATTERN): each pixel's bearing bin, built
+ * once per raster, picks one of 720 colour tables, so a slider move is
+ * still one lookup per pixel. The viewer can turn the owner's values off
+ * ("Use the owner's values", remembered per browser).
+ *
  * Nothing is fetched until the tool is armed or a link opens it. All DOM is
  * built with createElement/textContent: no server or node field ever passes
  * through an HTML string.
@@ -96,6 +106,18 @@
     { id: 'marginal', min: 3, label: 'Marginal', range: '3–10 dB', cssVar: '--reach-marginal' },
     { id: 'weak', min: 0, label: 'Weak', range: '0–3 dB', cssVar: '--reach-weak' }
   ];
+  // #1017 M4 — the directional antenna's horizontal pattern, A(φ) =
+  // −min(12·(φ/θ3dB)², Am) dB relative to boresight, and the beamwidth a
+  // yagi or panel without a stated one is modelled with. Operator constants
+  // (the customizer may expose them later); the server's are the same
+  // (cmd/server station_radio.go, TestStationPattern1017M4_MatchesTheClient).
+  var PATTERN = {
+    floorDb: 20,
+    beamwidthDeg: { yagi: 60, panel: 90 }
+  };
+  // Bearing bins of a directional raster: 0.5° each.
+  var BIN_COUNT = 720;
+  var OWNER_KEY = 'mc-reach-owner';
   var REQUEST_DEBOUNCE_MS = 500;
   var HASH_DEBOUNCE_MS = 250;
   var OPACITY_KEY = 'mc-reach-opacity';
@@ -348,6 +370,291 @@
     return out;
   }
 
+  // ── The owner's station (#1017 M4) ───────────────────────────────────────
+
+  /* patternDb is the gain, relative to boresight, offDeg degrees off the
+   * azimuth of an antenna with a beamwidthDeg −3 dB beam: 0 on boresight,
+   * −3 dB at ±beamwidth/2, never below −PATTERN.floorDb. Any angle; it is
+   * wrapped to [−180°, 180°]. */
+  function patternDb(offDeg, beamwidthDeg) {
+    var phi = offDeg % 360;
+    if (phi > 180) phi -= 360; else if (phi < -180) phi += 360;
+    var r = phi / beamwidthDeg;
+    return -Math.min(12 * r * r, PATTERN.floorDb);
+  }
+
+  function finiteNum(v) { return typeof v === 'number' && isFinite(v); }
+
+  /* stationOf reads a response's station block: the owner's stated values
+   * (each only when a finite number) and, with an azimuth, the beamwidth
+   * (the owner's, else the server's resolved default). null without any. */
+  function stationOf(data) {
+    var s = data && data.station;
+    if (!s || typeof s !== 'object') return null;
+    var out = {};
+    ['txPowerDbm', 'antennaGainDbi', 'lossDb'].forEach(function (k) { if (finiteNum(s[k])) out[k] = s[k]; });
+    if (finiteNum(s.azimuthDeg) && finiteNum(s.beamwidthDeg) && s.beamwidthDeg > 0) {
+      out.azimuthDeg = s.azimuthDeg;
+      out.beamwidthDeg = s.beamwidthDeg;
+      out.beamwidthAssumed = s.beamwidthAssumed === true;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  /* directional: the station has a direction the pattern applies to. */
+  function directional(station) {
+    return !!(station && finiteNum(station.azimuthDeg) && finiteNum(station.beamwidthDeg));
+  }
+
+  /* withOwner is the radio a panel starts from (precedence: the viewer's
+   * slider, then the owner, then the operator — budgetValues applies the
+   * slider): radio with the station's stated values over it, unless the
+   * viewer turned the owner's values off. Mutates nothing. */
+  function withOwner(radio, station, useOwner) {
+    var out = Object.assign({}, radio);
+    if (!useOwner || !station) return out;
+    ['txPowerDbm', 'antennaGainDbi', 'lossDb'].forEach(function (k) { if (finiteNum(station[k])) out[k] = station[k]; });
+    return out;
+  }
+
+  /* ownerFields: the budget fields whose starting value is the owner's. */
+  function ownerFields(station, useOwner) {
+    var out = {};
+    if (!useOwner || !station) return out;
+    if (finiteNum(station.txPowerDbm)) out.power = true;
+    if (finiteNum(station.antennaGainDbi)) out.txGain = true;
+    if (finiteNum(station.lossDb)) out.loss = true;
+    return out;
+  }
+
+  /* ownerInUse: whether the panel uses any of the owner's values now —
+   * the direction, or a stated value no slider has replaced. The panel's
+   * header line says so (#1093 review F3), so a phone shows it in the
+   * first view. */
+  function ownerInUse(station, useOwner, st) {
+    if (!useOwner || !station) return false;
+    if (directional(station)) return true;
+    var own = ownerFields(station, useOwner);
+    return Object.keys(own).some(function (f) { return !(st && typeof st[f] === 'number'); });
+  }
+
+  function mercY(latDeg) {
+    var r = latDeg * Math.PI / 180;
+    return Math.log(Math.tan(Math.PI / 4 + r / 2));
+  }
+
+  /* bearingBins is the bearing bin (0.5°, 0 = north, clockwise) of each
+   * pixel of a raster with meta's size and Web Mercator bounds, seen from
+   * centre {lat, lon}. Mercator is conformal, so its grid angle is the
+   * bearing. Built once per raster: a Uint16Array of width × height. */
+  function bearingBins(meta, centre) {
+    var w = meta.width, h = meta.height, b = meta.bounds;
+    var bins = new Uint16Array(w * h);
+    var rad = Math.PI / 180;
+    var x0 = b[0][1] * rad, x1 = b[1][1] * rad, yS = mercY(b[0][0]), yN = mercY(b[1][0]);
+    var xc = centre.lon * rad, yc = mercY(centre.lat);
+    var dx = new Float64Array(w);
+    for (var c = 0; c < w; c++) dx[c] = x0 + (c + 0.5) * (x1 - x0) / w - xc;
+    var scale = BIN_COUNT / (2 * Math.PI);
+    for (var r = 0, i = 0; r < h; r++) {
+      var dy = yN - (r + 0.5) * (yN - yS) / h - yc;
+      for (c = 0; c < w; c++, i++) {
+        var a = Math.atan2(dx[c], dy);
+        if (a < 0) a += 2 * Math.PI;
+        var k = Math.floor(a * scale);
+        bins[i] = k >= BIN_COUNT ? 0 : k;
+      }
+    }
+    return bins;
+  }
+
+  /* binCounts counts a raster's pixels per (bearing bin, byte), once per
+   * raster, as running sums: cum[k·257 + v] is the number of bin k's pixels
+   * with a byte below v. A bin's pixels in a byte range are then one
+   * subtraction, so the directional legend's shares take a few lookups per
+   * bin on a slider move, whatever the raster's size. */
+  function binCounts(raster, bins) {
+    var cum = new Uint32Array(BIN_COUNT * 257);
+    for (var i = 0; i < raster.length; i++) cum[bins[i] * 257 + raster[i] + 1]++;
+    for (var k = 0; k < BIN_COUNT; k++) {
+      for (var v = 1, o = k * 257; v <= 256; v++) cum[o + v] += cum[o + v - 1];
+    }
+    return cum;
+  }
+
+  // A cell's class code: 1 + its index here; 0 for no data. CLASSES' order,
+  // then 'none'.
+  var CLASS_IDS = ['good', 'marginal', 'weak', 'none'];
+  var NONE_CODE = CLASS_IDS.length;
+
+  function noDataOf(meta) { return meta && typeof meta.noData === 'number' ? meta.noData : 255; }
+
+  /* rowCuts is a colour-table row in CLASSES.length numbers: at budget b,
+   * byte v is CLASSES[i] for the first i with v < cuts[i], else 'none'
+   * (the noData bytes aside, as in byteClass). The margin b − (base + v·step)
+   * never rises with v when step ≥ 0, so each cut is a binary search over
+   * the very expression byteClass evaluates: the same classes, from ~8
+   * evaluations per class instead of 256 per row. null when that does not
+   * hold (a negative step, a margin that is not finite): the row is then
+   * classed byte by byte. */
+  function rowCuts(b, meta) {
+    var base = Number(meta && meta.lossBaseDb), step = Number(meta && meta.lossStepDb);
+    var cuts = [], i;
+    if (!isFinite(base) || !isFinite(step)) {
+      for (i = 0; i < CLASSES.length; i++) cuts.push(0);
+      return cuts;
+    }
+    if (!(step >= 0) || !isFinite(b - base) || !isFinite(b - (base + 255 * step))) return null;
+    for (i = 0; i < CLASSES.length; i++) {
+      var lo = 0, hi = 256, t = CLASSES[i].min;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (b - (base + mid * step) >= t) lo = mid + 1; else hi = mid;
+      }
+      cuts.push(lo);
+    }
+    return cuts;
+  }
+
+  /* classWords is the RGBA word, as paint reads it, of each class code,
+   * coloured as buildLut colours it (code 0 and an uncoloured class are
+   * transparent). */
+  function classWords(colors) {
+    var px = new Uint8ClampedArray(4), word = new Uint32Array(px.buffer), out = [0];
+    CLASS_IDS.forEach(function (id) {
+      var c = colors && colors[id];
+      px[0] = px[1] = px[2] = px[3] = 0;
+      if (c) { px[0] = c[0]; px[1] = c[1]; px[2] = c[2]; px[3] = 255; }
+      out.push(word[0]);
+    });
+    return out;
+  }
+
+  /* fillRow writes row k of a table from its cuts: one fill per class, then
+   * the noData byte (no data) and the byte below it ('none'). */
+  function fillRow(words, cls, k, cuts, meta, wordOf) {
+    var o = k * 256, from = 0;
+    for (var i = 0; i <= cuts.length; i++) {
+      var to = i < cuts.length ? cuts[i] : 256;
+      if (to > from) {
+        words.fill(wordOf[i + 1], o + from, o + to);
+        cls.fill(i + 1, o + from, o + to);
+        from = to;
+      }
+    }
+    var nd = noDataOf(meta);
+    if (nd === Math.floor(nd) && nd >= 1 && nd <= 256) { words[o + nd - 1] = wordOf[NONE_CODE]; cls[o + nd - 1] = NONE_CODE; }
+    if (nd === Math.floor(nd) && nd >= 0 && nd <= 255) { words[o + nd] = 0; cls[o + nd] = 0; }
+  }
+
+  /* directionalTable is the 720 × 256 colour table of a directional
+   * station at a budget: row k is buildLut at budget + the pattern at bin
+   * k's centre bearing, cell for cell. cls holds each cell's class code
+   * (1 + its index in CLASS_IDS; 0 for no data) and cuts each row's
+   * rowCuts (−1s for a row classed byte by byte). A row is keyed by its
+   * cuts, so each distinct row is built once (a few dozen of the 720) and
+   * copied; the last table is kept, so a repaint at the same budget,
+   * pattern and colours builds nothing. */
+  var lastTable = null;
+  function directionalTable(budget, meta, colors, azimuthDeg, beamwidthDeg) {
+    var key = [budget, azimuthDeg, beamwidthDeg, meta && meta.lossBaseDb, meta && meta.lossStepDb, noDataOf(meta), JSON.stringify(colors || null)].join('|');
+    if (lastTable && lastTable.key === key) return lastTable.table;
+    var n = CLASSES.length;
+    var lut = new Uint8ClampedArray(BIN_COUNT * 256 * 4);
+    var words = new Uint32Array(lut.buffer);
+    var cls = new Uint8Array(BIN_COUNT * 256);
+    var cutsAll = new Int16Array(BIN_COUNT * n).fill(-1);
+    var wordOf = classWords(colors), built = {};
+    for (var k = 0; k < BIN_COUNT; k++) {
+      var b = budget + patternDb((k + 0.5) * 360 / BIN_COUNT - azimuthDeg, beamwidthDeg);
+      var cuts = rowCuts(b, meta);
+      if (cuts) cutsAll.set(cuts, k * n);
+      var rowKey = cuts ? cuts.join(',') : 'b' + b;
+      var first = built[rowKey];
+      if (first !== undefined) {
+        words.copyWithin(k * 256, first * 256, first * 256 + 256);
+        cls.copyWithin(k * 256, first * 256, first * 256 + 256);
+        continue;
+      }
+      built[rowKey] = k;
+      if (cuts) { fillRow(words, cls, k, cuts, meta, wordOf); continue; }
+      for (var v = 0; v < 256; v++) {
+        var c = byteClass(v, b, meta), code = c ? CLASS_IDS.indexOf(c) + 1 : 0;
+        cls[k * 256 + v] = code;
+        words[k * 256 + v] = wordOf[code];
+      }
+    }
+    var table = { lut: lut, cls: cls, cuts: cutsAll };
+    lastTable = { key: key, table: table };
+    return table;
+  }
+
+  /* paintDirectional fills an RGBA buffer through the directional table:
+   * still one lookup per pixel, at (bin, byte). */
+  function paintDirectional(rgba, raster, bins, lut) {
+    var out = new Uint32Array(rgba.buffer, rgba.byteOffset, raster.length);
+    var table = new Uint32Array(lut.buffer, lut.byteOffset, BIN_COUNT * 256);
+    for (var i = 0; i < raster.length; i++) out[i] = table[(bins[i] << 8) | raster[i]];
+    return rgba;
+  }
+
+  /* directionalShares is classShares from a raster's binCounts and a
+   * directionalTable: per bin, one subtraction per class range from the
+   * row's cuts, then the two noData bytes moved to their own class; a row
+   * without cuts is summed byte by byte. */
+  function directionalShares(cum, table, meta) {
+    var acc = [0, 0, 0, 0, 0], n = CLASSES.length, nd = noDataOf(meta);
+    var special = [];
+    if (nd === Math.floor(nd) && nd >= 1 && nd <= 256) special.push(nd - 1);
+    if (nd === Math.floor(nd) && nd >= 0 && nd <= 255) special.push(nd);
+    for (var k = 0; k < BIN_COUNT; k++) {
+      var o = k * 257, v;
+      if (!cum[o + 256]) continue;
+      if (table.cuts[k * n] < 0) {
+        for (v = 0; v < 256; v++) acc[table.cls[k * 256 + v]] += cum[o + v + 1] - cum[o + v];
+        continue;
+      }
+      var from = 0, i;
+      for (i = 0; i <= n; i++) {
+        var to = i < n ? table.cuts[k * n + i] : 256;
+        acc[i + 1] += cum[o + to] - cum[o + from];
+        from = to;
+      }
+      for (var s = 0; s < special.length; s++) {
+        v = special[s];
+        var cnt = cum[o + v + 1] - cum[o + v];
+        if (!cnt) continue;
+        for (i = 0; i < n && v >= table.cuts[k * n + i]; i++) { /* the range v was summed in */ }
+        acc[i + 1] -= cnt;
+        acc[table.cls[k * 256 + v]] += cnt;
+      }
+    }
+    var out = { good: acc[1], marginal: acc[2], weak: acc[3], none: acc[4], total: 0 };
+    out.total = out.good + out.marginal + out.weak + out.none;
+    return out;
+  }
+
+  /* recolourPixels paints rgba from the raster at a budget and returns the
+   * legend's class shares. dir, for a directional station, is {bins, cum,
+   * azimuthDeg, beamwidthDeg}: the raster's bearing bins and binCounts,
+   * built once per raster, so a budget change builds only the table. */
+  function recolourPixels(rgba, raster, budget, meta, colors, dir) {
+    if (!dir) {
+      paint(rgba, raster, buildLut(budget, meta, colors));
+      return classShares(raster, budget, meta);
+    }
+    var t = directionalTable(budget, meta, colors, dir.azimuthDeg, dir.beamwidthDeg);
+    paintDirectional(rgba, raster, dir.bins, t.lut);
+    return directionalShares(dir.cum, t, meta);
+  }
+
+  /* directionText describes a directional station for the panel. */
+  function directionText(station) {
+    if (!directional(station)) return '';
+    return 'Owner\'s antenna points ' + Math.round(station.azimuthDeg) + '° with a ' + Math.round(station.beamwidthDeg) + '° beam'
+      + (station.beamwidthAssumed ? ' (assumed for its type)' : '') + '; the colours and the list follow its pattern.';
+  }
+
   // ── Nodes in reach ───────────────────────────────────────────────────────
 
   /* nodeHref is a listed node's page; null for anything but a 64-hex key. */
@@ -359,8 +666,9 @@
   /* reachRows is the server's list at a budget, in its order (lowest loss
    * first, so a budget change never reorders it): each node with its
    * margin and class. Entries without a valid key or a finite loss are
-   * dropped. */
-  function reachRows(reach, budget) {
+   * dropped. station (#1017 M4): a directional station adds its pattern
+   * toward each node's bearingDeg to the margin; the order stays. */
+  function reachRows(reach, budget, station) {
     var nodes = reach && Array.isArray(reach.nodes) ? reach.nodes : [];
     var out = [];
     for (var i = 0; i < nodes.length; i++) {
@@ -368,6 +676,7 @@
       var loss = typeof n.lossDb === 'number' ? n.lossDb : NaN;
       if (!nodeHref(n.pubkey) || !isFinite(loss)) continue;
       var margin = budget - loss;
+      if (directional(station) && finiteNum(n.bearingDeg)) margin += patternDb(n.bearingDeg - station.azimuthDeg, station.beamwidthDeg);
       out.push({ pubkey: String(n.pubkey).toLowerCase(), name: typeof n.name === 'string' ? n.name : '', role: String(n.role || ''),
         distanceKm: Number(n.distanceKm), heightM: Number(n.heightM), lossDb: loss, margin: margin, cls: marginClass(margin) });
     }
@@ -520,7 +829,17 @@
   function create(opts) {
     var map = opts.map, L = global.L, cfg = opts.cfg || {};
     function viewer() { return opts.viewerSettings ? opts.viewerSettings() : null; }
-    function radio() { return defaultRadio(cfg, viewer()); }
+    // #1017 M4: the owner's values are on unless this viewer turned them
+    // off (remembered per browser, like the opacity).
+    var useOwner = true;
+    try { useOwner = !(storage() && storage().getItem(OWNER_KEY) === '0'); } catch (_) { /* on */ }
+    /* station is the owner's station of the current response, when the
+     * viewer uses the owner's values. */
+    function station() { return useOwner ? stationOf(data) : null; }
+    function radio() { return withOwner(defaultRadio(cfg, viewer()), stationOf(data), useOwner); }
+    // The bearing bins and histogram of the current raster: built once per
+    // raster, only for a directional station, dropped with the raster.
+    var dirFor = null, dirBins = null, dirCum = null, binBuilds = 0;
     var fetchFn = opts.fetchFn || (global.fetch ? global.fetch.bind(global) : null);
     var state = null, armed = false, panel = null, ui = {}, btn = null, hint = null;
     var overlay = null, canvas = null, centreDot = null, raster = null, meta = null, data = null;
@@ -702,6 +1021,22 @@
       envHint.appendChild(ui.envReset);
       bud.appendChild(envHint);
       BUDGET_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onBudgetInput); });
+      // #1017 M4: the owner's station, shown only when the response has one.
+      ui.owner = el('div', 'reach-owner');
+      ui.owner.setAttribute('data-testid', 'reach-owner');
+      ui.owner.hidden = true;
+      var orow = el('label', 'reach-owner-toggle');
+      ui.ownerToggle = el('input');
+      ui.ownerToggle.type = 'checkbox';
+      ui.ownerToggle.setAttribute('data-testid', 'reach-owner-toggle');
+      ui.ownerToggle.addEventListener('change', onOwnerToggle);
+      orow.appendChild(ui.ownerToggle);
+      orow.appendChild(el('span', null, 'Use the owner\'s values for this node'));
+      ui.owner.appendChild(orow);
+      ui.direction = el('p', 'reach-field-hint');
+      ui.direction.setAttribute('data-testid', 'reach-direction');
+      ui.owner.appendChild(ui.direction);
+      bud.appendChild(ui.owner);
       ui.budget = el('p', 'reach-budget');
       ui.budget.setAttribute('data-testid', 'reach-budget');
       bud.appendChild(ui.budget);
@@ -846,7 +1181,7 @@
         ui.nodesList.hidden = true;
         return;
       }
-      var rows = reachRows(reach, budgetOf(state, radio()));
+      var rows = reachRows(reach, budgetOf(state, radio()), station());
       var counts = reachCounts(rows);
       var inReach = counts.good + counts.marginal + counts.weak;
       Object.keys(ui.chips).forEach(function (k) {
@@ -892,10 +1227,20 @@
         : '';
       var r = radio();
       var bv = budgetValues(state, r);
+      var fromOwner = ownerFields(stationOf(data), useOwner);
       BUDGET_FIELDS.forEach(function (f) {
         if (global.document.activeElement !== ui[f]) ui[f].value = String(bv[f]);
-        ui[f + 'Out'].textContent = fmt(bv[f], 0) + ' ' + ui[f + 'Unit'];
+        // A value the slider has not moved, and the owner stated, is marked.
+        var own = fromOwner[f] && typeof state[f] !== 'number';
+        // The owner's values are on a 0.1 grid: shown as stated.
+        ui[f + 'Out'].textContent = fmt(bv[f], own && bv[f] % 1 ? 1 : 0) + ' ' + ui[f + 'Unit'] + (own ? ' (owner)' : '');
+        ui[f + 'Out'].classList.toggle('is-owner', !!own);
       });
+      var st = stationOf(data);
+      ui.owner.hidden = !st;
+      ui.ownerToggle.checked = useOwner;
+      ui.direction.textContent = useOwner ? directionText(st) : '';
+      ui.direction.hidden = !ui.direction.textContent;
       ui.budget.textContent = 'Maximum path loss ' + fmt(budgetOf(state, r), 0) + ' dB';
       ui.envReset.disabled = typeof state.env !== 'number';
       // Whose value the reset returns to: the viewer's default, else the
@@ -919,6 +1264,7 @@
       if (data && data.params) {
         label += ' · antenna ' + data.params.txHeightM + ' m' + (data.params.txAssumed ? ' (assumed)' : '');
       }
+      if (ownerInUse(stationOf(data), useOwner, state)) label += ' · Owner\'s radio in use';
       ui.centre.textContent = label;
     }
 
@@ -970,14 +1316,27 @@
 
     // ── Drawing ──
 
+    /* dirOf is the directional pass of the current raster, or null: the
+     * bearing bins and histogram are built the first time a directional
+     * station needs them for this raster, and never on a slider move. */
+    function dirOf(st) {
+      if (!directional(st) || !data || !data.center) return null;
+      if (dirFor !== raster) {
+        dirBins = bearingBins(meta, data.center);
+        dirCum = binCounts(raster, dirBins);
+        dirFor = raster;
+        binBuilds++;
+      }
+      return { bins: dirBins, cum: dirCum, azimuthDeg: st.azimuthDeg, beamwidthDeg: st.beamwidthDeg };
+    }
+
     function recolor() {
       if (!canvas || !raster || !meta) return;
       var ctx = canvas.getContext('2d');
       var img = ctx.createImageData(meta.width, meta.height);
       var budget = budgetOf(state, radio());
-      paint(img.data, raster, buildLut(budget, meta, themeColors()));
+      var share = recolourPixels(img.data, raster, budget, meta, themeColors(), dirOf(station()));
       ctx.putImageData(img, 0, 0);
-      var share = classShares(raster, budget, meta);
       CLASSES.forEach(function (c) {
         var cell = ui.legend && ui.legend.querySelector('[data-testid="reach-share-' + c.id + '"]');
         if (cell) cell.textContent = share.total ? Math.round(100 * share[c.id] / share.total) + ' %' : '';
@@ -1022,6 +1381,7 @@
       if (map && centreDot && map.hasLayer(centreDot)) map.removeLayer(centreDot);
       raster = null;
       meta = null;
+      dirFor = dirBins = dirCum = null;
     }
 
     // ── Requests ──
@@ -1116,6 +1476,14 @@
       budgetChanged();
     }
 
+    /* onOwnerToggle turns the owner's values on or off for this viewer:
+     * the starting values and the direction follow, with no request. */
+    function onOwnerToggle() {
+      useOwner = !!ui.ownerToggle.checked;
+      try { storage() && storage().setItem(OWNER_KEY, useOwner ? '1' : '0'); } catch (_) { /* this page only */ }
+      budgetChanged();
+    }
+
     /* onEnvReset returns the environment loss to the operator's value:
      * the link drops renv. */
     function onEnvReset() {
@@ -1126,6 +1494,7 @@
 
     function budgetChanged() {
       syncInputs();
+      syncCentre();
       writeHash();
       // One repaint per frame, however fast the slider moves.
       if (recolorFrame) return;
@@ -1197,7 +1566,9 @@
         ui = {};
       },
       // Test seam: repaint now, as a slider would on the next frame.
-      recolorForTests: recolor
+      recolorForTests: recolor,
+      // Test seam (#1017 M4): how often bearing bins were built.
+      binBuildsForTests: function () { return binBuilds; }
     };
   }
 
@@ -1227,9 +1598,25 @@
     defaultRadio: defaultRadio,
     DEFAULT_ENV_LOSS_DB: DEFAULT_ENV_LOSS_DB,
     marginClass: marginClass,
+    PATTERN: PATTERN,
+    BIN_COUNT: BIN_COUNT,
+    patternDb: patternDb,
+    stationOf: stationOf,
+    withOwner: withOwner,
+    ownerFields: ownerFields,
+    ownerInUse: ownerInUse,
+    bearingBins: bearingBins,
+    binCounts: binCounts,
+    rowCuts: rowCuts,
+    directionalTable: directionalTable,
+    paintDirectional: paintDirectional,
+    directionalShares: directionalShares,
+    recolourPixels: recolourPixels,
+    directionText: directionText,
     parseColor: parseColor,
     themeColors: themeColors,
     buildLut: buildLut,
+    byteClass: byteClass,
     paint: paint,
     classShares: classShares,
     refusal: refusal,

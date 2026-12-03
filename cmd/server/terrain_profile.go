@@ -312,6 +312,7 @@ type terrainProfiler struct {
 	fillLog    logThrottle   // the fill failure report, once per terrainRefusalLogEvery
 	set        terrainSettings
 	radio      terrainRadio
+	link       terrainLinkSettings // the link budget's radio, model and environment loss (#1017 M4)
 	cache      *dhm.Cache[terrainKey]
 	flight     dhm.Flight[[]byte]
 	limiter    *ipRateLimiter // nil: no per-client limit
@@ -363,6 +364,9 @@ type terrainProfilerDeps struct {
 	// surface measures the antenna estimate's window (#789); nil: no
 	// estimate.
 	surface dhm.ElevationSource
+	// coverage is map.coverage, for the link budget's model and
+	// environment loss (#1017 M4); nil takes their defaults.
+	coverage *CoverageConfig
 }
 
 // terrainCacheMaxBytes is the cache's byte bound: one entry holds n DTM + n
@@ -420,6 +424,7 @@ func newTerrainProfiler(pc dhm.ProfileConfig, rc *RadioConfig, d terrainProfiler
 		fill:       fill,
 		set:        set,
 		radio:      resolveTerrainRadio(rc, d.logf),
+		link:       resolveTerrainLinkSettings(rc, d.coverage),
 		cache:      dhm.NewCache[terrainKey](set.cacheEntries, maxBytes, set.cacheTTL),
 		limiter:    newIPRateLimiter("dhm", "map.dhm.profile.rateLimitPerMin", set.rateLimitPerMin, d.trusted, d.logf),
 		admit:      dhm.NewAdmission(set.maxInFlight),
@@ -457,6 +462,7 @@ func newTerrainProfilerFromConfig(cfg *Config, proxy *dhmProxy, db *DB) *terrain
 		surface: src,
 		// #1065 M5: the building footprints' WFS takes the same key.
 		datafordelerAPIKey: cfg.DHM.DatafordelerAPIKey,
+		coverage:           &cfg.Coverage,
 	}
 	if db != nil {
 		d.observers = db.GetObservers
@@ -587,6 +593,8 @@ type (
 	TerrainClearance       = profilecard.TerrainClearance
 	TerrainSurfaceInfo     = profilecard.TerrainSurfaceInfo
 	TerrainClassification  = profilecard.TerrainClassification
+	TerrainLink            = profilecard.TerrainLink
+	EndpointRadio          = profilecard.EndpointRadio
 )
 
 // terrainMaxFillRanges bounds Coverage.Fill.
@@ -631,6 +639,10 @@ type terrainEnd struct {
 	// owner is the node's approved owner height (#789 M2a), set by
 	// attachOwnerHeights; nil when there is none or it is stale.
 	owner *float64
+	// radio is the radio of the node's approved station details (#1017
+	// M4), set by attachOwnerHeights; nil when there is none or it is
+	// stale.
+	radio *ownerRadio
 }
 
 // terrainRequest is a validated, resolved profile request: everything a
@@ -1217,11 +1229,13 @@ func (p *terrainProfiler) buildResponse(tq terrainQuery, ends [2]terrainEnd, a, 
 	// Endpoints.
 	overrides := [2]*float64{tq.ha, tq.hb}
 	heights := [2]float64{}
+	bearings := [2]float64{initialBearingDeg(a, b), initialBearingDeg(b, a)}
 	for i, end := range ends {
 		pt := []dhm.LatLon{a, b}[i]
 		ep := TerrainEndpoint{Lat: pt.Lat, Lon: pt.Lon, Kind: end.kind, Role: end.role,
 			GroundM: optional(e.dtm[[]int{0, n - 1}[i]])}
 		ep.AntennaM, ep.AntennaSource, ep.Assumed = p.antenna(end, overrides[i])
+		ep.Radio = endpointRadio(p.link.radio, end.radio, bearings[i])
 		heights[i] = math.NaN()
 		if ep.GroundM != nil {
 			heights[i] = float64(e.dtm[[]int{0, n - 1}[i]]) + ep.AntennaM
@@ -1246,6 +1260,7 @@ func (p *terrainProfiler) buildResponse(tq terrainQuery, ends [2]terrainEnd, a, 
 	terrain := link.Assess(e.dtm)
 	resp.Verdict = TerrainVerdict{State: string(terrain.State), Model: "dtm", Criterion: dhm.Criterion,
 		TerrainClearance: clearanceOf(terrain)}
+	resp.Link = p.link.budget(link, e.dtm, resp.A.Radio, resp.B.Radio)
 	keep := []int{terrain.WorstIndex}
 	if e.dsm != nil {
 		surface := link.Assess(e.dsm)

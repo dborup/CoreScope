@@ -190,6 +190,12 @@ type ownerStation struct {
 	approvedAt int64
 }
 
+// staleAt reports whether a node standing at pt has moved more than
+// staleMoveM from where the details were proven (then they are withheld).
+func (st ownerStation) staleAt(c *antennaClaimService, pt dhm.LatLon) bool {
+	return c.limits.Stale(dhm.GroundDistance(pt, dhm.LatLon{Lat: st.lat, Lon: st.lon}))
+}
+
 type antennaClaimService struct {
 	enabled        bool
 	detailsEnabled bool
@@ -447,11 +453,14 @@ func (c *antennaClaimService) ownerHeightAt(ctx context.Context, pubkey string, 
 	return &v
 }
 
-// attachOwnerHeights sets owner on the node endpoints that have one.
+// attachOwnerHeights sets owner (the approved height) and radio (the
+// approved station radio, #1017 M4) on the node endpoints that have them.
 func (s *Server) attachOwnerHeights(ctx context.Context, ends *[2]terrainEnd) {
 	for i := range ends {
 		if ends[i].kind == "node" && ends[i].pubkey != "" {
-			ends[i].owner = s.antennaClaims().ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			c := s.antennaClaims()
+			ends[i].owner = c.ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			ends[i].radio = c.ownerRadioAt(ctx, ends[i].pubkey, ends[i].pt)
 		}
 	}
 }
@@ -485,7 +494,7 @@ func (s *Server) handleNodeStation(w http.ResponseWriter, r *http.Request) {
 	resp := NodeStationResponse{}
 	if c.detailsEnabled {
 		if st, ok := c.ownerStations(r.Context())[pk]; ok {
-			if c.limits.Stale(dhm.GroundDistance(end.pt, dhm.LatLon{Lat: st.lat, Lon: st.lon})) {
+			if st.staleAt(c, end.pt) {
 				resp.Stale = true
 			} else {
 				d, at := st.details, st.approvedAt

@@ -33,6 +33,8 @@
  *      fields;
  *   7. #1017 M3: saving the form keeps the approved radio, direction and
  *      power values from /station, each only while its rule holds.
+ *   8. #1017 M4 (M3 review nit 3): typing before a slow /station answers
+ *      still keeps those values.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m2-e2e.js
@@ -96,8 +98,9 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
       r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
-    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => {
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), async r => {
       rec.station++;
+      if (o.stationDelayMs) await new Promise(res => setTimeout(res, o.stationDelayMs));
       return r.fulfill(json(o.station === undefined ? { details: null } : { details: o.station, approvedAt: Date.UTC(2026, 10, 1) }));
     });
     await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r => {
@@ -480,6 +483,28 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts[1]) === '{"details":{"antennaType":"omni","power":["solar"],"txPowerDbm":27.5,"cableLossDb":0,"solarW":20}}',
       JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // ── 8. #1017 M4 (M3 review nit 3): an owner who starts typing before
+  // /station answers keeps the approved radio values. The visible fields
+  // stay as typed (the owner can see them); the M3 values have no inputs,
+  // so they are carried forward whatever the timing.
+  await step('#1017 M4: typing before /station answers still keeps the approved radio values', async () => {
+    const station = { antennaType: 'omni', power: ['mains'], txPowerDbm: 27.5, cableLossDb: 0 };
+    const { ctx, page, rec, errors } = await newCtx({ observer: null, station, stationDelayMs: 1500 });
+    // The delayed /station answer is still out when the form opens: the
+    // node page's Station block and the form share it.
+    await openNode(page, PK);
+    await openPicker(page);
+    await page.fill('[data-testid="ac-gain"]', '6.5');
+    await page.waitForTimeout(2000); // past the delayed /station answer
+    assert(rec.station > 0, '/station never asked');
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    const body = JSON.stringify(rec.posts[0]);
+    assert(body === '{"details":{"gainDbi":6.5,"txPowerDbm":27.5,"cableLossDb":0}}', body);
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });

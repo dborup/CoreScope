@@ -195,9 +195,12 @@ func ValidGain(g float64) bool {
 }
 
 // onTenths reports whether v is within lo–hi and on the 0.1 grid. A value
-// off the grid is refused, never rounded; NaN and ±Inf are refused.
+// off the grid is refused, never rounded; NaN and ±Inf are refused. The
+// range is exact, as the SQL CHECKs are (#1017 M4, M3 review nit 1): every
+// bound is an exact float64, so a value a hair outside one is refused here
+// rather than by the ingestor's INSERT. The grid keeps its float tolerance.
 func onTenths(v, lo, hi float64) bool {
-	if math.IsNaN(v) || v < lo-1e-9 || v > hi+1e-9 {
+	if math.IsNaN(v) || v < lo || v > hi {
 		return false
 	}
 	t := v * 10
