@@ -37,8 +37,10 @@ const (
 )
 
 // AccountStationResponse is the 202 body of a queued station edit. Review
-// says why the whole edit will wait for the administrator, when it will;
-// new free text (contactPublic, a hardware model) waits whatever it says.
+// says why the whole edit will wait for the administrator, when it will
+// (probation or an open objection); otherwise the whole edit, free text
+// (contactPublic, a hardware model) included, applies at once. Only a
+// station photo always waits for the administrator.
 type AccountStationResponse struct {
 	RequestID string `json:"requestId"`
 	Review    string `json:"review,omitempty"`
