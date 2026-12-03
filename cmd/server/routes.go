@@ -231,6 +231,8 @@ type Server struct {
 	ownerAnalyticsCache *ownerAnalyticsPass
 	ownerAnalyticsAt    time.Time
 	ownerAnalyticsKey   ownerAnalyticsKey
+	// ownerAnalyticsFlight shares one build between concurrent misses.
+	ownerAnalyticsFlight singleflight.Group
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool

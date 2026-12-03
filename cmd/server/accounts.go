@@ -301,6 +301,22 @@ func (a *accountService) sessionKey() []byte {
 	return k
 }
 
+// linkConsentCol stands for account_node_links.show_public_consent (#1114)
+// in a query queryLinks runs.
+const linkConsentCol = "{{show_public_consent}}"
+
+// queryLinks runs q with linkConsentCol as the column l.show_public_consent.
+// On a table an ingestor older than #1114 made (no such column yet: it adds
+// it at start-up), it runs q again with 0, account.ConsentNodeCount: every
+// opt-in there was given under the old label.
+func queryLinks(ctx context.Context, db *sql.DB, q string, args ...interface{}) (*sql.Rows, error) {
+	rows, err := db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "l.show_public_consent"), args...)
+	if err != nil && strings.Contains(err.Error(), "no such column: l.show_public_consent") {
+		return db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "0"), args...)
+	}
+	return rows, err
+}
+
 func isMissingAccountTable(err error) bool {
 	if err == nil {
 		return false

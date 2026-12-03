@@ -8,12 +8,14 @@ package main
 // completeness; activity; pagination; the cache; and the response shape.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,10 @@ import (
 	"github.com/meshcore-analyzer/dbschema"
 )
 
-const n1114InactHid = 30 // a nameless node whose inactive_nodes name is hidden
+const (
+	n1114InactHid   = 30 // a nameless node whose inactive_nodes name is hidden
+	n1114InactHidNL = 31 // the same, with no link and no claim: only the coverage reads its key (#1115 review N4)
+)
 
 func acc1114(i int) string { return fmt.Sprintf("%032x", 0xacc0000+i) }
 
@@ -70,7 +75,7 @@ type link1114 struct {
 	tier, method   string
 	status         string
 	created, ended time.Duration // before now
-	public         bool
+	public         bool          // opted in under the owner-list label (account.ConsentOwnerList)
 	id             int
 	pubkey         string // a key that is not a seeded node
 }
@@ -94,8 +99,13 @@ func (o *owners1114) link(l link1114) string {
 	id := fmt.Sprintf("%032x", 0x1114000+l.id)
 	mustExec(o.t, o.srv.db, `INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, display_name, created_at, last_login_at)
 		VALUES (?, ?, 'ZZDISPLAY', 1, 1)`, acc1114(l.acc), fmt.Sprintf("%064x", 0xfeed0000+l.acc))
-	mustExec(o.t, o.srv.db, `INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at, show_public)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, acc1114(l.acc), pk, l.tier, l.method, l.status, hash, o.ms(l.created), ended, l.public)
+	consent := account.ConsentNodeCount
+	if l.public {
+		consent = account.ConsentOwnerList
+	}
+	mustExec(o.t, o.srv.db, `INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at,
+		show_public, show_public_consent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, acc1114(l.acc), pk, l.tier, l.method, l.status, hash, o.ms(l.created), ended, l.public, consent)
 	return id
 }
 
@@ -151,6 +161,9 @@ func ownersFixture1114(t *testing.T) *owners1114 {
 	mustExec(t, o.srv.db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, '', 'repeater', 56.1571, 10.2101, ?, ?)`,
 		pk1002(n1114InactHid), o.now.Add(-time.Minute).Format(time.RFC3339), o.now.Add(-400*d).Format(time.RFC3339))
 	mustExec(t, o.srv.db, `INSERT INTO inactive_nodes (public_key, name, last_seen) VALUES (?, 'zzHidden old', '2025-01-01T00:00:00Z')`, pk1002(n1114InactHid))
+	mustExec(t, o.srv.db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, '', 'repeater', 56.1569, 10.2104, ?, ?)`,
+		pk1002(n1114InactHidNL), o.now.Add(-time.Minute).Format(time.RFC3339), o.now.Add(-400*d).Format(time.RFC3339))
+	mustExec(t, o.srv.db, `INSERT INTO inactive_nodes (public_key, name, last_seen) VALUES (?, 'zzHidden unlinked', '2025-01-01T00:00:00Z')`, pk1002(n1114InactHidNL))
 	o.store.InvalidateNodeCache()
 
 	for i, l := range []link1114{
@@ -262,23 +275,26 @@ func TestOwnerAnalytics1114_PublicOwnerList(t *testing.T) {
 	}
 	v, s := account.TierVerified, account.TierSelfReported
 	alpha := PublicOwnerRow{Name: "Alpha2", NodeCount: 2, Nodes: []PublicOwnerNode{node(n1002AarC, "Aarhus C", "repeater", v), node(n1002KbhK, "Kbh K", "repeater", s)}}
-	fox := PublicOwnerRow{Name: "Foxtrot", NodeCount: 1, Nodes: []PublicOwnerNode{node(n1002AarStale, "Aarhus stale", "repeater", s)}}
+	// F's only contact (Foxtrot) is on the room F did not opt in to show:
+	// F is anonymous (owner decision N2 on the #1115 review).
+	anonF := PublicOwnerRow{Anonymous: true, NodeCount: 1, Nodes: []PublicOwnerNode{node(n1002AarStale, "Aarhus stale", "repeater", s)}}
 	anonB := PublicOwnerRow{Anonymous: true, NodeCount: 1, Nodes: []PublicOwnerNode{node(n1002AarC, "Aarhus C", "repeater", v)}}
 	anonH := PublicOwnerRow{Anonymous: true, NodeCount: 1, Nodes: []PublicOwnerNode{node(n1002AarN, "Aarhus N", "repeater", v)}}
 	anonG := PublicOwnerRow{Anonymous: true, NodeCount: 1, Nodes: []PublicOwnerNode{node(n1002NoGPS, "No GPS", "repeater", v)}}
-	want := OwnerListPage{Total: 5, Named: 2, Anonymous: 3, Sort: "nodes", Offset: 0, Limit: 50,
-		Rows: []PublicOwnerRow{alpha, fox, anonB, anonH, anonG}}
+	want := OwnerListPage{Total: 5, Named: 1, Anonymous: 4, Sort: "nodes", Offset: 0, Limit: 50,
+		Rows: []PublicOwnerRow{alpha, anonB, anonH, anonF, anonG}}
 	if !reflect.DeepEqual(got.Owners, want) {
 		t.Fatalf("owners\n got %+v\nwant %+v", got.Owners, want)
 	}
 	byName, _ := o.owners("?sort=name")
-	if wantRows := []PublicOwnerRow{alpha, fox, anonB, anonH, anonG}; !reflect.DeepEqual(byName.Owners.Rows, wantRows) || byName.Owners.Sort != "name" {
+	if wantRows := []PublicOwnerRow{alpha, anonB, anonH, anonF, anonG}; !reflect.DeepEqual(byName.Owners.Rows, wantRows) || byName.Owners.Sort != "name" {
 		t.Fatalf("by name %+v", byName.Owners)
 	}
 	// Names that must never appear: another owner's or an advert claim's
 	// contact (Charlie, Advert), a claim on a left node (Zed), on an
-	// unpositioned node (Gamma), on a hidden node (Bravo); account data.
-	for _, leak := range []string{"Charlie", "Advert", "Rejected", "Zed", "Gamma", "Bravo", "ZZDISPLAY", "ZZADMINCONTACT", acc1114(1), "feed000",
+	// unpositioned node (Gamma), on a hidden node (Bravo), on a node the
+	// owner did not opt in to show (Foxtrot); account data.
+	for _, leak := range []string{"Charlie", "Advert", "Rejected", "Zed", "Gamma", "Bravo", "Foxtrot", "ZZDISPLAY", "ZZADMINCONTACT", acc1114(1), "feed000",
 		pk1002(n1002Black), pk1002(n1002Prefix), pk1002(99), pk1002(n1114InactHid), pk1002(n1002ObsBlack), "zzHidden"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("the answer contains %q", leak)
@@ -336,16 +352,16 @@ func TestOwnerAnalytics1114_Pagination(t *testing.T) {
 		q, want       string
 		offset, limit int
 	}{
-		{"?limit=2", "Alpha2,Foxtrot", 0, 2},
-		{"?limit=2&offset=2", "~Aarhus C,~Aarhus N", 2, 2},
+		{"?limit=2", "Alpha2,~Aarhus C", 0, 2},
+		{"?limit=2&offset=2", "~Aarhus N,~Aarhus stale", 2, 2},
 		{"?limit=2&offset=4", "~No GPS", 4, 2},
 		{"?offset=5", "", 5, 50},
 		{"?offset=99", "", 99, 50},
 		{"?offset=-3&limit=1", "Alpha2", 0, 1},
-		{"?limit=0", "Alpha2,Foxtrot,~Aarhus C,~Aarhus N,~No GPS", 0, 50},
-		{"?limit=100000", "Alpha2,Foxtrot,~Aarhus C,~Aarhus N,~No GPS", 0, 200},
+		{"?limit=0", "Alpha2,~Aarhus C,~Aarhus N,~Aarhus stale,~No GPS", 0, 50},
+		{"?limit=100000", "Alpha2,~Aarhus C,~Aarhus N,~Aarhus stale,~No GPS", 0, 200},
 		{"?sort=bogus&limit=1", "Alpha2", 0, 1},
-		{"?sort=name&offset=1&limit=1", "Foxtrot", 1, 1},
+		{"?sort=name&offset=1&limit=1", "~Aarhus C", 1, 1},
 	} {
 		got, _ := o.owners(c.q)
 		if n := names(got.Owners); n != c.want || got.Owners.Offset != c.offset || got.Owners.Limit != c.limit || got.Owners.Total != 5 {
@@ -364,7 +380,9 @@ func TestOwnerAnalytics1114_CoverageMatchesDagiAreas(t *testing.T) {
 	o := ownersFixture1114(t)
 	got, _ := o.owners("")
 	snap := o.store.dagiSnapshot()
-	strictlyHidden := []int{n1002ObsBlack, n1114InactHid}
+	// n1114InactHidNL has no link and no claim: only the coverage's own
+	// lookup of every repeater and room key hides it (#1115 review N4).
+	strictlyHidden := []int{n1002ObsBlack, n1114InactHid, n1114InactHidNL}
 	if len(got.Coverage.Layers) != 3 {
 		t.Fatalf("%d layers, want kommune, landsdel, region", len(got.Coverage.Layers))
 	}
@@ -438,9 +456,22 @@ func TestOwnerAnalytics1114_HidingANodeLeavesItOut(t *testing.T) {
 }
 
 // The public name is the newest served claim the account saved through a
-// link: a newer one renames the owner; a co-owner's newer claim does not.
+// link on a node it opted in to show: a newer one renames the owner; a
+// co-owner's newer claim does not; a claim on a node the owner did not opt
+// in to show names nobody until they do.
 func TestOwnerAnalytics1114_PublicNameNewestOwnClaim(t *testing.T) {
 	o := ownersFixture1114(t)
+	// F's Foxtrot is on the room F has not opted in to show: anonymous.
+	if got, _ := o.owners("?sort=name"); got.Owners.Named != 1 || got.Owners.Rows[1].Name != "" {
+		t.Fatalf("F is named from a node it does not show: %+v", got.Owners)
+	}
+	// F opts the room in, under the owner-list label: named Foxtrot.
+	mustExec(t, o.srv.db, `UPDATE account_node_links SET show_public = 1, show_public_consent = ? WHERE link_id = ?`,
+		account.ConsentOwnerList, fmt.Sprintf("%032x", 0x1114000+11))
+	o.claims.invalidateOwners()
+	if got, _ := o.owners("?sort=name"); got.Owners.Rows[1].Name != "Foxtrot" || got.Owners.Rows[1].NodeCount != 2 {
+		t.Fatalf("F after opting the room in: %+v", got.Owners.Rows[1])
+	}
 	// A newer claim by A on AarC (supersedes the old one in force).
 	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000001'`)
 	o.claim("b000000000000011", n1002AarC, 1, time.Minute, func(r *claimRow898) { r.contactPublic = "AlphaNew" })
@@ -615,5 +646,212 @@ func TestOwnerAnalytics1114_OpenAPI(t *testing.T) {
 	}
 	if strings.Contains(string(b), "browser") || strings.Contains(m.Description, "browser") {
 		t.Error("the docs still name the browser method")
+	}
+}
+
+// linkID1114 is the id o.link gave link1114.id i.
+func linkID1114(i int) string { return fmt.Sprintf("%032x", 0x1114000+i) }
+
+// Owner decision N1 on the #1115 review: an opt-in given under the old
+// "Show 'N verified owners'" label does not list its owner; the list starts
+// empty. The aggregates and the node page's verified-owner count do not
+// change. One link opted in again under the new label lists that link only.
+// On a table from before the consent column, every opt-in is old-label.
+func TestOwnerAnalytics1114_OldLabelOptInsAreNotListed(t *testing.T) {
+	o := ownersFixture1114(t)
+	before, _ := o.owners("")
+	mustExec(t, o.srv.db, `UPDATE account_node_links SET show_public_consent = ?`, account.ConsentNodeCount)
+	o.claims.invalidateOwners()
+	got, body := o.owners("")
+	if got.Owners.Total != 0 || len(got.Owners.Rows) != 0 || got.Totals.PublicOwners != 0 || got.Totals.PublicLinks != 0 {
+		t.Fatalf("old-label opt-ins are listed: %+v %+v", got.Totals, got.Owners)
+	}
+	if strings.Contains(body, "Alpha") {
+		t.Fatal("an old-label owner is named")
+	}
+	wantTotals := before.Totals
+	wantTotals.PublicOwners, wantTotals.PublicLinks = 0, 0
+	if got.Totals != wantTotals || got.Tiers != before.Tiers || got.Coverage.Overall != before.Coverage.Overall ||
+		got.Completeness != before.Completeness || got.Activity != before.Activity {
+		t.Fatalf("the aggregates changed: %+v, before %+v", got, before)
+	}
+	var page NodeOwnersResponse
+	if w := o.get("/api/nodes/" + pk1002(n1002AarC) + "/owners"); json.Unmarshal(w.Body.Bytes(), &page) != nil || page.VerifiedOwners != 2 {
+		t.Fatalf("the node page count changed: %s", w.Body)
+	}
+	// A opts KbhK in under the owner-list label: listed with that node only.
+	mustExec(t, o.srv.db, `UPDATE account_node_links SET show_public_consent = ? WHERE link_id = ?`, account.ConsentOwnerList, linkID1114(2))
+	o.claims.invalidateOwners()
+	got, _ = o.owners("")
+	if got.Owners.Total != 1 || got.Totals.PublicLinks != 1 || got.Owners.Rows[0].Name != "Alpha2" ||
+		len(got.Owners.Rows[0].Nodes) != 1 || got.Owners.Rows[0].Nodes[0].PubKey != pk1002(n1002KbhK) {
+		t.Fatalf("after one new-label opt-in: %+v", got.Owners)
+	}
+	// Test fixture only: the table as an ingestor older than #1114 left it.
+	mustExec(t, o.srv.db, `ALTER TABLE account_node_links DROP COLUMN show_public_consent`)
+	o.claims.invalidateOwners()
+	got, _ = o.owners("")
+	if got.Owners.Total != 0 || got.Totals.Links != before.Totals.Links {
+		t.Fatalf("without the consent column: %+v %+v", got.Totals, got.Owners)
+	}
+}
+
+// Owner decision N2 and review N3: the name comes from the newest served
+// claim the owner saved through a link on a node they opted in to show.
+// A newer claim on a node they did not opt in to show never names them;
+// when the newest claim on a shown node has no contact text, the owner is
+// anonymous, even with an older text on another of their nodes.
+func TestOwnerAnalytics1114_NameOnlyFromShownNodesNewestClaim(t *testing.T) {
+	o := ownersFixture1114(t)
+	// A's newest claim on HvSande, which A does not show: A stays Alpha2.
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE pubkey = ?`, pk1002(n1002HvSande))
+	o.claim("b000000000000031", n1002HvSande, 1, time.Minute, func(r *claimRow898) { r.contactPublic = "Unshown" })
+	got, body := o.owners("")
+	if got.Owners.Rows[0].Name != "Alpha2" || strings.Contains(body, "Unshown") {
+		t.Fatalf("A is named from a node A does not show: %q", got.Owners.Rows[0].Name)
+	}
+	// A's newest claim on the shown AarC has no contact text: anonymous,
+	// although KbhK still has Alpha2.
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000001'`)
+	o.claim("b000000000000032", n1002AarC, 1, time.Second, func(r *claimRow898) { r.antennaType = "omni" })
+	got, body = o.owners("")
+	if r := got.Owners.Rows[0]; !r.Anonymous || r.Name != "" || r.NodeCount != 2 || got.Owners.Named != 0 {
+		t.Fatalf("A's newest claim has no contact, A is %+v", got.Owners)
+	}
+	if strings.Contains(body, "Alpha2") {
+		t.Fatal("the older contact text still names A")
+	}
+	// A saves a contact again on KbhK, newer still: named by it.
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000002'`)
+	o.claim("b000000000000033", n1002KbhK, 1, time.Millisecond, func(r *claimRow898) { r.contactPublic = "Alpha3" })
+	if got, _ = o.owners(""); got.Owners.Rows[0].Name != "Alpha3" {
+		t.Fatalf("A is %q, want Alpha3", got.Owners.Rows[0].Name)
+	}
+}
+
+// Review F2: an owner who edits a node again supersedes the older claim,
+// and the ingestor's retireOthers (cmd/ingestor/antenna_claims.go) then
+// rewrites its reviewed_at to the time it was retired. Every approved edit
+// still counts once, at its edit time (proven_at): three link edits on one
+// node in the week are three, and an advert claim proven 40 days ago and
+// retired now is not in either window.
+func TestOwnerAnalytics1114_SupersededEditsStillCount(t *testing.T) {
+	o := ownersFixture1114(t)
+	before, _ := o.owners("")
+	// retire is retireOthers' details path for a claim keep just approved
+	// at nowMs: the other approved claims lose their details and contact,
+	// and those left with nothing in force are superseded at nowMs.
+	retire := func(pk, keep string) {
+		t.Helper()
+		nowMs := o.now.UnixMilli()
+		mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0, contact_public = NULL
+			WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND details_in_force = 1`, pk, keep)
+		mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET status = 'superseded', reviewed_at = ?
+			WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND height_in_force = 0 AND details_in_force = 0`, nowMs, pk, keep)
+		o.claims.invalidateOwners()
+	}
+	kbh := pk1002(n1002KbhK)
+	for i, ago := range []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour} {
+		id := fmt.Sprintf("b00000000000004%d", i)
+		o.claim(id, n1002KbhK, 1, ago, func(r *claimRow898) { r.contactPublic = "Alpha2" })
+		retire(kbh, id)
+	}
+	chr := pk1002(n1002Chr)
+	o.claim("b000000000000050", n1002Chr, 0, 40*24*time.Hour, func(r *claimRow898) { r.antennaType = "omni" })
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000008'`)
+	o.claim("b000000000000051", n1002Chr, 0, time.Minute, func(r *claimRow898) { r.antennaType = "panel" })
+	retire(chr, "b000000000000051")
+	var superseded int
+	if err := o.srv.db.conn.QueryRow(`SELECT COUNT(*) FROM node_antenna_claims WHERE status = 'superseded'`).Scan(&superseded); err != nil || superseded != 5 {
+		t.Fatalf("%d superseded claims (%v), want 5", superseded, err)
+	}
+	got, _ := o.owners("")
+	want := before.Activity
+	want.Last7d.LinkEdits += 3
+	want.Last30d.LinkEdits += 3
+	want.Last7d.AdvertEdits++
+	want.Last30d.AdvertEdits++
+	if got.Activity != want {
+		t.Fatalf("activity %+v, want %+v", got.Activity, want)
+	}
+}
+
+// Review N9: a row's nodes are sorted by name, then key, whatever order
+// the links come back in. The nodes' key order (Kbh K 7, Hvide Sande 10,
+// Christiansø 17) is the reverse of their name order.
+func TestOwnerAnalytics1114_RowNodesSorted(t *testing.T) {
+	o := newOwners1114(t, true)
+	v := account.TierVerified
+	for i, n := range []int{n1002KbhK, n1002HvSande, n1002Chr} {
+		o.link(link1114{id: 80 + i, acc: 13, node: n, tier: v, method: account.MethodManual, created: time.Hour, public: true})
+	}
+	got, _ := o.owners("")
+	if len(got.Owners.Rows) != 1 {
+		t.Fatalf("rows %+v", got.Owners.Rows)
+	}
+	var names []string
+	for _, n := range got.Owners.Rows[0].Nodes {
+		names = append(names, n.Name)
+	}
+	if strings.Join(names, ",") != "Christiansø,Hvide Sande,Kbh K" {
+		t.Fatalf("nodes %q, want sorted by name", names)
+	}
+}
+
+// Review N7: concurrent misses share one build. The first build is held
+// until every request is waiting; all get the same pass.
+func TestOwnerAnalytics1114_ConcurrentMissesBuildOnce(t *testing.T) {
+	o := ownersFixture1114(t)
+	const n = 8
+	var builds atomic.Int32
+	release := make(chan struct{})
+	ownerAnalyticsBuildHook = func() {
+		builds.Add(1)
+		<-release
+	}
+	t.Cleanup(func() { ownerAnalyticsBuildHook = nil })
+	passes := make(chan *ownerAnalyticsPass, n)
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			p, err := o.srv.ownerAnalytics(context.Background())
+			passes <- p
+			errs <- err
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for builds.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the other requests join the flight
+	close(release)
+	var first *ownerAnalyticsPass
+	for i := 0; i < n; i++ {
+		p, err := <-passes, <-errs
+		if err != nil || p == nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if first == nil {
+			first = p
+		} else if p != first {
+			t.Fatal("two passes were built")
+		}
+	}
+	if b := builds.Load(); b != 1 {
+		t.Fatalf("%d builds for %d concurrent misses, want 1", b, n)
+	}
+	// A cancelled request does not fail the build it joined.
+	o.claims.invalidateOwners()
+	ctx, cancel := context.WithCancel(context.Background())
+	release = make(chan struct{})
+	ownerAnalyticsBuildHook = func() { cancel(); <-release }
+	done := make(chan error, 1)
+	go func() { _, err := o.srv.ownerAnalytics(ctx); done <- err }()
+	if err := <-done; err == nil {
+		t.Fatal("a cancelled request got an answer")
+	}
+	close(release)
+	if p, err := o.srv.ownerAnalytics(context.Background()); err != nil || p == nil || p.base.Totals.Links == 0 {
+		t.Fatalf("after a cancelled request: %v", err)
 	}
 }

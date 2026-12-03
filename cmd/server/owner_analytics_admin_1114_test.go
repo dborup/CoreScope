@@ -56,8 +56,6 @@ func (o *owners1114) objection(id int, linkID string, byAcc int, status string, 
 	return oid
 }
 
-func linkID1114(i int) string { return fmt.Sprintf("%032x", 0x1114000+i) }
-
 // adminFixture1114 is the M1 fixture plus objections and pending photos:
 // two open objections on visible nodes, one on a hidden node, one decided;
 // three pending photos on visible nodes (two nodes) and one on a hidden one.

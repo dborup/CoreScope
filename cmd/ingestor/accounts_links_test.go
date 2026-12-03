@@ -667,6 +667,60 @@ func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	}
 }
 
+// #1114 (owner decision on the #1115 review): an opt-in stores the label
+// it was given under; an opt-in without one, and an opt-out, store
+// ConsentNodeCount. An ended link is never changed: the owner left, so the
+// opt-in is refused and the old row keeps its values.
+func TestLinks1114_VisibilityConsent(t *testing.T) {
+	r := newLinkRig(t, nil)
+	a := r.acct(1)
+	r.heard(0, advRepeater)
+	r.heard(1, advRepeater)
+	r.linked(a, 0)
+	r.linked(a, 1)
+	on, off := true, false
+	ids := []string{r.linkID(a, 0), r.linkID(a, 1)}
+	consent := func(node int) (show, label int) {
+		t.Helper()
+		show = r.count(`SELECT show_public FROM account_node_links WHERE link_id = ?`, ids[node])
+		label = r.count(`SELECT show_public_consent FROM account_node_links WHERE link_id = ?`, ids[node])
+		return
+	}
+	set := func(node int, v *bool, label int) account.Result {
+		t.Helper()
+		return r.cmd(account.Command{Op: account.OpLinkVisibility, AccountID: a, PubKey: r.nodes[node].pk, ShowPublic: v, Consent: label})
+	}
+	if res := set(0, &on, account.ConsentOwnerList); res.Status != account.RequestDone {
+		t.Fatalf("opt in under the owner-list label: %+v", res)
+	}
+	if show, label := consent(0); show != 1 || label != account.ConsentOwnerList {
+		t.Fatalf("after the owner-list opt-in: show %d label %d", show, label)
+	}
+	if res := set(0, &on, account.ConsentNodeCount); res.Status != account.RequestDone {
+		t.Fatalf("opt in under the old label: %+v", res)
+	}
+	if show, label := consent(0); show != 1 || label != account.ConsentNodeCount {
+		t.Fatalf("an old-label opt-in kept the owner-list consent: show %d label %d", show, label)
+	}
+	set(0, &on, account.ConsentOwnerList)
+	if res := set(0, &off, 0); res.Status != account.RequestDone {
+		t.Fatalf("opt out: %+v", res)
+	}
+	if show, label := consent(0); show != 0 || label != account.ConsentNodeCount {
+		t.Fatalf("after the opt-out: show %d label %d", show, label)
+	}
+	// Leave node 1, then try to opt in on it: refused, the ended row unchanged.
+	if res := r.cmd(account.Command{Op: account.OpLeave, AccountID: a, PubKey: r.nodes[1].pk}); res.Status != account.RequestDone {
+		t.Fatalf("leave: %+v", res)
+	}
+	if res := set(1, &on, account.ConsentOwnerList); res.Status != account.RequestError || res.Error != errNotAnOwner.Error() {
+		t.Fatalf("an ended link opted in: %+v", res)
+	}
+	if show, label := consent(1); show != 0 || label != 0 {
+		t.Fatalf("the ended link changed: show %d label %d", show, label)
+	}
+}
+
 // Pending link codes are bounded per node (all accounts) and per account;
 // a stale generation is refused; sign out everywhere ends the account's
 // waiting link codes.
