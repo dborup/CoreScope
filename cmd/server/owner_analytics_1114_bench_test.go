@@ -120,8 +120,8 @@ func warmOwnersBench1114(tb testing.TB, srv *Server) *ownerAnalyticsPass {
 }
 
 // The pass at realistic sizes, cold (the claim snapshots re-read each time):
-// a loose bound, so it holds on a slow CI runner; the benchmark has the
-// numbers.
+// the best of a few runs against a budget with headroom for a slow CI
+// runner; the benchmark has the numbers.
 func TestOwnerAnalytics1114_PassAtRealisticSizes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("perf")
@@ -132,18 +132,29 @@ func TestOwnerAnalytics1114_PassAtRealisticSizes(t *testing.T) {
 		p.base.Totals.Owners != 4000 || len(p.base.Coverage.Layers) != 3 || p.base.Completeness.OwnedNodes != bench1114Nodes {
 		t.Fatalf("fixture %+v %+v %+v", p.base.Totals, p.base.OwnersPerNode, p.base.Completeness)
 	}
-	const runs = 5
-	t0 := time.Now()
+	// The best of a few cold passes. The pass is mostly SQLite (modernc,
+	// pure Go), which -race instruments: measured ≈ 46 ms plain and
+	// ≈ 1.4 s under -race (≈ 30×, more than the DAGI pass's 12×), so the
+	// budgets are set apart (raceBuild, as the other perf tests).
+	budget, runs := 250*time.Millisecond, 5
+	if raceBuild {
+		budget, runs = 5*time.Second, 2
+	}
+	var best time.Duration
 	for i := 0; i < runs; i++ {
 		srv.antennaClaims().invalidateOwners()
+		t0 := time.Now()
 		if _, err := srv.buildOwnerAnalytics(context.Background(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
+		if d := time.Since(t0); best == 0 || d < best {
+			best = d
+		}
 	}
-	per := time.Since(t0) / runs
-	t.Logf("owners pass, cold claim snapshots, %d nodes / %d links / %d claims: %v", bench1114Nodes, bench1114Links, bench1114Claims, per)
-	if per > 500*time.Millisecond {
-		t.Fatalf("the pass took %v", per)
+	t.Logf("owners pass, cold claim snapshots, %d nodes / %d links / %d claims: best %v (race %v, budget %v)",
+		bench1114Nodes, bench1114Links, bench1114Claims, best, raceBuild, budget)
+	if best > budget {
+		t.Fatalf("the pass took %v, budget %v", best, budget)
 	}
 }
 
