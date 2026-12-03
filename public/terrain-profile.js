@@ -849,6 +849,46 @@
     return { state: 'unknown', label: 'No verdict', tone: 'unknown', detail: detail };
   }
 
+  /* #1017 M4 — linkText is the profile's link budget line: the predicted
+   * reach's path loss over this profile's terrain, and the margin each way
+   * at the operator's sensitivity and environment loss, with each end's
+   * radio (its owner's approved values where stated: only those are named
+   * as the owner's). '' without a link. */
+  var OWNER_RADIO_FIELDS = [
+    ['txPowerDbm', function (v) { return v + ' dBm'; }],
+    ['gainDbi', function (v) { return v + ' dBi'; }],
+    ['cableLossDb', function (v) { return v + ' dB cable loss'; }]
+  ];
+  function linkText(data) {
+    var l = data && data.link;
+    if (!l || !isFinite(Number(l.lossDb)) || !isFinite(Number(l.marginABDb)) || !isFinite(Number(l.marginBADb))) return '';
+    function signed(v) { v = round(Number(v), 0); return (v >= 0 ? '+' : '−') + Math.abs(v) + ' dB'; }
+    var parts = ['Path loss ' + round(Number(l.lossDb), 0) + ' dB',
+      'margin A→B ' + signed(l.marginABDb) + ', B→A ' + signed(l.marginBADb)];
+    var owners = [];
+    [['a', 'A'], ['b', 'B']].forEach(function (s) {
+      var r = data[s[0]] && data[s[0]].radio;
+      if (!r || r.source !== 'owner') return;
+      // Only the values the owner stated are the owner's (#1093 review
+      // F2): the others are the operator's and are not named here.
+      var stated = Array.isArray(r.ownerStated) ? r.ownerStated : [];
+      var vals = [];
+      OWNER_RADIO_FIELDS.forEach(function (f) {
+        if (stated.indexOf(f[0]) >= 0 && isFinite(Number(r[f[0]]))) vals.push(f[1](round(Number(r[f[0]]), 1)));
+      });
+      var t = s[1] + ': owner\'s radio' + (vals.length ? ', ' + vals.join(', ') : '');
+      if (isFinite(Number(r.patternDb)) && isFinite(Number(r.azimuthDeg))) {
+        var p = round(Number(r.patternDb), 0);
+        t += ', aimed ' + Math.round(Number(r.azimuthDeg)) + '° (' + (p ? signed(p) : '0 dB') + ' toward ' + (s[1] === 'A' ? 'B' : 'A') + ')';
+      }
+      owners.push(t);
+    });
+    function num(v) { v = round(Number(v), 0); return (v < 0 ? '−' : '') + Math.abs(v); }
+    var tail = isFinite(Number(l.sensitivityDbm)) && isFinite(Number(l.environmentLossDb))
+      ? ' (sensitivity ' + num(l.sensitivityDbm) + ' dBm, ' + num(l.environmentLossDb) + ' dB environment loss)' : '';
+    return parts.join(' · ') + tail + (owners.length ? '. ' + owners.join('; ') : '') + '.';
+  }
+
   /* surfaceState is the DSM state the panel is allowed to speak, which is
    * not always the one the response carries: #689 review N1 forces the
    * surface to "unknown" on anything but full coverage, and this file holds
@@ -2022,6 +2062,11 @@
       ui.meta = el('p', 'tp-meta');
       ui.meta.setAttribute('data-testid', 'tp-meta');
       controls.appendChild(ui.meta);
+      // #1017 M4: the link budget line.
+      ui.link = el('p', 'tp-meta');
+      ui.link.setAttribute('data-testid', 'tp-link');
+      ui.link.hidden = true;
+      controls.appendChild(ui.link);
       body.appendChild(controls);
 
       panel.appendChild(body);
@@ -2518,6 +2563,8 @@
       if (isFinite(Number(phys.k))) parts.push('k = ' + round(Number(phys.k), 2));
       if (isFinite(Number(phys.f1MaxM))) parts.push('widest Fresnel radius ' + round(Number(phys.f1MaxM), 1) + ' m');
       ui.meta.textContent = parts.join(' · ');
+      ui.link.textContent = linkText(data);
+      ui.link.hidden = !ui.link.textContent;
       [['a', ui.endA], ['b', ui.endB]].forEach(function (pair) {
         var side = pair[0], c = pair[1];
         var end = data[side] || {};
@@ -2755,6 +2802,7 @@
   }
 
   global.TerrainProfile = {
+    linkText: linkText,
     footerCredit: footerCredit,
     fillCredit: fillCredit,
     mixedNote: mixedNote,

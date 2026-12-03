@@ -447,11 +447,14 @@ func (c *antennaClaimService) ownerHeightAt(ctx context.Context, pubkey string, 
 	return &v
 }
 
-// attachOwnerHeights sets owner on the node endpoints that have one.
+// attachOwnerHeights sets owner (the approved height) and radio (the
+// approved station radio, #1017 M4) on the node endpoints that have them.
 func (s *Server) attachOwnerHeights(ctx context.Context, ends *[2]terrainEnd) {
 	for i := range ends {
 		if ends[i].kind == "node" && ends[i].pubkey != "" {
-			ends[i].owner = s.antennaClaims().ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			c := s.antennaClaims()
+			ends[i].owner = c.ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			ends[i].radio = c.ownerRadioAt(ctx, ends[i].pubkey, ends[i].pt)
 		}
 	}
 }

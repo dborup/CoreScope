@@ -1241,7 +1241,13 @@
     wrap.addEventListener('input', function () { dirty = true; });
     wrap.addEventListener('change', function () { dirty = true; });
     loadStation(n, view).then(function (r) {
-      if (dirty || !view.alive || !r || !r.details) return;
+      if (!view.alive || !r || !r.details) return;
+      // The M3 values have no inputs, so they are kept whatever the timing
+      // (#1017 M4, M3 review nit 3): addKept re-applies their rules to
+      // whatever is submitted. The visible fields are pre-filled only while
+      // the owner has not started typing.
+      kept = keptStationFields(r);
+      if (dirty) return;
       var pf = stationPrefill(r);
       type.value = pf.antennaType;
       gain.value = pf.gainRaw;
@@ -1249,7 +1255,6 @@
       inst.value = pf.installation;
       pub.value = pf.contactPublic;
       hwp.set(pf.hardware, pf.hardwareModel);
-      kept = keptStationFields(r);
     });
     return {
       el: wrap,
