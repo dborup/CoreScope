@@ -7022,7 +7022,18 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-env-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-owner-reset {
+  min-height: 44px;
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.reach-owner-reset:disabled { opacity: 0.5; cursor: default; }
 /* #1017 M4 — the owner's station values: marked where they are the
  * starting value, and a per-viewer switch. */
 .reach-field-value.is-owner { color: var(--accent); }

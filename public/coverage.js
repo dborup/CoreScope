@@ -438,6 +438,12 @@
     return Object.keys(own).some(function (f) { return !(st && typeof st[f] === 'number'); });
   }
 
+  /* ownerOverridden: whether a slider has replaced a value the owner stated. */
+  function ownerOverridden(station, useOwner, st) {
+    var own = ownerFields(station, useOwner);
+    return Object.keys(own).some(function (f) { return !!st && typeof st[f] === 'number'; });
+  }
+
   function mercY(latDeg) {
     var r = latDeg * Math.PI / 180;
     return Math.log(Math.tan(Math.PI / 4 + r / 2));
@@ -1021,6 +1027,7 @@
       envHint.appendChild(ui.envReset);
       bud.appendChild(envHint);
       BUDGET_FIELDS.forEach(function (f) { ui[f].addEventListener('input', onBudgetInput); });
+      BUDGET_FIELDS.forEach(function (f) { guardRangeTouch(ui[f], f); });
       // #1017 M4: the owner's station, shown only when the response has one.
       ui.owner = el('div', 'reach-owner');
       ui.owner.setAttribute('data-testid', 'reach-owner');
@@ -1033,6 +1040,11 @@
       orow.appendChild(ui.ownerToggle);
       orow.appendChild(el('span', null, 'Use the owner\'s values for this node'));
       ui.owner.appendChild(orow);
+      ui.ownerReset = el('button', 'reach-owner-reset', 'Reset to the owner\'s values');
+      ui.ownerReset.type = 'button';
+      ui.ownerReset.setAttribute('data-testid', 'reach-owner-reset');
+      ui.ownerReset.addEventListener('click', onOwnerReset);
+      ui.owner.appendChild(ui.ownerReset);
       ui.direction = el('p', 'reach-field-hint');
       ui.direction.setAttribute('data-testid', 'reach-direction');
       ui.owner.appendChild(ui.direction);
@@ -1057,6 +1069,7 @@
         if (overlay) overlay.setOpacity(opacity);
         try { storage() && storage().setItem(OPACITY_KEY, String(opacity)); } catch (_) { /* per-viewer only */ }
       });
+      guardRangeTouch(ui.opacity, 'opacity');
       op.appendChild(ui.opacity);
       panel.appendChild(op);
 
@@ -1243,6 +1256,7 @@
       ui.direction.hidden = !ui.direction.textContent;
       ui.budget.textContent = 'Maximum path loss ' + fmt(budgetOf(state, r), 0) + ' dB';
       ui.envReset.disabled = typeof state.env !== 'number';
+      ui.ownerReset.disabled = !ownerOverridden(stationOf(data), useOwner, state);
       // Whose value the reset returns to: the viewer's default, else the
       // server's.
       ui.envReset.setAttribute('aria-label', 'Reset the environment loss to '
@@ -1467,6 +1481,41 @@
       scheduleRequest();
     }
 
+    /* guardRangeTouch keeps a vertical scroll from moving a slider (#1093
+     * review F6). Chromium puts a range input's value under the finger the
+     * moment a touch lands, even when it turns into a scroll, so the value
+     * the slider had at touchstart is put back once the gesture is more
+     * vertical than horizontal. A tap and a horizontal drag stay as they are. */
+    var SCROLL_SLOP_PX = 8;
+    function guardRangeTouch(input, f) {
+      var g = null;
+      function restore() {
+        if (!g || !g.vertical) return;
+        if (f !== 'opacity') {
+          if (g.had) state[f] = g.prev; else delete state[f];
+        }
+        if (input.value === g.value) return;
+        input.value = g.value;
+        if (f === 'opacity') input.dispatchEvent(new global.Event('input'));
+        else budgetChanged();
+      }
+      input.addEventListener('touchstart', function (e) {
+        var t = e.touches && e.touches.length === 1 ? e.touches[0] : null;
+        g = t ? { x: t.clientX, y: t.clientY, value: input.value, vertical: false,
+          had: !!state && f !== 'opacity' && typeof state[f] === 'number', prev: state && state[f] } : null;
+      }, { passive: true });
+      input.addEventListener('touchmove', function (e) {
+        var t = g && e.touches && e.touches[0];
+        if (!t) return;
+        var dx = Math.abs(t.clientX - g.x), dy = Math.abs(t.clientY - g.y);
+        if (!g.vertical && dy > SCROLL_SLOP_PX && dy > dx) g.vertical = true;
+        restore();
+      }, { passive: true });
+      ['touchend', 'touchcancel'].forEach(function (name) {
+        input.addEventListener(name, function () { restore(); g = null; }, { passive: true });
+      });
+    }
+
     var recolorFrame = 0;
     function onBudgetInput(e) {
       var f = BUDGET_FIELDS.filter(function (k) { return ui[k] === e.target; })[0];
@@ -1480,7 +1529,21 @@
      * the starting values and the direction follow, with no request. */
     function onOwnerToggle() {
       useOwner = !!ui.ownerToggle.checked;
+      if (useOwner) dropOwnerSliders();
       try { storage() && storage().setItem(OWNER_KEY, useOwner ? '1' : '0'); } catch (_) { /* this page only */ }
+      budgetChanged();
+    }
+
+    /* dropOwnerSliders: the sliders on a value the owner stated go back to
+     * the owner's (state drops them, so the link and the "(owner)" label do). */
+    function dropOwnerSliders() {
+      if (!state) return;
+      Object.keys(ownerFields(stationOf(data), true)).forEach(function (f) { delete state[f]; });
+    }
+
+    /* onOwnerReset returns the owner's stated values after a slider moved. */
+    function onOwnerReset() {
+      dropOwnerSliders();
       budgetChanged();
     }
 
@@ -1605,6 +1668,7 @@
     withOwner: withOwner,
     ownerFields: ownerFields,
     ownerInUse: ownerInUse,
+    ownerOverridden: ownerOverridden,
     bearingBins: bearingBins,
     binCounts: binCounts,
     rowCuts: rowCuts,
