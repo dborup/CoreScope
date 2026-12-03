@@ -718,6 +718,9 @@
         cfg.maxNativeZoom = e.maxZoom;
         if (_isZoom(c.maxZoom) && c.maxZoom <= 19 && c.maxZoom > e.maxZoom) cfg.maxZoom = c.maxZoom;
       }
+      // #1123: the server clips this overlay to Danish land, so the tiles
+      // dhm.seaMask skips would come back empty: they are not requested.
+      cfg.skipMask = e.skipSea === true ? decodeTileMask(c.seaMask) : null;
       cfg.label = DHM_OVERLAY_LABELS[id](cfg);
       return cfg;
     }
@@ -1402,7 +1405,7 @@
     };
     // #792: a GridLayer option, so never a WMS parameter.
     if (cfg.maxNativeZoom) opts.maxNativeZoom = cfg.maxNativeZoom;
-    var layer = L.tileLayer.wms(cfg.url, opts);
+    var layer = skipMaskedTiles(L.tileLayer.wms(cfg.url, opts), cfg.skipMask);
     if (o.settingsEvent) _followSettings(layer, o);
     return o.retryPlaceholders ? retryPlaceholderTiles(map, layer) : layer;
   }
@@ -1686,6 +1689,20 @@
     return any;
   }
 
+  // Keeps `layer` from requesting any tile `mask` skips (orthoTileSkipped).
+  // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
+  // tile in range, and that is where `bounds` is applied; extending it is
+  // the one way to keep a tile from being requested at all. No mask: the
+  // layer as it was.
+  function skipMaskedTiles(layer, mask) {
+    if (!mask) return layer;
+    var inBounds = layer._isValidTile;
+    layer._isValidTile = function (coords) {
+      return inBounds.call(this, coords) && !orthoTileSkipped(mask, coords.z, coords.x, coords.y);
+    };
+    return layer;
+  }
+
   function _createOrthoLayer(map, cfg) {
     var mask = decodeTileMask(cfg.foreignMask);
     if (!map.getPane(ORTHO_PANE)) {
@@ -1706,13 +1723,9 @@
       attribution: buildCredit(cfg.attribution, sourceCreditLinks(cfg)),
       className: 'mc-ortho-tiles'
     });
-    // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
-    // tile in range, and that is where `bounds` is applied; extending it is
-    // the one way to keep a tile from being requested at all.
-    var inBounds = ortho._isValidTile;
-    ortho._isValidTile = function (coords) {
-      return inBounds.call(this, coords) && !orthoTileSkipped(mask, coords.z, coords.x, coords.y);
-    };
+    // #1123: the mask is the server's sea mask, so the sea beyond the
+    // buffer is skipped as well as foreign land.
+    skipMaskedTiles(ortho, mask);
     retryPlaceholderTiles(map, ortho);
     var esri = _hasId('esri-imagery') ? REGISTRY['esri-imagery'] : null;
     if (!esri) return ortho;
