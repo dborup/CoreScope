@@ -192,6 +192,24 @@ test('ownerPhotoClaim: the claim id of the saved edit, only with details and pho
   assert.strictEqual(AC.ownerPhotoClaim(d, undefined, on), null);
 });
 
+// Clear-only removal for a node without a position (review PR#1095 N4).
+test('removeBody: clears the height, and the details only when the site has them', () => {
+  eq(AS.removeBody(true), { clear: true, clearDetails: true });
+  eq(AS.removeBody(false), { clear: true });
+});
+test('removedText: the line after a removal, or the review wait', () => {
+  assert.strictEqual(AS.removedText('').kind, 'success');
+  assert.ok(/removed/i.test(AS.removedText('').text));
+  assert.strictEqual(AS.removedText('probation').kind, 'info');
+  assert.ok(/administrator/.test(AS.removedText('probation').text));
+});
+test('removeBody is a clear-only edit: nothing in it sets a value', () => {
+  for (const d of [true, false]) {
+    const b = AS.removeBody(d);
+    assert.ok(!('heightM' in b) && !('details' in b));
+  }
+});
+
 // No HTML sink: every server string reaches the page through textContent.
 test('account-station.js has no HTML sinks', () => {
   const src = fs.readFileSync(pub('account-station.js'), 'utf8');

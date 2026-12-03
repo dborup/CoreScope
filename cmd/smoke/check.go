@@ -47,6 +47,13 @@ type probe struct {
 	// needs as the dhm.APIKeyParam query parameter (#1065); "" for none.
 	// It is appended at send time, so the printed url never holds it.
 	apiKey string
+	// clientKey is the config key of a browser key the request needs inside
+	// its URL (#1065 M6: Skærmkort, whose URL the browser builds with the
+	// key first); "" for none. The key is only ever in the sent URL: the
+	// printed one is built with a placeholder.
+	clientKey string
+	// urlKeyed builds the URL of a clientKey probe from the key.
+	urlKeyed func(key string) (string, error)
 	// url builds the request URL with the client's own builder.
 	url func() (string, error)
 	// rng, when set, is sent as the Range header.
@@ -113,14 +120,18 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		res.verdict, res.err = skip, p.skip
 		return res
 	}
-	for _, k := range []string{p.token, p.apiKey} {
+	for _, k := range []string{p.token, p.apiKey, p.clientKey} {
 		if k != "" && toks[k] == "" {
 			res.verdict, res.err = skip, "no "+k+" in the config"
 			return res
 		}
 	}
 	res.verdict = fail
-	target, err := p.url()
+	build := p.url
+	if p.clientKey != "" {
+		build = func() (string, error) { return p.urlKeyed(toks[p.clientKey]) }
+	}
+	target, err := build()
 	var se skipError
 	if errors.As(err, &se) {
 		res.verdict, res.err = skip, se.Error()
@@ -131,6 +142,13 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 		return res
 	}
 	res.url = target
+	if p.clientKey != "" {
+		// The printed URL never holds the key, not even redacted.
+		if res.url, err = p.urlKeyed(redacted); err != nil {
+			res.err = "building the request: " + err.Error()
+			return res
+		}
+	}
 	if p.apiKey != "" {
 		target += "&" + dhm.APIKeyParam + "=" + url.QueryEscape(toks[p.apiKey])
 	}
@@ -180,6 +198,8 @@ func execute(ctx context.Context, hc *http.Client, p probe, toks tokens) result 
 // (#1065 M0 §5.4): which credential to check, never what upstream said.
 func refusalHint(p probe, status int) string {
 	switch {
+	case p.clientKey != "":
+		return "Datafordeleren refused the browser key: " + p.clientKey + " is missing or invalid, younger than 15 minutes, or its IT-system lacks the Skærmkort WMS"
 	case p.apiKey != "" && status == http.StatusUnauthorized:
 		return "Datafordeleren refused the key: " + p.apiKey + " is missing or invalid, or younger than 15 minutes (a new key takes 15 minutes to become active)"
 	case p.apiKey != "":

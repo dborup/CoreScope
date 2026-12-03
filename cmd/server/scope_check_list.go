@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/meshcore-analyzer/scopeguide"
@@ -89,11 +91,37 @@ type ScopeCheckConfig struct {
 	// serves it only with the API key. Read from the canonical key
 	// scopeCheck.publicList only.
 	PublicList *bool `json:"publicList,omitempty"`
+	// MeshguideURL: the page the scope check links to as the source of its
+	// rules (missing: meshguideScopesURL), e.g. a mirror. Only an absolute
+	// https URL is used. Read from the canonical key scopeCheck.meshguideUrl
+	// only (#1035 M4, rule 8).
+	MeshguideURL string `json:"meshguideUrl,omitempty"`
 }
 
 // ScopeCheckPublicList reports whether the Location list is public.
 func (c *Config) ScopeCheckPublicList() bool {
 	return c == nil || c.ScopeCheck == nil || c.ScopeCheck.PublicList == nil || *c.ScopeCheck.PublicList
+}
+
+// ScopeCheckMeshguideURL is the link both scope-check answers carry in
+// source.url: scopeCheck.meshguideUrl when it is an absolute https URL with
+// a host, else meshguide.dk's region-scope page.
+func (c *Config) ScopeCheckMeshguideURL() string {
+	if c == nil || c.ScopeCheck == nil {
+		return meshguideScopesURL
+	}
+	return validScopeCheckURL(c.ScopeCheck.MeshguideURL)
+}
+
+// validScopeCheckURL trims raw and returns it when it is an absolute https
+// URL with a host, else meshguideScopesURL.
+func validScopeCheckURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return meshguideScopesURL
+	}
+	return raw
 }
 
 // nodeScopeListRows reads every repeater and room, each with its newest
@@ -121,11 +149,11 @@ func (db *DB) nodeScopeListRows(ctx context.Context) ([]nodeScopeListRow, error)
 
 // buildScopeCheckList is the pure part: one verdict per row, sorted by
 // postnummer, name and key.
-func buildScopeCheckList(g *scopeguide.Guide, idx *dagiIndex, rows []nodeScopeListRow, now time.Time) *scopeCheckListBuild {
+func buildScopeCheckList(g *scopeguide.Guide, idx *dagiIndex, rows []nodeScopeListRow, now time.Time, url string) *scopeCheckListBuild {
 	b := &scopeCheckListBuild{resp: ScopeCheckListResponse{
 		GeneratedAt: now.UTC().Format(time.RFC3339),
 		Rows:        make([]ScopeCheckListRow, 0, len(rows)),
-		Source:      nodeScopeCheckSource(g),
+		Source:      nodeScopeCheckSource(g, url),
 	}}
 	for _, r := range rows {
 		v := nodeScopeVerdict(g, idx, r.pubkey, r.row)
@@ -220,7 +248,7 @@ func (s *Server) handleScopeCheckList(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return buildScopeCheckList(g, idx, rows, time.Now()), nil
+		return buildScopeCheckList(g, idx, rows, time.Now(), s.cfg.ScopeCheckMeshguideURL()), nil
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query failed")

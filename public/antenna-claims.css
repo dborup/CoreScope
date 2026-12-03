@@ -193,3 +193,7 @@ a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self:
 /* The admin queue scrolls its last row's buttons clear of the phone's bottom
    nav (review PR#1102 F5); --bottom-nav-reserve is 0px on desktop. */
 .tools-landing.ac-admin { padding-bottom: calc(24px + var(--bottom-nav-reserve, 0px)); }
+
+/* "Remove my station data" for an owner of a node without a position. */
+.acst-remove-box { margin-top: 8px; }
+.acst-remove-box .btn { min-height: 44px; }

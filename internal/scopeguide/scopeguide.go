@@ -22,7 +22,8 @@
 //
 // The package is pure and read-only: the assets are embedded and parsed
 // once; nothing here touches a database. Constants that may become config
-// later (AGENTS.md rule 8, #1035 M4): the roles checked (repeater, room).
+// later (AGENTS.md rule 8): the roles checked (repeater, room). Fixed by owner
+// decision 8 on #1035, so #1035 M4 left them out of config.
 package scopeguide
 
 import (
