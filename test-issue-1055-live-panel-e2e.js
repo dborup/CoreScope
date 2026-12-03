@@ -21,7 +21,9 @@
  *      "why?". Again with the widest installed font of a list that
  *      includes Apple's, Android's and Windows' system fonts and a 4-digit
  *      count, so the check depends on neither the CI fonts nor the fixture
- *      (#1092 review F1).
+ *      (#1092 review F1); on a phone that line gives way, and its text is
+ *      cut at its box with the ellipsis, painting nothing over "why?"
+ *      (#1092 review N1).
  *   3. The area rule selector (#1055 M3) is not shown with no filter (its
  *      computed display, #1087 review N1) and shown with one, each radio the
  *      element at its centre once a capped panel (#667) is scrolled to it;
@@ -40,6 +42,9 @@
  *      visible part without a scroll (#1092 review F2); "why?" is a 48 px
  *      target (#1092 review F4); a cleared filter closes the explanation,
  *      so the next pick shows the line alone (#1092 review F5).
+ *   6. At 1024x768 the open panel fits after an Area pick; a shorter window
+ *      that caps it later does not scroll it to the selector (#1092 review
+ *      N2: the reveal after a pick ends once the panel fits).
  * The phone sizes (2-5) run in Chromium and, when it launches, in WebKit
  * (the iPhone Safari engine); a WebKit that does not launch is reported
  * and skipped (CI installs Chromium only).
@@ -208,6 +213,29 @@ function assertOneLine(l, where) {
     where + ': "why?" ' + JSON.stringify(l.why) + ' sticks out of the notice ' + JSON.stringify(l.notice) + ' or the panel ' + JSON.stringify(l.panel));
 }
 
+// #1092 review N1: a line that gives way ends in its ellipsis, cut at its
+// box (text-overflow draws nothing without overflow: hidden), so its text
+// paints nothing past the box, over the gap and "why?": the strip from the
+// line's right edge to the end of the notice's row is the same picture with
+// the line shown and hidden.
+async function assertEllipsis(page, where) {
+  const strip = await page.evaluate(() => {
+    const line = document.getElementById('liveScopeLine');
+    const l = line.getBoundingClientRect();
+    const head = document.querySelector('#liveScopeNotice .live-scope-notice-head').getBoundingClientRect();
+    const x = Math.ceil(l.right), y = Math.floor(head.top);
+    return { textOverflow: getComputedStyle(line).textOverflow, clip: { x, y, width: Math.floor(head.right) - x, height: Math.ceil(head.bottom) - y } };
+  });
+  assert.equal(strip.textOverflow, 'ellipsis', where + ': the line is cut without its ellipsis');
+  const picture = () => page.screenshot({ clip: strip.clip, animations: 'disabled', caret: 'hide' });
+  const lineShown = (on) => page.evaluate(on => { document.getElementById('liveScopeLine').style.visibility = on ? '' : 'hidden'; }, on);
+  const shown = await picture();
+  await lineShown(false);
+  const hidden = await picture();
+  await lineShown(true);
+  assert(shown.equals(hidden), where + ': the line\'s text paints past its box ' + JSON.stringify(strip.clip) + ', over "why?"');
+}
+
 // #1092 review F1: the widest of FONTS for the notice's text, forced on the
 // page (an installed font wins over a fallback; a missing one measures as
 // the fallback, so it never wins by being missing).
@@ -355,7 +383,10 @@ async function main() {
       for (const [width, height] of TAP_SIZES) {
         await phoneTaps(browser, BASE, engine, width, height, numbers);
       }
-      if (engine === 'chromium') await reloadRun(browser, BASE);
+      if (engine === 'chromium') {
+        await reloadRun(browser, BASE);
+        await desktopRevealRun(browser, BASE, numbers);
+      }
       await browser.close();
       browser = null;
     }
@@ -493,9 +524,10 @@ async function sizeRun(browser, BASE, engine, width, height, theme, numbers) {
   // #1092 review F1: Apple's system font made "why?" wrap. The widest
   // installed font and a 4-digit count: still one line with "why?" on it,
   // and the panel still clears the map buttons.
-  await step(size + ': with the widest font and a ' + LONG_COUNT + ' count the notice is one line with "why?" on it', async () => {
+  await step(size + ': with the widest font and a ' + LONG_COUNT + ' count the notice is one line with "why?" on it, cut with its ellipsis', async () => {
     const font = await forceWidestFont(page);
     await page.evaluate((n) => { window.DagiFilter.hiddenCount = () => Promise.resolve(n); }, LONG_COUNT);
+    let cut = 0;
     for (const rule of ['touches', 'from']) {
       await scrollPanelTo(page, '#liveAreaRule');
       await page.click('#liveAreaRule [data-rule="' + rule + '"]'); // renders the notice again
@@ -503,8 +535,13 @@ async function sizeRun(browser, BASE, engine, width, height, theme, numbers) {
       await frames(page);
       const l = await noticeLine(page);
       assertOneLine(l, size + ' ' + rule + ', ' + font);
+      if (l.ellipsis) await assertEllipsis(page, size + ' ' + rule + ', ' + font);
+      cut += l.ellipsis;
       numbers.push(size + ' ' + rule + ': widest font ' + font + ', notice ' + Math.round(l.notice.w) + ' px' + (l.ellipsis ? ', the line ends in its ellipsis' : ''));
     }
+    // On a phone the longest line gives way, so its ellipsis is checked
+    // (#1092 review N1).
+    if (width <= 640) assert(cut, size + ': with ' + font + ' and a ' + LONG_COUNT + ' count no line gave way; its ellipsis went unchecked');
     await shot(page, shotName('widest-font'));
     await assertClear(page, size + ' widest font');
     if (width <= 640) assertSharedRow(await ruleSelector(page), size + ' widest font');
@@ -678,6 +715,40 @@ async function reloadRun(browser, BASE) {
     await page.reload();
     await liveReady(page);
     assert.equal(await expanded(), 'false', 'the closed controls were not remembered');
+    await ctx.close();
+  });
+}
+
+// #1092 review N2: on a desktop the open panel fits after a pick, so the
+// pick reveals nothing; once its rows are in (the outline toggle), a later
+// cap, here a shorter window, is not the pick's and leaves the panel's scroll
+// alone.
+async function desktopRevealRun(browser, BASE, numbers) {
+  await step('1024x768: after an Area pick on a panel that fits, a shorter window does not scroll the panel to the selector', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    await ctx.addInitScript(() => localStorage.setItem('live-controls-expanded', 'true'));
+    const page = await ctx.newPage();
+    const errors = pageErrors(page);
+    await page.goto(BASE + '/#/live');
+    await liveReady(page);
+    await openControls(page);
+    await page.click('#liveAreaFilter .region-dropdown-trigger');
+    await page.click('#liveAreaFilter [data-area="AARHUS"]');
+    await noticeSettled(page, false);
+    await page.waitForSelector('#liveSelectedAreaLabel', { state: 'visible' }); // the pick's last row
+    await frames(page);
+    const SCOPE = ['#liveAreaRule [data-rule="from"]'];
+    const fits = await inPanelView(page, SCOPE);
+    assert(!fits.capped, 'the panel is capped at 1024x768');
+    await page.setViewportSize({ width: 1024, height: 300 });
+    await frames(page);
+    await frames(page);
+    const v = await inPanelView(page, SCOPE);
+    numbers.push('1024x768 -> 1024x300 after an Area pick: ' + (v.capped ? 'capped' : 'not capped') + ', scrollTop ' + v.scrollTop + ', ' + (v.out.length ? 'the selector under the fold' : 'the selector in view'));
+    assert.equal(v.scrollTop, 0, 'the panel scrolled to the selector after the window got shorter');
+    // The selector is under the fold, so a reveal would have scrolled.
+    assert(v.capped && v.out.length, 'the shorter window does not hide the selector under the panel\'s fold: ' + JSON.stringify(v));
+    assert.deepEqual(errors, []);
     await ctx.close();
   });
 }
