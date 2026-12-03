@@ -3095,13 +3095,15 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .byop-hex { font-size: .75rem; word-break: break-all; color: var(--text-muted); background: var(--surface-1); padding: 8px; border-radius: 4px; max-height: 80px; overflow: auto; }
 .byop-pre { font-size: .75rem; margin: 0; white-space: pre-wrap; }
 
-/* Favorites nav dropdown */
+/* Favorites nav dropdown. #1033: it is moved to <body> and is position:fixed
+   (top/right set by positionFavDropdown in app.js), because .top-nav has
+   overflow:hidden and hides .nav-right on phones, which clipped it. */
 .nav-fav-wrap { position: relative; }
 .nav-fav-dropdown {
-  display: none; position: absolute; top: 100%; right: 0; z-index: 1000;
-  min-width: 260px; max-height: 360px; overflow-y: auto;
+  display: none; position: fixed; top: 0; right: 0; z-index: 1200;
+  min-width: 260px; max-width: calc(100vw - 16px); max-height: min(360px, calc(100vh - 80px)); overflow-y: auto;
   background: var(--surface-1, var(--detail-bg)); border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0,0,0,.15); margin-top: 6px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.15);
 }
 .nav-fav-dropdown.open { display: block; }
 .fav-dd-empty { padding: 20px; text-align: center; color: var(--text-muted); font-size: .85rem; }
