@@ -22,6 +22,12 @@
   'use strict';
 
   var PAGE_SIZE = 50;
+  // The owner list is never cached in the page: consent withdrawn on the
+  // account page must not linger here (#1114 M2 review F1).
+  var OWNER_LIST_TTL_MS = 0;
+  // Below this width the per-area table starts folded, so the owner list
+  // (the tab's headline, #1114 owner decision) is not behind ~99 kommuner.
+  var NARROW_QUERY = '(max-width: 640px)';
   var URL_PARAMS = ['olayer', 'osort', 'opage'];
   var SORTS = ['nodes', 'name'];
   var LAYERS = [
@@ -161,6 +167,27 @@
     });
     rows.forEach(function (r) { delete r.ratio; });
     return { overall: overall, layer: chosen, layers: layers, rows: rows };
+  }
+
+  // foldAreas splits coverageView's rows: the areas with active repeaters or
+  // room servers are shown, the empty ones ("—") are folded behind a
+  // button (#1114 M2 review F3).
+  function foldAreas(rows) {
+    var shown = [], folded = [];
+    list(rows).forEach(function (r) { if (r) (r.active > 0 ? shown : folded).push(r); });
+    return { shown: shown, folded: folded };
+  }
+
+  // areasOpen says whether the per-area table starts unfolded: always on a
+  // wide screen; on a narrow one only when a deep link chose a layer.
+  function areasOpen(narrow, params) {
+    return !narrow || layerKnown(obj(params).olayer);
+  }
+
+  function areasSummary(layerParam, shownCount) {
+    var label = 'area';
+    LAYERS.forEach(function (l) { if (l.param === layerParam) label = l.label.toLowerCase(); });
+    return 'Coverage per ' + label + ' · ' + shownCount + (shownCount === 1 ? ' area' : ' areas') + ' with active nodes';
   }
 
   function completenessView(c0) {
@@ -315,9 +342,15 @@
     var v = coverageView(resp.coverage, state.view.layer);
     s.appendChild(kv(v.overall, 'text', 'Coverage'));
     if (!v.layers.length) return s;
+    var fold = h('details', 'own-an-areas-fold');
+    fold.open = !!state.areasOpen;
+    var sum = h('summary', 'own-an-areas-sum');
+    fold.appendChild(sum);
     var slot = h('div', 'own-an-areas');
     function draw(layer) {
       var w = coverageView(resp.coverage, layer);
+      var f = foldAreas(w.rows);
+      sum.textContent = areasSummary(w.layer, f.shown.length);
       slot.textContent = '';
       var head = h('div', 'own-an-controls');
       head.appendChild(select('ownAnLayer', 'Areas by', w.layers.map(function (l) { return { value: l.param, label: l.label }; }), w.layer, function (val) {
@@ -330,9 +363,11 @@
       var hr = t.createTHead().insertRow();
       ['Area', 'Active', 'With an owner', 'Share'].forEach(function (x) { var th = h('th', null, x); th.scope = 'col'; hr.appendChild(th); });
       var body = t.createTBody();
-      w.rows.forEach(function (r) {
+      var foldedRows = [];
+      f.shown.concat(f.folded).forEach(function (r, i) {
         var tr = body.insertRow();
         tr.dataset.code = r.code;
+        if (i >= f.shown.length) { tr.hidden = true; tr.dataset.empty = '1'; foldedRows.push(tr); }
         var td = h('td', 'own-an-area');
         var a = h('a', null, r.name);
         a.href = r.href;
@@ -343,10 +378,25 @@
         tr.appendChild(h('td', 'own-an-num', r.pct));
       });
       slot.appendChild(t);
-      slot.appendChild(h('p', 'own-an-note', 'Lowest share first; areas without active repeaters or room servers last. An area links to its nodes.'));
+      if (foldedRows.length) {
+        var more = h('button', 'btn btn-secondary own-an-empty-toggle');
+        more.type = 'button';
+        var showText = 'Show ' + foldedRows.length + (foldedRows.length === 1 ? ' area' : ' areas') + ' without active repeaters or room servers';
+        more.textContent = showText;
+        more.setAttribute('aria-expanded', 'false');
+        more.addEventListener('click', function () {
+          var open = more.getAttribute('aria-expanded') !== 'true';
+          foldedRows.forEach(function (tr) { tr.hidden = !open; });
+          more.setAttribute('aria-expanded', open ? 'true' : 'false');
+          more.textContent = open ? 'Hide the areas without active repeaters or room servers' : showText;
+        });
+        slot.appendChild(more);
+      }
+      slot.appendChild(h('p', 'own-an-note', 'Lowest share first. An area links to its nodes.'));
     }
     draw(v.layer);
-    s.appendChild(slot);
+    fold.appendChild(slot);
+    s.appendChild(fold);
     return s;
   }
 
@@ -466,7 +516,8 @@
   // render draws the tab into el from fetchJSON(path, opts), the app's
   // cached api() in the page. An answer that arrives after the user left
   // the tab (current() false) or after a newer page was asked for is
-  // dropped. deps (tests): getHash, setHash, urlState.
+  // dropped. deps (tests): getHash, setHash, urlState, narrow (the
+  // NARROW_QUERY match).
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var getHash = deps.getHash || function () { return root.location ? root.location.hash : ''; };
@@ -474,7 +525,13 @@
     var urlState = deps.urlState || root.URLState;
     var gen = 0;
     var live = function () { return el.isConnected && (!current || current()); };
-    var state = { view: parseView(hashParams(getHash)) };
+    var params = hashParams(getHash);
+    var state = { view: parseView(params) };
+    var narrow = deps.narrow;
+    if (narrow == null) {
+      try { narrow = !!(root.matchMedia && root.matchMedia(NARROW_QUERY).matches); } catch (e) { narrow = false; }
+    }
+    state.areasOpen = areasOpen(narrow, params);
     state.setView = function (patch) {
       Object.keys(patch).forEach(function (k) { state.view[k] = patch[k]; });
       if (urlState && live()) {
@@ -484,7 +541,10 @@
     };
     function fetchPage() {
       var my = ++gen;
-      return Promise.resolve().then(function () { return fetchJSON(requestPath(state.view), { ttl: 30000 }); }).then(function (d) {
+      // No client cache (OWNER_LIST_TTL_MS): a withdrawn opt-in must leave
+      // the list at once, and the server's pass is already cached and
+      // rebuilt when a withdrawal is applied (#1114 M2 review F1).
+      return Promise.resolve().then(function () { return fetchJSON(requestPath(state.view), { ttl: OWNER_LIST_TTL_MS }); }).then(function (d) {
         if (my !== gen || !live()) return null;
         var o = obj(obj(d).owners);
         // A page past the end (an old link): show the last page instead.
@@ -541,7 +601,8 @@
   }
 
   root.AnalyticsOwners = {
-    PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS,
+    PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS, OWNER_LIST_TTL_MS: OWNER_LIST_TTL_MS,
+    foldAreas: foldAreas, areasOpen: areasOpen, areasSummary: areasSummary,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath,
     pct: pct, share: share, tierLabel: tierLabel, roleLabel: roleLabel,
     methodsView: methodsView, totalsView: totalsView, coverageView: coverageView,

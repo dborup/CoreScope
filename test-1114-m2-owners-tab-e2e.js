@@ -21,7 +21,8 @@
  *      note, the Owners button hidden, one request;
  *   2. desktop 1440x900 dark: the totals, proof and method rows (code in the
  *      name and admin login only), owners per node, coverage overall and per
- *      area (lowest share first, area links to the node filter), the layer
+ *      area (lowest share first, area links to the node filter; the table
+ *      unfolded, the empty area folded behind a toggle), the layer
  *      select writing olayer=, completeness, activity, the owner list with
  *      a named and an anonymous row, tier chips on the tier variables (a
  *      live override repaints), markup in a name or a node name stays text;
@@ -30,8 +31,12 @@
  *      for the right offset; the sort select resets the page; a page past
  *      the end shows the last page; another tab drops olayer/osort/opage;
  *   4. a slow answer that lands after the user left the tab is dropped;
+ *   4b. (fix round F1/F2) the owner list is fetched again on each view (no
+ *      page cache), and page 1's late answer never replaces page 2 asked
+ *      for after it;
  *   5. phone 375x560 light and dark, cold start on Home with real taps:
- *      More → Analytics → Owners → Next, every box inside the screen, no
+ *      More → Analytics → Owners → Next, the area table folded (a tap on its
+ *      summary opens it), every box inside the screen, no
  *      sideways scroll;
  *   5b. axe: the CI ruleset on the drawn tab, desktop and phone, light and
  *      dark, zero violations;
@@ -134,6 +139,8 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
       rec.owners.push(r.request().url());
       if (o.real) return r.continue();
       if (o.delayMs) await new Promise((res) => setTimeout(res, o.delayMs));
+      const d = o.delayFor ? o.delayFor(r.request().url()) : 0;
+      if (d) await new Promise((res) => setTimeout(res, d));
       return json(r, 200, answerFor(r.request().url()));
     });
     if (!o.real && !o.account) {
@@ -206,6 +213,20 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     assert(JSON.stringify(cov) === JSON.stringify(['60 of 200 (30%)', '5 of 20 (25%)', '30 of 220 (14%)', '9']), JSON.stringify(cov));
     const areas = await page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.map((r) => [r.dataset.code, r.querySelector('a').getAttribute('href'), r.cells[3].textContent]));
     assert(JSON.stringify(areas) === JSON.stringify([['0101', '#/nodes?kommune=0101', '20%'], ['0751', '#/nodes?kommune=0751', '50%'], ['0147', '#/nodes?kommune=0147', '—']]), JSON.stringify(areas));
+    // Fix round F3: on a wide screen the area table is unfolded; the empty
+    // area ("—") is folded behind a button.
+    assert(await page.$eval('details.own-an-areas-fold', (d) => d.open), 'the area table is folded on a wide screen');
+    assert(/Coverage per kommune · 2 areas with active nodes/.test(await page.$eval('.own-an-areas-sum', (e) => e.textContent)), 'summary ' + await page.$eval('.own-an-areas-sum', (e) => e.textContent));
+    const aligns = await page.$$eval('.own-an-areas-table tbody tr:first-child td.own-an-num, .own-an-kv td.own-an-num', (cs) => cs.map((c) => getComputedStyle(c).textAlign));
+    assert(aligns.length > 3 && aligns.every((a) => a === 'right'), 'numbers are not right-aligned under their headers: ' + JSON.stringify(aligns));
+    const hiddenRows = () => page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.filter((r) => r.hidden).map((r) => r.dataset.code));
+    assert(JSON.stringify(await hiddenRows()) === '["0147"]', 'hidden rows ' + JSON.stringify(await hiddenRows()));
+    const toggle = '.own-an-empty-toggle';
+    assert(/Show 1 area without active/.test(await page.$eval(toggle, (b) => b.textContent)), 'toggle text');
+    await page.click(toggle);
+    assert(JSON.stringify(await hiddenRows()) === '[]' && await page.$eval(toggle, (b) => b.getAttribute('aria-expanded')) === 'true', 'the toggle does not show the empty areas');
+    await page.click(toggle);
+    assert(JSON.stringify(await hiddenRows()) === '["0147"]', 'the toggle does not fold them again');
     const layers = await page.$$eval('#ownAnLayer option', (os) => os.map((x) => x.value));
     assert(JSON.stringify(layers) === JSON.stringify(['kommune', 'landsdel', 'dkregion']), JSON.stringify(layers));
     await page.selectOption('#ownAnLayer', 'landsdel');
@@ -297,6 +318,39 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     await ctx.close();
   });
 
+  // ── 4b. Fix round F1/F2: no client cache; a late older answer ─────────
+  await step('the owner list is re-read on each view, and a page answer that lands after a newer page is dropped', async () => {
+    // Page 1 by name is slow; every other answer is at once.
+    const slow = (u) => { const q = new URL(u).searchParams; return q.get('sort') === 'name' && q.get('offset') === '0' ? 1500 : 0; };
+    const { ctx, rec } = await newCtx({ delayFor: slow });
+    const { page, errors } = await newPage(ctx);
+    await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+    await shown(page);
+    await page.waitForFunction(() => !document.querySelector('.tab-btn[data-tab="owners"]').hidden);
+    assert(rec.owners.length === 1, rec.owners.length + ' requests on the first view');
+    // F1: back on the tab within seconds, the list is asked for again (a
+    // withdrawn opt-in must not linger in a page cache).
+    await page.click('.tab-btn[data-tab="overview"]');
+    await page.waitForFunction(() => !document.querySelector('.own-an'));
+    await page.click('.tab-btn[data-tab="owners"]');
+    await shown(page);
+    assert(rec.owners.length === 2, rec.owners.length + ' requests after coming back: the page served a cached owner list');
+    // F2: sort by name (page 1, slow), then Next (page 2, at once). Page 2
+    // is drawn first; page 1's late answer must not replace it.
+    await page.selectOption('#ownAnSort', 'name');
+    await page.waitForFunction(() => document.querySelector('.own-an-owners-slot').getAttribute('aria-busy') === 'true');
+    await page.click('.own-an-next');
+    await page.waitForFunction(() => /page 2 of 3/.test(document.querySelector('.own-an-page').textContent));
+    await page.waitForTimeout(2200); // the slow page 1 answer has landed
+    assert(rec.owners.length === 4, rec.owners.length + ' requests');
+    assert(/Owners 51–100 of 120 · page 2 of 3/.test(await pageText(page)), 'a late answer replaced the newer page: ' + await pageText(page));
+    const firstName = await page.$eval('.own-an-owner-name', (e) => e.textContent);
+    assert(firstName === BY_NAME[50].name, firstName + ' vs ' + BY_NAME[50].name);
+    assert(/[?&]opage=2\b/.test(await hash(page)) && /[?&]osort=name\b/.test(await hash(page)), 'hash ' + await hash(page));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
   // ── 5. Phone ─────────────────────────────────────────────────────────
   for (const theme of ['light', 'dark']) {
     await step('phone 375x560 ' + theme + ', cold start on Home, real taps: Owners and Next fit the screen', async () => {
@@ -311,6 +365,16 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
       await tap('.tab-btn[data-tab="owners"]', 24);
       await shown(page);
       assert(/[?&]tab=owners\b/.test(await hash(page)), 'hash ' + await hash(page));
+      // Fix round F3: on a phone the area table starts folded, so the owner
+      // list is not behind every area; a real tap on the summary opens it.
+      assert(!(await page.$eval('details.own-an-areas-fold', (d) => d.open)), 'the area table is open on a phone');
+      const foldExtra = () => page.$eval('details.own-an-areas-fold', (d) => Math.round(d.getBoundingClientRect().height - d.querySelector('summary').getBoundingClientRect().height));
+      assert(await foldExtra() <= 1, 'the folded table takes ' + await foldExtra() + ' px');
+      await tap('.own-an-areas-sum', 44);
+      await page.waitForFunction(() => document.querySelector('details.own-an-areas-fold').open);
+      assert(await foldExtra() > 40, 'the tapped fold shows no table: ' + await foldExtra() + ' px');
+      await tap('.own-an-areas-sum', 44);
+      await page.waitForFunction(() => !document.querySelector('details.own-an-areas-fold').open);
       let out = await outside(page);
       assert(out.length === 0, 'boxes outside the screen: ' + JSON.stringify(out));
       assert(await sideways(page) <= 0, 'sideways scroll');

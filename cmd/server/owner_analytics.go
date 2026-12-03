@@ -271,6 +271,11 @@ type ownerAnalyticsKey struct {
 	epoch uint64
 }
 
+// flight is the singleflight key of a build under k.
+func (k ownerAnalyticsKey) flight() string {
+	return "owners|" + strconv.FormatUint(k.gen.blacklist, 10) + "|" + strconv.FormatUint(k.gen.hiddenPrefixes, 10) + "|" + strconv.FormatUint(k.epoch, 10)
+}
+
 // GET /api/analytics/owners?sort=nodes|name&offset=&limit=
 func (s *Server) handleOwnerAnalytics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -298,7 +303,9 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 	if p := s.cachedOwnerAnalytics(key); p != nil {
 		return p, nil
 	}
-	ch := s.ownerAnalyticsFlight.DoChan("owners", func() (interface{}, error) {
+	// The flight is per key: a request after a bump (a withdrawn opt-in,
+	// #1114 M2 review F1) never joins a build that read the DB before it.
+	ch := s.ownerAnalyticsFlight.DoChan(key.flight(), func() (interface{}, error) {
 		// A build that finished while this one waited for the flight.
 		if p := s.cachedOwnerAnalytics(key); p != nil {
 			return p, nil

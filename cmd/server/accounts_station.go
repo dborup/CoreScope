@@ -180,37 +180,53 @@ func (s *Server) handleAccountStation(w http.ResponseWriter, r *http.Request) {
 		cmd.Op, cmd.PubKey, cmd.Station = account.OpStationSet, pk, &e
 		return true
 	}, func(cmd account.Command) interface{} {
-		a.rememberStationEdit(cmd.RequestID)
+		a.rememberOwnerEdit(cmd.RequestID)
 		return AccountStationResponse{RequestID: cmd.RequestID, Review: review}
 	})
 }
 
-// rememberStationEdit records a queued station edit. At the cap
-// (linkOwnerCap) the older half is dropped: an edit nobody polls any more
-// only waits for the snapshots' own expiry.
-func (a *accountService) rememberStationEdit(id string) {
-	a.claimMu.Lock()
-	defer a.claimMu.Unlock()
-	if limit := a.linkOwnerCap(); len(a.stationEditsOrder) >= limit {
-		drop := len(a.stationEditsOrder) - limit/2
-		for _, old := range a.stationEditsOrder[:drop] {
-			delete(a.stationEdits, old)
-		}
-		a.stationEditsOrder = append([]string(nil), a.stationEditsOrder[drop:]...)
+// ownerListOp reports whether op can take an owner off the public owner
+// list or change the node page's owner count (#1114 M2 review F1): a
+// visibility change, a leave, an account deletion, an administrator's
+// removal or an upheld objection. Withdrawn consent must show at once.
+func ownerListOp(op string) bool {
+	switch op {
+	case account.OpLinkVisibility, account.OpLeave, account.OpDelete, account.OpAdminLinkRemove, account.OpAdminObjectionDecide:
+		return true
 	}
-	a.stationEdits[id] = true
-	a.stationEditsOrder = append(a.stationEditsOrder, id)
+	return false
 }
 
-// takeStationEdit reports whether id is a remembered station edit, and
-// forgets it: its "done" drops the snapshots once.
-func (a *accountService) takeStationEdit(id string) bool {
+// rememberOwnerEdit records a queued write whose "done" must drop the owner
+// snapshots (ownerEdits). At the cap (linkOwnerCap) the older half is
+// dropped: a write nobody polls any more only waits for the snapshots' own
+// expiry.
+func (a *accountService) rememberOwnerEdit(id string) {
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
-	if !a.stationEdits[id] {
+	if a.ownerEdits[id] {
+		return
+	}
+	if limit := a.linkOwnerCap(); len(a.ownerEditsOrder) >= limit {
+		drop := len(a.ownerEditsOrder) - limit/2
+		for _, old := range a.ownerEditsOrder[:drop] {
+			delete(a.ownerEdits, old)
+		}
+		a.ownerEditsOrder = append([]string(nil), a.ownerEditsOrder[drop:]...)
+	}
+	a.ownerEdits[id] = true
+	a.ownerEditsOrder = append(a.ownerEditsOrder, id)
+}
+
+// takeOwnerEdit reports whether id is a remembered owner edit, and forgets
+// it: its "done" drops the snapshots once.
+func (a *accountService) takeOwnerEdit(id string) bool {
+	a.claimMu.Lock()
+	defer a.claimMu.Unlock()
+	if !a.ownerEdits[id] {
 		return false
 	}
-	delete(a.stationEdits, id)
+	delete(a.ownerEdits, id)
 	return true
 }
 

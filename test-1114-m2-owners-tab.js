@@ -276,6 +276,38 @@ test('visibilityOffered: both tiers', () => {
   assert.strictEqual(AL.visibilityOffered(null), false);
 });
 
+// ── 8b. Fix round (review PR#1121 F1, F3) ────────────────────────────────
+test('the owner list is never cached in the page (a withdrawn opt-in leaves at once)', () => {
+  eq(AO.OWNER_LIST_TTL_MS, 0);
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-owners.js'), 'utf8');
+  assert.ok(/fetchJSON\(requestPath\(state\.view\), \{ ttl: OWNER_LIST_TTL_MS \}\)/.test(src), 'fetchPage does not use OWNER_LIST_TTL_MS');
+});
+
+test('foldAreas: areas with active nodes are shown, the empty ones folded, order kept', () => {
+  const v = AO.coverageView(COVERAGE, 'kommune');
+  const f = AO.foldAreas(v.rows);
+  eq(f.shown.map((r) => r.code), ['0101', '0461', '0751']);
+  eq(f.folded.map((r) => r.code), ['0147']);
+  eq(f.folded[0].pct, '—');
+  eq(AO.foldAreas(null), { shown: [], folded: [] });
+  eq(AO.foldAreas([null, { code: 'x', active: 0 }]).folded.map((r) => r.code), ['x']);
+});
+
+test('areasOpen: unfolded on a wide screen; folded on a narrow one unless a deep link chose a layer', () => {
+  eq(AO.areasOpen(false, {}), true);
+  eq(AO.areasOpen(true, {}), false);
+  eq(AO.areasOpen(true, { olayer: 'landsdel' }), true);
+  eq(AO.areasOpen(true, { olayer: 'kommune' }), true);
+  eq(AO.areasOpen(true, { olayer: 'postnr' }), false, 'an unknown layer is no choice');
+  eq(AO.areasOpen(true, null), false);
+});
+
+test('areasSummary names the layer and counts the areas with active nodes', () => {
+  eq(AO.areasSummary('kommune', 25), 'Coverage per kommune · 25 areas with active nodes');
+  eq(AO.areasSummary('dkregion', 1), 'Coverage per region · 1 area with active nodes');
+  eq(AO.areasSummary('bogus', 0), 'Coverage per area · 0 areas with active nodes');
+});
+
 // ── 9. No HTML from data, no hardcoded colour ───────────────────────────
 test('analytics-owners.js builds no HTML from strings and has no colour literal', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-owners.js'), 'utf8');
