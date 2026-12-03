@@ -780,6 +780,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
+		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 	})
 }
 

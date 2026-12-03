@@ -286,7 +286,7 @@ A value outside its range falls back to its default.
 | `maxLinkedNodes` | `200` | Nodes one account owns, with its waiting link codes. At most 1000. |
 | `linkCodesPerHourPerAccount` | `30` | Link codes one account can ask for per hour. Leaving a node is never counted. |
 | `newOwnersPerNodePerDay` | `3` | Owners one node can gain in 24 hours; a proof over it is refused, so nobody fills the cap with fresh companions in one go. At most 20. |
-| `probationHours` | `0` (off) | Station data through links (#1018 M2d): when set above `0` (e.g. `72`), a new co-owner's station edits wait for the administrator instead of applying at once for this many hours after joining a node that already had an owner. It protects the owners who were there first. Off by default, to keep it easy for owners. At most 720. |
+| `probationHours` | `0` (off) | Station data through links (#1018 M2d): when set above `0` (e.g. `72`), a new co-owner's station edits wait for the administrator instead of applying at once for this many hours after joining a node that already had an owner. It protects the owners who were there first. Off by default, to keep it easy for owners. At most 720. Without probation or an objection, an owner's edit applies at once, the public contact and a hardware model typed in by hand included; only station photos wait for the administrator. |
 
 A value outside its range falls back to its default, except `sessionDays` and `sessionMaxDays`, which are clamped to the 90-day cap, and `probationHours`, where `0` (the default) means off.
 

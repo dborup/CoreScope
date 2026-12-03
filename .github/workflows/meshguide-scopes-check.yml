@@ -1,0 +1,39 @@
+name: meshguide scopes check
+
+# #1035 M4: once a week, compare the pinned meshguide.dk scope files
+# (internal/scopeguide/meshguide, read by the scope check) with upstream
+# github.com/twinoak/meshguide.dk and with the live meshguide.dk regions.json
+# that ops/meshguide-sync/sync_areas.py syncs areas from, and fail on a
+# difference. The failed scheduled run is the warning: the log has the diff.
+# Moving the pin stays a manual, reviewed PR (the README there, "Updating
+# the pin"); this job never writes anything and never runs on a PR.
+#
+# Cheap and read-only: a handful of fetches, no npm, no browser.
+# Repository guard: the scheduled run happens only in dborup/CoreScope;
+# anyone can run it by hand.
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: "Pinned meshguide files match upstream and the live site"
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'dborup/CoreScope'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Compare the pinned meshguide files with upstream and the live site
+        run: node scripts/meshguide-drift.mjs

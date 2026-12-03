@@ -6755,6 +6755,8 @@
     activeGhosts.length = 0;
     isAnimating = false;
     isFading = false;
+    // #1023 M4: the resolver's node index is Live's; don't leave it for other pages.
+    if (window.HopResolver) HopResolver.init([]);
     // #1514 S8 — tear down animation canvas + DPR listener BEFORE map.remove()
     // (Leaflet pane is still attached). Doing this after map.remove() would
     // call clearRect on a context whose backing pane is gone, and a late DPR

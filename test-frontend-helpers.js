@@ -2116,6 +2116,94 @@ console.log('\n=== nodes.js: WS handler runtime behavior ===');
     assert.strictEqual(nodes[0].last_seen, '2024-06-01T12:00:00Z', 'last_seen must be updated from packet timestamp');
   });
 
+  // #1023 M4: a node renaming itself into hiding (its advert's name starts
+  // with a hidden-name prefix from /api/config/client) is dropped from the
+  // list; the advert's name and position are never written, and no request
+  // is made.
+  const HIDE_PK = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+  const KEEP_PK = '1122334455667788990011223344556677889900112233445566778899001122';
+  function advertMsg(pubKey, extra) {
+    return { type: 'packet', data: {
+      packet: { payload_type: 4, timestamp: '2024-06-01T12:00:00Z' },
+      decoded: { header: { payloadTypeName: 'ADVERT' }, payload: Object.assign({ type: 'ADVERT', pubKey }, extra || {}) } } };
+  }
+
+  test('ADVERT renaming a known node into hiding drops it in place, writes nothing and makes no request (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    env.ctx.window.MC_HIDDEN_NAME_PREFIXES = ['\u{1F6AB}'];
+    const hidden = { public_key: HIDE_PK, name: 'Alpha', role: 'repeater', lat: null, lon: null, last_seen: '2024-01-01T00:00:00Z' };
+    const kept = { public_key: KEEP_PK, name: 'Bravo', role: 'repeater', lat: null, lon: null, last_seen: '2024-01-01T00:00:00Z' };
+    env.ctx.window._nodesSetAllNodes([hidden, kept]);
+    env.resetCounters();
+
+    env.sendWS(advertMsg(HIDE_PK, { name: '\u{1F6AB}Alpha', lat: 55.5, lon: 12.5 }));
+    env.sendWS(advertMsg(KEEP_PK, { name: 'Bravo2' }));
+    env.fireTimers();
+
+    assert.strictEqual(env.getApiCalls(), 0, 'a hidden rename must not cost a request, got ' + env.getApiCalls());
+    const nodes = env.ctx.window._nodesGetAllNodes();
+    assert.deepStrictEqual(nodes.map(n => n.public_key), [KEEP_PK], 'the hidden node must leave the cached list');
+    assert.strictEqual(nodes[0].name, 'Bravo2', 'an ordinary advert in the same batch still updates in place');
+    assert.strictEqual(hidden.name, 'Alpha', 'the hidden advert name must never be written');
+    assert.strictEqual(hidden.lat, null, 'the hidden advert position must never be written');
+    assert.ok(env.getInvalidated().includes('/nodes'), 'the TTL-cached /nodes answer still lists it, so it is dropped');
+    const body = env.domElements.nodesBody ? env.domElements.nodesBody.innerHTML : '';
+    assert.ok(body.indexOf('\u{1F6AB}') === -1, 'the rendered list must not show the hidden name');
+  });
+
+  test('a hidden-name ADVERT for an unknown node causes no reload (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    env.ctx.window.MC_HIDDEN_NAME_PREFIXES = ['\u{1F6AB}'];
+    env.ctx.window._nodesSetAllNodes([{ public_key: KEEP_PK, name: 'Bravo', role: 'repeater' }]);
+    env.resetCounters();
+    env.sendWS(advertMsg(HIDE_PK, { name: '\u{1F6AB}Stranger', lat: 55.5, lon: 12.5 }));
+    env.fireTimers();
+    assert.strictEqual(env.getApiCalls(), 0, 'the server would leave it out anyway');
+    assert.deepStrictEqual(env.ctx.window._nodesGetAllNodes().map(n => n.public_key), [KEEP_PK]);
+  });
+
+  test('without configured prefixes a hidden-looking name is an ordinary in-place update (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    env.ctx.window.MC_HIDDEN_NAME_PREFIXES = [];
+    env.ctx.window._nodesSetAllNodes([{ public_key: HIDE_PK, name: 'Alpha', role: 'repeater' }]);
+    env.resetCounters();
+    env.sendWS(advertMsg(HIDE_PK, { name: '\u{1F6AB}Alpha' }));
+    env.fireTimers();
+    assert.strictEqual(env.getApiCalls(), 0);
+    assert.strictEqual(env.ctx.window._nodesGetAllNodes()[0].name, '\u{1F6AB}Alpha', 'hiding by name is off on this server');
+  });
+
+  test('isHiddenNodeName matches like Config.IsNameHidden (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    const f = env.ctx.window._nodesIsHiddenNodeName;
+    assert.strictEqual(typeof f, 'function', '_nodesIsHiddenNodeName must be exposed');
+    assert.strictEqual(f('\u{1F6AB}x', ['\u{1F6AB}']), true);
+    assert.strictEqual(f('x\u{1F6AB}', ['\u{1F6AB}']), false, 'prefix only, not substring');
+    assert.strictEqual(f('X-node', ['', 'X-']), true, 'empty prefix skipped, later one still checked');
+    assert.strictEqual(f('anything', ['']), false, 'an empty prefix never hides everything');
+    assert.strictEqual(f('', ['\u{1F6AB}']), false);
+    assert.strictEqual(f(undefined, ['\u{1F6AB}']), false);
+    assert.strictEqual(f('\u{1F6AB}x', null), false);
+  });
+
+  test('burst of unknown-node ADVERTs causes one reload per debounce window, not one per advert (#1023 M4)', () => {
+    const env = makeNodesWsSandbox();
+    env.ctx.window._nodesSetAllNodes([{ public_key: KEEP_PK, name: 'N', role: 'repeater' }]);
+    env.resetCounters();
+    env.sendWS(advertMsg(HIDE_PK));
+    env.fireTimers();
+    const single = env.getApiCalls();
+    assert.ok(single > 0, 'a single unknown-node advert reloads');
+    env.ctx.window._nodesSetAllNodes([{ public_key: KEEP_PK, name: 'N', role: 'repeater' }]);
+    env.resetCounters();
+    for (let i = 0; i < 200; i++) {
+      env.sendWS(advertMsg(String(i).padStart(64, 'f'), { name: 'x' + i }));
+    }
+    assert.strictEqual(env.getApiCalls(), 0, 'no request before the debounce fires');
+    env.fireTimers();
+    assert.strictEqual(env.getApiCalls(), single, 'a 200-advert burst costs the same as one advert, got ' + env.getApiCalls() + ' vs ' + single);
+  });
+
   test('ADVERT for unknown node falls back to full reload', () => {
     const env = makeNodesWsSandbox();
     env.ctx.window._nodesSetAllNodes([
@@ -4354,7 +4442,8 @@ console.log('\n=== live.js: packetTimestamp ===');
   };
   ctx.getComputedStyle = () => ({ getPropertyValue: () => '' });
   ctx.matchMedia = () => ({ matches: false, addEventListener: () => {} });
-  ctx.registerPage = () => {};
+  let _livePage = null;
+  ctx.registerPage = (n, m) => { if (n === 'live') _livePage = m; };
   ctx.onWS = () => {};
   ctx.offWS = () => {};
   ctx.connectWS = () => {};
@@ -4364,7 +4453,9 @@ console.log('\n=== live.js: packetTimestamp ===');
   ctx.bindFavStars = () => {};
   ctx.getFavorites = () => [];
   ctx.isFavorite = () => false;
-  ctx.HopResolver = { init: () => {}, resolve: () => ({}), ready: () => false };
+  const hopInitCalls = [];
+  ctx.HopResolver = { init: (nodes) => { hopInitCalls.push(nodes); }, resolve: () => ({}), ready: () => false };
+  ctx.window.HopResolver = ctx.HopResolver;
   ctx.MeshAudio = null;
   ctx.RegionFilter = { init: () => {}, getSelected: () => null, onRegionChange: () => {} };
   ctx.WebSocket = function() { this.close = () => {}; };
@@ -4381,6 +4472,13 @@ console.log('\n=== live.js: packetTimestamp ===');
   try { loadInCtx(ctx, 'public/live.js'); } catch (e) {
     for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
   }
+
+  test('leaving Live resets HopResolver so its node index does not outlive the page (#1023 M4)', () => {
+    assert.ok(_livePage && typeof _livePage.destroy === 'function', 'live page must register destroy()');
+    hopInitCalls.length = 0;
+    try { _livePage.destroy(); } catch (_) { /* partial DOM stub: only the reset matters */ }
+    assert.ok(hopInitCalls.some(a => Array.isArray(a) && a.length === 0), 'destroy() must call HopResolver.init([])');
+  });
 
   const packetTimestamp = ctx._live_packetTimestamp || ctx.window._live_packetTimestamp;
 

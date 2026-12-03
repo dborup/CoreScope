@@ -104,22 +104,26 @@ test('ownerHint names the tier; reviewText explains probation and objections', (
   assert.ok(/objected/.test(AS.reviewText('objection')));
 });
 
-test('savedText: applied, applied with free text waiting, or sent for review', () => {
-  eq(AS.savedText('', false).kind, 'success');
-  assert.ok(/shows it now/.test(AS.savedText('', false).text));
-  assert.ok(/administrator has checked/.test(AS.savedText('', true).text));
-  const r = AS.savedText('probation', false);
+test('savedText: applied at once (free text included, owner decision 2026-12-03), or sent for review', () => {
+  eq(AS.savedText('').kind, 'success');
+  assert.ok(/shows it now/.test(AS.savedText('').text));
+  // An older caller still passing the free-text flag gets the same line:
+  // nothing but a photo waits for the administrator.
+  eq(AS.savedText('', true), AS.savedText(''));
+  assert.ok(!/administrator/.test(AS.savedText('', true).text), AS.savedText('', true).text);
+  const r = AS.savedText('probation');
   assert.strictEqual(r.kind, 'info');
   assert.ok(/Sent to the administrator/.test(r.text));
+  assert.ok(/Sent to the administrator/.test(AS.savedText('objection').text));
 });
 
-test('heldFreeText: only a new public contact or model text waits', () => {
-  assert.strictEqual(AS.heldFreeText({ heightM: 10 }, null), false);
-  assert.strictEqual(AS.heldFreeText({ details: { antennaType: 'omni' } }, null), false);
-  assert.strictEqual(AS.heldFreeText({ details: { contactPublic: 'OZ1ABC' } }, null), true);
-  assert.strictEqual(AS.heldFreeText({ details: { contactPublic: 'OZ1ABC' } }, { contactPublic: 'OZ1ABC' }), false);
-  assert.strictEqual(AS.heldFreeText({ details: { hardware: 'other', hardwareModel: 'Homebrew' } }, { hardwareModel: 'Old' }), true);
-  assert.strictEqual(AS.heldFreeText({ details: {} }, { contactPublic: 'OZ1ABC' }), false, 'removing a contact is no risk');
+test('no free-text hold on the page: the owner hint does not say a contact or model text waits', () => {
+  assert.strictEqual(AS.heldFreeText, undefined);
+  for (const tier of ['verified', 'self_reported']) {
+    const h = AS.ownerHint({ tier });
+    assert.ok(!/administrator/.test(h) && !/contact/.test(h), h);
+    assert.ok(/used straight away/.test(h), h);
+  }
 });
 
 test('saveError maps every refusal to the owner’s words', () => {
@@ -190,6 +194,24 @@ test('ownerPhotoClaim: the claim id of the saved edit, only with details and pho
   assert.strictEqual(AC.ownerPhotoClaim(d, id, {}), null);
   assert.strictEqual(AC.ownerPhotoClaim(d, 'not-an-id', on), null);
   assert.strictEqual(AC.ownerPhotoClaim(d, undefined, on), null);
+});
+
+// Clear-only removal for a node without a position (review PR#1095 N4).
+test('removeBody: clears the height, and the details only when the site has them', () => {
+  eq(AS.removeBody(true), { clear: true, clearDetails: true });
+  eq(AS.removeBody(false), { clear: true });
+});
+test('removedText: the line after a removal, or the review wait', () => {
+  assert.strictEqual(AS.removedText('').kind, 'success');
+  assert.ok(/removed/i.test(AS.removedText('').text));
+  assert.strictEqual(AS.removedText('probation').kind, 'info');
+  assert.ok(/administrator/.test(AS.removedText('probation').text));
+});
+test('removeBody is a clear-only edit: nothing in it sets a value', () => {
+  for (const d of [true, false]) {
+    const b = AS.removeBody(d);
+    assert.ok(!('heightM' in b) && !('details' in b));
+  }
 });
 
 // No HTML sink: every server string reaches the page through textContent.

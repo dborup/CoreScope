@@ -26,7 +26,8 @@ import (
 // DAGI feature; public, like the node page itself.
 
 // meshguideScopesURL is meshguide.dk's region-scope recommendation page; it
-// has no per-location deep link. Config later (#1035 M4).
+// has no per-location deep link. The default of scopeCheck.meshguideUrl
+// (#1035 M4, Config.ScopeCheckMeshguideURL).
 const meshguideScopesURL = "https://meshguide.dk/#/defaults/region-scopes"
 
 // NotApplicablePosition: a repeater or room without a usable advertised
@@ -245,15 +246,16 @@ func nodeScopeVerdict(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row no
 	return out
 }
 
-// nodeScopeCheckSource names the vendored meshguide commit.
-func nodeScopeCheckSource(g *scopeguide.Guide) NodeScopeCheckSource {
+// nodeScopeCheckSource names the vendored meshguide commit and the page
+// the UI links to (scopeCheck.meshguideUrl).
+func nodeScopeCheckSource(g *scopeguide.Guide, url string) NodeScopeCheckSource {
 	up := g.Upstream()
-	return NodeScopeCheckSource{Name: "meshguide.dk", URL: meshguideScopesURL, Repo: up.Repo, Commit: up.Commit}
+	return NodeScopeCheckSource{Name: "meshguide.dk", URL: url, Repo: up.Repo, Commit: up.Commit}
 }
 
 // buildNodeScopeCheck is the pure part of the node endpoint.
-func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow) NodeScopeCheckResponse {
-	return NodeScopeCheckResponse{NodeScopeCheck: nodeScopeVerdict(g, idx, pubkey, row), Source: nodeScopeCheckSource(g)}
+func buildNodeScopeCheck(g *scopeguide.Guide, idx *dagiIndex, pubkey string, row nodeScopeRow, url string) NodeScopeCheckResponse {
+	return NodeScopeCheckResponse{NodeScopeCheck: nodeScopeVerdict(g, idx, pubkey, row), Source: nodeScopeCheckSource(g, url)}
 }
 
 func (s *Server) handleNodeScopeCheck(w http.ResponseWriter, r *http.Request) {
@@ -285,5 +287,5 @@ func (s *Server) handleNodeScopeCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	writeJSON(w, buildNodeScopeCheck(g, idx, pubkey, row))
+	writeJSON(w, buildNodeScopeCheck(g, idx, pubkey, row, s.cfg.ScopeCheckMeshguideURL()))
 }
