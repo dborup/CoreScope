@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +27,11 @@ import (
 const (
 	m3RoomPK    = "1122334455667788" // seedTestData's TestRoom
 	m3CollidePK = "c0ab000000000001" // visible, shares the hidden node's first byte
+	// GPS sanity: two visible neighbours far from the hidden node and from
+	// the visible control GpsOddVis, which claims a position next to it.
+	m3GpsAnchorA = "e1a0000000000001"
+	m3GpsAnchorB = "e1a0000000000002"
+	m3GpsOddPK   = "e1a0000000000003"
 )
 
 // m3Fixture is M2's hidSetupWith plus the aggregate traffic described
@@ -88,7 +94,40 @@ func m3Fixture(t *testing.T, mode string) *hidFixture {
 		// one once that is shown as its raw hop.
 		unres := hopTx(t, db, "c3d0000000000060", PayloadGRP_TXT, hopGrpJSON(), now.Add(-45*time.Minute))
 		hopObs(t, db, unres, `["aa","c0","11"]`, `["`+visPK+`",null,"`+m3RoomPK+`"]`, now.Add(-45*time.Minute))
+
+		// GPS sanity (Tools → Suspicious GPS Positions): the hidden node and
+		// the visible GpsOddVis both claim a position ~230 km from the two
+		// RF neighbours they share, so both are flagged.
+		ts := now.UTC().Format(time.RFC3339)
+		for _, n := range []struct {
+			pk, name string
+			lat, lon float64
+		}{{m3GpsAnchorA, "GpsAnchorA", 57.00, 10.00}, {m3GpsAnchorB, "GpsAnchorB", 57.05, 10.05}, {m3GpsOddPK, "GpsOddVis", 55.65, 12.45}} {
+			exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
+				VALUES (?, ?, 'repeater', ?, ?, ?, '2026-01-01T00:00:00Z', 1)`, n.pk, n.name, n.lat, n.lon, ts)
+		}
+		// Observer neighbours (observer page and Tools → Observer Neighbors):
+		// obs1 reports the hidden node and TestRepeater as direct neighbours,
+		// with a link history for each.
+		for _, pk := range []string{hidPK, visPK} {
+			exec(`INSERT INTO observer_neighbors (observer_id, neighbor_pubkey, scopes, status, reported_at) VALUES ('obs1', ?, '#m3', 'active', ?)`, pk, ts)
+			exec(`INSERT INTO observer_neighbor_metrics (observer_id, neighbor_pubkey, timestamp, snr, heard_secs_ago) VALUES ('obs1', ?, ?, 7.5, 30)`, pk, ts)
+		}
+		// Ping scores (Tools → Ping Scores): a ping relayed TestRepeater →
+		// hidden, heard by obs1, so the hidden node is on the relay board.
+		exec(`CREATE TABLE IF NOT EXISTS ping_triggers (tx_id INTEGER PRIMARY KEY, hash TEXT NOT NULL, channel_hash TEXT, sender TEXT, first_seen TEXT NOT NULL)`)
+		ping := hopTx(t, db, "c3d0000000000070", PayloadGRP_TXT, hopGrpJSON(), now.Add(-15*time.Minute))
+		hopObs(t, db, ping, `["aa","c0"]`, hopRP(visPK, hidPK), now.Add(-15*time.Minute))
+		exec(`INSERT INTO ping_triggers (tx_id, hash, channel_hash, sender, first_seen) VALUES (?, 'c3d0000000000070', '#m3', 'Alice', ?)`, ping, now.Add(-15*time.Minute).UTC().Format(time.RFC3339))
 	})
+	f.srv.pingScores.Store(f.srv.computeAllPingScores())
+	// GPS sanity reads the persisted neighbor_edges, written after the
+	// store loads (#1643: the store refuses rows it did not load a graph for).
+	for _, e := range [][2]string{{hidPK, m3GpsAnchorA}, {hidPK, m3GpsAnchorB}, {m3GpsOddPK, m3GpsAnchorA}, {m3GpsOddPK, m3GpsAnchorB}} {
+		if _, err := f.srv.db.conn.Exec(`INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, 5, ?)`, e[0], e[1], time.Now().UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// One area over the fixture, linked to its scope: scope stats then also
 	// lists the nodes per area (scopeAdoptionByArea).
 	lat0, lat1, lon0, lon1 := 55.3, 55.8, 12.1, 12.8
@@ -146,6 +185,10 @@ func m3Routes() []m3Route {
 		{name: "subpath detail", path: "/api/analytics/subpath-detail?hops=aa,c0", visible: "testrepeater"},
 		{name: "resolve hops", path: "/api/resolve-hops?hops=c0,aa", visible: "testrepeater"},
 		{name: "observer analytics", path: "/api/observers/obs1/analytics", visible: "obs1"},
+		{name: "gps sanity", path: "/api/analytics/gps-sanity", visible: "gpsoddvis"},
+		{name: "observer neighbours (one observer)", path: "/api/observers/obs1/neighbors", visible: visPK},
+		{name: "observer neighbours (all)", path: "/api/observers/neighbors", visible: visPK},
+		{name: "ping scores (relay board)", path: "/api/ping-scores", visible: visPK},
 		{name: "bulk health", path: "/api/nodes/bulk-health", visible: "testrepeater",
 			skipModes: map[string]string{"obs-blacklist": "a node list: follows /api/nodes, which shows an observer-blacklisted node"}},
 	}
@@ -221,11 +264,38 @@ func TestHiddenAggregates1023_NeighbourCandidates(t *testing.T) {
 				{PublicKey: hidPK, Name: "HideMe", Role: "repeater"},
 				{PublicKey: m3CollidePK, Name: "CollideVis", Role: "repeater"},
 			}, "obs1", nil, time.Now(), map[string]string{})
+			// An ambiguous edge through "c0ff" whose candidates are all the
+			// hidden node (the key twice, as two rows in different case would
+			// give it): with them removed the entry has none and is unresolved.
+			f.srv.getNeighborGraph().upsertEdgeWithCandidates(m3RoomPK, "c0ff", []nodeInfo{
+				{PublicKey: hidPK, Name: "HideMe", Role: "repeater"},
+				{PublicKey: strings.ToUpper(hidPK), Name: "HideMe", Role: "repeater"},
+			}, "obs1", nil, time.Now(), map[string]string{})
 			body := f.get("/api/nodes/" + m3RoomPK + "/neighbors").Body.String()
 			if !strings.Contains(body, m3CollidePK) {
 				t.Fatalf("the ambiguous edge's visible candidate is missing: %.600s", body)
 			}
 			assertNoHiddenIdentity(t, "neighbours", body)
+			var resp NeighborResponse
+			if err := json.Unmarshal([]byte(body), &resp); err != nil {
+				t.Fatal(err)
+			}
+			// A hidden neighbour is left out with its count: the total is
+			// the sum of the neighbours served.
+			sum := 0
+			var only *NeighborEntry
+			for i, n := range resp.Neighbors {
+				sum += n.Count
+				if n.Prefix == "c0ff" {
+					only = &resp.Neighbors[i]
+				}
+			}
+			if resp.TotalObservations != sum {
+				t.Errorf("total_observations = %d, want %d (the served neighbours' counts)", resp.TotalObservations, sum)
+			}
+			if only == nil || !only.Unresolved || len(only.Candidates) != 0 {
+				t.Errorf("c0ff entry = %+v, want unresolved with no candidates", only)
+			}
 		})
 	}
 }
@@ -325,5 +395,121 @@ func TestHiddenAggregates1023_ScopeStatsRelayers(t *testing.T) {
 				t.Errorf("repeaters %+v, bridges %+v: want the visible repeater in both regions and as the bridge", resp.RepeatersByRegion, resp.BridgeRepeaters)
 			}
 		})
+	}
+}
+
+// A hidden neighbour's link history (the Direct Neighbors sparkline)
+// answers exactly like a link that was never reported, so the answer does
+// not tell that the key is hidden; the visible neighbour's stays served.
+func TestHiddenAggregates1023_ObserverNeighbourLinkHistory(t *testing.T) {
+	for _, mode := range []string{"none", "prefix", "blacklist", "obs-blacklist"} {
+		t.Run(mode, func(t *testing.T) {
+			f := m3Fixture(t, mode)
+			link := func(pk string) string {
+				w := f.get("/api/observers/obs1/neighbors/" + pk + "/metrics")
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: status %d: %s", pk, w.Code, w.Body.String())
+				}
+				return w.Body.String()
+			}
+			never := link("e1a00000000000ff")
+			if vis := link(visPK); !strings.Contains(vis, "7.5") {
+				t.Errorf("visible link history lost: %s", vis)
+			}
+			hid := link(hidPK)
+			if mode == "none" {
+				if !strings.Contains(hid, "7.5") {
+					t.Fatalf("control: the hidden link history is not served: %s", hid)
+				}
+				return
+			}
+			if hid != never {
+				t.Errorf("hidden link history = %s, want the never-reported answer %s", hid, never)
+			}
+		})
+	}
+}
+
+// The ping-score record slots: a hidden deepest or farthest station is
+// blanked (the record's numbers stay), in the all-time and weekly slots,
+// and the shared snapshot is never written.
+func TestHiddenAggregates1023_PingScoreRecords(t *testing.T) {
+	f := m3Fixture(t, "prefix")
+	km := 230.0
+	rec := func() *PingScore {
+		return &PingScore{Hash: "c3d0000000000070", DeepestHops: 2, DeepestPubkey: hidPK, DeepestName: "🚫HideMe",
+			FarthestKm: &km, FarthestPubkey: visPK, FarthestName: "TestRepeater"}
+	}
+	shared := rec()
+	snap := &PingScoresSnapshot{TotalPings: 1, MostHopsPing: shared, FarthestPing: shared,
+		ThisWeek:            &WeeklyPingRecords{MostHopsPing: shared},
+		ObserverLeaderboard: []PingLeaderboardEntry{{Pubkey: hidPK, Name: "🚫HideMe", Count: 2}, {Pubkey: "obs1", Name: "Observer One", Count: 1}},
+	}
+	f.srv.pingScores.Store(snap)
+	body := f.get("/api/ping-scores").Body.String()
+	assertNoHiddenIdentity(t, "ping scores", body)
+	var got PingScoresSnapshot
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.MostHopsPing == nil || got.MostHopsPing.DeepestHops != 2 || got.MostHopsPing.FarthestPubkey != visPK {
+		t.Errorf("most hops = %+v, want the record kept with its visible farthest station", got.MostHopsPing)
+	}
+	if got.ThisWeek == nil || got.ThisWeek.MostHopsPing == nil || got.ThisWeek.MostHopsPing.DeepestPubkey != "" {
+		t.Errorf("weekly most hops = %+v, want the hidden station blanked", got.ThisWeek)
+	}
+	if len(got.ObserverLeaderboard) != 1 || got.ObserverLeaderboard[0].Pubkey != "obs1" {
+		t.Errorf("observer board = %+v, want only obs1", got.ObserverLeaderboard)
+	}
+	if !reflect.DeepEqual(shared, rec()) || snap.ObserverLeaderboard[0].Pubkey != hidPK {
+		t.Error("the shared snapshot was written")
+	}
+}
+
+// GPS sanity: a hidden node is left out of the positioned set the check
+// runs over, not only out of the flagged list. In the control the two
+// anchors are flagged too, and their cluster centre is the average of the
+// hidden node and GpsOddVis, so a visible row would carry the hidden
+// position; hidden, each anchor has one positioned neighbour left and is
+// not evaluated.
+func TestHiddenAggregates1023_GPSSanityPositionedSet(t *testing.T) {
+	for _, mode := range []string{"none", "prefix", "blacklist", "obs-blacklist"} {
+		t.Run(mode, func(t *testing.T) {
+			f := m3Fixture(t, mode)
+			var resp GPSSanityResponse
+			if err := json.Unmarshal(f.get("/api/analytics/gps-sanity").Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			want := 1 // GpsOddVis
+			if mode == "none" {
+				want = 4 // and the hidden node and both anchors
+			}
+			if resp.Evaluated != want || len(resp.Nodes) != want {
+				t.Errorf("evaluated %d, flagged %d (%+v), want %d each", resp.Evaluated, len(resp.Nodes), resp.Nodes, want)
+			}
+		})
+	}
+}
+
+// A cached GPS-sanity answer built while a node was still visible (the
+// hidden set moves on an advert, not only on a config change) does not
+// name it once it is hidden: the cache hit is filtered too.
+func TestHiddenAggregates1023_GPSSanityCacheHit(t *testing.T) {
+	f := m3Fixture(t, "prefix")
+	f.srv.gpsSanityMu.Lock()
+	f.srv.gpsSanityCache = &GPSSanityResponse{Nodes: []SuspiciousGPSNode{
+		{PublicKey: hidPK, Name: "🚫HideMe", Lat: 55.6137, Lon: 12.5338},
+		{PublicKey: m3GpsOddPK, Name: "GpsOddVis", Lat: 55.65, Lon: 12.45},
+	}, Evaluated: 2}
+	f.srv.gpsSanityCachedAt = time.Now()
+	f.srv.gpsSanityGen = currentVisibilityGen(f.cfg)
+	f.srv.gpsSanityMu.Unlock()
+	body := f.get("/api/analytics/gps-sanity").Body.String()
+	assertNoHiddenIdentity(t, "gps sanity (cache hit)", body)
+	if !strings.Contains(body, m3GpsOddPK) {
+		t.Errorf("the visible flagged node is missing: %s", body)
+	}
+	if n := len(f.srv.gpsSanityCache.Nodes); n != 2 {
+		t.Errorf("the shared cached answer was written: %d nodes", n)
 	}
 }

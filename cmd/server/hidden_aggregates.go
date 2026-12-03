@@ -13,7 +13,8 @@ package main
 //     inspect never picks it;
 //   - a hidden node is left out of node lists (neighbours, the neighbour
 //     graph, topology, distance, hash sizes, hash collisions, hop depth,
-//     scope stats, fleet clock skew);
+//     scope stats, fleet clock skew, GPS sanity, observer neighbours, the
+//     ping-score leaderboards) and a ping-score record does not name it;
 //   - a hidden node's own node-page sections answer 404 like its detail.
 //
 // Counts and histograms keep their meaning over all traffic, as the packet
@@ -360,4 +361,117 @@ func visibleTwoByteCell(p *hiddenPredicate, cell *twoByteCellInfo) (*twoByteCell
 		}
 	}
 	return cp, true
+}
+
+// --- GPS sanity (Tools → Suspicious GPS Positions) ---
+
+func hidesSuspiciousGPSNode(p *hiddenPredicate, n *SuspiciousGPSNode) bool {
+	return p.hidesIdentity(n.PublicKey, n.Name)
+}
+
+// visibleGPSSanity returns resp without hidden flagged nodes; resp itself
+// when there are none (it is the handler's shared 30 s cache). The pass
+// that builds it already leaves hidden nodes out of the positioned set,
+// so they are neither flagged nor part of a visible node's cluster; this
+// catches a node hidden after the cached pass ran.
+func visibleGPSSanity(p *hiddenPredicate, resp *GPSSanityResponse) *GPSSanityResponse {
+	if p == nil || resp == nil {
+		return resp
+	}
+	kept := visibleOf(p, resp.Nodes, hidesSuspiciousGPSNode)
+	if len(kept) == len(resp.Nodes) {
+		return resp
+	}
+	cp := *resp
+	cp.Nodes = kept
+	return &cp
+}
+
+// --- Observer neighbours (observer page, Tools → Observer Neighbors) ---
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func hidesObserverNeighbor(p *hiddenPredicate, n *ObserverNeighbor) bool {
+	return p.hidesIdentity(n.Pubkey, derefString(n.Name))
+}
+
+func hidesAllObserverNeighborsEntry(p *hiddenPredicate, e *AllObserverNeighborsEntry) bool {
+	return p.hidesIdentity(e.NeighborPubkey, derefString(e.NeighborName))
+}
+
+// --- Ping scores (Tools → Ping Scores) ---
+
+func hidesPingLeaderboardEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool {
+	return p.hidesIdentity(e.Pubkey, e.Name)
+}
+
+// visiblePingScore returns sc with a hidden deepest or farthest station
+// blanked; sc itself when neither is hidden. The record keeps its numbers
+// (hops, km, spread), which name no station, as counts do elsewhere.
+func visiblePingScore(p *hiddenPredicate, sc *PingScore) (*PingScore, bool) {
+	if sc == nil {
+		return nil, false
+	}
+	deep := p.hidesIdentity(sc.DeepestPubkey, sc.DeepestName)
+	far := p.hidesIdentity(sc.FarthestPubkey, sc.FarthestName)
+	if !deep && !far {
+		return sc, false
+	}
+	cp := *sc
+	if deep {
+		cp.DeepestPubkey, cp.DeepestName = "", ""
+	}
+	if far {
+		cp.FarthestPubkey, cp.FarthestName = "", ""
+	}
+	return &cp, true
+}
+
+// visiblePingScores applies the rule to the shared ping-score snapshot,
+// copy-on-write as its comment asks: hidden relays and observers leave
+// the leaderboards and a hidden record station is blanked. snap itself is
+// returned when nothing in it is hidden. The leaderboards are cut to ten
+// when the snapshot is built, so a filtered one may show fewer rows. The
+// sender leaderboard keys channel display names, which M1 does not treat
+// as identities (channel messages stay served), so it is left as it is.
+func visiblePingScores(p *hiddenPredicate, snap *PingScoresSnapshot) *PingScoresSnapshot {
+	if p == nil || snap == nil {
+		return snap
+	}
+	cp := *snap
+	changed := false
+	slot := func(dst **PingScore) {
+		if v, ok := visiblePingScore(p, *dst); ok {
+			*dst, changed = v, true
+		}
+	}
+	for _, f := range []**PingScore{&cp.FarthestPing, &cp.MostHopsPing, &cp.WidestSpreadPing, &cp.FastestSpreadPing, &cp.MostEfficientPing} {
+		slot(f)
+	}
+	if snap.ThisWeek != nil {
+		week := *snap.ThisWeek
+		before := changed
+		changed = false
+		for _, f := range []**PingScore{&week.FarthestPing, &week.MostHopsPing, &week.WidestSpreadPing, &week.FastestSpreadPing, &week.MostEfficientPing} {
+			slot(f)
+		}
+		if changed {
+			cp.ThisWeek = &week
+		}
+		changed = changed || before
+	}
+	relays := visibleOf(p, snap.RelayLeaderboard, hidesPingLeaderboardEntry)
+	observers := visibleOf(p, snap.ObserverLeaderboard, hidesPingLeaderboardEntry)
+	if len(relays) != len(snap.RelayLeaderboard) || len(observers) != len(snap.ObserverLeaderboard) {
+		cp.RelayLeaderboard, cp.ObserverLeaderboard, changed = relays, observers, true
+	}
+	if !changed {
+		return snap
+	}
+	return &cp
 }

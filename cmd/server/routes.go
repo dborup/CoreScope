@@ -217,6 +217,7 @@ type Server struct {
 	gpsSanityMu       sync.Mutex
 	gpsSanityCache    *GPSSanityResponse
 	gpsSanityCachedAt time.Time
+	gpsSanityGen      visibilityGen
 
 	// Cached /api/analytics/stations response (#1017 M7), same 30s TTL and
 	// visibility-generation rule as areaAnalyticsCache.
@@ -834,7 +835,7 @@ func (s *Server) handlePingScores(w http.ResponseWriter, r *http.Request) {
 	if snap == nil {
 		snap = &PingScoresSnapshot{GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
 	}
-	writeJSON(w, snap)
+	writeJSON(w, visiblePingScores(s.hiddenIdentities(), snap))
 }
 
 // handleAreaAnalytics serves the node density/health, cross-area bridge
@@ -935,16 +936,22 @@ func (s *Server) handleGPSSanity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Hidden identities (#1023 M3) are left out of the positioned set, so
+	// they are neither flagged nor part of a visible node's cluster; the
+	// cache is keyed by the hiding config, and what is served is filtered
+	// again so a node hidden after the cached pass is not named either.
+	hidden := s.hiddenIdentities()
+	gen := currentVisibilityGen(s.cfg)
 	s.gpsSanityMu.Lock()
-	if s.gpsSanityCache != nil && time.Since(s.gpsSanityCachedAt) < gpsSanityTTL {
+	if s.gpsSanityCache != nil && s.gpsSanityGen == gen && time.Since(s.gpsSanityCachedAt) < gpsSanityTTL {
 		cached := s.gpsSanityCache
 		s.gpsSanityMu.Unlock()
-		writeJSON(w, cached)
+		writeJSON(w, visibleGPSSanity(hidden, cached))
 		return
 	}
 	s.gpsSanityMu.Unlock()
 
-	positioned, _, err := s.db.GetNodesForAreaAnalytics(nil)
+	positioned, _, err := s.db.GetNodesForAreaAnalytics(hidden.hidesNeighbour())
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -959,9 +966,10 @@ func (s *Server) handleGPSSanity(w http.ResponseWriter, r *http.Request) {
 	s.gpsSanityMu.Lock()
 	s.gpsSanityCache = &resp
 	s.gpsSanityCachedAt = time.Now()
+	s.gpsSanityGen = gen
 	s.gpsSanityMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, visibleGPSSanity(hidden, &resp))
 }
 
 // effectiveRegions is the region code → label map the frontend filters by:
@@ -4172,6 +4180,8 @@ func (s *Server) handleObserverNeighbors(w http.ResponseWriter, r *http.Request)
 		writeError(w, 500, err.Error())
 		return
 	}
+	// A hidden neighbour (#1023 M3) is left out, like a blacklisted observer.
+	neighbors = visibleOf(s.hiddenIdentities(), neighbors, hidesObserverNeighbor)
 	writeJSON(w, map[string]interface{}{
 		"neighbors":  neighbors,
 		"reportedAt": reportedAt,
@@ -4203,6 +4213,9 @@ func (s *Server) handleAllObserverNeighbors(w http.ResponseWriter, r *http.Reque
 		}
 		entries = filtered
 	}
+	// A hidden neighbour (#1023 M3) is left out too, before unknownScopes
+	// is computed from the same entries.
+	entries = visibleOf(s.hiddenIdentities(), entries, hidesAllObserverNeighborsEntry)
 	// EffectiveHashRegions, not cfg.HashRegions: a scope configured only
 	// via hashRegionsPath is configured, and must not be reported as one
 	// the deployment does not know about (#360).
@@ -4234,10 +4247,16 @@ func (s *Server) handleObserverNeighborMetrics(w http.ResponseWriter, r *http.Re
 		since = time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339)
 	}
 
-	metrics, err := s.db.GetObserverNeighborMetrics(id, pubkey, since, until)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
+	// A hidden neighbour's link history answers exactly like a link never
+	// reported (#1023 M3), so the answer does not tell that it is hidden:
+	// its row is left out of the neighbour lists above.
+	metrics := []NeighborMetricPoint{}
+	if !s.hiddenIdentities().hidesKey(pubkey) {
+		var err error
+		if metrics, err = s.db.GetObserverNeighborMetrics(id, pubkey, since, until); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
 	}
 	writeJSON(w, map[string]interface{}{"metrics": metrics})
 }

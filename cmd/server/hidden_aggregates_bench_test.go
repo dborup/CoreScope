@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -99,9 +100,37 @@ func m3BenchClockSkews() []*NodeClockSkew {
 	return out
 }
 
+// m3BenchTools are the Tools answers of the fix round: a GPS-sanity answer
+// flagging 200 nodes, 2K reported observer neighbours (the network-wide
+// list) and a full ping-score board (ten records, three boards of ten).
+func m3BenchTools() (*GPSSanityResponse, []AllObserverNeighborsEntry, *PingScoresSnapshot) {
+	gps := &GPSSanityResponse{}
+	for i := 0; i < 200; i++ {
+		gps.Nodes = append(gps.Nodes, SuspiciousGPSNode{PublicKey: m3BenchKey(i * 10), Name: m3BenchName(i * 10)})
+	}
+	nb := make([]AllObserverNeighborsEntry, m3BenchNodes)
+	for i := range nb {
+		name := m3BenchName(i)
+		nb[i] = AllObserverNeighborsEntry{ObserverID: "obs1", NeighborPubkey: m3BenchKey(i), NeighborName: &name}
+	}
+	snap := &PingScoresSnapshot{TotalPings: 1000, ThisWeek: &WeeklyPingRecords{}}
+	rec := func(i int) *PingScore {
+		return &PingScore{DeepestPubkey: m3BenchKey(i), DeepestName: m3BenchName(i), FarthestPubkey: m3BenchKey(i + 100), FarthestName: m3BenchName(i + 100)}
+	}
+	snap.FarthestPing, snap.MostHopsPing, snap.WidestSpreadPing, snap.FastestSpreadPing, snap.MostEfficientPing = rec(60), rec(70), rec(80), rec(90), rec(100)
+	snap.ThisWeek.FarthestPing, snap.ThisWeek.MostHopsPing = rec(110), rec(120)
+	for i := 0; i < 10; i++ {
+		// relay 0 is one of the 50 🚫 nodes
+		snap.RelayLeaderboard = append(snap.RelayLeaderboard, PingLeaderboardEntry{Pubkey: m3BenchKey(i * 200), Name: m3BenchName(i * 200), Count: 10 - i})
+		snap.ObserverLeaderboard = append(snap.ObserverLeaderboard, PingLeaderboardEntry{Pubkey: m3BenchKey(i*200 + 1), Name: m3BenchName(i*200 + 1), Count: 10 - i})
+	}
+	return gps, nb, snap
+}
+
 func BenchmarkHiddenAggregatesFilter(b *testing.B) {
 	s := hidBenchStore(b, 3000, m3BenchNodes, 50, "off")
 	coll, sizes, dist, skews := m3BenchCollisions(), m3BenchHashSizes(), m3BenchDistance(), m3BenchClockSkews()
+	gps, nb, pings := m3BenchTools()
 	for _, m := range hidBenchModes {
 		hidBenchConfigure(s, m.prefixes)
 		p := s.hiddenRowPredicate()
@@ -113,6 +142,13 @@ func BenchmarkHiddenAggregatesFilter(b *testing.B) {
 			{"hash-sizes", func() { visibleHashSizes(p, sizes) }},
 			{"distance", func() { visibleDistance(p, dist) }},
 			{"fleet-clock-skew", func() { visibleOf(p, skews, hidesClockSkew) }},
+			{"gps-sanity", func() { visibleGPSSanity(p, gps) }},
+			{"observer-neighbors", func() { visibleOf(p, nb, hidesAllObserverNeighborsEntry) }},
+			{"ping-scores", func() { visiblePingScores(p, pings) }},
+			// The encoding each answer costs anyway, for scale.
+			{"gps-sanity-json", func() { json.Marshal(gps) }},
+			{"observer-neighbors-json", func() { json.Marshal(nb) }},
+			{"ping-scores-json", func() { json.Marshal(pings) }},
 		} {
 			b.Run(c.name+"/"+m.name, func(b *testing.B) {
 				b.ReportAllocs()

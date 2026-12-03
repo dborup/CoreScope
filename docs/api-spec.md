@@ -1504,11 +1504,26 @@ picks it, as a hop or as an alternative. It is left out of the node lists of
 (`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
 (a collision left with one node is no longer listed), `/api/analytics/hop-depth`
 (`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
-per region, bridges, scope adoption per area) and `/api/nodes/clock-skew`;
-its own `/api/nodes/:pubkey/clock-skew` and `/battery` answer `404` like its
-detail. Counts, histograms and summaries keep their meaning over all traffic.
-Cached results are filtered when served, so hiding follows the identity's
-current state there as well. Not yet covered (#1023 M4): the hidden identity
+per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
+`/api/observers/:id/neighbors` and `/api/observers/neighbors` (as a reported
+neighbour) and `/api/ping-scores` (`relayLeaderboard`, `observerLeaderboard`;
+cut to ten when the board is built, so a board may show fewer rows). In the
+ping-score records (`farthestPing`, `mostHopsPing`, … and `thisWeek`) a
+hidden station's `deepestNode*`/`farthestNode*` fields are left out; the
+record and its numbers stay. `senderLeaderboard` keys channel display names,
+which are not treated as identities (channel messages stay served).
+`/api/analytics/gps-sanity` runs its check without the hidden node: it is
+not flagged and is no neighbour in a visible node's cluster, and
+`totalRealGps`/`evaluated` do not count it. The link history
+`/api/observers/:id/neighbors/:pubkey/metrics` of a hidden neighbour answers
+like a link never reported. Its own `/api/nodes/:pubkey/clock-skew` and
+`/battery` answer `404` like its detail. Counts, histograms and summaries
+keep their meaning over all traffic. Cached results are filtered when
+served, so hiding follows the identity's current state there as well; two
+exceptions follow within their 30 s cache: `/api/scope-stats` (filtered
+where it is built) and, in `/api/analytics/gps-sanity`, the cluster centre
+of a visible node whose neighbour was hidden after the cached pass (the
+hidden node itself is left out at once). Not yet covered (#1023 M4): the hidden identity
 as `observer_id`/`observer_name` of the packets it heard in the list. A key
 that is only in `observerBlacklist` still has its node detail, node-page
 sections and node lists (`/api/nodes`, `/api/nodes/bulk-health`) served; the
