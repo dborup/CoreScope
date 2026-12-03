@@ -270,7 +270,7 @@ test('mount: a late answer for another node is dropped', async () => {
 
 test('wiring: nodes.js mounts the card and index.html loads the module before it', () => {
   const nodes = fs.readFileSync(path.join(__dirname, 'public/nodes.js'), 'utf8');
-  assert.ok(/NodeScopeCheck\.applies\(n\) \? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden><\/div>'/.test(nodes));
+  assert.ok(/\$\{window\.NodeScopeCheck && window\.NodeScopeCheck\.applies\(n\) \? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden><\/div>'/.test(nodes));
   assert.ok(/NodeScopeCheck\.mount\(document\.getElementById\('node-scope-check'\), n, \{/.test(nodes));
   assert.ok(/get\('section'\) === 'node-scope-check'/.test(nodes));
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
