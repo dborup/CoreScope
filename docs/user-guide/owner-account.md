@@ -109,7 +109,7 @@ Once a node is linked to your account, you fill in its station data on the node 
 
 This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
 
-- **What waits for the administrator:** a new public contact and a hardware model typed in by hand. Everything else is used at once; the page says when something waits. The contact for the administrator is never shown publicly or to other owners.
+- **What waits for the administrator:** only station photos. Everything you save is used at once, the public contact and a hardware model typed in by hand included. The contact for the administrator is never shown publicly or to other owners.
 - **A new co-owner:** probation is off unless the operator turns it on (`probationHours`, e.g. 72). When it is on, and you joined a node that already had an owner, your changes are checked by an administrator for that many hours after you joined. Proving a self-reported link later does not start it again. If another owner objects to you, your changes wait for the administrator's decision, also after you prove the node, and also if you leave the node and link it again.
 - **Several owners:** the newest change wins. The node page's **Change log**, which only the owners see, lists every change, who made it (*You*, *Co-owner A*, …, never a name) and whether it is in use, replaced or waiting.
 - The node needs a position (it sends one in its adverts) before station data can be set.

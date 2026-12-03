@@ -16,9 +16,9 @@ import (
 // owner (verified or self-reported, owner decision 2026-12-02) edits the
 // node's station data with no advert claim: every edit is a claim row with
 // account_id, link_id and via = 'link'; the last write wins by created_at,
-// then request_id; structured values apply at once; new free text waits for
-// the administrator; a new co-owner's probation and an open objection send
-// the whole edit to review.
+// then request_id; the whole edit, free text included, applies at once
+// (owner decision 2026-12-03: only photos wait for the administrator); a new
+// co-owner's probation and an open objection send the whole edit to review.
 
 var probationOff = 0
 var probationOn = 72
@@ -449,49 +449,95 @@ func TestStation1018_ObjectionForcesReview(t *testing.T) {
 	}
 }
 
-// Free text waits for the administrator for everyone (decision 7): an edit
-// with a new public contact applies its structured part now and keeps the
-// whole edit for review; approving it puts the contact in force. A contact
-// already in force does not wait again. The admin contact stays admin-only.
-func TestStation1018_FreeTextGoesToReview(t *testing.T) {
-	r := stationRig(t, nil)
-	a := r.acct(1)
-	r.heard(0, advRepeater)
-	r.linked(a, 0)
-	id := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC"}, "ring me"))
-	review := account.ReviewClaimID(id)
-	if c := r.stationRow(id); c.status != antennaclaim.StatusApproved || !c.detailsInForce || c.contact != "" {
-		t.Fatalf("structured part %+v", c)
+// Owner decision 2026-12-03: nothing in an owner's station edit waits for
+// the administrator except photos. An edit with a new public contact and a
+// hardware model typed under "other" is one row, approved by 'auto' and in
+// force at once, for both tiers; a new contact replacing one in force too.
+// The admin contact stays admin-only, on that one row.
+func TestStation1018_FreeTextApprovedWithTheEdit(t *testing.T) {
+	for _, tier := range []string{account.TierVerified, account.TierSelfReported} {
+		t.Run(tier, func(t *testing.T) {
+			r := stationRig(t, nil)
+			a := r.acct(1)
+			r.heard(0, advRepeater)
+			if tier == account.TierVerified {
+				r.linked(a, 0)
+			} else if res := r.adminLogin(a, 0); res.Status != account.RequestDone {
+				t.Fatal(res)
+			}
+			pk := r.nodes[0].pk
+			id := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi", Hardware: "other", HardwareModel: "Homebrew 1", ContactPublic: "OZ1ABC"}, "ring me"))
+			c := r.stationRow(id)
+			if c.status != antennaclaim.StatusApproved || c.approvedBy != antennaclaim.ApprovedByAuto || !c.detailsInForce || c.contact != "OZ1ABC" || c.via != account.ViaLink || c.account != a {
+				t.Fatalf("edit with free text %+v", c)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ?`, pk); n != 1 {
+				t.Fatalf("%d rows for one edit, want one", n)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ? AND (status = 'proven' OR needs_review = 1)`, pk); n != 0 {
+				t.Fatalf("%d rows wait for the administrator", n)
+			}
+			if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "OZ1ABC" {
+				t.Fatalf("in force %q %q", typ, contact)
+			}
+			var model sql.NullString
+			if err := r.store.db.QueryRow(`SELECT hardware_model FROM node_antenna_claims WHERE request_id = ?`, id).Scan(&model); err != nil || model.String != "Homebrew 1" {
+				t.Fatalf("model %v %v", model, err)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM node_claim_admin_contacts WHERE contact = 'ring me'`); n != 1 {
+				t.Fatalf("admin contact on %d rows", n)
+			}
+			// A new contact replacing the one in force applies at once too.
+			next := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "panel", ContactPublic: "OZ2XYZ"}, ""))
+			if c := r.stationRow(next); c.status != antennaclaim.StatusApproved || !c.detailsInForce {
+				t.Fatalf("new contact %+v", c)
+			}
+			if typ, contact := r.detailsInForce(0); typ != "panel" || contact != "OZ2XYZ" {
+				t.Fatalf("after the new contact %q %q", typ, contact)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ?`, pk); n != 2 {
+				t.Fatalf("%d rows after two edits", n)
+			}
+		})
 	}
-	if c := r.stationRow(review); c.status != antennaclaim.StatusProven || c.contact != "OZ1ABC" || c.account != a || c.via != account.ViaLink {
-		t.Fatalf("review part %+v", c)
-	}
-	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "" {
-		t.Fatalf("in force %q %q, want the type without the unreviewed contact", typ, contact)
-	}
-	if n := r.count(`SELECT COUNT(*) FROM node_claim_admin_contacts WHERE contact = 'ring me' AND request_id IN (?, ?)`, id, review); n != 2 {
-		t.Fatalf("admin contact on %d rows", n)
-	}
-	r.decide898(antennaclaim.OpApprove, review)
-	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "OZ1ABC" {
-		t.Fatalf("after approval %q %q", typ, contact)
-	}
-	// The same contact again: nothing waits.
-	again := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "panel", ContactPublic: "OZ1ABC"}, ""))
-	if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE request_id = ?`, account.ReviewClaimID(again)); n != 0 {
-		t.Fatal("an unchanged contact went to review")
-	}
-	if typ, contact := r.detailsInForce(0); typ != "panel" || contact != "OZ1ABC" {
-		t.Fatalf("unchanged contact: %q %q", typ, contact)
-	}
-	// A hardware model typed under "other" is free text too.
-	model := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{Hardware: "other", HardwareModel: "Homebrew 1"}, ""))
-	if c := r.stationRow(account.ReviewClaimID(model)); c.status != antennaclaim.StatusProven {
-		t.Fatalf("model review %+v", c)
-	}
-	var hwModel sql.NullString
-	if err := r.store.db.QueryRow(`SELECT hardware_model FROM node_antenna_claims WHERE request_id = ?`, model).Scan(&hwModel); err != nil || hwModel.Valid {
-		t.Fatalf("structured part carries the model %v %v", hwModel, err)
+}
+
+// Probation and an open objection still send the whole edit, free text
+// included, to review as one row: nothing of it is in force until the
+// administrator approves it, and then all of it is.
+func TestStation1018_FreeTextUnderReviewWaitsWhole(t *testing.T) {
+	for _, why := range []string{"probation", "objection"} {
+		t.Run(why, func(t *testing.T) {
+			p := probationOff
+			if why == "probation" {
+				p = probationOn
+			}
+			r := stationRig(t, &p)
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			r.linked(b, 0)
+			if why == "objection" {
+				if res := r.cmd(account.Command{Op: account.OpObject, AccountID: a, LinkID: r.linkID(b, 0), Reason: account.ObjectionNotAnOwner}); res.Status != account.RequestDone {
+					t.Fatalf("objection: %+v", res)
+				}
+			}
+			pk := r.nodes[0].pk
+			id := r.mustEdit(b, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC"}, ""))
+			if c := r.stationRow(id); c.status != antennaclaim.StatusProven || c.detailsInForce || c.contact != "OZ1ABC" || c.approvedBy != "" {
+				t.Fatalf("under %s: %+v", why, c)
+			}
+			if n := r.count(`SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ?`, pk); n != 1 {
+				t.Fatalf("%d rows, want the whole edit as one", n)
+			}
+			if typ, contact := r.detailsInForce(0); typ != "" || contact != "" {
+				t.Fatalf("in force before review %q %q", typ, contact)
+			}
+			r.decide898(antennaclaim.OpApprove, id)
+			if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "OZ1ABC" {
+				t.Fatalf("after approval %q %q", typ, contact)
+			}
+		})
 	}
 }
 

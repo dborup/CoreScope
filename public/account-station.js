@@ -34,8 +34,7 @@
   // ownerHint is the line above the owner's form.
   function ownerHint(link) {
     var how = link && link.tier === 'self_reported' ? 'linked by an admin login' : 'a verified owner';
-    return 'You own this node (' + how + '). What you save here is used straight away: no code and no advert needed. ' +
-      'A new public contact or hardware model text is checked by an administrator first.';
+    return 'You own this node (' + how + '). What you save here is used straight away: no code and no advert needed.';
   }
 
   // reviewText says why every edit of this owner waits for the
@@ -50,11 +49,11 @@
   }
 
   // savedText is the line after a station edit was applied. review is the
-  // POST answer's; heldFreeText whether the edit carried a new public
-  // contact or model text (it waits for the administrator).
-  function savedText(review, heldFreeText) {
+  // POST answer's. Without one the whole edit, public contact and model
+  // text included, is in use at once (owner decision 2026-12-03: only
+  // photos wait for the administrator).
+  function savedText(review) {
     if (review) return { text: 'Sent to the administrator. ' + reviewText(review, null), kind: 'info' };
-    if (heldFreeText) return { text: 'Saved. The public contact or model text is shown once an administrator has checked it.', kind: 'success' };
     return { text: 'Saved. The node page shows it now.', kind: 'success' };
   }
 
@@ -79,16 +78,6 @@
     if (s === 429) return 'Too many changes right now. Please try again in a while.';
     if (s === 401) return 'You are signed out. Sign in on the Account page and try again.';
     return (err && err.message) || 'That did not work. Please try again.';
-  }
-
-  // heldFreeText: the body sets a public contact or model text other than
-  // the one in force (current: the /station details, or null).
-  function heldFreeText(body, current) {
-    var d = body && body.details;
-    if (!d) return false;
-    var cur = current || {};
-    return (!!d.contactPublic && d.contactPublic !== (cur.contactPublic || '')) ||
-      (!!d.hardwareModel && d.hardwareModel !== (cur.hardwareModel || ''));
   }
 
   var STATUS = {
@@ -207,7 +196,6 @@
     removeBody: removeBody,
     removedText: removedText,
     saveError: saveError,
-    heldFreeText: heldFreeText,
     entryWhat: entryWhat,
     historyRows: historyRows,
     ownerLink: ownerLink,
