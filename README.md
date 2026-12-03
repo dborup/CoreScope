@@ -38,9 +38,11 @@ Explore node counts, packet volume, and observer coverage.
 
 Inspect a node's activity, packet types, SNR, hop counts, neighbouring nodes, and activity over time. A node's **Reach** page maps its two-way radio links and ranks it against the rest of the network. Repeater and room server pages also show:
 
-- observed advert intervals, and optionally a check against recommended advert settings with the CLI command to fix a deviation (`nodes.recommendedAdverts`);
+- observed advert intervals;
 - the scopes [meshguide.dk](https://meshguide.dk) recommends where the node stands (information only);
 - the owner's station data, when set (see [Owner accounts and station data](#owner-accounts-and-station-data)).
+
+On My Mesh, a claimed repeater or room server can also be checked against recommended advert settings, with the CLI command to fix a deviation (`nodes.recommendedAdverts`, off by default).
 
 ![Upstream CoreScope example: node analytics](docs/screenshots/node-analytics.png)
 
@@ -80,7 +82,7 @@ The Danish layers and services cover Denmark only and are off by default. See [D
 
 Node owners can sign in with their companion radio: no password and no e-mail. Either the companion signs a one-time challenge over Bluetooth or USB (Chrome, Edge and Brave), or the owner puts a short code in the companion's name and sends a flood advert (any browser). Signed in, an owner's **My Mesh** list follows them to every device, and they can link the repeaters and room servers they run to their account.
 
-Owners of a linked node can set its station data: hardware, antenna type, gain and direction, installation, power sources, TX power, cable loss and an optional public contact. Changes normally take effect at once; only station photos wait for an administrator's review. The values appear in the node's **Station** block and are used by the terrain profile and predicted reach. Owners can also prove their antenna height with a code in the node's name.
+Owners of a linked node can set its station data: hardware, antenna type, gain and direction, installation, power sources, TX power, cable loss and an optional public contact. Changes take effect at once. The values appear in the node's **Station** block and are used by the terrain profile and predicted reach. Owners can also prove their antenna height with a code in the node's name; a height proven this way waits for an administrator unless the operator turns on `antennaClaims.autoApproveProven`.
 
 Accounts and station data are off by default (`accounts`, `antennaClaims`). See [docs/user-guide/owner-account.md](docs/user-guide/owner-account.md) and [docs/user-guide/antenna-height-claims.md](docs/user-guide/antenna-height-claims.md).
 
@@ -179,7 +181,7 @@ The container reads `config.json` from the directory mounted at `/app/data`. [co
 | `retention.packetDays` | Packet retention in SQLite, managed by the ingestor. |
 | `retention.channelDays` | Optional longer SQLite retention for channel messages, managed by the ingestor. Takes effect only when greater than `retention.packetDays`; `0` = channel messages follow `packetDays`. |
 | `apiKey` | Key for protected administration endpoints. Omit it to leave those endpoints disabled; use a unique strong key if you enable them. Owner accounts and antenna claims also need a strong key. |
-| `accounts`, `antennaClaims` | Owner accounts, station data, antenna height claims and station photos. Off by default. |
+| `accounts`, `antennaClaims` | Owner accounts, station data and antenna height claims. Off by default. |
 | `map`, `share`, `dagi` | Danish map features, share-link previews and DAGI areas; see below. |
 | `kiosk`, `moments` | Defaults for Live TV/kiosk screens, and Live Moments. |
 
@@ -193,9 +195,9 @@ The map features above call Danish public services. Each is switched on in the `
 
 | Feature | Setting | Needs |
 |---------|---------|-------|
-| DHM overlays, terrain profile, colour by elevation, orthophoto, buildings | `map.dhm` | A Datafordeleren API key in `map.datafordeler.apiKey` (server only, never sent to browsers). |
+| DHM overlays, terrain profile, colour by elevation, orthophoto, buildings | `map.dhm`, plus `map.dhm.ortho.enabled` for the orthophoto and `map.dhm.profile.buildings.enabled` for buildings | A Datafordeleren API key in `map.datafordeler.apiKey` (server only, never sent to browsers). |
 | Exaggerated hillshade, Skråfoto search | `map.dhm.layer`, `map.skraafoto` | A Dataforsyningen token in `map.dhm.token` (server only). |
-| Predicted reach | `map.coverage` | Terrain: `map.dhm`, or the cross-border fill. |
+| Predicted reach | `map.coverage.enabled` | Terrain: `map.dhm`, or the cross-border fill. |
 | Antenna sites (Mastedatabasen) | `map.masts` | Nothing. |
 | Protected ancient monuments | `map.heritage` | Nothing. |
 | Skærmkort base map | `map.tiles.providers.datafordeler` | A separate Datafordeleren key, which is sent to browsers. |
@@ -281,7 +283,7 @@ Use Go 1.26 or newer (CI and the Docker image use Go 1.27.1) and Node.js 22 for 
 # Each package under internal/ is its own Go module, for example:
 (cd internal/dhm && go test ./...)
 
-# Frontend unit tests: a quick subset, then every file CI runs.
+# Frontend unit tests: a quick subset, then every unit file that needs no server.
 npm run test:unit
 sh test-all.sh
 ```
