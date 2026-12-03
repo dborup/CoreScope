@@ -5,6 +5,9 @@
 //   node scripts/gen-scope-guide.mjs            write the outputs
 //   node scripts/gen-scope-guide.mjs --check    exit 1 if the checked-in outputs differ
 //   node scripts/gen-scope-guide.mjs --out DIR  write into DIR instead (tests)
+//   node scripts/gen-scope-guide.mjs --meshguide DIR
+//                                               read the meshguide files from DIR
+//                                               (a candidate upstream, #1035 M4)
 //
 // Inputs (all checked in):
 //   internal/scopeguide/meshguide/    meshguide.dk @ 9a5d7f5, unmodified (README.md there)
@@ -76,13 +79,13 @@ export function groupStreetPostcodes(features) {
   return keyOf;
 }
 
-export async function generate() {
+export async function generate(mg = MG) {
   const hashes = {};
-  for (const f of VENDORED) hashes[f] = sha256(fs.readFileSync(path.join(MG, f)));
-  const engine = await import(pathToFileURL(path.join(MG, 'lib/scopes.js')).href);
-  const regions = readJSON(path.join(MG, 'regions.json'));
-  const index = readJSON(path.join(MG, 'postnumre/index.json'));
-  const files = index.files.map((f) => readJSON(path.join(MG, 'postnumre', f.file)));
+  for (const f of VENDORED) hashes[f] = sha256(fs.readFileSync(path.join(mg, f)));
+  const engine = await import(pathToFileURL(path.join(mg, 'lib/scopes.js')).href);
+  const regions = readJSON(path.join(mg, 'regions.json'));
+  const index = readJSON(path.join(mg, 'postnumre/index.json'));
+  const files = index.files.map((f) => readJSON(path.join(mg, 'postnumre', f.file)));
   const ds = engine.buildDataset(regions, files);
 
   const dagiRaw = fs.readFileSync(DAGI);
@@ -161,7 +164,8 @@ async function main(argv) {
   const checkOnly = argv.includes('--check');
   const outIdx = argv.indexOf('--out');
   const outDir = outIdx >= 0 ? path.resolve(argv[outIdx + 1]) : path.join(ROOT, 'internal/scopeguide');
-  const out = await generate();
+  const mgIdx = argv.indexOf('--meshguide');
+  const out = await generate(mgIdx >= 0 ? path.resolve(argv[mgIdx + 1]) : MG);
   let stale = 0;
   for (const [k, rel] of Object.entries(OUTPUTS)) {
     const p = path.join(outDir, rel);
