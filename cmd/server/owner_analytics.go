@@ -6,14 +6,20 @@ package main
 // the station data completeness, recent activity, and the public owner
 // list, one page at a time.
 //
-// The owner decisions of 2026-12-03 on #1114:
-//   - The opt-in (show_public) gates the owner list, per link. The
-//     aggregates count every active link, opted in or not.
-//   - An owner's public name is the contact text of the newest in-force
-//     station claim that the account itself saved through a link, on a node
-//     it still owns and that GET /api/nodes/{pk}/station serves. Without
-//     one, the owner is a row of its own with no name. Account names,
-//     companion keys and account ids are never in the answer.
+// The owner decisions of 2026-12-03 on #1114 and on the #1115 review:
+//   - The opt-in gates the owner list, per link, and only an opt-in given
+//     under the owner-list label counts (show_public = 1 and
+//     show_public_consent = account.ConsentOwnerList). Opt-ins given under
+//     the old "Show 'N verified owners'" label do not: the list starts
+//     empty. The aggregates count every active link, opted in or not.
+//   - An owner's public name comes only from the nodes the owner opted in
+//     to show: the contact text of the newest in-force station claim that
+//     the account itself saved through a link on such a node, when GET
+//     /api/nodes/{pk}/station serves it. When that newest claim has no
+//     contact text, the owner is anonymous: an older text never names them.
+//     Without such a claim, the owner is a row of its own with no name.
+//     Account names, companion keys and account ids are never in the
+//     answer.
 //   - "Active" is the Areas (DAGI) tab's rule (classifyNodeHealthAt).
 //     Owned repeaters and rooms that are degraded or silent are a separate
 //     number.
@@ -57,6 +63,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/dhm"
 )
 
@@ -103,8 +110,8 @@ type OwnerTotals struct {
 	Owners       int `json:"owners"`       // accounts with at least one link
 	LinkedNodes  int `json:"linkedNodes"`  // distinct nodes with at least one owner
 	Links        int `json:"links"`        // links
-	PublicOwners int `json:"publicOwners"` // owners with at least one opted-in link: the list's rows
-	PublicLinks  int `json:"publicLinks"`  // opted-in links
+	PublicOwners int `json:"publicOwners"` // owners with at least one link opted in to the list: the list's rows
+	PublicLinks  int `json:"publicLinks"`  // links opted in to the owner list (consent account.ConsentOwnerList)
 }
 
 // OwnerTierCounts is the proof bar: links by tier, and nodes by their best
@@ -196,8 +203,8 @@ type OwnerActivity struct {
 // upgrade from self-reported to verified) is not a new link.
 type OwnerActivityWindow struct {
 	NewLinks    int `json:"newLinks"`
-	LinkEdits   int `json:"linkEdits"`   // station edits approved, made by an owner through a link
-	AdvertEdits int `json:"advertEdits"` // station edits approved, made by a code in the node's name
+	LinkEdits   int `json:"linkEdits"`   // approved station edits made in the window by an owner through a link
+	AdvertEdits int `json:"advertEdits"` // approved station edits made in the window by a code in the node's name
 }
 
 // OwnerListPage is one page of the public owner list.
@@ -282,40 +289,77 @@ func (s *Server) handleOwnerAnalytics(w http.ResponseWriter, r *http.Request) {
 
 // ownerAnalytics is the cached pass, rebuilt when it is older than the TTL,
 // the visibility rules changed or the claim snapshots were invalidated.
+// Concurrent misses share one build (singleflight): a TTL expiry under load
+// runs one pass, not one per request. The build runs on a context detached
+// from the first caller's, so its cancelled request cannot fail the others;
+// it is bounded by its own SELECT limits.
 func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error) {
 	key := ownerAnalyticsKey{gen: currentVisibilityGen(s.cfg), epoch: s.antennaClaims().epoch.Load()}
-	s.ownerAnalyticsMu.Lock()
-	if p := s.ownerAnalyticsCache; p != nil && s.ownerAnalyticsKey == key && time.Since(s.ownerAnalyticsAt) < ownerAnalyticsTTL {
-		s.ownerAnalyticsMu.Unlock()
+	if p := s.cachedOwnerAnalytics(key); p != nil {
 		return p, nil
 	}
-	s.ownerAnalyticsMu.Unlock()
-
-	p, err := s.buildOwnerAnalytics(ctx, time.Now())
-	if err != nil {
-		return nil, err
+	ch := s.ownerAnalyticsFlight.DoChan("owners", func() (interface{}, error) {
+		// A build that finished while this one waited for the flight.
+		if p := s.cachedOwnerAnalytics(key); p != nil {
+			return p, nil
+		}
+		if ownerAnalyticsBuildHook != nil {
+			ownerAnalyticsBuildHook()
+		}
+		p, err := s.buildOwnerAnalytics(context.WithoutCancel(ctx), time.Now())
+		if err != nil {
+			return nil, err
+		}
+		s.ownerAnalyticsMu.Lock()
+		s.ownerAnalyticsCache, s.ownerAnalyticsAt, s.ownerAnalyticsKey = p, time.Now(), key
+		s.ownerAnalyticsMu.Unlock()
+		return p, nil
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*ownerAnalyticsPass), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
+}
+
+// ownerAnalyticsBuildHook runs before each build: a test seam, nil in
+// production.
+var ownerAnalyticsBuildHook func()
+
+// cachedOwnerAnalytics is the cached pass when it was built under key and is
+// younger than the TTL.
+func (s *Server) cachedOwnerAnalytics(key ownerAnalyticsKey) *ownerAnalyticsPass {
 	s.ownerAnalyticsMu.Lock()
-	s.ownerAnalyticsCache, s.ownerAnalyticsAt, s.ownerAnalyticsKey = p, time.Now(), key
-	s.ownerAnalyticsMu.Unlock()
-	return p, nil
+	defer s.ownerAnalyticsMu.Unlock()
+	if p := s.ownerAnalyticsCache; p != nil && s.ownerAnalyticsKey == key && time.Since(s.ownerAnalyticsAt) < ownerAnalyticsTTL {
+		return p
+	}
+	return nil
 }
 
 // ownerLink is one row of the links SELECT.
 type ownerLink struct {
 	accountID, pubkey, tier, method, status string
 	created, ended                          int64 // ended: 0 while active
-	public                                  bool
+	// public: opted in to the public owner list, under its label
+	// (account.ConsentOwnerList). An opt-in under the old "N verified
+	// owners" label is not.
+	public bool
 }
 
 // readOwnerLinks reads the active links and every link created or upgraded
 // within the long activity window (idx_links_node_active,
 // idx_links_created). A missing table (an ingestor older than #1018) is none.
 func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since int64) ([]ownerLink, error) {
-	rows, err := db.QueryContext(ctx, `SELECT account_id, pubkey, tier, method, status, created_at, COALESCE(ended_at, 0), show_public
-		FROM account_node_links
-		WHERE status = 'active' OR created_at >= ?1 OR (status = 'upgraded' AND ended_at >= ?1)
-		LIMIT ?2`, since, maxOwnerAnalyticsRows)
+	rows, err := queryLinks(ctx, db, `SELECT l.account_id, l.pubkey, l.tier, l.method, l.status, l.created_at, COALESCE(l.ended_at, 0),
+		l.show_public = 1 AND `+linkConsentCol+` >= ?3
+		FROM account_node_links l
+		WHERE l.status = 'active' OR l.created_at >= ?1 OR (l.status = 'upgraded' AND l.ended_at >= ?1)
+		LIMIT ?2`, since, maxOwnerAnalyticsRows, account.ConsentOwnerList)
 	if isMissingAccountTable(err) {
 		return nil, nil
 	}
@@ -337,15 +381,23 @@ func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since int64) ([
 
 // ownerEdit is one approved station edit.
 type ownerEdit struct {
-	pubkey   string
-	link     bool // through a link; otherwise an advert claim
-	reviewed int64
+	pubkey string
+	link   bool  // through a link; otherwise an advert claim
+	at     int64 // when the edit was made: proven_at (created_at on a row without one)
 }
 
-// readOwnerEdits reads the station claims approved within the long window.
+// readOwnerEdits reads the station edits made within the long window that
+// were approved: still approved, or superseded since by a newer edit. Only
+// an approved claim is ever superseded (the ingestor's putInForce and
+// putInForceByEditTime), and superseding rewrites reviewed_at, so a
+// superseded claim keeps no approval time: every edit counts at its edit
+// time, proven_at, which nothing rewrites (a link edit's proven_at is its
+// created_at; an advert claim's is the advert that proved it). The
+// ingestor prunes a superseded claim RetentionDays (30 by default) after it
+// was superseded, so a window up to that long sees all of them.
 func readOwnerEdits(ctx context.Context, db *sql.DB, since int64) ([]ownerEdit, error) {
-	rows, err := db.QueryContext(ctx, `SELECT pubkey, COALESCE(via, '') = 'link', reviewed_at FROM node_antenna_claims
-		WHERE status = 'approved' AND reviewed_at >= ? LIMIT ?`, since, maxOwnerAnalyticsRows)
+	rows, err := db.QueryContext(ctx, `SELECT pubkey, COALESCE(via, '') = 'link', COALESCE(proven_at, created_at) FROM node_antenna_claims
+		WHERE status IN ('approved', 'superseded') AND COALESCE(proven_at, created_at) >= ? LIMIT ?`, since, maxOwnerAnalyticsRows)
 	if isMissingClaimsTable(err) {
 		return nil, nil
 	}
@@ -356,7 +408,7 @@ func readOwnerEdits(ctx context.Context, db *sql.DB, since int64) ([]ownerEdit, 
 	var out []ownerEdit
 	for rows.Next() {
 		var e ownerEdit
-		if err := rows.Scan(&e.pubkey, &e.link, &e.reviewed); err != nil {
+		if err := rows.Scan(&e.pubkey, &e.link, &e.at); err != nil {
 			return nil, err
 		}
 		e.pubkey = strings.ToLower(e.pubkey)
@@ -369,7 +421,9 @@ func readOwnerEdits(ctx context.Context, db *sql.DB, since int64) ([]ownerEdit, 
 type ownerOf struct {
 	public []PublicOwnerNode
 	// The name's claim: the newest in-force claim this account saved
-	// through a link, on a node it owns that is served.
+	// through a link, on a node it opted in to show in the list, that is
+	// served. Its contact may be empty: the owner is then anonymous.
+	named       bool
 	name        string
 	nameAt      int64
 	nameRequest string
@@ -537,15 +591,16 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		}
 		on.owners++
 		on.verified = on.verified || l.tier == account.TierVerified
-		if l.public {
-			t.PublicLinks++
-			o.public = append(o.public, PublicOwnerNode{PubKey: l.pubkey, Name: n.Name, Role: normalizeRole(n.Role), Tier: l.tier})
+		if !l.public {
+			continue
 		}
+		t.PublicLinks++
+		o.public = append(o.public, PublicOwnerNode{PubKey: l.pubkey, Name: n.Name, Role: normalizeRole(n.Role), Tier: l.tier})
 		// The public name: the newest served claim this account saved
-		// through a link on this node.
-		if st, ok := served(l.pubkey); ok && st.via == "link" && st.accountID == l.accountID && st.details.ContactPublic != "" &&
-			(st.approvedAt > o.nameAt || (st.approvedAt == o.nameAt && st.requestID > o.nameRequest)) {
-			o.name, o.nameAt, o.nameRequest = st.details.ContactPublic, st.approvedAt, st.requestID
+		// through a link on a node it opted in to show.
+		if st, ok := served(l.pubkey); ok && st.via == "link" && st.accountID == l.accountID &&
+			(!o.named || st.approvedAt > o.nameAt || (st.approvedAt == o.nameAt && st.requestID > o.nameRequest)) {
+			o.named, o.name, o.nameAt, o.nameRequest = true, st.details.ContactPublic, st.approvedAt, st.requestID
 		}
 	}
 	p.base.Totals.Owners = len(owners)
@@ -566,7 +621,7 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		}
 	}
 
-	// Activity: approved station edits on visible nodes.
+	// Activity: approved station edits made on visible nodes.
 	for i := range edits {
 		e := &edits[i]
 		if visible[e.pubkey] == nil {
@@ -576,7 +631,7 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 			w     *OwnerActivityWindow
 			since int64
 		}{{&p.base.Activity.Last30d, since}, {&p.base.Activity.Last7d, shortSince}} {
-			if e.reviewed < win.since {
+			if e.at < win.since {
 				continue
 			}
 			if e.link {
@@ -679,7 +734,7 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		if len(d.Power) > 0 {
 			comp.Power++
 		}
-		if d.AntennaType == "yagi" || d.AntennaType == "panel" {
+		if antennaclaim.Directional(d.AntennaType) {
 			comp.DirectionalAntennas++
 			if d.AzimuthDeg != nil {
 				comp.Direction++

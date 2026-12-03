@@ -533,11 +533,14 @@ func applyLinkWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 		}
 		return noticeOtherOwners(ctx, tx, cmd.PubKey, aid, notice{kind: account.NoticeCoOwnerLeft, linkID: linkID}, nowMs)
 	case account.OpLinkVisibility:
-		// Either tier opts in (#1114 owner decision 1): the public owner
-		// list. The node page's "N verified owners" still counts verified
-		// links only (the server's readPublicOwners).
-		res, err := tx.ExecContext(ctx, `UPDATE account_node_links SET show_public = ?
-			WHERE account_id = ? AND pubkey = ? AND status = 'active'`, boolInt(*cmd.ShowPublic), aid, cmd.PubKey)
+		// Either tier opts in (#1114 owner decision 1). The consent is the
+		// label the opt-in was given under: only account.ConsentOwnerList
+		// lists the link in the public owner list; an opt-out clears it
+		// (Validate refuses a label on one). The node page's "N verified
+		// owners" still counts verified links only (the server's
+		// readPublicOwners).
+		res, err := tx.ExecContext(ctx, `UPDATE account_node_links SET show_public = ?, show_public_consent = ?
+			WHERE account_id = ? AND pubkey = ? AND status = 'active'`, boolInt(*cmd.ShowPublic), cmd.Consent, aid, cmd.PubKey)
 		if err != nil {
 			return err
 		}

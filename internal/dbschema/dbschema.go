@@ -1612,6 +1612,7 @@ var accountDDL = []string{
 		ended_at INTEGER NULL,
 		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
 		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
+		show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0),
 		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
 		CHECK((status = 'active') = (ended_at IS NULL))
 	)`,
@@ -1675,9 +1676,25 @@ func EnsureAccounts(rw *sql.DB) error {
 			}
 		}
 	}
-	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
+	// #1114: the label an opt-in was given under (account.ConsentNodeCount,
+	// ConsentOwnerList). Rows opted in before it existed keep 0, the old
+	// "N verified owners" label: they are not in the public owner list.
+	has, err := TableHasColumn(rw, "account_node_links", "show_public_consent")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE account_node_links ADD COLUMN ` + LinkConsentColumnDDL); err != nil {
+			return err
+		}
+	}
+	_, err = rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
 	return err
 }
+
+// LinkConsentColumnDDL is account_node_links.show_public_consent as
+// EnsureAccounts adds it to an older table (#1114).
+const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the

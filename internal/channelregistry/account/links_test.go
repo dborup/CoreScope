@@ -64,6 +64,12 @@ func TestLinks1018_ValidCommands(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Errorf("object with a note: %v", err)
 	}
+	// #1114: an opt-in under the owner-list label.
+	c = lnkCmd(OpLinkVisibility)
+	c.Consent = ConsentOwnerList
+	if err := c.Validate(); err != nil {
+		t.Errorf("visibility under the owner-list label: %v", err)
+	}
 	// The firmware level is optional: a node may not report one.
 	c = lnkCmd(OpLinkAdminLogin)
 	c.FwLevel = nil
@@ -177,6 +183,21 @@ func TestLinks1018_InvalidCommands(t *testing.T) {
 	c = lnkCmd(OpLinkVisibility)
 	c.ShowPublic = nil
 	bad("visibility without a value", c)
+	// #1114: the consent label is ConsentNodeCount or ConsentOwnerList, and
+	// an opt-out carries none.
+	c = lnkCmd(OpLinkVisibility)
+	c.Consent = ConsentOwnerList + 1
+	bad("visibility under an unknown label", c)
+	c = lnkCmd(OpLinkVisibility)
+	c.Consent = -1
+	bad("visibility under a negative label", c)
+	off := false
+	c = lnkCmd(OpLinkVisibility)
+	c.ShowPublic, c.Consent = &off, ConsentOwnerList
+	bad("an opt-out with a consent label", c)
+	c = lnkCmd(OpLeave)
+	c.Consent = ConsentOwnerList
+	bad("leave with a consent label", c)
 	c = lnkCmd(OpNoticesRead)
 	c.NoticeID = "x"
 	bad("notices-read with a bad id", c)
