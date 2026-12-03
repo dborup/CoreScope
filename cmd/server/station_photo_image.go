@@ -11,11 +11,11 @@ package main
 //
 // Memory: probePhoto estimates what the decoder will allocate from the
 // header (dimensions, components, subsampling, progressive coefficients,
-// PNG bit depth and interlacing) and refuses an upload above
-// photoDecodeBudget, so a decompression bomb or a header-only 30000×30000
-// JPEG is refused at the header. Downscaling is an area average over one
-// source row at a time: it holds a row and two output rows, never a second
-// full-size copy.
+// the RGBA image of an RGB-coded JPEG, PNG bit depth and interlacing) and
+// refuses an upload above photoDecodeBudget, so a decompression bomb or a
+// header-only 30000×30000 JPEG is refused at the header. Downscaling is an
+// area average over one source row at a time: it holds a row and two output
+// rows, never a second full-size copy.
 
 import (
 	"bytes"
@@ -41,8 +41,12 @@ const (
 var (
 	errPhotoFormat   = errors.New("the photo must be a JPEG or PNG image, sent as image/jpeg or image/png")
 	errPhotoTooLarge = errors.New("the photo is too large: at most the configured megapixels and 8192 px a side")
-	errPhotoUnread   = errors.New("the photo could not be read")
-	errPhotoDetailed = errors.New("the photo could not be made small enough; try a smaller or less detailed photo")
+	// errPhotoJPEGHeavy: within the pixel caps, but the JPEG's form
+	// (progressive, RGB-coded or CMYK) needs more memory to decode than
+	// the budget.
+	errPhotoJPEGHeavy = errors.New("the photo is too large to process in this JPEG form: save it as a baseline JPEG or smaller")
+	errPhotoUnread    = errors.New("the photo could not be read")
+	errPhotoDetailed  = errors.New("the photo could not be made small enough; try a smaller or less detailed photo")
 )
 
 // sniffPhoto returns the format of b from its magic bytes alone, or "".
@@ -86,7 +90,13 @@ func probePhoto(b []byte, format string, maxPixels int) (photoProbe, error) {
 		return p, errPhotoUnread
 	}
 	if p.width > antennaclaim.MaxPhotoSidePx || p.height > antennaclaim.MaxPhotoSidePx ||
-		int64(p.width)*int64(p.height) > int64(maxPixels) || p.decodeBytes > photoDecodeBudget(maxPixels) {
+		int64(p.width)*int64(p.height) > int64(maxPixels) {
+		return p, errPhotoTooLarge
+	}
+	if p.decodeBytes > photoDecodeBudget(maxPixels) {
+		if format == photoFormatJPEG {
+			return p, errPhotoJPEGHeavy
+		}
 		return p, errPhotoTooLarge
 	}
 	// The standard library's own header read must agree.
@@ -106,13 +116,17 @@ func probePhoto(b []byte, format string, maxPixels int) (photoProbe, error) {
 // at the pixel cap.
 func photoDecodeBudget(maxPixels int) int64 { return int64(maxPixels) * 4 }
 
-// probeJPEG walks the JPEG markers up to the first scan: the frame header
-// gives the size, components, subsampling and whether it is progressive (the
-// decoder then also holds every coefficient, 4 bytes per sample); APP1 Exif
-// gives the orientation.
+// probeJPEG walks the JPEG markers up to the first scan, reading each
+// segment exactly where image/jpeg reads it (what the decoder would skip or
+// fail on is refused), so both see the same frame. The frame header gives
+// the size, components, subsampling and whether it is progressive (the
+// decoder then also holds every coefficient, 4 bytes per sample); APP1
+// Exif gives the orientation; APP0 and APP14 decide whether a 3-component
+// image is RGB-coded (jpegMayDecodeRGB).
 func probeJPEG(b []byte, p *photoProbe) error {
 	i := 2
-	sawFrame := false
+	var frame []byte
+	jfifEnd := -1 // the end of the APP0 in effect when it is JFIF
 	for {
 		for i < len(b) && b[i] == 0xFF && i+1 < len(b) && b[i+1] == 0xFF {
 			i++ // fill bytes
@@ -121,11 +135,13 @@ func probeJPEG(b []byte, p *photoProbe) error {
 			return errPhotoUnread
 		}
 		marker := b[i+1]
-		if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+		if marker >= 0xD0 && marker <= 0xD7 {
 			i += 2
 			continue
 		}
-		if marker == 0xD9 {
+		// The decoder skips "FF 00" as two bytes, where a length read here
+		// would skip a different stretch, and fails on TEM, SOI and EOI.
+		if marker == 0x00 || marker == 0x01 || marker == 0xD8 || marker == 0xD9 {
 			return errPhotoUnread
 		}
 		n := int(binary.BigEndian.Uint16(b[i+2:]))
@@ -135,19 +151,27 @@ func probeJPEG(b []byte, p *photoProbe) error {
 		seg := b[i+4 : i+2+n]
 		switch {
 		case marker == 0xDA: // start of scan: the header is over
-			if !sawFrame {
+			if frame == nil {
 				return errPhotoUnread
 			}
+			if frame[5] == 3 && jpegMayDecodeRGB(b, frame, jfifEnd) {
+				p.decodeBytes += 4 * int64(p.width) * int64(p.height) // the RGBA image
+			}
 			return nil
+		case marker == 0xE0 && len(seg) >= 5: // the decoder ignores a shorter APP0
+			jfifEnd = -1
+			if string(seg[:5]) == "JFIF\x00" {
+				jfifEnd = i + 2 + n
+			}
 		case marker == 0xE1:
 			if o := exifOrientation(seg); o != 0 && p.orientation == 1 {
 				p.orientation = o
 			}
 		case marker == 0xC0 || marker == 0xC1 || marker == 0xC2:
-			if sawFrame || jpegFrame(seg, marker == 0xC2, p) != nil {
+			if frame != nil || jpegFrame(seg, marker == 0xC2, p) != nil {
 				return errPhotoUnread
 			}
-			sawFrame = true
+			frame = seg
 		case marker >= 0xC3 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC:
 			return errPhotoFormat // lossless, hierarchical or arithmetic: Go cannot decode it
 		}
@@ -191,6 +215,37 @@ func jpegFrame(seg []byte, progressive bool, p *photoProbe) error {
 		p.decodeBytes += 4 * samples // int32 coefficients per sample
 	}
 	return nil
+}
+
+// jpegMayDecodeRGB reports whether image/jpeg may return the 3-component
+// JPEG b, whose frame header is frame, as an *image.RGBA, which it builds
+// after decoding the planes (reader.go isRGB): unless a JFIF APP0 is in
+// effect at the end, an Adobe APP14 with transform 0 or the component ids
+// 'R','G','B' make it RGB. The decoder reads APP0 and APP14 up to EOI, also
+// after the first scan where the walk stops, so the rest of the file is
+// searched as raw bytes and the answer errs towards "may": a segment the
+// decoder reads is always the contiguous bytes FF E0 or FF EE and its
+// payload. jfifEnd is the end of the JFIF APP0 in effect at the first scan,
+// or -1.
+func jpegMayDecodeRGB(b, frame []byte, jfifEnd int) bool {
+	if jfifEnd >= 0 && !bytes.Contains(b[jfifEnd:], []byte{0xFF, 0xE0}) {
+		return false // no later APP0 can turn JFIF off
+	}
+	if frame[6] == 'R' && frame[9] == 'G' && frame[12] == 'B' {
+		return true
+	}
+	for rest := b; ; {
+		k := bytes.Index(rest, []byte{0xFF, 0xEE})
+		if k < 0 {
+			return false
+		}
+		// Length ≥ 14 (the decoder ignores a shorter one), "Adobe", and
+		// the transform byte 11 bytes into the payload.
+		if s := rest[k:]; len(s) >= 16 && binary.BigEndian.Uint16(s[2:]) >= 14 && string(s[4:9]) == "Adobe" && s[15] == 0 {
+			return true
+		}
+		rest = rest[k+2:]
+	}
 }
 
 // exifOrientation returns the orientation tag (1–8) of an APP1 Exif

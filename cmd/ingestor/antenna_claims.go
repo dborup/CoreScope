@@ -642,7 +642,7 @@ func (r *antennaClaimRunner) Prune(ctx context.Context) {
 	if _, err := r.queue.Prune(now, r.limits.RequestTTL, r.limits.MaxResults); err != nil {
 		log.Printf("[antenna-claims] queue prune failed: %v", err)
 	}
-	r.store.sweepPhotos(ctx, now)
+	r.store.sweepPhotos(ctx, now, r.photos.limits.UploadWindow)
 }
 
 // Start runs RunOnce every tick and Prune every pruneEvery. The returned func

@@ -391,7 +391,9 @@ func TestStationPhoto1017M5_BombsRefusedBeforeDecode(t *testing.T) {
 		"30000x30000 header-only JPEG":             {jpegHeaderOnly(30000, 30000, 0xC0, 0x22), errPhotoTooLarge},
 		"8193 px a side JPEG (under 16 MP)":        {jpegHeaderOnly(8193, 1000, 0xC0, 0x22), errPhotoTooLarge},
 		"4001x4000 JPEG (just over 16 MP)":         {jpegHeaderOnly(4001, 4000, 0xC0, 0x22), errPhotoTooLarge},
-		"progressive 4:4:4 4000x4000 (coeffs)":     {jpegHeaderOnly(4000, 4000, 0xC2, 0x11), errPhotoTooLarge},
+		"progressive 4:4:4 4000x4000 (coeffs)":     {jpegHeaderOnly(4000, 4000, 0xC2, 0x11), errPhotoJPEGHeavy},
+		"R,G,B-coded 4000x4000 (RGBA, #1100 F1)":   {withComponentIDs(t, jpegHeaderOnly(4000, 4000, 0xC0, 0x22), rgbIDs), errPhotoJPEGHeavy},
+		"Adobe transform 0 4000x4000 (#1100 F1)":   {afterSOI(jpegHeaderOnly(4000, 4000, 0xC0, 0x22), adobeAPP14(0)), errPhotoJPEGHeavy},
 		"lossless JPEG":                            {jpegHeaderOnly(100, 100, 0xC3, 0x11), errPhotoFormat},
 		"30000x30000 PNG bomb":                     {pngHeader(30000, 30000, 8, 6, 0), errPhotoTooLarge},
 		"16-bit RGBA PNG 4000x4000 (128 MB)":       {pngHeader(4000, 4000, 16, 6, 0), errPhotoTooLarge},
@@ -412,6 +414,7 @@ func TestStationPhoto1017M5_BombsRefusedBeforeDecode(t *testing.T) {
 	// Inside every bound: accepted at the header.
 	for name, b := range map[string][]byte{
 		"4000x4000 baseline 4:2:0": jpegHeaderOnly(4000, 4000, 0xC0, 0x22),
+		"JFIF, R,G,B ids 4000²":    afterSOI(withComponentIDs(t, jpegHeaderOnly(4000, 4000, 0xC0, 0x22), rgbIDs), jfifAPP0),
 		"8192x1953 baseline":       jpegHeaderOnly(8192, 1953, 0xC0, 0x22),
 		"16-bit RGBA PNG 2000²":    pngHeader(2000, 2000, 16, 6, 0),
 		"RGBA PNG 4000x4000":       pngHeader(4000, 4000, 8, 6, 0),

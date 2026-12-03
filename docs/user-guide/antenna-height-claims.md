@@ -184,11 +184,11 @@ This is the operator's own storage. Other visitors never see it.
 If the site has station details on, you can add a photo of the installation (the mast, the antenna, the view) to a claim that sets station details. Up to three approved photos are shown per node; the operator may set another number.
 
 - **When.** After the claim is proven (the advert with the code arrived), within 7 days of the proof. The request id of your claim is what lets you upload: nobody else can attach a photo to your node.
-- **How.** Send the photo as the body of `POST /api/antenna-claims/requests/{requestId}/photo`, with `Content-Type: image/jpeg` or `image/png`, at most 8 MB and 16 megapixels. The answer is a photo id; `GET /api/antenna-claims/photos/{photoId}` tells you whether it is queued, waiting for review or approved.
+- **How.** Send the photo as the body of `POST /api/antenna-claims/requests/{requestId}/photo`, with `Content-Type: image/jpeg` or `image/png`, at most 8 MB and 16 megapixels. A very large progressive JPEG may be refused below that: save it as a normal (baseline) JPEG or smaller. The answer is a photo id; `GET /api/antenna-claims/photos/{photoId}` tells you whether it is queued, waiting for review or approved.
 - **Review.** An administrator looks at every photo before it is shown. That never happens automatically. Photos that show people or faces, house numbers, number plates, screens, or text other than the equipment are rejected.
 - **What is kept.** The site makes a new JPEG from your photo: at most 1600 px wide or tall, turned the right way up, without any of the camera's data (no location, no camera model, no date). The file you sent is not stored.
 - **One waiting at a time.** A new upload replaces your photo that is still waiting for review.
-- **When it is deleted.** When it is rejected, when a newer approved photo replaces it (the oldest goes first), and when the claim's details are deleted for any of the reasons above. A new claim that sets details deletes the photos of the details it replaces, unless it says `"photo": "keep"`: then they move to the new claim.
+- **When it is deleted.** When it is rejected, when it waited for review for 7 days without a decision (upload it again), when a newer approved photo replaces it (the oldest goes first), and when the claim's details are deleted for any of the reasons above. A new claim that sets details deletes the photos of the details it replaces, unless it says `"photo": "keep"`: then they move to the new claim.
 - **Caches.** An approved photo is served with a long cache lifetime. After it is deleted it is gone from this site, but a browser or proxy that already loaded it may keep its copy.
 
 ## Privacy

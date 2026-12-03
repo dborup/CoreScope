@@ -15,7 +15,8 @@ package main
 // Files are deleted after the transaction that deleted their rows commits.
 // A crash in between leaves a directory without a row; the sweep at every
 // prune removes those, rows whose files are gone, rows whose claim is no
-// longer live, and inbox entries older than antennaclaim.PhotoInboxTTL.
+// longer live, pending photos that waited longer than the upload window,
+// and inbox entries older than antennaclaim.PhotoInboxTTL.
 
 import (
 	"bytes"
@@ -315,13 +316,15 @@ func (s *Store) rejectPhoto(ctx context.Context, id string) (string, error) {
 }
 
 // sweepPhotos is the orphan sweep, run at every prune. It deletes the rows
-// whose claim is no longer live (antennaclaim.PhotoLiveSQL) and the rows
-// whose files are gone (a database restored without the photo directory),
-// then the stored directories without a row (a crash between a commit and
-// its unlink, or a pruned claim's cascade) and the inbox entries older than
-// antennaclaim.PhotoInboxTTL. It removes only entries named like ours.
-func (s *Store) sweepPhotos(ctx context.Context, now time.Time) {
-	if err := s.sweepPhotoRows(ctx); err != nil {
+// whose claim is no longer live (antennaclaim.PhotoLiveSQL), the pending
+// photos uploaded more than pendingTTL (the upload window) ago, and the
+// rows whose files are gone (a database restored without the photo
+// directory), then the stored directories without a row (a crash between a
+// commit and its unlink, or a pruned claim's cascade) and the inbox entries
+// older than antennaclaim.PhotoInboxTTL. It removes only entries named like
+// ours.
+func (s *Store) sweepPhotos(ctx context.Context, now time.Time, pendingTTL time.Duration) {
+	if err := s.sweepPhotoRows(ctx, now.Add(-pendingTTL).UnixMilli()); err != nil {
 		log.Printf("[antenna-claims] photo sweep failed: %v", err)
 		return
 	}
@@ -381,16 +384,18 @@ func (s *Store) sweepPhotos(ctx context.Context, now time.Time) {
 // (cmd/server writes .tmp-<photoId> and renames it into place).
 const photoTmpPrefix = ".tmp-"
 
-// sweepPhotoRows deletes the rows of claims that are no longer live and the
-// rows whose files are missing, in one transaction; their directories go in
-// the directory pass that follows.
-func (s *Store) sweepPhotoRows(ctx context.Context) error {
+// sweepPhotoRows deletes the rows of claims that are no longer live, the
+// pending photos created before pendingBefore (ms) and the rows whose files
+// are missing, in one transaction; their directories go in the directory
+// pass that follows.
+func (s *Store) sweepPhotoRows(ctx context.Context, pendingBefore int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := deletePhotos(ctx, tx, `request_id NOT IN (SELECT request_id FROM node_antenna_claims WHERE `+antennaclaim.PhotoLiveSQL+`)`); err != nil {
+	if _, err := deletePhotos(ctx, tx, `request_id NOT IN (SELECT request_id FROM node_antenna_claims WHERE `+antennaclaim.PhotoLiveSQL+`)
+		OR (status = 'pending' AND created_at < ?)`, pendingBefore); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT photo_id FROM node_claim_photos`)
