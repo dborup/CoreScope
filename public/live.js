@@ -404,7 +404,8 @@
   // area rule selector and the notice, which sit near the end of the panel
   // and were under its fold. The fit tracker keeps them in view until the
   // panel is touched, scrolled or typed in (a DAGI pick closes the panel on
-  // a phone, so that includes when the gear opens it again).
+  // a phone, so that includes when the gear opens it again), or until the
+  // open panel fits with the pick's rows in (a desktop, #1092 review N2).
   function revealLiveScopeAfterPick() {
     const sel = liveScopeSelection();
     if ((sel.area || sel.dagi) && _controlsRevealScope) _controlsRevealScope();
@@ -1071,6 +1072,7 @@
   var CTRL_GUTTER_MIN = 12;
   var _controlsFitCleanup = null;
   var _controlsRevealScope = null;
+  var _controlsRefit = null;
 
   // The scrollTop that shows [top, bottom] (viewport px) in a scroll box
   // whose visible part is [boxTop, boxBottom]: scrolled down just enough,
@@ -1123,13 +1125,19 @@
         if (r.height) content = Math.max(content, r.bottom - top + body.scrollTop);
       }
       if (content <= body.clientHeight + 1) root.classList.remove('is-capped');
-      if (revealArmed && root.classList.contains('is-capped')) revealScope();
+      if (!revealArmed) return;
+      if (root.classList.contains('is-capped')) revealScope();
+      // #1092 review N2: an open panel that fits shows the pick. Once the
+      // pick's rows are in (an Area pick's outline toggle comes with its
+      // polygon, which refits), a later cap is not the pick's (a resize, a
+      // row from live data, the panel opened again later): the reveal ends.
+      else if (!areaOutlinePending) revealArmed = false;
     }
     function schedule() { if (!raf) raf = requestAnimationFrame(fit); }
     // The selector and the notice's line (not its open explanation). Rows
     // above them still settle after a pick (an Area pick adds the outline
-    // toggle once its polygon loads), so every fit until the user takes
-    // over the panel shows them again.
+    // toggle once its polygon loads), so every fit shows them again until
+    // the user takes over the panel or it fits with them in (fit).
     function revealScope() {
       var top = Infinity, bottom = -Infinity;
       ['#liveAreaRule', '#liveScopeNotice .live-scope-notice-head'].forEach(function(s) {
@@ -1144,6 +1152,7 @@
       body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, top, bottom);
     }
     _controlsRevealScope = function() { revealArmed = true; schedule(); };
+    _controlsRefit = schedule;
     function disarmReveal() { revealArmed = false; }
     var USER_EVENTS = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
     USER_EVENTS.forEach(function(t) { body.addEventListener(t, disarmReveal, { capture: true, passive: true }); });
@@ -1191,6 +1200,7 @@
       USER_EVENTS.forEach(function(t) { body.removeEventListener(t, disarmReveal, { capture: true, passive: true }); });
       root.classList.remove('is-capped');
       _controlsRevealScope = null;
+      _controlsRefit = null;
     };
   }
 
@@ -3201,6 +3211,7 @@
         var areas = await fetchAreaPolygons();
         if (!map) return;
         areaOutlinePending = false;
+        if (_controlsRefit) _controlsRefit(); // the pick's rows are in (#1092 review N2)
         var entry = areas.find(function (a) { return a.key === key; });
         var latlngs = entry && latLngsFor(entry);
         if (latlngs) {
