@@ -397,9 +397,9 @@ func TestScopeCheckListBuildBudget(t *testing.T) {
 	}
 	idx := dagiIndexOrNil()
 	rows := slBenchRows(5000)
-	buildScopeCheckList(g, idx, rows, time.Now()) // warm
+	buildScopeCheckList(g, idx, rows, time.Now(), meshguideScopesURL) // warm
 	start := time.Now()
-	resp := &buildScopeCheckList(g, idx, rows, time.Now()).resp
+	resp := &buildScopeCheckList(g, idx, rows, time.Now(), meshguideScopesURL).resp
 	took := time.Since(start)
 	t.Logf("buildScopeCheckList: %v for %d rows (%d applicable)", took, len(rows), len(resp.Rows))
 	if len(resp.Rows) < 4000 {
@@ -417,7 +417,7 @@ func BenchmarkScopeCheckList(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		buildScopeCheckList(g, idx, rows, time.Now())
+		buildScopeCheckList(g, idx, rows, time.Now(), meshguideScopesURL)
 	}
 }
 
@@ -472,5 +472,66 @@ func TestScopeCheckListReadBudget(t *testing.T) {
 	}
 	if took > time.Second {
 		t.Fatalf("nodeScopeListRows took %v, budget 1s", took)
+	}
+}
+
+// #1035 M4 (rule 8): scopeCheck.meshguideUrl, the "rules from" link both
+// scope-check answers carry in source.url. Read from its canonical key
+// only; anything but an absolute https URL keeps meshguide.dk's page.
+func TestScopeCheckMeshguideURLConfigKey(t *testing.T) {
+	const mirror = "https://mirror.example/#/defaults/region-scopes"
+	cases := []struct {
+		json string
+		want string
+	}{
+		{`{}`, meshguideScopesURL},
+		{`{"scopeCheck":{}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":"` + mirror + `"}}`, mirror},
+		{`{"scopeCheck":{"meshguideUrl":"  ` + mirror + ` "}}`, mirror},
+		{`{"scopeCheck":{"meshguideUrl":""}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":"http://mirror.example/"}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":"javascript:alert(1)"}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":"https://"}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":"/relative"}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"meshguideUrl":42}}`, meshguideScopesURL},
+		{`{"scopeCheck":{"MeshguideUrl":"` + mirror + `"}}`, meshguideScopesURL},
+		{`{"ScopeCheck":{"meshguideUrl":"` + mirror + `"}}`, meshguideScopesURL},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(c.json), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", c.json, err)
+		}
+		if got := cfg.ScopeCheckMeshguideURL(); got != c.want {
+			t.Errorf("%s: ScopeCheckMeshguideURL() = %q, want %q", c.json, got, c.want)
+		}
+	}
+	var nilCfg *Config
+	if got := nilCfg.ScopeCheckMeshguideURL(); got != meshguideScopesURL {
+		t.Errorf("nil config: %q", got)
+	}
+}
+
+// Both answers carry the configured link: the node page and the list.
+func TestScopeCheckMeshguideURLInResponses(t *testing.T) {
+	const mirror = "https://mirror.example/scopes"
+	_, h := setupScopeListServer(t, func(c *Config) { c.ScopeCheck = &ScopeCheckConfig{MeshguideURL: mirror} })
+	rr, v := getScopeCheck(t, h, scOdensePK)
+	mustOK(t, rr)
+	if v.Source.URL != mirror {
+		t.Errorf("node endpoint source.url = %q, want %q", v.Source.URL, mirror)
+	}
+	rr, l := getScopeList(t, h, nil)
+	mustOK(t, rr)
+	if l.Source.URL != mirror {
+		t.Errorf("list source.url = %q, want %q", l.Source.URL, mirror)
+	}
+	_, hDefault := setupScopeListServer(t, nil)
+	if _, l := getScopeList(t, hDefault, nil); l.Source.URL != meshguideScopesURL {
+		t.Errorf("default list source.url = %q", l.Source.URL)
 	}
 }
