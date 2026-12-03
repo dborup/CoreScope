@@ -28,7 +28,10 @@
  * Repeater density has one convention (owner, 2026-11-30): per 100 km² with
  * two decimals (fmtDensity), with a tooltip saying how it is computed
  * (densityTitle). Sorting uses the unrounded value. M3's choropleth legend
- * is to use the same fmtDensity (exported).
+ * is to use the same fmtDensity (exported). Since 2026-12-02 (owner) the
+ * density counts active repeaters only; the repeater count stays the
+ * total and names the inactive ones ("12 (3 inactive)"); postnumre have no
+ * density at all (hasDensity): no column, no sort option, no map metric.
  *
  * M3: "Show map" (off by default on every screen size, owner decision 11)
  * colours every area of the comparison's layer by the sorted metric
@@ -60,7 +63,10 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   /** How repeater density is computed (dagiAreaStats.row, cmd/server/dagi_area_stats.go). */
-  var DENSITY_HOW = 'Repeaters per 100 km²: every repeater with a position in the area, active or silent, divided by the area\'s DAGI land area in units of 100 km².';
+  var DENSITY_HOW = 'Repeaters per 100 km²: the active repeaters with a position in the area (not degraded or silent), divided by the area\'s DAGI land area in units of 100 km².';
+  /** The density note for the postnummer layer (owner, 2026-12-02). */
+  var NO_DENSITY = 'Postnumre have no density: most are under 20 km², so a single repeater would read as an extreme value. Compare them by their counts.';
+  var DENSITY_KEY = 'repeatersPer100Km2';
 
   // The comparison's layers, coarse to fine, and the param a row picks with.
   var LAYERS = ['region', 'landsdel', 'kommune', 'postnummer'];
@@ -96,6 +102,18 @@
 
   function plural(n, one, many) { return fmtInt(n) + ' ' + (n === 1 ? one : many); }
 
+  /** Whether a layer has a density: not postnumre (owner, 2026-12-02;
+   *  the server sends null for them). */
+  function hasDensity(layer) { return layer !== 'postnummer'; }
+
+  /** The repeaters that are not active (degraded or silent); 0 without an
+   *  active count. */
+  function inactiveRepeaters(r) {
+    var a = r && r.activeRepeaters;
+    if (a == null || !isFinite(Number(a))) return 0;
+    return Math.max(0, (Number(r.repeaters) || 0) - Number(a));
+  }
+
   /** Repeater (or observer) density: per 100 km², two decimals, '—' for
    *  none. The one convention for the overview, the table and the legend. */
   function fmtDensity(v) { return fmtDec(v, 2); }
@@ -111,9 +129,10 @@
     }
     if (r.repeatersPer100Km2 == null) return 'No density for this area: it has no DAGI land area. It sorts last. ' + DENSITY_HOW;
     var units = (Number(r.areaKm2) || 0) / 100;
-    return DENSITY_HOW + ' Here: ' + plural(Number(r.repeaters) || 0, 'repeater', 'repeaters') + ' ÷ ' + units.toFixed(2) +
+    var off = inactiveRepeaters(r);
+    return DENSITY_HOW + ' Here: ' + plural(Number(r.activeRepeaters) || 0, 'active repeater', 'active repeaters') + ' ÷ ' + units.toFixed(2) +
       ' (' + fmtInt(Math.round(Number(r.areaKm2) || 0)) + ' km²) = ' + fmtDensity(r.repeatersPer100Km2) +
-      '. Sorted on the unrounded value.';
+      (off > 0 ? ' (' + fmtInt(off) + ' inactive not counted)' : '') + '. Sorted on the unrounded value.';
   }
 
   /** The card's sub-heading: layer and code, a kommune's region, the area. */
@@ -139,7 +158,7 @@
     var quiet = (Number(r.degraded) || 0) + (Number(r.silent) || 0);
     var cards = [
       ['nodes', fmtInt(r.nodes), 'Nodes', ''],
-      ['repeaters', fmtInt(r.repeaters), 'Repeaters', ''],
+      ['repeaters', fmtInt(r.repeaters), 'Repeaters', inactiveRepeaters(r) > 0 ? fmtInt(inactiveRepeaters(r)) + ' inactive' : ''],
       ['rooms', fmtInt(r.rooms), 'Rooms', ''],
       ['companions', fmtInt(r.companions), 'Companions', ''],
       ['sensors', fmtInt(r.sensors), 'Sensors', ''],
@@ -149,8 +168,10 @@
       ['active', fmtInt(r.active), 'Active', ''],
       ['quiet', fmtInt(quiet), 'Quiet', fmtInt(r.degraded) + ' degraded · ' + fmtInt(r.silent) + ' silent'],
       ['new', fmtInt(r.new7d), 'New (7 days)', ''],
-      ['observers', fmtInt(r.observers), 'Observers', 'heard something, 24 h'],
-      ['density', fmtDensity(r.repeatersPer100Km2), 'Repeaters / 100 km²', '', densityTitle(r)],
+      ['observers', fmtInt(r.observers), 'Observers', 'heard something, 24 h']
+    );
+    if (hasDensity(resp.layer)) cards.push(['density', fmtDensity(r.repeatersPer100Km2), 'Repeaters / 100 km²', '', densityTitle(r)]);
+    cards.push(
       ['hops-heard', fmtDec(r.avgHopsHeard, 1), 'Avg hops, heard', 'packets heard here'],
       ['hops-relayed', fmtDec(r.avgHopsRelayed, 1), 'Avg hops, relayed', 'packets relayed here'],
       ['heard', fmtInt(r.heard), 'Packets heard (24 h)', heardH == null ? '' : fmtDec(heardH, 1) + ' per hour'],
@@ -298,7 +319,11 @@
   var METRIC_KEYS = METRICS.map(function (m) { return m.key; });
 
   function cellText(r, key) {
-    if (key === 'repeatersPer100Km2') return fmtDensity(r[key]);
+    if (key === DENSITY_KEY) return fmtDensity(r[key]);
+    if (key === 'repeaters') {
+      var off = inactiveRepeaters(r);
+      return fmtInt(r[key]) + (off > 0 ? ' (' + fmtInt(off) + ' inactive)' : '');
+    }
     if (key === 'avgHopsHeard') return fmtDec(r[key], 1);
     return fmtInt(r[key]);
   }
@@ -341,15 +366,22 @@
     return new URLSearchParams(q >= 0 ? h.slice(q + 1) : '');
   }
 
+  /** A sort `layer` can show: the density falls back to the repeater
+   *  count on a layer without one (postnumre). */
+  function layerSort(layer, sort) {
+    return sort === DENSITY_KEY && !hasDensity(layer) ? 'repeaters' : sort;
+  }
+
   /** The comparison's layer and sort from the hash, checked; the layer
    *  defaults to one finer than the selected entry's (kommune without one). */
   function parseView(hash, entry) {
     var p = hashQuery(hash);
     var layer = p.get('layer'), sort = p.get('sort');
     var dflt = entry && FINER[entry.layer] ? FINER[entry.layer] : DEFAULT_LAYER;
+    layer = LAYERS.indexOf(layer) >= 0 ? layer : dflt;
     return {
-      layer: LAYERS.indexOf(layer) >= 0 ? layer : dflt,
-      sort: METRIC_KEYS.indexOf(sort) >= 0 ? sort : DEFAULT_SORT,
+      layer: layer,
+      sort: layerSort(layer, METRIC_KEYS.indexOf(sort) >= 0 ? sort : DEFAULT_SORT),
       map: p.get('map') === '1',
     };
   }
@@ -365,9 +397,10 @@
   /* ---------- the map (M3) ---------- */
 
   /** The metric the map colours by: the sort, or repeater density for the
-   *  name sort (a name has no colour). */
-  function mapMetric(sort) {
-    return sort && sort !== 'name' && METRIC_KEYS.indexOf(sort) >= 0 ? sort : 'repeatersPer100Km2';
+   *  name sort (a name has no colour); on a layer without a density
+   *  (postnumre) the repeater count instead. */
+  function mapMetric(sort, layer) {
+    return layerSort(layer, sort && sort !== 'name' && METRIC_KEYS.indexOf(sort) >= 0 ? sort : DENSITY_KEY);
   }
 
   /** A value of `key` in the comparison's own format. */
@@ -491,9 +524,11 @@
     var selWrap = make(doc, 'label', 'analytics-dagi-sort-select');
     selWrap.appendChild(make(doc, 'span', '', 'Sort'));
     var select = make(doc, 'select');
+    var densityOpt = null;
     METRICS.forEach(function (m) {
       var o = make(doc, 'option', '', m.option);
       o.value = m.key;
+      if (m.key === DENSITY_KEY) densityOpt = o;
       select.appendChild(o);
     });
     select.addEventListener('change', function () { cmp.sortBy(select.value, true); });
@@ -531,7 +566,7 @@
       var th = make(doc, 'th');
       th.setAttribute('data-k', m.key);
       th.setAttribute('scope', 'col');
-      if (m.key === 'repeatersPer100Km2') th.setAttribute('title', DENSITY_HOW);
+      if (m.key === DENSITY_KEY) th.setAttribute('title', DENSITY_HOW);
       var b = make(doc, 'button', 'analytics-dagi-sort', m.label);
       b.type = 'button';
       b.addEventListener('click', function () { cmp.sortBy(m.key, true); });
@@ -556,7 +591,9 @@
     wrap.appendChild(table);
     sec.appendChild(wrap);
     // The tooltip's text, also visible: a phone has no hover.
-    sec.appendChild(make(doc, 'p', 'analytics-dagi-density-note text-muted', DENSITY_HOW + ' Christiansø (0.35 km², outside the kommune division) has none.'));
+    var DENSITY_NOTE = DENSITY_HOW + ' Christiansø (0.35 km², outside the kommune division) has none.';
+    var densityNote = make(doc, 'p', 'analytics-dagi-density-note text-muted', DENSITY_NOTE);
+    sec.appendChild(densityNote);
     cmp.el = sec;
 
     function writeView() {
@@ -593,7 +630,7 @@
       for (var i = 1; i < METRICS.length; i++) {
         var k = METRICS[i].key;
         tds[i].textContent = cellText(r, k);
-        if (k === 'repeatersPer100Km2') tds[i].setAttribute('title', densityTitle(r));
+        if (k === DENSITY_KEY) tds[i].setAttribute('title', densityTitle(r));
       }
       var gtd = tds[METRICS.length];
       gtd.textContent = '';
@@ -611,13 +648,20 @@
         else th.removeAttribute('aria-sort');
       });
       table.setAttribute('data-sort', cmp.sort);
+      // A layer without a density (postnumre): style.css hides its column
+      // by data-layer (one attribute, no per-row work); the phone select
+      // does not offer it, and the note says why.
+      var dens = hasDensity(cmp.layer);
+      if (cmp.layer) table.setAttribute('data-layer', cmp.layer);
+      densityOpt.hidden = densityOpt.disabled = !dens;
+      densityNote.textContent = dens ? DENSITY_NOTE : NO_DENSITY;
       select.value = cmp.sort;
       layerBtns.forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-layer') === cmp.layer ? 'true' : 'false'); });
     }
 
     /** Put the existing rows in `sort` order: appendChild moves each node. */
     cmp.sortBy = function (key, fromUser) {
-      if (METRIC_KEYS.indexOf(key) < 0) return;
+      if (METRIC_KEYS.indexOf(key) < 0 || layerSort(cmp.layer, key) !== key) return;
       cmp.sort = key;
       markHeaders();
       if (fromUser) writeView();
@@ -672,7 +716,7 @@
         if (watch) cmp.unwatchTheme = watch(cmp.mapObj.choro.themeSignature, function () { cmp.recolour(); });
       }
       var my = ++cmp.mapToken;
-      var key = mapMetric(cmp.sort);
+      var key = mapMetric(cmp.sort, cmp.layer);
       mapStatus.hidden = false;
       mapStatus.textContent = 'Loading map…';
       return cmp.mapObj.choro.show(cmp.layer, cmp.rows, function (r) { return r[key]; }, metricFormat(key)).then(function () {
@@ -689,7 +733,7 @@
     /** A metric or theme change: restyle the drawn shapes, no request. */
     cmp.recolour = function () {
       if (!cmp.mapOn || !cmp.mapObj || cmp.mapObj.choro.layer() !== cmp.layer || !cmp.trs.length) return;
-      var key = mapMetric(cmp.sort);
+      var key = mapMetric(cmp.sort, cmp.layer);
       cmp.mapObj.choro.restyle(cmp.rows, function (r) { return r[key]; }, metricFormat(key));
       buildLegend(key);
     };
@@ -787,6 +831,7 @@
     /** Show `layer` sorted by `sort`: the rows are fetched and built when
      *  the layer changes, else only re-sorted. */
     cmp.show = function (layer, sort, fromUser) {
+      sort = layerSort(layer, sort);
       if (layer === cmp.layer) {
         if (sort !== cmp.sort || fromUser) cmp.sortBy(sort, fromUser);
         cmp.markSelected(ctx.dagi.selectedEntry && ctx.dagi.selectedEntry());
@@ -1005,6 +1050,7 @@
     densityTitle: densityTitle,
     _test: { fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
-      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat }
+      LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
+      hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY }
   };
 })();

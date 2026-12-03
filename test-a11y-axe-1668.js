@@ -87,6 +87,8 @@ const ROUTES = [
   '/analytics?tab=dagi-areas&kommune=0751', // #1002 M1: the overview card of one area
   '/analytics?tab=advert-intervals', // #245 M2
   '/analytics?tab=advert-intervals&bucket=flood.10800.s', // #896: a bucket's node list open
+  '/analytics?tab=hardware', // #1017 M7
+  '/analytics?tab=power',    // #1017 M7
   '/audio-lab',
   '/reach-rank',                    // Reach leaderboard (reach-rank.js)
 ];
@@ -105,7 +107,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
   'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
-  'advert-intervals',
+  'advert-intervals', 'hardware', 'power',
 ];
 
 const THEMES = ['dark', 'light'];

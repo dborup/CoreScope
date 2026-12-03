@@ -215,6 +215,11 @@ type accountService struct {
 	linkOwners map[string]string
 	// linkOwnerOrder holds linkOwners' ids oldest first, for the eviction.
 	linkOwnerOrder []string
+	// stationEdits holds the queued station edits (#1018 M2d) whose "done"
+	// has not been answered yet: the first one drops the claim snapshots,
+	// so the node page shows the edit at once. Bounded (rememberStationEdit).
+	stationEdits      map[string]bool
+	stationEditsOrder []string
 
 	keyMu        sync.Mutex
 	key          []byte
@@ -234,7 +239,8 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 		trusted = cfg.WSTrustedProxies()
 	}
 	svc := &accountService{limits: ac.Limits(), db: db, now: time.Now, trusted: parseCIDRListQuiet(trusted),
-		redeemed: map[string]int64{}, revocations: map[string]string{}, linkOwners: map[string]string{}}
+		redeemed: map[string]int64{}, revocations: map[string]string{}, linkOwners: map[string]string{},
+		stationEdits: map[string]bool{}}
 	svc.acctWrites = newKeyedRateLimiter(svc.limits.WritesPerHourPerAcct, time.Hour)
 	svc.acctWrites.now = func() time.Time { return svc.now() }
 	svc.linkCodes = newKeyedRateLimiter(svc.limits.LinkCodesPerHourPerAcct, time.Hour)
@@ -635,6 +641,9 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 	case queued:
 		writeJSON(w, AccountRequestStatusResponse{Status: account.RequestQueued})
 	default:
+		if res.Status == account.RequestDone && a.takeStationEdit(id) {
+			s.antennaClaims().invalidateOwners()
+		}
 		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error})
 	}
 }

@@ -108,6 +108,22 @@ test('decodeRings: deltas summed, times the quantum, swapped to [lat, lon]; hole
   sameLatLngs(d.bounds, [[55, 10], [57, 12.5]], 'bounds');
 });
 
+test('decodeRings(resp, vertex): every vertex is vertex(lat, lon), in the same order, with the same numbers and bounds as the default (#1002 M3 perf)', () => {
+  const { DF } = loadDagi();
+  const plainD = DF.decodeRings(squareResponse());
+  const calls = [];
+  const d = DF.decodeRings(squareResponse(), (lat, lon) => { calls.push([lat, lon]); return { lat, lon }; });
+  assert.strictEqual(calls.length, plainD.vertices, 'one call per vertex');
+  assert.strictEqual(d.rings.length, plainD.rings.length);
+  d.rings.forEach((r, i) => {
+    assert.strictEqual(r.length, plainD.rings[i].length, 'ring ' + i);
+    r.forEach((v, k) => assert.ok(v.lat === plainD.rings[i][k][0] && v.lon === plainD.rings[i][k][1],
+      'ring ' + i + ' vertex ' + k + ': ' + JSON.stringify(v) + ' vs ' + JSON.stringify(plainD.rings[i][k])));
+  });
+  same(d.bounds, plainD.bounds, 'bounds');
+  assert.strictEqual(d.vertices, plainD.vertices);
+});
+
 test('decodeRings: the closing vertex stays implicit (no first point repeated)', () => {
   const { DF } = loadDagi();
   const r = DF.decodeRings(squareResponse()).rings[0];

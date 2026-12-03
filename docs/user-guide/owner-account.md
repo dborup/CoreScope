@@ -66,6 +66,30 @@ Signed in, you can prove that you control a repeater or room server and link it 
 
 Still using the factory admin password `password`? Anyone in radio range can then log in to your node and link it too. Change it with the node's `password <new>` command.
 
+### Linking in one go, with Bluetooth or USB
+
+In Chrome, Edge or Brave you can link a node with its admin password instead (**Link with Bluetooth or USB**, above the steps by hand): your browser logs in to the node as admin through your companion radio, logs out again, and MeshView links the node to your account. Nothing on the node is changed: no rename, no advert. Safari, Firefox, every iPhone and WiFi companions cannot do this: use the steps by hand there.
+
+A link made this way is an **owner by admin login (self-reported)**, not a verified owner. MeshView cannot check the login itself (it only hears what your browser tells it), so:
+
+- your node card says **Admin login (self-reported)**, and the public "N verified owners" count leaves it out;
+- a verified owner who was there before you may object to it, like to any new co-owner;
+- when the node has the maximum number of owners, a new verified owner takes the place of the newest self-reported one;
+- to become a verified owner, use the steps by hand above: your self-reported link then becomes a verified one;
+- it never stands in a verified owner's way: self-reported links do not count towards the node's new verified owners per day;
+- if you leave a node (or your link to it ends), you can link it again this way the next day, not at once. The steps by hand still work.
+
+1. Close the MeshCore app on your phone: a companion talks to one app at a time.
+2. Choose the node, type its **admin password** and tap **Link over Bluetooth** or **Link over USB** (the page shows the ones your browser has). Your browser asks which radio to use; if you close that window, nothing happens and you can tap again.
+3. The page shows three steps: **Log in to the node as admin**, **Log out of the node**, **Link it to your account**. Only an admin login links: a guest login logs out and stops.
+
+- **Change the factory password first.** A blank password and the factory admin password `password` are refused before anything is sent: anyone can try those, so they prove nothing. Change it with the node's `password <new>` command (in the MeshCore app's remote admin), then link.
+- **The password never leaves your browser.** Your radio sends it to the node, encrypted. MeshView never sees it, and the page does not store it. MeshView gets the node and what the node's answer to the login said (its admin permission and firmware level), nothing else. Only the first 15 bytes of a password are sent (a MeshCore limit): the page warns you about a longer one.
+- **Your companion's clock.** If your companion's clock is behind your computer's, the page sets it to your computer's time first, as the MeshCore app does when it connects. A node ignores a login stamped earlier than the last one it had from your companion, without a word, so a companion that lost its time (one without a clock chip forgets it when it restarts, and some restart when you plug them in over USB) would otherwise get no answer. The page never sets the clock back.
+- **"No answer"** means a wrong password, or that the node is out of reach of your companion: a node does not answer a wrong password at all.
+- The node must be in your companion's contacts (it is once your companion has heard one of its adverts).
+- The page does not read or remove messages waiting in your companion: the MeshCore app still shows them.
+
 ### Several owners
 
 A node can have up to 5 owners (the operator may set another limit), for a club or a few people running it together.
@@ -74,6 +98,21 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 - **No owner can remove another.** You can **Leave** a node yourself at any time; only the site's administrator can remove someone else.
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
+
+### Station data for your nodes
+
+Once a node is linked to your account, you fill in its station data on the node page, with no code and no advert:
+
+1. On the account page, tap **Edit station data** on the node's card (or open the node page while signed in).
+2. The owner section says **You own this node** and its button is **Save**. Choose **Set the height** and **Set the details**, fill in what you know: the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
+3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** block straight away.
+
+This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
+
+- **What waits for the administrator:** a new public contact and a hardware model typed in by hand. Everything else is used at once; the page says when something waits. The contact for the administrator is never shown publicly or to other owners.
+- **A new co-owner:** probation is off unless the operator turns it on (`probationHours`, e.g. 72). When it is on, and you joined a node that already had an owner, your changes are checked by an administrator for that many hours after you joined. Proving a self-reported link later does not start it again. If another owner objects to you, your changes wait for the administrator's decision, also after you prove the node, and also if you leave the node and link it again.
+- **Several owners:** the newest change wins. The node page's **Change log**, which only the owners see, lists every change, who made it (*You*, *Co-owner A*, …, never a name) and whether it is in use, replaced or waiting.
+- The node needs a position (it sends one in its adverts) before station data can be set.
 
 ### What is public
 

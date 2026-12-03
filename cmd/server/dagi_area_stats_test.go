@@ -239,8 +239,17 @@ func TestDagiAreaNodeCounts(t *testing.T) {
 	if ov.Region == nil || ov.Region.Code != "1082" {
 		t.Errorf("Aarhus region %+v, want 1082", ov.Region)
 	}
-	if r.AreaKm2 < 400 || r.AreaKm2 > 550 || r.RepeatersPer100Km2 == nil || math.Abs(*r.RepeatersPer100Km2-5/(r.AreaKm2/100)) > 1e-9 {
-		t.Errorf("Aarhus area %v km², density %v", r.AreaKm2, r.RepeatersPer100Km2)
+	// Density counts the active repeaters only (owner, 2026-12-02): Aarhus
+	// stale is degraded, so 4 of the 5; the row keeps the 5.
+	if r.ActiveRepeaters != 4 {
+		t.Errorf("Aarhus active repeaters %d, want 4 (stale is degraded)", r.ActiveRepeaters)
+	}
+	if r.AreaKm2 < 400 || r.AreaKm2 > 550 || r.RepeatersPer100Km2 == nil || math.Abs(*r.RepeatersPer100Km2-4/(r.AreaKm2/100)) > 1e-9 {
+		t.Errorf("Aarhus area %v km², density %v, want 4 active / area", r.AreaKm2, r.RepeatersPer100Km2)
+	}
+	// A postnummer has counts and no density, the overview too.
+	if p := w.overview("postnr=8200").Row; p.Repeaters != 1 || p.ActiveRepeaters != 1 || p.RepeatersPer100Km2 != nil || p.ObserversPer100Km2 != nil {
+		t.Errorf("8200 %+v, want 1 repeater, 1 active, no density", p)
 	}
 	// Midtjylland: Aarhus 7 and Hvide Sande (Ringkøbing-Skjern); the node at
 	// sea is in no kommune and so in no region.

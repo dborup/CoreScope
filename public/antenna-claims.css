@@ -104,8 +104,9 @@
 a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self: flex-start; min-height: 44px; }
 .ac-item-status { flex-basis: 100%; margin-top: 0; }
 .ac-item-status:empty, .ac-admin-status:empty { display: none; }
-/* A decision's result is scrolled into view clear of the fixed bars. */
-.ac-item-status, .ac-admin-status {
+/* A decision's result, and an owner's "Saved." line, are scrolled into
+   view clear of the fixed bars. */
+.ac-item-status, .ac-admin-status, .ac-status {
   scroll-margin-top: 64px;
   scroll-margin-bottom: calc(12px + var(--bottom-nav-reserve, 0px));
 }
@@ -136,3 +137,21 @@ a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self:
    form only; the admin Approve and Unlock buttons keep their look while a
    request is in flight, as before #898 (review PR#908 F7). */
 .ac-form .ac-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+/* #1018 M2d — the radio and power inputs, and the owner's change log. */
+.ac-radio { border: 0; padding: 0; margin: 6px 0; min-width: 0; }
+.ac-radio > .ac-label { padding: 0; }
+.ac-num { width: 9em; max-width: 100%; }
+.acst-review { margin: 0 0 8px; font-size: 13px; color: var(--status-amber-text); }
+.acst-history-host { margin-top: 12px; }
+.acst-history > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 600; font-size: 13px; }
+.acst-history-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.acst-entry { border-top: 1px solid var(--border); padding: 6px 0; font-size: 13px; }
+.acst-entry-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.acst-when { color: var(--text-muted); font-size: 12px; }
+.acst-status { margin-left: auto; font-size: 12px; color: var(--text-muted); }
+.acst-in-force .acst-status { color: var(--status-green-text); font-weight: 600; }
+.acst-what { overflow-wrap: anywhere; }
+
+/* "Remove my station data" for an owner of a node without a position. */
+.acst-remove-box { margin-top: 8px; }
+.acst-remove-box .btn { min-height: 44px; }

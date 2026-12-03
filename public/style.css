@@ -218,6 +218,18 @@
   --dagi-choro-4: #2c7fb8;
   --dagi-choro-5: #253494;
   --dagi-choro-none: var(--border);
+  /* #1017 M7 — Analytics Hardware groups and Power cut classes, read by
+     public/analytics-stations.js. Dark values live in BOTH dark blocks. */
+  --hw-esp: #b45309;
+  --hw-nrf: #1d4ed8;
+  --hw-other: #7c3aed;
+  --hw-unknown: var(--border);
+  --power-independent: #15803d;
+  --power-rides-through: #0369a1;
+  --power-battery-only: #a16207;
+  --power-daylight-only: #c2410c;
+  --power-goes-down: #b91c1c;
+  --power-unknown: var(--border);
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -573,6 +585,15 @@
     --dagi-choro-3: #2a9d9a;
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
+    /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
+    --hw-esp: #f59e0b;
+    --hw-nrf: #60a5fa;
+    --hw-other: #a78bfa;
+    --power-independent: #4ade80;
+    --power-rides-through: #38bdf8;
+    --power-battery-only: #facc15;
+    --power-daylight-only: #fb923c;
+    --power-goes-down: #f87171;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -691,6 +712,15 @@
   --dagi-choro-3: #2a9d9a;
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
+  /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
+  --hw-esp: #f59e0b;
+  --hw-nrf: #60a5fa;
+  --hw-other: #a78bfa;
+  --power-independent: #4ade80;
+  --power-rides-through: #38bdf8;
+  --power-battery-only: #facc15;
+  --power-daylight-only: #fb923c;
+  --power-goes-down: #f87171;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -6779,6 +6809,21 @@ body.embed .warmup-pills { display: none !important; }
 }
 /* end #414 */
 
+/* #1035 M3 Scope Audit "Location" view (scope-audit.js). Information only,
+   so nothing here uses a status colour; chips are the node page's (M2). */
+.scope-location-table .scope-check-chips .badge-scope { font-size:11px; }
+.scope-location-table .badge-scope.scope-check-chip-muted { background:transparent; color:var(--text-muted); box-shadow:inset 0 0 0 1px var(--border); }
+.scope-location-table .scope-check-line { margin-top:4px; }
+.scope-location-table .scope-check-label { color:var(--text-muted); }
+.scope-location-table .scope-check-note { display:block; margin-top:2px; }
+#scope-audit-population a { color:var(--link-color, var(--accent)); }
+.scope-audit-controls select { max-width:100%; padding:6px 8px; background:var(--bg-secondary); color:var(--text); border:1px solid var(--border); border-radius:4px; }
+@media (max-width: 640px) {
+  .scope-audit-transport .scope-audit-controls label,
+  .scope-audit-transport .scope-audit-controls select { width:100%; }
+}
+/* end #1035 M3 */
+
 /* Regions map: an observed-relay footprint, deliberately distinct from RF coverage. */
 .regions-page { display: flex; flex-direction: column; height: 100%; min-height: 420px; padding: 16px; gap: 8px; }
 .regions-page h1, .regions-page p { margin: 0; }
@@ -6992,7 +7037,24 @@ body.embed .warmup-pills { display: none !important; }
   font: inherit;
   cursor: pointer;
 }
-.reach-env-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-env-reset:hover:not(:disabled), .reach-owner-reset:hover:not(:disabled) { background: var(--row-hover); }
+.reach-owner-reset {
+  min-height: 44px;
+  padding: 2px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.reach-owner-reset:disabled { opacity: 0.5; cursor: default; }
+/* #1017 M4 — the owner's station values: marked where they are the
+ * starting value, and a per-viewer switch. */
+.reach-field-value.is-owner { color: var(--accent); }
+.reach-owner { margin: 4px 0 0; }
+.reach-owner-toggle { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; overflow-wrap: anywhere; }
+.reach-owner-toggle input { width: 20px; height: 20px; margin: 0; flex: none; }
 .reach-env-reset:disabled { color: var(--text-muted); cursor: default; }
 .reach-env-reset:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 .reach-credit { color: var(--text-muted); }
@@ -7898,6 +7960,8 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
 .analytics-dagi-density-note { margin: 6px 0 0; font-size: 12px; }
+/* #1002 (owner, 2026-12-02): postnumre have no density, so no density column. */
+.analytics-dagi-table[data-layer="postnummer"] [data-k="repeatersPer100Km2"] { display: none; }
 /* #1002 M3 — Areas (DAGI) choropleth: the "Show map" button, the map and
    its legend (public/dagi-choropleth.js fills the shapes from the
    --dagi-choro-* tokens). */
@@ -7969,3 +8033,61 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
   .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
 }
+
+/* #1017 M7 — Analytics Hardware and Power cut (public/analytics-stations.js).
+   Colours come from --hw-* / --power-* only. */
+.st-an { display: flex; flex-direction: column; gap: 16px; }
+.st-an-intro, .st-an-note, .st-an-empty { color: var(--text-muted); font-size: 13px; margin: 0; }
+.st-an-src { padding: 16px; }
+.st-an-title { margin: 0 0 4px; font-size: 16px; }
+.st-an-total { color: var(--text-muted); font-weight: 400; }
+.st-an-sub { margin: 16px 0 8px; font-size: 14px; }
+.st-an-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0; margin: 12px 0; font-size: 13px; }
+.st-an-chip { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.st-an-swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; flex: none; border: 1px solid var(--border); margin-right: 6px; vertical-align: -1px; }
+.st-an-chip .st-an-swatch { margin-right: 0; }
+.st-an-hint { color: var(--text-muted); font-size: 12px; display: block; }
+.st-an-chip .st-an-hint { display: inline; }
+.st-an-roles { display: flex; flex-direction: column; gap: 10px; }
+.st-an-row-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.st-an-role { font-weight: 600; }
+.st-an-n { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.st-an-bar { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--surface-2, var(--border)); margin: 4px 0; }
+.st-an-seg { display: block; height: 100%; min-width: 2px; }
+.st-an-counts { color: var(--text-muted); font-size: 12px; }
+.st-an-devices, .st-an-stations { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.st-an-devices th, .st-an-stations th { text-align: left; color: var(--text-muted); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.st-an-devices td, .st-an-stations td { padding: 6px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.st-an-dev { overflow-wrap: anywhere; }
+.st-an-dev a { display: inline-block; min-height: 24px; }
+.st-an-group { white-space: nowrap; }
+.st-an-num, .st-an-devices th:last-child, .st-an-stations th:nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 480px) {
+  .st-an-src { padding: 12px; }
+  .st-an-devices, .st-an-stations { font-size: 12px; }
+  .st-an-stations .st-an-group { white-space: normal; }
+}
+/* end #1017 M7 */
+
+/* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).
+   Information only, so nothing here uses a status colour. */
+.scope-check { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.scope-check h4 .scope-check-note { text-transform: none; letter-spacing: 0; }
+.scope-check h5 { margin: 12px 0 6px; font-size: 13px; color: var(--text); }
+.scope-check-lead { margin: 0 0 6px; }
+.scope-check-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; max-width: 100%; }
+.scope-check-chips .badge-scope { font-size: 11px; }
+.scope-check .badge-scope.scope-check-chip-muted { background: transparent; color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border); }
+.scope-check-note { color: var(--text-muted); font-size: 12px; }
+p.scope-check-note { margin: 6px 0 0; }
+.scope-check-have { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.scope-check-have dt { color: var(--text-muted); }
+.scope-check-have dd { margin: 0; min-width: 0; }
+.scope-check-line { margin-top: 4px; }
+.scope-check-label { color: var(--text-muted); }
+.scope-check-foot a { color: var(--link-color, var(--accent)); }
+@media (max-width: 480px) {
+  .scope-check-have { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .scope-check-have dd { margin-bottom: 8px; }
+}
+/* end #1035 M2 */

@@ -221,6 +221,11 @@
     var list = el('ul', 'acct-links-list');
     (acc.links || []).forEach(function (l) { list.appendChild(ownerCard(l, deps, line)); });
     if (list.children.length) links.appendChild(list);
+    // One-click linking (account-oneclick.js, #1018 M2b) sits next to the
+    // manual flow; it shows nothing without the companion transport.
+    if (root.AccountOneClick) {
+      root.AccountOneClick.render(links, { call: deps.call, account: acc, myNodeKeys: deps.myNodeKeys, refresh: deps.refresh, waitApplied: deps.waitApplied });
+    }
     var flow = el('div', 'acct-link-flow');
     flow.setAttribute('data-testid', 'account-link-flow');
     links.appendChild(flow);
@@ -284,6 +289,13 @@
       li.appendChild(ul);
     }
     var actions = el('div', 'acct-actions');
+    // #1018 M2d: the owner edits the station data on the node page, with
+    // no code and no advert.
+    var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
+    var key = encodeURIComponent(l.pubkey); // a hex key, encoded: no markup and no scheme can reach the hash link
+    edit.setAttribute('href', '#/nodes/' + key + '?section=node-antenna');
+    edit.setAttribute('data-testid', 'account-edit-station');
+    actions.appendChild(edit);
     if (l.tier === 'verified') {
       var lab = el('label', 'acct-check');
       var box = el('input');

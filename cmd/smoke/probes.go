@@ -21,13 +21,6 @@ var site = dhm.LatLon{Lat: 55.6761, Lon: 12.5683}
 // overlay's range, contours (from zoom 14) included, and the ortho's.
 const siteZoom = 14
 
-// skaermkortSkip is why Skærmkort is not probed: #741 builds its request
-// in the browser only, and the smoke check sends no hand-written URL.
-const skaermkortSkip = "no Go request builder: the Skærmkort WMS URL is built in the browser " +
-	"(public/map-tile-providers.js, #741; on Datafordeleren since #1065 M6), with the browser key " +
-	"map.tiles.providers.datafordeler.apiKey; " +
-	"probe it here once a Go builder exists"
-
 // naturSkip is why Natur- og Friluftskort is not probed, for the same
 // reason as Skærmkort (#741 M2).
 const naturSkip = "no Go request builder: the Natur- og Friluftskort WMS URL is built in the browser " +
@@ -267,7 +260,17 @@ func buildProbes(s settings) []probe {
 		check:  checkRange(cdnRange, checkTIFF),
 	})
 
-	ps = append(ps, probe{name: "skaermkort-wms", skip: skaermkortSkip})
+	// Skærmkort (#1065 M6): the browser's own request, with the browser key.
+	sk := siteTileAt(skaermkortZoom)
+	ps = append(ps, probe{
+		name:      "skaermkort-wms",
+		clientKey: keyClientSkaermkort,
+		urlKeyed: func(key string) (string, error) {
+			return skaermkortURL(key, skaermkortLayer, sk.Z, sk.X, sk.Y), nil
+		},
+		status: http.StatusOK,
+		check:  checkImage("png", skaermkortTileSize),
+	})
 	ps = append(ps, probe{name: "natur-friluft-wms", skip: naturSkip})
 	return ps
 }
