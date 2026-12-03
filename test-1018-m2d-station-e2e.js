@@ -20,20 +20,23 @@
  *      is Save;
  *   4. sets the height and every station detail in one go (antenna, gain,
  *      power, installation, TX power, cable loss, direction, beamwidth,
- *      battery, solar panel and a public contact) and taps Save: the page
+ *      battery, solar panel, hardware "other" with a model name and a
+ *      public contact) and taps Save: the page
  *      waits for the ingestor and draws the Station block with the new
- *      values at once, the public contact included (owner decision
+ *      values at once, the free text included (owner decision
  *      2026-12-03: nothing but a photo waits for the administrator; the
  *      claim snapshot is dropped on "done"); the "Saved." line is in view,
  *      clear of the top bar and bottom nav; the saved edit's request id is
  *      on the photo host, the #1017 M6 upload is mounted there, and a
  *      photo chosen in it is taken by the real server (202) for that id;
  *      the photo is not public until the administrator approves it, then
- *      it is, and nothing is left in the claim queue that could take it
- *      away again (review PR#1102 N1);
+ *      it is; the administrator then works through everything still
+ *      waiting for the node, and neither the photo nor the free text is
+ *      lost (review PR#1102 N1);
  *   5. the change log lists the one edit, in use with its contact, by
  *      "You (admin login)", and never the administrator contact;
- *   6. a signed-out visitor sees the same Station block on the node page;
+ *   6. a signed-out visitor sees the same Station block on the node page,
+ *      the hardware model and the approved photo's thumbnail included;
  *   7. at 375x560, with /station slowed down, the owner types the gain
  *      before it answers and saves: every untouched input was still
  *      pre-filled, so the approved values are kept (review PR#1095 N1);
@@ -64,6 +67,7 @@ const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
 const API_KEY = 'e2e-m2d-station-admin-key-0123456789';
 const PW = 'Hill-top-91';
 const ADMIN_CONTACT = 'ZZadmin-only-7';
+const HW_MODEL = 'Mast Box 2 (1W)'; // free text under hardware "other" (review PR#1102 N1)
 const FAKE_SRC = fs.readFileSync(path.join(ROOT, 'tests', 'fake-companion.js'), 'utf8');
 const NAME = 'test-1018-m2d-station-e2e.js';
 
@@ -225,6 +229,9 @@ async function main() {
         await tap(OWNER + ' label:has([data-testid="ac-power-solar"])');
         await tap(OWNER + ' label:has([data-testid="ac-power-battery"])');
         await page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
+        await page.waitForSelector(OWNER + ' [data-testid="ac-hardware-row"]:not([hidden])', { timeout: 15000 });
+        await page.selectOption(OWNER + ' [data-testid="ac-hardware"]', 'other');
+        await page.fill(OWNER + ' [data-testid="ac-hardware-model"]', HW_MODEL);
         for (const [k, v] of [['txPowerDbm', '22'], ['cableLossDb', '1,5'], ['azimuthDeg', '270'], ['beamwidthDeg', '60'], ['batteryWh', '100'], ['solarW', '20']]) {
           await page.fill(OWNER + ` [data-testid="ac-${k}"]`, v);
         }
@@ -243,12 +250,14 @@ async function main() {
         assert.strictEqual(station.length, 1, 'one station POST: ' + JSON.stringify(posts.map((p) => p.url)));
         const sent = JSON.parse(station[0].body);
         assert.deepStrictEqual(sent, { heightM: 18.5, details: { antennaType: 'yagi', gainDbi: 9, power: ['solar', 'battery'], installation: 'mast',
-          txPowerDbm: 22, cableLossDb: 1.5, azimuthDeg: 270, beamwidthDeg: 60, batteryWh: 100, solarW: 20, contactPublic: 'OZ1ABC', contactAdmin: ADMIN_CONTACT } });
+          txPowerDbm: 22, cableLossDb: 1.5, azimuthDeg: 270, beamwidthDeg: 60, batteryWh: 100, solarW: 20,
+          hardware: 'other', hardwareModel: HW_MODEL, contactPublic: 'OZ1ABC', contactAdmin: ADMIN_CONTACT } });
         assert.ok(!posts.some((p) => /antenna-claims/.test(p.url)), 'no code was asked for');
         await page.waitForSelector(OWNER + ' [data-testid="ac-station"]:not([hidden])');
         const block = await page.locator(OWNER + ' [data-testid="ac-station"]').textContent();
         for (const want of ['Yagi', '9.0 dBi', 'Solar + Battery', 'Mast']) assert.ok(block.includes(want), want + ' missing: ' + block);
         assert.ok(block.includes('OZ1ABC'), 'the public contact is not shown at once: ' + block);
+        assert.ok(block.includes(HW_MODEL), 'the hardware model is not shown at once: ' + block);
         // The "Saved." line is in view, not under the bottom nav or the top
         // bar, once the Station block above it has been drawn (review
         // PR#1095 F7).
@@ -297,13 +306,34 @@ async function main() {
         const ok = await admin('POST', '/admin/antenna-claims/photos/' + photoId + '/approve');
         assert.strictEqual(ok.status, 202, JSON.stringify(ok));
         await waitFor('the approved photo on /station', async () => ((await api('GET', '/nodes/' + run.rep + '/station')).body.photos || []).some((p) => p.id === photoId), 45000);
-        // Nothing of this node is left for the administrator to decide, so
-        // no later approval can replace the details and drop the photo.
+        // Review PR#1102 N1: the administrator works through everything
+        // still waiting for this node, as from the queue. Before #1120 the
+        // free text was held in a second row, and approving it replaced the
+        // details of the photo's row and deleted the photo, files included.
         const queue = await admin('GET', '/admin/antenna-claims?status=proven');
         assert.strictEqual(queue.status, 200, JSON.stringify(queue));
-        assert.deepStrictEqual(queue.body.claims.filter((c) => c.pubkey === run.rep), [], 'held rows: ' + JSON.stringify(queue.body.claims));
-        st = await api('GET', '/nodes/' + run.rep + '/station');
-        assert.ok(st.body.details && st.body.details.contactPublic === 'OZ1ABC' && st.body.photos.length === 1, JSON.stringify(st.body));
+        const held = queue.body.claims.filter((c) => c.pubkey === run.rep);
+        for (const c of held) {
+          const r = await admin('POST', '/admin/antenna-claims/' + c.id + '/approve');
+          assert.ok(r.status < 300, 'approve held row: ' + JSON.stringify(r));
+        }
+        if (held.length) {
+          await waitFor('the held rows decided', async () => {
+            const q = await admin('GET', '/admin/antenna-claims?status=proven');
+            return q.status === 200 && !q.body.claims.some((c) => c.pubkey === run.rep);
+          }, 45000);
+        }
+        // /station follows the database a moment later: wait until the free
+        // text is in force, then look at the photo.
+        const settled = (b) => { const x = (b && b.details) || {}; return x.contactPublic === 'OZ1ABC' && x.hardwareModel === HW_MODEL; };
+        await waitFor('the free text in force', async () => settled((st = await api('GET', '/nodes/' + run.rep + '/station')).body), 45000).catch(() => {});
+        const d = st.body.details || {};
+        assert.ok(d.contactPublic === 'OZ1ABC' && d.hardware === 'other' && d.hardwareModel === HW_MODEL, 'details after the queue: ' + JSON.stringify(st.body));
+        assert.ok((st.body.photos || []).some((p) => p.id === photoId), 'the photo is lost after ' + held.length + ' held row(s) were approved: ' + JSON.stringify(st.body));
+        const pub = await fetch(base + '/api/nodes/' + run.rep + '/photo/' + photoId + '.jpg?size=thumb');
+        assert.strictEqual(pub.status, 200, 'the public thumbnail');
+        // Nothing was left to decide: only the photo waited for review.
+        assert.deepStrictEqual(held, [], 'held rows: ' + JSON.stringify(held));
       });
 
       await step(`${run.label}: the change log lists the one edit, in use with its contact, by You (admin login)`, async () => {
@@ -327,7 +357,9 @@ async function main() {
         await p2.goto(base + '/#/nodes/' + run.rep, { waitUntil: 'domcontentloaded' });
         await p2.waitForSelector('#node-antenna [data-testid="ac-station"]:not([hidden])', { timeout: 20000 });
         const block = await p2.locator('#node-antenna [data-testid="ac-station"]').textContent();
-        assert.ok(block.includes('Yagi') && block.includes('9.0 dBi') && block.includes('OZ1ABC'), block);
+        assert.ok(block.includes('Yagi') && block.includes('9.0 dBi') && block.includes('OZ1ABC') && block.includes(HW_MODEL), block);
+        // The approved photo is shown on the node page (review PR#1102 N1).
+        await p2.waitForSelector('#node-antenna img[src*="size=thumb"]', { timeout: 20000 });
         assert.strictEqual(await p2.locator('[data-testid="acst-owner-hint"]').count(), 0, 'a visitor gets the owner form');
         assert.strictEqual(await p2.locator('[data-testid="acst-history"]').count(), 0, 'a visitor gets the change log');
         await anon.close();
