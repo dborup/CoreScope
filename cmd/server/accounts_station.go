@@ -308,8 +308,9 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 		default:
 			e.By = historyFormerOwner
 		}
-		// A public contact waiting for review has not passed it (decision
-		// 7): only its author sees it before approval (review PR#1095 F6).
+		// A public contact waiting for review (probation or an objection)
+		// has not passed it: only its author sees it before approval
+		// (review PR#1095 F6).
 		if e.Details != nil && e.Status == antennaclaim.StatusProven && !e.Mine {
 			e.Details.ContactPublic = ""
 		}
