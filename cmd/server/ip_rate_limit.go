@@ -144,15 +144,21 @@ type ipRateLimiter struct {
 
 // newIPRateLimiter returns nil when perMin ≤ 0 (off).
 func newIPRateLimiter(tag, what string, perMin int, trusted []*net.IPNet, logf func(string, ...interface{})) *ipRateLimiter {
-	if perMin <= 0 {
+	return newIPRateLimiterPer(tag, what, perMin, time.Minute, trusted, logf)
+}
+
+// newIPRateLimiterPer is newIPRateLimiter for n requests per period (the
+// station photos' uploads per hour, #1017 M5); nil when n ≤ 0 or period ≤ 0.
+func newIPRateLimiterPer(tag, what string, n int, period time.Duration, trusted []*net.IPNet, logf func(string, ...interface{})) *ipRateLimiter {
+	if n <= 0 || period <= 0 {
 		return nil
 	}
 	if logf == nil {
 		logf = log.Printf
 	}
-	interval := time.Minute / time.Duration(perMin)
+	interval := period / time.Duration(n)
 	return &ipRateLimiter{
-		tag: tag, what: what, interval: interval, burst: interval * time.Duration(perMin),
+		tag: tag, what: what, interval: interval, burst: interval * time.Duration(n),
 		trusted: trusted, logf: logf, now: time.Now, maxClients: ipLimiterMaxClients,
 		clients: make(map[string]time.Time),
 	}

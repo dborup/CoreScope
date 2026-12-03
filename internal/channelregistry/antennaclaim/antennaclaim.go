@@ -248,6 +248,14 @@ type Command struct {
 	NeedsReview bool   `json:"needsReview,omitempty"`
 	ClaimID     string `json:"claimId,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
+	// KeepPhotos (#1017 M5, with Details only): when this claim's details
+	// replace the details in force, the photos of the replaced claim move
+	// to this one instead of being deleted.
+	KeepPhotos bool `json:"keepPhotos,omitempty"`
+	// PhotoID names the photo of the photo ops; for OpPhotoSubmit it is
+	// also the request id, ClaimID the claim and Photo its files.
+	PhotoID string      `json:"photoId,omitempty"`
+	Photo   *PhotoFiles `json:"photo,omitempty"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -322,8 +330,19 @@ func (c Command) Validate() error {
 		if c.Details != nil && c.Details.Validate() != nil {
 			return ErrInvalidCommand
 		}
+		if c.KeepPhotos && c.Details == nil {
+			return ErrInvalidCommand
+		}
 	case OpApprove, OpReject, OpRevoke:
 		if !validID(c.ClaimID) {
+			return ErrInvalidCommand
+		}
+	case OpPhotoSubmit:
+		if c.RequestID != c.PhotoID || !ValidPhotoID(c.PhotoID) || !validID(c.ClaimID) || c.Photo == nil || !c.Photo.Valid() {
+			return ErrInvalidCommand
+		}
+	case OpPhotoApprove, OpPhotoReject:
+		if !ValidPhotoID(c.PhotoID) {
 			return ErrInvalidCommand
 		}
 	default:
@@ -428,6 +447,9 @@ type Config struct {
 	PollMaxMs          int     `json:"pollMaxMs,omitempty"`
 	PollMaxAttempts    int     `json:"pollMaxAttempts,omitempty"`
 	AdminDefaultFilter string  `json:"adminDefaultFilter,omitempty"`
+	// Photos configures station photos (#1017 M5); on by default with
+	// detailsEnabled.
+	Photos *PhotoConfig `json:"photos,omitempty"`
 }
 
 // SubmissionsRequested reports whether the operator switched claims on.
