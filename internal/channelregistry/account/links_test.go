@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
 // #1018 M2a — linking repeaters and room servers to accounts: the shared
@@ -39,6 +41,9 @@ func lnkCmd(op string) Command {
 		c.LinkID, c.Reason = lnkLink, ObjectionNotAnOwner
 	case OpObjectionWithdraw:
 		c.ObjectionID = lnkObj
+	case OpStationSet:
+		h := 12.5
+		c.PubKey, c.Station = lnkPK, &antennaclaim.Edit{HeightM: &h}
 	case OpAdminLinkRemove:
 		c.AccountID, c.Gen, c.LinkID = "", 0, lnkLink
 	case OpAdminObjectionDecide:
