@@ -43,7 +43,6 @@
     'list-without-dk': listWithoutDefault,
     'list-not-meshguide': function(r) { return !!(r.list && r.list.reported && (r.list.notMeshguide || []).length); }
   };
-  function postnummerKey(r) { return String((r.recommendation && r.recommendation.postnummer) || ''); }
   // Filter, search and sort the Location rows; the server's order is by
   // postnummer, name and key, so the default sort keeps it.
   function locationRows(rows, state) {
