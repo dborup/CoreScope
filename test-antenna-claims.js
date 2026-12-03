@@ -571,13 +571,14 @@ test('#1017 admin queue shows the hardware key and the free-text model (review P
   eq(AC.adminParts({ status: 'proven', detailsOp: 'set',
     details: { antennaType: 'omni', hardware: 'other', hardwareModel: 'CT62', contactPublic: 'OZ1ABC' } }).lines[0].text,
   'Omni · hardware other · model CT62 · public contact OZ1ABC');
-  // The flag names the free text; with a height it says the height "may also" apply.
+  // #1018 (2026-12-03, only photos are reviewed): a free-text model is no
+  // longer a review reason; the height and gain reasons stay.
   eq(AC.reviewReasons({ needsReview: true, detailsOp: 'set', details: { hardware: 'other', hardwareModel: 'Heltec CT62' } }),
-    ['Check: free-text hardware model']);
+    ['Check: flagged for review']);
   eq(AC.reviewReasons({ needsReview: true, heightOp: 'set', detailsOp: 'set', details: { hardware: 'other', hardwareModel: 'Heltec CT62' } }),
-    ['Check: free-text hardware model', 'Check: the height may also be far from the surface estimate']);
+    ['Check: far from the surface estimate']);
   eq(AC.reviewReasons({ needsReview: true, heightOp: 'set', detailsOp: 'set', details: { gainDbi: 18, hardware: 'other', hardwareModel: 'X' } }),
-    ['Check: gain outside the usual 0–15 dBi', 'Check: free-text hardware model', 'Check: the height may also be far from the surface estimate']);
+    ['Check: gain outside the usual 0–15 dBi', 'Check: the height may also be far from the surface estimate']);
   // A key alone is not a review reason; a model on a clear is not shown.
   eq(AC.reviewReasons({ needsReview: true, detailsOp: 'set', details: { hardware: 'heltec-v3' } }), ['Check: flagged for review']);
   eq(AC.reviewReasons({ needsReview: true, detailsOp: 'clear', details: { hardwareModel: 'X' } }), ['Check: flagged for review']);
@@ -632,11 +633,12 @@ test('renderAdminRow: markup in both contacts stays text; contactAdmin only for 
   assert.ok(text(ACD.renderAdminRow(claim('approved'))).includes(XSS + 'A'), 'contactAdmin missing for an approved claim');
   const detailsOnly = text(ACD.renderAdminRow({ id: '2222222222222222', pubkey: 'a'.repeat(64), name: 'x', status: 'proven', heightM: null, detailsOp: 'set', details: { installation: 'roof' } }));
   assert.ok(!/Height/.test(detailsOnly) && /Station details: Roof/.test(detailsOnly), detailsOnly);
-  // #1017: the free-text model is rendered as text, with its review reason.
+  // #1017: the free-text model is rendered as text; since #1018 (2026-12-03)
+  // it is not a review reason.
   const modelRow = ACD.renderAdminRow({ id: '3333333333333333', pubkey: 'a'.repeat(64), name: 'x', status: 'pending', needsReview: true,
     heightM: null, detailsOp: 'set', details: { hardware: 'other', hardwareModel: XSS } });
   assert.ok(text(modelRow).includes('Station details: hardware other · model ' + XSS), text(modelRow));
-  assert.ok(text(modelRow).includes('Check: free-text hardware model'), text(modelRow));
+  assert.ok(!text(modelRow).includes('free-text hardware model'), text(modelRow));
 });
 
 // ── #1017 M2: the hardware picker's part of the claim ─────────────────────

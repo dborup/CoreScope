@@ -521,18 +521,15 @@
   // covers an unusual height and an unusual gain, and only the server knows
   // the surface estimate: so every reason that can apply is listed, and with
   // an unusual gain the height reason says it may also apply (review PR#908
-  // F3) instead of being dropped.
+  // F3) instead of being dropped. A free-text hardware model is no longer a
+  // reason (#1018, 2026-12-03: only photos are reviewed).
   function reviewReasons(c) {
     if (!c || !c.needsReview) return [];
     var g = c.details && c.details.gainDbi;
     var gainOdd = c.detailsOp === 'set' && typeof g === 'number' && (g < GAIN_REVIEW_MIN || g > GAIN_REVIEW_MAX);
     var out = [];
     if (gainOdd) out.push('Check: gain outside the usual ' + GAIN_REVIEW_MIN + '\u2013' + GAIN_REVIEW_MAX + ' dBi');
-    // A free-text model always sets the flag (#1017), so the height reason
-    // then only "may also" apply.
-    var model = !!hardwareModelOf(c);
-    if (model) out.push('Check: free-text hardware model');
-    if (c.heightOp === 'set') out.push(gainOdd || model ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
+    if (c.heightOp === 'set') out.push(gainOdd ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
     if (!out.length) out.push('Check: flagged for review');
     return out;
   }
@@ -1270,7 +1267,7 @@
     box.appendChild(offer);
     var model = textInput('ac-hardware-model', { maxlength: '64' });
     model.className = 'input ac-hardware-model';
-    var modelRow = field('Model name (not in the list)', model, 'An administrator checks the name before it is shown.', 'acHardwareModel');
+    var modelRow = field('Model name (not in the list)', model, 'Shown on the node page as you write it.', 'acHardwareModel');
     modelRow.hidden = true;
     box.appendChild(modelRow);
 
