@@ -115,29 +115,66 @@ test('render: every default status has its own neutral text', () => {
     in_list: 'in the recommended list for this position',
     other_meshguide: 'a meshguide.dk scope recommended for other positions',
     not_meshguide: 'not among meshguide.dk’s scopes',
-    undecoded: 'the scope name cannot be decoded on this instance',
-    none: 'no scoped flood advert seen',
+    undecoded: 'scoped with a region this instance has no name for',
+    none: 'no default scope',
   };
   for (const [status, text] of Object.entries(want)) {
     const scope = status === 'none' || status === 'undecoded' ? undefined : 'dk-x';
-    const def = byTestId(M.render(answer({ default: { scope, status } })), 'scope-check-default');
-    assert.ok(def.textContent.endsWith(text), status + ': ' + def.textContent);
+    const def = byTestId(M.render(answer({ default: { scope, status }, defaultSource: 'inferred' })), 'scope-check-default');
+    assert.ok(def.textContent.endsWith(text + ' (from an earlier scoped advert)'), status + ': ' + def.textContent);
+    assert.strictEqual(M.defaultText(status), text);
   }
   assert.strictEqual(M.defaultText('bogus'), want.none);
   assert.strictEqual(M.defaultText('constructor'), want.none, 'no prototype keys');
 });
 
-test('render: an undecodable default scope reads "cannot be decoded"', () => {
+// The server's answer for a newest flood advert with scope_name '' (the
+// ingestor's "cannot be decoded", review F1 on #1106).
+test('render: an undecodable newest flood advert reads "cannot be decoded" once, with its date', () => {
   const { M } = world();
-  const def = byTestId(M.render(answer({ default: { status: 'undecoded' } })), 'scope-check-default');
+  const def = byTestId(M.render(answer({ default: { status: 'undecoded' }, defaultSource: 'advert', defaultAdvertAt: '2026-12-02T07:30:00Z' })), 'scope-check-default');
   assert.deepStrictEqual(chipNames(def), ['cannot be decoded']);
   assert.ok(def.all().find((e) => e.classList.contains('badge-scope')).classList.contains('badge-scope-unknown'));
+  assert.strictEqual(def.textContent, 'cannot be decoded the newest flood advert (2026-12-02) was scoped with a region this instance has no name for');
+  assert.strictEqual(def.textContent.split('decoded').length, 2, 'said once (F6)');
 });
 
-test('render: firmware-confirmed default carries its date', () => {
+test('render: each source of the default says where it comes from', () => {
   const { M } = world();
-  const def = byTestId(M.render(answer({ defaultConfirmedAt: '2026-12-02T12:00:00Z' })), 'scope-check-default');
-  assert.ok(/\(reported by the node, 2026-12-02\)/.test(def.textContent));
+  const def = (over) => byTestId(M.render(answer(over)), 'scope-check-default').textContent;
+  assert.strictEqual(def({ defaultSource: 'advert', defaultAdvertAt: '2026-12-02T09:00:00Z' }), 'dk the recommended default scope (newest flood advert, 2026-12-02)');
+  assert.strictEqual(def({ defaultSource: 'inferred' }), 'dk the recommended default scope (from an earlier scoped advert)');
+  assert.strictEqual(def({ defaultSource: 'confirmed', defaultConfirmedAt: '2026-12-02T12:00:00Z' }), 'dk the recommended default scope (reported by the node, 2026-12-02)');
+  // The firmware's "*".
+  assert.strictEqual(def({ default: { status: 'none' }, defaultSource: 'confirmed', defaultConfirmedAt: '2026-12-02T11:00:00Z' }), 'no default scope (reported by the node, 2026-12-02)');
+  assert.strictEqual(def({ default: { status: 'none' }, defaultSource: 'advert', defaultAdvertAt: '2026-12-02T09:30:00Z' }), 'no default scope: the newest flood advert (2026-12-02) was not scoped');
+  assert.strictEqual(def({ default: { status: 'none' } }), 'Not known: no flood advert from this node is stored here.');
+});
+
+// The Scope Audit Location view (#1035 M3) words the default with the
+// same helper: plain strings, the same as the node page's row.
+test('describeDefault: the shared wording, plain strings', () => {
+  const { M } = world();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.describeDefault(answer({ default: { status: 'undecoded' }, defaultSource: 'advert', defaultAdvertAt: '2026-12-02T07:30:00Z' })))),
+    { chip: 'cannot be decoded', unknown: true, text: 'the newest flood advert (2026-12-02) was scoped with a region this instance has no name for', from: '' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.describeDefault(answer({ defaultSource: 'inferred' })))),
+    { chip: 'dk', unknown: false, text: 'the recommended default scope', from: 'from an earlier scoped advert' });
+  assert.strictEqual(M.describeDefault(null).text, 'no default scope');
+});
+
+// Review R4 on #1106: a confirmation time is only shown with the node's own
+// report, never next to a default from an advert or an unknown one.
+test('render: a confirmation time only with the node\'s own report', () => {
+  const { M } = world();
+  for (const over of [
+    { default: { status: 'none' }, defaultConfirmedAt: '2026-12-02T12:00:00Z' },
+    { default: { status: 'none' }, defaultSource: 'advert', defaultConfirmedAt: '2026-12-02T12:00:00Z' },
+    { defaultSource: 'advert', defaultConfirmedAt: '2026-12-02T12:00:00Z' },
+    { defaultSource: 'inferred', defaultConfirmedAt: '2026-12-02T12:00:00Z' },
+  ]) {
+    const t = byTestId(M.render(answer(over)), 'scope-check-default').textContent;
+    assert.ok(!/reported by the node/.test(t), JSON.stringify(over) + ': ' + t);
+  }
 });
 
 test('render: no observer report, empty list, only *', () => {
@@ -180,10 +217,25 @@ test('render: values are text, never markup (XSS)', () => {
   assert.ok(out.textContent.includes(evil), 'shown as text');
   assert.ok(out.all().every((e) => e.innerHTML === undefined), 'no innerHTML anywhere');
   assert.strictEqual(out.all().find((e) => e.tagName === 'A').href, 'https://meshguide.dk/', 'only an https link');
+  // Review R3 on #1106: "https://" anywhere but the start is not https.
+  for (const url of ['javascript:alert(1)//https://meshguide.dk', 'http://evil.example/?https://', ' https://meshguide.dk']) {
+    const a = M.render(answer({ source: { url } })).all().find((e) => e.tagName === 'A');
+    assert.strictEqual(a.href, 'https://meshguide.dk/', url);
+  }
   const src = fs.readFileSync(path.join(__dirname, 'public/node-scope-check.js'), 'utf8');
   assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(src), 'no HTML sinks in the module');
   assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')), 'no colours in the module');
 });
+
+// A DagiFilter as on a cold deep link: no config (so no credit) until
+// enabled() has loaded it (public/dagi-filter.js).
+function coldDagi(on, credit) {
+  let loaded = false;
+  const d = { enabledCalls: 0 };
+  d.enabled = () => { d.enabledCalls++; return Promise.resolve().then(() => { loaded = true; return on; }); };
+  d.creditElement = () => (loaded ? credit : null);
+  return d;
+}
 
 test('mount: one request, fills and shows the card, DAGI credit appended', async () => {
   const credit = new El('div'); credit.className = 'dagi-credit';
@@ -196,6 +248,28 @@ test('mount: one request, fills and shows the card, DAGI credit appended', async
   assert.ok(box.find('scope-check').length === 1);
   assert.ok(box.contains(credit));
   assert.strictEqual(box.scrolls, undefined, 'no scroll without the deep link');
+});
+
+// Review F3 on #1106: the credit must not depend on the Nodes list having
+// loaded the DAGI config first.
+test('mount: a cold deep link loads the DAGI config and shows the credit', async () => {
+  const credit = new El('div'); credit.className = 'dagi-credit';
+  const dagi = coldDagi(true, credit);
+  const { M, doc, calls } = world({ dagi });
+  const box = doc.createElement('div'); box.hidden = true;
+  assert.strictEqual(await M.mount(box, repeater(), { scroll: true }), true);
+  assert.strictEqual(dagi.enabledCalls, 1);
+  assert.ok(box.contains(credit), 'credit on a cold deep link');
+  assert.deepStrictEqual(calls, ['/api/nodes/' + PK + '/scope-check']);
+});
+
+// Review F7 on #1106: DAGI off makes no /scope-check request.
+test('mount: DAGI off makes no request and keeps the card hidden', async () => {
+  const { M, doc, calls } = world({ dagi: coldDagi(false, null) });
+  const box = doc.createElement('div'); box.hidden = true;
+  assert.strictEqual(await M.mount(box, repeater()), false);
+  assert.deepStrictEqual(calls, []);
+  assert.strictEqual(box.hidden, true);
 });
 
 test('mount: ?section=node-scope-check scrolls once filled', async () => {

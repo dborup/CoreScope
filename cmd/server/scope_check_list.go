@@ -16,8 +16,9 @@ import (
 // of Scope Audit (public/scope-audit.js). Information only, never a
 // warning (owner decision 5); the summary counts neutral categories.
 //
-// Cost: one bulk read of the node scope columns, then per repeater or room
-// with a position one DAGI point lookup and M1's Recommend + Compare:
+// Cost: one bulk read of the node scope columns with each node's newest
+// flood advert (one from_pubkey index probe per node, nodeScopeSelect),
+// then per repeater or room with a position one DAGI point lookup and M1's Recommend + Compare:
 // O(positioned repeaters and rooms) (TestScopeCheckListBuildBudget,
 // BenchmarkScopeCheckList). The result is cached like Scope Audit (30 s
 // TTL, singleflight, one key), so a request never rebuilds while it is
@@ -95,13 +96,14 @@ func (c *Config) ScopeCheckPublicList() bool {
 	return c == nil || c.ScopeCheck == nil || c.ScopeCheck.PublicList == nil || *c.ScopeCheck.PublicList
 }
 
-// nodeScopeListRows reads every repeater and room with one query.
+// nodeScopeListRows reads every repeater and room, each with its newest
+// flood advert, in one query.
 func (db *DB) nodeScopeListRows(ctx context.Context) ([]nodeScopeListRow, error) {
 	var sc nodeScopeScan
-	cols, args := db.nodeScopeSelect(&sc)
+	cols, from, args := db.nodeScopeSelect(&sc)
 	var pk string
 	dest := append([]interface{}{&pk}, args...)
-	rows, err := db.conn.QueryContext(ctx, "SELECT public_key, "+cols+" FROM nodes WHERE lower(role) IN ('repeater','room')")
+	rows, err := db.conn.QueryContext(ctx, "SELECT n.public_key, "+cols+" FROM "+from+" WHERE lower(n.role) IN ('repeater','room')")
 	if err != nil {
 		return nil, err
 	}

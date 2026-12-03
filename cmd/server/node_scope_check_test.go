@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,8 @@ const (
 	scConfirmedPK  = "5c0000000000000000000000000000000000000000000000000000000000000d" // firmware-confirmed default
 	scPreScopeDBPK = "5c0000000000000000000000000000000000000000000000000000000000000e"
 	scZeroPosPK    = "5c0000000000000000000000000000000000000000000000000000000000000f" // 0,0 = no position
+	scUnscopedPK   = "5c00000000000000000000000000000000000000000000000000000000000010" // newest flood advert unscoped
+	scStarPK       = "5c00000000000000000000000000000000000000000000000000000000000011" // firmware reported "*"
 )
 
 type scSeed struct {
@@ -49,7 +52,8 @@ type scSeed struct {
 var scSeeds = []scSeed{
 	{scOdensePK, "SC Odense", "repeater", 55.3959, 10.3883, "dk", "*,#dk,#dk-fyn,#dk-kb", "2026-12-01T10:00:00Z", nil},
 	{scRoskildePK, "SC Roskilde", "repeater", 55.6415, 12.0803, "dk-sjl", nil, nil, nil},
-	{scAarhusPK, "SC Aarhus", "repeater", 56.1572, 10.2107, "", "#dk,#dk-aarhus", "2026-12-02T08:00:00Z", nil},
+	// default_scope NULL: what the ingestor leaves after an undecodable advert.
+	{scAarhusPK, "SC Aarhus", "repeater", 56.1572, 10.2107, nil, "#dk,#dk-aarhus", "2026-12-02T08:00:00Z", nil},
 	{scKbhKPK, "SC Kbh K", "repeater", 55.6805, 12.5860, nil, nil, nil, nil},
 	{scRonnePK, "SC Ronne", "repeater", 55.1009, 14.7067, "dk-bhm", "", "2026-12-02T09:00:00Z", nil},
 	{scNoPosPK, "SC NoPos", "repeater", nil, nil, "dk", nil, nil, nil},
@@ -60,6 +64,40 @@ var scSeeds = []scSeed{
 	{scBlacklistPK, "SC Blacklisted", "repeater", 56.1572, 10.2107, "dk", nil, nil, nil},
 	{scZeroPosPK, "SC ZeroPos", "repeater", 0.0, 0.0, "dk", nil, nil, nil},
 	{scConfirmedPK, "SC Confirmed", "repeater", 56.1572, 10.2107, "dk", nil, nil, "2026-12-02T12:00:00Z"},
+	{scUnscopedPK, "SC Unscoped", "repeater", 56.1572, 10.2107, "#dk", nil, nil, nil},
+	{scStarPK, "SC Star", "repeater", 56.1572, 10.2107, "*", nil, nil, "2026-12-02T11:00:00Z"},
+}
+
+// scAdvert is a transmissions row as the ingestor stores it
+// (BuildPacketData + scopeNameForDB, pinned by the ingestor's
+// TestHandleMessageAdvert_UndecodableScopeRowShape): route 0 TRANSPORT_FLOOD,
+// 1 FLOOD, 2 DIRECT; payload 4 ADVERT; scope NULL = not transport-scoped,
+// "" = a code this instance has no name for. Inserted in slice order, so a
+// later row has the higher id (= newer, #1345).
+type scAdvert struct {
+	pk          string
+	route, ptyp int
+	scope       interface{}
+	at          string
+}
+
+var scAdverts = []scAdvert{
+	// Odense: an older unscoped flood, then a named one.
+	{scOdensePK, 1, 4, nil, "2026-12-01T09:00:00Z"},
+	{scOdensePK, 0, 4, "#dk", "2026-12-02T09:00:00Z"},
+	// Aarhus: a named flood, then one this instance cannot name (the
+	// newest flood advert), then a newer direct advert and a non-advert
+	// row, which do not count.
+	{scAarhusPK, 0, 4, "#dk-aarhus", "2026-12-01T09:00:00Z"},
+	{scAarhusPK, 0, 4, "", "2026-12-02T07:30:00Z"},
+	{scAarhusPK, 2, 4, nil, "2026-12-02T10:00:00Z"},
+	{scAarhusPK, 1, 5, nil, "2026-12-02T10:30:00Z"},
+	// Unscoped: default_scope still holds an older inference; the newest
+	// flood advert is unscoped.
+	{scUnscopedPK, 0, 4, "#dk", "2026-12-01T09:00:00Z"},
+	{scUnscopedPK, 1, 4, nil, "2026-12-02T09:30:00Z"},
+	// Star: the firmware's "*" outranks a newer advert.
+	{scStarPK, 0, 4, "", "2026-12-02T12:30:00Z"},
 }
 
 func setupScopeCheckServer(t *testing.T, mutate func(*Config)) (*Server, http.Handler) {
@@ -70,7 +108,16 @@ func setupScopeCheckServer(t *testing.T, mutate func(*Config)) (*Server, http.Ha
 			t.Fatalf("alter nodes add %s: %v", col, err)
 		}
 	}
+	if _, err := srv.db.conn.Exec(`ALTER TABLE transmissions ADD COLUMN scope_name TEXT`); err != nil {
+		t.Fatalf("alter transmissions add scope_name: %v", err)
+	}
 	srv.db.detectSchema()
+	for i, a := range scAdverts {
+		if _, err := srv.db.conn.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, from_pubkey, scope_name)
+			VALUES ('10', ?, ?, ?, ?, ?, ?)`, fmt.Sprintf("5c%014d", i), a.at, a.route, a.ptyp, a.pk, a.scope); err != nil {
+			t.Fatalf("seed advert %d: %v", i, err)
+		}
+	}
 	for _, s := range scSeeds {
 		if _, err := srv.db.conn.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen,
 			default_scope, configured_scope, configured_scope_at, default_scope_confirmed_at)
@@ -154,6 +201,9 @@ func TestScopeCheckFyn(t *testing.T) {
 	if v.Default.Status != scopeguide.DefaultRecommended || v.Default.Scope != "dk" {
 		t.Errorf("default: %+v", v.Default)
 	}
+	if v.DefaultSource != DefaultSourceAdvert || v.DefaultAdvertAt != "2026-12-02T09:00:00Z" || v.DefaultConfirmedAt != "" {
+		t.Errorf("default from the newest flood advert: source %q advertAt %q confirmedAt %q", v.DefaultSource, v.DefaultAdvertAt, v.DefaultConfirmedAt)
+	}
 	l := v.List
 	if !l.Reported || !l.Wildcard || !scHas(l.Listed, "dk") || !scHas(l.Listed, "dk-fyn") || !scHas(l.NotMeshguide, "dk-kb") {
 		t.Errorf("list: %+v", l)
@@ -183,6 +233,10 @@ func TestScopeCheckSjaelland(t *testing.T) {
 	if v.Default.Status != scopeguide.DefaultInList || v.Default.Scope != "dk-sjl" {
 		t.Errorf("default: %+v", v.Default)
 	}
+	// No flood advert stored: the ingestor's inference (nodes.default_scope).
+	if v.DefaultSource != DefaultSourceInferred || v.DefaultAdvertAt != "" || v.DefaultConfirmedAt != "" {
+		t.Errorf("inferred default: source %q advertAt %q confirmedAt %q", v.DefaultSource, v.DefaultAdvertAt, v.DefaultConfirmedAt)
+	}
 	if v.List.Reported || v.ListReportedAt != "" {
 		t.Errorf("no report: list must be unreported: %+v %q", v.List, v.ListReportedAt)
 	}
@@ -202,9 +256,14 @@ func TestScopeCheckAarhusNoPostalAndUndecodedDefault(t *testing.T) {
 	if !scHas(scNames(rec.Scopes, scopeguide.KindRegion), "dk-aarhus") {
 		t.Errorf("Aarhus regions: %v", rec.Scopes)
 	}
-	// default_scope "" = a scoped advert this instance could not name.
-	if v.Default.Status != scopeguide.DefaultUndecoded {
-		t.Errorf("default_scope '' must be undecoded: %+v", v.Default)
+	// The newest flood advert carries scope_name '' (a transport code this
+	// instance cannot name); nodes.default_scope is NULL, as the ingestor
+	// leaves it. The newer direct advert and non-advert row do not count.
+	if v.Default.Status != scopeguide.DefaultUndecoded || v.Default.Scope != "" {
+		t.Errorf("newest flood advert with scope_name '' must be undecoded: %+v", v.Default)
+	}
+	if v.DefaultSource != DefaultSourceAdvert || v.DefaultAdvertAt != "2026-12-02T07:30:00Z" {
+		t.Errorf("undecoded default: source %q advertAt %q", v.DefaultSource, v.DefaultAdvertAt)
 	}
 }
 
@@ -219,8 +278,8 @@ func TestScopeCheckCopenhagenKGroup(t *testing.T) {
 	if !scHas(scNames(rec.Scopes, scopeguide.KindRegion), "dk-kbh") {
 		t.Errorf("Copenhagen regions: %v", rec.Scopes)
 	}
-	if v.Default.Status != scopeguide.DefaultNone {
-		t.Errorf("NULL default_scope must be none: %+v", v.Default)
+	if v.Default.Status != scopeguide.DefaultNone || v.DefaultSource != "" || v.DefaultAdvertAt != "" || v.DefaultConfirmedAt != "" {
+		t.Errorf("no advert and NULL default_scope must be none, source unknown: %+v", v)
 	}
 }
 
@@ -272,10 +331,108 @@ func TestScopeCheckRoomAndConfirmedDefault(t *testing.T) {
 	if v.DefaultConfirmedAt != "" {
 		t.Errorf("unconfirmed default carries a time: %q", v.DefaultConfirmedAt)
 	}
+	if v.DefaultSource != DefaultSourceInferred {
+		t.Errorf("room default source %q", v.DefaultSource)
+	}
 	rr, v = getScopeCheck(t, h, scConfirmedPK)
 	mustOK(t, rr)
-	if v.DefaultConfirmedAt != "2026-12-02T12:00:00Z" {
-		t.Errorf("confirmed default time %q", v.DefaultConfirmedAt)
+	if v.DefaultConfirmedAt != "2026-12-02T12:00:00Z" || v.DefaultSource != DefaultSourceConfirmed || v.DefaultAdvertAt != "" {
+		t.Errorf("confirmed default: time %q source %q advertAt %q", v.DefaultConfirmedAt, v.DefaultSource, v.DefaultAdvertAt)
+	}
+}
+
+// The newest flood advert outranks an older inference in nodes.default_scope:
+// a node that now floods unscoped has no default scope.
+func TestScopeCheckNewestFloodAdvertUnscoped(t *testing.T) {
+	_, h := setupScopeCheckServer(t, nil)
+	rr, v := getScopeCheck(t, h, scUnscopedPK)
+	mustOK(t, rr)
+	if v.Default.Status != scopeguide.DefaultNone || v.Default.Scope != "" {
+		t.Errorf("unscoped newest flood advert: %+v", v.Default)
+	}
+	if v.DefaultSource != DefaultSourceAdvert || v.DefaultAdvertAt != "2026-12-02T09:30:00Z" || v.DefaultConfirmedAt != "" {
+		t.Errorf("unscoped: source %q advertAt %q confirmedAt %q", v.DefaultSource, v.DefaultAdvertAt, v.DefaultConfirmedAt)
+	}
+}
+
+// The firmware's own "*" ("no default region set") is a report: status
+// none, with its time, and it outranks a newer advert, as in the ingestor.
+func TestScopeCheckConfirmedStar(t *testing.T) {
+	_, h := setupScopeCheckServer(t, nil)
+	rr, v := getScopeCheck(t, h, scStarPK)
+	mustOK(t, rr)
+	if v.Default.Status != scopeguide.DefaultNone {
+		t.Errorf("confirmed *: %+v", v.Default)
+	}
+	if v.DefaultSource != DefaultSourceConfirmed || v.DefaultConfirmedAt != "2026-12-02T11:00:00Z" || v.DefaultAdvertAt != "" {
+		t.Errorf("confirmed *: source %q confirmedAt %q advertAt %q", v.DefaultSource, v.DefaultConfirmedAt, v.DefaultAdvertAt)
+	}
+}
+
+// nodeDefaultEvidence is the whole precedence; the table pins each step.
+func TestNodeDefaultEvidence(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		row       nodeScopeRow
+		scope     string
+		undecoded bool
+		source    string
+	}{
+		{"nothing", nodeScopeRow{}, "", false, ""},
+		{"inferred", nodeScopeRow{DefaultScope: "#dk"}, "#dk", false, DefaultSourceInferred},
+		{"blank inferred is nothing", nodeScopeRow{DefaultScope: " "}, "", false, ""},
+		{"advert named", nodeScopeRow{DefaultScope: "#old", Advert: nodeFloodAdvert{Seen: true, Scoped: true, Scope: "#dk"}}, "#dk", false, DefaultSourceAdvert},
+		{"advert undecoded", nodeScopeRow{Advert: nodeFloodAdvert{Seen: true, Scoped: true}}, "", true, DefaultSourceAdvert},
+		{"advert unscoped", nodeScopeRow{DefaultScope: "#old", Advert: nodeFloodAdvert{Seen: true}}, "", false, DefaultSourceAdvert},
+		{"confirmed wins", nodeScopeRow{DefaultScope: "*", DefaultConfirmedAt: "2026-12-02T11:00:00Z", Advert: nodeFloodAdvert{Seen: true, Scoped: true, Scope: "#dk"}}, "*", false, DefaultSourceConfirmed},
+	} {
+		n, src := nodeDefaultEvidence(c.row)
+		if n.DefaultScope != c.scope || n.DefaultUndecoded != c.undecoded || src != c.source {
+			t.Errorf("%s: scope %q undecoded %v source %q; want %q %v %q", c.name, n.DefaultScope, n.DefaultUndecoded, src, c.scope, c.undecoded, c.source)
+		}
+	}
+}
+
+// The advert read must stay on the from_pubkey index, never a walk of all
+// adverts through the payload_type index, for the node read and for the
+// list's bulk read (#1035 M3) alike.
+func TestNodeFloodAdvertUsesPubkeyIndex(t *testing.T) {
+	srv, _ := setupScopeCheckServer(t, nil)
+	for _, q := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_transmissions_payload_type ON transmissions(payload_type)`,
+		`CREATE INDEX IF NOT EXISTS idx_transmissions_from_pubkey ON transmissions(from_pubkey)`,
+	} {
+		if _, err := srv.db.conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sc nodeScopeScan
+	cols, from, _ := srv.db.nodeScopeSelect(&sc)
+	for _, c := range []struct {
+		name, sql string
+		args      []interface{}
+	}{
+		{"node", "SELECT " + cols + " FROM " + from + " WHERE n.public_key = ?", []interface{}{scAarhusPK}},
+		{"list", "SELECT n.public_key, " + cols + " FROM " + from + " WHERE lower(n.role) IN ('repeater','room')", nil},
+	} {
+		rows, err := srv.db.conn.Query("EXPLAIN QUERY PLAN "+c.sql, c.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		got := strings.Join(plan, " | ")
+		if !strings.Contains(got, "idx_transmissions_from_pubkey") || strings.Contains(got, "idx_transmissions_payload_type") || strings.Contains(got, "SCAN t ") || strings.Contains(got, "SCAN fa") {
+			t.Errorf("%s plan %q: want one idx_transmissions_from_pubkey probe per node", c.name, got)
+		}
 	}
 }
 
@@ -359,7 +516,7 @@ func TestScopeCheckComputeBudget(t *testing.T) {
 		t.Fatal("no DAGI index")
 	}
 	row := nodeScopeRow{Role: "repeater", Lat: 55.6761, Lon: 12.5683, HasPosition: true,
-		DefaultKnown: true, DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-kbh,#dk-sjl,#dk-kb"}
+		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-kbh,#dk-sjl,#dk-kb"}
 	buildNodeScopeCheck(g, idx, scKbhKPK, row) // warm
 	const n = 5000
 	start := time.Now()
@@ -377,7 +534,7 @@ func BenchmarkNodeScopeCheck(b *testing.B) {
 	g, _ := scopeguide.Load()
 	idx := dagiIndexOrNil()
 	row := nodeScopeRow{Role: "repeater", Lat: 55.3959, Lon: 10.3883, HasPosition: true,
-		DefaultKnown: true, DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-fyn,#dk-kb"}
+		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-fyn,#dk-kb"}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		buildNodeScopeCheck(g, idx, scOdensePK, row)

@@ -10,7 +10,8 @@
 --   …02  repeater, Frederiksberg, default dk2100 (not a meshguide.dk scope)
 --   …03  repeater, Aarhus, default dk-sjl (a meshguide.dk scope for elsewhere)
 --   …04  room, Aarhus, default dk, observer list without dk and with europa
---   …05  repeater, Roskilde, default '' (cannot be decoded)
+--   …05  repeater, Roskilde, newest flood advert scoped with a code this
+--        instance cannot name (cannot be decoded)
 --   …06  repeater, Vejle, a name with markup (XSS gate)
 --   …07  companion, Odense: never listed
 --   …08  repeater in Malmö: counted as outside Denmark
@@ -31,7 +32,7 @@ INSERT OR REPLACE INTO nodes (public_key, name, role, lat, lon, last_seen, first
    'dk', '#dk-aarhus,#dk-mj,#europa', '2026-12-02T10:00:00Z'),
   ('e103530500000000000000000000000000000000000000000000000000000005', 'M3 Roskilde', 'repeater', 55.6415, 12.0803,
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 days'), 2,
-   '', NULL, NULL),
+   NULL, NULL, NULL),
   ('e103530600000000000000000000000000000000000000000000000000000006', 'M3 <img src=x onerror=window.__xss1035=1>', 'repeater', 55.7093, 9.5357,
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 days'), 1,
    'dk', NULL, NULL),
@@ -44,3 +45,13 @@ INSERT OR REPLACE INTO nodes (public_key, name, role, lat, lon, last_seen, first
   ('e103530900000000000000000000000000000000000000000000000000000009', 'M3 NoPos', 'repeater', NULL, NULL,
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 days'), 1,
    'dk', NULL, NULL);
+
+-- Roskilde's default scope comes from its newest flood advert (review F1 on
+-- #1106): the row shape the ingestor writes for a transport-flood ADVERT
+-- whose code matches no region (route_type 0, payload_type 4, from_pubkey,
+-- scope_name ''; nodes.default_scope stays NULL), pinned by cmd/ingestor's
+-- TestHandleMessageAdvert_UndecodableScopeRowShape.
+INSERT OR REPLACE INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, payload_version, decoded_json, from_pubkey, scope_name) VALUES
+  ('10aabb0000e1035305', 'e103530505advert', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hours'), 0, 4, 0,
+   '{"type":"ADVERT","name":"M3 Roskilde","pubKey":"e103530500000000000000000000000000000000000000000000000000000005"}',
+   'e103530500000000000000000000000000000000000000000000000000000005', '');

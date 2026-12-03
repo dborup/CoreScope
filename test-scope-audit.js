@@ -212,7 +212,10 @@ async function locationTests() {
   assert(/'slf', 'sls'/.test(require('fs').readFileSync(__dirname + '/public/analytics.js', 'utf8')), 'the scopes tab owns slf and sls');
 
   // Mount: one request to /scope-check, rows written as text, controls for the view.
-  globalThis.NodeScopeCheck = { defaultText: s => 'TEXT:' + s };
+  // The node page's own module words the default (#1035 M2, review F1 on #1106).
+  const nscCtx = {window: {}};
+  require('vm').runInNewContext(require('fs').readFileSync(__dirname + '/public/node-scope-check.js', 'utf8'), nscCtx);
+  globalThis.NodeScopeCheck = nscCtx.window.NodeScopeCheck;
   const paths = [];
   const f = fixture(async p => { paths.push(p); return {rows: LOC, summary: {total: 6, defaultRecommended: 0, outside: 2, unpositioned: 3, listReported: 2, listWithoutDk: 1},
     source: {name: 'meshguide.dk', url: 'javascript:alert(1)', commit: '9a5d7f5fd210'}}; }, base + '&sav=location&slf=default-elsewhere');
@@ -222,7 +225,7 @@ async function locationTests() {
   assert.deepStrictEqual(rowsEl.children.map(c => c.dataset.publicKey), ['a1', 'b2', 'f6'], 'the URL filter applies on load');
   const text = f.container.textContent;
   assert(text.includes('<img src=x onerror=alert(1)>') && text.includes('<b>x</b>'), 'names and scopes are text, never HTML');
-  assert(text.includes('TEXT:other_meshguide'), 'default wording comes from the node page module');
+  assert(text.includes('a meshguide.dk scope recommended for other positions'), 'default wording comes from the node page module');
   assert(text.includes('2 with a position outside Denmark') && text.includes('3 without an advertised position'));
   assert(text.includes('rules at commit 9a5d7f5'));
   const link = descendants(f.container).find(e => e.tagName === 'a' && /meshguide/.test(e.textContent));

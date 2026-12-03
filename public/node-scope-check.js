@@ -2,13 +2,17 @@
  * on the full node page of a repeater or room with an advertised position.
  *
  * Shows the scopes meshguide.dk recommends for where the node stands next
- * to what the node has (its observed default scope and, when an observer
- * reported it, its configured allow-list). Information only: the wording
+ * to what the node has (its default scope: the firmware's own report, else
+ * its newest flood advert, else the ingestor's inference from an older one;
+ * and, when an observer reported it, its configured allow-list). Information only: the wording
  * never calls the node wrong (owner decision 5 on #1035).
  *
  * Data: GET /api/nodes/{pubkey}/scope-check (cmd/server/node_scope_check.go,
- * M1's engine), one request per node view. Every value from the API or the
- * node is written with textContent (XSS gate).
+ * M1's engine), one request per node view, after the DAGI config (one per
+ * page session, shared with every DAGI page): it says whether DAGI is on
+ * (off: no request, no card) and gives the credit line, however the page
+ * was reached. Every value from the API or the node is written with
+ * textContent (XSS gate).
  */
 (function (root) {
   'use strict';
@@ -44,8 +48,8 @@
     in_list: 'in the recommended list for this position',
     other_meshguide: 'a meshguide.dk scope recommended for other positions',
     not_meshguide: 'not among meshguide.dk’s scopes',
-    undecoded: 'the scope name cannot be decoded on this instance',
-    none: 'no scoped flood advert seen'
+    undecoded: 'scoped with a region this instance has no name for',
+    none: 'no default scope'
   };
 
   function defaultText(status) {
@@ -68,13 +72,42 @@
     return dd;
   }
 
-  function defaultValue(d, confirmedAt) {
+  /** describeDefault is the wording of a node's default scope, shared by
+   *  the node page and the Scope Audit Location view (#1035 M3): the chip
+   *  (the scope, "cannot be decoded" or none), how it relates to the
+   *  recommendation and where it comes from (data.defaultSource,
+   *  cmd/server/node_scope_check.go: the node's own report, its newest
+   *  flood advert or an earlier scoped advert). Plain strings only. */
+  function describeDefault(data) {
+    data = data || {};
+    var d = data.default || {};
+    var status = d.status;
+    var src = data.defaultSource;
+    var advertAt = data.defaultAdvertAt ? ' (' + shortDate(data.defaultAdvertAt) + ')' : '';
+    var out = { chip: null, unknown: false, text: '', from: '' };
+    if (status === 'undecoded') { out.chip = 'cannot be decoded'; out.unknown = true; }
+    else if (d.scope) out.chip = String(d.scope);
+    if (status === 'none' && !src) {
+      out.text = 'Not known: no flood advert from this node is stored here.';
+    } else if (status === 'none' && src === 'advert') {
+      out.text = 'no default scope: the newest flood advert' + advertAt + ' was not scoped';
+    } else if (status === 'undecoded' && src === 'advert') {
+      out.text = 'the newest flood advert' + advertAt + ' was scoped with a region this instance has no name for';
+    } else {
+      out.text = defaultText(status);
+      if (src === 'confirmed') out.from = 'reported by the node' + (data.defaultConfirmedAt ? ', ' + shortDate(data.defaultConfirmedAt) : '');
+      else if (src === 'advert') out.from = 'newest flood advert' + (data.defaultAdvertAt ? ', ' + shortDate(data.defaultAdvertAt) : '');
+      else if (src === 'inferred') out.from = 'from an earlier scoped advert';
+    }
+    return out;
+  }
+
+  function defaultValue(data) {
     var box = el('span');
-    var status = d && d.status;
-    if (status === 'undecoded') box.appendChild(el('span', 'badge-scope badge-scope-unknown', 'cannot be decoded'));
-    else if (d && d.scope) box.appendChild(el('span', 'badge-scope', d.scope));
-    box.appendChild(el('span', 'scope-check-note', ' ' + defaultText(status)));
-    if (confirmedAt) box.appendChild(el('span', 'scope-check-note', ' (reported by the node, ' + shortDate(confirmedAt) + ')'));
+    var p = describeDefault(data);
+    if (p.chip) box.appendChild(el('span', 'badge-scope' + (p.unknown ? ' badge-scope-unknown' : ''), p.chip));
+    box.appendChild(el('span', 'scope-check-note', (p.chip ? ' ' : '') + p.text));
+    if (p.from) box.appendChild(el('span', 'scope-check-note', ' (' + p.from + ')'));
     return box;
   }
 
@@ -134,7 +167,7 @@
 
     frag.appendChild(el('h5', null, 'This node has'));
     var dl = el('dl', 'scope-check-have');
-    row(dl, 'Default scope', defaultValue(data.default, data.defaultConfirmedAt), 'scope-check-default');
+    row(dl, 'Default scope', defaultValue(data), 'scope-check-default');
     var l = data.list || {};
     row(dl, 'Configured scopes', l.reported ? listValue(l, data.listReportedAt) : 'Not reported by an observer.', 'scope-check-configured');
     frag.appendChild(dl);
@@ -169,6 +202,17 @@
     return entry.promise;
   }
 
+  /** dagiOn resolves whether DAGI is on, with its config (and so its
+   *  credit) loaded: DagiFilter.enabled() fetches /api/config/dagi once per
+   *  page session, so a cold deep link gets the credit too (review F3 on
+   *  #1106) and an instance with DAGI off makes no /scope-check request
+   *  (F7). Without DagiFilter the server's 404 decides. */
+  function dagiOn() {
+    var D = root.DagiFilter;
+    if (!D || typeof D.enabled !== 'function') return Promise.resolve(true);
+    return D.enabled();
+  }
+
   /** mount fills el (the hidden #node-scope-check card) for node n. It
    *  stays hidden for anything not applicable or on any error. opts.scroll
    *  scrolls to it once filled (the ?section= deep link). Returns a promise. */
@@ -177,7 +221,8 @@
     if (!box || !applies(n) || typeof fetch !== 'function') return Promise.resolve(false);
     var pk = n.public_key;
     box.setAttribute('data-pubkey', pk);
-    return load(pk)
+    return dagiOn()
+      .then(function (on) { return on ? load(pk) : null; })
       .then(function (data) {
         // A re-render for another node replaced or re-keyed the card.
         if (box.getAttribute('data-pubkey') !== pk || box.isConnected === false) return false;
@@ -193,5 +238,5 @@
       .catch(function () { return false; });
   }
 
-  root.NodeScopeCheck = { SECTION_ID: SECTION_ID, applies: applies, render: render, mount: mount, defaultText: defaultText };
+  root.NodeScopeCheck = { SECTION_ID: SECTION_ID, applies: applies, render: render, mount: mount, defaultText: defaultText, describeDefault: describeDefault };
 })(typeof window !== 'undefined' ? window : this);

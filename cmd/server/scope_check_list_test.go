@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -110,7 +111,8 @@ func TestScopeCheckListPopulation(t *testing.T) {
 	rr, resp := getScopeList(t, h, nil)
 	mustOK(t, rr)
 	want := map[string]bool{scOdensePK: true, scRoskildePK: true, scAarhusPK: true, scKbhKPK: true, scRonnePK: true,
-		scRoomPK: true, scConfirmedPK: true, slFrbPK: true, slAarhusSjlPK: true, slNoDkListPK: true, slOdenseFynPK: true}
+		scRoomPK: true, scConfirmedPK: true, scUnscopedPK: true, scStarPK: true,
+		slFrbPK: true, slAarhusSjlPK: true, slNoDkListPK: true, slOdenseFynPK: true}
 	got := map[string]bool{}
 	for _, r := range resp.Rows {
 		got[r.Pubkey] = true
@@ -187,9 +189,18 @@ func TestScopeCheckListM0Findings(t *testing.T) {
 	if fyn.Default.Status != scopeguide.DefaultInList {
 		t.Errorf("dk-fyn in Odense: %+v", fyn.Default)
 	}
+	// The node page's precedence (review F1 on #1106): Aarhus's newest
+	// flood advert carries a scope this instance cannot name, Unscoped's
+	// is unscoped, Star's firmware reported "*".
 	und := slRow(t, resp, scAarhusPK)
-	if und.Default.Status != scopeguide.DefaultUndecoded {
-		t.Errorf("undecodable default: %+v", und.Default)
+	if und.Default.Status != scopeguide.DefaultUndecoded || und.DefaultSource != DefaultSourceAdvert || und.DefaultAdvertAt == "" {
+		t.Errorf("undecodable default: %+v %q %q", und.Default, und.DefaultSource, und.DefaultAdvertAt)
+	}
+	if r := slRow(t, resp, scUnscopedPK); r.Default.Status != scopeguide.DefaultNone || r.DefaultSource != DefaultSourceAdvert {
+		t.Errorf("unscoped newest flood advert: %+v %q", r.Default, r.DefaultSource)
+	}
+	if r := slRow(t, resp, scStarPK); r.Default.Status != scopeguide.DefaultNone || r.DefaultSource != DefaultSourceConfirmed {
+		t.Errorf("confirmed *: %+v %q", r.Default, r.DefaultSource)
 	}
 
 	s := resp.Summary
@@ -197,10 +208,10 @@ func TestScopeCheckListM0Findings(t *testing.T) {
 	// Recommended dk: Odense, NoDkList(room, default dk), Confirmed.
 	// In list: Roskilde (dk-sjl), Odense fyn, Ronne (dk-bhm), Room (europe).
 	// Other meshguide: Aarhus sjl. Not meshguide: Frederiksberg.
-	// Undecoded: Aarhus. None: Kbh K.
-	want := ScopeCheckListSummary{Total: 11, Outside: base.Outside + 1, Unpositioned: base.Unpositioned + 2,
+	// Undecoded: Aarhus. None: Kbh K (nothing known), Unscoped, Star.
+	want := ScopeCheckListSummary{Total: 13, Outside: base.Outside + 1, Unpositioned: base.Unpositioned + 2,
 		DefaultRecommended: 3, DefaultInList: 4, DefaultOtherMeshguide: 1, DefaultNotMeshguide: 1,
-		DefaultUndecoded: 1, DefaultNone: 1,
+		DefaultUndecoded: 1, DefaultNone: 3,
 		// Reported: Odense (has dk), Aarhus (has dk), Ronne (empty), NoDkList.
 		ListReported: 4, ListWithoutDk: 2, ListNotMeshguide: 2}
 	if s != want {
@@ -360,7 +371,11 @@ func slBenchRows(n int) []nodeScopeListRow {
 		out[i] = nodeScopeListRow{
 			pubkey: fmt.Sprintf("%064x", i), name: fmt.Sprintf("bench %d", i),
 			row: nodeScopeRow{Role: "repeater", Lat: lat, Lon: lon, HasPosition: true,
-				DefaultKnown: true, DefaultScope: defs[i%len(defs)]},
+				DefaultScope: defs[i%len(defs)]},
+		}
+		if defs[i%len(defs)] == "" {
+			// A newest flood advert this instance cannot name.
+			out[i].row.Advert = nodeFloodAdvert{Seen: true, Scoped: true}
 		}
 		if i%5 == 0 {
 			out[i].row.ListKnown, out[i].row.List = true, "*,#dk,#dk-mj,#dk-kb,#dk5000"
@@ -403,5 +418,59 @@ func BenchmarkScopeCheckList(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		buildScopeCheckList(g, idx, rows, time.Now())
+	}
+}
+
+// The bulk read joins each node's newest flood advert with one
+// idx_transmissions_from_pubkey probe per node (review F1 on #1106). 5,000
+// repeaters with 30 adverts each (a third of them flood, so most probes
+// stop at once and the rest walk their 30) must read well inside the 30 s
+// cache. Measured locally: about 40 ms for 5,000 nodes over 750k rows.
+func TestScopeCheckListReadBudget(t *testing.T) {
+	if raceBuild {
+		t.Skip("timing is not meaningful under -race")
+	}
+	srv, _ := setupScopeCheckServer(t, nil)
+	if _, err := srv.db.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_transmissions_from_pubkey ON transmissions(from_pubkey)`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := srv.db.conn.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodes, adverts = 5000, 30
+	for i := 0; i < nodes; i++ {
+		pk := fmt.Sprintf("b5%062x", i)
+		if _, err := tx.Exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, ?, 'repeater', 55.4, 10.4, '2026-12-02T12:00:00Z', '2026-11-01T00:00:00Z')`, pk, "budget"); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < adverts; j++ {
+			if _, err := tx.Exec(`INSERT INTO transmissions (raw_hex, hash, first_seen, route_type, payload_type, from_pubkey, scope_name) VALUES ('10', ?, '2026-12-01T00:00:00Z', ?, 4, ?, NULL)`,
+				fmt.Sprintf("b5%d-%d", i, j), (i+j)%3, pk); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	rows, err := srv.db.nodeScopeListRows(context.Background())
+	took := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, r := range rows {
+		if r.row.Advert.Seen {
+			seen++
+		}
+	}
+	t.Logf("nodeScopeListRows: %v for %d rows (%d with a flood advert)", took, len(rows), seen)
+	if len(rows) < nodes || seen < nodes {
+		t.Fatalf("rows %d, with a flood advert %d; want ≥ %d each", len(rows), seen, nodes)
+	}
+	if took > time.Second {
+		t.Fatalf("nodeScopeListRows took %v, budget 1s", took)
 	}
 }
