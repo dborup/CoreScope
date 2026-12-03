@@ -43,8 +43,10 @@
  *      target (#1092 review F4); a cleared filter closes the explanation,
  *      so the next pick shows the line alone (#1092 review F5).
  *   6. At 1024x768 the open panel fits after an Area pick; a shorter window
- *      that caps it later does not scroll it to the selector (#1092 review
- *      N2: the reveal after a pick ends once the panel fits).
+ *      that caps it later, with the selector under its fold (a height
+ *      measured on the page, #1092 review B1), does not scroll it to the
+ *      selector (#1092 review N2: the reveal after a pick ends once the
+ *      panel fits).
  * The phone sizes (2-5) run in Chromium and, when it launches, in WebKit
  * (the iPhone Safari engine); a WebKit that does not launch is reported
  * and skipped (CI installs Chromium only).
@@ -638,9 +640,11 @@ async function phoneTaps(browser, BASE, engine, width, height, numbers) {
       const CONTROL = 'button, input, select, label, a, [role="radio"]';
       let own = 0, edge = null;
       // Points past the panel's visible part (a capped body's fold) are the
-      // map's.
+      // map's. The box's right and bottom edges are outside it: at y = the
+      // body's bottom, elementFromPoint is under the fold (#1092 review N-b:
+      // on macOS at 375x560 the fold fell on the square's +12 px row).
       const body = document.getElementById('liveControlsBody').getBoundingClientRect();
-      const inPanel = ([x, y]) => x >= body.left && x <= body.right && y >= body.top && y <= body.bottom;
+      const inPanel = ([x, y]) => x >= body.left && x < body.right && y >= body.top && y < body.bottom;
       const missed = pts.filter(inPanel).filter(([x, y]) => {
         const h = document.elementFromPoint(x, y);
         if (h && btn.contains(h)) {
@@ -680,7 +684,7 @@ async function phoneTaps(browser, BASE, engine, width, height, numbers) {
   await step(where + ': a cleared filter closes the explanation; the next pick shows the line alone', async () => {
     await tapInPlace(page, '#liveDagiFilter .dagi-clear');
     await page.waitForFunction(() => !/kommune=/.test(location.hash));
-    assert.deepEqual(await whyState(), { expanded: 'true', open: true }, 'Area still filters: the explanation stays');
+    assert.deepEqual(await whyState(), { expanded: 'true', open: true }, 'Area still filters: the explanation stays (the step before opens it)');
     await tapInPlace(page, '#liveAreaFilter .region-dropdown-trigger');
     await tapInPlace(page, '#liveAreaFilter [data-area="__all__"]', 20);
     await page.waitForFunction(() => document.getElementById('liveScopeNotice').hidden);
@@ -740,11 +744,38 @@ async function desktopRevealRun(browser, BASE, numbers) {
     const SCOPE = ['#liveAreaRule [data-rule="from"]'];
     const fits = await inPanelView(page, SCOPE);
     assert(!fits.capped, 'the panel is capped at 1024x768');
-    await page.setViewportSize({ width: 1024, height: 300 });
+    // #1092 review B1: a fixed 300 px, read two frames after the resize,
+    // found the panel not capped on CI and on macOS. The height comes from
+    // this page instead, and the read waits for the cap (below). A capped
+    // body ends at least the VCR bar's height plus a 12 px gutter above the
+    // viewport's bottom (fit() in live.js: the reserve is the bar, or more
+    // for the page's bottom offset and the map credit), so in a window as
+    // tall as the selector's top plus the bar it ends 12 px or more above
+    // the selector, on any font. A shorter window only narrows the header
+    // (#666), which can only move the selector down.
+    const height = await page.evaluate((sel) => {
+      const bar = document.getElementById('vcrBar');
+      const barH = bar && bar.getClientRects().length ? bar.getBoundingClientRect().height : 0;
+      return Math.floor(document.querySelector(sel).getBoundingClientRect().top + barH);
+    }, SCOPE[0]);
+    assert(height > 0 && height < 768, 'no height under 768 that caps the panel: ' + height);
+    await page.setViewportSize({ width: 1024, height });
+    // The header narrows and the cap follows over a few frames: wait for the
+    // cap with the selector under the fold at scrollTop 0 (unscrolled
+    // positions, so a reveal's scroll does not hide it), then two frames for
+    // any later fit.
+    await page.waitForFunction((sel) => {
+      const body = document.getElementById('liveControlsBody');
+      const fold = body.getBoundingClientRect().top + body.clientTop + body.clientHeight;
+      return document.getElementById('liveControls').classList.contains('is-capped') &&
+        document.querySelector(sel).getBoundingClientRect().bottom + body.scrollTop > fold + 0.5;
+    }, SCOPE[0], { timeout: 5000 }).catch(async () => {
+      throw new Error('1024x' + height + ' does not cap the panel with the selector under its fold: ' + JSON.stringify(await inPanelView(page, SCOPE)));
+    });
     await frames(page);
     await frames(page);
     const v = await inPanelView(page, SCOPE);
-    numbers.push('1024x768 -> 1024x300 after an Area pick: ' + (v.capped ? 'capped' : 'not capped') + ', scrollTop ' + v.scrollTop + ', ' + (v.out.length ? 'the selector under the fold' : 'the selector in view'));
+    numbers.push('1024x768 -> 1024x' + height + ' after an Area pick: ' + (v.capped ? 'capped' : 'not capped') + ', scrollTop ' + v.scrollTop + ', ' + (v.out.length ? 'the selector under the fold' : 'the selector in view'));
     assert.equal(v.scrollTop, 0, 'the panel scrolled to the selector after the window got shorter');
     // The selector is under the fold, so a reveal would have scrolled.
     assert(v.capped && v.out.length, 'the shorter window does not hide the selector under the panel\'s fold: ' + JSON.stringify(v));
