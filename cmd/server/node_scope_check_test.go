@@ -517,11 +517,11 @@ func TestScopeCheckComputeBudget(t *testing.T) {
 	}
 	row := nodeScopeRow{Role: "repeater", Lat: 55.6761, Lon: 12.5683, HasPosition: true,
 		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-kbh,#dk-sjl,#dk-kb"}
-	buildNodeScopeCheck(g, idx, scKbhKPK, row) // warm
+	buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL) // warm
 	const n = 5000
 	start := time.Now()
 	for i := 0; i < n; i++ {
-		buildNodeScopeCheck(g, idx, scKbhKPK, row)
+		buildNodeScopeCheck(g, idx, scKbhKPK, row, meshguideScopesURL)
 	}
 	per := time.Since(start) / n
 	t.Logf("buildNodeScopeCheck: %v per call (%d calls)", per, n)
@@ -537,6 +537,6 @@ func BenchmarkNodeScopeCheck(b *testing.B) {
 		DefaultScope: "dk", ListKnown: true, List: "*,#dk,#dk-fyn,#dk-kb"}
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		buildNodeScopeCheck(g, idx, scOdensePK, row)
+		buildNodeScopeCheck(g, idx, scOdensePK, row, meshguideScopesURL)
 	}
 }

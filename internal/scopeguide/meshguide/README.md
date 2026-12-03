@@ -25,6 +25,38 @@ How they are used:
   generated table. The postnummer files are only read by the generator.
 
 `.gitattributes` marks this directory `-text`, so the bytes (and the hashes above)
-survive checkout. `test-1035-scope-guide.js` and the Go tests check the hashes. To update,
-replace the files with a newer upstream commit, update this README, rerun the generator and
-review the diff of the table.
+survive checkout. `test-1035-scope-guide.js` and the Go tests check the hashes.
+
+## Drift check (#1035 M4)
+
+`node scripts/meshguide-drift.mjs` compares this pinned copy with upstream `main` (resolved to
+a commit, so all files come from one commit) and with the live `https://meshguide.dk/regions.json`
+that `ops/meshguide-sync/sync_areas.py` syncs config areas from. Both copies stay (owner
+decision 10 on #1035); the check only reports when they diverge. It prints files, region scopes
+and postnumre that were added (`+`), removed (`-`) or changed (`~`: name, polygon, or a postnummer
+moved to another file), and flags a changed `lib/scopes.js` for a code review. Exit 0 means no
+difference, 1 a difference, 2 an error. It never changes anything.
+
+`.github/workflows/meshguide-scopes-check.yml` runs it weekly; a failed run is the warning and its
+log is the diff. It is not part of PR CI. `test-1035-meshguide-drift.js` tests it offline on fixtures.
+
+## Updating the pin
+
+There is no automatic update. An update is one reviewed PR:
+
+1. `node scripts/meshguide-drift.mjs --save /tmp/mg-candidate` prints the diff and the upstream
+   commit, and writes the upstream files to that directory.
+2. If `lib/scopes.js` changed, read its code diff first (it runs in the generator).
+3. Preview the regenerated table without touching the pin:
+   `node scripts/gen-scope-guide.mjs --meshguide /tmp/mg-candidate --out /tmp/mg-table`.
+4. Re-vendor: copy the candidate files over this directory, set `UPSTREAM.commit` in
+   `scripts/gen-scope-guide.mjs` to the new commit, and update the commit and the sha256 table in
+   this README (and the commit `test-1035-scope-guide.js` pins).
+5. Regenerate the table: `node scripts/gen-scope-guide.mjs` (then `--check` must pass).
+6. Review `git diff` of `internal/scopeguide/scopeguide-table.json` and
+   `testdata/conformance.json`, and run `node test-1035-scope-guide.js`,
+   `node test-1035-meshguide-drift.js` and `cd internal/scopeguide && go test ./...`.
+   Point tests that pin meshguide's answers may need the new answers; check each one against the
+   upstream change rather than just accepting it.
+7. If the live site still differs, that is `sync_areas.py`'s side; run it (`--dry-run` first)
+   where it is used.

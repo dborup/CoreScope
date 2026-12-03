@@ -1285,6 +1285,16 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	if c.ScopeCheck != nil {
 		// Public by default: only a canonical boolean restricts it (#1035).
 		c.ScopeCheck.PublicList = keys.Bool("scopeCheck", "publicList")
+		c.ScopeCheck.MeshguideURL = ""
+		if raw := keys.Get("scopeCheck", "meshguideUrl"); raw != nil {
+			var v string
+			if json.Unmarshal(raw, &v) == nil {
+				c.ScopeCheck.MeshguideURL = v
+			}
+		}
+		if v := c.ScopeCheck.MeshguideURL; v != "" && validScopeCheckURL(v) != strings.TrimSpace(v) {
+			c.logf("[config] scopeCheck.meshguideUrl %q is not an absolute https URL; using %s", v, meshguideScopesURL)
+		}
 	}
 	c.applyTimestampKeys(keys)
 	c.Kiosk = readKioskConfig(keys, c.logf)
