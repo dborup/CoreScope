@@ -394,7 +394,7 @@ A hidden node is left out of the node list, search and node page. Its adverts an
 
 Hiding follows the node's current name. When the owner renames it back, all its adverts are shown again, also the ones from the hidden period. A rename back can take up to about 30 seconds to show.
 
-Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. For now, a hidden node can still be named as a relay hop in other packets and in some analytics views.
+Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. Packets the hidden node relayed or sent are still shown, but the node is not named in them: on the Packets page, in the packet detail and path, in the Channels ping-bot reply, on Live and in replays it shows as an unknown hop (its raw hop prefix), and the path map does not place a neighbouring hop from its position. Filtering the Packets page by its key or name (`?node=`, `?nodes=`) lists nothing. When the hidden node is also an observer, the packet path leaves out what it heard. For now, it can still be named in some node and analytics views, and as the observer of the packets it heard in the packet list.
 
 ## Areas
 

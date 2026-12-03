@@ -471,6 +471,8 @@ func (p *Poller) pollStore(lastID, lastObsID int) (int, int) {
 		ids = append(ids, id)
 	}
 	hidden := p.store.hiddenTxIDs(ids)
+	// #1023 M2: the packets that stay carry no hidden identity as a hop.
+	hops := p.store.hiddenHopPredicate()
 	if len(newTxs) > 0 {
 		log.Printf("[broadcast] sending %d packets to %d clients (lastID now %d)", len(newTxs), p.hub.ClientCount(), lastID)
 	}
@@ -478,6 +480,7 @@ func (p *Poller) pollStore(lastID, lastObsID int) (int, int) {
 		if _, h := hidden[ids[i]]; h {
 			continue
 		}
+		hops.redactBroadcast(tx)
 		p.hub.Broadcast(WSMessage{
 			Type: "packet",
 			Data: tx,
@@ -487,6 +490,7 @@ func (p *Poller) pollStore(lastID, lastObsID int) (int, int) {
 		if _, h := hidden[ids[len(newTxs)+i]]; h {
 			continue
 		}
+		hops.redactBroadcast(obs)
 		p.hub.Broadcast(WSMessage{
 			Type: "packet",
 			Data: obs,
