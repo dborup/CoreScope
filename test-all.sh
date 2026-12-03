@@ -155,6 +155,7 @@ run test-1018-companion-link.js
 run test-1018-m2a-links.js
 run test-1018-m2b-oneclick.js
 run test-1018-m2d-station.js
+run test-1114-m2-owners-tab.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 

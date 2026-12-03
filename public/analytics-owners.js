@@ -1,0 +1,552 @@
+/* === CoreScope — analytics-owners.js (#1114 M2) ===
+ * The Analytics "Owners" tab, from GET /api/analytics/owners (#1114 M1):
+ * totals, links by proof tier and by method, owners per node, the coverage
+ * of active repeaters and rooms (overall and per DAGI kommune / landsdel /
+ * region), station data completeness, recent activity, and the public
+ * owner list, one page at a time.
+ *
+ * The owner list holds only owners who opted in under the owner-list label
+ * on their account page, with only the nodes they opted in; an owner with
+ * no public contact name is an "Anonymous owner" row of its own. The
+ * aggregates count every active link (owner decisions on #1114 and #1115).
+ *
+ * Deep links: #/analytics?tab=owners&olayer=kommune|landsdel|dkregion
+ * &osort=nodes|name&opage=N. The keys carry an "o" so they never meet the
+ * Areas (DAGI) tab's layer= and sort=, which analytics.js drops when
+ * another tab is shown.
+ *
+ * The view models are pure and tested in Node (test-1114-m2-owners-tab.js);
+ * render() only turns them into elements with textContent, never HTML from
+ * data. Colours are existing CSS variables (style.css, the #1114 M2 block). */
+(function (root) {
+  'use strict';
+
+  var PAGE_SIZE = 50;
+  var URL_PARAMS = ['olayer', 'osort', 'opage'];
+  var SORTS = ['nodes', 'name'];
+  var LAYERS = [
+    { param: 'kommune', label: 'Kommune' },
+    { param: 'landsdel', label: 'Landsdel' },
+    { param: 'dkregion', label: 'Region' },
+  ];
+  var MAX_PAGE = 100000;
+  var METHODS = [
+    { method: 'manual', label: 'Code in the name' },
+    { method: 'admin_login', label: 'Admin login' },
+  ];
+  var ROLE_ONE = { repeater: 'Repeater', room: 'Room server', room_server: 'Room server' };
+  var HEX_KEY = /^[0-9a-f]{64}$/;
+
+  function num(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function list(v) { return Array.isArray(v) ? v : []; }
+  function obj(v) { return v && typeof v === 'object' ? v : {}; }
+
+  // ── The view in the URL ───────────────────────────────────────────────
+
+  function layerKnown(p) {
+    for (var i = 0; i < LAYERS.length; i++) if (LAYERS[i].param === p) return true;
+    return false;
+  }
+
+  // parseView reads the tab's hash params; an unknown value is the default.
+  function parseView(params) {
+    var p = obj(params);
+    var page = /^[0-9]{1,6}$/.test(str(p.opage)) ? parseInt(p.opage, 10) : 1;
+    return {
+      layer: layerKnown(p.olayer) ? p.olayer : LAYERS[0].param,
+      sort: SORTS.indexOf(p.osort) >= 0 ? p.osort : SORTS[0],
+      page: page >= 1 && page <= MAX_PAGE ? page : 1,
+    };
+  }
+
+  // viewParams is the hash update for a view; defaults are left out.
+  function viewParams(v) {
+    return {
+      olayer: v.layer === LAYERS[0].param ? '' : v.layer,
+      osort: v.sort === SORTS[0] ? '' : v.sort,
+      opage: v.page > 1 ? String(v.page) : '',
+    };
+  }
+
+  function requestPath(v) {
+    return '/analytics/owners?sort=' + encodeURIComponent(v.sort) + '&offset=' + ((v.page - 1) * PAGE_SIZE) + '&limit=' + PAGE_SIZE;
+  }
+
+  // ── Formatting ────────────────────────────────────────────────────────
+
+  // pct is a whole percent of n in d. A part is never shown as 0 % or
+  // 100 %: that would read as none or all.
+  function pct(n, d) {
+    var a = num(n), b = num(d);
+    if (!b) return '—';
+    if (a <= 0) return '0%';
+    if (a >= b) return '100%';
+    var p = Math.round(a / b * 100);
+    if (p < 1) return '<1%';
+    if (p > 99) return '>99%';
+    return p + '%';
+  }
+
+  function share(n, d) {
+    var a = num(n), b = num(d);
+    return b ? a + ' of ' + b + ' (' + pct(a, b) + ')' : a + ' of ' + b;
+  }
+
+  function tierLabel(t) { return t === 'verified' ? 'Verified' : 'Self-reported'; }
+  function roleLabel(r) { return ROLE_ONE[r] || str(r); }
+
+  function methodsView(methods) {
+    var by = {};
+    list(methods).forEach(function (m) { if (m && typeof m.method === 'string') by[m.method] = num(m.links); });
+    return METHODS.map(function (m) { return { method: m.method, label: m.label, links: by[m.method] || 0 }; });
+  }
+
+  function totalsView(resp) {
+    var r = obj(resp), t = obj(r.totals), ti = obj(r.tiers), o = obj(r.ownersPerNode);
+    return {
+      cards: [
+        { key: 'owners', label: 'Owners', hint: 'accounts with a linked node', value: String(num(t.owners)) },
+        { key: 'linkedNodes', label: 'Nodes with an owner', hint: 'repeaters and room servers', value: String(num(t.linkedNodes)) },
+        { key: 'links', label: 'Links', hint: 'owner × node', value: String(num(t.links)) },
+        { key: 'publicOwners', label: 'Listed owners', hint: 'chose to be on the list below', value: String(num(t.publicOwners)) },
+      ],
+      tiers: [
+        { key: 'verifiedLinks', label: 'Verified links (proved with a code)', value: num(ti.verifiedLinks) },
+        { key: 'selfReportedLinks', label: 'Self-reported links (admin login)', value: num(ti.selfReportedLinks) },
+        { key: 'nodesWithVerified', label: 'Nodes with a verified owner', value: num(ti.nodesWithVerified) },
+        { key: 'nodesSelfReportedOnly', label: 'Nodes with self-reported owners only', value: num(ti.nodesSelfReportedOnly) },
+      ],
+      ownersPerNode: [
+        { key: 'one', label: '1 owner', value: num(o.one) },
+        { key: 'two', label: '2 owners', value: num(o.two) },
+        { key: 'threeToFive', label: '3–5 owners', value: num(o.threeToFive) },
+      ],
+    };
+  }
+
+  // coverageView is the overall rows and the chosen layer's areas, the
+  // lowest share first (where owners are missing), areas without active
+  // nodes last.
+  function coverageView(cov, layer) {
+    var c = obj(cov), o = obj(c.overall);
+    var active = num(o.activeRepeaters) + num(o.activeRooms);
+    var overall = [
+      { key: 'repeaters', label: 'Active repeaters with an owner', text: share(o.ownedActiveRepeaters, o.activeRepeaters) },
+      { key: 'rooms', label: 'Active room servers with an owner', text: share(o.ownedActiveRooms, o.activeRooms) },
+      { key: 'verified', label: 'Active, with a verified owner', text: share(o.verifiedActive, active) },
+      { key: 'notActive', label: 'Owned but degraded or silent', text: String(num(o.ownedNotActive)) },
+    ];
+    var layers = [];
+    var byParam = {};
+    list(c.layers).forEach(function (l) {
+      if (!l || !layerKnown(l.param)) return;
+      byParam[l.param] = l;
+    });
+    LAYERS.forEach(function (d) { if (byParam[d.param]) layers.push({ param: d.param, label: d.label }); });
+    var chosen = layerKnown(layer) ? layer : LAYERS[0].param;
+    var rows = list((byParam[chosen] || {}).rows).filter(Boolean).map(function (r) {
+      var act = num(r.activeRepeaters) + num(r.activeRooms);
+      var own = num(r.ownedActiveRepeaters) + num(r.ownedActiveRooms);
+      return {
+        code: str(r.code), name: str(r.name) || str(r.code), active: act, owned: own, pct: pct(own, act),
+        ratio: act ? own / act : -1,
+        href: '#/nodes?' + chosen + '=' + encodeURIComponent(str(r.code)),
+      };
+    });
+    rows.sort(function (a, b) {
+      if ((a.ratio < 0) !== (b.ratio < 0)) return a.ratio < 0 ? 1 : -1;
+      if (a.ratio !== b.ratio) return a.ratio - b.ratio;
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    rows.forEach(function (r) { delete r.ratio; });
+    return { overall: overall, layer: chosen, layers: layers, rows: rows };
+  }
+
+  function completenessView(c0) {
+    var c = obj(c0), d = num(c.ownedNodes);
+    var row = function (key, label, n, of) { return { key: key, label: label, text: share(n, of) }; };
+    return {
+      ownedNodes: d,
+      approvedPhotos: num(c.approvedPhotos),
+      unownedWithStation: num(c.unownedWithStation),
+      rows: [
+        row('withStation', 'Any station data', c.withStation, d),
+        row('hardware', 'Hardware', c.hardware, d),
+        row('antenna', 'Antenna', c.antenna, d),
+        row('height', 'Antenna height', c.height, d),
+        row('txPower', 'TX power', c.txPower, d),
+        row('power', 'Power sources', c.power, d),
+        row('direction', 'Direction (directional antennas)', c.direction, c.directionalAntennas),
+        row('photos', 'Approved photos', c.nodesWithPhotos, d),
+      ],
+    };
+  }
+
+  function activityView(a0) {
+    var a = obj(a0), s = obj(a.last7d), l = obj(a.last30d);
+    return [
+      { key: 'newLinks', label: 'New owner links', d7: num(s.newLinks), d30: num(l.newLinks) },
+      { key: 'linkEdits', label: 'Station edits by owners', d7: num(s.linkEdits), d30: num(l.linkEdits) },
+      { key: 'advertEdits', label: 'Station edits by a code in the name', d7: num(s.advertEdits), d30: num(l.advertEdits) },
+    ];
+  }
+
+  function lastPage(total, limit) {
+    var t = num(total), l = num(limit) || PAGE_SIZE;
+    return Math.max(1, Math.ceil(t / l));
+  }
+
+  function pageInfo(owners) {
+    var o = obj(owners);
+    var total = num(o.total), limit = num(o.limit) || PAGE_SIZE, offset = num(o.offset);
+    var n = list(o.rows).length;
+    return {
+      page: Math.floor(offset / limit) + 1,
+      pages: lastPage(total, limit),
+      from: n ? offset + 1 : 0,
+      to: offset + n,
+      total: total,
+      hasPrev: offset > 0,
+      hasNext: offset + n < total,
+    };
+  }
+
+  function ownerRowsView(rows) {
+    return list(rows).filter(Boolean).map(function (r) {
+      var anon = r.anonymous === true || !str(r.name);
+      var nodes = list(r.nodes).filter(Boolean).map(function (n) {
+        var pk = str(n.pubkey).toLowerCase();
+        var ok = HEX_KEY.test(pk);
+        return {
+          name: str(n.name) || pk.slice(0, 8), href: ok ? '#/nodes/' + pk : '', roleLabel: roleLabel(str(n.role)),
+          tier: n.tier === 'verified' ? 'verified' : 'self_reported', tierLabel: tierLabel(n.tier),
+        };
+      });
+      var count = num(r.nodeCount) || nodes.length;
+      return { label: anon ? 'Anonymous owner' : str(r.name), anonymous: anon, countText: count + (count === 1 ? ' node' : ' nodes'), nodes: nodes };
+    });
+  }
+
+  // ── DOM (browser only) ────────────────────────────────────────────────
+
+  function h(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function section(key, title, extra) {
+    var s = h('section', 'analytics-card own-an-sec');
+    s.dataset.sec = key;
+    var t = h('h3', 'own-an-title', title);
+    if (extra != null) { t.appendChild(document.createTextNode(' ')); t.appendChild(h('span', 'own-an-total', extra)); }
+    s.appendChild(t);
+    return s;
+  }
+
+  // kv is a two-column table of label → value rows.
+  function kv(rows, key, caption) {
+    var t = h('table', 'own-an-kv');
+    if (caption) t.setAttribute('aria-label', caption);
+    var body = t.createTBody();
+    rows.forEach(function (r) {
+      var tr = body.insertRow();
+      tr.dataset.key = r.key;
+      var th = h('th', null, r.label);
+      th.scope = 'row';
+      tr.appendChild(th);
+      tr.appendChild(h('td', 'own-an-num', String(r[key])));
+    });
+    return t;
+  }
+
+  function select(id, label, options, value, onChange) {
+    var wrap = h('label', 'own-an-control');
+    wrap.htmlFor = id;
+    wrap.appendChild(h('span', null, label));
+    var s = h('select');
+    s.id = id;
+    options.forEach(function (o) {
+      var opt = h('option', null, o.label);
+      opt.value = o.value;
+      if (o.value === value) opt.selected = true;
+      s.appendChild(opt);
+    });
+    s.addEventListener('change', function () { onChange(s.value); });
+    wrap.appendChild(s);
+    return wrap;
+  }
+
+  function totalsSection(resp) {
+    var v = totalsView(resp);
+    var s = section('totals', 'Owners and claimed nodes');
+    var cards = h('div', 'own-an-cards');
+    v.cards.forEach(function (c) {
+      var d = h('div', 'own-an-card');
+      d.dataset.key = c.key;
+      d.appendChild(h('div', 'own-an-value', c.value));
+      d.appendChild(h('div', 'own-an-label', c.label));
+      d.appendChild(h('div', 'own-an-hint', c.hint));
+      cards.appendChild(d);
+    });
+    s.appendChild(cards);
+    var grid = h('div', 'own-an-grid');
+    var a = h('div');
+    a.appendChild(h('h4', 'own-an-sub', 'Proof'));
+    a.appendChild(kv(v.tiers, 'value', 'Proof'));
+    grid.appendChild(a);
+    var b = h('div');
+    b.appendChild(h('h4', 'own-an-sub', 'How links were made'));
+    var methods = kv(methodsView(resp.methods).map(function (m) { return { key: m.method, label: m.label, links: m.links }; }), 'links', 'How links were made');
+    methods.classList.add('own-an-methods');
+    b.appendChild(methods);
+    b.appendChild(h('h4', 'own-an-sub', 'Owners per node'));
+    b.appendChild(kv(v.ownersPerNode, 'value', 'Owners per node'));
+    grid.appendChild(b);
+    s.appendChild(grid);
+    return s;
+  }
+
+  function coverageSection(resp, state) {
+    var s = section('coverage', 'Coverage');
+    s.appendChild(h('p', 'own-an-note', 'The share of active repeaters and room servers that have at least one owner. "Active" is the same as in Areas (DAGI).'));
+    var v = coverageView(resp.coverage, state.view.layer);
+    s.appendChild(kv(v.overall, 'text', 'Coverage'));
+    if (!v.layers.length) return s;
+    var slot = h('div', 'own-an-areas');
+    function draw(layer) {
+      var w = coverageView(resp.coverage, layer);
+      slot.textContent = '';
+      var head = h('div', 'own-an-controls');
+      head.appendChild(select('ownAnLayer', 'Areas by', w.layers.map(function (l) { return { value: l.param, label: l.label }; }), w.layer, function (val) {
+        state.setView({ layer: val });
+        draw(val);
+      }));
+      slot.appendChild(head);
+      var t = h('table', 'own-an-areas-table');
+      t.dataset.layer = w.layer;
+      var hr = t.createTHead().insertRow();
+      ['Area', 'Active', 'With an owner', 'Share'].forEach(function (x) { var th = h('th', null, x); th.scope = 'col'; hr.appendChild(th); });
+      var body = t.createTBody();
+      w.rows.forEach(function (r) {
+        var tr = body.insertRow();
+        tr.dataset.code = r.code;
+        var td = h('td', 'own-an-area');
+        var a = h('a', null, r.name);
+        a.href = r.href;
+        td.appendChild(a);
+        tr.appendChild(td);
+        tr.appendChild(h('td', 'own-an-num', String(r.active)));
+        tr.appendChild(h('td', 'own-an-num', String(r.owned)));
+        tr.appendChild(h('td', 'own-an-num', r.pct));
+      });
+      slot.appendChild(t);
+      slot.appendChild(h('p', 'own-an-note', 'Lowest share first; areas without active repeaters or room servers last. An area links to its nodes.'));
+    }
+    draw(v.layer);
+    s.appendChild(slot);
+    return s;
+  }
+
+  function completenessSection(resp) {
+    var v = completenessView(resp.completeness);
+    var s = section('completeness', 'Station data', 'of ' + v.ownedNodes + ' owned');
+    s.appendChild(h('p', 'own-an-note', 'What the owned repeaters and room servers show on their node page.'));
+    s.appendChild(kv(v.rows, 'text', 'Station data'));
+    s.appendChild(h('p', 'own-an-note', v.approvedPhotos + ' approved photos in all. ' + v.unownedWithStation + ' repeaters and room servers without an owner have station data too.'));
+    return s;
+  }
+
+  function activitySection(resp) {
+    var s = section('activity', 'Recent activity');
+    var t = h('table', 'own-an-activity');
+    var hr = t.createTHead().insertRow();
+    ['', 'Last 7 days', 'Last 30 days'].forEach(function (x) { var th = h('th', null, x); th.scope = 'col'; hr.appendChild(th); });
+    var body = t.createTBody();
+    activityView(resp.activity).forEach(function (r) {
+      var tr = body.insertRow();
+      tr.dataset.key = r.key;
+      var th = h('th', null, r.label);
+      th.scope = 'row';
+      tr.appendChild(th);
+      tr.appendChild(h('td', 'own-an-num', String(r.d7)));
+      tr.appendChild(h('td', 'own-an-num', String(r.d30)));
+    });
+    s.appendChild(t);
+    return s;
+  }
+
+  function ownersBody(resp, state) {
+    var frag = h('div', 'own-an-owners');
+    var o = obj(resp.owners);
+    var info = pageInfo(o);
+    if (!info.total) {
+      var p = h('p', 'own-an-empty', 'No owner has chosen to be listed yet. Owners choose it per node on their account page. ');
+      var a = h('a', null, 'Your account');
+      a.href = '#/account?tab=links';
+      p.appendChild(a);
+      frag.appendChild(p);
+      return frag;
+    }
+    var ol = h('ol', 'own-an-list');
+    ol.start = info.from || 1;
+    ownerRowsView(o.rows).forEach(function (r) {
+      var li = h('li', 'own-an-owner');
+      li.dataset.anonymous = r.anonymous ? '1' : '0';
+      var head = h('div', 'own-an-owner-head');
+      head.appendChild(h('span', r.anonymous ? 'own-an-owner-name own-an-anon' : 'own-an-owner-name', r.label));
+      head.appendChild(h('span', 'own-an-n', r.countText));
+      li.appendChild(head);
+      var ul = h('ul', 'own-an-nodes');
+      r.nodes.forEach(function (n) {
+        var ni = h('li', 'own-an-node');
+        var link = h(n.href ? 'a' : 'span', 'own-an-node-name', n.name);
+        if (n.href) link.href = n.href;
+        ni.appendChild(link);
+        ni.appendChild(h('span', 'own-an-node-role', n.roleLabel));
+        var tier = h('span', 'own-an-tier', n.tierLabel);
+        tier.dataset.tier = n.tier;
+        ni.appendChild(tier);
+        ul.appendChild(ni);
+      });
+      li.appendChild(ul);
+      ol.appendChild(li);
+    });
+    frag.appendChild(ol);
+    var nav = h('nav', 'own-an-pager');
+    nav.setAttribute('aria-label', 'Owner list pages');
+    var prev = h('button', 'btn btn-secondary own-an-prev', 'Previous');
+    prev.type = 'button';
+    prev.disabled = !info.hasPrev;
+    prev.addEventListener('click', function () { state.loadOwners({ page: info.page - 1 }); });
+    var next = h('button', 'btn btn-secondary own-an-next', 'Next');
+    next.type = 'button';
+    next.disabled = !info.hasNext;
+    next.addEventListener('click', function () { state.loadOwners({ page: info.page + 1 }); });
+    var at = h('span', 'own-an-page', 'Owners ' + info.from + '–' + info.to + ' of ' + info.total + ' · page ' + info.page + ' of ' + info.pages);
+    at.setAttribute('aria-live', 'polite');
+    nav.appendChild(prev);
+    nav.appendChild(at);
+    nav.appendChild(next);
+    frag.appendChild(nav);
+    return frag;
+  }
+
+  function ownersSection(resp, state) {
+    var o = obj(resp.owners);
+    var s = section('owners', 'Owner list', String(num(o.total)));
+    s.appendChild(h('p', 'own-an-note', 'Owners who chose to be listed, with the nodes they chose to show. The name is the public contact the owner gave in their station data; without one, the owner is anonymous. Account names are never shown.'));
+    var ctl = h('div', 'own-an-controls');
+    ctl.appendChild(select('ownAnSort', 'Sort by', [{ value: 'nodes', label: 'Most nodes' }, { value: 'name', label: 'Name' }], state.view.sort, function (val) {
+      state.loadOwners({ sort: val, page: 1 });
+    }));
+    s.appendChild(ctl);
+    var slot = h('div', 'own-an-owners-slot');
+    slot.appendChild(ownersBody(resp, state));
+    s.appendChild(slot);
+    state.ownersSlot = slot;
+    state.ownersTotal = s.querySelector('.own-an-total');
+    return s;
+  }
+
+  function hashParams(getHash) {
+    var hs = String(getHash() || '');
+    var q = hs.indexOf('?') >= 0 ? hs.slice(hs.indexOf('?') + 1) : '';
+    var out = {};
+    if (q && typeof URLSearchParams !== 'undefined') new URLSearchParams(q).forEach(function (v, k) { out[k] = v; });
+    return out;
+  }
+
+  function defaultSetHash(hs) {
+    try { root.history.replaceState(root.history.state, '', hs); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
+  // render draws the tab into el from fetchJSON(path, opts), the app's
+  // cached api() in the page. An answer that arrives after the user left
+  // the tab (current() false) or after a newer page was asked for is
+  // dropped. deps (tests): getHash, setHash, urlState.
+  function render(el, fetchJSON, current, deps) {
+    deps = deps || {};
+    var getHash = deps.getHash || function () { return root.location ? root.location.hash : ''; };
+    var setHash = deps.setHash || defaultSetHash;
+    var urlState = deps.urlState || root.URLState;
+    var gen = 0;
+    var live = function () { return el.isConnected && (!current || current()); };
+    var state = { view: parseView(hashParams(getHash)) };
+    state.setView = function (patch) {
+      Object.keys(patch).forEach(function (k) { state.view[k] = patch[k]; });
+      if (urlState && live()) {
+        var nh = urlState.updateHashParams(viewParams(state.view), getHash());
+        if (nh !== getHash()) setHash(nh);
+      }
+    };
+    function fetchPage() {
+      var my = ++gen;
+      return Promise.resolve().then(function () { return fetchJSON(requestPath(state.view), { ttl: 30000 }); }).then(function (d) {
+        if (my !== gen || !live()) return null;
+        var o = obj(obj(d).owners);
+        // A page past the end (an old link): show the last page instead.
+        if (state.view.page > 1 && !list(o.rows).length && num(o.total) && lastPage(o.total, o.limit) < state.view.page) {
+          state.setView({ page: lastPage(o.total, o.limit) });
+          return fetchPage();
+        }
+        return d;
+      });
+    }
+    state.loadOwners = function (patch) {
+      state.setView(patch);
+      var slot = state.ownersSlot;
+      if (slot) slot.setAttribute('aria-busy', 'true');
+      return fetchPage().then(function (d) {
+        if (!d || !slot || !slot.isConnected) return;
+        slot.removeAttribute('aria-busy');
+        slot.textContent = '';
+        slot.appendChild(ownersBody(d, state));
+        if (state.ownersTotal) state.ownersTotal.textContent = String(num(obj(d.owners).total));
+        var sec = slot.parentNode;
+        if (sec && typeof sec.scrollIntoView === 'function' && patch.page != null) sec.scrollIntoView({ block: 'start' });
+      }, function () {
+        if (!slot.isConnected) return;
+        slot.removeAttribute('aria-busy');
+        slot.textContent = '';
+        slot.appendChild(h('p', 'own-an-error', 'Could not load the owner list.'));
+      });
+    };
+    el.textContent = '';
+    el.appendChild(h('div', 'text-center text-muted own-an-loading', 'Loading…'));
+    return fetchPage().then(function (d) {
+      if (!d || !live()) return;
+      el.textContent = '';
+      var wrap = h('div', 'own-an');
+      wrap.dataset.ownTab = 'owners';
+      wrap.appendChild(h('p', 'own-an-intro', 'Who owns the repeaters and room servers, how much of the network has an owner, and how complete the station data is. Hidden nodes are not counted.'));
+      if (obj(d).enabled !== true) {
+        wrap.appendChild(h('p', 'own-an-empty own-an-off', 'Owner accounts are not enabled on this instance.'));
+        el.appendChild(wrap);
+        return;
+      }
+      wrap.appendChild(totalsSection(d));
+      wrap.appendChild(coverageSection(d, state));
+      wrap.appendChild(completenessSection(d));
+      wrap.appendChild(activitySection(d));
+      wrap.appendChild(ownersSection(d, state));
+      el.appendChild(wrap);
+    }, function () {
+      if (!live()) return;
+      el.textContent = '';
+      el.appendChild(h('div', 'text-center text-muted own-an-error', 'Could not load the owner analytics.'));
+    });
+  }
+
+  root.AnalyticsOwners = {
+    PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS,
+    parseView: parseView, viewParams: viewParams, requestPath: requestPath,
+    pct: pct, share: share, tierLabel: tierLabel, roleLabel: roleLabel,
+    methodsView: methodsView, totalsView: totalsView, coverageView: coverageView,
+    completenessView: completenessView, activityView: activityView,
+    pageInfo: pageInfo, lastPage: lastPage, ownerRowsView: ownerRowsView,
+    render: render,
+  };
+})(typeof window !== 'undefined' ? window : this);

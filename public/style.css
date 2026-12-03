@@ -8069,6 +8069,58 @@ body.embed .warmup-pills { display: none !important; }
 }
 /* end #1017 M7 */
 
+/* #1114 M2 owners tab */
+/* The Analytics Owners tab (analytics-owners.js). Existing theme variables
+   only: the tiers use the account page's tier colours (account.css). */
+.own-an { display: flex; flex-direction: column; gap: 16px; }
+.own-an-intro, .own-an-note, .own-an-empty, .own-an-error { color: var(--text-muted); font-size: 13px; margin: 0; }
+.own-an-sec { padding: 16px; margin-bottom: 0; min-width: 0; }
+.own-an-sec .own-an-note { margin: 8px 0; }
+.own-an-title { margin: 0 0 4px; font-size: 16px; }
+.own-an-total { color: var(--text-muted); font-weight: 400; }
+.own-an-sub { margin: 16px 0 6px; font-size: 14px; }
+.own-an-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 8px 0; }
+.own-an-card { border: 1px solid var(--border); border-radius: 6px; padding: 10px; background: var(--surface-2, var(--card-bg)); min-width: 0; }
+.own-an-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+.own-an-label { font-size: 13px; font-weight: 600; }
+.own-an-hint { font-size: 12px; color: var(--text-muted); }
+.own-an-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 24px; }
+.own-an-kv, .own-an-areas-table, .own-an-activity { width: 100%; border-collapse: collapse; font-size: 13px; }
+.own-an-kv th, .own-an-kv td, .own-an-areas-table th, .own-an-areas-table td, .own-an-activity th, .own-an-activity td {
+  padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.own-an-kv th, .own-an-activity tbody th { font-weight: 400; }
+.own-an-areas-table thead th, .own-an-activity thead th { color: var(--text-muted); font-weight: 600; }
+.own-an-num, .own-an-areas-table thead th:nth-child(n+2), .own-an-activity thead th:nth-child(n+2) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.own-an-area { overflow-wrap: anywhere; }
+.own-an-area a, .own-an-node-name { display: inline-block; min-height: 24px; }
+.own-an-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+.own-an-control { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.own-an-control select { min-height: 36px; background: var(--input-bg, var(--card-bg)); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+.own-an-list { margin: 0; padding-left: 28px; display: flex; flex-direction: column; gap: 10px; }
+.own-an-owner { min-width: 0; }
+.own-an-owner-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.own-an-owner-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.own-an-anon { font-weight: 400; font-style: italic; color: var(--text-muted); }
+.own-an-n { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.own-an-nodes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.own-an-node { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
+.own-an-node-role { color: var(--text-muted); font-size: 12px; }
+.own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+.own-an-tier[data-tier="verified"] { border-color: var(--status-green-text); color: var(--status-green-text); }
+.own-an-tier[data-tier="self_reported"] { border-color: var(--status-amber-text); color: var(--status-amber-text); }
+.own-an-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.own-an-pager .btn { min-height: 44px; min-width: 44px; }
+.own-an-page { font-size: 13px; color: var(--text-muted); text-align: center; flex: 1 1 140px; }
+.own-an-owners-slot[aria-busy="true"] { opacity: 0.6; }
+@media (max-width: 480px) {
+  .own-an-sec { padding: 12px; }
+  .own-an-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .own-an-control select { min-height: 44px; }
+  .own-an-kv, .own-an-areas-table, .own-an-activity { font-size: 12px; }
+}
+/* #1114 M2 owners tab end */
+
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).
    Information only, so nothing here uses a status colour. */
 .scope-check { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
