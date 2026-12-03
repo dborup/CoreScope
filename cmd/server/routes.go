@@ -1525,6 +1525,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, nodesErr.Error())
 			return
 		}
+		// #1023 M2: a hidden identity's key or name does not re-link the
+		// packets it relayed or sent; only the visible filters stay.
+		visible, ok := s.visibleNodeFilters(w, cleaned)
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryInt(r, "offset", 0)})
+			return
+		}
+		cleaned = visible
 		order := "DESC"
 		if r.URL.Query().Get("order") == "asc" {
 			order = "ASC"
@@ -1571,6 +1582,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
+	}
+	if q.Node != "" {
+		// #1023 M2: as for nodes above; a hidden node lists nothing.
+		visible, ok := s.visibleNodeFilters(w, []string{q.Node})
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: q.Limit, Offset: q.Offset})
+			return
+		}
 	}
 	if v := r.URL.Query().Get("type"); v != "" {
 		t, _ := strconv.Atoi(v)
@@ -3598,6 +3620,20 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		_, pm = s.store.getCachedNodesAndPM()
 	}
+	// #1023 M2: a hidden identity (M1's rule: blacklists, a hidden current
+	// name, or a newest advert with one) is neither a candidate nor a pick.
+	// Without a store there is no prefix map and nothing to resolve.
+	var hiddenHops *hiddenPredicate
+	if pm != nil {
+		var err error
+		if hiddenHops, err = s.hiddenHops(); err != nil {
+			writeError(w, 500, "identity visibility lookup failed")
+			return
+		}
+	}
+	hidden := func(ni *nodeInfo) bool {
+		return hiddenHops.hidesKey(ni.PublicKey) || (s.cfg != nil && s.cfg.IsNameHidden(ni.Name))
+	}
 
 	for _, hop := range hops {
 		if hop == "" {
@@ -3611,13 +3647,9 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 		if pm != nil {
 			if matched, ok := pm.m[hopLower]; ok {
 				for _, ni := range matched {
-					// Skip blacklisted nodes from resolution results.
-					if s.cfg != nil && s.cfg.IsBlacklisted(ni.PublicKey) {
-						continue
-					}
-					// #1181: skip hidden-prefix nodes too. We have the
-					// name on ni so no extra DB lookup is needed.
-					if s.cfg != nil && s.cfg.IsNameHidden(ni.Name) {
+					// Skip hidden nodes (#742 blacklist, #1181 hidden-prefix
+					// name on ni, #1023 the shared hidden set).
+					if hidden(&ni) {
 						continue
 					}
 					c := HopCandidate{Pubkey: ni.PublicKey}
@@ -3688,9 +3720,13 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// Use the resolved node as the default (best-effort pick).
-			// Skip if the best pick is blacklisted or has a hidden-prefix
-			// name (#1181).
-			if best != nil && !(s.cfg != nil && (s.cfg.IsBlacklisted(best.PublicKey) || s.cfg.IsNameHidden(best.Name))) {
+			// A hidden pick is dropped entirely: not the default, not the
+			// bestCandidate (it leaked here before #1023 M2), and its
+			// confidence tier is not reported.
+			if best != nil && hidden(best) {
+				best = nil
+			}
+			if best != nil {
 				hr.Name = best.Name
 				hr.Pubkey = best.PublicKey
 			}
@@ -3904,7 +3940,13 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
-		messages, total, err := s.db.GetChannelMessages(hash, limit, offset, region)
+		// #1023 M2: the ping-bot reply does not name a hidden relay.
+		hops, err := s.hiddenHops()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		messages, total, err := s.db.getVisibleChannelMessages(hash, limit, offset, region, hops)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -4258,7 +4300,13 @@ func (s *Server) handlePacketPath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Not found")
 		return
 	}
-	resp, err := s.db.getPacketPath(hash, EstimateMaxEdgeKm, s.estimatedPositionsEnabled())
+	// #1023 M2: nor does a hidden identity appear as one of its hops.
+	hops, err := s.hiddenHops()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	resp, err := s.db.getVisiblePacketPath(hash, EstimateMaxEdgeKm, s.estimatedPositionsEnabled(), hops)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return

@@ -465,12 +465,7 @@ func (p *hiddenPredicate) hidesUncovered(tx *StoreTx) bool {
 // the identity's current state. A row read from SQLite is not known to be
 // the newest, so its own name does not count.
 func (p *hiddenPredicate) hidesSender(key, name string, ownName bool) bool {
-	if key != "" {
-		if _, ok := p.snap.pk[key]; ok || identityHidden(p.cfg, key) {
-			return true
-		}
-	}
-	return ownName && p.cfg.IsNameHidden(name)
+	return p.hidesKey(key) || (ownName && p.cfg.IsNameHidden(name))
 }
 
 // hidesRow applies the rule to a transmission row read from SQLite: its
