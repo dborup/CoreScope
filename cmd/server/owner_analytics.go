@@ -241,6 +241,10 @@ type ownerAnalyticsPass struct {
 	base   OwnerAnalyticsResponse
 	byNode []PublicOwnerRow
 	byName []PublicOwnerRow
+	// names is the visible nodes whose hidden names this pass looked up, by
+	// key, with their names: the admin summary's rows (#1114 M3) show only
+	// these. Never serialised.
+	names map[string]string
 }
 
 // page is the answer with the requested page of owners. It copies the
@@ -525,6 +529,12 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 			continue
 		}
 		visible[pk] = n
+	}
+	p.names = make(map[string]string, len(keys))
+	for _, pk := range keys {
+		if n := visible[pk]; n != nil {
+			p.names[pk] = n.Name
+		}
 	}
 	positioned := func(n *nodeInfo) bool { return n.HasGPS && isValidNodePosition(n.Lat, n.Lon) }
 	// served is the station details GET /api/nodes/{pk}/station serves.

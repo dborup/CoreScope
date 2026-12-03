@@ -465,6 +465,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
 	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
+	r.Handle("/api/admin/owner-analytics", s.requireAPIKey(http.HandlerFunc(s.handleAdminOwnerAnalytics))).Methods("GET") // #1114 M3
 	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")
 	r.Handle("/api/admin/link-objections/{id}/decide", s.requireAPIKey(http.HandlerFunc(s.handleAdminObjectionDecide))).Methods("POST")
 	// Admin decisions on OTA-observed region scopes use an ingestor-owned

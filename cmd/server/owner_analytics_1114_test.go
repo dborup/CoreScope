@@ -738,33 +738,7 @@ func TestOwnerAnalytics1114_NameOnlyFromShownNodesNewestClaim(t *testing.T) {
 func TestOwnerAnalytics1114_SupersededEditsStillCount(t *testing.T) {
 	o := ownersFixture1114(t)
 	before, _ := o.owners("")
-	// retire is retireOthers' details path for a claim keep just approved
-	// at nowMs: the other approved claims lose their details and contact,
-	// and those left with nothing in force are superseded at nowMs.
-	retire := func(pk, keep string) {
-		t.Helper()
-		nowMs := o.now.UnixMilli()
-		mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0, contact_public = NULL
-			WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND details_in_force = 1`, pk, keep)
-		mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET status = 'superseded', reviewed_at = ?
-			WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND height_in_force = 0 AND details_in_force = 0`, nowMs, pk, keep)
-		o.claims.invalidateOwners()
-	}
-	kbh := pk1002(n1002KbhK)
-	for i, ago := range []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour} {
-		id := fmt.Sprintf("b00000000000004%d", i)
-		o.claim(id, n1002KbhK, 1, ago, func(r *claimRow898) { r.contactPublic = "Alpha2" })
-		retire(kbh, id)
-	}
-	chr := pk1002(n1002Chr)
-	o.claim("b000000000000050", n1002Chr, 0, 40*24*time.Hour, func(r *claimRow898) { r.antennaType = "omni" })
-	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000008'`)
-	o.claim("b000000000000051", n1002Chr, 0, time.Minute, func(r *claimRow898) { r.antennaType = "panel" })
-	retire(chr, "b000000000000051")
-	var superseded int
-	if err := o.srv.db.conn.QueryRow(`SELECT COUNT(*) FROM node_antenna_claims WHERE status = 'superseded'`).Scan(&superseded); err != nil || superseded != 5 {
-		t.Fatalf("%d superseded claims (%v), want 5", superseded, err)
-	}
+	o.supersedeEdits()
 	got, _ := o.owners("")
 	want := before.Activity
 	want.Last7d.LinkEdits += 3
@@ -773,6 +747,42 @@ func TestOwnerAnalytics1114_SupersededEditsStillCount(t *testing.T) {
 	want.Last30d.AdvertEdits++
 	if got.Activity != want {
 		t.Fatalf("activity %+v, want %+v", got.Activity, want)
+	}
+}
+
+// retire is retireOthers' details path for a claim keep just approved
+// now: the other approved claims lose their details and contact, and
+// those left with nothing in force are superseded now.
+func (o *owners1114) retire(pk, keep string) {
+	o.t.Helper()
+	nowMs := o.now.UnixMilli()
+	mustExec(o.t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0, contact_public = NULL
+		WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND details_in_force = 1`, pk, keep)
+	mustExec(o.t, o.srv.db, `UPDATE node_antenna_claims SET status = 'superseded', reviewed_at = ?
+		WHERE pubkey = ? AND status = 'approved' AND request_id != ? AND height_in_force = 0 AND details_in_force = 0`, nowMs, pk, keep)
+	o.claims.invalidateOwners()
+}
+
+// supersedeEdits adds A's three link edits on Kbh K (3, 2 and 1 hour ago,
+// b…040-042, each superseding the one before) and two advert edits on
+// Christiansø (b…050 proven 40 days ago, b…051 a minute ago). Five claims
+// end up superseded, all with reviewed_at = now.
+func (o *owners1114) supersedeEdits() {
+	o.t.Helper()
+	kbh := pk1002(n1002KbhK)
+	for i, ago := range []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour} {
+		id := fmt.Sprintf("b00000000000004%d", i)
+		o.claim(id, n1002KbhK, 1, ago, func(r *claimRow898) { r.contactPublic = "Alpha2" })
+		o.retire(kbh, id)
+	}
+	chr := pk1002(n1002Chr)
+	o.claim("b000000000000050", n1002Chr, 0, 40*24*time.Hour, func(r *claimRow898) { r.antennaType = "omni" })
+	mustExec(o.t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000008'`)
+	o.claim("b000000000000051", n1002Chr, 0, time.Minute, func(r *claimRow898) { r.antennaType = "panel" })
+	o.retire(chr, "b000000000000051")
+	var superseded int
+	if err := o.srv.db.conn.QueryRow(`SELECT COUNT(*) FROM node_antenna_claims WHERE status = 'superseded'`).Scan(&superseded); err != nil || superseded != 5 {
+		o.t.Fatalf("%d superseded claims (%v), want 5", superseded, err)
 	}
 }
 
