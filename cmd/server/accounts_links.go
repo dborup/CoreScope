@@ -752,7 +752,8 @@ func (s *Server) handleAccountLinkVisibility(w http.ResponseWriter, r *http.Requ
 			return false
 		}
 		pk, ok := linkPubKey(w, r)
-		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, true) {
+		// Either tier (#1114 owner decision 1).
+		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, false) {
 			return false
 		}
 		cmd.Op, cmd.PubKey, cmd.ShowPublic = account.OpLinkVisibility, pk, body.ShowPublic

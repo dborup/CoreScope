@@ -38,7 +38,7 @@ const (
 	OpLink              = "link"               // one code for PubKeys: pending until each node's advert proves it
 	OpLinkAdminLogin    = "link-admin-login"   // PubKey: the account logged in to it as admin (M2b one-click), self-reported
 	OpLeave             = "leave"              // end the sender's own link to PubKey
-	OpLinkVisibility    = "link-visibility"    // opt in or out of the public "N verified owners" (ShowPublic)
+	OpLinkVisibility    = "link-visibility"    // opt in or out of the public owner list (#1114) and, for verified links, "N verified owners" (ShowPublic)
 	OpNoticesRead       = "notices-read"       // mark notices up to NoticeID read
 	OpObject            = "object"             // object to another owner's link (LinkID) to the administrator
 	OpObjectionWithdraw = "objection-withdraw" // withdraw the sender's own open objection

@@ -225,6 +225,13 @@ type Server struct {
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
 
+	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
+	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
+	ownerAnalyticsMu    sync.Mutex
+	ownerAnalyticsCache *ownerAnalyticsPass
+	ownerAnalyticsAt    time.Time
+	ownerAnalyticsKey   ownerAnalyticsKey
+
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
 }
@@ -405,6 +412,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
+	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)

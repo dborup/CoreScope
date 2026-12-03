@@ -387,6 +387,22 @@ func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	if c := e.lastQueued(account.OpLinkVisibility); c.PubKey != hill || c.ShowPublic == nil || !*c.ShowPublic {
 		t.Fatalf("queued %+v", c)
 	}
+	// #1114 owner decision 1: a self-reported owner opts in too.
+	club := pk789("2")
+	e.addNode(club, "Club", "repeater", true)
+	e.linkFixture(lnkID(2), accAID, club, account.TierSelfReported, e.now)
+	if w := e.req("POST", "/api/account/links/"+club+"/visibility", `{"showPublic":false}`, withCookie(tok)); w.Code != http.StatusAccepted {
+		t.Fatalf("self-reported visibility: %d %s", w.Code, w.Body)
+	}
+	found := false
+	for _, c := range e.allQueued() {
+		if c.Op == account.OpLinkVisibility && c.PubKey == club {
+			found = c.ShowPublic != nil && !*c.ShowPublic
+		}
+	}
+	if !found {
+		t.Fatal("the self-reported owner's opt-out was not queued")
+	}
 	if w := e.req("POST", "/api/account/notices/read", `{"noticeId":"`+lnkID(80)+`"}`, withCookie(tok)); w.Code != http.StatusNotFound {
 		t.Fatalf("an unknown notice: %d", w.Code)
 	}

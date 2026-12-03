@@ -40,7 +40,6 @@ var (
 	errAlreadyOwner       = errors.New("you are already a verified owner of this node")
 	errNodeFull           = errors.New("this node already has the maximum number of owners")
 	errNodeRate           = errors.New("this node has had too many new owners today, please try again tomorrow")
-	errNotVerifiedOwner   = errors.New("you are not a verified owner of this node")
 	errCannotObject       = errors.New("you cannot object to this owner")
 	errTooManyObjections  = errors.New("you have the maximum number of open objections")
 	errAlreadyObjected    = errors.New("you already have an open objection to this owner")
@@ -51,7 +50,7 @@ var (
 
 func isLinkOutcome(err error) bool {
 	for _, e := range []error{errTooManyLinks, errTooManyAcctLinks, errTooManyNodeLinks, errTooManyLinkedNodes, errNotLinkable,
-		errAlreadyOwner, errNodeFull, errNodeRate, errNotVerifiedOwner, errCannotObject, errTooManyObjections, errAlreadyObjected,
+		errAlreadyOwner, errNodeFull, errNodeRate, errCannotObject, errTooManyObjections, errAlreadyObjected,
 		errObjectionNotOpen, errLinkNotActive, errRelinkTooSoon, errNotAnOwner, errNoPosition, errTooManyEdits} {
 		if errors.Is(err, e) {
 			return true
@@ -534,13 +533,16 @@ func applyLinkWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, l acco
 		}
 		return noticeOtherOwners(ctx, tx, cmd.PubKey, aid, notice{kind: account.NoticeCoOwnerLeft, linkID: linkID}, nowMs)
 	case account.OpLinkVisibility:
+		// Either tier opts in (#1114 owner decision 1): the public owner
+		// list. The node page's "N verified owners" still counts verified
+		// links only (the server's readPublicOwners).
 		res, err := tx.ExecContext(ctx, `UPDATE account_node_links SET show_public = ?
-			WHERE account_id = ? AND pubkey = ? AND status = 'active' AND tier = 'verified'`, boolInt(*cmd.ShowPublic), aid, cmd.PubKey)
+			WHERE account_id = ? AND pubkey = ? AND status = 'active'`, boolInt(*cmd.ShowPublic), aid, cmd.PubKey)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			return errNotVerifiedOwner
+			return errNotAnOwner
 		}
 		return nil
 	case account.OpNoticesRead:

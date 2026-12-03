@@ -628,8 +628,8 @@ func TestLinks1018_AdminRemove(t *testing.T) {
 	}
 }
 
-// Visibility: only a verified owner opts in; notices-read marks up to the
-// given notice.
+// Visibility: an owner of either tier opts in (#1114 owner decision 1),
+// a non-owner does not; notices-read marks up to the given notice.
 func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	r := newLinkRig(t, nil)
 	a, b, s := r.acct(1), r.acct(2), r.acct(3)
@@ -644,10 +644,16 @@ func TestLinks1018_VisibilityAndNoticesRead(t *testing.T) {
 	if n := r.count(`SELECT show_public FROM account_node_links WHERE link_id = ?`, r.linkID(a, 0)); n != 1 {
 		t.Fatal("not opted in")
 	}
-	if res := r.cmd(account.Command{Op: account.OpLinkVisibility, AccountID: s, PubKey: r.nodes[0].pk, ShowPublic: &on}); res.Status != account.RequestError {
-		t.Fatalf("a self-reported owner opted in: %+v", res)
+	if res := r.cmd(account.Command{Op: account.OpLinkVisibility, AccountID: s, PubKey: r.nodes[0].pk, ShowPublic: &on}); res.Status != account.RequestDone {
+		t.Fatalf("a self-reported owner could not opt in: %+v", res)
 	}
-	if res := r.cmd(account.Command{Op: account.OpLinkVisibility, AccountID: a, PubKey: r.nodes[1].pk, ShowPublic: &on}); res.Status != account.RequestError {
+	if n := r.count(`SELECT show_public FROM account_node_links WHERE link_id = ?`, r.linkID(s, 0)); n != 1 {
+		t.Fatal("the self-reported owner is not opted in")
+	}
+	if n := r.count(`SELECT show_public FROM account_node_links WHERE link_id = ?`, r.linkID(b, 0)); n != 0 {
+		t.Fatal("another owner was opted in")
+	}
+	if res := r.cmd(account.Command{Op: account.OpLinkVisibility, AccountID: a, PubKey: r.nodes[1].pk, ShowPublic: &on}); res.Status != account.RequestError || res.Error != errNotAnOwner.Error() {
 		t.Fatalf("a non-owner opted in: %+v", res)
 	}
 	var nid string
