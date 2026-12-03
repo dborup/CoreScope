@@ -6,11 +6,17 @@ package main
 // and postnummer (Danmarks Statistik) and the typed dagi.gapLinks config.
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"log"
 	"math"
+	"math/rand"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -477,6 +483,17 @@ func TestDagiGapLinksConfig1034(t *testing.T) {
 		{"one set", `{"dagi":{"gapLinks":{"hardwareUrl":"/hardware/"}}}`, &DagiGapLinks{HardwareURL: "/hardware/"}, false},
 		{"javascript refused", `{"dagi":{"gapLinks":{"observerGuideUrl":"javascript:alert(1)"}}}`, nil, true},
 		{"protocol-relative refused", `{"dagi":{"gapLinks":{"observerGuideUrl":"//evil.example/"}}}`, nil, true},
+		// Review F4: a browser reads "/\x" as "//x" (protocol-relative), and
+		// whitespace has no place in a link.
+		{"backslash refused", `{"dagi":{"gapLinks":{"observerGuideUrl":"/\\evil.example"}}}`, nil, true},
+		{"inner backslash refused", `{"dagi":{"gapLinks":{"hardwareUrl":"/hardware\\x"}}}`, nil, true},
+		{"space refused", `{"dagi":{"gapLinks":{"observerGuideUrl":"/observer guide/"}}}`, nil, true},
+		{"tab refused", `{"dagi":{"gapLinks":{"observerGuideUrl":"/observer\t/"}}}`, nil, true},
+		{"newline refused", `{"dagi":{"gapLinks":{"hardwareUrl":"/hardware/\n"}}}`, nil, true},
+		{"one refused, one kept", `{"dagi":{"gapLinks":{"observerGuideUrl":"/\\evil.example","hardwareUrl":"/hardware/"}}}`,
+			&DagiGapLinks{HardwareURL: "/hardware/"}, true},
+		// Empty is the documented "no link" (config.example.json ships it).
+		{"empty strings, no warning", `{"dagi":{"gapLinks":{"observerGuideUrl":"","hardwareUrl":""}}}`, nil, false},
 		{"not a string", `{"dagi":{"gapLinks":{"hardwareUrl":7}}}`, nil, true},
 		{"not an object", `{"dagi":{"gapLinks":true}}`, nil, true},
 		{"other case ignored", `{"dagi":{"GapLinks":{"hardwareUrl":"/hardware/"}}}`, nil, true},
@@ -568,5 +585,387 @@ func TestDagiAreaNearestKmRingSearch1034(t *testing.T) {
 	want := math.Min(oracleBorderKm(idx, DagiKommune, "0741", 56.0900, 10.7900), oracleBorderKm(idx, DagiKommune, "0741", 55.9340, 10.8100))
 	if !ok || math.Abs(got-want) > 0.05 || want > 2 {
 		t.Errorf("Samsø nearest %.3f km (ok %v), oracle %.3f km: the search stopped at the first candidate", got, ok, want)
+	}
+}
+
+// ---------- 9. sparse and regional networks (review F1) ----------
+
+// sparseWorlds1034 are networks where (almost) every row is a gap: every
+// positioned node inside one small box, so nearly all 720 slots search far
+// for a candidate. The worst case for the distance step (AGENTS.md rule 0).
+var sparseWorlds1034 = []struct {
+	name                   string
+	nodes                  int
+	lat0, lat1, lon0, lon1 float64
+}{
+	{"Copenhagen60", 60, 55.62, 55.74, 12.45, 12.65},
+	{"Bornholm20", 20, 55.02, 55.28, 14.72, 15.12},
+	{"Aalborg150", 150, 56.98, 57.08, 9.82, 10.05},
+}
+
+func sparseWorld1034(tb testing.TB, i int) *PacketStore {
+	w := sparseWorlds1034[i]
+	return perfWorldPlaced(tb, w.nodes, 2000, func(r *rand.Rand) (float64, float64) {
+		return w.lat0 + r.Float64()*(w.lat1-w.lat0), w.lon0 + r.Float64()*(w.lon1-w.lon0)
+	})
+}
+
+func BenchmarkDagiAreaGapsSparseCopenhagen60(b *testing.B) { benchmarkDagiAreaGapsSparse(b, 0) }
+func BenchmarkDagiAreaGapsSparseBornholm20(b *testing.B)   { benchmarkDagiAreaGapsSparse(b, 1) }
+func BenchmarkDagiAreaGapsSparseAalborg150(b *testing.B)   { benchmarkDagiAreaGapsSparse(b, 2) }
+
+func benchmarkDagiAreaGapsSparse(b *testing.B, i int) {
+	store := sparseWorld1034(b, i)
+	b.ReportAllocs()
+	b.ResetTimer()
+	var st *dagiAreaStats
+	var gap time.Duration
+	for n := 0; n < b.N; n++ {
+		st = store.computeDagiAreaStats(store.dagiAreaClock())
+		gap += st.gapDistance
+	}
+	b.ReportMetric(float64(gap.Microseconds())/1000/float64(b.N), "gap-ms")
+	b.ReportMetric(float64(st.distanceRows), "gap-pairs")
+}
+
+// The search's work is bounded by the grid, not by the distance: one search
+// examines each grid cell at most once and never a cell outside the grid,
+// however far the area is from every candidate. Deterministic, so it pins
+// the bound on any machine. Before the fix a far area walked every empty
+// ring out to the candidates (Bornholm only: ~43 rings, hundreds of cells
+// per search, against a grid of a dozen cells).
+func TestDagiAreaNearestKmWorkBounded1034(t *testing.T) {
+	idx := dagiTestIndex(t)
+	q := idx.quantum
+	geoms := dagiAreaSlotsFor(idx).geom
+	r := rand.New(rand.NewSource(1034))
+	for _, w := range sparseWorlds1034 {
+		var cands []dagiGapCandidate
+		for i := 0; i < w.nodes; i++ {
+			cands = append(cands, newDagiGapCandidate(q, w.lat0+r.Float64()*(w.lat1-w.lat0), w.lon0+r.Float64()*(w.lon1-w.lon0)))
+		}
+		g := newDagiGapGrid(q, cands)
+		for si := range geoms {
+			before := g.cellVisits
+			g.nearest(&geoms[si])
+			if n := g.cellVisits - before; n > g.nx*g.ny {
+				t.Fatalf("%s: slot %d: one search examined %d cells, the grid has %d", w.name, si, n, g.nx*g.ny)
+			}
+		}
+		t.Logf("%s: %d cells examined in %d searches, grid %dx%d", w.name, g.cellVisits, len(geoms), g.nx, g.ny)
+	}
+}
+
+// The sparse worlds' distance step, best of five, within 15 ms each: about
+// 5x the 1.3-2.8 ms measured on arm64 after the fix (9.7-20 ms before),
+// the dense budget's headroom, with more for -race. It runs next to the
+// dense budget above, so both ends of the network shape are timed; the
+// deterministic bound is TestDagiAreaNearestKmWorkBounded1034.
+func TestDagiAreaGapDistanceSparseWithinBudget1034(t *testing.T) {
+	if testing.Short() {
+		t.Skip("perf")
+	}
+	budget := 15 * time.Millisecond
+	if raceBuild {
+		budget *= 12
+	}
+	for i, w := range sparseWorlds1034 {
+		store := sparseWorld1034(t, i)
+		var best time.Duration
+		var st *dagiAreaStats
+		for n := 0; n < 5; n++ {
+			st = store.computeDagiAreaStats(store.dagiAreaClock())
+			if best == 0 || st.gapDistance < best {
+				best = st.gapDistance
+			}
+		}
+		t.Logf("%s: gap distances %v for %d (row, kind) pairs", w.name, best, st.distanceRows)
+		if st.distanceRows < 1300 {
+			t.Fatalf("%s: only %d distances: a sparse world has a gap in nearly every row", w.name, st.distanceRows)
+		}
+		if best > budget {
+			t.Errorf("%s: gap distance step %v, budget %v", w.name, best, budget)
+		}
+	}
+}
+
+// ---------- 10. the search equals brute force (review F2) ----------
+
+// bruteNearest1034 is the planar minimum the search must find, with no grid,
+// no stop rule and no box pruning: every candidate to every edge of the
+// area, as great-circle km.
+func bruteNearest1034(q float64, geom *dagiSlotGeom, cands []dagiGapCandidate) (float64, bool) {
+	midLat := (geom.minY + geom.maxY) / 2 * q
+	best := math.Inf(1)
+	var bc *dagiGapCandidate
+	var bx, by float64
+	for i := range cands {
+		c := cands[i].at(midLat)
+		d2, found := best, false
+		var px, py float64
+		for _, ch := range geom.chunks {
+			c.nearestOn(ch.segs, &d2, &px, &py, &found)
+		}
+		if found {
+			best, bc, bx, by = d2, &cands[i], px, py
+		}
+	}
+	if bc == nil {
+		return 0, false
+	}
+	return haversineKm(bc.lat, bc.lon, by*q, bx*q), true
+}
+
+// Exhaustive equivalence: on every slot of every layer (720), for seeded
+// candidate sets of every shape (dense, sparse, clustered, a single
+// island, one candidate), the ring search returns the brute-force
+// distance. A stop rule one ring early, a wrong cell bound or a skipped
+// ring shows up as a slot where a nearer candidate was never measured.
+func TestDagiAreaNearestKmEqualsBruteForce1034(t *testing.T) {
+	idx := dagiTestIndex(t)
+	q := idx.quantum
+	geoms := dagiAreaSlotsFor(idx).geom
+	r := rand.New(rand.NewSource(1034))
+	box := func(n int, lat0, lat1, lon0, lon1 float64) []dagiGapCandidate {
+		var out []dagiGapCandidate
+		for i := 0; i < n; i++ {
+			out = append(out, newDagiGapCandidate(q, lat0+r.Float64()*(lat1-lat0), lon0+r.Float64()*(lon1-lon0)))
+		}
+		return out
+	}
+	clusters := func(k, n int) []dagiGapCandidate {
+		var out []dagiGapCandidate
+		for i := 0; i < k; i++ {
+			lat, lon := 54.6+r.Float64()*3.1, 8.1+r.Float64()*6.9
+			out = append(out, box(n, lat, lat+0.05, lon, lon+0.08)...)
+		}
+		return out
+	}
+	sets := []struct {
+		name  string
+		cands []dagiGapCandidate
+	}{
+		{"dense", box(300, 54.55, 57.75, 8.05, 15.2)},
+		{"sparse", box(6, 54.55, 57.75, 8.05, 15.2)},
+		{"sparse2", box(3, 54.55, 57.75, 8.05, 15.2)},
+		{"clustered", clusters(3, 20)},
+		{"Bornholm only", box(12, 55.0, 55.3, 14.7, 15.15)},
+		{"one", box(1, 54.55, 57.75, 8.05, 15.2)},
+	}
+	for _, set := range sets {
+		g := newDagiGapGrid(q, set.cands) // one grid per pass, as gapDistances
+		bad := 0
+		for si := range geoms {
+			got, ok := g.nearest(&geoms[si])
+			want, wok := bruteNearest1034(q, &geoms[si], set.cands)
+			if ok != wok || math.Abs(got-want) > 1e-6 {
+				if bad++; bad <= 5 {
+					t.Errorf("%s: slot %d: search %.6f km (%v), brute force %.6f km (%v)", set.name, si, got, ok, want, wok)
+				}
+			}
+		}
+		if bad > 0 {
+			t.Errorf("%s: %d of %d slots differ from brute force", set.name, bad, len(geoms))
+		}
+	}
+}
+
+// A cell's bound is a lower bound: never above the bound of any candidate
+// in it, for any area box and latitude. The search skips a whole cell on
+// it, so one too high loses the nearest candidate. Random cells of two to
+// five candidates, the latitude spread inside one cell and areas around
+// Denmark (a bound off by 0.1 % is enough to fail).
+func TestDagiGapCellBoundIsLower1034(t *testing.T) {
+	q := dagiTestIndex(t).quantum
+	ky := q * dagiKmPerDegree
+	r := rand.New(rand.NewSource(10341))
+	for trial := 0; trial < 20000; trial++ {
+		lat0, lon0 := 54.6+r.Float64()*3.1, 8.1+r.Float64()*6.9
+		var cands []dagiGapCandidate
+		for i := 0; i < 2+r.Intn(4); i++ {
+			cands = append(cands, newDagiGapCandidate(q, lat0+r.Float64()*0.1, lon0+r.Float64()*0.1))
+		}
+		g := newDagiGapGrid(q, cands)
+		alat, alon := 54.6+r.Float64()*3.1, 8.1+r.Float64()*6.9
+		minX, minY := alon/q, alat/q
+		maxX, maxY := minX+r.Float64()*0.5/q, minY+r.Float64()*0.3/q
+		midLat := (minY + maxY) / 2 * q
+		for k, ids := range g.cells {
+			lb := g.boxes[k].lb(ky, midLat, minX, minY, maxX, maxY)
+			for _, i := range ids {
+				c := g.cands[i].at(midLat)
+				if d := c.boxD2(minX, minY, maxX, maxY); lb > d*(1+1e-12) {
+					t.Fatalf("trial %d: cell bound %.9f above candidate %d's %.9f", trial, lb, i, d)
+				}
+			}
+		}
+	}
+}
+
+// ---------- 11. who is a candidate (review F3) ----------
+
+// More seed nodes (after seed1034's).
+const (
+	n1034SamsoRoom   = 47 // room on Samsø: never a repeater candidate
+	n1034PrefixNoPos = 48 // hidden name prefix, no position; its observer name is not hidden
+)
+
+var samsoRoom1034 = [2]float64{55.8560, 10.5900} // Tranebjerg, mid-island
+
+func seedCandidates1034(t *testing.T, db *DB, now time.Time) {
+	seed1034Rows(t, db, now)
+	mustExec(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, 'Samsø room', 'room', ?, ?, ?, ?)`,
+		pk1002(n1034SamsoRoom), samsoRoom1034[0], samsoRoom1034[1], now.Add(-time.Minute).Format(time.RFC3339), now.Add(-400*24*time.Hour).Format(time.RFC3339))
+	mustExec(t, db, `INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen) VALUES (?, 'zzHidden home', 'companion', NULL, NULL, ?, ?)`,
+		pk1002(n1034PrefixNoPos), now.Add(-time.Minute).Format(time.RFC3339), now.Add(-400*24*time.Hour).Format(time.RFC3339))
+	mustExec(t, db, `INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, 'Plain observer', 'AAR', ?, '2026-01-01T00:00:00Z')`,
+		pk1002(n1034PrefixNoPos), now.Add(-2*time.Hour).Format(time.RFC3339))
+}
+
+// Rooms are not repeater candidates; an observer heard in the window counts
+// as an observer candidate though it is not listed. Samsø (no repeater, no
+// observer) is the probe: the room mid-island is a few km from its coast,
+// nearer than any repeater, and Hou, heard as an observer, is nearer than
+// the only listed one (quiet Aarhus).
+func TestDagiAreaGapCandidates1034(t *testing.T) {
+	idx := dagiTestIndex(t)
+	if p := idx.Lookup(samsoRoom1034[0], samsoRoom1034[1]); p.Kommune == nil || p.Kommune.Code != "0741" {
+		t.Fatalf("the room is in %+v, want Samsø", p.Kommune)
+	}
+	w := newWorld1002(t, cfg1034(), seedCandidates1034)
+	w.addTx(time.Hour, 1, []obs1002{obsNamed(n1034Hou)}) // Hou heard as an observer; it is not listed
+	sam := rowByCode(w.comparison("kommune").Rows, "0741")
+	if sam == nil || !hasGap(sam, "no-repeater") || !hasGap(sam, "no-observer") || sam.NearestRepeaterKm == nil || sam.NearestObserverKm == nil {
+		t.Fatalf("Samsø %+v: want both gaps and both distances", sam)
+	}
+
+	roomKm := oracleBorderKm(idx, DagiKommune, "0741", samsoRoom1034[0], samsoRoom1034[1])
+	wantRep := oracleNearest1034(idx, DagiKommune, "0741", repeaterCands1034)
+	if roomKm >= wantRep-1 {
+		t.Fatalf("probe: the room is %.2f km from the coast, the nearest repeater %.2f km: not a test of rooms", roomKm, wantRep)
+	}
+	if math.Abs(*sam.NearestRepeaterKm-wantRep) > 0.05 {
+		t.Errorf("Samsø nearest repeater %.3f km, want %.3f km (the room is %.3f km): a room was a repeater candidate", *sam.NearestRepeaterKm, wantRep, roomKm)
+	}
+
+	listedKm := oracleNearest1034(idx, DagiKommune, "0741", observerCands1034)
+	wantObs := oracleNearest1034(idx, DagiKommune, "0741", append([]int{n1034Hou}, observerCands1034...))
+	if wantObs >= listedKm-1 {
+		t.Fatalf("probe: Hou %.2f km, the listed observer %.2f km: not a test of heard observers", wantObs, listedKm)
+	}
+	if math.Abs(*sam.NearestObserverKm-wantObs) > 0.05 {
+		t.Errorf("Samsø nearest observer %.3f km, want %.3f km via Hou heard in the window (listed only: %.3f km)", *sam.NearestObserverKm, wantObs, listedKm)
+	}
+}
+
+// ---------- 12. hidden observers without a position (review F5) ----------
+
+// A node hidden by its name prefix, with no position, whose observer row has
+// an unhidden name, is still hidden: it stays out of observersUnpositioned.
+// (The node's name is only known through the hidden set, since the visible
+// node list leaves it out.)
+func TestDagiAreaObserversUnpositionedHiddenNode1034(t *testing.T) {
+	w := newWorld1002(t, cfg1034(), seedCandidates1034)
+	if got := w.comparison("kommune").Totals.ObserversUnpositioned; got != 2 {
+		t.Errorf("unpositioned observers %d, want 2: the observer of a prefix-hidden node was counted", got)
+	}
+}
+
+// ---------- 13. the population table's load error (review F6) ----------
+
+// A table that does not load leaves the areas without a population and is
+// logged once, however many indexes build their slots.
+func TestDagiPopulationLoadErrorLoggedOnce1034(t *testing.T) {
+	load := dagiPopulationLoad
+	t.Cleanup(func() {
+		dagiPopulationLoad = load
+		dagiPopulationLog = sync.Once{}
+	})
+	dagiPopulationLoad = func() (*dagiPopulation, error) { return nil, errors.New("broken table") }
+	dagiPopulationLog = sync.Once{}
+	idx := dagiTestIndex(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	for i := 0; i < 3; i++ {
+		dagiAreaSlotsMu.Lock()
+		saved := dagiAreaSlotsCache[idx]
+		delete(dagiAreaSlotsCache, idx) // force a rebuild
+		dagiAreaSlotsMu.Unlock()
+		tbl := dagiAreaSlotsFor(idx)
+		dagiAreaSlotsMu.Lock()
+		dagiAreaSlotsCache[idx] = saved // the shared index keeps its real table
+		if saved == nil {
+			delete(dagiAreaSlotsCache, idx)
+		}
+		dagiAreaSlotsMu.Unlock()
+		if tbl.popSource != nil {
+			t.Fatal("a source with no table")
+		}
+		for si, p := range tbl.population {
+			if p != -1 {
+				t.Fatalf("slot %d population %d with no table", si, p)
+			}
+		}
+	}
+	if n := strings.Count(buf.String(), "population table does not load"); n != 1 || !strings.Contains(buf.String(), "broken table") {
+		t.Errorf("logged %d times, want once with the error:\n%s", n, buf.String())
+	}
+}
+
+// ---------- 14. dagi.gapLinks in config.example.json (review F4) ----------
+
+// The example config ships both links as "": no link and no warning.
+func TestDagiGapLinksExampleConfig1034(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"observerGuideUrl": ""`) {
+		t.Fatal("config.example.json no longer ships observerGuideUrl \"\"; update this test")
+	}
+	cfg, logged := loadConfigLogged(t, string(data))
+	if strings.Contains(logged, "apLinks") {
+		t.Errorf("config.example.json logs a gapLinks warning:\n%s", logged)
+	}
+	if cfg.Dagi == nil || cfg.Dagi.GapLinks != nil {
+		t.Errorf("config.example.json gapLinks %+v, want none", cfg.Dagi)
+	}
+}
+
+// The stop rule's narrowest cell width holds for an area reaching further
+// from the equator south than north (review of the fix round): a
+// candidate's scale is cos of half |lat + midLat|, and midLat can exceed
+// both the candidates' and the area's north edge in size. A tall synthetic
+// area in the southern hemisphere, candidates near its north edge, checked
+// against brute force. Denmark never hits this; the search must not
+// depend on it.
+func TestDagiAreaNearestKmSouthernArea1034(t *testing.T) {
+	q := dagiTestIndex(t).quantum
+	ring := [][2]float64{{0, -80}, {0.3, -80}, {0.3, -1}, {0, -1}, {0, -80}} // lon, lat
+	var segs []dagiSeg
+	for i := 0; i+1 < len(ring); i++ {
+		segs = append(segs, dagiSeg{x0: ring[i][0] / q, y0: ring[i][1] / q, x1: ring[i+1][0] / q, y1: ring[i+1][1] / q})
+	}
+	ch := dagiGeomChunk{minX: 0, minY: -80 / q, maxX: 0.3 / q, maxY: -1 / q, segs: segs}
+	geom := dagiSlotGeom{minX: ch.minX, minY: ch.minY, maxX: ch.maxX, maxY: ch.maxY, chunks: []dagiGeomChunk{ch},
+		blocks: []dagiGeomBlock{{minX: ch.minX, minY: ch.minY, maxX: ch.maxX, maxY: ch.maxY, lo: 0, hi: 1}}}
+	r := rand.New(rand.NewSource(10342))
+	bad := 0
+	for trial := 0; trial < 400; trial++ {
+		var cands []dagiGapCandidate
+		for i := 0; i < 2+r.Intn(30); i++ {
+			cands = append(cands, newDagiGapCandidate(q, -1.5+r.Float64()*1.4, 0.35+r.Float64()*6))
+		}
+		got, ok := newDagiGapGrid(q, cands).nearest(&geom)
+		want, wok := bruteNearest1034(q, &geom, cands)
+		if ok != wok || math.Abs(got-want) > 1e-6 {
+			if bad++; bad <= 3 {
+				t.Errorf("trial %d: search %.6f km, brute force %.6f km", trial, got, want)
+			}
+		}
+	}
+	if bad > 0 {
+		t.Errorf("%d of 400 trials differ from brute force", bad)
 	}
 }
