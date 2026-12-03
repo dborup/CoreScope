@@ -410,6 +410,14 @@ func hidesPingLeaderboardEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool
 	return p.hidesIdentity(e.Pubkey, e.Name)
 }
 
+// hidesPingObserverEntry: the observer board ranks stations in their
+// observer role, which stays public for a node hidden by the 🚫 prefix or
+// the node blacklist (owner decision on #1023, 2026-12-03); only the
+// observer blacklist removes an observer.
+func hidesPingObserverEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool {
+	return p.cfg != nil && p.cfg.IsObserverBlacklisted(e.Pubkey)
+}
+
 // visiblePingScore returns sc with a hidden deepest or farthest station
 // blanked; sc itself when neither is hidden. The record keeps its numbers
 // (hops, km, spread), which name no station, as counts do elsewhere.
@@ -433,8 +441,9 @@ func visiblePingScore(p *hiddenPredicate, sc *PingScore) (*PingScore, bool) {
 }
 
 // visiblePingScores applies the rule to the shared ping-score snapshot,
-// copy-on-write as its comment asks: hidden relays and observers leave
-// the leaderboards and a hidden record station is blanked. snap itself is
+// copy-on-write as its comment asks: hidden relays leave the relay board,
+// observer-blacklisted observers the observer board (a hidden node keeps
+// its observer role there), and a hidden record station is blanked. snap itself is
 // returned when nothing in it is hidden. The leaderboards are cut to ten
 // when the snapshot is built, so a filtered one may show fewer rows. The
 // sender leaderboard keys channel display names, which M1 does not treat
@@ -466,7 +475,7 @@ func visiblePingScores(p *hiddenPredicate, snap *PingScoresSnapshot) *PingScores
 		changed = changed || before
 	}
 	relays := visibleOf(p, snap.RelayLeaderboard, hidesPingLeaderboardEntry)
-	observers := visibleOf(p, snap.ObserverLeaderboard, hidesPingLeaderboardEntry)
+	observers := visibleOf(p, snap.ObserverLeaderboard, hidesPingObserverEntry)
 	if len(relays) != len(snap.RelayLeaderboard) || len(observers) != len(snap.ObserverLeaderboard) {
 		cp.RelayLeaderboard, cp.ObserverLeaderboard, changed = relays, observers, true
 	}

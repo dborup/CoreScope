@@ -197,6 +197,21 @@ async function step(name, fn) {
 }
 
 // The node page's "Paths Through This Node" (full page or side pane).
+// Dismisses every visible gesture hint by a real tap, one at a time. Two
+// hints can be shown at once, so a plain "Got it" role locator would match
+// both (Playwright strict mode); each tap waits for that hint to go.
+async function dismissHints(page) {
+  const visible = page.locator('button.gesture-hint-dismiss:visible');
+  for (let i = 0; i < 5; i++) {
+    const n = await visible.count();
+    if (!n) return;
+    await visible.first().tap();
+    await page.waitForFunction(
+      want => [...document.querySelectorAll('button.gesture-hint-dismiss')].filter(b => b.getClientRects().length).length < want,
+      n, { timeout: 5000 }).catch(() => {});
+  }
+}
+
 async function assertNodePaths(page, label) {
   await page.waitForFunction(b => {
     const el = document.getElementById('fullPathsContent') || document.getElementById('pathsContent');
@@ -258,17 +273,16 @@ async function main() {
       const errors = [];
       page.on('pageerror', e => errors.push(String(e)));
       await page.goto(srv.base + '/#/home');
-      const gotIt = page.getByRole('button', { name: 'Got it' });
       const more = page.locator('[data-bottom-nav-tab="more"]');
       await more.waitFor({ state: 'visible', timeout: 20000 });
-      if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+      await dismissHints(page);
       await more.tap();
       const nodes = page.locator('[data-bottom-nav-more-route="nodes"]');
       await nodes.waitFor({ state: 'visible', timeout: 20000 });
       await nodes.tap();
       const search = page.locator('#nodeSearch');
       await search.waitFor({ state: 'visible', timeout: 20000 });
-      if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+      await dismissHints(page);
       await search.tap();
       await search.fill(NAME_A);
       const row = page.locator('#nodesTable tbody tr[data-key="' + VIS_A + '"]');
@@ -368,19 +382,18 @@ async function main() {
       const page = await ctx.newPage();
       const errors = [];
       page.on('pageerror', e => errors.push(String(e)));
-      const gotIt = page.getByRole('button', { name: 'Got it' });
       for (const [href, control] of TOOLS) {
         await page.goto(srv.base + '/#/home'); // cold start for each tool
         const more = page.locator('[data-bottom-nav-tab="more"]');
         await more.waitFor({ state: 'visible', timeout: 20000 });
-        if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+        await dismissHints(page);
         await more.tap();
         const tools = page.locator('[data-bottom-nav-more-route="tools"]');
         await tools.waitFor({ state: 'visible', timeout: 20000 });
         await tools.tap();
         const card = page.locator('a.tools-card[href="' + href + '"]');
         await card.waitFor({ state: 'visible', timeout: 20000 });
-        if (await gotIt.isVisible().catch(() => false)) await gotIt.tap();
+        await dismissHints(page);
         await card.scrollIntoViewIfNeeded();
         await card.tap();
         await page.waitForFunction(h => location.hash.startsWith(h), href, { timeout: 10000 });

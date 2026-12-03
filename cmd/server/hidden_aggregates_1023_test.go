@@ -32,16 +32,23 @@ const (
 	m3GpsAnchorA = "e1a0000000000001"
 	m3GpsAnchorB = "e1a0000000000002"
 	m3GpsOddPK   = "e1a0000000000003"
+	// A hidden node that is also an observer (a 🚫 repeater with an MQTT
+	// uplink): hidden in its node role only, public as an observer (owner
+	// decision on #1023, 2026-12-03). Its observer id is the upper-case key,
+	// as MQTT observers report it.
+	m3HidObsPK = "d0bb5e77d0bb5e77d0bb5e77d0bb5e77d0bb5e77d0bb5e77d0bb5e77d0bb5e77"
 )
+
+var m3HidObsID = strings.ToUpper(m3HidObsPK)
 
 // m3Fixture is M2's hidSetupWith plus the aggregate traffic described
 // above. The visible nodes are moved next to the hidden one: the neighbour
 // graph and the distance index drop edges longer than 500 km.
 func m3Fixture(t *testing.T, mode string) *hidFixture {
 	t.Helper()
-	name := "🚫HideMe"
+	name, obsName := "🚫HideMe", "🚫ObsHide"
 	if mode == "none" || mode == "blacklist" || mode == "obs-blacklist" {
-		name = "HideMe"
+		name, obsName = "HideMe", "ObsHide"
 	}
 	f := hidSetupWith(t, mode, name, func(db *DB) {
 		now := time.Now()
@@ -119,7 +126,27 @@ func m3Fixture(t *testing.T, mode string) *hidFixture {
 		ping := hopTx(t, db, "c3d0000000000070", PayloadGRP_TXT, hopGrpJSON(), now.Add(-15*time.Minute))
 		hopObs(t, db, ping, `["aa","c0"]`, hopRP(visPK, hidPK), now.Add(-15*time.Minute))
 		exec(`INSERT INTO ping_triggers (tx_id, hash, channel_hash, sender, first_seen) VALUES (?, 'c3d0000000000070', '#m3', 'Alice', ?)`, ping, now.Add(-15*time.Minute).UTC().Format(time.RFC3339))
+
+		// The hidden observer (m3HidObsPK): a node row, an observer row
+		// (observer_idx 3), a hop TestRepeater → it heard by obs1, a packet
+		// only it heard (Topology lists a packet's first observer), a
+		// neighbour report of its own (TestRepeater) and a report of it by obs1.
+		exec(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count)
+			VALUES (?, ?, 'repeater', 55.4411, 12.3322, ?, '2026-01-01T00:00:00Z', 1)`, m3HidObsPK, obsName, ts)
+		exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count) VALUES (?, ?, 'CPH', ?, '2026-01-01T00:00:00Z', 10)`, m3HidObsID, obsName, ts)
+		for i := 0; i < 3; i++ {
+			at := now.Add(-time.Duration(25+i) * time.Minute)
+			id := hopTx(t, db, "c3d000000000008"+string(rune('0'+i)), PayloadGRP_TXT, hopGrpJSON(), at)
+			hopObs(t, db, id, `["aa","d0"]`, hopRP(visPK, m3HidObsPK), at)
+		}
+		heard := hopTx(t, db, "c3d0000000000090", PayloadGRP_TXT, hopGrpJSON(), now.Add(-35*time.Minute))
+		hopObsBy(t, db, 3, heard, `["aa"]`, hopRP(visPK), now.Add(-35*time.Minute))
+		exec(`INSERT INTO observer_neighbors (observer_id, neighbor_pubkey, scopes, status, reported_at) VALUES (?, ?, '#m3', 'active', ?)`, m3HidObsID, visPK, ts)
+		exec(`INSERT INTO observer_neighbors (observer_id, neighbor_pubkey, scopes, status, reported_at) VALUES ('obs1', ?, '#m3', 'active', ?)`, m3HidObsPK, ts)
 	})
+	if mode == "blacklist" {
+		f.cfg.SetNodeBlacklist([]string{hidPK, m3HidObsPK})
+	}
 	f.srv.pingScores.Store(f.srv.computeAllPingScores())
 	// GPS sanity reads the persisted neighbor_edges, written after the
 	// store loads (#1643: the store refuses rows it did not load a graph for).
@@ -442,8 +469,10 @@ func TestHiddenAggregates1023_PingScoreRecords(t *testing.T) {
 	}
 	shared := rec()
 	snap := &PingScoresSnapshot{TotalPings: 1, MostHopsPing: shared, FarthestPing: shared,
-		ThisWeek:            &WeeklyPingRecords{MostHopsPing: shared},
-		ObserverLeaderboard: []PingLeaderboardEntry{{Pubkey: hidPK, Name: "🚫HideMe", Count: 2}, {Pubkey: "obs1", Name: "Observer One", Count: 1}},
+		ThisWeek: &WeeklyPingRecords{MostHopsPing: shared},
+		// The observer board ranks observers: a hidden node keeps its
+		// observer role there (owner decision, 2026-12-03).
+		ObserverLeaderboard: []PingLeaderboardEntry{{Pubkey: m3HidObsID, Name: "🚫ObsHide", Count: 2}, {Pubkey: "obs1", Name: "Observer One", Count: 1}},
 	}
 	f.srv.pingScores.Store(snap)
 	body := f.get("/api/ping-scores").Body.String()
@@ -458,10 +487,31 @@ func TestHiddenAggregates1023_PingScoreRecords(t *testing.T) {
 	if got.ThisWeek == nil || got.ThisWeek.MostHopsPing == nil || got.ThisWeek.MostHopsPing.DeepestPubkey != "" {
 		t.Errorf("weekly most hops = %+v, want the hidden station blanked", got.ThisWeek)
 	}
+	if len(got.ObserverLeaderboard) != 2 || got.ObserverLeaderboard[0].Pubkey != m3HidObsID {
+		t.Errorf("observer board = %+v, want the hidden node kept as an observer, and obs1", got.ObserverLeaderboard)
+	}
+	if !reflect.DeepEqual(shared, rec()) || len(snap.ObserverLeaderboard) != 2 {
+		t.Error("the shared snapshot was written")
+	}
+}
+
+// The observer blacklist does remove an observer from the observer board;
+// the shared snapshot keeps it.
+func TestHiddenAggregates1023_PingObserverBoardBlacklist(t *testing.T) {
+	f := m3Fixture(t, "obs-blacklist")
+	snap := &PingScoresSnapshot{TotalPings: 1,
+		ObserverLeaderboard: []PingLeaderboardEntry{{Pubkey: strings.ToUpper(hidPK), Name: "HideMe", Count: 2}, {Pubkey: "obs1", Name: "Observer One", Count: 1}}}
+	f.srv.pingScores.Store(snap)
+	body := f.get("/api/ping-scores").Body.String()
+	assertNoHiddenIdentity(t, "ping scores", body)
+	var got PingScoresSnapshot
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
 	if len(got.ObserverLeaderboard) != 1 || got.ObserverLeaderboard[0].Pubkey != "obs1" {
 		t.Errorf("observer board = %+v, want only obs1", got.ObserverLeaderboard)
 	}
-	if !reflect.DeepEqual(shared, rec()) || snap.ObserverLeaderboard[0].Pubkey != hidPK {
+	if len(snap.ObserverLeaderboard) != 2 {
 		t.Error("the shared snapshot was written")
 	}
 }
@@ -511,5 +561,73 @@ func TestHiddenAggregates1023_GPSSanityCacheHit(t *testing.T) {
 	}
 	if n := len(f.srv.gpsSanityCache.Nodes); n != 2 {
 		t.Errorf("the shared cached answer was written: %d nodes", n)
+	}
+}
+
+// The record slots one at a time, with nothing else hidden in the snapshot:
+// a hidden station only in an all-time record, only in a weekly record, and
+// as the farthest (not the deepest) station, is blanked key and name alike.
+func TestHiddenAggregates1023_PingScoreRecordSlots(t *testing.T) {
+	f := m3Fixture(t, "prefix")
+	km := 230.0
+	farHidden := func() *PingScore {
+		return &PingScore{Hash: "c3d0000000000070", DeepestHops: 2, DeepestPubkey: visPK, DeepestName: "TestRepeater",
+			FarthestKm: &km, FarthestPubkey: hidPK, FarthestName: "🚫HideMe"}
+	}
+	clean := func() *PingScore {
+		return &PingScore{Hash: "c3d0000000000071", DeepestHops: 1, DeepestPubkey: visPK, DeepestName: "TestRepeater"}
+	}
+	board := []PingLeaderboardEntry{{Pubkey: "obs1", Name: "Observer One", Count: 1}}
+	for _, tc := range []struct {
+		name string
+		snap *PingScoresSnapshot
+		got  func(*PingScoresSnapshot) *PingScore
+	}{
+		{"all-time only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: farHidden(), ThisWeek: &WeeklyPingRecords{FarthestPing: clean()}, ObserverLeaderboard: board},
+			func(s *PingScoresSnapshot) *PingScore { return s.FarthestPing }},
+		{"weekly only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: clean(), ThisWeek: &WeeklyPingRecords{FarthestPing: farHidden()}, ObserverLeaderboard: board},
+			func(s *PingScoresSnapshot) *PingScore {
+				if s.ThisWeek == nil {
+					return nil
+				}
+				return s.ThisWeek.FarthestPing
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.srv.pingScores.Store(tc.snap)
+			body := f.get("/api/ping-scores").Body.String()
+			assertNoHiddenIdentity(t, "ping scores", body)
+			var got PingScoresSnapshot
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			rec := tc.got(&got)
+			if rec == nil || rec.FarthestPubkey != "" || rec.FarthestName != "" || rec.FarthestKm == nil || *rec.FarthestKm != km || rec.DeepestPubkey != visPK {
+				t.Errorf("record = %+v, want the hidden farthest station blanked and the rest kept", rec)
+			}
+		})
+	}
+}
+
+// The cached GPS-sanity answer follows a hiding-config change within its
+// TTL: blacklisting the node reruns the check without it at once. Filtering
+// the cached hit is not enough: it would drop the hidden node's row but keep
+// the two anchors, flagged only because of it (their cluster centre is the
+// average of the hidden node and GpsOddVis).
+func TestHiddenAggregates1023_GPSSanityConfigChange(t *testing.T) {
+	f := m3Fixture(t, "none")
+	get := func() GPSSanityResponse {
+		var resp GPSSanityResponse
+		if err := json.Unmarshal(f.get("/api/analytics/gps-sanity").Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	if r := get(); r.Evaluated != 4 || len(r.Nodes) != 4 {
+		t.Fatalf("control: evaluated %d, flagged %d, want 4 each", r.Evaluated, len(r.Nodes))
+	}
+	f.cfg.SetNodeBlacklist([]string{hidPK})
+	if r := get(); r.Evaluated != 1 || len(r.Nodes) != 1 || r.Nodes[0].PublicKey != m3GpsOddPK {
+		t.Errorf("after blacklisting within the TTL: evaluated %d, flagged %+v, want GpsOddVis only (the cached pass was reused)", r.Evaluated, r.Nodes)
 	}
 }
