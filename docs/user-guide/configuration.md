@@ -302,6 +302,36 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 
 **Customizer.** None of these are visitor preferences; they stay operator settings in `config.json` (rule 8: a later milestone may expose display-only values).
 
+## Recommended advert settings
+
+`nodes.recommendedAdverts` adds a check to the **My Mesh** card and the **Full health** page of a repeater or room server: does its observed advert interval follow the recommended settings (#1076)? Only the admin sets the recommendation, here; there is no customizer setting.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `false` | Turns the check on. Read by its exact spelling. |
+| `zeroHopIntervalMinutes` | `240` | Recommended `advert.interval`: `0` (off) or 60–240, even (an odd value is rounded down, as the firmware stores minutes / 2). |
+| `floodIntervalHours` | `47` | Recommended `flood.advert.interval` as one value: `0` (off) or 3–168 whole hours. |
+| `floodIntervalMinHours`, `floodIntervalMaxHours` | — | Recommended `flood.advert.interval` as a range (#1130), e.g. `47` and `84`. Both are needed, both whole hours in 3–168, min ≤ max. `0` (off) exists only as `floodIntervalHours`. |
+| `minObservations` | `3` | Fewest adverts of a class the check uses, 3–20. |
+| `tolerancePercent` | `10` | How much shorter than recommended an observed interval may be and still not count as a deviation, 0–50. |
+| `sourceName`, `sourceUrl` | this server's admin, no link | Who the recommendation is credited to, and an absolute http(s) link or `""`. |
+
+```json
+"nodes": {
+  "recommendedAdverts": {
+    "enabled": true,
+    "zeroHopIntervalMinutes": 240,
+    "floodIntervalMinHours": 47,
+    "floodIntervalMaxHours": 84
+  }
+}
+```
+
+- **Single value or range.** `floodIntervalHours` alone means min = max, so existing configs are unchanged. With both forms set, the range wins and the server logs a warning. An unusable range (one bound missing, out of 3–168, `0`, or min above max) is ignored with a warning, and `floodIntervalHours` (or its default) applies.
+- **What the check can claim.** Missed receptions make an observed interval look longer, never shorter. A flood interval clearly shorter than the minimum (more than `tolerancePercent` shorter, with at least `minObservations` adverts) is a deviation, e.g. "Flood advert about every 23 h (observed) — more often than recommended", with the fix `set flood.advert.interval 47`: the minimum, the smallest change that brings the node into the range. Inside the range, and longer than the maximum, it says only "not in conflict with the recommendation": a longer interval cannot be proven. With min = max the text is the single-value one, e.g. "every 47 h".
+- **Zero-hop** keeps one value.
+- A bad value logs a warning and takes its default. Changing the block needs a server restart.
+
 ## Map defaults
 
 ```json
