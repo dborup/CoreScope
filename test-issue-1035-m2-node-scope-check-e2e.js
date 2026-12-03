@@ -17,11 +17,15 @@
  *      recommended default scope", the observer list (dk-kb "not a
  *      meshguide.dk scope", the * note), the https meshguide.dk link, no
  *      judging words; text colours come from the theme variables.
- *   2. An Aarhus repeater with an undecodable default: "cannot be decoded",
- *      no postal scopes and the note why, "Not reported by an observer".
+ *   2. An Aarhus repeater whose newest flood advert has a scope this
+ *      instance cannot name (scope_name '', nodes.default_scope NULL, as the
+ *      ingestor stores it): "cannot be decoded" once, with the advert's
+ *      date; no postal scopes and the note why, "Not reported by an
+ *      observer".
  *   3. A companion and a repeater without a position get no card and make
  *      no request; a repeater in Malmö asks and keeps the card hidden.
- *   4. ?section=node-scope-check scrolls the card into view once filled.
+ *   4. ?section=node-scope-check (a cold deep link) scrolls the card into
+ *      view once filled and shows the DAGI credit (review F3 on #1106).
  *   5. 375x560 with touch, light and dark: the card is inside the screen, no
  *      sideways scroll, chips wrap.
  *
@@ -128,7 +132,7 @@ async function main() {
         for (const s of ['dk', 'dk-fyn-odense', 'dk-fyn', 'dk5', 'dk5000']) assert.ok(rec.includes(s), s + ' in ' + rec);
         assert.match(await text(page, '#node-scope-check h4'), /Recommended scopes here\s*\(meshguide\.dk\)/i);
         assert.match(await text(page, '#node-scope-check .scope-check-lead'), /\(5000 Odense C\), meshguide\.dk recommends:/);
-        assert.equal(await text(page, '[data-testid="scope-check-default"]'), 'dk the recommended default scope');
+        assert.match(await text(page, '[data-testid="scope-check-default"]'), /^dk the recommended default scope \(newest flood advert, \d{4}-\d\d-\d\d\)$/);
         assert.deepEqual(await chips(page, 'scope-check-listed'), ['dk', 'dk-fyn']);
         assert.deepEqual(await chips(page, 'scope-check-unknown'), ['dk-kb']);
         const conf = await text(page, '[data-testid="scope-check-configured"]');
@@ -160,6 +164,8 @@ async function main() {
       assert.ok(rec.includes('dk-aarhus') && rec.includes('dk'), rec.join());
       assert.ok(!rec.some((s) => /^dk\d/.test(s)), 'no postal scope in Jylland: ' + rec);
       assert.deepEqual(await chips(page, 'scope-check-default'), ['cannot be decoded']);
+      const def = await text(page, '[data-testid="scope-check-default"]');
+      assert.match(def, /^cannot be decoded the newest flood advert \(\d{4}-\d\d-\d\d\) was scoped with a region this instance has no name for$/, def);
       assert.match(await text(page, '#node-scope-check'), /meshguide\.dk has postal scopes only for Fyn and Sjælland/);
       assert.equal(await text(page, '[data-testid="scope-check-configured"]'), 'Not reported by an observer.');
       assert.deepEqual(errors, []);
@@ -187,6 +193,9 @@ async function main() {
         const r = document.getElementById('node-scope-check').getBoundingClientRect();
         return r.top >= -1 && r.top < window.innerHeight / 2;
       }, null, { timeout: 5000 });
+      // The credit does not depend on the Nodes list having loaded the
+      // DAGI config first.
+      assert.match(await text(page, '#node-scope-check .dagi-credit'), /DAGI/);
       await ctx.close();
     });
 
