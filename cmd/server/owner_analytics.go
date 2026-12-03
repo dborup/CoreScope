@@ -278,6 +278,11 @@ type ownerAnalyticsKey struct {
 	epoch uint64
 }
 
+// flight is the singleflight key of a build under k.
+func (k ownerAnalyticsKey) flight() string {
+	return "owners|" + strconv.FormatUint(k.gen.blacklist, 10) + "|" + strconv.FormatUint(k.gen.hiddenPrefixes, 10) + "|" + strconv.FormatUint(k.epoch, 10)
+}
+
 // GET /api/analytics/owners?sort=nodes|name&offset=&limit=
 func (s *Server) handleOwnerAnalytics(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -307,7 +312,7 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 	}
 	// The flight is keyed on the cache key: a request after a visibility or
 	// epoch change never joins a build started under the old key.
-	ch := s.ownerAnalyticsFlight.DoChan(fmt.Sprint(key), func() (_ interface{}, err error) {
+	ch := s.ownerAnalyticsFlight.DoChan(key.flight(), func() (_ interface{}, err error) {
 		// singleflight re-panics a panicking build on its own goroutine,
 		// out of net/http's reach: recover it into an error (a 500).
 		defer func() {
