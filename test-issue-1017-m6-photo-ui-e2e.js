@@ -23,7 +23,12 @@
  *   6. desktop 1280x800 light: the photo controls are 44 px and the page
  *      does not scroll sideways;
  *   7. the admin Photos view: Approve stays off for a photo whose claim is
- *      not approved yet, saying why; an image that does not load says so.
+ *      not approved yet, saying why; an image that does not load says so;
+ *   8. a Save before /station answers, or when it fails, still sends
+ *      photo:"keep" (review PR#1102 F6);
+ *   9. admin Photos at 375x560: the last row scrolls clear of the bottom
+ *      nav and a real tap reaches its Remove (review PR#1102 F5); a claim
+ *      row's disabled Approve keeps its look (#898 PR#908 F7, PR#1102 F2).
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m6-photo-ui-e2e.js
@@ -86,7 +91,12 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
       enabled: true, detailsEnabled: true, photosEnabled: o.photosEnabled !== false,
       pollInitialMs: 200, pollBackoff: 1, pollMaxMs: 200, pollMaxAttempts: 600 })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r => r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
-    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => r.fulfill(json(o.station || { details: null })));
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), async r => {
+      // o.stationGate: a promise the /station answer waits for (a slow
+      // server); o.stationStatus: a failing one.
+      if (o.stationGate) await o.stationGate;
+      return r.fulfill(json(o.station || { details: null }, o.stationStatus)).catch(() => {});
+    });
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna-claims$/.test(pathOf(u)), r => {
       rec.posts.push(JSON.parse(r.request().postData() || 'null'));
       return r.fulfill(json({ requestId: REQ_ID, code: CODE, expiresAt: Date.now() + 86400000, nameBudgetBytes: 23, suggestedName: 'Roof ' + CODE }, 202));
@@ -160,6 +170,12 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     assert(await page.locator(UPLOAD).count() === 0, 'the photo part is offered before the proof');
     await page.waitForSelector(UPLOAD + ':visible', { timeout: 15000 });
     await box(page, CHOOSE, vp.width);
+    // The upload is labelled by its own title (review PR#1102 F9).
+    const label = await page.evaluate((s) => {
+      const w = document.querySelector(s), id = w.getAttribute('aria-labelledby');
+      return { mine: !!(id && w.querySelector('#' + CSS.escape(id))), same: document.querySelectorAll('[id="' + id + '"]').length };
+    }, UPLOAD);
+    assert(label.mine && label.same === 1, 'upload label ' + JSON.stringify(label));
     const png = await JPEG.makePng(page, 300, 200);
     const chooser = page.waitForEvent('filechooser');
     await tap(CHOOSE);
@@ -333,6 +349,73 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
     assert(await page.isDisabled(row + ' [data-decide="approve"]'), 'Approve is on for a claim that is not approved');
     assert(/approve the claim/i.test(await page.textContent(row)), 'no reason given');
     await page.waitForFunction((s) => /could not be loaded/i.test((document.querySelector(s) || {}).textContent || ''), row);
+    await ctx.close();
+  });
+
+  // ── 8. Keep while /station is unknown ─────────────────────────────────
+  await step('a Save before /station answers, or when it fails, keeps the photos', async () => {
+    let release;
+    const gate = new Promise((res) => { release = res; });
+    const station = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 11, 1), photos: [photo(1)] };
+    const slow = await newCtx({ station, stationGate: gate, claimStatus: () => 'pending' });
+    try {
+      await openNode(slow.page, PK);
+      await slow.page.check('[data-testid="ac-details-set"]');
+      await slow.page.selectOption('[data-testid="ac-antenna-type"]', 'yagi');
+      assert(await slow.page.locator(KEEP + ':visible').count() === 0, 'keep shown before /station answered');
+      await slow.page.click('[data-testid="ac-submit"]');
+      await slow.page.waitForSelector('[data-testid="ac-code"]');
+      assert(slow.rec.posts.length === 1 && slow.rec.posts[0].photo === 'keep', JSON.stringify(slow.rec.posts));
+    } finally { release(); await slow.ctx.close(); }
+    const failing = await newCtx({ station: { error: 'boom' }, stationStatus: 500, claimStatus: () => 'pending' });
+    await openNode(failing.page, PK);
+    await failing.page.check('[data-testid="ac-details-set"]');
+    await failing.page.selectOption('[data-testid="ac-antenna-type"]', 'omni');
+    await failing.page.click('[data-testid="ac-submit"]');
+    await failing.page.waitForSelector('[data-testid="ac-code"]');
+    assert(failing.rec.posts.length === 1 && failing.rec.posts[0].photo === 'keep', JSON.stringify(failing.rec.posts));
+    await failing.ctx.close();
+  });
+
+  // ── 9. Admin on a phone ─────────────────────────────────────────────────
+  await step('admin Photos 375x560: the last row clears the bottom nav and its Remove takes a real tap; claim rows keep their look', async () => {
+    const vp = { width: 375, height: 560 };
+    const { ctx, page } = await newCtx({ viewport: vp, touch: true, theme: 'light' });
+    const rows = [1, 2, 3, 4].map((i) => ({ id: PHOTO_ID.slice(0, 15) + i, claimId: REQ_ID, pubkey: PK, name: 'Roof ' + i, role: 'repeater',
+      status: 'approved', claimStatus: 'approved', servable: true, bytes: 200000, width: 1600, height: 1200, createdAt: Date.now() - i, reviewedAt: Date.now() }));
+    await ctx.route(u => pathOf(u) === '/api/admin/antenna-claims/photos', r => r.fulfill(json({ photos: rows, enabled: true })));
+    await ctx.route(u => pathOf(u).startsWith('/api/admin/antenna-claims/photos/'), r => r.fulfill({ status: 200, contentType: 'image/jpeg', body: tinyJpeg }));
+    await page.goto(BASE + '/#/tools/antenna-claims?filter=photos', { waitUntil: 'domcontentloaded' });
+    await page.fill('[data-testid="ac-admin-key"]', ADMIN_KEY);
+    await page.press('[data-testid="ac-admin-key"]', 'Enter');
+    const last = '.ac-photo-item[data-photo-id="' + rows[3].id + '"] [data-decide="reject"]';
+    await page.waitForSelector(last);
+    // Scroll every scroller as far as it goes: the button must end above the nav.
+    const pos = await page.evaluate((sel) => {
+      [document.scrollingElement, document.getElementById('app')].forEach((e) => { if (e) e.scrollTop = e.scrollHeight; });
+      const b = document.querySelector(sel).getBoundingClientRect();
+      const row = document.querySelector(sel).closest('li').getBoundingClientRect();
+      const nav = document.querySelector('nav.bottom-nav');
+      const top = nav && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return { rowBottom: row.bottom, navTop: top, onButton: !!(hit && hit.closest(sel)) };
+    }, last);
+    // The whole last row, its buttons and its lines, scrolls clear of the nav.
+    assert(pos.rowBottom <= pos.navTop && pos.onButton, 'last row under the nav: ' + JSON.stringify(pos));
+    await tapWhenSettled(page, last);
+    await page.waitForSelector(last + '[data-confirm="yes"]', { timeout: 5000 });
+    await shot(page, 'admin-photos-375-light');
+    // A disabled claim-row button is not dimmed (only photo rows are).
+    const op = await page.evaluate(() => {
+      const li = document.createElement('li');
+      li.className = 'ac-item';
+      li.innerHTML = '<div class="ac-item-actions"><button class="btn btn-primary" disabled>Approve</button></div>';
+      document.getElementById('acAdminList').appendChild(li);
+      const v = getComputedStyle(li.querySelector('button')).opacity;
+      li.remove();
+      return v;
+    });
+    assert(op === '1', 'a disabled claim-row button is dimmed: ' + op);
     await ctx.close();
   });
 

@@ -9,7 +9,8 @@
  *        403 off · 404 hidden/unknown · 409 not proven/approved details or
  *        outside the upload window · 413/415/422 the image · 429/503
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
- *        approved|error, error?}; 404 once rejected or replaced
+ *        approved|error, error?}; 404 once rejected, replaced or, still
+ *        pending, deleted after the upload window (M5 N1)
  *   GET  /api/nodes/{pk}/station → {…, photos: [{id, width, height,
  *        approvedAt}]}   (approved photos of the shown details only)
  *   GET  /api/nodes/{pk}/photo/{id}.jpg[?size=thumb] → the public image
@@ -107,7 +108,11 @@
       case 403: return 'Station photos are closed on this site.';
       case 404: return 'This claim is no longer available.';
       case 409: return 'A photo can be added to a proven or approved claim that sets station details, within a few days of its proof.';
-      case 413: return 'The photo is too large to upload.';
+      // M5 N3: a JPEG within the pixel caps that is too heavy to decode in
+      // its form (large progressive or RGB-coded) is told so by the server.
+      case 413: return /baseline/i.test((err && err.message) || '')
+        ? 'The photo is too heavy to process in its form. Save it as a normal (baseline) JPEG, or smaller, and try again.'
+        : 'The photo is too large to upload.';
       case 415: return 'Use a JPEG or PNG photo.';
       case 422: return 'The photo could not be made small enough. Try a smaller or less detailed photo.';
       case 429: return 'Too many uploads from here right now. Please try again later.';
@@ -117,14 +122,15 @@
   }
 
   // photoStatusInfo is the owner's line for GET /api/antenna-claims/photos/{id}
-  // (`gone`: the poller's name for the 404 of a rejected or replaced photo).
+  // (`gone`: the poller's name for the 404 of a photo that was rejected,
+  // replaced, or deleted after waiting the upload window unreviewed, M5 N1).
   function photoStatusInfo(st) {
     switch (st && st.status) {
       case 'queued': return { text: 'Uploaded. The site is storing the photo…', kind: 'info' };
       case 'pending': return { text: 'Waiting for review: an administrator looks at every photo before it is shown.', kind: 'info' };
       case 'approved': return { text: 'Approved: the photo is shown on the node page.', kind: 'success' };
       case 'error': return { text: 'Not stored: ' + ((st && st.error) || 'the site refused the photo') + '.', kind: 'error' };
-      case 'gone': return { text: 'This photo is no longer here: it was rejected or replaced.', kind: 'info' };
+      case 'gone': return { text: 'This photo is no longer here: it was rejected, replaced, or not reviewed in time. You can upload it again while the claim is open for photos.', kind: 'info' };
     }
     return { text: '', kind: 'info' };
   }
@@ -236,13 +242,17 @@
   // mountUploader puts the owner's photo upload into host for claim
   // opts.requestId. opts.request is the page's API call (admin-key.js
   // request), opts.createStatusPoller the claim page's poller.
+  var uploaderSeq = 0;
   function mountUploader(host, opts) {
+    // A page can hold more than one upload (the claim view, the owner's
+    // saved edit): each title gets its own id (review PR#1102 F9).
+    var titleId = 'acPhotoTitle' + (++uploaderSeq);
     var wrap = el('div', 'ac-photo-upload');
     wrap.setAttribute('data-testid', 'ac-photo-upload');
     wrap.setAttribute('role', 'group');
-    wrap.setAttribute('aria-labelledby', 'acPhotoTitle');
+    wrap.setAttribute('aria-labelledby', titleId);
     var title = el('h5', 'ac-photo-title', 'Photos of the installation (optional)');
-    title.id = 'acPhotoTitle';
+    title.id = titleId;
     wrap.appendChild(title);
     wrap.appendChild(el('p', 'ac-hint', 'Add a photo of the mast, the antenna or the view; up to 3 are shown on the node page. ' +
       'An administrator of this site reviews every photo before it is shown, and a new photo replaces one still waiting for review.'));

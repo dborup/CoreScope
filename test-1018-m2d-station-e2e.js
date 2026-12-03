@@ -25,8 +25,9 @@
  *      and draws the Station block with the new values at once (the claim
  *      snapshot is dropped on "done") without the unreviewed contact; the
  *      "Saved." line is in view, clear of the top bar and bottom nav;
- *      the saved edit's request id is on the photo host, and the real
- *      server takes a station photo for it (the #1017 M6 hook);
+ *      the saved edit's request id is on the photo host, the #1017 M6
+ *      upload is mounted there, and a photo chosen in it is taken by the
+ *      real server (202) for that id;
  *   5. the change log lists the edit (in use) and the contact (waiting),
  *      by "You (admin login)", and never the administrator contact;
  *   6. a signed-out visitor sees the same Station block on the node page;
@@ -266,15 +267,21 @@ async function main() {
       // #1017 M6 hook (review PR#1102 F4): the saved edit's request id is a
       // claim id the station photo upload takes, so M6 can offer "Add a
       // photo" right after Save. The real server accepts a photo for it.
-      await step(`${run.label}: the saved edit offers its claim id to the photo upload, and the server takes a photo for it`, async () => {
-        const id = await page.getAttribute(OWNER + ' [data-testid="ac-owner-photo-host"]', 'data-claim-id');
+      await step(`${run.label}: the saved edit mounts the photo upload for its claim id, and the server takes a photo from it`, async () => {
+        const host = OWNER + ' [data-testid="ac-owner-photo-host"]';
+        const id = await page.getAttribute(host, 'data-claim-id');
         assert.ok(/^[0-9a-f]{16,64}$/.test(id || ''), 'claim id: ' + id);
+        // #1017 M6 mounts its upload on the host (review PR#1102 F4).
+        await page.waitForSelector(host + ' [data-testid="ac-photo-upload"] [data-testid="ac-photo-choose"]', { state: 'visible', timeout: 10000 });
         const jpeg = await page.screenshot({ type: 'jpeg', quality: 80, clip: { x: 0, y: 0, width: 200, height: 150 } });
-        const up = await page.evaluate(async ([u, bytes]) => {
-          const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(bytes) });
-          return { status: r.status, body: await r.json().catch(() => null) };
-        }, ['/api/antenna-claims/requests/' + id + '/photo', [...jpeg]]);
-        assert.strictEqual(up.status, 202, JSON.stringify(up));
+        const posted = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/antenna-claims/requests/' + id + '/photo'), { timeout: 30000 });
+        const chooser = page.waitForEvent('filechooser');
+        await page.click(host + ' [data-testid="ac-photo-choose"]');
+        await (await chooser).setFiles({ name: 'mast.jpg', mimeType: 'image/jpeg', buffer: jpeg });
+        await page.waitForSelector(host + ' [data-testid="ac-photo-send"]:visible:enabled', { timeout: 15000 });
+        await page.click(host + ' [data-testid="ac-photo-send"]');
+        assert.strictEqual((await posted).status(), 202, 'the upload through the owner form');
+        await page.waitForFunction((s) => /uploaded|waiting for review/i.test((document.querySelector(s) || {}).textContent || ''), host + ' [data-testid="ac-photo-status"]', { timeout: 30000 });
       });
 
       await step(`${run.label}: the change log lists the edit in use and the contact waiting, by You (admin login)`, async () => {

@@ -109,6 +109,10 @@ test('uploadErrorText explains every refusal of the upload route', () => {
   }
   assert.strictEqual(SP.uploadErrorText({ status: 500, message: 'could not store the photo' }), 'could not store the photo');
   assert.ok(SP.uploadErrorText(null).length > 0);
+  // M5 N3 (review PR#1102 F3): a JPEG too heavy in its form is told to save
+  // it as a baseline JPEG.
+  const heavy = SP.uploadErrorText({ status: 413, message: 'the photo is too large to process in this JPEG form: save it as a baseline JPEG or smaller' });
+  assert.ok(/baseline/i.test(heavy) && !/too large/i.test(heavy), heavy);
 });
 
 test('photoStatusInfo follows the photo from the queue to the node page', () => {
@@ -120,7 +124,7 @@ test('photoStatusInfo follows the photo from the queue to the node page', () => 
   const err = SP.photoStatusInfo({ status: 'error', error: 'photo storage is full' });
   assert.strictEqual(err.kind, 'error');
   assert.ok(err.text.indexOf('photo storage is full') >= 0, err.text);
-  assert.ok(/rejected or replaced/i.test(SP.photoStatusInfo({ status: 'gone' }).text));
+  assert.ok(/rejected, replaced, or not reviewed in time/i.test(SP.photoStatusInfo({ status: "gone" }).text));
 });
 
 test('keepPolling: only while the photo waits for the ingestor or the review', () => {
@@ -155,6 +159,9 @@ test('approveBlocked: the claim must be approved, then the checklist ticked', ()
   assert.ok(/claim/i.test(SP.approveBlocked({ status: 'pending', servable: false }, true)));
   assert.ok(/checklist/i.test(SP.approveBlocked({ status: 'pending', servable: true }, false)));
   assert.strictEqual(SP.approveBlocked({ status: 'pending', servable: true }, true), '');
+  // Both blocked: the claim comes first (review PR#1102 F10, mutant R12).
+  const both = SP.approveBlocked({ status: 'pending', servable: false }, false);
+  assert.ok(/claim/i.test(both) && !/checklist/i.test(both), both);
 });
 
 (async () => {

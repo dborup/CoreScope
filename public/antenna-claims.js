@@ -907,7 +907,7 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
-      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); },
+      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); },
       adopt: function (next) {
         if (!view.alive) return false;
         var old = view.section;
@@ -1395,6 +1395,7 @@
     keepRow.appendChild(keepText);
     keepRow.hidden = true;
     wrap.appendChild(keepRow);
+    var stationKnown = false;
 
     // Each input is pre-filled from /station unless the owner has already
     // touched that input (#1017 M4, M3 review nit 3; #1018 M2d): typing in
@@ -1406,6 +1407,10 @@
     wrap.addEventListener('input', touch);
     wrap.addEventListener('change', touch);
     loadStation(n, view).then(function (r) {
+      // Keep the node's photos unless the owner unticks the box; until
+      // /station answers, or when it fails, the photos are kept, since an
+      // unknown photo count must not delete them (review PR#1102 F6).
+      stationKnown = !!r;
       var shown = photosOf(r).length;
       keepText.textContent = ' Keep the ' + (shown === 1 ? 'photo' : shown + ' photos') + ' shown on this node’s page';
       keepRow.hidden = !shown;
@@ -1435,7 +1440,7 @@
         STATION_FIELDS.forEach(function (f) { if (shown[f[0]]) stationRaw[f[0]] = sfInputs[f[0]].value; });
         return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
           contactPublic: pub.value, contactAdmin: adm.value, stationRaw: stationRaw,
-          keepPhotos: !keepRow.hidden && keep.checked }, hwp.read());
+          keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, hwp.read());
       },
       activate: hwp.activate,
       focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }, sfInputs)
@@ -1443,6 +1448,7 @@
   }
 
   function renderForm(body, n, view) {
+    disposeUploaders(view);
     body.textContent = '';
     var details = !!view.detailsEnabled;
     var link = view.link || null;
@@ -1535,15 +1541,17 @@
       // the bottom nav (review PR#1095 F7).
       reveal(status);
       view.flashLine = status;
-      // #1017 M6 hook (review PR#1102 F4): the edit just saved set station
-      // details and photos are on, so its request id is a claim id the
-      // photo upload takes (POST /api/antenna-claims/requests/{id}/photo).
-      // M6 mounts its upload here: mountPhotoUpload(photoHost, id).
+      // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
+      // station details and photos are on, so its request id is a claim id
+      // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
+      // the owner can add a photo right under the "Saved." line. Without
+      // station-photos.js the host stays empty.
       if (view.savedClaimId) {
         var photoHost = el('div', 'ac-photo-host');
         photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
         photoHost.setAttribute('data-claim-id', view.savedClaimId);
         status.parentNode.insertBefore(photoHost, status.nextSibling);
+        trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
         view.savedClaimId = null;
       }
     }
@@ -1635,7 +1643,32 @@
     return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller });
   }
 
+  // trackUploader keeps an owner view's uploader so disposeUploaders can
+  // stop its poller and revoke its preview's object URL when the view is
+  // drawn again, started over or left (review PR#1102 F7).
+  function trackUploader(view, u) {
+    if (u) (view.uploaders || (view.uploaders = [])).push(u);
+    return u;
+  }
+  function disposeUploaders(view) {
+    var us = view.uploaders || [];
+    view.uploaders = [];
+    us.forEach(function (u) { u.destroy(); });
+  }
+
+  // keepPhotosChoice is whether a details set sends photo "keep": the
+  // owner's tick when /station answered and the node has photos, nothing
+  // when it answered without photos, and keep while the answer is unknown
+  // (not yet there, or failed), so a quick Save never drops photos the form
+  // could not show (review PR#1102 F6; the server takes "keep" with any
+  // details).
+  function keepPhotosChoice(known, offered, ticked) {
+    if (!known) return true;
+    return offered && ticked;
+  }
+
   function renderClaim(body, n, view, id, info) {
+    disposeUploaders(view);
     body.textContent = '';
     var wrap = el('div', 'ac-claim');
     wrap.setAttribute('data-claim-id', id);
@@ -1684,7 +1717,7 @@
         restore.textContent = 'You can now give the node its usual name back' +
           (info && info.originalName ? ' (set name ' + info.originalName + ')' : '') + ' and send an advert again.';
       }
-      if (!uploader && photoUploadOffered(st, info, view)) uploader = mountPhotoUpload(photoHost, id);
+      if (!uploader && photoUploadOffered(st, info, view)) uploader = trackUploader(view, mountPhotoUpload(photoHost, id));
     };
     view.onGiveUp = function () {
       setStatus(status, { text: giveUpText(last), kind: 'info' });
@@ -1697,6 +1730,7 @@
     });
     fresh.addEventListener('click', function () {
       view.poller.cancel();
+      disposeUploaders(view);
       history.replaceState(null, '', claimHash(n.public_key, null));
       if (hasPosition(n)) {
         renderForm(body, n, view);
@@ -1932,6 +1966,9 @@
     if (!list || !admin) return Promise.resolve();
     var filter = admin.filter;
     if (filter === PHOTOS_VIEW) return loadAdminPhotos(list);
+    // The photo rows' object URLs and observers go with the Photos view
+    // (review PR#1102 F8).
+    disposePhotoRows();
     list.setAttribute('aria-busy', 'true');
     return request('GET', '/admin/antenna-claims?status=' + encodeURIComponent(filter), { admin: true }).then(function (data) {
       var claims = data && Array.isArray(data.claims) ? data.claims : [];
@@ -2156,6 +2193,9 @@
     configFlags: configFlags,
     photoUploadOffered: photoUploadOffered,
     mountPhotoUpload: mountPhotoUpload,
+    trackUploader: trackUploader,
+    disposeUploaders: disposeUploaders,
+    keepPhotosChoice: keepPhotosChoice,
     parseHeight: parseHeight,
     utf8Length: utf8Length,
     checkName: checkName,

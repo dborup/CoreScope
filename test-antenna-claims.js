@@ -861,6 +861,45 @@ test('the admin Photos view is its own link, next to the claim filters', () => {
   eq(AC.ADMIN_VIEWS.map(([f]) => f), AC.FILTERS.map(([f]) => f).concat(['photos']));
 });
 
+// Review PR#1102 F6: an unknown photo count (the /station answer not yet
+// there, or failed) keeps the photos; a known one follows the box.
+test('keepPhotosChoice keeps photos while /station is unknown, else follows the box', () => {
+  assert.strictEqual(AC.keepPhotosChoice(false, false, true), true);
+  assert.strictEqual(AC.keepPhotosChoice(false, false, false), true);
+  assert.strictEqual(AC.keepPhotosChoice(true, true, true), true);
+  assert.strictEqual(AC.keepPhotosChoice(true, true, false), false);
+  assert.strictEqual(AC.keepPhotosChoice(true, false, true), false);
+  // buildClaimBody turns it into photo "keep" for a details set only.
+  const det = { op: 'set', antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '', contactAdmin: '' };
+  const kept = AC.buildClaimBody({ height: { op: 'keep' }, details: Object.assign({ keepPhotos: AC.keepPhotosChoice(false, false, true) }, det) });
+  assert.strictEqual(kept.body && kept.body.photo, 'keep', JSON.stringify(kept));
+});
+
+// Review PR#1102 F7: an owner view's uploaders are destroyed once, when the
+// view is drawn again, started over or left.
+test('disposeUploaders destroys each tracked uploader once and forgets it', () => {
+  const view = {};
+  let n = 0;
+  const u = { destroy() { n++; } };
+  assert.strictEqual(AC.trackUploader(view, u), u);
+  assert.strictEqual(AC.trackUploader(view, null), null);
+  AC.trackUploader(view, { destroy() { n++; } });
+  AC.disposeUploaders(view);
+  assert.strictEqual(n, 2);
+  AC.disposeUploaders(view);
+  assert.strictEqual(n, 2);
+  AC.disposeUploaders({});
+});
+
+// Review PR#1102 F2: a disabled button is dimmed in a photo row only; the
+// claim rows keep their look while a decision is in flight (#898 PR#908 F7).
+test('antenna-claims.css dims disabled buttons in photo rows only', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'antenna-claims.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = css.split('}').map(r => r.split('{')[0].trim()).filter(r => /:disabled/.test(r) && /\.ac-item-actions/.test(r));
+  assert.ok(rules.length > 0, 'no disabled rule for the admin actions');
+  for (const r of rules) for (const sel of r.split(',')) assert.ok(/\.ac-photo-item\b/.test(sel), 'unscoped: ' + sel.trim());
+});
+
 (async () => {
   for (const t of tests) {
     try {

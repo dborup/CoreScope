@@ -433,7 +433,7 @@ async function main() {
       await adminPage.click(reject);
       await adminPage.waitForSelector(row(res.photoId), { state: 'detached', timeout: 30000 });
       assert((await admin('GET', '/admin/antenna-claims/photos')).data.photos.every(p => p.id !== res.photoId), 'the rejected photo is still listed');
-      await page.waitForFunction((s) => /rejected or replaced/i.test((document.querySelector(s) || {}).textContent || ''), PSTATUS, { timeout: SNAPSHOT_WAIT });
+      await page.waitForFunction((s) => /rejected, replaced, or not reviewed in time/i.test((document.querySelector(s) || {}).textContent || ''), PSTATUS, { timeout: SNAPSHOT_WAIT });
       assert(!fs.existsSync(path.join(dir, 'station-photos', res.photoId)), 'the rejected photo files are still there');
     });
 
