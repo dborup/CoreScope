@@ -169,6 +169,18 @@ func (o Overlay) Covers(k TileKey) bool {
 	return true
 }
 
+// SeaClipped reports whether the DHM proxy clips o's tiles to Danish land
+// plus SeaBufferM (#1123): the hillshades, whose sea inside the DHM
+// blocks is flat grey relief. Not the contour lines (on land only) nor
+// the elevation colours (their sea is transparent already, #1123 M0).
+func (o Overlay) SeaClipped() bool {
+	switch o.Layer {
+	case HillshadeLayer, ExaggeratedHillshadeLayer, SurfaceLayer:
+		return true
+	}
+	return false
+}
+
 // Resolve returns o as the server fetches it: the terrain id is the
 // configured hillshade chain (map.dhm.layer, #687), every other id itself.
 func (o Overlay) Resolve(terrain Hillshade) Overlay {
