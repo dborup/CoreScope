@@ -248,16 +248,16 @@ With `detailsEnabled`, an owner can add a photo of the installation (the mast, t
 | `photos.maxPending` | `32` | Photos waiting for review, over all nodes. Each node has at most one: a new upload replaces it. At most 1024. |
 | `photos.maxStoreMiB` | `512` | Stored photo bytes in all (both files of every photo). An upload over it is refused with "photo storage is full". |
 | `photos.maxUploadMiB` | `8` | The largest upload accepted. At most 16. |
-| `photos.maxMegapixels` | `16` | The most pixels an upload may have; each side is also at most 8192 px. Checked from the header before any decoding. At most 16. |
-| `photos.uploadsPerHourPerIP` | `10` | Uploads per client and hour; a refused upload is refunded. Behind a reverse proxy it needs `webSocket.trustedProxies`. |
-| `photos.uploadWindowDays` | `7` | How long after the claim's proof the owner may add photos. At most 90. |
+| `photos.maxMegapixels` | `16` | The most pixels an upload may have; each side is also at most 8192 px. Checked from the header before any decoding, together with the memory the decode needs (4 bytes per allowed pixel), so a large progressive or RGB-coded JPEG can be refused below the cap with "save it as a baseline JPEG or smaller". At most 16. |
+| `photos.uploadsPerHourPerIP` | `10` | Uploads per client and hour; an upload refused before it is decoded (wrong type, too large, too many pixels) is refunded, one refused after decoding is not. Behind a reverse proxy it needs `webSocket.trustedProxies`. |
+| `photos.uploadWindowDays` | `7` | How long after the claim's proof the owner may add photos, and how long a photo may wait for review: one still waiting after this long is deleted. At most 90. |
 
 A value outside its range falls back to its default.
 
-- **Never automatic.** Every photo waits for an administrator, whatever `autoApproveProven` and `autoApproveDetails` say. The admin queue lists photos (`GET /api/admin/antenna-claims/photos`) and serves each one for review with the API key. A photo can be approved only once its claim is approved. Reject anything that shows people or faces, house numbers, number plates, screens, or text other than the equipment.
+- **Never automatic.** Every photo waits for an administrator, whatever `autoApproveProven` and `autoApproveDetails` say. The admin queue lists photos (`GET /api/admin/antenna-claims/photos`) and serves each one for review with the API key. A photo can be approved only once its claim is approved. Photos of hidden nodes are left out of the list and cannot be approved, but an administrator can still open one and reject it by its id. Reject anything that shows people or faces, house numbers, number plates, screens, or text other than the equipment.
 - **No metadata.** The server decodes the upload and encodes a new JPEG (at most 1600 px on the long edge and a 480 px thumbnail, together at most 1 MiB), turned upright from the EXIF orientation. EXIF, XMP, GPS, ICC profiles and comments are not copied. The raw upload is never written to disk. At most two uploads are decoded at once; a third gets 503 with `Retry-After`.
 - **Where the files are.** In `station-photos/` next to the database. The server writes only to `station-photos/inbox/`; the ingestor checks each photo again, moves it into `station-photos/<id>/`, and owns every deletion. Directories are `0700` and files `0600`.
-- **Deletion.** A photo is deleted, row and files, when an administrator rejects it, when a newer approved photo replaces it, and when its claim is rejected, revoked, has its details removed or replaced (unless the new claim keeps the photos, `"photo": "keep"`), or is deleted by retention. At every retention run the ingestor also removes files without a row, rows without files, and uploads that waited more than 24 hours.
+- **Deletion.** A photo is deleted, row and files, when an administrator rejects it, when a newer approved photo replaces it, and when its claim is rejected, revoked, has its details removed or replaced (unless the new claim keeps the photos, `"photo": "keep"`), or is deleted by retention. At every retention run the ingestor also removes photos that waited for review longer than `uploadWindowDays`, files without a row, rows without files, and uploads that waited in the inbox more than 24 hours.
 - **Public.** An approved photo is served at `GET /api/nodes/{pubkey}/photo/{id}.jpg` with a one-year immutable cache, only while the claim's details are shown. It is not in node cards, link previews, `/api/nodes` or exports. Because browsers and CDNs may keep a served photo, a rejection removes it from this site, not from caches that already hold it.
 - **Backups.** `GET /api/backup` and `scripts/backup-sqlite.sh` copy only the database. Back up `station-photos/` together with it (a volume backup of the data directory has both). After restoring only the database, the ingestor removes the rows whose files are missing and the owners upload again. See [Deployment → Station photos in backups](../deployment.md#station-photos-in-backups).
 
@@ -286,8 +286,9 @@ A value outside its range falls back to its default.
 | `maxLinkedNodes` | `200` | Nodes one account owns, with its waiting link codes. At most 1000. |
 | `linkCodesPerHourPerAccount` | `30` | Link codes one account can ask for per hour. Leaving a node is never counted. |
 | `newOwnersPerNodePerDay` | `3` | Owners one node can gain in 24 hours; a proof over it is refused, so nobody fills the cap with fresh companions in one go. At most 20. |
+| `probationHours` | `0` (off) | Station data through links (#1018 M2d): when set above `0` (e.g. `72`), a new co-owner's station edits wait for the administrator instead of applying at once for this many hours after joining a node that already had an owner. It protects the owners who were there first. Off by default, to keep it easy for owners. At most 720. |
 
-A value outside its range falls back to its default, except `sessionDays` and `sessionMaxDays`, which are clamped to the 90-day cap.
+A value outside its range falls back to its default, except `sessionDays` and `sessionMaxDays`, which are clamped to the 90-day cap, and `probationHours`, where `0` (the default) means off.
 
 **The session.** The cookie is `__Host-mv_session`: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Browsers drop a `Secure` cookie on plain `http://` (except `localhost`), so serve the site over HTTPS. Every change (`POST`, `DELETE`) must come from the site itself: a missing or foreign `Origin` is refused with 403. Behind a proxy that rewrites `Host`, pass `X-Forwarded-Host`.
 
@@ -419,7 +420,7 @@ A hidden node is left out of the node list, search and node page. Its adverts an
 
 Hiding follows the node's current name. When the owner renames it back, all its adverts are shown again, also the ones from the hidden period. A rename back can take up to about 30 seconds to show.
 
-Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. For now, a hidden node can still be named as a relay hop in other packets and in some analytics views.
+Hiding is not deleting. Packet counts still include these packets, and the database keeps them until retention removes them. The node's adverts are still sent on the radio, so other maps and apps can show them; to stop publishing a position, turn the location off on the device as well. Packets the hidden node relayed or sent are still shown, but the node is not named in them: on the Packets page, in the packet detail and path, in the Channels ping-bot reply, on Live and in replays it shows as an unknown hop (its raw hop prefix), and the path map does not place a neighbouring hop from its position. Filtering the Packets page by its key or name (`?node=`, `?nodes=`) lists nothing. When the hidden node is also an observer, the packet path leaves out what it heard. For now, it can still be named in some node and analytics views, and as the observer of the packets it heard in the packet list.
 
 ## Areas
 

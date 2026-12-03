@@ -36,6 +36,7 @@ import (
 // Node-link operations.
 const (
 	OpLink              = "link"               // one code for PubKeys: pending until each node's advert proves it
+	OpLinkAdminLogin    = "link-admin-login"   // PubKey: the account logged in to it as admin (M2b one-click), self-reported
 	OpLeave             = "leave"              // end the sender's own link to PubKey
 	OpLinkVisibility    = "link-visibility"    // opt in or out of the public "N verified owners" (ShowPublic)
 	OpNoticesRead       = "notices-read"       // mark notices up to NoticeID read
@@ -49,8 +50,10 @@ const (
 // ProofKindLink is account_proofs.kind of a node-link code.
 const ProofKindLink = "link"
 
-// Link tiers. M2a creates verified links only; self-reported links (the
-// admin-login tier, M2c) are already counted and evicted by the M2a rules.
+// Link tiers. A code proven by the node's advert is verified; an admin
+// login to the node (OpLinkAdminLogin, the one-click flow, owner decision
+// 2026-12-02) is self-reported: the server cannot check it, the browser
+// reports it.
 const (
 	TierVerified     = "verified"
 	TierSelfReported = "self_reported"
@@ -59,9 +62,24 @@ const (
 // Link methods.
 const (
 	MethodManual     = "manual"      // the owner set the name and sent the advert (M2a)
-	MethodBrowser    = "browser"     // the one-click flow typed it for them (M2b)
-	MethodAdminLogin = "admin_login" // self-reported (M2c)
+	MethodBrowser    = "browser"     // reserved: a code typed in by a browser (unused since 2026-12-02)
+	MethodAdminLogin = "admin_login" // self-reported: an admin login to the node (OpLinkAdminLogin)
 )
+
+// The node's ACL role in a login answer's permissions byte: the low two
+// bits (firmware src/helpers/ClientACL.h:7-11). The companion passes the
+// node's byte on as PUSH_CODE_LOGIN_SUCCESS[12] (examples/companion_radio/
+// MyMesh.cpp:686-701).
+const (
+	PermACLRoleMask = 3
+	PermACLAdmin    = 3
+)
+
+// AdminPerms reports whether p is a permissions byte with the admin role.
+func AdminPerms(p int) bool { return p >= 0 && p <= 255 && p&PermACLRoleMask == PermACLAdmin }
+
+// validByte accepts nil or 0–255: a byte the firmware reported.
+func validByte(p *int) bool { return p == nil || (*p >= 0 && *p <= 255) }
 
 // Link statuses and who ended a link.
 const (
@@ -156,7 +174,7 @@ func SkipsWriteBudget(op string) bool {
 // AccountOps lists every op a signed-in account can send.
 func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
-		OpLink, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw}
+		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet}
 }
 
 // ValidObjectionReason accepts the fixed reasons.

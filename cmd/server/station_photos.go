@@ -14,12 +14,18 @@ package main
 // Bounds: antennaClaims.photos (operator config, not the customizer); at
 // most photoDecodeSlots uploads are read and decoded at once, beyond that
 // 503 with Retry-After; uploadsPerHourPerIP per client, refunded when an
-// upload is refused; the queue bound; the ingestor's caps.
+// upload is refused before its decode (one refused after a full decode has
+// cost the decode, so it is not); the queue bound; the ingestor's caps.
 //
 // Public: GET /api/nodes/{pubkey}/photo/{photoId}.jpg serves an approved
 // photo of approved, in-force, non-stale station details of a visible node
 // while photos are on, with an immutable cache (the URL changes with the
 // photo). Every other case answers the same 404 as an unknown node.
+//
+// Hidden identities (#743): the owner's status and the admin list leave a
+// hidden node's photos out, and approve refuses them, as for claims. The
+// admin image and reject still take one by its id, behind the API key, so
+// an administrator can always look at a photo and take it down.
 
 import (
 	"context"
@@ -371,9 +377,11 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "photo processing is busy, please try again shortly")
 		return
 	}
-	status, msg, resp := s.acceptStationPhoto(w, r, row, declared)
+	status, msg, resp, decoded := s.acceptStationPhoto(w, r, row, declared)
 	if status != http.StatusAccepted {
-		p.perIP.refund(r)
+		if !decoded {
+			p.perIP.refund(r)
+		}
 		if msg != "" {
 			writeError(w, status, msg)
 		}
@@ -385,9 +393,10 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 }
 
 // acceptStationPhoto reads, checks, re-encodes, stores and queues one
-// upload inside a decode slot. It returns the status to answer and, for a
-// refusal, the message ("" when the response was already written).
-func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row claimRow, declared string) (int, string, StationPhotoUploadResponse) {
+// upload inside a decode slot. It returns the status to answer, for a
+// refusal the message ("" when the response was already written), and
+// whether the decode ran.
+func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row claimRow, declared string) (status int, msg string, resp StationPhotoUploadResponse, decoded bool) {
 	c := s.antennaClaims()
 	p := &c.photos
 	var none StationPhotoUploadResponse
@@ -395,26 +404,26 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row 
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			return http.StatusRequestEntityTooLarge, "the photo is too large to upload", none
+			return http.StatusRequestEntityTooLarge, "the photo is too large to upload", none, false
 		}
-		return http.StatusBadRequest, "could not read the photo", none
+		return http.StatusBadRequest, "could not read the photo", none, false
 	}
 	if sniffPhoto(body) != declared {
-		return http.StatusUnsupportedMediaType, errPhotoFormat.Error(), none
+		return http.StatusUnsupportedMediaType, errPhotoFormat.Error(), none, false
 	}
 	probe, err := probePhoto(body, declared, p.limits.MaxPixels)
 	if err != nil {
-		return photoErrorStatus(err), err.Error(), none
+		return photoErrorStatus(err), err.Error(), none, false
 	}
 	out, err := reencodePhoto(body, probe)
 	body = nil
 	if err != nil {
-		return photoErrorStatus(err), err.Error(), none
+		return photoErrorStatus(err), err.Error(), none, true
 	}
 	photoID := channelregistry.NewID()
 	if err := writePhotoInbox(p.root, photoID, out); err != nil {
 		log.Printf("[antenna-claims] writing photo %s failed: %v", photoID, err)
-		return http.StatusInternalServerError, "could not store the photo", none
+		return http.StatusInternalServerError, "could not store the photo", none, true
 	}
 	files := antennaclaim.PhotoFiles{FullSHA256: sha256Hex(out.full), ThumbSHA256: sha256Hex(out.thumb),
 		FullBytes: len(out.full), ThumbBytes: len(out.thumb), Width: out.width, Height: out.height,
@@ -423,9 +432,9 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row 
 		ClaimID: row.ID, Photo: &files, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		removePhotoInbox(p.root, photoID)
-		return http.StatusServiceUnavailable, "", none
+		return http.StatusServiceUnavailable, "", none, true
 	}
-	return http.StatusAccepted, "", StationPhotoUploadResponse{PhotoID: photoID, Status: antennaclaim.RequestQueued, Width: out.width, Height: out.height}
+	return http.StatusAccepted, "", StationPhotoUploadResponse{PhotoID: photoID, Status: antennaclaim.RequestQueued, Width: out.width, Height: out.height}, true
 }
 
 // photoErrorStatus maps an image refusal to its HTTP status.
@@ -433,7 +442,7 @@ func photoErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, errPhotoFormat):
 		return http.StatusUnsupportedMediaType
-	case errors.Is(err, errPhotoTooLarge):
+	case errors.Is(err, errPhotoTooLarge), errors.Is(err, errPhotoJPEGHeavy):
 		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, errPhotoDetailed):
 		return http.StatusUnprocessableEntity
@@ -461,24 +470,28 @@ func scanPhoto(sc interface{ Scan(...interface{}) error }) (photoRow, error) {
 	return r, err
 }
 
-// visiblePhoto loads photo id unless it is unknown or its node is hidden.
-func (s *Server) visiblePhoto(ctx context.Context, id string) (photoRow, bool, error) {
+// loadPhoto loads photo id: found is false when it is unknown, hidden is
+// true when its node is hidden.
+func (s *Server) loadPhoto(ctx context.Context, id string) (row photoRow, found, hidden bool, err error) {
 	c := s.antennaClaims()
 	if c.db == nil {
-		return photoRow{}, false, nil
+		return photoRow{}, false, false, nil
 	}
-	row, err := scanPhoto(c.db.QueryRowContext(ctx, photoSelect+` WHERE p.photo_id = ?`, id))
+	row, err = scanPhoto(c.db.QueryRowContext(ctx, photoSelect+` WHERE p.photo_id = ?`, id))
 	if err == sql.ErrNoRows || isMissingPhotoTable(err) {
-		return row, false, nil
+		return row, false, false, nil
 	}
 	if err != nil {
-		return row, false, err
+		return row, false, false, err
 	}
-	hidden, err := s.isIdentityHidden(ctx, row.PubKey)
-	if err != nil {
-		return row, false, err
-	}
-	return row, !hidden, nil
+	hidden, err = s.isIdentityHidden(ctx, row.PubKey)
+	return row, err == nil, hidden, err
+}
+
+// visiblePhoto loads photo id unless it is unknown or its node is hidden.
+func (s *Server) visiblePhoto(ctx context.Context, id string) (photoRow, bool, error) {
+	row, found, hidden, err := s.loadPhoto(ctx, id)
+	return row, found && !hidden, err
 }
 
 // GET /api/antenna-claims/photos/{photoId}: the owner's upload status. The
@@ -625,8 +638,8 @@ func (s *Server) handleAdminStationPhotos(w http.ResponseWriter, r *http.Request
 }
 
 // GET /api/admin/antenna-claims/photos/{photoId}?size=thumb|full — the
-// image itself, pending or approved, for review. The admin page fetches it
-// with the key as a blob: the key is never in a URL.
+// image itself, pending or approved, for review, also of a hidden node. The
+// admin page fetches it with the key as a blob: the key is never in a URL.
 func (s *Server) handleAdminStationPhotoImage(w http.ResponseWriter, r *http.Request) {
 	c := s.antennaClaims()
 	noStore(w)
@@ -636,13 +649,13 @@ func (s *Server) handleAdminStationPhotoImage(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "photo not found")
 		return
 	}
-	_, ok, err := s.visiblePhoto(r.Context(), id)
+	_, found, _, err := s.loadPhoto(r.Context(), id)
 	if err != nil {
 		log.Printf("[antenna-claims] admin photo %s failed: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "could not read the photo")
 		return
 	}
-	if !ok {
+	if !found {
 		writeError(w, http.StatusNotFound, "photo not found")
 		return
 	}
@@ -656,7 +669,8 @@ func (s *Server) handleAdminStationPhotoImage(w http.ResponseWriter, r *http.Req
 
 // POST /api/admin/antenna-claims/photos/{photoId}/approve|reject. Approve
 // needs a pending photo of a claim whose details are approved and in force,
-// and photos on; reject takes a pending or approved photo down, always. The
+// and photos on, of a visible node; reject takes a pending or approved
+// photo down, always, also while photos are off or its node is hidden. The
 // ingestor checks again and is the source of truth.
 func (s *Server) handleAdminStationPhotoDecision(op string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -667,13 +681,13 @@ func (s *Server) handleAdminStationPhotoDecision(op string) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "invalid photo id")
 			return
 		}
-		row, ok, err := s.visiblePhoto(r.Context(), id)
+		row, found, hidden, err := s.loadPhoto(r.Context(), id)
 		if err != nil {
 			log.Printf("[antenna-claims] photo %s failed: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "could not read the photo")
 			return
 		}
-		if !ok {
+		if !found || (hidden && op == antennaclaim.OpPhotoApprove) {
 			writeError(w, http.StatusNotFound, "photo not found")
 			return
 		}

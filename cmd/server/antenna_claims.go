@@ -76,7 +76,7 @@ type AntennaClaimRequest struct {
 }
 
 // photoKeep is AntennaClaimRequest.Photo's one value.
-const photoKeep = "keep"
+const photoKeep = antennaclaim.PhotoKeep
 
 // AntennaClaimConfigResponse is GET /api/antenna-claims/config: whether
 // owners can claim a height right now (the submit route's own gate), whether
@@ -204,6 +204,12 @@ type ownerStation struct {
 	details    antennaclaim.StationDetails
 	lat, lon   float64
 	approvedAt int64
+}
+
+// staleAt reports whether a node standing at pt has moved more than
+// staleMoveM from where the details were proven (then they are withheld).
+func (st ownerStation) staleAt(c *antennaClaimService, pt dhm.LatLon) bool {
+	return c.limits.Stale(dhm.GroundDistance(pt, dhm.LatLon{Lat: st.lat, Lon: st.lon}))
 }
 
 type antennaClaimService struct {
@@ -372,7 +378,8 @@ func (c *antennaClaimService) ownerStations(ctx context.Context) map[string]owne
 	return c.stations.get(ctx, c.now, "station details", c.readOwnerStations)
 }
 
-// invalidateOwners drops the snapshots (tests).
+// invalidateOwners drops the snapshots: an owner's station edit through a
+// link was applied (#1018 M2d), and tests.
 func (c *antennaClaimService) invalidateOwners() {
 	c.owners.invalidate()
 	c.stations.invalidate()
@@ -468,11 +475,14 @@ func (c *antennaClaimService) ownerHeightAt(ctx context.Context, pubkey string, 
 	return &v
 }
 
-// attachOwnerHeights sets owner on the node endpoints that have one.
+// attachOwnerHeights sets owner (the approved height) and radio (the
+// approved station radio, #1017 M4) on the node endpoints that have them.
 func (s *Server) attachOwnerHeights(ctx context.Context, ends *[2]terrainEnd) {
 	for i := range ends {
 		if ends[i].kind == "node" && ends[i].pubkey != "" {
-			ends[i].owner = s.antennaClaims().ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			c := s.antennaClaims()
+			ends[i].owner = c.ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			ends[i].radio = c.ownerRadioAt(ctx, ends[i].pubkey, ends[i].pt)
 		}
 	}
 }
@@ -507,7 +517,7 @@ func (s *Server) handleNodeStation(w http.ResponseWriter, r *http.Request) {
 	resp := NodeStationResponse{}
 	if c.detailsEnabled {
 		if st, ok := c.ownerStations(r.Context())[pk]; ok {
-			if c.limits.Stale(dhm.GroundDistance(end.pt, dhm.LatLon{Lat: st.lat, Lon: st.lon})) {
+			if st.staleAt(c, end.pt) {
 				resp.Stale = true
 			} else {
 				d, at := st.details, st.approvedAt
@@ -559,37 +569,8 @@ func (s *Server) handleAntennaClaimSubmit(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if body.HeightM != nil && body.Clear {
-		writeError(w, http.StatusBadRequest, "give either heightM or clear:true, not both")
+	if !c.checkEdit(w, antennaclaim.Edit(body)) {
 		return
-	}
-	if body.Details != nil && body.ClearDetails {
-		writeError(w, http.StatusBadRequest, "give either details or clearDetails:true, not both")
-		return
-	}
-	if body.Photo != "" && (body.Photo != photoKeep || body.Details == nil) {
-		writeError(w, http.StatusBadRequest, `photo must be "keep", and only with details`)
-		return
-	}
-	if body.HeightM == nil && !body.Clear && body.Details == nil && !body.ClearDetails {
-		writeError(w, http.StatusBadRequest, "give heightM, clear:true, details or clearDetails:true")
-		return
-	}
-	if body.HeightM != nil && !antennaclaim.ValidHeight(*body.HeightM) {
-		writeError(w, http.StatusBadRequest, "heightM must be 0-100 m in steps of 0.1 m")
-		return
-	}
-	// Setting details needs detailsEnabled; clearing them stays open while
-	// claims are enabled, so an owner can always remove their data (N4).
-	if body.Details != nil && !c.detailsEnabled {
-		writeError(w, http.StatusForbidden, "station details are disabled")
-		return
-	}
-	if body.Details != nil {
-		if err := body.Details.Validate(); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 	}
 	pk := strings.ToLower(mux.Vars(r)["pubkey"])
 	if !antennaclaim.ValidPubKey(pk) {
@@ -645,6 +626,45 @@ func (s *Server) handleAntennaClaimSubmit(w http.ResponseWriter, r *http.Request
 		NameBudgetBytes: antennaclaim.NameBudgetWithLocation,
 		SuggestedName:   antennaclaim.SuggestedName(end.name, code, antennaclaim.NameBudgetWithLocation),
 	})
+}
+
+// checkEdit answers 400, or 403 for details with station details off, for
+// an edit the shared rules refuse, and reports whether it passed. A claim
+// and an owner's edit through a link (#1018 M2d) share it.
+func (c *antennaClaimService) checkEdit(w http.ResponseWriter, e antennaclaim.Edit) bool {
+	if e.HeightM != nil && e.Clear {
+		writeError(w, http.StatusBadRequest, "give either heightM or clear:true, not both")
+		return false
+	}
+	if e.Details != nil && e.ClearDetails {
+		writeError(w, http.StatusBadRequest, "give either details or clearDetails:true, not both")
+		return false
+	}
+	if e.Photo != "" && (e.Photo != photoKeep || e.Details == nil) {
+		writeError(w, http.StatusBadRequest, `photo must be "keep", and only with details`)
+		return false
+	}
+	if e.HeightM == nil && !e.Clear && e.Details == nil && !e.ClearDetails {
+		writeError(w, http.StatusBadRequest, "give heightM, clear:true, details or clearDetails:true")
+		return false
+	}
+	if e.HeightM != nil && !antennaclaim.ValidHeight(*e.HeightM) {
+		writeError(w, http.StatusBadRequest, "heightM must be 0-100 m in steps of 0.1 m")
+		return false
+	}
+	// Setting details needs detailsEnabled; clearing them stays open while
+	// claims are enabled, so an owner can always remove their data (N4).
+	if e.Details != nil && !c.detailsEnabled {
+		writeError(w, http.StatusForbidden, "station details are disabled")
+		return false
+	}
+	if e.Details != nil {
+		if err := e.Details.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	return true
 }
 
 // cachedSurfaceOnly is the M1 surface under node e from the estimate's
@@ -730,10 +750,7 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 	r.ContactAdmin = contactAdmin.String
 	if r.DetailsOp == antennaclaim.PartSet {
 		// The admin sees the stored key as is, known to this server or not.
-		r.Details = &antennaclaim.StationDetails{AntennaType: typ.String, GainDBi: claimFloat(gain),
-			Power: antennaclaim.PowerList(int(mask.Int64)), Installation: inst.String, ContactPublic: contactPublic.String,
-			Hardware: hw.String, HardwareModel: hwModel.String}
-		sf.apply(r.Details)
+		r.Details = claimDetails(typ, gain, mask, inst, contactPublic, hw, hwModel, sf)
 	}
 	r.HeightM = claimFloat(h)
 	r.ProofLat, r.ProofLon = claimFloat(plat), claimFloat(plon)
@@ -744,6 +761,17 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 		r.MovedM, r.Stale = &d, l.Stale(d)
 	}
 	return r, nil
+}
+
+// claimDetails builds a details set from a claim row's columns, as stored
+// (the stored hardware key as is). It has no admin contact: StationDetails
+// has no field for one.
+func claimDetails(typ sql.NullString, gain sql.NullFloat64, mask sql.NullInt64, inst, contactPublic, hw, hwModel sql.NullString, sf stationFieldsScan) *antennaclaim.StationDetails {
+	d := &antennaclaim.StationDetails{AntennaType: typ.String, GainDBi: claimFloat(gain),
+		Power: antennaclaim.PowerList(int(mask.Int64)), Installation: inst.String, ContactPublic: contactPublic.String,
+		Hardware: hw.String, HardwareModel: hwModel.String}
+	sf.apply(d)
+	return d
 }
 
 // stationFieldsSQL are the #1017 M3 columns, in stationFieldsScan's order.

@@ -33,6 +33,9 @@
  *      fields;
  *   7. #1017 M3: saving the form keeps the approved radio, direction and
  *      power values from /station, each only while its rule holds.
+ *   8. #1017 M4 (M3 review nit 3) and #1018 M2d: typing before a slow
+ *      /station answers still keeps those values: every input the owner
+ *      has not touched is pre-filled, a touched one stays as typed.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m2-e2e.js
@@ -96,8 +99,9 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r => r.fulfill(json({ enabled: true, detailsEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
       r.fulfill(json({ antennaM: 18.5, antennaSource: 'owner', assumed: false })));
-    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), r => {
+    await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/station$/.test(pathOf(u)), async r => {
       rec.station++;
+      if (o.stationDelayMs) await new Promise(res => setTimeout(res, o.stationDelayMs));
       return r.fulfill(json(o.station === undefined ? { details: null } : { details: o.station, approvedAt: Date.UTC(2026, 10, 1) }));
     });
     await ctx.route(u => /^\/api\/observers\/[^/]+$/.test(pathOf(u)), r => {
@@ -455,9 +459,9 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await ctx.close();
   });
 
-  // ── 7. #1017 M3: the form has no inputs for the radio, direction and
-  // power values yet, but a details set replaces every field: saving the
-  // form keeps the approved ones, each only while its rule still holds.
+  // ── 7. #1017 M3: a details set replaces every field, so saving the
+  // form keeps the approved radio, direction and power values (pre-filled
+  // into their inputs since #1018 M2d), each only while its rule holds.
   await step('#1017 M3: saving the form keeps the approved radio, direction and power values while their rule holds', async () => {
     const station = { antennaType: 'yagi', power: ['solar', 'battery'], txPowerDbm: 27.5, cableLossDb: 0,
       azimuthDeg: 135, beamwidthDeg: 40, batteryWh: 33.3, solarW: 20 };
@@ -480,6 +484,34 @@ const json = (body, status) => ({ status: status || 200, contentType: 'applicati
     await page.waitForSelector('[data-testid="ac-code"]');
     assert(JSON.stringify(rec.posts[1]) === '{"details":{"antennaType":"omni","power":["solar"],"txPowerDbm":27.5,"cableLossDb":0,"solarW":20}}',
       JSON.stringify(rec.posts));
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  // ── 8. #1017 M4 (M3 review nit 3), #1018 M2d: an owner who starts
+  // typing before /station answers keeps the approved values. Since M2d
+  // the M3 values have inputs, so each input is pre-filled unless the owner
+  // has touched it: the typed gain and TX power stay as typed, and the
+  // antenna type, power and cable loss are filled from /station.
+  await step('#1017 M4: typing before /station answers still keeps the approved radio values', async () => {
+    const station = { antennaType: 'omni', power: ['mains'], txPowerDbm: 27.5, cableLossDb: 0 };
+    const { ctx, page, rec, errors } = await newCtx({ observer: null, station, stationDelayMs: 1500 });
+    // The delayed /station answer is still out when the form opens: the
+    // node page's Station block and the form share it.
+    await openNode(page, PK);
+    await openPicker(page);
+    await page.fill('[data-testid="ac-gain"]', '6.5');
+    await page.fill('[data-testid="ac-txPowerDbm"]', '20');
+    assert(rec.posts.length === 0, 'posted early');
+    await page.waitForTimeout(2000); // past the delayed /station answer
+    assert(rec.station > 0, '/station never asked');
+    assert(await page.inputValue('[data-testid="ac-gain"]') === '6.5', 'the typed gain was overwritten');
+    assert(await page.inputValue('[data-testid="ac-txPowerDbm"]') === '20', 'the typed TX power was overwritten');
+    assert(await page.inputValue('[data-testid="ac-cableLossDb"]') === '0.0', 'the cable loss was not pre-filled');
+    await page.click('[data-testid="ac-submit"]');
+    await page.waitForSelector('[data-testid="ac-code"]');
+    const body = JSON.stringify(rec.posts[0]);
+    assert(body === '{"details":{"antennaType":"omni","gainDbi":6.5,"power":["mains"],"txPowerDbm":20,"cableLossDb":0}}', body);
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });

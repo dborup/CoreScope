@@ -1,7 +1,8 @@
 package main
 
 // Node links (#1018 M2a) — the read-only server side: issuing one link code
-// for several repeaters and room servers of an account, the link status,
+// for several repeaters and room servers of an account, the admin-login
+// link of the one-click flow (M2b, self-reported), the link status,
 // the account's links with an anonymous co-owner roster and its notices,
 // leaving, the public opt-in, objections, the public "N verified owners",
 // and the administrator's list and decisions. Every write is a command in
@@ -48,6 +49,16 @@ const (
 // AccountLinkRequest is the body of POST /api/account/links.
 type AccountLinkRequest struct {
 	PubKeys []string `json:"pubkeys"`
+}
+
+// AccountLinkAdminLoginRequest is the body of POST
+// /api/account/admin-login-links: the node, and what its answer to the
+// browser's admin login reported (PUSH_CODE_LOGIN_SUCCESS: the ACL
+// permissions byte and FIRMWARE_VER_LEVEL). Never the password.
+type AccountLinkAdminLoginRequest struct {
+	PubKey  string `json:"pubkey"`
+	Perms   *int   `json:"perms"`
+	FwLevel *int   `json:"fwLevel"`
 }
 
 // AccountLinkNode is one node of an issued link code: the name to set,
@@ -261,6 +272,87 @@ func (a *accountService) linkConflict(ctx context.Context, aid, pk string) (stri
 		return "this node already has the maximum number of owners: an owner can leave, or ask the administrator", nil
 	}
 	return "", nil
+}
+
+// adminLoginConflict is the owner and cap check before an admin-login link,
+// read-only: the ingestor applies it again (linkAdminLogin). A self-reported
+// link never evicts anyone, so at the cap it is refused.
+func (a *accountService) adminLoginConflict(ctx context.Context, aid, pk string) (string, error) {
+	var own int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+		aid, pk).Scan(&own); err != nil {
+		return "", err
+	}
+	if own > 0 {
+		return "you are already an owner of this node", nil
+	}
+	var total, selfReported int
+	if err := a.db.QueryRowContext(ctx, account.ActiveOwnersSQL, pk).Scan(&total, &selfReported); err != nil {
+		return "", err
+	}
+	if total >= a.limits.MaxOwnersPerNode {
+		return "this node already has the maximum number of owners: an owner can leave, or ask the administrator", nil
+	}
+	return "", nil
+}
+
+// POST /api/account/admin-login-links (#1018 M2b, owner decision
+// 2026-12-02): the browser logged in to the node as admin through the
+// owner's companion. The server cannot check that login, so the ingestor
+// links the node self-reported (method admin_login). It shares the link
+// window with the codes (linkCodesPerHourPerAccount), on top of the account
+// write windows.
+func (s *Server) handleAccountLinkAdminLogin(w http.ResponseWriter, r *http.Request) {
+	a := s.accountsSvc()
+	if !a.enabled {
+		noStore(w)
+		writeError(w, http.StatusForbidden, "accounts are disabled")
+		return
+	}
+	charged := ""
+	_, ok := s.accountWrite(w, r, true, false, func(cmd *account.Command) bool {
+		var body AccountLinkAdminLoginRequest
+		if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxAccountBodyBytes), &body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return false
+		}
+		cmd.Op, cmd.PubKey, cmd.Perms, cmd.FwLevel = account.OpLinkAdminLogin, strings.ToLower(strings.TrimSpace(body.PubKey)), body.Perms, body.FwLevel
+		if cmd.Validate() != nil {
+			writeError(w, http.StatusBadRequest, "pubkey and an admin login's perms are required")
+			return false
+		}
+		_, ok, err := s.linkableNode(r.Context(), cmd.PubKey)
+		if err == nil && ok {
+			var conflict string
+			if conflict, err = a.adminLoginConflict(r.Context(), cmd.AccountID, cmd.PubKey); err == nil && conflict != "" {
+				writeError(w, http.StatusConflict, conflict)
+				return false
+			}
+		}
+		if isMissingAccountTable(err) {
+			writeError(w, http.StatusServiceUnavailable, "accounts are not available yet, please try again later")
+			return false
+		}
+		if err != nil {
+			log.Printf("[accounts] admin-login link lookup failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read the node")
+			return false
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, "Not found")
+			return false
+		}
+		if allowed, wait := a.linkCodes.allowKey(cmd.AccountID); !allowed {
+			setRetryAfter(w, wait)
+			writeError(w, http.StatusTooManyRequests, "too many links right now, please try again later")
+			return false
+		}
+		charged = cmd.AccountID
+		return true
+	}, nil)
+	if !ok && charged != "" {
+		a.linkCodes.refundKey(charged)
+	}
 }
 
 // POST /api/account/links

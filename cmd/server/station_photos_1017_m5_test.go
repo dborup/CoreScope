@@ -704,8 +704,16 @@ func TestStationPhotos1017M5_AdminRoutes(t *testing.T) {
 	if img.Code != http.StatusOK || !bytes.Equal(img.Body.Bytes(), full) || img.Header().Get("Cache-Control") != "no-store" || img.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("admin image: %d %v", img.Code, img.Header())
 	}
-	if w := env.do("GET", "/api/admin/antenna-claims/photos/1111111111111111", "", claimAdminKey); w.Code != http.StatusNotFound {
-		t.Fatalf("hidden node's image: %d", w.Code)
+	// A hidden node's photo is out of the list, but an administrator can
+	// still look at it and take it down by its id (#1100 N4), with the key.
+	if w := env.do("GET", "/api/admin/antenna-claims/photos/1111111111111111", "", claimAdminKey); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("hidden node's image: %d %v", w.Code, w.Header())
+	}
+	if w := env.do("GET", "/api/admin/antenna-claims/photos/1111111111111111", "", ""); w.Code == http.StatusOK {
+		t.Fatal("hidden node's image without the key: 200")
+	}
+	if w := env.do("GET", "/api/admin/antenna-claims/photos/2222222222222222", "", claimAdminKey); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown photo's image: %d", w.Code)
 	}
 	// Decisions.
 	if w := env.do("POST", "/api/admin/antenna-claims/photos/"+photoIDOther+"/approve", "", claimAdminKey); w.Code != http.StatusConflict {
@@ -717,15 +725,28 @@ func TestStationPhotos1017M5_AdminRoutes(t *testing.T) {
 	if w := env.do("POST", "/api/admin/antenna-claims/photos/"+photoIDOther+"/reject", "", claimAdminKey); w.Code != http.StatusAccepted {
 		t.Fatalf("reject an approved photo: %d", w.Code)
 	}
-	if w := env.do("POST", "/api/admin/antenna-claims/photos/1111111111111111/reject", "", claimAdminKey); w.Code != http.StatusNotFound {
+	if w := env.do("POST", "/api/admin/antenna-claims/photos/1111111111111111/approve", "", claimAdminKey); w.Code != http.StatusNotFound {
+		t.Fatalf("approve a hidden node's photo: %d", w.Code)
+	}
+	if w := env.do("POST", "/api/admin/antenna-claims/photos/1111111111111111/reject", "", claimAdminKey); w.Code != http.StatusAccepted {
 		t.Fatalf("reject a hidden node's photo: %d", w.Code)
 	}
-	byOp := map[string]string{}
-	for _, c := range env.queued(t) {
-		byOp[c.Op] = c.PhotoID
+	if w := env.do("POST", "/api/admin/antenna-claims/photos/2222222222222222/reject", "", claimAdminKey); w.Code != http.StatusNotFound {
+		t.Fatalf("reject an unknown photo: %d", w.Code)
 	}
-	if len(byOp) != 2 || byOp[antennaclaim.OpPhotoApprove] != photoIDTest || byOp[antennaclaim.OpPhotoReject] != photoIDOther {
+	byOp := map[string][]string{}
+	for _, c := range env.queued(t) {
+		byOp[c.Op] = append(byOp[c.Op], c.PhotoID)
+	}
+	sort.Strings(byOp[antennaclaim.OpPhotoReject])
+	if len(byOp) != 2 || len(byOp[antennaclaim.OpPhotoApprove]) != 1 || byOp[antennaclaim.OpPhotoApprove][0] != photoIDTest ||
+		strings.Join(byOp[antennaclaim.OpPhotoReject], ",") != "1111111111111111,"+photoIDOther {
 		t.Fatalf("queued: %+v", byOp)
+	}
+	// The owner's status still answers a hidden node's photo like an
+	// unknown one.
+	if w := env.do("GET", "/api/antenna-claims/photos/1111111111111111", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("owner status of a hidden node's photo: %d", w.Code)
 	}
 }
 

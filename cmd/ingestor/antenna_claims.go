@@ -248,13 +248,23 @@ func putInForce(ctx context.Context, tx *sql.Tx, pubkey, id string, nowMs int64)
 		WHERE request_id = ? RETURNING height_in_force, details_in_force, keep_photos`, id).Scan(&carriesHeight, &carriesDetails, &keepPhotos); err != nil {
 		return nil, err
 	}
+	return retireOthers(ctx, tx, pubkey, id, carriesHeight, carriesDetails, keepPhotos, nowMs)
+}
+
+// retireOthers runs after claim id of pubkey took the parts it holds in
+// force (height, details): every other approved claim loses those parts (a
+// part replaced by details also loses its contacts, and its photos unless
+// keepPhotos moves them to claim id), and one left with no part in force is
+// superseded. It returns the deleted photo ids, to be unlinked after the
+// commit.
+func retireOthers(ctx context.Context, tx *sql.Tx, pubkey, id string, height, details, keepPhotos bool, nowMs int64) (dropped []string, err error) {
 	const others = ` WHERE pubkey = ? AND status = 'approved' AND request_id != ?`
-	if carriesHeight {
+	if height {
 		if _, err := tx.ExecContext(ctx, `UPDATE node_antenna_claims SET height_in_force = 0`+others+` AND height_in_force = 1`, pubkey, id); err != nil {
 			return nil, err
 		}
 	}
-	if carriesDetails {
+	if details {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_claim_admin_contacts WHERE request_id IN
 			(SELECT request_id FROM node_antenna_claims`+others+` AND details_in_force = 1)`, pubkey, id); err != nil {
 			return nil, err
@@ -322,7 +332,17 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 	if created <= 0 {
 		created = nowMs
 	}
-	parts := cmd.Parts()
+	if err := insertClaimRow(ctx, tx, cmd.RequestID, cmd.PubKey, cmd.Code, cmd.Edit(), cmd.NeedsReview, created, created+l.RequestTTL.Milliseconds()); err != nil {
+		return "", err
+	}
+	return antennaclaim.StatusPending, tx.Commit()
+}
+
+// insertClaimRow stores one pending claim row carrying e, and its admin
+// contact, inside tx. An advert claim (insertAntennaClaim) and an owner's
+// edit through a link (applyStationEdit, which then moves it on) share it.
+func insertClaimRow(ctx context.Context, tx *sql.Tx, id, pubkey, code string, e antennaclaim.Edit, needsReview bool, created, expires int64) error {
+	parts := e.Parts()
 	var (
 		d                           antennaclaim.DetailsInput
 		antennaType, installation   sql.NullString
@@ -330,8 +350,8 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 		hardware, hardwareModel     sql.NullString
 		powerMask                   sql.NullInt64
 	)
-	if cmd.Details != nil {
-		d = *cmd.Details
+	if e.Details != nil {
+		d = *e.Details
 		antennaType, installation = nullString(d.AntennaType), nullString(d.Installation)
 		hardware, hardwareModel = nullString(d.Hardware), nullString(d.HardwareModel)
 		contactPublic, contactAdmin = nullString(d.ContactPublic), nullString(d.ContactAdmin)
@@ -345,19 +365,19 @@ func (s *Store) insertAntennaClaim(ctx context.Context, cmd antennaclaim.Command
 		 hardware, hardware_model, tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w,
 		 keep_photos, code, status, needs_review, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
-		cmd.RequestID, cmd.PubKey, cmd.HeightM, nullString(parts.Height), nullString(parts.Details),
+		id, pubkey, e.HeightM, nullString(parts.Height), nullString(parts.Details),
 		antennaType, d.GainDBi, powerMask, installation, contactPublic, hardware, hardwareModel,
 		d.TxPowerDbm, d.CableLossDb, d.AzimuthDeg, d.BeamwidthDeg, d.BatteryWh, d.SolarW,
-		cmd.KeepPhotos && cmd.Details != nil, cmd.Code, cmd.NeedsReview, created, created+l.RequestTTL.Milliseconds()); err != nil {
-		return "", err
+		e.KeepPhotos(), code, needsReview, created, expires); err != nil {
+		return err
 	}
 	if contactAdmin.Valid {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO node_claim_admin_contacts (request_id, contact) VALUES (?, ?)`,
-			cmd.RequestID, contactAdmin); err != nil {
-			return "", err
+			id, contactAdmin); err != nil {
+			return err
 		}
 	}
-	return antennaclaim.StatusPending, tx.Commit()
+	return nil
 }
 
 func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
@@ -642,7 +662,7 @@ func (r *antennaClaimRunner) Prune(ctx context.Context) {
 	if _, err := r.queue.Prune(now, r.limits.RequestTTL, r.limits.MaxResults); err != nil {
 		log.Printf("[antenna-claims] queue prune failed: %v", err)
 	}
-	r.store.sweepPhotos(ctx, now)
+	r.store.sweepPhotos(ctx, now, r.photos.limits.UploadWindow)
 }
 
 // Start runs RunOnce every tick and Prune every pruneEvery. The returned func

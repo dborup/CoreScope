@@ -168,13 +168,16 @@ type DagiAreaRow struct {
 	OutsideKommune bool   `json:"outsideKommune,omitempty"`
 	Group          bool   `json:"group,omitempty"`
 	// AreaKm2 is the asset's areaM2: land only, postnumre too (#1032).
-	AreaKm2    float64 `json:"areaKm2"`
-	Nodes      int     `json:"nodes"`
-	Repeaters  int     `json:"repeaters"`
-	Rooms      int     `json:"rooms"`
-	Companions int     `json:"companions"`
-	Sensors    int     `json:"sensors"`
-	OtherRoles int     `json:"otherRoles"`
+	AreaKm2   float64 `json:"areaKm2"`
+	Nodes     int     `json:"nodes"`
+	Repeaters int     `json:"repeaters"`
+	// ActiveRepeaters is how many of Repeaters are active
+	// (classifyNodeHealth); the rest are degraded or silent.
+	ActiveRepeaters int `json:"activeRepeaters"`
+	Rooms           int `json:"rooms"`
+	Companions      int `json:"companions"`
+	Sensors         int `json:"sensors"`
+	OtherRoles      int `json:"otherRoles"`
 	// Active, Degraded and Silent are classifyNodeHealth's buckets.
 	Active    int `json:"active"`
 	Degraded  int `json:"degraded"`
@@ -188,10 +191,11 @@ type DagiAreaRow struct {
 	// relay-based definition Topology uses). nil: no such transmission.
 	AvgHopsHeard   *float64 `json:"avgHopsHeard"`
 	AvgHopsRelayed *float64 `json:"avgHopsRelayed"`
-	// RepeatersPer100Km2 is every repeater with a position in the area
-	// (active, degraded or silent) divided by AreaKm2 in units of 100 km²,
-	// unrounded; ObserversPer100Km2 the same for Observers (#1002 M2). Both
-	// nil for Christiansø (outside the kommune division, 0.35 km²).
+	// RepeatersPer100Km2 is the active repeaters with a position in the
+	// area (ActiveRepeaters: not degraded or silent) divided by AreaKm2 in
+	// units of 100 km², unrounded; ObserversPer100Km2 the same for
+	// Observers (#1002 M2; owner, 2026-12-02). Both nil for Christiansø
+	// (outside the kommune division, 0.35 km²) and for every postnummer.
 	RepeatersPer100Km2 *float64 `json:"repeatersPer100Km2"`
 	ObserversPer100Km2 *float64 `json:"observersPer100Km2"`
 	// Gaps flags missing coverage (#1002 M2, dagiAreaGaps): "no-nodes",
@@ -631,7 +635,7 @@ func (st *dagiAreaStats) row(si int32) DagiAreaRow {
 	sl := &st.table.slots[si]
 	c := &st.rows[si]
 	r := DagiAreaRow{Code: sl.key, Name: sl.name, OutsideKommune: sl.outsideKommune, Group: sl.grouped,
-		AreaKm2: sl.areaM2 / 1e6, Nodes: c.nodes, Repeaters: c.repeaters, Rooms: c.rooms, Companions: c.companions,
+		AreaKm2: sl.areaM2 / 1e6, Nodes: c.nodes, Repeaters: c.repeaters, ActiveRepeaters: c.activeRepeaters, Rooms: c.rooms, Companions: c.companions,
 		Sensors: c.sensors, OtherRoles: c.otherRoles, Active: c.active, Degraded: c.degraded, Silent: c.silent,
 		New7d: c.new7d, Observers: c.observers, Heard: c.heard, Relayed: c.relayed}
 	if c.heardHopN > 0 {
@@ -642,9 +646,11 @@ func (st *dagiAreaStats) row(si int32) DagiAreaRow {
 		v := float64(c.relayedHopSum) / float64(c.relayedHopN)
 		r.AvgHopsRelayed = &v
 	}
-	if !sl.outsideKommune && sl.areaM2 > 0 {
+	// No density for postnumre (owner, 2026-12-02): most are < 20 km², so
+	// one repeater gives an extreme value. Their counts stay.
+	if sl.layer != DagiPostnummer && !sl.outsideKommune && sl.areaM2 > 0 {
 		per100 := sl.areaM2 / 1e8 // m² → units of 100 km²
-		rep, obs := float64(c.repeaters)/per100, float64(c.observers)/per100
+		rep, obs := float64(c.activeRepeaters)/per100, float64(c.observers)/per100
 		r.RepeatersPer100Km2, r.ObserversPer100Km2 = &rep, &obs
 	}
 	r.Gaps = dagiAreaGaps(c)

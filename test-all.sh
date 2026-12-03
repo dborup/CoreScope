@@ -148,9 +148,14 @@ run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
 run test-station-photos.js
+run test-issue-1017-station-block.js
+run test-issue-1017-m7-analytics-stations.js
+run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
 run test-1018-m2a-links.js
+run test-1018-m2b-oneclick.js
+run test-1018-m2d-station.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -224,6 +229,7 @@ run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
 run test-issue-962-reach-env-loss.js
+run test-issue-1017-m4-station-models.js
 run test-968-m3-customizer-reach.js
 run test-issue-730-buildings-ui.js
 run test-issue-752-inset-attribution.js
@@ -442,6 +448,8 @@ run test-perf-disk-io-1120.js
 run test-table-sort.js
 run test-regions-map.js
 run test-meshguide-sync.js
+run test-1035-scope-guide.js
+run test-1035-node-scope-check.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js

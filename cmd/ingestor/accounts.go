@@ -330,6 +330,7 @@ func (s *Store) insertLogin(ctx context.Context, cmd account.Command, l account.
 // applyAccountWrite runs one account write in a transaction, after checking
 // that the account exists and that the command's generation is current.
 func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) error {
+	var dropped []string // photos a station edit deleted (#1017 M5)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -399,14 +400,22 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		if err := deleteAccounts(ctx, tx, nowMs, `account_id = ?`, aid); err != nil {
 			return err
 		}
-	case account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
+	case account.OpLinkAdminLogin, account.OpLeave, account.OpLinkVisibility, account.OpNoticesRead, account.OpObject, account.OpObjectionWithdraw:
 		if err := applyLinkWrite(ctx, tx, cmd, l, nowMs); err != nil {
+			return err
+		}
+	case account.OpStationSet:
+		if dropped, err = applyStationEdit(ctx, tx, cmd, l, nowMs); err != nil {
 			return err
 		}
 	default:
 		return account.ErrInvalidCommand
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.unlinkPhotos(dropped)
+	return nil
 }
 
 func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode, nowMs int64) error {

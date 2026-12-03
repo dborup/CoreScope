@@ -156,6 +156,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimPhotos(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_claim_photos: %w", err)
 	}
+	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
+	}
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
 	}
@@ -226,7 +229,7 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -470,6 +473,17 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 						mustCol("node_antenna_claims", c.name)
 					}
 					mustTable("node_claim_photos")
+				}
+				// #1018 M2d: who edited through an account link.
+				lc, err := migrationRecorded(tx, AntennaClaimLinkMigration)
+				if err != nil {
+					probeFailed(AntennaClaimLinkItem, err)
+				} else if !lc {
+					missing = append(missing, AntennaClaimLinkItem)
+				} else {
+					for _, c := range antennaClaimLinkColumns {
+						mustCol("node_antenna_claims", c.name)
+					}
 				}
 			}
 		}
@@ -1518,7 +1532,10 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimStationFields(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
-	return ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {})
+	if err := ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	return ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {})
 }
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
@@ -1813,6 +1830,37 @@ var antennaClaimStationFieldColumns = []struct{ name, ddl string }{
 // transaction and records AntennaClaimStationFieldsMigration.
 func ensureAntennaClaimStationFields(rw *sql.DB, logf Logger) error {
 	return addAntennaClaimColumns(rw, logf, AntennaClaimStationFieldsMigration, antennaClaimStationFieldColumns, "#1017 M3 station-field")
+}
+
+// AntennaClaimLinkMigration records the #1018 M2d columns: an owner's edit
+// through an account link names the account and the link, and every row
+// says how it came (via).
+const AntennaClaimLinkMigration = "antenna_claim_link_columns_v1"
+
+// AntennaClaimLinkItem is AssertReady's item for a claims table the ingestor
+// has not given the M2d columns yet: transient.
+const AntennaClaimLinkItem = "migration:" + AntennaClaimLinkMigration
+
+// antennaClaimLinkColumns are the #1018 M2d columns. via is NULL on older
+// rows (an advert claim); a link edit names its account and link, an advert
+// claim names neither. The account and link ids are not foreign keys: the
+// change log keeps an edit after its account or link is gone, as "a former
+// owner".
+var antennaClaimLinkColumns = []struct{ name, ddl string }{
+	{"via", `via TEXT NULL CHECK(via IS NULL OR via IN ('advert','link'))`},
+	{"account_id", `account_id TEXT NULL CHECK(account_id IS NULL OR (via IS 'link' AND length(account_id) = 32))`},
+	{"link_id", `link_id TEXT NULL CHECK(link_id IS NULL OR (via IS 'link' AND length(link_id) = 32))`},
+}
+
+// ensureAntennaClaimLinkColumns adds the #1018 M2d columns and their index
+// (the change log reads one node's rows; the per-node edit limit counts
+// them), and records AntennaClaimLinkMigration.
+func ensureAntennaClaimLinkColumns(rw *sql.DB, logf Logger) error {
+	if err := addAntennaClaimColumns(rw, logf, AntennaClaimLinkMigration, antennaClaimLinkColumns, "#1018 M2d link"); err != nil {
+		return err
+	}
+	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_node_antenna_claims_pubkey_created ON node_antenna_claims(pubkey, created_at)`)
+	return err
 }
 
 // AntennaClaimPhotosMigration records the #1017 M5 station photos: the

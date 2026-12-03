@@ -1,17 +1,66 @@
 /* Scope Audit: one bulk request, local search, and a bounded keyed row diff.
- * Two views share the controls: declarations (#378) and observed transport
- * (#414). Their evidence is kept apart; the transport view never turns
- * absence into a configuration verdict. */
+ * Three views share the controls: declarations (#378), observed transport
+ * (#414) and location (#1035 M3: what meshguide.dk recommends where each
+ * repeater and room stands, next to what it has; information only). Their
+ * evidence is kept apart; no view turns absence into a configuration verdict. */
 (function(root) {
   'use strict';
   var PAGE_SIZE = 50;
   function windowValue(value) { return ['1h', '24h', '7d'].indexOf(value) >= 0 ? value : '24h'; }
   // Firmware matches region names exactly (strcmp); only a leading # is optional.
   function normalizeScope(value) { return String(value || '').trim().replace(/^#/, '').trim(); }
+  // #1035 M3 Location view: filters (slf=) and sorts (sls=). Every filter is
+  // a neutral category of GET /api/scope-check, never a finding.
+  var LOCATION_FILTERS = [
+    { key: '', label: 'All' },
+    { key: 'default-elsewhere', label: 'Default scope not in the list for here' },
+    { key: 'default-undecoded', label: 'Default scope cannot be decoded' },
+    { key: 'default-none', label: 'No default scope, or not known' },
+    { key: 'list-reported', label: 'Configured list reported' },
+    { key: 'list-without-dk', label: 'Configured list without dk' },
+    { key: 'list-not-meshguide', label: 'List has names meshguide.dk does not have' }
+  ];
+  var LOCATION_SORTS = [{ key: '', label: 'Postnummer' }, { key: 'name', label: 'Name' }];
+  function pick(list, value) { return list.some(function(o) { return o.key === value; }) ? value : ''; }
+  function viewValue(value) { return value === 'transport' || value === 'location' ? value : 'declared'; }
   function stateFromHash(hash) {
     var p = new URLSearchParams(String(hash || '').split('?')[1] || '');
     return { window: windowValue(p.get('swin')), query: p.get('saq') || '', page: Math.max(0, Math.floor(Number(p.get('sap')) || 0)),
-      view: p.get('sav') === 'transport' ? 'transport' : 'declared', scope: normalizeScope(p.get('scope')) };
+      view: viewValue(p.get('sav')), scope: normalizeScope(p.get('scope')),
+      filter: pick(LOCATION_FILTERS, p.get('slf') || ''), sort: pick(LOCATION_SORTS, p.get('sls') || '') };
+  }
+  function scopeNames(list) { return (list || []).map(function(s) { return s && s.name; }).filter(Boolean).map(String); }
+  function locationDefault(row) { return (row && row.default && row.default.status) || 'none'; }
+  function listWithoutDefault(row) {
+    var l = row && row.list, rec = row && row.recommendation;
+    return !!(l && l.reported) && scopeNames(l.notListed).indexOf(String((rec && rec.default) || 'dk')) >= 0;
+  }
+  var LOCATION_TESTS = {
+    'default-elsewhere': function(r) { var d = locationDefault(r); return d === 'other_meshguide' || d === 'not_meshguide'; },
+    'default-undecoded': function(r) { return locationDefault(r) === 'undecoded'; },
+    'default-none': function(r) { return locationDefault(r) === 'none'; },
+    'list-reported': function(r) { return !!(r.list && r.list.reported); },
+    'list-without-dk': listWithoutDefault,
+    'list-not-meshguide': function(r) { return !!(r.list && r.list.reported && (r.list.notMeshguide || []).length); }
+  };
+  // Filter, search and sort the Location rows; the server's order is by
+  // postnummer, name and key, so the default sort keeps it.
+  function locationRows(rows, state) {
+    var test = LOCATION_TESTS[state.filter], q = String(state.query || '').trim().toLowerCase();
+    var out = rows.filter(function(r) {
+      if (test && !test(r)) return false;
+      if (!q) return true;
+      var rec = r.recommendation || {}, d = r.default || {}, l = r.list || {};
+      return [r.name, r.pubkey, rec.postnummer, rec.postnummerName, d.scope].concat(l.listed || [], l.otherMeshguide || [], l.notMeshguide || [])
+        .join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+    if (state.sort === 'name') {
+      out.sort(function(a, b) {
+        var c = String(a.name || '').localeCompare(String(b.name || ''), 'da');
+        return c || (String(a.pubkey) < String(b.pubkey) ? -1 : String(a.pubkey) > String(b.pubkey) ? 1 : 0);
+      });
+    }
+    return out;
   }
   function transportPath(state, region) {
     return '/scope-audit/transport?window=' + encodeURIComponent(windowValue(state.window)) +
@@ -63,6 +112,12 @@
         'Compares confirmed observer declarations with forwarding observed in the selected window. A declared scope without observed traffic does not prove a configuration fault. Observer coverage, quiet regions and configuration changes can explain gaps.',
         'Short windows may contain little traffic; 7d may span configuration changes. Declarations older than 7d or with an unknown timestamp, unknown scopes and ambiguous hop attribution make the evidence incomplete.']
     },
+    location: {
+      columns: ['Node', 'Where it stands', 'Recommended here (meshguide.dk)', 'Default scope', 'Configured scopes'],
+      intro: ['Every repeater and room with an advertised position in Denmark: the scopes meshguide.dk recommends where it stands, next to the scopes it has. Information only: a node’s operator may have good reasons for scopes that differ from the recommendation.',
+        'Default scope is the scope of the node’s own flood adverts. Configured scopes come from an observer report and are shown only when one exists. A scope name this instance cannot decode is shown as such. A recommendation is only as good as the position the node advertises.',
+        'meshguide.dk has postal scopes only for Fyn and Sjælland; elsewhere the recommendation is its region scopes and dk. Results are cached for 30 seconds.']
+    },
     transport: {
       columns: ['Repeater', 'Declaration (separate)', 'Seen carrying', 'Carrier / non-carrier', 'Transport evidence'],
       intro: ['Every repeater seen forwarding flood traffic in the selected window, including repeaters never asked for a declaration. Choose a scope to see who was seen carrying it. The global region filter limits the population to observers in those regions; counts, rows and details all use it.',
@@ -84,8 +139,9 @@
     function add(parent, tag, text, cls) { var el = element(tag, text, cls); parent.appendChild(el); return el; }
     add(container, 'h3', 'Scope Audit');
     var switcher = add(container, 'div', null, 'scope-audit-controls');
-    var viewButtons = ['declared', 'transport'].map(function(v) {
-      var btn = add(switcher, 'button', v === 'declared' ? 'Declarations' : 'Transport', 'tab-btn'); btn.dataset.auditView = v;
+    var VIEW_LABELS = { declared: 'Declarations', transport: 'Transport', location: 'Location' };
+    var viewButtons = ['declared', 'transport', 'location'].map(function(v) {
+      var btn = add(switcher, 'button', VIEW_LABELS[v], 'tab-btn'); btn.dataset.auditView = v;
       btn.addEventListener('click', function() {
         if (state.view === v) return;
         state.view = v; state.page = 0; save(); return load(state.window);
@@ -94,10 +150,25 @@
     });
     var intro = add(container, 'div'); intro.id = 'scope-audit-intro';
     var toolbar = add(container, 'div', null, 'scope-audit-controls');
-    ['1h', '24h', '7d'].forEach(function(w) {
+    var windowButtons = ['1h', '24h', '7d'].map(function(w) {
       var btn = add(toolbar, 'button', w, 'tab-btn'); btn.dataset.win = w; btn.dataset.auditWindow = 'true';
       btn.addEventListener('click', function() { options.onWindow(w); });
+      return btn;
     });
+    // Location filter and sort (#1035 M3); the list has no time window.
+    function selectControl(text, id, list, value, onChange) {
+      var lab = add(toolbar, 'label', text + ' '); lab.id = id + '-label';
+      var sel = add(lab, 'select'); sel.id = id;
+      list.forEach(function(o) { var opt = add(sel, 'option', o.label); opt.value = o.key; });
+      sel.value = value;
+      sel.addEventListener('change', function() {
+        if (!active || !container.isConnected) return;
+        onChange(sel.value); state.page = 0; save(); render();
+      });
+      return { label: lab, select: sel };
+    }
+    var filterControl = selectControl('Show', 'scope-audit-location-filter', LOCATION_FILTERS, state.filter, function(v) { state.filter = pick(LOCATION_FILTERS, v); });
+    var sortControl = selectControl('Sort by', 'scope-audit-location-sort', LOCATION_SORTS, state.sort, function(v) { state.sort = pick(LOCATION_SORTS, v); });
     var scopeLabel = add(toolbar, 'label', 'Scope '); scopeLabel.id = 'scope-audit-scope-label';
     var scopeInput = add(scopeLabel, 'input'); scopeInput.type = 'search'; scopeInput.id = 'scope-audit-scope'; scopeInput.value = state.scope;
     scopeInput.placeholder = 'e.g. dk-nord'; scopeInput.setAttribute('list', 'scope-audit-scope-list');
@@ -109,7 +180,8 @@
       if (next === state.scope) return;
       state.scope = next; state.page = 0; save(); return load(state.window);
     });
-    var label = add(toolbar, 'label', 'Search repeaters / scopes ');
+    var label = add(toolbar, 'label'); label.id = 'scope-audit-search-label';
+    var labelText = add(label, 'span', 'Search repeaters / scopes ');
     var input = add(label, 'input'); input.type = 'search'; input.id = 'scope-audit-search'; input.value = state.query;
     input.placeholder = 'Name, public key or scope';
     var refresh = add(toolbar, 'button', 'Refresh', 'tab-btn');
@@ -135,14 +207,19 @@
       view.intro.forEach(function(t) { add(intro, 'p', t, 'text-muted'); });
       header.textContent = '';
       view.columns.forEach(function(t) { add(header, 'th', t); });
-      table.className = 'data-table scope-audit-table' + (state.view === 'transport' ? ' scope-transport-table' : '');
+      var location = state.view === 'location';
+      table.className = 'data-table scope-audit-table' + (state.view === 'transport' ? ' scope-transport-table' : location ? ' scope-transport-table scope-location-table' : '');
       rowNodes.forEach(function(cached) { cached.el.remove(); }); rowNodes.clear(); rows = [];
       summary.textContent = ''; population.textContent = '';
       scopeLabel.hidden = state.view !== 'transport';
-      container.classList.toggle('scope-audit-transport', state.view === 'transport');
+      windowButtons.forEach(function(b) { b.hidden = location; });
+      filterControl.label.hidden = sortControl.label.hidden = !location;
+      labelText.textContent = location ? 'Search nodes / places / scopes ' : 'Search repeaters / scopes ';
+      input.placeholder = location ? 'Name, key, postnummer or scope' : 'Name, public key or scope';
+      container.classList.toggle('scope-audit-transport', state.view !== 'declared');
       viewButtons.forEach(function(b) { b.classList.toggle('active', b.dataset.auditView === state.view); });
     }
-    function save() { options.onState(state.query, state.page, state.view, state.scope); }
+    function save() { options.onState(state.query, state.page, state.view, state.scope, { filter: state.filter, sort: state.sort }); }
     previous.addEventListener('click', function() { state.page = Math.max(0, state.page - 1); save(); render(); });
     next.addEventListener('click', function() { state.page++; save(); render(); });
     input.addEventListener('input', function() {
@@ -152,11 +229,56 @@
       searchTimer = setTimeout(function() { if (active && container.isConnected) render(); }, 150);
     });
     function cell(tr, labelText) { var td = add(tr, 'td'); td.dataset.label = labelText; return td; }
-    function nameCell(tr, r) {
-      var name = cell(tr, 'Repeater');
-      var link = add(name, 'a', r.name || String(r.publicKey || '').slice(0, 16));
-      link.href = '#/nodes/' + encodeURIComponent(String(r.publicKey || ''));
+    function nameCell(tr, r, pk) {
+      var key = String(pk != null ? pk : r.publicKey || '');
+      var name = cell(tr, pk != null ? 'Node' : 'Repeater');
+      var link = add(name, 'a', r.name || key.slice(0, 16));
+      link.href = '#/nodes/' + encodeURIComponent(key);
       add(name, 'div', r.role || 'Repeater', 'text-muted');
+    }
+    function chipList(parent, names, cls) {
+      var box = add(parent, 'span', null, 'scope-check-chips');
+      names.forEach(function(n) { add(box, 'span', n, 'badge-scope' + (cls ? ' ' + cls : '')); });
+      return box;
+    }
+    function locLine(parent, text, names, cls, testid) {
+      if (!names.length) return;
+      var line = add(parent, 'div', null, 'scope-check-line'); line.dataset.testid = testid;
+      add(line, 'span', text + ': ', 'scope-check-label');
+      chipList(line, names, cls);
+    }
+    function shortDate(v) { var d = new Date(v); return v && !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : ''; }
+    // Wording of the default scope is the node page's (#1035 M2,
+    // NodeScopeCheck.describeDefault): the same row, the same words.
+    function defaultParts(r) {
+      var nsc = root.NodeScopeCheck;
+      if (nsc && typeof nsc.describeDefault === 'function') return nsc.describeDefault(r);
+      var d = (r && r.default) || {};
+      return { chip: d.status === 'undecoded' ? 'cannot be decoded' : (d.scope ? String(d.scope) : null), unknown: d.status === 'undecoded', text: String(d.status || ''), from: '' };
+    }
+    function locationRowElement(r) {
+      var pk = String(r.pubkey || ''), rec = r.recommendation || {}, l = r.list || {};
+      var tr = element('tr'); tr.dataset.publicKey = pk;
+      nameCell(tr, r, pk);
+      var where = cell(tr, 'Where it stands');
+      add(where, 'div', [rec.postnummer, rec.postnummerName].filter(Boolean).join(' '));
+      if (!rec.postalData) add(where, 'div', 'No postal scopes here', 'text-muted');
+      var recommended = cell(tr, 'Recommended here (meshguide.dk)');
+      chipList(recommended, scopeNames(rec.scopes)).dataset.testid = 'scope-location-recommended';
+      var def = cell(tr, 'Default scope'); def.dataset.testid = 'scope-location-default';
+      var dp = defaultParts(r);
+      if (dp.chip) add(def, 'span', dp.chip, dp.unknown ? 'badge-scope badge-scope-unknown' : 'badge-scope');
+      add(def, 'div', dp.text + (dp.from ? ' (' + dp.from + ')' : ''), 'scope-check-note');
+      var conf = cell(tr, 'Configured scopes'); conf.dataset.testid = 'scope-location-list';
+      if (!l.reported) { add(conf, 'div', 'Not reported by an observer', 'scope-check-note'); return tr; }
+      var listed = (l.listed || []).map(String), notListed = scopeNames(l.notListed);
+      add(conf, 'div', 'Has ' + listed.length + ' of ' + (listed.length + notListed.length) + ' recommended' + (l.wildcard ? ' · also *' : ''));
+      locLine(conf, 'Not in the list', notListed, 'scope-check-chip-muted', 'scope-location-not-listed');
+      locLine(conf, 'Recommended elsewhere', (l.otherMeshguide || []).map(String), '', 'scope-location-other');
+      locLine(conf, 'Not a meshguide.dk scope', (l.notMeshguide || []).map(String), '', 'scope-location-unknown');
+      var when = shortDate(r.listReportedAt);
+      add(conf, 'div', 'Observer report' + (when ? ', ' + when : ''), 'scope-check-note');
+      return tr;
     }
     function rowElement(r) {
       var tr = element('tr'); tr.dataset.publicKey = String(r.publicKey || '');
@@ -218,28 +340,34 @@
       return tr;
     }
     function render() {
-      var transport = state.view === 'transport';
-      var filtered = (transport ? searchTransportRows : searchRows)(rows, state.query);
+      var transport = state.view === 'transport', location = state.view === 'location';
+      var filtered = location ? locationRows(rows, state) : (transport ? searchTransportRows : searchRows)(rows, state.query);
       var pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       if (state.page >= pages) { state.page = pages - 1; save(); }
       var visible = filtered.slice(state.page * PAGE_SIZE, (state.page + 1) * PAGE_SIZE);
       var keep = new Set();
+      function rowKey(r) { return String((location ? r.pubkey : r.publicKey) || ''); }
       visible.forEach(function(r) {
-        var key = String(r.publicKey || ''); keep.add(key);
+        var key = rowKey(r); keep.add(key);
         var signature = responseScope + '|' + JSON.stringify(r), cached = rowNodes.get(key);
         if (!cached || cached.signature !== signature) {
-          var tr = (transport ? transportRowElement : rowElement)(r);
+          var tr = (location ? locationRowElement : transport ? transportRowElement : rowElement)(r);
           if (cached) tbody.replaceChild(tr, cached.el);
           cached = { el: tr, signature: signature }; rowNodes.set(key, cached);
         }
       });
       rowNodes.forEach(function(cached, key) { if (!keep.has(key)) { cached.el.remove(); rowNodes.delete(key); } });
       visible.forEach(function(r, index) {
-        var node = rowNodes.get(String(r.publicKey || '')).el;
+        var node = rowNodes.get(rowKey(r)).el;
         if (tbody.children[index] !== node) tbody.insertBefore(node, tbody.children[index] || null);
       });
-      pageLabel.textContent = filtered.length + ' of ' + rows.length + ' repeaters · Page ' + (state.page + 1) + ' of ' + pages;
+      pageLabel.textContent = filtered.length + ' of ' + rows.length + (location ? ' nodes' : ' repeaters') + ' · Page ' + (state.page + 1) + ' of ' + pages;
       previous.disabled = state.page === 0; next.disabled = state.page + 1 >= pages;
+      if (location) {
+        if (!filtered.length) message.textContent = rows.length ? 'No nodes match this search and filter.' : 'No repeater or room with an advertised position in Denmark.';
+        else if (message.dataset.loaded) message.textContent = 'What meshguide.dk recommends where each node stands, next to what it has. Information only.';
+        return;
+      }
       if (!filtered.length) message.textContent = rows.length ? 'No repeaters match this search.' : transport ? 'No repeater was seen forwarding flood traffic in this window and region.' : 'No confirmed observer declarations available. An unknown declaration is not the same as an empty declaration.';
       else if (message.dataset.loaded) message.textContent = 'Observed forwarding in ' + state.window + '. Results are limited to available observer coverage.';
     }
@@ -263,22 +391,43 @@
       scopeList.textContent = '';
       (data.scopes || []).forEach(function(sc) { var o = add(scopeList, 'option'); o.value = String(sc.name); });
     }
+    function showLocationSummary(data) {
+      var s = data.summary || {};
+      summary.textContent = count(s.total) + ' repeaters and rooms with a position in Denmark · default scope: ' +
+        count(s.defaultRecommended) + ' dk (the recommended default) · ' + count(s.defaultInList) + ' in the list for here · ' +
+        count(s.defaultOtherMeshguide) + ' recommended elsewhere · ' + count(s.defaultNotMeshguide) + ' not a meshguide.dk scope · ' +
+        count(s.defaultUndecoded) + ' cannot be decoded · ' + count(s.defaultNone) + ' no default scope or not known · configured list reported for ' +
+        count(s.listReported) + ' (' + count(s.listWithoutDk) + ' without dk)';
+      population.textContent = 'Not listed: ' + count(s.outside) + ' with a position outside Denmark, ' + count(s.unpositioned) +
+        ' without an advertised position. Companions and sensors are not checked. ';
+      var src = data.source || {};
+      var a = add(population, 'a', 'meshguide.dk ↗');
+      a.href = /^https:\/\//.test(String(src.url || '')) ? String(src.url) : 'https://meshguide.dk/';
+      a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer');
+      if (src.commit) add(population, 'span', ' rules at commit ' + String(src.commit).slice(0, 7) + '.');
+      var dagi = root.DagiFilter;
+      var credit = dagi && typeof dagi.creditElement === 'function' ? dagi.creditElement() : null;
+      if (credit) population.appendChild(credit);
+    }
     async function load(w, bust) {
       state.window = windowValue(w);
       applyView();
       toolbar.querySelectorAll('[data-win]').forEach(function(b) { b.classList.toggle('active', b.dataset.win === state.window); });
       var token = ++generation;
       if (!active) return;
-      var transport = state.view === 'transport';
+      var transport = state.view === 'transport', location = state.view === 'location';
       if (transport) save(); // a changed global region reaches the shareable link
       message.textContent = 'Loading scope audit…'; delete message.dataset.loaded;
       try {
-        var path = transport ? transportPath(state, regionParam()) : '/scope-audit?window=' + encodeURIComponent(state.window);
+        var path = location ? '/scope-check' : transport ? transportPath(state, regionParam()) : '/scope-audit?window=' + encodeURIComponent(state.window);
         var data = await options.api(path, { ttl: 30000, bust: !!bust, retry503: false });
         if (token !== generation || !active || !container.isConnected) return;
         if (!data || data.error || !Array.isArray(data.rows)) throw new Error(data && data.error || 'Invalid audit response');
         rows = data.rows;
-        if (transport) {
+        if (location) {
+          responseScope = '';
+          showLocationSummary(data);
+        } else if (transport) {
           responseScope = normalizeScope(data.scope); minForwarded = count(data.minForwarded);
           showTransportSummary(data);
         } else {
@@ -289,25 +438,33 @@
       } catch (err) {
         if (token !== generation || !active || !container.isConnected) return;
         rows = []; render(); summary.textContent = ''; population.textContent = '';
-        message.textContent = 'Failed to load scope audit: ' + String(err.message || err) + '. Use Refresh to retry.';
+        message.textContent = location && (err.status === 403 || err.status === 404)
+          ? (err.status === 403 ? 'The operator keeps this list private.' : 'This list needs the DAGI areas, which are off on this instance.')
+          : 'Failed to load scope audit: ' + String(err.message || err) + '. Use Refresh to retry.';
       }
     }
     applyView();
-    return { load: load, syncState: function(hash) { clearTimeout(searchTimer); state = stateFromHash(hash); generation++; input.value = state.query; scopeInput.value = state.scope; applyView(); render(); }, setActive: function(value) { active = value; generation++; }, destroy: function() { active = false; generation++; clearTimeout(searchTimer); } };
+    return { load: load, syncState: function(hash) { clearTimeout(searchTimer); state = stateFromHash(hash); generation++; input.value = state.query; scopeInput.value = state.scope; filterControl.select.value = state.filter; sortControl.select.value = state.sort; applyView(); render(); }, setActive: function(value) { active = value; generation++; }, destroy: function() { active = false; generation++; clearTimeout(searchTimer); } };
   }
   // Hash after a view-state change. Transport-only params are dropped in the declared view;
   // a present region= is written back so a copied transport link carries it (#531 syncs only a present region=).
-  function hashWithState(hash, query, page, view, scope, region) {
+  // loc ({filter, sort}) is the Location view's state, written only there.
+  function hashWithState(hash, query, page, view, scope, region, loc) {
     var parts = String(hash || '').split('?'); var params = new URLSearchParams(parts[1] || '');
     if (query) params.set('saq', query); else params.delete('saq');
     if (page) params.set('sap', String(page)); else params.delete('sap');
-    if (view === 'transport') params.set('sav', view); else params.delete('sav');
+    if (view === 'transport' || view === 'location') params.set('sav', view); else params.delete('sav');
+    var filter = view === 'location' && loc ? pick(LOCATION_FILTERS, loc.filter || '') : '';
+    var sort = view === 'location' && loc ? pick(LOCATION_SORTS, loc.sort || '') : '';
+    if (filter) params.set('slf', filter); else params.delete('slf');
+    if (sort) params.set('sls', sort); else params.delete('sls');
     if (view === 'transport' && scope) params.set('scope', scope); else params.delete('scope');
     if (view === 'transport' && region) params.set('region', region);
     return parts[0] + (params.toString() ? '?' + params.toString() : '');
   }
   var exported = { mount: mount, hashWithState: hashWithState, windowValue: windowValue, stateFromHash: stateFromHash, searchRows: searchRows, searchTransportRows: searchTransportRows, declarationAge: declarationAge, assessment: assessment,
-    normalizeScope: normalizeScope, transportPath: transportPath, transportEvidence: transportEvidence, pageSize: PAGE_SIZE };
+    normalizeScope: normalizeScope, transportPath: transportPath, transportEvidence: transportEvidence, pageSize: PAGE_SIZE,
+    locationRows: locationRows, listWithoutDefault: listWithoutDefault, locationFilters: LOCATION_FILTERS, locationSorts: LOCATION_SORTS };
   if (typeof module !== 'undefined' && module.exports) module.exports = exported;
   else root.ScopeAudit = exported;
 })(typeof window !== 'undefined' ? window : globalThis);

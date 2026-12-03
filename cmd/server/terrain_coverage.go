@@ -678,7 +678,10 @@ func (s *Server) handleTerrainCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-CoreScope-Cache", state)
 	resp := c.buildResponse(req, entry)
-	resp.Reach = s.coverageReachView(r.Context(), c, entry.meta.Reach)
+	// The owner's station radio (#1017 M4) is the snapshot's, at serve
+	// time: never part of the cached result.
+	resp.Station = req.end.radio.stationBlock()
+	resp.Reach = s.coverageReachViewFrom(r.Context(), c, entry.meta.Reach, &reachOrigin{centre: req.center, radio: req.end.radio})
 	writeJSON(w, resp)
 }
 
@@ -1135,6 +1138,10 @@ type CoverageResponse struct {
 	// Reach is the nodes in reach (#941 M2); null when they could not be
 	// evaluated.
 	Reach *CoverageReach `json:"reach"`
+	// Station is the centre node owner's approved radio (#1017 M4): the
+	// panel's starting values over the operator's, and the direction the
+	// panel and the reach list's counts apply. Absent without one.
+	Station *CoverageStationRadio `json:"station,omitempty"`
 }
 
 // CoverageCenter is the transmitter's position, snapped to 4 decimals.
