@@ -27,3 +27,6 @@ public/vendor/leaflet/** -text
 public/vendor/leaflet.heat/** -text
 public/vendor/chart.js/** -text
 public/vendor/swagger-ui-dist/** -text
+
+# #1035: the vendored meshguide.dk files are hash-pinned (internal/scopeguide/meshguide/README.md).
+internal/scopeguide/meshguide/** -text
