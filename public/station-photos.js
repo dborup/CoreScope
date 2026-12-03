@@ -495,6 +495,9 @@
       if (asked) return;
       asked = true;
       deps.loadImage(p.id).then(function (blob) {
+        // The list went while the image was on its way (Lock, a filter
+        // switch): no object URL for a row nobody sees.
+        if (!li.isConnected) return;
         var url = root.URL.createObjectURL(blob);
         deps.track(function () { root.URL.revokeObjectURL(url); });
         img.src = url;

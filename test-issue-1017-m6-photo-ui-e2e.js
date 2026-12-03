@@ -28,7 +28,10 @@
  *      photo:"keep" (review PR#1102 F6);
  *   9. admin Photos at 375x560: the last row scrolls clear of the bottom
  *      nav and a real tap reaches its Remove (review PR#1102 F5); a claim
- *      row's disabled Approve keeps its look (#898 PR#908 F7, PR#1102 F2).
+ *      row's disabled Approve keeps its look (#898 PR#908 F7, PR#1102 F2);
+ *  10. the admin Photos view's object URLs and observers go when the admin
+ *      switches to a claim filter (review PR#1102 F8) and on Lock (N4); an
+ *      image still on its way at Lock opens no object URL.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1017-m6-photo-ui-e2e.js
@@ -416,6 +419,76 @@ const photo = (i) => ({ id: PHOTO_ID.slice(0, 15) + i, width: 1600, height: 1200
       return v;
     });
     assert(op === '1', 'a disabled claim-row button is dimmed: ' + op);
+    await ctx.close();
+  });
+
+  // ── 10. Photo rows are disposed with the view ───────────────────────────
+  await step('admin Photos: a claim filter and Lock revoke the images and stop the observers', async () => {
+    const { ctx, page } = await newCtx({ viewport: { width: 375, height: 560 }, theme: 'light' });
+    // Twelve rows: the first ones load their image, the rest wait off screen
+    // with a live observer.
+    const rows = Array.from({ length: 12 }, (_, i) => ({ id: PHOTO_ID.slice(0, 14) + String(i).padStart(2, '0'), claimId: REQ_ID, pubkey: PK,
+      name: 'Roof ' + i, role: 'repeater', status: 'pending', claimStatus: 'approved', servable: true, bytes: 200000, width: 1600, height: 1200, createdAt: Date.now() - i }));
+    await ctx.route(u => pathOf(u) === '/api/admin/antenna-claims/photos', r => r.fulfill(json({ photos: rows, enabled: true })));
+    // hold: the second row's image waits for it (an image still on its way).
+    let hold = null;
+    // The handler returns at once: Playwright waits for it before the next.
+    await ctx.route(u => pathOf(u).startsWith('/api/admin/antenna-claims/photos/'), r => {
+      const answer = () => r.fulfill({ status: 200, contentType: 'image/jpeg', body: tinyJpeg }).catch(() => {});
+      if (hold && pathOf(r.request().url()).endsWith(rows[1].id)) hold.then(answer);
+      else return answer();
+    });
+    await ctx.route(u => pathOf(u) === '/api/admin/antenna-claims', r => r.fulfill(json({ claims: [], enabled: true })));
+    await page.addInitScript(() => {
+      const live = window.__liveObservers = new Set();
+      const urls = window.__urls = new Set();
+      const IO = window.IntersectionObserver.prototype;
+      const observe = IO.observe, disconnect = IO.disconnect, create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+      IO.observe = function (t) { live.add(this); return observe.call(this, t); };
+      IO.disconnect = function () { live.delete(this); return disconnect.call(this); };
+      URL.createObjectURL = function (b) { const u = create.call(URL, b); urls.add(u); return u; };
+      URL.revokeObjectURL = function (u) { urls.delete(u); return revoke.call(URL, u); };
+    });
+    const state = () => page.evaluate(() => {
+      const srcs = [...document.querySelectorAll('.ac-photo-item img')].map(i => i.src).filter(s => s.startsWith('blob:'));
+      return { observers: window.__liveObservers.size, shown: srcs, open: [...window.__urls] };
+    });
+    const loaded = async () => {
+      await page.waitForFunction(() => [...document.querySelectorAll('.ac-photo-item img')].some(i => i.src.startsWith('blob:')));
+      const s = await state();
+      assert(s.shown.length > 0 && s.shown.length < rows.length && s.observers > 0, 'not a part-loaded list: ' + JSON.stringify(s));
+      return s;
+    };
+    // gone: no observer is left, and no object URL is open.
+    const gone = async (what) => {
+      const s = await state();
+      assert(s.observers === 0 && s.open.length === 0, what + ' left ' + s.observers + ' observers and ' + s.open.length + ' object URLs');
+    };
+    await page.goto(BASE + '/#/tools/antenna-claims?filter=photos', { waitUntil: 'domcontentloaded' });
+    await page.fill('[data-testid="ac-admin-key"]', ADMIN_KEY);
+    await page.press('[data-testid="ac-admin-key"]', 'Enter');
+    await loaded();
+    await page.click('.ac-filter[data-filter="proven"]');
+    await page.waitForSelector('#acAdminList .ac-empty');
+    await gone('a claim filter');
+    // Back to Photos; the second row's image is held as it scrolls near,
+    // then Lock: the held image arrives after the list went and opens no
+    // object URL.
+    let release;
+    hold = new Promise((res) => { release = res; });
+    await page.click('.ac-filter[data-filter="photos"]');
+    await loaded();
+    const held = page.waitForRequest(r => r.url().endsWith(rows[1].id));
+    await page.locator('.ac-photo-item[data-photo-id="' + rows[1].id + '"]').scrollIntoViewIfNeeded();
+    await held;
+    await page.click('.ac-toolbar button:has-text("Lock")');
+    await page.waitForSelector('[data-testid="ac-admin-key"]');
+    await gone('Lock');
+    const late = page.waitForResponse(r => r.url().endsWith(rows[1].id));
+    release();
+    await late;
+    await page.waitForTimeout(300);
+    await gone('an image that arrived after Lock');
     await ctx.close();
   });
 

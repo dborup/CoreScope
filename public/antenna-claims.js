@@ -1966,6 +1966,9 @@
   function renderAdminBody() {
     var body = document.getElementById('acAdminBody');
     if (!body || !admin || !admin.filter) return;
+    // The photo rows' object URLs and observers go with the list: on a
+    // filter switch (review PR#1102 F8), on Lock and on a refused key (N4).
+    disposePhotoRows();
     body.textContent = '';
     if (!adminSession.has()) {
       var form = el('form', 'ac-key-form');
@@ -2035,9 +2038,6 @@
     if (!list || !admin) return Promise.resolve();
     var filter = admin.filter;
     if (filter === PHOTOS_VIEW) return loadAdminPhotos(list);
-    // The photo rows' object URLs and observers go with the Photos view
-    // (review PR#1102 F8).
-    disposePhotoRows();
     list.setAttribute('aria-busy', 'true');
     return request('GET', '/admin/antenna-claims?status=' + encodeURIComponent(filter), { admin: true }).then(function (data) {
       var claims = data && Array.isArray(data.claims) ? data.claims : [];

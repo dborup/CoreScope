@@ -12,8 +12,8 @@ const vm = require('vm');
 
 const SRC_PATH = path.join(__dirname, 'public', 'station-photos.js');
 
-function load() {
-  const ctx = { console, Promise, Math, JSON, Object, Array, String, Number, encodeURIComponent };
+function load(globals) {
+  const ctx = Object.assign({ console, Promise, Math, JSON, Object, Array, String, Number, encodeURIComponent }, globals);
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(SRC_PATH, 'utf8'), ctx, { filename: SRC_PATH });
@@ -162,6 +162,43 @@ test('approveBlocked: the claim must be approved, then the checklist ticked', ()
   // Both blocked: the claim comes first (review PR#1102 F10, mutant R12).
   const both = SP.approveBlocked({ status: 'pending', servable: false }, false);
   assert.ok(/claim/i.test(both) && !/checklist/i.test(both), both);
+});
+
+// ── The owner's upload: two on one page (review PR#1102 F9) ──────────────
+// fakeDocument is just enough DOM for mountUploader: elements keep their
+// properties, attributes and children.
+function fakeDocument() {
+  return {
+    createElement(tag) {
+      const attrs = {};
+      return {
+        tagName: tag.toUpperCase(), id: '', children: [], isConnected: true,
+        appendChild(c) { this.children.push(c); return c; },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return k in attrs ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        addEventListener() {},
+      };
+    },
+  };
+}
+
+test('two uploads on one page: each is labelled by its own title, no id twice', () => {
+  const doc = fakeDocument();
+  const sp = load({ document: doc });
+  const host = doc.createElement('div');
+  const opts = { requestId: ID, request: () => new Promise(() => {}), createStatusPoller: () => ({ start() {}, cancel() {} }) };
+  const ups = [sp.mountUploader(host, opts), sp.mountUploader(host, opts)];
+  const ids = [];
+  (function walk(n) { if (n.id) ids.push(n.id); n.children.forEach(walk); })(host);
+  assert.strictEqual(ids.length, 2, 'ids: ' + ids);
+  assert.strictEqual(new Set(ids).size, ids.length, 'an id twice: ' + ids);
+  for (const u of ups) {
+    const id = u.el.getAttribute('aria-labelledby');
+    const title = u.el.children.find(c => c.id === id);
+    assert.ok(id && title && title.tagName === 'H5', 'labelled by ' + id);
+    u.destroy();
+  }
 });
 
 (async () => {
