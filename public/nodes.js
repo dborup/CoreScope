@@ -867,22 +867,60 @@
       const advertMsgs = msgs.filter(isAdvertMessage);
       if (!advertMsgs.length) return;
 
-      // #1023 M4: never write a WS advert's name/position into a cached node.
-      // A hidden (🚫) node's advert still carries them; /api/nodes is the
-      // only source that applies the hide rules. The 5 s debounce above
-      // bounds this to one reload per window, however many adverts arrive.
-      //
       // #279: invalidateApiCache() clears only the TTL cache, so a plain
       // loadNodes(true) could still join a /nodes request that was already
       // in flight -- one the server may have answered before this advert
       // arrived, leaving the node that just advertised out of the list.
       // Same shape as the #243 /channels bug, and the same call-site fix:
       // bust never joins an in-flight request and takes its slot, so a
-      // later plain load joins this newer one.
-      _allNodes = null;
-      _fleetSkew = null;
-      invalidateApiCache('/nodes');
-      loadNodes(true, { bust: true });
+      // later plain load joins this newer one. A refresh that fetches
+      // nothing (the in-place branch below) is unaffected.
+      if (!_allNodes) {
+        invalidateApiCache('/nodes');
+        loadNodes(true, { bust: true });
+        return;
+      }
+
+      // #1023 M4: an advert whose name starts with a hidden-name prefix is
+      // a node hiding itself. Its name and position are never written into
+      // the list: a listed node is dropped, an unlisted one is not reloaded
+      // (the server leaves it out anyway). Neither costs a request.
+      const hiddenPrefixes = window.MC_HIDDEN_NAME_PREFIXES || [];
+      const byKey = new Map(_allNodes.map(n => [n.public_key, n]));
+      let needReload = false;
+      let dropped = null;
+      for (const m of advertMsgs) {
+        const payload = m.data && m.data.decoded && m.data.decoded.payload;
+        const pubKey = payload && (payload.pubKey || payload.public_key);
+        if (!pubKey) { needReload = true; break; }
+
+        if (isHiddenNodeName(payload.name, hiddenPrefixes)) {
+          (dropped || (dropped = new Set())).add(pubKey);
+          continue;
+        }
+        const existing = byKey.get(pubKey);
+        if (existing) {
+          if (payload.name) existing.name = payload.name;
+          if (payload.lat != null) existing.lat = payload.lat;
+          if (payload.lon != null) existing.lon = payload.lon;
+          const ts = m.data.packet && (m.data.packet.timestamp || m.data.packet.first_seen);
+          if (ts) existing.last_seen = ts;
+        } else {
+          needReload = true;
+          break;
+        }
+      }
+
+      if (needReload) {
+        _allNodes = null;
+        _fleetSkew = null;
+        invalidateApiCache('/nodes');
+      } else if (dropped) {
+        _allNodes = _allNodes.filter(n => !dropped.has(n.public_key));
+        // A cached /nodes answer still lists it; don't let a later load reuse it.
+        invalidateApiCache('/nodes');
+      }
+      loadNodes(true, { bust: true });  // #279, as above
     }, 5000);
   }
 
@@ -2391,6 +2429,18 @@
     });
   }
 
+  // #1023 M4: true when name starts with one of the hidden-name prefixes the
+  // server enforces (/api/config/client hiddenNamePrefixes, the same
+  // byte-prefix test as Config.IsNameHidden).
+  function isHiddenNodeName(name, prefixes) {
+    if (typeof name !== 'string' || !name || !prefixes) return false;
+    for (let i = 0; i < prefixes.length; i++) {
+      const p = prefixes[i];
+      if (typeof p === 'string' && p && name.startsWith(p)) return true;
+    }
+    return false;
+  }
+
   function isAdvertMessage(m) {
     if (m.type !== 'packet') return false;
     if (m.data && m.data.packet && m.data.packet.payload_type === 4) return true;
@@ -2418,6 +2468,7 @@
 
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
+  window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };
   window._nodesSetAllNodes = function(n) { _allNodes = n; _allNodesKey = wantedNodesQueryKey(); };
