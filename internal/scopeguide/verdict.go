@@ -77,7 +77,6 @@ type Verdict struct {
 // ParseList splits a configured_scope value into scope names without "#",
 // deduplicated in order, and says whether it holds the "*" wildcard.
 func ParseList(s string) (names []string, wildcard bool) {
-	seen := map[string]struct{}{}
 	for _, part := range strings.Split(s, ",") {
 		name := strings.TrimSpace(part)
 		if name == "*" {
@@ -88,10 +87,9 @@ func ParseList(s string) (names []string, wildcard bool) {
 		if name == "" {
 			continue
 		}
-		if _, dup := seen[name]; dup {
+		if contains(names, name) {
 			continue
 		}
-		seen[name] = struct{}{}
 		names = append(names, name)
 	}
 	return names, wildcard
@@ -111,19 +109,26 @@ func (g *Guide) Compare(rec Recommendation, node Node) Verdict {
 	if !rec.Covered {
 		return Verdict{NotApplicable: NotApplicableOutside}
 	}
-	recommended := make(map[string]struct{}, len(rec.Scopes))
-	for _, s := range rec.Scopes {
-		recommended[s.Name] = struct{}{}
-	}
 	return Verdict{
 		Applicable:     true,
 		Recommendation: rec,
-		Default:        g.compareDefault(rec, recommended, node),
-		List:           g.compareList(rec, recommended, node),
+		Default:        g.compareDefault(rec, node),
+		List:           g.compareList(rec, node),
 	}
 }
 
-func (g *Guide) compareDefault(rec Recommendation, recommended map[string]struct{}, node Node) DefaultCheck {
+// recommends reports whether name is in rec's list. The list is at most
+// MaxScopes (31) long, so a scan beats building a set per node.
+func recommends(rec Recommendation, name string) bool {
+	for _, s := range rec.Scopes {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Guide) compareDefault(rec Recommendation, node Node) DefaultCheck {
 	if node.DefaultUndecoded {
 		return DefaultCheck{Status: DefaultUndecoded}
 	}
@@ -132,7 +137,7 @@ func (g *Guide) compareDefault(rec Recommendation, recommended map[string]struct
 		return DefaultCheck{Status: DefaultNone}
 	}
 	c := DefaultCheck{Scope: name}
-	if _, ok := recommended[name]; ok {
+	if recommends(rec, name) {
 		c.Status = DefaultInList
 		if name == rec.Default {
 			c.Status = DefaultRecommended
@@ -145,25 +150,21 @@ func (g *Guide) compareDefault(rec Recommendation, recommended map[string]struct
 	return c
 }
 
-func (g *Guide) compareList(rec Recommendation, recommended map[string]struct{}, node Node) ListCheck {
+func (g *Guide) compareList(rec Recommendation, node Node) ListCheck {
 	if !node.ConfiguredReported {
 		return ListCheck{}
 	}
 	names, wildcard := ParseList(node.Configured)
 	l := ListCheck{Reported: true, Wildcard: wildcard}
-	has := make(map[string]struct{}, len(names))
-	for _, n := range names {
-		has[n] = struct{}{}
-	}
 	for _, s := range rec.Scopes {
-		if _, ok := has[s.Name]; ok {
+		if contains(names, s.Name) {
 			l.Listed = append(l.Listed, s.Name)
 		} else {
 			l.NotListed = append(l.NotListed, s)
 		}
 	}
 	for _, n := range names {
-		if _, ok := recommended[n]; ok {
+		if recommends(rec, n) {
 			continue
 		}
 		if g.IsMeshguideScope(n) {
@@ -173,4 +174,13 @@ func (g *Guide) compareList(rec Recommendation, recommended map[string]struct{},
 		}
 	}
 	return l
+}
+
+func contains(list []string, name string) bool {
+	for _, s := range list {
+		if s == name {
+			return true
+		}
+	}
+	return false
 }
