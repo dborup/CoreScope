@@ -499,6 +499,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Declared-region reports (#126): always registered, 404 while the opt-in
 	// clientRegions flag is off. See declared_regions.go.
 	r.HandleFunc("/api/nodes/{pubkey}/declared-regions", s.handleNodeDeclaredRegions).Methods("GET")
+	// #1035 M2: meshguide.dk's recommended scopes for where the node stands,
+	// next to its own. 404 while dagi.enabled is off. See node_scope_check.go.
+	r.HandleFunc("/api/nodes/{pubkey}/scope-check", s.handleNodeScopeCheck).Methods("GET")
 	r.HandleFunc("/api/nodes/resolve", s.handleResolvePrefix).Methods("GET")
 	r.HandleFunc("/api/rx-coverage", s.handleRxCoverage).Methods("GET")
 	r.HandleFunc("/api/rx-leaderboard", s.handleRxLeaderboard).Methods("GET")
