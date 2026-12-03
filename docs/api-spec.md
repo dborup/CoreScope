@@ -3098,6 +3098,7 @@ Client-side configuration values.
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
   "estimatedPositions": { "enabled": boolean }, // default: true; operator policy
+  "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
@@ -3137,6 +3138,12 @@ A zero-hop advert is never relayed (`path_len` 0), so only observers in
 direct radio range hear one: with zero-hop recommended on, "no zero-hop
 adverts heard" is "not enough data", never a deviation.
 
+
+`hiddenNamePrefixes` (#1023 M4) is exactly the list `hiddenNamePrefixes`
+enforces (empty entries dropped). The Nodes page uses it for one thing: a
+WebSocket advert whose name starts with one of them drops that node from the
+cached list at once, without a request, and its name and position are never
+shown. The marker is the public convention operators rename to, not a secret.
 ---
 
 ## GET /api/config/cache

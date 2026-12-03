@@ -10,11 +10,13 @@ package main
 // account_id, link_id and via = 'link', and decides them:
 //   - review (probation or an open objection): one row, the whole edit,
 //     proven and flagged, waiting for the administrator;
-//   - otherwise the edit is approved at once ('auto'; a clear-only edit
-//     'owner'), except new free text: the edit with its free text kept at
-//     what is in force is approved, and the whole edit waits for review as
-//     a second row (account.ReviewClaimID), which the administrator's
-//     approval puts in force through the claim queue as any proven claim.
+//   - otherwise one row, the whole edit, free text (contactPublic, a
+//     hardware model under "other") included, approved at once ('auto'; a
+//     clear-only edit 'owner'). Owner decision 2026-12-03: nothing in an
+//     owner's edit waits for the administrator except photos, which have
+//     their own review (#1017 M5). One row also keeps a photo uploaded on
+//     the edit's id safe: no held sibling can replace its details later
+//     (review PR#1102 N1).
 //
 // Last write wins by edit time: the approved row takes a part only when no
 // row in force for that part has a later (created_at, request_id); an edit
@@ -92,22 +94,10 @@ func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l ac
 	if review {
 		return nil, row.insert(ctx, tx, id, e, antennaclaim.StatusProven, nowMs)
 	}
-	structured, held, err := holdFreeText(ctx, tx, pk, e)
-	if err != nil {
+	if err := row.insert(ctx, tx, id, e, antennaclaim.StatusApproved, nowMs); err != nil {
 		return nil, err
 	}
-	if err := row.insert(ctx, tx, id, structured, antennaclaim.StatusApproved, nowMs); err != nil {
-		return nil, err
-	}
-	if dropped, err = putInForceByEditTime(ctx, tx, pk, id, at, nowMs); err != nil {
-		return nil, err
-	}
-	if held {
-		if err := row.insert(ctx, tx, account.ReviewClaimID(id), e, antennaclaim.StatusProven, nowMs); err != nil {
-			return nil, err
-		}
-	}
-	return dropped, nil
+	return putInForceByEditTime(ctx, tx, pk, id, at, nowMs)
 }
 
 // mustReview: the link is on probation or has an open objection.
@@ -122,35 +112,6 @@ func mustReview(ctx context.Context, tx *sql.Tx, linkID string, l account.Limits
 		return false, err
 	}
 	return probation || objected, nil
-}
-
-// holdFreeText returns e with its free text (contactPublic, a hardware
-// model under "other") kept at what is in force for the node, and whether
-// e changed any of it: that part waits for the administrator. Removing free
-// text is no risk and applies at once.
-func holdFreeText(ctx context.Context, tx *sql.Tx, pk string, e antennaclaim.Edit) (antennaclaim.Edit, bool, error) {
-	if e.Details == nil {
-		return e, false, nil
-	}
-	var contact, model sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT contact_public, hardware_model FROM node_antenna_claims
-		WHERE pubkey = ? AND status = 'approved' AND details_op = 'set' AND details_in_force = 1`, pk).Scan(&contact, &model)
-	if err != nil && err != sql.ErrNoRows {
-		return e, false, err
-	}
-	d := *e.Details
-	held := false
-	if d.ContactPublic != "" && d.ContactPublic != contact.String {
-		d.ContactPublic, held = contact.String, true
-	}
-	if d.HardwareModel != "" && d.HardwareModel != model.String {
-		d.HardwareModel, held = model.String, true
-	}
-	if !held {
-		return e, false, nil
-	}
-	e.Details = &d
-	return e, true, nil
 }
 
 // linkRow is what every row of one link edit shares.

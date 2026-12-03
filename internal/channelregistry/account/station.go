@@ -13,12 +13,12 @@ package account
 // it queued the edit), then request_id: an edit the ingestor applies after a
 // newer one never takes a part from it.
 //
-// Approval (owner decisions 7 of 2026-11-28 and 2026-12-02):
-//   - structured fields from any linked owner, verified or self-reported,
-//     are approved at once (approved_by 'auto'; a clear-only edit 'owner');
-//   - free text (a new contactPublic or a new hardware model under "other")
-//     waits for the administrator for everyone: the edit is split into the
-//     structured part, approved now, and the whole edit, waiting for review;
+// Approval (owner decisions of 2026-11-28, 2026-12-02 and 2026-12-03):
+//   - an edit from any linked owner, verified or self-reported, is approved
+//     at once as one row (approved_by 'auto'; a clear-only edit 'owner'),
+//     free text (contactPublic, a hardware model under "other") included:
+//     nothing in it waits for the administrator; only station photos do
+//     (#1017 M5), on their own review;
 //   - a new co-owner of a node that already had another owner is on
 //     probation for ProbationHours, and an owner with an open objection
 //     against their link waits for the administrator's decision: every edit
@@ -27,8 +27,6 @@ package account
 //     ones.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
@@ -86,14 +84,6 @@ const ProbationSQL = joinedCTE + `SELECT EXISTS(SELECT 1 FROM l
 // an account to a node (an upgrade, or linking again after leaving) carries
 // the open objections of its earlier links (review PR#1095 F1, N2).
 const ObjectedSQL = `SELECT EXISTS(SELECT 1 FROM link_objections WHERE link_id = ?1 AND status = 'open')`
-
-// ReviewClaimID is the id of the review row of edit requestID: the whole
-// edit, when its free text waits for the administrator while its
-// structured part is approved. Derived, so a replayed command finds it.
-func ReviewClaimID(requestID string) string {
-	h := sha256.Sum256([]byte(requestID + ":review"))
-	return hex.EncodeToString(h[:16])
-}
 
 // probationLimit resolves probationHours: nil or out of range is the default
 // (0, off); a value from 1 to MaxProbationHours turns probation on.

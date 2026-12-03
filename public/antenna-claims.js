@@ -1661,7 +1661,7 @@
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Saving\u2026', kind: 'info' });
-      loadStation(n, view).then(function (r) {
+      loadStation(n, view).then(function () {
         // The body is built only now: the inputs are pre-filled from
         // /station by this point, and a details set replaces every value,
         // so a Save tapped before the answer must not drop the approved
@@ -1672,11 +1672,10 @@
           return;
         }
         var claim = built2.body;
-        var held = AS.heldFreeText(claim, r && !r.stale ? r.details : null);
         return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
           if (!view.alive) return;
           view.station = null;
-          view.flash = AS.savedText(res.review, held);
+          view.flash = AS.savedText(res.review);
           view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
           renderOwnerSection(view.section, n, view);
         });

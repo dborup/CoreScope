@@ -661,6 +661,65 @@ async function run() {
     assert(hash === href, `Expected hash "${href}" but got "${hash}"`);
   });
 
+  // #1023 M4: a node that renames itself into hiding (name starts with a
+  // hidden-name prefix from /api/config/client) leaves the Nodes list at once;
+  // the advert's name and position are never shown. An ordinary advert for a
+  // listed node still updates it in place, and neither costs a request (#279).
+  await test('Nodes list drops a node whose WS advert renames it into hiding, without a request (#1023 M4)', async () => {
+    const ctx = await browser.newContext();
+    const p = await ctx.newPage();
+    const hidePk = 'e'.repeat(64), keepPk = 'f'.repeat(64);
+    const now = new Date().toISOString();
+    const served = [
+      { public_key: hidePk, name: 'Hide Me Node', role: 'repeater', lat: null, lon: null, last_seen: now, advert_count: 1 },
+      { public_key: keepPk, name: 'Keep Me Node', role: 'repeater', lat: null, lon: null, last_seen: now, advert_count: 1 },
+    ];
+    let listCalls = 0;
+    await p.route('**/api/config/client', async route => {
+      const res = await route.fetch();
+      const json = await res.json();
+      json.hiddenNamePrefixes = ['\u{1F6AB}'];
+      await route.fulfill({ response: res, json });
+    });
+    await p.route('**/api/nodes**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path !== '/api/nodes') return route.continue();
+      listCalls++;
+      await route.fulfill({ json: { nodes: served, total: served.length, counts: {} } });
+    });
+    try {
+      await p.goto(`${BASE}/#/nodes`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-loaded="true"]', { timeout: 15000 });
+      await p.waitForFunction(() => {
+        const b = document.getElementById('nodesBody');
+        return b && b.innerText.includes('Hide Me Node') && b.innerText.includes('Keep Me Node');
+      }, null, { timeout: 15000 });
+      await p.waitForFunction(() => Array.isArray(window.MC_HIDDEN_NAME_PREFIXES) && window.MC_HIDDEN_NAME_PREFIXES.length === 1, null, { timeout: 15000 });
+      const before = listCalls;
+      await p.evaluate(([hide, keep]) => {
+        const advert = (pk, name, lat, lon) => ({ type: 'packet', data: {
+          packet: { payload_type: 4, timestamp: new Date().toISOString() },
+          decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { type: 'ADVERT', pubKey: pk, name, lat, lon } } } });
+        for (let i = 0; i < 25; i++) {
+          wsListeners.forEach(fn => fn(advert(hide, '\u{1F6AB}LEAKED-HIDDEN-NAME', 55.5, 12.5)));
+          wsListeners.forEach(fn => fn(advert(keep, 'Keep Me Renamed', null, null)));
+        }
+      }, [hidePk, keepPk]);
+      // Past the 5 s WS debounce.
+      await p.waitForFunction(() => {
+        const b = document.getElementById('nodesBody');
+        return b && b.innerText.includes('Keep Me Renamed');
+      }, null, { timeout: 10000 });
+      const text = await p.evaluate(() => document.getElementById('nodesBody').innerText);
+      assert(!text.includes('LEAKED-HIDDEN-NAME'), 'the hiding advert name must never reach the node list');
+      assert(!text.includes('Hide Me Node'), 'the node that hid itself must leave the list');
+      const extra = listCalls - before;
+      assert(extra === 0, 'known-node adverts, hiding or not, cost no /api/nodes request (got ' + extra + ')');
+    } finally {
+      await ctx.close();
+    }
+  });
+
   // Test: Nodes page has WebSocket auto-update listener (#131)
   // NOTE: This test verifies the WS *infrastructure* exists on the Nodes page.
   // It deliberately does NOT wait for `table tbody tr` — that creates a flake
