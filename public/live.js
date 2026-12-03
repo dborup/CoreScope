@@ -2552,10 +2552,8 @@
       if (!map) return;
       const r = _liveResolveTile(dark);
       // #741 M1b — in place for a template, a swapped layer to or from WMS.
+      // The registry swaps the credit in Live's attribution control too (#1033).
       tileLayer = window.MC_syncBaseLayer(liveAutoLayerGroup, tileLayer, r, { maxZoom: 19 });
-      // The registry swaps the credit in Live's attribution control too.
-      if (typeof window.MC_setLayerAttribution === 'function') window.MC_setLayerAttribution(map, tileLayer, r.attribution);
-      else if (tileLayer.options) tileLayer.options.attribution = r.attribution;
       if (dark && r.refUrl) {
         if (!_liveDarkRefLayer) {
           _liveDarkRefLayer = window.MC_createBaseLayer({ url: r.refUrl, attribution: r.attribution }, { maxZoom: 19 }).addTo(liveAutoLayerGroup);

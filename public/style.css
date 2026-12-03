@@ -7864,6 +7864,8 @@ body.embed .warmup-pills { display: none !important; }
 .tp-seg-btn.active { background: var(--selected-bg); border-color: var(--los-line); }
 .tp-cancel:hover { background: var(--row-hover); }
 .tp-seg-btn:disabled { opacity: 0.45; cursor: default; }
+/* #1033 — Try again, under the error status in the chart's place. */
+.tp-retry { display: block; margin: 0 auto 12px; }
 /* #721: Move A / Move B sit under their end's name; Swap between the ends. */
 .tp-move { align-self: flex-start; min-width: 48px; }
 .tp-swap-field { min-width: 0; align-self: center; }

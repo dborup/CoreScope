@@ -416,8 +416,8 @@
       const r = _resolveTileUrl(dark);
       // #741 M1b — a template changes in place; to or from a WMS style the
       // registry swaps the layer inside the Auto group.
+      // The registry swaps the credit in the attribution control too (#1033).
       tileLayer = window.MC_syncBaseLayer(autoLayerGroup, tileLayer, r, { maxZoom: 19 });
-      if (tileLayer.options) tileLayer.options.attribution = r.attribution;
       // Esri reference (labels) overlay: add when needed, remove otherwise.
       if (dark && r.refUrl) {
         if (!_darkRefLayer) {
