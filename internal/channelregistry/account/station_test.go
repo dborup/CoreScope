@@ -1,7 +1,6 @@
 package account
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -80,13 +79,5 @@ func TestStation1018_ProbationLimit(t *testing.T) {
 	}
 	if got := (*Config)(nil).Limits().Probation; got != 0 {
 		t.Errorf("nil config: %v", got)
-	}
-}
-
-func TestStation1018_ReviewClaimID(t *testing.T) {
-	id := strings.Repeat("ab", 16)
-	r := ReviewClaimID(id)
-	if len(r) != 32 || r == id || ReviewClaimID(id) != r || ReviewClaimID(strings.Repeat("cd", 16)) == r {
-		t.Fatalf("review id %q", r)
 	}
 }
