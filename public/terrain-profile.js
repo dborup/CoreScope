@@ -35,6 +35,12 @@
   var FILL_CREDIT_TESTIDS = { dataset: 'tp-credit-fill-dataset', license: 'tp-credit-fill-license' };
   var ASSUMED_LABEL = 'assumed heights';
   var ENDPOINT = '/api/terrain/profile';
+  /* #1033: how long a profile request may take before the panel gives up
+   * on it. The server answers within its own 25 s deadline
+   * (terrainDeadline in cmd/server/terrain_profile.go, then 504), so this
+   * only fires when no answer comes at all: a proxy or a network that
+   * holds the request. Without it the panel stayed on "Measuring…". */
+  var REQUEST_TIMEOUT_MS = 35000;
   var HASH_PARAM = 'profile';
   var MAX_HEIGHT_M = 100;
   var EARTH_RADIUS_M = 6371000;      // internal/dhm/physics.go EarthRadiusM
@@ -659,6 +665,29 @@
     var km = Number(err.maxPathKm);
     var limit = isFinite(km) && km > 0 ? ' The terrain profile covers paths up to ' + round(km, 1) + ' km.' : '';
     return { label: 'Too long', text: 'This path is too long to measure.' + limit + ' Pick two ends closer together.' };
+  }
+
+  /* #1033: failureText words a failed request that is not a refusal: an
+   * upstream outage (502), a timeout (504, or no answer within
+   * REQUEST_TIMEOUT_MS), a busy server (503, 429), a network failure, or
+   * anything else. Each says the failure is passing, and the panel offers
+   * Try again beside it. err.status is the HTTP status, err.timeout and
+   * err.network are set by the request itself. */
+  function failureText(err) {
+    var status = err && Number(err.status);
+    var text;
+    if ((err && err.timeout) || status === 504) {
+      text = 'The terrain data took too long to answer. This is usually temporary. Try again in a moment.';
+    } else if (status === 502) {
+      text = 'The terrain data is unavailable right now. Outages like this are usually temporary. Try again in a moment.';
+    } else if (status === 503 || status === 429) {
+      text = 'The terrain service is busy right now. Try again in a moment.';
+    } else if (err && err.network) {
+      text = 'Could not reach the server. Check your connection and try again.';
+    } else {
+      text = 'Could not load the terrain profile. Try again in a moment.';
+    }
+    return { label: 'No profile', text: text };
   }
 
   // ── Per-viewer height memory ─────────────────────────────────────────────
@@ -1733,10 +1762,11 @@
     var doc = global.document;
     var mount = opts.mount || doc.body;
     var resolveNode = opts.resolveNode || function () { return null; };
-    var fetchJSON = opts.fetchJSON || function (url) {
-      return global.fetch(url).then(function (r) {
+    var fetchJSON = opts.fetchJSON || function (url, init) {
+      return global.fetch(url, init).then(function (r) {
         if (!r.ok) return r.json().catch(function () { return {}; }).then(function (b) {
           var err = new Error(b && b.error ? b.error : 'Request failed (' + r.status + ')');
+          err.status = r.status; // #1033: failureText words it by status
           // #839 §6: a refusal's limit, for refusal().
           if (b && isFinite(Number(b.maxPathKm))) err.maxPathKm = Number(b.maxPathKm);
           throw err;
@@ -2602,7 +2632,7 @@
       setClassified(null);
       if (ui.assumed) ui.assumed.hidden = true;
       presetPointDefaults();
-      return fetchJSON(requestURL(effectiveState())).then(function (data) {
+      return timed(requestURL(effectiveState())).then(function (data) {
         if (mine !== seq || !open) return;
         /* The server answers which height it used and where it came from,
          * so a customizer default can be applied without ever overruling an
@@ -2615,16 +2645,62 @@
         lookupHeritage(data, mine);
       }).catch(function (err) {
         if (mine !== seq || !open) return;
-        var why = refusal(err);
-        setChip({ state: 'error', tone: 'unknown', label: why ? why.label : 'No profile', detail: why ? why.text : String(err && err.message || err) });
+        var refused = refusal(err);
+        var why = refused || failureText(err);
+        setChip({ state: 'error', tone: 'unknown', label: why.label, detail: why.text });
         setSurfaceChip(null);
         setMixed(null);
         setClassified(null);
         if (ui.assumed) ui.assumed.hidden = true;
-        setStatus(why ? why.text : String((err && err.message) || 'Could not load the terrain profile.'), 'tp-error');
-        // A refusal the viewer can fix says so once, in the chart's place.
-        ui.detail.textContent = why ? '' : 'Could not load the terrain profile.';
+        // The words say it once, in the chart's place.
+        setStatus(why.text, 'tp-error');
+        ui.detail.textContent = '';
+        // #1033: a failure that passes gets Try again; a refusal the
+        // viewer has to act on (a shorter path) does not.
+        if (!refused) showRetry();
       });
+    }
+
+    /* #1033: timed is fetchJSON with a deadline. A request that has not
+     * answered within the timeout is aborted (the default fetchJSON takes
+     * the signal) and rejects with err.timeout; fetch's own failure is
+     * marked err.network. A late answer is dropped: the race is already
+     * decided. */
+    function timed(url) {
+      var ms = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : REQUEST_TIMEOUT_MS;
+      var ctrl = typeof global.AbortController === 'function' ? new global.AbortController() : null;
+      var timer = null;
+      var deadline = new Promise(function (_, reject) {
+        timer = global.setTimeout(function () {
+          timer = null;
+          if (ctrl) { try { ctrl.abort(); } catch (_) { /* already settled */ } }
+          var e = new Error('The terrain profile request timed out.');
+          e.timeout = true;
+          reject(e);
+        }, ms);
+      });
+      var call = fetchJSON(url, ctrl ? { signal: ctrl.signal } : undefined).then(null, function (err) {
+        // fetch() itself rejects with a TypeError when the server cannot
+        // be reached; an HTTP error carries its status instead.
+        if (err && typeof err === 'object' && err.name === 'TypeError' && !err.status) err.network = true;
+        throw err;
+      });
+      return Promise.race([call, deadline]).then(function (data) {
+        if (timer !== null) global.clearTimeout(timer);
+        return data;
+      }, function (err) {
+        if (timer !== null) global.clearTimeout(timer);
+        throw err;
+      });
+    }
+
+    function showRetry() {
+      if (!ui.chart) return;
+      var b = el('button', 'tp-seg-btn tp-retry', 'Try again');
+      b.type = 'button';
+      b.setAttribute('data-testid', 'tp-retry');
+      b.addEventListener('click', function () { request(); });
+      ui.chart.appendChild(b);
     }
 
     /* shut closes the panel and drops every answer still in flight. Only
@@ -2827,6 +2903,8 @@
     panelCap: panelCap,
     endsVisible: endsVisible,
     refusal: refusal,
+    failureText: failureText,
+    REQUEST_TIMEOUT_MS: REQUEST_TIMEOUT_MS,
     fmtDistance: fmtDistance,
     parseProfilePair: parseProfilePair,
     offered: offered,

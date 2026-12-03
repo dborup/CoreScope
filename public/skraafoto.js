@@ -236,7 +236,8 @@
     if (status === 429) return 'Too many photo requests from you just now.' + wait;
     if (status === 503) return 'Oblique photos are busy, or this server\'s daily allowance is used up.' + (retrySec > 0 ? wait : ' Try again later.');
     if (status === 404) return 'This photo was not found.';
-    return 'Oblique photos are unavailable right now.';
+    // #1033: an upstream outage passes; say so, or the viewer reads it as gone.
+    return 'Oblique photos are unavailable right now. This is usually temporary, so try again in a few minutes.';
   }
 
   function formatLink(s) {
