@@ -236,6 +236,10 @@ type Server struct {
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
+
+	// #1122: where observers without a position are placed, rebuilt with
+	// the neighbour graph (observer_postnummer.go); nil before the first.
+	observerPostnummer atomic.Pointer[observerPostnummerSnapshot]
 }
 
 // PerfStats tracks request performance.
@@ -4100,6 +4104,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			Hardware: observerHardware(o.Model),
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
+		s.applyObserverPostnummer(&resp, o, func() bool { return observerHasRealPosition(lat, lon) })
 		result = append(result, resp)
 	}
 	return ObserverListResponse{
@@ -4147,6 +4152,10 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
+		s.applyObserverPostnummer(&resp, obs, func() bool {
+			loc := s.db.GetNodeLocationsByKeys([]string{obs.ID})[strings.ToLower(obs.ID)]
+			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		})
 		return resp
 	}())
 }

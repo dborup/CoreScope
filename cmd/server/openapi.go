@@ -472,8 +472,8 @@ func routeDescriptions() map[string]routeMeta {
 		"POST /api/admin/link-objections/{id}/decide":   {Summary: "Decide an objection", Description: "Body {decision: upheld|dismissed}. Upheld removes the objected owner (as remove does); dismissed keeps them. The objector is told. Returns 202 {requestId}; 404 unless the objection is open.", Tag: "admin", Auth: true},
 
 		// Observers
-		"GET /api/observers":                                 {Summary: "List observers", Description: "Returns all known packet observers/gateways.", Tag: "observers"},
-		"GET /api/observers/{id}":                            {Summary: "Get observer detail", Tag: "observers"},
+		"GET /api/observers":                                 {Summary: "List observers", Description: "Returns all known packet observers/gateways. An observer with no position of its own and no IATA fix may carry an approximate postnummer placement (#1122): see the Observer schema.", Tag: "observers", Response: schemaRef("ObserverListResponse")},
+		"GET /api/observers/{id}":                            {Summary: "Get observer detail", Description: "One observer, with the same approximate postnummer placement fields as GET /api/observers (#1122).", Tag: "observers", Response: schemaRef("Observer")},
 		"GET /api/observers/{id}/metrics":                    {Summary: "Get observer metrics", Description: "Packet rates, uptime, and performance metrics.", Tag: "observers"},
 		"GET /api/observers/{id}/analytics":                  {Summary: "Get observer analytics", Tag: "observers"},
 		"GET /api/observers/{id}/neighbors":                  {Summary: "Get an observer's direct (zero-hop) neighbors", Description: "Ground truth from the observer's own /neighbors firmware report (#1865) -- distinct from the packet-path-inferred neighbor graph. Empty `neighbors` (never null) and an empty `reportedAt` mean the observer has never sent a /neighbors report: opt-in firmware, unavailable on non-PSRAM hardware -- absence is normal, not a fault. Each entry's `scopes` is null unless the neighbor's OTA scope query responded (status=\"responded\"); `name`/`role` are null when the pubkey doesn't resolve to a known node. `seenViaPackets` cross-references the packet-path-inferred neighbor_edges graph: false means this firmware-confirmed neighbor has never had a resolved packet path between it and the observer, a diagnostic signal (possible coverage gap or packet loss), not itself a fault.", Tag: "observers"},
@@ -1210,6 +1210,24 @@ func componentSchemas() map[string]interface{} {
 				"airtimeRelayCount":  map[string]interface{}{"type": "integer", "description": "Distinct relay count behind estimatedAirtimeMs. Present only alongside it."},
 			},
 		},
+		"ObserverListResponse": &openAPISchema{Type: "object", Properties: map[string]*openAPISchema{
+			"observers":   {Type: "array", Items: openAPIRef("Observer")},
+			"server_time": {Type: "string", Description: "RFC3339 UTC time the list was built."},
+		}},
+		"Observer": &openAPISchema{Type: "object", Description: "A packet observer/gateway. Only the position fields are spelled out here; the row carries more (packet counts, firmware, clock and relay fields).", Properties: map[string]*openAPISchema{
+			"id":                  {Type: "string", Description: "Observer id (its mesh public key for most observers)."},
+			"lat":                 {Type: "number", Nullable: true, Description: "The observer's own node position, null when it has none. Never the approximate placement below."},
+			"lon":                 {Type: "number", Nullable: true, Description: "Paired with lat."},
+			"positionSource":      {Type: "string", Enum: []string{"postnummer"}, Description: "Present only for an approximate placement (#1122): the observer has no position of its own and no IATA fix, and a weighted centroid of its positioned neighbours (hidden neighbours left out, 30 km geo-sanity filter) lies in a Danish postnummer, or within 10 km of one. Absent otherwise. Turned off by estimatedPositions.enabled=false."},
+			"approxPostnummer":    openAPIRef("ObserverPostnummer"),
+			"approxNeighborCount": {Type: "integer", Description: "How many positioned neighbours the estimate rests on (1 or more). Present only with positionSource."},
+			"approxLat":           {Type: "number", Description: "The postnummer's label point (a point inside the code, not the estimate itself), for drawing an approximate marker. Present only with positionSource. Not a position fix: distance and coverage features ignore it."},
+			"approxLon":           {Type: "number", Description: "Paired with approxLat."},
+		}},
+		"ObserverPostnummer": &openAPISchema{Type: "object", Description: "The postnummer an observer is approximately placed in (#1122). A block-sized street postcode is reported as its group (e.g. 1050 København K). Present only with positionSource.", Properties: map[string]*openAPISchema{
+			"code": {Type: "string", Description: "Postnummer, e.g. \"8000\"."},
+			"name": {Type: "string", Description: "Postnummer name (town), e.g. \"Aarhus C\"."},
+		}},
 		"PingScorePathResponse": &openAPISchema{Type: "object", Properties: map[string]*openAPISchema{
 			"status":     {Type: "string", Enum: []string{"live", "archived", "unavailable", "initializing"}},
 			"capturedAt": {Type: "string", Description: "UTC archive capture time, present for archived geometry."},

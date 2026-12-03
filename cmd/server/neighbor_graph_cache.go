@@ -113,6 +113,9 @@ func (s *Server) recomputeNeighborGraphCacheTick(rebuildGraph bool) {
 	start := time.Now()
 	if rebuildGraph {
 		s.rebuildNeighborGraph()
+		// #1122: the observer placements rest on the same neighbour data;
+		// refreshed here, never on a request.
+		s.recomputeObserverPostnummer()
 	}
 	resp := s.buildDefaultNeighborGraphResponse()
 	var buf bytes.Buffer
