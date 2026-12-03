@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
 const ownerAdminPath1114 = "/api/admin/owner-analytics"
@@ -239,6 +240,30 @@ func TestOwnerAdminSummary1114_SupersededEditsStay(t *testing.T) {
 	}
 	if n := len(at); n != 9+5 {
 		t.Errorf("%d station edits, want 14 (9 + 5 new)", n)
+	}
+}
+
+// Review "CS-Testmachine1 PR#1118" R1: a station edit still waiting for
+// review (status proven: an edit under probation or with an open objection,
+// #1120) is not a saved change, so it stays out of the recent changes, even
+// as the newest claim. The approved edit saved just before it is listed.
+func TestOwnerAdminSummary1114_HeldEditNotInRecentChanges(t *testing.T) {
+	o := adminFixture1114(t)
+	o.claim("b000000000000060", n1002KbhK, 1, 2*time.Second, nil)
+	o.claim("b000000000000061", n1002KbhK, 1, time.Second, func(r *claimRow898) {
+		r.status, r.dIn = antennaclaim.StatusProven, false
+	})
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET reviewed_at = NULL, approved_by = NULL WHERE request_id = 'b000000000000061'`)
+	got := o.admin()
+	listed := map[string]bool{}
+	for _, c := range got.RecentChanges {
+		listed[c.ID] = true
+	}
+	if listed["b000000000000061"] {
+		t.Error("a held edit, still waiting for review, is listed as a saved change")
+	}
+	if !listed["b000000000000060"] {
+		t.Error("the approved edit saved before it is missing")
 	}
 }
 

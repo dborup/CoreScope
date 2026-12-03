@@ -23,6 +23,8 @@
  *      open objection there is no such button;
  *   5b. in Summary only the Summary button is pressed, and Refresh fetches
  *      the summary again (not the links);
+ *   5c. a server with owner accounts off ({enabled: false}) says so and
+ *      draws no totals or sections;
  *   6. a summary answer that arrives after the view was left draws nothing;
  *   7. 375x560 in light and dark: nothing scrolls sideways, the section
  *      buttons are at least 44 px tall where the theme sizes them; desktop
@@ -97,7 +99,7 @@ function summaryBody(noObjections) {
         }
       } catch (_) {}
     }, theme);
-    const rec = { keys: [], summaryGets: 0, linkQueries: [], status: 200, hold: null, noObjections: false };
+    const rec = { keys: [], summaryGets: 0, linkQueries: [], status: 200, hold: null, noObjections: false, accountsOff: false };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     await ctx.route((u) => {
       const p = pathOf(u);
@@ -113,7 +115,7 @@ function summaryBody(noObjections) {
       }
       rec.summaryGets++;
       if (rec.hold) await rec.hold;
-      return json(r, 200, summaryBody(rec.noObjections));
+      return json(r, 200, rec.accountsOff ? { enabled: false } : summaryBody(rec.noObjections));
     });
     return { ctx, rec };
   }
@@ -247,6 +249,21 @@ function summaryBody(noObjections) {
     assert((await page.locator('[data-testid="owners-summary-objections-heading"]').textContent()) === 'Open objections (0)', 'heading');
     assert((await page.locator('[data-testid="owners-summary-objections"]').textContent()) === 'No open objections.', 'empty text');
     assert(await page.locator('[data-testid="owners-summary-to-objections"]').count() === 0, 'a Decide button with no objection');
+    await ctx.close();
+  });
+
+  await step('accounts off ({enabled: false}): the summary says so and draws no section', async () => {
+    const { ctx, rec } = await newCtx('light', { width: 1280, height: 800 });
+    rec.accountsOff = true;
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/tools/node-owners?view=summary', { waitUntil: 'domcontentloaded' });
+    await unlock(page);
+    await page.waitForFunction(() => /Owner accounts are off on this server\./.test((document.querySelector('[data-testid="owners-admin-summary"]') || {}).textContent || ''),
+      null, { timeout: 15000 });
+    assert(rec.summaryGets >= 1, 'the summary was fetched');
+    for (const id of ['owners-summary-totals', 'owners-summary-objections', 'owners-summary-photos', 'owners-summary-changes']) {
+      assert(await page.locator(`[data-testid="${id}"]`).count() === 0, id + ' drawn with accounts off');
+    }
     await ctx.close();
   });
 
