@@ -114,7 +114,7 @@ async function main() {
         const rec = await odense.locator('[data-testid="scope-location-recommended"] .badge-scope').allTextContents();
         for (const s of ['dk', 'dk-fyn-odense', 'dk-fyn', 'dk5', 'dk5000']) assert.ok(rec.includes(s), s + ' in ' + rec);
         assert.match(await odense.textContent(), /5000 Odense C/);
-        assert.match(await odense.locator('[data-testid="scope-location-default"]').textContent(), /^dk\s*the recommended default scope$/);
+        assert.match(await odense.locator('[data-testid="scope-location-default"]').textContent(), /^dk\s*the recommended default scope \(from an earlier scoped advert\)$/);
         const list = await odense.locator('[data-testid="scope-location-list"]').textContent();
         assert.match(list, /Has 2 of \d+ recommended · also \*/);
         assert.deepEqual(await odense.locator('[data-testid="scope-location-unknown"] .badge-scope').allTextContents(), ['dk-kb']);
@@ -124,7 +124,7 @@ async function main() {
         assert.match(frb, /2000 Frederiksberg/);
         assert.match(frb, /No postal scopes here/);
         assert.match(frb, /dk2100\s*not among meshguide\.dk’s scopes/);
-        assert.match(await page.textContent('#scope-audit-rows tr[data-public-key="' + LISTED[4] + '"]'), /cannot be decoded/);
+        assert.match(await page.textContent('#scope-audit-rows tr[data-public-key="' + LISTED[4] + '"]'), /cannot be decoded\s*the newest flood advert \(\d{4}-\d\d-\d\d\) was scoped with a region this instance has no name for/);
         // Markup in a name stays text.
         assert.match(await page.textContent('#scope-audit-rows tr[data-public-key="' + LISTED[5] + '"] a'), /<img src=x/);
         assert.equal(await page.evaluate(() => window.__xss1035), undefined);

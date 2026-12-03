@@ -72,33 +72,42 @@
     return dd;
   }
 
-  /** defaultValue is the "Default scope" row: the scope (or "cannot be
-   *  decoded"), how it relates to the recommendation and where it comes
-   *  from (data.defaultSource, cmd/server/node_scope_check.go: the node's
-   *  own report, its newest flood advert or an earlier scoped advert). */
-  function defaultValue(data) {
-    var box = el('span');
+  /** describeDefault is the wording of a node's default scope, shared by
+   *  the node page and the Scope Audit Location view (#1035 M3): the chip
+   *  (the scope, "cannot be decoded" or none), how it relates to the
+   *  recommendation and where it comes from (data.defaultSource,
+   *  cmd/server/node_scope_check.go: the node's own report, its newest
+   *  flood advert or an earlier scoped advert). Plain strings only. */
+  function describeDefault(data) {
+    data = data || {};
     var d = data.default || {};
     var status = d.status;
     var src = data.defaultSource;
     var advertAt = data.defaultAdvertAt ? ' (' + shortDate(data.defaultAdvertAt) + ')' : '';
-    var text, from = '';
+    var out = { chip: null, unknown: false, text: '', from: '' };
+    if (status === 'undecoded') { out.chip = 'cannot be decoded'; out.unknown = true; }
+    else if (d.scope) out.chip = String(d.scope);
     if (status === 'none' && !src) {
-      text = 'Not known: no flood advert from this node is stored here.';
+      out.text = 'Not known: no flood advert from this node is stored here.';
     } else if (status === 'none' && src === 'advert') {
-      text = 'no default scope: the newest flood advert' + advertAt + ' was not scoped';
+      out.text = 'no default scope: the newest flood advert' + advertAt + ' was not scoped';
     } else if (status === 'undecoded' && src === 'advert') {
-      text = 'the newest flood advert' + advertAt + ' was scoped with a region this instance has no name for';
+      out.text = 'the newest flood advert' + advertAt + ' was scoped with a region this instance has no name for';
     } else {
-      text = defaultText(status);
-      if (src === 'confirmed') from = 'reported by the node' + (data.defaultConfirmedAt ? ', ' + shortDate(data.defaultConfirmedAt) : '');
-      else if (src === 'advert') from = 'newest flood advert' + (data.defaultAdvertAt ? ', ' + shortDate(data.defaultAdvertAt) : '');
-      else if (src === 'inferred') from = 'from an earlier scoped advert';
+      out.text = defaultText(status);
+      if (src === 'confirmed') out.from = 'reported by the node' + (data.defaultConfirmedAt ? ', ' + shortDate(data.defaultConfirmedAt) : '');
+      else if (src === 'advert') out.from = 'newest flood advert' + (data.defaultAdvertAt ? ', ' + shortDate(data.defaultAdvertAt) : '');
+      else if (src === 'inferred') out.from = 'from an earlier scoped advert';
     }
-    if (status === 'undecoded') box.appendChild(el('span', 'badge-scope badge-scope-unknown', 'cannot be decoded'));
-    else if (d.scope) box.appendChild(el('span', 'badge-scope', d.scope));
-    box.appendChild(el('span', 'scope-check-note', (box.firstChild ? ' ' : '') + text));
-    if (from) box.appendChild(el('span', 'scope-check-note', ' (' + from + ')'));
+    return out;
+  }
+
+  function defaultValue(data) {
+    var box = el('span');
+    var p = describeDefault(data);
+    if (p.chip) box.appendChild(el('span', 'badge-scope' + (p.unknown ? ' badge-scope-unknown' : ''), p.chip));
+    box.appendChild(el('span', 'scope-check-note', (p.chip ? ' ' : '') + p.text));
+    if (p.from) box.appendChild(el('span', 'scope-check-note', ' (' + p.from + ')'));
     return box;
   }
 
@@ -229,5 +238,5 @@
       .catch(function () { return false; });
   }
 
-  root.NodeScopeCheck = { SECTION_ID: SECTION_ID, applies: applies, render: render, mount: mount, defaultText: defaultText };
+  root.NodeScopeCheck = { SECTION_ID: SECTION_ID, applies: applies, render: render, mount: mount, defaultText: defaultText, describeDefault: describeDefault };
 })(typeof window !== 'undefined' ? window : this);

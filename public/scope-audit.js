@@ -15,7 +15,7 @@
     { key: '', label: 'All' },
     { key: 'default-elsewhere', label: 'Default scope not in the list for here' },
     { key: 'default-undecoded', label: 'Default scope cannot be decoded' },
-    { key: 'default-none', label: 'No scoped flood advert' },
+    { key: 'default-none', label: 'No default scope, or not known' },
     { key: 'list-reported', label: 'Configured list reported' },
     { key: 'list-without-dk', label: 'Configured list without dk' },
     { key: 'list-not-meshguide', label: 'List has names meshguide.dk does not have' }
@@ -248,13 +248,16 @@
       chipList(line, names, cls);
     }
     function shortDate(v) { var d = new Date(v); return v && !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : ''; }
-    // Wording of the default-scope categories is the node page's (#1035 M2).
-    function defaultWords(status) {
+    // Wording of the default scope is the node page's (#1035 M2,
+    // NodeScopeCheck.describeDefault): the same row, the same words.
+    function defaultParts(r) {
       var nsc = root.NodeScopeCheck;
-      return nsc && typeof nsc.defaultText === 'function' ? nsc.defaultText(status) : String(status || '');
+      if (nsc && typeof nsc.describeDefault === 'function') return nsc.describeDefault(r);
+      var d = (r && r.default) || {};
+      return { chip: d.status === 'undecoded' ? 'cannot be decoded' : (d.scope ? String(d.scope) : null), unknown: d.status === 'undecoded', text: String(d.status || ''), from: '' };
     }
     function locationRowElement(r) {
-      var pk = String(r.pubkey || ''), rec = r.recommendation || {}, d = r.default || {}, l = r.list || {};
+      var pk = String(r.pubkey || ''), rec = r.recommendation || {}, l = r.list || {};
       var tr = element('tr'); tr.dataset.publicKey = pk;
       nameCell(tr, r, pk);
       var where = cell(tr, 'Where it stands');
@@ -263,9 +266,9 @@
       var recommended = cell(tr, 'Recommended here (meshguide.dk)');
       chipList(recommended, scopeNames(rec.scopes)).dataset.testid = 'scope-location-recommended';
       var def = cell(tr, 'Default scope'); def.dataset.testid = 'scope-location-default';
-      if (d.status === 'undecoded') add(def, 'span', 'cannot be decoded', 'badge-scope badge-scope-unknown');
-      else if (d.scope) add(def, 'span', String(d.scope), 'badge-scope');
-      add(def, 'div', defaultWords(d.status), 'scope-check-note');
+      var dp = defaultParts(r);
+      if (dp.chip) add(def, 'span', dp.chip, dp.unknown ? 'badge-scope badge-scope-unknown' : 'badge-scope');
+      add(def, 'div', dp.text + (dp.from ? ' (' + dp.from + ')' : ''), 'scope-check-note');
       var conf = cell(tr, 'Configured scopes'); conf.dataset.testid = 'scope-location-list';
       if (!l.reported) { add(conf, 'div', 'Not reported by an observer', 'scope-check-note'); return tr; }
       var listed = (l.listed || []).map(String), notListed = scopeNames(l.notListed);
@@ -393,7 +396,7 @@
       summary.textContent = count(s.total) + ' repeaters and rooms with a position in Denmark · default scope: ' +
         count(s.defaultRecommended) + ' dk (the recommended default) · ' + count(s.defaultInList) + ' in the list for here · ' +
         count(s.defaultOtherMeshguide) + ' recommended elsewhere · ' + count(s.defaultNotMeshguide) + ' not a meshguide.dk scope · ' +
-        count(s.defaultUndecoded) + ' cannot be decoded · ' + count(s.defaultNone) + ' no scoped advert · configured list reported for ' +
+        count(s.defaultUndecoded) + ' cannot be decoded · ' + count(s.defaultNone) + ' no default scope or not known · configured list reported for ' +
         count(s.listReported) + ' (' + count(s.listWithoutDk) + ' without dk)';
       population.textContent = 'Not listed: ' + count(s.outside) + ' with a position outside Denmark, ' + count(s.unpositioned) +
         ' without an advertised position. Companions and sensors are not checked. ';

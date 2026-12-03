@@ -151,6 +151,17 @@ test('render: each source of the default says where it comes from', () => {
   assert.strictEqual(def({ default: { status: 'none' } }), 'Not known: no flood advert from this node is stored here.');
 });
 
+// The Scope Audit Location view (#1035 M3) words the default with the
+// same helper: plain strings, the same as the node page's row.
+test('describeDefault: the shared wording, plain strings', () => {
+  const { M } = world();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.describeDefault(answer({ default: { status: 'undecoded' }, defaultSource: 'advert', defaultAdvertAt: '2026-12-02T07:30:00Z' })))),
+    { chip: 'cannot be decoded', unknown: true, text: 'the newest flood advert (2026-12-02) was scoped with a region this instance has no name for', from: '' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.describeDefault(answer({ defaultSource: 'inferred' })))),
+    { chip: 'dk', unknown: false, text: 'the recommended default scope', from: 'from an earlier scoped advert' });
+  assert.strictEqual(M.describeDefault(null).text, 'no default scope');
+});
+
 // Review R4 on #1106: a confirmation time is only shown with the node's own
 // report, never next to a default from an advert or an unknown one.
 test('render: a confirmation time only with the node\'s own report', () => {
