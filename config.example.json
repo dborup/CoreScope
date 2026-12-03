@@ -668,7 +668,12 @@
   },
   "dagi": {
     "enabled": true,
-    "_comment": "#740: the DAGI filters ?kommune=, ?landsdel=, ?dkregion= and ?postnr= (Klimadatastyrelsen's administrative boundaries, embedded in the server) on /api/nodes, /api/packets and every endpoint that takes area, plus GET /api/config/dagi and /api/config/dagi/polygons. Omit this section or enabled to keep the default (true); only the exact key dagi.enabled is read. false turns the filters and both endpoints off and skips the in-memory index (about 7 MB). Requires a server restart."
+    "_comment": "#740: the DAGI filters ?kommune=, ?landsdel=, ?dkregion= and ?postnr= (Klimadatastyrelsen's administrative boundaries, embedded in the server) on /api/nodes, /api/packets and every endpoint that takes area, plus GET /api/config/dagi and /api/config/dagi/polygons. Omit this section or enabled to keep the default (true); only the exact key dagi.enabled is read. false turns the filters and both endpoints off and skips the in-memory index (about 7 MB). Requires a server restart.",
+    "gapLinks": {
+      "observerGuideUrl": "",
+      "hardwareUrl": "",
+      "_comment": "#1034: the recruiting links the Areas (DAGI) gap list shows next to an area without a repeater or observer: an observer guide and hardware recommendations. Each is an absolute http(s) URL or a path on this site (e.g. /observer/); empty or left out = no link (the default). A bad value logs a warning and is left out. Served on GET /api/config/dagi as gapLinks (absent when none). Requires a server restart."
+    }
   },
   "scopeCheck": {
     "publicList": true,

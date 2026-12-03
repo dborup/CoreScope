@@ -80,6 +80,11 @@ type dagiAreaSlots struct {
 	// byLayer is each layer's slots by code, the order /api/config/dagi
 	// lists them (#1002 M2).
 	byLayer [dagiLayerCount][]int32
+	// #1034: each slot's border for the gap distances, its population (-1:
+	// none) and the population table's source (nil: no table).
+	geom       []dagiSlotGeom
+	population []int
+	popSource  *DagiPopulationSource
 }
 
 var (
@@ -119,6 +124,15 @@ func dagiAreaSlotsFor(idx *dagiIndex) *dagiAreaSlots {
 		ls := t.byLayer[l]
 		sort.Slice(ls, func(i, j int) bool { return t.slots[ls[i]].key < t.slots[ls[j]].key })
 	}
+	t.geom = make([]dagiSlotGeom, len(t.slots))
+	for si := range t.slots {
+		t.geom[si] = dagiSlotGeometry(&idx.layers[t.slots[si].layer], t.slots[si].key)
+	}
+	if pop, err := dagiPopulationDefault(); err == nil {
+		t.population, t.popSource = dagiSlotPopulations(idx, t, pop), &pop.source
+	} else {
+		t.population = dagiSlotPopulations(idx, t, &dagiPopulation{})
+	}
 	dagiAreaSlotsCache[idx] = t
 	return t
 }
@@ -136,6 +150,11 @@ type dagiAreaCounts struct {
 	// (observers, plus the listed ones with no observation in the window).
 	activeRepeaters, activeRooms, activeCompanions, activeSensors int
 	observersTotal                                                int
+
+	// #1034: the latest last-seen of the area's repeaters, and the gap
+	// distances (nil: no such gap, or no candidate).
+	repeaterLastSeen                     time.Time
+	nearestRepeaterKm, nearestObserverKm *float64
 }
 
 // dagiAreaStats is one published pass; never changed after.
@@ -152,6 +171,10 @@ type dagiAreaStats struct {
 	prefixGen     uint64
 	lockHeld      time.Duration // the transmission pass under s.mu.RLock
 	transmissions int           // transmissions the pass read
+	// #1034: the gap distance step (outside the lock) and how many (row,
+	// missing kind) distances it measured.
+	gapDistance  time.Duration
+	distanceRows int
 }
 
 // DagiAreaTotals is national, from the same pass: visible nodes only.
@@ -159,6 +182,10 @@ type DagiAreaTotals struct {
 	Nodes          int `json:"nodes"`          // visible nodes
 	Unpositioned   int `json:"unpositioned"`   // visible, no usable position: in no area
 	OutsideDenmark int `json:"outsideDenmark"` // visible, positioned, in no kommune
+	// ObserversUnpositioned is the listed, visible observers whose node has
+	// no usable position: they count in no area, so an area can show
+	// no-observer while one runs there (#1034).
+	ObserversUnpositioned int `json:"observersUnpositioned"`
 }
 
 // DagiAreaRow is one area's numbers.
@@ -198,9 +225,29 @@ type DagiAreaRow struct {
 	// (outside the kommune division, 0.35 km²) and for every postnummer.
 	RepeatersPer100Km2 *float64 `json:"repeatersPer100Km2"`
 	ObserversPer100Km2 *float64 `json:"observersPer100Km2"`
-	// Gaps flags missing coverage (#1002 M2, dagiAreaGaps): "no-nodes",
-	// "no-repeater", "no-observer", "nothing-heard". Absent: none.
+	// Gaps flags missing coverage (#1002 M2; one definition since #1034,
+	// dagiAreaGaps): "no-nodes", "no-repeater", "no-observer",
+	// "nothing-heard". Absent: none.
 	Gaps []string `json:"gaps,omitempty"`
+	// #1034 M1, the gap list's data, from the same pass:
+	// ObserversListed is every listed (registered) observer with a position
+	// in the area, the silent ones too: what no-observer looks at.
+	ObserversListed int `json:"observersListed"`
+	// Region is a kommune's regionskode (for grouping), absent elsewhere.
+	Region string `json:"region,omitempty"`
+	// StaleRepeaterLastSeen is the latest last-seen of the area's
+	// repeaters when none of them is active (RFC 3339); absent otherwise.
+	StaleRepeaterLastSeen string `json:"staleRepeaterLastSeen,omitempty"`
+	// NearestRepeaterKm (with no-repeater) and NearestObserverKm (with
+	// no-observer) are the distance from the area's border to the nearest
+	// repeater / listed observer that counts in another area; absent
+	// without that gap or without any candidate.
+	NearestRepeaterKm *float64 `json:"nearestRepeaterKm,omitempty"`
+	NearestObserverKm *float64 `json:"nearestObserverKm,omitempty"`
+	// Population is Danmarks Statistik's population on the table's
+	// reference date (kommune, postnummer; a street-postcode group sums its
+	// members); absent where the table has none.
+	Population *int `json:"population,omitempty"`
 }
 
 // DagiAreaComparisonResponse is GET /api/analytics/dagi-areas?layer= (#1002
@@ -216,6 +263,9 @@ type DagiAreaComparisonResponse struct {
 	CoveredHours  float64        `json:"coveredHours"`
 	Credit        string         `json:"credit"`
 	Totals        DagiAreaTotals `json:"totals"`
+	// Population is the population table's source and credit, for the
+	// layers that have one (#1034).
+	Population *DagiPopulationSource `json:"population,omitempty"`
 	// Rows are in /api/config/dagi's order (by code); the client sorts.
 	Rows []DagiAreaRow `json:"rows"`
 }
@@ -248,6 +298,8 @@ type DagiAreaOverviewResponse struct {
 	RelayedPerHour   [dagiAreaHours]int32 `json:"relayedPerHour"`
 	BusiestRepeaters []DagiAreaRepeater   `json:"busiestRepeaters"`
 	Totals           DagiAreaTotals       `json:"totals"`
+	// Population is as in the comparison (#1034).
+	Population *DagiPopulationSource `json:"population,omitempty"`
 }
 
 // dagiAreaNode is one visible node of a pass and its slot per layer (-1:
@@ -274,7 +326,8 @@ type dagiAreaBuilder struct {
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
 
-	listed map[*dagiAreaNode]bool // #1030 M2: visible listed observers
+	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
+	snap   *dagiMembershipSnapshot // #1034: candidate positions
 }
 
 // dagiAreaInput is what a pass reads besides the transmissions.
@@ -299,16 +352,33 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		nodes: map[string]*dagiAreaNode{}, observer: map[string]*dagiAreaNode{},
 		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
 		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
-		from: in.now.Add(-dagiAreaWindow),
+		from: in.now.Add(-dagiAreaWindow), snap: in.snap,
 	}
 	byPK := make(map[string]*nodeInfo, len(in.nodes))
+	var hidden map[string]bool
 	for i := range in.nodes {
 		n := &in.nodes[i]
 		if nodeListHidden(in.cfg, n.PublicKey, n.Name) {
+			if hidden == nil {
+				hidden = map[string]bool{}
+			}
+			hidden[n.PublicKey] = true
 			continue
 		}
 		byPK[n.PublicKey] = n
 		b.totals.Nodes++
+	}
+	// #1034: listed, visible observers with no usable position count in no
+	// area; the gap view says how many.
+	for pk, name := range in.roster {
+		nodeName := ""
+		if n := byPK[pk]; n != nil {
+			nodeName = n.Name
+		}
+		if _, positioned := in.snap.nodes[pk]; positioned || hidden[pk] || identityHidden(in.cfg, pk, nodeName, name) {
+			continue
+		}
+		b.totals.ObserversUnpositioned++
 	}
 	b.totals.Unpositioned = in.snap.unpositionedVisible(in.cfg)
 	for pk, p := range in.snap.nodes {
@@ -362,6 +432,9 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 			case "repeater":
 				c.repeaters++
 				c.activeRepeaters += up
+				if an.n.LastSeen.After(c.repeaterLastSeen) {
+					c.repeaterLastSeen = an.n.LastSeen
+				}
 			case "room", "room_server":
 				c.rooms++
 				c.activeRooms += up
@@ -627,6 +700,9 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	st.lockHeld = time.Since(t0)
 	st.rows = b.finish()
 	st.totals = b.totals
+	t1 := time.Now()
+	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock
+	st.gapDistance = time.Since(t1)
 	return st
 }
 
@@ -654,28 +730,29 @@ func (st *dagiAreaStats) row(si int32) DagiAreaRow {
 		r.RepeatersPer100Km2, r.ObserversPer100Km2 = &rep, &obs
 	}
 	r.Gaps = dagiAreaGaps(c)
+	// #1034: the gap list's data.
+	r.ObserversListed = c.observersTotal
+	if sl.layer == DagiKommune {
+		r.Region = sl.region
+	}
+	if c.repeaters > 0 && c.activeRepeaters == 0 && !c.repeaterLastSeen.IsZero() {
+		r.StaleRepeaterLastSeen = c.repeaterLastSeen.UTC().Format(time.RFC3339)
+	}
+	r.NearestRepeaterKm, r.NearestObserverKm = c.nearestRepeaterKm, c.nearestObserverKm
+	if p := st.table.population[si]; p >= 0 {
+		r.Population = &p
+	}
 	return r
 }
 
-// dagiAreaGaps is where coverage or observers are missing (research §2):
-// no-nodes (no visible node with a position in the area); no-repeater
-// (nodes, none a repeater); no-observer (repeaters, but no observer in the
-// area heard anything in the window); nothing-heard (nodes, but no packet
-// was heard by an observer in the area or relayed by one of its nodes).
-func dagiAreaGaps(c *dagiAreaCounts) []string {
-	if c.nodes == 0 {
-		return []string{"no-nodes"}
+// populationSource is the population credit for layer l's responses, nil
+// when the layer has no population or there is no table.
+func (st *dagiAreaStats) populationSource(l DagiLayer) *DagiPopulationSource {
+	if st.table.popSource == nil || (l != DagiKommune && l != DagiPostnummer) {
+		return nil
 	}
-	var g []string
-	if c.repeaters == 0 {
-		g = append(g, "no-repeater")
-	} else if c.observers == 0 {
-		g = append(g, "no-observer")
-	}
-	if c.heard == 0 && c.relayed == 0 {
-		g = append(g, "nothing-heard")
-	}
-	return g
+	src := *st.table.popSource
+	return &src
 }
 
 // comparison is every row of layer l, by code.
@@ -685,7 +762,7 @@ func (st *dagiAreaStats) comparison(l DagiLayer) DagiAreaComparisonResponse {
 		Layer: l.String(), Param: dagiParams[l],
 		GeneratedAt: st.generatedAt.Format(time.RFC3339), WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
 		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
-		Totals: st.totals, Rows: make([]DagiAreaRow, 0, len(slots)),
+		Totals: st.totals, Rows: make([]DagiAreaRow, 0, len(slots)), Population: st.populationSource(l),
 	}
 	for _, si := range slots {
 		resp.Rows = append(resp.Rows, st.row(si))
@@ -706,7 +783,7 @@ func (st *dagiAreaStats) overview(l DagiLayer, key string) (DagiAreaOverviewResp
 		GeneratedAt: st.generatedAt.Format(time.RFC3339), WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
 		PartialWindow: st.partial, CoveredHours: st.windowTo.Sub(st.windowFrom).Hours(), Credit: st.idx.credit,
 		Row: st.row(si), HeardPerHour: c.heardPerHour, RelayedPerHour: c.relayedPerHour,
-		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), Totals: st.totals,
+		BusiestRepeaters: append([]DagiAreaRepeater{}, c.busiest...), Totals: st.totals, Population: st.populationSource(l),
 	}
 	if sl := &st.table.slots[si]; l == DagiKommune && sl.region != "" {
 		if ri, ok := st.idx.layers[DagiRegion].byCode[sl.region]; ok {

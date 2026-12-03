@@ -94,7 +94,9 @@ type world1002 struct {
 	nextID int
 }
 
-func newWorld1002(t *testing.T, cfg *Config) *world1002 {
+// seed hooks run on the database after the fixture rows, before the store
+// loads (#1034: extra nodes and observers for one test).
+func newWorld1002(t *testing.T, cfg *Config, seed ...func(t *testing.T, db *DB, now time.Time)) *world1002 {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	db := setupTestDB(t)
@@ -109,6 +111,9 @@ func newWorld1002(t *testing.T, cfg *Config) *world1002 {
 	// observer credit lifts it to active (classifyNodeHealth).
 	mustExec(t, db, `INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, 'Aarhus quiet', 'AAR', ?, '2026-01-01T00:00:00Z')`,
 		strings.ToUpper(pk1002(n1002AarDead)), now.Add(-time.Minute).Format(time.RFC3339))
+	for _, f := range seed {
+		f(t, db, now)
+	}
 	srv := NewServer(db, cfg, NewHub())
 	store := NewPacketStore(db, nil)
 	store.config = cfg
@@ -634,6 +639,8 @@ func benchmarkDagiAreaStats(b *testing.B, nodes, txs int) {
 		st = store.computeDagiAreaStats(store.dagiAreaClock())
 	}
 	b.ReportMetric(float64(st.lockHeld.Microseconds())/1000, "lock-ms")
+	b.ReportMetric(float64(st.gapDistance.Microseconds())/1000, "gap-ms") // #1034
+	b.ReportMetric(float64(st.distanceRows), "gap-pairs")
 }
 
 func BenchmarkDagiAreaStats2K5_70K(b *testing.B)  { benchmarkDagiAreaStats(b, 2500, 70000) }
