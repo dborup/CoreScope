@@ -151,3 +151,7 @@ a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self:
 .acst-status { margin-left: auto; font-size: 12px; color: var(--text-muted); }
 .acst-in-force .acst-status { color: var(--status-green-text); font-weight: 600; }
 .acst-what { overflow-wrap: anywhere; }
+
+/* "Remove my station data" for an owner of a node without a position. */
+.acst-remove-box { margin-top: 8px; }
+.acst-remove-box .btn { min-height: 44px; }
