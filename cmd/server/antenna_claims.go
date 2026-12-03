@@ -63,12 +63,20 @@ const (
 // Height part: at most one of heightM (0–100 m, 0.1 m steps) or clear:true
 // (clear keeps its meaning, clear the height). Details part (#898): at most
 // one of details or clearDetails:true. At least one part.
+//
+// Photo (#1017 M5) is "keep" or absent, and only with details: when these
+// details replace the ones in force, the node's photos move to this claim
+// instead of being deleted.
 type AntennaClaimRequest struct {
 	HeightM      *float64                   `json:"heightM,omitempty"`
 	Clear        bool                       `json:"clear,omitempty"`
 	Details      *antennaclaim.DetailsInput `json:"details,omitempty"`
 	ClearDetails bool                       `json:"clearDetails,omitempty"`
+	Photo        string                     `json:"photo,omitempty"`
 }
+
+// photoKeep is AntennaClaimRequest.Photo's one value.
+const photoKeep = antennaclaim.PhotoKeep
 
 // AntennaClaimConfigResponse is GET /api/antenna-claims/config: whether
 // owners can claim a height right now (the submit route's own gate), whether
@@ -76,11 +84,13 @@ type AntennaClaimRequest struct {
 // owner page and the admin queue (#789 M3). AutoApproveDetails is whether
 // the ingestor approves a proven, unflagged claim that sets station details
 // without an administrator (#1007): antennaClaims.autoApproveDetails with
-// detailsEnabled.
+// detailsEnabled. PhotosEnabled is whether owners can add station photos
+// (#1017 M5): antennaClaims.photos.enabled (on by default) with details.
 type AntennaClaimConfigResponse struct {
 	Enabled            bool `json:"enabled"`
 	DetailsEnabled     bool `json:"detailsEnabled"`
 	AutoApproveDetails bool `json:"autoApproveDetails"`
+	PhotosEnabled      bool `json:"photosEnabled"`
 	antennaclaim.ClientSettings
 }
 
@@ -88,11 +98,14 @@ type AntennaClaimConfigResponse struct {
 // Details is null when the node has none, they were cleared, the node moved
 // more than staleMoveM from where they were proven (Stale), or station
 // details are off. It never carries contactAdmin: StationDetails has no
-// field for it.
+// field for it. Photos (#1017 M5) are the approved photos of those details,
+// only while photos are on; each is served at
+// /api/nodes/{pubkey}/photo/{id}.jpg.
 type NodeStationResponse struct {
 	Details    *antennaclaim.StationDetails `json:"details"`
 	ApprovedAt *int64                       `json:"approvedAt,omitempty"`
 	Stale      bool                         `json:"stale,omitempty"`
+	Photos     []antennaclaim.StationPhoto  `json:"photos,omitempty"`
 }
 
 // NodeAntennaResponse is GET /api/nodes/{pubkey}/antenna (#789 M3): the
@@ -165,6 +178,9 @@ type AdminAntennaClaim struct {
 	// ContactAdmin is admin only: listed for proven and approved claims
 	// (an unproven contact is anyone's text, Q5), never in a public route.
 	ContactAdmin string `json:"contactAdmin,omitempty"`
+	// KeepPhotos: the claim moves the node's photos to itself when it is
+	// approved (#1017 M5).
+	KeepPhotos bool `json:"keepPhotos,omitempty"`
 }
 
 // AdminAntennaClaimListResponse is GET /api/admin/antenna-claims.
@@ -190,6 +206,12 @@ type ownerStation struct {
 	approvedAt int64
 }
 
+// staleAt reports whether a node standing at pt has moved more than
+// staleMoveM from where the details were proven (then they are withheld).
+func (st ownerStation) staleAt(c *antennaClaimService, pt dhm.LatLon) bool {
+	return c.limits.Stale(dhm.GroundDistance(pt, dhm.LatLon{Lat: st.lat, Lon: st.lon}))
+}
+
 type antennaClaimService struct {
 	enabled        bool
 	detailsEnabled bool
@@ -205,6 +227,7 @@ type antennaClaimService struct {
 	owners    claimSnapshot[ownerHeight]
 	stations  claimSnapshot[ownerStation]
 	unknownHW unknownHardwareLog
+	photos    photoService // #1017 M5
 }
 
 // maxUnknownHardwareLogged bounds the keys unknownHardwareLog remembers.
@@ -286,9 +309,11 @@ func (s *claimSnapshot[V]) invalidate() {
 func newAntennaClaimService(cfg *Config, db *sql.DB, queueDir string) *antennaClaimService {
 	var cc *antennaclaim.Config
 	strongKey := false
+	var trusted []string
 	if cfg != nil {
 		cc = cfg.AntennaClaims
 		strongKey = cfg.APIKey != "" && !IsWeakAPIKey(cfg.APIKey)
+		trusted = cfg.WSTrustedProxies()
 	}
 	svc := &antennaClaimService{
 		limits:      cc.Limits(),
@@ -303,6 +328,7 @@ func newAntennaClaimService(cfg *Config, db *sql.DB, queueDir string) *antennaCl
 	}
 	svc.enabled = cc.SubmissionsRequested() && strongKey && svc.queue != nil && db != nil
 	svc.detailsEnabled = svc.enabled && cc.DetailsRequested()
+	svc.photos.init(cc, svc.detailsEnabled, queueDir, trusted)
 	if cc.SubmissionsRequested() && !svc.enabled {
 		log.Printf("[antenna-claims] WARNING: antennaClaims.enabled is set but owner claims stay closed: " +
 			"they need a strong apiKey (16+ characters, not a placeholder) and a database")
@@ -357,6 +383,7 @@ func (c *antennaClaimService) ownerStations(ctx context.Context) map[string]owne
 func (c *antennaClaimService) invalidateOwners() {
 	c.owners.invalidate()
 	c.stations.invalidate()
+	c.photos.set.invalidate()
 }
 
 // readOwnerHeights is one indexed SELECT of the heights in force with a
@@ -448,11 +475,14 @@ func (c *antennaClaimService) ownerHeightAt(ctx context.Context, pubkey string, 
 	return &v
 }
 
-// attachOwnerHeights sets owner on the node endpoints that have one.
+// attachOwnerHeights sets owner (the approved height) and radio (the
+// approved station radio, #1017 M4) on the node endpoints that have them.
 func (s *Server) attachOwnerHeights(ctx context.Context, ends *[2]terrainEnd) {
 	for i := range ends {
 		if ends[i].kind == "node" && ends[i].pubkey != "" {
-			ends[i].owner = s.antennaClaims().ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			c := s.antennaClaims()
+			ends[i].owner = c.ownerHeightAt(ctx, ends[i].pubkey, ends[i].pt)
+			ends[i].radio = c.ownerRadioAt(ctx, ends[i].pubkey, ends[i].pt)
 		}
 	}
 }
@@ -463,7 +493,8 @@ func (s *Server) attachOwnerHeights(ctx context.Context, ends *[2]terrainEnd) {
 func (s *Server) handleAntennaClaimConfig(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	c := s.antennaClaims()
-	writeJSON(w, AntennaClaimConfigResponse{Enabled: c.enabled, DetailsEnabled: c.detailsEnabled, AutoApproveDetails: c.autoDetails, ClientSettings: c.client})
+	writeJSON(w, AntennaClaimConfigResponse{Enabled: c.enabled, DetailsEnabled: c.detailsEnabled, AutoApproveDetails: c.autoDetails,
+		PhotosEnabled: c.photos.enabled, ClientSettings: c.client})
 }
 
 // GET /api/nodes/{pubkey}/station (#898): the node's approved station
@@ -486,11 +517,12 @@ func (s *Server) handleNodeStation(w http.ResponseWriter, r *http.Request) {
 	resp := NodeStationResponse{}
 	if c.detailsEnabled {
 		if st, ok := c.ownerStations(r.Context())[pk]; ok {
-			if c.limits.Stale(dhm.GroundDistance(end.pt, dhm.LatLon{Lat: st.lat, Lon: st.lon})) {
+			if st.staleAt(c, end.pt) {
 				resp.Stale = true
 			} else {
 				d, at := st.details, st.approvedAt
 				resp.Details, resp.ApprovedAt = &d, &at
+				resp.Photos = c.nodePhotos(r.Context(), pk, end.pt)
 			}
 		}
 	}
@@ -571,6 +603,7 @@ func (s *Server) handleAntennaClaimSubmit(w http.ResponseWriter, r *http.Request
 		Clear:        body.Clear,
 		Details:      body.Details,
 		ClearDetails: body.ClearDetails,
+		KeepPhotos:   body.Photo == photoKeep,
 		Code:         code,
 		CreatedAt:    now.UnixMilli(),
 	}
@@ -605,6 +638,10 @@ func (c *antennaClaimService) checkEdit(w http.ResponseWriter, e antennaclaim.Ed
 	}
 	if e.Details != nil && e.ClearDetails {
 		writeError(w, http.StatusBadRequest, "give either details or clearDetails:true, not both")
+		return false
+	}
+	if e.Photo != "" && (e.Photo != photoKeep || e.Details == nil) {
+		writeError(w, http.StatusBadRequest, `photo must be "keep", and only with details`)
 		return false
 	}
 	if e.HeightM == nil && !e.Clear && e.Details == nil && !e.ClearDetails {
@@ -680,7 +717,7 @@ const (
 	COALESCE(n.name, ''), COALESCE(n.role, ''), n.lat, n.lon,
 	COALESCE(c.height_op, ''), COALESCE(c.details_op, ''), c.height_in_force, c.details_in_force,
 	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model,
-	c.tx_power_dbm, c.cable_loss_db, c.azimuth_deg, c.beamwidth_deg, c.battery_wh, c.solar_w`
+	c.tx_power_dbm, c.cable_loss_db, c.azimuth_deg, c.beamwidth_deg, c.battery_wh, c.solar_w, c.keep_photos`
 	claimFrom   = ` FROM node_antenna_claims c LEFT JOIN nodes n ON n.public_key = c.pubkey`
 	claimSelect = `SELECT ` + claimColumns + claimFrom
 	// adminClaimSelect is the admin list's read, the only one that joins
@@ -703,6 +740,7 @@ func scanClaim(sc interface{ Scan(...interface{}) error }, l antennaclaim.Limits
 		&proven, &r.ProofHash, &plat, &plon, &reviewed, &r.ApprovedBy, &r.Name, &r.Role, &r.nodeLat, &r.nodeLon,
 		&r.HeightOp, &r.DetailsOp, &r.HeightInForce, &r.DetailsInForce, &typ, &gain, &mask, &inst, &contactPublic, &hw, &hwModel}
 	dest = append(dest, sf.dest()...)
+	dest = append(dest, &r.KeepPhotos)
 	if withAdminContact {
 		dest = append(dest, &contactAdmin)
 	}

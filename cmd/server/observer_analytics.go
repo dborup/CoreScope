@@ -218,6 +218,7 @@ func buildRecentPackets(store *PacketStore, filtered []observerObs, limit int) [
 		return []map[string]interface{}{}
 	}
 	out := make([]map[string]interface{}, 0, limit)
+	hops := store.hiddenHopPredicate() // #1023 M2: once per request
 	for i, obs := range filtered {
 		if i >= limit {
 			break
@@ -225,7 +226,7 @@ func buildRecentPackets(store *PacketStore, filtered []observerObs, limit int) [
 		if _, ok := obs.ParsedTime(); !ok {
 			continue
 		}
-		out = append(out, store.enrichObsWithTx(obs.StoreObs, obs.obsTx))
+		out = append(out, store.enrichObsWithTx(obs.StoreObs, obs.obsTx, hops))
 	}
 	return out
 }

@@ -337,9 +337,9 @@
     return { rows: rows, approvedAt: typeof r.approvedAt === 'number' ? r.approvedAt : null };
   }
 
-  // KEPT_FIELDS are the #1017 M3 radio, direction and power fields. The
-  // form has no inputs for them yet (M4), but a details set replaces every
-  // field, so the form carries the approved values forward.
+  // KEPT_FIELDS are the #1017 M3 radio, direction and power fields. A
+  // details set replaces every field, so a caller without inputs for them
+  // carries the approved values forward (addKept).
   var KEPT_FIELDS = ['txPowerDbm', 'cableLossDb', 'azimuthDeg', 'beamwidthDeg', 'batteryWh', 'solarW'];
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
 
@@ -1285,8 +1285,8 @@
   }
 
   // detailsFields builds the details "Set" fields. The public values are
-  // pre-filled from /station once it answers, unless the owner has already
-  // typed; the administrator contact always starts empty (N5).
+  // pre-filled from /station once it answers, each unless the owner has
+  // already touched it; the administrator contact always starts empty (N5).
   function detailsFields(n, view) {
     var wrap = el('div', 'ac-details');
     wrap.setAttribute('data-testid', 'ac-details-fields');
@@ -1353,20 +1353,27 @@
     wrap.appendChild(admRow);
     wrap.appendChild(el('p', 'ac-field-hint ac-replace-note', 'Saving details replaces all of them: an administrator contact you leave empty is removed.'));
 
-    var dirty = false;
-    wrap.addEventListener('input', function () { dirty = true; });
-    wrap.addEventListener('change', function () { dirty = true; });
+    // Each input is pre-filled from /station unless the owner has already
+    // touched that input (#1017 M4, M3 review nit 3; #1018 M2d): typing in
+    // one field before /station answers must not leave the others empty,
+    // since a details set replaces every value.
+    var touched = [];
+    function touch(e) { if (e.target && touched.indexOf(e.target) < 0) touched.push(e.target); }
+    function untouched(inp) { return touched.indexOf(inp) < 0; }
+    wrap.addEventListener('input', touch);
+    wrap.addEventListener('change', touch);
     loadStation(n, view).then(function (r) {
-      if (dirty || !view.alive || !r || !r.details) return;
+      if (!view.alive || !r || !r.details) return;
       var pf = stationPrefill(r);
-      type.value = pf.antennaType;
-      gain.value = pf.gainRaw;
-      POWER.forEach(function (p) { powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
-      inst.value = pf.installation;
-      pub.value = pf.contactPublic;
-      hwp.set(pf.hardware, pf.hardwareModel);
+      if (untouched(type)) type.value = pf.antennaType;
+      if (untouched(gain)) gain.value = pf.gainRaw;
+      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]])) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
+      if (untouched(inst)) inst.value = pf.installation;
+      if (untouched(pub)) pub.value = pf.contactPublic;
+      if (untouched(hwp.focus.hardware) && untouched(hwp.focus.hardwareModel)) hwp.set(pf.hardware, pf.hardwareModel);
       var kept = keptStationFields(r);
       STATION_FIELDS.forEach(function (f) {
+        if (!untouched(sfInputs[f[0]])) return;
         var v = kept[f[0]];
         sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
       });

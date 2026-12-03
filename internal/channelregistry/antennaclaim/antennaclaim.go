@@ -248,6 +248,14 @@ type Command struct {
 	NeedsReview bool   `json:"needsReview,omitempty"`
 	ClaimID     string `json:"claimId,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
+	// KeepPhotos (#1017 M5, with Details only): when this claim's details
+	// replace the details in force, the photos of the replaced claim move
+	// to this one instead of being deleted.
+	KeepPhotos bool `json:"keepPhotos,omitempty"`
+	// PhotoID names the photo of the photo ops; for OpPhotoSubmit it is
+	// also the request id, ClaimID the claim and Photo its files.
+	PhotoID string      `json:"photoId,omitempty"`
+	Photo   *PhotoFiles `json:"photo,omitempty"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -292,17 +300,32 @@ func (c Command) Parts() Parts { return c.Edit().Parts() }
 // Edit is the station data one change carries: a height part (heightM or
 // clear) and a details part (details or clearDetails), each optional, at
 // least one. A claim carries one (Command.Edit), and so does an owner's
-// edit through an account link (#1018 M2d, account.OpStationSet).
+// edit through an account link (#1018 M2d, account.OpStationSet). Photo
+// (#1017 M5) is PhotoKeep or empty, and only with details: when these
+// details replace the ones in force, the node's photos move to this edit
+// instead of being deleted.
 type Edit struct {
 	HeightM      *float64      `json:"heightM,omitempty"`
 	Clear        bool          `json:"clear,omitempty"`
 	Details      *DetailsInput `json:"details,omitempty"`
 	ClearDetails bool          `json:"clearDetails,omitempty"`
+	Photo        string        `json:"photo,omitempty"`
 }
+
+// PhotoKeep is Edit.Photo's one value (Command.KeepPhotos on the claim
+// queue).
+const PhotoKeep = "keep"
+
+// KeepPhotos reports whether e moves the node's photos to itself.
+func (e Edit) KeepPhotos() bool { return e.Photo == PhotoKeep && e.Details != nil }
 
 // Edit is the station data c carries.
 func (c Command) Edit() Edit {
-	return Edit{HeightM: c.HeightM, Clear: c.Clear, Details: c.Details, ClearDetails: c.ClearDetails}
+	e := Edit{HeightM: c.HeightM, Clear: c.Clear, Details: c.Details, ClearDetails: c.ClearDetails}
+	if c.KeepPhotos {
+		e.Photo = PhotoKeep
+	}
+	return e
 }
 
 // Parts is which parts e carries and how.
@@ -335,6 +358,9 @@ func (e Edit) Validate() error {
 	if e.Details != nil && e.Details.Validate() != nil {
 		return ErrInvalidCommand
 	}
+	if e.Photo != "" && (e.Photo != PhotoKeep || e.Details == nil) {
+		return ErrInvalidCommand
+	}
 	return nil
 }
 
@@ -356,8 +382,19 @@ func (c Command) Validate() error {
 		if !ValidPubKey(c.PubKey) || !ValidCode(c.Code) || c.Edit().Validate() != nil {
 			return ErrInvalidCommand
 		}
+		if c.KeepPhotos && c.Details == nil {
+			return ErrInvalidCommand
+		}
 	case OpApprove, OpReject, OpRevoke:
 		if !validID(c.ClaimID) {
+			return ErrInvalidCommand
+		}
+	case OpPhotoSubmit:
+		if c.RequestID != c.PhotoID || !ValidPhotoID(c.PhotoID) || !validID(c.ClaimID) || c.Photo == nil || !c.Photo.Valid() {
+			return ErrInvalidCommand
+		}
+	case OpPhotoApprove, OpPhotoReject:
+		if !ValidPhotoID(c.PhotoID) {
 			return ErrInvalidCommand
 		}
 	default:
@@ -462,6 +499,9 @@ type Config struct {
 	PollMaxMs          int     `json:"pollMaxMs,omitempty"`
 	PollMaxAttempts    int     `json:"pollMaxAttempts,omitempty"`
 	AdminDefaultFilter string  `json:"adminDefaultFilter,omitempty"`
+	// Photos configures station photos (#1017 M5); on by default with
+	// detailsEnabled.
+	Photos *PhotoConfig `json:"photos,omitempty"`
 }
 
 // SubmissionsRequested reports whether the operator switched claims on.

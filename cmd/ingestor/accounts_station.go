@@ -39,48 +39,50 @@ var (
 )
 
 // applyStationEdit applies OpStationSet inside tx. A replayed command (its
-// request id is stored) adds nothing.
-func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) error {
+// request id is stored) adds nothing. It returns the ids of the photos it
+// deleted (#1017 M5: details replaced without photo "keep"), to be
+// unlinked after the commit.
+func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l account.Limits, nowMs int64) (dropped []string, err error) {
 	e, pk, id := *cmd.Station, cmd.PubKey, cmd.RequestID
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_antenna_claims WHERE request_id = ?`, id).Scan(&n); err != nil {
-		return err
+		return nil, err
 	}
 	if n > 0 {
-		return nil
+		return nil, nil
 	}
 	var linkID string
-	err := tx.QueryRowContext(ctx, `SELECT link_id FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
+	err = tx.QueryRowContext(ctx, `SELECT link_id FROM account_node_links WHERE account_id = ? AND pubkey = ? AND status = 'active'`,
 		cmd.AccountID, pk).Scan(&linkID)
 	if err == sql.ErrNoRows {
-		return errNotAnOwner
+		return nil, errNotAnOwner
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_antenna_claims WHERE pubkey = ? AND via = 'link' AND created_at > ?`,
 		pk, nowMs-dayMs).Scan(&n); err != nil {
-		return err
+		return nil, err
 	}
 	if n >= account.MaxStationEditsPerNodePerDay {
-		return errTooManyEdits
+		return nil, errTooManyEdits
 	}
 	// The node's position now is where the values stand: the public reads
 	// serve them only there, and withhold them once the node moves away
 	// (staleMoveM), as for an advert claim's proof position.
 	var lat, lon sql.NullFloat64
 	if err := tx.QueryRowContext(ctx, `SELECT lat, lon FROM nodes WHERE public_key = ?`, pk).Scan(&lat, &lon); err != nil && err != sql.ErrNoRows {
-		return err
+		return nil, err
 	}
 	if !lat.Valid || !lon.Valid || (lat.Float64 == 0 && lon.Float64 == 0) {
 		if !e.ClearOnly() {
-			return errNoPosition
+			return nil, errNoPosition
 		}
 		lat, lon = sql.NullFloat64{}, sql.NullFloat64{}
 	}
 	review, err := mustReview(ctx, tx, linkID, l, nowMs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	at := cmd.CreatedAt
 	if at <= 0 {
@@ -88,22 +90,24 @@ func applyStationEdit(ctx context.Context, tx *sql.Tx, cmd account.Command, l ac
 	}
 	row := linkRow{pk: pk, account: cmd.AccountID, link: linkID, at: at, lat: lat, lon: lon}
 	if review {
-		return row.insert(ctx, tx, id, e, antennaclaim.StatusProven, nowMs)
+		return nil, row.insert(ctx, tx, id, e, antennaclaim.StatusProven, nowMs)
 	}
 	structured, held, err := holdFreeText(ctx, tx, pk, e)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := row.insert(ctx, tx, id, structured, antennaclaim.StatusApproved, nowMs); err != nil {
-		return err
+		return nil, err
 	}
-	if err := putInForceByEditTime(ctx, tx, pk, id, at, nowMs); err != nil {
-		return err
+	if dropped, err = putInForceByEditTime(ctx, tx, pk, id, at, nowMs); err != nil {
+		return nil, err
 	}
 	if held {
-		return row.insert(ctx, tx, account.ReviewClaimID(id), e, antennaclaim.StatusProven, nowMs)
+		if err := row.insert(ctx, tx, account.ReviewClaimID(id), e, antennaclaim.StatusProven, nowMs); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return dropped, nil
 }
 
 // mustReview: the link is on probation or has an open objection.
@@ -186,27 +190,27 @@ func (r linkRow) insert(ctx context.Context, tx *sql.Tx, id string, e antennacla
 // was edited later (created_at as proven_at, then request_id), retires that
 // part from the other rows, and supersedes the rows left with nothing in
 // force, itself included.
-func putInForceByEditTime(ctx context.Context, tx *sql.Tx, pk, id string, at, nowMs int64) error {
+func putInForceByEditTime(ctx context.Context, tx *sql.Tx, pk, id string, at, nowMs int64) ([]string, error) {
 	const newer = `SELECT EXISTS(SELECT 1 FROM node_antenna_claims WHERE pubkey = ?1 AND status = 'approved' AND request_id != ?2
 		AND %s = 1 AND (proven_at > ?3 OR (proven_at = ?3 AND request_id > ?2)))`
 	var newerHeight, newerDetails bool
 	if err := tx.QueryRowContext(ctx, strings.Replace(newer, "%s", "height_in_force", 1), pk, id, at).Scan(&newerHeight); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.QueryRowContext(ctx, strings.Replace(newer, "%s", "details_in_force", 1), pk, id, at).Scan(&newerDetails); err != nil {
-		return err
+		return nil, err
 	}
-	var takesHeight, takesDetails bool
+	var takesHeight, takesDetails, keepPhotos bool
 	if err := tx.QueryRowContext(ctx, `UPDATE node_antenna_claims
 		SET height_in_force = (height_op IS NOT NULL AND NOT ?), details_in_force = (details_op IS NOT NULL AND NOT ?)
-		WHERE request_id = ? RETURNING height_in_force, details_in_force`, newerHeight, newerDetails, id).Scan(&takesHeight, &takesDetails); err != nil {
-		return err
+		WHERE request_id = ? RETURNING height_in_force, details_in_force, keep_photos`, newerHeight, newerDetails, id).Scan(&takesHeight, &takesDetails, &keepPhotos); err != nil {
+		return nil, err
 	}
 	if !takesHeight && !takesDetails {
 		if _, err := tx.ExecContext(ctx, `UPDATE node_antenna_claims SET status = 'superseded' WHERE request_id = ?`, id); err != nil {
-			return err
+			return nil, err
 		}
-		return dropContacts(ctx, tx, id)
+		return nil, dropContacts(ctx, tx, id)
 	}
-	return retireOthers(ctx, tx, pk, id, takesHeight, takesDetails, nowMs)
+	return retireOthers(ctx, tx, pk, id, takesHeight, takesDetails, keepPhotos, nowMs)
 }

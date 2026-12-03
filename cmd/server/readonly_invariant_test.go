@@ -3,6 +3,9 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -216,9 +219,10 @@ func nodeTableWritePattern(verb, trailer string) *regexp.Regexp {
 // hung off them, in the shapes nodeTableWritePattern covers, plus the owner
 // antenna-height claims (#789 M2a) and their admin contacts (#898), and the
 // owner-account tables (#1018 M1, and the node links, notices and
-// objections of M2a), which only the ingestor writes.
+// objections of M2a), and the station photos (#1017 M5), which only the
+// ingestor writes.
 func txTableWritePattern(verb string) *regexp.Regexp {
-	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_proofs|account_my_nodes|account_node_links|account_notices|link_objections)[\"`\\]]?"
+	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_proofs|account_my_nodes|account_node_links|account_notices|link_objections|node_claim_photos)[\"`\\]]?"
 	return regexp.MustCompile(`(?i)` + verb + `\s+` + table + `\b`)
 }
 
@@ -327,6 +331,9 @@ func TestServerHasNoPacketTableWritesIsSensitive(t *testing.T) {
 		`INSERT INTO link_objections (objection_id) VALUES (?)`,
 		`UPDATE link_objections SET status = 'upheld'`,
 		`DELETE FROM link_objections WHERE link_id = ?`,
+		`INSERT INTO node_claim_photos (photo_id) VALUES (?)`,
+		`UPDATE node_claim_photos SET status = 'approved'`,
+		`DELETE FROM node_claim_photos WHERE photo_id = ?`,
 	} {
 		if !matches(stmt) {
 			t.Errorf("the guard does not match %q", stmt)
@@ -345,10 +352,73 @@ func TestServerHasNoPacketTableWritesIsSensitive(t *testing.T) {
 		`FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey`,
 		`SELECT COUNT(*) FROM link_objections WHERE objection_id = ?`,
 		`FROM account_notices x LEFT JOIN nodes n ON n.public_key = x.pubkey`,
+		`FROM node_claim_photos p JOIN node_antenna_claims c ON c.request_id = p.request_id`,
 		`tx_inserted`,
 	} {
 		if matches(stmt) {
 			t.Errorf("the guard must not match %q", stmt)
 		}
+	}
+}
+
+// fileWriteFuncs are the os calls that create, change or remove files.
+var fileWriteFuncs = map[string]bool{
+	"WriteFile": true, "Create": true, "CreateTemp": true, "OpenFile": true, "Mkdir": true, "MkdirAll": true,
+	"MkdirTemp": true, "Rename": true, "Remove": true, "RemoveAll": true, "Symlink": true, "Link": true,
+	"Chmod": true, "Chtimes": true, "Truncate": true, "Chown": true, "Lchown": true,
+}
+
+// photoInboxWriters are the only functions that may write under the photo
+// store, and they write only under its inbox (#1017 M5).
+var photoInboxWriters = map[string]bool{"writePhotoInbox": true, "removePhotoInbox": true, "writeSyncedFile": true}
+
+// TestServerPhotoWritesOnlyInbox keeps the station photo store read-only
+// for the server except its inbox (#1017 M5, #1283): in the station photo
+// files every file-writing os call sits in one of photoInboxWriters, and no
+// other server file names the photo store at all. The behaviour is pinned
+// by TestStationPhotos1017M5_UploadWritesOnlyTheInbox.
+func TestServerPhotoWritesOnlyInbox(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	sawWriter := map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		photoFile := strings.HasPrefix(name, "station_photo")
+		for _, decl := range f.Decls {
+			fn, _ := decl.(*ast.FuncDecl)
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					pkg, ok := x.X.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					if pkg.Name == "antennaclaim" && (x.Sel.Name == "PhotoDirName" || x.Sel.Name == "PhotoDir" || x.Sel.Name == "PhotoInboxName") && !photoFile {
+						t.Errorf("%s names the photo store (%s): only station_photos.go may", fset.Position(x.Pos()), x.Sel.Name)
+					}
+					if pkg.Name == "os" && fileWriteFuncs[x.Sel.Name] && photoFile {
+						if fn == nil || !photoInboxWriters[fn.Name.Name] {
+							t.Errorf("%s: os.%s outside the inbox writers", fset.Position(x.Pos()), x.Sel.Name)
+						} else {
+							sawWriter[fn.Name.Name] = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	if !sawWriter["writePhotoInbox"] {
+		t.Fatal("writePhotoInbox has no os write: the scan is not looking at the right code")
 	}
 }
