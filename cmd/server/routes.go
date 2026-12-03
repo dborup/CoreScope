@@ -106,6 +106,8 @@ type Server struct {
 
 	// Cached /api/scope-audit response — per-window, recomputed at most once every 30s
 	scopeAudit scopeAuditCache[ScopeAuditResponse]
+	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
+	scopeCheckList scopeAuditCache[scopeCheckListBuild]
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
 	scopeTransport scopeAuditCache[scopeTransportScan]
 
@@ -414,6 +416,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/scope-stats", s.handleScopeStats).Methods("GET")
 	r.HandleFunc("/api/scope-audit", s.handleScopeAudit).Methods("GET")
 	r.HandleFunc("/api/scope-audit/transport", s.handleScopeTransport).Methods("GET")
+	// #1035 M3: every positioned repeater and room next to meshguide.dk's
+	// recommendation (Scope Audit "Location"). See scope_check_list.go.
+	r.HandleFunc("/api/scope-check", s.handleScopeCheckList).Methods("GET")
 	r.HandleFunc("/api/analytics/hop-depth", s.handleHopDepthAnalytics).Methods("GET")
 	r.HandleFunc("/api/analytics/observer-comparison", s.handleObserverComparison).Methods("GET")
 	r.HandleFunc("/api/analytics/wardriving", s.handleWardrivingStats).Methods("GET")
@@ -504,6 +509,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Declared-region reports (#126): always registered, 404 while the opt-in
 	// clientRegions flag is off. See declared_regions.go.
 	r.HandleFunc("/api/nodes/{pubkey}/declared-regions", s.handleNodeDeclaredRegions).Methods("GET")
+	// #1035 M2: meshguide.dk's recommended scopes for where the node stands,
+	// next to its own. 404 while dagi.enabled is off. See node_scope_check.go.
+	r.HandleFunc("/api/nodes/{pubkey}/scope-check", s.handleNodeScopeCheck).Methods("GET")
 	r.HandleFunc("/api/nodes/resolve", s.handleResolvePrefix).Methods("GET")
 	r.HandleFunc("/api/rx-coverage", s.handleRxCoverage).Methods("GET")
 	r.HandleFunc("/api/rx-leaderboard", s.handleRxLeaderboard).Methods("GET")

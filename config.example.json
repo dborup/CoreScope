@@ -669,6 +669,10 @@
     "enabled": true,
     "_comment": "#740: the DAGI filters ?kommune=, ?landsdel=, ?dkregion= and ?postnr= (Klimadatastyrelsen's administrative boundaries, embedded in the server) on /api/nodes, /api/packets and every endpoint that takes area, plus GET /api/config/dagi and /api/config/dagi/polygons. Omit this section or enabled to keep the default (true); only the exact key dagi.enabled is read. false turns the filters and both endpoints off and skips the in-memory index (about 7 MB). Requires a server restart."
   },
+  "scopeCheck": {
+    "publicList": true,
+    "_comment": "#1035: the Scope Audit Location list (GET /api/scope-check, Analytics > Scopes > Scope Audit > Location): every repeater and room with a position in Denmark next to the scopes meshguide.dk recommends there. Information only. Omit this section or publicList to keep it public (true); only the exact key scopeCheck.publicList is read. false serves the list only with the API key (X-API-Key); the node page's own check stays public. Requires dagi.enabled. Requires a server restart."
+  },
   "observersCache": {
     "ttlSeconds": 30,
     "_comment": "TTL for the default-shape /api/observers response cache (#1481 P0-3). Default 30s. Lower = fresher data, more SQL pressure on the 1.9M-row observations table. TTL-boundary refills are collapsed via singleflight so concurrent requests cause exactly one SQL fill. Issue #1483."

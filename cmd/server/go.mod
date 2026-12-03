@@ -131,3 +131,9 @@ replace github.com/meshcore-analyzer/skraafoto => ../../internal/skraafoto
 require github.com/meshcore-analyzer/configkey v0.0.0
 
 replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
+
+// internal/scopeguide (#1035): meshguide.dk's scope rules (vendored) and
+// the neutral verdict, served by GET /api/nodes/{pubkey}/scope-check (M2).
+require github.com/meshcore-analyzer/scopeguide v0.0.0
+
+replace github.com/meshcore-analyzer/scopeguide => ../../internal/scopeguide

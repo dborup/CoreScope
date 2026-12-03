@@ -44,13 +44,15 @@ async function stop(child) {
   clearTimeout(timer);
 }
 
-async function startServer(serverBin, dir, areas) {
+// seed is the SQL file applied to the migrated copy; the #1055 suites use
+// the default, #1035 M2 (test-issue-1035-m2-node-scope-check-e2e.js) its own.
+async function startServer(serverBin, dir, areas, seed) {
   fs.mkdirSync(dir, { recursive: true });
   const db = path.join(dir, 'fixture.db');
   fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
   execFileSync('sqlite3', ['-cmd', '.timeout 5000', db],
-    { input: fs.readFileSync(path.join(ROOT, 'test-fixtures/seed-1055-live-dagi-nodes.sql')), stdio: ['pipe', 'pipe', 'pipe'] });
+    { input: fs.readFileSync(path.join(ROOT, seed || 'test-fixtures/seed-1055-live-dagi-nodes.sql')), stdio: ['pipe', 'pipe', 'pipe'] });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ mqtt: { brokers: [] }, areas }));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
