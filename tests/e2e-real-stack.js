@@ -73,7 +73,11 @@ function createProcesses(dir) {
   function start(label, bin, args) {
     const logFile = path.join(dir, label + '-' + (++count) + '.log');
     const out = fs.openSync(logFile, 'w');
-    const child = spawn(bin, args, { stdio: ['ignore', out, out] });
+    // The ingestor writes its stats file, and the server reads it, in this
+    // stack's dir, not the shared /tmp default a later suite's server would
+    // read (#1092 review G1).
+    const env = { ...process.env, CORESCOPE_INGESTOR_STATS: path.join(dir, 'ingestor-stats.json') };
+    const child = spawn(bin, args, { stdio: ['ignore', out, out], env });
     fs.closeSync(out);
     child.label = label;
     child.logFile = logFile;

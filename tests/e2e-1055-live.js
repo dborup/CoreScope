@@ -58,8 +58,12 @@ async function startServer(serverBin, dir, areas, seed) {
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;
   let log = '';
+  // The server reads the ingestor's stats file for /api/healthz; the default
+  // one in /tmp is left by any suite that ran an ingestor before (it shows a
+  // stale-source pill on Live five minutes later, #1092 review G1). No
+  // ingestor runs here, so the path in this suite's own dir never exists.
   const child = spawn(serverBin, ['-config-dir', dir, '-db', db, '-public', path.join(ROOT, 'public'), '-port', String(port)],
-    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CORESCOPE_INGESTOR_STATS: path.join(dir, 'ingestor-stats.json') } });
   child.stdout.on('data', c => { log = (log + c).slice(-60000); });
   child.stderr.on('data', c => { log = (log + c).slice(-60000); });
   for (let n = 0; n < 300; n++) {
