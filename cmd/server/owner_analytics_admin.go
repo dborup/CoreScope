@@ -10,8 +10,9 @@ package main
 // runs three small bounded SELECTs per request, never cached (noStore):
 //   - the open objections;
 //   - the pending station photos;
-//   - the recent changes: links made, links ended and approved station
-//     edits, with the account's display name.
+//   - the recent changes: links made, links ended and station edits that
+//     were approved (in force or superseded since), with the account's
+//     display name.
 //
 // A row counts only when its node is in the pass's names: a visible node
 // whose hidden names the pass looked up (#1023, #743). Anything else is
@@ -33,9 +34,10 @@ import (
 const (
 	// ownerAdminListMax bounds each list of the summary.
 	ownerAdminListMax = 50
-	// ownerAdminScanMax bounds each SELECT. Open objections and pending
-	// photos are few by the caps; the change queries stop at
-	// ownerAdminListMax visible rows.
+	// ownerAdminScanMax bounds each SELECT, so the objection and photo
+	// counts cover at most this many rows each. Open objections and
+	// pending photos are few by the caps (photos: maxPending); the change
+	// queries stop at ownerAdminListMax visible rows.
 	ownerAdminScanMax = 5000
 )
 
@@ -59,8 +61,9 @@ type OwnerAdminSummaryResponse struct {
 	GeneratedAt   string             `json:"generatedAt"`
 }
 
-// OwnerAdminObjections is every open objection on a visible node (Count)
-// and the newest ownerAdminListMax of them.
+// OwnerAdminObjections is the open objections on visible nodes (Count,
+// over at most ownerAdminScanMax rows) and the newest ownerAdminListMax
+// of them.
 type OwnerAdminObjections struct {
 	Count int                   `json:"count"`
 	Rows  []OwnerAdminObjection `json:"rows"`
@@ -79,8 +82,9 @@ type OwnerAdminObjection struct {
 	CreatedAt     int64  `json:"createdAt"`
 }
 
-// OwnerAdminPendingPhotos is every pending photo on a visible node (Count,
-// on Nodes nodes) and the newest ownerAdminListMax of them.
+// OwnerAdminPendingPhotos is the pending photos on visible nodes (Count,
+// on Nodes nodes, over at most ownerAdminScanMax rows) and the newest
+// ownerAdminListMax of them.
 type OwnerAdminPendingPhotos struct {
 	Count int                      `json:"count"`
 	Nodes int                      `json:"nodes"`
@@ -226,7 +230,8 @@ func readOwnerAdminPendingPhotos(ctx context.Context, db *sql.DB, names map[stri
 }
 
 // readOwnerAdminChanges merges the newest visible links made, links ended
-// and approved station edits, and keeps the newest ownerAdminListMax.
+// and approved station edits (superseded ones included, at their edit
+// time), and keeps the newest ownerAdminListMax.
 func (s *Server) readOwnerAdminChanges(ctx context.Context, db *sql.DB, names map[string]string) ([]OwnerAdminChange, error) {
 	out := []OwnerAdminChange{}
 	linkCols := `l.link_id, l.pubkey, l.account_id, COALESCE(a.display_name, ''), l.tier, l.method, l.status, COALESCE(l.ended_by, '')`
@@ -254,10 +259,14 @@ func (s *Server) readOwnerAdminChanges(ctx context.Context, db *sql.DB, names ma
 		}
 	}
 	if c := s.antennaClaims(); c.db != nil {
+		// Every approved edit, still in force or superseded since, at its
+		// edit time: the ingestor's retireOthers rewrites a superseded
+		// claim's reviewed_at, so that is no edit time (as M1's
+		// readOwnerEdits, #1114 review F2).
 		err := scanOwnerAdminChanges(ctx, c.db, `SELECT c.request_id, c.pubkey, COALESCE(c.via, ''), COALESCE(c.account_id, ''),
-			COALESCE(a.display_name, ''), c.reviewed_at
+			COALESCE(a.display_name, ''), COALESCE(c.proven_at, c.created_at) AS at
 			FROM node_antenna_claims c LEFT JOIN accounts a ON c.via = 'link' AND a.account_id = c.account_id
-			WHERE c.status = 'approved' AND c.reviewed_at IS NOT NULL ORDER BY c.reviewed_at DESC, c.request_id DESC LIMIT ?`, names,
+			WHERE c.status IN ('approved', 'superseded') ORDER BY at DESC, c.request_id DESC LIMIT ?`, names,
 			func(rows *sql.Rows) (OwnerAdminChange, error) {
 				c := OwnerAdminChange{Kind: OwnerChangeStationEdit}
 				err := rows.Scan(&c.ID, &c.PubKey, &c.Via, &c.AccountID, &c.DisplayName, &c.At)

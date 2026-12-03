@@ -46,8 +46,8 @@ test('changeText: links made, links ended, station edits', () => {
     'Linked · admin login (self-reported) · admin login');
   assert.strictEqual(A.changeText({ kind: 'link_ended', status: 'removed', endedBy: 'admin' }), 'Link ended · removed by admin');
   assert.strictEqual(A.changeText({ kind: 'link_ended', status: 'left' }), 'Link ended · left');
-  assert.strictEqual(A.changeText({ kind: 'station_edit', via: 'link' }), 'Station details approved · saved by an owner');
-  assert.strictEqual(A.changeText({ kind: 'station_edit', via: 'advert' }), 'Station details approved · code in the name');
+  assert.strictEqual(A.changeText({ kind: 'station_edit', via: 'link' }), 'Station details saved · by an owner');
+  assert.strictEqual(A.changeText({ kind: 'station_edit', via: 'advert' }), 'Station details saved · code in the name');
   assert.strictEqual(A.changeText({ kind: 'later_kind' }), 'later_kind');
   assert.strictEqual(A.changeText(null), 'change');
 });

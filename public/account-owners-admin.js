@@ -56,7 +56,9 @@
     c = c || {};
     if (c.kind === 'linked') return 'Linked · ' + linkSummary({ tier: c.tier, method: c.method, status: 'active' });
     if (c.kind === 'link_ended') return 'Link ended · ' + (c.status || 'ended') + (c.endedBy ? ' by ' + c.endedBy : '');
-    if (c.kind === 'station_edit') return 'Station details approved · ' + (c.via === 'link' ? 'saved by an owner' : 'code in the name');
+    // Every approved edit, also one a newer edit replaced since, at the
+    // time it was made (#1114 review F2).
+    if (c.kind === 'station_edit') return 'Station details saved · ' + (c.via === 'link' ? 'by an owner' : 'code in the name');
     return String(c.kind || 'change');
   }
   // photosHeading is the pending photos' heading with both counts.

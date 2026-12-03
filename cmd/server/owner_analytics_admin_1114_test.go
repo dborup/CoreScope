@@ -182,7 +182,8 @@ func TestOwnerAdminSummary1114_CountsOnFixture(t *testing.T) {
 	}
 }
 
-// The lists are bounded: at most 50 rows each, with the full counts.
+// The lists are bounded: at most 50 rows each, with the full counts. The
+// photo node count includes nodes whose photos are all beyond the cap.
 func TestOwnerAdminSummary1114_Bounds(t *testing.T) {
 	o := adminFixture1114(t)
 	for i := 0; i < 60; i++ {
@@ -190,6 +191,9 @@ func TestOwnerAdminSummary1114_Bounds(t *testing.T) {
 			created: time.Duration(i+1) * time.Second})
 		o.objection(100+i, linkID1114(1), 100+i, account.ObjectionOpen, time.Duration(i+1)*time.Second)
 		o.photo(fmt.Sprintf("d%015x", i), "b000000000000003", n1002AarN, false)
+		// Newer than the fixture's three, so Kbh K's and Aarhus C's only
+		// pending photos are beyond the 50 listed rows (review F3).
+		mustExec(t, o.srv.db, `UPDATE node_claim_photos SET created_at = ? WHERE photo_id = ?`, o.ms(time.Duration(i+1)*time.Second), fmt.Sprintf("d%015x", i))
 	}
 	got := o.admin()
 	if len(got.RecentChanges) != ownerAdminListMax || got.RecentChanges[0].ID != linkID1114(100) {
@@ -200,6 +204,41 @@ func TestOwnerAdminSummary1114_Bounds(t *testing.T) {
 	}
 	if got.PendingPhotos.Count != 63 || got.PendingPhotos.Nodes != 3 || len(got.PendingPhotos.Rows) != ownerAdminListMax {
 		t.Errorf("photos: count %d, nodes %d, %d rows", got.PendingPhotos.Count, got.PendingPhotos.Nodes, len(got.PendingPhotos.Rows))
+	}
+	for _, ph := range got.PendingPhotos.Rows {
+		if ph.PubKey != pk1002(n1002AarN) {
+			t.Fatalf("a listed photo on %s; the 50 newest are all on Aarhus N, so nodes 3 must count beyond the cap", ph.NodeName)
+		}
+	}
+}
+
+// Review F2: a superseded station edit stays in the recent changes, at its
+// edit time (proven_at), not at the time retireOthers retired it (its
+// rewritten reviewed_at). The two claims it superseded on Christiansø
+// (b…008 and b…050) are there too, and nothing moves to "now".
+func TestOwnerAdminSummary1114_SupersededEditsStay(t *testing.T) {
+	o := adminFixture1114(t)
+	o.supersedeEdits()
+	got := o.admin()
+	at := map[string]int64{}
+	for _, c := range got.RecentChanges {
+		if c.Kind == OwnerChangeStationEdit {
+			at[c.ID] = c.At
+		}
+		if c.At > o.ms(time.Minute) {
+			t.Errorf("a change at its retire time: %+v", c)
+		}
+	}
+	for id, ago := range map[string]time.Duration{
+		"b000000000000040": 3 * time.Hour, "b000000000000041": 2 * time.Hour, "b000000000000042": time.Hour,
+		"b000000000000050": 40 * 24 * time.Hour, "b000000000000051": time.Minute, "b000000000000008": time.Hour,
+	} {
+		if a, ok := at[id]; !ok || a != o.ms(ago) {
+			t.Errorf("station edit %s at %d (listed %v), want %d", id, a, ok, o.ms(ago))
+		}
+	}
+	if n := len(at); n != 9+5 {
+		t.Errorf("%d station edits, want 14 (9 + 5 new)", n)
 	}
 }
 

@@ -19,7 +19,10 @@
  *   4. Lock forgets the key and hides the summary; a 401 asks for the key
  *      again and says so;
  *   5. "Decide them in the list" opens ?filter=objections and asks for the
- *      links with an open objection; the Summary button goes back;
+ *      links with an open objection; the Summary button goes back; with no
+ *      open objection there is no such button;
+ *   5b. in Summary only the Summary button is pressed, and Refresh fetches
+ *      the summary again (not the links);
  *   6. a summary answer that arrives after the view was left draws nothing;
  *   7. 375x560 in light and dark: nothing scrolls sideways, the section
  *      buttons are at least 44 px tall where the theme sizes them; desktop
@@ -48,9 +51,9 @@ async function step(name, fn) {
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 const pathOf = (u) => new URL(u).pathname;
 
-function summaryBody() {
+function summaryBody(noObjections) {
   const now = Date.now();
-  return {
+  const body = {
     enabled: true,
     totals: { owners: 7, linkedNodes: 6, links: 10, publicOwners: 5, publicLinks: 6 },
     openObjections: { count: 2, rows: [
@@ -69,6 +72,8 @@ function summaryBody() {
     ],
     generatedAt: new Date(now).toISOString(),
   };
+  if (noObjections) body.openObjections = { count: 0, rows: [] };
+  return body;
 }
 
 (async () => {
@@ -92,7 +97,7 @@ function summaryBody() {
         }
       } catch (_) {}
     }, theme);
-    const rec = { keys: [], summaryGets: 0, linkQueries: [], status: 200, hold: null };
+    const rec = { keys: [], summaryGets: 0, linkQueries: [], status: 200, hold: null, noObjections: false };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     await ctx.route((u) => {
       const p = pathOf(u);
@@ -108,7 +113,7 @@ function summaryBody() {
       }
       rec.summaryGets++;
       if (rec.hold) await rec.hold;
-      return json(r, 200, summaryBody());
+      return json(r, 200, summaryBody(rec.noObjections));
     });
     return { ctx, rec };
   }
@@ -158,7 +163,7 @@ function summaryBody() {
       assert(await page.locator('[data-testid="owners-summary-objections"] li').count() === 2, 'two objections');
       assert(await page.locator('[data-testid="owners-summary-photos"] li').count() === 3, 'three photos');
       const changes = await page.locator('[data-testid="owners-summary-changes"] li').allTextContents();
-      assert(changes.length === 3 && /Station details approved · code in the name/.test(changes[0]) &&
+      assert(changes.length === 3 && /Station details saved · code in the name/.test(changes[0]) &&
         /Linked · verified · code in the name/.test(changes[1]) && /Charlie/.test(changes[1]) && /Link ended · upgraded by upgrade/.test(changes[2]),
       'changes: ' + changes.join(' | '));
       const obj = await text('[data-testid="owners-summary-objections"]');
@@ -169,6 +174,14 @@ function summaryBody() {
       assert(await page.evaluate(() => window.__xss1114 === undefined), 'the markup ran');
       assert(await page.locator('[data-testid="owners-summary-objections"] a[href="#/nodes/' + K('1') + '"]').count() === 1, 'the node link');
       assert(await page.locator('[data-testid="owners-admin-summary-tab"][aria-pressed="true"]').count() === 1, 'Summary is pressed');
+      const pressed = await page.locator('#ownersAdminBody .ac-filters [aria-pressed="true"]').allTextContents();
+      assert(pressed.length === 1 && pressed[0] === 'Summary', 'pressed in Summary: ' + pressed.join(', '));
+      // Refresh in Summary fetches the summary again, not the links.
+      const gets = rec.summaryGets, links = rec.linkQueries.length;
+      await page.locator('#ownersAdminBody .ac-toolbar button', { hasText: 'Refresh' }).click();
+      for (let i = 0; i < 50 && rec.summaryGets === gets; i++) await page.waitForTimeout(100);
+      assert(rec.summaryGets === gets + 1 && rec.linkQueries.length === links, `Refresh: ${rec.summaryGets - gets} summary, ${rec.linkQueries.length - links} link fetches`);
+      await page.waitForSelector('[data-testid="owners-summary-changes"] li', { timeout: 10000 });
       const leaks = await keyLeaks(page, ctx);
       assert(!leaks.length, 'the key is in ' + leaks.join(', '));
       await noSideScroll(page);
@@ -221,6 +234,19 @@ function summaryBody() {
     await page.waitForTimeout(800);
     assert(await page.locator('[data-testid="owners-summary-totals"]').count() === 0, 'the late summary was drawn');
     assert(await page.locator('[data-testid="owners-admin-list"]').count() === 1, 'the list stays');
+    await ctx.close();
+  });
+
+  await step('no open objection: no "Decide them in the list" button', async () => {
+    const { ctx, rec } = await newCtx('light', { width: 1280, height: 800 });
+    rec.noObjections = true;
+    const page = await ctx.newPage();
+    await page.goto(BASE + '/#/tools/node-owners?view=summary', { waitUntil: 'domcontentloaded' });
+    await unlock(page);
+    await page.waitForSelector('[data-testid="owners-summary-changes"] li', { timeout: 15000 });
+    assert((await page.locator('[data-testid="owners-summary-objections-heading"]').textContent()) === 'Open objections (0)', 'heading');
+    assert((await page.locator('[data-testid="owners-summary-objections"]').textContent()) === 'No open objections.', 'empty text');
+    assert(await page.locator('[data-testid="owners-summary-to-objections"]').count() === 0, 'a Decide button with no objection');
     await ctx.close();
   });
 
