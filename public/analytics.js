@@ -250,6 +250,8 @@
             <button class="tab-btn" data-tab="foreign-traffic">Foreign Traffic</button>
             <button class="tab-btn" data-tab="wardriving">Wardriving</button>
             <button class="tab-btn" data-tab="areas">Areas</button>
+            <button class="tab-btn" data-tab="hardware">Hardware</button>
+            <button class="tab-btn" data-tab="power">Power cut</button>
             <button class="tab-btn" data-tab="dagi-areas" hidden>Areas (DAGI)</button>
             <button class="tab-btn" data-tab="prefix-tool">Prefix Tool</button>
           </div>
@@ -716,6 +718,8 @@
       case 'wardriving': await renderWardrivingTab(el); break;
       case 'areas': await renderAreasTab(el); break;
       case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
+      // #1017 M7 — public/analytics-stations.js, one cached /analytics/stations.
+      case 'hardware': case 'power': if (window.AnalyticsStations) await AnalyticsStations.render(el, tab, api, function () { return _currentTab === tab; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
