@@ -672,7 +672,8 @@
   },
   "scopeCheck": {
     "publicList": true,
-    "_comment": "#1035: the Scope Audit Location list (GET /api/scope-check, Analytics > Scopes > Scope Audit > Location): every repeater and room with a position in Denmark next to the scopes meshguide.dk recommends there. Information only. Omit this section or publicList to keep it public (true); only the exact key scopeCheck.publicList is read. false serves the list only with the API key (X-API-Key); the node page's own check stays public. Requires dagi.enabled. Requires a server restart."
+    "meshguideUrl": "https://meshguide.dk/#/defaults/region-scopes",
+    "_comment": "#1035: the Scope Audit Location list (GET /api/scope-check, Analytics > Scopes > Scope Audit > Location): every repeater and room with a position in Denmark next to the scopes meshguide.dk recommends there. Information only. Omit this section or publicList to keep it public (true); only the exact key scopeCheck.publicList is read. false serves the list only with the API key (X-API-Key); the node page's own check stays public. meshguideUrl (#1035 M4) is the 'rules from meshguide.dk' link on the node page and the Location view (source.url in both answers), e.g. a mirror; only an absolute https URL is used, anything else keeps the default shown here; only the exact key scopeCheck.meshguideUrl is read. The rules themselves are the vendored meshguide.dk commit (internal/scopeguide/meshguide/README.md), not config. Requires dagi.enabled. Requires a server restart."
   },
   "observersCache": {
     "ttlSeconds": 30,

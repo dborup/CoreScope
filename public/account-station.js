@@ -58,6 +58,19 @@
     return { text: 'Saved. The node page shows it now.', kind: 'success' };
   }
 
+  // removeBody is the clear-only edit of "Remove my station data" (review
+  // PR#1095 N4): it sets nothing, so the server takes it for a node without
+  // a position. The details part only where the site has station details.
+  function removeBody(detailsEnabled) {
+    return detailsEnabled ? { clear: true, clearDetails: true } : { clear: true };
+  }
+
+  // removedText is the line after a removal was applied (or sent for review).
+  function removedText(review) {
+    if (review) return { text: 'Sent to the administrator. ' + reviewText(review, null), kind: 'info' };
+    return { text: 'Your station data was removed.', kind: 'success' };
+  }
+
   // saveError maps a refused POST to the owner's words.
   function saveError(err) {
     var s = err && err.status;
@@ -191,6 +204,8 @@
     ownerHint: ownerHint,
     reviewText: reviewText,
     savedText: savedText,
+    removeBody: removeBody,
+    removedText: removedText,
     saveError: saveError,
     heldFreeText: heldFreeText,
     entryWhat: entryWhat,

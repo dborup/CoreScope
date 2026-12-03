@@ -1069,6 +1069,12 @@
     if (id) { renderClaim(body, n, view, id, recall(id)); return; }
     if (!hasPos) {
       body.appendChild(el('p', 'text-muted', NO_POSITION));
+      // An owner can still withdraw what they gave for the node (review
+      // PR#1095 N4); the server takes a clear-only edit without a position.
+      var AS0 = root.AccountStation;
+      if (AS0) AS0.ownerLink(n.public_key).then(function (link) {
+        if (link && view.alive && body.isConnected) renderRemove(body, n, view);
+      });
       return;
     }
     // An owner linked to this node through their account (#1018 M2d)
@@ -1089,6 +1095,59 @@
           var line = body.querySelector('.acst-review');
           if (line) { line.textContent = text; line.hidden = !text; }
         });
+      });
+    });
+  }
+
+  // renderRemove adds "Remove my station data" for an owner of a node
+  // that sends no position: one tap asks, a second confirms, then one
+  // clear-only edit goes through the account link.
+  function renderRemove(body, n, view) {
+    var AS = root.AccountStation;
+    var box = el('div', 'acst-remove-box');
+    var ask = button('Remove my station data', 'btn btn-secondary acst-remove', { 'data-testid': 'acst-remove' });
+    var confirmRow = el('div', 'acst-remove-confirm-row');
+    confirmRow.hidden = true;
+    confirmRow.appendChild(el('p', 'ac-hint', 'This removes the antenna height and station details you gave for this node from this site. Remove them?'));
+    var yes = button('Yes, remove', 'btn btn-primary', { 'data-testid': 'acst-remove-confirm' });
+    var no = button('Cancel', 'btn btn-secondary', { 'data-testid': 'acst-remove-cancel' });
+    var actions = el('div', 'ac-row ac-submit-row');
+    actions.appendChild(yes);
+    actions.appendChild(no);
+    confirmRow.appendChild(actions);
+    var status = el('div', 'ac-status');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('data-testid', 'acst-remove-status');
+    box.appendChild(ask);
+    box.appendChild(confirmRow);
+    box.appendChild(status);
+    body.appendChild(box);
+    ask.addEventListener('click', function () {
+      ask.hidden = true;
+      confirmRow.hidden = false;
+      focusQuietly(yes);
+    });
+    no.addEventListener('click', function () {
+      confirmRow.hidden = true;
+      ask.hidden = false;
+      focusQuietly(ask);
+    });
+    yes.addEventListener('click', function () {
+      yes.disabled = true;
+      no.disabled = true;
+      setStatus(status, { text: 'Removing\u2026', kind: 'info' });
+      AS.save(n.public_key, AS.removeBody(!!view.detailsEnabled), function () { return view.alive; }).then(function (res) {
+        if (!view.alive) return;
+        view.station = null;
+        confirmRow.hidden = true;
+        ask.hidden = true;
+        setStatus(status, AS.removedText(res.review));
+      }, function (err) {
+        if (!view.alive) return;
+        yes.disabled = false;
+        no.disabled = false;
+        setStatus(status, { text: err.message, kind: 'error' });
       });
     });
   }
@@ -1513,7 +1572,7 @@
         return;
       }
       var claim = built.body;
-      if (link) { saveAsOwner(claim); return; }
+      if (link) { saveAsOwner(); return; }
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Asking for a code…', kind: 'info' });
@@ -1545,12 +1604,22 @@
     // saveAsOwner sends the edit through the account link and, once the
     // ingestor applied it, draws the section again: the height line, the
     // Station block and the change log then show the new values.
-    function saveAsOwner(claim) {
+    function saveAsOwner() {
       var AS = root.AccountStation;
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Saving\u2026', kind: 'info' });
       loadStation(n, view).then(function (r) {
+        // The body is built only now: the inputs are pre-filled from
+        // /station by this point, and a details set replaces every value,
+        // so a Save tapped before the answer must not drop the approved
+        // ones (review PR#1095 L1).
+        var built2 = buildClaimBody(choice());
+        if (built2.error) {
+          setStatus(status, { text: built2.error, kind: 'error' });
+          return;
+        }
+        var claim = built2.body;
         var held = AS.heldFreeText(claim, r && !r.stale ? r.details : null);
         return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
           if (!view.alive) return;

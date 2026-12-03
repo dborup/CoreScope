@@ -450,6 +450,7 @@ run test-regions-map.js
 run test-meshguide-sync.js
 run test-1035-scope-guide.js
 run test-1035-node-scope-check.js
+run test-1035-meshguide-drift.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js
