@@ -130,8 +130,20 @@ test('visitors read "Position unknown", admins the operator explanation', async 
     assert.strictEqual(EP.disabledText(where), OPERATOR, where);
     assert.ok(EP.disabledHTML(where).includes(OPERATOR), where);
   }
-  // The tool pages keep the operator wording (out of this item's scope).
   assert.strictEqual(EP.disabledMessage, OPERATOR);
+  // F3: Areas, the tools and the map label use the same helper.
+  assert.strictEqual(EP.disabledText('feature'), OPERATOR);
+  win.SiteAdmin.lock();
+  assert.strictEqual(EP.disabledText('feature'), 'Estimated positions are not shown on this site.');
+});
+
+test('F3: no page shows the operator sentence except through disabledText/disabledHTML', () => {
+  const offenders = [];
+  for (const f of fs.readdirSync('public').filter(n => n.endsWith('.js') && n !== 'roles.js')) {
+    const src = fs.readFileSync('public/' + f, 'utf8');
+    if (/EstimatedPositions\.disabled(Message|NoticeHTML)|disabled by the instance operator/.test(src)) offenders.push(f);
+  }
+  assert.deepStrictEqual(offenders, []);
 });
 
 console.log('\n#1033 E — the owner section\'s height line');
@@ -201,6 +213,15 @@ test('the operator\'s disabledTabs still apply to an admin', () => {
   assert.deepStrictEqual(Array.from(w._customizerV2.visibleTabIds()), ['branding', 'theme', 'nodes', 'home', 'export']);
   admin.value = false;
   assert.deepStrictEqual(Array.from(w._customizerV2.visibleTabIds()), ['theme', 'nodes', 'export']);
+});
+
+test('F1: the GeoFilter Builder and config.json keys are for admins only', () => {
+  const admin = { value: false };
+  const w = loadCustomizer(admin);
+  assert.strictEqual(w._customizerV2.renderServerTools(), '');
+  admin.value = true;
+  const html = w._customizerV2.renderServerTools();
+  assert.ok(html.includes('geofilter-builder.html') && html.includes('geo_filter'), html);
 });
 
 test('without SiteAdmin loaded nobody is an admin', () => {

@@ -6,7 +6,8 @@
  *      click on the Nodes list opens the side pane at #/nodes?node=<key>,
  *      so a link to #/nodes/<key> (the same node) is a real navigation and
  *      reaches the full page; a reload of the pane's URL restores the pane.
- *      On a phone a row tap opens the full page.
+ *      On a phone a row tap opens the full page, and a shared pane URL
+ *      opens the full page with replaceState so Back leaves the node.
  *   2. The owner/antenna sections follow the status table; the height line
  *      is one sentence that names its source.
  *   3. With estimated positions off, visitors read "Position unknown" (node
@@ -34,7 +35,8 @@ const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
 const ADMIN_KEY = 'e2e-1033-admin-key-strong-enough';
 const OPERATOR = 'Estimated positions are disabled by the instance operator.';
 const VISITOR_PATH = 'Position unknown for hops that send no GPS position.';
-const HEIGHT_LINE = /^This site’s height: 10 m, source: role default for this node type \(a path profile may raise it to a surface estimate\)\. default$/;
+const HEIGHT_LINE = /^This site’s height: 10 m, source: role default for this node type \(a path profile may raise it to a surface estimate\)\. default ⓘ$/;
+const VISITOR_FEATURE = 'Estimated positions are not shown on this site.';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -184,6 +186,34 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
     } finally { await t.ctx.close(); }
   });
 
+  // F2: a phone has no pane; a shared pane URL must not trap Back.
+  for (const theme of ['light', 'dark']) {
+    await step('phone 375x560 ' + theme + ': a shared #/nodes?node=<key> opens the full page and Back leaves the node', async () => {
+      const t = await newCtx({ phone: true, theme });
+      const { page } = t;
+      try {
+        // Cold start of the shared URL, with one page before it.
+        await page.goto(BASE + '/#/packets', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('[data-bottom-nav-tab="more"]');
+        await page.goto(BASE + '/?shared=1#/nodes?node=' + repeater.public_key, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#nodeFullBody');
+        await page.waitForFunction((k) => location.hash === '#/nodes/' + k, repeater.public_key);
+        await shot(page, 'phone-shared-pane-' + theme);
+        await page.goBack({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => /^#\/packets/.test(location.hash));
+        await page.waitForSelector('#nodeFullBody', { state: 'detached' });
+        // In-app: the pane URL pushed by a link, then Back.
+        await page.evaluate((k) => { location.hash = '#/nodes?node=' + k; }, repeater.public_key);
+        await page.waitForFunction((k) => location.hash === '#/nodes/' + k, repeater.public_key);
+        await page.waitForSelector('#nodeFullBody');
+        await page.goBack();
+        await page.waitForFunction(() => /^#\/packets/.test(location.hash));
+        await page.waitForSelector('#nodeFullBody', { state: 'detached' });
+        assert(t.errors.length === 0, t.errors.join('; '));
+      } finally { await t.ctx.close(); }
+    });
+  }
+
   // ── 2. Owner/antenna right after the status block, one height line ────
   for (const [label, o] of [['desktop light', {}], ['desktop dark', { theme: 'dark' }], ['phone 375x560 light', { phone: true }], ['phone 375x560 dark', { phone: true, theme: 'dark' }]]) {
     await step(label + ': the owner section follows the status table; one height line naming its source', async () => {
@@ -212,6 +242,17 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         assert(/Prefer owner heights/.test(line.title) && line.viewerEls === 0, 'the viewer note is the tooltip: ' + JSON.stringify(line));
         if (!t.phone) assert(line.h < 2 * line.lh, 'one line on the desktop: ' + JSON.stringify(line));
         else assert(line.x >= 0 && line.x + line.w <= 375.5, 'fits the phone: ' + JSON.stringify(line));
+        // N1: the note is one tap away where there is no tooltip.
+        const note = page.locator('[data-testid="ac-current-note"]');
+        assert(await note.isHidden(), 'the note starts closed');
+        await press(t, '[data-testid="ac-current-info"]');
+        await note.waitFor({ state: 'visible' });
+        assert(/Prefer owner heights/.test(await note.textContent()), 'note text');
+        assert(await page.getAttribute('[data-testid="ac-current-info"]', 'aria-expanded') === 'true');
+        const nb = await note.boundingBox();
+        assert(nb.x >= 0 && nb.x + nb.width <= (t.phone ? 375.5 : 1280), 'the note fits: ' + JSON.stringify(nb));
+        await press(t, '[data-testid="ac-current-info"]');
+        await note.waitFor({ state: 'hidden' });
         await page.locator('#node-antenna').scrollIntoViewIfNeeded();
         await shot(page, 'owner-' + label.replace(/\W+/g, '-'));
         assert(t.errors.length === 0, t.errors.join('; '));
@@ -241,6 +282,13 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         // map's fitBounds animates on a phone): leave once it has settled.
         await page.waitForSelector('#packetPathModal path.leaflet-interactive');
         await page.waitForFunction(() => !document.querySelector('#packetPathModal .leaflet-zoom-anim'));
+        // F3: the tool pages and Areas say it neutrally to a visitor too.
+        for (const [hash, sel] of [['#/tools/gps-sanity', '#gps-sanity-content'], ['#/tools/position-gaps', '#position-gaps-content'], ['#/analytics?tab=areas', '#analyticsContent']]) {
+          await page.goto(BASE + '/' + hash, { waitUntil: 'domcontentloaded' });
+          await page.waitForFunction(([q, v]) => ((document.querySelector(q) || {}).textContent || '').includes(v), [sel, VISITOR_FEATURE]);
+          assert(!(await page.textContent(sel)).includes(OPERATOR), hash + ': a visitor read the operator text');
+        }
+        await shot(page, 'areas-visitor-' + label.replace(/\W+/g, '-'));
         // Unlock as an admin, back on the node without GPS.
         await page.goto(BASE + '/#/nodes/' + noGps.public_key, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#node-stats [data-estimated-positions-disabled]');
@@ -250,6 +298,8 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         await page.waitForFunction((op) => (document.getElementById('node-stats') || {}).textContent.includes(op), OPERATOR);
         stats = await page.textContent('#node-stats');
         assert(/Position estimates/.test(stats) && !/Position unknown/.test(stats), 'admin row: ' + stats);
+        await page.goto(BASE + '/#/tools/gps-sanity', { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction((op) => ((document.querySelector('#gps-sanity-content') || {}).textContent || '').includes(op), OPERATOR);
         await page.goto(BASE + '/#/packets/' + pathPacket.hash + '?viewPath=1', { waitUntil: 'domcontentloaded' });
         await page.waitForFunction((op) => (document.getElementById('packetPathEstimatePolicy') || {}).textContent === op, OPERATOR);
         assert(t.errors.length === 0, t.errors.join('; '));
@@ -277,6 +327,10 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         await unlockWith(t, 'wrong-key-1033');
         await page.waitForFunction(() => /not accepted/.test(document.getElementById('cv2AdminStatus').textContent));
         assert((await tabIds(page)).join(',') === 'theme,nodes,display,export', 'tabs after a wrong key');
+        // F1: the server-side helpers are not a visitor's.
+        const exportText = () => page.textContent('.cust-panel[data-panel="export"]');
+        let ex = await exportText();
+        assert(!/GeoFilter Builder|geo_filter|config\.json/.test(ex) && await page.locator('.cust-panel a[href*="geofilter-builder"]').count() === 0, 'visitor Export: ' + ex);
         const btn = await page.locator('#cv2AdminForm button[type="submit"]').boundingBox();
         assert(btn.height >= 44 && btn.x + btn.width <= (t.phone ? 375.5 : 1280), 'Unlock button ' + JSON.stringify(btn));
         // The key.
@@ -293,6 +347,8 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
           return all.some(v => String(v).includes(k)) || (document.getElementById('cv2AdminKey') || { value: '' }).value.includes(k);
         }, ADMIN_KEY);
         assert(!leak, 'the key is in the URL, a cookie, storage or a field');
+        ex = await exportText();
+        assert(/GeoFilter Builder/.test(ex) && /geo_filter/.test(ex), 'admin Export: ' + ex);
         await shot(page, 'cust-admin-' + label.replace(/\W+/g, '-'));
         if (t.phone) await page.tap('.cust-tab[data-tab="branding"]'); else await page.click('.cust-tab[data-tab="branding"]');
         await page.waitForSelector('.cust-panel[data-panel="branding"].active input[data-cv2-field="branding.siteName"]');
@@ -301,6 +357,7 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         await press(t, '#cv2AdminLock');
         await page.waitForFunction(() => !document.querySelector('.cust-tab[data-tab="branding"]'));
         assert((await tabIds(page)).join(',') === 'theme,nodes,display,export', 'tabs after Lock');
+        assert(!/GeoFilter Builder/.test(await exportText()), 'Export after Lock');
         assert(t.errors.length === 0, t.errors.join('; '));
       } finally { await t.ctx.close(); }
     });

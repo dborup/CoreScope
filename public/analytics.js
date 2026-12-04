@@ -7597,7 +7597,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
       if (!density.length && !bridgeNodes.length && !positionGaps.length) {
         el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No Areas are configured — this tab needs at least one drawn-polygon Area (meshguide.dk sync) to report on.</div>' +
-          (estimatesEnabled ? '' : window.EstimatedPositions.disabledNoticeHTML);
+          (estimatesEnabled ? '' : window.EstimatedPositions.disabledHTML('feature'));
         return;
       }
 
@@ -7834,7 +7834,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
             (estimatedNodes.length ? '<a href="#/map?estimatedNodes=1" id="areasViewEstimatedNodes" class="btn-link" style="font-size:12px;font-weight:400;text-decoration:none;background:none;border:1px solid var(--border);border-radius:4px;padding:4px 10px;color:var(--link-color)">View Estimated Nodes on Map (' + estimatedNodes.length.toLocaleString() + ')</a>' : '') +
           '</h3>' +
           (estimatesEnabled ? '<p class="text-muted" style="margin:0 0 8px;font-size:0.85em">How many of each area\'s nodes have an actual reported GPS position vs. how many were only placeable via a neighbor-based estimate (same technique used for View Path\'s approximate markers). Click a column header to sort by it.</p>' : '') +
-          '<div id="areasPositionGaps">' + (estimatesEnabled ? gapsSection.tableHtml() : window.EstimatedPositions.disabledNoticeHTML) + '</div>' +
+          '<div id="areasPositionGaps">' + (estimatesEnabled ? gapsSection.tableHtml() : window.EstimatedPositions.disabledHTML('feature')) + '</div>' +
           unpositionedNote +
         '</div>';
 

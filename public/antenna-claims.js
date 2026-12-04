@@ -1021,8 +1021,30 @@
         line.appendChild(document.createTextNode(' '));
         line.appendChild(b);
       }
-      if (cur.viewer) line.title = cur.viewer;
-      else line.removeAttribute('title');
+      // N1: a touch screen shows no title, so a tappable (i) opens the
+      // same note as a muted line below; the title stays for a mouse.
+      var note = line.nextElementSibling;
+      if (!note || !note.classList.contains('ac-current-note')) {
+        note = el('p', 'ac-current-note');
+        note.setAttribute('data-testid', 'ac-current-note');
+        line.parentNode.insertBefore(note, line.nextSibling);
+      }
+      note.textContent = cur.viewer;
+      note.hidden = true;
+      if (cur.viewer) {
+        line.title = cur.viewer;
+        var info = el('button', 'ac-current-info', '\u24d8');
+        info.type = 'button';
+        info.setAttribute('data-testid', 'ac-current-info');
+        info.setAttribute('aria-label', 'About your own path profiles');
+        info.setAttribute('aria-expanded', 'false');
+        info.addEventListener('click', function () {
+          note.hidden = !note.hidden;
+          info.setAttribute('aria-expanded', String(!note.hidden));
+        });
+        line.appendChild(document.createTextNode(' '));
+        line.appendChild(info);
+      } else line.removeAttribute('title');
       line.setAttribute('data-source', cur.source);
       line.hidden = false;
     }, function () { /* no line */ });

@@ -32,6 +32,8 @@ const DISABLED = 'Estimated positions are disabled by the instance operator.';
 // admin who unlocked the customizer with the key reads DISABLED there.
 const VISITOR_NODE = 'Position unknown';
 const VISITOR_PATH = 'Position unknown for hops that send no GPS position.';
+// #1033 E F3: Areas, the two tools and the map's ?estimatedNodes=1 label.
+const VISITOR_FEATURE = 'Estimated positions are not shown on this site.';
 const ADMIN_KEY = 'e2e-315-admin-key-strong-1033';
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -153,6 +155,25 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
   async function screenshot(name) {
     if (shots) await page.screenshot({ path: path.join(shots, '315-' + mode + '-' + name + '.png'), fullPage: false, animations: 'disabled' });
   }
+  // Visitor: the neutral text and never the operator one; admin: the operator text.
+  function featureText(text, admin) {
+    if (admin) assert(text.includes(DISABLED), 'an admin reads the operator text: ' + text);
+    else assert(text.includes(VISITOR_FEATURE) && !text.includes(DISABLED), 'a visitor reads neutral text: ' + text);
+  }
+  async function featurePages(admin) {
+    await go('#/map?estimatedNodes=1');
+    await page.waitForSelector('.mc-estimated-nodes-label');
+    featureText(await page.textContent('.mc-estimated-nodes-label'), admin);
+    await go('#/tools/position-gaps');
+    await page.waitForFunction(() => !document.querySelector('#position-gaps-content').textContent.includes('Loading'));
+    featureText(await page.textContent('#position-gaps-content'), admin);
+    await go('#/tools/gps-sanity');
+    await page.waitForFunction(() => !document.querySelector('#gps-sanity-content').textContent.includes('Loading'));
+    featureText(await page.textContent('#gps-sanity-content'), admin);
+    await go('#/analytics?tab=areas');
+    await page.waitForSelector('#areasPositionGaps');
+    featureText(await page.textContent('#areasPositionGaps'), admin);
+  }
   async function nodeState(selector, hasGPS, admin) {
     await page.waitForSelector(selector);
     if (enabled) {
@@ -214,8 +235,8 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
     await go('#/map?estimatedNodes=1');
     await page.waitForSelector('.mc-estimated-nodes-label');
     const label = await page.textContent('.mc-estimated-nodes-label');
-    if (!enabled) assert(label.includes(DISABLED));
-    else assert(!label.includes(DISABLED));
+    if (!enabled) featureText(label, false);
+    else assert(!label.includes(DISABLED) && !label.includes(VISITOR_FEATURE));
     const markers = await page.evaluate(() => {
       const out = []; window.__mc_map.eachLayer(l => {
         if (l instanceof L.CircleMarker || l instanceof L.Marker) out.push({ lat: l.getLatLng().lat, approx: Boolean(l.options.dashArray) });
@@ -227,21 +248,21 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
     await go('#/tools/position-gaps');
     await page.waitForFunction(() => !document.querySelector('#position-gaps-content').textContent.includes('Loading'));
     if (!enabled) {
-      assert((await page.textContent('#position-gaps-content')).includes(DISABLED));
+      featureText(await page.textContent('#position-gaps-content'), false);
       assert.equal(await page.locator('#position-gaps-est-table').count(), 0);
     } else await page.waitForSelector('#position-gaps-est-table');
     await screenshot('position-gaps');
     await go('#/tools/gps-sanity');
     await page.waitForFunction(() => !document.querySelector('#gps-sanity-content').textContent.includes('Loading'));
     if (!enabled) {
-      assert((await page.textContent('#gps-sanity-content')).includes(DISABLED));
+      featureText(await page.textContent('#gps-sanity-content'), false);
       assert.equal(await page.locator('#gps-sanity-table').count(), 0);
     } else await page.waitForSelector('#gps-sanity-table');
     await screenshot('gps-sanity');
     await go('#/analytics?tab=areas');
     await page.waitForSelector('#areasDensity table');
     if (!enabled) {
-      assert((await page.textContent('#areasPositionGaps')).includes(DISABLED));
+      featureText(await page.textContent('#areasPositionGaps'), false);
       assert.equal(await page.locator('#areasViewEstimatedNodes').count(), 0);
     } else await page.waitForSelector('#areasViewEstimatedNodes');
     await screenshot('areas');
@@ -277,6 +298,8 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
       await page.waitForSelector('#packetPathModal path.leaflet-interactive');
       await page.waitForFunction(t => (document.getElementById('packetPathEstimatePolicy') || {}).textContent === t, DISABLED);
       await screenshot('admin-packet-path');
+      await featurePages(true);
+      await screenshot('admin-areas');
     }
     assert.deepEqual(errors, [], 'browser runtime errors');
   } catch (error) {

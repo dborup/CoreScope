@@ -810,10 +810,11 @@
       return estimatedPositionsEnabled && (!response || response.estimatedPositionsEnabled !== false);
     },
     disabledMessage: 'Estimated positions are disabled by the instance operator.',
-    disabledNoticeHTML: '<p class="text-muted estimated-positions-note" data-estimated-positions-disabled>Estimated positions are disabled by the instance operator.</p>',
-    // #1033 E: the node page and the relay path say it neutrally to
-    // visitors; an admin who unlocked the customizer (SiteAdmin, in
-    // admin-key.js) reads the operator explanation.
+    // #1033 E: every surface says it neutrally to visitors; an admin who
+    // unlocked the customizer (SiteAdmin, in admin-key.js) reads the
+    // operator explanation. `where` picks the visitor text: 'node' (node
+    // page/pane), 'path' (relay path) or 'feature' (Areas, the tools, the
+    // map's ?estimatedNodes=1 label).
     disabledText: function (where) {
       if (window.SiteAdmin && window.SiteAdmin.isAdmin()) return window.EstimatedPositions.disabledMessage;
       return ESTIMATE_VISITOR_TEXT[where] || ESTIMATE_VISITOR_TEXT.node;
@@ -825,7 +826,8 @@
   // Constant strings only: disabledHTML puts them into markup unescaped.
   var ESTIMATE_VISITOR_TEXT = {
     node: 'Position unknown',
-    path: 'Position unknown for hops that send no GPS position.'
+    path: 'Position unknown for hops that send no GPS position.',
+    feature: 'Estimated positions are not shown on this site.'
   };
 
   // ─── #969 Operator display defaults ───

@@ -225,7 +225,9 @@
   window.buildNodesQuery = buildNodesQuery;
 
   function updateNodesUrl() {
-    // Preserve subpath (e.g. #/nodes/<pubkey>) so this doesn't break detail deep-links.
+    // Preserve a subpath (the full page's #/nodes/<pubkey>) so this doesn't
+    // break detail deep-links. The side pane's URL is the list URL with
+    // node=<key> (paneHash).
     var cur = String(location.hash || '');
     var subpath = '';
     var m = cur.match(/^#\/nodes(\/[^?]*)?/);
@@ -801,6 +803,17 @@
   let packetCountHelpCleanup = null;
 
   function init(app, routeParam) {
+    // #1033 E F2: a phone has no side pane, so a shared pane URL
+    // (#/nodes?node=<key>) opens the full page. Replace, not push: a pushed
+    // #/nodes/<key> made Back land on ?node= again, which pushed the full
+    // page again, so Back never left the node.
+    if (!routeParam && window.innerWidth <= 640) {
+      const paneNode = getHashParams().get('node');
+      if (paneNode) {
+        history.replaceState(null, '', '#/nodes/' + encodeURIComponent(paneNode));
+        routeParam = paneNode;
+      }
+    }
     directNode = routeParam || null;
     if (packetCountHelpCleanup) packetCountHelpCleanup();
     packetCountHelpCleanup = setupPacketCountHelp(app);
@@ -2509,7 +2522,7 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
-          // selectNode() writes #/nodes/<key>. A theme-refresh (a 300 ms
+          // selectNode() writes the pane URL (#/nodes?…&node=<key>). A theme-refresh (a 300 ms
           // timer, app.js) can run after a navigation has put its new hash
           // in place but before its hashchange: re-selecting then rewrote
           // the hash and the router opened that node's full page instead

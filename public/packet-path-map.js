@@ -378,7 +378,7 @@
       if (estimatePolicy) {
         estimatePolicy.style.display = 'block';
         // #1033 E: neutral for visitors, the operator wording for an admin.
-        estimatePolicy.textContent = window.EstimatedPositions.disabledText ? window.EstimatedPositions.disabledText('path') : window.EstimatedPositions.disabledMessage;
+        estimatePolicy.textContent = window.EstimatedPositions.disabledText('path');
       }
     }
 
