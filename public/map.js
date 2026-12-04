@@ -2828,7 +2828,7 @@
     if (!box || !key || typeof window.nodeToolActions !== 'function') return;
     var node = findNodeByKey(key);
     if (!node) return;
-    addPopupPhoto(e.popup, box, node, key);
+    addPopupPhoto(e.popup, box, node);
     var popup = e.popup, row = document.createElement('div');
     row.className = 'map-popup-tools';
     box.appendChild(row);
@@ -2846,15 +2846,15 @@
   /* #1146: the node's station photo (the newest approved) as a thumbnail
    * linked to its Station block. antenna-claims.js asks /station once per
    * node per session, on this open only; the photo goes in when the answer
-   * comes, unless this popup has closed, reopened or changed node since
-   * (the open token). No photo: nothing is inserted and nothing refits. */
-  function addPopupPhoto(popup, box, node, key) {
+   * comes, unless this popup has closed since. A reopen or a content
+   * refresh (#979) draws a new box, so the old one is no longer in the page
+   * and gets nothing, not even a thumbnail request. No photo: nothing is
+   * inserted and nothing refits. */
+  function addPopupPhoto(popup, box, node) {
     var AC = window.AntennaClaims, SP = window.MCStationPhotos;
     if (!AC || !SP || typeof AC.popupStation !== 'function') return;
-    var token = popup._mcPhotoToken = (popup._mcPhotoToken || 0) + 1;
     AC.popupStation(node).then(function (r) {
-      if (popup._mcPhotoToken !== token || !popup.isOpen() || !box.isConnected ||
-          !popup._source || popup._source._nodeKey !== key) return;
+      if (!popup.isOpen() || !box.isConnected) return;
       SP.insertPopupPhoto(box, node.public_key, r, AC.claimHash(node.public_key), function () {
         if (popup.isOpen()) popupRefit(popup);
       });

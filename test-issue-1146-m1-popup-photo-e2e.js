@@ -292,6 +292,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     await answered;
     await page.waitForTimeout(500);
     assert(await page.locator('[data-testid="map-popup-photo"]').count() === 0, 'a photo was added after close');
+    assert(rec.thumbs.length === 0, 'a thumbnail was asked for a closed popup: ' + rec.thumbs);
     delete rec.held[D.public_key];
     await openPopup(page, D, true);
     await page.waitForSelector(PHOTO, { timeout: 5000 });
@@ -345,6 +346,16 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
       }, PHOTO + ' img');
       assert(c.got === c.want, 'frame ' + c.got + ', --border ' + c.want);
       assert(Math.round(c.h) === 72, 'thumbnail height ' + c.h);
+      // Reopened from the cache, with the image decoded: still as wide.
+      await closePopup(page);
+      await page.waitForSelector(POPUP, { state: 'detached', timeout: 5000 });
+      await openPopup(page, A, false);
+      await page.waitForSelector(PHOTO + ' img', { timeout: 5000 });
+      await page.waitForFunction((s) => document.querySelector(s).complete, PHOTO + ' img', { timeout: 5000 });
+      await page.waitForTimeout(300);
+      const again = await popupBox(page);
+      assert(again.w === before.w, 'reopened popup width ' + again.w + ', without the photo ' + before.w);
+      assert(rec.count(A.public_key) === 1, '/station for A: ' + rec.count(A.public_key));
       await shot(page, 'popup-desktop-' + theme);
       assert(rec.errors.length === 0, rec.errors.join('; '));
       await ctx.close();
