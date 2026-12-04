@@ -544,22 +544,29 @@ func TestSea1123_TileURLsCarryTheClip(t *testing.T) {
 			t.Errorf("ortho %q: %d, want %d", q, w.Code, code)
 		}
 	}
-	wms := func(id, style string) int {
-		q := leafletQuery(inland.Z, inland.X, inland.Y)
+	// Contours start at z14 (R4): at z12 every contours tile is 400 for
+	// the zoom alone, so its case uses a z14 tile under the same one, and
+	// the empty style shows that tile is served at all.
+	inland14 := dhm.TileKey{Z: 14, X: inland.X * 4, Y: inland.Y * 4}
+	wms := func(k dhm.TileKey, id, style string) int {
+		q := leafletQuery(k.Z, k.X, k.Y)
 		q.Set("layers", id)
 		q.Set("styles", style)
 		return doOrtho(h, dhmClientPath+"?"+q.Encode()).Code
 	}
 	for _, c := range []struct {
+		k         dhm.TileKey
 		id, style string
 		code      int
 	}{
-		{"terrain", dhm.SeaClipVersion, 200}, {"surface", dhm.SeaClipVersion, 200}, {"terrain", "", 200},
-		{"terrain", "sea0", 400}, {"terrain", dhm.ElevationStyle, 400},
-		{"contours", dhm.SeaClipVersion, 400}, {"elevation", dhm.SeaClipVersion, 400},
+		{inland, "terrain", dhm.SeaClipVersion, 200}, {inland, "surface", dhm.SeaClipVersion, 200}, {inland, "terrain", "", 200},
+		{inland, "terrain", "sea0", 400}, {inland, "terrain", dhm.ElevationStyle, 400},
+		{inland14, "contours", "", 200}, {inland14, "contours", dhm.SeaClipVersion, 400},
+		{inland, "elevation", dhm.ElevationStyle, 200}, {inland, "elevation", dhm.SeaClipVersion, 400},
+		{inland, "elevation-raw", dhm.ElevationRawStyle, 200}, {inland, "elevation-raw", dhm.SeaClipVersion, 400},
 	} {
-		if got := wms(c.id, c.style); got != c.code {
-			t.Errorf("%s styles=%q: %d, want %d", c.id, c.style, got, c.code)
+		if got := wms(c.k, c.id, c.style); got != c.code {
+			t.Errorf("%s z%d styles=%q: %d, want %d", c.id, c.k.Z, c.style, got, c.code)
 		}
 	}
 }
