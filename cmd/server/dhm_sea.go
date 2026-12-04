@@ -42,14 +42,9 @@ func loadDagiLand(fsys fs.FS, dir string, bufferM float64) (*dhm.LandClip, error
 	var rings [][][2]float64
 	for _, f := range file.Features {
 		for ri, ring := range f.Rings {
-			if len(ring)%2 != 0 || len(ring) < 6 {
-				return nil, fmt.Errorf("%s: feature %s ring %d: %d values", name, f.Code, ri, len(ring))
-			}
-			pts := make([][2]float64, 0, len(ring)/2)
-			var x, y int64
-			for i := 0; i < len(ring); i += 2 {
-				x, y = x+ring[i], y+ring[i+1]
-				pts = append(pts, [2]float64{float64(x) * file.Quantum, float64(y) * file.Quantum})
+			pts, err := decodeDagiRing(ring, file.Quantum)
+			if err != nil {
+				return nil, fmt.Errorf("%s: feature %s ring %d: %w", name, f.Code, ri, err)
 			}
 			rings = append(rings, pts)
 		}
