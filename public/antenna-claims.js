@@ -1136,6 +1136,7 @@
   function renderOwnerSection(section, n, view) {
     disposeOwnerPhoto(view);
     view.savedLineClaim = null;
+    view.savedLine = null;
     section.textContent = '';
     var photoHost = null;
     markSection(section);
@@ -1169,7 +1170,7 @@
           renderStation(station, r, entries, n.public_key);
           // The Station block above it has grown: show the "Saved." line
           // again if it was pushed under the bottom nav (review PR#1095 F7).
-          if (view.flashLine) { reveal(view.flashLine); view.flashLine = null; }
+          if (view.savedLine) reveal(view.savedLine);
         });
       });
     }
@@ -1201,17 +1202,30 @@
       section.appendChild(hist);
       var H = hw();
       var history = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
-        return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
+        return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text, review) {
           var line = body.querySelector('.acst-review');
           if (line) { line.textContent = text; line.hidden = !text; }
+          // Under probation or an objection a save waits for the
+          // administrator: the hint above the form says so too (review
+          // PR#1148 round 3, N2).
+          var hint = body.querySelector('.acst-owner-hint');
+          if (hint) hint.textContent = AS.ownerHint(link, review);
         });
       });
       // The photo block waits for the change log too: an edit of the
       // owner's that waits for review is read from it (review PR#1148 G1).
-      if (photoHost) Promise.all([loadStation(n, view), history]).then(function (rs) {
+      // It is drawn above the form last, so the "Saved." line is shown
+      // again after it, once (review PR#1148 round 3, H1).
+      var drawn = !photoHost ? history : Promise.all([loadStation(n, view), history]).then(function (rs) {
         var held = AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null;
         if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, rs[0], view, held));
       });
+      var saved = view.savedLine; // this drawing's, set by renderForm
+      var shown = function () {
+        if (view.alive && saved && saved.isConnected) reveal(saved);
+        if (view.savedLine === saved) view.savedLine = null;
+      };
+      drawn.then(shown, shown);
     });
   }
 
@@ -1719,7 +1733,8 @@
       // The section was drawn again: on a phone the line can end up under
       // the bottom nav (review PR#1095 F7).
       reveal(status);
-      view.flashLine = status;
+      // Drawn again once the blocks above it are (renderOwnerSection).
+      view.savedLine = status;
       // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
       // station details and photos are on, so its request id is a claim id
       // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):

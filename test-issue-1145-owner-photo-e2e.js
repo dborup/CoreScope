@@ -6,8 +6,9 @@
  * copy of the E2E fixture database with accounts, antenna claims and
  * station details on (photos are on by default), behind the minimal MQTT
  * broker of tests/e2e-real-stack.js. Seeded: two companions (test keys) and
- * seven positioned repeaters; P1145 Mast, P1145 Admin, P1145 Held and
- * P1145 CoHeld have approved station details proven 30 days ago (outside
+ * eight positioned repeaters; P1145 Mast, P1145 Admin, P1145 Held,
+ * P1145 CoHeld and P1145 Advert have approved station details proven 30
+ * days ago (outside
  * the 7-day upload window), P1145 Bare, P1145 Desk and P1145 Probation
  * have none. The owners sign in with a signed
  * challenge (done through the API in the page; the sign-in UI has its own
@@ -37,10 +38,17 @@
  *     5b. CoHeld (details in force, a co-owner's details edit waits: owner
  *        decision 2026-12-04): the neutral note, no button, no upload,
  *        the owner route 409, no owner named;
- *     5c. Probation (accounts.probationHours 72, an earlier co-owner, no
+ *     5c. Advert (details in force, an advert claim with new details
+ *        waits: owner decision 2026-12-05): the same neutral note and
+ *        409, no photo stored and the details in force untouched; once the
+ *        administrator rejects the claim the button is back;
+ *     5d. Probation (accounts.probationHours 72, an earlier co-owner, no
  *        details in force; review PR#1148 N2 and C1): "Save station
  *        details first." until the save; the edit waits; after a reload
  *        the note and the upload for it, not "Save station details first.";
+ *     after each phone Save the saved line is wholly above the bottom nav,
+ *     also once the photo block is drawn (review PR#1148 round 3, H1); under
+ *     the objection and probation the owner hint says it waits (N2);
  *     6. 44 px button, no sideways scroll;
  *   desktop 1280x800, dark, mouse:
  *     7. Desk (verified, no details): disabled; the owner saves station
@@ -106,6 +114,7 @@ const REP = {
   held: { pk: '5e' + '55'.repeat(31), name: 'P1145 Held', lat: 55.715, lon: 12.515, details: 'c1145e2e00000005' },
   co: { pk: '5e' + '66'.repeat(31), name: 'P1145 CoHeld', lat: 55.716, lon: 12.516, details: 'c1145e2e00000006' },
   prob: { pk: '5e' + '77'.repeat(31), name: 'P1145 Probation', lat: 55.717, lon: 12.517 },
+  adv: { pk: '5e' + '88'.repeat(31), name: 'P1145 Advert', lat: 55.718, lon: 12.518, details: 'c1145e2e00000008' },
 };
 
 async function main() {
@@ -262,6 +271,44 @@ async function main() {
       }
     }
 
+    // noScrollAnchoring turns Chromium's scroll anchoring off in the page
+    // until the next load. It hides the bug savedLineInView looks for, where
+    // it works at all: on CI it did not (review PR#1148 round 3, H1), and a
+    // browser without it moves the line whenever a block above it grows.
+    const noScrollAnchoring = (p) => p.page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
+
+    // savedLineInView: after a Save on the phone the "Saved." / "Sent to the
+    // administrator" line is wholly between the top bar and the bottom nav,
+    // also once the photo block above the form (drawn after the change log)
+    // has grown (review PR#1148 round 3, H1). Called after the photo block
+    // is drawn.
+    async function savedLineInView(p, label) {
+      const where = () => p.page.evaluate((sel) => {
+        const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
+        const top = document.querySelector('.top-nav');
+        const nav = document.querySelector('.bottom-nav');
+        const navR = nav && nav.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, height: r.height, barBottom: top ? top.getBoundingClientRect().bottom : 0,
+          navTop: navR && navR.height ? navR.top : null, vh: window.innerHeight };
+      }, OWNER);
+      const ok = (w) => w.height > 0 && w.navTop != null && w.top >= w.barBottom && w.bottom <= w.navTop;
+      // Let a scroll the page started settle; the line must not need a tap.
+      await waitFor(label + ': the saved line in view', async () => ok(await where()), 3000).catch(() => {});
+      await p.page.waitForTimeout(300);
+      const w = await where();
+      assert.ok(ok(w), label + ': the saved line is not wholly above the bottom nav at 375x560: ' + JSON.stringify(w));
+    }
+
+    // hintWaits: under an objection or probation the owner hint does not
+    // promise "used straight away" (review PR#1148 round 3, N2).
+    async function hintWaits(p, label) {
+      const sel = OWNER + ' [data-testid="acst-owner-hint"]';
+      await p.page.waitForFunction((s) => /waits for the administrator/.test((document.querySelector(s) || {}).textContent || ''), sel, { timeout: 15000 })
+        .catch(() => {});
+      const hint = await p.page.textContent(sel);
+      assert.ok(/waits for the administrator/.test(hint) && !/straight away/.test(hint), label + ': hint ' + hint);
+    }
+
     // ownerRouteStatus POSTs a small JPEG to the owner route from the page.
     const ownerRouteStatus = (p, rep) => p.page.evaluate(async ([pk]) => {
       const c = document.createElement('canvas'); c.width = 32; c.height = 24;
@@ -403,15 +450,18 @@ async function main() {
              VALUES ('${'0b'.repeat(16)}', '${l.id}', '${l.aid}', 'other', 'open', ${Date.now()})`);
         await openNode(p, REP.held);
         assert.ok(await p.page.isEnabled(OPEN), 'details in force and nothing waiting: the permanent button is enabled');
+        await hintWaits(p, 'objection');
         await p.tap(OWNER + ' label:has([data-testid="ac-details-set"])');
         await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'roof');
+        await noScrollAnchoring(p);
         await p.tap(OWNER + ' [data-testid="ac-submit"]');
         await p.page.waitForFunction((sel) => /^Sent to the administrator\./.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
         heldId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.held.pk}' AND request_id != '${REP.held.details}' ORDER BY created_at DESC LIMIT 1`);
         assert.ok(/^[0-9a-f]{16}$/.test(heldId), 'the new edit: ' + heldId);
         assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${heldId}'`), 'proven,0', 'the edit waits for review');
         await expectHeld(p, heldId, 'in the page');
+        await savedLineInView(p, 'held, after Save');
         await p.shot('1145-4b-phone-review');
       });
 
@@ -483,21 +533,50 @@ async function main() {
         await p.shot('1145-4c-phone-coowner-held');
       });
 
+      await step('375x560: Advert — an advert claim with new details waits for review: the neutral note, no button, no upload, the owner route 409, no photo lost (owner decision 2026-12-05)', async () => {
+        link(owners.phone, REP.adv, 'verified');
+        // An anonymous advert claim as the ingestor stores one proven and
+        // waiting: via NULL, no account.
+        const t = Date.now() - 60000;
+        const advId = 'c1145e2e000000a8';
+        sql(`INSERT INTO node_antenna_claims (request_id, pubkey, code, status, created_at, expires_at, proven_at, proof_lat, proof_lon,
+               details_op, antenna_type, installation)
+             VALUES ('${advId}', '${REP.adv.pk}', 'QM7KX9', 'proven', ${t}, ${t + DAY}, ${t}, ${REP.adv.lat}, ${REP.adv.lon}, 'set', 'yagi', 'roof')`);
+        await openNode(p, REP.adv, 'ac-owner-photo-note');
+        await expectHeld(p, '', 'a held advert claim');
+        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'an upload for the advert claim');
+        const r = await ownerRouteStatus(p, REP.adv);
+        assert.strictEqual(r.status, 409, JSON.stringify(r));
+        assert.ok(/wait for the administrator/.test(r.body), r.body);
+        assert.strictEqual(sql(`SELECT COUNT(*) FROM node_claim_photos WHERE pubkey = '${REP.adv.pk}'`), '0', 'a photo was stored');
+        assert.strictEqual(sql(`SELECT details_in_force FROM node_antenna_claims WHERE request_id = '${REP.adv.details}'`), '1', 'the details in force');
+        await p.shot('1145-4e-phone-advert-held');
+        // The administrator rejects the claim: the permanent button is back.
+        const no = await admin('POST', '/admin/antenna-claims/' + advId + '/reject');
+        assert.strictEqual(no.status, 202, JSON.stringify(no));
+        await waitFor('the advert claim rejected', () => sql(`SELECT status FROM node_antenna_claims WHERE request_id = '${advId}'`) === 'rejected', 30000);
+        await openNode(p, REP.adv);
+        assert.ok(await p.page.isEnabled(OPEN), 'the button after the rejection');
+      });
+
       let probId = '';
       await step('375x560: Probation, no details in force yet — "Save station details first." until the owner saves; the edit waits for review (review PR#1148 N2)', async () => {
         coOwner(REP.prob, 10 * DAY);
         link(owners.phone, REP.prob, 'verified');
         await openNode(p, REP.prob);
         assert.ok(await p.page.isDisabled(OPEN));
+        await hintWaits(p, 'probation');
         assert.strictEqual((await p.page.textContent(REASON)).trim(), 'Save station details first.');
         await p.tap(OWNER + ' label:has([data-testid="ac-details-set"])');
         await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
+        await noScrollAnchoring(p);
         await p.tap(OWNER + ' [data-testid="ac-submit"]');
         await p.page.waitForFunction((sel) => /^Sent to the administrator\. You joined a node that already had an owner/.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
         probId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.prob.pk}' ORDER BY created_at DESC LIMIT 1`);
         assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${probId}'`), 'proven,0', 'the edit waits for review');
         await expectHeld(p, probId, 'probation, in the page');
+        await savedLineInView(p, 'probation, after Save');
       });
 
       await step('375x560: Probation — after a reload: the note and the upload for the held edit, not "Save station details first." (review PR#1148 G1 C1, N2)', async () => {

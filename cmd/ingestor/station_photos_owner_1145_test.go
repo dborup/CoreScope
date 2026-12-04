@@ -102,6 +102,7 @@ func TestPhotoOwner1145_Refusals(t *testing.T) {
 		setup func(r *claimRig)
 		aid   string
 		gen   int64
+		want  error // errPhotoOwner when nil
 	}{
 		"self-reported link": {setup: func(r *claimRig) {
 			r.approvedDetails(claimA, claimCode, nil)
@@ -119,10 +120,13 @@ func TestPhotoOwner1145_Refusals(t *testing.T) {
 			r.approvedDetails(claimA, claimCode, nil)
 			r.ownerAccount(ownerAID, 2, "verified", "active")
 		}},
+		// A details claim still waiting for the administrator: not in
+		// force, and (owner decision 2026-12-05) a held advert claim, so the
+		// refusal says the node's details wait.
 		"details only proven, not in force": {setup: func(r *claimRig) {
 			r.provenDetails(claimA, claimCode, nil)
 			r.ownerAccount(ownerAID, 1, "verified", "active")
-		}},
+		}, want: errPhotoOwnerHeld},
 		"height-only claim": {setup: func(r *claimRig) {
 			r.claim(claimA, 10, claimCode)
 			r.prove898(claimCode, true)
@@ -134,16 +138,19 @@ func TestPhotoOwner1145_Refusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newClaimRig(t, photosOn(nil))
 			tc.setup(r)
-			aid, gen := tc.aid, tc.gen
+			aid, gen, want := tc.aid, tc.gen, tc.want
 			if aid == "" {
 				aid = ownerAID
 			}
 			if gen == 0 {
 				gen = 1
 			}
+			if want == nil {
+				want = errPhotoOwner
+			}
 			res := r.ownerUpload(photo1, claimA, aid, gen)
-			if res.Status != antennaclaim.RequestError || res.Error != errPhotoOwner.Error() {
-				t.Fatalf("result %+v, want %q", res, errPhotoOwner.Error())
+			if res.Status != antennaclaim.RequestError || res.Error != want.Error() {
+				t.Fatalf("result %+v, want %q", res, want.Error())
 			}
 			r.wantGone("refused", photo1)
 		})
@@ -262,5 +269,50 @@ func TestPhotoOwner1145_HeldEditBlocks(t *testing.T) {
 				t.Fatalf("upload after the decision: %+v", res)
 			}
 		})
+	}
+}
+
+// Owner decision 2026-12-05 (review PR#1148 round 3, H2): a held advert
+// claim that sets details blocks an owner's upload too. With
+// autoApproveDetails off (the default) it waits proven; approving it
+// replaces the details in force and their photos, so a photo added to
+// them meanwhile would be deleted without a word. The upload is refused
+// instead (nothing stored, nothing lost); a held height-only advert claim
+// blocks nothing; once the administrator decided, the owner adds the photo
+// to the details then in force and it stays.
+func TestPhotoOwner1145_HeldAdvertClaimBlocks(t *testing.T) {
+	const code2, code3 = "8PW2ZG", "9QM7KX"
+	r := newClaimRig(t, photosOn(nil))
+	r.approvedDetails(claimA, claimCode, nil)
+	r.ownerAccount(ownerAID, 1, "verified", "active")
+	// A held height-only advert claim: no effect on the details.
+	r.claim(claimC, 10, code3)
+	r.prove898(code3, true)
+	if p := r.parts898(claimC); p.status != antennaclaim.StatusProven {
+		t.Fatalf("height-only claim not held: %+v", p)
+	}
+	if res := r.ownerUpload(photo1, claimA, ownerAID, 1); res.Status != antennaclaim.PhotoPending {
+		t.Fatalf("upload with a held height-only advert claim: %+v", res)
+	}
+	// An anonymous advert claim with new details, waiting.
+	r.provenDetails(claimB, code2, nil)
+	if p := r.parts898(claimB); p.status != antennaclaim.StatusProven || p.dIn {
+		t.Fatalf("advert claim not held: %+v", p)
+	}
+	if res := r.ownerUpload(photo2, claimA, ownerAID, 1); res.Status != antennaclaim.RequestError || res.Error != errPhotoOwnerHeld.Error() {
+		t.Fatalf("upload with a held advert claim: %+v, want %q", res, errPhotoOwnerHeld.Error())
+	}
+	r.wantGone("held advert claim", photo2)
+	// The administrator approves it: the new details are in force, and the
+	// owner adds the photo to them.
+	if res := r.decide898(antennaclaim.OpApprove, claimB); res.Status != antennaclaim.StatusApproved {
+		t.Fatalf("approve the advert claim: %+v", res)
+	}
+	res := r.ownerUpload(photo3, claimB, ownerAID, 1)
+	if res.Status != antennaclaim.PhotoPending || res.ClaimID != claimB {
+		t.Fatalf("upload after the decision: %+v", res)
+	}
+	if p := r.photo(photo3); p.status != antennaclaim.PhotoPending || p.claim != claimB || !p.stored {
+		t.Fatalf("owner photo: %+v", p)
 	}
 }

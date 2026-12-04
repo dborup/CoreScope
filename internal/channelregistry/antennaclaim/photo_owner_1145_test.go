@@ -51,4 +51,12 @@ func TestPhotoOwner1145_SQLShape(t *testing.T) {
 	if strings.Contains(PhotoOwnerUploadSQL, "proven_at") {
 		t.Error("PhotoOwnerUploadSQL has a time window")
 	}
+	// Any claim that sets or clears details and waits blocks, a link edit
+	// or an advert claim (owner decisions 2026-12-04 and 2026-12-05).
+	if strings.Contains(ownerDetailsHeldWhere, "via") || strings.Contains(ownerDetailsHeldWhere, "account_id") {
+		t.Errorf("the held rule is narrowed by who made the claim: %s", ownerDetailsHeldWhere)
+	}
+	if !strings.Contains(OwnerDetailsHeldSQL, ownerDetailsHeldWhere) {
+		t.Error("the server's pre-check is not the shared rule")
+	}
 }

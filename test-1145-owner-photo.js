@@ -108,7 +108,22 @@ test('heldDetailsEdit: a co-owner\'s held details edit holds the node too, with 
   }
 });
 
-test('heldDetailsEdit: nothing for a decided edit, a held height-only edit, an advert claim or no answer', () => {
+// An advert claim that sets or clears details and waits (owner decision
+// 2026-12-05): the change log lists it as "Advert claim", never mine and
+// never with an id.
+const advertHeld = (op) => ({ at: 5, by: 'Advert claim', via: 'advert', detailsOp: op, status: 'proven', inForce: false });
+
+test('heldDetailsEdit: a held advert claim with details holds the node too, with no id (owner decision 2026-12-05)', () => {
+  for (const op of ['set', 'clear']) {
+    eq(AS.heldDetailsEdit(history(undefined, [advertHeld(op), inForceEntry])), { mine: false, requestId: '' }, op);
+    // An id on it is never offered: it is not the viewer's.
+    eq(AS.heldDetailsEdit(history(undefined, [Object.assign(advertHeld(op), { requestId: HELD_ID })])), { mine: false, requestId: '' }, op);
+    // Next to the viewer's own held set: that one's id.
+    eq(AS.heldDetailsEdit(history('probation', [advertHeld(op), mineHeld('set')])), { mine: true, requestId: HELD_ID }, op);
+  }
+});
+
+test('heldDetailsEdit: nothing for a decided edit or advert claim, a held height-only one, or no answer', () => {
   for (const entries of [
     [Object.assign(mineHeld('set'), { status: 'approved', inForce: true })],
     [Object.assign(mineHeld('set'), { status: 'rejected' })],
@@ -116,7 +131,9 @@ test('heldDetailsEdit: nothing for a decided edit, a held height-only edit, an a
     [Object.assign(coHeld('set'), { status: 'rejected' })],
     [{ at: 3, by: 'You', mine: true, via: 'link', heightOp: 'set', heightM: 12, status: 'proven', inForce: false }],
     [{ at: 3, by: 'Co-owner A', via: 'link', heightOp: 'set', heightM: 12, status: 'proven', inForce: false }],
-    [Object.assign(mineHeld('set'), { via: 'advert', mine: false, by: 'Advert claim' })],
+    [Object.assign(advertHeld('set'), { status: 'rejected' })],
+    [Object.assign(advertHeld('set'), { status: 'approved', inForce: true })],
+    [{ at: 5, by: 'Advert claim', via: 'advert', heightOp: 'set', heightM: 12, status: 'proven', inForce: false }],
     [inForceEntry],
     [],
   ]) {
@@ -153,8 +170,9 @@ test('ownerPhotoState: while the owner\'s own details edit waits for review, a n
   eq(AC.ownerPhotoState(null, details, on, held), { show: false, enabled: false, reason: '' });
 });
 
-test('ownerPhotoState: a co-owner\'s held edit, or one with no id, gives the neutral note and no upload, naming nobody (owner decision 2026-12-04)', () => {
+test('ownerPhotoState: a co-owner\'s held edit, a held advert claim, or one with no id, gives the neutral note and no upload, naming nobody (owner decisions 2026-12-04, 2026-12-05)', () => {
   for (const held of [AS.heldDetailsEdit(history(undefined, [coHeld('set')])), AS.heldDetailsEdit(history(undefined, [coHeld('clear')])),
+    AS.heldDetailsEdit(history(undefined, [advertHeld('set')])), AS.heldDetailsEdit(history(undefined, [advertHeld('clear')])),
     { mine: true, requestId: '' }, { mine: true, requestId: 'not-an-id' }, { mine: false, requestId: HELD_ID }]) {
     for (const st of [details, null]) {
       const s = AC.ownerPhotoState(verified, st, on, held);

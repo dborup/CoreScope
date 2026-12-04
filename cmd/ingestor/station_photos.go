@@ -185,10 +185,10 @@ func (s *Store) submitPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 }
 
 // ownerDetailsHeld says whether a refused owner upload was refused because
-// a link edit of the claim's node, setting or clearing details, waits for
-// the administrator (review PR#1148 G1, owner decision 2026-12-04: whoever
-// made it): only to word the refusal; PhotoOwnerUploadSQL has already
-// decided.
+// a claim of the claim's node that sets or clears details waits for the
+// administrator (review PR#1148 G1; owner decisions 2026-12-04, any
+// owner's link edit, and 2026-12-05, an advert claim too): only to word
+// the refusal; PhotoOwnerUploadSQL has already decided.
 func ownerDetailsHeld(ctx context.Context, tx *sql.Tx, claimID string) bool {
 	var pk string
 	if tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ?`, claimID).Scan(&pk) != nil {

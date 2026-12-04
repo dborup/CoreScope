@@ -238,6 +238,10 @@ async function main() {
         await page.fill(OWNER + ' [data-testid="ac-contact-public"]', 'OZ1ABC');
         await page.fill(OWNER + ' [data-testid="ac-contact-admin"]', ADMIN_CONTACT);
         if (run.phone) await shot('m2d-1-form-' + run.theme);
+        // Scroll anchoring off until the next load: where it works it hides a
+        // "Saved." line pushed under the bottom nav by a block drawn above it
+        // later, and on CI it did not (review PR#1148 round 3, H1).
+        await page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
         await tap(OWNER + ' [data-testid="ac-submit"]');
         await page.waitForFunction((sel) => {
           const s = document.querySelector(sel + ' [data-testid="ac-form-status"]');
@@ -260,7 +264,9 @@ async function main() {
         assert.ok(block.includes(HW_MODEL), 'the hardware model is not shown at once: ' + block);
         // The "Saved." line is in view, not under the bottom nav or the top
         // bar, once the Station block above it has been drawn (review
-        // PR#1095 F7).
+        // PR#1095 F7), and the owner photo block too, which waits for the
+        // change log and is drawn last (review PR#1148 round 3, H1).
+        await page.waitForSelector(OWNER + ' [data-testid="ac-owner-photo"]:not([hidden])', { timeout: 15000 });
         const seen = await page.waitForFunction((sel) => {
           const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
           const nav = document.querySelector('.bottom-nav');

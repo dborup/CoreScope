@@ -398,18 +398,32 @@ func TestStation1018_HistoryOwnersOnly(t *testing.T) {
 // contact, nor an account id or a link id of another owner.
 func TestStation1018_HistoryTypesHaveNoAdminContact(t *testing.T) {
 	for _, v := range []interface{}{AccountStationHistoryResponse{}, AccountStationResponse{}} {
+		requestIDs := 0
 		for _, tag := range jsonTags(reflect.TypeOf(v), map[reflect.Type]bool{}) {
 			switch strings.ToLower(tag) {
 			case "contactadmin", "accountid", "linkid", "requestid":
-				// The edit's own request id; in the change log only on the
-				// viewer's own held details edit (#1145, review PR#1148 G1:
-				// TestOwnerPhoto1145_HistoryGivesTheHeldEditsID).
 				if tag == "requestId" {
+					requestIDs++
 					continue
 				}
 				t.Errorf("%T can carry %s", v, tag)
 			}
 		}
+		// requestId only where it is meant: the edit's own id in
+		// AccountStationResponse, and in the change log only
+		// AccountStationHistoryEntry.RequestID, given on the viewer's own
+		// held details edit (#1145, review PR#1148 G1 and round-3 N1:
+		// TestOwnerPhoto1145_HistoryGivesTheHeldEditsID). One each; any
+		// other requestId in either route fails.
+		if requestIDs != 1 {
+			t.Errorf("%T carries %d requestId fields, want exactly 1", v, requestIDs)
+		}
+	}
+	if f, ok := reflect.TypeOf(AccountStationHistoryEntry{}).FieldByName("RequestID"); !ok || f.Tag.Get("json") != "requestId,omitempty" {
+		t.Error("the change log's one requestId is not AccountStationHistoryEntry.RequestID (omitempty)")
+	}
+	if f, ok := reflect.TypeOf(AccountStationResponse{}).FieldByName("RequestID"); !ok || strings.Split(f.Tag.Get("json"), ",")[0] != "requestId" {
+		t.Error("the station answer's one requestId is not AccountStationResponse.RequestID")
 	}
 	// The walk must see what it is looking for.
 	found := false

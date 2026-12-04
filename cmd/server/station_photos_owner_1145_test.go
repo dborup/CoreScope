@@ -163,7 +163,9 @@ func TestOwnerPhoto1145_CarriesTheSessionGeneration(t *testing.T) {
 }
 
 // The photo goes to the details in force, not to a newer row that does not
-// carry them or an older one they replaced.
+// carry them (one the administrator rejected; a newer one still waiting
+// blocks the upload, TestOwnerPhoto1145_HeldEditBlocks) or an older one
+// they replaced.
 func TestOwnerPhoto1145_TakesTheDetailsInForce(t *testing.T) {
 	e, tok := ownerPhotoEnv(t, nil)
 	hill := pk789("1")
@@ -175,9 +177,9 @@ func TestOwnerPhoto1145_TakesTheDetailsInForce(t *testing.T) {
 	inForce := stationRow("b000000000000002", hill)
 	inForce.provenAt = e.now.Add(-2 * time.Hour).UnixMilli()
 	e.station(inForce)
-	proven := stationRow("b000000000000003", hill)
-	proven.status, proven.dIn, proven.provenAt = antennaclaim.StatusProven, false, e.now.Add(-time.Hour).UnixMilli()
-	e.station(proven)
+	rejected := stationRow("b000000000000003", hill)
+	rejected.status, rejected.dIn, rejected.provenAt = antennaclaim.StatusRejected, false, e.now.Add(-time.Hour).UnixMilli()
+	e.station(rejected)
 	if w := e.ownerPhoto(tok, hill, "image/jpeg", encodeTestJPEG(t, quadImage(64, 48))); w.Code != http.StatusAccepted {
 		t.Fatalf("owner upload: %d %s", w.Code, w.Body)
 	}
@@ -342,20 +344,23 @@ func (e *acc1018Env) heldEdit(id, pk, aid, link, detailsOp, status string) {
 	}
 }
 
-// Review PR#1148 G1: while an owner's edit that sets or clears the node's
-// details waits for the administrator (probation or an objection), this
-// owner's or a co-owner's (owner decision 2026-12-04),
-// the owner route refuses with 409 and its own words, also when no details
-// are in force yet (not "save station details first"): approving that edit
-// would replace the details in force and delete a photo added to them. A
-// height-only edit waiting, or one the administrator already decided,
-// blocks nothing. cmd/ingestor TestPhotoOwner1145_HeldEditBlocks checks the
-// same rule on the writer side.
+// Review PR#1148 G1: while a claim that sets or clears the node's details
+// waits for the administrator, the owner route refuses with 409 and its
+// own words, also when no details are in force yet (not "save station
+// details first"): approving that claim would replace the details in force
+// and delete a photo added to them. Whoever made it (owner decisions): this
+// owner's or a co-owner's link edit under probation or an objection
+// (2026-12-04), or an advert claim (2026-12-05). A height-only claim
+// waiting, or one the administrator already decided, blocks nothing.
+// cmd/ingestor TestPhotoOwner1145_HeldEditBlocks and
+// TestPhotoOwner1145_HeldAdvertClaimBlocks check the same rule on the
+// writer side.
 func TestOwnerPhoto1145_HeldEditBlocks(t *testing.T) {
 	jpg := encodeTestJPEG(t, quadImage(64, 48))
 	for name, tc := range map[string]struct {
 		inForce   bool
 		coOwner   bool
+		advert    bool
 		detailsOp string
 		status    string
 		want      int
@@ -363,6 +368,10 @@ func TestOwnerPhoto1145_HeldEditBlocks(t *testing.T) {
 	}{
 		"a co-owner's held details":          {inForce: true, coOwner: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
 		"a co-owner's held removal":          {inForce: true, coOwner: true, detailsOp: "clear", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"a held advert claim with details":   {inForce: true, advert: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"a held advert claim, none in force": {advert: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"a held advert claim, height only":   {inForce: true, advert: true, status: antennaclaim.StatusProven, want: http.StatusAccepted},
+		"an advert claim rejected":           {inForce: true, advert: true, detailsOp: "set", status: antennaclaim.StatusRejected, want: http.StatusAccepted},
 		"held details, old details in force": {inForce: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
 		"held removal of the details":        {inForce: true, detailsOp: "clear", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
 		"held details, none in force yet":    {detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
@@ -380,7 +389,18 @@ func TestOwnerPhoto1145_HeldEditBlocks(t *testing.T) {
 				old.provenAt = e.now.Add(-30 * 24 * time.Hour).UnixMilli()
 				e.station(old)
 			}
-			if tc.status != "" {
+			switch {
+			case tc.advert:
+				// An anonymous advert claim as the ingestor stores one
+				// waiting for review: no via, account or link.
+				h := 12.0
+				c := claimRow898{id: "e000000000000001", pk: hill, status: tc.status, heightM: &h, heightOp: "set", lat: est789Lat, lon: est789Lon}
+				if tc.detailsOp != "" {
+					c = stationRow("e000000000000001", hill)
+					c.status, c.dIn = tc.status, false
+				}
+				e.station(c)
+			case tc.status != "":
 				aid, link := accAID, lnkID(1)
 				if tc.coOwner {
 					aid, link = accOtherAID, lnkID(2)
