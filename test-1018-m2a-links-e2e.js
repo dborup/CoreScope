@@ -32,7 +32,7 @@
  *   4. objection: reason and note posted as {linkId, reason, note}; once the
  *      request is done, the card shows the open objection with Withdraw; a
  *      Withdraw the ingestor refuses says why, and the objection stays;
- *   5. the public opt-in posts {showPublic: true}; Mark all read posts the
+ *   5. the public opt-in posts {showPublic: true, consent: 1}; Mark all read posts the
  *      newest notice id; Leave asks once more, then sends DELETE; each says
  *      it worked only after its request is done, and the page then shows
  *      the new state;
@@ -93,7 +93,7 @@ function flowAccountBody(rec) {
     links: (f.linked ? [{ pubkey: f.pubkey, name: f.name, role: 'repeater', linkId: L(50), tier: 'verified', method: 'manual',
       linkedAt: Date.now(), showPublic: false, objectionOpen: false, coOwners: [] }] : []).concat(f.other ? [{
       pubkey: f.other.pubkey, name: f.other.name, role: 'repeater', linkId: L(51), tier: 'verified', method: 'manual',
-      linkedAt: Date.now(), showPublic: f.other.showPublic, objectionOpen: false, coOwners: [] }] : []),
+      linkedAt: Date.now(), showPublic: f.other.showPublic, showPublicConsent: f.other.showPublicConsent || 0, objectionOpen: false, coOwners: [] }] : []),
     notices: [],
     unreadNotices: 0,
   };
@@ -102,7 +102,7 @@ function flowAccountBody(rec) {
 function accountBody(rec) {
   const links = rec.left ? [] : [{
     pubkey: HILL, name: 'Hilltop', role: 'repeater', linkId: L(1), tier: 'verified', method: 'manual', linkedAt: Date.UTC(2026, 10, 1),
-    showPublic: rec.showPublic, objectionOpen: false,
+    showPublic: rec.showPublic, showPublicConsent: rec.showPublicConsent || 0, objectionOpen: false,
     coOwners: [
       { label: 'Co-owner A', linkId: L(2), tier: 'verified', linkedAt: Date.UTC(2026, 9, 1), canObject: false },
       { label: 'Co-owner B', linkId: L(3), tier: 'self_reported', linkedAt: Date.UTC(2026, 10, 28), canObject: !rec.objected,
@@ -187,7 +187,7 @@ function accountBody(rec) {
           f.linked = true;
           return json(r, 200, { status: 'pending', nodes: [{ pubkey: f.pubkey, status: 'linked' }] });
         }
-        if (f.other && p === '/api/account/links/' + f.other.pubkey + '/visibility') return queue(r, 'f000000000000202', () => { f.other.showPublic = body.showPublic; });
+        if (f.other && p === '/api/account/links/' + f.other.pubkey + '/visibility') return queue(r, 'f000000000000202', () => { f.other.showPublic = body.showPublic; f.other.showPublicConsent = body.showPublic ? (body.consent || 0) : 0; });
         // The 202 comes late, so the page must say "Leaving…" at the tap (N6).
         if (p === '/api/account/links/' + f.pubkey && m === 'DELETE') {
           return new Promise((res) => setTimeout(res, 1500)).then(() => queue(r, 'f000000000000201', () => { f.linked = false; }));
@@ -204,7 +204,7 @@ function accountBody(rec) {
         return json(r, 200, { status: 'pending', nodes: [{ pubkey: CLUB, status: 'linked' }, { pubkey: RIDGE, status: 'refused', refusal: 'cap' }] });
       }
       if (p === '/api/account/objections' && m === 'POST') return queue(r, 'f000000000000002', () => { rec.objected = true; });
-      if (p === '/api/account/links/' + HILL + '/visibility') return queue(r, 'f000000000000003', () => { rec.showPublic = body.showPublic; });
+      if (p === '/api/account/links/' + HILL + '/visibility') return queue(r, 'f000000000000003', () => { rec.showPublic = body.showPublic; rec.showPublicConsent = body.showPublic ? (body.consent || 0) : 0; });
       if (p === '/api/account/notices/read' && rec.failRead) { rec.failRead = false; return json(r, 500, { error: 'database is locked' }); }
       if (p === '/api/account/notices/read') return queue(r, 'f000000000000004', () => { rec.read = true; });
       if (p === '/api/account/links/' + HILL && m === 'DELETE') return queue(r, 'f000000000000005', () => { rec.left = true; });
@@ -365,7 +365,7 @@ function accountBody(rec) {
       await page.waitForFunction(() => /Saved/.test((document.querySelector('[data-testid="account-links-status"]') || {}).textContent || ''), null, { timeout: 20000 });
       assert(rec.queued.f000000000000003.applied, '"Saved" only once the request was done');
       assert(await page.locator('[data-testid="account-show-public"]').isChecked(), 'the re-read shows the opt-in');
-      assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true), 'visibility posted');
+      assert(rec.posts.some((x) => x.p.endsWith('/visibility') && x.body.showPublic === true && x.body.consent === 1), 'visibility posted with the owner-list consent (#1114 M2)');
       // A send that fails says so and gives the button back (review N8 K8).
       rec.failRead = true;
       await tapWhenSettled(page, '[data-testid="account-notices-read"]');

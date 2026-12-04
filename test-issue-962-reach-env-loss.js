@@ -13,7 +13,10 @@
  *      reach): SETTINGS and the exported BOUNDS, the precedence renv >
  *      viewer > operator > 25 dB, invalid viewer values ignored, and in the
  *      real panel (create() in a fake DOM) the slider's start, the Reset's
- *      label and its landing on the viewer's default.
+ *      label and its landing on the viewer's default;
+ *   5. a navigation (popstate) drops the panel's pending address-bar
+ *      write, so the old reach never lands in the new URL (the flaky
+ *      #1017 M4 E2E profile step).
  *
  * Runs via: node test-issue-962-reach-env-loss.js
  */
@@ -253,16 +256,19 @@ function byTestid(root, id) {
   return null;
 }
 function panelHarness(o) {
-  const timers = [];
+  // Pending timers by id, so clearTimeout really cancels one.
+  const timers = new Map();
+  let timerId = 0;
   const urls = [];
   const winListeners = {};
   const ctx = {
     document: { createElement: fakeEl, addEventListener() {}, removeEventListener() {}, activeElement: null },
     location: { hash: o.hash, pathname: '/', search: '' },
     history: { state: null, replaceState(_s, _t, url) { ctx.location.hash = url.slice(url.indexOf('#')); } },
-    setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {},
+    setTimeout: (fn) => { timers.set(++timerId, fn); return timerId; }, clearTimeout: (id) => { timers.delete(id); },
     requestAnimationFrame: (fn) => { fn(); return 1; },
-    addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); }, removeEventListener() {},
+    addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
+    removeEventListener: (t, fn) => { winListeners[t] = (winListeners[t] || []).filter(f => f !== fn); },
     URLSearchParams, Uint8ClampedArray, Uint32Array, Uint8Array, Math, Number, String, Object, Array, isFinite, encodeURIComponent, console,
   };
   ctx.window = ctx;
@@ -282,7 +288,11 @@ function panelHarness(o) {
     tool, urls,
     setViewer: (v) => { viewer = v; },
     themeRefresh: () => (winListeners['theme-refresh'] || []).forEach(fn => fn({ type: 'theme-refresh' })),
-    flush: () => { while (timers.length) timers.shift()(); },
+    // A history navigation as the browser commits it: the URL changes and
+    // popstate fires in the same task; hashchange (and the page rebuild)
+    // only comes in a later task, so a due timer may run in between.
+    navigate: (hash) => { ctx.location.hash = hash; (winListeners.popstate || []).forEach(fn => fn({ type: 'popstate', state: null })); },
+    flush: () => { while (timers.size) { const [id, fn] = timers.entries().next().value; timers.delete(id); fn(); } },
     hash: () => ctx.location.hash,
     read: () => ({ env: q('reach-env').value, out: q('reach-env-value').textContent, budget: q('reach-budget').textContent,
       resetDisabled: !!q('reach-env-reset').disabled, resetLabel: q('reach-env-reset').getAttribute('aria-label') }),
@@ -359,6 +369,27 @@ test('panel: a customizer change (theme-refresh) moves an open panel without ren
   l.setViewer({ environmentLossDb: 40 });
   l.themeRefresh();
   assert.strictEqual(l.read().env, '10');
+});
+
+// ── 5. The address bar after a navigation ────────────────────────────────
+
+test('panel: a navigation drops the pending address-bar write, so the old reach never lands in the new URL', () => {
+  const h = panelHarness({ cfg: OP25, viewer: undefined, hash: '#/map?' + AT });
+  h.slide(5); // a debounced write is pending
+  const next = '#/map?profile=56.17000,10.12000,56.12000,10.22000';
+  h.navigate(next);
+  h.flush();
+  assert.strictEqual(h.hash(), next, 'the old reach was written into the new address');
+});
+
+test('panel: without a navigation the pending write still lands; destroy stops listening', () => {
+  const h = panelHarness({ cfg: OP25, viewer: undefined, hash: '#/map?' + AT });
+  h.slide(5);
+  h.flush();
+  assert.ok(/[?&]renv=5(&|$)/.test(h.hash()), h.hash());
+  h.tool.destroy();
+  h.navigate('#/nodes');
+  assert.strictEqual(h.hash(), '#/nodes');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed\n');

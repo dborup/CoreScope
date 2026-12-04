@@ -94,7 +94,9 @@ type world1002 struct {
 	nextID int
 }
 
-func newWorld1002(t *testing.T, cfg *Config) *world1002 {
+// seed hooks run on the database after the fixture rows, before the store
+// loads (#1034: extra nodes and observers for one test).
+func newWorld1002(t *testing.T, cfg *Config, seed ...func(t *testing.T, db *DB, now time.Time)) *world1002 {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	db := setupTestDB(t)
@@ -109,6 +111,9 @@ func newWorld1002(t *testing.T, cfg *Config) *world1002 {
 	// observer credit lifts it to active (classifyNodeHealth).
 	mustExec(t, db, `INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, 'Aarhus quiet', 'AAR', ?, '2026-01-01T00:00:00Z')`,
 		strings.ToUpper(pk1002(n1002AarDead)), now.Add(-time.Minute).Format(time.RFC3339))
+	for _, f := range seed {
+		f(t, db, now)
+	}
 	srv := NewServer(db, cfg, NewHub())
 	store := NewPacketStore(db, nil)
 	store.config = cfg
@@ -556,11 +561,24 @@ func TestDagiAreaEndpointErrors(t *testing.T) {
 // the research's synthetic shape (#1002 §5.1).
 func perfWorld1002(tb testing.TB, nodes, txs int) *PacketStore {
 	tb.Helper()
+	towns := [][2]float64{{56.15, 10.2}, {55.68, 12.57}, {55.40, 10.39}, {57.05, 9.92}, {55.47, 8.45}, {55.71, 9.53}, {56.46, 10.04}, {55.86, 9.85},
+		{56.36, 8.62}, {55.25, 9.49}, {56.04, 12.61}, {55.64, 12.08}, {55.33, 11.35}, {56.08, 8.25}, {57.46, 10.0}, {55.10, 14.70}}
+	return perfWorldPlaced(tb, nodes, txs, func(r *rand.Rand) (float64, float64) {
+		if r.Float64() < 0.6 {
+			t := towns[r.Intn(len(towns))]
+			return t[0] + r.NormFloat64()*0.05, t[1] + r.NormFloat64()*0.08
+		}
+		return 54.6 + r.Float64()*3.1, 8.1 + r.Float64()*4.5
+	})
+}
+
+// perfWorldPlaced is perfWorld1002 with every positioned node placed by
+// place (#1034: sparse and regional worlds).
+func perfWorldPlaced(tb testing.TB, nodes, txs int, place func(r *rand.Rand) (float64, float64)) *PacketStore {
+	tb.Helper()
 	db := setupTestDB(tb)
 	tb.Cleanup(func() { db.Close() })
 	r := rand.New(rand.NewSource(1002))
-	towns := [][2]float64{{56.15, 10.2}, {55.68, 12.57}, {55.40, 10.39}, {57.05, 9.92}, {55.47, 8.45}, {55.71, 9.53}, {56.46, 10.04}, {55.86, 9.85},
-		{56.36, 8.62}, {55.25, 9.49}, {56.04, 12.61}, {55.64, 12.08}, {55.33, 11.35}, {56.08, 8.25}, {57.46, 10.0}, {55.10, 14.70}}
 	now := time.Now().UTC()
 	tx, _ := db.conn.Begin()
 	keys := make([]string, nodes)
@@ -570,11 +588,8 @@ func perfWorld1002(tb testing.TB, nodes, txs int) *PacketStore {
 		var lat, lon interface{}
 		switch {
 		case i%20 < 2 && i%40 != 0: // 9.5 % or so without a position
-		case r.Float64() < 0.6:
-			t := towns[r.Intn(len(towns))]
-			lat, lon = t[0]+r.NormFloat64()*0.05, t[1]+r.NormFloat64()*0.08
 		default:
-			lat, lon = 54.6+r.Float64()*3.1, 8.1+r.Float64()*4.5
+			lat, lon = place(r)
 		}
 		role := "repeater"
 		switch x := r.Float64(); {
@@ -634,6 +649,8 @@ func benchmarkDagiAreaStats(b *testing.B, nodes, txs int) {
 		st = store.computeDagiAreaStats(store.dagiAreaClock())
 	}
 	b.ReportMetric(float64(st.lockHeld.Microseconds())/1000, "lock-ms")
+	b.ReportMetric(float64(st.gapDistance.Microseconds())/1000, "gap-ms") // #1034
+	b.ReportMetric(float64(st.distanceRows), "gap-pairs")
 }
 
 func BenchmarkDagiAreaStats2K5_70K(b *testing.B)  { benchmarkDagiAreaStats(b, 2500, 70000) }

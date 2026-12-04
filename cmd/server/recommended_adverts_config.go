@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -54,7 +56,13 @@ type RecommendedAdvertsConfig struct {
 	// ZeroHopIntervalMinutes is the recommended advert.interval, 0 = off.
 	ZeroHopIntervalMinutes int `json:"zeroHopIntervalMinutes"`
 	// FloodIntervalHours is the recommended flood.advert.interval, 0 = off.
+	// With a range (#1130) it is the lower bound, FloodIntervalMinHours.
 	FloodIntervalHours int `json:"floodIntervalHours"`
+	// FloodIntervalMinHours and FloodIntervalMaxHours are the recommended
+	// flood.advert.interval range (#1130); min = max = FloodIntervalHours
+	// in the single-value form, both 0 when flood adverts are recommended off.
+	FloodIntervalMinHours int `json:"floodIntervalMinHours"`
+	FloodIntervalMaxHours int `json:"floodIntervalMaxHours"`
 	// MinObservations is the fewest adverts of a class the check uses.
 	MinObservations int `json:"minObservations"`
 	// TolerancePercent is how much shorter than recommended an observed
@@ -115,6 +123,7 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		}
 		return false
 	})
+	readFloodRange(keys, &c, logf)
 	read("minObservations", "a whole number in 3-20", "3", &mo, func() bool {
 		if mo >= recAdvertsMinObsLow && mo <= recAdvertsMinObsHigh {
 			c.MinObservations = mo
@@ -144,6 +153,51 @@ func readRecommendedAdverts(keys *configkey.Doc, logf func(string, ...interface{
 		return false
 	})
 	return &c
+}
+
+// readFloodRange applies the #1130 range floodIntervalMinHours /
+// floodIntervalMaxHours on top of the single floodIntervalHours already in
+// c. The range is a pair of whole hours in the firmware's 3-168 with
+// min <= max; 0 (off) exists only in the single-value form. An unusable
+// range logs one warning and is ignored as a whole, so the single value
+// (or its default) applies as min = max; a usable one wins over the single
+// value, with a warning when both are set.
+func readFloodRange(keys *configkey.Doc, c *RecommendedAdvertsConfig, logf func(string, ...interface{})) {
+	c.FloodIntervalMinHours, c.FloodIntervalMaxHours = c.FloodIntervalHours, c.FloodIntervalHours
+	rawMin := keys.Get("nodes", "recommendedAdverts", "floodIntervalMinHours")
+	rawMax := keys.Get("nodes", "recommendedAdverts", "floodIntervalMaxHours")
+	if rawMin == nil && rawMax == nil {
+		return
+	}
+	singleSet := keys.Get("nodes", "recommendedAdverts", "floodIntervalHours") != nil
+	bound := func(raw json.RawMessage) (int, bool) {
+		var h int
+		ok := raw != nil && kioskDecode(raw, &h) == nil && h >= recAdvertsFloodMinH && h <= recAdvertsFloodMaxH
+		return h, ok
+	}
+	lo, okLo := bound(rawMin)
+	hi, okHi := bound(rawMax)
+	problem := ""
+	switch {
+	case rawMin == nil || rawMax == nil:
+		problem = "set only one of the pair; both are needed"
+	case !okLo || !okHi:
+		problem = "are not both whole numbers of hours in 3-168 (0, off, exists only as floodIntervalHours)"
+	case lo > hi:
+		problem = fmt.Sprintf("are %d-%d: the minimum is above the maximum", lo, hi)
+	}
+	if problem != "" {
+		using := fmt.Sprintf("the default %d", recAdvertsDefaultFloodH)
+		if singleSet {
+			using = fmt.Sprintf("floodIntervalHours %d", c.FloodIntervalHours)
+		}
+		logf("[config] nodes.recommendedAdverts.floodIntervalMinHours/floodIntervalMaxHours %s; ignoring the range and using %s", problem, using)
+		return
+	}
+	if singleSet {
+		logf("[config] nodes.recommendedAdverts: floodIntervalHours and floodIntervalMinHours/floodIntervalMaxHours are both set; the range %d-%d h is used", lo, hi)
+	}
+	c.FloodIntervalHours, c.FloodIntervalMinHours, c.FloodIntervalMaxHours = lo, lo, hi
 }
 
 // validSourceURL: an absolute http or https URL with a host and no

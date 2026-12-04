@@ -9,10 +9,10 @@ import (
 )
 
 // #1017 M1 — the hardware station detail on the ingestor side: the write,
-// and auto-approval under #1007. A catalogue key is a fixed-list field and
-// rides autoApproveDetails like the others; free text under `other` is never
-// auto-approved, whatever the switches and the command's flag say (owner
-// decision 4, 2026-11-29).
+// and auto-approval under #1007. A catalogue key and free text under `other`
+// both ride autoApproveDetails like the other fields (#1018 owner decision
+// of 2026-12-03, "only photos are reviewed", which supersedes #1017 owner
+// decision 4 of 2026-11-29).
 
 func hardwareDetails(key, model string) func(*antennaclaim.Command) {
 	return func(c *antennaclaim.Command) {
@@ -62,9 +62,8 @@ func TestAntennaClaim1017_WritesHardware(t *testing.T) {
 }
 
 // The decision table for the hardware shapes, over every switch: a key
-// alone follows #1007; free text under `other` always waits for an
-// administrator, also when the command arrives without needsReview (a
-// server that forgot the flag), and an administrator can approve it.
+// alone and free text under `other` both follow #1007 (#1018, 2026-12-03),
+// and an administrator can approve a claim that waits.
 func TestAntennaClaim1017_AutoApproval(t *testing.T) {
 	bools := []bool{false, true}
 	for _, proven := range bools {
@@ -91,7 +90,7 @@ func TestAntennaClaim1017_AutoApproval(t *testing.T) {
 						r.prove898(claimCode, true)
 						p := r.parts898(claimA)
 						wantStatus, wantBy := antennaclaim.StatusProven, ""
-						if !tc.freeText && details && detailsEnabled {
+						if details && detailsEnabled {
 							wantStatus, wantBy = antennaclaim.StatusApproved, antennaclaim.ApprovedByAuto
 						}
 						if p.status != wantStatus || p.approvedBy != wantBy {

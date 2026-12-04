@@ -327,24 +327,38 @@
   // #1055 M2 (owner decision 1): Area and DAGI filter the Live feed by the
   // Packets rule (the ADVERT sender is a member), so the feed says so, as
   // Packets does; with DAGI it adds the count of nodes no area can hold.
+  // #1055 owner report: the panel shows that in one line (the rule, the
+  // count); the Packets wording is the line's title and opens under "why?".
   function renderLiveScopeNotice() {
     const el = document.getElementById('liveScopeNotice');
     if (!el) return;
     const sel = liveScopeSelection();
     const text = ScopeMemberFilter.advertsOnlyNotice(sel);
+    const rule = ScopeMemberFilter.advertsOnlyShort(sel);
     const gen = ++liveNoticeGeneration;
-    const show = function (t) {
-      if (el.textContent !== t) el.textContent = t;
-      el.hidden = !t;
+    const setText = function (id, t) {
+      const part = document.getElementById(id);
+      if (part && part.textContent !== t) part.textContent = t;
     };
-    show(text);
+    const show = function (why, count) {
+      setText('liveScopeRule', rule);
+      setText('liveScopeCount', count);
+      setText('liveScopeWhy', why);
+      const line = document.getElementById('liveScopeLine');
+      if (line && line.title !== why) line.title = why;
+      el.hidden = !why;
+      // A cleared filter closes the explanation, so the next pick shows the
+      // one line again (#1092 review F5).
+      if (!why) setLiveScopeWhyOpen(false);
+    };
+    show(text, '');
     renderAreaRule(sel.area || sel.dagi);
     renderMemberLoading(sel.loading && text ? text : '');
     if (!sel.dagi) return;
     DagiFilter.hiddenCount().then(function (n) {
       if (gen !== liveNoticeGeneration) return;
       const hidden = DagiFilter.hiddenNotice(n);
-      show(hidden ? text + ' ' + hidden : text);
+      show(hidden ? text + ' ' + hidden : text, DagiFilter.hiddenShort(n));
     });
   }
 
@@ -368,15 +382,48 @@
   }
   function feedEmptyText() { return memberLoadingText ? FEED_LOADING_TEXT : FEED_EMPTY_TEXT; }
 
+  // "why?" opens and closes the notice's explanation (a button, so Enter and
+  // Space work too); the line's title carries the same text on hover.
+  function setLiveScopeWhyOpen(open) {
+    const btn = document.getElementById('liveScopeWhyBtn');
+    const why = document.getElementById('liveScopeWhy');
+    if (!btn || !why) return;
+    const expanded = open ? 'true' : 'false';
+    if (btn.getAttribute('aria-expanded') !== expanded) btn.setAttribute('aria-expanded', expanded);
+    why.hidden = !open;
+  }
+  function wireLiveScopeWhy() {
+    const btn = document.getElementById('liveScopeWhyBtn');
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      setLiveScopeWhyOpen(btn.getAttribute('aria-expanded') !== 'true');
+    });
+  }
+
+  // #1092 review F2: after a pick, the capped panel (a phone) scrolls to the
+  // area rule selector and the notice, which sit near the end of the panel
+  // and were under its fold. The fit tracker keeps them in view until the
+  // panel is touched, scrolled or typed in (a DAGI pick closes the panel on
+  // a phone, so that includes when the gear opens it again), or until the
+  // open panel fits with the pick's rows in (a desktop, #1092 review N2).
+  function revealLiveScopeAfterPick() {
+    const sel = liveScopeSelection();
+    if ((sel.area || sel.dagi) && _controlsRevealScope) _controlsRevealScope();
+  }
+
   // #1055 M3: the selector shows while a filter is on, with the active rule
-  // checked.
+  // checked. Only the checked radio is a Tab stop (roving tabindex, the
+  // radio group pattern; #1087 review N3).
   function renderAreaRule(on) {
     const el = document.getElementById('liveAreaRule');
     if (!el) return;
     el.hidden = !on;
     el.querySelectorAll('[data-rule]').forEach(function (b) {
-      const checked = b.dataset.rule === areaRule ? 'true' : 'false';
+      const active = b.dataset.rule === areaRule;
+      const checked = active ? 'true' : 'false';
       if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+      const tab = active ? '0' : '-1';
+      if (b.getAttribute('tabindex') !== tab) b.setAttribute('tabindex', tab);
     });
   }
 
@@ -393,13 +440,27 @@
     rebuildFeedList();
   }
 
-  // One click listener on the selector itself, so it goes with the page.
+  // The click and key listeners are on the selector itself, so they go with
+  // the page. The arrow keys check and focus the next radio, wrapping
+  // (#1087 review N3); Space and Enter click the focused one.
+  const AREA_RULE_KEYS = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
   function wireAreaRule() {
     const el = document.getElementById('liveAreaRule');
     if (!el) return;
     el.addEventListener('click', function (e) {
       const b = e.target && e.target.closest ? e.target.closest('[data-rule]') : null;
       if (b && el.contains(b)) setLiveAreaRule(b.dataset.rule);
+    });
+    el.addEventListener('keydown', function (e) {
+      const step = AREA_RULE_KEYS[e.key];
+      if (!step) return;
+      const radios = Array.prototype.slice.call(el.querySelectorAll('[data-rule]'));
+      const at = radios.indexOf(e.target);
+      if (at < 0) return;
+      e.preventDefault();
+      const next = radios[(at + step + radios.length) % radios.length];
+      setLiveAreaRule(next.dataset.rule);
+      next.focus();
     });
   }
 
@@ -475,6 +536,10 @@
   // Area AND DAGI under the active rule (#1055 M3). From: O(1), the first
   // observation names the sender for all. Touches: O(observations x hops)
   // Set lookups, as each observation has its own observer and path.
+  // Under Touches a WS observation is judged alone (without Realistic) while
+  // rebuildFeedList judges the whole hash group, so a transmission whose
+  // Area and DAGI are each touched only by different observations shows
+  // after a rebuild but not live (#1087 review N4).
   function passesLiveMemberFilters(packets) {
     return !memberScopes || memberScopes.acceptsGroup(packets);
   }
@@ -957,7 +1022,67 @@
     };
   }
 
+  // #1055 owner report: the MESH LIVE panel stops short of the map's
+  // right-hand button column (zoom, layers, Fullscreen, Settings, Legend; a
+  // row in short landscape, #666). Its width is measured here, from the
+  // page's right edge to the leftmost shown control, plus the 6px gap the
+  // panel kept from the column since #664, and published as --live-map-rail
+  // on the page (live.css), so the reserve follows whatever controls are
+  // shown. An open layers list is a
+  // menu over the map, not the column, and does not count. The panel's
+  // bottom edge is published too (--live-panel-bottom), so a legend in a
+  // bottom corner stops under the panel instead of growing beneath it.
+  var PANEL_RAIL_GAP = 6;
+  var _panelReserveCleanup = null;
+  function initPanelReserveTracker() {
+    if (_panelReserveCleanup) { try { _panelReserveCleanup(); } catch (_) {} _panelReserveCleanup = null; }
+    var page = document.querySelector('.live-page');
+    var rail = page && page.querySelector('#liveMap .leaflet-top.leaflet-right');
+    var header = document.getElementById('liveHeader');
+    if (!rail || !header) return;
+    var raf = 0;
+    function measure() {
+      raf = 0;
+      var box = page.getBoundingClientRect();
+      var reserve = 0;
+      for (var c = rail.firstElementChild; c; c = c.nextElementSibling) {
+        if (!c.getClientRects().length || c.classList.contains('leaflet-control-layers-expanded')) continue;
+        reserve = Math.max(reserve, box.right - c.getBoundingClientRect().left + PANEL_RAIL_GAP);
+      }
+      page.style.setProperty('--live-map-rail', Math.ceil(reserve) + 'px');
+      page.style.setProperty('--live-panel-bottom', Math.ceil(header.getBoundingClientRect().bottom - box.top) + 'px');
+    }
+    function schedule() { if (!raf) raf = requestAnimationFrame(measure); }
+    var ro = null;
+    if (typeof ResizeObserver === 'function') {
+      try { ro = new ResizeObserver(schedule); ro.observe(rail); ro.observe(header); } catch (_) { ro = null; }
+    }
+    window.addEventListener('resize', schedule);
+    measure();
+    _panelReserveCleanup = function() {
+      if (raf) cancelAnimationFrame(raf);
+      if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
+      window.removeEventListener('resize', schedule);
+    };
+  }
+
+  // The capped body's least height (#672: 150 px in short landscape) and
+  // the least gutter under it (live.css --live-ctrl-gutter).
+  var CTRL_BOX_MIN = 150;
+  var CTRL_GUTTER_MIN = 12;
   var _controlsFitCleanup = null;
+  var _controlsRevealScope = null;
+  var _controlsRefit = null;
+
+  // The scrollTop that shows [top, bottom] (viewport px) in a scroll box
+  // whose visible part is [boxTop, boxBottom]: scrolled down just enough,
+  // or up just enough; a target taller than the box shows its top.
+  function scrollTopToShow(scrollTop, boxTop, boxBottom, top, bottom) {
+    var below = bottom - boxBottom;
+    if (below > 0) return scrollTop + Math.min(below, top - boxTop);
+    if (top < boxTop) return scrollTop - (boxTop - top);
+    return scrollTop;
+  }
   function initControlsFitTracker() {
     if (_controlsFitCleanup) { try { _controlsFitCleanup(); } catch (_) {} _controlsFitCleanup = null; }
     var root = document.getElementById('liveControls');
@@ -966,16 +1091,29 @@
     var page = document.querySelector('.live-page');
     var bar = document.getElementById('vcrBar');
     if (!root || !body || !page) return;
+    function creditEl() { return page.querySelector('#liveMap .leaflet-control-attribution'); }
     var raf = 0;
+    var revealArmed = false;
     function fit() {
       raf = 0;
       if (!root.classList.contains('is-expanded') || !body.getClientRects().length) {
         root.classList.remove('is-capped');
-        return;
+        return; // an armed reveal waits for the panel to open
       }
       var top = body.getBoundingClientRect().top;
       var barH = bar && bar.getClientRects().length ? bar.getBoundingClientRect().height : 0;
-      var reserve = window.innerHeight - (page.getBoundingClientRect().bottom - barH);
+      var limit = page.getBoundingClientRect().bottom - barH;
+      // #1055: the map credit sits on the VCR bar; on a phone it wraps under
+      // the panel's x range, so a capped panel stops above it too, unless
+      // that leaves less than #672's minimum scroll box (short landscape):
+      // reaching the controls comes first.
+      var credit = creditEl();
+      if (credit && credit.getClientRects().length && header) {
+        var cr = credit.getBoundingClientRect(), hr = header.getBoundingClientRect();
+        if (cr.left < hr.right && cr.right > hr.left && cr.top < limit &&
+            cr.top - top - CTRL_GUTTER_MIN >= CTRL_BOX_MIN) limit = cr.top;
+      }
+      var reserve = window.innerHeight - limit;
       page.style.setProperty('--live-ctrl-top', Math.round(top) + 'px');
       page.style.setProperty('--live-ctrl-reserve', Math.max(0, Math.ceil(reserve)) + 'px');
       // Measure under the cap; in-flow children only, so an open dropdown
@@ -987,8 +1125,37 @@
         if (r.height) content = Math.max(content, r.bottom - top + body.scrollTop);
       }
       if (content <= body.clientHeight + 1) root.classList.remove('is-capped');
+      if (!revealArmed) return;
+      if (root.classList.contains('is-capped')) revealScope();
+      // #1092 review N2: an open panel that fits shows the pick. Once the
+      // pick's rows are in (an Area pick's outline toggle comes with its
+      // polygon, which refits), a later cap is not the pick's (a resize, a
+      // row from live data, the panel opened again later): the reveal ends.
+      else if (!areaOutlinePending) revealArmed = false;
     }
     function schedule() { if (!raf) raf = requestAnimationFrame(fit); }
+    // The selector and the notice's line (not its open explanation). Rows
+    // above them still settle after a pick (an Area pick adds the outline
+    // toggle once its polygon loads), so every fit shows them again until
+    // the user takes over the panel or it fits with them in (fit).
+    function revealScope() {
+      var top = Infinity, bottom = -Infinity;
+      ['#liveAreaRule', '#liveScopeNotice .live-scope-notice-head'].forEach(function(s) {
+        var el = body.querySelector(s);
+        if (!el || !el.getClientRects().length) return;
+        var r = el.getBoundingClientRect();
+        top = Math.min(top, r.top);
+        bottom = Math.max(bottom, r.bottom);
+      });
+      if (top === Infinity) return;
+      var boxTop = body.getBoundingClientRect().top + body.clientTop;
+      body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, top, bottom);
+    }
+    _controlsRevealScope = function() { revealArmed = true; schedule(); };
+    _controlsRefit = schedule;
+    function disarmReveal() { revealArmed = false; }
+    var USER_EVENTS = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
+    USER_EVENTS.forEach(function(t) { body.addEventListener(t, disarmReveal, { capture: true, passive: true }); });
     // A menu opens below its trigger, which in a capped body can be below the
     // scroll box (43–83px tall in 641–768px landscape). Scroll the body just
     // enough to show the menu, or its top if it is taller than the box.
@@ -1007,8 +1174,7 @@
         if (menu.hidden || !root.classList.contains('is-capped')) return;
         var m = menu.getBoundingClientRect();
         var boxTop = body.getBoundingClientRect().top + body.clientTop;
-        var below = m.bottom - (boxTop + body.clientHeight);
-        if (below > 0) body.scrollTop += Math.min(below, m.top - boxTop);
+        body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, m.top, m.bottom);
       });
     }
     body.addEventListener('click', showOpenedMenu, true);
@@ -1021,7 +1187,7 @@
     if (typeof ResizeObserver === 'function') {
       try {
         ro = new ResizeObserver(schedule);
-        [header, page, bar].concat([].slice.call(body.children)).forEach(function(el) { if (el) ro.observe(el); });
+        [header, page, bar, creditEl()].concat([].slice.call(body.children)).forEach(function(el) { if (el) ro.observe(el); });
       } catch (_) { ro = null; }
     }
     schedule();
@@ -1031,7 +1197,10 @@
       if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
       body.removeEventListener('click', showOpenedMenu, true);
       body.removeEventListener('live-menu-open', showOpenedMenu);
+      USER_EVENTS.forEach(function(t) { body.removeEventListener(t, disarmReveal, { capture: true, passive: true }); });
       root.classList.remove('is-capped');
+      _controlsRevealScope = null;
+      _controlsRefit = null;
     };
   }
 
@@ -1783,6 +1952,7 @@
    */
   function wireLiveControls() {
     resolveScopeParams();
+    wireLiveScopeWhy();
     const TOGGLES = [
       { id: 'liveHeatToggle', restore: () => heatEnabled, onChange: (v) => {
         heatEnabled = v;
@@ -2137,6 +2307,7 @@
     dagiChangeHandler = DagiFilter.onChange(function () {
       syncLiveMemberScopes();
       renderLiveScopeNotice();
+      revealLiveScopeAfterPick();
       loadNodes();
       refreshLiveBoundary(!kioskOn);
       // On a phone the open controls cover the map (#740 M3b review F1).
@@ -2239,16 +2410,28 @@
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
-            <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
-            <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
-              <button type="button" role="radio" data-rule="from" aria-checked="true" title="Only adverts sent by a node in the area">From the area</button>
-              <button type="button" role="radio" data-rule="touches" aria-checked="false" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches the area</button>
+            <!-- #1087 review N2: the DAGI control and the area rule share a row
+                 on a phone (live.css), so the selector adds no row there. -->
+            <div class="live-dagi-rule">
+              <div id="liveDagiFilter" class="dagi-filter-container live-dagi-filter-container" style="display:none"></div>
+              <div id="liveAreaRule" class="live-area-rule" role="radiogroup" aria-label="Which packets the area filters keep" hidden>
+                <button type="button" role="radio" data-rule="from" aria-checked="true" tabindex="0" aria-label="From the area" title="Only adverts sent by a node in the area">From<span class="live-area-rule-more"> the area</span></button>
+                <button type="button" role="radio" data-rule="touches" aria-checked="false" tabindex="-1" aria-label="Touches the area" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches<span class="live-area-rule-more"> the area</span></button>
+              </div>
             </div>
-            <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden></div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
                  typeahead keep their geometry, #670/#671). -->
             <div class="live-toggles live-scope-toggles">
+              <!-- #1055 owner report: one line (the rule, and the count for
+                   DAGI) at the start of the scope row, so a selection adds no
+                   row of its own; the explanation is its title and opens under
+                   "why?". The line and "why?" share a row that never wraps
+                   (#1092 review F1). -->
+              <div id="liveScopeNotice" class="dagi-notice live-scope-notice" role="status" hidden>
+                <span class="live-scope-notice-head"><span id="liveScopeLine" class="live-scope-notice-line"><span id="liveScopeRule" class="live-scope-notice-rule"></span><span id="liveScopeCount" class="live-scope-notice-count"></span></span><button type="button" id="liveScopeWhyBtn" class="live-scope-notice-why-btn" aria-expanded="false" aria-controls="liveScopeWhy">why?</button></span>
+                <span id="liveScopeWhy" class="live-scope-notice-why" hidden></span>
+              </div>
               <label><input type="checkbox" id="liveColorScopeToggle" aria-describedby="colorScopeDesc"> Color by scope</label>
               <span id="colorScopeDesc" class="sr-only">Color packet routes by their scope (region). Takes precedence over Color by hash; foreign-origin red still wins</span>
               <label title="Show only scoped packets"><input type="checkbox" id="liveScopedOnlyToggle" aria-describedby="scopedOnlyDesc"> Scoped only</label>
@@ -2552,10 +2735,8 @@
       if (!map) return;
       const r = _liveResolveTile(dark);
       // #741 M1b — in place for a template, a swapped layer to or from WMS.
+      // The registry swaps the credit in Live's attribution control too (#1033).
       tileLayer = window.MC_syncBaseLayer(liveAutoLayerGroup, tileLayer, r, { maxZoom: 19 });
-      // The registry swaps the credit in Live's attribution control too.
-      if (typeof window.MC_setLayerAttribution === 'function') window.MC_setLayerAttribution(map, tileLayer, r.attribution);
-      else if (tileLayer.options) tileLayer.options.attribution = r.attribution;
       if (dark && r.refUrl) {
         if (!_liveDarkRefLayer) {
           _liveDarkRefLayer = window.MC_createBaseLayer({ url: r.refUrl, attribution: r.attribution }, { maxZoom: 19 }).addTo(liveAutoLayerGroup);
@@ -2652,6 +2833,7 @@
       }
     });
     map.addControl(new LiveLegendControl());
+    initPanelReserveTracker(); // #1055: the panel stops short of these controls
 
 
 
@@ -2696,6 +2878,7 @@
     areaNodesChangeHandler = AreaFilter.onChange(function () {
       syncLiveMemberScopes();
       renderLiveScopeNotice();
+      revealLiveScopeAfterPick();
       loadNodes();
     });
     initLiveDagi(generation);
@@ -3026,6 +3209,7 @@
         var areas = await fetchAreaPolygons();
         if (!map) return;
         areaOutlinePending = false;
+        if (_controlsRefit) _controlsRefit(); // the pick's rows are in (#1092 review N2)
         var entry = areas.find(function (a) { return a.key === key; });
         var latlngs = entry && latLngsFor(entry);
         if (latlngs) {
@@ -6863,6 +7047,7 @@
     }
     if (_vcrHeightCleanup) { try { _vcrHeightCleanup(); } catch (_) {} _vcrHeightCleanup = null; }
     if (_controlsFitCleanup) { try { _controlsFitCleanup(); } catch (_) {} _controlsFitCleanup = null; }
+    if (_panelReserveCleanup) { try { _panelReserveCleanup(); } catch (_) {} _panelReserveCleanup = null; }
     if (_legendScrollCleanup) { try { _legendScrollCleanup(); } catch (_) {} _legendScrollCleanup = null; }
     // Restore #app height to CSS default
     const appEl = document.getElementById('app');
