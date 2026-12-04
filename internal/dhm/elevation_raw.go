@@ -24,13 +24,20 @@ import (
 //     answers on the sea and on foreign land, including a pixel whose
 //     bilinear sample weighs a 0 m cell (#831 F4).
 //   - A = 255: R<<8 | G is the height in decimetres as a big-endian int16
-//     (two's complement; 0xFFFE is -0.2 m), clamped to ±3276.7 m; B = 0.
-//     The value is the height rounded down to a decimetre, except that a
-//     float-noise edge is nudged by at most one decimetre so that
-//     floor((dm+5)/10) is always the whole metre the elevation tile is
-//     coloured by (math.Round of the height): a browser that colours
+//     (two's complement; 0xFFFE is -0.2 m), clamped to -3276.8 … +3276.7 m
+//     (-32768 … 32767 dm); B = 0. The value is the height rounded down to
+//     a decimetre (math.Floor(h*10)), except on an exact negative half
+//     metre, which is one decimetre lower: math.Round rounds it away from
+//     zero (-4.5 m is the -5 m colour), so it is -46 dm, not -45. That
+//     keeps floor((dm+5)/10) equal to math.Round(h), the whole metre the
+//     elevation tile is coloured by, and a browser that colours
 //     floor((dm+5)/10) with the #860 ramp is at pixel parity with the
-//     elevation tile by construction (TestElevationRaw1124_*).
+//     elevation tile for |h| < 3277.5 m; beyond it the int16 clamp breaks
+//     parity, far above Danish land (TestElevationRaw1124_*). Float64
+//     noise in h*10 never needs the nudge: the product rounds
+//     monotonically, and for a height below a half metre the exact h×10
+//     is at least 10·ulp(h) below the half, more than the at most
+//     8·ulp(h) (half an ulp of h*10) that rounding can move it.
 //   - Land below sea level (Lammefjord) keeps its negative height; the
 //     elevation tile clamps it to the 0 m colour, the browser's ramp
 //     decides.
@@ -57,6 +64,8 @@ func elevationRawDM(h float64) (int16, bool) {
 	}
 	m := math.Round(h) // the elevation tile's metre (elevationIndex)
 	d := math.Floor(h * 10)
+	// Only the upper bound ever moves d (an exact negative half metre);
+	// the lower one is a guard.
 	d = math.Max(10*m-5, math.Min(10*m+4, d))
 	d = math.Max(math.MinInt16, math.Min(math.MaxInt16, d))
 	return int16(d), true

@@ -112,11 +112,44 @@ func TestElevationRaw1124_RoundTrip(t *testing.T) {
 	}
 }
 
-// elevationRawDM is the height in decimetres, below h by less than 0.1 m
-// (rounded down) but for a float-noise nudge of one decimetre, and the
-// browser's whole metre floor((dm+5)/10) is always the server ramp's
-// math.Round(h): pixel parity with the elevation tile by construction.
+// wantRawDM is the documented decimetre value, written from the doc
+// rather than from elevationRawDM: math.Floor(h*10), one decimetre lower
+// on an exact negative half metre, clamped into int16.
+func wantRawDM(h float64) int16 {
+	d := math.Floor(h * 10)
+	if h < 0 && h-math.Trunc(h) == -0.5 {
+		d--
+	}
+	return int16(math.Max(math.MinInt16, math.Min(math.MaxInt16, d)))
+}
+
+// elevationRawDM is the height rounded down to a decimetre, exactly
+// (wantRawDM), but on an exact negative half metre, which is one decimetre
+// lower; and the browser's whole metre floor((dm+5)/10) is the server
+// ramp's math.Round(h): pixel parity with the elevation tile for
+// |h| < 3277.5 m.
 func TestElevationRaw1124_DecimetresAgreeWithTheRampMetre(t *testing.T) {
+	// Hand-picked: the decimetre edges either side of a whole and a half
+	// metre, both signs. A nudge that raises a value (#1140 review, M1:
+	// 4.5 m as 46 dm) or lowers one that is not a negative half metre
+	// fails here by name.
+	for _, c := range []struct {
+		h    float64
+		want int16
+	}{
+		{0.5, 5}, {4.5, 45}, {4.45, 44}, {4.4, 44}, {4.55, 45}, {4.95, 49},
+		{math.Nextafter(4.5, 0), 44}, {math.Nextafter(4.5, 5), 45},
+		{0.1, 1}, {0.05, 0}, {-0.05, -1}, {-0.2, -2},
+		{-0.5, -6}, {-1.5, -16}, {-4.5, -46}, // exact negative half metres
+		{math.Nextafter(-4.5, 0), -45}, {math.Nextafter(-4.5, -5), -46},
+		{-4.45, -45}, {-4.4, -44}, {-4.55, -46},
+		{3276.7, 32767}, {-3276.8, math.MinInt16},
+	} {
+		if dm, ok := elevationRawDM(c.h); !ok || dm != c.want {
+			t.Errorf("%v m encodes as %d dm (%v), want %d", c.h, dm, ok, c.want)
+		}
+	}
+
 	var hs []float64
 	for i := -2000; i <= 20000; i++ {
 		base := float64(i) / 100
@@ -127,6 +160,8 @@ func TestElevationRaw1124_DecimetresAgreeWithTheRampMetre(t *testing.T) {
 			hs = append(hs, float64(m)+f, float64(float32(float64(m)+f)))
 		}
 	}
+	// The edges of the clamp, where parity still holds (|h| < 3277.5 m).
+	hs = append(hs, 3276.7, 3276.75, 3277.4, 3277.49, -3276.8, -3276.85, -3277.4, -3277.49)
 	for _, h := range hs {
 		dm, ok := elevationRawDM(h)
 		if h == 0 {
@@ -138,8 +173,8 @@ func TestElevationRaw1124_DecimetresAgreeWithTheRampMetre(t *testing.T) {
 		if !ok {
 			t.Fatalf("%v m: no height", h)
 		}
-		if d := h - float64(dm)/10; d < -0.1-1e-9 || d >= 0.2 {
-			t.Fatalf("%v m encodes as %d dm", h, dm)
+		if want := wantRawDM(h); dm != want {
+			t.Fatalf("%v m encodes as %d dm, want %d", h, dm, want)
 		}
 		if got, want := math.Floor((float64(dm)+5)/10), math.Round(h); got != want {
 			t.Fatalf("%v m: %d dm decodes to metre %v, the ramp uses %v", h, dm, got, want)
