@@ -582,6 +582,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 	hopsSeen := make(map[string]bool)
 	seenTxIDs := make(map[int]bool)
 	var maxID int64
+	var propNew []*StoreTx // #1111 M1: classified once the chunk is read
 
 	// Reuse scan storage for this cursor only. Scan overwrites every target,
 	// including NULLs; retained values are copied by the null* helpers below.
@@ -649,7 +650,8 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			s.mergeRouteMaskOrQueue(tx, routeMask)
 			s.packets = append(s.packets, tx)
 			s.byTxID[txID] = tx
-			s.hiddenCoverGen++ // #1023
+			s.hiddenCoverGen++            // #1023
+			propNew = append(propNew, tx) // #1111 M1
 			if txID > s.maxTxID {
 				s.maxTxID = txID
 			}
@@ -722,6 +724,10 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 			s.totalObs++
 			s.trackedBytes += estimateStoreObsBytes(obs)
 		}
+	}
+	if len(propNew) > 0 {
+		nodes, _ := s.cachedNodesAndPM()
+		s.propIngestTxsLocked(nodes, propNew)
 	}
 	if err := rows.Err(); err != nil {
 		return len(seenTxIDs), maxID, err

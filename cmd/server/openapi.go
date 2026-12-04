@@ -60,6 +60,8 @@ func dagiParamMetas(what string) []paramMeta {
 func routeDescriptions() map[string]routeMeta {
 	return map[string]routeMeta{
 		// Config
+		"GET /api/analytics/propagation": {Summary: "Long hops and tropospheric openings (#1111)", Description: "Long adjacent hops (>= rules.longHopKm, at most rules.maxKm) of flood packets, classified at ingest from every observation in the packet store: adjacent path hops and last hop -> observer only (no gap bridging), hop prefixes of at least 2 bytes, each end the only known key with that prefix among all nodes of any role, observers, blacklisted and hidden identities, and a positioned repeater or room. Edges are undirected (from has the smaller key). buckets are the UTC hours of the window, oldest first: uniquePackets counts transmissions with at least one long hop (by first_seen; hidden identities' too, as every count does), edges the distinct long edges heard that hour, persistentEdges how many of them are persistent now, maxKm the longest of those edges; edges and maxKm leave out hidden identities' edges. An edge seen on >= rules.persistentMinDays of the last rules.persistentWindowDays UTC days is persistent (likely a wrong position, a collision or a mobile node): listed in persistentEdges, never in topEdges. An edge is suspect when an endpoint (not the observer end) had no adjacent neighbour under rules.suspectNeighbourKm in at least rules.suspectShare of at least rules.suspectMinHours of its hours in that period; suspect edges stay in topEdges and are also listed in suspectEdges. Lists hold edges last seen in the window, most packets first, at most 50 each. medianSnr is the median SNR (1 dB) of last hop -> observer receptions only and null without one; snrSamples is their count. Do not rank by it. Edges with a hidden identity (#1023) at either end are never listed, only counted in withheldEdges. The regular distance analytics keep their 300 km cut. The edge map holds at most rules.edgeCap edges (least recently seen dropped first, counted in evictedEdges). Served from memory, no database query.", Tag: "analytics", Response: schemaRef("PropagationResponse"),
+			QueryParams: []paramMeta{{Name: "hours", Description: "Window in UTC hours ending now (default 168, clamped to 1..336)", Type: "integer"}}},
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
 		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "Includes estimatedPositions: {enabled: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound.", Tag: "config"},
 		"GET /api/config/regions":        {Summary: "Get configured regions", Tag: "config"},
@@ -630,6 +632,88 @@ func momentSchemas() map[string]*openAPISchema {
 		"MomentsResponse": {
 			Type:       "object",
 			Properties: map[string]*openAPISchema{"moments": {Type: "array", Items: openAPIRef("Moment"), Description: "Newest first."}},
+		},
+	}
+}
+
+// propagationSchemas documents GET /api/analytics/propagation (#1111 M1).
+func propagationSchemas() map[string]*openAPISchema {
+	zero := 0
+	num := func(desc string) *openAPISchema { return &openAPISchema{Type: "number", Description: desc} }
+	count := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
+	}
+	edges := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "array", Items: openAPIRef("PropagationEdge"), Description: desc}
+	}
+	return map[string]*openAPISchema{
+		"PropagationRules": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"longHopKm":            num("Shortest long hop, km."),
+				"maxKm":                num("Longer hops are dropped as implausible, km."),
+				"minPrefixBytes":       count("Shorter hop prefixes never resolve."),
+				"persistentMinDays":    count("Days seen within persistentWindowDays that make an edge persistent."),
+				"persistentWindowDays": count("UTC days, today included."),
+				"suspectNeighbourKm":   num("A neighbour this close counts for the suspect rule, km."),
+				"suspectMinHours":      count("Hours an edge needs before it can be suspect."),
+				"suspectShare":         num("Share of an edge's hours with an isolated endpoint that makes it suspect."),
+				"edgeCap":              count("Edges kept in memory."),
+			},
+		},
+		"PropagationHour": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"hour":            {Type: "string", Description: "RFC3339 start of the UTC hour."},
+				"uniquePackets":   count("Transmissions first seen this hour with at least one long hop."),
+				"edges":           count("Distinct long edges heard this hour, without hidden identities' edges."),
+				"persistentEdges": count("Of edges, those persistent now."),
+				"maxKm":           num("Longest of those edges, 0.1 km; 0 without one."),
+			},
+		},
+		"PropagationEndpoint": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"publicKey": {Type: "string"},
+				"name":      {Type: "string"},
+				"role":      {Type: "string"},
+				"lat":       num("Advertised latitude."),
+				"lon":       num("Advertised longitude."),
+				"observer":  {Type: "boolean", Description: "This end was the observer of a last hop -> observer reception."},
+			},
+		},
+		"PropagationEdge": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"from":          openAPIRef("PropagationEndpoint"),
+				"to":            openAPIRef("PropagationEndpoint"),
+				"km":            num("Great-circle distance between the advertised positions when first classified, 0.1 km."),
+				"packets":       count("Transmissions over this edge since it entered the edge map (each counted once)."),
+				"firstSeen":     {Type: "string", Description: "RFC3339 first_seen of the first such transmission."},
+				"lastSeen":      {Type: "string", Description: "RFC3339 first_seen of the newest such transmission."},
+				"medianSnr":     {Type: "number", Nullable: true, Description: "Median SNR (dB, 1 dB bins) of last hop -> observer receptions; null without one."},
+				"snrSamples":    count("Receptions behind medianSnr."),
+				"daysSeen":      count("UTC days seen within the persistent window."),
+				"hoursSeen":     count("UTC hours seen within the persistent window."),
+				"isolatedHours": count("Of hoursSeen, hours where an endpoint (not the observer end) had no neighbour under suspectNeighbourKm."),
+				"persistent":    {Type: "boolean"},
+				"suspect":       {Type: "boolean"},
+			},
+		},
+		"PropagationResponse": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"hours":           count("The window actually served."),
+				"generatedAt":     {Type: "string"},
+				"rules":           openAPIRef("PropagationRules"),
+				"buckets":         {Type: "array", Items: openAPIRef("PropagationHour"), Description: "One per hour of the window, oldest first."},
+				"topEdges":        edges("Non-persistent edges last seen in the window, most packets first, at most 50."),
+				"persistentEdges": edges("Persistent edges last seen in the window, at most 50."),
+				"suspectEdges":    edges("Suspect edges last seen in the window (also in topEdges or persistentEdges), at most 50."),
+				"withheldEdges":   count("Edges in the window not listed: a hidden identity at an end, or a key no longer in the node list."),
+				"trackedEdges":    count("Edges in the edge map."),
+				"evictedEdges":    count("Edges dropped by the edge cap since startup."),
+			},
 		},
 	}
 }
@@ -1503,6 +1587,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range momentSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range propagationSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range heardBySchemas() {
