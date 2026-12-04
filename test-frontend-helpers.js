@@ -182,6 +182,28 @@ console.log('\n=== app.js: timeAgo ===');
   });
 }
 
+console.log('\n=== app.js: favDropdownPosition (#1033) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  const pos = ctx.favDropdownPosition;
+  const nav = { top: 0, bottom: 52, left: 0, right: 1280, width: 1280, height: 52 };
+  test('opens 6px under the visible star, right-aligned to it', () => {
+    const star = { top: 10, bottom: 42, left: 1100, right: 1132, width: 32, height: 32 };
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(star, nav, 1280))), { top: 48, right: 148 });
+  });
+  test('keeps at least 8px from the right edge', () => {
+    const star = { top: 10, bottom: 42, left: 1250, right: 1278, width: 28, height: 32 };
+    assert.strictEqual(pos(star, nav, 1280).right, 8);
+  });
+  test('a hidden star (phone, opened from the More sheet) opens under the nav bar', () => {
+    const hidden = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(hidden, nav, 375))), { top: 58, right: 8 });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(null, null, 375))), { top: 6, right: 8 });
+  });
+}
+
 console.log('\n=== app.js: CLIENT_TTL (#384) ===');
 {
   const ctx = makeSandbox();
