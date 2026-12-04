@@ -407,6 +407,12 @@ type PacketStore struct {
 	// overwritten. Incremented only under s.mu.RLock, read under s.mu.Lock.
 	distSnapReaders atomic.Int64
 
+	// #1111 M1: long-hop / propagation detector, fed at ingest
+	// (propagation.go). nil in stores built without NewPacketStore.
+	prop *propagationIndex
+	// propClock overrides time.Now for GET /api/analytics/propagation (tests).
+	propClock func() time.Time
+
 	// Lazy-build gate for the distance index (#1011), guarded by
 	// distLazyMu. distLazyBuilding is true from the trigger that starts a
 	// build until that build has read the current dataset — concurrent
@@ -906,6 +912,7 @@ func cacheTTLSec(m map[string]interface{}, key string) (time.Duration, bool) {
 func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]interface{}) *PacketStore {
 	ps := &PacketStore{
 		db:            db,
+		prop:          newPropagationIndex(),
 		packets:       make([]*StoreTx, 0, 65536),
 		byHash:        make(map[string]*StoreTx, 65536),
 		byTxID:        make(map[int]*StoreTx, 65536),
@@ -1278,6 +1285,10 @@ func (s *PacketStore) Load() error {
 		pickBestObservation(tx)
 		s.trackedBytes += rechargeTx(tx)
 		s.indexByNode(tx)
+	}
+	// #1111 M1: classify every loaded transmission, oldest first.
+	if nodes, _ := s.cachedNodesAndPM(); s.prop != nil {
+		s.propIngestTxsLocked(nodes, s.packets)
 	}
 
 	// Build path-hop index for O(1) node path lookups
@@ -1693,12 +1704,14 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				s.byHash[k] = v
 			}
 		}
+		var propNew []*StoreTx // #1111 M1
 		for k, v := range batchTxIDs {
 			if s.byTxID[k] == nil {
 				s.byTxID[k] = v
 				s.hiddenCoverGen++ // #1023: an older transmission the hidden set does not cover
 				s.applyParkedRouteMask(v)
 				s.queueUnknownRouteMask(v)
+				propNew = append(propNew, v)
 			}
 		}
 		for k, v := range batchObsIDs {
@@ -1712,6 +1725,11 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 					s.byObserver[observerID] = append(s.byObserver[observerID], o)
 				}
 			}
+		}
+		// #1111 M1: after byObserver, so the batch's observers are known keys.
+		if len(propNew) > 0 {
+			nodes, _ := s.cachedNodesAndPM()
+			s.propIngestTxsLocked(nodes, propNew)
 		}
 		for _, tx := range batch {
 			s.indexByNode(tx)
@@ -3642,6 +3660,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 	var broadcastRP map[int][]*string // obsID → resolved path (for broadcast/persist)
 
 	hopsSeen := make(map[string]bool) // reused across observations; cleared per use
+	var propAdded []propObsRef        // #1111 M1: classified after the loop
 
 	for _, r := range tempRows {
 		if r.txID > newMaxID {
@@ -3728,6 +3747,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
 			tx.mergeObservedPathHashSize(r.pathJSON)
+			propAdded = append(propAdded, propObsRef{tx, obs}) // #1111 M1
 			s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
 			if obs.Timestamp > tx.LatestSeen {
 				tx.LatestSeen = obs.Timestamp
@@ -3743,6 +3763,8 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			s.trackedBytes += estimateStoreObsBytes(obs)
 		}
 	}
+
+	s.propIngestObsLocked(allNodes, propAdded)
 
 	// Pick best observation for new transmissions
 	for _, tx := range broadcastTxs {
@@ -4180,6 +4202,16 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 		broadcastMap["decoded"] = decoded
 		broadcastMap["packet"] = pkt
 		broadcastMaps = append(broadcastMaps, broadcastMap)
+	}
+
+	if len(newObs) > 0 && s.prop != nil { // #1111 M1
+		added := make([]propObsRef, 0, len(newObs))
+		for _, o := range newObs {
+			if tx := s.byTxID[o.TransmissionID]; tx != nil {
+				added = append(added, propObsRef{tx, o})
+			}
+		}
+		s.propIngestObsLocked(metadata.nodes, added)
 	}
 
 	// Re-pick best observation for updated transmissions and update the

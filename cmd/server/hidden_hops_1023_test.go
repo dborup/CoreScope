@@ -102,7 +102,9 @@ func hidSetupWith(t *testing.T, mode, nodeName string, seed func(db *DB)) *hidFi
 	case "blacklist":
 		cfg.SetNodeBlacklist([]string{hidPK})
 	case "obs-blacklist":
-		cfg.ObserverBlacklist = []string{strings.ToUpper(hidPK)}
+		// m3HidObsID: M3's hidden observer (absent from M2's fixtures),
+		// so its observer role is checked under the observer blacklist.
+		cfg.ObserverBlacklist = []string{strings.ToUpper(hidPK), m3HidObsID}
 	}
 	f := &hidFixture{ids: map[string]int{}, cfg: cfg}
 	f.srv = NewServer(db, cfg, NewHub())

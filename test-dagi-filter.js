@@ -448,6 +448,22 @@ test('enabled(): true with layers, false when off or the request fails', async (
   assert.strictEqual(await load({ response: new Error('offline') }).DF.enabled(), false);
 });
 
+test('#1034 gapLinks(): the config\'s dagi.gapLinks, strings only; empty by default and before the config', async () => {
+  const none = load();
+  same(none.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'before the config');
+  await none.DF.enabled();
+  same(none.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'no gapLinks in the config');
+  const set = load({ response: Object.assign(makeConfig(), { gapLinks: { observerGuideUrl: '/observer/', hardwareUrl: 'https://x.example/hw' } }) });
+  await set.DF.enabled();
+  same(set.DF.gapLinks(), { observerGuideUrl: '/observer/', hardwareUrl: 'https://x.example/hw' });
+  const bad = load({ response: Object.assign(makeConfig(), { gapLinks: { observerGuideUrl: 7, hardwareUrl: { x: 1 } } }) });
+  await bad.DF.enabled();
+  same(bad.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'a non-string kept');
+  const notObj = load({ response: Object.assign(makeConfig(), { gapLinks: 'javascript:alert(1)' }) });
+  await notObj.DF.enabled();
+  same(notObj.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' });
+});
+
 test('selectedEntry(): null before the check, then the entry; a street member gives its group', async () => {
   const s = load({ hash: '#/analytics?tab=dagi-areas&kommune=0751', hold: true });
   s.DF.syncFromUrl(s.location.hash);

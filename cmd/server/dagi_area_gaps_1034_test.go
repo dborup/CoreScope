@@ -409,24 +409,12 @@ func TestDagiAreaPopulationRows1034(t *testing.T) {
 	if g := rowByCode(pResp.Rows, "1050"); g == nil || g.Population == nil || *g.Population <= pnr["1050"] {
 		t.Errorf("1050 group population %v: want the sum of its members", g)
 	}
-	for _, layer := range []string{"landsdel", "region"} {
-		lr := w.comparison(layer)
-		if lr.Population != nil {
-			t.Errorf("%s: population source %+v, want none", layer, lr.Population)
-		}
-		for _, r := range lr.Rows {
-			if r.Population != nil {
-				t.Errorf("%s %s population %d, want none", layer, r.Code, *r.Population)
-			}
-		}
-	}
+	// Landsdel and region are summed from their kommuner since the #1119
+	// fix round: TestDagiAreaPopulationSummed1034.
 	// The overview carries the same row and the credit.
 	ov := w.overview("kommune=0751")
 	if ov.Row.Population == nil || *ov.Row.Population != kom["0751"] || ov.Population == nil || ov.Population.Credit != credit {
 		t.Errorf("Aarhus overview population %v source %+v", ov.Row.Population, ov.Population)
-	}
-	if ov := w.overview("landsdel=" + w.comparison("landsdel").Rows[0].Code); ov.Population != nil {
-		t.Errorf("landsdel overview population source %+v", ov.Population)
 	}
 	// A postnummer the table lacks has no population (not 0).
 	table := &dagiPopulation{kommune: map[string]int{}, postnummer: map[string]int{"8000": 5}}

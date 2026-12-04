@@ -748,13 +748,16 @@ func (st *dagiAreaStats) row(si int32) DagiAreaRow {
 	return r
 }
 
-// populationSource is the population credit for layer l's responses, nil
-// when the layer has no population or there is no table.
+// populationSource is the population credit for layer l's responses, with
+// the StatBank tables l's numbers come from; nil when there is no table.
+// Every layer has a population: landsdel and region are summed from
+// kommuner (#1119).
 func (st *dagiAreaStats) populationSource(l DagiLayer) *DagiPopulationSource {
-	if st.table.popSource == nil || (l != DagiKommune && l != DagiPostnummer) {
+	if st.table.popSource == nil {
 		return nil
 	}
 	src := *st.table.popSource
+	src.TableLinks = src.linksFor(l)
 	return &src
 }
 

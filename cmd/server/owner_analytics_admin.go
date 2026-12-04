@@ -59,7 +59,9 @@ type OwnerAdminSummaryResponse struct {
 	PendingPhotos  OwnerAdminPendingPhotos `json:"pendingPhotos"`
 	// RecentChanges is the newest ownerAdminListMax changes, newest first.
 	RecentChanges []OwnerAdminChange `json:"recentChanges"`
-	GeneratedAt   string             `json:"generatedAt"`
+	// Trend is the daily trend with the admin-only counts (#1114 M4).
+	Trend       AdminOwnerTrend `json:"trend"`
+	GeneratedAt string          `json:"generatedAt"`
 }
 
 // OwnerAdminObjections is the open objections on visible nodes (Count,
@@ -144,6 +146,7 @@ func (s *Server) ownerAdminSummary(ctx context.Context, p *ownerAnalyticsPass) (
 		OpenObjections: OwnerAdminObjections{Rows: []OwnerAdminObjection{}},
 		PendingPhotos:  OwnerAdminPendingPhotos{Rows: []OwnerAdminPendingPhoto{}},
 		RecentChanges:  []OwnerAdminChange{},
+		Trend:          p.adminTrend,
 		GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
 	}
 	a := s.accountsSvc()

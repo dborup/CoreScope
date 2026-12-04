@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -217,6 +218,7 @@ type Server struct {
 	gpsSanityMu       sync.Mutex
 	gpsSanityCache    *GPSSanityResponse
 	gpsSanityCachedAt time.Time
+	gpsSanityGen      visibilityGen
 
 	// Cached /api/analytics/stations response (#1017 M7), same 30s TTL and
 	// visibility-generation rule as areaAnalyticsCache.
@@ -236,6 +238,10 @@ type Server struct {
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
+
+	// #1122: where observers without a position are placed, rebuilt with
+	// the neighbour graph (observer_postnummer.go); nil before the first.
+	observerPostnummer atomic.Pointer[observerPostnummerSnapshot]
 }
 
 // PerfStats tracks request performance.
@@ -415,6 +421,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
+	r.HandleFunc("/api/analytics/owners/trend", s.handleOwnerTrend).Methods("GET")   // #1114 M4
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
@@ -537,6 +544,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/topology", s.handleAnalyticsTopology).Methods("GET")
 	r.HandleFunc("/api/analytics/channels", s.handleAnalyticsChannels).Methods("GET")
 	r.HandleFunc("/api/analytics/distance", s.handleAnalyticsDistance).Methods("GET")
+	r.HandleFunc("/api/analytics/propagation", s.handleAnalyticsPropagation).Methods("GET") // #1111 M1
 	r.HandleFunc("/api/analytics/hash-sizes", s.handleAnalyticsHashSizes).Methods("GET")
 	r.HandleFunc("/api/analytics/hash-collisions", s.handleAnalyticsHashCollisions).Methods("GET")
 	r.HandleFunc("/api/analytics/subpaths", s.handleAnalyticsSubpaths).Methods("GET")
@@ -855,7 +863,7 @@ func (s *Server) handlePingScores(w http.ResponseWriter, r *http.Request) {
 	if snap == nil {
 		snap = &PingScoresSnapshot{GeneratedAt: time.Now().UTC().Format(time.RFC3339)}
 	}
-	writeJSON(w, snap)
+	writeJSON(w, visiblePingScores(s.hiddenIdentities(), snap))
 }
 
 // handleAreaAnalytics serves the node density/health, cross-area bridge
@@ -956,16 +964,22 @@ func (s *Server) handleGPSSanity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Hidden identities (#1023 M3) are left out of the positioned set, so
+	// they are neither flagged nor part of a visible node's cluster; the
+	// cache is keyed by the hiding config, and what is served is filtered
+	// again so a node hidden after the cached pass is not named either.
+	hidden := s.hiddenIdentities()
+	gen := currentVisibilityGen(s.cfg)
 	s.gpsSanityMu.Lock()
-	if s.gpsSanityCache != nil && time.Since(s.gpsSanityCachedAt) < gpsSanityTTL {
+	if s.gpsSanityCache != nil && s.gpsSanityGen == gen && time.Since(s.gpsSanityCachedAt) < gpsSanityTTL {
 		cached := s.gpsSanityCache
 		s.gpsSanityMu.Unlock()
-		writeJSON(w, cached)
+		writeJSON(w, visibleGPSSanity(hidden, cached))
 		return
 	}
 	s.gpsSanityMu.Unlock()
 
-	positioned, _, err := s.db.GetNodesForAreaAnalytics(nil)
+	positioned, _, err := s.db.GetNodesForAreaAnalytics(hidden.hidesNeighbour())
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -980,9 +994,10 @@ func (s *Server) handleGPSSanity(w http.ResponseWriter, r *http.Request) {
 	s.gpsSanityMu.Lock()
 	s.gpsSanityCache = &resp
 	s.gpsSanityCachedAt = time.Now()
+	s.gpsSanityGen = gen
 	s.gpsSanityMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, visibleGPSSanity(hidden, &resp))
 }
 
 // effectiveRegions is the region code → label map the frontend filters by:
@@ -2847,6 +2862,8 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		candidates = kept
 	}
 
+	hiddenHops := s.hiddenIdentities() // #1023 M3: once per request
+
 	// Re-acquire read lock for the aggregation phase that reads store data.
 	s.store.mu.RLock()
 
@@ -3033,6 +3050,15 @@ func (s *Server) handleNodePaths(w http.ResponseWriter, r *http.Request) {
 		}
 		totalTransmissions++
 
+		// #1023 M3: a hop through a hidden node is shown, and grouped, as
+		// its raw prefix like a hop that resolves to no node. Membership
+		// above is decided first: the target itself is never hidden here.
+		for i := range resolvedHops {
+			if h, ok := hiddenHops.redactPathHop(resolvedHops[i]); ok {
+				resolvedHops[i], sigParts[i] = h, h.Prefix
+			}
+		}
+
 		sig := strings.Join(sigParts, "→")
 		agg := pathGroups[sig]
 		if agg == nil {
@@ -3198,6 +3224,11 @@ func (s *Server) handleNodeHopAnalytics(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleNodeClockSkew(w http.ResponseWriter, r *http.Request) {
 	pubkey := mux.Vars(r)["pubkey"]
+	// #1023 M3: a hidden node's section answers like its detail.
+	if s.cfg.IsBlacklisted(pubkey) || s.isPubkeyHidden(pubkey) {
+		writeError(w, 404, "Not found")
+		return
+	}
 	if s.store == nil {
 		writeError(w, 404, "Not found")
 		return
@@ -3260,7 +3291,8 @@ func (s *Server) handleFleetClockSkew(w http.ResponseWriter, r *http.Request) {
 	if area == "" {
 		setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompNodesClockSkew)) // #492
 	}
-	writeJSON(w, s.store.GetFleetClockSkew(area))
+	// #1023 M3: the snapshot is shared (roles reads it); filter a copy.
+	writeJSON(w, visibleOf(s.hiddenIdentities(), s.store.GetFleetClockSkew(area), hidesClockSkew))
 }
 
 // --- Analytics Handlers ---
@@ -3343,10 +3375,7 @@ func (s *Server) handleAnalyticsTopology(w http.ResponseWriter, r *http.Request)
 		// The store hands out its shared cached result; the filter never
 		// writes to it and returns a filtered copy when anything is hidden.
 		data := s.store.GetAnalyticsTopologyWithWindow(region, area, window)
-		if s.cfg != nil && (s.cfg.HasNodeBlacklist() || len(s.cfg.hiddenPrefixes()) > 0) {
-			data = s.filterBlacklistedFromTopology(data)
-		}
-		writeJSON(w, data)
+		writeJSON(w, s.filterBlacklistedFromTopology(data)) // nothing hidden: data itself
 		return
 	}
 	writeJSON(w, TopologyResponse{
@@ -3422,7 +3451,7 @@ func (s *Server) handleAnalyticsDistance(w http.ResponseWriter, r *http.Request)
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompDistance)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsDistance(region, area))
+		writeJSON(w, visibleDistance(s.hiddenIdentities(), s.store.GetAnalyticsDistance(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, DistanceAnalyticsResponse{
@@ -3446,7 +3475,7 @@ func (s *Server) handleAnalyticsHashSizes(w http.ResponseWriter, r *http.Request
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompHashSizes)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsHashSizes(region, area))
+		writeJSON(w, visibleHashSizes(s.hiddenIdentities(), s.store.GetAnalyticsHashSizes(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, map[string]interface{}{
@@ -3470,7 +3499,7 @@ func (s *Server) handleAnalyticsHashCollisions(w http.ResponseWriter, r *http.Re
 		if region == "" && area == "" {
 			setAnalyticsSnapshotHeaders(w, s.store.recomputer(&s.store.recompHashCollisions)) // #492
 		}
-		writeJSON(w, s.store.GetAnalyticsHashCollisions(region, area))
+		writeJSON(w, visibleHashCollisions(s.hiddenIdentities(), s.store.GetAnalyticsHashCollisions(region, area))) // #1023 M3
 		return
 	}
 	writeJSON(w, map[string]interface{}{
@@ -4011,10 +4040,14 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// #1481 P0-3 + #1483: serve from 30s atomic-pointer cache for the
 	// default (no-filter) query shape. Refill is collapsed via
 	// singleflight so concurrent TTL-boundary requests do not stampede
-	// the 1.9M-row observations table.
+	// the 1.9M-row observations table. #1122: an entry is only served
+	// under the visibility generation it was built under, so a blacklist
+	// or hidden-prefix change is served on the next request (O(1) check).
 	isDefault := r.URL.RawQuery == ""
+	gen := currentVisibilityGen(s.cfg)
+	fresh := func(e *observersCacheEntry) bool { return !s.observersCacheExpired(e.at) && e.gen == gen }
 	if isDefault {
-		if e, ok := s.loadObserversCache(); ok && !s.observersCacheExpired(e.at) {
+		if e, ok := s.loadObserversCache(); ok && fresh(e) {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
 			writeJSON(w, e.resp)
 			return
@@ -4025,15 +4058,18 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 		v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
 			// Double-check inside the singleflight: another winner
 			// may have just stored a fresh entry.
-			if e, ok := s.loadObserversCache(); ok && !s.observersCacheExpired(e.at) {
+			if e, ok := s.loadObserversCache(); ok && fresh(e) {
 				return e, nil
 			}
+			// Read before the build: a change racing it leaves an
+			// entry the next request already rejects.
+			buildGen := currentVisibilityGen(s.cfg)
 			resp, herr := s.buildObserversDefaultResponse()
 			if herr != nil {
 				return nil, herr
 			}
 			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now()}
+			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen}
 			s.observersCacheV2.ptr.Store(entry)
 			return entry, nil
 		})
@@ -4041,13 +4077,17 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		entry := v.(*observersCacheEntry)
-		w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
-		writeJSON(w, entry.resp)
-		return
+		// A flight started under an older generation is not served to
+		// this request: it falls through to an uncached build.
+		if entry := v.(*observersCacheEntry); entry.gen == gen {
+			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
+			writeJSON(w, entry.resp)
+			return
+		}
 	}
 
-	// Non-default queries bypass the cache entirely (filters not yet wired).
+	// Non-default queries bypass the cache entirely (filters not yet wired),
+	// as does a default one whose flight was built under an older generation.
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -4077,6 +4117,15 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 		observerIDs[i] = o.ID
 	}
 	nodeLocations := s.db.GetNodeLocationsByKeys(observerIDs)
+
+	observerPtrs := make([]*Observer, len(observers))
+	for i := range observers {
+		observerPtrs[i] = &observers[i]
+	}
+	placements := s.observerPostnummerFor(context.Background(), observerPtrs, func(o *Observer) bool {
+		loc := nodeLocations[strings.ToLower(o.ID)]
+		return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+	})
 
 	result := make([]ObserverResp, 0, len(observers))
 	nowTime := time.Now().UTC()
@@ -4109,6 +4158,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			Hardware: observerHardware(o.Model),
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
+		applyObserverPostnummer(&resp, o, placements)
 		result = append(result, resp)
 	}
 	return ObserverListResponse{
@@ -4156,6 +4206,10 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
+		applyObserverPostnummer(&resp, obs, s.observerPostnummerFor(r.Context(), []*Observer{obs}, func(o *Observer) bool {
+			loc := s.db.GetNodeLocationsByKeys([]string{o.ID})[strings.ToLower(o.ID)]
+			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		}))
 		return resp
 	}())
 }
@@ -4179,6 +4233,8 @@ func (s *Server) handleObserverNeighbors(w http.ResponseWriter, r *http.Request)
 		writeError(w, 500, err.Error())
 		return
 	}
+	// A hidden neighbour (#1023 M3) is left out, like a blacklisted observer.
+	neighbors = visibleOf(s.hiddenIdentities(), neighbors, hidesObserverNeighbor)
 	writeJSON(w, map[string]interface{}{
 		"neighbors":  neighbors,
 		"reportedAt": reportedAt,
@@ -4210,6 +4266,9 @@ func (s *Server) handleAllObserverNeighbors(w http.ResponseWriter, r *http.Reque
 		}
 		entries = filtered
 	}
+	// A hidden neighbour (#1023 M3) is left out too, before unknownScopes
+	// is computed from the same entries.
+	entries = visibleOf(s.hiddenIdentities(), entries, hidesAllObserverNeighborsEntry)
 	// EffectiveHashRegions, not cfg.HashRegions: a scope configured only
 	// via hashRegionsPath is configured, and must not be reported as one
 	// the deployment does not know about (#360).
@@ -4241,10 +4300,16 @@ func (s *Server) handleObserverNeighborMetrics(w http.ResponseWriter, r *http.Re
 		since = time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339)
 	}
 
-	metrics, err := s.db.GetObserverNeighborMetrics(id, pubkey, since, until)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
+	// A hidden neighbour's link history answers exactly like a link never
+	// reported (#1023 M3), so the answer does not tell that it is hidden:
+	// its row is left out of the neighbour lists above.
+	metrics := []NeighborMetricPoint{}
+	if !s.hiddenIdentities().hidesKey(pubkey) {
+		var err error
+		if metrics, err = s.db.GetObserverNeighborMetrics(id, pubkey, since, until); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
 	}
 	writeJSON(w, map[string]interface{}{"metrics": metrics})
 }
@@ -4971,6 +5036,15 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 			// and must be excluded below rather than falling back to
 			// showing the raw key as a fake "repeater".
 			names := s.db.GetRepeaterNamesByKeys(pubkeys)
+			// #1023 M3: a hidden repeater is left out like a key that is
+			// no repeater (the same existence filter below).
+			if hidden := s.hiddenIdentities(); hidden != nil {
+				for pk, name := range names {
+					if hidden.hidesIdentity(pk, name) {
+						delete(names, pk)
+					}
+				}
+			}
 
 			repeaters := make([]ScopeRegionRepeaters, 0, len(byRegion))
 			for region, pks := range byRegion {
@@ -5025,7 +5099,11 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 	if byScope, err := s.db.GetNodesByDefaultScope(); err == nil {
 		if len(byScope) > 0 {
 			originating := make([]ScopeRegionRepeaters, 0, len(byScope))
+			hidden := s.hiddenIdentities() // #1023 M3
 			for region, refs := range byScope {
+				if refs = visibleOf(hidden, refs, hidesRepeaterRef); len(refs) == 0 {
+					continue
+				}
 				sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
 				originating = append(originating, ScopeRegionRepeaters{Region: region, Count: len(refs), Repeaters: refs})
 			}
@@ -5044,6 +5122,7 @@ func (s *Server) handleScopeStats(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg != nil && len(s.cfg.Areas) > 0 {
 		if nodes, err := s.db.GetNodesForScopeAdoption(); err == nil {
+			nodes = visibleOf(s.hiddenIdentities(), nodes, hidesScopeAdoptionNode) // #1023 M3
 			// Reuses the same cached relay-info map as RepeatersByRegion
 			// above (GetRepeaterRelayInfoMap never rebuilds inline on a
 			// populated cache) so a node relaying an area's region counts
@@ -5096,7 +5175,8 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 	if s.hopDepthCache != nil {
 		if cached, ok := s.hopDepthCache[window]; ok && time.Since(s.hopDepthCachedAt[window]) < hopDepthTTL {
 			s.hopDepthMu.Unlock()
-			writeJSON(w, cached)
+			// #1023 M3: the cache holds every repeater; filter a copy.
+			writeJSON(w, visibleHopDepth(s.hiddenIdentities(), cached))
 			return
 		}
 	}
@@ -5117,7 +5197,7 @@ func (s *Server) handleHopDepthAnalytics(w http.ResponseWriter, r *http.Request)
 	s.hopDepthCachedAt[window] = time.Now()
 	s.hopDepthMu.Unlock()
 
-	writeJSON(w, resp)
+	writeJSON(w, visibleHopDepth(s.hiddenIdentities(), resp))
 }
 
 // handleWardrivingStats serves activity/entry-point/coverage analytics for
