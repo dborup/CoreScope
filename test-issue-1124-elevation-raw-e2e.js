@@ -20,14 +20,23 @@
  *      pixels are the server-coloured fixture's, decoded by the browser;
  *   3. perf at 4x CPU throttling: recolour() of the whole 1920x1080 view
  *      (every live tile from its cached Int16Array) makes no request and
- *      takes at most 100 ms median and 250 ms worst of 7; one tile's decode
- *      and colour are timed and logged;
+ *      takes at most 100 ms median and 250 ms worst of 7, in GitHub-runner
+ *      time: the budgets are scaled by a calibration loop timed in the
+ *      same page, interleaved with the recolours (#1141 F1); one tile's
+ *      decode and colour are timed and logged;
  *   4. zoom: + to z14 asks for no tile above z13 and the painted z13
  *      tiles stay on screen (upscaled); back to z13 they are repainted
  *      without a refetch of the cached ones failing;
- *   5. 375x560 touch, flag on, cold start: one tap on the toggle draws
+ *   5. the memory bound (#1141 F3, F4, F6): after a pan the cached arrays
+ *      are exactly the live tiles'; a zoom that drops tiles still loading
+ *      (fetch in flight, or decode in flight) cancels their fetches, keeps
+ *      none of their arrays and reports no tileerror, while the painted
+ *      tiles (`complete`) stay; removing the layer leaves no array;
+ *   6. a DHM placeholder (1x1) is a loaded tile retried once by the shared
+ *      #728 N3 retry, then painted: two requests per tile (#1141 F4, F5);
+ *   7. 375x560 touch, flag on, cold start: one tap on the toggle draws
  *      canvas tiles (the existing user flow, unchanged);
- *   6. no console errors.
+ *   8. no console errors.
  *
  * Usage:
  *   BASE_URL=http://localhost:13900 node test-issue-1124-elevation-raw-e2e.js
@@ -60,9 +69,17 @@ const DHM_BLOCK = {
 const RAW_TILE = fs.readFileSync(path.join(__dirname, 'test-fixtures', 'dhm-elevation-raw-1124.png'));
 const RAMP_TILE = fs.readFileSync(path.join(__dirname, 'test-fixtures', 'dhm-elevation-1124.png'));
 const CPH = { lat: 55.676, lon: 12.568 };
-// Budgets (#1124): a recolour of the whole view at 4x CPU throttling.
+// Budgets (#1124): a recolour of the whole view at 4x CPU throttling, in
+// GitHub-runner time (#1141 F1). The step times a calibration loop in the
+// same page, interleaved with the recolours; CALIB_ON_RUNNER_MS is its
+// median on the runner (the step logs it). On a slower host both budgets
+// grow by calibration / CALIB_ON_RUNNER_MS, never below 1x, so a slow
+// host is not a failure and a slow recolour still is. Runner: recolour
+// median 18.2 ms, worst 20.7 ms; Apple silicon: recolour 10.5 ms,
+// calibration 7.9-11.8 ms, so about 12 ms on the runner.
 const RECOLOUR_MEDIAN_MS = 100;
 const RECOLOUR_MAX_MS = 250;
+const CALIB_ON_RUNNER_MS = 12;
 
 // A 1x1 PNG for third-party base tiles.
 const CRC_TABLE = (() => {
@@ -86,6 +103,8 @@ function rgbaPNG(W, H, rgba) {
   return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'binary'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 const DHM_TILE = rgbaPNG(256, 256, [128, 128, 128, 90]);
+// A DHM placeholder: busy, unavailable or outside (#728 N3).
+const PLACEHOLDER = rgbaPNG(1, 1, [0, 0, 0, 0]);
 const BASE_TILE = rgbaPNG(1, 1, [242, 239, 233, 255]);
 
 function bboxZoom(u) {
@@ -111,7 +130,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
   async function newCtx({ phone = false, viewport = { width: 1920, height: 1080 }, flag = false } = {}) {
     const ctx = await browser.newContext(phone ? { viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport });
-    const rec = { tiles: [] };
+    // hold(u): answer that tile only when release() is called;
+    // placeholderFirst: each raw tile URL is a placeholder the first time.
+    const rec = { tiles: [], hold: null, held: [], placeholderFirst: false, seen: new Map() };
+    rec.release = () => rec.held.splice(0).forEach(r => r());
     await ctx.route(BASE + '/api/config/client', async (route) => {
       const response = await route.fetch();
       const config = await response.json();
@@ -122,14 +144,31 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const u = new URL(route.request().url());
       rec.tiles.push(u);
       const l = u.searchParams.get('layers');
-      const body = l === 'elevation-raw' ? RAW_TILE : l === 'elevation' ? RAMP_TILE : DHM_TILE;
-      await route.fulfill({ status: 200, contentType: 'image/png', body, headers: { 'Cache-Control': 'no-store' } });
+      let body = l === 'elevation-raw' ? RAW_TILE : l === 'elevation' ? RAMP_TILE : DHM_TILE;
+      if (l === 'elevation-raw') {
+        const n = (rec.seen.get(u.href) || 0) + 1;
+        rec.seen.set(u.href, n);
+        if (rec.placeholderFirst && n === 1) body = PLACEHOLDER;
+        if (rec.hold && rec.hold(u)) await new Promise(r => rec.held.push(r));
+      }
+      // A held tile may have been aborted by the page meanwhile.
+      await route.fulfill({ status: 200, contentType: 'image/png', body, headers: { 'Cache-Control': 'no-store' } }).catch(() => {});
     });
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, async (route) => {
       if (route.request().resourceType() !== 'image') { await route.continue(); return; }
       await route.fulfill({ status: 200, contentType: 'image/png', body: BASE_TILE });
     });
     if (flag) await ctx.addInitScript(() => { try { localStorage.setItem('mc-elevation-raw', '1'); } catch (_) {} });
+    // Every elevation-raw fetch with its AbortSignal, to see it cancelled.
+    await ctx.addInitScript(() => {
+      const f = window.fetch;
+      window.__mcRawFetches = [];
+      window.fetch = function (input, init) {
+        const url = String(input && input.url ? input.url : input);
+        if (/layers=elevation-raw/.test(url)) window.__mcRawFetches.push({ url, signal: init && init.signal });
+        return f.apply(this, arguments);
+      };
+    });
     const page = await ctx.newPage();
     page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
     page.on('pageerror', e => consoleErrors.push(String(e)));
@@ -228,15 +267,27 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(r.compared === r.tiles && r.compared >= 40, JSON.stringify(r));
       });
 
-      await step(`perf at 4x CPU: recolour of the 1920x1080 view <= ${RECOLOUR_MEDIAN_MS} ms median, <= ${RECOLOUR_MAX_MS} ms worst, no request`, async () => {
+      await step(`perf at 4x CPU: recolour of the 1920x1080 view <= ${RECOLOUR_MEDIAN_MS} ms median, <= ${RECOLOUR_MAX_MS} ms worst (runner time), no request`, async () => {
         const cdp = await ctx.newCDPSession(page);
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
         const before = rec.tiles.length;
         const r = await page.evaluate(() => {
           const l = window.__mc_map._mcElevationLayer, R = window.ElevationRaw;
-          const times = [];
+          // The calibration: the host's speed at this throttling, on a loop
+          // of the recolour's size and shape (a typed-array pass per pixel)
+          // that is none of the code under test.
+          const N = Object.keys(l._tiles).length * 65536;
+          const src = new Int16Array(N), dst = new Uint32Array(N);
+          for (let i = 0; i < N; i++) src[i] = (i * 7919) & 0x7fff;
+          const calib = () => {
+            const t0 = performance.now();
+            for (let i = 0; i < N; i++) dst[i] = (src[i] * 2654435761) >>> 0;
+            return performance.now() - t0;
+          };
+          const times = [], calibs = [];
           let n = 0;
           for (let k = 0; k < 7; k++) {
+            calibs.push(calib());
             const t0 = performance.now();
             n = l.recolour();
             times.push(performance.now() - t0);
@@ -250,17 +301,21 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           t0 = performance.now();
           for (let k = 0; k < 10; k++) R.colour(h, lut, out);
           const colour = (performance.now() - t0) / 10;
-          return { n, times, decode, colour, cached: l.cachedTiles() };
+          return { n, times, calibs, decode, colour, cached: l.cachedTiles(), dst0: dst[N - 1] };
         });
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-        const sorted = r.times.slice().sort((a, b) => a - b), median = sorted[3], max = sorted[6];
+        const med = a => a.slice().sort((x, y) => x - y)[3];
+        const median = med(r.times), max = Math.max(...r.times), calib = med(r.calibs);
+        const scale = Math.max(1, calib / CALIB_ON_RUNNER_MS);
+        const medianLimit = RECOLOUR_MEDIAN_MS * scale, maxLimit = RECOLOUR_MAX_MS * scale;
         console.log(`    recolour of ${r.n} tiles (${(r.n * 65536 / 1e6).toFixed(1)} Mpx), 4x CPU: median ${median.toFixed(1)} ms, worst ${max.toFixed(1)} ms ` +
-          `[${r.times.map(t => t.toFixed(1)).join(', ')}]; one tile: decode ${r.decode.toFixed(2)} ms, colour ${r.colour.toFixed(2)} ms; ${r.cached} arrays cached`);
+          `[${r.times.map(t => t.toFixed(1)).join(', ')}]; calibration median ${calib.toFixed(1)} ms (runner ${CALIB_ON_RUNNER_MS} ms, scale ${scale.toFixed(2)}): ` +
+          `limits ${medianLimit.toFixed(0)}/${maxLimit.toFixed(0)} ms; one tile: decode ${r.decode.toFixed(2)} ms, colour ${r.colour.toFixed(2)} ms; ${r.cached} arrays cached`);
         assert(r.n >= 40, r.n + ' tiles recoloured');
         assert(r.cached >= r.n && r.cached <= 128, 'cache ' + r.cached);
         assert(rec.tiles.length === before, (rec.tiles.length - before) + ' requests during recolour');
-        assert(median <= RECOLOUR_MEDIAN_MS, `median ${median.toFixed(1)} ms`);
-        assert(max <= RECOLOUR_MAX_MS, `worst ${max.toFixed(1)} ms`);
+        assert(median <= medianLimit, `median ${median.toFixed(1)} ms, limit ${medianLimit.toFixed(1)} ms`);
+        assert(max <= maxLimit, `worst ${max.toFixed(1)} ms, limit ${maxLimit.toFixed(1)} ms`);
       });
 
       await step('zoom: z14 asks for nothing above z13 and keeps the painted tiles on screen', async () => {
@@ -278,10 +333,140 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           .filter(c => c.getContext('2d').getImageData(128, 128, 1, 1).data[3] === 255).length);
         assert(painted >= 40, painted + ' painted tiles back at z13');
       });
+
+      // ── 5. The memory bound ────────────────────────────────────────────
+      // The layer's live tiles and cached arrays, by key.
+      const liveAndCached = () => page.evaluate(() => {
+        const l = window.__mc_map._mcElevationLayer;
+        return { live: Object.keys(l._tiles).sort(), cached: Array.from(l._mcCache.map.keys()).sort(), errors: l.__errs || 0 };
+      });
+      const sameKeys = (s) => s.live.length === s.cached.length && s.live.every((k, i) => k === s.cached[i]);
+
+      await step('memory: after a pan the cached arrays are exactly the live tiles (pruned tiles drop theirs)', async () => {
+        await page.evaluate(() => {
+          const l = window.__mc_map._mcElevationLayer;
+          l.__errs = 0;
+          l.on('tileerror', () => { l.__errs++; });
+          window.__mc_map.panBy([2400, 0], { animate: false });
+        });
+        await settled(page, 'canvas.leaflet-tile');
+        await page.waitForTimeout(500);
+        const s = await liveAndCached();
+        assert(s.live.length >= 40, s.live.length + ' live tiles');
+        assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
+      });
+
+      // An animated zoom, as a pinch or the +/- buttons make. (Without
+      // animation Leaflet fires viewprereset and unloads every tile.)
+      const zoomTo = (z) => page.evaluate((z) => new Promise((res, rej) => {
+        const m = window.__mc_map;
+        if (m.getZoom() === z) { res(); return; }
+        const t = setTimeout(() => rej(new Error('no zoomend for z' + z)), 5000);
+        m.once('zoomend', () => { clearTimeout(t); res(); });
+        m.setZoom(z, { animate: true });
+      }), z);
+      // Zooms to 12 while z12 is loading (heldCount(): how many z12 loads
+      // the test holds), then back to 13: TileLayer._abortLoading drops the
+      // z12 tiles with tileabort (not tileunload) while they load.
+      async function zoomAwayWhileLoading(heldCount) {
+        await zoomTo(12);
+        let s = null;
+        for (let i = 0; i < 100; i++) {
+          s = await page.evaluate(() => {
+            const l = window.__mc_map._mcElevationLayer, z12 = [], z13 = [];
+            for (const k in l._tiles) (l._tiles[k].coords.z === 12 ? z12 : z13).push(l._tiles[k].el);
+            window.__mcZ12 = z12;
+            return { z12: z12.length, z13: z13.length };
+          });
+          if (s.z12 > 0 && await heldCount() >= s.z12) break;
+          await page.waitForTimeout(100);
+        }
+        const held = await heldCount();
+        assert(s.z12 >= 15 && held >= s.z12, `${s.z12} z12 tiles, ${held} held`);
+        // Painted tiles are `complete`: a tile-zoom change keeps them.
+        assert(s.z13 >= 40, s.z13 + ' painted z13 tiles kept while z12 loads');
+        await zoomTo(13);
+        return s.z12;
+      }
+
+      await step('memory: a zoom drops tiles whose fetch is in flight: fetch aborted, no array kept, no tileerror', async () => {
+        rec.hold = (u) => bboxZoom(u) === 12;
+        try {
+          const n = await zoomAwayWhileLoading(async () => rec.held.length);
+          const a = await page.evaluate(() => {
+            const urls = new Set(window.__mcZ12.map(t => t._mcUrl));
+            const fetches = window.__mcRawFetches.filter(f => urls.has(f.url));
+            return { gone: window.__mcZ12.filter(t => t._mcGone).length, fetches: fetches.length,
+              aborted: fetches.filter(f => f.signal && f.signal.aborted).length };
+          });
+          assert(a.gone === n, `${a.gone}/${n} aborted tiles marked gone`);
+          assert(a.fetches >= n && a.aborted === a.fetches, `${a.aborted}/${a.fetches} fetches aborted`);
+        } finally { rec.hold = null; rec.release(); }
+        await page.waitForTimeout(1500);
+        const s = await liveAndCached();
+        assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
+        assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
+        assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
+      });
+
+      await step('memory: a zoom drops tiles whose decode is in flight: no array kept, no tileerror', async () => {
+        await page.evaluate(() => {
+          const l = window.__mc_map._mcElevationLayer, decode = l._mcDecode;
+          window.__mcDecodes = [];
+          l._mcDecode = function (blob) {
+            const self = this;
+            return new Promise(res => window.__mcDecodes.push(() => res(decode.call(self, blob))));
+          };
+        });
+        await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
+        await page.evaluate(() => {
+          window.__mcDecodes.splice(0).forEach(r => r());
+          delete window.__mc_map._mcElevationLayer._mcDecode;
+        });
+        await page.waitForTimeout(1500);
+        const s = await liveAndCached();
+        assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
+        assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
+        assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
+      });
+
+      await step('memory: removing the layer leaves no cached array', async () => {
+        const n = await page.evaluate(() => {
+          const l = window.__mc_map._mcElevationLayer;
+          window.__mc_map.removeLayer(l);
+          return l.cachedTiles();
+        });
+        assert(n === 0, n + ' arrays cached after removal');
+      });
     } finally { await ctx.close(); }
   }
 
-  // ── 5. Phone, flag on, cold start, a real tap ───────────────────────────
+  // ── 6. A placeholder is retried once, by the shared retry ─────────────
+  {
+    const { ctx, page, rec } = await newCtx({ flag: true });
+    rec.placeholderFirst = true;
+    try {
+      await step('placeholder: a 1x1 tile is retried once (shared #728 N3 retry), then painted', async () => {
+        await openMap(page, 13, '&elevation=1');
+        await settled(page, 'canvas.leaflet-tile');
+        const ok = await page.waitForFunction(() => {
+          const l = window.__mc_map._mcElevationLayer, els = Object.values(l._tiles).map(t => t.el);
+          return els.length >= 40 && els.every(c => c.getContext('2d').getImageData(128, 128, 1, 1).data[3] === 255);
+        }, null, { timeout: 15000 }).then(() => true, () => false);
+        const s = await page.evaluate(() => {
+          const l = window.__mc_map._mcElevationLayer, els = Object.values(l._tiles).map(t => t.el);
+          return { live: els.length, painted: els.filter(c => c.getContext('2d').getImageData(128, 128, 1, 1).data[3] === 255).length,
+            urls: els.map(c => new URL(c._mcUrl, location.href).href), cached: l.cachedTiles() };
+        });
+        assert(ok, `${s.painted}/${s.live} tiles painted after the retry`);
+        const counts = s.urls.map(u => rec.seen.get(u) || 0);
+        assert(counts.every(n => n === 2), 'requests per tile: ' + JSON.stringify(counts));
+        assert(s.cached === s.live, `${s.cached} cached for ${s.live} live tiles`);
+      });
+    } finally { await ctx.close(); }
+  }
+
+  // ── 7. Phone, flag on, cold start, a real tap ───────────────────────────
   {
     const vp = { width: 375, height: 560 };
     const { ctx, page, rec } = await newCtx({ phone: true, viewport: vp, flag: true });

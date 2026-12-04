@@ -24,7 +24,9 @@
  * indexed by the decimetre value, built once per ramp), written through a
  * Uint32 view of one shared ImageData. The arrays (128 KiB each) live in an
  * LRU with an explicit cap (CACHE_TILES) and are dropped when Leaflet
- * prunes their tile, so the cap is only a backstop.
+ * unloads their tile (pruned) or aborts it (dropped by a zoom while
+ * loading: its fetch is cancelled and nothing it decodes is kept), so the
+ * cache holds the live tiles and the cap is only a backstop.
  *
  * Pure functions are exported for Node tests (module.exports); in the
  * browser the API is window.ElevationRaw. The Leaflet layer is built only
@@ -42,10 +44,6 @@
   // The LRU's cap: 128 arrays of 128 KiB = 16 MiB. A 1920×1080 view at one
   // zoom shows at most 9×6 = 54 tiles, plus Leaflet's keepBuffer.
   var CACHE_TILES = 128;
-  // A DHM placeholder (busy/unavailable, a 1×1 PNG) is retried once, as
-  // map-tile-providers.js retries the image overlays' (#728 N3).
-  var RETRY_MS = 3000;
-  var RETRY_JITTER_MS = 2000;
 
   var LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 4;
 
@@ -164,58 +162,64 @@
         this._mcCache = new LRU(CACHE_TILES);
         this._mcImage = null; // the shared ImageData colour passes write into
         this._mcScratch = null; // the 2D context tiles are decoded on
-        this._mcTimers = [];
-        this.on('tileunload', function (e) {
-          if (e.tile && e.tile._mcKey) this._mcCache.delete(e.tile._mcKey);
-          if (e.tile && e.tile._mcAbort) e.tile._mcAbort.abort();
+        // A pruned tile fires tileunload; one of another zoom dropped while
+        // loading fires only tileabort (TileLayer._abortLoading). Either
+        // way it is gone: its array leaves the cache, its fetch is
+        // cancelled, and a load still on its way keeps nothing (#1141 F3).
+        this.on('tileunload tileabort', function (e) {
+          var tile = e.tile;
+          if (!tile) return;
+          tile._mcGone = true;
+          this._mcCache.delete(tile._mcKey);
+          if (tile._mcAbort) tile._mcAbort.abort();
         }, this);
-      },
-      onRemove: function (map) {
-        this._mcTimers.forEach(function (t) { clearTimeout(t); });
-        this._mcTimers = [];
-        L.TileLayer.WMS.prototype.onRemove.call(this, map);
-        this._mcCache.clear();
       },
       createTile: function (coords, done) {
         var tile = document.createElement('canvas');
         tile.width = tile.height = TILE;
         tile._mcKey = this._tileCoordsToKey(coords);
+        tile._mcUrl = this.getTileUrl(coords);
         // TileLayer._abortLoading drops a tile of another zoom unless it is
-        // `complete` (an <img>'s flag): set when it is painted, so a zoom
+        // `complete` (an <img>'s flag): set when it has loaded, so a zoom
         // animation keeps the painted tiles as it keeps loaded images.
         tile.complete = false;
-        this._mcLoad(tile, this.getTileUrl(coords), done, false);
+        this._mcLoad(tile, done);
         return tile;
       },
-      _mcLoad: function (tile, url, done, retry) {
+      /** Loads tile again, from the same URL: the one retry of a DHM
+       *  placeholder, which map-tile-providers.js' retryPlaceholderTiles
+       *  schedules for this layer as for the image overlays (#728 N3). */
+      reloadTile: function (tile) { this._mcLoad(tile, null); },
+      // Fetches, decodes, caches and paints tile. A DHM placeholder (a 1×1
+      // PNG: busy, unavailable, outside) is a loaded, transparent tile
+      // marked _mcPlaceholder, which the retry above accepts; a non-OK
+      // answer or a network error is a tile error, as for an <img>.
+      _mcLoad: function (tile, done) {
         var self = this;
         var ctl = typeof AbortController === 'function' ? new AbortController() : null;
         tile._mcAbort = ctl;
-        fetch(url, { credentials: 'same-origin', signal: ctl ? ctl.signal : undefined })
-          .then(function (r) { return r.ok ? r.blob() : null; })
-          .then(function (blob) { return blob ? self._mcDecode(blob) : null; })
+        fetch(tile._mcUrl, { credentials: 'same-origin', signal: ctl ? ctl.signal : undefined })
+          .then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.blob();
+          })
+          .then(function (blob) { return tile._mcGone ? null : self._mcDecode(blob); })
           .then(function (h) {
+            if (tile._mcGone) return;
+            tile._mcPlaceholder = !h;
             if (h) {
               self._mcCache.set(tile._mcKey, h);
               self._mcPaint(tile, h);
-            } else if (!retry) {
-              self._mcRetry(tile, url);
             }
             tile.complete = true;
             if (done) done(null, tile);
           })
-          .catch(function (err) { if (done) done(err, tile); });
-      },
-      // A placeholder or a failed fetch: once more, later, if still shown.
-      _mcRetry: function (tile, url) {
-        var self = this;
-        var t = setTimeout(function () {
-          var i = self._mcTimers.indexOf(t);
-          if (i >= 0) self._mcTimers.splice(i, 1);
-          var held = self._tiles && self._tiles[tile._mcKey];
-          if (self._map && held && held.el === tile) self._mcLoad(tile, url, null, true);
-        }, RETRY_MS + Math.floor(Math.random() * RETRY_JITTER_MS));
-        this._mcTimers.push(t);
+          .catch(function (err) {
+            // A tile that left (its fetch aborted) is no tile error (F6).
+            if (tile._mcGone || (err && err.name === 'AbortError')) return;
+            tile.complete = true;
+            if (done) done(err, tile);
+          });
       },
       // The decimetres of a fetched tile, or null for anything but a
       // 256×256 image (a DHM placeholder is 1×1).

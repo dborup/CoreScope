@@ -1371,6 +1371,10 @@
    * costs no request. Bounded: one
    * retry per tile element (so at most one extra request per tile), and
    * every pending timer is cleared when the layer leaves the map.
+   *
+   * A layer that draws its tiles itself (the #1124 canvas elevation layer,
+   * public/elevation-raw-layer.js) uses the same retry: it marks a
+   * placeholder tile _mcPlaceholder and reloads one with its reloadTile.
    */
   var RETRY_MS = 3000;
   var RETRY_JITTER_MS = 2000;
@@ -1397,7 +1401,8 @@
         if (i >= 0) pending.splice(i, 1);
         var m = map || layer._map;
         if (img._mcGone || !m || !_tileInView(m, layer, coords)) return;
-        img.src = img.src;
+        if (layer.reloadTile) layer.reloadTile(img);
+        else img.src = img.src;
       }, RETRY_MS + Math.floor(Math.random() * RETRY_JITTER_MS));
       pending.push(t);
     });
@@ -1411,7 +1416,7 @@
 
   function retryPlaceholderTiles(map, layer) {
     return _retryTilesOnce(map, layer, 'tileload', function (img) {
-      return img.naturalWidth === 1 && img.naturalHeight === 1;
+      return img._mcPlaceholder === true || (img.naturalWidth === 1 && img.naturalHeight === 1);
     });
   }
 
@@ -1459,14 +1464,9 @@
     };
     // #792: a GridLayer option, so never a WMS parameter.
     if (cfg.maxNativeZoom) opts.maxNativeZoom = cfg.maxNativeZoom;
-    // #1124 M2: an overlay may draw its tiles itself (it retries its own
-    // placeholders); null keeps the image tiles.
-    var own = o.layerFactory ? o.layerFactory(cfg, opts) : null;
-    if (own) {
-      if (o.settingsEvent) _followSettings(own, o);
-      return own;
-    }
-    var layer = L.tileLayer.wms(cfg.url, opts);
+    // #1124 M2: an overlay may draw its tiles itself (null keeps the
+    // image tiles); its placeholders get the same one retry.
+    var layer = (o.layerFactory && o.layerFactory(cfg, opts)) || L.tileLayer.wms(cfg.url, opts);
     if (o.settingsEvent) _followSettings(layer, o);
     return o.retryPlaceholders ? retryPlaceholderTiles(map, layer) : layer;
   }
