@@ -53,7 +53,7 @@ An account can have several companions, for example the one at home and the one 
 - **Rename** gives a companion a label only you see (up to 32 characters).
 - **Remove** takes a companion off the account and ends every session of the account, this one too: sign in again with one of your other companions. The only companion cannot be removed; delete the account instead.
 - An account has up to 5 companions (the operator may set another limit).
-- If a companion is blacklisted on this site, it can no longer sign in; your other companions still can.
+- If a companion is blacklisted on this site, it can no longer sign in or be added (a waiting add code then runs out); your other companions still can.
 
 ## My nodes
 

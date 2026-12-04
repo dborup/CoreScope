@@ -131,6 +131,51 @@ func TestAccount1129_SecondCompanionSignsInToSameAccount(t *testing.T) {
 	}
 }
 
+// L2 of the #1129 review: the server checks nodeBlacklist when it issues an
+// add code or challenge and when a signed add arrives, so a key blacklisted
+// after that is refused here, when the proof completes: the proven code
+// expires unused, the signed add answers its refusal, and nothing is added.
+// Another companion of the same account is still added.
+func TestAccount1129_BlacklistedSinceTheCodeIsNotAdded(t *testing.T) {
+	r := newAccountRig(t, nil)
+	aid := r.signIn(nextID())
+	hidden := map[string]bool{}
+	r.acc.blacklisted = func(pk string) bool { return hidden[pk] }
+
+	r.use(2)
+	pk2 := r.pk
+	id := r.addByCode(aid, 1, false)
+	hidden[pk2] = true // blacklisted after the code was issued
+	r.typedAdvert(advChat, "Pocket "+loginCode, false)
+	if st, _ := r.proof(id); st != account.StatusExpired || r.identityOf(pk2) != "" {
+		t.Fatalf("code add of a key blacklisted since: %s, on %q", st, r.identityOf(pk2))
+	}
+
+	r.use(3)
+	pk3 := r.pk
+	hidden[pk3] = true
+	if _, res := r.addSigned(aid, 1); res.Status != account.RequestError || res.Error != errIdentityBlacklisted.Error() ||
+		r.identityOf(pk3) != "" {
+		t.Fatalf("signed add of a blacklisted key: %+v, on %q", res, r.identityOf(pk3))
+	}
+
+	r.use(4)
+	if _, res := r.addSigned(aid, 1); res.Status != account.StatusProven || r.identities(aid) != 2 {
+		t.Fatalf("a companion not blacklisted: %+v, %d companions", res, r.identities(aid))
+	}
+}
+
+// The config reads the server's nodeBlacklist key, case- and space-blind.
+func TestConfigIsNodeBlacklisted(t *testing.T) {
+	c := &Config{NodeBlacklist: []string{" AA11 ", ""}}
+	if !c.IsNodeBlacklisted("aa11") || c.IsNodeBlacklisted("bb22") || c.IsNodeBlacklisted("") {
+		t.Fatal("IsNodeBlacklisted")
+	}
+	if (*Config)(nil).IsNodeBlacklisted("aa11") {
+		t.Fatal("nil config")
+	}
+}
+
 // Owner decision 1: a companion that already has its own account is
 // refused, never merged, by either proof. Kills the implicit-merge mutant.
 func TestAccount1129_KeyOfAnotherAccountIsRefused(t *testing.T) {

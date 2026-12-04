@@ -172,6 +172,7 @@ func main() {
 		}
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
+	accounts.blacklisted = cfg.IsNodeBlacklisted
 	accounts.RunOnce(context.Background())
 	store.accounts = accounts
 	stopAccounts := accounts.Start(2*time.Second, time.Hour)

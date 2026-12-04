@@ -13,7 +13,11 @@ package main
 //     add-companion challenge (account.AddIDPrefix), checked by Validate
 //     here again, and is proven at once (insertSignedIdentity).
 //
-// Either way addIdentity decides in the proof's transaction: a key that is
+// Either way a key in nodeBlacklist is refused when the proof arrives, even
+// if it was blacklisted after the server issued the code or challenge (the
+// server checks the blacklist only when it issues them and when a signed
+// add arrives): a proven code expires unused, a signed add answers
+// errIdentityBlacklisted. Then addIdentity decides in the proof's transaction: a key that is
 // on another account is refused ('taken': no merging, owner decision 1), as
 // is one on this account already ('mine') or one past maxIdentities
 // ('cap'). Nothing is decided before the proof, so a refusal never tells
@@ -40,10 +44,11 @@ var (
 	errIdentityNotFound    = errors.New("this companion is not on your account")
 	errLastIdentity        = errors.New("this is the account's only companion. Delete the account instead")
 	errTooManyIdentityAdds = errors.New("your account has the maximum number of companions waiting to be added")
+	errIdentityBlacklisted = errors.New("this companion cannot be added")
 )
 
 func isIdentityOutcome(err error) bool {
-	for _, e := range []error{errIdentityTaken, errIdentityMine, errTooManyIdentities, errIdentityNotFound, errLastIdentity, errTooManyIdentityAdds} {
+	for _, e := range []error{errIdentityTaken, errIdentityMine, errTooManyIdentities, errIdentityNotFound, errLastIdentity, errTooManyIdentityAdds, errIdentityBlacklisted} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -155,7 +160,9 @@ func (s *Store) insertIdentityAdd(ctx context.Context, cmd account.Command, l ac
 // proveIdentity records the advert that proved add-companion code id of the
 // companion pubkey, and adds the companion unless addIdentity refuses it;
 // a refused proof is used up with its refusal recorded, for the account's
-// status poll. Returns false when the code was no longer pending.
+// status poll. A companion blacklisted since the code was issued is not
+// added: the code expires, as the server shows a blacklisted key as an
+// unknown node. Returns false when the code was no longer pending.
 func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash string, nowMs int64) (bool, error) {
 	tx, err := r.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -174,6 +181,12 @@ func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash stri
 	if stored != pubkey { // the map and the table disagree: never cross keys
 		return false, nil
 	}
+	if r.isBlacklisted(pubkey) {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_proofs SET status = 'expired' WHERE request_id = ? AND status = 'pending'`, id); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
 	refusal, err := addIdentity(ctx, tx, aid, pubkey, r.limits.MaxIdentities, nowMs)
 	if err != nil {
 		return false, err
@@ -188,10 +201,12 @@ func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash stri
 // insertSignedIdentity adds the companion that signed an add-companion
 // challenge (Validate checked the signature already): the challenge must
 // not have expired nor added a companion before (its nonce is kept as the
-// row's code), and the account's generation must be the command's. A
-// refusal answers the command with its text and stores nothing. A replayed
-// command is answered with the stored status.
-func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+// row's code), the account's generation must be the command's, and the key
+// must not be in nodeBlacklist (blacklisted; nil means none). A refusal
+// answers the command with its text and stores nothing. A replayed command
+// is answered with the stored status.
+func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64,
+	blacklisted func(string) bool) (string, error) {
 	_, nonce, exp, ok := account.ParseAddIdentityChallenge(cmd.Challenge)
 	if !ok {
 		return "", account.ErrInvalidCommand
@@ -211,6 +226,9 @@ func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l
 	}
 	if nowMs > exp {
 		return "", errAccountReqExpired
+	}
+	if blacklisted != nil && blacklisted(cmd.PubKey) {
+		return "", errIdentityBlacklisted
 	}
 	if err := checkGen(ctx, tx, cmd); err != nil {
 		return "", err

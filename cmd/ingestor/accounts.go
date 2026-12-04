@@ -86,6 +86,9 @@ type accountRunner struct {
 	queue  *channelregistry.Queue
 	limits account.Limits
 	now    func() time.Time
+	// blacklisted reports a key in nodeBlacklist (nil: none). An add of a
+	// blacklisted companion is refused when it is proven (#1129).
+	blacklisted func(pubkey string) bool
 
 	mu sync.Mutex
 	// pending maps a companion key to its pending sign-ins: at most
@@ -97,6 +100,11 @@ type accountRunner struct {
 	// insert; rebuilt with pending.
 	links  pendingCodes[pendingLink]
 	loaded bool
+}
+
+// isBlacklisted reports whether pubkey is in nodeBlacklist.
+func (r *accountRunner) isBlacklisted(pubkey string) bool {
+	return r.blacklisted != nil && r.blacklisted(pubkey)
 }
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
@@ -463,13 +471,13 @@ func insertMyNode(ctx context.Context, tx *sql.Tx, aid string, n account.MyNode,
 // deleteAccounts removes the accounts matching where (on accounts) with
 // their lists, proofs, node links, notices and objections, inside tx; the
 // other owners of their nodes are told (#1018 M2a). The deletes are
-// explicit rather than left to ON DELETE CASCADE alone.
+// explicit rather than left to ON DELETE CASCADE alone, except
+// account_identities (#1129), which only the cascade removes: the
+// ingestor's one write connection always opens with foreign_keys(ON)
+// (openStoreWith), and an explicit delete could never be told apart from it.
 func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, args ...interface{}) error {
 	sel := `SELECT account_id FROM accounts WHERE ` + where
 	if err := deleteAccountLinks(ctx, tx, sel, nowMs, args...); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM account_identities WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_my_nodes WHERE account_id IN (`+sel+`)`, args...); err != nil {
@@ -626,7 +634,9 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		case account.OpIdentityAdd:
 			insert = r.store.insertIdentityAdd
 		case account.OpIdentityAddSigned:
-			insert = r.store.insertSignedIdentity
+			insert = func(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64) (string, error) {
+				return r.store.insertSignedIdentity(ctx, cmd, l, nowMs, r.isBlacklisted)
+			}
 		}
 		status, err := insert(ctx, cmd, r.limits, nowMs)
 		if err != nil {

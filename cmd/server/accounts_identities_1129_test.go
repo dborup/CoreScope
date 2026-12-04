@@ -505,3 +505,109 @@ func TestAccounts1129_NoAddWhileDisabled(t *testing.T) {
 		t.Fatalf("%d commands queued while disabled", n)
 	}
 }
+
+// The bindings that make "a proof for account A never adds the key to
+// account B" true (review M1 of #1129). Each test fails when its check is
+// deleted: handleAccountIdentitySigned's c.accountID and c.gen comparisons,
+// and sessionRowSQL's i.account_id = a.account_id.
+
+// addChallenge1129 asks for an add challenge for companion pk as tok.
+func (e *acc1018Env) addChallenge1129(tok, pk string) AccountChallengeResponse {
+	e.t.Helper()
+	w := e.req("POST", "/api/account/identities/add/challenge", `{"pubkey":"`+pk+`"}`, withCookie(tok))
+	var c AccountChallengeResponse
+	json.Unmarshal(w.Body.Bytes(), &c)
+	if w.Code != http.StatusOK || c.ChallengeID == "" {
+		e.t.Fatalf("add challenge: %d %s", w.Code, w.Body)
+	}
+	return c
+}
+
+func (e *acc1018Env) addSigned1129(tok string, c AccountChallengeResponse, sig string) *httptest.ResponseRecorder {
+	return e.req("POST", "/api/account/identities/add/signed", `{"challengeId":"`+c.ChallengeID+`","signature":"`+sig+`"}`, withCookie(tok))
+}
+
+// Account A's add challenge, signed by the companion, never adds it to
+// account B, even with B's own valid session.
+func TestAccounts1129_AddChallengeOfAnotherAccount(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	tokA := e.signedIn(pk789("a"))
+	tokB := e.signedInAs(pk789("b"), accOtherAID, "e000000000000002")
+	pk, priv := m1bKey(43)
+	e.addNode(pk, "Work T-Deck", "companion", false)
+
+	c := e.addChallenge1129(tokA, pk)
+	if w := e.addSigned1129(tokB, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("account B used account A's add challenge: %d %s", w.Code, w.Body)
+	}
+	if q := e.queued(); len(q) != 0 {
+		t.Fatalf("queued %+v", q)
+	}
+}
+
+// An add challenge issued before a sign-out everywhere (the generation
+// moved) is refused for a session of the new generation.
+func TestAccounts1129_AddChallengeOfAnOldGeneration(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	tok := e.signedIn(pk789("a"))
+	pk, priv := m1bKey(44)
+	e.addNode(pk, "Work T-Deck", "companion", false)
+
+	c := e.addChallenge1129(tok, pk)
+	if _, err := e.srv.db.conn.Exec(`UPDATE accounts SET session_gen = session_gen + 1 WHERE account_id = ?`, accAID); err != nil {
+		t.Fatal(err)
+	}
+	tokNew := e.signInWith("e000000000000002", pk789("a"))
+	if code, _, _ := e.account1129(tokNew); code != http.StatusOK {
+		t.Fatalf("the new generation's session: %d", code)
+	}
+	if w := e.addSigned1129(tokNew, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("an add challenge of the old generation: %d %s", w.Code, w.Body)
+	}
+	if q := e.queued(); len(q) != 0 {
+		t.Fatalf("queued %+v", q)
+	}
+}
+
+// A session token of account B that names a companion of account A (a
+// signed token the server never issues, so defence in depth behind the
+// HMAC) is refused: the companion is joined to the token's account only.
+func TestAccounts1129_SessionIdentityOfAnotherAccount(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	e.signedIn(pk789("a"))
+	tokB := e.signedInAs(pk789("b"), accOtherAID, "e000000000000002")
+	if code, _, _ := e.account1129(tokB); code != http.StatusOK {
+		t.Fatalf("account B's own session: %d", code)
+	}
+	ms := e.now.UnixMilli()
+	claims, err := account.NewClaims(accOtherAID, identityIDOf(accAID), 1, ms, ms, e.svc.limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := account.SignSession(accKey, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, acc, body := e.account1129(forged); code != http.StatusUnauthorized || acc.IdentityPrefix != "" {
+		t.Fatalf("B's token naming A's companion: %d %s", code, body)
+	}
+}
+
+// Review L2 of #1129, server side: a companion blacklisted between its add
+// challenge and the signed answer is refused like an unknown node, and
+// nothing is queued (the ingestor checks once more when it adds).
+func TestAccounts1129_BlacklistedSinceTheChallenge(t *testing.T) {
+	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	tok := e.signedIn(pk789("a"))
+	pk, priv := m1bKey(45)
+	e.addNode(pk, "Work T-Deck", "companion", false)
+
+	c := e.addChallenge1129(tok, pk)
+	e.srv.cfg.SetNodeBlacklist([]string{pk})
+	if w := e.addSigned1129(tok, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusNotFound {
+		t.Fatalf("signed add of a key blacklisted since the challenge: %d %s", w.Code, w.Body)
+	}
+	if q := e.queued(); len(q) != 0 {
+		t.Fatalf("queued %+v", q)
+	}
+}

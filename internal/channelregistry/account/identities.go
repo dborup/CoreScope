@@ -46,11 +46,10 @@ const (
 	DefaultMaxIdentities = 5
 	// HardMaxIdentities bounds it.
 	HardMaxIdentities = 20
-	// MaxLabelRunes caps a companion's label.
-	MaxLabelRunes = 32
 )
 
-// ValidLabel accepts a companion label: the display-name rules.
+// ValidLabel accepts a companion label: the display-name rules, so at most
+// MaxDisplayNameRunes characters.
 func ValidLabel(s string) bool { return ValidDisplayName(s) }
 
 // ValidIdentityID accepts an identity id: IDLen lowercase hex.

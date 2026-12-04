@@ -69,7 +69,7 @@ func TestIdentities1129_CommandsValidate(t *testing.T) {
 	c = idCmd(OpIdentityLabel)
 	c.Label = nil
 	bad("identity-label without a label", c)
-	long := strings.Repeat("x", MaxLabelRunes+1)
+	long := strings.Repeat("x", MaxDisplayNameRunes+1)
 	c = idCmd(OpIdentityLabel)
 	c.Label = &long
 	bad("identity-label too long", c)
