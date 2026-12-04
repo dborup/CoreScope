@@ -1128,6 +1128,29 @@
     };
   }
 
+  // The full node page's parts that fill in after a request and that a
+  // re-render of the same node keeps until their answer comes (paths, clock
+  // skew). Neighbors render again from their cache in the same task.
+  const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+
+  // What a render of the full node page keeps from the page it replaces:
+  // the reader's scrollTop and the parts above (byId looks them up). Only a
+  // re-render of the node already shown keeps anything; a first render and
+  // another node start fresh (null).
+  function fullNodeKeep(body, pubkey, byId) {
+    if (body.getAttribute('data-node') !== pubkey) return null;
+    return { scrollTop: body.scrollTop, parts: FULL_NODE_LATE_PARTS.map(byId) };
+  }
+
+  // The heading of #fullPathsSection for an answer of /nodes/<pk>/paths (null
+  // when it failed). Written for every answer: a re-render keeps the section,
+  // so an empty or failed answer must not leave the old counts in place.
+  function fullPathsHeading(pathData) {
+    const title = 'Paths Through This Node';
+    if (!pathData || !pathData.paths || !pathData.paths.length) return title;
+    return `${title} (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
+  }
+
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
     const viewSeq = ++detailViewSeq;
@@ -1172,7 +1195,17 @@
       const dupKeys = n.name && dupMap[n.name.toLowerCase()] ? dupMap[n.name.toLowerCase()].filter(function(k) { return k !== n.public_key; }) : [];
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
+      // A re-render of the node already shown (the load-time theme-refresh, a
+      // customizer or timestamp-mode change) keeps the reader's place. The
+      // detail map below reads the layout while the owner section is still
+      // empty, which clamped scrollTop: the page jumped by hundreds of px
+      // under the reader (and under a tap). So the scroll position is put
+      // back once the page is in, and the parts that fill in after a request
+      // keep what they show until their answer replaces it, so the page has
+      // its old height by then.
+      const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
       removeDetailMap();
+      body.setAttribute('data-node', pubkey);
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
@@ -1274,6 +1307,10 @@
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
+      if (keep) keep.parts.forEach(old => {
+        const fresh = old && document.getElementById(old.id);
+        if (fresh) fresh.replaceWith(old);
+      });
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1486,14 +1523,18 @@
       })();
 
       // Fetch paths through this node (full-screen view)
+      const setPathsHeading = pathData => {
+        const head = document.querySelector('#fullPathsSection h4');
+        if (head) head.textContent = fullPathsHeading(pathData);
+      };
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
+        setPathsHeading(pathData);
         if (!pathData || !pathData.paths || !pathData.paths.length) {
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
           return;
         }
-        document.querySelector('#fullPathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
         const COLLAPSE_LIMIT = 10;
         const currentPubkey = n.public_key.toLowerCase();
         function renderPaths(paths) {
@@ -1525,9 +1566,12 @@
         }
       }).catch(() => {
         const el = document.getElementById('fullPathsContent');
-        if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+        if (!el) return;
+        setPathsHeading(null);
+        el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
+      if (keep) body.scrollTop = keep.scrollTop;
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -1676,7 +1720,8 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
-      if (!cs || !cs.severity) return;
+      // Hidden again: a re-render may have kept the section shown before.
+      if (!cs || !cs.severity) { container.style.display = 'none'; return; }
       container.style.display = '';
       var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
       var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);
@@ -2596,6 +2641,9 @@
   window._nodesRenderRelayActivity = renderRelayActivity;
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
+  window._nodesFullNodeKeep = fullNodeKeep;
+  window._nodesFullPathsHeading = fullPathsHeading;
+  window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
   window._nodesRenderAffinityDebugCard = renderAffinityDebugCard;
   window._nodesToggleAffinityDebug = toggleAffinityDebug;

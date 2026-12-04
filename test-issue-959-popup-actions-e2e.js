@@ -363,8 +363,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(links[3] === 'node-predicted-reach|Predicted reach|#/map?reach=' + node.pk, 'Predicted reach: ' + links[3]);
         const builds = await page.evaluate(() => window.__builds);
         assert(builds['node-terrain-profile'] === 1 && builds['node-predicted-reach'] === 1, 'one build per action for one open: ' + JSON.stringify(builds));
-        const sent = rec.api.slice(before);
+        // #1146: the only reads a popup open may send are the station photo's,
+        // the claim config (once per page load) and that node's /station.
+        const own = (u) => /\/api\/antenna-claims\/config$/.test(u) || u.endsWith('/api/nodes/' + node.pk + '/station');
+        const all = rec.api.slice(before);
+        const sent = all.filter(u => !own(u));
         assert(sent.length === 0, 'requests on popup open: ' + sent.join(', '));
+        assert(all.length - sent.length <= 2, 'station photo reads on one open: ' + all.join(', '));
         if (o.touch) {
           for (const sel of [REACH, PROFILE]) {
             const b = await settledBox(page, sel);

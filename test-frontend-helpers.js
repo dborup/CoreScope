@@ -4847,6 +4847,67 @@ function makeNodesSandbox(opts) {
   return ctx;
 }
 
+// ===== NODES.JS: full node page re-render guards (#1017, review of PR #1153) =====
+console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsHeading / loadClockSkewInto) ===');
+{
+  const fakeBody = (node, scrollTop) => ({
+    scrollTop,
+    getAttribute: (k) => (k === 'data-node' && node != null ? node : null),
+    hasAttribute: (k) => k === 'data-node' && node != null,
+  });
+  const byId = (id) => ({ id });
+
+  test('fullNodeKeep: a re-render of the node shown keeps its scrollTop and late parts', () => {
+    const ctx = makeNodesSandbox();
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'aa11', byId);
+    assert.ok(keep, 'same node must count as a re-render');
+    assert.strictEqual(keep.scrollTop, 1492);
+    assert.deepStrictEqual(Array.from(keep.parts, p => p.id), ['fullPathsSection', 'node-clock-skew']);
+  });
+
+  test('fullNodeKeep: another node keeps neither the parts nor the scroll', () => {
+    const ctx = makeNodesSandbox();
+    let looked = 0;
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'bb22', (id) => { looked++; return { id }; });
+    assert.strictEqual(keep, null, 'a body that showed node A must not count as a re-render of node B');
+    assert.strictEqual(looked, 0, 'no part of node A may be looked up for node B');
+  });
+
+  test('fullNodeKeep: a first render (no data-node) keeps nothing', () => {
+    const ctx = makeNodesSandbox();
+    assert.strictEqual(ctx.window._nodesFullNodeKeep(fakeBody(null, 300), 'aa11', byId), null);
+  });
+
+  test('fullPathsHeading: counts only for an answer with paths', () => {
+    const ctx = makeNodesSandbox();
+    const h = ctx.window._nodesFullPathsHeading;
+    assert.strictEqual(h({ paths: [{}], totalPaths: 1, totalTransmissions: 2 }),
+      'Paths Through This Node (1 unique, 2 transmissions)');
+    assert.strictEqual(h({ paths: [], totalPaths: 0, totalTransmissions: 0 }), 'Paths Through This Node');
+    assert.strictEqual(h({}), 'Paths Through This Node');
+    assert.strictEqual(h(null), 'Paths Through This Node');
+  });
+
+  for (const [label, answer] of [['{}', {}], ['null', null], ['no severity', { driftPerDaySec: 2 }]]) {
+    test('loadClockSkewInto: an answer without severity (' + label + ') hides a section a re-render kept shown', async () => {
+      const ctx = makeNodesSandbox();
+      ctx.api = () => Promise.resolve(answer);
+      const container = { style: { display: '' }, innerHTML: '<div>old skew</div>' };
+      await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+      assert.strictEqual(container.style.display, 'none');
+    });
+  }
+
+  test('loadClockSkewInto: an answer with severity shows the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ severity: 'warning', recentMedianSkewSec: 120, samples: [] });
+    const container = { style: { display: 'none' }, innerHTML: '' };
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, '');
+    assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
+}
+
 // ===== NODES.JS: toggleSort / sortNodes / sortArrow (P0 coverage) =====
 console.log('\n=== nodes.js: toggleSort / sortNodes / sortArrow ===');
 {

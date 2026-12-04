@@ -826,6 +826,35 @@
     return configPromise;
   }
 
+  // popupStation (#1146) is the /station answer the Map popup's photo comes
+  // from, or null. One GET per node per page session, asked only when a
+  // popup opens (never while markers are drawn), and only for a role that
+  // can have station details, a node the server can place, and while
+  // station photos are on. Answers and the 404 of a hidden, unknown or
+  // unplaced node are kept (at most POPUP_STATION_MAX nodes, oldest out
+  // first); a network error or another refusal is asked again next time.
+  var POPUP_STATION_MAX = 200;
+  var popupStations = new Map();
+  function popupStation(n) {
+    var pk = n && typeof n.public_key === 'string' ? n.public_key.toLowerCase() : '';
+    if (!PUBKEY_RE.test(pk) || !CLAIM_ROLES[n.role] || !hasPosition(n)) return Promise.resolve(null);
+    return loadConfig().then(function (flags) {
+      if (!flags.photosEnabled) return null;
+      var hit = popupStations.get(pk);
+      if (hit) return hit;
+      var p = request('GET', '/nodes/' + pk + '/station').then(function (r) {
+        return r || null;
+      }, function (err) {
+        if (err && err.status === 404) return null;
+        if (popupStations.get(pk) === p) popupStations.delete(pk);
+        return null;
+      });
+      popupStations.set(pk, p);
+      if (popupStations.size > POPUP_STATION_MAX) popupStations.delete(popupStations.keys().next().value);
+      return p;
+    });
+  }
+
   // The code survives a reload of the tab (it is not a secret).
   var STORE_PREFIX = 'mc-antenna-claim:';
   // storedInfo is what is kept per request id: the code, the name budget,
@@ -2335,6 +2364,8 @@
     reviewReasons: reviewReasons,
     currentHeight: currentHeight,
     hasPosition: hasPosition,
+    popupStation: popupStation,
+    POPUP_STATION_MAX: POPUP_STATION_MAX,
     FILTERS: FILTERS,
     ADMIN_VIEWS: ADMIN_VIEWS,
     configFlags: configFlags,

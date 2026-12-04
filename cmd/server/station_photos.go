@@ -195,6 +195,62 @@ func (c *antennaClaimService) nodePhotos(ctx context.Context, pubkey string, pt 
 	return set.list
 }
 
+// shownStation is the approved station of node pubkey standing at pt, as
+// /station shows it: ok is false with station details off or none; stale
+// is true when the node moved away from where they were proven, and then
+// nothing of them is shown. The caller has already refused hidden, unknown
+// and unpositioned nodes.
+func (c *antennaClaimService) shownStation(ctx context.Context, pubkey string, pt dhm.LatLon) (st ownerStation, stale, ok bool) {
+	if !c.detailsEnabled {
+		return ownerStation{}, false, false
+	}
+	st, ok = c.ownerStations(ctx)[pubkey]
+	if !ok {
+		return ownerStation{}, false, false
+	}
+	if st.staleAt(c, pt) {
+		return ownerStation{}, true, false
+	}
+	return st, false, true
+}
+
+// shownPhotoSet is what shownPhotos answers.
+type shownPhotoSet struct {
+	list  []antennaclaim.StationPhoto // what /station lists, approval order
+	cover *antennaclaim.StationPhoto  // the newest of list; nil when list is empty
+}
+
+// shownPhotos (#1146 D3) is the one place that says which photos of node
+// pubkey standing at pt are shown: the approved photos /station lists
+// (details on, approved and not stale, then nodePhotos), and its cover
+// photo, the newest approved of them (owner decision 4). The Map popup and
+// the share card both show the cover, so they cannot disagree. The caller
+// has already refused hidden, unknown and unpositioned nodes.
+func (c *antennaClaimService) shownPhotos(ctx context.Context, pubkey string, pt dhm.LatLon) shownPhotoSet {
+	if _, _, ok := c.shownStation(ctx, pubkey, pt); !ok {
+		return shownPhotoSet{}
+	}
+	list := c.nodePhotos(ctx, pubkey, pt)
+	return shownPhotoSet{list: list, cover: coverPhoto(list)}
+}
+
+// coverPhoto is the newest approved photo of list, by ApprovedAt; of equal
+// times the later in the list (the snapshot orders ties by photo id). Nil
+// for an empty list.
+func coverPhoto(list []antennaclaim.StationPhoto) *antennaclaim.StationPhoto {
+	best := -1
+	for i := range list {
+		if best < 0 || list[i].ApprovedAt >= list[best].ApprovedAt {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil
+	}
+	p := list[best]
+	return &p
+}
+
 // photoFileName is the file of a size query value: "" and "full" are the
 // full image, "thumb" the thumbnail; anything else is no file.
 func photoFileName(size string) string {

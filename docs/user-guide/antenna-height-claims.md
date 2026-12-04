@@ -137,13 +137,15 @@ The form groups the installations like this:
 | | `window` | Window |
 | | `indoor` | Indoor |
 | High places | `mast` | Mast |
-| | `tower` | Tower / tall structure (a church tower, water tower, silo or lattice mast) |
+| | `tower` | Tower / tall structure |
 | | `tree` | Tree |
 | Mobile | `vehicle` | Vehicle (car, boat) |
 | | `portable` | Portable |
 | Other | `other` | Other |
 
-Under **Other** you can add a short note (`installationNote` in the API), such as "Grain silo". It works like the model name under Hardware → Other: 1–32 letters, digits, single spaces or `. _ - + / ( )`, with no space at either end. The node page shows it as "Other: Grain silo". A note is refused with any other installation. Like the rest of the details, it does not wait for an administrator.
+The form's hint says that Tower covers a church tower, water tower, silo or lattice mast.
+
+Under **Other** you can add a short note (`installationNote` in the API), such as "Grain silo". It works like the model name under Hardware → Other: 1–32 letters, digits, single spaces or `. _ - + / ( )`, with no space at either end. The node page shows it as "Other: Grain silo". A note is refused with any other installation. It is at most 64 bytes long. Like the rest of the details, it is not flagged for a closer look, but it still waits for an administrator unless the site approves details by itself (`autoApproveDetails`, see below).
 
 The API (`POST /api/nodes/{pubkey}/antenna-claims`) also takes radio, direction and power values. The form does not ask for them yet; when you save the form, it keeps the ones already approved, unless you changed the antenna type or the power so that they no longer apply.
 

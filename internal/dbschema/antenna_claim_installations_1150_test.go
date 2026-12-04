@@ -1,6 +1,7 @@
 package dbschema
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -393,5 +394,42 @@ func TestAntennaClaimInstallations1150_ChildCountGuard(t *testing.T) {
 	}
 	if got := claimsInstallationList(t, db); got != "'roof','mast','indoor','portable'" {
 		t.Fatalf("a failed rebuild changed the DDL: %s", got)
+	}
+}
+
+// The foreign_key_check half of the guard: a child row re-pointed at a claim
+// that does not exist keeps every row count, but is a violation the rebuild
+// did not have before. Nothing may be committed.
+func TestAntennaClaimInstallations1150_ForeignKeyCheckGuard(t *testing.T) {
+	db := legacyInstallClaimsDB(t, false)
+	before := dumpChildren(t, db)
+	rebuildHook = func(tx *sql.Tx) {
+		tx.Exec(`UPDATE node_claim_photos SET request_id = 'no-such-claim' WHERE photo_id = '0000000000000001'`)
+	}
+	defer func() { rebuildHook = nil }()
+	_, err := rebuildAntennaClaimInstallations(db)
+	if err == nil || !strings.Contains(err.Error(), "fk:") {
+		t.Fatalf("a new foreign key violation was committed: err %v", err)
+	}
+	if got := dumpChildren(t, db); got != before {
+		t.Fatal("a failed rebuild changed the children")
+	}
+	if got := claimsInstallationList(t, db); got != "'roof','mast','indoor','portable'" {
+		t.Fatalf("a failed rebuild changed the DDL: %s", got)
+	}
+}
+
+// If the deferred PRAGMA foreign_keys restore fails, the connection must not
+// go back to the pool with foreign keys OFF, and the error is returned.
+func TestAntennaClaimInstallations1150_RestoreFailureDiscardsConn(t *testing.T) {
+	db := legacyInstallClaimsDB(t, false) // one connection, foreign_keys ON
+	restoreForeignKeys = func(context.Context, *sql.Conn, int) error { return fmt.Errorf("boom") }
+	defer func() { restoreForeignKeys = defaultRestoreForeignKeys }()
+	if _, err := rebuildAntennaClaimInstallations(db); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("restore failure not reported: %v", err)
+	}
+	restoreForeignKeys = defaultRestoreForeignKeys
+	if fk := countRows(t, db, `PRAGMA foreign_keys`); fk != 1 {
+		t.Fatalf("the pool handed out a connection with foreign_keys = %d", fk)
 	}
 }
