@@ -2455,6 +2455,7 @@
         <div class="live-overlay live-feed" id="liveFeed">
           <div class="panel-header">
             <button class="panel-corner-btn" data-panel="liveFeed" title="Move panel to next corner" aria-label="Move panel to next corner">◫</button>
+            <span id="liveFeedHeld" class="live-feed-held" title="Feed paused while the pointer is over it; new packets show when it leaves" hidden></span>
             <button type="button" id="liveFeedFollowNextBtn" class="live-follow-next live-follow-next--feed" aria-pressed="false" title="Follow next packet: replay how the next visible packet spreads through the mesh" aria-label="Follow next packet"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-crosshair"/></svg></button>
             <button class="feed-hide-btn" id="feedHideBtn" title="Hide feed" aria-label="Hide feed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
@@ -3283,6 +3284,7 @@
 
     // Feed show/hide
     const feedEl = document.getElementById('liveFeed');
+    wireFeedHold(feedEl);
     // Keyboard support for feed items (event delegation)
     feedEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -3297,6 +3299,7 @@
       feedShowBtn.classList.remove('hidden');
     }
     feedHideBtn.addEventListener('click', () => {
+      releaseFeedHold(); // a hidden panel gets no pointerleave
       feedEl.classList.add('hidden'); feedShowBtn.classList.remove('hidden');
       localStorage.setItem('live-feed-hidden', 'true');
     });
@@ -4372,6 +4375,9 @@
     if (!feedContent) return;
     feedContent.querySelectorAll('.live-feed-item').forEach(el => el.remove());
     feedDedup.clear();
+    // #1033 C: the VCR buffer below already holds every held packet.
+    feedHold.drop();
+    updateFeedHeldCount();
     // #1207: ensure empty-state placeholder is present (re-add if a prior
     // rebuild wiped everything). CSS hides it when items exist.
     if (!feedContent.querySelector('.live-feed-empty')) {
@@ -5195,17 +5201,10 @@
           });
         }
       }
-      addFeedItem(icon, typeName, payload, feedHops, color, consolidated);
-      // Store all observation packets in dedup entry for replay tree
-      if (consolidated.hash && feedDedup.has(consolidated.hash)) {
-        const entry = feedDedup.get(consolidated.hash);
-        // Append observations — don't overwrite (each renderPacketTree call may have 1 or many)
-        for (const p of packets) {
-          if (!entry.packets.some(ep => ep.path_json === p.path_json && ep.observer === p.observer)) {
-            entry.packets.push(p);
-          }
-        }
-      }
+      // #1033 C: held while a mouse is over the feed, shown on leave.
+      const feedArgs = [icon, typeName, payload, feedHops, color, consolidated, packets];
+      if (feedHold.hold(feedHoldKey(consolidated), feedArgs)) updateFeedHeldCount();
+      else showFeedGroup.apply(null, feedArgs);
     }
 
     // --- Rain drops: one per observation ---
@@ -6298,6 +6297,92 @@
     while (feedDedup.size > FEED_DEDUP_MAX) feedDedup.delete(feedDedup.keys().next().value);
   }
 
+  // #1033 C: the feed holds still while a mouse is over it, so a row can't
+  // slide away from under the pointer before the click. Feed work that
+  // arrives meanwhile is held here (args in arrival order) behind an "N new"
+  // counter and replayed when the pointer leaves. Bounded: past `max` calls
+  // the oldest are dropped and release() reports an overflow, so the caller
+  // rebuilds once from the VCR buffer instead (nothing is lost; the buffer
+  // holds every packet). `key` names the feed row a call would add (null for
+  // an update of a row already shown); count() is the distinct keys, capped
+  // at max too.
+  function createFeedHold(max) {
+    var calls = [];
+    var keys = new Set();
+    var overflow = false;
+    var frozen = false;
+    return {
+      get frozen() { return frozen; },
+      freeze: function () { frozen = true; },
+      hold: function (key, args) {
+        if (!frozen) return false;
+        calls.push(args);
+        if (calls.length > max) { calls.shift(); overflow = true; }
+        if (key != null && keys.size < max) keys.add(key);
+        return true;
+      },
+      count: function () { return keys.size; },
+      overflowed: function () { return overflow; },
+      release: function () {
+        var out = { calls: calls, overflow: overflow };
+        frozen = false; calls = []; keys = new Set(); overflow = false;
+        return out;
+      },
+      drop: function () { calls = []; keys = new Set(); overflow = false; }
+    };
+  }
+  const FEED_HOLD_MAX = 200;
+  let feedHold = createFeedHold(FEED_HOLD_MAX);
+
+  // The row key a held packet counts as: none when it only updates a row the
+  // feed shows (same hash inside the dedup window), else its hash (or a
+  // fresh object for a hashless packet).
+  function feedHoldKey(pkt) {
+    const entry = pkt.hash ? feedDedup.get(pkt.hash) : null;
+    if (entry && (Date.now() - entry.createdAt) < DEDUP_WINDOW) return null;
+    return pkt.hash || {};
+  }
+
+  function updateFeedHeldCount() {
+    const el = document.getElementById('liveFeedHeld');
+    if (!el) return;
+    const n = feedHold.count();
+    el.hidden = n === 0;
+    el.textContent = n === 0 ? '' : (feedHold.overflowed() ? n + '+ new' : n + ' new');
+  }
+
+  function releaseFeedHold() {
+    if (!feedHold.frozen) return;
+    const held = feedHold.release();
+    if (held.overflow) rebuildFeedList();
+    else for (const args of held.calls) showFeedGroup.apply(null, args);
+    updateFeedHeldCount();
+  }
+
+  // Bound once per mount on the feed panel (destroy() removes #app's subtree).
+  function wireFeedHold(feedEl) {
+    feedEl.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return; // desktop only: a tap must not freeze the feed
+      feedHold.freeze();
+    });
+    feedEl.addEventListener('pointerleave', releaseFeedHold);
+  }
+
+  // One hash group into the feed: the row, then every observation stored on
+  // its dedup entry for the replay tree.
+  function showFeedGroup(icon, typeName, payload, hops, color, pkt, packets) {
+    addFeedItem(icon, typeName, payload, hops, color, pkt);
+    if (pkt.hash && feedDedup.has(pkt.hash)) {
+      const entry = feedDedup.get(pkt.hash);
+      // Append observations — don't overwrite (each renderPacketTree call may have 1 or many)
+      for (const p of packets) {
+        if (!entry.packets.some(ep => ep.path_json === p.path_json && ep.observer === p.observer)) {
+          entry.packets.push(p);
+        }
+      }
+    }
+  }
+
   function addFeedItem(icon, typeName, payload, hops, color, pkt) {
     const feedPanel = document.getElementById('liveFeed');
     const feed = feedPanel ? feedPanel.querySelector('.panel-content') : null;
@@ -7082,6 +7167,7 @@
     packetCount = 0; activeAnims = 0;
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
+    feedHold = createFeedHold(FEED_HOLD_MAX);
     VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0;
   }
 
