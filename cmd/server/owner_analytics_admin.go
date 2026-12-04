@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"sort"
@@ -129,7 +130,9 @@ func (s *Server) handleAdminOwnerAnalytics(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	log.Printf("[accounts] owner admin summary failed: %v", err)
+	if !errors.Is(err, errOwnerPassPanicked) { // logged with its stack in the flight
+		log.Printf("[accounts] owner admin summary failed: %v", err)
+	}
 	writeError(w, http.StatusInternalServerError, "owner summary unavailable")
 }
 

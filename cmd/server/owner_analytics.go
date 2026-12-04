@@ -56,6 +56,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -319,7 +320,7 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("[owners] analytics pass panicked: %v\n%s", r, debug.Stack())
-				err = fmt.Errorf("owners pass: %v", r)
+				err = fmt.Errorf("%w: %v", errOwnerPassPanicked, r)
 			}
 		}()
 		// A build that finished while this one waited for the flight.
@@ -357,6 +358,10 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 func (s *Server) currentOwnerAnalyticsKey() ownerAnalyticsKey {
 	return ownerAnalyticsKey{gen: currentVisibilityGen(s.cfg), epoch: s.antennaClaims().epoch.Load()}
 }
+
+// errOwnerPassPanicked wraps the error of a panicking build. The flight has
+// already logged the panic with its stack, so callers do not log it again.
+var errOwnerPassPanicked = errors.New("owners pass panicked")
 
 // ownerAnalyticsBuildHook runs before each build: a test seam, nil in
 // production.
