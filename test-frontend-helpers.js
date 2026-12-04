@@ -1932,6 +1932,35 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   test('rejects missing data', () => {
     assert.strictEqual(isAdvert({ type: 'packet' }), false);
   });
+
+  // #315: theme-refresh re-selects the node only while the URL names it.
+  const hashNames = ctx._nodesHashNamesNode;
+  const key = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+  const other = '11' + key.slice(2);
+
+  test('hashNamesNode: #/nodes/<key> names the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key, key), true);
+  });
+
+  test('hashNamesNode: #/nodes/<key>?section=x names the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), true);
+  });
+
+  test('hashNamesNode: #/nodes/<otherkey>?x does not name the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + other + '?x', key), false);
+  });
+
+  test('hashNamesNode: a longer key that starts with <key> does not name it', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key + 'ff?x', key), false);
+    assert.strictEqual(hashNames('#/nodes/' + key + 'ff', key), false);
+  });
+
+  test('hashNamesNode: list and search hashes do not name the node', () => {
+    assert.strictEqual(hashNames('#/nodes?search=' + key, key), false);
+    assert.strictEqual(hashNames('#/nodes', key), false);
+    assert.strictEqual(hashNames('', key), false);
+    assert.strictEqual(hashNames(null, key), false);
+  });
 }
 
 console.log('\n=== nodes.js: WS handler runtime behavior ===');

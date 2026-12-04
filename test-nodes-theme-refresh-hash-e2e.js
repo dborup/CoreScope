@@ -50,10 +50,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.setDefaultTimeout(10000);
+  // The first, cold load gets more time: CI serves an instrumented frontend,
+  // and the first page load plus the first /api/nodes can take longer than
+  // the 10 s default there.
+  const COLD_MS = 30000;
 
   try {
-    await page.goto(`${BASE}/#/nodes`, { waitUntil: 'load' });
-    await page.waitForFunction(() => document.querySelectorAll('#nodesBody tr[data-key]').length >= 2);
+    await page.goto(`${BASE}/#/nodes`, { waitUntil: 'load', timeout: COLD_MS });
+    await page.waitForFunction(() => document.querySelectorAll('#nodesBody tr[data-key]').length >= 2,
+      null, { timeout: COLD_MS });
     // The page load's own theme-refresh first, so the cases below are the
     // only ones in flight.
     await page.waitForFunction(() => window.__themeRefreshes >= 1, null, { timeout: 5000 }).catch(() => {});
