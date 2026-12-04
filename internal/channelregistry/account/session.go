@@ -70,14 +70,20 @@ func ReadKey(dbPath string) ([]byte, error) {
 }
 
 // SessionClaims is the token payload. AccountID is the random account id,
-// never the companion key.
+// never the companion key. IdentityID (#1129) is the random id of the
+// companion that signed in (account_identities.identity_id), never its key:
+// the session check refuses the token once that companion is removed or
+// blacklisted, and leaves the account's other companions alone. A token
+// issued before #1129 has none; the server reads it as the account's first
+// companion, the one that issued it.
 type SessionClaims struct {
-	V         int    `json:"v"`
-	AccountID string `json:"aid"`
-	Gen       int64  `json:"gen"`  // accounts.session_gen at issue
-	AuthAt    int64  `json:"auth"` // Unix ms of the proof that signed in
-	IssuedAt  int64  `json:"iat"`  // Unix ms
-	ExpiresAt int64  `json:"exp"`  // Unix ms
+	V          int    `json:"v"`
+	AccountID  string `json:"aid"`
+	IdentityID string `json:"iid,omitempty"`
+	Gen        int64  `json:"gen"`  // accounts.session_gen at issue
+	AuthAt     int64  `json:"auth"` // Unix ms of the proof that signed in
+	IssuedAt   int64  `json:"iat"`  // Unix ms
+	ExpiresAt  int64  `json:"exp"`  // Unix ms
 }
 
 // Token errors. Callers answer every one the same way (signed out).
@@ -134,7 +140,7 @@ func VerifySession(key []byte, tok string, nowMs, maxMs int64) (SessionClaims, e
 	if err := dec.Decode(&c); err != nil {
 		return SessionClaims{}, ErrTokenInvalid
 	}
-	if c.V != TokenVersion || !ValidAccountID(c.AccountID) || c.Gen < 1 || c.AuthAt <= 0 ||
+	if c.V != TokenVersion || !ValidAccountID(c.AccountID) || (c.IdentityID != "" && !ValidIdentityID(c.IdentityID)) || c.Gen < 1 || c.AuthAt <= 0 ||
 		c.IssuedAt < c.AuthAt || c.ExpiresAt <= c.IssuedAt {
 		return SessionClaims{}, ErrTokenInvalid
 	}
@@ -144,14 +150,15 @@ func VerifySession(key []byte, tok string, nowMs, maxMs int64) (SessionClaims, e
 	return c, nil
 }
 
-// NewClaims returns the claims of a session issued at nowMs for a sign-in
-// proven at authAt: it lasts l.SessionTTL, never past authAt + l.SessionMax.
-func NewClaims(accountID string, gen, authAt, nowMs int64, l Limits) (SessionClaims, error) {
+// NewClaims returns the claims of a session of companion identityID issued
+// at nowMs for a sign-in proven at authAt: it lasts l.SessionTTL, never past
+// authAt + l.SessionMax.
+func NewClaims(accountID, identityID string, gen, authAt, nowMs int64, l Limits) (SessionClaims, error) {
 	exp := min(nowMs+l.SessionTTL.Milliseconds(), authAt+l.SessionMax.Milliseconds())
 	if exp <= nowMs {
 		return SessionClaims{}, fmt.Errorf("%w: past the hard cap", ErrTokenExpired)
 	}
-	return SessionClaims{V: TokenVersion, AccountID: accountID, Gen: gen, AuthAt: authAt, IssuedAt: nowMs, ExpiresAt: exp}, nil
+	return SessionClaims{V: TokenVersion, AccountID: accountID, IdentityID: identityID, Gen: gen, AuthAt: authAt, IssuedAt: nowMs, ExpiresAt: exp}, nil
 }
 
 // NeedsRenewal reports whether a valid token should be re-issued on use: it

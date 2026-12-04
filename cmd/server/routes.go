@@ -577,6 +577,13 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/my-nodes", s.handleAccountMyNodes).Methods("POST")
 	r.HandleFunc("/api/account/profile", s.handleAccountProfile).Methods("POST")
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
+	// Several companions per account (#1129).
+	r.HandleFunc("/api/account/identities", s.handleAccountIdentityAdd).Methods("POST")
+	r.HandleFunc("/api/account/identities/add/challenge", s.handleAccountIdentityChallenge).Methods("POST")
+	r.HandleFunc("/api/account/identities/add/signed", s.handleAccountIdentitySigned).Methods("POST")
+	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
+	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
+	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).

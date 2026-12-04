@@ -161,7 +161,7 @@ func TestLinks1018_CapAndOwnerCheckedBeforeACode(t *testing.T) {
 	}
 	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
 	third := strings.Repeat("7c", 16)
-	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
+	seedAccount1129(e.t, e.srv.db.conn, third, pk789("9"), nil, 1)
 	e.linkFixture(lnkID(1), accOtherAID, full, account.TierVerified, e.now)
 	e.linkFixture(lnkID(2), third, full, account.TierVerified, e.now)
 	e.linkFixture(lnkID(3), accAID, mine, account.TierVerified, e.now)
@@ -260,7 +260,7 @@ func TestLinks1018_AccountLinksAndRoster(t *testing.T) {
 	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
 	e.srv.db.conn.Exec(`UPDATE accounts SET display_name = 'Secret Bo' WHERE account_id = ?`, accOtherAID)
 	third := strings.Repeat("7c", 16)
-	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
+	seedAccount1129(e.t, e.srv.db.conn, third, pk789("9"), nil, 1)
 	hill, hidden := pk789("1"), pk789("2")
 	e.addNode(hill, "Hilltop", "repeater", true)
 	e.addNode(hidden, "Hidden", "repeater", true)
@@ -517,7 +517,7 @@ func TestLinks1018_PublicVerifiedOwners(t *testing.T) {
 	e, _ := linksEnv(t, nil)
 	e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
 	third := strings.Repeat("7c", 16)
-	e.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, third, pk789("9"))
+	seedAccount1129(e.t, e.srv.db.conn, third, pk789("9"), nil, 1)
 	hill, hidden := pk789("1"), pk789("2")
 	e.addNode(hill, "Hilltop", "repeater", true)
 	e.addNode(hidden, "🚫 Hidden", "repeater", true)
@@ -554,7 +554,7 @@ func TestLinks1018_PublicVerifiedOwners(t *testing.T) {
 		t.Fatalf("an unknown node: %d", n)
 	}
 	off := newAcc1018Env(t, accountAdminKey, nil)
-	off.srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, accAID, pk789("a"))
+	seedAccount1129(off.t, off.srv.db.conn, accAID, pk789("a"), nil, 1)
 	off.linkFixture(lnkID(1), accAID, hill, account.TierVerified, off.now)
 	off.srv.db.conn.Exec(`UPDATE account_node_links SET show_public = 1`)
 	var got NodeOwnersResponse
@@ -601,13 +601,13 @@ func TestLinks1018_AdminList(t *testing.T) {
 		t.Fatalf("list: %d %+v", code, got)
 	}
 	newest := got.Links[0]
-	if newest.LinkID != lnkID(3) || newest.Tier != account.TierSelfReported || newest.CompanionPubKey != linkSecondCompanion ||
+	if newest.LinkID != lnkID(3) || newest.Tier != account.TierSelfReported || strings.Join(newest.CompanionPubKeys, ",") != linkSecondCompanion ||
 		newest.AccountID != accOtherAID || newest.DisplayName != "Bo" || newest.NodeName != "Club" {
 		t.Fatalf("newest %+v", newest)
 	}
 	contested := got.Links[1]
 	if contested.LinkID != lnkID(2) || contested.ProofHash == "" || len(contested.Objections) != 1 ||
-		contested.Objections[0].Note != "my node" || contested.Objections[0].ByAccountID != accAID || contested.Objections[0].ByCompanionPubKey != pk789("a") {
+		contested.Objections[0].Note != "my node" || contested.Objections[0].ByAccountID != accAID || strings.Join(contested.Objections[0].ByCompanionPubKeys, ",") != pk789("a") {
 		t.Fatalf("contested %+v", contested)
 	}
 	if _, got := admin("/api/admin/account-links?objection=open", true); len(got.Links) != 1 || got.Links[0].LinkID != lnkID(2) {

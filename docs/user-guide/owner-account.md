@@ -44,6 +44,17 @@ Then give your companion its old name back. The name with the code is public for
 - A repeater, room server or sensor can never sign in, whatever its name says.
 - With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names your companion's key, works once and only for 2 minutes, so a signature can never be reused, nor taken for an advert.
 
+## Your companions
+
+An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Your companions** on the account page lists them by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
+
+- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours.
+- **A companion that already has its own account cannot be added.** Accounts are never merged: sign in with that companion and remove it from that account (or delete that account if it is its only companion), then add it here.
+- **Rename** gives a companion a label only you see (up to 32 characters).
+- **Remove** takes a companion off the account and ends every session of the account, this one too: sign in again with one of your other companions. The only companion cannot be removed; delete the account instead.
+- An account has up to 5 companions (the operator may set another limit).
+- If a companion is blacklisted on this site, it can no longer sign in or be added (a waiting add code then runs out); your other companions still can.
+
 ## My nodes
 
 Signed in, **My Mesh** on Home shows your account's list. Add a node with the search on Home, remove it with ✕ on its card or on the account page. The change reaches your other devices the next time they load a page.
@@ -126,9 +137,9 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 
 ## Privacy
 
-- Nobody else can see that your companion has an account, or which nodes are on your list. The companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
+- Nobody else can see that your companion has an account, which companions belong to the same account, or which nodes are on your list. A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
 - The optional **display name** on the account page is not shown publicly.
-- The site stores your account id (random, not derived from the key), the companion's public key, the display name, and when you first and last signed in. It stores no IP address and no browser details.
+- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. It stores no IP address and no browser details.
 
 ## Signing out and deleting
 

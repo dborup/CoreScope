@@ -49,8 +49,7 @@ func (o *owners1114) admin() OwnerAdminSummaryResponse {
 func (o *owners1114) objection(id int, linkID string, byAcc int, status string, ago time.Duration) string {
 	o.t.Helper()
 	oid := fmt.Sprintf("%032x", 0x3114000+id)
-	mustExec(o.t, o.srv.db, `INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, display_name, created_at, last_login_at)
-		VALUES (?, ?, 'ZZOBJECTOR', 1, 1)`, acc1114(byAcc), fmt.Sprintf("%064x", 0xfeed0000+byAcc))
+	seedAccount1129(o.t, o.srv.db.conn, acc1114(byAcc), fmt.Sprintf("%064x", 0xfeed0000+byAcc), "ZZOBJECTOR", 1)
 	mustExec(o.t, o.srv.db, `INSERT INTO link_objections (objection_id, link_id, by_account, reason, note, status, created_at)
 		VALUES (?, ?, ?, 'default_password', 'ZZNOTE', ?, ?)`, oid, linkID, acc1114(byAcc), status, o.ms(ago))
 	return oid
