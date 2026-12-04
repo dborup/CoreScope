@@ -121,9 +121,29 @@ The details are:
 | Antenna type | omni, yagi, panel or other |
 | Antenna gain | −5 to 20 dBi, in steps of 0.1. A gain outside 0–15 dBi gets a closer look from an administrator. |
 | Power | any of mains, solar and battery |
-| Installation | roof, mast, indoor or portable |
+| Installation | one of `roof`, `chimney`, `wall`, `balcony`, `attic`, `window`, `indoor`, `mast`, `tower`, `tree`, `vehicle`, `portable` or `other`, in the groups below; Other takes an optional note |
 | Public contact | optional; see below |
 | Administrator contact | optional; see below |
+
+The form groups the installations like this:
+
+| Group | Value | Shown as |
+|---|---|---|
+| Outdoor on a building | `roof` | Roof |
+| | `chimney` | Chimney |
+| | `wall` | Wall / facade |
+| | `balcony` | Balcony |
+| Indoor | `attic` | Attic / under the roof |
+| | `window` | Window |
+| | `indoor` | Indoor |
+| High places | `mast` | Mast |
+| | `tower` | Tower / tall structure (a church tower, water tower, silo or lattice mast) |
+| | `tree` | Tree |
+| Mobile | `vehicle` | Vehicle (car, boat) |
+| | `portable` | Portable |
+| Other | `other` | Other |
+
+Under **Other** you can add a short note (`installationNote` in the API), such as "Grain silo". It works like the model name under Hardware → Other: 1–32 letters, digits, single spaces or `. _ - + / ( )`, with no space at either end. The node page shows it as "Other: Grain silo". A note is refused with any other installation. Like the rest of the details, it does not wait for an administrator.
 
 The API (`POST /api/nodes/{pubkey}/antenna-claims`) also takes radio, direction and power values. The form does not ask for them yet; when you save the form, it keeps the ones already approved, unless you changed the antenna type or the power so that they no longer apply.
 

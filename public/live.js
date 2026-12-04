@@ -935,6 +935,8 @@
   // listeners on SPA page navigation (otherwise re-mounts of /live would
   // accumulate observers forever — same leak class as #1180).
   var _vcrHeightCleanup = null;
+  // The tracker's publish(), for the fullscreen toggle (null when unmounted).
+  var _vcrHeightPublish = null;
   function initVCRHeightTracker() {
     // #1206 r1 (adversarial should-fix): guard against double-init —
     // if a prior tracker is still active (re-mount race, dev hot-reload),
@@ -950,9 +952,10 @@
     // the same overlays clear it and never cover the credit.
     var credit = document.querySelector('#liveMap .leaflet-control-attribution');
     function publish() {
-      // #883: kiosk hides the bar; the 58px fallback would float the map
-      // credit above the bottom edge.
-      var h = kioskOn ? 0 : (Math.ceil(bar.getBoundingClientRect().height) || 58);
+      // A hidden bar (fullscreen, kiosk, any display:none) takes no room,
+      // so it publishes 0: a fallback height would float the map credit
+      // and the bottom overlays where the bar used to be (#883, #1055).
+      var h = bar.getClientRects().length ? Math.ceil(bar.getBoundingClientRect().height) : 0;
       page.style.setProperty('--vcr-bar-height', h + 'px');
       page.style.setProperty('--live-credit-height', (credit ? Math.ceil(credit.getBoundingClientRect().height) : 0) + 'px');
       // #1568 round-2: also publish on :root so JS reading
@@ -963,6 +966,7 @@
       try { document.documentElement.style.setProperty('--vcr-bar-height', h + 'px'); } catch (_) {}
     }
     publish();
+    _vcrHeightPublish = publish;
     var ro = null;
     if (typeof ResizeObserver === 'function') {
       try { ro = new ResizeObserver(publish); ro.observe(bar); if (credit) ro.observe(credit); } catch (_) { ro = null; }
@@ -972,6 +976,7 @@
       window.visualViewport.addEventListener('resize', publish);
     }
     _vcrHeightCleanup = function() {
+      if (_vcrHeightPublish === publish) _vcrHeightPublish = null;
       if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
       window.removeEventListener('resize', publish);
       if (window.visualViewport) {
@@ -3425,6 +3430,9 @@
       if (btn) btn.addEventListener('click', function () { toggleFullscreen(); });
       function setFullscreen(on) {
         document.body.classList.toggle('live-fullscreen', !!on);
+        // Fullscreen hides the VCR bar: republish its height now (0 in,
+        // the real height out), not only when a ResizeObserver fires.
+        if (_vcrHeightPublish) _vcrHeightPublish();
         if (btn) {
           btn.setAttribute('aria-pressed', on ? 'true' : 'false');
           btn.innerHTML = on ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrows-out"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrows-out"/></svg>';

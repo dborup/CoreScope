@@ -40,6 +40,7 @@ type claimRow898 struct {
 	gain                 *float64
 	powerMask            int
 	installation         string
+	installationNote     string // #1150
 	contactPublic        string
 	contactAdmin         string
 	hardware             string   // #1017
@@ -79,12 +80,12 @@ func insertClaimRow898(tb testing.TB, db *sql.DB, now time.Time, c claimRow898) 
 	}
 	if _, err := db.Exec(`INSERT INTO node_antenna_claims
 		(request_id, pubkey, height_m, height_op, details_op, height_in_force, details_in_force,
-		 antenna_type, gain_dbi, power_mask, installation, contact_public, hardware, hardware_model,
+		 antenna_type, gain_dbi, power_mask, installation, installation_note, contact_public, hardware, hardware_model,
 		 tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w,
 		 code, status, created_at, expires_at, proven_at, proof_hash, proof_lat, proof_lon, reviewed_at, approved_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '7KX9QM', ?, ?, ?, ?, 'abcd', ?, ?, ?, CASE WHEN ? = 'approved' THEN 'admin' END)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '7KX9QM', ?, ?, ?, ?, 'abcd', ?, ?, ?, CASE WHEN ? = 'approved' THEN 'admin' END)`,
 		c.id, c.pk, c.heightM, nullIfEmpty(c.heightOp), nullIfEmpty(c.detailsOp), c.hIn, c.dIn,
-		nullIfEmpty(c.antennaType), c.gain, mask, nullIfEmpty(c.installation), nullIfEmpty(c.contactPublic),
+		nullIfEmpty(c.antennaType), c.gain, mask, nullIfEmpty(c.installation), nullIfEmpty(c.installationNote), nullIfEmpty(c.contactPublic),
 		nullIfEmpty(c.hardware), nullIfEmpty(c.hardwareModel),
 		c.txPower, c.cableLoss, c.azimuth, c.beamwidth, c.battery, c.solar,
 		c.status, now.UnixMilli(), now.Add(24*time.Hour).UnixMilli(), c.provenAt, c.lat, c.lon, c.reviewedAt, c.status); err != nil {
@@ -340,7 +341,7 @@ func TestAntennaClaims898_SubmitRules(t *testing.T) {
 		`{"details":{"antennaType":"dipole"}}`,
 		`{"details":{"gainDbi":20.1}}`, `{"details":{"gainDbi":-5.1}}`, `{"details":{"gainDbi":0.05}}`,
 		`{"details":{"power":[]}}`, `{"details":{"power":["solar","solar"]}}`, `{"details":{"power":["wind"]}}`,
-		`{"details":{"installation":"tower"}}`,
+		`{"details":{"installation":"garage"}}`,
 		`{"details":{"contactAdmin":"` + strings.Repeat("x", 33) + `"}}`,
 		`{"details":{"contactPublic":"https://x"}}`,
 		`{"details":{"contactPublic":"a\u202eb"}}`, `{"details":{"contactAdmin":"a\u200db"}}`,

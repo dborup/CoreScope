@@ -171,7 +171,8 @@ function makeLeaflet() {
   // setOpacity as Leaflet's GridLayer.setOpacity (#723 M4 follows the
   // customizer's opacity live).
   L.tileLayer.wms = (url, opts) => {
-    const l = evented({ _url: url, options: opts || {}, kind: 'wms', getTileSize: () => ({ x: 256, y: 256 }) });
+    // _isValidTile as on tileLayer: every tile valid (#1123 extends it).
+    const l = evented({ _url: url, options: opts || {}, kind: 'wms', _isValidTile: () => true, getTileSize: () => ({ x: 256, y: 256 }) });
     l.setOpacity = (o) => { l.options.opacity = o; return l; };
     return l;
   };
