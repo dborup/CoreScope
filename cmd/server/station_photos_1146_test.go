@@ -149,3 +149,49 @@ func TestStationPhotos1146_HiddenNodeNoPhoto(t *testing.T) {
 		}
 	}
 }
+
+// shownPhotos gates on shownStation itself, not only through /station's
+// handler (review F3, for the M2 card that calls it directly). The stations
+// and photo snapshots refresh independently: details removed while the
+// photo snapshot is still fresh must show no photo and no cover.
+func TestStationPhotos1146_ShownPhotosGatesOnStation(t *testing.T) {
+	env := photosEnv(t, nil)
+	pk := pk789("a")
+	env.addNode(t, pk, "Roof", "repeater", est789Lat, est789Lon)
+	twoApproved(t, env, pk)
+	ctx := context.Background()
+	if s := env.svc.shownPhotos(ctx, pk, stationPt()); s.cover == nil {
+		t.Fatal("no cover before the removal: the gate case proves nothing")
+	}
+	if _, err := env.srv.db.conn.Exec(`UPDATE node_antenna_claims SET details_in_force = 0 WHERE pubkey = ?`, pk); err != nil {
+		t.Fatal(err)
+	}
+	env.svc.stations.invalidate() // the photo snapshot stays as it was
+	if len(env.svc.nodePhotos(ctx, pk, stationPt())) != 2 {
+		t.Fatal("photo snapshot no longer holds the node: the window is not reproduced")
+	}
+	if _, _, ok := env.svc.shownStation(ctx, pk, stationPt()); ok {
+		t.Fatal("stations snapshot still shows the removed details")
+	}
+	if s := env.svc.shownPhotos(ctx, pk, stationPt()); len(s.list) != 0 || s.cover != nil {
+		t.Fatalf("details removed, photo snapshot fresh: shownPhotos %+v, want nothing", s)
+	}
+}
+
+// The cover never names a pending photo (review F4): a newer pending photo
+// beside an older approved one leaves the approved one as the cover.
+func TestStationPhotos1146_PendingIsNeverTheCover(t *testing.T) {
+	env := photosEnv(t, nil)
+	pk := pk789("a")
+	env.addNode(t, pk, "Roof", "repeater", est789Lat, est789Lon)
+	env.approvedStation(t, photoClaim, pk)
+	env.storePhoto(t, photoIDOther, photoClaim, pk, antennaclaim.PhotoApproved)
+	env.now = env.now.Add(time.Minute)
+	env.storePhoto(t, photoIDNewer, photoClaim, pk, antennaclaim.PhotoPending)
+	if s := env.svc.shownPhotos(context.Background(), pk, stationPt()); s.cover == nil || s.cover.ID != photoIDOther || len(s.list) != 1 {
+		t.Fatalf("shownPhotos %+v, want only the approved %s as list and cover", s, photoIDOther)
+	}
+	if st := env.station(t, pk); st.CoverPhotoID != photoIDOther {
+		t.Fatalf("/station coverPhotoId %q, want the approved %s, never the pending %s", st.CoverPhotoID, photoIDOther, photoIDNewer)
+	}
+}

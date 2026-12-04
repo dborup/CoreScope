@@ -13,7 +13,7 @@
  *   1. phone 375x560 touch, light, cold start on Home with real taps: Map →
  *      marker → the popup shows the cover photo (the newest, not the first
  *      listed); no /station while markers are drawn, one on the first open,
- *      none on reopening; the photo, the links and the tool chips stay
+ *      none on reopening; with the #959 tool chips on, the photo, the links and the chips stay
  *      inside the map and above the bottom nav; a tap on the photo opens
  *      #/nodes/{pk}?section=node-antenna with the Station block and its
  *      photos in view;
@@ -44,6 +44,22 @@ const PHOTO = POPUP + ' [data-testid="map-popup-photo"]';
 const OLD = '0000000000000001', NEW = '00000000000000aa';
 const STATION_RE = /^\/api\/nodes\/([0-9a-f]{64})\/station$/;
 const THUMB_RE = /^\/api\/nodes\/([0-9a-f]{64})\/photo\/([0-9a-f]{16})\.jpg$/;
+// The #959 tool chips (Terrain profile, Predicted reach) need config.dhm and
+// config.coverage, which the CI server leaves out; o.tools turns them on in
+// the shapes test-issue-959-popup-actions-e2e.js uses (review F2).
+const DHM_BLOCK = {
+  enabled: true, url: '/api/map/dhm/wms', layer: 'dhm_terraen_skyggekort', minZoom: 7, maxZoom: 19, profile: true,
+  bounds: [[54.4265, 7.99125], [57.778, 15.5995]], attribution: 'Danmarks Højdemodel, CC BY 4.0',
+  datasetName: 'Danmarks Højdemodel', datasetUrl: 'https://dataforsyningen.dk/data/930',
+  licenseName: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
+  attributionDerived: 'Danmarks Højdemodel, CC BY 4.0 — data bearbejdet', overlays: [],
+};
+const COVERAGE_BLOCK = {
+  enabled: true, maxRadiusKm: 40, radiusKm: 40, resolutionM: 30, rxHeightM: 2,
+  pointAntenna: { m: 2, source: 'point-default' },
+  radio: { txPowerDbm: 22, antennaGainDbi: 3, rxGainDbi: 3, lossDb: 0, sensitivityDbm: -130 }, dhm: true,
+};
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4ceIEAAS0AlkWLoFAAAAAAElFTkSuQmCC', 'base64');
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -99,6 +115,16 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     rec.hold = (pk) => { let open; rec.held[pk] = new Promise(r => { open = r; }); rec.held[pk].release = open; return open; };
     rec.count = (pk) => rec.station[pk] || 0;
     rec.total = () => Object.values(rec.station).reduce((a, b) => a + b, 0);
+    if (o.tools) {
+      await ctx.route(u => pathOf(u) === '/api/config/client', async r => {
+        const response = await r.fetch();
+        const config = await response.json();
+        config.dhm = DHM_BLOCK; config.coverage = COVERAGE_BLOCK;
+        await r.fulfill({ response, json: config });
+      });
+      await ctx.route(u => pathOf(u) === '/api/map/dhm/wms', r =>
+        r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
+    }
     await ctx.route(u => pathOf(u) === '/api/antenna-claims/config', r =>
       r.fulfill(json({ enabled: true, detailsEnabled: true, autoApproveDetails: false, photosEnabled: true })));
     await ctx.route(u => /^\/api\/nodes\/[0-9a-f]{64}\/antenna$/.test(pathOf(u)), r =>
@@ -192,8 +218,8 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
   }
 
   // ── 1. Phone: cold start, real taps, map → popup photo → Station block ──
-  await step('phone 375x560 light: Home → Map → marker → newest photo → tap opens the Station block; one /station per node', async () => {
-    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light' });
+  await step('phone 375x560 light, tool chips on: Home → Map → marker → newest photo → tap opens the Station block; one /station per node', async () => {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light', tools: true });
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-bottom-nav-tab="map"]', { timeout: 15000 });
     await tapWhenSettled(page, '[data-bottom-nav-tab="map"]');
@@ -227,9 +253,15 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
           bad.push((e.getAttribute('data-testid') || e.textContent.trim()) + ' ' + JSON.stringify([r.top, r.bottom, r.left, r.right]));
         }
       });
-      return { n: els.length, bad, map: [map.top, bottom] };
+      const ids = Array.prototype.map.call(els, e => e.getAttribute('data-testid') || 'link');
+      return { n: els.length, ids, bad, map: [map.top, bottom] };
     }, POPUP);
-    assert(out.n >= 3, 'too few controls found: ' + out.n);
+    // The actions the phone criterion is about are all there: the photo, both
+    // links and both #959 tool chips (review F2).
+    for (const id of ['map-popup-photo', 'node-terrain-profile', 'node-predicted-reach']) {
+      assert(out.ids.includes(id), id + ' not in the popup: ' + out.ids);
+    }
+    assert(out.n >= 5, 'too few controls found: ' + out.ids);
     assert(out.bad.length === 0, 'off the map or under the nav: ' + out.bad.join('; ') + ' map ' + out.map);
     await shot(page, 'popup-phone-light');
 
@@ -307,8 +339,6 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
     await mapReady(page);
     await openPopup(page, E, true);
-    await page.waitForFunction(() => true);
-    await page.waitForFunction((pk) => true, E.public_key);
     const t0 = Date.now();
     while (!rec.thumbs.some(t => t.indexOf(E.public_key) === 0) && Date.now() - t0 < 10000) await page.waitForTimeout(100);
     assert(rec.thumbs.some(t => t.indexOf(E.public_key) === 0), 'the thumbnail was never asked');
