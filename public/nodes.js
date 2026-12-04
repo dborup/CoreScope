@@ -802,12 +802,17 @@
   let dagiChangeHandler = null;
   let packetCountHelpCleanup = null;
 
+  // A phone has no side pane: a node opens as the full page. init (a shared
+  // pane URL) and selectNode (a row tap) must agree on that width, or a
+  // phone could push the full page from a pane URL again (review N6).
+  function isPhoneLayout() { return window.innerWidth <= 640; }
+
   function init(app, routeParam) {
     // #1033 E F2: a phone has no side pane, so a shared pane URL
     // (#/nodes?node=<key>) opens the full page. Replace, not push: a pushed
     // #/nodes/<key> made Back land on ?node= again, which pushed the full
     // page again, so Back never left the node.
-    if (!routeParam && window.innerWidth <= 640) {
+    if (!routeParam && isPhoneLayout()) {
       const paneNode = getHashParams().get('node');
       if (paneNode) {
         history.replaceState(null, '', '#/nodes/' + encodeURIComponent(paneNode));
@@ -2222,7 +2227,7 @@
 
   async function selectNode(pubkey) {
     // On mobile, navigate to full-screen node view
-    if (window.innerWidth <= 640) {
+    if (isPhoneLayout()) {
       location.hash = '#/nodes/' + encodeURIComponent(pubkey);
       return;
     }

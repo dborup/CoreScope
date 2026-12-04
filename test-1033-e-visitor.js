@@ -146,6 +146,34 @@ test('F3: no page shows the operator sentence except through disabledText/disabl
   assert.deepStrictEqual(offenders, []);
 });
 
+test('N7: the map\'s ?estimatedNodes=1 label reads the feature text (visitor, then admin)', async () => {
+  // The real showEstimatedPositionsDisabled from map.js (an IIFE closure),
+  // run against the real roles.js/admin-key.js with a stub map container.
+  const src = fs.readFileSync('public/map.js', 'utf8');
+  const m = src.match(/\n  function showEstimatedPositionsDisabled\(\) \{[\s\S]*?\n  \}\n/);
+  assert.ok(m, 'showEstimatedPositionsDisabled in map.js');
+  const { win, ctx } = pageCtx(200);
+  let label = null;
+  ctx.map = { getContainer: () => ({ querySelector: () => label, appendChild: (e) => { label = e; } }) };
+  ctx.document.createElement = () => ({ style: {} });
+  vm.runInContext(m[0] + ';this.__show = showEstimatedPositionsDisabled;', ctx, { filename: 'map.js#showEstimatedPositionsDisabled' });
+  ctx.__show();
+  assert.strictEqual(label.className, 'mc-estimated-nodes-label');
+  assert.strictEqual(label.textContent, 'Estimated positions are not shown on this site.');
+  await win.SiteAdmin.unlock('k-strong-1033');
+  ctx.__show();
+  assert.strictEqual(label.textContent, OPERATOR);
+});
+
+test('N6: nodes.js names the phone breakpoint once, for init and selectNode', () => {
+  const src = fs.readFileSync('public/nodes.js', 'utf8');
+  assert.strictEqual((src.match(/innerWidth\s*<=\s*\d+/g) || []).length, 1, 'one inline breakpoint');
+  assert.ok(/function isPhoneLayout\(\) \{ return window\.innerWidth <= 640; \}/.test(src));
+  const body = (name) => { const i = src.indexOf('function ' + name + '('); return src.slice(i, src.indexOf('\n  }\n', i)); };
+  assert.ok(body('init').includes('isPhoneLayout()'), 'init');
+  assert.ok(body('selectNode').includes('isPhoneLayout()'), 'selectNode');
+});
+
 console.log('\n#1033 E — the owner section\'s height line');
 
 {

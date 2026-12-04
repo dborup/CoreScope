@@ -32,6 +32,7 @@ const { tapWhenSettled } = require('./tests/e2e-tap');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
+const CPU_THROTTLE = Number(process.env.E2E_CPU_THROTTLE) || 1;
 const ADMIN_KEY = 'e2e-1033-admin-key-strong-enough';
 const OPERATOR = 'Estimated positions are disabled by the instance operator.';
 const VISITOR_PATH = 'Position unknown for hops that send no GPS position.';
@@ -67,6 +68,17 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
       ? { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }
       : { viewport: { width: 1280, height: 800 } });
     await ctx.addInitScript((theme) => { try { localStorage.setItem('meshcore-theme', theme); } catch (_) {} }, o.theme || 'light');
+    // B1 (review round 2): app.js fires one debounced theme-refresh ~300 ms
+    // after start-up, and the node page answers it by rebuilding its
+    // sections (loadFullNode replaces #node-antenna). Record the refresh and
+    // the section it made stale, so a step can wait for the rebuilt one.
+    await ctx.addInitScript(() => {
+      window.__e2eThemeRefreshes = 0;
+      window.addEventListener('theme-refresh', () => {
+        window.__e2eThemeRefreshes++;
+        window.__e2eStaleAntenna = document.getElementById('node-antenna');
+      });
+    });
     const rec = { checks: [] };
     await ctx.route(u => pathOf(u) === '/api/admin/check', (r) => {
       const key = r.request().headers()['x-api-key'];
@@ -87,12 +99,43 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
     }
     const page = await ctx.newPage();
     page.setDefaultTimeout(15000);
+    // E2E_CPU_THROTTLE=4 slows the page's CPU (CDP) like a loaded CI runner.
+    if (CPU_THROTTLE > 1) await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message + ' @ ' + location0(page) + ' ' + String(e.stack).split('\n').slice(1, 4).join(' | ')));
     return { ctx, page, rec, errors, phone };
   }
   async function shot(page, name) {
     if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, '1033e-' + name + '.png') });
+  }
+  // waitForAntennaAfterRefresh waits until the start-up theme-refresh has
+  // fired and the node page's rebuilt #node-antenna shows its height line
+  // with the ⓘ. Taps before that can land on a section that is about to be
+  // replaced (a detached node, or a note toggled on the old copy).
+  async function waitForAntennaAfterRefresh(page) {
+    await page.waitForFunction(() => {
+      if (!(window.__e2eThemeRefreshes >= 1)) return false;
+      const a = document.getElementById('node-antenna');
+      return !!a && a !== window.__e2eStaleAntenna && !!a.querySelector('[data-testid="ac-current-info"]');
+    });
+  }
+  // N5: every point of the ⓘ's 44 px box hits the button, not a sibling
+  // its negative margins reach over (the hint below, or the open note).
+  async function assertInfoTapBox(page, state) {
+    const r = await page.$eval('[data-testid="ac-current-info"]', (b) => {
+      b.scrollIntoView({ block: 'center' });
+      const box = b.getBoundingClientRect();
+      const misses = [];
+      for (let y = Math.ceil(box.top) + 0.5; y < box.bottom; y++) {
+        for (const x of [box.left + 1, box.left + box.width / 2, box.right - 1]) {
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || !b.contains(hit)) misses.push(Math.round(x) + ',' + y + ':' + (hit ? hit.className || hit.tagName : 'none'));
+        }
+      }
+      return { w: box.width, h: box.height, misses };
+    });
+    assert(r.w >= 44 && r.h >= 44, 'ⓘ box (' + state + '): ' + JSON.stringify(r));
+    assert(r.misses.length === 0, 'ⓘ box (' + state + ') covered at ' + r.misses.slice(0, 5).join(' ') + ' (' + r.misses.length + ' points)');
   }
   // A tap on a phone, a click on the desktop.
   async function press(t, sel, minHeight) {
@@ -221,6 +264,7 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
       const { page } = t;
       try {
         await page.goto(BASE + '/#/nodes/' + repeater.public_key, { waitUntil: 'domcontentloaded' });
+        await waitForAntennaAfterRefresh(page);
         await page.waitForSelector('[data-testid="antenna-claim"]:visible');
         const order = await page.evaluate(() => {
           const out = []; let e = document.getElementById('node-stats');
@@ -245,8 +289,10 @@ const json = (b) => ({ status: 200, contentType: 'application/json', body: JSON.
         // N1: the note is one tap away where there is no tooltip.
         const note = page.locator('[data-testid="ac-current-note"]');
         assert(await note.isHidden(), 'the note starts closed');
+        if (t.phone) await assertInfoTapBox(page, 'closed');
         await press(t, '[data-testid="ac-current-info"]');
         await note.waitFor({ state: 'visible' });
+        if (t.phone) await assertInfoTapBox(page, 'open');
         assert(/Prefer owner heights/.test(await note.textContent()), 'note text');
         assert(await page.getAttribute('[data-testid="ac-current-info"]', 'aria-expanded') === 'true');
         const nb = await note.boundingBox();

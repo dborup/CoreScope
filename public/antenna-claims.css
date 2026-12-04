@@ -7,9 +7,12 @@
 .ac-hint, .ac-what { margin: 0 0 8px; font-size: 13px; }
 /* #789 M3 — the node's current antenna height, above the claim. */
 /* #1033 E: one sentence (height, source, badge) that wraps like text. */
+/* The ⓘ keeps a 44 px tap box without growing the line: its negative
+   margins let the box reach over the next line, so it stacks above it
+   (z-index) and a tap anywhere in the box hits the button (review N5). */
 .ac-current { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .ac-current-source { color: var(--text-muted); }
-.ac-current-info { background: none; border: 0; padding: 0 4px; font: inherit; line-height: 1; color: var(--text-muted); cursor: pointer; -webkit-tap-highlight-color: transparent; min-width: 44px; min-height: 44px; margin: -14px -12px -14px -4px; vertical-align: middle; }
+.ac-current-info { background: none; border: 0; padding: 0 4px; font: inherit; line-height: 1; color: var(--text-muted); cursor: pointer; -webkit-tap-highlight-color: transparent; min-width: 44px; min-height: 44px; margin: -14px -12px -14px -4px; vertical-align: middle; position: relative; z-index: 1; }
 .ac-current-info:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
 .ac-current-note { margin: -4px 0 8px; font-size: 12px; color: var(--text-muted); }
 /* A line focused from code (focusQuietly) after the control that had the
