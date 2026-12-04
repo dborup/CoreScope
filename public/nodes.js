@@ -1086,6 +1086,24 @@
   // skew). Neighbors render again from their cache in the same task.
   const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
 
+  // What a render of the full node page keeps from the page it replaces:
+  // the reader's scrollTop and the parts above (byId looks them up). Only a
+  // re-render of the node already shown keeps anything; a first render and
+  // another node start fresh (null).
+  function fullNodeKeep(body, pubkey, byId) {
+    if (body.getAttribute('data-node') !== pubkey) return null;
+    return { scrollTop: body.scrollTop, parts: FULL_NODE_LATE_PARTS.map(byId) };
+  }
+
+  // The heading of #fullPathsSection for an answer of /nodes/<pk>/paths (null
+  // when it failed). Written for every answer: a re-render keeps the section,
+  // so an empty or failed answer must not leave the old counts in place.
+  function fullPathsHeading(pathData) {
+    const title = 'Paths Through This Node';
+    if (!pathData || !pathData.paths || !pathData.paths.length) return title;
+    return `${title} (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
+  }
+
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
     const viewSeq = ++detailViewSeq;
@@ -1138,9 +1156,7 @@
       // back once the page is in, and the parts that fill in after a request
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
-      const again = body.getAttribute('data-node') === pubkey;
-      const keepScrollTop = again ? body.scrollTop : null;
-      const keptParts = again ? FULL_NODE_LATE_PARTS.map(id => document.getElementById(id)) : [];
+      const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
       removeDetailMap();
       body.setAttribute('data-node', pubkey);
       body.innerHTML = `
@@ -1243,7 +1259,7 @@
 
         ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
-      keptParts.forEach(old => {
+      if (keep) keep.parts.forEach(old => {
         const fresh = old && document.getElementById(old.id);
         if (fresh) fresh.replaceWith(old);
       });
@@ -1459,14 +1475,18 @@
       })();
 
       // Fetch paths through this node (full-screen view)
+      const setPathsHeading = pathData => {
+        const head = document.querySelector('#fullPathsSection h4');
+        if (head) head.textContent = fullPathsHeading(pathData);
+      };
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
+        setPathsHeading(pathData);
         if (!pathData || !pathData.paths || !pathData.paths.length) {
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
           return;
         }
-        document.querySelector('#fullPathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
         const COLLAPSE_LIMIT = 10;
         const currentPubkey = n.public_key.toLowerCase();
         function renderPaths(paths) {
@@ -1498,10 +1518,12 @@
         }
       }).catch(() => {
         const el = document.getElementById('fullPathsContent');
-        if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+        if (!el) return;
+        setPathsHeading(null);
+        el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
-      if (keepScrollTop !== null) body.scrollTop = keepScrollTop;
+      if (keep) body.scrollTop = keep.scrollTop;
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -2567,6 +2589,9 @@
   window._nodesRenderRelayActivity = renderRelayActivity;
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
+  window._nodesFullNodeKeep = fullNodeKeep;
+  window._nodesFullPathsHeading = fullPathsHeading;
+  window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
   window._nodesRenderAffinityDebugCard = renderAffinityDebugCard;
   window._nodesToggleAffinityDebug = toggleAffinityDebug;
