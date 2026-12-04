@@ -23,6 +23,37 @@ import (
 
 var wantInstallationGroups1150 = []string{"Outdoor on a building", "Indoor", "High places", "Mobile", "Other"}
 
+// wantInstallationMembership1150 is which group each value is in, as
+// "Group: value,value" in order. The form (INSTALLATION_GROUPS) and the
+// grouped table of the user guide must both equal it.
+var wantInstallationMembership1150 = []string{
+	"Outdoor on a building: roof,chimney,wall,balcony",
+	"Indoor: attic,window,indoor",
+	"High places: mast,tower,tree",
+	"Mobile: vehicle,portable",
+	"Other: other",
+}
+
+// membership folds ordered (group, value) pairs into "Group: v,v" lines.
+func membership(pairs [][2]string) []string {
+	var out []string
+	idx := map[string]int{}
+	for _, p := range pairs {
+		i, ok := idx[p[0]]
+		if !ok {
+			i = len(out)
+			idx[p[0]] = i
+			out = append(out, p[0]+":")
+		}
+		sep := " "
+		if strings.HasSuffix(out[i], ":") == false {
+			sep = ","
+		}
+		out[i] += sep + p[1]
+	}
+	return out
+}
+
 func syncWant(t *testing.T) string {
 	t.Helper()
 	if len(antennaclaim.Installations) != 13 {
@@ -59,7 +90,7 @@ func TestInstallationsSync1150_DBSchema(t *testing.T) {
 
 // jsInstallationGroups parses INSTALLATION_GROUPS out of the real file:
 // [['Group', [['value', 'Label'], …]], …].
-func jsInstallationGroups(t *testing.T) (groups []string, values []string) {
+func jsInstallationGroups(t *testing.T) (groups []string, values []string, jsPairs [][2]string) {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "..", "public", "antenna-claims.js"))
 	if err != nil {
@@ -78,20 +109,28 @@ func jsInstallationGroups(t *testing.T) (groups []string, values []string) {
 	for _, g := range regexp.MustCompile(`\['([^']+)',\s*\[`).FindAllStringSubmatch(block, -1) {
 		groups = append(groups, g[1])
 	}
+	for _, gm := range regexp.MustCompile(`\['([^']+)',\s*\[((?:\['[a-z]+',\s*'[^']+'\](?:,\s*)?)+)\]\]`).FindAllStringSubmatch(block, -1) {
+		for _, v := range regexp.MustCompile(`\['([a-z]+)',`).FindAllStringSubmatch(gm[2], -1) {
+			jsPairs = append(jsPairs, [2]string{gm[1], v[1]})
+		}
+	}
 	for _, v := range regexp.MustCompile(`\['([a-z]+)',\s*'[^']+'\]`).FindAllStringSubmatch(block, -1) {
 		values = append(values, v[1])
 	}
-	return groups, values
+	return groups, values, jsPairs
 }
 
 func TestInstallationsSync1150_JS(t *testing.T) {
 	want := syncWant(t)
-	groups, values := jsInstallationGroups(t)
+	groups, values, pairs := jsInstallationGroups(t)
 	if got := strings.Join(values, ","); got != want {
 		t.Fatalf("INSTALLATION_GROUPS values = %s\nwant %s", got, want)
 	}
 	if got := strings.Join(groups, "|"); got != strings.Join(wantInstallationGroups1150, "|") {
 		t.Fatalf("INSTALLATION_GROUPS groups = %s", got)
+	}
+	if got, want := strings.Join(membership(pairs), "\n"), strings.Join(wantInstallationMembership1150, "\n"); got != want {
+		t.Fatalf("INSTALLATION_GROUPS membership =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -129,5 +168,32 @@ func TestInstallationsSync1150_Docs(t *testing.T) {
 	}
 	if got := strings.Join(values, ","); got != want {
 		t.Fatalf("user guide Installation row values = %s\nwant %s\nrow: %s", got, want, row)
+	}
+	// The grouped table: | Group | `value` | Label |; an empty Group cell
+	// continues the group above.
+	var pairs [][2]string
+	in, group := false, ""
+	for _, l := range strings.Split(string(src), "\n") {
+		if strings.HasPrefix(l, "| Group | Value |") {
+			in = true
+			continue
+		}
+		if !in {
+			continue
+		}
+		if !strings.HasPrefix(l, "|") {
+			break
+		}
+		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(l), "|"), "|"), "|")
+		if len(cells) < 2 || strings.HasPrefix(strings.TrimSpace(cells[0]), "---") {
+			continue
+		}
+		if g := strings.TrimSpace(cells[0]); g != "" {
+			group = g
+		}
+		pairs = append(pairs, [2]string{group, strings.Trim(strings.TrimSpace(cells[1]), "`")})
+	}
+	if got, want := strings.Join(membership(pairs), "\n"), strings.Join(wantInstallationMembership1150, "\n"); got != want {
+		t.Fatalf("user guide grouped table =\n%s\nwant\n%s", got, want)
 	}
 }
