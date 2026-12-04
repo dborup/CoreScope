@@ -221,6 +221,7 @@ run test-issue-839-card-skraafoto.js
 run test-issue-390-legacy-tile-followups.js
 run test-issue-728-esri-imagery.js
 run test-issue-728-ortho-base.js
+run test-issue-1123-sea-skip.js
 run test-issue-728-dhm-tile-retry.js
 run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js

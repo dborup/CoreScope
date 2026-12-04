@@ -166,12 +166,15 @@ func (o Overlay) TileStyle() string {
 // acceptsStyle reports whether style is a browser `styles` value for o:
 // its TileStyle. The elevation id still accepts empty for one release,
 // from pages loaded before #860, and renders the current ramp;
-// elevation-raw is newer than that and takes only its own.
+// elevation-raw is newer than that and takes only its own. A sea-clipped
+// overlay (#1123) also names the clip, SeaClipVersion, the same way; empty
+// is accepted for pages loaded before it, and for a server whose land
+// clip did not load.
 func (o Overlay) acceptsStyle(style string) bool {
 	if style == "" {
 		return o.ID != overlayElevationRaw.ID
 	}
-	return style == o.TileStyle()
+	return style == o.TileStyle() || o.SeaClipped() && style == SeaClipVersion
 }
 
 // Covers reports whether tile k can hold any of o's data: it meets the
@@ -187,6 +190,18 @@ func (o Overlay) Covers(k TileKey) bool {
 		return ok
 	}
 	return true
+}
+
+// SeaClipped reports whether the DHM proxy clips o's tiles to Danish land
+// plus SeaBufferM (#1123): the hillshades, whose sea inside the DHM
+// blocks is flat grey relief. Not the contour lines (on land only) nor
+// the elevation colours (their sea is transparent already, #1123 M0).
+func (o Overlay) SeaClipped() bool {
+	switch o.Layer {
+	case HillshadeLayer, ExaggeratedHillshadeLayer, SurfaceLayer:
+		return true
+	}
+	return false
 }
 
 // Resolve returns o as the server fetches it: the terrain id is the
