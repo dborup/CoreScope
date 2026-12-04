@@ -268,6 +268,48 @@ async function main() {
         await sctx.close();
       });
 
+      // The flake behind this suite's phone run (Cancel missed at line 288):
+      // the node page renders again on its own (the load-time
+      // theme-refresh), and each render scrolled back to ?section= 300 ms
+      // later, under a tap already aimed. A re-render of the same deep link
+      // must leave the page where the reader has it (deep-link-scroll.js).
+      await step(`${run.label}: a re-render of the node page does not scroll it back to the section`, async () => {
+        await page.goto(nodeUrl, { waitUntil: 'domcontentloaded' });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(OWNER + ' [data-testid="acst-remove"]');
+        const settled = () => page.waitForFunction(() => {
+          // The section has not moved for 800 ms: the arrival scroll and
+          // the load-time re-render are over.
+          const a = document.getElementById('node-antenna');
+          if (!a) return false;
+          const top = Math.round(a.getBoundingClientRect().top), now = performance.now();
+          const s = window.__dlsSettle || (window.__dlsSettle = { top, at: now });
+          if (s.top !== top) { s.top = top; s.at = now; }
+          return now - s.at >= 800;
+        }, null, { polling: 100, timeout: 20000 });
+        await settled();
+        const before = await page.evaluate(() => {
+          const top = document.getElementById('node-antenna').getBoundingClientRect().top;
+          // Scroll away the way a page script does (no touch, wheel or
+          // key): the section's scrolled container goes back to the top.
+          let box = document.getElementById('node-antenna').parentElement;
+          while (box && box !== document.documentElement && !(box.scrollTop > 0)) box = box.parentElement;
+          (box || document.scrollingElement).scrollTop = 0;
+          document.getElementById('node-antenna').setAttribute('data-e2e-old', '1');
+          return { was: top, now: document.getElementById('node-antenna').getBoundingClientRect().top };
+        });
+        assert.ok(before.now > before.was + 50, 'scrolling to the top did not move the section: ' + JSON.stringify(before));
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+        await page.waitForFunction(() => {
+          const a = document.getElementById('node-antenna');
+          return a && !a.hasAttribute('data-e2e-old') && !a.hidden;
+        });
+        await page.evaluate(() => { window.__dlsSettle = null; });
+        await settled(); // a scroll back (300 ms, then smooth) would end inside this window
+        const after = await page.evaluate(() => document.getElementById('node-antenna').getBoundingClientRect().top);
+        assert.ok(Math.abs(after - before.now) <= 2, 'the re-render scrolled the page from ' + before.now + ' to ' + after);
+      });
+
       await step(`${run.label}: the owner removes the data: Cancel sends nothing, confirming sends one clear-only edit`, async () => {
         await page.goto(nodeUrl, { waitUntil: 'domcontentloaded' });
         await page.reload({ waitUntil: 'domcontentloaded' });

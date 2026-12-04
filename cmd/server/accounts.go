@@ -144,17 +144,21 @@ type AccountLimits struct {
 	MaxNodesPerCode  int `json:"maxNodesPerCode"`
 	MaxLinkedNodes   int `json:"maxLinkedNodes"`
 	ObjectionDays    int `json:"objectionDays"`
+	MaxIdentities    int `json:"maxIdentities"` // #1129: companions per account
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
 // no field for the full companion key nor for any admin contact.
+// IdentityPrefix and IdentityName are the companion this session signed in
+// with; Identities (#1129) every companion of the account.
 type AccountResponse struct {
-	DisplayName    string        `json:"displayName,omitempty"`
-	IdentityPrefix string        `json:"identityPrefix"`
-	IdentityName   string        `json:"identityName,omitempty"`
-	SignedInAt     int64         `json:"signedInAt"`
-	MyNodes        []AccountNode `json:"myNodes"`
-	Limits         AccountLimits `json:"limits"`
+	DisplayName    string            `json:"displayName,omitempty"`
+	IdentityPrefix string            `json:"identityPrefix"`
+	IdentityName   string            `json:"identityName,omitempty"`
+	Identities     []AccountIdentity `json:"identities"`
+	SignedInAt     int64             `json:"signedInAt"`
+	MyNodes        []AccountNode     `json:"myNodes"`
+	Limits         AccountLimits     `json:"limits"`
 	// Node links (#1018 M2a): the nodes the account owns, with their
 	// anonymous co-owner rosters, and its newest notices.
 	Links         []AccountLink   `json:"links"`
@@ -398,16 +402,50 @@ func clearSessionCookie(w http.ResponseWriter) {
 // accountSession is a checked session.
 type accountSession struct {
 	claims         account.SessionClaims
+	identityID     string // the companion this session signed in with (#1129)
 	identityPubKey string
 	displayName    string
 }
 
 var errNoSession = errors.New("not signed in")
 
+// errAccountsUpgrading is a session check before the ingestor has created
+// account_identities (#1129: the server started first). The cookie is kept:
+// the session is fine, the table is seconds away.
+var errAccountsUpgrading = errors.New("accounts are being upgraded")
+
+// sessionRowSQL is the session check's one read (#1129): the account row and
+// the companion the token names (?2, its identity id), or, for a token from
+// before #1129 that names none, the account's first companion (the one the
+// migration moved from accounts.identity_pubkey, which issued it). Both by
+// primary key or the (account_id, added_at) index.
+const sessionRowSQL = `SELECT a.session_gen, a.display_name, COALESCE(i.identity_id, ''), COALESCE(i.pubkey, '')
+	FROM accounts a LEFT JOIN account_identities i ON i.account_id = a.account_id AND i.identity_id = COALESCE(NULLIF(?2, ''),
+		(SELECT f.identity_id FROM account_identities f WHERE f.account_id = a.account_id ORDER BY f.added_at, f.identity_id LIMIT 1))
+	WHERE a.account_id = ?1`
+
+// rowQuerier is the one method the session check needs; tests count it.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
+}
+
+// readSessionRow runs sessionRowSQL: one statement.
+func readSessionRow(ctx context.Context, q rowQuerier, claims account.SessionClaims) (gen int64, dn sql.NullString, iid, pk string, err error) {
+	err = q.QueryRowContext(ctx, sessionRowSQL, claims.AccountID, claims.IdentityID).Scan(&gen, &dn, &iid, &pk)
+	return
+}
+
+func isMissingIdentitiesTable(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such table: account_identities")
+}
+
 // session checks the request's cookie: the signature and lifetime, then the
-// account row (one primary-key read): it must exist, carry the token's
-// generation and not belong to a blacklisted companion. A token older than a
-// day is re-issued (sliding, never past the hard cap).
+// account row with the companion the session signed in with (one read,
+// sessionRowSQL): the account must exist and carry the token's generation,
+// and that companion must still be on the account and not be blacklisted
+// (#1129: a blacklisted companion ends its own sessions, never the owner's
+// other companions'). A token older than a day is re-issued (sliding, never
+// past the hard cap), naming its companion.
 func (s *Server) session(w http.ResponseWriter, r *http.Request) (accountSession, error) {
 	a := s.accountsSvc()
 	var sess accountSession
@@ -424,22 +462,22 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (accountSession
 	if err != nil {
 		return sess, errNoSession
 	}
-	var gen int64
-	var dn sql.NullString
-	err = a.db.QueryRowContext(r.Context(), `SELECT session_gen, identity_pubkey, display_name FROM accounts WHERE account_id = ?`,
-		claims.AccountID).Scan(&gen, &sess.identityPubKey, &dn)
+	gen, dn, iid, pk, err := readSessionRow(r.Context(), a.db, claims)
+	if isMissingIdentitiesTable(err) {
+		return sess, errAccountsUpgrading
+	}
 	if err == sql.ErrNoRows || isMissingAccountTable(err) {
 		return sess, errNoSession
 	}
 	if err != nil {
 		return sess, err
 	}
-	if gen != claims.Gen || identityHidden(s.cfg, sess.identityPubKey) {
+	if gen != claims.Gen || iid == "" || identityHidden(s.cfg, pk) {
 		return sess, errNoSession
 	}
-	sess.claims, sess.displayName = claims, dn.String
+	sess.claims, sess.displayName, sess.identityID, sess.identityPubKey = claims, dn.String, iid, pk
 	if claims.NeedsRenewal(nowMs, a.limits) {
-		if next, err := account.NewClaims(claims.AccountID, claims.Gen, claims.AuthAt, nowMs, a.limits); err == nil {
+		if next, err := account.NewClaims(claims.AccountID, iid, claims.Gen, claims.AuthAt, nowMs, a.limits); err == nil {
 			if tok, err := account.SignSession(key, next); err == nil {
 				setSessionCookie(w, tok, next.ExpiresAt, nowMs)
 				sess.claims = next
@@ -460,6 +498,11 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (account
 			clearSessionCookie(w)
 		}
 		writeError(w, http.StatusUnauthorized, "not signed in")
+		return sess, false
+	}
+	if errors.Is(err, errAccountsUpgrading) {
+		setRetryAfter(w, time.Minute)
+		writeError(w, http.StatusServiceUnavailable, "accounts are being upgraded, please try again in a minute")
 		return sess, false
 	}
 	log.Printf("[accounts] session check failed: %v", err)
@@ -711,17 +754,25 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		status, hash, aid, pk           string
+		status, hash, aid, iid, pk      string
 		provenAt, gen, provenGen, spent sql.NullInt64
 		identityName                    sql.NullString
 	)
+	// The companion that proved the sign-in must still be on the account
+	// it signed in to (#1129): one read, joined by the key's UNIQUE index.
 	err := a.db.QueryRowContext(r.Context(), `SELECT p.status, p.redeem_hash, p.proven_at, p.proven_gen, p.redeemed_at,
-		COALESCE(a.account_id, ''), COALESCE(a.session_gen, 0), COALESCE(a.identity_pubkey, ''), n.name
+		COALESCE(a.account_id, ''), COALESCE(a.session_gen, 0), COALESCE(i.identity_id, ''), p.pubkey, n.name
 		FROM account_proofs p LEFT JOIN accounts a ON a.account_id = p.account_id
-		LEFT JOIN nodes n ON n.public_key = a.identity_pubkey
+		LEFT JOIN account_identities i ON i.pubkey = p.pubkey AND i.account_id = p.account_id
+		LEFT JOIN nodes n ON n.public_key = p.pubkey
 		WHERE p.request_id = ? AND p.kind = 'login'`, body.RequestID).Scan(&status, &hash, &provenAt, &provenGen, &spent,
-		&aid, &gen, &pk, &identityName)
+		&aid, &gen, &iid, &pk, &identityName)
 	refused := func() { writeError(w, http.StatusUnauthorized, "this sign-in cannot be used") }
+	if isMissingIdentitiesTable(err) {
+		setRetryAfter(w, time.Minute)
+		writeError(w, http.StatusServiceUnavailable, "accounts are being upgraded, please try again in a minute")
+		return
+	}
 	if err == sql.ErrNoRows || isMissingAccountTable(err) {
 		refused()
 		return
@@ -736,12 +787,12 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 		refused()
 		return
 	}
-	if status != account.StatusProven || !provenAt.Valid || aid == "" || nowMs-provenAt.Int64 > a.limits.RedeemWindow.Milliseconds() ||
+	if status != account.StatusProven || !provenAt.Valid || aid == "" || iid == "" || nowMs-provenAt.Int64 > a.limits.RedeemWindow.Milliseconds() ||
 		spent.Valid || !provenGen.Valid || provenGen.Int64 != gen.Int64 || identityHidden(s.cfg, pk) {
 		refused()
 		return
 	}
-	claims, err := account.NewClaims(aid, gen.Int64, provenAt.Int64, nowMs, a.limits)
+	claims, err := account.NewClaims(aid, iid, gen.Int64, provenAt.Int64, nowMs, a.limits)
 	if err != nil {
 		refused()
 		return
@@ -842,10 +893,11 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// readAccount is two indexed reads: the companion's name, and the account's
-// list (at most maxMyNodes rows, by primary key) joined to the nodes it
-// names. Hidden nodes (#743) are left out, never written; one batched
-// name lookup for the whole list.
+// readAccount is two indexed reads: the account's companions (#1129, at most
+// maxIdentities rows) with their names, and the account's list (at most
+// maxMyNodes rows, by primary key) joined to the nodes it names. Hidden
+// nodes (#743) are left out of the list, never written; one batched name
+// lookup for the whole list.
 func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountResponse, error) {
 	a := s.accountsSvc()
 	resp := AccountResponse{
@@ -855,13 +907,18 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 		MyNodes:        []AccountNode{},
 		Limits: AccountLimits{MaxMyNodes: a.limits.MaxMyNodes, MaxOwnersPerNode: a.limits.MaxOwnersPerNode,
 			MaxNodesPerCode: a.limits.MaxNodesPerCode, MaxLinkedNodes: a.limits.MaxLinkedNodes,
-			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour))},
+			ObjectionDays: int(a.limits.ObjectionWindow / (24 * time.Hour)), MaxIdentities: a.limits.MaxIdentities},
 	}
-	var nm sql.NullString
-	if err := a.db.QueryRowContext(ctx, `SELECT name FROM nodes WHERE public_key = ?`, sess.identityPubKey).Scan(&nm); err != nil && err != sql.ErrNoRows {
+	ids, err := s.readIdentities(ctx, sess)
+	if err != nil {
 		return resp, err
 	}
-	resp.IdentityName = nm.String
+	resp.Identities = ids
+	for _, id := range ids {
+		if id.Current {
+			resp.IdentityName = id.Name
+		}
+	}
 	rows, err := a.db.QueryContext(ctx, `SELECT m.pubkey, COALESCE(n.name, m.name_hint, ''), COALESCE(n.role, ''), m.added_at
 		FROM account_my_nodes m LEFT JOIN nodes n ON n.public_key = m.pubkey
 		WHERE m.account_id = ? ORDER BY m.added_at, m.pubkey LIMIT ?`, sess.claims.AccountID, a.limits.MaxMyNodes)
@@ -981,7 +1038,7 @@ func (a *accountService) revocationCap() int { return 2 * a.limits.MaxQueuedRequ
 // held over the queue file checks so two at once cannot both queue;
 // revocations are rare.
 func (a *accountService) queueRevocation(w http.ResponseWriter, cmd account.Command) (string, bool) {
-	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey
+	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if id, ok := a.revocations[key]; ok {

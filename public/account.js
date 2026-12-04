@@ -415,12 +415,24 @@
         '<p class="acct-status" id="acctError" role="alert"></p>' +
         '<p class="acct-note">Only a companion can sign in. Which nodes are on your list, and that your companion has an account, is never shown publicly.</p>' +
       '</section>';
-    var input = el.querySelector('#acctSearch');
+    var dev = el.querySelector('.acct-device');
+    if (dev) dev.addEventListener('click', function (e) {
+      var b = e.target.closest('.acct-device-btn');
+      if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
+    });
+    var update = searchCompanions(el.querySelector('#acctSearch'), el.querySelector('#acctResults'), startSignIn);
+    if (prefill) update();
+  }
+
+  // searchCompanions wires a search box to its result list: a pasted key is
+  // offered at once, a name is looked up (companions only), and a tap on a
+  // result calls onPick(pubkey). Shared by sign-in and adding a companion
+  // (#1129). Returns the update function.
+  function searchCompanions(input, results, onPick) {
     var timer = null;
     var seq = 0;
     function update() {
       var q = input.value;
-      var results = el.querySelector('#acctResults');
       var key = normalizeKey(q);
       if (key) {
         results.innerHTML = '<li><button type="button" class="btn btn-secondary acct-pick" data-key="' + esc(key) + '">Use key ' + esc(key.slice(0, 8)) + '…</button></li>';
@@ -438,16 +450,11 @@
       }, function () { /* the search is a convenience: a pasted key still works */ });
     }
     input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(update, 250); });
-    var dev = el.querySelector('.acct-device');
-    if (dev) dev.addEventListener('click', function (e) {
-      var b = e.target.closest('.acct-device-btn');
-      if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
-    });
-    el.querySelector('#acctResults').addEventListener('click', function (e) {
+    results.addEventListener('click', function (e) {
       var b = e.target.closest('.acct-pick');
-      if (b) startSignIn(b.getAttribute('data-key'));
+      if (b) onPick(b.getAttribute('data-key'));
     });
-    if (prefill) update();
+    return update;
   }
 
   // firmwareNote is the line under the buttons: which button fits which
@@ -501,30 +508,15 @@
   // the companion's signature over it, then the signed sign-in to poll and
   // redeem. The link is closed whatever happens.
   function signInWithDevice(kind) {
-    var CL = root.CompanionLink;
     var v = view;
     var el = page();
-    if (!CL || !v || !el) return;
+    if (!root.CompanionLink || !v || !el) return;
     var btns = el.querySelectorAll('.acct-device-btn');
     function busy(on) { for (var i = 0; i < btns.length; i++) btns[i].disabled = on; }
-    var link = kind === 'serial' ? CL.serial() : CL.bluetooth();
-    var info = null, ch = null;
     busy(true);
-    deviceStatus('Connecting to your companion…');
-    link.connect().then(function () {
-      return CL.selfInfo(link);
-    }).then(function (i) {
-      info = i;
-      deviceStatus('Connected to ' + (i.name || 'your companion') + ' (' + i.pubkey.slice(0, 8) + '…). Asking it to sign…');
-      return call('POST', '/account/login/challenge', { pubkey: i.pubkey });
-    }).then(function (c) {
-      ch = c;
-      return CL.sign(link, asciiBytes(c.challenge));
-    }).then(function (sig) {
-      return call('POST', '/account/login/signed', { challengeId: ch.challengeId, signature: CL.hex(sig) });
-    }).then(function (res) {
-      var p = { requestId: res.requestId, redeemSecret: res.redeemSecret, expiresAt: res.expiresAt, signed: true,
-        name: info.name || '', startedAt: Date.now() };
+    signWithCompanion(kind, '/account/login/challenge', '/account/login/signed', deviceStatus).then(function (r) {
+      var p = { requestId: r.res.requestId, redeemSecret: r.res.redeemSecret, expiresAt: r.res.expiresAt, signed: true,
+        name: r.info.name || '', startedAt: Date.now() };
       writePending(p);
       if (view === v) renderSigned(p);
     }, function (e) {
@@ -532,7 +524,35 @@
       var text = signedError(e, kind);
       if (text) deviceStatus(text, 'error');
       else deviceStatus('', 'info');
-    }).then(function () { return link.close(); });
+    });
+  }
+
+  // signWithCompanion is one Bluetooth/USB signature (#1018 M1b, shared with
+  // adding a companion, #1129): connect, read the companion's key from
+  // SELF_INFO, ask the server for a challenge at challengePath, have the
+  // companion sign it and send the signature to signedPath. status(text)
+  // reports each step. Resolves with {info, res}; the link is closed
+  // whatever happens.
+  function signWithCompanion(kind, challengePath, signedPath, status) {
+    var CL = root.CompanionLink;
+    var link = kind === 'serial' ? CL.serial() : CL.bluetooth();
+    var info = null, ch = null;
+    status('Connecting to your companion…');
+    var run = link.connect().then(function () {
+      return CL.selfInfo(link);
+    }).then(function (i) {
+      info = i;
+      status('Connected to ' + (i.name || 'your companion') + ' (' + i.pubkey.slice(0, 8) + '…). Asking it to sign…');
+      return call('POST', challengePath, { pubkey: i.pubkey });
+    }).then(function (c) {
+      ch = c;
+      return CL.sign(link, asciiBytes(c.challenge));
+    }).then(function (sig) {
+      return call('POST', signedPath, { challengeId: ch.challengeId, signature: CL.hex(sig) });
+    }).then(function (res) { return { info: info, res: res }; });
+    function close() { try { return Promise.resolve(link.close()).catch(function () {}); } catch (e) { return Promise.resolve(); } }
+    return run.then(function (r) { return close().then(function () { return r; }); },
+      function (e) { return close().then(function () { throw e; }); });
   }
 
   // The Bluetooth/USB sign-in after the signature: waiting for the
@@ -704,6 +724,7 @@
               : '<p class="acct-muted">No nodes yet. Add them from <a href="#/home">My Mesh</a>.</p>') +
         '<p><a href="#/home">Open My Mesh →</a></p>' +
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
+        '<div class="acct-ids-host" id="acctIdsHost"></div>' +
         '<h2 class="acct-h2">Display name</h2>' +
         '<form class="acct-row acct-profile"><label class="acct-sr" for="acctName">Display name</label>' +
           '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional, not shown publicly">' +
@@ -718,6 +739,50 @@
       '</section>';
     wireAccount(el, max);
     renderLinks(el);
+    renderIdentities(el);
+  }
+
+  // renderIdentities fills "Your companions" (#1129, account-identities.js).
+  function renderIdentities(el) {
+    var host = el.querySelector('#acctIdsHost');
+    if (!host || !root.AccountIdentities || !view) return;
+    var v = view;
+    if (v.idPoller) { v.idPoller.cancel(); v.idPoller = null; }
+    var flash = v.idFlash || null;
+    v.idFlash = null;
+    root.AccountIdentities.render(host, {
+      call: call,
+      account: state.account,
+      flash: flash,
+      refresh: function (outcome) {
+        v.idFlash = outcome || null;
+        refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
+      },
+      poll: function (id, onUpdate) {
+        var AC = root.AntennaClaims;
+        if (v.idPoller) v.idPoller.cancel();
+        v.idPoller = AC.createStatusPoller({
+          settings: AC.DEFAULT_SETTINGS,
+          isAlive: function () { return v.alive; },
+          fetchStatus: function (rid) { return call('GET', '/account/identities/requests/' + encodeURIComponent(rid)); },
+          keepGoing: function (st) { return !root.AccountIdentities.statusLine(st).done; },
+          onUpdate: onUpdate,
+          onGiveUp: function () { onUpdate({ status: 'pending' }); }
+        });
+        v.idPoller.start(id);
+      },
+      stopPoll: function () { if (v.idPoller) v.idPoller.cancel(); },
+      waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
+      signWithCompanion: signWithCompanion,
+      searchCompanions: searchCompanions,
+      confirmRemove: function (id) {
+        var AI = root.AccountIdentities;
+        confirmStep('Remove ' + AI.title(id) + ' (' + id.prefix + '…) from your account? Every session of your account ends, this one too: sign in again with one of your other companions.',
+          'Remove companion', function () {
+            return call('DELETE', '/account/identities/' + encodeURIComponent(id.id));
+          }, REVOKE_TEXT.removeCompanion, AI.removeError);
+      }
+    });
   }
 
   // renderLinks fills the owned nodes and notices (account-links.js).
@@ -809,6 +874,11 @@
   }
 
   var REVOKE_TEXT = {
+    removeCompanion: {
+      waiting: 'Removing the companion…',
+      done: 'The companion is removed and every session of your account has ended. Sign in again with one of your other companions.',
+      failed: 'The companion was not removed. Sign in again and retry.'
+    },
     signOutAll: {
       waiting: 'Signing out everywhere…',
       done: 'Signed out everywhere. Every session of this account has ended.',
@@ -833,7 +903,8 @@
     return { done: true, ok: false, text: text.failed + why, kind: 'error' };
   }
 
-  function confirmStep(question, action, run, text) {
+  // errorText (optional) is the line for a refused request.
+  function confirmStep(question, action, run, text, errorText) {
     var box = page() && page().querySelector('#acctConfirm');
     if (!box) return;
     box.hidden = false;
@@ -860,7 +931,7 @@
       }, function (e) {
         yes.disabled = no.disabled = false;
         writeFailed(e);
-        show({ text: (e && e.status === 401) ? 'This session has already ended. Sign in again.' : 'That did not work. Try again.', kind: 'error' });
+        show({ text: (e && e.status === 401) ? 'This session has already ended. Sign in again.' : (errorText ? errorText(e) : 'That did not work. Try again.'), kind: 'error' });
       });
     });
   }

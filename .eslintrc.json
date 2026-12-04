@@ -46,6 +46,7 @@
     "MyNodes": "readonly",
     "Account": "readonly",
     "AccountLinks": "readonly",
+    "AccountIdentities": "readonly",
     "ObserverAirtime": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",

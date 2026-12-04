@@ -42,7 +42,7 @@ func (f *snapFixture) node(pk, name, role string, seen time.Duration) {
 }
 
 func (f *snapFixture) account(i int) {
-	f.exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, snapAccount(i), fmt.Sprintf("%064x", i))
+	f.exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, snapAccount(i))
 }
 
 // link adds a link; ended 0 is active. Returns its id.

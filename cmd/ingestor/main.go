@@ -172,6 +172,7 @@ func main() {
 		}
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
+	accounts.blacklisted = cfg.IsNodeBlacklisted
 	if cfg.Accounts.Requested() {
 		oc := newOwnerSnapshotConfig(cfg)
 		accounts.snapshot = &oc
