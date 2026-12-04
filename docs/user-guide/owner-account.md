@@ -116,9 +116,13 @@ This works the same whether you linked the node with a code in its name (verifie
 
 ### What is public
 
-Nothing, unless you choose it: tick **Show "N verified owners" on the node page** on the node's card. Once at least one owner has, the node page shows how many verified owners the node has, never who they are.
+Nothing about you, unless you choose it: tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card. Both verified and self-reported owners can tick it, per node.
 
-That tick does not put you on any public list of owners. A public owner list needs its own, separate opt-in with a label that says so; a tick given under the label above never counts for it.
+- **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is the public contact you last saved through your account on one of those nodes; without one you are listed as "Anonymous owner". Your display name and companion key are never shown.
+- **The node page** shows how many verified owners the node has, never who they are. Self-reported owners are not counted there.
+- An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node card says so, and **Stop showing the count** withdraws it.
+
+The totals on the Owners tab (how many owners and owned nodes, coverage, station data) count every owner, ticked or not, without naming anyone.
 
 ## Privacy
 

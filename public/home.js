@@ -367,6 +367,12 @@
     }
 
     if (!myNodes.length) {
+      // #1033: the last node was removed (here or on another page). Render the
+      // empty Home again, so the configured hero title and subtitle and
+      // "Claim your first node" come back without a reload. Skipped when the
+      // page already shows that state (onboarding prompt present and shown).
+      const onboard = document.querySelector('.onboarding-prompt');
+      if (!onboard || onboard.style.display === 'none') { renderHome(grid.parentElement); return; }
       grid.innerHTML = '';
       return;
     }
@@ -531,10 +537,9 @@
     grid.querySelectorAll('.mnc-remove').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        removeMyNode(btn.dataset.key); // MyNodes.onChange re-renders the grid
-        // Update title if no nodes left
-        const h1 = document.querySelector('.home-hero h1');
-        if (h1 && !getMyNodes().length) h1.textContent = 'CoreScope';
+        // MyNodes.onChange re-renders the grid, and the empty Home once the
+        // last node is gone (#1033).
+        removeMyNode(btn.dataset.key);
       });
     });
 

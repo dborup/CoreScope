@@ -21,7 +21,8 @@ function load(answer) {
   ctx.fetch = (url, opts) => {
     calls.push({ url, opts });
     const a = answer || { status: 200, text: '{"ok":true}' };
-    return Promise.resolve({ ok: a.status >= 200 && a.status < 300, status: a.status, text: () => Promise.resolve(a.text) });
+    return Promise.resolve({ ok: a.status >= 200 && a.status < 300, status: a.status, text: () => Promise.resolve(a.text),
+      blob: () => Promise.resolve({ blobOf: a.text }) });
   };
   vm.createContext(ctx);
   vm.runInContext(SRC, ctx, { filename: SRC_PATH });
@@ -102,6 +103,32 @@ test('a signal is passed through for aborts', async () => {
   const signal = { aborted: false };
   await AK.create().request('GET', '/x', { signal });
   assert.strictEqual(calls[0].opts.signal, signal);
+});
+
+// #1017 M6: the station photo upload sends the image itself, and the
+// admin review fetches the pending image with the key, as a blob.
+test('a raw body is sent as it is, with its own Content-Type', async () => {
+  const { AK, calls } = load({ status: 202, text: '{"photoId":"0123456789abcdef"}' });
+  const img = { size: 3, type: 'image/jpeg' };
+  const res = await AK.create().request('POST', '/antenna-claims/requests/abc/photo', { raw: img, contentType: 'image/jpeg' });
+  assert.strictEqual(calls[0].opts.body, img, 'the image was not sent as it is');
+  assert.strictEqual(calls[0].opts.headers['Content-Type'], 'image/jpeg');
+  assert.strictEqual(calls[0].opts.method, 'POST');
+  assert.strictEqual(res.photoId, '0123456789abcdef');
+});
+
+test('blob: true answers the body as a blob, and errors still carry the status', async () => {
+  const { AK, calls } = load({ status: 200, text: 'JPEGBYTES' });
+  const s = AK.create();
+  s.set('secret-key-secret-key');
+  const b = await s.request('GET', '/admin/antenna-claims/photos/0123456789abcdef', { admin: true, blob: true });
+  assert.strictEqual(b.blobOf, 'JPEGBYTES');
+  assert.strictEqual(calls[0].opts.headers['X-API-Key'], 'secret-key-secret-key');
+  assert.strictEqual(calls[0].url, '/api/admin/antenna-claims/photos/0123456789abcdef', 'the key must never be in the URL');
+  const bad = load({ status: 404, text: '{"error":"photo not found"}' });
+  let err = null;
+  try { await bad.AK.create().request('GET', '/admin/x', { blob: true }); } catch (e) { err = e; }
+  assert.ok(err && err.status === 404 && err.message === 'photo not found', String(err && err.message));
 });
 
 test('both admin pages use the shared session, not their own key variable', () => {
