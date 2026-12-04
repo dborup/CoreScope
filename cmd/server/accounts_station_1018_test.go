@@ -459,7 +459,7 @@ func TestStation1018_DoneShowsTheEditAtOnce(t *testing.T) {
 	if d := station(); d == nil || d.AntennaType != "yagi" {
 		t.Fatalf("after done: %+v", d)
 	}
-	if e.svc.takeStationEdit(got.RequestID) {
+	if e.svc.takeOwnerEdit(got.RequestID) {
 		t.Fatal("the edit is remembered after its done was read")
 	}
 }

@@ -1470,6 +1470,17 @@
       }, HASH_DEBOUNCE_MS);
     }
 
+    /* A navigation (a link, back/forward) changes the address and fires
+     * popstate in one task; hashchange, which rebuilds the page and
+     * destroys this tool, follows in a later task. A write still pending
+     * belongs to the entry being left: run in between, it would copy this
+     * reach into the new address (#/map?profile=… gained reach=…), and the
+     * next mount would open the reach and put the profile away. */
+    function onPopState() {
+      clearTimeout(hashTimer);
+      hashTimer = null;
+    }
+
     function onGeometryInput(e) {
       var f = REQUEST_FIELDS.filter(function (k) { return ui[k] === e.target; })[0];
       var v = boundedNumber(f, e.target.value);
@@ -1606,6 +1617,7 @@
     buildToggle();
     global.document.addEventListener('keydown', onKey);
     global.addEventListener('theme-refresh', onThemeChange);
+    global.addEventListener('popstate', onPopState);
 
     return {
       arm: arm,
@@ -1621,6 +1633,7 @@
         clearTimeout(hashTimer);
         global.document.removeEventListener('keydown', onKey);
         global.removeEventListener('theme-refresh', onThemeChange);
+        global.removeEventListener('popstate', onPopState);
         if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
         if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
         if (hint && hint.parentNode) hint.parentNode.removeChild(hint);

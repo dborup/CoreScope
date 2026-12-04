@@ -75,8 +75,21 @@ test('packets.js builds its DAGI notice from the shared text, for DAGI only (no 
   assert.ok(!/only adverts are shown/.test(fn), 'packets.js still has its own copy of the text');
 });
 
+// The notice (#1055 owner report): one short line (the rule, and the count
+// for DAGI) whose title is the explanation, which "why?" opens below it.
 function noticeCtx(o) {
   const el = { textContent: '', hidden: true };
+  const parts = {
+    liveScopeLine: { title: '' },
+    liveScopeRule: { textContent: '' },
+    liveScopeCount: { textContent: '' },
+    liveScopeWhy: { textContent: '', hidden: true },
+    liveScopeWhyBtn: {
+      attrs: { 'aria-expanded': 'false' },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k]; },
+    },
+  };
   const chip = { textContent: '', hidden: true };
   const placeholder = { textContent: 'Waiting for packets…' };
   let hiddenCalls = 0;
@@ -85,7 +98,7 @@ function noticeCtx(o) {
     ScopeMemberFilter: loadScopeFilter(),
     AreaFilter: { getAreaParam: () => o.area || '' },
     document: {
-      getElementById: (id) => (id === 'liveScopeNotice' ? el : id === 'liveMemberLoading' ? chip : null),
+      getElementById: (id) => (id === 'liveScopeNotice' ? el : id === 'liveMemberLoading' ? chip : parts[id] || null),
       querySelector: (q) => (q === '#liveFeed .live-feed-empty' ? placeholder : null),
     },
     liveNoticeGeneration: 0,
@@ -98,23 +111,31 @@ function noticeCtx(o) {
       queryString: () => o.dagi,
       hiddenCount: () => { hiddenCalls++; return Promise.resolve(o.hidden || 0); },
       hiddenNotice: (n) => (n > 0 ? n + ' nodes have no position.' : ''),
+      hiddenShort: (n) => (n > 0 ? n + ' nodes not on map' : ''),
     };
   }
   vm.createContext(ctx);
   // renderLiveScopeNotice's slice runs on to renderMemberLoading, so it
   // declares the FEED_* texts and memberLoadingText that sit between them.
   vm.runInContext(liveFn('liveScopeSelection') + liveFn('liveMemberScopesReady') + liveFn('renderLiveScopeNotice') +
-    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('renderAreaRule'), ctx);
-  return { ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls };
+    liveFn('renderMemberLoading') + liveFn('feedEmptyText') + liveFn('setLiveScopeWhyOpen') +
+    liveFn('renderAreaRule') + liveFn('revealLiveScopeAfterPick'), ctx);
+  return {
+    ctx, el, chip, placeholder, hiddenCalls: () => hiddenCalls,
+    why: parts.liveScopeWhy, line: parts.liveScopeLine, rule: parts.liveScopeRule, count: parts.liveScopeCount,
+    whyBtn: parts.liveScopeWhyBtn,
+  };
 }
 
 test('Live notice: hidden with no selection', async () => {
   const t = noticeCtx({ dagi: '' });
-  t.el.hidden = false; t.el.textContent = 'old';
+  t.el.hidden = false; t.why.textContent = 'old'; t.rule.textContent = 'old'; t.count.textContent = 'old';
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, true);
-  assert.strictEqual(t.el.textContent, '');
+  assert.strictEqual(t.why.textContent, '');
+  assert.strictEqual(t.rule.textContent, '');
+  assert.strictEqual(t.count.textContent, '');
   assert.strictEqual(t.hiddenCalls(), 0, 'no hidden-count request without DAGI');
 });
 
@@ -123,15 +144,23 @@ test('Live notice: Area on the feed (decision 1) shows the Area text', async () 
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, false);
-  assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
+  assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
+  assert.strictEqual(t.count.textContent, '', 'no DAGI, no count');
+  assert.strictEqual(t.line.title, t.why.textContent);
 });
 
 test('Live notice: a checked DAGI code shows the Packets text (and its rule, #1055 M3) plus the hidden count', async () => {
   const t = noticeCtx({ dagi: '&kommune=0751', hidden: 4 });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.el.textContent, LIVE_FROM_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.why.textContent, LIVE_FROM_TEXT, 'the text shows before the count answers');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
+  assert.strictEqual(t.count.textContent, '');
   await settle();
-  assert.strictEqual(t.el.textContent, LIVE_FROM_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.why.textContent, LIVE_FROM_TEXT + ' 4 nodes have no position.');
+  assert.strictEqual(t.line.title, t.why.textContent, 'the explanation is the line\'s title');
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
+  assert.strictEqual(t.count.textContent, '4 nodes not on map');
   assert.strictEqual(t.el.hidden, false);
 });
 
@@ -142,7 +171,65 @@ test('Live notice: a late hidden count of an older selection does not come back'
   t.ctx.renderLiveScopeNotice();
   await settle();
   assert.strictEqual(t.el.hidden, true);
-  assert.strictEqual(t.el.textContent, '');
+  assert.strictEqual(t.why.textContent, '');
+  assert.strictEqual(t.count.textContent, '', 'the late count came back');
+});
+
+test('Live notice: a cleared filter closes the explanation, a new pick shows the line alone (#1092 review F5)', async () => {
+  const t = noticeCtx({ dagi: '&kommune=0751', hidden: 4 });
+  t.ctx.renderLiveScopeNotice();
+  await settle();
+  t.ctx.setLiveScopeWhyOpen(true);
+  assert.strictEqual(t.whyBtn.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(t.why.hidden, false);
+  t.ctx.renderLiveScopeNotice(); // the same selection again (a count, a rule)
+  await settle();
+  assert.strictEqual(t.why.hidden, false, 'an open explanation closed while the filter stayed on');
+  t.ctx.DagiFilter.queryString = () => '';
+  t.ctx.renderLiveScopeNotice(); // the clear
+  assert.strictEqual(t.el.hidden, true);
+  assert.strictEqual(t.whyBtn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(t.why.hidden, true);
+  t.ctx.DagiFilter.queryString = () => '&kommune=0751';
+  t.ctx.renderLiveScopeNotice(); // the next pick
+  await settle();
+  assert.strictEqual(t.el.hidden, false);
+  assert.strictEqual(t.whyBtn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(t.why.hidden, true, 'the explanation came back open');
+});
+
+test('Live: a pick asks the fit tracker to show the selector and notice, only with a filter on (#1092 review F2)', () => {
+  const t = noticeCtx({ dagi: '' });
+  let asked = 0;
+  t.ctx._controlsRevealScope = () => { asked++; };
+  t.ctx.revealLiveScopeAfterPick();
+  assert.strictEqual(asked, 0, 'a clear scrolled the panel');
+  t.ctx.DagiFilter.queryString = () => '&kommune=0751';
+  t.ctx.revealLiveScopeAfterPick();
+  assert.strictEqual(asked, 1);
+  t.ctx._controlsRevealScope = null; // the page was left
+  t.ctx.revealLiveScopeAfterPick();
+  const a = noticeCtx({ area: 'AARHUS' });
+  a.ctx._controlsRevealScope = () => { asked++; };
+  a.ctx.revealLiveScopeAfterPick();
+  assert.strictEqual(asked, 2);
+  for (const handler of [/AreaFilter\.onChange\(function \(\) \{[^}]*renderLiveScopeNotice\(\);\s*revealLiveScopeAfterPick\(\);/,
+    /DagiFilter\.onChange\(function \(\) \{[^}]*renderLiveScopeNotice\(\);\s*revealLiveScopeAfterPick\(\);/]) {
+    assert.ok(handler.test(LIVE), 'a pick handler does not ask: ' + handler);
+  }
+});
+
+test('scrollTopToShow: just enough down or up; a target taller than the box shows its top (#1092 review F2)', () => {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(liveFn('scrollTopToShow'), ctx);
+  const f = ctx.scrollTopToShow;
+  // A box showing [100, 300] scrolled by 50.
+  assert.strictEqual(f(50, 100, 300, 150, 250), 50, 'in view: no scroll');
+  assert.strictEqual(f(50, 100, 300, 280, 340), 90, 'below the fold: down by 40');
+  assert.strictEqual(f(50, 100, 300, 70, 120), 20, 'above: up by 30');
+  assert.strictEqual(f(50, 100, 300, 250, 600), 200, 'taller than the box: its top at the top');
+  assert.strictEqual(f(0, 100, 300, 100, 300), 0, 'exactly the box');
 });
 
 test('advertsOnlyNotice: loading says no packet is shown yet (review F1)', () => {
@@ -163,15 +250,50 @@ test('advertsOnlyNotice: an Area with no member says it filters nothing (review 
   assert.strictEqual(S.advertsOnlyNotice({ dagi: true, areaEmpty: true }), PACKETS_TEXT, 'areaEmpty without an Area is ignored');
 });
 
+test('advertsOnlyShort: the one-line rule for each state, named after the area rule (#1055 owner report, M3)', () => {
+  const S = loadScopeFilter();
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true }), 'From the area: adverts only', 'From unless a rule is given');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, rule: 'from' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, rule: 'from' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'touches' }), 'Touches the area: any type');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, rule: 'bogus' }), 'From the area: adverts only');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true }), 'From the area: loading member nodes…');
+  assert.strictEqual(S.advertsOnlyShort({ dagi: true, loading: true, rule: 'touches' }), 'Touches the area: loading member nodes…');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true, rule: 'touches' }), 'Empty area: not filtering');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, areaEmpty: true, loading: true }), 'From the area: loading member nodes…', 'loading first, as the notice');
+  assert.strictEqual(S.advertsOnlyShort({ area: true, dagi: true, areaEmpty: true }), 'From the area: adverts only', 'DAGI still filters');
+  assert.strictEqual(S.advertsOnlyShort({ loading: true }), '');
+  assert.strictEqual(S.advertsOnlyShort({}), '');
+  assert.strictEqual(S.advertsOnlyShort(null), '');
+});
+
+test('advertsOnlyShort and advertsOnlyNotice agree on when there is a notice', () => {
+  const S = loadScopeFilter();
+  for (const area of [false, true]) for (const dagi of [false, true]) for (const loading of [false, true]) for (const areaEmpty of [false, true]) for (const rule of ['from', 'touches']) {
+    const sel = { area, dagi, loading, areaEmpty, rule };
+    assert.strictEqual(!!S.advertsOnlyShort(sel), !!S.advertsOnlyNotice(sel), JSON.stringify(sel));
+  }
+});
+
+test('DagiFilter.hiddenShort: the count for the one-line notice', () => {
+  const D = loadDagi('#/live').DF;
+  assert.strictEqual(D.hiddenShort(18), '18 nodes not on map');
+  assert.strictEqual(D.hiddenShort(1), '1 node not on map');
+  assert.strictEqual(D.hiddenShort(0), '');
+  assert.strictEqual(D.hiddenShort('x'), '');
+});
+
 test('Live notice: loading while a set is not loaded, the Area text once it is', async () => {
   let ready = false;
   const scopes = { areaReady: () => ready, dagiReady: () => true, areaEmpty: () => false };
   const t = noticeCtx({ area: 'AARHUS', scopes });
   t.ctx.renderLiveScopeNotice();
-  assert.match(t.el.textContent, /^Area filter: loading the member nodes/);
+  assert.match(t.why.textContent, /^Area filter: loading the member nodes/);
+  assert.strictEqual(t.rule.textContent, 'From the area: loading member nodes…');
   ready = true;
   t.ctx.renderLiveScopeNotice();
-  assert.match(t.el.textContent, /^Area filter: only adverts are shown/);
+  assert.match(t.why.textContent, /^Area filter: only adverts are shown/);
+  assert.strictEqual(t.rule.textContent, 'From the area: adverts only');
 });
 
 test('N2: while a set loads, the chip under the header and the feed placeholder say so; once loaded they go back', async () => {
@@ -219,7 +341,8 @@ test('Live notice: an Area with no member says it does not filter the feed (F3)'
   const scopes = { areaReady: () => true, dagiReady: () => true, areaEmpty: () => true };
   const t = noticeCtx({ area: 'EMPTY', scopes });
   t.ctx.renderLiveScopeNotice();
-  assert.strictEqual(t.el.textContent, 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+  assert.strictEqual(t.why.textContent, 'Area filter: no node with a position lies in the selected area, so it does not filter the feed.');
+  assert.strictEqual(t.rule.textContent, 'Empty area: not filtering');
 });
 
 // ---------- the member sets ----------
@@ -711,9 +834,39 @@ test('live.js markup: #liveDagiFilter right after #liveAreaFilter, and the notic
   const area = LIVE.indexOf('<div id="liveAreaFilter"');
   const dagi = LIVE.indexOf('<div id="liveDagiFilter"');
   assert.ok(area > 0 && dagi > area, 'no #liveDagiFilter after #liveAreaFilter');
-  assert.strictEqual(LIVE.slice(area, dagi).replace(/^<div id="liveAreaFilter"[^>]*><\/div>/, '').trim(), '',
+  // Only the opening of its row with the area rule (#1087 review N2).
+  assert.strictEqual(LIVE.slice(area, dagi).replace(/^<div id="liveAreaFilter"[^>]*><\/div>/, '')
+    .replace(/<!--[\s\S]*?-->/g, '').trim(), '<div class="live-dagi-rule">',
     'something sits between the two controls');
   assert.ok(/id="liveScopeNotice"[^>]*class="dagi-notice[^"]*"[^>]*role="status"[^>]*hidden/.test(LIVE), 'no hidden status notice');
+});
+
+test('live.js markup and CSS: the line and "why?" share one row that never wraps; the explanation is its own row (#1092 review F1)', () => {
+  const at = LIVE.indexOf('<div id="liveScopeNotice"');
+  const notice = LIVE.slice(at, LIVE.indexOf('</div>', at));
+  assert.ok(/<span class="live-scope-notice-head"><span id="liveScopeLine" class="live-scope-notice-line">[\s\S]*?<\/span><\/span><button [^>]*id="liveScopeWhyBtn"[^>]*>why\?<\/button><\/span>\s*<span id="liveScopeWhy"/.test(notice), notice);
+  const css = fs.readFileSync(__dirname + '/public/live.css', 'utf8');
+  const rule = (sel) => { const i = css.indexOf('\n' + sel + ' {'); assert.ok(i >= 0, 'no rule ' + sel); return css.slice(i, css.indexOf('}', i)); };
+  const head = rule('.live-scope-notice-head');
+  assert.ok(/display: flex;/.test(head) && /flex-wrap: nowrap;/.test(head) && /min-width: 0;/.test(head), head);
+  const line = rule('.live-scope-notice-line');
+  assert.ok(/min-width: 0;/.test(line) && /overflow: hidden;/.test(line) && /text-overflow: ellipsis;/.test(line) && /white-space: nowrap;/.test(line), line);
+  const btn = rule('.live-scope-notice-why-btn');
+  assert.ok(/flex: none;/.test(btn) && /white-space: nowrap;/.test(btn), btn);
+  assert.ok(!/flex-wrap: wrap/.test(rule('.live-controls-body .live-scope-notice')), 'the notice wraps "why?" again');
+});
+
+test('live.css: "why?" has the 48 px hit area of the panel\'s other controls on a touch screen, unclipped (#1092 review F4)', () => {
+  const css = fs.readFileSync(__dirname + '/public/live.css', 'utf8');
+  const coarse = css.split('@media (pointer: coarse) {').slice(1).map(b => b.slice(0, b.indexOf('\n}\n'))).join('\n');
+  const at = coarse.indexOf('.live-scope-notice-why-btn::after {');
+  assert.ok(at >= 0, coarse);
+  const after = coarse.slice(at, coarse.indexOf('}', at));
+  assert.ok(/width: max\(100%, 48px\);/.test(after) && /height: 48px;/.test(after), after);
+  assert.ok(/right: 0;/.test(after), 'the hit area reaches past the notice into the next control: ' + after);
+  assert.ok(/\.live-area-rule button,\s*\.live-controls-body \.live-dagi-filter-container :is\(\.dagi-trigger, \.dagi-clear\) \{ z-index: 1; \}/.test(coarse),
+    'the DAGI row\'s controls do not stay above the hit area');
+  assert.ok(/\.live-controls\.is-expanded \.live-toggles\.live-scope-toggles \{ overflow: visible; \}/.test(css), 'the scope row clips the hit area');
 });
 
 test('live.js destroy(): offChange and release for the DAGI control, the outline and the member sets', () => {
