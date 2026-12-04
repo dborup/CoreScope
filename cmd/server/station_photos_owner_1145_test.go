@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+)
+
+// #1145 — a permanent photo upload for signed-in owners, the read-only
+// server side: POST /api/account/nodes/{pubkey}/photo is authorised by the
+// account session and an active verified link, adds the photo to the
+// node's station details in force with no upload window, and queues the
+// same OpPhotoSubmit as the anonymous route (with the account and its
+// session generation, which the ingestor checks again). Every refusal
+// queues nothing and writes nothing. The anonymous claim-id route keeps
+// its window.
+
+func ownerPhotoPath(pk string) string { return "/api/account/nodes/" + pk + "/photo" }
+
+// ownerPhotoEnv is stationEnv with photos on (the default) and the claim
+// tables in place.
+func ownerPhotoEnv(t *testing.T, mod func(*antennaclaim.Config)) (*acc1018Env, string) {
+	t.Helper()
+	e, tok := stationEnv(t, nil, detailsOn(mod))
+	return e, tok
+}
+
+// ownerPhoto POSTs body as an owner's photo of pk, same-origin, with the
+// session cookie when tok is not "".
+func (e *acc1018Env) ownerPhoto(tok, pk, ct string, body []byte, mod ...func(*http.Request)) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", ownerPhotoPath(pk), bytes.NewReader(body))
+	r.Host = "scope.example"
+	r.Header.Set("Origin", "https://scope.example")
+	if ct != "" {
+		r.Header.Set("Content-Type", ct)
+	}
+	if tok != "" {
+		withCookie(tok)(r)
+	}
+	for _, m := range mod {
+		m(r)
+	}
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, r)
+	e.now = e.now.Add(time.Millisecond)
+	return w
+}
+
+// claimQueued is the antenna-claim queue's commands.
+func (e *acc1018Env) claimQueued() []antennaclaim.Command {
+	e.t.Helper()
+	raw, err := e.srv.claims.queue.PendingValues()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out := make([]antennaclaim.Command, 0, len(raw))
+	for _, rc := range raw {
+		var c antennaclaim.Command
+		if err := json.Unmarshal(rc.Data, &c); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// station writes c as the ingestor would.
+func (e *acc1018Env) station(c claimRow898) {
+	e.t.Helper()
+	insertClaimRow898(e.t, e.srv.db.conn, e.now, c)
+	e.srv.claims.invalidateOwners()
+}
+
+// An owner with a verified link adds a photo to details proven 90 days ago:
+// no recent claim is needed. The anonymous route refuses the same claim.
+func TestOwnerPhoto1145_OwnerUploadsWithNoRecentClaim(t *testing.T) {
+	e, tok := ownerPhotoEnv(t, nil)
+	if !e.srv.claims.photos.enabled {
+		t.Fatal("photos are off in the fixture")
+	}
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+	old := stationRow(photoClaim, hill)
+	old.provenAt = e.now.Add(-90 * 24 * time.Hour).UnixMilli()
+	e.station(old)
+	jpg := encodeTestJPEG(t, quadImage(64, 48))
+
+	anon := httptest.NewRequest("POST", "/api/antenna-claims/requests/"+photoClaim+"/photo", bytes.NewReader(jpg))
+	anon.Header.Set("Content-Type", "image/jpeg")
+	aw := httptest.NewRecorder()
+	e.router.ServeHTTP(aw, anon)
+	if aw.Code != http.StatusConflict {
+		t.Fatalf("anonymous route outside the window: %d %s", aw.Code, aw.Body)
+	}
+
+	w := e.ownerPhoto(tok, hill, "image/jpeg", jpg)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("owner upload: %d %s", w.Code, w.Body)
+	}
+	var resp StationPhotoUploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !antennaclaim.ValidPhotoID(resp.PhotoID) || resp.Status != antennaclaim.RequestQueued {
+		t.Fatalf("response %s", w.Body)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control %q", cc)
+	}
+	cmds := e.claimQueued()
+	if len(cmds) != 1 {
+		t.Fatalf("%d commands queued", len(cmds))
+	}
+	c := cmds[0]
+	if c.Op != antennaclaim.OpPhotoSubmit || c.PhotoID != resp.PhotoID || c.ClaimID != photoClaim ||
+		c.AccountID != accAID || c.AccountGen != 1 || c.Validate() != nil {
+		t.Fatalf("command %+v", c)
+	}
+	if files := treeFiles(t, e.srv.claims.photos.root); len(files) != 2 {
+		t.Fatalf("inbox files: %v", files)
+	}
+	// The status route the uploader polls takes the photo id as for any
+	// upload.
+	if w := e.req("GET", "/api/antenna-claims/photos/"+resp.PhotoID, ""); w.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", w.Code, w.Body)
+	}
+}
+
+// The photo goes to the details in force, not to a newer row that does not
+// carry them or an older one they replaced.
+func TestOwnerPhoto1145_TakesTheDetailsInForce(t *testing.T) {
+	e, tok := ownerPhotoEnv(t, nil)
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now)
+	replaced := stationRow("b000000000000001", hill)
+	replaced.dIn, replaced.provenAt = false, e.now.Add(-3*time.Hour).UnixMilli()
+	e.station(replaced)
+	inForce := stationRow("b000000000000002", hill)
+	inForce.provenAt = e.now.Add(-2 * time.Hour).UnixMilli()
+	e.station(inForce)
+	proven := stationRow("b000000000000003", hill)
+	proven.status, proven.dIn, proven.provenAt = antennaclaim.StatusProven, false, e.now.Add(-time.Hour).UnixMilli()
+	e.station(proven)
+	if w := e.ownerPhoto(tok, hill, "image/jpeg", encodeTestJPEG(t, quadImage(64, 48))); w.Code != http.StatusAccepted {
+		t.Fatalf("owner upload: %d %s", w.Code, w.Body)
+	}
+	if c := e.claimQueued(); len(c) != 1 || c[0].ClaimID != inForce.id {
+		t.Fatalf("queued %+v, want claim %s", c, inForce.id)
+	}
+}
+
+// Every refusal: signed out and non-owners 403 (a self-reported link
+// included), cross-site 403, a hidden, unknown or unplaced node the claim's
+// 404, no station details in force 409, photos or accounts off 403. None
+// queues a command or writes a file.
+func TestOwnerPhoto1145_Refusals(t *testing.T) {
+	jpg := encodeTestJPEG(t, quadImage(64, 48))
+	mine, theirs, self, hidden, nopos, bare, heightOnly, pending, ghost :=
+		pk789("1"), pk789("2"), pk789("3"), pk789("4"), pk789("5"), pk789("6"), pk789("7"), pk789("8"), pk789("9")
+	no := false
+	for name, tc := range map[string]struct {
+		mod    func(*antennaclaim.Config)
+		accOff bool
+		pk     string
+		tok    bool
+		req    func(*http.Request)
+		want   int
+	}{
+		"signed out":                       {pk: mine, want: http.StatusForbidden},
+		"cross-site":                       {pk: mine, tok: true, req: func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }, want: http.StatusForbidden},
+		"cross-site fetch metadata":        {pk: mine, tok: true, req: func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }, want: http.StatusForbidden},
+		"another owner's node":             {pk: theirs, tok: true, want: http.StatusForbidden},
+		"self-reported link":               {pk: self, tok: true, want: http.StatusForbidden},
+		"forged session":                   {pk: mine, req: withCookie("forged.token"), want: http.StatusForbidden},
+		"hidden node":                      {pk: hidden, tok: true, want: http.StatusNotFound},
+		"node without a position":          {pk: nopos, tok: true, want: http.StatusNotFound},
+		"linked node the server lacks":     {pk: ghost, tok: true, want: http.StatusNotFound},
+		"no station details":               {pk: bare, tok: true, want: http.StatusConflict},
+		"height only":                      {pk: heightOnly, tok: true, want: http.StatusConflict},
+		"details proven, not yet in force": {pk: pending, tok: true, want: http.StatusConflict},
+		"photos off": {pk: mine, tok: true, want: http.StatusForbidden,
+			mod: func(c *antennaclaim.Config) { c.Photos = &antennaclaim.PhotoConfig{Enabled: &no} }},
+		"accounts off":     {pk: mine, tok: true, accOff: true, want: http.StatusForbidden},
+		"invalid key":      {pk: "zz", tok: true, want: http.StatusBadRequest},
+		"wrong media type": {pk: mine, tok: true, req: func(r *http.Request) { r.Header.Set("Content-Type", "image/gif") }, want: http.StatusUnsupportedMediaType},
+		"too large": {pk: mine, tok: true, req: func(r *http.Request) { r.ContentLength = 8<<20 + 1 },
+			want: http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, tok := ownerPhotoEnv(t, tc.mod)
+			for _, n := range []struct {
+				pk, name string
+				pos      bool
+			}{{mine, "Mine", true}, {theirs, "Theirs", true}, {self, "Self", true}, {hidden, "Hidden", true}, {nopos, "Nowhere", false},
+				{bare, "Bare", true}, {heightOnly, "Tall", true}, {pending, "Waiting", true}} {
+				e.addPlacedNode(n.pk, n.name, n.pos)
+			}
+			for i, pk := range []string{mine, hidden, nopos, bare, heightOnly, pending, ghost} {
+				e.linkFixture(lnkID(i+1), accAID, pk, account.TierVerified, e.now)
+			}
+			e.linkFixture(lnkID(20), accAID, self, account.TierSelfReported, e.now)
+			for i, pk := range []string{mine, theirs, self, hidden, nopos, ghost} {
+				e.station(stationRow("c00000000000000"+string(rune('1'+i)), pk))
+			}
+			h := 10.0
+			e.station(claimRow898{id: "d000000000000001", pk: heightOnly, status: antennaclaim.StatusApproved, heightM: &h, heightOp: "set", hIn: true, lat: est789Lat, lon: est789Lon})
+			p := stationRow("d000000000000002", pending)
+			p.status, p.dIn = antennaclaim.StatusProven, false
+			e.station(p)
+			e.srv.cfg.SetNodeBlacklist([]string{hidden})
+			if tc.accOff {
+				e.svc.enabled = false
+			}
+			token := ""
+			if tc.tok {
+				token = tok
+			}
+			var mods []func(*http.Request)
+			if tc.req != nil {
+				mods = append(mods, tc.req)
+			}
+			w := e.ownerPhoto(token, tc.pk, "image/jpeg", jpg, mods...)
+			if w.Code != tc.want {
+				t.Fatalf("status %d (%s), want %d", w.Code, w.Body, tc.want)
+			}
+			if n := len(e.claimQueued()); n != 0 {
+				t.Fatalf("%d commands queued", n)
+			}
+			if root := e.srv.claims.photos.root; root != "" {
+				if files := treeFiles(t, root); len(files) != 0 {
+					t.Fatalf("files written: %v", files)
+				}
+			}
+		})
+	}
+}
+
+// The signed-out and non-owner 403s say the same and do not depend on the
+// node: they tell nothing about a node the caller does not own.
+func TestOwnerPhoto1145_Forbidden403sAlike(t *testing.T) {
+	e, tok := ownerPhotoEnv(t, nil)
+	theirs, hidden := pk789("2"), pk789("4")
+	e.addPlacedNode(theirs, "Theirs", true)
+	e.addPlacedNode(hidden, "Hidden", true)
+	e.srv.cfg.SetNodeBlacklist([]string{hidden})
+	jpg := encodeTestJPEG(t, quadImage(64, 48))
+	want := e.ownerPhoto(tok, theirs, "image/jpeg", jpg)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"hidden, not owned":  e.ownerPhoto(tok, hidden, "image/jpeg", jpg),
+		"unknown, not owned": e.ownerPhoto(tok, pk789("9"), "image/jpeg", jpg),
+		"signed out":         e.ownerPhoto("", theirs, "image/jpeg", jpg),
+	} {
+		if w.Code != http.StatusForbidden || w.Body.String() != want.Body.String() {
+			t.Errorf("%s: %d %s, want %d %s", name, w.Code, w.Body, want.Code, want.Body)
+		}
+	}
+}
+
+// The per-IP upload budget is the anonymous route's, shared by both routes;
+// a refusal before the decode costs nothing.
+func TestOwnerPhoto1145_RateLimitStillApplies(t *testing.T) {
+	e, tok := ownerPhotoEnv(t, func(c *antennaclaim.Config) { c.Photos = &antennaclaim.PhotoConfig{UploadsPerHourPerIP: 2} })
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now)
+	e.station(stationRow(photoClaim, hill))
+	jpg := encodeTestJPEG(t, quadImage(64, 48))
+	if w := e.ownerPhoto(tok, hill, "image/png", jpg); w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("png declared, jpeg sent: %d", w.Code)
+	}
+	for i, want := range []int{http.StatusAccepted, http.StatusAccepted, http.StatusTooManyRequests} {
+		w := e.ownerPhoto(tok, hill, "image/jpeg", jpg)
+		if w.Code != want {
+			t.Fatalf("upload %d: %d %s, want %d", i+1, w.Code, w.Body, want)
+		}
+		if want == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
+			t.Fatal("429 without Retry-After")
+		}
+	}
+	// The anonymous route draws on the same budget.
+	anon := httptest.NewRequest("POST", "/api/antenna-claims/requests/"+photoClaim+"/photo", bytes.NewReader(jpg))
+	anon.Header.Set("Content-Type", "image/jpeg")
+	aw := httptest.NewRecorder()
+	e.router.ServeHTTP(aw, anon)
+	if aw.Code != http.StatusTooManyRequests {
+		t.Fatalf("anonymous after the owner's budget: %d", aw.Code)
+	}
+}

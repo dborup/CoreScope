@@ -8,6 +8,8 @@
  *        (image/jpeg) → 202 {photoId, status: queued, width, height}
  *        403 off · 404 hidden/unknown · 409 not proven/approved details or
  *        outside the upload window · 413/415/422 the image · 429/503
+ *   POST /api/account/nodes/{pk}/photo (#1145)   the same, for a signed-in
+ *        verified owner, no window: 403 not one · 409 no details in force
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
  *        approved|error, error?}; 404 once rejected, replaced or, still
  *        pending, deleted after the upload window (M5 N1)
@@ -102,8 +104,17 @@
     return s;
   }
 
-  // uploadErrorText explains a refused upload.
-  function uploadErrorText(err) {
+  // uploadErrorText explains a refused upload; owner is the signed-in
+  // owner's route (#1145), whose 403, 404 and 409 mean something else.
+  function uploadErrorText(err, owner) {
+    if (owner) {
+      switch (err && err.status) {
+        case 403: return /disabled/i.test((err && err.message) || '') ? 'Station photos are closed on this site.'
+          : 'Only a signed-in, verified owner of this node can add a photo. Sign in again if your session ended.';
+        case 404: return 'This node cannot take a photo now (it may have no position).';
+        case 409: return 'Save station details first.';
+      }
+    }
     switch (err && err.status) {
       case 403: return 'Station photos are closed on this site.';
       case 404: return 'This claim is no longer available.';
@@ -239,9 +250,16 @@
     });
   }
 
+  // uploadPathOf is where an uploader sends its photo: opts.uploadPath (the
+  // signed-in owner's route, #1145), else the route of claim opts.requestId.
+  function uploadPathOf(opts) {
+    return opts.uploadPath || '/antenna-claims/requests/' + encodeURIComponent(opts.requestId) + '/photo';
+  }
+
   // mountUploader puts the owner's photo upload into host for claim
-  // opts.requestId. opts.request is the page's API call (admin-key.js
-  // request), opts.createStatusPoller the claim page's poller.
+  // opts.requestId, or for opts.uploadPath with opts.owner (#1145).
+  // opts.request is the page's API call (admin-key.js request),
+  // opts.createStatusPoller the claim page's poller.
   var uploaderSeq = 0;
   function mountUploader(host, opts) {
     // A page can hold more than one upload (the claim view, the owner's
@@ -338,7 +356,7 @@
       send.disabled = true;
       choose.disabled = true;
       setStatus(status, { text: 'Uploading…', kind: 'info' });
-      opts.request('POST', '/antenna-claims/requests/' + encodeURIComponent(opts.requestId) + '/photo', { raw: r.blob, contentType: OUTPUT_TYPE }).then(function (res) {
+      opts.request('POST', uploadPathOf(opts), { raw: r.blob, contentType: OUTPUT_TYPE }).then(function (res) {
         if (!isAlive()) return;
         choose.disabled = false;
         if (!res || !PHOTO_ID_RE.test(res.photoId)) {
@@ -355,7 +373,7 @@
         if (!isAlive()) return;
         send.disabled = false;
         choose.disabled = false;
-        setStatus(status, { text: uploadErrorText(err), kind: 'error' });
+        setStatus(status, { text: uploadErrorText(err, !!opts.owner), kind: 'error' });
       });
     });
     return {
@@ -531,6 +549,7 @@
     stationPhotos: stationPhotos,
     sizeText: sizeText,
     uploadErrorText: uploadErrorText,
+    uploadPathOf: uploadPathOf,
     photoStatusInfo: photoStatusInfo,
     keepPolling: keepPolling,
     photoDecisions: photoDecisions,

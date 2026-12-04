@@ -133,6 +133,20 @@ const PhotoServableSQL = `(details_op = 'set' AND status = 'approved' AND detail
 // proven at or after the one argument (now minus the upload window, ms).
 const PhotoUploadSQL = `(` + PhotoLiveSQL + ` AND proven_at IS NOT NULL AND proven_at >= ?)`
 
+// PhotoOwnerUploadSQL (#1145) is true for the claim a signed-in owner may
+// add a photo to, with no upload window: its details are in force
+// (PhotoServableSQL), and account ?1, with session generation ?2, has an
+// active verified link to its node. The anonymous route keeps
+// PhotoUploadSQL and its window.
+const PhotoOwnerUploadSQL = `(` + PhotoServableSQL + ` AND EXISTS(SELECT 1 FROM account_node_links l
+	JOIN accounts a ON a.account_id = l.account_id
+	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = node_antenna_claims.pubkey
+	  AND l.status = 'active' AND l.tier = 'verified'))`
+
+// ownerAccountIDLen is an account id's length (account.IDLen; this package
+// cannot import account, which imports it).
+const ownerAccountIDLen = 32
+
 // Photo defaults (owner decisions 14 and 16 of 2026-11-29) and the bounds
 // an operator value must stay within; a value outside is the default.
 const (

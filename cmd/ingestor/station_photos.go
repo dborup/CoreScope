@@ -3,7 +3,9 @@ package main
 // Station photos (#1017 M5) — the writer side.
 //
 // The read-only server re-encodes an upload and writes the two JPEG files
-// to antennaclaim.PhotoDir/inbox/<photoId>/, then queues OpPhotoSubmit. This
+// to antennaclaim.PhotoDir/inbox/<photoId>/, then queues OpPhotoSubmit: for
+// a claim's request id within the upload window, or (#1145) for a signed-in
+// owner's verified link with no window. This
 // file owns everything after that: it re-checks the claim, the files and the
 // caps, moves the directory to PhotoDir/<photoId>/ and inserts the row; it
 // applies the administrator's decisions; and it deletes rows and files.
@@ -57,6 +59,7 @@ func isPhotoRefusal(err error) bool {
 var (
 	errPhotosDisabled  = photoRefusal("station photos are disabled")
 	errPhotoClaim      = photoRefusal("a photo can be added only to a proven or approved claim that sets station details, within the upload window after its proof")
+	errPhotoOwner      = photoRefusal("a photo can be added only by a verified owner of the node, to the station details in force")
 	errPhotoNotServed  = photoRefusal("approve the claim before its photo: a photo is shown only with approved station details")
 	errPhotoFiles      = photoRefusal("the photo could not be verified")
 	errPhotosPending   = photoRefusal("too many photos are waiting for review, please try again later")
@@ -189,11 +192,16 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		return "", nil, err
 	}
 	defer tx.Rollback()
+	// An anonymous upload holds the claim's request id and has the upload
+	// window; a signed-in owner's (#1145) has their verified link and none.
+	cond, args, refusal := antennaclaim.PhotoUploadSQL, []interface{}{cmd.ClaimID, nowMs - p.limits.UploadWindow.Milliseconds()}, errPhotoClaim
+	if cmd.AccountID != "" {
+		cond, args, refusal = antennaclaim.PhotoOwnerUploadSQL, []interface{}{cmd.ClaimID, cmd.AccountID, cmd.AccountGen}, errPhotoOwner
+	}
 	var pubkey string
-	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+antennaclaim.PhotoUploadSQL,
-		cmd.ClaimID, nowMs-p.limits.UploadWindow.Milliseconds()).Scan(&pubkey)
+	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+cond, args...).Scan(&pubkey)
 	if err == sql.ErrNoRows {
-		return "", nil, errPhotoClaim
+		return "", nil, refusal
 	}
 	if err != nil {
 		return "", nil, err

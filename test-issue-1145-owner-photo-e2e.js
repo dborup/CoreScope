@@ -1,0 +1,389 @@
+#!/usr/bin/env node
+/* E2E (#1145): a permanent "Upload photo" for signed-in owners, with no
+ * upload window, against the real binaries.
+ *
+ * Starts its own ingestor and server (both built from this repo) on a temp
+ * copy of the E2E fixture database with accounts, antenna claims and
+ * station details on (photos are on by default), behind the minimal MQTT
+ * broker of tests/e2e-real-stack.js. Seeded: two companions (test keys) and
+ * four positioned repeaters; P1145 Mast and P1145 Admin have approved
+ * station details proven 30 days ago (outside the 7-day upload window),
+ * P1145 Bare and P1145 Desk have none. The owners sign in with a signed
+ * challenge (done through the API in the page; the sign-in UI has its own
+ * suite); their links are written into the copy as the ingestor writes a
+ * link proven by an advert (verified) or by an admin login (self-reported).
+ *
+ *   phone 375x560, light, real taps, cold start on the node page:
+ *     1. Mast (verified, details in force): "Upload photo" is there and
+ *        enabled without any Save; a tap opens the uploader and the file
+ *        picker at once; the photo goes to the owner route (202), the
+ *        status reaches "waiting for review" through the ingestor; the
+ *        claim-id route refuses the same claim (409: its window is kept);
+ *     2. an administrator approves it (the key, as Tools does); the node
+ *        page, reloaded, shows the thumbnail in the Station block;
+ *     3. Bare (verified, no details): the button is shown disabled with
+ *        "Save station details first."; a tap opens nothing;
+ *     4. Admin (self-reported link): disabled, told it needs a verified
+ *        link;
+ *     5. 44 px button, no sideways scroll;
+ *   desktop 1280x800, dark, mouse:
+ *     6. Desk (verified, no details): disabled; the owner saves station
+ *        details in the form; the button is enabled at once, and the upload
+ *        under "Saved." is not offered twice; an upload, approval and the
+ *        thumbnail in the Station block;
+ *   signed out:
+ *     7. the node page has no owner photo block and asks nothing of
+ *        /api/account/nodes/;
+ *   and no uncaught page error.
+ *
+ * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
+ * CHROMIUM_PATH, CHROMIUM_REQUIRE=1, SCREENSHOT_DIR (optional PR shots).
+ */
+'use strict';
+
+const assert = require('assert');
+const crypto = require('crypto');
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+const JPEG = require('./tests/jpeg-fixture');
+
+const ROOT = __dirname;
+const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
+const INGESTOR_BIN = path.resolve(process.env.CORESCOPE_INGESTOR_BIN || path.join(ROOT, 'corescope-ingestor'));
+const FIXTURE_DB = path.resolve(process.env.FIXTURE_DB || path.join(ROOT, 'test-fixtures', 'e2e-fixture.db'));
+const PUBLIC_DIR = path.resolve(process.env.PUBLIC_DIR || path.join(ROOT, 'public'));
+const SHOT_DIR = process.env.SCREENSHOT_DIR || '';
+const API_KEY = 'e2e-1145-owner-photo-admin-key-0123456789';
+const NAME = 'test-issue-1145-owner-photo-e2e.js';
+const DAY = 86400000;
+
+const OWNER = '#node-antenna';
+const BLOCK = OWNER + ' [data-testid="ac-owner-photo"]';
+const OPEN = BLOCK + ' [data-testid="ac-owner-photo-open"]';
+const REASON = BLOCK + ' [data-testid="ac-owner-photo-reason"]';
+const SEND = BLOCK + ' [data-testid="ac-photo-send"]';
+const PSTATUS = BLOCK + ' [data-testid="ac-photo-status"]';
+const THUMBS = OWNER + ' [data-testid="ac-station"] [data-testid="ac-photos"] img';
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + ((e && e.stack) || e)); }
+}
+
+function companion() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const raw = publicKey.export({ format: 'jwk' }).x;
+  return { pk: Buffer.from(raw, 'base64url').toString('hex'), privateKey };
+}
+
+const REP = {
+  mast: { pk: '5e' + '11'.repeat(31), name: 'P1145 Mast', lat: 55.711, lon: 12.511, details: 'c1145e2e00000001' },
+  bare: { pk: '5e' + '22'.repeat(31), name: 'P1145 Bare', lat: 55.712, lon: 12.512 },
+  admin: { pk: '5e' + '33'.repeat(31), name: 'P1145 Admin', lat: 55.713, lon: 12.513, details: 'c1145e2e00000003' },
+  desk: { pk: '5e' + '44'.repeat(31), name: 'P1145 Desk', lat: 55.714, lon: 12.514 },
+};
+
+async function main() {
+  for (const f of [SERVER_BIN, INGESTOR_BIN, FIXTURE_DB]) {
+    if (!fs.existsSync(f)) { console.error(NAME + ': FAIL — missing ' + f); process.exit(1); }
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined,
+      args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] });
+  } catch (err) {
+    if (process.env.CHROMIUM_REQUIRE === '1') { console.error(NAME + ': FAIL — Chromium unavailable: ' + err.message); process.exit(1); }
+    console.log(NAME + ': SKIP (Chromium unavailable)');
+    process.exit(0);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corescope-1145-e2e-'));
+  const procs = createProcesses(dir);
+  const broker = await startFakeBroker();
+  const port = await portFrom(13700);
+  const base = 'http://localhost:' + port; // a Secure session cookie needs a secure context
+  const db = path.join(dir, 'meshcore.db');
+  fs.copyFileSync(FIXTURE_DB, db);
+  const owners = { phone: companion(), desk: companion() };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const serverDir = path.join(dir, 'server');
+  fs.mkdirSync(serverDir);
+  fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
+  const ingestorConfig = path.join(dir, 'ingestor.json');
+  fs.writeFileSync(ingestorConfig, JSON.stringify(Object.assign({ dbPath: db,
+    mqttSources: [{ name: 'e2e', broker: 'mqtt://127.0.0.1:' + broker.port, topics: ['meshcore/#'], connectTimeoutSec: 5 }] }, cfg)));
+  const sql = (s) => execFileSync('sqlite3', ['-cmd', '.timeout 5000', db, s], { encoding: 'utf8' }).trim();
+  const admin = (m, u) => fetch(base + '/api' + u, { method: m, headers: { 'X-API-Key': API_KEY } })
+    .then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+
+  const pageErrors = [];
+  try {
+    const ingestor = procs.start('ingestor', INGESTOR_BIN, ['-config', ingestorConfig]);
+    await waitFor('ingestor MQTT subscription', () => {
+      if (ingestor.exitCode !== null) throw new Error('ingestor exited: see ' + ingestor.logFile);
+      return procs.logHas(ingestor, /MQTT \[e2e\] subscribed/);
+    }, 60000);
+    // The ingestor migrated the copy; the seed rows go in before the server
+    // reads its node cache.
+    const iso = new Date().toISOString();
+    const now = Date.now();
+    Object.values(owners).forEach((o, i) => {
+      sql(`INSERT INTO nodes (public_key, name, role, last_seen, first_seen, advert_count) VALUES ('${o.pk}', 'E2E 1145 Companion ${i}', 'companion', '${iso}', '${iso}', 1)`);
+    });
+    for (const r of Object.values(REP)) {
+      sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.pk}', '${r.name}', 'repeater', ${r.lat}, ${r.lon}, '${iso}', '${iso}', 1)`);
+      if (!r.details) continue;
+      // Approved station details in force, proven 30 days ago at the
+      // node's position: what the ingestor leaves after an advert proof
+      // and an approval, long outside the 7-day upload window.
+      const proven = now - 30 * DAY;
+      sql(`INSERT INTO node_antenna_claims (request_id, pubkey, code, status, created_at, expires_at, proven_at, proof_lat, proof_lon,
+             reviewed_at, approved_by, details_op, details_in_force, antenna_type, installation)
+           VALUES ('${r.details}', '${r.pk}', 'ABC234', 'approved', ${proven - 60000}, ${proven + DAY}, ${proven}, ${r.lat}, ${r.lon},
+             ${proven + 1000}, 'admin', 'set', 1, 'omni', 'mast')`);
+    }
+    const server = procs.start('server', SERVER_BIN, ['-port', String(port), '-db', db, '-public', PUBLIC_DIR, '-config-dir', serverDir]);
+    await waitFor('server health', async () => {
+      if (server.exitCode !== null) throw new Error('server exited: see ' + server.logFile);
+      return (await fetch(base + '/api/healthz')).ok;
+    }, 60000);
+    await waitFor('accounts available (session key)', async () => (await (await fetch(base + '/api/account/config')).json()).available, 30000);
+    const acfg = await (await fetch(base + '/api/antenna-claims/config')).json();
+    assert.ok(acfg.enabled && acfg.detailsEnabled && acfg.photosEnabled === true, 'photos are not on: ' + JSON.stringify(acfg));
+    console.log(`\n=== ${NAME} against ${base} ===\n`);
+
+    let linkSeq = 0;
+    const link = (owner, rep, tier) => {
+      const aid = sql(`SELECT account_id FROM account_identities WHERE pubkey = '${owner.pk}'`);
+      assert.ok(/^[0-9a-f]{32}$/.test(aid), 'account of ' + owner.pk.slice(0, 8) + ': ' + aid);
+      const id = (++linkSeq).toString(16).padStart(32, 'e');
+      const hash = tier === 'verified' ? `'ab12cd34ef567890'` : 'NULL';
+      const method = tier === 'verified' ? 'manual' : 'admin_login';
+      sql(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+           VALUES ('${id}', '${aid}', '${rep.pk}', '${tier}', '${method}', 'active', ${hash}, ${Date.now()})`);
+    };
+
+    async function newOwnerPage(o) {
+      const ctx = await browser.newContext({ viewport: o.vp, hasTouch: !!o.phone, isMobile: !!o.phone });
+      await ctx.addInitScript((t) => {
+        try {
+          if (!sessionStorage.getItem('e2e-init')) {
+            sessionStorage.setItem('e2e-init', '1');
+            localStorage.setItem('meshcore-theme', t);
+            localStorage.setItem('meshcore-user-level', 'experienced');
+            for (const h of ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']) localStorage.setItem('meshcore-gesture-hints-' + h, 'seen');
+          }
+        } catch (_) {}
+      }, o.theme);
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(20000);
+      page.on('pageerror', (e) => pageErrors.push(o.label + ': ' + e.message));
+      const api = (method, p, body) => page.evaluate(async ([m, u, b]) => {
+        const r = await fetch('/api' + u, { method: m, credentials: 'same-origin', headers: b ? { 'Content-Type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
+        return { status: r.status, body: await r.json().catch(() => null) };
+      }, [method, p, body]);
+      const tap = (sel) => (o.phone ? tapWhenSettled(page, sel) : page.click(sel));
+      const shot = async (n) => {
+        if (!SHOT_DIR) return;
+        await page.waitForTimeout(300);
+        await page.locator(OWNER).screenshot({ path: path.join(SHOT_DIR, n + '.png') });
+      };
+      return { ctx, page, api, tap, shot };
+    }
+
+    async function signIn(p, me) {
+      await p.page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
+      const ch = await p.api('POST', '/account/login/challenge', { pubkey: me.pk });
+      assert.strictEqual(ch.status, 200, JSON.stringify(ch));
+      const sig = crypto.sign(null, Buffer.from(ch.body.challenge), me.privateKey).toString('hex');
+      const signed = await p.api('POST', '/account/login/signed', { challengeId: ch.body.challengeId, signature: sig });
+      assert.strictEqual(signed.status, 202, JSON.stringify(signed));
+      await waitFor('the sign-in proven', async () => (await p.api('GET', '/account/login/' + signed.body.requestId)).body.status === 'proven');
+      const sess = await p.api('POST', '/account/session', { requestId: signed.body.requestId, redeemSecret: signed.body.redeemSecret });
+      assert.strictEqual(sess.status, 200, JSON.stringify(sess));
+    }
+
+    async function openNode(p, rep) {
+      // A cold start: the account (and its links) is read once per page
+      // load, and a hash change alone is no load.
+      await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+      await p.page.reload({ waitUntil: 'domcontentloaded' });
+      await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
+      await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="ac-owner-photo-open"]', { timeout: 15000 });
+    }
+
+    // upload chooses a photo through the open button (one tap opens the
+    // picker), sends it and returns the photo id once the ingestor has it
+    // pending.
+    async function upload(p, rep, w, h) {
+      const jpeg = await JPEG.makeJpeg(p.page, w, h, 0.9);
+      const posted = p.page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/(account\/nodes|antenna-claims\/requests)\/[^/]+\/photo$/.test(r.url()), { timeout: 30000 });
+      const chooser = p.page.waitForEvent('filechooser', { timeout: 10000 });
+      chooser.catch(() => {});
+      await p.tap(OPEN);
+      await (await chooser).setFiles({ name: 'mast.jpg', mimeType: 'image/jpeg', buffer: jpeg });
+      await p.page.waitForSelector(SEND + ':visible:enabled', { timeout: 15000 });
+      assert.ok(await p.page.isHidden(OPEN), 'the open button stays next to the uploader');
+      await p.tap(SEND);
+      const resp = await posted;
+      assert.strictEqual(new URL(resp.url()).pathname, '/api/account/nodes/' + rep.pk + '/photo', 'the owner route');
+      assert.strictEqual(resp.status(), 202, 'upload: ' + (await resp.text()));
+      const photoId = (await resp.json()).photoId;
+      assert.ok(/^[0-9a-f]{16}$/.test(photoId || ''), 'photo id ' + photoId);
+      await p.page.waitForFunction((s) => /waiting for review/i.test((document.querySelector(s) || {}).textContent || ''), PSTATUS, { timeout: 30000 });
+      assert.strictEqual((await p.api('GET', '/antenna-claims/photos/' + photoId)).body.status, 'pending');
+      return photoId;
+    }
+
+    async function approveAndSee(p, rep, photoId) {
+      const st = await p.api('GET', '/nodes/' + rep.pk + '/station');
+      assert.ok(!(st.body.photos || []).length, 'public before review: ' + JSON.stringify(st.body));
+      const ok = await admin('POST', '/admin/antenna-claims/photos/' + photoId + '/approve');
+      assert.strictEqual(ok.status, 202, JSON.stringify(ok));
+      // The server's claim snapshot lives 30 s.
+      await waitFor('the approved photo on /station', async () => ((await p.api('GET', '/nodes/' + rep.pk + '/station')).body.photos || []).some((x) => x.id === photoId), 45000);
+      await openNode(p, rep);
+      await p.page.waitForSelector(THUMBS, { timeout: 15000 });
+      const src = await p.page.getAttribute(THUMBS, 'src');
+      assert.ok(src.includes('/api/nodes/' + rep.pk + '/photo/' + photoId + '.jpg'), 'thumbnail ' + src);
+      await p.page.waitForFunction((s) => { const i = document.querySelector(s); return i && i.complete && i.naturalWidth > 0; }, THUMBS, { timeout: 15000 });
+    }
+
+    // ── Phone ──────────────────────────────────────────────────────────
+    {
+      const p = await newOwnerPage({ label: '375x560 light', vp: { width: 375, height: 560 }, theme: 'light', phone: true });
+      await step('375x560: sign in; verified links to Mast and Bare, a self-reported one to Admin', async () => {
+        await signIn(p, owners.phone);
+        link(owners.phone, REP.mast, 'verified');
+        link(owners.phone, REP.bare, 'verified');
+        link(owners.phone, REP.admin, 'self_reported');
+      });
+
+      let photoId = '';
+      await step('375x560: Mast — "Upload photo" enabled without any Save; one tap opens the picker; the owner route takes it and it waits for review', async () => {
+        await openNode(p, REP.mast);
+        assert.ok(await p.page.isEnabled(OPEN), 'the button is disabled');
+        assert.strictEqual((await p.page.textContent(OPEN)).trim(), 'Upload photo');
+        assert.strictEqual(await p.page.$(REASON), null, 'a reason next to an enabled button');
+        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'the "Saved." upload without a Save');
+        const order = await p.page.evaluate((o) => {
+          const kids = [...document.querySelector(o).children];
+          return [kids.findIndex((k) => k.matches('[data-testid="ac-station"]')), kids.findIndex((k) => k.matches('[data-testid="ac-owner-photo"]'))];
+        }, OWNER);
+        assert.ok(order[0] >= 0 && order[1] === order[0] + 1, 'the button sits under the Station block: ' + order);
+        await p.shot('1145-1-phone-enabled');
+        photoId = await upload(p, REP.mast, 1200, 900);
+        await p.shot('1145-2-phone-pending');
+      });
+
+      await step('375x560: the claim-id route keeps its window: 409 for the same 30-day-old claim', async () => {
+        const r = await p.page.evaluate(async ([id]) => {
+          const c = document.createElement('canvas'); c.width = 32; c.height = 24;
+          const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+          const resp = await fetch('/api/antenna-claims/requests/' + id + '/photo', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+          return resp.status;
+        }, [REP.mast.details]);
+        assert.strictEqual(r, 409);
+      });
+
+      await step('375x560: an administrator approves it; the reloaded node page shows the thumbnail in the Station block', async () => {
+        assert.ok(photoId, 'no photo from the step before');
+        await approveAndSee(p, REP.mast, photoId);
+        await p.shot('1145-3-phone-thumbnail');
+      });
+
+      await step('375x560: Bare — shown disabled with "Save station details first."; a tap opens nothing', async () => {
+        await openNode(p, REP.bare);
+        assert.ok(await p.page.isDisabled(OPEN), 'enabled without station details');
+        assert.strictEqual((await p.page.textContent(REASON)).trim(), 'Save station details first.');
+        assert.strictEqual(await p.page.getAttribute(OPEN, 'aria-describedby'), await p.page.getAttribute(REASON, 'id'));
+        let chooser = false;
+        const on = () => { chooser = true; };
+        p.page.on('filechooser', on);
+        const box = await p.page.locator(OPEN).boundingBox();
+        await p.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        await p.page.waitForTimeout(500);
+        p.page.off('filechooser', on);
+        assert.ok(!chooser, 'a disabled button opened the picker');
+        assert.strictEqual(await p.page.$(BLOCK + ' [data-testid="ac-photo-upload"]'), null);
+        await p.shot('1145-4-phone-disabled');
+      });
+
+      await step('375x560: Admin (self-reported link) — disabled, told a verified link is needed', async () => {
+        await openNode(p, REP.admin);
+        assert.ok(await p.page.isDisabled(OPEN));
+        assert.ok(/verified link/i.test(await p.page.textContent(REASON)), await p.page.textContent(REASON));
+      });
+
+      await step('375x560: 44 px button, no sideways scroll', async () => {
+        await openNode(p, REP.mast);
+        const h = (await p.page.locator(OPEN).boundingBox()).height;
+        assert.ok(h >= 44, 'button ' + h + ' px');
+        const w = await p.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert.ok(w <= 1, 'scrolls sideways by ' + w + ' px');
+      });
+      await p.ctx.close();
+    }
+
+    // ── Desktop ────────────────────────────────────────────────────────
+    {
+      const p = await newOwnerPage({ label: '1280x800 dark', vp: { width: 1280, height: 800 }, theme: 'dark', phone: false });
+      await step('1280x800: Desk — disabled until the owner saves station details, then enabled at once; no second upload under "Saved."', async () => {
+        await signIn(p, owners.desk);
+        link(owners.desk, REP.desk, 'verified');
+        await openNode(p, REP.desk);
+        assert.ok(await p.page.isDisabled(OPEN), 'enabled without station details');
+        await p.page.click(OWNER + ' label:has([data-testid="ac-details-set"])');
+        await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
+        await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
+        await p.page.click(OWNER + ' [data-testid="ac-submit"]');
+        await p.page.waitForFunction((sel) => /^Saved\./.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
+        await p.page.waitForSelector(OPEN + ':enabled', { timeout: 15000 });
+        assert.strictEqual(await p.page.$(REASON), null);
+        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'a second upload under "Saved."');
+        assert.strictEqual(await p.page.$$eval(OWNER + ' [data-testid="ac-photo-upload"]', (l) => l.length), 0);
+        await p.shot('1145-5-desktop-enabled');
+      });
+      await step('1280x800: upload, approval, thumbnail in the Station block', async () => {
+        const id = await upload(p, REP.desk, 640, 480);
+        await approveAndSee(p, REP.desk, id);
+        await p.shot('1145-6-desktop-thumbnail');
+      });
+      await p.ctx.close();
+    }
+
+    // ── Signed out ─────────────────────────────────────────────────────
+    await step('signed out: no owner photo block and nothing asked of /api/account/nodes/', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => pageErrors.push('signed out: ' + e.message));
+      const asked = [];
+      page.on('request', (r) => { if (/\/api\/account\/nodes\//.test(r.url())) asked.push(r.url()); });
+      await page.goto(base + '/#/nodes/' + REP.mast.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(OWNER + ' [data-testid="ac-station"]:not([hidden])', { timeout: 30000 });
+      await page.waitForSelector(THUMBS, { timeout: 15000 });
+      await page.waitForTimeout(1000);
+      assert.ok(await page.isHidden(BLOCK), 'the owner block is visible signed out');
+      assert.strictEqual(await page.$(OPEN), null);
+      assert.deepStrictEqual(asked, []);
+      await ctx.close();
+    });
+
+    await step('no uncaught page errors', async () => assert.deepStrictEqual(pageErrors, []));
+  } finally {
+    await browser.close().catch(() => {});
+    await procs.stopAll();
+    broker.close();
+    if (failed) console.error('logs kept in ' + dir);
+    else fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`${NAME}: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => { console.error(NAME + ': FAIL — ' + ((e && e.stack) || e)); process.exit(1); });

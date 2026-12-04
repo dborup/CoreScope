@@ -904,7 +904,7 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
-      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); },
+      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); disposeOwnerPhoto(view); },
       adopt: function (next) {
         if (!view.alive) return false;
         var old = view.section;
@@ -1058,7 +1058,9 @@
   }
 
   function renderOwnerSection(section, n, view) {
+    disposeOwnerPhoto(view);
     section.textContent = '';
+    var photoHost = null;
     markSection(section);
     var title = el('h4', null, view.detailsEnabled ? 'Antenna and station (owner)' : 'Antenna height (owner)');
     title.id = 'antennaClaimTitle';
@@ -1074,6 +1076,12 @@
       station.setAttribute('data-testid', 'ac-station');
       station.hidden = true;
       section.appendChild(station);
+      // #1145: the owner's photo upload sits under the Station block, drawn
+      // once the account's link is known.
+      photoHost = el('div', 'ac-owner-photo');
+      photoHost.setAttribute('data-testid', 'ac-owner-photo');
+      photoHost.hidden = true;
+      section.appendChild(photoHost);
       loadStation(n, view).then(function (r) {
         // The catalogue only when the details name hardware (#1017): +0
         // requests on a node page without it.
@@ -1111,6 +1119,9 @@
       view.link = link;
       renderForm(body, n, view);
       if (!link) return;
+      if (photoHost) loadStation(n, view).then(function (r) {
+        if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, r, view));
+      });
       var hist = el('div', 'acst-history-host');
       hist.hidden = true;
       section.appendChild(hist);
@@ -1602,14 +1613,15 @@
       // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
       // the owner can add a photo right under the "Saved." line. Without
       // station-photos.js the host stays empty.
-      if (view.savedClaimId) {
+      // A verified owner has the permanent upload instead (#1145).
+      if (view.savedClaimId && savedPhotoOffered(link, view)) {
         var photoHost = el('div', 'ac-photo-host');
         photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
         photoHost.setAttribute('data-claim-id', view.savedClaimId);
         status.parentNode.insertBefore(photoHost, status.nextSibling);
         trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
-        view.savedClaimId = null;
       }
+      view.savedClaimId = null;
     }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -1688,6 +1700,68 @@
   // null without details or with photos off.
   function ownerPhotoClaim(claim, requestId, cfg) {
     return claim && claim.details && cfg && cfg.photosEnabled && ID_RE.test(String(requestId || '')) ? String(requestId) : null;
+  }
+
+  // ── The owner's permanent photo upload (#1145) ──────────────────────────
+  // Owner decision 2026-12-04: a signed-in owner adds a photo any time, with
+  // no upload window and no Save first. Shown with photos on to every owner
+  // the account is linked to; enabled for a verified link while the node
+  // has station details in force (a /station answer with details), else
+  // disabled with the reason. The server decides again.
+  var OWNER_PHOTO_NO_DETAILS = 'Save station details first.';
+  var OWNER_PHOTO_SELF_REPORTED = 'Adding a photo at any time needs a verified link (proven by an advert). You can add one right after saving station details.';
+  function ownerPhotoState(link, station, cfg) {
+    if (!link || !cfg || !cfg.photosEnabled) return { show: false, enabled: false, reason: '' };
+    if (link.tier !== 'verified') return { show: true, enabled: false, reason: OWNER_PHOTO_SELF_REPORTED };
+    var d = station && !station.stale && station.details;
+    if (!d || typeof d !== 'object') return { show: true, enabled: false, reason: OWNER_PHOTO_NO_DETAILS };
+    return { show: true, enabled: true, reason: '' };
+  }
+
+  // ownerPhotoPath is the owner's upload route for a node.
+  function ownerPhotoPath(pubkey) {
+    return '/account/nodes/' + encodeURIComponent(String(pubkey || '').toLowerCase()) + '/photo';
+  }
+
+  // savedPhotoOffered: the upload under "Saved." (#1017 M6) is for owners
+  // without the permanent one; a verified owner has that under the Station
+  // block, so the page never shows two.
+  function savedPhotoOffered(link, cfg) {
+    return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
+  }
+
+  // renderOwnerPhoto fills host with the owner's photo upload: "Upload
+  // photo", which opens the uploader and its file picker in one tap, or the
+  // button disabled with its reason. No request of its own: the link comes
+  // from the account's boot, the state from the /station answer the Station
+  // block already has.
+  function renderOwnerPhoto(host, n, view, state) {
+    disposeOwnerPhoto(view);
+    host.textContent = '';
+    host.hidden = !state.show || !sp();
+    if (host.hidden) return;
+    var open = button('Upload photo', 'btn btn-secondary ac-owner-photo-open', { 'data-testid': 'ac-owner-photo-open' });
+    host.appendChild(open);
+    if (!state.enabled) {
+      open.disabled = true;
+      var why = el('p', 'ac-hint ac-owner-photo-reason', state.reason);
+      why.id = 'acOwnerPhotoReason';
+      why.setAttribute('data-testid', 'ac-owner-photo-reason');
+      open.setAttribute('aria-describedby', why.id);
+      host.appendChild(why);
+      return;
+    }
+    open.addEventListener('click', function () {
+      if (view.ownerPhoto) return;
+      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
+      open.hidden = true;
+      var choose = host.querySelector('.ac-photo-choose');
+      if (choose) { choose.focus({ preventScroll: true }); choose.click(); }
+    });
+  }
+  function disposeOwnerPhoto(view) {
+    if (view.ownerPhoto) view.ownerPhoto.destroy();
+    view.ownerPhoto = null;
   }
 
   // photoUploadOffered: the claim view offers a photo upload once the claim
@@ -2257,6 +2331,9 @@
     ADMIN_VIEWS: ADMIN_VIEWS,
     configFlags: configFlags,
     photoUploadOffered: photoUploadOffered,
+    ownerPhotoState: ownerPhotoState,
+    ownerPhotoPath: ownerPhotoPath,
+    savedPhotoOffered: savedPhotoOffered,
     mountPhotoUpload: mountPhotoUpload,
     trackUploader: trackUploader,
     disposeUploaders: disposeUploaders,
