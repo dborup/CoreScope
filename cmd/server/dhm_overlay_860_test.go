@@ -16,13 +16,17 @@ import (
 // (tiles are `public, max-age=86400`). No test here reaches the network.
 
 // The client config's elevation entry carries the ramp: its stops for the
-// legend and its id for the tile URL. No other entry gets a style.
+// legend and its id for the tile URL. No other entry gets a style, but for
+// elevation-raw's encoding id (#1124, dhm_overlay_1124_test.go).
 func TestDHM860_ClientConfigNamesTheRamp(t *testing.T) {
 	var stops []int
 	for _, s := range dhm.ElevationRamp {
 		stops = append(stops, s.M)
 	}
 	for _, e := range dhmClientConfig().Overlays {
+		if e.ID == "elevation-raw" {
+			continue
+		}
 		if e.ID != "elevation" {
 			if e.Style != "" {
 				t.Errorf("%s: style %q", e.ID, e.Style)

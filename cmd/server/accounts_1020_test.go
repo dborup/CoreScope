@@ -26,9 +26,7 @@ func (e *acc1018Env) signedInAs(pk, aid, proofID string) string {
 	e.addNode(pk, "Bo T-Deck", "companion", false)
 	c := e.srv.db.conn
 	ms := e.now.UnixMilli()
-	if _, err := c.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, ?, ?)`, aid, pk, ms, ms); err != nil {
-		e.t.Fatal(err)
-	}
+	seedAccount1129(e.t, c, aid, pk, nil, ms)
 	if _, err := c.Exec(`INSERT INTO account_proofs (request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proof_hash, proven_gen)
 		VALUES (?, 'login', ?, ?, '3HQ7ZB', ?, 'proven', ?, ?, ?, 'abcd', 1)`, proofID, aid, pk, account.HashRedeemSecret(accSecret), ms, ms+15*60000, ms); err != nil {
 		e.t.Fatal(err)

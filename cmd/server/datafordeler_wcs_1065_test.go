@@ -128,6 +128,8 @@ func TestDatafordeler1065_CreditFollowsTheFeature(t *testing.T) {
 		"surface":   "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/",
 		"contours":  "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/",
 		"elevation": "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/",
+		// #1124: the same raster as raw heights.
+		"elevation-raw": "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wcs/",
 	}
 	for _, o := range c.Overlays {
 		if w, ok := want[o.ID]; !ok || o.DatasetURL != w {

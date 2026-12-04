@@ -150,7 +150,7 @@ func TestAccount1018_CompanionAdvertSignsIn(t *testing.T) {
 	if hash != ComputeContentHash(raw) || provenAt != r.clock.UnixMilli() {
 		t.Fatalf("proof hash %s at %d", hash, provenAt)
 	}
-	if n := r.count(`SELECT COUNT(*) FROM accounts WHERE identity_pubkey = ?`, r.pk); n != 1 {
+	if n := r.count(`SELECT COUNT(*) FROM account_identities WHERE pubkey = ?`, r.pk); n != 1 {
 		t.Fatalf("%d accounts for the companion", n)
 	}
 	// A second sign-in of the same companion reuses the account.

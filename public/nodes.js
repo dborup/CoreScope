@@ -101,6 +101,15 @@
     if (antennaClaimView) antennaClaimView.destroy();
     antennaClaimView = null;
   }
+  // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
+  let deepLinkScroll = null;
+  function scheduleDeepLinkScroll(key, scroll) {
+    if (!deepLinkScroll) {
+      if (!window.DeepLinkScroll) { setTimeout(scroll, 300); return; }
+      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), delayMs: 300 });
+    }
+    deepLinkScroll.schedule(key, scroll);
+  }
 
   // Disposes the detail map together with its pending resize, so the timer
   // can never outlive the map it was scheduled for.
@@ -1286,13 +1295,19 @@
 
       bindNodeAdverts(document.getElementById('node-packets'));
 
-      // Deep-link scroll: ?section=node-packets or ?section=node-packets
+      // Deep-link scroll: ?section=node-antenna, ?highlight= (node-packets).
+      // Once per arrival: the page's own re-renders (the load-time
+      // theme-refresh) and a reader who already touched the page do not
+      // scroll it back (deep-link-scroll.js). The section is looked up when
+      // the scroll runs, since a re-render may have replaced it.
       const hashParams = location.hash.split('?')[1] || '';
       const urlParams = new URLSearchParams(hashParams);
       const scrollTarget = urlParams.get('section') || (urlParams.has('highlight') ? 'node-packets' : null);
-      if (scrollTarget) {
-        const targetEl = document.getElementById(scrollTarget);
-        if (targetEl) setTimeout(() => targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
+      if (scrollTarget && document.getElementById(scrollTarget)) {
+        scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, () => {
+          const targetEl = document.getElementById(scrollTarget);
+          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
       }
 
       // QR code for full-screen view
@@ -1525,6 +1540,8 @@
     document.removeEventListener('keydown', _nodesPanelEsc);
     closeDetailView();
     destroyAntennaClaimView();
+    // Coming back to the same deep link later scrolls to it again.
+    if (deepLinkScroll) deepLinkScroll.reset();
     if (regionChangeHandler) RegionFilter.offChange(regionChangeHandler);
     regionChangeHandler = null;
     if (areaChangeHandler) AreaFilter.offChange(areaChangeHandler);
@@ -2152,6 +2169,14 @@
     init(appEl, pubkey);
   }
 
+  // Whether `hash` is the URL selectNode() writes for `pubkey`
+  // (#/nodes/<key>, any query after it).
+  function hashNamesNode(hash, pubkey) {
+    const want = '#/nodes/' + encodeURIComponent(pubkey);
+    const h = String(hash || '');
+    return h === want || h.indexOf(want + '?') === 0;
+  }
+
   async function selectNode(pubkey) {
     // On mobile, navigate to full-screen node view
     if (window.innerWidth <= 640) {
@@ -2454,7 +2479,13 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
-          if (selectedKey) selectNode(selectedKey);
+          // selectNode() writes #/nodes/<key>. A theme-refresh (a 300 ms
+          // timer, app.js) can run after a navigation has put its new hash
+          // in place but before its hashchange: re-selecting then rewrote
+          // the hash and the router opened that node's full page instead
+          // of the page asked for. Only a selection the URL still names
+          // is re-rendered.
+          if (selectedKey && hashNamesNode(location.hash, selectedKey)) selectNode(selectedKey);
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -2468,6 +2499,7 @@
 
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
+  window._nodesHashNamesNode = hashNamesNode;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };
