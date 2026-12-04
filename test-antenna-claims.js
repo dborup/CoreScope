@@ -439,7 +439,7 @@ test('buildClaimBody: a details set sends only the given fields, both contacts i
   const empty = AC.buildClaimBody({ height: KEEP, details: DET({}) });
   assert.ok(empty.error && !empty.body && empty.field === 'details', JSON.stringify(empty));
   // Unknown enum values are not sent.
-  eq(AC.buildClaimBody({ details: DET({ antennaType: 'dish', installation: 'tree', power: { wind: true }, gainRaw: '3' }) }).body, { details: { gainDbi: 3 } });
+  eq(AC.buildClaimBody({ details: DET({ antennaType: 'dish', installation: 'garage', power: { wind: true }, gainRaw: '3' }) }).body, { details: { gainDbi: 3 } });
 });
 
 test('buildClaimBody: a bad value is refused with the field to focus, nothing sent', () => {
@@ -502,7 +502,7 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
   assert.ok(!/ZZADMIN9/.test(v) && /ZZPUBLIC7/.test(v), v);
   const pf = AC.stationPrefill(leaked);
   assert.ok(!/ZZADMIN9/.test(JSON.stringify(pf)) && !('contactAdmin' in pf), JSON.stringify(pf));
-  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: 'ZZPUBLIC7', hardware: '', hardwareModel: '' });
+  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: 'ZZPUBLIC7', hardware: '', hardwareModel: '' });
   // The public contact empty or missing: no `contactPublic || contactAdmin`
   // fallback, in the block or in the pre-fill (which would then publish the
   // admin contact). Review PR#908 F2.
@@ -511,13 +511,13 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
     const sv = AC.stationView(r);
     eq(sv.rows, [['Antenna', 'Omni']]);
     assert.ok(!/ZZADMIN9/.test(JSON.stringify(sv)), JSON.stringify(sv));
-    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
+    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: '', hardware: '', hardwareModel: '' });
     // Only the admin contact: nothing to show at all.
     assert.strictEqual(AC.stationView({ details: Object.assign({ contactAdmin: 'ZZADMIN9' }, pub) }), null);
   }
   eq(AC.stationPrefill({ details: { gainDbi: 6, power: ['mains', 'wind'] } }).gainRaw, '6.0');
   eq(AC.stationPrefill({ details: { power: ['mains', 'wind'] } }).power, { mains: true });
-  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
+  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: '', hardware: '', hardwareModel: '' });
 });
 
 test('storedInfo keeps the code, parts and height only: no detail, no contact (U4)', () => {

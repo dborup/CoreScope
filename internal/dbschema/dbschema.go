@@ -25,6 +25,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -160,6 +161,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
+	if err := ensureAntennaClaimInstallations(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_antenna_claims installations: %w", err)
+	}
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
 	}
@@ -233,7 +237,7 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -487,6 +491,18 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 				} else {
 					for _, c := range antennaClaimLinkColumns {
 						mustCol("node_antenna_claims", c.name)
+					}
+					// #1150: the wider installation CHECK and the
+					// note, added after the link columns.
+					in, err := migrationRecorded(tx, AntennaClaimInstallationsMigration)
+					if err != nil {
+						probeFailed(AntennaClaimInstallationsItem, err)
+					} else if !in {
+						missing = append(missing, AntennaClaimInstallationsItem)
+					} else {
+						for _, c := range antennaClaimInstallationColumns {
+							mustCol("node_antenna_claims", c.name)
+						}
 					}
 				}
 			}
@@ -1539,7 +1555,10 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
-	return ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {})
+	if err := ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	return ensureAntennaClaimInstallations(rw, func(string, ...interface{}) {})
 }
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
@@ -1887,7 +1906,7 @@ var antennaClaimPartColumns = []struct{ name, ddl string }{
 	{"antenna_type", `antenna_type TEXT NULL CHECK(antenna_type IS NULL OR (details_op IS 'set' AND antenna_type IN ('omni','yagi','panel','other')))`},
 	{"gain_dbi", `gain_dbi REAL NULL CHECK(gain_dbi IS NULL OR (details_op IS 'set' AND gain_dbi >= -5 AND gain_dbi <= 20))`},
 	{"power_mask", `power_mask INTEGER NULL CHECK(power_mask IS NULL OR (details_op IS 'set' AND power_mask BETWEEN 1 AND 7))`},
-	{"installation", `installation TEXT NULL CHECK(installation IS NULL OR (details_op IS 'set' AND installation IN ('roof','mast','indoor','portable')))`},
+	{"installation", `installation TEXT NULL CHECK(installation IS NULL OR (details_op IS 'set' AND installation IN (` + installationCheckIn() + `)))`},
 	{"contact_public", `contact_public TEXT NULL CHECK(contact_public IS NULL OR (details_op IS 'set' AND length(contact_public) BETWEEN 1 AND 32))`},
 }
 
@@ -2135,4 +2154,282 @@ func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []st
 		logf("[dbschema] node_antenna_claims: added %d %s column(s)", added, what)
 	}
 	return nil
+}
+
+// InstallationValues are the installation values the claims table's CHECK
+// allows (#1150), in the canonical order. It is a copy of
+// antennaclaim.Installations, because dbschema depends on nothing of
+// ours; cmd/server/installations_sync_1150_test.go keeps the two equal.
+// Values are only ever added: rebuildAntennaClaimInstallations refuses a
+// stored list that is not a subset of this one.
+var InstallationValues = []string{
+	"roof", "chimney", "wall", "balcony",
+	"attic", "window", "indoor",
+	"mast", "tower", "tree",
+	"vehicle", "portable",
+	"other",
+}
+
+// installationCheckIn is the SQL IN list of InstallationValues.
+func installationCheckIn() string {
+	return "'" + strings.Join(InstallationValues, "','") + "'"
+}
+
+// AntennaClaimInstallationsMigration records #1150: node_antenna_claims
+// rebuilt with the InstallationValues CHECK, and installation_note added.
+const AntennaClaimInstallationsMigration = "antenna_claim_installations_v1"
+
+// AntennaClaimInstallationsItem is AssertReady's item for a claims table
+// the ingestor has not migrated for #1150 yet: transient.
+const AntennaClaimInstallationsItem = "migration:" + AntennaClaimInstallationsMigration
+
+// antennaClaimInstallationColumns: installation_note is the free-text note
+// under installation 'other' (#1150), with antennaclaim's rune bound (the
+// allow-list is Go's, as for hardware_model).
+var antennaClaimInstallationColumns = []struct{ name, ddl string }{
+	{"installation_note", `installation_note TEXT NULL CHECK(installation_note IS NULL OR (details_op IS 'set' AND installation IS 'other' AND length(installation_note) BETWEEN 1 AND 32))`},
+}
+
+// installationInRe finds the installation CHECK's IN list in the stored DDL.
+var installationInRe = regexp.MustCompile(`installation IN \(([^)]*)\)`)
+
+// claimsTableHeadRe is the head of the stored claims DDL: the name is
+// quoted once the table has been renamed (our own rebuild does that).
+var claimsTableHeadRe = regexp.MustCompile(`^CREATE TABLE\s+(?:"node_antenna_claims"|node_antenna_claims)\s*\(`)
+
+// rebuildHook runs inside the rebuild's transaction, right before its
+// checks; tests use it to break the rebuild. nil in production.
+var rebuildHook func(tx *sql.Tx)
+
+// ensureAntennaClaimInstallations widens the installation CHECK when the
+// stored one is older (a table rebuild), then adds installation_note and
+// records AntennaClaimInstallationsMigration. The two steps are separate
+// transactions; after a crash between them the next start finds the CHECK
+// current, skips the rebuild and adds the column.
+func ensureAntennaClaimInstallations(rw *sql.DB, logf Logger) error {
+	rebuilt, err := rebuildAntennaClaimInstallations(rw)
+	if err != nil {
+		return err
+	}
+	if rebuilt {
+		logf("[dbschema] node_antenna_claims: rebuilt for the #1150 installation values")
+	}
+	return addAntennaClaimColumns(rw, logf, AntennaClaimInstallationsMigration, antennaClaimInstallationColumns, "#1150 installation")
+}
+
+// storedInstallations is the stored claims DDL and its installation IN
+// list as values; an error unless there is exactly one list.
+func storedInstallations(q querier) (ddl string, values []string, err error) {
+	if err := q.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_antenna_claims'`).Scan(&ddl); err != nil {
+		return "", nil, err
+	}
+	m := installationInRe.FindAllStringSubmatch(ddl, -1)
+	if len(m) != 1 {
+		return "", nil, fmt.Errorf("node_antenna_claims: %d installation IN lists in the stored DDL, want 1", len(m))
+	}
+	for _, v := range strings.Split(m[0][1], ",") {
+		v = strings.TrimSpace(v)
+		if len(v) < 3 || v[0] != '\'' || v[len(v)-1] != '\'' {
+			return "", nil, fmt.Errorf("node_antenna_claims: unexpected installation value %s", v)
+		}
+		values = append(values, v[1:len(v)-1])
+	}
+	return ddl, values, nil
+}
+
+// rebuildAntennaClaimInstallations rebuilds node_antenna_claims with the
+// InstallationValues CHECK when the stored list differs, and reports
+// whether it did. SQLite cannot change a CHECK, so this is the documented
+// rebuild (https://sqlite.org/lang_altertable.html, "Making Other Kinds Of
+// Table Schema Changes"), as migrateAccountIdentities does it:
+//
+//  1. On one pinned connection, foreign_keys is turned OFF outside the
+//     transaction. The ingestor's connections run with it ON, and then
+//     DROP TABLE would cascade-delete every admin contact and photo row
+//     (and the photo sweep would delete the files).
+//  2. In one transaction: the stored DDL with the new list and a scratch
+//     name, a copy of every row by an explicit column list, DROP, RENAME,
+//     and the table's indexes and triggers re-created from their stored DDL.
+//  3. Before the commit: the claim count and the row count of every table
+//     that references the claims are unchanged, and foreign_key_check finds
+//     no violation that was not there before. Otherwise nothing is kept.
+//
+// Detection reads the stored DDL, so it is idempotent and a fresh database
+// (whose CHECK is already current) needs no rebuild.
+func rebuildAntennaClaimInstallations(rw *sql.DB) (bool, error) {
+	_, stored, err := storedInstallations(rw)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := checkInstallationSubset(stored); err != nil {
+		return false, err
+	}
+	if strings.Join(stored, ",") == strings.Join(InstallationValues, ",") {
+		return false, nil
+	}
+	ctx := context.Background()
+	conn, err := rw.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	var fk int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		return false, err
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return false, err
+	}
+	defer conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA foreign_keys = %d`, fk))
+	var off int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&off); err != nil || off != 0 {
+		return false, fmt.Errorf("#1150 rebuild: foreign_keys still %d (%v)", off, err)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	ddl, stored, err := storedInstallations(tx)
+	if err != nil {
+		return false, err
+	}
+	if err := checkInstallationSubset(stored); err != nil {
+		return false, err
+	}
+	if !claimsTableHeadRe.MatchString(ddl) {
+		return false, fmt.Errorf("#1150 rebuild: unexpected node_antenna_claims DDL head: %.60s", ddl)
+	}
+	newDDL := claimsTableHeadRe.ReplaceAllLiteralString(ddl, "CREATE TABLE node_antenna_claims_1150 (")
+	newDDL = installationInRe.ReplaceAllLiteralString(newDDL, "installation IN ("+installationCheckIn()+")")
+	// The table's indexes and triggers (autoindexes have no DDL and come
+	// back with the table).
+	var aux []string
+	rows, err := tx.QueryContext(ctx, `SELECT sql FROM sqlite_master WHERE tbl_name = 'node_antenna_claims' AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name`)
+	if err != nil {
+		return false, err
+	}
+	for rows.Next() {
+		var q string
+		if err := rows.Scan(&q); err != nil {
+			rows.Close()
+			return false, err
+		}
+		aux = append(aux, q)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	cols, err := tableColumns(tx, "node_antenna_claims")
+	if err != nil {
+		return false, err
+	}
+	colList := strings.Join(cols, ", ")
+	before, err := claimFamilyCounts(tx)
+	if err != nil {
+		return false, err
+	}
+	steps := []string{
+		newDDL,
+		`INSERT INTO node_antenna_claims_1150 (` + colList + `) SELECT ` + colList + ` FROM node_antenna_claims`,
+		`DROP TABLE node_antenna_claims`,
+		`ALTER TABLE node_antenna_claims_1150 RENAME TO node_antenna_claims`,
+	}
+	for _, q := range append(steps, aux...) {
+		// PREFLIGHT: async=false reason="rebuild of node_antenna_claims only (#1150); the claim caps keep it to a few thousand rows; never transmissions"
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return false, fmt.Errorf("#1150 rebuild: %w", err)
+		}
+	}
+	if rebuildHook != nil {
+		rebuildHook(tx)
+	}
+	after, err := claimFamilyCounts(tx)
+	if err != nil {
+		return false, err
+	}
+	if fmt.Sprint(after) != fmt.Sprint(before) {
+		return false, fmt.Errorf("#1150 rebuild: row counts changed %v → %v; nothing kept", before, after)
+	}
+	if _, now, err := storedInstallations(tx); err != nil || strings.Join(now, ",") != strings.Join(InstallationValues, ",") {
+		return false, fmt.Errorf("#1150 rebuild: installation list after rebuild %v (%v)", now, err)
+	}
+	return true, tx.Commit()
+}
+
+// checkInstallationSubset refuses a stored list with a value the new list
+// does not have: values are never removed.
+func checkInstallationSubset(stored []string) error {
+	known := map[string]bool{}
+	for _, v := range InstallationValues {
+		known[v] = true
+	}
+	for _, v := range stored {
+		if !known[v] {
+			return fmt.Errorf("node_antenna_claims: stored installation %q is not in the new list; values are never removed", v)
+		}
+	}
+	return nil
+}
+
+// tableColumns is a table's column names, in order.
+func tableColumns(q querier, table string) ([]string, error) {
+	rows, err := q.Query(fmt.Sprintf("SELECT name FROM pragma_table_info('%s') ORDER BY cid", table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// claimFamilyCounts is the row count of node_antenna_claims and of every
+// table that references it, and each child's foreign_key_check violations,
+// keyed by table: what the rebuild must leave unchanged.
+func claimFamilyCounts(tx *sql.Tx) (map[string]int, error) {
+	tables := []string{"node_antenna_claims"}
+	rows, err := tx.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'node_antenna_claims' AND sql LIKE '%REFERENCES node_antenna_claims%' ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var children []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		children = append(children, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, t := range append(tables, children...) {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM "` + t + `"`).Scan(&n); err != nil {
+			return nil, err
+		}
+		out[t] = n
+	}
+	for _, t := range children {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check('` + t + `')`).Scan(&n); err != nil {
+			return nil, err
+		}
+		out["fk:"+t] = n
+	}
+	return out, nil
 }

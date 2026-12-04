@@ -20,8 +20,12 @@ import (
 // does a writer's EXCLUSIVE lock block readers.
 func minimalDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "schema.db")
+	return minimalDBAt(t, filepath.Join(t.TempDir(), "schema.db"))
+}
+
+// minimalDBAt is minimalDB at dbPath.
+func minimalDBAt(t *testing.T, dbPath string) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+dbPath)
 	if err != nil {
 		t.Fatal(err)

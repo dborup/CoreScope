@@ -348,12 +348,14 @@ func insertClaimRow(ctx context.Context, tx *sql.Tx, id, pubkey, code string, e 
 		antennaType, installation   sql.NullString
 		contactPublic, contactAdmin sql.NullString
 		hardware, hardwareModel     sql.NullString
+		installationNote            sql.NullString
 		powerMask                   sql.NullInt64
 	)
 	if e.Details != nil {
 		d = *e.Details
 		antennaType, installation = nullString(d.AntennaType), nullString(d.Installation)
 		hardware, hardwareModel = nullString(d.Hardware), nullString(d.HardwareModel)
+		installationNote = nullString(d.InstallationNote) // #1150, only under "other"
 		contactPublic, contactAdmin = nullString(d.ContactPublic), nullString(d.ContactAdmin)
 		if m, ok := antennaclaim.PowerMask(d.Power); ok {
 			powerMask = sql.NullInt64{Int64: int64(m), Valid: true}
@@ -361,12 +363,12 @@ func insertClaimRow(ctx context.Context, tx *sql.Tx, id, pubkey, code string, e 
 	}
 	// The #1017 M3 fields are nil (NULL) when not given; a zero is stored.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO node_antenna_claims
-		(request_id, pubkey, height_m, height_op, details_op, antenna_type, gain_dbi, power_mask, installation, contact_public,
+		(request_id, pubkey, height_m, height_op, details_op, antenna_type, gain_dbi, power_mask, installation, installation_note, contact_public,
 		 hardware, hardware_model, tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w,
 		 keep_photos, code, status, needs_review, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
 		id, pubkey, e.HeightM, nullString(parts.Height), nullString(parts.Details),
-		antennaType, d.GainDBi, powerMask, installation, contactPublic, hardware, hardwareModel,
+		antennaType, d.GainDBi, powerMask, installation, installationNote, contactPublic, hardware, hardwareModel,
 		d.TxPowerDbm, d.CableLossDb, d.AzimuthDeg, d.BeamwidthDeg, d.BatteryWh, d.SolarW,
 		e.KeepPhotos(), code, needsReview, created, expires); err != nil {
 		return err
