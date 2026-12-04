@@ -74,6 +74,28 @@ func TestPhotoOwner1145_NoWindowForAVerifiedOwner(t *testing.T) {
 	}
 }
 
+// An account at a later session generation (it signed out everywhere or
+// removed a companion) adds a photo with that generation; the same upload
+// with generation 1 is refused (review PR#1148 F2; cmd/server
+// TestOwnerPhoto1145_CarriesTheSessionGeneration checks the server sends
+// the session's generation).
+func TestPhotoOwner1145_LaterGeneration(t *testing.T) {
+	r := newClaimRig(t, photosOn(nil))
+	r.approvedDetails(claimA, claimCode, nil)
+	r.ownerAccount(ownerAID, 3, "verified", "active")
+	if res := r.ownerUpload(photo1, claimA, ownerAID, 1); res.Status != antennaclaim.RequestError || res.Error != errPhotoOwner.Error() {
+		t.Fatalf("generation 1 for an account at 3: %+v", res)
+	}
+	r.wantGone("old generation", photo1)
+	res := r.ownerUpload(photo2, claimA, ownerAID, 3)
+	if res.Status != antennaclaim.PhotoPending || res.ClaimID != claimA {
+		t.Fatalf("owner upload at generation 3: %+v", res)
+	}
+	if p := r.photo(photo2); p.status != antennaclaim.PhotoPending || p.claim != claimA || !p.stored {
+		t.Fatalf("owner photo: %+v", p)
+	}
+}
+
 func TestPhotoOwner1145_Refusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		setup func(r *claimRig)

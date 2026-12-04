@@ -74,6 +74,28 @@ test('savedPhotoOffered: the upload under "Saved." is for owners without the per
   assert.strictEqual(AC.savedPhotoOffered(verified, { photosEnabled: false }), true);
 });
 
+test('savedPhotoOffered: an edit that waits for review gets the upload under its line again (review PR#1148 F1)', () => {
+  const review = { photosEnabled: true, savedReview: true };
+  assert.strictEqual(AC.savedPhotoOffered(verified, review), true);
+  assert.strictEqual(AC.savedPhotoOffered(selfReported, review), true);
+  assert.strictEqual(AC.savedPhotoOffered(verified, { photosEnabled: true, savedReview: false }), false);
+});
+
+test('ownerPhotoState: while the saved edit waits for review, a note and no button, with or without details in force (review PR#1148 F1)', () => {
+  const review = { photosEnabled: true, savedReview: true };
+  for (const [link, st] of [[verified, details], [verified, null], [verified, { details: null }], [selfReported, details]]) {
+    const s = AC.ownerPhotoState(link, st, review);
+    assert.strictEqual(s.show, true, JSON.stringify([link, st]));
+    assert.strictEqual(s.enabled, false, JSON.stringify([link, st]));
+    assert.strictEqual(s.note, true, JSON.stringify([link, st]));
+    assert.ok(/administrator/i.test(s.reason) && /photo/i.test(s.reason), s.reason);
+    assert.ok(!/save station details first/i.test(s.reason), s.reason);
+  }
+  // Photos off or no link: still nothing.
+  eq(AC.ownerPhotoState(verified, details, { photosEnabled: false, savedReview: true }), { show: false, enabled: false, reason: '' });
+  eq(AC.ownerPhotoState(null, details, review), { show: false, enabled: false, reason: '' });
+});
+
 test('uploadPathOf: the claim route by default, the owner route when given', () => {
   assert.strictEqual(SP.uploadPathOf({ requestId: '0123456789abcdef' }), '/antenna-claims/requests/0123456789abcdef/photo');
   assert.strictEqual(SP.uploadPathOf({ requestId: '0123456789abcdef', uploadPath: '/account/nodes/' + PK + '/photo' }), '/account/nodes/' + PK + '/photo');

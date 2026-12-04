@@ -1613,7 +1613,9 @@
       // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
       // the owner can add a photo right under the "Saved." line. Without
       // station-photos.js the host stays empty.
-      // A verified owner has the permanent upload instead (#1145).
+      // A verified owner has the permanent upload instead (#1145), except
+      // while the edit just saved waits for review: a photo then has to go
+      // with that edit (review PR#1148 F1).
       if (view.savedClaimId && savedPhotoOffered(link, view)) {
         var photoHost = el('div', 'ac-photo-host');
         photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
@@ -1686,6 +1688,11 @@
           view.station = null;
           view.flash = AS.savedText(res.review);
           view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
+          // The new details wait for the administrator (an objection or
+          // probation): until then the details in force are the old ones,
+          // and a photo on them goes once the new edit is approved (review
+          // PR#1148 F1). The photo goes with the new edit instead.
+          view.savedReview = !!(res.review && view.savedClaimId);
           renderOwnerSection(view.section, n, view);
         });
       }).then(null, function (err) {
@@ -1710,8 +1717,13 @@
   // disabled with the reason. The server decides again.
   var OWNER_PHOTO_NO_DETAILS = 'Save station details first.';
   var OWNER_PHOTO_SELF_REPORTED = 'Adding a photo at any time needs a verified link (proven by an advert). You can add one right after saving station details.';
+  var OWNER_PHOTO_IN_REVIEW = 'Your new station details wait for the administrator. Add a photo with them under \u201cSent to the administrator\u201d below.';
+  // cfg.savedReview: the owner's edit just saved sets details and waits for
+  // review (review PR#1148 F1). The upload under that line is bound to it,
+  // so the permanent one gives way to a note (one upload at a time).
   function ownerPhotoState(link, station, cfg) {
     if (!link || !cfg || !cfg.photosEnabled) return { show: false, enabled: false, reason: '' };
+    if (cfg.savedReview) return { show: true, enabled: false, reason: OWNER_PHOTO_IN_REVIEW, note: true };
     if (link.tier !== 'verified') return { show: true, enabled: false, reason: OWNER_PHOTO_SELF_REPORTED };
     var d = station && !station.stale && station.details;
     if (!d || typeof d !== 'object') return { show: true, enabled: false, reason: OWNER_PHOTO_NO_DETAILS };
@@ -1725,8 +1737,12 @@
 
   // savedPhotoOffered: the upload under "Saved." (#1017 M6) is for owners
   // without the permanent one; a verified owner has that under the Station
-  // block, so the page never shows two.
+  // block, so the page never shows two. An edit that waits for review
+  // (cfg.savedReview) gets it again: the permanent upload would put the
+  // photo on the details in force, which that edit replaces (review
+  // PR#1148 F1).
   function savedPhotoOffered(link, cfg) {
+    if (cfg && cfg.savedReview) return true;
     return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
   }
 
@@ -1740,6 +1756,12 @@
     host.textContent = '';
     host.hidden = !state.show || !sp();
     if (host.hidden) return;
+    if (state.note) {
+      var note = el('p', 'ac-hint ac-owner-photo-reason', state.reason);
+      note.setAttribute('data-testid', 'ac-owner-photo-note');
+      host.appendChild(note);
+      return;
+    }
     var open = button('Upload photo', 'btn btn-secondary ac-owner-photo-open', { 'data-testid': 'ac-owner-photo-open' });
     host.appendChild(open);
     if (!state.enabled) {

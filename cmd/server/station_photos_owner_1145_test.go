@@ -130,6 +130,36 @@ func TestOwnerPhoto1145_OwnerUploadsWithNoRecentClaim(t *testing.T) {
 	}
 }
 
+// The command carries the session's generation, not a constant: an owner
+// who once signed out everywhere (or removed a companion) signs in at a
+// later generation, and the ingestor refuses any other (review PR#1148 F2;
+// cmd/ingestor TestPhotoOwner1145_LaterGeneration takes the other half).
+func TestOwnerPhoto1145_CarriesTheSessionGeneration(t *testing.T) {
+	e, _ := ownerPhotoEnv(t, nil)
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+	e.station(stationRow(photoClaim, hill))
+	// Two sign-outs everywhere later (as the ingestor applies them), the
+	// owner signs in again: the new session is at generation 3.
+	if _, err := e.srv.db.conn.Exec(`UPDATE accounts SET session_gen = 3 WHERE account_id = ?`, accAID); err != nil {
+		t.Fatal(err)
+	}
+	e.proven("e000000000000002", pk789("a"), e.now)
+	w := e.redeem("e000000000000002", accSecret)
+	c := sessionCookie(w)
+	if w.Code != http.StatusOK || c == nil || c.Value == "" {
+		t.Fatalf("redeem at generation 3: %d %s", w.Code, w.Body)
+	}
+	if w := e.ownerPhoto(c.Value, hill, "image/jpeg", encodeTestJPEG(t, quadImage(64, 48))); w.Code != http.StatusAccepted {
+		t.Fatalf("owner upload: %d %s", w.Code, w.Body)
+	}
+	cmds := e.claimQueued()
+	if len(cmds) != 1 || cmds[0].AccountID != accAID || cmds[0].AccountGen != 3 || cmds[0].Validate() != nil {
+		t.Fatalf("queued %+v, want account %s at generation 3", cmds, accAID)
+	}
+}
+
 // The photo goes to the details in force, not to a newer row that does not
 // carry them or an older one they replaced.
 func TestOwnerPhoto1145_TakesTheDetailsInForce(t *testing.T) {
