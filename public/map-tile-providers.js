@@ -591,12 +591,24 @@
    * from one, or to another WMS, the layer is rebuilt by the factory and
    * replaces the old one in the group. The same WMS again (a theme switch
    * between styles of one layer) keeps the layer, so no tile is fetched
-   * twice. O(1) per theme or provider change. */
+   * twice. O(1) per theme or provider change.
+   *
+   * #1033: a layer kept in place takes the spec's credit too, through
+   * setLayerAttribution, so the attribution control names the provider
+   * now drawn (OpenTopoMap's CC-BY-SA after a toggle from Esri) instead of
+   * the one before. A rebuilt layer carries it from the factory. */
   function syncBaseLayer(group, layer, spec, opts) {
     var w = spec && spec.wms;
     var key = w ? _wmsKey(w, typeof w.url === 'function' ? w.url() : w.url) : null;
     if (layer && (layer._mcWmsKey || null) === key) {
       if (!key) layer.setUrl(spec.url);
+      // An Auto group that is off the map (an explicit pick is shown) has no
+      // control to update; the option alone is what it shows on return.
+      var map = group && group._map;
+      if (spec && typeof spec.attribution === 'string') {
+        if (map) setLayerAttribution(map, layer, spec.attribution);
+        else layer.options.attribution = spec.attribution;
+      }
       return layer;
     }
     var next = createBaseLayer(spec, opts);
@@ -1466,10 +1478,10 @@
     return control;
   }
 
-  // Changes a layer's credit in place: Live's Auto layer switches provider
-  // with setUrl, and the control counts credits by their text, so without
-  // this it would go on showing the old provider's credit instead of the
-  // new one's.
+  // Changes a layer's credit in place: the Auto layer of Map and Live
+  // switches provider with setUrl (syncBaseLayer), and the control counts
+  // credits by their text, so without this it would go on showing the old
+  // provider's credit instead of the new one's (#1033).
   function setLayerAttribution(map, layer, text) {
     var old = layer.options.attribution;
     layer.options.attribution = text;

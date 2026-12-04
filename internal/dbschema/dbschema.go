@@ -21,6 +21,7 @@
 package dbschema
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -1540,31 +1541,32 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
 // The ingestor is their only writer; the server reads them and treats a
-// missing table as "accounts unavailable". identity_pubkey (the companion)
-// is never served publicly. No IP address or user agent is stored.
+// missing table as "accounts unavailable". An account's companions
+// (account_identities, #1129) are never served publicly. No IP address or
+// user agent is stored.
 // #1018 M2a adds the node links, the notices to co-owners and the
 // objections to the administrator.
-var AccountTables = []string{"accounts", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections"}
+var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections"}
 
-// accountDDL creates the account tables. account_proofs holds one row per
-// sign-in code (kind 'login'; M2 adds 'link'): proven_gen is the account's
-// session_gen when the code was proven, so a sign-out-everywhere makes an
-// unredeemed proof useless, and redeemed_at marks the one redeem a proof
-// allows. account_my_nodes is the synced watch list, which proves nothing,
-// as My Mesh never did.
-var accountDDL = []string{
-	`CREATE TABLE IF NOT EXISTS accounts (
+// accountsTableDDL is the accounts table as of #1129, %s its name: the
+// account's companions live in account_identities, so it has no key of its
+// own (the #1018 identity_pubkey column is retired, migrateAccountIdentities).
+const accountsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		account_id TEXT PRIMARY KEY CHECK(length(account_id) = 32),
-		identity_pubkey TEXT NOT NULL UNIQUE CHECK(length(identity_pubkey) = 64),
 		display_name TEXT NULL CHECK(display_name IS NULL OR length(display_name) BETWEEN 1 AND 32),
 		session_gen INTEGER NOT NULL DEFAULT 1 CHECK(session_gen >= 1),
 		created_at INTEGER NOT NULL,
 		last_login_at INTEGER NOT NULL
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_accounts_last_login ON accounts(last_login_at)`,
-	`CREATE TABLE IF NOT EXISTS account_proofs (
+	)`
+
+// accountProofsTableDDL is account_proofs as of #1129, %s its name. One row
+// per code: kind 'login' (a sign-in), 'link' (#1018 M2a node links) or
+// 'identity' (#1129, adding a companion to a signed-in account). refusal is
+// a proof that came but could not apply: 'cap' and 'rate' for a link,
+// 'cap', 'taken' (another account's companion) and 'mine' for a companion.
+const accountProofsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		request_id TEXT PRIMARY KEY,
-		kind TEXT NOT NULL CHECK(kind IN ('login','link')),
+		kind TEXT NOT NULL CHECK(kind IN ('login','link','identity')),
 		account_id TEXT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
 		pubkey TEXT NOT NULL,
 		code TEXT NOT NULL,
@@ -1577,13 +1579,49 @@ var accountDDL = []string{
 		proven_gen INTEGER NULL,
 		redeemed_at INTEGER NULL,
 		batch_id TEXT NULL,
-		refusal TEXT NULL CHECK(refusal IS NULL OR refusal IN ('cap','rate')),
+		refusal TEXT NULL CHECK(refusal IS NULL OR refusal IN ('cap','rate','taken','mine')),
 		CHECK((status = 'proven') = (proven_at IS NOT NULL)),
 		CHECK(kind != 'login' OR status != 'proven' OR account_id IS NOT NULL),
-		CHECK(kind != 'link' OR account_id IS NOT NULL)
-	)`,
+		CHECK(kind = 'login' OR account_id IS NOT NULL)
+	)`
+
+// accountProofsColumns are account_proofs' columns, in order, for the
+// #1129 rebuild.
+const accountProofsColumns = `request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at,
+	proven_at, proof_hash, proven_gen, redeemed_at, batch_id, refusal`
+
+// accountProofsIndexes are account_proofs' indexes, recreated by the
+// #1129 rebuild.
+var accountProofsIndexes = []string{
 	`CREATE INDEX IF NOT EXISTS idx_account_proofs_pubkey_status ON account_proofs(pubkey, status)`,
 	`CREATE INDEX IF NOT EXISTS idx_account_proofs_status_expires ON account_proofs(status, expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`,
+}
+
+// accountDDL creates the account tables. account_proofs holds one row per
+// code (accountProofsTableDDL): proven_gen is the account's session_gen when
+// a sign-in was proven, so a sign-out-everywhere makes an unredeemed proof
+// useless, and redeemed_at marks the one redeem a proof allows.
+// account_identities (#1129) is an account's companions: 1 to
+// accounts.maxIdentities each, a key on one account at most (pubkey is
+// UNIQUE), identity_id the random id a session and the account page name
+// it by (never the key). account_my_nodes is the synced watch list, which
+// proves nothing, as My Mesh never did.
+var accountDDL = []string{
+	fmt.Sprintf(accountsTableDDL, "accounts"),
+	`CREATE INDEX IF NOT EXISTS idx_accounts_last_login ON accounts(last_login_at)`,
+	`CREATE TABLE IF NOT EXISTS account_identities (
+		identity_id TEXT PRIMARY KEY CHECK(length(identity_id) = 32),
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL UNIQUE CHECK(length(pubkey) = 64),
+		label TEXT NULL CHECK(label IS NULL OR length(label) BETWEEN 1 AND 32),
+		added_at INTEGER NOT NULL,
+		last_login_at INTEGER NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_account_identities_account ON account_identities(account_id, added_at)`,
+	fmt.Sprintf(accountProofsTableDDL, "account_proofs"),
+	accountProofsIndexes[0],
+	accountProofsIndexes[1],
 	`CREATE TABLE IF NOT EXISTS account_my_nodes (
 		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
 		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
@@ -1612,6 +1650,7 @@ var accountDDL = []string{
 		ended_at INTEGER NULL,
 		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
 		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
+		show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0),
 		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
 		CHECK((status = 'active') = (ended_at IS NULL))
 	)`,
@@ -1675,9 +1714,108 @@ func EnsureAccounts(rw *sql.DB) error {
 			}
 		}
 	}
-	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
-	return err
+	// #1114: the label an opt-in was given under (account.ConsentNodeCount,
+	// ConsentOwnerList). Rows opted in before it existed keep 0, the old
+	// "N verified owners" label: they are not in the public owner list.
+	has, err := TableHasColumn(rw, "account_node_links", "show_public_consent")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE account_node_links ADD COLUMN ` + LinkConsentColumnDDL); err != nil {
+			return err
+		}
+	}
+	if _, err = rw.Exec(accountProofsIndexes[2]); err != nil {
+		return err
+	}
+	return migrateAccountIdentities(rw)
 }
+
+// migrateAccountIdentities is the #1129 migration of a #1018 database: every
+// accounts.identity_pubkey becomes the account's first companion in
+// account_identities (added when the account was created, last signed in
+// when the account was), accounts is rebuilt without the column, and
+// account_proofs is rebuilt to accept kind 'identity' and its refusals.
+// SQLite can neither drop a UNIQUE column nor change a CHECK, so both use
+// the documented rebuild (https://sqlite.org/lang_altertable.html, "Making
+// Other Kinds Of Table Schema Changes"): on one connection with
+// foreign_keys off, in one transaction, checked by foreign_key_check before
+// the commit. Every row of every table is kept, with its account id and
+// session_gen, so every account and session keeps working. Detected from
+// the schema itself, so it runs once.
+func migrateAccountIdentities(rw *sql.DB) error {
+	oldAccounts, err := TableHasColumn(rw, "accounts", "identity_pubkey")
+	if err != nil {
+		return err
+	}
+	var proofsSQL string
+	if err := rw.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'account_proofs'`).Scan(&proofsSQL); err != nil {
+		return err
+	}
+	oldProofs := !strings.Contains(proofsSQL, "'identity'")
+	if !oldAccounts && !oldProofs {
+		return nil
+	}
+	ctx := context.Background()
+	conn, err := rw.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var fk int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA foreign_keys = %d`, fk))
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var steps []string
+	if oldAccounts {
+		steps = append(steps,
+			`INSERT OR IGNORE INTO account_identities (identity_id, account_id, pubkey, added_at, last_login_at)
+				SELECT lower(hex(randomblob(16))), account_id, identity_pubkey, created_at, last_login_at FROM accounts`,
+			fmt.Sprintf(accountsTableDDL, "accounts_1129"),
+			`INSERT INTO accounts_1129 (account_id, display_name, session_gen, created_at, last_login_at)
+				SELECT account_id, display_name, session_gen, created_at, last_login_at FROM accounts`,
+			`DROP TABLE accounts`,
+			`ALTER TABLE accounts_1129 RENAME TO accounts`,
+			accountDDL[1])
+	}
+	if oldProofs {
+		steps = append(steps,
+			fmt.Sprintf(accountProofsTableDDL, "account_proofs_1129"),
+			`INSERT INTO account_proofs_1129 (`+accountProofsColumns+`) SELECT `+accountProofsColumns+` FROM account_proofs`,
+			`DROP TABLE account_proofs`,
+			`ALTER TABLE account_proofs_1129 RENAME TO account_proofs`)
+		steps = append(steps, accountProofsIndexes...)
+	}
+	for _, q := range steps {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("account identities migration: %w", err)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return err
+	}
+	bad := rows.Next()
+	rows.Close()
+	if bad {
+		return errors.New("account identities migration: foreign_key_check failed")
+	}
+	return tx.Commit()
+}
+
+// LinkConsentColumnDDL is account_node_links.show_public_consent as
+// EnsureAccounts adds it to an older table (#1114).
+const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the

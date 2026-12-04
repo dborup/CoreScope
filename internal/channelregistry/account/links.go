@@ -38,7 +38,7 @@ const (
 	OpLink              = "link"               // one code for PubKeys: pending until each node's advert proves it
 	OpLinkAdminLogin    = "link-admin-login"   // PubKey: the account logged in to it as admin (M2b one-click), self-reported
 	OpLeave             = "leave"              // end the sender's own link to PubKey
-	OpLinkVisibility    = "link-visibility"    // opt in or out of the public "N verified owners" (ShowPublic)
+	OpLinkVisibility    = "link-visibility"    // opt in or out of showing the link publicly (ShowPublic, under the label Consent names)
 	OpNoticesRead       = "notices-read"       // mark notices up to NoticeID read
 	OpObject            = "object"             // object to another owner's link (LinkID) to the administrator
 	OpObjectionWithdraw = "objection-withdraw" // withdraw the sender's own open objection
@@ -46,6 +46,29 @@ const (
 	OpAdminLinkRemove      = "admin-link-remove"      // end LinkID (ended_by admin)
 	OpAdminObjectionDecide = "admin-objection-decide" // uphold or dismiss ObjectionID
 )
+
+// Visibility consent (#1114 owner decision on the #1115 review): the label
+// an opt-in (OpLinkVisibility, ShowPublic true) was given under, stored as
+// account_node_links.show_public_consent. Every opt-in given before the
+// column existed is ConsentNodeCount. An opt-out stores ConsentNodeCount.
+const (
+	// ConsentNodeCount: "Show 'N verified owners' on the node page". It
+	// counts the link in the node page's verified-owner count only.
+	ConsentNodeCount = 0
+	// ConsentOwnerList: "Show me as an owner of this node publicly (owner
+	// list and the node page count)". It also lists the link, and lets its
+	// node name the owner, in the public owner list.
+	ConsentOwnerList = 1
+)
+
+// ValidConsent reports whether consent is a known label for showPublic: an
+// opt-out carries none.
+func ValidConsent(showPublic bool, consent int) bool {
+	if !showPublic {
+		return consent == ConsentNodeCount
+	}
+	return consent == ConsentNodeCount || consent == ConsentOwnerList
+}
 
 // ProofKindLink is account_proofs.kind of a node-link code.
 const ProofKindLink = "link"
@@ -168,13 +191,14 @@ func IsAdminOp(op string) bool { return op == OpAdminLinkRemove || op == OpAdmin
 // budget. Marking notices read is charged like any other write: uncharged,
 // one account could fill the queue with it.
 func SkipsWriteBudget(op string) bool {
-	return IsRevocation(op) || op == OpLeave
+	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove
 }
 
 // AccountOps lists every op a signed-in account can send.
 func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
-		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet}
+		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet,
+		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel}
 }
 
 // ValidObjectionReason accepts the fixed reasons.

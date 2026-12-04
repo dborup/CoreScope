@@ -118,6 +118,10 @@ type AccountLink struct {
 	Method     string `json:"method"`
 	LinkedAt   int64  `json:"linkedAt"`
 	ShowPublic bool   `json:"showPublic"`
+	// ShowPublicConsent is the label the opt-in was given under (#1114):
+	// 0 "Show 'N verified owners'" (every opt-in before #1114), 1 the
+	// public owner list. An opt-out is 0.
+	ShowPublicConsent int `json:"showPublicConsent"`
 	// ObjectionOpen: another owner objected to this account's link and the
 	// administrator has not decided yet.
 	ObjectionOpen bool             `json:"objectionOpen,omitempty"`
@@ -139,6 +143,11 @@ type AccountNotice struct {
 // AccountLinkVisibilityRequest is POST /api/account/links/{pubkey}/visibility.
 type AccountLinkVisibilityRequest struct {
 	ShowPublic *bool `json:"showPublic"`
+	// Consent is the label the opt-in was given under (#1114): 0 or
+	// absent "Show 'N verified owners' on the node page", 1 "Show me as an
+	// owner of this node publicly (owner list and the node page count)".
+	// An opt-out carries none.
+	Consent int `json:"consent"`
 }
 
 // AccountNoticesReadRequest is POST /api/account/notices/read: every
@@ -164,37 +173,40 @@ type NodeOwnersResponse struct {
 
 // AdminLinkObjection is an objection on the administrator's list.
 type AdminLinkObjection struct {
-	ID                string `json:"id"`
-	ByAccountID       string `json:"byAccountId"`
-	ByDisplayName     string `json:"byDisplayName,omitempty"`
-	ByCompanionPubKey string `json:"byCompanionPubkey"`
-	Reason            string `json:"reason"`
-	Note              string `json:"note,omitempty"`
-	Status            string `json:"status"`
-	CreatedAt         int64  `json:"createdAt"`
+	ID            string `json:"id"`
+	ByAccountID   string `json:"byAccountId"`
+	ByDisplayName string `json:"byDisplayName,omitempty"`
+	// ByCompanionPubKeys are every companion of the objecting account
+	// (#1129), oldest first: the account, not the one that signed in.
+	ByCompanionPubKeys []string `json:"byCompanionPubkeys"`
+	Reason             string   `json:"reason"`
+	Note               string   `json:"note,omitempty"`
+	Status             string   `json:"status"`
+	CreatedAt          int64    `json:"createdAt"`
 }
 
 // AdminAccountLink is one link on the administrator's list (decision 12:
-// the full companion key, the account id and the display name).
+// the account id, the display name and the full keys of the account's
+// companions, #1129: the account, not the companion that signed in).
 type AdminAccountLink struct {
-	LinkID          string               `json:"linkId"`
-	PubKey          string               `json:"pubkey"`
-	NodeName        string               `json:"nodeName,omitempty"`
-	Role            string               `json:"role,omitempty"`
-	AccountID       string               `json:"accountId"`
-	DisplayName     string               `json:"displayName,omitempty"`
-	CompanionPubKey string               `json:"companionPubkey"`
-	Tier            string               `json:"tier"`
-	Method          string               `json:"method"`
-	Status          string               `json:"status"`
-	CreatedAt       int64                `json:"createdAt"`
-	EndedAt         *int64               `json:"endedAt,omitempty"`
-	EndedBy         string               `json:"endedBy,omitempty"`
-	ProofHash       string               `json:"proofHash,omitempty"`
-	ReportedPerms   *int64               `json:"reportedPerms,omitempty"`
-	ReportedFW      *int64               `json:"reportedFw,omitempty"`
-	ShowPublic      bool                 `json:"showPublic"`
-	Objections      []AdminLinkObjection `json:"objections"`
+	LinkID           string               `json:"linkId"`
+	PubKey           string               `json:"pubkey"`
+	NodeName         string               `json:"nodeName,omitempty"`
+	Role             string               `json:"role,omitempty"`
+	AccountID        string               `json:"accountId"`
+	DisplayName      string               `json:"displayName,omitempty"`
+	CompanionPubKeys []string             `json:"companionPubkeys"`
+	Tier             string               `json:"tier"`
+	Method           string               `json:"method"`
+	Status           string               `json:"status"`
+	CreatedAt        int64                `json:"createdAt"`
+	EndedAt          *int64               `json:"endedAt,omitempty"`
+	EndedBy          string               `json:"endedBy,omitempty"`
+	ProofHash        string               `json:"proofHash,omitempty"`
+	ReportedPerms    *int64               `json:"reportedPerms,omitempty"`
+	ReportedFW       *int64               `json:"reportedFw,omitempty"`
+	ShowPublic       bool                 `json:"showPublic"`
+	Objections       []AdminLinkObjection `json:"objections"`
 }
 
 // AdminAccountLinksResponse is GET /api/admin/account-links. Next is the
@@ -554,8 +566,8 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 	nowMs := a.now().UnixMilli()
 	window := a.limits.ObjectionWindow.Milliseconds()
 	resp.Links, resp.Notices = []AccountLink{}, []AccountNotice{}
-	rows, err := a.db.QueryContext(ctx, `SELECT l.link_id, l.pubkey, l.account_id = ?1, l.tier, l.method, l.created_at, l.show_public,
-		COALESCE(n.name, ''), COALESCE(n.role, '')
+	rows, err := queryLinks(ctx, a.db, `SELECT l.link_id, l.pubkey, l.account_id = ?1, l.tier, l.method, l.created_at, l.show_public,
+		`+linkConsentCol+`, COALESCE(n.name, ''), COALESCE(n.role, '')
 		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
 		WHERE l.status = 'active' AND l.pubkey IN (SELECT pubkey FROM account_node_links WHERE account_id = ?1 AND status = 'active')
 		ORDER BY l.pubkey, l.created_at, l.link_id LIMIT ?2`, aid, a.limits.MaxLinkedNodes*account.HardMaxOwnersPerNode)
@@ -569,11 +581,12 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 		link, pk, tier, method, name, role string
 		mine, public                       bool
 		created                            int64
+		consent                            int
 	}
 	var all []row
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.name, &x.role); err != nil {
+		if err := rows.Scan(&x.link, &x.pk, &x.mine, &x.tier, &x.method, &x.created, &x.public, &x.consent, &x.name, &x.role); err != nil {
 			rows.Close()
 			return err
 		}
@@ -636,7 +649,7 @@ func (s *Server) readLinks(ctx context.Context, sess accountSession, resp *Accou
 			continue
 		}
 		l := AccountLink{PubKey: me.pk, Name: me.name, Role: me.role, LinkID: me.link, Tier: me.tier, Method: me.method,
-			LinkedAt: me.created, ShowPublic: me.public, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{}}
+			LinkedAt: me.created, ShowPublic: me.public, ShowPublicConsent: me.consent, ObjectionOpen: againstMe[me.link], CoOwners: []AccountCoOwner{}}
 		for _, x := range group {
 			if x.mine {
 				continue
@@ -751,11 +764,16 @@ func (s *Server) handleAccountLinkVisibility(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusBadRequest, "showPublic must be true or false")
 			return false
 		}
-		pk, ok := linkPubKey(w, r)
-		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, true) {
+		if !account.ValidConsent(*body.ShowPublic, body.Consent) {
+			writeError(w, http.StatusBadRequest, "consent must be 0 or 1, and 0 with showPublic false")
 			return false
 		}
-		cmd.Op, cmd.PubKey, cmd.ShowPublic = account.OpLinkVisibility, pk, body.ShowPublic
+		pk, ok := linkPubKey(w, r)
+		// Either tier (#1114 owner decision 1).
+		if !ok || !s.requireOwned(w, r, cmd.AccountID, pk, false) {
+			return false
+		}
+		cmd.Op, cmd.PubKey, cmd.ShowPublic, cmd.Consent = account.OpLinkVisibility, pk, body.ShowPublic, body.Consent
 		return true
 	}, nil)
 }
@@ -971,7 +989,7 @@ func (s *Server) handleAdminAccountLinks(w http.ResponseWriter, r *http.Request)
 		objOpen = 1
 	}
 	rows, err := a.db.QueryContext(r.Context(), `SELECT l.link_id, l.pubkey, COALESCE(n.name, ''), COALESCE(n.role, ''), l.account_id,
-		COALESCE(a.display_name, ''), a.identity_pubkey, l.tier, l.method, l.status, l.created_at, l.ended_at, COALESCE(l.ended_by, ''),
+		COALESCE(a.display_name, ''), `+accountCompanionsSQL+`, l.tier, l.method, l.status, l.created_at, l.ended_at, COALESCE(l.ended_by, ''),
 		COALESCE(l.proof_hash, ''), l.reported_perms, l.reported_fw, l.show_public
 		FROM account_node_links l JOIN accounts a ON a.account_id = l.account_id LEFT JOIN nodes n ON n.public_key = l.pubkey
 		WHERE (?1 = '' OR l.status = ?1) AND (?2 = '' OR l.tier = ?2) AND (?3 = '' OR l.pubkey = ?3)
@@ -991,13 +1009,15 @@ func (s *Server) handleAdminAccountLinks(w http.ResponseWriter, r *http.Request)
 	for rows.Next() {
 		var l AdminAccountLink
 		var ended, perms, fw sql.NullInt64
-		if err := rows.Scan(&l.LinkID, &l.PubKey, &l.NodeName, &l.Role, &l.AccountID, &l.DisplayName, &l.CompanionPubKey, &l.Tier, &l.Method,
+		var companions string
+		if err := rows.Scan(&l.LinkID, &l.PubKey, &l.NodeName, &l.Role, &l.AccountID, &l.DisplayName, &companions, &l.Tier, &l.Method,
 			&l.Status, &l.CreatedAt, &ended, &l.EndedBy, &l.ProofHash, &perms, &fw, &l.ShowPublic); err != nil {
 			rows.Close()
 			writeError(w, http.StatusInternalServerError, "could not read the links")
 			return
 		}
 		l.EndedAt, l.ReportedPerms, l.ReportedFW = nullInt64Ptr(ended), nullInt64Ptr(perms), nullInt64Ptr(fw)
+		l.CompanionPubKeys = splitCompanions(companions)
 		l.Objections = []AdminLinkObjection{}
 		list = append(list, l)
 	}
@@ -1033,6 +1053,20 @@ func (s *Server) handleAdminAccountLinks(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, resp)
 }
 
+// accountCompanionsSQL is the comma-joined keys of account a's companions,
+// oldest first (#1129): a correlated read by the (account_id, added_at)
+// index, at most maxIdentities keys, for the administrator's views only.
+const accountCompanionsSQL = `COALESCE((SELECT group_concat(pubkey, ',') FROM (SELECT ci.pubkey FROM account_identities ci
+	WHERE ci.account_id = a.account_id ORDER BY ci.added_at, ci.identity_id)), '')`
+
+// splitCompanions is accountCompanionsSQL's value as a list.
+func splitCompanions(joined string) []string {
+	if joined == "" {
+		return []string{}
+	}
+	return strings.Split(joined, ",")
+}
+
 func nullInt64Ptr(v sql.NullInt64) *int64 {
 	if !v.Valid {
 		return nil
@@ -1057,7 +1091,7 @@ func (s *Server) adminLinkObjections(ctx context.Context, list []AdminAccountLin
 		return err
 	}
 	rows, err := s.accountsSvc().db.QueryContext(ctx, `SELECT o.objection_id, o.link_id, o.by_account, COALESCE(a.display_name, ''),
-		a.identity_pubkey, o.reason, COALESCE(o.note, ''), o.status, o.created_at
+		`+accountCompanionsSQL+`, o.reason, COALESCE(o.note, ''), o.status, o.created_at
 		FROM link_objections o JOIN accounts a ON a.account_id = o.by_account
 		WHERE o.status = 'open' AND o.link_id IN (SELECT value FROM json_each(?)) ORDER BY o.created_at`, string(raw))
 	if err != nil {
@@ -1066,10 +1100,11 @@ func (s *Server) adminLinkObjections(ctx context.Context, list []AdminAccountLin
 	defer rows.Close()
 	for rows.Next() {
 		var o AdminLinkObjection
-		var link string
-		if err := rows.Scan(&o.ID, &link, &o.ByAccountID, &o.ByDisplayName, &o.ByCompanionPubKey, &o.Reason, &o.Note, &o.Status, &o.CreatedAt); err != nil {
+		var link, companions string
+		if err := rows.Scan(&o.ID, &link, &o.ByAccountID, &o.ByDisplayName, &companions, &o.Reason, &o.Note, &o.Status, &o.CreatedAt); err != nil {
 			return err
 		}
+		o.ByCompanionPubKeys = splitCompanions(companions)
 		if i, ok := at[link]; ok {
 			list[i].Objections = append(list[i].Objections, o)
 		}
@@ -1082,6 +1117,9 @@ func (a *accountService) adminEnqueue(w http.ResponseWriter, cmd account.Command
 	cmd.RequestID, cmd.CreatedAt = channelregistry.NewID(), a.now().UnixMilli()
 	if !a.enqueueWithHeadroom(w, cmd) {
 		return
+	}
+	if ownerListOp(cmd.Op) {
+		a.rememberOwnerEdit(cmd.RequestID)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)

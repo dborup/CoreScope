@@ -10,6 +10,7 @@
   "globals": {
     "AnalyticsDagiAreas": "readonly",
     "AnalyticsStations": "readonly",
+    "AnalyticsOwners": "readonly",
     "AreaFilter": "readonly",
     "CACHE_INVALIDATE_MS": "readonly",
     "CLIENT_CONFIG": "readonly",
@@ -45,6 +46,7 @@
     "MyNodes": "readonly",
     "Account": "readonly",
     "AccountLinks": "readonly",
+    "AccountIdentities": "readonly",
     "ObserverAirtime": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",

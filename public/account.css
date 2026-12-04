@@ -162,6 +162,9 @@
 .owners-key { overflow-wrap: anywhere; word-break: break-all; }
 .owners-objection { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--status-amber-text); font-size: 14px; overflow-wrap: anywhere; }
 .owners-note { font-style: italic; margin: 4px 0; }
+/* #1114 M3 — the Summary section of Tools → Node owners. */
+.owners-summary-totals { margin: 8px 0; font-size: 14px; color: var(--text); }
+.owners-summary-heading { margin: 16px 0 4px; font-size: 16px; }
 
 /* #1018 M2b — one-click linking over Bluetooth or USB (account-oneclick.js):
  * the form, the progress list and the warnings. */
@@ -180,3 +183,28 @@
 .acct-oneclick-step[data-state="failed"] { color: var(--danger); }
 .acct-oneclick-guide { min-height: 44px; display: flex; align-items: center; }
 .acct-edit-station { display: inline-flex; align-items: center; text-decoration: none; }
+
+/* #1129 — "Your companions": the account's companions, add/rename/remove. */
+.acct-ids-list { list-style: none; margin: 8px 0; padding: 0; }
+.acct-id { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.acct-id-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.acct-id-title { overflow-wrap: anywhere; }
+.acct-id-meta { font-size: 13px; margin: 2px 0 6px; }
+.acct-id-current {
+  font-size: 12px;
+  padding: 1px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--text);
+}
+.acct-id .acct-actions { margin-top: 4px; }
+.acct-id-rename { margin-top: 6px; flex-wrap: wrap; }
+.acct-ids-add { margin-top: 8px; }
+.acct-ids-flow {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+.acct-ids-flow .acct-h3 { margin-top: 0; }

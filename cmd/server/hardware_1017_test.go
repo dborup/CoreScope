@@ -131,13 +131,14 @@ func TestHardware1017_SubmitRules(t *testing.T) {
 	if n := len(env.queued(t)); n != 0 {
 		t.Fatalf("%d bad bodies queued", n)
 	}
-	// A key alone is a fixed-list field: no review flag. Free text under
-	// `other` is flagged, so it waits for an administrator.
+	// Neither a key nor free text under `other` sets the review flag (#1018,
+	// 2026-12-03: only photos are reviewed); an unusual gain still does.
 	for body, review := range map[string]bool{
-		`{"details":{"hardware":"heltec-v3"}}`:                           false,
-		`{"details":{"hardware":"other"}}`:                               false,
-		`{"heightM":12,"details":{"hardware":"rak-4631","gainDbi":5.8}}`: false,
-		`{"details":{"hardware":"other","hardwareModel":"Heltec CT62"}}`: true,
+		`{"details":{"hardware":"heltec-v3"}}`:                                 false,
+		`{"details":{"hardware":"other"}}`:                                     false,
+		`{"heightM":12,"details":{"hardware":"rak-4631","gainDbi":5.8}}`:       false,
+		`{"details":{"hardware":"other","hardwareModel":"Heltec CT62"}}`:       false,
+		`{"details":{"hardware":"other","hardwareModel":"CT62","gainDbi":16}}`: true,
 	} {
 		if w := env.post(pk, body); w.Code != http.StatusAccepted {
 			t.Fatalf("body %s: %d %s", body, w.Code, w.Body)
@@ -353,11 +354,12 @@ func TestHardware1017_NodesKeySetUnchanged(t *testing.T) {
 }
 
 // The claim route's OpenAPI text documents the #1017 details fields, the
-// field replacement (its count is pinned by the M3 test) and the free-text review (review PR#1047 F5).
+// field replacement (its count is pinned by the M3 test) and, since #1018
+// (2026-12-03, only photos are reviewed), that a hardwareModel is not flagged.
 func TestOpenAPI1017_ClaimDescribesHardware(t *testing.T) {
 	routes := routeDescriptions()
 	post := routes["POST /api/nodes/{pubkey}/antenna-claims"].Description
-	for _, want := range []string{"hardware, hardwareModel,", "key of GET /api/hardware", "only with hardware other", "no @ or #", "a hardwareModel always is"} {
+	for _, want := range []string{"hardware, hardwareModel,", "key of GET /api/hardware", "only with hardware other", "no @ or #", "a hardwareModel is not flagged"} {
 		if !strings.Contains(post, want) {
 			t.Errorf("POST antenna-claims description lacks %q", want)
 		}
@@ -365,7 +367,13 @@ func TestOpenAPI1017_ClaimDescribesHardware(t *testing.T) {
 	if strings.Contains(post, "six fields") {
 		t.Error("POST antenna-claims description still says six fields")
 	}
-	if list := routes["GET /api/admin/antenna-claims"].Description; !strings.Contains(list, "free-text hardwareModel") {
-		t.Error("admin list description does not name the free-text model as a review reason")
+	if strings.Contains(post, "a hardwareModel always is") {
+		t.Error("POST antenna-claims description still says a hardwareModel is always flagged")
+	}
+	if list := routes["GET /api/admin/antenna-claims"].Description; strings.Contains(list, "free-text hardwareModel") {
+		t.Error("admin list description still names the free-text model as a review reason")
+	}
+	if st := routes["GET /api/nodes/{pubkey}/station"].Description; strings.Contains(st, "always reviewed") {
+		t.Error("station description still says the hardwareModel is always reviewed")
 	}
 }

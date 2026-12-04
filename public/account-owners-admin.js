@@ -1,7 +1,8 @@
 /* === CoreScope — account-owners-admin.js (#1018 M2a) === */
 'use strict';
 
-// The administrator's view of node owners: #/tools/node-owners[?filter=…].
+// The administrator's view of node owners: #/tools/node-owners[?filter=…],
+// and its Summary section: #/tools/node-owners?view=summary (#1114 M3).
 // Every account link to a repeater or room server with the account id, the
 // display name and the full companion key (owner decision 12), the tier and
 // how it was made, the proof advert, and the open objections with their
@@ -14,6 +15,8 @@
 //   POST /api/admin/account-links/{linkId}/remove                              → 202 {requestId}
 //   POST /api/admin/link-objections/{id}/decide {decision: upheld|dismissed}   → 202 {requestId}
 //   GET  /api/account/requests/{id}                                            → {status, error}
+//   GET  /api/admin/owner-analytics → {enabled, totals, openObjections: {count, rows}, pendingPhotos: {count, nodes, rows},
+//                                       recentChanges} (#1114 M3; each list at most 50 rows, newest first)
 //
 // The key lives only in this module's memory (admin-key.js). Every server
 // string reaches the page through textContent or a non-URL attribute.
@@ -44,6 +47,25 @@
     for (var i = 0; i < FILTERS.length; i++) if (FILTERS[i][0] === f) return f;
     return 'active';
   }
+  // parseView is the section of a hash: summary (?view=summary) or links.
+  function parseView(hash) {
+    return /[?&]view=summary(&|$)/.test(String(hash || '')) ? 'summary' : 'links';
+  }
+  // changeText describes one recent change of the summary.
+  function changeText(c) {
+    c = c || {};
+    if (c.kind === 'linked') return 'Linked · ' + linkSummary({ tier: c.tier, method: c.method, status: 'active' });
+    if (c.kind === 'link_ended') return 'Link ended · ' + (c.status || 'ended') + (c.endedBy ? ' by ' + c.endedBy : '');
+    // Every approved edit, also one a newer edit replaced since, at the
+    // time it was made (#1114 review F2).
+    if (c.kind === 'station_edit') return 'Station details saved · ' + (c.via === 'link' ? 'by an owner' : 'code in the name');
+    return String(c.kind || 'change');
+  }
+  // photosHeading is the pending photos' heading with both counts.
+  function photosHeading(p) {
+    var n = (p && p.count) || 0, nodes = (p && p.nodes) || 0;
+    return 'Pending photos (' + n + (n ? ' on ' + nodes + (nodes === 1 ? ' node' : ' nodes') : '') + ')';
+  }
   function linkSummary(l) {
     var tier = l.tier === 'self_reported' ? 'admin login (self-reported)' : 'verified';
     var how = l.method === 'manual' ? 'code in the name' : l.method === 'browser' ? 'one-click' : 'admin login';
@@ -71,7 +93,7 @@
 
   function init(container) {
     destroy();
-    view = { container: container, filter: parseFilter(root.location.hash), next: '', poller: null };
+    view = { container: container, filter: parseFilter(root.location.hash), view: parseView(root.location.hash), next: '', poller: null };
     container.textContent = '';
     var page = el('div', 'tools-landing ac-admin');
     page.setAttribute('data-testid', 'owners-admin');
@@ -135,23 +157,36 @@
     var group = el('div', 'ac-filters');
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', 'Show links');
+    var summary = view.view === 'summary';
+    var sum = button('Summary', 'btn btn-secondary ac-filter', { 'data-view': 'summary', 'aria-pressed': String(summary),
+      'data-testid': 'owners-admin-summary-tab' });
+    sum.addEventListener('click', function () {
+      view.view = 'summary';
+      history.replaceState(null, '', '#/tools/node-owners?view=summary');
+      renderBody();
+    });
+    group.appendChild(sum);
     FILTERS.forEach(function (f) {
-      var b = button(f[1], 'btn btn-secondary ac-filter', { 'data-filter': f[0], 'aria-pressed': String(view.filter === f[0]) });
-      b.addEventListener('click', function () {
-        view.filter = f[0];
-        history.replaceState(null, '', '#/tools/node-owners' + (f[0] === 'active' ? '' : '?filter=' + f[0]));
-        renderBody();
-      });
+      var b = button(f[1], 'btn btn-secondary ac-filter', { 'data-filter': f[0], 'aria-pressed': String(!summary && view.filter === f[0]) });
+      b.addEventListener('click', function () { showFilter(f[0]); });
       group.appendChild(b);
     });
     bar.appendChild(group);
     var refresh = button('Refresh');
-    refresh.addEventListener('click', function () { load(false); });
+    refresh.addEventListener('click', function () { if (view.view === 'summary') loadSummary(); else load(false); });
     var lock = button('Lock');
     lock.addEventListener('click', function () { session.clear(); renderBody(); });
     bar.appendChild(refresh);
     bar.appendChild(lock);
     body.appendChild(bar);
+    if (summary) {
+      var box = el('div', 'owners-summary');
+      box.id = 'ownersAdminSummary';
+      box.setAttribute('data-testid', 'owners-admin-summary');
+      body.appendChild(box);
+      loadSummary();
+      return;
+    }
     var list = el('ul', 'ac-list');
     list.id = 'ownersAdminList';
     list.setAttribute('data-testid', 'owners-admin-list');
@@ -162,6 +197,89 @@
     more.addEventListener('click', function () { load(true); });
     body.appendChild(more);
     load(false);
+  }
+
+  function showFilter(name) {
+    view.view = 'links';
+    view.filter = name;
+    history.replaceState(null, '', '#/tools/node-owners' + (name === 'active' ? '' : '?filter=' + name));
+    renderBody();
+  }
+
+  // loadSummary fetches and draws the Summary section (#1114 M3).
+  function loadSummary() {
+    var box = document.getElementById('ownersAdminSummary');
+    if (!box || !view || !session) return Promise.resolve();
+    box.setAttribute('aria-busy', 'true');
+    return session.request('GET', '/admin/owner-analytics', { admin: true }).then(function (data) {
+      if (!view || view.view !== 'summary' || !box.isConnected) return;
+      box.textContent = '';
+      renderSummary(box, data || {});
+      box.setAttribute('aria-busy', 'false');
+    }, onError);
+  }
+
+  function nodeLink(pubkey, name) {
+    var key = PUBKEY_RE.test(String(pubkey || '')) ? pubkey : '';
+    var a = el(key ? 'a' : 'span', 'ac-item-name', name || key.slice(0, 12) || '(unknown node)');
+    if (key) a.setAttribute('href', '#/nodes/' + key);
+    return a;
+  }
+  function account(id, name) {
+    return String(id || '') + (name ? ' (' + name + ')' : '');
+  }
+  function section(box, heading, testid, rows, draw, empty) {
+    var h = el('h3', 'owners-summary-heading', heading);
+    h.setAttribute('data-testid', testid + '-heading');
+    box.appendChild(h);
+    var list = el('ul', 'ac-list');
+    list.setAttribute('data-testid', testid);
+    (rows || []).forEach(function (r) {
+      var li = el('li', 'ac-item');
+      var main = el('div', 'ac-item-main');
+      draw(main, r);
+      li.appendChild(main);
+      list.appendChild(li);
+    });
+    if (!list.children.length) list.appendChild(el('li', 'ac-empty', empty));
+    box.appendChild(list);
+    return list;
+  }
+
+  function renderSummary(box, d) {
+    if (!d.enabled) {
+      box.appendChild(el('p', 'text-muted', 'Owner accounts are off on this server.'));
+      return;
+    }
+    var t = d.totals || {};
+    var tot = el('p', 'owners-summary-totals', (t.owners || 0) + ' owners · ' + (t.linkedNodes || 0) + ' linked nodes · ' + (t.links || 0) +
+      ' links, ' + (t.publicLinks || 0) + ' shown publicly');
+    tot.setAttribute('data-testid', 'owners-summary-totals');
+    box.appendChild(tot);
+
+    var obj = d.openObjections || {};
+    section(box, 'Open objections (' + (obj.count || 0) + ')', 'owners-summary-objections', obj.rows, function (main, o) {
+      main.appendChild(nodeLink(o.pubkey, o.nodeName));
+      main.appendChild(el('span', 'ac-item-meta', (REASON_TEXT[o.reason] || o.reason || '') + ' — from account ' +
+        account(o.byAccountId, o.byDisplayName) + ', ' + fmt(o.createdAt)));
+    }, 'No open objections.');
+    if (obj.count) {
+      var decide = button('Decide them in the list', 'btn btn-secondary', { 'data-testid': 'owners-summary-to-objections' });
+      decide.addEventListener('click', function () { showFilter('objections'); });
+      box.appendChild(decide);
+    }
+
+    var ph = d.pendingPhotos || {};
+    section(box, photosHeading(ph), 'owners-summary-photos', ph.rows, function (main, p) {
+      main.appendChild(nodeLink(p.pubkey, p.nodeName));
+      main.appendChild(el('span', 'ac-item-meta', 'Uploaded ' + fmt(p.createdAt) + ' · photo ' + String(p.photoId || '')));
+    }, 'No photos waiting for review.');
+
+    section(box, 'Recent changes', 'owners-summary-changes', d.recentChanges, function (main, c) {
+      main.appendChild(nodeLink(c.pubkey, c.nodeName));
+      main.appendChild(el('span', 'ac-item-meta', changeText(c) + ' · ' + fmt(c.at)));
+      if (c.accountId) main.appendChild(el('span', 'ac-item-meta mono', 'Account ' + account(c.accountId, c.displayName)));
+    }, 'No changes yet.');
   }
 
   function load(append) {
@@ -208,8 +326,9 @@
     acct.appendChild(el('span', 'ac-item-part-value mono', String(l.accountId || '') + (l.displayName ? ' (' + l.displayName + ')' : '')));
     main.appendChild(acct);
     var comp = el('span', 'ac-item-part');
-    comp.appendChild(el('span', 'ac-item-part-label', 'Companion key: '));
-    var ck = el('span', 'ac-item-part-value mono owners-key', String(l.companionPubkey || ''));
+    var keys = companionKeys(l.companionPubkeys);
+    comp.appendChild(el('span', 'ac-item-part-label', keys.label + ': '));
+    var ck = el('span', 'ac-item-part-value mono owners-key', keys.text);
     ck.setAttribute('data-testid', 'owners-admin-companion');
     comp.appendChild(ck);
     main.appendChild(comp);
@@ -252,7 +371,8 @@
     box.appendChild(el('strong', null, 'Objection: '));
     box.appendChild(document.createTextNode((REASON_TEXT[o.reason] || o.reason) + ' — from account ' + o.byAccountId +
       (o.byDisplayName ? ' (' + o.byDisplayName + ')' : '') + ', ' + fmt(o.createdAt)));
-    var ck = el('div', 'ac-item-meta mono owners-key', 'Companion key ' + (o.byCompanionPubkey || ''));
+    var byKeys = companionKeys(o.byCompanionPubkeys);
+    var ck = el('div', 'ac-item-meta mono owners-key', byKeys.label + ' ' + byKeys.text);
     box.appendChild(ck);
     if (o.note) box.appendChild(el('div', 'owners-note', '“' + o.note + '”'));
     var actions = el('div', 'ac-item-actions');
@@ -298,5 +418,13 @@
   }
 
   if (typeof root.registerPage === 'function') root.registerPage('node-owners-tool', { init: init, destroy: destroy });
-  root.AccountOwnersAdmin = { filterQuery: filterQuery, parseFilter: parseFilter, linkSummary: linkSummary };
+  // companionKeys is how the list shows an account's companions (#1129: the
+  // account, every companion of it, oldest first).
+  function companionKeys(list) {
+    var keys = Array.isArray(list) ? list.map(String) : [];
+    return { label: keys.length === 1 ? 'Companion key' : 'Companion keys', text: keys.join(', ') };
+  }
+
+  root.AccountOwnersAdmin = { filterQuery: filterQuery, parseFilter: parseFilter, linkSummary: linkSummary, parseView: parseView,
+    changeText: changeText, photosHeading: photosHeading, companionKeys: companionKeys };
 })(typeof window !== 'undefined' ? window : this);

@@ -168,13 +168,14 @@ func (r *antennaClaimRunner) restore(pubkey string, pc pendingClaim) {
 
 // proveAntennaClaim records the proof of a pending claim. A clear-only claim
 // takes effect at once (the owner withdraws their own data, owner decision
-// 4). A flagged claim (needs_review) always waits for an administrator: one
-// approval decides the whole claim. So does a claim with a free-text
-// hardware model under `other` (#1017, owner decision 4 of 2026-11-29),
-// read from the row, so a command that arrived without the flag waits too. A claim that sets details is approved
-// automatically only with auto.details (#1007; by default it waits, #898 N3:
-// contactPublic is free text that must not go public unreviewed), any other
-// claim only with auto.proven; otherwise it waits as proven. The policy is
+// 4). A flagged claim (needs_review: the server's plausibility checks, a
+// height far from the surface estimate or an unusual gain) always waits for
+// an administrator: one approval decides the whole claim. A claim that sets
+// details, a free-text hardware model under `other` and contactPublic
+// included, is approved automatically only with auto.details (#1007; #1018
+// owner decision of 2026-12-03, "only photos are reviewed", which ends the
+// #1017 hold on a hardware model), any other claim only with auto.proven;
+// otherwise it waits as proven. Both switches are off by default. The policy is
 // applied at proof time only: a claim proven before a switch was turned on
 // stays proven. Returns the new status, or "" when the claim was no longer
 // pending or had expired (a racing match, a reject).
@@ -190,8 +191,7 @@ func (s *Store) proveAntennaClaim(ctx context.Context, id, hash string, lat, lon
 		setsDetails bool
 		needsReview bool
 	)
-	err = tx.QueryRowContext(ctx, `SELECT pubkey, `+antennaclaim.ClearOnlySQL+`, COALESCE(details_op = 'set', 0),
-		needs_review OR hardware_model IS NOT NULL
+	err = tx.QueryRowContext(ctx, `SELECT pubkey, `+antennaclaim.ClearOnlySQL+`, COALESCE(details_op = 'set', 0), needs_review
 		FROM node_antenna_claims WHERE request_id = ? AND status = 'pending' AND expires_at >= ?`, id, nowMs).Scan(&pubkey, &clearOnly, &setsDetails, &needsReview)
 	if err == sql.ErrNoRows {
 		return "", nil

@@ -225,6 +225,15 @@ type Server struct {
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
 
+	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
+	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
+	ownerAnalyticsMu    sync.Mutex
+	ownerAnalyticsCache *ownerAnalyticsPass
+	ownerAnalyticsAt    time.Time
+	ownerAnalyticsKey   ownerAnalyticsKey
+	// ownerAnalyticsFlight shares one build between concurrent misses.
+	ownerAnalyticsFlight singleflight.Group
+
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
 }
@@ -405,6 +414,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
+	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
@@ -455,6 +465,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
 	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
+	r.Handle("/api/admin/owner-analytics", s.requireAPIKey(http.HandlerFunc(s.handleAdminOwnerAnalytics))).Methods("GET") // #1114 M3
 	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")
 	r.Handle("/api/admin/link-objections/{id}/decide", s.requireAPIKey(http.HandlerFunc(s.handleAdminObjectionDecide))).Methods("POST")
 	// Admin decisions on OTA-observed region scopes use an ingestor-owned
@@ -566,6 +577,13 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/my-nodes", s.handleAccountMyNodes).Methods("POST")
 	r.HandleFunc("/api/account/profile", s.handleAccountProfile).Methods("POST")
 	r.HandleFunc("/api/account/sign-out-all", s.handleAccountSignOutAll).Methods("POST")
+	// Several companions per account (#1129).
+	r.HandleFunc("/api/account/identities", s.handleAccountIdentityAdd).Methods("POST")
+	r.HandleFunc("/api/account/identities/add/challenge", s.handleAccountIdentityChallenge).Methods("POST")
+	r.HandleFunc("/api/account/identities/add/signed", s.handleAccountIdentitySigned).Methods("POST")
+	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
+	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
+	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).

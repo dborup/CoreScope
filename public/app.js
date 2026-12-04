@@ -785,6 +785,16 @@ function truncate(str, len) {
 }
 
 // --- Favorites ---
+// #1033: where the fixed Favorites dropdown opens (px from the viewport's top
+// and right edge). Under the star button when it is drawn; on phones it is hidden
+// (empty rect) and the bottom-nav More sheet opens it, so under the nav bar.
+function favDropdownPosition(toggleRect, navRect, viewportWidth) {
+  const GAP = 6, EDGE = 8;
+  if (toggleRect && toggleRect.width > 0 && toggleRect.height > 0) {
+    return { top: toggleRect.bottom + GAP, right: Math.max(EDGE, viewportWidth - toggleRect.right) };
+  }
+  return { top: (navRect ? navRect.bottom : 0) + GAP, right: EDGE };
+}
 const FAV_KEY = 'meshcore-favorites';
 function getFavorites() {
   try { return JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); } catch { return []; }
@@ -2239,20 +2249,35 @@ window.addEventListener('DOMContentLoaded', () => {
   const favToggle = document.getElementById('favToggle');
   const favDropdown = document.getElementById('favDropdown');
   let favOpen = false;
+  // #1033: .top-nav has overflow:hidden (Priority+ relies on it) and hides
+  // .nav-right on phones, so a dropdown inside it is clipped or never drawn.
+  // It lives on <body> instead, position:fixed, placed on each open.
+  document.body.appendChild(favDropdown);
+  function positionFavDropdown() {
+    const pos = favDropdownPosition(favToggle.getBoundingClientRect(),
+      document.querySelector('.top-nav').getBoundingClientRect(), window.innerWidth);
+    favDropdown.style.top = pos.top + 'px';
+    favDropdown.style.right = pos.right + 'px';
+  }
 
   favToggle.addEventListener('click', (e) => {
     e.stopPropagation();
     favOpen = !favOpen;
     if (favOpen) {
       renderFavDropdown();
+      positionFavDropdown();
       favDropdown.classList.add('open');
     } else {
       favDropdown.classList.remove('open');
     }
   });
+  window.addEventListener('resize', () => { if (favOpen) positionFavDropdown(); });
 
   document.addEventListener('click', (e) => {
-    if (favOpen && !e.target.closest('.nav-fav-wrap')) {
+    // The bottom-nav More sheet's Favorites item (mobile-page-actions.js)
+    // forwards to favToggle; its own click must not close what it opened.
+    if (favOpen && !favDropdown.contains(e.target) &&
+        !e.target.closest('.nav-fav-wrap, [data-mpa-mirror="favToggle"]')) {
       favOpen = false;
       favDropdown.classList.remove('open');
     }

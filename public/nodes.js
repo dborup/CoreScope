@@ -2152,6 +2152,14 @@
     init(appEl, pubkey);
   }
 
+  // Whether `hash` is the URL selectNode() writes for `pubkey`
+  // (#/nodes/<key>, any query after it).
+  function hashNamesNode(hash, pubkey) {
+    const want = '#/nodes/' + encodeURIComponent(pubkey);
+    const h = String(hash || '');
+    return h === want || h.indexOf(want + '?') === 0;
+  }
+
   async function selectNode(pubkey) {
     // On mobile, navigate to full-screen node view
     if (window.innerWidth <= 640) {
@@ -2454,7 +2462,13 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
-          if (selectedKey) selectNode(selectedKey);
+          // selectNode() writes #/nodes/<key>. A theme-refresh (a 300 ms
+          // timer, app.js) can run after a navigation has put its new hash
+          // in place but before its hashchange: re-selecting then rewrote
+          // the hash and the router opened that node's full page instead
+          // of the page asked for. Only a selection the URL still names
+          // is re-rendered.
+          if (selectedKey && hashNamesNode(location.hash, selectedKey)) selectNode(selectedKey);
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -2468,6 +2482,7 @@
 
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
+  window._nodesHashNamesNode = hashNamesNode;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };
