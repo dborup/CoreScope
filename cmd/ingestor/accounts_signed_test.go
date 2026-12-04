@@ -57,7 +57,7 @@ func TestAccount1018M1b_SignedLoginProvesAndCreatesAccount(t *testing.T) {
 		expires != exp || redeemed != nil {
 		t.Fatalf("row kind=%s hash=%s pk=%s proven=%d gen=%d expires=%d redeemed=%v", kind, hash, pk, provenAt, provenGen, expires, redeemed)
 	}
-	if n := r.count(`SELECT COUNT(*) FROM accounts WHERE identity_pubkey = ?`, r.pk); n != 1 {
+	if n := r.count(`SELECT COUNT(*) FROM account_identities WHERE pubkey = ?`, r.pk); n != 1 {
 		t.Fatalf("%d accounts", n)
 	}
 	// A proven-at-once row never waits for an advert.

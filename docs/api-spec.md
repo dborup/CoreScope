@@ -3098,6 +3098,7 @@ Client-side configuration values.
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
   "estimatedPositions": { "enabled": boolean }, // default: true; operator policy
+  "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
@@ -3106,7 +3107,9 @@ Client-side configuration values.
     "recommendedAdverts": {
       "enabled":                true,
       "zeroHopIntervalMinutes": number,  // recommended advert.interval: 0 (off) or 60-240, even (odd is rounded down, as the firmware stores minutes/2); default 240
-      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 47
+      "floodIntervalHours":     number,  // recommended flood.advert.interval: 0 (off) or 3-168; default 47. With a range (#1130) the lower bound
+      "floodIntervalMinHours":  number,  // #1130: recommended flood.advert.interval range, lower bound; = floodIntervalHours in the single-value form, 0 when off
+      "floodIntervalMaxHours":  number,  // #1130: upper bound; = floodIntervalMinHours in the single-value form, 0 when off
       "minObservations":        number,  // fewest adverts of a class the check uses, 3-20; default 3
       "tolerancePercent":       number,  // 0-50; default 10
       "sourceName":             string,  // who the recommendation is credited to; default "this server's admin"
@@ -3130,6 +3133,14 @@ may still change, so a deviation is shown only as possible ("may differ
 (provisional)"). The check is one summary line (a closed `<details>`); the
 per-class lines, the CLI command and the source link open on tap.
 
+The recommended flood interval may be a range (#1130,
+`floodIntervalMinHours`-`floodIntervalMaxHours`, whole hours in 3-168,
+min <= max; config.json `floodIntervalHours` alone means min = max). An
+observed interval clearly shorter than the minimum is a deviation, and the
+CLI command sets the minimum (the smallest change into the range); inside
+the range and above the maximum it is only "not in conflict". With
+min = max the text is the single-value one ("every 47 h").
+
 The defaults (240 min zero-hop, 47 h flood) are this deployment's
 recommendation (#1076 M2), not meshguide.dk's. Only the admin sets the
 recommendation, in `config.json`; there is no customizer setting for it.
@@ -3137,6 +3148,12 @@ A zero-hop advert is never relayed (`path_len` 0), so only observers in
 direct radio range hear one: with zero-hop recommended on, "no zero-hop
 adverts heard" is "not enough data", never a deviation.
 
+
+`hiddenNamePrefixes` (#1023 M4) is exactly the list `hiddenNamePrefixes`
+enforces (empty entries dropped). The Nodes page uses it for one thing: a
+WebSocket advert whose name starts with one of them drops that node from the
+cached list at once, without a request, and its name and position are never
+shown. The marker is the public convention operators rename to, not a secret.
 ---
 
 ## GET /api/config/cache

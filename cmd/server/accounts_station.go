@@ -37,8 +37,10 @@ const (
 )
 
 // AccountStationResponse is the 202 body of a queued station edit. Review
-// says why the whole edit will wait for the administrator, when it will;
-// new free text (contactPublic, a hardware model) waits whatever it says.
+// says why the whole edit will wait for the administrator, when it will
+// (probation or an open objection); otherwise the whole edit, free text
+// (contactPublic, a hardware model) included, applies at once. Only a
+// station photo always waits for the administrator.
 type AccountStationResponse struct {
 	RequestID string `json:"requestId"`
 	Review    string `json:"review,omitempty"`
@@ -180,37 +182,53 @@ func (s *Server) handleAccountStation(w http.ResponseWriter, r *http.Request) {
 		cmd.Op, cmd.PubKey, cmd.Station = account.OpStationSet, pk, &e
 		return true
 	}, func(cmd account.Command) interface{} {
-		a.rememberStationEdit(cmd.RequestID)
+		a.rememberOwnerEdit(cmd.RequestID)
 		return AccountStationResponse{RequestID: cmd.RequestID, Review: review}
 	})
 }
 
-// rememberStationEdit records a queued station edit. At the cap
-// (linkOwnerCap) the older half is dropped: an edit nobody polls any more
-// only waits for the snapshots' own expiry.
-func (a *accountService) rememberStationEdit(id string) {
-	a.claimMu.Lock()
-	defer a.claimMu.Unlock()
-	if limit := a.linkOwnerCap(); len(a.stationEditsOrder) >= limit {
-		drop := len(a.stationEditsOrder) - limit/2
-		for _, old := range a.stationEditsOrder[:drop] {
-			delete(a.stationEdits, old)
-		}
-		a.stationEditsOrder = append([]string(nil), a.stationEditsOrder[drop:]...)
+// ownerListOp reports whether op can take an owner off the public owner
+// list or change the node page's owner count (#1114 M2 review F1): a
+// visibility change, a leave, an account deletion, an administrator's
+// removal or an upheld objection. Withdrawn consent must show at once.
+func ownerListOp(op string) bool {
+	switch op {
+	case account.OpLinkVisibility, account.OpLeave, account.OpDelete, account.OpAdminLinkRemove, account.OpAdminObjectionDecide:
+		return true
 	}
-	a.stationEdits[id] = true
-	a.stationEditsOrder = append(a.stationEditsOrder, id)
+	return false
 }
 
-// takeStationEdit reports whether id is a remembered station edit, and
-// forgets it: its "done" drops the snapshots once.
-func (a *accountService) takeStationEdit(id string) bool {
+// rememberOwnerEdit records a queued write whose "done" must drop the owner
+// snapshots (ownerEdits). At the cap (linkOwnerCap) the older half is
+// dropped: a write nobody polls any more only waits for the snapshots' own
+// expiry.
+func (a *accountService) rememberOwnerEdit(id string) {
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
-	if !a.stationEdits[id] {
+	if a.ownerEdits[id] {
+		return
+	}
+	if limit := a.linkOwnerCap(); len(a.ownerEditsOrder) >= limit {
+		drop := len(a.ownerEditsOrder) - limit/2
+		for _, old := range a.ownerEditsOrder[:drop] {
+			delete(a.ownerEdits, old)
+		}
+		a.ownerEditsOrder = append([]string(nil), a.ownerEditsOrder[drop:]...)
+	}
+	a.ownerEdits[id] = true
+	a.ownerEditsOrder = append(a.ownerEditsOrder, id)
+}
+
+// takeOwnerEdit reports whether id is a remembered owner edit, and forgets
+// it: its "done" drops the snapshots once.
+func (a *accountService) takeOwnerEdit(id string) bool {
+	a.claimMu.Lock()
+	defer a.claimMu.Unlock()
+	if !a.ownerEdits[id] {
 		return false
 	}
-	delete(a.stationEdits, id)
+	delete(a.ownerEdits, id)
 	return true
 }
 
@@ -308,8 +326,9 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 		default:
 			e.By = historyFormerOwner
 		}
-		// A public contact waiting for review has not passed it (decision
-		// 7): only its author sees it before approval (review PR#1095 F6).
+		// A public contact waiting for review (probation or an objection)
+		// has not passed it: only its author sees it before approval
+		// (review PR#1095 F6).
 		if e.Details != nil && e.Status == antennaclaim.StatusProven && !e.Mine {
 			e.Details.ContactPublic = ""
 		}

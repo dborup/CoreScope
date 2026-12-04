@@ -954,6 +954,58 @@ for (const page of [
   });
 }
 
+/* #1033: the theme toggle swaps the Auto layer's template in place, and
+ * the attribution control counts credits by their text, so the swap must
+ * carry the credit too. On v0.2.10 the Map page kept "Powered by Esri |
+ * Tiles © Esri" over OpenTopoMap's CC-BY-SA tiles until a reload. Runs
+ * the real _syncDarkTiles / _liveSyncDarkTiles against a map with an
+ * attribution control, the Auto group a real L.layerGroup on it. */
+for (const page of [
+  { file: 'map.js', resolver: '_resolveTileUrl', sync: '_syncDarkTiles', group: 'autoLayerGroup',
+    locals: () => ({ _darkRefLayer: null }) },
+  { file: 'live.js', resolver: '_liveResolveTile', sync: '_liveSyncDarkTiles', group: 'liveAutoLayerGroup',
+    locals: () => ({ _liveDarkRefLayer: null }) },
+]) {
+  test('#1033 ' + page.file + ' ' + page.sync + ': the credit follows an in-place swap, both ways', () => {
+    const ctx = siteCtx(null);
+    let current = TILE_A;
+    ctx.window.MC_getTileSpec = ctx.MC_getTileSpec = () => current;
+    const map = makeMap();
+    ctx.L.control.attribution({ prefix: false }).addTo(map);
+    const g = ctx.L.layerGroup().addTo(map);
+    ctx[page.group] = g;
+    ctx.map = map;
+    Object.assign(ctx, page.locals());
+    ctx.__l0 = vm.runInContext('window.MC_createBaseLayer(MC_getTileSpec("light"), { maxZoom: 19 })', ctx);
+    g.addLayer(ctx.__l0);
+    vm.runInContext('var tileLayer = __l0;\n' + extractFn(page.file, page.resolver) + '\n' + extractFn(page.file, page.sync), ctx);
+    const sync = () => { vm.runInContext(page.sync + '(false);', ctx); return vm.runInContext('tileLayer', ctx); };
+    const credits = () => map.attributionControl.credits();
+    assert.deepStrictEqual(credits(), [TILE_A.attribution], 'setup');
+
+    current = TILE_B;
+    assert.strictEqual(sync(), ctx.__l0, 'setup: the swap is in place');
+    assert.deepStrictEqual(credits(), [TILE_B.attribution], 'A → B kept A\'s credit');
+    current = TILE_A;
+    sync();
+    assert.deepStrictEqual(credits(), [TILE_A.attribution], 'B → A kept B\'s credit');
+    sync();
+    assert.deepStrictEqual(credits(), [TILE_A.attribution], 'the same provider again counts it once');
+
+    // An explicit base pick takes the Auto group off the map; a swap then
+    // still lands, and the group brings the new credit back with it.
+    map.removeLayer(g);
+    assert.deepStrictEqual(credits(), [], 'setup: the group left with its credit');
+    current = TILE_B;
+    sync();
+    assert.deepStrictEqual(credits(), [], 'a swap off the map shows nothing');
+    map.addLayer(g);
+    assert.deepStrictEqual(credits(), [TILE_B.attribution], 'the group came back with the old credit');
+    map.removeLayer(g);
+    assert.deepStrictEqual(credits(), [], 'the credit went with the group');
+  });
+}
+
 test('F10 nodes.js insets build a WMS provider as a WMS layer, with their own ceiling', () => {
   const ctx = siteCtx(null);
   const style = { attribution: STUB_CREDIT, invertFilter: 'invert(1)', wms: Object.assign({}, WMS_SPEC.wms, { url: () => STUB_WMS.url }) };

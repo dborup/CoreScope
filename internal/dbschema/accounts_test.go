@@ -2,7 +2,9 @@ package dbschema
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -88,7 +90,7 @@ func TestEnsureAccountsNodeLinkTables(t *testing.T) {
 		}
 	}
 	for _, a := range []string{aid, other} {
-		mustExec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, 1, 1)`, a, a+a)
+		mustExec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, a)
 	}
 	link := `INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
@@ -114,4 +116,70 @@ func TestEnsureAccountsNodeLinkTables(t *testing.T) {
 	mustFail("a link proof without an account", `INSERT INTO account_proofs (request_id, kind, pubkey, code, status, created_at, expires_at)
 		VALUES ('p2', 'link', ?, '3HQ7ZB', 'pending', 1, 2)`, pk)
 	mustFail("an unknown refusal", `UPDATE account_proofs SET refusal = 'nope' WHERE request_id = 'p1'`)
+}
+
+// #1114 (owner decision on the #1115 review): account_node_links gains
+// show_public_consent, the label an opt-in was given under, also on a table
+// from before it. An existing opt-in keeps 0 (the old "N verified owners"
+// label), so the public owner list starts empty.
+func TestEnsureAccountsAddsLinkConsentColumn(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE account_node_links (link_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, pubkey TEXT NOT NULL,
+		tier TEXT NOT NULL, method TEXT NOT NULL, status TEXT NOT NULL, proof_hash TEXT NULL, created_at INTEGER NOT NULL,
+		ended_at INTEGER NULL, show_public INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, show_public)
+		VALUES ('old', 'a', 'p', 'verified', 'manual', 'active', 'h', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := EnsureAccounts(db); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	var consent int
+	if err := db.QueryRow(`SELECT show_public_consent FROM account_node_links WHERE link_id = 'old'`).Scan(&consent); err != nil || consent != 0 {
+		t.Fatalf("the existing opt-in has consent %d (%v), want 0", consent, err)
+	}
+	if _, err := db.Exec(`UPDATE account_node_links SET show_public_consent = -1 WHERE link_id = 'old'`); err == nil {
+		t.Error("a negative consent was accepted")
+	}
+	fresh, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if err := EnsureAccounts(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := TableHasColumn(fresh, "account_node_links", "show_public_consent"); err != nil || !has {
+		t.Fatalf("a fresh table: has=%v err=%v", has, err)
+	}
+}
+
+// #1114 (review "CS-Testmachine3 PR#1115" R5): the show_public_consent
+// column is defined once, as LinkConsentColumnDDL, and the CREATE TABLE
+// interpolates it, so a fresh table and the self-healing ALTER cannot drift.
+func TestLinkConsentColumnDefinedOnce(t *testing.T) {
+	var create string
+	for _, s := range accountDDL {
+		if strings.Contains(s, "CREATE TABLE IF NOT EXISTS account_node_links (") {
+			create = s
+		}
+	}
+	if !strings.Contains(create, LinkConsentColumnDDL+",") {
+		t.Fatalf("the account_node_links CREATE TABLE does not use LinkConsentColumnDDL:\n%s", create)
+	}
+	src, err := os.ReadFile("dbschema.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(src), "show_public_consent INTEGER"); n != 1 {
+		t.Fatalf("the show_public_consent column definition is written %d times in dbschema.go, want once (LinkConsentColumnDDL)", n)
+	}
 }

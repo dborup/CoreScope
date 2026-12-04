@@ -22,7 +22,7 @@ const day = int64(24 * time.Hour / time.Millisecond)
 func TestSessionRoundTrip(t *testing.T) {
 	l := (*Config)(nil).Limits()
 	now := int64(1_800_000_000_000)
-	c, err := NewClaims(testAID, 3, now-1000, now, l)
+	c, err := NewClaims(testAID, "", 3, now-1000, now, l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestSessionRoundTrip(t *testing.T) {
 func TestSessionRefusesTamperWrongKeyForgedAndExpired(t *testing.T) {
 	l := (*Config)(nil).Limits()
 	now := int64(1_800_000_000_000)
-	c, _ := NewClaims(testAID, 1, now, now, l)
+	c, _ := NewClaims(testAID, "", 1, now, now, l)
 	tok, _ := SignSession(testKeyA, c)
 	maxMs := l.SessionMax.Milliseconds()
 
@@ -88,14 +88,14 @@ func TestSessionHardCapAndRenewal(t *testing.T) {
 	maxMs := l.SessionMax.Milliseconds()
 	// Day 80: a renewal may not run past day 90.
 	now := auth + 80*day
-	c, err := NewClaims(testAID, 1, auth, now, l)
+	c, err := NewClaims(testAID, "", 1, auth, now, l)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ExpiresAt != auth+90*day {
 		t.Fatalf("the hard cap is 90 days after the proof, got day %d", (c.ExpiresAt-auth)/day)
 	}
-	if _, err := NewClaims(testAID, 1, auth, auth+90*day, l); err == nil {
+	if _, err := NewClaims(testAID, "", 1, auth, auth+90*day, l); err == nil {
 		t.Fatal("no session may be issued at the hard cap")
 	}
 	// A token claiming to outlive the cap is refused even though it is
@@ -113,14 +113,14 @@ func TestSessionHardCapAndRenewal(t *testing.T) {
 	if _, err := VerifySession(testKeyA, tok, auth+10*day, maxMs); err != ErrTokenExpired {
 		t.Fatalf("a token outliving the cap, inside the cap: %v", err)
 	}
-	fresh, _ := NewClaims(testAID, 1, auth, auth, l)
+	fresh, _ := NewClaims(testAID, "", 1, auth, auth, l)
 	if fresh.NeedsRenewal(auth+day/2, l) {
 		t.Error("a token younger than a day is not renewed")
 	}
 	if !fresh.NeedsRenewal(auth+2*day, l) {
 		t.Error("a two-day-old token is renewed (sliding 30 days)")
 	}
-	capped, _ := NewClaims(testAID, 1, auth, auth+80*day, l)
+	capped, _ := NewClaims(testAID, "", 1, auth, auth+80*day, l)
 	if capped.NeedsRenewal(auth+85*day, l) {
 		t.Error("a token already at the hard cap gains nothing from renewal")
 	}
@@ -274,7 +274,7 @@ func TestLimitsSessionHardCap90Days(t *testing.T) {
 	// No configuration yields a session that outlives the cap.
 	l := (&Config{SessionDays: 365, SessionMaxDays: 365}).Limits()
 	auth := int64(1_800_000_000_000)
-	c, err := NewClaims(testAID, 1, auth, auth+89*day, l)
+	c, err := NewClaims(testAID, "", 1, auth, auth+89*day, l)
 	if err != nil || c.ExpiresAt != auth+90*day {
 		t.Fatalf("renewed at day 89: exp day %d, err %v", (c.ExpiresAt-auth)/day, err)
 	}

@@ -989,6 +989,11 @@
     // vs foreign nodes directly from lat/lon — see ClientConfigResponse.GeoFilter
     // doc (cmd/server/types.go) for why the `foreign` flag alone isn't enough.
     window.MC_GEO_FILTER = cfg.geoFilter || null;
+    // #1023 M4: the hidden-name prefixes the server enforces; the Nodes page
+    // drops a node whose WS advert renames it into hiding.
+    window.MC_HIDDEN_NAME_PREFIXES = Array.isArray(cfg.hiddenNamePrefixes)
+      ? cfg.hiddenNamePrefixes.filter(function (p) { return typeof p === 'string' && p; })
+      : [];
     // Sync ROLE_STYLE colors with ROLE_COLORS
     // #1407 — both are now live getters; no manual sync needed. Kept as no-op for clarity.
   }).catch(function () { /* use defaults */ });

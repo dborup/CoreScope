@@ -194,8 +194,12 @@
       btn.appendChild(lb);
       btn.addEventListener('click', function () {
         real.click();
-        // close the sheet after delegating
-        try { sheet.classList.remove('open'); } catch (_e) {}
+        // Close the sheet after delegating, through the More tab's own toggle
+        // (bottom-nav.js closeSheet: hidden + aria-expanded). Removing only
+        // the `open` class left it drawn over what was just opened (#1033).
+        const moreTab = document.querySelector('[data-bottom-nav-tab="more"]');
+        if (moreTab && !sheet.hidden) moreTab.click();
+        else { try { sheet.classList.remove('open'); } catch (_e) {} }
       });
 
       if (sep) sheet.insertBefore(btn, sep);

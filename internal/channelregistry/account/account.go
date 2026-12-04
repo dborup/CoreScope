@@ -203,6 +203,7 @@ type Command struct {
 	Reason      string   `json:"reason,omitempty"`      // OpObject
 	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
 	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
+	Consent     int      `json:"consent,omitempty"`     // OpLinkVisibility: the label ShowPublic was given under (ConsentNodeCount, ConsentOwnerList)
 	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
 	// M2b admin-login link: what the node's login answer reported.
 	Perms   *int `json:"perms,omitempty"`   // OpLinkAdminLogin: the ACL permissions byte (admin role)
@@ -212,7 +213,10 @@ type Command struct {
 	// M1b signed sign-in.
 	Challenge string `json:"challenge,omitempty"` // OpLoginSigned: the signed message
 	Signature string `json:"signature,omitempty"` // OpLoginSigned: hex ed25519
-	CreatedAt int64  `json:"createdAt"`
+	// #1129 several companions per account.
+	IdentityID string  `json:"identityId,omitempty"` // OpIdentityRemove, OpIdentityLabel
+	Label      *string `json:"label,omitempty"`      // OpIdentityLabel: "" clears it
+	CreatedAt  int64   `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -241,6 +245,9 @@ const (
 	fPerms
 	fFwLevel
 	fStation
+	fConsent
+	fIdentityID
+	fLabel
 )
 
 func (c Command) fields() cmdField {
@@ -269,6 +276,9 @@ func (c Command) fields() cmdField {
 	set(c.Perms != nil, fPerms)
 	set(c.FwLevel != nil, fFwLevel)
 	set(c.Station != nil, fStation)
+	set(c.Consent != 0, fConsent)
+	set(c.IdentityID != "", fIdentityID)
+	set(c.Label != nil, fLabel)
 	return f
 }
 
@@ -287,13 +297,17 @@ var opFields = map[string]cmdField{
 	OpLink:                 fCode | fPubKeys,
 	OpLinkAdminLogin:       fPubKey | fPerms | fFwLevel,
 	OpLeave:                fPubKey,
-	OpLinkVisibility:       fPubKey | fShowPublic,
+	OpLinkVisibility:       fPubKey | fShowPublic | fConsent,
 	OpNoticesRead:          fNoticeID,
 	OpObject:               fLinkID | fReason | fNote,
 	OpObjectionWithdraw:    fObjectionID,
 	OpAdminLinkRemove:      fLinkID,
 	OpAdminObjectionDecide: fObjectionID | fDecision,
 	OpStationSet:           fPubKey | fStation,
+	OpIdentityAdd:          fPubKey | fCode,
+	OpIdentityAddSigned:    fPubKey | fChallenge | fSignature,
+	OpIdentityRemove:       fIdentityID,
+	OpIdentityLabel:        fIdentityID | fLabel,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -334,9 +348,18 @@ func (c Command) Validate() error {
 	case OpLinkAdminLogin:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && c.Perms != nil && AdminPerms(*c.Perms) && validByte(c.FwLevel)
 	case OpLinkVisibility:
-		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil
+		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil && ValidConsent(*c.ShowPublic, c.Consent)
 	case OpStationSet:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && validStationEdit(c.Station)
+	case OpIdentityAdd:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidCode(c.Code)
+	case OpIdentityAddSigned:
+		// As OpLoginSigned: the ingestor checks the signature itself.
+		ok = VerifyAddIdentityChallenge(c.PubKey, c.Challenge, c.Signature)
+	case OpIdentityRemove:
+		ok = ValidIdentityID(c.IdentityID)
+	case OpIdentityLabel:
+		ok = ValidIdentityID(c.IdentityID) && c.Label != nil && (*c.Label == "" || ValidLabel(*c.Label))
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
@@ -442,6 +465,8 @@ type Config struct {
 	// Station data through links (#1018 M2d): a new co-owner's probation;
 	// unset is DefaultProbationHours (0, off); a positive value turns it on.
 	ProbationHours *int `json:"probationHours,omitempty"`
+	// Companions per account (#1129).
+	MaxIdentities int `json:"maxIdentities,omitempty"`
 }
 
 // Requested reports whether the operator switched accounts on. Callers must
@@ -488,6 +513,8 @@ type Limits struct {
 	MaxPendingLinks         int           // unproven link codes in all
 	// Station data through links (#1018 M2d).
 	Probation time.Duration // a new co-owner's edits go to review this long; 0 is off
+	// Companions per account (#1129).
+	MaxIdentities int
 }
 
 // Limits resolves the configured limits. Safe on a nil *Config.
@@ -526,6 +553,7 @@ func (c *Config) Limits() Limits {
 	l.MaxPendingLinksPerNode = MaxPendingLinksPerNode
 	l.MaxPendingLinks = MaxPendingLinks
 	l.Probation = probationLimit(in.ProbationHours)
+	l.MaxIdentities = bounded(in.MaxIdentities, HardMaxIdentities, DefaultMaxIdentities)
 	return l
 }
 

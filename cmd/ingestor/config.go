@@ -119,6 +119,16 @@ type Config struct {
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
 
+	// NodeBlacklist is the server's nodeBlacklist, read from the same
+	// config. The ingestor uses it only to refuse adding a blacklisted
+	// companion to an owner account at the moment the add is proven
+	// (#1129), so a key blacklisted after its add code was issued is
+	// never added.
+	NodeBlacklist []string `json:"nodeBlacklist,omitempty"`
+
+	nodeBlacklistSetCached map[string]bool
+	nodeBlacklistOnce      sync.Once
+
 	// NeighborEdgesMaxAgeDays controls neighbor_edges row retention
 	// (#1287 — moved from cmd/server). 0 = default 5.
 	NeighborEdgesMaxAgeDays int `json:"neighborEdgesMaxAgeDays,omitempty"`
@@ -462,17 +472,31 @@ func (c *Config) IsObserverBlacklisted(id string) bool {
 	if c == nil || len(c.ObserverBlacklist) == 0 {
 		return false
 	}
-	c.obsBlacklistOnce.Do(func() {
-		m := make(map[string]bool, len(c.ObserverBlacklist))
-		for _, pk := range c.ObserverBlacklist {
-			trimmed := strings.ToLower(strings.TrimSpace(pk))
-			if trimmed != "" {
-				m[trimmed] = true
-			}
+	c.obsBlacklistOnce.Do(func() { c.obsBlacklistSetCached = keySet(c.ObserverBlacklist) })
+	return c.obsBlacklistSetCached[normalizeKey(id)]
+}
+
+// IsNodeBlacklisted returns true if the given public key is in the
+// nodeBlacklist (#1129: a blacklisted companion is never added to an account).
+func (c *Config) IsNodeBlacklisted(pubkey string) bool {
+	if c == nil || len(c.NodeBlacklist) == 0 {
+		return false
+	}
+	c.nodeBlacklistOnce.Do(func() { c.nodeBlacklistSetCached = keySet(c.NodeBlacklist) })
+	return c.nodeBlacklistSetCached[normalizeKey(pubkey)]
+}
+
+func normalizeKey(k string) string { return strings.ToLower(strings.TrimSpace(k)) }
+
+// keySet is the lowercase, trimmed set of keys, blanks dropped.
+func keySet(keys []string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if k = normalizeKey(k); k != "" {
+			m[k] = true
 		}
-		c.obsBlacklistSetCached = m
-	})
-	return c.obsBlacklistSetCached[strings.ToLower(strings.TrimSpace(id))]
+	}
+	return m
 }
 
 // IsObserverIATAAllowed returns true if the given IATA code is permitted.

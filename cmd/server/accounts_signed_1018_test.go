@@ -115,10 +115,7 @@ func (e *acc1018Env) addProvenSignIn(id, pk, secret string) {
 	e.t.Helper()
 	c := e.srv.db.conn
 	ms := e.now.UnixMilli()
-	if _, err := c.Exec(`INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, ?, ?)`,
-		accAID, pk, ms, ms); err != nil {
-		e.t.Fatal(err)
-	}
+	seedAccount1129(e.t, c, accAID, pk, nil, ms)
 	if _, err := c.Exec(`INSERT INTO account_proofs (request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proven_gen)
 		VALUES (?, 'login', ?, ?, 'signed', ?, 'proven', ?, ?, ?, 1)`, id, accAID, pk, account.HashRedeemSecret(secret), ms, ms+60000, ms); err != nil {
 		e.t.Fatal(err)

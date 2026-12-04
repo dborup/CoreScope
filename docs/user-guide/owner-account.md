@@ -44,6 +44,17 @@ Then give your companion its old name back. The name with the code is public for
 - A repeater, room server or sensor can never sign in, whatever its name says.
 - With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names your companion's key, works once and only for 2 minutes, so a signature can never be reused, nor taken for an advert.
 
+## Your companions
+
+An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Your companions** on the account page lists them by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
+
+- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours.
+- **A companion that already has its own account cannot be added.** Accounts are never merged: sign in with that companion and remove it from that account (or delete that account if it is its only companion), then add it here.
+- **Rename** gives a companion a label only you see (up to 32 characters).
+- **Remove** takes a companion off the account and ends every session of the account, this one too: sign in again with one of your other companions. The only companion cannot be removed; delete the account instead.
+- An account has up to 5 companions (the operator may set another limit).
+- If a companion is blacklisted on this site, it can no longer sign in or be added (a waiting add code then runs out); your other companions still can.
+
 ## My nodes
 
 Signed in, **My Mesh** on Home shows your account's list. Add a node with the search on Home, remove it with ✕ on its card or on the account page. The change reaches your other devices the next time they load a page.
@@ -109,20 +120,26 @@ Once a node is linked to your account, you fill in its station data on the node 
 
 This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
 
-- **What waits for the administrator:** a new public contact and a hardware model typed in by hand. Everything else is used at once; the page says when something waits. The contact for the administrator is never shown publicly or to other owners.
+- **What waits for the administrator:** only station photos. Everything you save is used at once, the public contact and a hardware model typed in by hand included. The contact for the administrator is never shown publicly or to other owners.
 - **A new co-owner:** probation is off unless the operator turns it on (`probationHours`, e.g. 72). When it is on, and you joined a node that already had an owner, your changes are checked by an administrator for that many hours after you joined. Proving a self-reported link later does not start it again. If another owner objects to you, your changes wait for the administrator's decision, also after you prove the node, and also if you leave the node and link it again.
 - **Several owners:** the newest change wins. The node page's **Change log**, which only the owners see, lists every change, who made it (*You*, *Co-owner A*, …, never a name) and whether it is in use, replaced or waiting.
 - The node needs a position (it sends one in its adverts) before station data can be set.
 
 ### What is public
 
-Nothing, unless you choose it: tick **Show "N verified owners" on the node page** on the node's card. Once at least one owner has, the node page shows how many verified owners the node has, never who they are.
+Nothing about you, unless you choose it: tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card. Both verified and self-reported owners can tick it, per node.
+
+- **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is the public contact you last saved through your account on one of those nodes; without one you are listed as "Anonymous owner". Your display name and companion key are never shown.
+- **The node page** shows how many verified owners the node has, never who they are. Self-reported owners are not counted there.
+- An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node card says so, and **Stop showing the count** withdraws it.
+
+The totals on the Owners tab (how many owners and owned nodes, coverage, station data) count every owner, ticked or not, without naming anyone.
 
 ## Privacy
 
-- Nobody else can see that your companion has an account, or which nodes are on your list. The companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
+- Nobody else can see that your companion has an account, which companions belong to the same account, or which nodes are on your list. A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
 - The optional **display name** on the account page is not shown publicly.
-- The site stores your account id (random, not derived from the key), the companion's public key, the display name, and when you first and last signed in. It stores no IP address and no browser details.
+- The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. It stores no IP address and no browser details.
 
 ## Signing out and deleting
 
