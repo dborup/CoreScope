@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -237,6 +238,10 @@ type Server struct {
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
+
+	// #1122: where observers without a position are placed, rebuilt with
+	// the neighbour graph (observer_postnummer.go); nil before the first.
+	observerPostnummer atomic.Pointer[observerPostnummerSnapshot]
 }
 
 // PerfStats tracks request performance.
@@ -4031,10 +4036,14 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// #1481 P0-3 + #1483: serve from 30s atomic-pointer cache for the
 	// default (no-filter) query shape. Refill is collapsed via
 	// singleflight so concurrent TTL-boundary requests do not stampede
-	// the 1.9M-row observations table.
+	// the 1.9M-row observations table. #1122: an entry is only served
+	// under the visibility generation it was built under, so a blacklist
+	// or hidden-prefix change is served on the next request (O(1) check).
 	isDefault := r.URL.RawQuery == ""
+	gen := currentVisibilityGen(s.cfg)
+	fresh := func(e *observersCacheEntry) bool { return !s.observersCacheExpired(e.at) && e.gen == gen }
 	if isDefault {
-		if e, ok := s.loadObserversCache(); ok && !s.observersCacheExpired(e.at) {
+		if e, ok := s.loadObserversCache(); ok && fresh(e) {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
 			writeJSON(w, e.resp)
 			return
@@ -4045,15 +4054,18 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 		v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
 			// Double-check inside the singleflight: another winner
 			// may have just stored a fresh entry.
-			if e, ok := s.loadObserversCache(); ok && !s.observersCacheExpired(e.at) {
+			if e, ok := s.loadObserversCache(); ok && fresh(e) {
 				return e, nil
 			}
+			// Read before the build: a change racing it leaves an
+			// entry the next request already rejects.
+			buildGen := currentVisibilityGen(s.cfg)
 			resp, herr := s.buildObserversDefaultResponse()
 			if herr != nil {
 				return nil, herr
 			}
 			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now()}
+			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen}
 			s.observersCacheV2.ptr.Store(entry)
 			return entry, nil
 		})
@@ -4061,13 +4073,17 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		entry := v.(*observersCacheEntry)
-		w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
-		writeJSON(w, entry.resp)
-		return
+		// A flight started under an older generation is not served to
+		// this request: it falls through to an uncached build.
+		if entry := v.(*observersCacheEntry); entry.gen == gen {
+			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
+			writeJSON(w, entry.resp)
+			return
+		}
 	}
 
-	// Non-default queries bypass the cache entirely (filters not yet wired).
+	// Non-default queries bypass the cache entirely (filters not yet wired),
+	// as does a default one whose flight was built under an older generation.
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -4097,6 +4113,15 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 		observerIDs[i] = o.ID
 	}
 	nodeLocations := s.db.GetNodeLocationsByKeys(observerIDs)
+
+	observerPtrs := make([]*Observer, len(observers))
+	for i := range observers {
+		observerPtrs[i] = &observers[i]
+	}
+	placements := s.observerPostnummerFor(context.Background(), observerPtrs, func(o *Observer) bool {
+		loc := nodeLocations[strings.ToLower(o.ID)]
+		return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+	})
 
 	result := make([]ObserverResp, 0, len(observers))
 	nowTime := time.Now().UTC()
@@ -4129,6 +4154,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			Hardware: observerHardware(o.Model),
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
+		applyObserverPostnummer(&resp, o, placements)
 		result = append(result, resp)
 	}
 	return ObserverListResponse{
@@ -4176,6 +4202,10 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
+		applyObserverPostnummer(&resp, obs, s.observerPostnummerFor(r.Context(), []*Observer{obs}, func(o *Observer) bool {
+			loc := s.db.GetNodeLocationsByKeys([]string{o.ID})[strings.ToLower(o.ID)]
+			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		}))
 		return resp
 	}())
 }

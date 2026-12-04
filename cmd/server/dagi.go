@@ -163,6 +163,10 @@ type dagiFeature struct {
 	bandH                  float64
 	bands                  [][]int32
 	segs                   []dagiSeg
+	// label is a point inside the feature (asset units, x then y), for
+	// placing an observer in it (postnummer only; #1122,
+	// dagi_postnummer_place.go).
+	label [2]float64
 }
 
 // dagiSegsPerBand is the average number of edges a band is sized for.
@@ -180,10 +184,13 @@ type dagiLayerIndex struct {
 	// groups is each street-postcode group's members by code, under the
 	// group's filter key (postnummer only; #1030 M4's group card).
 	groups map[string][]int32
-	minCX  int
-	minCY  int
-	nx, ny int
-	cells  [][]int32
+	// groupRep is the member each group is placed on: its largest
+	// (postnummer only; #1122).
+	groupRep map[string]int32
+	minCX    int
+	minCY    int
+	nx, ny   int
+	cells    [][]int32
 }
 
 // dagiIndex is all four layers, loaded once and never changed.
@@ -255,6 +262,7 @@ func loadDagiIndex(fsys fs.FS, dir string) (*dagiIndex, error) {
 		}
 		if l == DagiPostnummer {
 			dagiGroupStreetPostcodes(&li)
+			dagiPreparePlacement(&li, file.Quantum)
 		}
 		idx.layers[l] = li
 	}

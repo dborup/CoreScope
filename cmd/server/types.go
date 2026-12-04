@@ -434,6 +434,10 @@ const (
 	PositionSourceIATA PositionSource = "iata"
 	// PositionSourceNone means no position is known at all.
 	PositionSourceNone PositionSource = "none"
+	// PositionSourcePostnummer is the label point of the postnummer a
+	// neighbour estimate falls in (#1122). Only /api/observers uses it, and
+	// there the point is approxLat/approxLon, never lat/lon.
+	PositionSourcePostnummer PositionSource = "postnummer"
 )
 
 // WardrivingObserverCoverage is how much wardriving traffic a given observer
@@ -1570,6 +1574,16 @@ type ObserverResp struct {
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
+	// #1122: an observer with no position of its own and no IATA fix,
+	// placed at the postnummer its neighbours put it in. All five are
+	// absent otherwise. approxLat/approxLon is the code's label point, not
+	// the estimate; lat/lon stay the observer's own (none), so distance
+	// and coverage features keep ignoring it.
+	PositionSource      PositionSource `json:"positionSource,omitempty"`
+	ApproxPostnummer    *DagiArea      `json:"approxPostnummer,omitempty"`
+	ApproxNeighborCount int            `json:"approxNeighborCount,omitempty"`
+	ApproxLat           *float64       `json:"approxLat,omitempty"`
+	ApproxLon           *float64       `json:"approxLon,omitempty"`
 }
 
 type ObserverListResponse struct {

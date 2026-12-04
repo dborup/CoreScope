@@ -41,6 +41,7 @@ const observersCacheFlightKey = "observers:default"
 type observersCacheEntry struct {
 	resp ObserverListResponse
 	at   time.Time
+	gen  visibilityGen // the visibility config it was built under (#1122)
 }
 
 // observersCacheField bundles the atomic pointer with the singleflight
