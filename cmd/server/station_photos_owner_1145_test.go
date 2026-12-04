@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,5 +321,131 @@ func TestOwnerPhoto1145_RateLimitStillApplies(t *testing.T) {
 	e.router.ServeHTTP(aw, anon)
 	if aw.Code != http.StatusTooManyRequests {
 		t.Fatalf("anonymous after the owner's budget: %d", aw.Code)
+	}
+}
+
+// heldEdit writes an owner's link edit as the ingestor stores one under
+// probation or an open objection: proven, flagged, nothing in force.
+// detailsOp is "set", "clear" or "" (a height-only edit).
+func (e *acc1018Env) heldEdit(id, pk, aid, link, detailsOp, status string) {
+	e.t.Helper()
+	ms := e.now.UnixMilli()
+	var typ interface{}
+	if detailsOp == "set" {
+		typ = "yagi"
+	}
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO node_antenna_claims (request_id, pubkey, height_m, height_op, details_op, antenna_type,
+		code, status, created_at, expires_at, proven_at, proof_lat, proof_lon, needs_review, via, account_id, link_id)
+		VALUES (?, ?, 12, 'set', ?, ?, '', ?, ?, ?, ?, ?, ?, 1, 'link', ?, ?)`,
+		id, pk, nullIfEmpty(detailsOp), typ, status, ms, ms, ms, est789Lat, est789Lon, aid, link); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// Review PR#1148 G1: while an owner's edit that sets or clears the node's
+// details waits for the administrator (probation or an objection), this
+// owner's or a co-owner's (owner decision 2026-12-04),
+// the owner route refuses with 409 and its own words, also when no details
+// are in force yet (not "save station details first"): approving that edit
+// would replace the details in force and delete a photo added to them. A
+// height-only edit waiting, or one the administrator already decided,
+// blocks nothing. cmd/ingestor TestPhotoOwner1145_HeldEditBlocks checks the
+// same rule on the writer side.
+func TestOwnerPhoto1145_HeldEditBlocks(t *testing.T) {
+	jpg := encodeTestJPEG(t, quadImage(64, 48))
+	for name, tc := range map[string]struct {
+		inForce   bool
+		coOwner   bool
+		detailsOp string
+		status    string
+		want      int
+		msg       string
+	}{
+		"a co-owner's held details":          {inForce: true, coOwner: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"a co-owner's held removal":          {inForce: true, coOwner: true, detailsOp: "clear", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"held details, old details in force": {inForce: true, detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"held removal of the details":        {inForce: true, detailsOp: "clear", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"held details, none in force yet":    {detailsOp: "set", status: antennaclaim.StatusProven, want: http.StatusConflict, msg: antennaclaim.OwnerPhotoHeldRefusal},
+		"held height only":                   {inForce: true, status: antennaclaim.StatusProven, want: http.StatusAccepted},
+		"held edit rejected":                 {inForce: true, detailsOp: "set", status: antennaclaim.StatusRejected, want: http.StatusAccepted},
+		"no held edit, none in force":        {want: http.StatusConflict, msg: errOwnerPhotoNoDetails},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, tok := ownerPhotoEnv(t, nil)
+			hill := pk789("1")
+			e.addPlacedNode(hill, "Hilltop", true)
+			e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+			if tc.inForce {
+				old := stationRow(photoClaim, hill)
+				old.provenAt = e.now.Add(-30 * 24 * time.Hour).UnixMilli()
+				e.station(old)
+			}
+			if tc.status != "" {
+				aid, link := accAID, lnkID(1)
+				if tc.coOwner {
+					aid, link = accOtherAID, lnkID(2)
+					e.linkFixture(link, aid, hill, account.TierVerified, e.now.Add(-time.Minute))
+				}
+				e.heldEdit("e000000000000001", hill, aid, link, tc.detailsOp, tc.status)
+			}
+			w := e.ownerPhoto(tok, hill, "image/jpeg", jpg)
+			if w.Code != tc.want {
+				t.Fatalf("status %d (%s), want %d", w.Code, w.Body, tc.want)
+			}
+			// It names no other owner.
+			for _, leak := range []string{accOtherAID, lnkID(2), "e000000000000001", "Co-owner"} {
+				if strings.Contains(w.Body.String(), leak) {
+					t.Fatalf("answer carries %q: %s", leak, w.Body)
+				}
+			}
+			if tc.msg != "" && !strings.Contains(w.Body.String(), tc.msg) {
+				t.Fatalf("body %s, want %q", w.Body, tc.msg)
+			}
+			queued := e.claimQueued()
+			if tc.want != http.StatusAccepted {
+				if len(queued) != 0 {
+					t.Fatalf("%d commands queued", len(queued))
+				}
+				if files := treeFiles(t, e.srv.claims.photos.root); len(files) != 0 {
+					t.Fatalf("files written: %v", files)
+				}
+			} else if len(queued) != 1 || queued[0].ClaimID != photoClaim {
+				t.Fatalf("queued %+v", queued)
+			}
+		})
+	}
+}
+
+// The change log gives the owner the request id of their own details edit
+// that waits for review (the claim-id photo route takes it, so the node
+// page can offer that upload after a reload; review PR#1148 G1), and no
+// other entry's: not a co-owner's held edit, nor an edit already decided,
+// nor a held height-only edit.
+func TestOwnerPhoto1145_HistoryGivesTheHeldEditsID(t *testing.T) {
+	e, tok := stationEnv(t, nil, detailsOn(nil))
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-2*time.Hour))
+	e.linkFixture(lnkID(2), accOtherAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+	e.heldEdit("e000000000000001", hill, accAID, lnkID(1), "set", antennaclaim.StatusApproved)
+	e.now = e.now.Add(time.Second)
+	e.heldEdit("e000000000000002", hill, accOtherAID, lnkID(2), "set", antennaclaim.StatusProven)
+	e.now = e.now.Add(time.Second)
+	e.heldEdit("e000000000000003", hill, accAID, lnkID(1), "", antennaclaim.StatusProven)
+	e.now = e.now.Add(time.Second)
+	e.heldEdit("e000000000000004", hill, accAID, lnkID(1), "set", antennaclaim.StatusProven)
+	h := e.history(tok, hill)
+	ids := []string{}
+	for _, x := range h.Entries {
+		ids = append(ids, x.RequestID)
+	}
+	if want := []string{"e000000000000004", "", "", ""}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("request ids %q, want %q", ids, want)
+	}
+	w := e.req("GET", historyPath(hill), "", withCookie(tok))
+	for _, other := range []string{"e000000000000001", "e000000000000002", "e000000000000003"} {
+		if strings.Contains(w.Body.String(), other) {
+			t.Fatalf("history carries %s: %s", other, w.Body)
+		}
 	}
 }

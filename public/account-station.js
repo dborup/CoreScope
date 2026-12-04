@@ -16,8 +16,9 @@
 //          403 closed · 404 not your node / hidden / no position · 429
 //   GET  /api/account/requests/{id}           → {status: queued|done|error, error}
 //   GET  /api/account/nodes/{pubkey}/history  → {pubkey, entries: [{at, by, mine?, via, tier?,
-//        heightOp?, heightM?, detailsOp?, details?, status, inForce}], review?, reviewUntil?}
-//        (owners only; never the administrator contact)
+//        heightOp?, heightM?, detailsOp?, details?, status, inForce, requestId?}], review?, reviewUntil?}
+//        (owners only; never the administrator contact; requestId only on
+//        the viewer's own details set that waits for review, #1145)
 //
 // Every server string reaches the page through textContent only. Nothing is
 // stored in the browser. The pure helpers have no DOM or network access and
@@ -118,6 +119,31 @@
     });
   }
 
+  // heldDetailsEdit says, from the change log's answer h, whether an
+  // owner's link edit that sets or clears the node's station details waits
+  // for the administrator (probation or an objection), the viewer's or a
+  // co-owner's (owner decision 2026-12-04): its approval replaces the
+  // details in force and their photos, so the page offers no photo on those
+  // meanwhile (#1145, review PR#1148 G1). null when none waits, else
+  // {mine, requestId}: mine when one of them is the viewer's, requestId the
+  // id of the viewer's newest held details set (the server sends it for
+  // nothing else), whose own upload the page can offer, or ''. Whatever
+  // made an edit wait (h.review may be over by now, the edit still waits)
+  // does not matter.
+  function heldDetailsEdit(h) {
+    var es = h && Array.isArray(h.entries) ? h.entries : [];
+    var held = null;
+    for (var i = 0; i < es.length; i++) {
+      var e = es[i];
+      if (!e || e.via !== 'link' || e.status !== 'proven' || (e.detailsOp !== 'set' && e.detailsOp !== 'clear')) continue;
+      held = held || { mine: false, requestId: '' };
+      if (!e.mine) continue;
+      held.mine = true;
+      if (!held.requestId && e.detailsOp === 'set' && typeof e.requestId === 'string') held.requestId = e.requestId;
+    }
+    return held;
+  }
+
   // ── Network ───────────────────────────────────────────────────────────
 
   function acct() { return root.Account || null; }
@@ -157,12 +183,14 @@
   }
 
   // mountHistory fills host with the node's change log (owners only), and
-  // calls onReview with the review state. One request per call.
+  // calls onReview with the review state. One request per call. It
+  // resolves with the answer (null when there is none), which the owner's
+  // photo block reads too (heldDetailsEdit): no second request.
   function mountHistory(host, pubkey, fmtDetails, onReview) {
-    if (!host) return;
+    if (!host) return Promise.resolve(null);
     var A = acct();
-    A.call('GET', '/account/nodes/' + encodeURIComponent(pubkey) + '/history').then(function (h) {
-      if (!host.isConnected) return;
+    return A.call('GET', '/account/nodes/' + encodeURIComponent(pubkey) + '/history').then(function (h) {
+      if (!host.isConnected) return h || null;
       if (onReview) onReview(reviewText(h && h.review, h && h.reviewUntil));
       host.textContent = '';
       var rows = historyRows(h && h.entries, fmtDetails);
@@ -186,7 +214,8 @@
       box.appendChild(el('p', 'ac-field-hint', 'Only the owners of this node see this. Other owners are not named; the administrator contact is never shown here.'));
       host.appendChild(box);
       host.hidden = false;
-    }, function () { /* no change log */ });
+      return h || null;
+    }, function () { return null; /* no change log */ });
   }
 
   root.AccountStation = {
@@ -198,6 +227,7 @@
     saveError: saveError,
     entryWhat: entryWhat,
     historyRows: historyRows,
+    heldDetailsEdit: heldDetailsEdit,
     ownerLink: ownerLink,
     save: save,
     mountHistory: mountHistory

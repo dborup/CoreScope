@@ -42,7 +42,8 @@ func TestPhotoOwner1145_CommandValidate(t *testing.T) {
 // and asks for an active verified link of the account with that session
 // generation, and no upload window.
 func TestPhotoOwner1145_SQLShape(t *testing.T) {
-	for _, want := range []string{PhotoServableSQL, "l.tier = 'verified'", "l.status = 'active'", "a.session_gen = ?", "l.account_id = ?"} {
+	for _, want := range []string{PhotoServableSQL, "l.tier = 'verified'", "l.status = 'active'", "a.session_gen = ?", "l.account_id = ?",
+		"NOT EXISTS(SELECT 1 FROM node_antenna_claims h WHERE h.pubkey = node_antenna_claims.pubkey AND " + ownerDetailsHeldWhere} {
 		if !strings.Contains(PhotoOwnerUploadSQL, want) {
 			t.Errorf("PhotoOwnerUploadSQL lacks %q", want)
 		}

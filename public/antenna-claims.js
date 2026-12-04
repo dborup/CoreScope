@@ -1084,6 +1084,7 @@
 
   function renderOwnerSection(section, n, view) {
     disposeOwnerPhoto(view);
+    view.savedLineClaim = null;
     section.textContent = '';
     var photoHost = null;
     markSection(section);
@@ -1144,18 +1145,21 @@
       view.link = link;
       renderForm(body, n, view);
       if (!link) return;
-      if (photoHost) loadStation(n, view).then(function (r) {
-        if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, r, view));
-      });
       var hist = el('div', 'acst-history-host');
       hist.hidden = true;
       section.appendChild(hist);
       var H = hw();
-      (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
-        AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
+      var history = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
+        return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
           var line = body.querySelector('.acst-review');
           if (line) { line.textContent = text; line.hidden = !text; }
         });
+      });
+      // The photo block waits for the change log too: an edit of the
+      // owner's that waits for review is read from it (review PR#1148 G1).
+      if (photoHost) Promise.all([loadStation(n, view), history]).then(function (rs) {
+        var held = AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null;
+        if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, rs[0], view, held));
       });
     });
   }
@@ -1670,15 +1674,17 @@
       // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
       // the owner can add a photo right under the "Saved." line. Without
       // station-photos.js the host stays empty.
-      // A verified owner has the permanent upload instead (#1145), except
-      // while the edit just saved waits for review: a photo then has to go
-      // with that edit (review PR#1148 F1).
+      // A verified owner has the upload under the Station block instead
+      // (#1145): the permanent one, or the one for their edit that waits
+      // for review (review PR#1148 F1/G1).
       if (view.savedClaimId && savedPhotoOffered(link, view)) {
         var photoHost = el('div', 'ac-photo-host');
         photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
         photoHost.setAttribute('data-claim-id', view.savedClaimId);
         status.parentNode.insertBefore(photoHost, status.nextSibling);
         trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
+        // The Station block does not offer the same edit a second time.
+        view.savedLineClaim = view.savedClaimId;
       }
       view.savedClaimId = null;
     }
@@ -1745,11 +1751,9 @@
           view.station = null;
           view.flash = AS.savedText(res.review);
           view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
-          // The new details wait for the administrator (an objection or
-          // probation): until then the details in force are the old ones,
-          // and a photo on them goes once the new edit is approved (review
-          // PR#1148 F1). The photo goes with the new edit instead.
-          view.savedReview = !!(res.review && view.savedClaimId);
+          // An edit that waits for review is in the change log the section
+          // reads again: the photo block takes it from there, after a
+          // reload too (review PR#1148 G1).
           renderOwnerSection(view.section, n, view);
         });
       }).then(null, function (err) {
@@ -1774,13 +1778,25 @@
   // disabled with the reason. The server decides again.
   var OWNER_PHOTO_NO_DETAILS = 'Save station details first.';
   var OWNER_PHOTO_SELF_REPORTED = 'Adding a photo at any time needs a verified link (proven by an advert). You can add one right after saving station details.';
-  var OWNER_PHOTO_IN_REVIEW = 'Your new station details wait for the administrator. Add a photo with them under \u201cSent to the administrator\u201d below.';
-  // cfg.savedReview: the owner's edit just saved sets details and waits for
-  // review (review PR#1148 F1). The upload under that line is bound to it,
-  // so the permanent one gives way to a note (one upload at a time).
-  function ownerPhotoState(link, station, cfg) {
+  var OWNER_PHOTO_IN_REVIEW = 'Your new station details wait for the administrator. A photo you add here goes with them.';
+  var OWNER_PHOTO_IN_REVIEW_BELOW = 'Your new station details wait for the administrator. Add a photo with them under \u201cSent to the administrator\u201d below.';
+  var OWNER_PHOTO_HELD = 'Station details for this node wait for the administrator. A photo can be added once they are decided.';
+  // held (AccountStation.heldDetailsEdit of the change log the page reads
+  // anyway): an owner's edit that sets or clears details waits for review
+  // (probation or an objection), the viewer's or a co-owner's (owner
+  // decision 2026-12-04). Its approval replaces the details in force and
+  // their photos, and the server refuses a photo on them meanwhile (409,
+  // review PR#1148 G1). The permanent button gives way to a note, with or
+  // without details in force, naming no other owner; when the viewer's own
+  // details set waits, the state names it (claimId) and the block offers
+  // its own upload instead. From the data, not the view: a reload or a way
+  // back shows the same.
+  function ownerPhotoState(link, station, cfg, held) {
     if (!link || !cfg || !cfg.photosEnabled) return { show: false, enabled: false, reason: '' };
-    if (cfg.savedReview) return { show: true, enabled: false, reason: OWNER_PHOTO_IN_REVIEW, note: true };
+    if (held) {
+      var claimId = held.mine && ID_RE.test(String(held.requestId || '')) ? String(held.requestId) : '';
+      return { show: true, enabled: false, reason: claimId ? OWNER_PHOTO_IN_REVIEW : OWNER_PHOTO_HELD, note: true, claimId: claimId };
+    }
     if (link.tier !== 'verified') return { show: true, enabled: false, reason: OWNER_PHOTO_SELF_REPORTED };
     var d = station && !station.stale && station.details;
     if (!d || typeof d !== 'object') return { show: true, enabled: false, reason: OWNER_PHOTO_NO_DETAILS };
@@ -1793,30 +1809,38 @@
   }
 
   // savedPhotoOffered: the upload under "Saved." (#1017 M6) is for owners
-  // without the permanent one; a verified owner has that under the Station
-  // block, so the page never shows two. An edit that waits for review
-  // (cfg.savedReview) gets it again: the permanent upload would put the
-  // photo on the details in force, which that edit replaces (review
-  // PR#1148 F1).
+  // without the permanent one; a verified owner has that, or the upload for
+  // their edit that waits for review, under the Station block, so the page
+  // never shows two.
   function savedPhotoOffered(link, cfg) {
-    if (cfg && cfg.savedReview) return true;
     return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
   }
 
   // renderOwnerPhoto fills host with the owner's photo upload: "Upload
   // photo", which opens the uploader and its file picker in one tap, or the
-  // button disabled with its reason. No request of its own: the link comes
-  // from the account's boot, the state from the /station answer the Station
-  // block already has.
+  // button disabled with its reason, or, while the owner's edit waits for
+  // review, a note and that edit's own upload (the claim-id route). No
+  // request of its own: the link comes from the account's boot, the state
+  // from the /station and change-log answers the section already has.
   function renderOwnerPhoto(host, n, view, state) {
     disposeOwnerPhoto(view);
     host.textContent = '';
     host.hidden = !state.show || !sp();
     if (host.hidden) return;
     if (state.note) {
-      var note = el('p', 'ac-hint ac-owner-photo-reason', state.reason);
+      // The same edit already has its upload under "Sent to the
+      // administrator" (an owner without a verified link, just saved).
+      var below = state.claimId && state.claimId === view.savedLineClaim;
+      var note = el('p', 'ac-hint ac-owner-photo-reason', below ? OWNER_PHOTO_IN_REVIEW_BELOW : state.reason);
       note.setAttribute('data-testid', 'ac-owner-photo-note');
       host.appendChild(note);
+      if (state.claimId && !below) {
+        var up = el('div', 'ac-photo-host');
+        up.setAttribute('data-testid', 'ac-owner-photo-host');
+        up.setAttribute('data-claim-id', state.claimId);
+        host.appendChild(up);
+        view.ownerPhoto = mountPhotoUpload(up, state.claimId);
+      }
       return;
     }
     var open = button('Upload photo', 'btn btn-secondary ac-owner-photo-open', { 'data-testid': 'ac-owner-photo-open' });

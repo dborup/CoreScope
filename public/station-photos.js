@@ -9,7 +9,8 @@
  *        403 off · 404 hidden/unknown · 409 not proven/approved details or
  *        outside the upload window · 413/415/422 the image · 429/503
  *   POST /api/account/nodes/{pk}/photo (#1145)   the same, for a signed-in
- *        verified owner, no window: 403 not one · 409 no details in force
+ *        verified owner, no window: 403 not one · 409 no details in force,
+ *        or while an owner's details edit waits for the administrator
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
  *        approved|error, error?}; 404 once rejected, replaced or, still
  *        pending, deleted after the upload window (M5 N1)
@@ -112,7 +113,11 @@
         case 403: return /disabled/i.test((err && err.message) || '') ? 'Station photos are closed on this site.'
           : 'Only a signed-in, verified owner of this node can add a photo. Sign in again if your session ended.';
         case 404: return 'This node cannot take a photo now (it may have no position).';
-        case 409: return 'Save station details first.';
+        // 409 also while an owner's edit of the details waits for the
+        // administrator (review PR#1148 G1): the server says so.
+        case 409: return /administrator/i.test((err && err.message) || '')
+          ? 'Station details for this node wait for the administrator. A photo can be added once they are decided.'
+          : 'Save station details first.';
       }
     }
     switch (err && err.status) {

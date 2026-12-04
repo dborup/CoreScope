@@ -328,7 +328,10 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	}
 	body := w.Body.String()
 	// "OZ1ABC" is a co-owner's public contact still waiting for review.
-	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a00000000000000", "OZ1ABC"} {
+	// Only the viewer's own details edit that waits for review carries its
+	// request id, a000000000000009 (#1145, review PR#1148 G1).
+	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a000000000000001", "a000000000000002",
+		"a000000000000003", "a000000000000004", "a000000000000005", "a000000000000006", "a000000000000007", "a000000000000008", "OZ1ABC"} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("history carries %q: %s", leak, body)
 		}
@@ -362,7 +365,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 		t.Fatalf("entries %+v", h.Entries[:3])
 	}
 	// The author sees their own contact while it waits.
-	if !h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ9MINE" {
+	if !h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ9MINE" || h.Entries[0].RequestID != "a000000000000009" {
 		t.Fatalf("own entry %+v", h.Entries[0])
 	}
 }
@@ -398,8 +401,11 @@ func TestStation1018_HistoryTypesHaveNoAdminContact(t *testing.T) {
 		for _, tag := range jsonTags(reflect.TypeOf(v), map[reflect.Type]bool{}) {
 			switch strings.ToLower(tag) {
 			case "contactadmin", "accountid", "linkid", "requestid":
-				if tag == "requestId" && reflect.TypeOf(v) == reflect.TypeOf(AccountStationResponse{}) {
-					continue // the edit's own request id
+				// The edit's own request id; in the change log only on the
+				// viewer's own held details edit (#1145, review PR#1148 G1:
+				// TestOwnerPhoto1145_HistoryGivesTheHeldEditsID).
+				if tag == "requestId" {
+					continue
 				}
 				t.Errorf("%T can carry %s", v, tag)
 			}

@@ -60,6 +60,7 @@ var (
 	errPhotosDisabled  = photoRefusal("station photos are disabled")
 	errPhotoClaim      = photoRefusal("a photo can be added only to a proven or approved claim that sets station details, within the upload window after its proof")
 	errPhotoOwner      = photoRefusal("a photo can be added only by a verified owner of the node, to the station details in force")
+	errPhotoOwnerHeld  = photoRefusal(antennaclaim.OwnerPhotoHeldRefusal)
 	errPhotoNotServed  = photoRefusal("approve the claim before its photo: a photo is shown only with approved station details")
 	errPhotoFiles      = photoRefusal("the photo could not be verified")
 	errPhotosPending   = photoRefusal("too many photos are waiting for review, please try again later")
@@ -183,6 +184,20 @@ func (s *Store) submitPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 	return status, nil
 }
 
+// ownerDetailsHeld says whether a refused owner upload was refused because
+// a link edit of the claim's node, setting or clearing details, waits for
+// the administrator (review PR#1148 G1, owner decision 2026-12-04: whoever
+// made it): only to word the refusal; PhotoOwnerUploadSQL has already
+// decided.
+func ownerDetailsHeld(ctx context.Context, tx *sql.Tx, claimID string) bool {
+	var pk string
+	if tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ?`, claimID).Scan(&pk) != nil {
+		return false
+	}
+	var held bool
+	return tx.QueryRowContext(ctx, antennaclaim.OwnerDetailsHeldSQL, pk).Scan(&held) == nil && held
+}
+
 func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p photoPolicy, nowMs int64) (string, []string, error) {
 	if !p.on {
 		return "", nil, errPhotosDisabled
@@ -201,6 +216,9 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 	var pubkey string
 	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+cond, args...).Scan(&pubkey)
 	if err == sql.ErrNoRows {
+		if cmd.AccountID != "" && ownerDetailsHeld(ctx, tx, cmd.ClaimID) {
+			return "", nil, errPhotoOwnerHeld
+		}
 		return "", nil, refusal
 	}
 	if err != nil {

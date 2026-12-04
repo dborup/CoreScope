@@ -20,7 +20,9 @@ package main
 // and any account without an active verified link to the node (the same
 // body whatever the node, so it tells nothing about it); the claim's one
 // 404 for a hidden, unknown or unplaced node the account is linked to; 409
-// without station details in force.
+// while an owner's edit of the node's details waits for the administrator
+// (review PR#1148 G1; any owner's, owner decision 2026-12-04), and without
+// station details in force.
 
 import (
 	"context"
@@ -89,6 +91,23 @@ func (s *Server) handleAccountStationPhoto(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "Not found")
 		return
 	}
+	// An owner's edit of the details waits for the administrator
+	// (probation or an objection), this owner's or a co-owner's (owner
+	// decision 2026-12-04): its approval replaces the details in force and
+	// their photos, so a photo added to them now would be lost. Checked
+	// before the details in force: right after such a save there may be
+	// none yet (review PR#1148 G1). The ingestor decides again
+	// (antennaclaim.PhotoOwnerUploadSQL).
+	held, err := c.ownerDetailsHeld(r.Context(), pk)
+	if err != nil {
+		log.Printf("[antenna-claims] owner photo %s…: %v", pk[:8], err)
+		writeError(w, http.StatusInternalServerError, "could not read the station details")
+		return
+	}
+	if held {
+		writeError(w, http.StatusConflict, antennaclaim.OwnerPhotoHeldRefusal)
+		return
+	}
 	claimID, err := c.detailsInForce(r.Context(), pk)
 	if err != nil {
 		log.Printf("[antenna-claims] owner photo %s…: %v", pk[:8], err)
@@ -100,6 +119,21 @@ func (s *Server) handleAccountStationPhoto(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.uploadStationPhoto(w, r, antennaclaim.Command{ClaimID: claimID, AccountID: sess.claims.AccountID, AccountGen: sess.claims.Gen}, declared)
+}
+
+// ownerDetailsHeld reports whether a link edit of pk's station details
+// waits for the administrator, whoever made it: one indexed read
+// (antennaclaim.OwnerDetailsHeldSQL).
+func (c *antennaClaimService) ownerDetailsHeld(ctx context.Context, pk string) (bool, error) {
+	if c.db == nil {
+		return false, nil
+	}
+	var held bool
+	err := c.db.QueryRowContext(ctx, antennaclaim.OwnerDetailsHeldSQL, pk).Scan(&held)
+	if isMissingClaimsTable(err) {
+		return false, nil
+	}
+	return held, err
 }
 
 // detailsInForce is the request id of the claim whose station details are

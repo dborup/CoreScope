@@ -6,9 +6,10 @@
  * copy of the E2E fixture database with accounts, antenna claims and
  * station details on (photos are on by default), behind the minimal MQTT
  * broker of tests/e2e-real-stack.js. Seeded: two companions (test keys) and
- * five positioned repeaters; P1145 Mast, P1145 Admin and P1145 Held have approved
- * station details proven 30 days ago (outside the 7-day upload window),
- * P1145 Bare and P1145 Desk have none. The owners sign in with a signed
+ * seven positioned repeaters; P1145 Mast, P1145 Admin, P1145 Held and
+ * P1145 CoHeld have approved station details proven 30 days ago (outside
+ * the 7-day upload window), P1145 Bare, P1145 Desk and P1145 Probation
+ * have none. The owners sign in with a signed
  * challenge (done through the API in the page; the sign-in UI has its own
  * suite); their links are written into the copy as the ingestor writes a
  * link proven by an advert (verified) or by an admin login (self-reported).
@@ -26,11 +27,20 @@
  *     4. Admin (self-reported link): disabled, told it needs a verified
  *        link;
  *     5. Held (verified, details in force, an open objection on the link:
- *        every edit waits for the administrator; review PR#1148 F1): the
- *        owner saves new details; the upload under "Sent to the
- *        administrator" is offered for the new edit and the permanent
- *        button gives way to a note; the photo goes to that edit's claim,
- *        and survives the administrator's approval of the edit;
+ *        every edit waits for the administrator; review PR#1148 F1/G1):
+ *        the owner saves new details; the permanent button gives way to a
+ *        note and an upload bound to the new edit, in the page, after a tap
+ *        on Home and Back (no reload) and after a reload; the owner route
+ *        answers 409 meanwhile; after the reload the photo goes to that
+ *        edit's claim and survives the administrator's approval of the
+ *        edit, and the permanent button is back;
+ *     5b. CoHeld (details in force, a co-owner's details edit waits: owner
+ *        decision 2026-12-04): the neutral note, no button, no upload,
+ *        the owner route 409, no owner named;
+ *     5c. Probation (accounts.probationHours 72, an earlier co-owner, no
+ *        details in force; review PR#1148 N2 and C1): "Save station
+ *        details first." until the save; the edit waits; after a reload
+ *        the note and the upload for it, not "Save station details first.";
  *     6. 44 px button, no sideways scroll;
  *   desktop 1280x800, dark, mouse:
  *     7. Desk (verified, no details): disabled; the owner saves station
@@ -94,6 +104,8 @@ const REP = {
   admin: { pk: '5e' + '33'.repeat(31), name: 'P1145 Admin', lat: 55.713, lon: 12.513, details: 'c1145e2e00000003' },
   desk: { pk: '5e' + '44'.repeat(31), name: 'P1145 Desk', lat: 55.714, lon: 12.514 },
   held: { pk: '5e' + '55'.repeat(31), name: 'P1145 Held', lat: 55.715, lon: 12.515, details: 'c1145e2e00000005' },
+  co: { pk: '5e' + '66'.repeat(31), name: 'P1145 CoHeld', lat: 55.716, lon: 12.516, details: 'c1145e2e00000006' },
+  prob: { pk: '5e' + '77'.repeat(31), name: 'P1145 Probation', lat: 55.717, lon: 12.517 },
 };
 
 async function main() {
@@ -117,7 +129,9 @@ async function main() {
   const db = path.join(dir, 'meshcore.db');
   fs.copyFileSync(FIXTURE_DB, db);
   const owners = { phone: companion(), desk: companion() };
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  // Probation on (72 h, review PR#1148 N2): only P1145 Probation has an
+  // owner from before the phone owner joined, so no other node's edit waits.
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, probationHours: 72 }, antennaClaims: { enabled: true, detailsEnabled: true } };
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
@@ -216,14 +230,58 @@ async function main() {
       assert.strictEqual(sess.status, 200, JSON.stringify(sess));
     }
 
-    async function openNode(p, rep) {
+    async function openNode(p, rep, what) {
       // A cold start: the account (and its links) is read once per page
       // load, and a hash change alone is no load.
       await p.page.goto(base + '/#/nodes/' + rep.pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
       await p.page.reload({ waitUntil: 'domcontentloaded' });
       await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
-      await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="ac-owner-photo-open"]', { timeout: 15000 });
+      await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="' + (what || 'ac-owner-photo-open') + '"]', { timeout: 15000 });
     }
+
+    // expectHeld: the photo block while an owner's details edit waits for
+    // review (review PR#1148 G1). No "Upload photo"; a note; for the
+    // viewer's own held details set (claimId) exactly one upload, bound to
+    // it, else none and the neutral note naming nobody.
+    const HELD_HOST = BLOCK + ' [data-testid="ac-owner-photo-host"]';
+    async function expectHeld(p, claimId, label) {
+      await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="ac-owner-photo-note"]', { timeout: 15000 });
+      if (claimId) await p.page.waitForSelector(HELD_HOST + ' [data-testid="ac-photo-choose"]', { timeout: 15000 });
+      assert.strictEqual(await p.page.$(OPEN), null, label + ': "Upload photo" while an edit waits for review');
+      const note = await p.page.textContent(BLOCK + ' [data-testid="ac-owner-photo-note"]');
+      assert.ok(/administrator/i.test(note), label + ': ' + note);
+      assert.ok(!/save station details first/i.test(await p.page.textContent(BLOCK)), label + ': says "Save station details first."');
+      assert.ok(!/co-owner/i.test(note), label + ': the note names an owner: ' + note);
+      const uploads = await p.page.$$eval(OWNER + ' [data-testid="ac-photo-upload"]', (x) => x.length);
+      if (claimId) {
+        assert.strictEqual(await p.page.getAttribute(HELD_HOST, 'data-claim-id'), claimId, label + ': the upload is bound to the held edit');
+        assert.strictEqual(uploads, 1, label + ': uploads ' + uploads);
+      } else {
+        assert.strictEqual(note.trim(), 'Station details for this node wait for the administrator. A photo can be added once they are decided.', label);
+        assert.strictEqual(uploads, 0, label + ': uploads ' + uploads);
+      }
+    }
+
+    // ownerRouteStatus POSTs a small JPEG to the owner route from the page.
+    const ownerRouteStatus = (p, rep) => p.page.evaluate(async ([pk]) => {
+      const c = document.createElement('canvas'); c.width = 32; c.height = 24;
+      const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+      const resp = await fetch('/api/account/nodes/' + pk + '/photo', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      return { status: resp.status, body: await resp.text() };
+    }, [rep.pk]);
+
+    // A co-owner account with an active verified link to rep, joined
+    // joinedAgo ms ago (written as the ingestor writes them).
+    let coSeq = 0;
+    const coOwner = (rep, joinedAgo) => {
+      const aid = (++coSeq).toString(16).padStart(32, 'c');
+      const t = Date.now() - joinedAgo;
+      sql(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES ('${aid}', ${t}, ${t})`);
+      const lid = (coSeq).toString(16).padStart(32, 'd');
+      sql(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at)
+           VALUES ('${lid}', '${aid}', '${rep.pk}', 'verified', 'manual', 'active', 'ab12cd34ef567890', ${t})`);
+      return { aid, lid };
+    };
 
     // upload chooses a photo through the open button (one tap opens the
     // picker), sends it and returns the photo id once the ingestor has it
@@ -332,7 +390,10 @@ async function main() {
         assert.ok(/verified link/i.test(await p.page.textContent(REASON)), await p.page.textContent(REASON));
       });
 
-      await step('375x560: Held (open objection) — the saved edit waits for review; its upload under the line is offered, the permanent button gives way to a note; the photo goes to the new edit and survives its approval', async () => {
+      // Held (review PR#1148 F1/G1): set by the save step, read by the
+      // later ones.
+      let heldId = '';
+      await step('375x560: Held (open objection) — the saved edit waits for review; the permanent button gives way to a note and the upload for the new edit', async () => {
         const l = link(owners.phone, REP.held, 'verified');
         // An open objection on the link: the ingestor stores every edit of
         // it proven and flagged, waiting for the administrator
@@ -347,42 +408,107 @@ async function main() {
         await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'roof');
         await p.tap(OWNER + ' [data-testid="ac-submit"]');
         await p.page.waitForFunction((sel) => /^Sent to the administrator\./.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
-        const newId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.held.pk}' AND request_id != '${REP.held.details}' ORDER BY created_at DESC LIMIT 1`);
-        assert.ok(/^[0-9a-f]{16}$/.test(newId), 'the new edit: ' + newId);
-        assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${newId}'`), 'proven,0', 'the edit waits for review');
-        const HOST = OWNER + ' [data-testid="ac-owner-photo-host"]';
-        await p.page.waitForSelector(HOST + ' [data-testid="ac-photo-choose"]', { timeout: 15000 });
-        assert.strictEqual(await p.page.getAttribute(HOST, 'data-claim-id'), newId, 'the upload is bound to the new edit');
-        // One upload UI: the permanent button is gone, a note says why.
-        await p.page.waitForSelector(BLOCK + ':not([hidden]) [data-testid="ac-owner-photo-note"]', { timeout: 15000 });
-        assert.strictEqual(await p.page.$(OPEN), null, 'the permanent button next to the upload for the new edit');
-        assert.ok(/administrator/i.test(await p.page.textContent(BLOCK + ' [data-testid="ac-owner-photo-note"]')));
-        assert.ok(!/save station details first/i.test(await p.page.textContent(BLOCK)));
-        assert.strictEqual(await p.page.$$eval(OWNER + ' [data-testid="ac-photo-upload"]', (x) => x.length), 1);
+        heldId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.held.pk}' AND request_id != '${REP.held.details}' ORDER BY created_at DESC LIMIT 1`);
+        assert.ok(/^[0-9a-f]{16}$/.test(heldId), 'the new edit: ' + heldId);
+        assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${heldId}'`), 'proven,0', 'the edit waits for review');
+        await expectHeld(p, heldId, 'in the page');
         await p.shot('1145-4b-phone-review');
+      });
+
+      await step('375x560: Held — away and back without a reload (a tap on Home, then Back): still the note and the upload for the held edit (review PR#1148 G1)', async () => {
+        assert.ok(heldId, 'no held edit from the step before');
+        await p.page.evaluate(() => { window.__e2e1145NoReload = true; });
+        await p.tap('.bottom-nav [data-route="home"]');
+        await p.page.waitForFunction(() => /^#\/home/.test(location.hash) && !document.querySelector('#node-antenna'), null, { timeout: 15000 });
+        await p.page.goBack();
+        await p.page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]', { timeout: 30000 });
+        assert.ok(await p.page.evaluate(() => window.__e2e1145NoReload === true), 'the page reloaded');
+        await expectHeld(p, heldId, 'after Home and Back');
+      });
+
+      await step('375x560: Held — after a reload: still the note and the upload for the held edit; the owner route answers 409 (review PR#1148 G1)', async () => {
+        await openNode(p, REP.held, 'ac-owner-photo-note');
+        await expectHeld(p, heldId, 'after a reload');
+        const r = await ownerRouteStatus(p, REP.held);
+        assert.strictEqual(r.status, 409, 'owner route while the edit waits: ' + JSON.stringify(r));
+        assert.ok(/wait for the administrator/.test(r.body), r.body);
+        assert.strictEqual(sql(`SELECT COUNT(*) FROM node_claim_photos WHERE pubkey = '${REP.held.pk}'`), '0', 'a photo was stored');
+      });
+
+      await step('375x560: Held — after the reload the photo goes to the held edit and survives its approval', async () => {
+        assert.ok(heldId, 'no held edit from the step before');
         const jpeg = await JPEG.makeJpeg(p.page, 1000, 750, 0.9);
         const posted = p.page.waitForResponse((r) => r.request().method() === 'POST' && /\/photo$/.test(r.url()), { timeout: 30000 });
+        posted.catch(() => {});
+        await p.page.waitForSelector(HELD_HOST + ' [data-testid="ac-photo-choose"]', { timeout: 15000 });
         const chooser = p.page.waitForEvent('filechooser', { timeout: 10000 });
-        await p.tap(HOST + ' [data-testid="ac-photo-choose"]');
+        chooser.catch(() => {});
+        await p.tap(HELD_HOST + ' [data-testid="ac-photo-choose"]');
         await (await chooser).setFiles({ name: 'roof.jpg', mimeType: 'image/jpeg', buffer: jpeg });
-        await p.page.waitForSelector(HOST + ' [data-testid="ac-photo-send"]:visible:enabled', { timeout: 15000 });
-        await p.tap(HOST + ' [data-testid="ac-photo-send"]');
+        await p.page.waitForSelector(HELD_HOST + ' [data-testid="ac-photo-send"]:visible:enabled', { timeout: 15000 });
+        await p.tap(HELD_HOST + ' [data-testid="ac-photo-send"]');
         const resp = await posted;
-        assert.strictEqual(new URL(resp.url()).pathname, '/api/antenna-claims/requests/' + newId + '/photo', 'the new edit\'s claim route');
+        assert.strictEqual(new URL(resp.url()).pathname, '/api/antenna-claims/requests/' + heldId + '/photo', 'the new edit\'s claim route');
         assert.strictEqual(resp.status(), 202, 'upload: ' + (await resp.text()));
         const photoId = (await resp.json()).photoId;
-        await p.page.waitForFunction((s) => /waiting for review/i.test((document.querySelector(s) || {}).textContent || ''), HOST + ' [data-testid="ac-photo-status"]', { timeout: 30000 });
-        assert.strictEqual(sql(`SELECT request_id FROM node_claim_photos WHERE photo_id = '${photoId}'`), newId, 'the photo is on the new edit');
+        await p.page.waitForFunction((s) => /waiting for review/i.test((document.querySelector(s) || {}).textContent || ''), HELD_HOST + ' [data-testid="ac-photo-status"]', { timeout: 30000 });
+        assert.strictEqual(sql(`SELECT request_id FROM node_claim_photos WHERE photo_id = '${photoId}'`), heldId, 'the photo is on the new edit');
         // The administrator approves the edit: the old details go out of
         // force, the photo stays (it went with the new ones).
-        const ok = await admin('POST', '/admin/antenna-claims/' + newId + '/approve');
+        const ok = await admin('POST', '/admin/antenna-claims/' + heldId + '/approve');
         assert.strictEqual(ok.status, 202, JSON.stringify(ok));
-        await waitFor('the new edit in force', () => sql(`SELECT details_in_force FROM node_antenna_claims WHERE request_id = '${newId}'`) === '1', 30000);
+        await waitFor('the new edit in force', () => sql(`SELECT details_in_force FROM node_antenna_claims WHERE request_id = '${heldId}'`) === '1', 30000);
         const st = await p.api('GET', '/antenna-claims/photos/' + photoId);
         assert.strictEqual(st.status, 200, 'the photo after the edit was approved: ' + JSON.stringify(st));
         assert.strictEqual(st.body.status, 'pending');
+        // Decided: the permanent button is back.
+        await openNode(p, REP.held);
+        assert.ok(await p.page.isEnabled(OPEN));
       });
 
+      await step('375x560: CoHeld — a co-owner\'s details edit waits for review: the neutral note, no button, no upload, the owner route 409 (owner decision 2026-12-04)', async () => {
+        const co = coOwner(REP.co, 10 * DAY);
+        link(owners.phone, REP.co, 'verified');
+        // The co-owner's edit as the ingestor stores one under review.
+        const t = Date.now() - 60000;
+        sql(`INSERT INTO node_antenna_claims (request_id, pubkey, code, status, created_at, expires_at, proven_at, proof_lat, proof_lon,
+               needs_review, details_op, antenna_type, via, account_id, link_id)
+             VALUES ('c1145e2e000000c6', '${REP.co.pk}', '', 'proven', ${t}, ${t}, ${t}, ${REP.co.lat}, ${REP.co.lon}, 1, 'set', 'yagi', 'link', '${co.aid}', '${co.lid}')`);
+        await openNode(p, REP.co, 'ac-owner-photo-note');
+        await expectHeld(p, '', 'a co-owner\'s held edit');
+        assert.strictEqual(await p.page.$(OWNER + ' [data-testid="ac-owner-photo-host"]'), null, 'an upload for another owner\'s edit');
+        const r = await ownerRouteStatus(p, REP.co);
+        assert.strictEqual(r.status, 409, JSON.stringify(r));
+        assert.ok(!r.body.includes(co.aid) && !/co-owner/i.test(r.body), r.body);
+        await p.shot('1145-4c-phone-coowner-held');
+      });
+
+      let probId = '';
+      await step('375x560: Probation, no details in force yet — "Save station details first." until the owner saves; the edit waits for review (review PR#1148 N2)', async () => {
+        coOwner(REP.prob, 10 * DAY);
+        link(owners.phone, REP.prob, 'verified');
+        await openNode(p, REP.prob);
+        assert.ok(await p.page.isDisabled(OPEN));
+        assert.strictEqual((await p.page.textContent(REASON)).trim(), 'Save station details first.');
+        await p.tap(OWNER + ' label:has([data-testid="ac-details-set"])');
+        await p.page.selectOption(OWNER + ' [data-testid="ac-antenna-type"]', 'omni');
+        await p.page.selectOption(OWNER + ' [data-testid="ac-installation"]', 'mast');
+        await p.tap(OWNER + ' [data-testid="ac-submit"]');
+        await p.page.waitForFunction((sel) => /^Sent to the administrator\. You joined a node that already had an owner/.test((document.querySelector(sel + ' [data-testid="ac-form-status"]') || {}).textContent || ''), OWNER, { timeout: 30000 });
+        probId = sql(`SELECT request_id FROM node_antenna_claims WHERE pubkey = '${REP.prob.pk}' ORDER BY created_at DESC LIMIT 1`);
+        assert.strictEqual(sql(`SELECT status || ',' || details_in_force FROM node_antenna_claims WHERE request_id = '${probId}'`), 'proven,0', 'the edit waits for review');
+        await expectHeld(p, probId, 'probation, in the page');
+      });
+
+      await step('375x560: Probation — after a reload: the note and the upload for the held edit, not "Save station details first." (review PR#1148 G1 C1, N2)', async () => {
+        assert.ok(probId, 'no held edit from the step before');
+        await openNode(p, REP.prob, 'ac-owner-photo-note');
+        await expectHeld(p, probId, 'probation, after a reload');
+        assert.ok(/You joined a node that already had an owner/.test(await p.page.textContent(OWNER)), 'the probation line');
+        const r = await ownerRouteStatus(p, REP.prob);
+        assert.strictEqual(r.status, 409, JSON.stringify(r));
+        await p.shot('1145-4d-phone-probation-reload');
+      });
       await step('375x560: 44 px button, no sideways scroll', async () => {
         await openNode(p, REP.mast);
         const h = (await p.page.locator(OPEN).boundingBox()).height;

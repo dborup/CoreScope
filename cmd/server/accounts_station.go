@@ -59,6 +59,11 @@ type AccountStationHistoryEntry struct {
 	Details   *antennaclaim.StationDetails `json:"details,omitempty"`
 	Status    string                       `json:"status"`
 	InForce   bool                         `json:"inForce"`
+	// RequestID (#1145, review PR#1148 G1) only on the account's own edit
+	// that sets details and waits for the administrator: the id its 202
+	// gave, which the claim-id photo route takes, so the node page can
+	// offer that upload again after a reload.
+	RequestID string `json:"requestId,omitempty"`
 }
 
 // AccountStationHistoryResponse is GET /api/account/nodes/{pubkey}/history.
@@ -289,7 +294,7 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 	hr, err := a.db.QueryContext(ctx, `SELECT COALESCE(c.proven_at, c.created_at), c.status, COALESCE(c.via, ''), COALESCE(c.account_id, ''),
 		COALESCE(c.link_id, ''), COALESCE(l.tier, ''), COALESCE(c.height_op, ''), c.height_m, COALESCE(c.details_op, ''),
 		c.height_in_force OR c.details_in_force,
-		c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model, `+stationFieldsSQL+`
+		c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model, c.request_id, `+stationFieldsSQL+`
 		FROM node_antenna_claims c LEFT JOIN account_node_links l ON l.link_id = c.link_id
 		WHERE c.pubkey = ? AND c.status NOT IN ('pending', 'expired')
 		ORDER BY 1 DESC, c.request_id DESC LIMIT ?`, pk, account.MaxHistoryEntries)
@@ -300,14 +305,14 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 	for hr.Next() {
 		var (
 			e                               AccountStationHistoryEntry
-			acc, link                       string
+			reqID, acc, link                string
 			h, gain                         sql.NullFloat64
 			mask                            sql.NullInt64
 			typ, inst, contact, hw, hwModel sql.NullString
 			sf                              stationFieldsScan
 		)
 		dest := []interface{}{&e.At, &e.Status, &e.Via, &acc, &link, &e.Tier, &e.HeightOp, &h, &e.DetailsOp, &e.InForce,
-			&typ, &gain, &mask, &inst, &contact, &hw, &hwModel}
+			&typ, &gain, &mask, &inst, &contact, &hw, &hwModel, &reqID}
 		if err := hr.Scan(append(dest, sf.dest()...)...); err != nil {
 			return resp, err
 		}
@@ -331,6 +336,9 @@ func (s *Server) readStationHistory(ctx context.Context, aid, pk, linkID string)
 		// (review PR#1095 F6).
 		if e.Details != nil && e.Status == antennaclaim.StatusProven && !e.Mine {
 			e.Details.ContactPublic = ""
+		}
+		if e.Mine && e.Status == antennaclaim.StatusProven && e.DetailsOp == antennaclaim.PartSet {
+			e.RequestID = reqID
 		}
 		resp.Entries = append(resp.Entries, e)
 	}

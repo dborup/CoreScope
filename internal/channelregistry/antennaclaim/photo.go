@@ -135,13 +135,36 @@ const PhotoUploadSQL = `(` + PhotoLiveSQL + ` AND proven_at IS NOT NULL AND prov
 
 // PhotoOwnerUploadSQL (#1145) is true for the claim a signed-in owner may
 // add a photo to, with no upload window: its details are in force
-// (PhotoServableSQL), and account ?1, with session generation ?2, has an
-// active verified link to its node. The anonymous route keeps
-// PhotoUploadSQL and its window.
+// (PhotoServableSQL), account ?1, with session generation ?2, has an
+// active verified link to its node, and no link edit that sets or clears
+// the node's details waits for the administrator, whoever made it
+// (ownerDetailsHeldWhere). The anonymous route keeps PhotoUploadSQL and its
+// window.
 const PhotoOwnerUploadSQL = `(` + PhotoServableSQL + ` AND EXISTS(SELECT 1 FROM account_node_links l
 	JOIN accounts a ON a.account_id = l.account_id
 	WHERE l.account_id = ? AND a.session_gen = ? AND l.pubkey = node_antenna_claims.pubkey
-	  AND l.status = 'active' AND l.tier = 'verified'))`
+	  AND l.status = 'active' AND l.tier = 'verified')
+	AND NOT EXISTS(SELECT 1 FROM node_antenna_claims h WHERE h.pubkey = node_antenna_claims.pubkey AND ` + ownerDetailsHeldWhere + `))`
+
+// ownerDetailsHeldWhere (review PR#1148 G1) is true for a claim row h that
+// is an owner's link edit setting or clearing station details and waiting
+// for the administrator (probation or an open objection; the ingestor
+// stores it proven, cmd/ingestor/accounts_station.go). Approving it
+// replaces the details in force, and with them (no photo "keep") their
+// photos: an owner photo added to those details meanwhile would be lost
+// without a word. Owner decision 2026-12-04: per node, whoever made the
+// held edit (this owner or a co-owner). The author can add the photo to
+// the held edit itself (its claim-id route); anyone can after the
+// decision.
+const ownerDetailsHeldWhere = `h.via = 'link' AND h.status = 'proven' AND h.details_op IS NOT NULL`
+
+// OwnerPhotoHeldRefusal is the owner's words for that refusal, from the
+// server (409) and the ingestor alike. It names no other owner.
+const OwnerPhotoHeldRefusal = "station details for this node wait for the administrator: a photo can be added once they are decided"
+
+// OwnerDetailsHeldSQL is the read-only server's pre-check of the same rule:
+// one row, true while such an edit of node ?1 waits.
+const OwnerDetailsHeldSQL = `SELECT EXISTS(SELECT 1 FROM node_antenna_claims h WHERE h.pubkey = ? AND ` + ownerDetailsHeldWhere + `)`
 
 // ownerAccountIDLen is an account id's length (account.IDLen; this package
 // cannot import account, which imports it).

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
@@ -195,4 +196,71 @@ func TestPhotoOwner1145_CapsStillApply(t *testing.T) {
 			t.Fatalf("newest: %+v", p)
 		}
 	})
+}
+
+// Review PR#1148 G1: while a link edit that sets or clears the node's
+// details waits for the administrator (probation or an open objection),
+// the ingestor refuses an owner's upload to the details in force, from the
+// edit's author and from a co-owner alike (owner decision 2026-12-04):
+// approving the edit would replace them and delete the photo without a
+// word. A held height-only edit blocks nothing, and once the
+// administrator decided the edit the upload goes through. cmd/server
+// TestOwnerPhoto1145_HeldEditBlocks checks the server's pre-check.
+func TestPhotoOwner1145_HeldEditBlocks(t *testing.T) {
+	for _, why := range []string{"probation", "objection"} {
+		t.Run(why, func(t *testing.T) {
+			probation := &probationOff
+			if why == "probation" {
+				probation = &probationOn
+			}
+			r := stationRig(t, probation)
+			r.runner.photos = photoPolicy{on: true, limits: photosOn(nil).PhotoLimits()}
+			a, b := r.acct(1), r.acct(2)
+			r.heard(0, advRepeater)
+			r.linked(a, 0)
+			first := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "omni"}, ""))
+			r.linked(b, 0)
+			if why == "objection" {
+				if res := r.cmd(account.Command{Op: account.OpObject, AccountID: a, LinkID: r.linkID(b, 0), Reason: account.ObjectionNotAnOwner}); res.Status != account.RequestDone {
+					t.Fatalf("objection: %+v", res)
+				}
+			}
+			// A held height-only edit leaves the details and their photos alone.
+			if c := r.stationRow(r.mustEdit(b, 0, heightEdit(20))); c.status != antennaclaim.StatusProven {
+				t.Fatalf("height edit not held: %+v", c)
+			}
+			if res := r.ownerUpload(photo1, first, b, 1); res.Status != antennaclaim.PhotoPending {
+				t.Fatalf("upload with a held height-only edit: %+v", res)
+			}
+			for i, e := range []*antennaclaim.Edit{
+				detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi"}, ""),
+				{ClearDetails: true},
+			} {
+				held := r.mustEdit(b, 0, e)
+				if c := r.stationRow(held); c.status != antennaclaim.StatusProven || c.detailsInForce {
+					t.Fatalf("edit %d not held: %+v", i, c)
+				}
+				id := []string{photo2, photo3}[i]
+				if res := r.ownerUpload(id, first, b, 1); res.Status != antennaclaim.RequestError || res.Error != errPhotoOwnerHeld.Error() {
+					t.Fatalf("edit %d held: upload %+v, want %q", i, res, errPhotoOwnerHeld.Error())
+				}
+				r.wantGone("held edit", id)
+				// The first owner, whose own edits apply at once, is refused
+				// too: the co-owner's held edit would take their photo with
+				// it (owner decision 2026-12-04: per node, whoever made it).
+				coID := []string{"6000000000000006", "7000000000000007"}[i]
+				if res := r.ownerUpload(coID, first, a, 1); res.Status != antennaclaim.RequestError || res.Error != errPhotoOwnerHeld.Error() {
+					t.Fatalf("edit %d held by a co-owner: upload %+v, want %q", i, res, errPhotoOwnerHeld.Error())
+				}
+				r.wantGone("a co-owner's held edit", coID)
+				if res := r.decide898(antennaclaim.OpReject, held); res.Status != antennaclaim.StatusRejected {
+					t.Fatalf("reject %s: %+v", held, res)
+				}
+			}
+			// Decided: the owner adds the photo to the details in force.
+			if res := r.ownerUpload(photo4, first, b, 1); res.Status != antennaclaim.PhotoPending || res.ClaimID != first {
+				t.Fatalf("upload after the decision: %+v", res)
+			}
+		})
+	}
 }

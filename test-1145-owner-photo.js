@@ -19,14 +19,14 @@ function load() {
   ctx.setTimeout = setTimeout;
   ctx.clearTimeout = clearTimeout;
   vm.createContext(ctx);
-  for (const f of ['admin-key.js', 'station-photos.js', 'antenna-claims.js']) {
+  for (const f of ['admin-key.js', 'station-photos.js', 'account-station.js', 'antenna-claims.js']) {
     vm.runInContext(fs.readFileSync(pub(f), 'utf8'), ctx, { filename: pub(f) });
   }
   return ctx;
 }
 
 const ctx = load();
-const AC = ctx.AntennaClaims, SP = ctx.MCStationPhotos;
+const AC = ctx.AntennaClaims, SP = ctx.MCStationPhotos, AS = ctx.AccountStation;
 const tests = [];
 function test(name, fn) { tests.push({ name, fn }); }
 function eq(a, b, m) { assert.strictEqual(JSON.stringify(a), JSON.stringify(b), m); }
@@ -74,26 +74,94 @@ test('savedPhotoOffered: the upload under "Saved." is for owners without the per
   assert.strictEqual(AC.savedPhotoOffered(verified, { photosEnabled: false }), true);
 });
 
-test('savedPhotoOffered: an edit that waits for review gets the upload under its line again (review PR#1148 F1)', () => {
-  const review = { photosEnabled: true, savedReview: true };
-  assert.strictEqual(AC.savedPhotoOffered(verified, review), true);
-  assert.strictEqual(AC.savedPhotoOffered(selfReported, review), true);
-  assert.strictEqual(AC.savedPhotoOffered(verified, { photosEnabled: true, savedReview: false }), false);
+// The change log's answer (GET /api/account/nodes/{pk}/history) with an
+// owner's edit waiting for review; review is what the server says now.
+const HELD_ID = '0123456789abcdef';
+function history(review, entries) {
+  const h = { pubkey: PK, entries };
+  if (review) h.review = review;
+  return h;
+}
+const mineHeld = (op, extra) => Object.assign({ at: 3, by: 'You', mine: true, via: 'link', tier: 'verified', detailsOp: op, status: 'proven', inForce: false },
+  op === 'set' ? { requestId: HELD_ID, details: { antennaType: 'yagi' } } : {}, extra || {});
+// A co-owner's held edit: the server never sends its id.
+const coHeld = (op) => ({ at: 4, by: 'Co-owner A', via: 'link', tier: 'verified', detailsOp: op, status: 'proven', inForce: false });
+const inForceEntry = { at: 1, by: 'You', mine: true, via: 'link', tier: 'verified', detailsOp: 'set', status: 'approved', inForce: true };
+
+test('heldDetailsEdit: the owner\'s own details edit that waits for review, under probation and under an objection alike (review PR#1148 G1, N2)', () => {
+  for (const review of ['probation', 'objection', undefined]) {
+    eq(AS.heldDetailsEdit(history(review, [mineHeld('set'), inForceEntry])), { mine: true, requestId: HELD_ID }, String(review));
+    eq(AS.heldDetailsEdit(history(review, [mineHeld('clear'), inForceEntry])), { mine: true, requestId: '' }, String(review));
+  }
+  // The id of the newest held details set: entries come newest first.
+  eq(AS.heldDetailsEdit(history('probation', [mineHeld('clear'), mineHeld('set', { at: 2, requestId: 'fedcba9876543210' }), mineHeld('set', { at: 1 })])),
+    { mine: true, requestId: 'fedcba9876543210' });
+  // A details set whose answer has no id: held, with no id to upload to.
+  eq(AS.heldDetailsEdit(history('probation', [Object.assign(mineHeld('set'), { requestId: undefined })])), { mine: true, requestId: '' });
 });
 
-test('ownerPhotoState: while the saved edit waits for review, a note and no button, with or without details in force (review PR#1148 F1)', () => {
-  const review = { photosEnabled: true, savedReview: true };
-  for (const [link, st] of [[verified, details], [verified, null], [verified, { details: null }], [selfReported, details]]) {
-    const s = AC.ownerPhotoState(link, st, review);
-    assert.strictEqual(s.show, true, JSON.stringify([link, st]));
-    assert.strictEqual(s.enabled, false, JSON.stringify([link, st]));
-    assert.strictEqual(s.note, true, JSON.stringify([link, st]));
-    assert.ok(/administrator/i.test(s.reason) && /photo/i.test(s.reason), s.reason);
-    assert.ok(!/save station details first/i.test(s.reason), s.reason);
+test('heldDetailsEdit: a co-owner\'s held details edit holds the node too, with no id (owner decision 2026-12-04)', () => {
+  for (const op of ['set', 'clear']) {
+    eq(AS.heldDetailsEdit(history(undefined, [coHeld(op), inForceEntry])), { mine: false, requestId: '' }, op);
+    // Next to the viewer's own held set: that one's id.
+    eq(AS.heldDetailsEdit(history('objection', [coHeld(op), mineHeld('set')])), { mine: true, requestId: HELD_ID }, op);
   }
+});
+
+test('heldDetailsEdit: nothing for a decided edit, a held height-only edit, an advert claim or no answer', () => {
+  for (const entries of [
+    [Object.assign(mineHeld('set'), { status: 'approved', inForce: true })],
+    [Object.assign(mineHeld('set'), { status: 'rejected' })],
+    [Object.assign(mineHeld('set'), { status: 'superseded' })],
+    [Object.assign(coHeld('set'), { status: 'rejected' })],
+    [{ at: 3, by: 'You', mine: true, via: 'link', heightOp: 'set', heightM: 12, status: 'proven', inForce: false }],
+    [{ at: 3, by: 'Co-owner A', via: 'link', heightOp: 'set', heightM: 12, status: 'proven', inForce: false }],
+    [Object.assign(mineHeld('set'), { via: 'advert', mine: false, by: 'Advert claim' })],
+    [inForceEntry],
+    [],
+  ]) {
+    assert.strictEqual(AS.heldDetailsEdit(history('objection', entries)), null, JSON.stringify(entries));
+  }
+  for (const h of [null, undefined, {}, { entries: null }]) assert.strictEqual(AS.heldDetailsEdit(h), null);
+});
+
+test('savedPhotoOffered: a verified owner never gets the upload under "Saved." (the Station block has the one for a held edit)', () => {
+  assert.strictEqual(AC.savedPhotoOffered(verified, on), false);
+  assert.strictEqual(AC.savedPhotoOffered(selfReported, on), true);
+});
+
+test('ownerPhotoState: while the owner\'s own details edit waits for review, a note and that edit\'s upload instead of the button, with or without details in force (review PR#1148 G1)', () => {
+  for (const review of ['probation', 'objection']) {
+    const held = AS.heldDetailsEdit(history(review, [mineHeld('set')]));
+    for (const [link, st] of [[verified, details], [verified, null], [verified, { details: null }], [selfReported, details]]) {
+      const s = AC.ownerPhotoState(link, st, on, held);
+      const at = JSON.stringify([review, link, st]);
+      assert.strictEqual(s.show, true, at);
+      assert.strictEqual(s.enabled, false, at);
+      assert.strictEqual(s.note, true, at);
+      assert.strictEqual(s.claimId, HELD_ID, at);
+      assert.ok(/administrator/i.test(s.reason) && /photo/i.test(s.reason), s.reason);
+      assert.ok(!/save station details first/i.test(s.reason), at + ' ' + s.reason);
+    }
+  }
+  // Nothing held: the permanent button as before.
+  eq(AC.ownerPhotoState(verified, details, on, null), { show: true, enabled: true, reason: '' });
+  eq(AC.ownerPhotoState(verified, details, on, AS.heldDetailsEdit(history('objection', [inForceEntry]))), { show: true, enabled: true, reason: '' });
   // Photos off or no link: still nothing.
-  eq(AC.ownerPhotoState(verified, details, { photosEnabled: false, savedReview: true }), { show: false, enabled: false, reason: '' });
-  eq(AC.ownerPhotoState(null, details, review), { show: false, enabled: false, reason: '' });
+  const held = { mine: true, requestId: HELD_ID };
+  eq(AC.ownerPhotoState(verified, details, { photosEnabled: false }, held), { show: false, enabled: false, reason: '' });
+  eq(AC.ownerPhotoState(null, details, on, held), { show: false, enabled: false, reason: '' });
+});
+
+test('ownerPhotoState: a co-owner\'s held edit, or one with no id, gives the neutral note and no upload, naming nobody (owner decision 2026-12-04)', () => {
+  for (const held of [AS.heldDetailsEdit(history(undefined, [coHeld('set')])), AS.heldDetailsEdit(history(undefined, [coHeld('clear')])),
+    { mine: true, requestId: '' }, { mine: true, requestId: 'not-an-id' }, { mine: false, requestId: HELD_ID }]) {
+    for (const st of [details, null]) {
+      const s = AC.ownerPhotoState(verified, st, on, held);
+      assert.ok(s.show && !s.enabled && s.note && s.claimId === '', JSON.stringify([held, s]));
+      assert.strictEqual(s.reason, 'Station details for this node wait for the administrator. A photo can be added once they are decided.');
+    }
+  }
 });
 
 test('uploadPathOf: the claim route by default, the owner route when given', () => {
@@ -103,6 +171,10 @@ test('uploadPathOf: the claim route by default, the owner route when given', () 
 
 test('uploadErrorText: the owner route explains its own refusals', () => {
   assert.ok(/save station details first/i.test(SP.uploadErrorText({ status: 409 }, true)));
+  assert.ok(/save station details first/i.test(SP.uploadErrorText({ status: 409, message: 'save station details first: a photo is added to the station details in force' }, true)));
+  // Review PR#1148 G1: an owner's details edit waits for review.
+  const held = SP.uploadErrorText({ status: 409, message: 'station details for this node wait for the administrator: a photo can be added once they are decided' }, true);
+  assert.ok(/wait for the administrator/i.test(held) && !/save station details first/i.test(held), held);
   assert.ok(/verified owner/i.test(SP.uploadErrorText({ status: 403, message: 'only a signed-in, verified owner of this node can add a photo here' }, true)));
   assert.ok(/closed/i.test(SP.uploadErrorText({ status: 403, message: 'station photos are disabled' }, true)));
   assert.ok(/position|cannot/i.test(SP.uploadErrorText({ status: 404 }, true)));
