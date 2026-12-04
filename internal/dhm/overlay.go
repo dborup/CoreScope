@@ -100,9 +100,13 @@ var (
 	// elevation.go), not fetched as a WMS layer: Layer is the coverage.
 	overlayElevation = Overlay{ID: "elevation", Service: WCSService, Layer: TerrainCoverage,
 		MinZoom: ElevationMinZoom, MaxZoom: ElevationMaxZoom, DatasetURL: WCSDatasetURL}
+	// overlayElevationRaw is the same raster as raw heights (#1124,
+	// elevation_raw.go), coloured by the browser.
+	overlayElevationRaw = Overlay{ID: "elevation-raw", Service: WCSService, Layer: TerrainCoverage,
+		MinZoom: ElevationMinZoom, MaxZoom: ElevationMaxZoom, DatasetURL: WCSDatasetURL}
 
 	// overlayTable is the browser allow-list, in display order.
-	overlayTable = []Overlay{overlayTerrain, overlaySurface, overlayContours, overlayElevation}
+	overlayTable = []Overlay{overlayTerrain, overlaySurface, overlayContours, overlayElevation, overlayElevationRaw}
 	overlayByID  = func() map[string]Overlay {
 		m := make(map[string]Overlay, len(overlayTable))
 		for _, o := range overlayTable {
@@ -144,16 +148,33 @@ func parseOverlayID(layers string) (Overlay, bool) {
 // raster (#792) instead of fetching them from a WMS.
 func (o Overlay) Rendered() bool { return o.Service == WCSService }
 
-// acceptsStyle reports whether style is a browser `styles` value for o.
-// It is empty for an upstream overlay: the server sets the upstream style
-// (#734). A rendered overlay names its ramp, ElevationStyle (#860), so a
-// new ramp is a new tile URL that no browser or shared cache holds; empty
-// is still accepted for one release, from pages loaded before #860, and
-// renders the current ramp. A sea-clipped overlay (#1123) names the clip,
-// SeaClipVersion, the same way; empty is accepted for pages loaded before
-// it, and for a server whose land clip did not load.
+// TileStyle is the browser `styles` value a rendered overlay's tile URL
+// carries: the ramp's id for elevation (ElevationStyle, #860), the
+// encoding's for elevation-raw (ElevationRawStyle, #1124), so a new ramp
+// or encoding is a new URL that no browser or shared cache holds. Empty
+// for an upstream overlay: the server sets the upstream style (#734).
+func (o Overlay) TileStyle() string {
+	switch o.ID {
+	case overlayElevation.ID:
+		return ElevationStyle
+	case overlayElevationRaw.ID:
+		return ElevationRawStyle
+	}
+	return ""
+}
+
+// acceptsStyle reports whether style is a browser `styles` value for o:
+// its TileStyle. The elevation id still accepts empty for one release,
+// from pages loaded before #860, and renders the current ramp;
+// elevation-raw is newer than that and takes only its own. A sea-clipped
+// overlay (#1123) also names the clip, SeaClipVersion, the same way; empty
+// is accepted for pages loaded before it, and for a server whose land
+// clip did not load.
 func (o Overlay) acceptsStyle(style string) bool {
-	return style == "" || o.Rendered() && style == ElevationStyle || o.SeaClipped() && style == SeaClipVersion
+	if style == "" {
+		return o.ID != overlayElevationRaw.ID
+	}
+	return style == o.TileStyle() || o.SeaClipped() && style == SeaClipVersion
 }
 
 // Covers reports whether tile k can hold any of o's data: it meets the

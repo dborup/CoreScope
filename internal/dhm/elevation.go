@@ -144,7 +144,7 @@ func rampPalette(ramp []RampStop) color.Palette {
 
 // elevationIndex is the palette index of height h in metres.
 func elevationIndex(h float64) uint8 {
-	if h == 0 || math.IsNaN(h) || math.IsInf(h, 0) {
+	if !elevationVisible(h) {
 		return 0
 	}
 	m := math.Round(h)
@@ -274,15 +274,25 @@ var elevationEmptyTile = func() []byte {
 	return buf.Bytes()
 }()
 
-// fetchElevationTile renders one elevation tile from one admitted WCS
-// call. o must be the table's elevation overlay and k inside its range:
-// FetchOverlayAdmitted's callers are not trusted.
+// fetchElevationTile renders one tile of a rendered overlay from one
+// admitted WCS call: the coloured elevation tile (#792) or the raw heights
+// (#1124), from the same raster. o must be one of the table's two and k
+// inside its range: FetchOverlayAdmitted's callers are not trusted.
 func (c *Client) fetchElevationTile(ctx context.Context, adm *Admission, o Overlay, k TileKey) ([]byte, error) {
-	if o != overlayElevation || k.Z < o.MinZoom || k.Z > o.MaxZoom {
+	render := RenderElevationTile
+	switch o {
+	case overlayElevation:
+	case overlayElevationRaw:
+		render = RenderElevationRawTile
+	default:
+		return nil, ErrBadRequest
+	}
+	if k.Z < o.MinZoom || k.Z > o.MaxZoom {
 		return nil, ErrBadRequest
 	}
 	r, ok := ElevationRaster(k)
 	if !ok {
+		// Transparent: for the raw tile too, alpha 0 is no height.
 		return elevationEmptyTile, nil
 	}
 	data, err := c.get(ctx, adm, WCSService, r.CoverageQuery(), geoTIFFContentTypes)
@@ -293,7 +303,7 @@ func (c *Client) fetchElevationTile(ctx context.Context, adm *Admission, o Overl
 	if err != nil {
 		return nil, err
 	}
-	out, err := RenderElevationTile(&g, k)
+	out, err := render(&g, k)
 	if err != nil {
 		return nil, FetchError{"render"}
 	}

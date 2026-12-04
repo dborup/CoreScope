@@ -3,7 +3,8 @@
  * totals, links by proof tier and by method, owners per node, the coverage
  * of active repeaters and rooms (overall and per DAGI kommune / landsdel /
  * region), station data completeness, recent activity, and the public
- * owner list, one page at a time.
+ * owner list, one page at a time; and the Trends section (#1114 M4) from
+ * GET /api/analytics/owners/trend, shared with the admin Summary.
  *
  * The owner list holds only owners who opted in under the owner-list label
  * on their account page, with only the nodes they opted in; an owner with
@@ -42,6 +43,9 @@
   ];
   var ROLE_ONE = { repeater: 'Repeater', room: 'Room server', room_server: 'Room server' };
   var HEX_KEY = /^[0-9a-f]{64}$/;
+  // The trend changes once a day; a minute in the page cache is plenty.
+  var TREND_PATH = '/analytics/owners/trend';
+  var TREND_TTL_MS = 60000;
 
   function num(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
   function str(v) { return typeof v === 'string' ? v : ''; }
@@ -217,6 +221,171 @@
       { key: 'linkEdits', label: 'Station edits by owners', d7: num(s.linkEdits), d30: num(l.linkEdits) },
       { key: 'advertEdits', label: 'Station edits by a code in the name', d7: num(s.advertEdits), d30: num(l.advertEdits) },
     ];
+  }
+
+  // ── Trends (#1114 M4) ─────────────────────────────────────────────────
+  // GET /api/analytics/owners/trend: one point per UTC day, oldest first,
+  // from the ingestor's daily snapshots or rebuilt from the link rows
+  // (reconstructed: no public counts, no coverage). The admin summary's
+  // trend adds accounts, open objections and pending photos; trendView
+  // keeps those only with opts.admin, so the public tab can never show them.
+
+  var DAY_MS = 86400000;
+  var DAY_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+  var TREND_NUM_KEYS = ['links', 'verifiedLinks', 'selfReportedLinks', 'manualLinks', 'adminLoginLinks', 'owners', 'linkedNodes',
+    'publicOwners', 'publicLinks', 'linkEdits', 'advertEdits'];
+  var TREND_ADMIN_KEYS = ['accounts', 'openObjections', 'pendingPhotos'];
+  var TREND_CHARTS = [
+    { key: 'links', title: 'Links by proof', series: [
+      { key: 'verifiedLinks', label: 'Verified links' },
+      { key: 'selfReportedLinks', label: 'Self-reported links' },
+      { key: 'owners', label: 'Owners' },
+    ] },
+    { key: 'coverage', title: 'Coverage', unit: '%', empty: 'Coverage history starts with the first daily snapshot.', series: [
+      { key: 'coverage', label: 'Active repeaters and room servers with an owner' },
+    ] },
+    { key: 'edits', title: 'Station edits per day', empty: 'No station edit counts in this period.', series: [
+      { key: 'linkEdits', label: 'Station edits by owners' },
+      { key: 'advertEdits', label: 'Station edits by a code in the name' },
+    ] },
+  ];
+  var TREND_ADMIN_CHART = { key: 'admin', title: 'Accounts and open work', admin: true, empty: 'These counts start with the first daily snapshot.', series: [
+    { key: 'accounts', label: 'Accounts' },
+    { key: 'openObjections', label: 'Open objections' },
+    { key: 'pendingPhotos', label: 'Pending photos' },
+  ] };
+
+  // count is a whole count ≥ 0, or null for a missing or unusable value
+  // (null never becomes 0: a gap is not a zero).
+  function count(v) {
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    var n = Number(v);
+    return isFinite(n) && n >= 0 ? Math.floor(n) : null;
+  }
+
+  // dayIndex is the UTC day number of a YYYY-MM-DD string, or -1.
+  function dayIndex(day) {
+    var m = DAY_RE.exec(str(day));
+    if (!m) return -1;
+    var ms = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+    if (!isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== day) return -1;
+    return Math.round(ms / DAY_MS);
+  }
+
+  // trendView normalises the trend answer: valid days only, sorted, one
+  // point per day (a snapshot wins over a rebuilt one), counts cast,
+  // coverage as a percent (null without coverage or without active nodes).
+  function trendView(resp, opts) {
+    var r = obj(resp), admin = !!obj(opts).admin;
+    var byDay = {};
+    list(r.points).forEach(function (p0) {
+      var p = obj(p0), t = dayIndex(p.day);
+      if (t < 0) return;
+      var pt = { day: p.day, t: t, source: p.source === 'snapshot' ? 'snapshot' : 'reconstructed' };
+      TREND_NUM_KEYS.forEach(function (k) { pt[k] = count(p[k]); });
+      if (admin) TREND_ADMIN_KEYS.forEach(function (k) { pt[k] = count(p[k]); });
+      var c = p.coverage && typeof p.coverage === 'object' ? p.coverage : null;
+      var act = c ? num(c.activeRepeaters) + num(c.activeRooms) : 0;
+      var own = c ? num(c.ownedActiveRepeaters) + num(c.ownedActiveRooms) : 0;
+      pt.coverage = act ? Math.min(100, own / act * 100) : null;
+      var old = byDay[p.day];
+      if (!old || old.source !== 'snapshot' || pt.source === 'snapshot') byDay[p.day] = pt;
+    });
+    var points = Object.keys(byDay).map(function (k) { return byDay[k]; }).sort(function (a, b) { return a.t - b.t; });
+    var firstSnapshot = '';
+    for (var i = 0; i < points.length; i++) if (points[i].source === 'snapshot') { firstSnapshot = points[i].day; break; }
+    return {
+      enabled: r.enabled !== false,
+      admin: admin,
+      reconstructDays: num(r.reconstructDays) || 180,
+      points: points,
+      firstSnapshot: firstSnapshot,
+      reconstructed: points.some(function (p) { return p.source === 'reconstructed'; }),
+    };
+  }
+
+  // trendSeries splits one key's values into runs of consecutive UTC days:
+  // a missing day or a null value ends a run, so the line breaks there.
+  function trendSeries(points, key) {
+    var segs = [], cur = null, prevT = null;
+    list(points).forEach(function (p) {
+      var v = p ? p[key] : null;
+      if (v == null || typeof v !== 'number' || !isFinite(v)) { cur = null; return; }
+      if (!cur || p.t !== prevT + 1) { cur = []; segs.push(cur); }
+      cur.push({ t: p.t, day: p.day, v: v });
+      prevT = p.t;
+    });
+    return segs;
+  }
+
+  function r1(x) { return Math.round(x * 10) / 10; }
+
+  // chartModel scales the series (each a list of segments) into a w × h
+  // box, y up: x from the first to the last day, y from the lowest to the
+  // highest value. Equal values get a 2-wide range (never below 0) so the
+  // line is not on the edge; one day sits in the middle. A segment of one
+  // day is a dot ("M x y h 0", drawn with a round cap).
+  function chartModel(segmentsBySeries, w, h) {
+    var all = [];
+    list(segmentsBySeries).forEach(function (segs) { list(segs).forEach(function (s) { list(s).forEach(function (q) { all.push(q); }); }); });
+    if (!all.length) return { empty: true, paths: [], yMin: null, yMax: null, xFirst: '', xLast: '' };
+    var tMin = Infinity, tMax = -Infinity, vMin = Infinity, vMax = -Infinity, first = all[0], last = all[0];
+    all.forEach(function (q) {
+      if (q.t < tMin) { tMin = q.t; first = q; }
+      if (q.t > tMax) { tMax = q.t; last = q; }
+      if (q.v < vMin) vMin = q.v;
+      if (q.v > vMax) vMax = q.v;
+    });
+    var lo = vMin, hi = vMax;
+    if (hi === lo) { lo = vMin - 1 < 0 ? 0 : vMin - 1; hi = lo + 2; }
+    var x = function (t) { return tMax === tMin ? w / 2 : (t - tMin) / (tMax - tMin) * w; };
+    var y = function (v) { return h - (v - lo) / (hi - lo) * h; };
+    var paths = list(segmentsBySeries).map(function (segs) {
+      return list(segs).map(function (s) {
+        if (s.length === 1) return 'M' + r1(x(s[0].t)) + ' ' + r1(y(s[0].v)) + ' h0';
+        return s.map(function (q, i) { return (i ? 'L' : 'M') + r1(x(q.t)) + ' ' + r1(y(q.v)); }).join(' ');
+      });
+    });
+    return { empty: false, paths: paths, yMin: vMin, yMax: vMax, xFirst: first.day, xLast: last.day };
+  }
+
+  function trendValue(v, unit) {
+    if (v == null) return '—';
+    return unit === '%' ? r1(v) + '%' : String(v);
+  }
+
+  // trendCharts is the charts for a trendView: the scaled lines, the axis
+  // labels and an accessible summary of each series' first and last value.
+  function trendCharts(view, w, h) {
+    var v = obj(view);
+    var defs = TREND_CHARTS.concat(v.admin ? [TREND_ADMIN_CHART] : []);
+    return defs.map(function (d) {
+      var series = d.series.map(function (s) { return { key: s.key, label: s.label, segments: trendSeries(v.points, s.key) }; });
+      var model = chartModel(series.map(function (s) { return s.segments; }), w, h);
+      var parts = series.map(function (s) {
+        var flat = [];
+        s.segments.forEach(function (seg) { flat = flat.concat(seg); });
+        if (!flat.length) return s.label + ': no data';
+        var a = flat[0], b = flat[flat.length - 1];
+        return s.label + ' ' + trendValue(a.v, d.unit) + ' on ' + a.day + ', ' + trendValue(b.v, d.unit) + ' on ' + b.day;
+      });
+      return {
+        key: d.key, title: d.title, unit: d.unit || '', empty: model.empty ? (d.empty || 'No data yet.') : '',
+        series: series, model: model,
+        yMinText: trendValue(model.yMin, d.unit), yMaxText: trendValue(model.yMax, d.unit),
+        ariaLabel: d.title + '. ' + parts.join('; ') + '.',
+      };
+    });
+  }
+
+  // trendNote says which days are rebuilt from link history and which come
+  // from the daily snapshots.
+  function trendNote(view) {
+    var v = obj(view), n = num(v.reconstructDays) || 180;
+    if (!list(v.points).length) return '';
+    if (!v.firstSnapshot) return 'The lines are rebuilt from link history (' + n + ' days); the daily snapshots have not started yet, and coverage needs them.';
+    if (!v.reconstructed) return 'The lines come from the daily snapshots.';
+    return 'Before ' + v.firstSnapshot + ' the lines are rebuilt from link history (' + n + ' days); coverage needs the daily snapshots.';
   }
 
   function lastPage(total, limit) {
@@ -428,6 +597,79 @@
     return s;
   }
 
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var CHART_W = 300, CHART_H = 100;
+
+  function svg(tag, attrs) {
+    var e = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    return e;
+  }
+
+  // swatch is the legend's sample of a series' line (colour and dash).
+  function swatch(key) {
+    var s = svg('svg', { 'class': 'own-an-swatch', viewBox: '0 0 24 8', 'aria-hidden': 'true', focusable: 'false' });
+    var l = svg('path', { d: 'M1 4 H23', 'class': 'own-an-line', 'data-series': key });
+    s.appendChild(l);
+    return s;
+  }
+
+  function trendChart(c) {
+    var box = h('figure', 'own-an-chart');
+    box.dataset.chart = c.key;
+    box.appendChild(h('figcaption', 'own-an-chart-title', c.title));
+    if (c.model.empty) {
+      box.appendChild(h('p', 'own-an-note own-an-chart-empty', c.empty));
+      return box;
+    }
+    var plot = h('div', 'own-an-plot');
+    var yAxis = h('div', 'own-an-yaxis');
+    yAxis.setAttribute('aria-hidden', 'true');
+    yAxis.appendChild(h('span', 'own-an-ymax', c.yMaxText));
+    yAxis.appendChild(h('span', 'own-an-ymin', c.yMinText));
+    plot.appendChild(yAxis);
+    var s = svg('svg', { 'class': 'own-an-svg', viewBox: '0 0 ' + CHART_W + ' ' + CHART_H, preserveAspectRatio: 'none', role: 'img', 'aria-label': c.ariaLabel });
+    c.series.forEach(function (ser, i) {
+      c.model.paths[i].forEach(function (d) {
+        s.appendChild(svg('path', { d: d, 'class': 'own-an-line', 'data-series': ser.key, 'vector-effect': 'non-scaling-stroke' }));
+      });
+    });
+    plot.appendChild(s);
+    var xAxis = h('div', 'own-an-xaxis');
+    xAxis.setAttribute('aria-hidden', 'true');
+    xAxis.appendChild(h('span', 'own-an-xfirst', c.model.xFirst));
+    xAxis.appendChild(h('span', 'own-an-xlast', c.model.xLast));
+    plot.appendChild(xAxis);
+    box.appendChild(plot);
+    var legend = h('ul', 'own-an-legend');
+    c.series.forEach(function (ser) {
+      var li = h('li', 'own-an-legend-item');
+      li.dataset.series = ser.key;
+      li.appendChild(swatch(ser.key));
+      li.appendChild(h('span', null, ser.label));
+      legend.appendChild(li);
+    });
+    box.appendChild(legend);
+    return box;
+  }
+
+  // trendSection draws the Trends section from a trend answer (public:
+  // /api/analytics/owners/trend; admin: owner-analytics' trend with
+  // opts.admin, which adds the admin-only chart).
+  function trendSection(resp, opts) {
+    var v = trendView(resp, opts);
+    var s = section('trends', 'Trends');
+    if (!v.points.length) {
+      s.appendChild(h('p', 'own-an-note own-an-trend-empty', 'No history yet. The trends start with the first owner link.'));
+      return s;
+    }
+    s.appendChild(h('p', 'own-an-note own-an-trend-note', trendNote(v)));
+    var grid = h('div', 'own-an-charts');
+    trendCharts(v, CHART_W, CHART_H).forEach(function (c) { grid.appendChild(trendChart(c)); });
+    s.appendChild(grid);
+    return s;
+  }
+
   function ownersBody(resp, state) {
     var frag = h('div', 'own-an-owners');
     var o = obj(resp.owners);
@@ -499,6 +741,30 @@
     state.ownersSlot = slot;
     state.ownersTotal = s.querySelector('.own-an-total');
     return s;
+  }
+
+  // trendSlot holds the Trends section until the trend answer is in; an
+  // answer after the user left the tab (live() false) is dropped.
+  function trendSlot(trend, live) {
+    var slot = h('div', 'own-an-trend-slot');
+    var wait = section('trends', 'Trends');
+    wait.appendChild(h('p', 'own-an-note own-an-trend-loading', 'Loading the trends…'));
+    slot.appendChild(wait);
+    slot.setAttribute('aria-busy', 'true');
+    trend.then(function (t) {
+      if (!live() || !slot.isConnected) return;
+      slot.removeAttribute('aria-busy');
+      slot.textContent = '';
+      slot.appendChild(trendSection(t));
+    }, function () {
+      if (!live() || !slot.isConnected) return;
+      slot.removeAttribute('aria-busy');
+      slot.textContent = '';
+      var s = section('trends', 'Trends');
+      s.appendChild(h('p', 'own-an-error own-an-trend-error', 'Could not load the trends.'));
+      slot.appendChild(s);
+    });
+    return slot;
   }
 
   function hashParams(getHash) {
@@ -576,6 +842,9 @@
     };
     el.textContent = '';
     el.appendChild(h('div', 'text-center text-muted own-an-loading', 'Loading…'));
+    // The trend is asked for once, beside the first page (#1114 M4).
+    var trend = Promise.resolve().then(function () { return fetchJSON(TREND_PATH, { ttl: TREND_TTL_MS }); });
+    trend.catch(function () { /* drawn as a note in the slot below */ });
     return fetchPage().then(function (d) {
       if (!d || !live()) return;
       el.textContent = '';
@@ -591,6 +860,7 @@
       wrap.appendChild(coverageSection(d, state));
       wrap.appendChild(completenessSection(d));
       wrap.appendChild(activitySection(d));
+      wrap.appendChild(trendSlot(trend, live));
       wrap.appendChild(ownersSection(d, state));
       el.appendChild(wrap);
     }, function () {
@@ -608,6 +878,9 @@
     methodsView: methodsView, totalsView: totalsView, coverageView: coverageView,
     completenessView: completenessView, activityView: activityView,
     pageInfo: pageInfo, lastPage: lastPage, ownerRowsView: ownerRowsView,
+    TREND_PATH: TREND_PATH, TREND_TTL_MS: TREND_TTL_MS, TREND_ADMIN_KEYS: TREND_ADMIN_KEYS,
+    trendView: trendView, trendSeries: trendSeries, chartModel: chartModel, trendCharts: trendCharts, trendNote: trendNote,
+    trendSection: trendSection,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

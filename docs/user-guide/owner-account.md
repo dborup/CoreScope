@@ -2,6 +2,8 @@
 
 Sign in with your companion radio, and your **My Mesh** list follows you to every phone and computer. You can also link the repeaters and room servers you run to your account. There is no password and no e-mail: your companion is your account.
 
+New here? [The owner guide](owner-guide.md) walks the whole path in five steps: sign in, link your node, enter its station data, add a photo, and see where it shows up.
+
 The site's operator must switch this on (`accounts.enabled`, see [Configuration → Owner accounts](configuration.md#owner-accounts)). If **Account** on the Home page is missing, it is off.
 
 ## Signing in

@@ -163,6 +163,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
 	}
+	if err := EnsureOwnerSnapshots(rw); err != nil {
+		return fmt.Errorf("ensure owner_daily_snapshots: %w", err)
+	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
 	}
@@ -1650,7 +1653,7 @@ var accountDDL = []string{
 		ended_at INTEGER NULL,
 		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
 		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
-		show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0),
+		` + LinkConsentColumnDDL + `,
 		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
 		CHECK((status = 'active') = (ended_at IS NULL))
 	)`,
@@ -1811,6 +1814,46 @@ func migrateAccountIdentities(rw *sql.DB) error {
 		return errors.New("account identities migration: foreign_key_check failed")
 	}
 	return tx.Commit()
+}
+
+// OwnerSnapshotColumns are the counts of owner_daily_snapshots (#1114 M4b),
+// in table order after day and taken_at. The ingestor writes them and the
+// server reads them by this list, so the two never disagree on a name.
+//   - links .. linked_nodes: the active links on visible nodes at the end of
+//     the day (ownertrend.At), by tier and method, their distinct owners and
+//     nodes.
+//   - public_owners, public_links: the links opted in to the public owner
+//     list (consent account.ConsentOwnerList) and their owners, when the row
+//     was taken.
+//   - link_edits, advert_edits: the approved station edits made during the
+//     day, through a link or by a code in the name.
+//   - active_repeaters .. owned_not_active: the overall coverage when the
+//     row was taken, as the #1114 M1 pass counts it.
+//   - accounts, open_objections, pending_photos: admin only, never served
+//     publicly.
+var OwnerSnapshotColumns = []string{
+	"links", "links_verified", "links_self_reported", "links_manual", "links_admin_login", "owners", "linked_nodes",
+	"public_owners", "public_links", "link_edits", "advert_edits",
+	"active_repeaters", "owned_active_repeaters", "active_rooms", "owned_active_rooms", "verified_active", "owned_not_active",
+	"accounts", "open_objections", "pending_photos",
+}
+
+// EnsureOwnerSnapshots creates owner_daily_snapshots (#1114 M4b): one row a
+// UTC day (day = YYYY-MM-DD, the primary key), written once by the
+// ingestor and kept for its own retention (retention.ownerSnapshotDays).
+// taken_at is when the row was taken (unix ms). The table is new and small
+// (one row a day), so it needs no index beyond its key.
+func EnsureOwnerSnapshots(rw *sql.DB) error {
+	cols := make([]string, len(OwnerSnapshotColumns))
+	for i, c := range OwnerSnapshotColumns {
+		cols[i] = c + " INTEGER NOT NULL DEFAULT 0 CHECK(" + c + " >= 0)"
+	}
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS owner_daily_snapshots (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		` + strings.Join(cols, ",\n\t\t") + `
+	) WITHOUT ROWID`)
+	return err
 }
 
 // LinkConsentColumnDDL is account_node_links.show_public_consent as

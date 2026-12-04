@@ -16,7 +16,8 @@
 //   POST /api/admin/link-objections/{id}/decide {decision: upheld|dismissed}   → 202 {requestId}
 //   GET  /api/account/requests/{id}                                            → {status, error}
 //   GET  /api/admin/owner-analytics → {enabled, totals, openObjections: {count, rows}, pendingPhotos: {count, nodes, rows},
-//                                       recentChanges} (#1114 M3; each list at most 50 rows, newest first)
+//                                       recentChanges, trend} (#1114 M3; each list at most 50 rows, newest first;
+//                                       trend: #1114 M4, drawn by analytics-owners.js trendSection)
 //
 // The key lives only in this module's memory (admin-key.js). Every server
 // string reaches the page through textContent or a non-URL attribute.
@@ -280,6 +281,14 @@
       main.appendChild(el('span', 'ac-item-meta', changeText(c) + ' · ' + fmt(c.at)));
       if (c.accountId) main.appendChild(el('span', 'ac-item-meta mono', 'Account ' + account(c.accountId, c.displayName)));
     }, 'No changes yet.');
+
+    // Trends (#1114 M4): the public charts plus the admin-only one, drawn by
+    // analytics-owners.js from this answer's trend (no extra request).
+    if (root.AnalyticsOwners && typeof root.AnalyticsOwners.trendSection === 'function') {
+      var tr = root.AnalyticsOwners.trendSection(d.trend || {}, { admin: true });
+      tr.setAttribute('data-testid', 'owners-summary-trends');
+      box.appendChild(tr);
+    }
   }
 
   function load(append) {

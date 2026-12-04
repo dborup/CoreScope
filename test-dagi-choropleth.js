@@ -398,7 +398,7 @@ test('restyle() also re-reads the outline colour (--text-muted), not only the fi
 });
 
 test('themeSignature() covers every colour variable the map reads, and moves when one changes', async () => {
-  eq(C.THEME_VARS, ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5', '--dagi-choro-none', '--border', '--text-muted']);
+  eq(C.THEME_VARS, ['--dagi-choro-1', '--dagi-choro-2', '--dagi-choro-3', '--dagi-choro-4', '--dagi-choro-5', '--dagi-choro-none', '--dagi-gap', '--border', '--text-muted']);
   const w = instance();
   const s0 = w.ch.themeSignature();
   assert.strictEqual(w.ch.themeSignature(), s0, 'not stable');
@@ -440,6 +440,122 @@ test('timing: paintMs is set two animation frames after the draw', async () => {
   assert.strictEqual(ch.timing().paintMs, null, 'set after one frame');
   frames.shift()();
   assert.ok(ch.timing().paintMs >= ch.timing().decodeMs + ch.timing().drawMs, JSON.stringify(ch.timing()));
+});
+
+/* ---------- 3. the gap mode (#1034 M2) ---------- */
+
+const GROWS = [
+  { code: '0101', name: 'København', g: 0 },
+  { code: '0411', name: 'Christiansø', outsideKommune: true, g: 1 },
+  { code: '0751', name: 'Aarhus', g: 1 },
+];
+const gapOf = (r) => r.g;
+const gapFmt = (v) => (v ? 'No observer' : 'Other areas');
+
+test('#1034 gap scale: a gap area takes the gap colour, any other the no-data colour; Christiansø is a kommune like any other', () => {
+  const s = T.gapScale(GROWS, gapOf);
+  assert.strictEqual(s.gap, true);
+  assert.strictEqual(s.count, 2);
+  assert.strictEqual(T.colorVar(s.slotOf.get('0751')), '--dagi-gap');
+  assert.strictEqual(T.colorVar(s.slotOf.get('0411')), '--dagi-gap', 'Christiansø left out of the gap colour');
+  assert.strictEqual(T.colorVar(s.slotOf.get('0101')), '--dagi-choro-none');
+  // scaleFor picks the mode; without it, the quantiles as before.
+  assert.strictEqual(T.scaleFor(GROWS, gapOf, { gap: true }).gap, true);
+  assert.ok(!T.scaleFor(GROWS, gapOf).gap);
+  assert.ok(!T.scaleFor(GROWS, gapOf, null).gap);
+});
+
+test('#1034 gap legend: the gap colour with its count, then the other areas', () => {
+  const items = T.legend(T.gapScale(GROWS, gapOf), gapFmt);
+  eq(items.map((i) => [i.cssVar, i.label]), [['--dagi-gap', 'No observer (2)'], ['--dagi-choro-none', 'Other areas']]);
+  eq(T.legend(T.gapScale([], gapOf), gapFmt).map((i) => i.label), ['No observer (0)', 'Other areas']);
+});
+
+test('#1034 show() and restyle() in the gap mode: two colours on the same shapes, no request', async () => {
+  const w = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w.ch.show('kommune', KROWS, valueOf, String);
+  const before = w.made.slice();
+  w.ch.restyle(GROWS, gapOf, gapFmt, { gap: true });
+  assert.deepStrictEqual(w.fetched, ['layer=kommune']);
+  assert.strictEqual(w.made.length, before.length, 'new polygons made');
+  const by = (k) => w.made.find((p) => p.key === k).style.fillColor;
+  assert.strictEqual(by('0751'), 'gp');
+  assert.strictEqual(by('0411'), 'gp');
+  assert.strictEqual(by('0101'), 'cn');
+  // a draw in the gap mode (a new layer) colours the same way
+  const w2 = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w2.ch.show('kommune', GROWS, gapOf, gapFmt, { gap: true });
+  assert.strictEqual(w2.made.find((p) => p.key === '0751').style.fillColor, 'gp');
+  assert.strictEqual(w2.made.find((p) => p.key === '0101').style.fillColor, 'cn');
+  eq(w2.ch.legend(gapFmt).map((i) => i.label), ['No observer (2)', 'Other areas']);
+  // back to a metric: the quantile ramp again
+  w2.ch.restyle(KROWS, valueOf, String);
+  assert.strictEqual(w2.made.find((p) => p.key === '0101').style.fillColor, 'c5');
+});
+
+/* ---------- 3. #1119: the population line ---------- */
+
+// The tooltip's lines, as the browser shows them (name, value, population).
+const lines = (tip) => tip.children.map((c) => c.textContent);
+const tipOf = (w, key) => w.map.layers.find((l) => l.list).tooltip(w.made.find((p) => p.key === key));
+
+test('#1119 the tooltip\'s third line is the population, on every layer (kommune, postnummer, landsdel, region)', async () => {
+  // Polygon keys per layer are the fixture's codes; the rows carry the
+  // server's population (landsdel and region summed from kommuner, #1119).
+  const cases = [
+    ['kommune', [{ code: '0751', name: 'Aarhus', v: 3, population: 375000 }, { code: '0101', name: 'København', v: 9, population: 671714 }], '0751', 'Population: 375,000'],
+    ['postnummer', [{ code: '1050', name: 'København K', group: '1050', v: 2, population: 63214 }], '1050', 'Population: 63,214'],
+    ['landsdel', [{ code: '0751', name: 'Landsdel Østjylland', v: 1, population: 941602 }], '0751', 'Population: 941,602'],
+    ['region', [{ code: '0101', name: 'Region Hovedstaden', v: 1, population: 1923614 }], '0101', 'Population: 1,923,614'],
+  ];
+  for (const [layer, rows, key, want] of cases) {
+    const w = instance();
+    await w.ch.show(layer, rows, valueOf, String);
+    const ls = lines(tipOf(w, key));
+    assert.strictEqual(ls.length, 3, layer + ': lines ' + JSON.stringify(ls));
+    assert.strictEqual(ls[2], want, layer);
+    assert.strictEqual(ls[0], rows.find((r) => String(r.group || r.code) === key).name, layer + ': the name stays first');
+  }
+});
+
+test('#1119 an unknown population is a dash: missing, null, non-numeric, and a shape with no row', async () => {
+  const w = instance();
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', v: 3 }, { code: '0101', name: 'København', v: 2, population: null },
+    { code: '0411', name: 'Christiansø', outsideKommune: true, v: 1, population: 'x' }], valueOf, String);
+  ['0751', '0101', '0411', '1050'].forEach((k) => assert.strictEqual(lines(tipOf(w, k))[2], 'Population: —', k));
+  // Zero is a population, not unknown.
+  w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 3, population: 0 }], valueOf, String);
+  assert.strictEqual(lines(tipOf(w, '0751'))[2], 'Population: 0');
+});
+
+test('#1119 the population follows a restyle (a new pass), and is textContent (no markup)', async () => {
+  const w = instance();
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', v: 3, population: 375000 }], valueOf, String);
+  w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 3, population: 376123 }], valueOf, String);
+  const tip = tipOf(w, '0751');
+  assert.strictEqual(lines(tip)[2], 'Population: 376,123');
+  assert.ok(tip.all().every((e) => ['DIV', 'STRONG'].includes(e.tagName)), 'an element other than text lines: ' + tip.all().map((e) => e.tagName));
+});
+
+test('#1119 the gap mode keeps the population line', async () => {
+  const w = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', population: 375000, gaps: ['no-observer'] }],
+    (r) => (r.gaps ? 1 : 0), (v) => (v ? 'No observer' : 'Has one'), { gap: true });
+  eq(lines(tipOf(w, '0751')), ['Aarhus', 'No observer', 'Population: 375,000']);
+});
+
+test('#1119 perf: a draw builds no tooltip DOM (no element is created per shape); the tooltip is made when it opens', async () => {
+  const w = instance();
+  let made = 0;
+  const create = doc.createElement;
+  doc.createElement = function (t) { made++; return create.call(this, t); };
+  try {
+    await w.ch.show('kommune', KROWS.map((r) => Object.assign({ population: 1000 }, r)), valueOf, String);
+    w.ch.restyle(KROWS, valueOf, String);
+    assert.strictEqual(made, 0, 'elements created during show()/restyle(): ' + made);
+    tipOf(w, '0751');
+    assert.strictEqual(made, 4, 'one tooltip = a div, the name, the value and the population: ' + made);
+  } finally { doc.createElement = create; }
 });
 
 (async () => {

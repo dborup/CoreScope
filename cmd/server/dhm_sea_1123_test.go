@@ -505,7 +505,7 @@ func TestSea1123_ClientConfig(t *testing.T) {
 	for _, o := range block.Overlays {
 		skip[o.ID] = o.SkipSea
 	}
-	if !reflect.DeepEqual(skip, map[string]bool{"terrain": true, "surface": true, "contours": false, "elevation": false}) {
+	if !reflect.DeepEqual(skip, map[string]bool{"terrain": true, "surface": true, "contours": false, "elevation": false, "elevation-raw": false}) {
 		t.Fatalf("skipSea %v", skip)
 	}
 }
@@ -530,7 +530,8 @@ func TestSea1123_TileURLsCarryTheClip(t *testing.T) {
 	for _, o := range block.Overlays {
 		style[o.ID] = o.Style
 	}
-	want := map[string]string{"terrain": dhm.SeaClipVersion, "surface": dhm.SeaClipVersion, "contours": "", "elevation": dhm.ElevationStyle}
+	want := map[string]string{"terrain": dhm.SeaClipVersion, "surface": dhm.SeaClipVersion, "contours": "", "elevation": dhm.ElevationStyle,
+		"elevation-raw": dhm.ElevationRawStyle}
 	if !reflect.DeepEqual(style, want) {
 		t.Fatalf("styles %v, want %v", style, want)
 	}

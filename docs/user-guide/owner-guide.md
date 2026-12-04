@@ -1,0 +1,238 @@
+# The owner guide: what you can enter when you own a repeater
+
+You run a repeater or a room server. This page shows the whole path, from signing in to where your data shows up:
+
+1. [Sign in with your companion](#1-sign-in-with-your-companion).
+2. [Link your repeater or room server](#2-link-your-repeater-or-room-server) to your account.
+3. [Enter your station data](#3-enter-your-station-data): height, hardware, antenna, power and more.
+4. [Add a station photo](#4-add-a-station-photo).
+5. [See where your data shows up](#5-where-your-data-shows-up): the node page, predicted reach, the terrain profile and Analytics.
+
+Each step is short. You need your companion radio, the MeshCore app, and your node's admin password.
+
+The site's operator decides which of these parts are on. If a button on this page is missing, that part is off on this site. Operators: see [Configuration → Owner accounts](configuration.md#owner-accounts) and [Configuration → Owner antenna heights](configuration.md#owner-antenna-heights).
+
+## 1. Sign in with your companion
+
+Your companion radio is your account. There is no password and no e-mail.
+
+![The sign-in card on a phone: Sign in with Bluetooth, Sign in with USB, and the code steps below](img/owner-guide/owner-signin-phone.png)
+
+1. Open **Home** and tap **Sign in with your companion**, or go to `#/account`.
+2. Close the MeshCore app on your phone first. A companion talks to one app at a time.
+3. Choose how:
+   - **Sign in with Bluetooth**: your companion has Bluetooth firmware and is close by.
+   - **Sign in with USB**: your companion has USB firmware and is plugged into this computer.
+   - **The code**: works in every browser. You put a short code in your companion's name and send a flood advert.
+4. Pick your companion in the browser's list. It signs a one-time challenge. Its private key never leaves the radio.
+5. The page says **Signed in as** your companion's name. Tap **This is me**.
+
+Bluetooth and USB work in Chrome, Edge and Brave. Safari, Firefox and every iPhone do not have them: use the code there. Your companion must have been heard by the site once (one flood advert is enough).
+
+![The same sign-in card on a desktop browser](img/owner-guide/owner-signin-desktop.png)
+
+All the details, including the code steps: [Your owner account → Signing in](owner-account.md#signing-in).
+
+## 2. Link your repeater or room server
+
+A link tells the site that you run the node. Only repeaters and room servers can be linked.
+
+First add the node to **My nodes**: search for it on Home under **My Mesh**. Then open the account page at `#/account?tab=links`.
+
+### In one click: Link with Bluetooth or USB
+
+![Link with Bluetooth or USB on a phone: the node is chosen and its admin password typed in](img/owner-guide/owner-link-phone.png)
+
+1. Close the MeshCore app on your phone.
+2. Under **Link with Bluetooth or USB**, choose the node and type its **admin password**.
+3. Tap **Link over Bluetooth** or **Link over USB**, and pick your companion in the browser's list.
+4. The page shows three steps: log in to the node as admin, log out, link it to your account.
+
+![The three steps done: Linked. You are an owner of this node by admin login (self-reported).](img/owner-guide/owner-link-done-desktop.png)
+
+Nothing on the node changes. Your browser logs in through your companion, and logs out again.
+
+- **A blank password and the factory password `password` are refused** before anything is sent. Anyone can try those, so they prove nothing. Change the password first with the node's `password <new>` command.
+- **The password never leaves your browser.** Your radio sends it to the node, encrypted. The site never sees it.
+- **"No answer"** means a wrong password, or the node is out of reach of your companion.
+- The node must be in your companion's contacts. It is once your companion has heard one of its adverts.
+
+### Self-reported or verified
+
+A link made in one click is an owner by **admin login (self-reported)**. The site cannot check the login itself, so:
+
+- the node's card on your account page says **Admin login (self-reported)**;
+- the public "N verified owners" count leaves you out;
+- a verified owner who was there before you can object to you.
+
+![The node's card: Admin login (self-reported), Edit station data and Leave](img/owner-guide/owner-card-desktop.png)
+
+You become a **verified owner** with the code in the node's name. On the account page, tick the node and tap **Get one code**. Then run two commands on the node, over USB or with remote admin in the MeshCore app:
+
+- `set name` with the suggested name: your node's name with the code at the end;
+- `advert`: a flood advert.
+
+When an observer hears it, your self-reported link becomes a verified one. Give the node its old name back with `set name`, and send one more `advert`.
+
+Both kinds of owner can enter station data in the same way. More about links, co-owners and leaving: [Your owner account → Linking your nodes](owner-account.md#linking-your-nodes).
+
+## 3. Enter your station data
+
+Once the node is linked, you fill in its station data on the node page. No code and no advert are needed.
+
+1. On the account page, tap **Edit station data** on the node's card. Or open the node page while signed in.
+2. The owner section says **You own this node**, and its button is **Save**.
+3. Choose **Set the height** and **Set the details**, and fill in what you know. Every field is optional.
+4. Tap **Save**. After a moment the page says **Saved.** and shows the new values in the **Station** block.
+
+![The owner form on a phone: You own this node, Set the height with 18.5 m](img/owner-guide/owner-station-form-phone.png)
+
+### The fields
+
+| Field | What to enter | Unit and range |
+|---|---|---|
+| Antenna height | Height of the antenna above the ground | 0–100 m, steps of 0.1 m |
+| Hardware | Your board, from the list (or **Other** and a model name) | — |
+| Antenna type | omni, yagi, panel or other | — |
+| Gain | The antenna's gain | −5 to 20 dBi, steps of 0.1 |
+| Direction the antenna points | Where a yagi or panel points, clockwise from true north | 0–359°, whole degrees |
+| Beamwidth | The horizontal beam of a yagi or panel (needs a direction) | 10–180°, whole degrees |
+| TX power at the antenna port | Power at the antenna port, after any amplifier | −9 to 37 dBm, steps of 0.1 |
+| Cable and connector loss | Loss in the cable and connectors between radio and antenna | 0–20 dB, steps of 0.1 |
+| Power | mains, solar, battery (one or more) | — |
+| Battery capacity | Battery size (needs power battery) | 0.1–5000 Wh |
+| Solar panel | Panel size (needs power solar) | 0.1–500 W |
+| Installation | roof, mast, indoor or portable | — |
+| Public contact | For example a call sign. Shown on the node page | up to 32 characters |
+| Contact for this site’s administrator | How the administrator can reach you | up to 32 characters |
+
+A field only shows when it applies. For example, **Direction** shows for a yagi or a panel, and **Battery** when you tick battery. A decimal comma works too (`1,5`).
+
+TX power is what leaves the radio at the antenna port. The firmware's `set tx` value is the chip's drive level, which is not the same on a board with an amplifier.
+
+![After Save on a desktop: the Station block with every value, Saved., and the change log](img/owner-guide/owner-saved-desktop.png)
+
+### What is used at once, and what waits
+
+- **Used at once:** everything you save, the public contact and a hardware model typed in by hand included.
+- **Waits for an administrator:** only station photos (step 4), and all your changes while probation is on for you or another owner has objected to you.
+- The **Contact for this site’s administrator** is never shown publicly, and never to other owners.
+
+### Several owners, the change log and objections
+
+A node can have more than one owner, for example a club. The newest change wins.
+
+![The change log on a phone: You (admin login), the date, In use, and what changed](img/owner-guide/owner-changelog-phone.png)
+
+- **Change log.** Under the form, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
+- **Co-owners** are never shown by name, key or account. When someone links your node, you get a notice on the account page.
+- **Object.** If you are a verified owner, were there first and do not know a new co-owner, tap **Object** next to them within 30 days. An administrator decides. While an objection is open, that co-owner's changes wait for the administrator.
+- **Probation is off unless the operator turns it on.** When it is on, a new co-owner's changes wait for an administrator for the first hours after joining. Proving the node later does not start it again.
+- A node takes at most 100 changes a day through links, from all owners together.
+- The node must send its position in its adverts before you can set station data. If it stops sending one, you can still remove your data with **Remove my station data**.
+
+## 4. Add a station photo
+
+Show the mast, the antenna or the view. Up to three approved photos are shown per node (the operator may set another number).
+
+![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
+
+1. On the node page, the owner section offers the photo. After **Save** with **Set the details** (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
+2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
+3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
+
+For the code steps, see [Setting your node's antenna height](antenna-height-claims.md). You can come back to the claim's link within 7 days to add another photo.
+
+![The photo waiting for review on a desktop, with Add another photo](img/owner-guide/owner-photo-waiting-desktop.png)
+
+**What the photo must be:**
+
+- A JPEG or PNG file, at most 8 MB and 16 megapixels.
+- No people or faces, house numbers, street names, number plates, screens or documents, and no text other than on the equipment. An administrator rejects a photo that shows any of these.
+
+**What happens to it:**
+
+- **In your browser:** the photo is made at most 2048 px wide or tall and turned the right way up. Its location (GPS) and camera data are removed before anything is sent.
+- **On the site:** it makes a new JPEG, at most 1600 px wide or tall, without any camera data (no location, no camera model, no date). The file you sent is not kept.
+- **Review:** an administrator looks at every photo before it is shown, under a checklist. That never happens automatically.
+
+![The administrator's Photos view: the checklist above the photo, the tick box, Approve and Reject](img/owner-guide/admin-photo-review-desktop.png)
+
+**When it goes away:**
+
+- A new upload replaces the photo still waiting for review on this node, also one a co-owner sent.
+- A photo that waited 7 days without a decision is removed. Upload it again.
+- A fourth approved photo replaces the oldest one.
+- New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
+- A browser that already loaded an approved photo may keep its copy after the photo is removed.
+
+## 5. Where your data shows up
+
+### The Station block on the node page
+
+Everyone sees the approved values in the **Station** block of the node page, in the **Antenna and station (owner)** section. Signed-out visitors too.
+
+![What a visitor sees on a phone: the Station block with hardware, antenna, gain, direction, radio, power and the photo](img/owner-guide/public-station-phone.png)
+
+- **Direction** shows the degrees and the compass point, with the beam: `135° (SE) · 40° beam`.
+- **Radio** shows the TX power, the cable loss and the EIRP: TX power − cable loss + gain.
+- **Power** shows the sources, with the battery and panel sizes.
+- Under the photos: "Confirmed by the owner" and the date. Under the block: "Given by the node owner, confirmed" and the date.
+- The antenna height is shown as this site's height, above the block.
+
+![The node page on a desktop: the Station block, the approved photo and its caption](img/owner-guide/public-station-desktop.png)
+
+### Predicted reach and the terrain profile
+
+On sites with terrain data, your values make the models better:
+
+- **Predicted reach** for your node starts from your TX power, gain and cable loss. Each value you gave is marked **(owner)**. A yagi or panel with a direction is drawn as a beam, not a circle. Without a beamwidth, a yagi is drawn with 60° and a panel with 90°, marked as assumed.
+- A visitor can turn this off with **Use the owner's values for this node**. Their browser remembers that.
+- The **terrain profile** between two nodes uses your antenna height instead of an estimate. Its link line shows the **Path loss** and the margin in each direction, with your radio and aim.
+
+### Analytics: Hardware, Power cut and Owners
+
+Three Analytics tabs count owner data. **Hardware** and **Power cut** count only approved station data. Hidden nodes are left out.
+
+- **Hardware** (`#/analytics?tab=hardware`): which boards the stations run, ESP32, nRF52 or other, by role and by device. Owner-confirmed stations and observers are counted apart.
+
+![The Hardware tab on a phone: owner-confirmed stations by board family](img/owner-guide/analytics-hardware-phone.png)
+
+- **Power cut** (`#/analytics?tab=power`): which stations keep running when the mains fails, from the power sources you gave:
+
+| Class | Power sources |
+|---|---|
+| Independent | solar and battery |
+| Rides through | mains and battery, no solar |
+| Battery only | battery, no mains or solar |
+| Daylight only | solar without a battery |
+| Goes down | mains only |
+| Unknown | no power sources given |
+
+There is no runtime in hours: the site does not measure consumption. The station list shows your battery and panel sizes.
+
+![The Power cut tab on a desktop: the classes, by role, and the station list with battery and solar](img/owner-guide/analytics-power-desktop.png)
+
+- **Owners** (`#/analytics?tab=owners`): how many nodes have an owner, how much of the network is covered and how complete the station data is. The totals count every link, whether the owner opted in or not, and name no one.
+- **The public owner list** on the Owners tab names only owners who opt in. To opt in, tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card on your account page. If you opt in, your newest public contact saved through a link becomes your name there. Without a public contact you are listed as "Anonymous owner".
+
+## Who sees what
+
+| What | Public (everyone) | Owners of the node | Administrator |
+|---|---|---|---|
+| Station values, once approved | yes | yes | yes |
+| Public contact | yes | yes | yes |
+| Contact for this site’s administrator | no | no, not even shown back to you | yes |
+| Approved photos | yes | yes | yes |
+| Photos waiting for review | no | the uploader sees its status | yes |
+| Change log | no | yes | — |
+| Who the owners are | no names. Anonymous totals (how many nodes have owners) count every link. The node page shows "N verified owners" only if a verified owner opted in. | as *Co-owner A*, *Co-owner B* | yes |
+| Your companion's key | no | no | — |
+
+## If something does not work
+
+- **No sign-in buttons:** your browser has no Bluetooth or USB access (Safari, Firefox, iPhone). Use the code.
+- **The Bluetooth list is empty:** the MeshCore app still holds your companion, or it runs USB firmware.
+- **"No answer" when linking:** a wrong password, or the node is out of your companion's reach.
+- **No owner form on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
+- **A value is not shown:** you are on probation, or another owner objected to you. The change log says *Waiting for the administrator*.
