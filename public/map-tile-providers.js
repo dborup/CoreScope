@@ -751,6 +751,49 @@
     return a.slice();
   }
 
+  /* #1124 M2 — colour by elevation drawn in the browser from raw heights
+   * (public/elevation-raw-layer.js), behind a flag until M3 brings the
+   * controls: only with localStorage mc-elevation-raw = '1', and only while
+   * the server offers the elevation-raw entry with the elevation entry's
+   * zoom range and every ramp colour is a CSS variable. Otherwise, and by
+   * default, the elevation toggle draws the server-coloured tiles as since
+   * #792. The toggle, its hash parameter, storage key, pane, opacity,
+   * legend and credit are the elevation entry's either way. */
+  var ELEVATION_RAW_FLAG = 'mc-elevation-raw';
+
+  function _elevationRawFlag() {
+    try { return window.localStorage.getItem(ELEVATION_RAW_FLAG) === '1'; } catch (_) { return false; }
+  }
+
+  // The server's elevation-raw entry, if it is well formed.
+  function _elevationRawEntry() {
+    var c = getTerrainConfig();
+    if (!c || !Array.isArray(c.overlays)) return null;
+    for (var i = 0; i < c.overlays.length; i++) {
+      var e = c.overlays[i];
+      if (!e || e.id !== 'elevation-raw') continue;
+      if (!_isZoom(e.minZoom) || !_isZoom(e.maxZoom) || typeof e.style !== 'string' || !RAMP_STYLE_RE.test(e.style)) return null;
+      return e;
+    }
+    return null;
+  }
+
+  function _cssVar(name) {
+    try { return getComputedStyle(document.documentElement).getPropertyValue(name); } catch (_) { return ''; }
+  }
+
+  // The canvas layer for the elevation toggle, or null for the server's
+  // tiles. cfg is the elevation entry's config, opts its WMS options.
+  function elevationRawLayer(cfg, opts) {
+    var R = window.ElevationRaw;
+    if (!_elevationRawFlag() || !R || !cfg.legendM) return null;
+    var e = _elevationRawEntry();
+    if (!e || e.minZoom !== cfg.minZoom || e.maxZoom !== cfg.maxNativeZoom) return null;
+    var stops = R.stopsFromCSS(cfg.legendM, _cssVar);
+    if (!stops) return null;
+    return R.layer(cfg.url, Object.assign({}, opts, { layers: e.id, styles: e.style }), R.rampTable(stops));
+  }
+
   /* #792 — the elevation legend under its toggle: a bar of the ramp's
    * colours, which are CSS variables (--dhm-elevation-<m>, public/
    * style.css, the server's ramp: TestDHM792_LegendCSSMatchesTheRamp), and
@@ -1026,6 +1069,8 @@
       layers: function (cfg) { return cfg.layers; },
       // #860: the ramp id, so a new ramp is a new tile URL.
       styles: function (cfg) { return cfg.style; },
+      // #1124 M2: drawn in the browser from raw heights, behind a flag.
+      layerFactory: elevationRawLayer,
       decorate: function (map, cfg, labelEl) {
         var doc = labelEl.ownerDocument || document;
         if (!labelEl.parentNode) return;
@@ -1414,6 +1459,13 @@
     };
     // #792: a GridLayer option, so never a WMS parameter.
     if (cfg.maxNativeZoom) opts.maxNativeZoom = cfg.maxNativeZoom;
+    // #1124 M2: an overlay may draw its tiles itself (it retries its own
+    // placeholders); null keeps the image tiles.
+    var own = o.layerFactory ? o.layerFactory(cfg, opts) : null;
+    if (own) {
+      if (o.settingsEvent) _followSettings(own, o);
+      return own;
+    }
     var layer = L.tileLayer.wms(cfg.url, opts);
     if (o.settingsEvent) _followSettings(layer, o);
     return o.retryPlaceholders ? retryPlaceholderTiles(map, layer) : layer;
@@ -1930,6 +1982,9 @@
     offered: offeredDHMOverlays,
     // #792
     ELEVATION_OPACITY_RANGE: DHM_ELEVATION_OPACITY_RANGE,
+    // #1124 M2
+    ELEVATION_RAW_FLAG: ELEVATION_RAW_FLAG,
+    elevationRawLayer: elevationRawLayer,
     elevationLegendLabels: elevationLegendLabels,
     buildElevationLegend: buildElevationLegend
   };
