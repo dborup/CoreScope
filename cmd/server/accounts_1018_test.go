@@ -133,10 +133,7 @@ func (e *acc1018Env) allQueued() []account.Command {
 func (e *acc1018Env) proven(id, pk string, provenAt time.Time) {
 	e.t.Helper()
 	c := e.srv.db.conn
-	if _, err := c.Exec(`INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, ?, ?)`,
-		accAID, pk, provenAt.UnixMilli(), provenAt.UnixMilli()); err != nil {
-		e.t.Fatal(err)
-	}
+	seedAccount1129(e.t, c, accAID, pk, nil, provenAt.UnixMilli())
 	if _, err := c.Exec(`INSERT INTO account_proofs (request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proof_hash, proven_gen)
 		VALUES (?, 'login', ?, ?, '3HQ7ZB', ?, 'proven', ?, ?, ?, 'abcd', (SELECT session_gen FROM accounts WHERE account_id = ?))`, id, accAID, pk, account.HashRedeemSecret(accSecret),
 		provenAt.UnixMilli(), provenAt.Add(15*time.Minute).UnixMilli(), provenAt.UnixMilli(), accAID); err != nil {
@@ -425,7 +422,7 @@ func TestAccounts1018_SessionChecks(t *testing.T) {
 	}
 
 	// Forged: a valid token for the same account under another key.
-	claims, _ := account.NewClaims(accAID, 1, e.now.UnixMilli(), e.now.UnixMilli(), e.svc.limits)
+	claims, _ := account.NewClaims(accAID, "", 1, e.now.UnixMilli(), e.now.UnixMilli(), e.svc.limits)
 	forged, _ := account.SignSession(accOtherKey, claims)
 	for name, bad := range map[string]string{"forged": forged, "garbage": "abc.def", "truncated": tok[:len(tok)-2]} {
 		w := e.req("GET", "/api/account", "", withCookie(bad))
@@ -606,12 +603,12 @@ func BenchmarkAccounts1018_SessionAndAccountRead(b *testing.B) {
 	srv.accounts = svc
 	now := time.Now()
 	pk := pk789("a")
-	srv.db.conn.Exec(`INSERT INTO accounts (account_id, identity_pubkey, created_at, last_login_at) VALUES (?, ?, ?, ?)`, accAID, pk, now.UnixMilli(), now.UnixMilli())
+	seedAccount1129(b, srv.db.conn, accAID, pk, nil, now.UnixMilli())
 	for i := 0; i < 200; i++ {
 		k := strings.Repeat("0", 61) + string("0123456789abcdef"[i%16]) + string("0123456789abcdef"[i/16]) + "0"
 		srv.db.conn.Exec(`INSERT INTO account_my_nodes (account_id, pubkey, added_at) VALUES (?, ?, ?)`, accAID, k, i)
 	}
-	claims, _ := account.NewClaims(accAID, 1, now.UnixMilli(), now.UnixMilli(), svc.limits)
+	claims, _ := account.NewClaims(accAID, "", 1, now.UnixMilli(), now.UnixMilli(), svc.limits)
 	tok, _ := account.SignSession(accKey, claims)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

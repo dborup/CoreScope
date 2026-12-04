@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -52,7 +53,12 @@ func TestDHM1124_ServesRawHeights(t *testing.T) {
 	if up.hits.Load() != 1 || up.queries[0].Get("coverage") != dhm.TerrainCoverage || up.queries[0].Get("width") != "128" {
 		t.Fatalf("%d upstream calls %v", up.hits.Load(), up.queries)
 	}
-	assertNoToken(t, "raw", w, logs)
+	// The WCS path's credential is the Datafordeler API key: it went
+	// upstream, so its absence below is not vacuous.
+	if up.queries[0].Get(dhm.APIKeyParam) != dhmTestAPIKey {
+		t.Fatal("the WCS request did not carry the API key")
+	}
+	assertNoDHMCredentials(t, "raw", w, logs)
 	if logs.String() != "" {
 		t.Errorf("log %q", logs.String())
 	}
@@ -147,6 +153,19 @@ func TestDHM1124_FailureIsLoggedAsRaw(t *testing.T) {
 	if !strings.Contains(logs.String(), "[dhm] upstream raw elevation tile failed (status 500)") {
 		t.Errorf("log %q", logs.String())
 	}
+	if up.hits.Load() != 1 || up.queries[0].Get(dhm.APIKeyParam) != dhmTestAPIKey {
+		t.Fatalf("%d upstream calls, or no API key on the WCS request", up.hits.Load())
+	}
+	assertNoDHMCredentials(t, "raw 500", w, logs)
+}
+
+// assertNoDHMCredentials: neither the Dataforsyningen token nor the
+// Datafordeler API key (the WCS path's credential) is in the response
+// body, its headers or the log.
+func assertNoDHMCredentials(t *testing.T, where string, w *httptest.ResponseRecorder, logs *dhmLogSink) {
+	t.Helper()
+	assertNoToken(t, where, w, logs)
+	assertNoAPIKey(t, where, w, logs)
 }
 
 // /api/config/client offers elevation-raw after elevation: the same zoom

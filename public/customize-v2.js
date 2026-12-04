@@ -4039,8 +4039,25 @@
   function _refreshPanel() {
     if (!_panelEl) return;
     var inner = _panelEl.querySelector('.cust-inner');
-    if (inner) _renderPanel(inner);
+    if (!inner) return;
+    // #1033: the re-render replaces .cust-body (the scroll box), which jumped
+    // the panel to the top after e.g. a colourblind preset pick. Keep the
+    // scroll position, and focus on the same named control.
+    var body = inner.querySelector('.cust-body');
+    var scrollTop = body ? body.scrollTop : 0;
+    var focused = document.activeElement;
+    var focusSel = (focused && inner.contains(focused) && focused.name)
+      ? 'input[name="' + _cssAttr(focused.name) + '"][value="' + _cssAttr(focused.value) + '"]' : null;
+    _renderPanel(inner);
+    var nextBody = inner.querySelector('.cust-body');
+    if (nextBody) nextBody.scrollTop = scrollTop;
+    var nextFocus = focusSel ? inner.querySelector(focusSel) : null;
+    if (nextFocus) {
+      try { nextFocus.focus({ preventScroll: true }); } catch (e) { nextFocus.focus(); }
+    }
   }
+  // Escapes a value for a double-quoted CSS attribute selector.
+  function _cssAttr(v) { return String(v).replace(/["\\]/g, '\\$&'); }
 
   // #1420 / #741 — the light and dark base-map dropdowns persist the pick
   // and fire mc-tile-provider-changed (through MC_set*TileProvider).

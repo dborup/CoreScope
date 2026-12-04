@@ -99,6 +99,11 @@ func (s *Server) handleNodeBattery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "node not found")
 		return
 	}
+	// #1023 M3: a hidden node's section answers like its detail.
+	if name, _ := node["name"].(string); s.cfg.IsBlacklisted(pubkey) || s.cfg.IsNameHidden(name) {
+		writeError(w, 404, "node not found")
+		return
+	}
 
 	days := 7
 	if d, _ := strconv.Atoi(r.URL.Query().Get("days")); d > 0 && d <= 365 {

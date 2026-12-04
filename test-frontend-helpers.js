@@ -182,6 +182,28 @@ console.log('\n=== app.js: timeAgo ===');
   });
 }
 
+console.log('\n=== app.js: favDropdownPosition (#1033) ===');
+{
+  const ctx = makeSandbox();
+  loadInCtx(ctx, 'public/roles.js');
+  loadInCtx(ctx, 'public/app.js');
+  const pos = ctx.favDropdownPosition;
+  const nav = { top: 0, bottom: 52, left: 0, right: 1280, width: 1280, height: 52 };
+  test('opens 6px under the visible star, right-aligned to it', () => {
+    const star = { top: 10, bottom: 42, left: 1100, right: 1132, width: 32, height: 32 };
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(star, nav, 1280))), { top: 48, right: 148 });
+  });
+  test('keeps at least 8px from the right edge', () => {
+    const star = { top: 10, bottom: 42, left: 1250, right: 1278, width: 28, height: 32 };
+    assert.strictEqual(pos(star, nav, 1280).right, 8);
+  });
+  test('a hidden star (phone, opened from the More sheet) opens under the nav bar', () => {
+    const hidden = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(hidden, nav, 375))), { top: 58, right: 8 });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(pos(null, null, 375))), { top: 6, right: 8 });
+  });
+}
+
 console.log('\n=== app.js: CLIENT_TTL (#384) ===');
 {
   const ctx = makeSandbox();
@@ -1931,6 +1953,35 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
 
   test('rejects missing data', () => {
     assert.strictEqual(isAdvert({ type: 'packet' }), false);
+  });
+
+  // #315: theme-refresh re-selects the node only while the URL names it.
+  const hashNames = ctx._nodesHashNamesNode;
+  const key = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+  const other = '11' + key.slice(2);
+
+  test('hashNamesNode: #/nodes/<key> names the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key, key), true);
+  });
+
+  test('hashNamesNode: #/nodes/<key>?section=x names the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), true);
+  });
+
+  test('hashNamesNode: #/nodes/<otherkey>?x does not name the node', () => {
+    assert.strictEqual(hashNames('#/nodes/' + other + '?x', key), false);
+  });
+
+  test('hashNamesNode: a longer key that starts with <key> does not name it', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key + 'ff?x', key), false);
+    assert.strictEqual(hashNames('#/nodes/' + key + 'ff', key), false);
+  });
+
+  test('hashNamesNode: list and search hashes do not name the node', () => {
+    assert.strictEqual(hashNames('#/nodes?search=' + key, key), false);
+    assert.strictEqual(hashNames('#/nodes', key), false);
+    assert.strictEqual(hashNames('', key), false);
+    assert.strictEqual(hashNames(null, key), false);
   });
 }
 

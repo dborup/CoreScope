@@ -65,43 +65,77 @@ type AccountSignedLoginResponse struct {
 	ExpiresAt    int64  `json:"expiresAt"`
 }
 
-// signChallenge is one issued challenge.
+// signChallenge is one issued challenge: a sign-in, or adding the companion
+// to account accountID under session generation gen (#1129), whose message
+// has its own prefix (account.AddIDPrefix).
 type signChallenge struct {
 	pubkey    string
 	message   string
-	expiresAt int64 // Unix ms
+	expiresAt int64  // Unix ms
+	accountID string // "" for a sign-in
+	gen       int64
 }
 
 // errSignatureRefused is the one answer for a signature that does not do:
 // wrong key, another message, an expired, used or unknown challenge.
 const errSignatureRefused = "the companion's signature was not accepted, please try again"
 
-// issueChallenge stores a new challenge for pk; false when the table is
-// full of live challenges. Expired ones are swept when it is full.
-func (a *accountService) issueChallenge(pk string, nowMs int64) (string, signChallenge, bool, error) {
+// maxAddChallengesPerAccount bounds the live add-companion challenges of one
+// account (#1129); all accounts together hold at most a quarter of the
+// table (MaxPendingLogins), so adds can never crowd out the sign-ins.
+const maxAddChallengesPerAccount = 3
+
+// issueChallenge stores a new challenge for pk: a sign-in when aid is "",
+// else adding pk to account aid under generation gen. false when the table
+// is full of live challenges, or for an add when the account or all adds
+// have their share (maxAddChallengesPerAccount). Expired ones are swept
+// when it is full or an add is over its share.
+func (a *accountService) issueChallenge(pk string, nowMs int64, aid string, gen int64) (string, signChallenge, bool, error) {
 	exp := nowMs + account.SignChallengeTTL.Milliseconds()
-	nonce, msg, err := account.NewSignChallenge(pk, exp)
+	newChallenge := account.NewSignChallenge
+	if aid != "" {
+		newChallenge = account.NewAddIdentityChallenge
+	}
+	nonce, msg, err := newChallenge(pk, exp)
 	if err != nil {
 		return "", signChallenge{}, false, err
 	}
-	c := signChallenge{pubkey: pk, message: msg, expiresAt: exp}
+	c := signChallenge{pubkey: pk, message: msg, expiresAt: exp, accountID: aid, gen: gen}
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if a.challenges == nil {
 		a.challenges = map[string]signChallenge{}
 	}
-	if len(a.challenges) >= a.limits.MaxPendingLogins {
+	if len(a.challenges) >= a.limits.MaxPendingLogins || (aid != "" && !a.addChallengeRoom(aid, nowMs, false)) {
 		for id, old := range a.challenges {
 			if old.expiresAt < nowMs {
 				delete(a.challenges, id)
 			}
 		}
-		if len(a.challenges) >= a.limits.MaxPendingLogins {
+		if len(a.challenges) >= a.limits.MaxPendingLogins || (aid != "" && !a.addChallengeRoom(aid, nowMs, true)) {
 			return "", signChallenge{}, false, nil
 		}
 	}
 	a.challenges[nonce] = c
 	return nonce, c, true, nil
+}
+
+// addChallengeRoom reports whether account aid may hold one more add
+// challenge: under maxAddChallengesPerAccount of its own and a quarter of
+// the table for all accounts. Counts only live ones when swept is false.
+// O(MaxPendingLogins); the caller holds claimMu.
+func (a *accountService) addChallengeRoom(aid string, nowMs int64, swept bool) bool {
+	mine, adds := 0, 0
+	for _, c := range a.challenges {
+		if c.accountID == "" || (!swept && c.expiresAt < nowMs) {
+			continue
+		}
+		adds++
+		if c.accountID == aid {
+			mine++
+		}
+	}
+	return mine < maxAddChallengesPerAccount && adds < a.limits.MaxPendingLogins/4
 }
 
 // takeChallenge removes challenge id and returns it while it is live: one
@@ -156,7 +190,7 @@ func (s *Server) handleAccountChallenge(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, "too many sign-ins right now, please try again later")
 		return
 	}
-	id, c, ok, err := a.issueChallenge(pk, a.now().UnixMilli())
+	id, c, ok, err := a.issueChallenge(pk, a.now().UnixMilli(), "", 0)
 	if err != nil || !ok {
 		a.logins.refund()
 		a.ipLimiter.refund(r)
@@ -206,7 +240,7 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 	}
 	nowMs := a.now().UnixMilli()
 	c, ok := a.takeChallenge(body.ChallengeID, nowMs)
-	if !ok || !account.VerifySignedChallenge(c.pubkey, c.message, body.Signature) {
+	if !ok || c.accountID != "" || !account.VerifySignedChallenge(c.pubkey, c.message, body.Signature) {
 		writeError(w, http.StatusUnauthorized, errSignatureRefused)
 		return
 	}

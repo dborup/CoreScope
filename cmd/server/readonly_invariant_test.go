@@ -222,7 +222,7 @@ func nodeTableWritePattern(verb, trailer string) *regexp.Regexp {
 // objections of M2a), and the station photos (#1017 M5), which only the
 // ingestor writes.
 func txTableWritePattern(verb string) *regexp.Regexp {
-	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_proofs|account_my_nodes|account_node_links|account_notices|link_objections|node_claim_photos)[\"`\\]]?"
+	const table = "[\"`\\[]?(transmissions|observations|observers|dropped_packets|ping_triggers|route_mask_changes|node_antenna_claims|node_claim_admin_contacts|accounts|account_identities|account_proofs|account_my_nodes|account_node_links|account_notices|link_objections|node_claim_photos)[\"`\\]]?"
 	return regexp.MustCompile(`(?i)` + verb + `\s+` + table + `\b`)
 }
 
@@ -315,7 +315,10 @@ func TestServerHasNoPacketTableWritesIsSensitive(t *testing.T) {
 		`DELETE FROM node_antenna_claims WHERE status = 'expired'`,
 		`DELETE FROM node_claim_admin_contacts WHERE request_id = ?`,
 		`INSERT INTO node_claim_admin_contacts (request_id, contact) VALUES (?, ?)`,
-		`INSERT INTO accounts (account_id, identity_pubkey) VALUES (?, ?)`,
+		`INSERT INTO accounts (account_id, created_at) VALUES (?, ?)`,
+		`INSERT INTO account_identities (identity_id, account_id, pubkey) VALUES (?, ?, ?)`,
+		`DELETE FROM account_identities WHERE identity_id = ?`,
+		`UPDATE account_identities SET label = ?`,
 		`UPDATE accounts SET session_gen = session_gen + 1`,
 		`DELETE FROM accounts WHERE account_id = ?`,
 		`UPDATE account_proofs SET status = 'proven'`,
