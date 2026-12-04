@@ -47,6 +47,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -128,9 +129,11 @@ func dagiAreaSlotsFor(idx *dagiIndex) *dagiAreaSlots {
 	for si := range t.slots {
 		t.geom[si] = dagiSlotGeometry(&idx.layers[t.slots[si].layer], t.slots[si].key)
 	}
-	if pop, err := dagiPopulationDefault(); err == nil {
+	if pop, err := dagiPopulationLoad(); err == nil {
 		t.population, t.popSource = dagiSlotPopulations(idx, t, pop), &pop.source
 	} else {
+		// The areas show no population; say why, once (review F6).
+		dagiPopulationLog.Do(func() { log.Printf("[dagi] the population table does not load, areas show no population: %v", err) })
 		t.population = dagiSlotPopulations(idx, t, &dagiPopulation{})
 	}
 	dagiAreaSlotsCache[idx] = t
