@@ -279,6 +279,9 @@ func TestDHM734_EveryOverlayHasItsOwnProduct(t *testing.T) {
 			}
 			for _, up := range chain {
 				where := up.Service + "/" + up.Layer
+				if up.Rendered() {
+					where += "/" + up.ID // #1124: two rendered ids share the coverage
+				}
 				pr := overlayProduct(up)
 				if prev, dup := seen[pr]; dup && prev != where {
 					t.Fatalf("product %d is both %s and %s", pr, prev, where)
@@ -287,8 +290,8 @@ func TestDHM734_EveryOverlayHasItsOwnProduct(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 6 { // #792 adds elevation
-		t.Fatalf("products %v, want terrain, exaggerated, ortho, surface, contours and elevation", seen)
+	if len(seen) != 7 { // #792 adds elevation, #1124 elevation-raw
+		t.Fatalf("products %v, want terrain, exaggerated, ortho, surface, contours, elevation and elevation-raw", seen)
 	}
 	// The #687/#728 tests' helper agrees with the table.
 	terrain, _ := dhm.LookupOverlay("terrain")
@@ -556,7 +559,7 @@ func TestDHM734_OpenAPIDocumentsLayersAsOverlayIDs(t *testing.T) {
 			continue
 		}
 		found = true
-		want := []string{"terrain", "surface", "contours", "elevation", terrainLayer} // #792: elevation
+		want := []string{"terrain", "surface", "contours", "elevation", "elevation-raw", terrainLayer} // #792: elevation; #1124: elevation-raw
 		if !reflect.DeepEqual(p.Schema.Enum, want) || p.Schema.Type != "string" {
 			t.Errorf("layers schema %+v, want string enum %v", p.Schema, want)
 		}
@@ -570,7 +573,7 @@ func TestDHM734_OpenAPIDocumentsLayersAsOverlayIDs(t *testing.T) {
 		t.Fatal("layers not declared")
 	}
 	for _, s := range []string{
-		"layers=terrain, surface, contours or elevation", surfaceLayer + " from Datafordeleren's DHM WMS, zoom 7-19", // #792: elevation
+		"layers=terrain, surface, contours, elevation or elevation-raw", surfaceLayer + " from Datafordeleren's DHM WMS, zoom 7-19", // #792: elevation
 		contourLayer + " from the same WMS, zoom 14-19", "no fallback", "alias",
 	} {
 		if !strings.Contains(op.Description, s) {
@@ -614,10 +617,12 @@ func TestDHM734_ClientConfigOffersTheOverlays(t *testing.T) {
 		{ID: "surface", MinZoom: 7, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"},   // #1065
 		{ID: "contours", MinZoom: 14, MaxZoom: 19, DatasetName: "Danmarks Højdemodel", DatasetURL: "https://datafordeler.dk/dataoversigt/danmarks-hoejdemodel-dhm/dhm-wms/"}, // #1065
 	}
-	// #792 appends elevation, which dhm_overlay_792_test.go pins; the
-	// #734 entries before it are unchanged.
-	if len(b.Overlays) != len(want)+1 || !strings.Contains(string(b.Overlays[len(want)]["id"]), `"elevation"`) {
-		t.Fatalf("overlays %s, want %d entries and elevation", raw, len(want))
+	// #792 appends elevation, which dhm_overlay_792_test.go pins, and
+	// #1124 elevation-raw (dhm_overlay_1124_test.go); the #734 entries
+	// before them are unchanged.
+	if len(b.Overlays) != len(want)+2 || !strings.Contains(string(b.Overlays[len(want)]["id"]), `"elevation"`) ||
+		!strings.Contains(string(b.Overlays[len(want)+1]["id"]), `"elevation-raw"`) {
+		t.Fatalf("overlays %s, want %d entries, elevation and elevation-raw", raw, len(want))
 	}
 	for i, entry := range b.Overlays[:len(want)] {
 		keys := make([]string, 0, len(entry))
