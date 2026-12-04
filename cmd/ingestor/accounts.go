@@ -93,6 +93,9 @@ type accountRunner struct {
 	// insert; rebuilt with pending.
 	links  pendingCodes[pendingLink]
 	loaded bool
+	// snapshot is the daily owner snapshot's config (#1114 M4b); nil while
+	// owner accounts are off, and then no snapshot is written.
+	snapshot *ownerSnapshotConfig
 }
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
@@ -633,6 +636,7 @@ func (r *accountRunner) Prune(ctx context.Context) {
 	if _, err := r.queue.Prune(now, r.limits.ResultTTL, r.limits.MaxResults); err != nil {
 		log.Printf("[accounts] queue prune failed: %v", err)
 	}
+	r.snapshotOwners(ctx)
 }
 
 // Start runs RunOnce every tick and Prune every pruneEvery. The returned func

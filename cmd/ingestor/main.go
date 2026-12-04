@@ -172,6 +172,10 @@ func main() {
 		}
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
+	if cfg.Accounts.Requested() {
+		oc := newOwnerSnapshotConfig(cfg)
+		accounts.snapshot = &oc
+	}
 	accounts.RunOnce(context.Background())
 	store.accounts = accounts
 	stopAccounts := accounts.Start(2*time.Second, time.Hour)

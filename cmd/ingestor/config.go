@@ -12,6 +12,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry"
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
 	"github.com/meshcore-analyzer/geofilter"
@@ -114,6 +115,14 @@ type Config struct {
 	// Messages from blacklisted observers are silently discarded — no DB writes,
 	// no UpsertObserver, no observations, no metrics.
 	ObserverBlacklist []string `json:"observerBlacklist,omitempty"`
+
+	// NodeBlacklist, HiddenNamePrefixes and HealthThresholds are the
+	// server's config.json keys, read here only for the daily owner
+	// snapshot (#1114 M4b), so its coverage hides and counts nodes by the
+	// server's rules.
+	NodeBlacklist      []string                    `json:"nodeBlacklist,omitempty"`
+	HiddenNamePrefixes []string                    `json:"hiddenNamePrefixes,omitempty"`
+	HealthThresholds   *ownertrend.ThresholdConfig `json:"healthThresholds,omitempty"`
 
 	// obsBlacklistSetCached is the lazily-built lowercase set for O(1) lookups.
 	obsBlacklistSetCached map[string]bool
@@ -308,6 +317,9 @@ type RetentionConfig struct {
 	InactiveNodeDays  int `json:"inactiveNodeDays"`
 	NodeChangeDays    int `json:"nodeChangeDays"`
 	ObserverPurgeDays int `json:"observerPurgeDays"`
+	// OwnerSnapshotDays keeps the daily owner snapshots (#1114 M4b) for
+	// this many days; 0 or unset keeps defaultOwnerSnapshotDays (730).
+	OwnerSnapshotDays int `json:"ownerSnapshotDays"`
 }
 
 // TableRetention holds the opt-in retention windows, in days, of the tables
