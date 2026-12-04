@@ -180,8 +180,8 @@ function profileFor(q) {
       const l = document.querySelector('[data-testid="ac-current"]');
       const b = l.querySelector('[data-testid="ac-current-badge"]');
       const cs = getComputedStyle(document.documentElement);
-      const v = l.querySelector('[data-testid="ac-current-viewer"]');
-      return { text: l.textContent, source: l.getAttribute('data-source'), badge: b && b.textContent, badgeClass: b && b.className, viewer: v && v.textContent,
+      // #1033 E: the viewer note is the line's tooltip, not a line of its own.
+      return { text: l.textContent, source: l.getAttribute('data-source'), badge: b && b.textContent, badgeClass: b && b.className, viewer: l.getAttribute('title'),
         badgeColor: b && getComputedStyle(b).borderTopColor, ownerVar: cs.getPropertyValue('--owner-badge').trim(),
         successVar: cs.getPropertyValue('--success').trim() };
     });
@@ -220,7 +220,7 @@ function profileFor(q) {
     for (const [ans, badge, re] of [
       [{ antennaM: 24, antennaSource: 'operator-node', assumed: false }, 'operator', /24 m.*set by the operator for this node/],
       [{ antennaM: 22, antennaSource: 'dsm-estimate', assumed: true }, 'estimate', /22 m.*estimated from surface model/],
-      [{ antennaM: 10, antennaSource: 'role-default', assumed: true, estimatePending: true }, 'default', /10 m.*role default for this node type\. A path profile may still raise it/],
+      [{ antennaM: 10, antennaSource: 'role-default', assumed: true, estimatePending: true }, 'default', /10 m, source: role default for this node type \(a path profile may raise it to a surface estimate\)\./], // #1033 E: one sentence
     ]) {
       const { ctx, page } = await newCtx({ antenna: ans });
       await openNode(page, PK);

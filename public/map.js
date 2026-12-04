@@ -1920,7 +1920,7 @@
       label.style.cssText = 'position:absolute;top:10px;left:50px;right:10px;z-index:1000;background:var(--input-bg);color:var(--text);padding:4px 10px;border-radius:4px;font-size:12px';
       container.appendChild(label);
     }
-    label.textContent = window.EstimatedPositions.disabledMessage;
+    label.textContent = window.EstimatedPositions.disabledText('feature');
   }
 
   // #123: every call is a new request generation; only the newest request

@@ -26,6 +26,7 @@
 // Usage: BASE_URL=http://localhost:13581 node test-xss-429-home-footer-e2e.js
 'use strict';
 const { chromium } = require('playwright');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const SAFE_PROTOCOLS = ['http:', 'https:'];
@@ -310,6 +311,7 @@ function protocolOf(u) {
       overrides: { branding: { logoUrl: HOSTILE_LOGOS[0] } },
     });
     await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+    await unlockSiteAdmin(page); // #1033 E: Branding is an admin tab
     await page.click('#customizeToggle');
     const tab = await page.$('.cust-tab[data-tab="branding"]');
     if (tab) await tab.click();
@@ -324,6 +326,7 @@ function protocolOf(u) {
   await step('customizer: typing a javascript: logo URL does not reach the navbar', async () => {
     const { ctx, page } = await openPage(browser, {});
     await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+    await unlockSiteAdmin(page); // #1033 E: Branding is an admin tab
     await page.click('#customizeToggle');
     const tab = await page.$('.cust-tab[data-tab="branding"]');
     if (tab) await tab.click();
@@ -394,6 +397,7 @@ function protocolOf(u) {
       overrides: { branding: { logoUrl: SAFE_LOGO } },
     });
     await page.goto(BASE + '/#/home', { waitUntil: 'load' });
+    await unlockSiteAdmin(page); // #1033 E: Branding is an admin tab
     await page.click('#customizeToggle');
     const tab = await page.$('.cust-tab[data-tab="branding"]');
     if (tab) await tab.click();

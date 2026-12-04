@@ -1013,20 +1013,23 @@
 
   // currentHeight is the node page's line for GET /api/nodes/{pk}/antenna:
   // the height this site uses, the profile's badge for its source (owner,
-  // estimate, operator, default), the profile's wording for it and, where
-  // the viewer's settings can change it, a note saying so. tp is
-  // TerrainProfile (heightBadge, sourceLabel); null without an answer.
+  // estimate, operator, default) and the profile's wording for it. #1033 E:
+  // one sentence that names the source; a pending surface estimate is a
+  // clause in it, and the note on the viewer's own settings (viewer) is the
+  // line's tooltip, not a further line. tp is TerrainProfile (heightBadge,
+  // sourceLabel); null without an answer.
   function currentHeight(r, tp) {
     if (!r || typeof r.antennaM !== 'number' || !isFinite(r.antennaM) || typeof r.antennaSource !== 'string') return null;
     var out = {
       height: fmtHeight(r.antennaM),
       label: (tp && tp.sourceLabel ? tp.sourceLabel(r.antennaSource) : '') || r.antennaSource,
-      note: r.estimatePending ? 'A path profile may still raise it to a surface estimate.' : '',
+      note: r.estimatePending ? 'a path profile may raise it to a surface estimate' : '',
       viewer: VIEWER_SOURCES[r.antennaSource] ? VIEWER_NOTE : '',
       badge: tp && tp.heightBadge ? tp.heightBadge(r.antennaSource) : null,
       source: r.antennaSource
     };
-    out.text = CURRENT_LABEL + out.height + ', ' + out.label + '.' + (out.note ? ' ' + out.note : '') + (out.viewer ? ' ' + out.viewer : '');
+    out.sourceText = ', source: ' + out.label + (out.note ? ' (' + out.note + ')' : '') + '.';
+    out.text = CURRENT_LABEL + out.height + out.sourceText;
     return out;
   }
 
@@ -1039,6 +1042,7 @@
       line.textContent = '';
       line.appendChild(el('span', 'ac-current-label', CURRENT_LABEL));
       line.appendChild(el('strong', 'ac-current-value', cur.height));
+      line.appendChild(el('span', 'ac-current-source', cur.sourceText));
       if (cur.badge) {
         var b = el('span', 'tp-hbadge tp-hbadge-' + cur.badge.key, cur.badge.label);
         b.title = cur.badge.title;
@@ -1046,12 +1050,30 @@
         line.appendChild(document.createTextNode(' '));
         line.appendChild(b);
       }
-      line.appendChild(el('span', 'ac-current-source', ' ' + cur.label + '.' + (cur.note ? ' ' + cur.note : '')));
-      if (cur.viewer) {
-        var v = el('span', 'ac-current-viewer', cur.viewer);
-        v.setAttribute('data-testid', 'ac-current-viewer');
-        line.appendChild(v);
+      // N1: a touch screen shows no title, so a tappable (i) opens the
+      // same note as a muted line below; the title stays for a mouse.
+      var note = line.nextElementSibling;
+      if (!note || !note.classList.contains('ac-current-note')) {
+        note = el('p', 'ac-current-note');
+        note.setAttribute('data-testid', 'ac-current-note');
+        line.parentNode.insertBefore(note, line.nextSibling);
       }
+      note.textContent = cur.viewer;
+      note.hidden = true;
+      if (cur.viewer) {
+        line.title = cur.viewer;
+        var info = el('button', 'ac-current-info', '\u24d8');
+        info.type = 'button';
+        info.setAttribute('data-testid', 'ac-current-info');
+        info.setAttribute('aria-label', 'About your own path profiles');
+        info.setAttribute('aria-expanded', 'false');
+        info.addEventListener('click', function () {
+          note.hidden = !note.hidden;
+          info.setAttribute('aria-expanded', String(!note.hidden));
+        });
+        line.appendChild(document.createTextNode(' '));
+        line.appendChild(info);
+      } else line.removeAttribute('title');
       line.setAttribute('data-source', cur.source);
       line.hidden = false;
     }, function () { /* no line */ });

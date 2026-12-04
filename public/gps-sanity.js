@@ -70,7 +70,7 @@
         if (window.EstimatedPositions?.enabled(data) === false) {
           rows = [];
           if (statusEl) statusEl.textContent = '';
-          if (contentEl) contentEl.innerHTML = window.EstimatedPositions.disabledNoticeHTML;
+          if (contentEl) contentEl.innerHTML = window.EstimatedPositions.disabledHTML('feature');
           var filterInput = document.getElementById('gps-sanity-filter');
           if (filterInput) filterInput.disabled = true;
           return;

@@ -207,7 +207,9 @@ function makeSandbox(apiImpl) {
   const archivedPath = { hash: 'historic', branches: [{ hops: 0, points: [], observer: { name: 'Saved station', lat: 56, lon: 10 } }] };
   const pingOptions = (loadPath) => ({ loadPath, routePrefix: '#/ping-scores/', routeQueryKey: 'record', shareURL: 'https://stg.meshview.dk/#/ping-scores/historic?viewPath=1&record=allTime.farthestPing' });
 
-  await historyCase('operator policy waits for config, hides approximate points/controls, and keeps real GPS', async () => {
+  // #1033 E: a visitor reads the neutral text, an admin (SiteAdmin
+  // unlocked) the operator explanation.
+  for (const admin of [false, true]) await historyCase('operator policy waits for config, hides approximate points/controls, and keeps real GPS (' + (admin ? 'admin' : 'visitor') + ')', async () => {
     let finishConfig;
     const ctx = makeSandbox(async () => ({ branches: [{ hops: 2, points: [
       { name: 'Estimated relay', lat: 56.1, lon: 10.1, approx: true },
@@ -217,6 +219,7 @@ function makeSandbox(apiImpl) {
     ctx.document.querySelector = () => null;
     ctx.document.head = { appendChild() {} };
     vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx);
+    if (admin) ctx.window.SiteAdmin = { isAdmin: () => true };
     const counts = installHistoryLeaflet(ctx);
     const coordinates = [];
     ctx.L.circleMarker = point => { coordinates.push(point); return { addTo() { return this; }, bindTooltip() { return this; }, on() { return this; } }; };
@@ -228,7 +231,9 @@ function makeSandbox(apiImpl) {
     assert.strictEqual(coordinates.length, 1);
     assert.strictEqual(coordinates[0][0], 56.2, 'only reported GPS is plotted');
     assert.strictEqual(ctx.document.getElementById('packetPathApproxLegend').style.display, 'none');
-    assert.ok(ctx.document.getElementById('packetPathEstimatePolicy').textContent.includes('disabled by the instance operator'));
+    const policy = ctx.document.getElementById('packetPathEstimatePolicy').textContent;
+    if (admin) assert.strictEqual(policy, 'Estimated positions are disabled by the instance operator.');
+    else assert.strictEqual(policy, 'Position unknown for hops that send no GPS position.');
     assert.strictEqual(ctx.document.getElementById('packetPathApproxOnly'), null);
     ctx.window.PacketPathMap.close();
   });

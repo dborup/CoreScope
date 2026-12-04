@@ -1956,32 +1956,70 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   });
 
   // #315: theme-refresh re-selects the node only while the URL names it.
+  // #1033 E: the side pane's URL is #/nodes?node=<key>; #/nodes/<key> is
+  // always the full node page, so it never names the pane's selection.
   const hashNames = ctx._nodesHashNamesNode;
   const key = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
   const other = '11' + key.slice(2);
 
-  test('hashNamesNode: #/nodes/<key> names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key, key), true);
+  test('hashNamesNode: #/nodes?node=<key> names the node', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + key, key), true);
   });
 
-  test('hashNamesNode: #/nodes/<key>?section=x names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), true);
+  test('hashNamesNode: the list params beside node= do not matter', () => {
+    assert.strictEqual(hashNames('#/nodes?tab=repeater&search=ab&node=' + key, key), true);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + '&adverts=flood', key), true);
   });
 
-  test('hashNamesNode: #/nodes/<otherkey>?x does not name the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + other + '?x', key), false);
+  test('hashNamesNode: #/nodes/<key> is the full page, not the pane', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key, key), false);
+    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), false);
   });
 
-  test('hashNamesNode: a longer key that starts with <key> does not name it', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff?x', key), false);
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff', key), false);
+  test('hashNamesNode: another or a longer key does not name it', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + other, key), false);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + 'ff', key), false);
   });
 
-  test('hashNamesNode: list and search hashes do not name the node', () => {
+  test('hashNamesNode: list, search and other pages do not name the node', () => {
     assert.strictEqual(hashNames('#/nodes?search=' + key, key), false);
     assert.strictEqual(hashNames('#/nodes', key), false);
+    assert.strictEqual(hashNames('#/map?node=' + key, key), false);
+    assert.strictEqual(hashNames('#/nodesx?node=' + key, key), false);
     assert.strictEqual(hashNames('', key), false);
     assert.strictEqual(hashNames(null, key), false);
+  });
+
+  test('paneHash: the list URL plus node=<key>, never #/nodes/<key>', () => {
+    const h = ctx._nodesPaneHash(key);
+    assert.strictEqual(h, '#/nodes?node=' + key);
+    assert.strictEqual(hashNames(h, key), true);
+    assert.strictEqual(ctx._nodesPaneHash('a b/c'), '#/nodes?node=a%20b%2Fc');
+  });
+
+  // #1033 E: the node status row when estimated positions are off.
+  test('estimate policy row: visitors read "Position unknown" only without a fix', () => {
+    const policy = ctx._nodesRenderEstimatePolicy;
+    ctx.window.EstimatedPositions = {
+      enabled: () => false,
+      disabledHTML: (w) => '<p data-estimated-positions-disabled>' + (ctx.window.SiteAdmin && ctx.window.SiteAdmin.isAdmin() ? 'OPERATOR' : 'Position unknown') + '-' + w + '</p>',
+    };
+    delete ctx.window.SiteAdmin;
+    assert.strictEqual(policy(true, true), '', 'a node with a GPS fix has no row for visitors');
+    assert.strictEqual(policy(true, false), '');
+    const full = policy(false, true);
+    assert.ok(/^<tr><td>Location<\/td><td><p data-estimated-positions-disabled>Position unknown-node<\/p><\/td><\/tr>$/.test(full), full);
+    const pane = policy(false, false);
+    assert.ok(/^<dt>Location<\/dt><dd><p data-estimated-positions-disabled>Position unknown-node<\/p><\/dd>$/.test(pane), pane);
+    ctx.window.SiteAdmin = { isAdmin: () => true };
+    for (const hasLoc of [true, false]) {
+      assert.ok(policy(hasLoc, true).startsWith('<tr><td>Position estimates</td><td><p data-estimated-positions-disabled>OPERATOR'), 'admin full ' + hasLoc);
+      assert.ok(policy(hasLoc, false).startsWith('<dt>Position estimates</dt><dd><p data-estimated-positions-disabled>OPERATOR'), 'admin pane ' + hasLoc);
+    }
+    ctx.window.EstimatedPositions.enabled = () => true;
+    assert.strictEqual(policy(false, true), '', 'estimates on: no row');
+    delete ctx.window.SiteAdmin;
+    delete ctx.window.EstimatedPositions;
   });
 }
 
