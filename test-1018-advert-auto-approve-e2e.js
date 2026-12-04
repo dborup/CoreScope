@@ -35,7 +35,7 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -157,6 +157,10 @@ async function main() {
       await step(`${run.label}: a height, details with a hardware model under other and a public contact get a code`, async () => {
         await page.goto(base + '/#/nodes/' + pk + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector(SECTION + ':visible', { timeout: 30000 });
+        // The deep link scrolls the page to the section on its own, 300 ms
+        // after it renders; a tap aimed before that scroll lands on the
+        // hint text instead (CI at 375x560). Tap once the page is still.
+        await waitForArrivalScroll(page);
         await tap(`${SECTION} label:has([data-testid="ac-mode-set"])`);
         await page.waitForSelector(SECTION + ' [data-testid="ac-height"]:visible');
         await tap(SECTION + ' [data-testid="ac-height"]');

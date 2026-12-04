@@ -113,4 +113,63 @@ async function tapWhenSettled(page, sel, opts) {
     (last ? JSON.stringify({ box: last.box, hit: last.hit, pressed: last.pressed }) : 'no box'));
 }
 
-module.exports = { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX };
+/* waitForArrivalScroll: let a deep link's own scroll finish before the
+ * first tap (CI flake: test-1018-advert-auto-approve-e2e.js at 375x560).
+ *
+ * A node page opened with ?section= scrolls itself to that section: the
+ * owner section once 50 ms after it renders, and nodes.js smoothly 300 ms
+ * after the page renders (deep-link-scroll.js; a touch before then cancels
+ * it). tapWhenSettled centres the control before every read, so a page
+ * scroll between two reads does not show as movement. When the arrival
+ * scroll starts after the last read, it moves the page under the finger,
+ * and the tap lands on the hint text or the heading instead of the
+ * control. Nothing fails at the tap; the next wait times out.
+ *
+ * A reader taps once the page has stopped moving, and so does a suite
+ * after this: it resolves once minMs have passed since the call and no
+ * scroll event has fired on any scroller for quietMs. The check is made
+ * again two animation frames later, because a smooth scroll that has just
+ * started fires its first scroll event only with the next frame.
+ *
+ * Call it after the deep-linked section is visible. The first check is a
+ * timer due minMs after the call, and timers run in order of due time, so
+ * a page timer due earlier (the 300 ms scroll) has run before it, however
+ * late a loaded machine runs them. Options: minMs (default 400), quietMs (200),
+ * intervalMs (50), timeoutMs (10000). Guarded by test-tap-when-settled.js.
+ */
+const ARRIVAL_DEFAULTS = { minMs: 400, quietMs: 200, intervalMs: 50, timeoutMs: 10000 };
+
+// settleScroll runs in the page (and against a fake window in the guard).
+function settleScroll(win, o) {
+  return new Promise(function (resolve, reject) {
+    var now = function () { return win.performance.now(); };
+    var start = now(), last = start;
+    var onScroll = function () { last = now(); };
+    var LISTEN = { capture: true, passive: true };
+    win.addEventListener('scroll', onScroll, LISTEN);
+    function finish(err) {
+      win.removeEventListener('scroll', onScroll, LISTEN);
+      if (err) reject(err); else resolve(Math.round(now() - start));
+    }
+    function still() { var t = now(); return t - start >= o.minMs && t - last >= o.quietMs; }
+    function poll() {
+      if (now() - start >= o.timeoutMs) return finish(new Error('the page kept scrolling for ' + o.timeoutMs + ' ms'));
+      if (!still()) return win.setTimeout(poll, o.intervalMs);
+      win.requestAnimationFrame(function () {
+        win.requestAnimationFrame(function () {
+          if (still()) finish(); else win.setTimeout(poll, o.intervalMs);
+        });
+      });
+    }
+    // One timer due at minMs: browsers run timers in order of due time, so
+    // a page timer due earlier has run before the first check.
+    win.setTimeout(poll, o.minMs);
+  });
+}
+
+async function waitForArrivalScroll(page, opts) {
+  const o = Object.assign({}, ARRIVAL_DEFAULTS, opts || {});
+  return page.evaluate('(' + settleScroll + ')(window, ' + JSON.stringify(o) + ')');
+}
+
+module.exports = { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS };
