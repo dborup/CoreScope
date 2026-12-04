@@ -39,6 +39,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin'); // #1033 E: admin tabs
 
 const BASE = process.env.BASE_URL || 'http://localhost:13800';
 const TOKEN = 'e2e-741-dummy-token';
@@ -239,6 +240,7 @@ const dfIn = (ids) => ids.filter((id) => id.indexOf('dataforsyningen-') === 0);
       await page.goto(`${BASE}/${DK}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('[data-bottom-nav-tab="more"]', { state: 'visible', timeout: 20000 });
       await openDisplay(page);
+      await unlockSiteAdmin(page);
       await page.tap('.cust-tab[data-tab="branding"]');
       const field = '.cust-panel[data-panel="branding"].active input[data-cv2-field="branding.siteName"]';
       await page.waitForSelector(field, { state: 'visible', timeout: 4000 });

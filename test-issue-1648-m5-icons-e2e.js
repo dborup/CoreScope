@@ -19,6 +19,7 @@
 
 const { chromium } = require('playwright');
 const assert = require('assert');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin'); // #1033 E: admin tabs
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
 const M5_FORBIDDEN_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}◆●■▲★☆○✓✗⚠✉✕]/u;
@@ -134,6 +135,7 @@ async function main() {
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(700);
+  await unlockSiteAdmin(page);
   // Re-open customize and switch to Home tab.
   await page.evaluate(() => {
     const btn = document.querySelector('[data-toggle="customize"], #customizeToggle, .cust-toggle, [aria-label*="ustomize" i]');

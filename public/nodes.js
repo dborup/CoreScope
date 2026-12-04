@@ -234,7 +234,34 @@
     // filters then replaces that hash and the router re-opens Nodes.
     if (!m) return;
     if (m[1]) subpath = m[1];
+    if (!subpath && selectedKey) { history.replaceState(null, '', paneHash(selectedKey)); return; }
     history.replaceState(null, '', '#/nodes' + subpath + buildNodesQuery(activeTab, search));
+  }
+
+  // #1033 E: the side pane's URL. #/nodes/<key> always opens the full node
+  // page; the pane a row click opens is the list's own URL with
+  // node=<key>, so a link to #/nodes/<key> is never the current hash on the
+  // list and always reaches the router (a same-hash link fires no
+  // hashchange and used to leave the pane in place).
+  // selectNode() writes it only when the hash does not already name the
+  // node, so a reload keeps the pane's own params (?adverts=, #2073).
+  function paneHash(pubkey) {
+    var q = buildNodesQuery(activeTab, search);
+    return '#/nodes' + q + (q ? '&' : '?') + 'node=' + encodeURIComponent(pubkey);
+  }
+
+  // #1033 E: the node status row while estimated positions are off.
+  // Visitors read a neutral "Position unknown", and only for a node without
+  // a GPS fix; an admin (SiteAdmin) reads the operator explanation.
+  // full: a <tr> of the full page's table, else a <dt>/<dd> of the pane.
+  function renderEstimatePolicy(hasLoc, full) {
+    var EP = window.EstimatedPositions;
+    if (!EP || EP.enabled() !== false) return '';
+    var admin = !!(window.SiteAdmin && window.SiteAdmin.isAdmin());
+    if (!admin && hasLoc) return '';
+    var label = admin ? 'Position estimates' : 'Location';
+    var html = EP.disabledHTML('node');
+    return full ? '<tr><td>' + label + '</td><td>' + html + '</td></tr>' : '<dt>' + label + '</dt><dd>' + html + '</dd>';
   }
 
   function renderNodeTimestampHtml(isoString) {
@@ -814,6 +841,7 @@
     const _urlSearch = _listUrlParams.get('search');
     if (_urlTab && TABS.some(function(t) { return t.key === _urlTab; })) activeTab = _urlTab;
     if (_urlSearch) search = _urlSearch;
+    const _urlNode = _listUrlParams.get('node');
     // #749 — restore sort from URL (overrides localStorage persistence).
     var _urlSort = _listUrlParams.get('sort');
     if (_urlSort && window.URLState) {
@@ -870,7 +898,8 @@
     });
 
     loadNodes();
-    if (directNode) selectNode(directNode);
+    // #1033 E: a reload or a shared link of the pane (#/nodes?node=<key>).
+    if (_urlNode) selectNode(_urlNode);
     // Auto-refresh when ADVERT packets arrive via WebSocket (fixes #131)
     wsHandler = debouncedOnWS(function (msgs) {
       const advertMsgs = msgs.filter(isAdvertMessage);
@@ -1196,9 +1225,11 @@
           ${stats.avgHops ? `<tr><td>Avg Hops</td><td>${stats.avgHops}</td></tr>` : ''}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
           ${hasEstLoc ? `<tr><td>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></td><td>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></td></tr>` : ''}
-          ${!estimatesEnabled ? `<tr><td>Position estimates</td><td>${window.EstimatedPositions.disabledNoticeHTML}</td></tr>` : ''}
+          ${renderEstimatePolicy(hasLoc, true)}
           ${renderHashPrefix(n, true)}
         </table>
+
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1224,7 +1255,6 @@
 
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
@@ -2169,12 +2199,12 @@
     init(appEl, pubkey);
   }
 
-  // Whether `hash` is the URL selectNode() writes for `pubkey`
-  // (#/nodes/<key>, any query after it).
+  // Whether `hash` is the URL selectNode() writes for `pubkey`: the list's
+  // URL with node=<key> (#1033 E), whatever list params sit beside it.
   function hashNamesNode(hash, pubkey) {
-    const want = '#/nodes/' + encodeURIComponent(pubkey);
     const h = String(hash || '');
-    return h === want || h.indexOf(want + '?') === 0;
+    if (!/^#\/nodes(\?|$)/.test(h)) return false;
+    return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
   async function selectNode(pubkey) {
@@ -2189,7 +2219,7 @@
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
       selectedKey = pubkey;
-      history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
+      if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
       renderRows();
       const so = window.SlideOver.open({
         title: 'Node detail',
@@ -2220,7 +2250,7 @@
       return;
     }
     selectedKey = pubkey;
-    history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
+    if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
     const panel = document.getElementById('nodesRight');
     panel.classList.remove('empty');
@@ -2303,7 +2333,7 @@
             ${stats.avgHops ? `<dt>Avg Hops</dt><dd>${stats.avgHops}</dd>` : ''}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
             ${hasEstLoc ? `<dt>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></dt><dd>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></dd>` : ''}
-            ${!estimatesEnabled ? `<dt>Position estimates</dt><dd>${window.EstimatedPositions.disabledNoticeHTML}</dd>` : ''}
+            ${renderEstimatePolicy(hasLoc, false)}
             ${renderHashPrefix(n, false)}
           </dl>
         </div>
@@ -2489,10 +2519,12 @@
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
+      // #1033 E: an admin unlock or Lock changes the operator notices.
+      window.addEventListener('site-admin-changed', _themeRefreshHandler);
       return init(app, routeParam);
     },
     destroy: function() {
-      if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
+      if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); window.removeEventListener('site-admin-changed', _themeRefreshHandler); _themeRefreshHandler = null; }
       return destroy();
     }
   });
@@ -2500,6 +2532,8 @@
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
   window._nodesHashNamesNode = hashNamesNode;
+  window._nodesPaneHash = paneHash;
+  window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };

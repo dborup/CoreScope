@@ -176,11 +176,12 @@ test('currentHeight: the profile badge and wording for each source', () => {
     sourceLabel: (s) => ({ owner: 'set by the node owner', 'dsm-estimate': 'estimated from surface model' })[s] || '' };
   const o = AC.currentHeight({ antennaM: 18.5, antennaSource: 'owner', assumed: false }, TP);
   eq([o.height, o.label, o.badge.key], ['18.5 m', 'set by the node owner', 'owner']);
-  assert.ok(o.text.startsWith('This site\u2019s height: 18.5 m, set by the node owner. Your own path profiles may use another height'), o.text);
+  // #1033 E: one sentence naming the source; the viewer note is the tooltip.
+  assert.strictEqual(o.text, 'This site\u2019s height: 18.5 m, source: set by the node owner.');
   const e = AC.currentHeight({ antennaM: 22, antennaSource: 'dsm-estimate', assumed: true }, TP);
   eq([e.height, e.badge.key], ['22 m', 'estimate']);
   const p = AC.currentHeight({ antennaM: 10, antennaSource: 'role-default', assumed: true, estimatePending: true }, null);
-  assert.ok(/^This site\u2019s height: 10 m, role-default\. A path profile may still raise it/.test(p.text), p.text);
+  assert.strictEqual(p.text, 'This site\u2019s height: 10 m, source: role-default (a path profile may raise it to a surface estimate).');
   for (const bad of [null, {}, { antennaM: '18', antennaSource: 'owner' }, { antennaM: 18 }, { antennaM: NaN, antennaSource: 'owner' }]) {
     assert.strictEqual(AC.currentHeight(bad, TP), null, JSON.stringify(bad));
   }

@@ -4,7 +4,7 @@
  *
  * The nodes page re-selects its open node on theme-refresh (a 300 ms timer
  * in app.js after every theme change, page load included), and selecting
- * writes #/nodes/<key>. When that timer ran after a navigation had put its
+ * writes #/nodes?node=<key> (#/nodes/<key> before #1033 E). When that timer ran after a navigation had put its
  * new hash in place but before its hashchange, the router read the
  * rewritten hash and opened the old node's full page instead of the page
  * asked for (#315's suite: a 10 s click timeout on the next list's row, 2
@@ -67,7 +67,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       .slice(0, 2).map((r) => r.getAttribute('data-key')));
     await page.click(`#nodesBody tr[data-key="${a}"]`);
     await page.waitForSelector('#nodesRight .node-detail');
-    assert(await page.evaluate(() => location.hash) === '#/nodes/' + encodeURIComponent(a), 'hash after the click');
+    // #1033 E: the pane's address is the list's, with node=<key>.
+    const paneHash = '#/nodes?node=' + encodeURIComponent(a);
+    assert(await page.evaluate(() => location.hash) === paneHash, 'hash after the click');
 
     await step('a theme-refresh with the pane open re-renders it and keeps its address', async () => {
       await page.evaluate(() => {
@@ -76,7 +78,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
       await page.waitForSelector('#nodesRight .node-detail:not([data-e2e-old])');
       const hash = await page.evaluate(() => location.hash);
-      assert(hash === '#/nodes/' + encodeURIComponent(a), 'hash: ' + hash);
+      assert(hash === paneHash, 'hash: ' + hash);
     });
 
     await step('a theme-refresh between a navigation\'s commit and its hashchange does not redirect it', async () => {

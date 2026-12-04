@@ -124,6 +124,7 @@ run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
 run test-1033-live-feed-hold.js
+run test-1033-e-visitor.js
 run test-live-scope-color.js
 run test-881-live-moments.js
 run test-881-m3-customizer-moments.js

@@ -2199,6 +2199,13 @@
       '.cust-dl-btn:hover{background:var(--surface-3)}',
       '.cust-reset-all{background:var(--surface-2);color:#ef4444;border:1px solid #ef4444!important}',
       '.cust-reset-all:hover{background:#ef4444;color:#fff}',
+      '.cv2-admin-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
+      '.cv2-admin-label{flex-basis:100%;font-size:12px;font-weight:600}',
+      '.cv2-admin-form input{flex:1 1 160px;min-width:0;min-height:44px;box-sizing:border-box;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--input-bg);color:var(--text);font-size:13px}',
+      '.cv2-admin-btn{min-height:44px;padding:6px 16px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);color:var(--text);cursor:pointer;font-size:13px}',
+      '.cv2-admin-btn:hover{background:var(--surface-3)}',
+      '.cv2-admin-msg{font-size:12px;color:var(--text-muted);margin:0 0 8px}',
+      '.cv2-admin-msg.error{color:var(--status-red)}',
       '.cust-section-title{font-size:16px;font-weight:600;margin:0 0 12px}',
       '.cust-preset-btn{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 10px;border:2px solid var(--border);border-radius:8px;background:var(--surface-1);cursor:pointer;min-width:72px;color:var(--text)}',
       '.cust-preset-btn.active{border-color:var(--accent);background:var(--selected-bg)}',
@@ -2211,6 +2218,25 @@
   function _tabBadge(section) {
     var n = _countOverrides(section);
     return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : '';
+  }
+
+  // #1033 E: Branding, Home and GeoFilter are operator settings: shown only
+  // to an admin who unlocked them with the admin key (SiteAdmin, in
+  // admin-key.js). Visitors keep their own display choices (theme, colours,
+  // units, map backgrounds) in the other tabs.
+  var ADMIN_TABS = ['branding', 'home', 'geofilter'];
+  var ALL_TAB_IDS = ['branding', 'theme', 'nodes', 'home', 'display', 'geofilter', 'export'];
+  function _isSiteAdmin() {
+    return !!(typeof window !== 'undefined' && window.SiteAdmin && window.SiteAdmin.isAdmin());
+  }
+  // The tabs this viewer gets, in order: the operator's disabledTabs (#1508)
+  // apply to everyone, the admin tabs only with the key.
+  function _visibleTabIds() {
+    var disabled = (typeof window !== 'undefined' && window.MC_CUSTOMIZER_CFG && window.MC_CUSTOMIZER_CFG.disabledTabs) || [];
+    var admin = _isSiteAdmin();
+    return ALL_TAB_IDS.filter(function (id) {
+      return disabled.indexOf(id) === -1 && (admin || ADMIN_TABS.indexOf(id) === -1);
+    });
   }
 
   function _renderTabs() {
@@ -2226,11 +2252,9 @@
     // #1508 — operators can hide individual tabs server-side via
     // config.customizer.disabledTabs. The list arrives on
     // window.MC_CUSTOMIZER_CFG (set by roles.js after /api/config/client).
-    // Default empty so behavior is unchanged when the field is absent.
-    var disabled = (typeof window !== 'undefined' && window.MC_CUSTOMIZER_CFG && window.MC_CUSTOMIZER_CFG.disabledTabs) || [];
-    if (disabled.length) {
-      tabs = tabs.filter(function (t) { return disabled.indexOf(t.id) === -1; });
-    }
+    // #1033 E — and the admin tabs need the admin key (_visibleTabIds).
+    var visible = _visibleTabIds();
+    tabs = tabs.filter(function (t) { return visible.indexOf(t.id) !== -1; });
     return '<div class="cust-tabs">' + tabs.map(function (t) {
       return '<button class="cust-tab' + (t.id === _activeTab ? ' active' : '') + '" data-tab="' + t.id + '" title="' + t.title + '">' +
         renderConfigGlyph(t.glyph) + ' <span class="cust-tab-text">' + t.title + '</span>' + (t.badge || '') + '</button>';
@@ -3965,20 +3989,75 @@
       '<p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">Server-side configuration helpers.</p>' +
       '<a href="/geofilter-builder.html" target="_blank" style="display:inline-block;padding:7px 14px;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;color:var(--link-color);font-size:13px;text-decoration:none;font-weight:500"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> GeoFilter Builder →</a>' +
       '<p style="font-size:11px;color:var(--text-muted);margin-top:6px">Draw a polygon on the map to generate a <code style="font-family:var(--mono)">geo_filter</code> block for <code style="font-family:var(--mono)">config.json</code>.</p>' +
+      _renderAdminSection() +
     '</div>';
   }
 
+  // #1033 E: the admin key unlocks Branding, Home and GeoFilter for this
+  // tab. The server checks the key (GET /api/admin/check); it is not kept.
+  function _renderAdminSection() {
+    if (!window.SiteAdmin) return '';
+    if (_isSiteAdmin()) {
+      return '<div class="cv2-admin" data-cv2-admin="unlocked">' +
+        '<p class="cust-section-title" style="margin-top:20px">Site admin</p>' +
+        '<p class="cv2-admin-msg">Unlocked: Branding, Home and GeoFilter are shown. Lock or reload to hide them.</p>' +
+        '<button type="button" class="cv2-admin-btn" id="cv2AdminLock">Lock</button>' +
+      '</div>';
+    }
+    return '<div class="cv2-admin" data-cv2-admin="locked">' +
+      '<p class="cust-section-title" style="margin-top:20px">Site admin</p>' +
+      '<p class="cv2-admin-msg">Branding, Home and GeoFilter are operator settings. Unlock them with the admin key; the server checks it, and it is not kept.</p>' +
+      '<form class="cv2-admin-form" id="cv2AdminForm" novalidate>' +
+        '<label for="cv2AdminKey" class="cv2-admin-label">Admin API key</label>' +
+        '<input type="password" id="cv2AdminKey" autocomplete="off">' +
+        '<button type="submit" class="cv2-admin-btn">Unlock</button>' +
+      '</form>' +
+      '<p class="cv2-admin-msg" id="cv2AdminStatus" role="status"></p>' +
+    '</div>';
+  }
+
+  function _bindAdminSection(container) {
+    var form = container.querySelector('#cv2AdminForm');
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var input = container.querySelector('#cv2AdminKey');
+        var status = container.querySelector('#cv2AdminStatus');
+        var key = input ? input.value : '';
+        if (!key) { if (status) { status.textContent = 'Enter the admin key.'; status.classList.add('error'); } return; }
+        if (status) { status.textContent = 'Checking\u2026'; status.classList.remove('error'); }
+        window.SiteAdmin.unlock(key).then(function (ok) {
+          if (input) input.value = '';
+          if (ok) return; // site-admin-changed re-renders the panel
+          if (status) { status.textContent = 'That key was not accepted.'; status.classList.add('error'); }
+        });
+      });
+    }
+    var lock = container.querySelector('#cv2AdminLock');
+    if (lock) lock.addEventListener('click', function () { window.SiteAdmin.lock(); });
+  }
+  // An unlock or Lock (from this panel or elsewhere) shows or hides the
+  // admin tabs of an open panel at once.
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('site-admin-changed', function () { _refreshPanel(); });
+  }
+
   function _renderPanel(container) {
+    // #1033 E: a hidden tab is not rendered at all, and the open tab falls
+    // back to the first visible one (Theme for visitors).
+    var visible = _visibleTabIds();
+    if (visible.length && visible.indexOf(_activeTab) === -1) _activeTab = visible[0];
+    var show = function (id, render) { return visible.indexOf(id) !== -1 ? render() : ''; };
     container.innerHTML =
       _renderTabs() +
       '<div class="cust-body">' +
-        _renderBranding() +
-        _renderTheme() +
-        _renderNodes() +
-        _renderHome() +
-        _renderDisplay() +
-        _renderGeoFilter() +
-        _renderExport() +
+        show('branding', _renderBranding) +
+        show('theme', _renderTheme) +
+        show('nodes', _renderNodes) +
+        show('home', _renderHome) +
+        show('display', _renderDisplay) +
+        show('geofilter', _renderGeoFilter) +
+        show('export', _renderExport) +
       '</div>';
     var lsMount = container.querySelector('[data-cv2-live-scope-mount]');
     var lsEl = lsMount ? _buildLiveScopeSettings(document) : null;
@@ -4093,6 +4172,7 @@
 
     // GeoFilter tab init
     if (_activeTab === 'geofilter') _initGeoFilterTab(container);
+    _bindAdminSection(container);
 
     // #1361 Colorblind preset radio — switches preset via MeshCorePresets.applyPreset
     // #1446 — empty-value radio = "no preset" → clearPreset(), then re-run
@@ -5068,6 +5148,8 @@
     // #724 M5 — exposed for tests; see test-issue-724-m5-masts-customizer.js.
     MASTS_SETTING_KEYS: MASTS_SETTING_KEYS,
     isValidMastsSetting: isValidMastsSetting,
+    // #1033 E — exposed for tests; see test-1033-e-visitor.js.
+    visibleTabIds: _visibleTabIds,
     mastsSettings: mastsSettings,
     renderMastsSettings: _renderMastsSettings,
     // #734 — exposed for tests; see test-issue-734-customizer-overlays.js.

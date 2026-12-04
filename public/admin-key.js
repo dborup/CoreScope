@@ -62,4 +62,38 @@
   }
 
   root.MCAdminKey = { create: create };
+
+  // #1033 E — SiteAdmin: whether this tab's visitor has shown the admin key.
+  // The customizer's operator tabs (Branding, Home, GeoFilter) and the
+  // operator wording of notices (EstimatedPositions in roles.js) follow it.
+  // unlock(key) asks GET /api/admin/check, which answers 200 for the admin
+  // key only; the key is used for that one request and not kept. The state
+  // lives in memory and is gone after Lock or a reload, like the tools' key
+  // sessions. A change fires site-admin-changed on window. (Line comments
+  // on purpose: test-channel-proposals.js strips block comments with a
+  // regex, and the blob Accept value above opens one for it.)
+  var siteAdmin = false;
+  function setSiteAdmin(v) {
+    v = !!v;
+    if (v === siteAdmin) return;
+    siteAdmin = v;
+    if (root.dispatchEvent && typeof CustomEvent === 'function') {
+      root.dispatchEvent(new CustomEvent('site-admin-changed', { detail: { admin: v } }));
+    }
+  }
+  root.SiteAdmin = {
+    isAdmin: function () { return siteAdmin; },
+    unlock: function (key) {
+      if (!key) return Promise.resolve(false);
+      return fetch('/api/admin/check', {
+        method: 'GET',
+        headers: { 'Accept': 'application/json', 'X-API-Key': String(key) },
+        cache: 'no-store'
+      }).then(function (res) {
+        setSiteAdmin(res.ok);
+        return !!res.ok;
+      }, function () { return false; });
+    },
+    lock: function () { setSiteAdmin(false); }
+  };
 })(typeof window !== 'undefined' ? window : this);
