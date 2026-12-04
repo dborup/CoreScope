@@ -1081,6 +1081,11 @@
     };
   }
 
+  // The full node page's parts that fill in after a request and that a
+  // re-render of the same node keeps until their answer comes (paths, clock
+  // skew). Neighbors render again from their cache in the same task.
+  const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
     const viewSeq = ++detailViewSeq;
@@ -1125,7 +1130,19 @@
       const dupKeys = n.name && dupMap[n.name.toLowerCase()] ? dupMap[n.name.toLowerCase()].filter(function(k) { return k !== n.public_key; }) : [];
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
+      // A re-render of the node already shown (the load-time theme-refresh, a
+      // customizer or timestamp-mode change) keeps the reader's place. The
+      // detail map below reads the layout while the owner section is still
+      // empty, which clamped scrollTop: the page jumped by hundreds of px
+      // under the reader (and under a tap). So the scroll position is put
+      // back once the page is in, and the parts that fill in after a request
+      // keep what they show until their answer replaces it, so the page has
+      // its old height by then.
+      const again = body.getAttribute('data-node') === pubkey;
+      const keepScrollTop = again ? body.scrollTop : null;
+      const keptParts = again ? FULL_NODE_LATE_PARTS.map(id => document.getElementById(id)) : [];
       removeDetailMap();
+      body.setAttribute('data-node', pubkey);
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
@@ -1226,6 +1243,10 @@
 
         ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
+      keptParts.forEach(old => {
+        const fresh = old && document.getElementById(old.id);
+        if (fresh) fresh.replaceWith(old);
+      });
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1480,6 +1501,7 @@
         if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
+      if (keepScrollTop !== null) body.scrollTop = keepScrollTop;
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -1628,7 +1650,8 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
-      if (!cs || !cs.severity) return;
+      // Hidden again: a re-render may have kept the section shown before.
+      if (!cs || !cs.severity) { container.style.display = 'none'; return; }
       container.style.display = '';
       var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
       var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);

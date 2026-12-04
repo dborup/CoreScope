@@ -8203,3 +8203,70 @@ p.scope-check-note { margin: 6px 0 0; }
   .scope-check-have dd { margin-bottom: 8px; }
 }
 /* end #1035 M2 */
+
+/* #1122: an observer placed at its postnummer from neighbour estimates, not
+ * a GPS fix. Dashed and see-through so it never reads as a real position;
+ * colours from theme variables only. */
+.obs-approx-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px dashed var(--mc-role-observer);
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-family: var(--font);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: help;
+}
+.obs-approx-note { font-size: 11px; margin-top: 2px; }
+.obs-approx-icon { background: none; border: 0; }
+.obs-approx-marker { position: relative; width: 24px; height: 24px; cursor: pointer; }
+.obs-approx-dot {
+  position: absolute;
+  inset: 4px;
+  border: 2px dashed var(--mc-role-observer);
+  border-radius: 50%;
+  background: var(--mc-role-observer);
+  background-clip: content-box;
+  opacity: 0.55;
+}
+.obs-approx-label {
+  position: absolute;
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 4px;
+  border: 1px dashed var(--mc-role-observer);
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.85;
+  pointer-events: none;
+}
+.obs-approx-popup h3 { font-weight: 700; font-size: 14px; margin: 0 0 4px; }
+.obs-approx-popup .obs-approx-role {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--mc-role-observer);
+  color: var(--mc-role-observer-text, var(--text));
+}
+.obs-approx-popup dl { margin-top: 8px; font-size: 12px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+.obs-approx-popup dt { color: var(--text-muted); }
+.obs-approx-popup dd { margin: 0; }
+.obs-approx-link { display: block; margin-top: 8px; font-size: 12px; color: var(--link-color); }
+/* In the Observers table the chip gets its own line, so a truncated name
+ * never hides it (375 px). */
+.obs-table [data-testid="obs-cell-name"] .obs-approx-badge {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

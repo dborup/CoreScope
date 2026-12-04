@@ -17,12 +17,28 @@ import (
 
 // Antenna types and installations, as stored and served.
 var (
-	AntennaTypes  = []string{"omni", "yagi", "panel", "other"}
-	Installations = []string{"roof", "mast", "indoor", "portable"}
+	AntennaTypes = []string{"omni", "yagi", "panel", "other"}
+	// Installations is the single source of the installation values
+	// (#1150), in the form's optgroup order: outdoor on a building, indoor,
+	// high places, mobile, other. dbschema.InstallationValues, the claims
+	// table's CHECK, INSTALLATION_GROUPS in public/antenna-claims.js, the
+	// OpenAPI text and the user guide must match it, in this order
+	// (cmd/server/installations_sync_1150_test.go). Values are only ever
+	// added: the rebuild migration refuses to drop one.
+	Installations = []string{
+		"roof", "chimney", "wall", "balcony",
+		"attic", "window", "indoor",
+		"mast", "tower", "tree",
+		"vehicle", "portable",
+		InstallationOther,
+	}
 	// PowerSources is the canonical order; bit i of a power mask is
 	// PowerSources[i] (1 mains, 2 solar, 4 battery).
 	PowerSources = []string{"mains", "solar", "battery"}
 )
+
+// InstallationOther is the installation that takes a free-text note.
+const InstallationOther = "other"
 
 // Bounds of the details fields.
 const (
@@ -39,6 +55,10 @@ const (
 	// model name under hardware "other" (#1017).
 	MaxHardwareModelRunes = 32
 	MaxHardwareModelBytes = 64
+	// MaxInstallationNoteRunes and MaxInstallationNoteBytes bound the
+	// free-text note under installation "other" (#1150).
+	MaxInstallationNoteRunes = 32
+	MaxInstallationNoteBytes = 64
 	// #1017 M3. TX power is at the antenna port, after any amplifier: the
 	// firmware's "set tx" is the radio chip's drive level, not the output
 	// (firmware docs/faq.md §7.7). 37 dBm covers the Station G2's 36.5 dBm.
@@ -61,11 +81,14 @@ const (
 // GET /api/nodes/{pubkey}/station. It has no admin contact by design: a
 // reflection test walks every public response type for one.
 type StationDetails struct {
-	AntennaType   string   `json:"antennaType,omitempty"`   // omni|yagi|panel|other
-	GainDBi       *float64 `json:"gainDbi,omitempty"`       // -5.0..20.0, 0.1 grid
-	Power         []string `json:"power,omitempty"`         // subset of mains|solar|battery, canonical order
-	Installation  string   `json:"installation,omitempty"`  // roof|mast|indoor|portable
-	ContactPublic string   `json:"contactPublic,omitempty"` // opt-in, shown on the node page
+	AntennaType  string   `json:"antennaType,omitempty"`  // omni|yagi|panel|other
+	GainDBi      *float64 `json:"gainDbi,omitempty"`      // -5.0..20.0, 0.1 grid
+	Power        []string `json:"power,omitempty"`        // subset of mains|solar|battery, canonical order
+	Installation string   `json:"installation,omitempty"` // one of Installations
+	// InstallationNote is a short free-text note, only under installation
+	// "other" (#1150). Like HardwareModel it follows autoApproveDetails.
+	InstallationNote string `json:"installationNote,omitempty"`
+	ContactPublic    string `json:"contactPublic,omitempty"` // opt-in, shown on the node page
 	// Hardware is a key of the hardware catalogue (#1017, GET /api/hardware).
 	Hardware string `json:"hardware,omitempty"`
 	// HardwareModel is a short free-text model name, only under hardware
@@ -91,20 +114,22 @@ type DetailsInput struct {
 
 // Details validation errors; the server answers them as 400 with the text.
 var (
-	ErrDetailsEmpty         = errors.New("details must set at least one of antennaType, gainDbi, power, installation, hardware, txPowerDbm, cableLossDb, azimuthDeg, beamwidthDeg, batteryWh, solarW, contactPublic or contactAdmin")
-	ErrDetailsAntennaType   = errors.New("details.antennaType must be omni, yagi, panel or other")
-	ErrDetailsGain          = errors.New("details.gainDbi must be -5 to 20 dBi in steps of 0.1")
-	ErrDetailsPower         = errors.New("details.power must be 1-3 different values from mains, solar and battery")
-	ErrDetailsInstallation  = errors.New("details.installation must be roof, mast, indoor or portable")
-	ErrDetailsContact       = errors.New("a contact must be 1-32 letters, digits, single spaces or . _ - @ # + /, without leading or trailing space")
-	ErrDetailsHardware      = errors.New("details.hardware must be a key of GET /api/hardware")
-	ErrDetailsHardwareModel = errors.New("details.hardwareModel needs hardware \"other\" and must be 1-32 letters, digits, single spaces or . _ - + / ( ), without leading or trailing space")
-	ErrDetailsTxPower       = errors.New("details.txPowerDbm must be -9 to 37 dBm at the antenna port, in steps of 0.1")
-	ErrDetailsCableLoss     = errors.New("details.cableLossDb must be 0 to 20 dB in steps of 0.1")
-	ErrDetailsDirection     = errors.New("details.azimuthDeg needs antennaType yagi or panel and must be a whole number of degrees from 0 to 359")
-	ErrDetailsBeamwidth     = errors.New("details.beamwidthDeg needs azimuthDeg and must be a whole number of degrees from 10 to 180")
-	ErrDetailsBattery       = errors.New("details.batteryWh needs power battery and must be 0.1 to 5000 Wh in steps of 0.1")
-	ErrDetailsSolar         = errors.New("details.solarW needs power solar and must be 0.1 to 500 W in steps of 0.1")
+	ErrDetailsEmpty        = errors.New("details must set at least one of antennaType, gainDbi, power, installation, hardware, txPowerDbm, cableLossDb, azimuthDeg, beamwidthDeg, batteryWh, solarW, contactPublic or contactAdmin")
+	ErrDetailsAntennaType  = errors.New("details.antennaType must be omni, yagi, panel or other")
+	ErrDetailsGain         = errors.New("details.gainDbi must be -5 to 20 dBi in steps of 0.1")
+	ErrDetailsPower        = errors.New("details.power must be 1-3 different values from mains, solar and battery")
+	ErrDetailsInstallation = errors.New("details.installation must be one of " + strings.Join(Installations[:len(Installations)-1], ", ") + " or " + Installations[len(Installations)-1])
+	// ErrDetailsInstallationNote mirrors ErrDetailsHardwareModel (#1150).
+	ErrDetailsInstallationNote = errors.New("details.installationNote needs installation \"other\" and must be 1-32 letters, digits, single spaces or . _ - + / ( ), without leading or trailing space")
+	ErrDetailsContact          = errors.New("a contact must be 1-32 letters, digits, single spaces or . _ - @ # + /, without leading or trailing space")
+	ErrDetailsHardware         = errors.New("details.hardware must be a key of GET /api/hardware")
+	ErrDetailsHardwareModel    = errors.New("details.hardwareModel needs hardware \"other\" and must be 1-32 letters, digits, single spaces or . _ - + / ( ), without leading or trailing space")
+	ErrDetailsTxPower          = errors.New("details.txPowerDbm must be -9 to 37 dBm at the antenna port, in steps of 0.1")
+	ErrDetailsCableLoss        = errors.New("details.cableLossDb must be 0 to 20 dB in steps of 0.1")
+	ErrDetailsDirection        = errors.New("details.azimuthDeg needs antennaType yagi or panel and must be a whole number of degrees from 0 to 359")
+	ErrDetailsBeamwidth        = errors.New("details.beamwidthDeg needs azimuthDeg and must be a whole number of degrees from 10 to 180")
+	ErrDetailsBattery          = errors.New("details.batteryWh needs power battery and must be 0.1 to 5000 Wh in steps of 0.1")
+	ErrDetailsSolar            = errors.New("details.solarW needs power solar and must be 0.1 to 500 W in steps of 0.1")
 )
 
 // validHardware is hardware.Valid; a test swaps it to add a retired key.
@@ -114,7 +139,7 @@ var validHardware = hardware.Valid
 // Values are refused, never rewritten.
 func (d DetailsInput) Validate() error {
 	if d.AntennaType == "" && d.GainDBi == nil && d.Power == nil && d.Installation == "" &&
-		d.Hardware == "" && d.HardwareModel == "" && d.ContactPublic == "" && d.ContactAdmin == "" &&
+		d.Hardware == "" && d.HardwareModel == "" && d.InstallationNote == "" && d.ContactPublic == "" && d.ContactAdmin == "" &&
 		d.TxPowerDbm == nil && d.CableLossDb == nil && d.AzimuthDeg == nil && d.BeamwidthDeg == nil &&
 		d.BatteryWh == nil && d.SolarW == nil {
 		return ErrDetailsEmpty
@@ -135,6 +160,9 @@ func (d DetailsInput) Validate() error {
 	}
 	if d.Installation != "" && !oneOf(d.Installation, Installations) {
 		return ErrDetailsInstallation
+	}
+	if d.InstallationNote != "" && (d.Installation != InstallationOther || !ValidInstallationNote(d.InstallationNote)) {
+		return ErrDetailsInstallationNote
 	}
 	if d.Hardware != "" && !validHardware(d.Hardware) {
 		return ErrDetailsHardware
@@ -310,6 +338,12 @@ const hardwareModelPunct = "._-+/()"
 // ':' (no URLs), markup and control or format characters are refused.
 func ValidHardwareModel(s string) bool {
 	return validText(s, MaxHardwareModelRunes, MaxHardwareModelBytes, hardwareModelPunct)
+}
+
+// ValidInstallationNote checks the free-text note under installation
+// "other" (#1150) against the hardware model's allow-list and bounds.
+func ValidInstallationNote(s string) bool {
+	return validText(s, MaxInstallationNoteRunes, MaxInstallationNoteBytes, hardwareModelPunct)
 }
 
 func oneOf(s string, list []string) bool {

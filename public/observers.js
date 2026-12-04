@@ -478,6 +478,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       </table></div>`;
     makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     const obsTbl = document.getElementById('obsTable');
+    decorateApproxRows(obsTbl, filtered);
     // #1644 — restore previously-checked compare-select boxes.
     if (obsTbl && _prevSelected.size > 0) {
       var _tbody = obsTbl.querySelector('tbody');
@@ -511,6 +512,25 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
   }
 
+
+  // #1122: an observer with no position of its own gets the "≈ <code> <town>"
+  // chip from the server's postnummer placement in its Name cell, built as
+  // DOM (observer-approx.js). One pass over the rows, one Map lookup each.
+  function decorateApproxRows(tbl, list) {
+    var A = window.ObserverApprox;
+    if (!tbl || !A) return;
+    var byId = new Map();
+    for (var i = 0; i < list.length; i++) if (A.isApprox(list[i])) byId.set(String(list[i].id), list[i]);
+    if (!byId.size) return;
+    var rows = tbl.querySelectorAll('tbody tr[data-observer-id]');
+    for (var r = 0; r < rows.length; r++) {
+      var o = byId.get(rows[r].getAttribute('data-observer-id'));
+      var cell = o && rows[r].querySelector('[data-testid="obs-cell-name"]');
+      if (!cell) continue;
+      cell.appendChild(document.createTextNode(' '));
+      cell.appendChild(A.badge(o, document));
+    }
+  }
 
   registerPage('observers', { init, destroy });
 
@@ -575,5 +595,24 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         '<dt>Uptime</dt><dd>' + uptimeStr(o.first_seen) + '</dd>' +
       '</dl>' +
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
+    appendApproxDetail(content.querySelector('dl'), o);
+  }
+
+  // #1122: the placement spelled out for touch (no hover title there):
+  // "≈ <code> <town>" and "estimated from N neighbours", as DOM.
+  function appendApproxDetail(dl, o) {
+    var A = window.ObserverApprox;
+    if (!dl || !A || !A.isApprox(o)) return;
+    var dt = document.createElement('dt');
+    dt.textContent = 'Location';
+    var dd = document.createElement('dd');
+    dd.setAttribute('data-testid', 'obs-approx-location');
+    dd.appendChild(A.badge(o, document));
+    var note = document.createElement('div');
+    note.className = 'text-muted obs-approx-note';
+    note.textContent = 'Estimated from ' + A.neighbours(o) + ' (no GPS)';
+    dd.appendChild(note);
+    dl.insertBefore(dd, dl.children[2] || null);
+    dl.insertBefore(dt, dd);
   }
 })();

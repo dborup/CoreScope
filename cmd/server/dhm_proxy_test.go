@@ -146,6 +146,11 @@ func testDHMOptions(baseURL string, logs *dhmLogSink) dhmProxyOptions {
 	o.client.Timeout = 2 * time.Second
 	o.client.Logf = logs.logf
 	o.client.LogEvery = 0 // tests want every failure logged
+	// #1123: these routing, cache and admission tests predate the land
+	// clip and serve synthetic stubs on Aarhus coast and sea tiles, which
+	// the clip would rewrite or answer as outside. The clip is tested
+	// with real tiles in dhm_sea_1123_test.go, on the shipped options.
+	o.land = nil
 	return o
 }
 
