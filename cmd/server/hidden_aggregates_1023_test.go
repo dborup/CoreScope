@@ -457,42 +457,83 @@ func TestHiddenAggregates1023_ObserverNeighbourLinkHistory(t *testing.T) {
 	}
 }
 
-// The ping-score record slots: a hidden deepest or farthest station is
-// blanked (the record's numbers stay), in the all-time and weekly slots,
-// and the shared snapshot is never written.
+// m3ObserverModeKept reports whether the hidden observer (m3HidObsPK) keeps
+// its observer role in mode: the 🚫 prefix and the node blacklist hide it as
+// a node only; the observer blacklist (which lists m3HidObsID in
+// obs-blacklist mode) removes the observer (owner decision on #1023,
+// 2026-12-03).
+func m3ObserverModeKept(mode string) bool { return mode != "obs-blacklist" }
+
+// m3ObsName is the hidden observer's name in mode (m3Fixture's obsName).
+func m3ObsName(mode string) string {
+	if mode == "prefix" {
+		return "🚫ObsHide"
+	}
+	return "ObsHide"
+}
+
+// The ping-score record stations are the observers that heard the branch
+// ("via …", "heard by …"), so they follow the observer-role rule. With real
+// computeAllPingScores: the hidden observer hears the fixture ping first and
+// three hops deep, deeper than obs1, so it is the Most Hops station and on
+// the observer board. A 🚫-named or
+// node-blacklisted node keeps it (as on master); the observer blacklist
+// blanks it and keeps the record's numbers. The observer board in the same
+// response agrees in every mode, the node-blacklist one included.
 func TestHiddenAggregates1023_PingScoreRecords(t *testing.T) {
-	f := m3Fixture(t, "prefix")
-	km := 230.0
-	rec := func() *PingScore {
-		return &PingScore{Hash: "c3d0000000000070", DeepestHops: 2, DeepestPubkey: hidPK, DeepestName: "🚫HideMe",
-			FarthestKm: &km, FarthestPubkey: visPK, FarthestName: "TestRepeater"}
+	for _, mode := range []string{"none", "prefix", "blacklist", "obs-blacklist"} {
+		t.Run(mode, func(t *testing.T) {
+			f := m3Fixture(t, mode)
+			var ping int
+			if err := f.srv.db.conn.QueryRow(`SELECT id FROM transmissions WHERE hash = 'c3d0000000000070'`).Scan(&ping); err != nil {
+				t.Fatal(err)
+			}
+			// a minute before obs1, so it is also the first to hear it (the
+			// observer board ranks first hearers)
+			at := time.Now().Add(-16 * time.Minute)
+			hopObsBy(t, f.srv.db, 3, ping, `["aa","c0","11"]`, hopRP(visPK, hidPK, m3RoomPK), at)
+			f.srv.pingScores.Store(f.srv.computeAllPingScores())
+
+			body := f.get("/api/ping-scores").Body.String()
+			if mode != "none" {
+				assertNoHiddenIdentity(t, "ping scores", body)
+			}
+			var got PingScoresSnapshot
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			kept := m3ObserverModeKept(mode)
+			for slot, rec := range map[string]*PingScore{"all-time": got.MostHopsPing, "weekly": weeklyMostHops(&got)} {
+				if rec == nil || rec.DeepestHops != 3 {
+					t.Fatalf("%s most hops = %+v, want the 3-hop record", slot, rec)
+				}
+				station := strings.EqualFold(rec.DeepestPubkey, m3HidObsPK) && rec.DeepestName == m3ObsName(mode)
+				blank := rec.DeepestPubkey == "" && rec.DeepestName == ""
+				if kept && !station || !kept && !blank {
+					t.Errorf("%s most hops station = %q/%q, want the hidden observer kept = %v", slot, rec.DeepestPubkey, rec.DeepestName, kept)
+				}
+			}
+			onBoard := false
+			for _, e := range got.ObserverLeaderboard {
+				if strings.EqualFold(e.Pubkey, m3HidObsPK) {
+					onBoard = true
+				}
+			}
+			if onBoard != kept {
+				t.Errorf("observer board lists the hidden observer = %v, want %v: %+v", onBoard, kept, got.ObserverLeaderboard)
+			}
+			if !kept && strings.Contains(strings.ToLower(body), m3HidObsPK) {
+				t.Errorf("observer-blacklisted: the response still keys the observer: %.400s", body)
+			}
+		})
 	}
-	shared := rec()
-	snap := &PingScoresSnapshot{TotalPings: 1, MostHopsPing: shared, FarthestPing: shared,
-		ThisWeek: &WeeklyPingRecords{MostHopsPing: shared},
-		// The observer board ranks observers: a hidden node keeps its
-		// observer role there (owner decision, 2026-12-03).
-		ObserverLeaderboard: []PingLeaderboardEntry{{Pubkey: m3HidObsID, Name: "🚫ObsHide", Count: 2}, {Pubkey: "obs1", Name: "Observer One", Count: 1}},
+}
+
+func weeklyMostHops(s *PingScoresSnapshot) *PingScore {
+	if s.ThisWeek == nil {
+		return nil
 	}
-	f.srv.pingScores.Store(snap)
-	body := f.get("/api/ping-scores").Body.String()
-	assertNoHiddenIdentity(t, "ping scores", body)
-	var got PingScoresSnapshot
-	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.MostHopsPing == nil || got.MostHopsPing.DeepestHops != 2 || got.MostHopsPing.FarthestPubkey != visPK {
-		t.Errorf("most hops = %+v, want the record kept with its visible farthest station", got.MostHopsPing)
-	}
-	if got.ThisWeek == nil || got.ThisWeek.MostHopsPing == nil || got.ThisWeek.MostHopsPing.DeepestPubkey != "" {
-		t.Errorf("weekly most hops = %+v, want the hidden station blanked", got.ThisWeek)
-	}
-	if len(got.ObserverLeaderboard) != 2 || got.ObserverLeaderboard[0].Pubkey != m3HidObsID {
-		t.Errorf("observer board = %+v, want the hidden node kept as an observer, and obs1", got.ObserverLeaderboard)
-	}
-	if !reflect.DeepEqual(shared, rec()) || len(snap.ObserverLeaderboard) != 2 {
-		t.Error("the shared snapshot was written")
-	}
+	return s.ThisWeek.MostHopsPing
 }
 
 // The observer blacklist does remove an observer from the observer board;
@@ -565,45 +606,77 @@ func TestHiddenAggregates1023_GPSSanityCacheHit(t *testing.T) {
 }
 
 // The record slots one at a time, with nothing else hidden in the snapshot:
-// a hidden station only in an all-time record, only in a weekly record, and
-// as the farthest (not the deepest) station, is blanked key and name alike.
+// the hidden observer (a real observer key) as the deepest or the farthest
+// station, only in an all-time record or only in a weekly one. Kept key and
+// name alike under the 🚫 prefix and the node blacklist; blanked key and
+// name alike under the observer blacklist, the rest of the record kept. The
+// shared snapshot is never written.
 func TestHiddenAggregates1023_PingScoreRecordSlots(t *testing.T) {
-	f := m3Fixture(t, "prefix")
 	km := 230.0
-	farHidden := func() *PingScore {
-		return &PingScore{Hash: "c3d0000000000070", DeepestHops: 2, DeepestPubkey: visPK, DeepestName: "TestRepeater",
-			FarthestKm: &km, FarthestPubkey: hidPK, FarthestName: "🚫HideMe"}
-	}
-	clean := func() *PingScore {
-		return &PingScore{Hash: "c3d0000000000071", DeepestHops: 1, DeepestPubkey: visPK, DeepestName: "TestRepeater"}
-	}
-	board := []PingLeaderboardEntry{{Pubkey: "obs1", Name: "Observer One", Count: 1}}
-	for _, tc := range []struct {
-		name string
-		snap *PingScoresSnapshot
-		got  func(*PingScoresSnapshot) *PingScore
-	}{
-		{"all-time only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: farHidden(), ThisWeek: &WeeklyPingRecords{FarthestPing: clean()}, ObserverLeaderboard: board},
-			func(s *PingScoresSnapshot) *PingScore { return s.FarthestPing }},
-		{"weekly only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: clean(), ThisWeek: &WeeklyPingRecords{FarthestPing: farHidden()}, ObserverLeaderboard: board},
-			func(s *PingScoresSnapshot) *PingScore {
+	for _, mode := range []string{"prefix", "blacklist", "obs-blacklist"} {
+		t.Run(mode, func(t *testing.T) {
+			f := m3Fixture(t, mode)
+			name := m3ObsName(mode)
+			farObs := func() *PingScore {
+				return &PingScore{Hash: "c3d0000000000070", DeepestHops: 2, DeepestPubkey: "obs1", DeepestName: "Observer One",
+					FarthestKm: &km, FarthestPubkey: m3HidObsID, FarthestName: name}
+			}
+			deepObs := func() *PingScore {
+				return &PingScore{Hash: "c3d0000000000072", DeepestHops: 3, DeepestPubkey: m3HidObsID, DeepestName: name,
+					FarthestKm: &km, FarthestPubkey: "obs1", FarthestName: "Observer One"}
+			}
+			clean := func() *PingScore {
+				return &PingScore{Hash: "c3d0000000000071", DeepestHops: 1, DeepestPubkey: "obs1", DeepestName: "Observer One"}
+			}
+			board := []PingLeaderboardEntry{{Pubkey: "obs1", Name: "Observer One", Count: 1}}
+			allTime := func(s *PingScoresSnapshot) *PingScore { return s.FarthestPing }
+			weekly := func(s *PingScoresSnapshot) *PingScore {
 				if s.ThisWeek == nil {
 					return nil
 				}
 				return s.ThisWeek.FarthestPing
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f.srv.pingScores.Store(tc.snap)
-			body := f.get("/api/ping-scores").Body.String()
-			assertNoHiddenIdentity(t, "ping scores", body)
-			var got PingScoresSnapshot
-			if err := json.Unmarshal([]byte(body), &got); err != nil {
-				t.Fatal(err)
 			}
-			rec := tc.got(&got)
-			if rec == nil || rec.FarthestPubkey != "" || rec.FarthestName != "" || rec.FarthestKm == nil || *rec.FarthestKm != km || rec.DeepestPubkey != visPK {
-				t.Errorf("record = %+v, want the hidden farthest station blanked and the rest kept", rec)
+			for _, tc := range []struct {
+				name     string
+				snap     *PingScoresSnapshot
+				want     func() *PingScore
+				got      func(*PingScoresSnapshot) *PingScore
+				farthest bool // the observer is the farthest (else the deepest) station
+			}{
+				{"farthest, all-time only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: farObs(), ThisWeek: &WeeklyPingRecords{FarthestPing: clean()}, ObserverLeaderboard: board}, farObs, allTime, true},
+				{"farthest, weekly only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: clean(), ThisWeek: &WeeklyPingRecords{FarthestPing: farObs()}, ObserverLeaderboard: board}, farObs, weekly, true},
+				{"deepest, all-time only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: deepObs(), ThisWeek: &WeeklyPingRecords{FarthestPing: clean()}, ObserverLeaderboard: board}, deepObs, allTime, false},
+				{"deepest, weekly only", &PingScoresSnapshot{TotalPings: 1, FarthestPing: clean(), ThisWeek: &WeeklyPingRecords{FarthestPing: deepObs()}, ObserverLeaderboard: board}, deepObs, weekly, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					f.srv.pingScores.Store(tc.snap)
+					body := f.get("/api/ping-scores").Body.String()
+					assertNoHiddenIdentity(t, "ping scores", body)
+					var got PingScoresSnapshot
+					if err := json.Unmarshal([]byte(body), &got); err != nil {
+						t.Fatal(err)
+					}
+					rec := tc.got(&got)
+					if rec == nil {
+						t.Fatal("record missing")
+					}
+					want := tc.want()
+					if !m3ObserverModeKept(mode) {
+						if tc.farthest {
+							want.FarthestPubkey, want.FarthestName = "", ""
+						} else {
+							want.DeepestPubkey, want.DeepestName = "", ""
+						}
+					}
+					if rec.DeepestPubkey != want.DeepestPubkey || rec.DeepestName != want.DeepestName ||
+						rec.FarthestPubkey != want.FarthestPubkey || rec.FarthestName != want.FarthestName ||
+						rec.DeepestHops != want.DeepestHops || rec.FarthestKm == nil || *rec.FarthestKm != km {
+						t.Errorf("record = %+v, want %+v", rec, want)
+					}
+					if src := tc.got(tc.snap); !reflect.DeepEqual(src, tc.want()) {
+						t.Errorf("the shared snapshot was written: %+v", src)
+					}
+				})
 			}
 		})
 	}

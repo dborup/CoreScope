@@ -410,23 +410,31 @@ func hidesPingLeaderboardEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool
 	return p.hidesIdentity(e.Pubkey, e.Name)
 }
 
-// hidesPingObserverEntry: the observer board ranks stations in their
-// observer role, which stays public for a node hidden by the 🚫 prefix or
-// the node blacklist (owner decision on #1023, 2026-12-03); only the
-// observer blacklist removes an observer.
-func hidesPingObserverEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool {
-	return p.cfg != nil && p.cfg.IsObserverBlacklisted(e.Pubkey)
+// hidesObserverRole is the observer-role rule: an observer stays public for
+// a node hidden by the 🚫 prefix or the node blacklist (owner decision on
+// #1023, 2026-12-03); only the observer blacklist removes it. One set
+// lookup; false when no observer blacklist is configured.
+func (p *hiddenPredicate) hidesObserverRole(id string) bool {
+	return p != nil && p.cfg != nil && p.cfg.IsObserverBlacklisted(id)
 }
 
-// visiblePingScore returns sc with a hidden deepest or farthest station
-// blanked; sc itself when neither is hidden. The record keeps its numbers
-// (hops, km, spread), which name no station, as counts do elsewhere.
+// hidesPingObserverEntry: the observer board ranks stations in their
+// observer role.
+func hidesPingObserverEntry(p *hiddenPredicate, e *PingLeaderboardEntry) bool {
+	return p.hidesObserverRole(e.Pubkey)
+}
+
+// visiblePingScore returns sc with an observer-blacklisted deepest or
+// farthest station blanked; sc itself when neither is. The stations are the
+// observers that heard the branch ("via …", "heard by …"), so they follow
+// the observer-role rule, as the observer board in the same response does.
+// The record keeps its numbers (hops, km, spread), which name no station.
 func visiblePingScore(p *hiddenPredicate, sc *PingScore) (*PingScore, bool) {
 	if sc == nil {
 		return nil, false
 	}
-	deep := p.hidesIdentity(sc.DeepestPubkey, sc.DeepestName)
-	far := p.hidesIdentity(sc.FarthestPubkey, sc.FarthestName)
+	deep := p.hidesObserverRole(sc.DeepestPubkey)
+	far := p.hidesObserverRole(sc.FarthestPubkey)
 	if !deep && !far {
 		return sc, false
 	}
@@ -443,7 +451,8 @@ func visiblePingScore(p *hiddenPredicate, sc *PingScore) (*PingScore, bool) {
 // visiblePingScores applies the rule to the shared ping-score snapshot,
 // copy-on-write as its comment asks: hidden relays leave the relay board,
 // observer-blacklisted observers the observer board (a hidden node keeps
-// its observer role there), and a hidden record station is blanked. snap itself is
+// its observer role there), and an observer-blacklisted record station is
+// blanked (a hidden node keeps that observer role too). snap itself is
 // returned when nothing in it is hidden. The leaderboards are cut to ten
 // when the snapshot is built, so a filtered one may show fewer rows. The
 // sender leaderboard keys channel display names, which M1 does not treat

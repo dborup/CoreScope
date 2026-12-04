@@ -196,7 +196,6 @@ async function step(name, fn) {
   catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
 }
 
-// The node page's "Paths Through This Node" (full page or side pane).
 // Dismisses every visible gesture hint by a real tap, one at a time. Two
 // hints can be shown at once, so a plain "Got it" role locator would match
 // both (Playwright strict mode); each tap waits for that hint to go.
@@ -212,6 +211,7 @@ async function dismissHints(page) {
   }
 }
 
+// The node page's "Paths Through This Node" (full page or side pane).
 async function assertNodePaths(page, label) {
   await page.waitForFunction(b => {
     const el = document.getElementById('fullPathsContent') || document.getElementById('pathsContent');

@@ -77,8 +77,12 @@ func seedTopologyPrivacyDB(t *testing.T) *DB {
 
 func setupTopologyPrivacyServer(t *testing.T, blacklist []string) (*Server, *mux.Router) {
 	t.Helper()
+	return setupTopologyPrivacyServerCfg(t, &Config{Port: 3000, NodeBlacklist: blacklist})
+}
+
+func setupTopologyPrivacyServerCfg(t *testing.T, cfg *Config) (*Server, *mux.Router) {
+	t.Helper()
 	db := seedTopologyPrivacyDB(t)
-	cfg := &Config{Port: 3000, NodeBlacklist: blacklist}
 	srv := NewServer(db, cfg, NewHub())
 	store := NewPacketStore(db, nil)
 	if err := store.Load(); err != nil {
@@ -712,5 +716,83 @@ func TestFilterBlacklistedFromTopology_NonStringNameFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(out, topoLower) {
 		t.Errorf("readable entry dropped: %s", out)
+	}
+}
+
+// #1023 H3: the observer-role fields (observers[], the perObserverReach
+// keys, multiObsNodes[].observers[], bestPathList[].observer_*) follow the
+// observer blacklist, on the real computeAnalyticsTopology output, and the
+// shared input is not written. In the seed obs2 is in every observer field:
+// the best observer of hop 7a, and with obs1 on 7a, 5b and 9d. Node entries
+// are not touched by the observer blacklist (no node is blacklisted).
+func TestFilterBlacklistedFromTopology_ObserverBlacklist(t *testing.T) {
+	srv, _ := setupTopologyPrivacyServerCfg(t, &Config{Port: 3000, ObserverBlacklist: []string{" OBS2 "}})
+	data := srv.store.computeAnalyticsTopology("", "", TimeWindow{})
+	fields := func(v map[string]interface{}) map[string]map[string]bool {
+		var decoded map[string]interface{}
+		if err := json.Unmarshal([]byte(jsonOf(t, v)), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return m3TopologyObserverFields(decoded)
+	}
+	for field, ids := range fields(data) {
+		if !ids["obs1"] || !ids["obs2"] {
+			t.Fatalf("precondition: %s lacks obs1 or obs2: %v", field, ids)
+		}
+	}
+	before := jsonOf(t, data)
+	out := srv.filterBlacklistedFromTopology(data)
+	if jsonOf(t, data) != before {
+		t.Fatal("input topology was modified in place")
+	}
+	got := fields(out)
+	for field, ids := range got {
+		if ids["obs2"] {
+			t.Errorf("%s still holds the blacklisted observer: %v", field, ids)
+		}
+	}
+	for _, field := range []string{"observers", "perObserverReach", "bestPathList"} {
+		if !got[field]["obs1"] {
+			t.Errorf("%s lost the visible observer obs1: %v", field, got[field])
+		}
+	}
+	// Every multi-observer node was heard by obs1 and obs2 only: left with
+	// one observer, each leaves the list.
+	if l, _ := out["multiObsNodes"].([]map[string]interface{}); len(l) != 0 {
+		t.Errorf("multiObsNodes = %v, want the single-observer nodes dropped", l)
+	}
+	// Node entries are not observer role: every repeater is still listed.
+	reps := jsonOf(t, out["topRepeaters"])
+	for _, pk := range []string{topoTarget, topoLower, topoUpper, topoOther} {
+		if !strings.Contains(reps, pk) {
+			t.Errorf("topRepeaters lost node %s", pk)
+		}
+	}
+	// A node heard by three observers keeps the other two, in a copy: the
+	// shared entry keeps all three.
+	three := map[string]interface{}{"hop": "9d", "name": "Other", "pubkey": topoOther, "observers": []map[string]interface{}{
+		{"observer_id": "obs1", "observer_name": "Observer One", "minDist": 0, "count": 1},
+		{"observer_id": "obs2", "observer_name": "Observer Two", "minDist": 0, "count": 1},
+		{"observer_id": "obs3", "observer_name": "Observer Three", "minDist": 1, "count": 1},
+	}}
+	cp := map[string]interface{}{}
+	for k, v := range data {
+		cp[k] = v
+	}
+	cp["multiObsNodes"] = []map[string]interface{}{three}
+	sharedThree := jsonOf(t, three)
+	multi := jsonOf(t, srv.filterBlacklistedFromTopology(cp)["multiObsNodes"])
+	if strings.Contains(multi, "obs2") || !strings.Contains(multi, "obs1") || !strings.Contains(multi, "obs3") || !strings.Contains(multi, topoOther) {
+		t.Errorf("three-observer node = %s, want it kept with obs1 and obs3", multi)
+	}
+	if jsonOf(t, three) != sharedThree {
+		t.Error("the shared multiObsNodes entry was modified in place")
+	}
+
+	// No observer blacklisted: the shared input itself comes back.
+	srv2, _ := setupTopologyPrivacyServerCfg(t, &Config{Port: 3000, ObserverBlacklist: []string{"not-an-observer"}})
+	data2 := srv2.store.computeAnalyticsTopology("", "", TimeWindow{})
+	if out2 := srv2.filterBlacklistedFromTopology(data2); reflect.ValueOf(out2).Pointer() != reflect.ValueOf(data2).Pointer() {
+		t.Error("nothing to hide, but the input was copied")
 	}
 }

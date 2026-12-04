@@ -1507,10 +1507,10 @@ picks it, as a hop or as an alternative. It is left out of the node lists of
 per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
 `/api/observers/:id/neighbors` and `/api/observers/neighbors` (as a reported
 neighbour) and `/api/ping-scores` (`relayLeaderboard`; cut to ten when the
-board is built, so it may show fewer rows). In the
-ping-score records (`farthestPing`, `mostHopsPing`, … and `thisWeek`) a
-hidden station's `deepestNode*`/`farthestNode*` fields are left out; the
-record and its numbers stay. `senderLeaderboard` keys channel display names,
+board is built, so it may show fewer rows). The stations of the
+ping-score records (`deepestNode*`/`farthestNode*` of `farthestPing`,
+`mostHopsPing`, … and `thisWeek`) are the observers that heard the ping, so
+they follow the observer rule below. `senderLeaderboard` keys channel display names,
 which are not treated as identities (channel messages stay served).
 `/api/analytics/gps-sanity` runs its check without the hidden node: it is
 not flagged and is no neighbour in a visible node's cluster, and
@@ -1537,7 +1537,8 @@ reporting observer (`observerId`, `observerName`) of `/api/observers/neighbors`,
 `/api/observers/clock-skew`, `/api/observers/metrics/summary`, the
 observers of `/api/analytics/topology` (`observers`, the `perObserverReach`
 keys, `multiObsNodes[].observers`, `bestPathList[].observer_id`/`observer_name`),
-`observerLeaderboard` of `/api/ping-scores`, the observer lists of node-page
+`observerLeaderboard` and the record stations (`deepestNodePubkey`/`Name`,
+`farthestNodePubkey`/`Name`) of `/api/ping-scores`, the observer lists of node-page
 sections (`observers` of `/api/nodes/:pubkey`, `/health`, `/analytics`,
 `/clock-skew`, `/neighbors`), and `observer_id`/`observer_name` of the
 packets it heard (the packet list, `/api/traces/:hash`, batch observations,
@@ -1551,7 +1552,14 @@ keep it private, turn the location off on the device. Two packet rules of M1/M2 
 adverts and ANON_REQ packets are not served (they carry its node identity),
 and `/api/packets/:hash/path` leaves out the observation it heard. Only
 `observerBlacklist` hides an observer in its observer role
-(owner decision on #1023, 2026-12-03).
+(owner decision on #1023, 2026-12-03). In `/api/analytics/topology` an
+observer-blacklisted observer's `observers` entry and `perObserverReach` key
+are left out, it is removed from `multiObsNodes[].observers` (a node left
+with one observer leaves `multiObsNodes`), and a `bestPathList` entry whose
+best observer it is goes; in `/api/ping-scores` it leaves
+`observerLeaderboard`, and a record it is the station of keeps its numbers
+with the station fields left out. The ingestor drops a blacklisted
+observer's packets, so this concerns traffic from before it was listed.
 
 ---
 
