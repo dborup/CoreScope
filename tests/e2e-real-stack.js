@@ -1,8 +1,8 @@
 'use strict';
 /* Real-stack E2E harness: the real server and ingestor binaries against a
  * temp copy of the fixture database, with a minimal in-process MQTT 3.1.1
- * broker so the ingestor can start (CONNECT, SUBSCRIBE and PING only; no
- * packet is published). Every spawned process is registered, so stopAll()
+ * broker so the ingestor can start (CONNECT, SUBSCRIBE and PING; a suite
+ * may publish a QoS 0 packet to every subscribed client with publish()). Every spawned process is registered, so stopAll()
  * stops it even when a start fails half-way, and each start gets its own
  * log file, so a wait never matches a line an earlier process wrote.
  *
@@ -17,9 +17,10 @@ const path = require('path');
 function startFakeBroker() {
   return new Promise((resolve) => {
     const sockets = new Set();
+    const subscribed = new Set();
     const server = net.createServer((sock) => {
       sockets.add(sock);
-      sock.on('close', () => sockets.delete(sock));
+      sock.on('close', () => { sockets.delete(sock); subscribed.delete(sock); });
       sock.on('error', () => {});
       let buf = Buffer.alloc(0);
       sock.on('data', (d) => {
@@ -41,6 +42,7 @@ function startFakeBroker() {
             let n = 0;
             for (let p = 2; p + 2 <= body.length;) { p += 2 + body.readUInt16BE(p) + 1; n++; }
             sock.write(Buffer.from([0x90, 2 + n, body[0], body[1]].concat(new Array(n).fill(0))));
+            subscribed.add(sock);
           } else if (type === 12) sock.write(Buffer.from([0xd0, 0x00])); // PINGRESP
           else if (type === 14) sock.end();
         }
@@ -49,6 +51,19 @@ function startFakeBroker() {
     server.listen(0, '127.0.0.1', () => resolve({
       port: server.address().port,
       close: () => { sockets.forEach((s) => s.destroy()); server.close(); },
+      // publish sends one QoS 0 PUBLISH to every subscribed client (the
+      // broker does no topic matching: the ingestor subscribes to all) and
+      // resolves with how many clients got it (#1018 advert-claim E2E).
+      publish: (topic, payload) => {
+        const t = Buffer.from(topic, 'utf8');
+        const body = Buffer.concat([Buffer.from([t.length >> 8, t.length & 0xff]), t, Buffer.from(payload, 'utf8')]);
+        const len = [];
+        let n = body.length;
+        do { let b = n % 128; n = Math.floor(n / 128); if (n > 0) b |= 0x80; len.push(b); } while (n > 0);
+        const pkt = Buffer.concat([Buffer.from([0x30].concat(len)), body]);
+        subscribed.forEach((s) => s.write(pkt));
+        return subscribed.size;
+      },
     }));
   });
 }
