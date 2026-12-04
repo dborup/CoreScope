@@ -146,8 +146,12 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 
+	// #1023 M3: the request's hidden identities; the cache key carries the
+	// hidden set's epoch, so a cached answer never outlives a change of it.
+	hidden := s.hiddenIdentities()
+
 	// Check cache.
-	cacheKey := s.store.inspectCacheKey(req)
+	cacheKey := s.store.inspectCacheKey(req) + s.store.hiddenCacheKey()
 	s.store.inspectMu.RLock()
 	if cached, ok := s.store.inspectCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
 		s.store.inspectMu.RUnlock()
@@ -196,7 +200,7 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 	start := now
 
 	// Beam search.
-	beam := s.store.beamSearch(req.Prefixes, pm, graph, nodeByPK, now)
+	beam := s.store.beamSearchVisible(req.Prefixes, pm, graph, nodeByPK, now, hidden)
 
 	// Sort by score descending, take top limit.
 	sortBeam(beam)
@@ -223,8 +227,8 @@ func (s *Server) handlePathInspect(w http.ResponseWriter, r *http.Request) {
 			prefix := req.Prefixes[hi]
 			allCands := pm.m[prefix]
 			var alts []hopAlternative
-			for _, c := range allCands {
-				if !canAppearInPath(c.Role) || c.PublicKey == ev.Chosen {
+			for i, c := range allCands {
+				if !canAppearInPath(c.Role) || c.PublicKey == ev.Chosen || hidden.hidesNode(&allCands[i]) {
 					continue
 				}
 				// Score this alternative in context of the partial path up to this hop.
@@ -313,6 +317,13 @@ func (s *PacketStore) inspectCacheKey(req pathInspectRequest) string {
 }
 
 func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time) []beamEntry {
+	return s.beamSearchVisible(prefixes, pm, graph, nodeByPK, now, nil)
+}
+
+// beamSearchVisible is beamSearch over the candidates hidden does not hide
+// (#1023 M3: a hidden identity is never a hop of a candidate path, like a
+// node that is not in the prefix map; nil hides nothing).
+func (s *PacketStore) beamSearchVisible(prefixes []string, pm *prefixMap, graph *NeighborGraph, nodeByPK map[string]*nodeInfo, now time.Time, hidden *hiddenPredicate) []beamEntry {
 	// Start with empty beam.
 	beam := []beamEntry{{pubkeys: nil, names: nil, evidence: nil, score: 1.0}}
 
@@ -320,8 +331,8 @@ func (s *PacketStore) beamSearch(prefixes []string, pm *prefixMap, graph *Neighb
 		candidates := pm.m[prefix]
 		// Filter by role at lookup time (spec §2.2 step 2).
 		var filtered []nodeInfo
-		for _, c := range candidates {
-			if canAppearInPath(c.Role) {
+		for i, c := range candidates {
+			if canAppearInPath(c.Role) && !hidden.hidesNode(&candidates[i]) {
 				filtered = append(filtered, c)
 			}
 		}

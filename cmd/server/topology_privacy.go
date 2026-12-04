@@ -21,23 +21,39 @@ import (
 // input is returned as is.
 
 // topologyListParts are the list-valued parts that carry node pubkeys.
-// perObserverReach (an object of observers → rings → nodes) is handled
-// separately.
-var topologyListParts = []string{"topRepeaters", "topPairs", "bestPathList", "multiObsNodes"}
+// perObserverReach (an object of observers → rings → nodes) and
+// multiObsNodes (nodes → observers) are handled separately.
+var topologyListParts = []string{"topRepeaters", "topPairs", "bestPathList"}
 
 // filterBlacklistedFromTopology returns data with every entry that refers to a
-// blacklisted node (Config.IsBlacklisted: trimmed, case-insensitive) or to a
-// name hidden by HiddenNamePrefixes (#1181) removed from topRepeaters,
-// topPairs (either side), bestPathList, multiObsNodes and
-// perObserverReach{}.rings[].nodes[]. The input is never modified.
+// hidden identity removed from topRepeaters, topPairs (either side),
+// bestPathList, multiObsNodes and perObserverReach{}.rings[].nodes[]. Hidden
+// is the shared rule of #1023 (hiddenPredicate: node and observer
+// blacklists, a hidden current name, a hidden-name prefix on the entry's own
+// name).
+//
+// The observer-role fields — observers[], the perObserverReach keys,
+// multiObsNodes[].observers[] and bestPathList[].observer_* — follow the
+// observer-role rule instead (hidesObserverRole): only the observer
+// blacklist removes an observer; a node hidden by the 🚫 prefix or the node
+// blacklist keeps its observer role (owner decision on #1023, 2026-12-03).
+// A bestPathList entry whose best observer is blacklisted is dropped (its
+// minDist is that observer's); a multiObsNodes entry left with fewer than
+// two observers is dropped (the part lists nodes seen by several).
+//
+// One pass over each part, O(entries); the input is never modified.
 func (s *Server) filterBlacklistedFromTopology(data map[string]interface{}) map[string]interface{} {
 	if data == nil || s == nil || s.cfg == nil {
 		return data
 	}
-	var out map[string]interface{} // copy-on-write top level
+	p := s.hiddenIdentities()
+	if p == nil {
+		return data
+	}
+	var out jsonObject // copy-on-write top level
 	set := func(key string, v interface{}) {
 		if out == nil {
-			out = make(map[string]interface{}, len(data))
+			out = make(jsonObject, len(data))
 			for k, val := range data {
 				out[k] = val
 			}
@@ -49,17 +65,30 @@ func (s *Server) filterBlacklistedFromTopology(data map[string]interface{}) map[
 		if !ok {
 			continue
 		}
-		hidden := (*Server).topologyNodeHidden
-		if key == "topPairs" {
-			hidden = (*Server).topologyPairHidden
+		hidden := (*hiddenPredicate).topologyNodeHidden
+		switch key {
+		case "topPairs":
+			hidden = (*hiddenPredicate).topologyPairHidden
+		case "bestPathList":
+			hidden = (*hiddenPredicate).topologyBestPathHidden
 		}
-		if nv, changed := s.filterTopologyList(key, v, hidden); changed {
+		if nv, changed := p.filterTopologyList(key, v, hidden); changed {
 			set(key, nv)
 		}
 	}
+	if v, ok := data["multiObsNodes"]; ok {
+		if nv, changed := p.filterMultiObsNodes(v); changed {
+			set("multiObsNodes", nv)
+		}
+	}
 	if v, ok := data["perObserverReach"]; ok {
-		if nv, changed := s.filterTopologyReach(v); changed {
+		if nv, changed := p.filterTopologyReach(v); changed {
 			set("perObserverReach", nv)
+		}
+	}
+	if v, ok := data["observers"]; ok {
+		if nv, changed := p.filterTopologyList("observers", v, (*hiddenPredicate).topologyObserverHidden); changed {
+			set("observers", nv)
 		}
 	}
 	if out == nil {
@@ -68,15 +97,15 @@ func (s *Server) filterBlacklistedFromTopology(data map[string]interface{}) map[
 	return out
 }
 
-// topologyPubkeyHidden: a string pubkey is checked against the blacklist; an
-// absent (nil) one is an unresolved hop and has nothing to check; anything
-// else cannot be checked and is treated as hidden.
-func (s *Server) topologyPubkeyHidden(v interface{}) bool {
+// topologyPubkeyHidden: a string pubkey is checked against the shared rule;
+// an absent (nil) one is an unresolved hop and has nothing to check;
+// anything else cannot be checked and is treated as hidden.
+func (p *hiddenPredicate) topologyPubkeyHidden(v interface{}) bool {
 	switch pk := v.(type) {
 	case nil:
 		return false
 	case string:
-		return s.cfg.IsBlacklisted(pk)
+		return p.hidesKey(pk)
 	default:
 		return true
 	}
@@ -84,12 +113,12 @@ func (s *Server) topologyPubkeyHidden(v interface{}) bool {
 
 // topologyNameHidden applies HiddenNamePrefixes; a name of an unexpected type
 // cannot be checked and is treated as hidden.
-func (s *Server) topologyNameHidden(v interface{}) bool {
+func (p *hiddenPredicate) topologyNameHidden(v interface{}) bool {
 	switch name := v.(type) {
 	case nil:
 		return false
 	case string:
-		return s.cfg.IsNameHidden(name)
+		return p.hidesIdentity("", name)
 	default:
 		return true
 	}
@@ -99,14 +128,43 @@ func (s *Server) topologyNameHidden(v interface{}) bool {
 // entry carries the node's resolved name, so nothing is looked up per entry
 // (an isPubkeyHidden database query per bestPathList entry was up to 50
 // queries a request).
-func (s *Server) topologyNodeHidden(e map[string]interface{}) bool {
-	return s.topologyPubkeyHidden(e["pubkey"]) || s.topologyNameHidden(e["name"])
+func (p *hiddenPredicate) topologyNodeHidden(e map[string]interface{}) bool {
+	return p.topologyPubkeyHidden(e["pubkey"]) || p.topologyNameHidden(e["name"])
+}
+
+// topologyObserverIDHidden applies the observer-role rule to an observer id;
+// an id of an unexpected type cannot be checked and is treated as hidden.
+func (p *hiddenPredicate) topologyObserverIDHidden(v interface{}) bool {
+	switch id := v.(type) {
+	case nil:
+		return false
+	case string:
+		return p.hidesObserverRole(id)
+	default:
+		return true
+	}
+}
+
+// observers[] entries: {id, name}.
+func (p *hiddenPredicate) topologyObserverHidden(e jsonObject) bool {
+	return p.topologyObserverIDHidden(e["id"])
+}
+
+// multiObsNodes[].observers[] entries: {observer_id, observer_name, ...}.
+func (p *hiddenPredicate) topologyObserverRefHidden(e jsonObject) bool {
+	return p.topologyObserverIDHidden(e["observer_id"])
+}
+
+// bestPathList: the node rule on the node, the observer rule on its best
+// observer.
+func (p *hiddenPredicate) topologyBestPathHidden(e jsonObject) bool {
+	return p.topologyNodeHidden(e) || p.topologyObserverIDHidden(e["observer_id"])
 }
 
 // topPairs: the pair goes if either side is hidden.
-func (s *Server) topologyPairHidden(e map[string]interface{}) bool {
-	return s.topologyPubkeyHidden(e["pubkeyA"]) || s.topologyPubkeyHidden(e["pubkeyB"]) ||
-		s.topologyNameHidden(e["nameA"]) || s.topologyNameHidden(e["nameB"])
+func (p *hiddenPredicate) topologyPairHidden(e map[string]interface{}) bool {
+	return p.topologyPubkeyHidden(e["pubkeyA"]) || p.topologyPubkeyHidden(e["pubkeyB"]) ||
+		p.topologyNameHidden(e["nameA"]) || p.topologyNameHidden(e["nameB"])
 }
 
 // topologyEntries reads a list part as its entries. ok is false when v is not
@@ -151,7 +209,7 @@ func topologyEntries(v interface{}) (entries []map[string]interface{}, native, o
 //
 // hidden is a method expression rather than a bound method value, so passing
 // it does not allocate on the per-request path.
-func (s *Server) filterTopologyList(key string, v interface{}, hidden func(*Server, map[string]interface{}) bool) (interface{}, bool) {
+func (p *hiddenPredicate) filterTopologyList(key string, v interface{}, hidden func(*hiddenPredicate, map[string]interface{}) bool) (interface{}, bool) {
 	entries, _, ok := topologyEntries(v)
 	if !ok {
 		log.Printf("[privacy] topology: %s has an unexpected shape (%T); dropped", key, v)
@@ -159,7 +217,7 @@ func (s *Server) filterTopologyList(key string, v interface{}, hidden func(*Serv
 	}
 	first := -1
 	for i, e := range entries {
-		if hidden(s, e) {
+		if hidden(p, e) {
 			first = i
 			break
 		}
@@ -170,18 +228,69 @@ func (s *Server) filterTopologyList(key string, v interface{}, hidden func(*Serv
 	kept := make([]map[string]interface{}, first, len(entries)-1)
 	copy(kept, entries[:first])
 	for _, e := range entries[first+1:] {
-		if !hidden(s, e) {
+		if !hidden(p, e) {
 			kept = append(kept, e)
 		}
 	}
 	return kept, true
 }
 
+// filterMultiObsNodes drops hidden nodes (node rule) and, from the kept
+// ones, observer-blacklisted observers (observer rule). Entries are copied
+// only where their observers change; an entry left with fewer than two
+// observers is dropped. Anything unreadable is dropped.
+func (p *hiddenPredicate) filterMultiObsNodes(v interface{}) (interface{}, bool) {
+	entries, native, ok := topologyEntries(v)
+	if !ok {
+		log.Printf("[privacy] topology: multiObsNodes has an unexpected shape (%T); dropped", v)
+		return []jsonObject{}, true
+	}
+	var out []jsonObject // copy-on-write
+	touch := func(i int) {
+		if out == nil {
+			out = make([]jsonObject, i, len(entries))
+			copy(out, entries[:i])
+		}
+	}
+	for i, e := range entries {
+		if p.topologyNodeHidden(e) {
+			touch(i)
+			continue
+		}
+		obs, changed := p.filterTopologyList("multiObsNodes observers", e["observers"], (*hiddenPredicate).topologyObserverRefHidden)
+		if !changed {
+			if out != nil {
+				out = append(out, e)
+			}
+			continue
+		}
+		touch(i)
+		if kept, _ := obs.([]jsonObject); len(kept) < 2 {
+			continue
+		}
+		cp := make(jsonObject, len(e))
+		for k, val := range e {
+			cp[k] = val
+		}
+		cp["observers"] = obs
+		out = append(out, cp)
+	}
+	switch {
+	case out != nil:
+		return out, true
+	case !native:
+		return entries, true
+	default:
+		return v, false
+	}
+}
+
 // filterTopologyReach filters perObserverReach: observer id → {observer_name,
-// rings: [{hops, nodes: [...]}]}. Observers, rings and nodes are copied only
-// where something changes (nothing is allocated when nothing is hidden);
-// anything unreadable is dropped.
-func (s *Server) filterTopologyReach(v interface{}) (interface{}, bool) {
+// rings: [{hops, nodes: [...]}]}. An observer-blacklisted observer's key goes
+// (observer rule); hidden nodes leave the rings (node rule). Observers, rings
+// and nodes are copied only where something changes (nothing is allocated
+// when nothing is hidden); anything unreadable is dropped.
+func (p *hiddenPredicate) filterTopologyReach(v interface{}) (interface{}, bool) {
 	var observers map[string]interface{}
 	converted := false
 	switch m := v.(type) {
@@ -212,13 +321,18 @@ func (s *Server) filterTopologyReach(v interface{}) (interface{}, bool) {
 		touch()
 	}
 	for id, ov := range observers {
+		if p.hidesObserverRole(id) {
+			touch()
+			delete(out, id)
+			continue
+		}
 		obs, ok := ov.(map[string]interface{})
 		if !ok {
 			touch()
 			delete(out, id)
 			continue
 		}
-		rings, ringsChanged, ok := s.filterReachRings(obs["rings"])
+		rings, ringsChanged, ok := p.filterReachRings(obs["rings"])
 		if !ok {
 			log.Printf("[privacy] topology: perObserverReach[%s].rings has an unexpected shape; dropped", id)
 			touch()
@@ -245,14 +359,14 @@ func (s *Server) filterTopologyReach(v interface{}) (interface{}, bool) {
 // filterReachRings filters the nodes of each ring; rings are copied only when
 // their nodes change, and a non-native (converted) ring list is always
 // returned as the converted copy.
-func (s *Server) filterReachRings(v interface{}) (rings interface{}, changed, ok bool) {
+func (p *hiddenPredicate) filterReachRings(v interface{}) (rings interface{}, changed, ok bool) {
 	entries, native, ok := topologyEntries(v)
 	if !ok {
 		return nil, false, false
 	}
 	var out []map[string]interface{} // copy-on-write
 	for i, ring := range entries {
-		nodes, nodesChanged := s.filterTopologyList("perObserverReach nodes", ring["nodes"], (*Server).topologyNodeHidden)
+		nodes, nodesChanged := p.filterTopologyList("perObserverReach nodes", ring["nodes"], (*hiddenPredicate).topologyNodeHidden)
 		if !nodesChanged {
 			continue
 		}

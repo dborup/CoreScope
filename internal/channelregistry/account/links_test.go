@@ -240,6 +240,9 @@ func TestLinks1018_NoAccountOpNamesAnotherOwnersLink(t *testing.T) {
 		if op == OpLogin || op == OpRedeem || strings.HasPrefix(op, "my-node") || op == OpProfileSet || op == OpSignOutAll || op == OpDelete {
 			base = m1Valid(op)
 		}
+		if strings.HasPrefix(op, "identity-") {
+			base = idCmd(op)
+		}
 		if err := base.Validate(); err != nil {
 			t.Fatalf("%s: the base command is invalid: %v", op, err)
 		}

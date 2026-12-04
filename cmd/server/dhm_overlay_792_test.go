@@ -321,6 +321,9 @@ func TestDHM792_ClientConfigOffersElevation(t *testing.T) {
 		if id == "elevation" {
 			want = 8 // + attribution, legendM; #860 + style
 		}
+		if id == "elevation-raw" {
+			want = 7 // #1124: + attribution, style; no legend
+		}
 		if len(keys) != want {
 			t.Errorf("%s: keys %v", id, keys)
 		}

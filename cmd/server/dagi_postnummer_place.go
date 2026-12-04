@@ -168,12 +168,16 @@ func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 
 
 // postnummerPlacement is the postnummer a WGS84 estimate is placed in, as
 // the code and name to show (a street postcode's group key) and the WGS84
-// label point to draw it at.
+// label point to draw it at, rounded to 5 decimals (about 1 m, the asset
+// quantum) so a coarse point reads as coarse.
 func (idx *dagiIndex) postnummerPlacement(lat, lon, capKm float64) (area DagiArea, labelLat, labelLon float64, ok bool) {
 	i, ok := idx.placePostnummer(lat, lon, capKm)
 	if !ok {
 		return DagiArea{}, 0, 0, false
 	}
 	f := &idx.layers[DagiPostnummer].features[i]
-	return DagiArea{Code: f.key, Name: f.area.Name}, f.label[1] * idx.quantum, f.label[0] * idx.quantum, true
+	return DagiArea{Code: f.key, Name: f.area.Name}, roundCoord5(f.label[1] * idx.quantum), roundCoord5(f.label[0] * idx.quantum), true
 }
+
+// roundCoord5 rounds a WGS84 coordinate to 5 decimals.
+func roundCoord5(v float64) float64 { return math.Round(v*1e5) / 1e5 }

@@ -16,7 +16,8 @@
 //   POST /api/admin/link-objections/{id}/decide {decision: upheld|dismissed}   → 202 {requestId}
 //   GET  /api/account/requests/{id}                                            → {status, error}
 //   GET  /api/admin/owner-analytics → {enabled, totals, openObjections: {count, rows}, pendingPhotos: {count, nodes, rows},
-//                                       recentChanges} (#1114 M3; each list at most 50 rows, newest first)
+//                                       recentChanges, trend} (#1114 M3; each list at most 50 rows, newest first;
+//                                       trend: #1114 M4, drawn by analytics-owners.js trendSection)
 //
 // The key lives only in this module's memory (admin-key.js). Every server
 // string reaches the page through textContent or a non-URL attribute.
@@ -280,6 +281,14 @@
       main.appendChild(el('span', 'ac-item-meta', changeText(c) + ' · ' + fmt(c.at)));
       if (c.accountId) main.appendChild(el('span', 'ac-item-meta mono', 'Account ' + account(c.accountId, c.displayName)));
     }, 'No changes yet.');
+
+    // Trends (#1114 M4): the public charts plus the admin-only one, drawn by
+    // analytics-owners.js from this answer's trend (no extra request).
+    if (root.AnalyticsOwners && typeof root.AnalyticsOwners.trendSection === 'function') {
+      var tr = root.AnalyticsOwners.trendSection(d.trend || {}, { admin: true });
+      tr.setAttribute('data-testid', 'owners-summary-trends');
+      box.appendChild(tr);
+    }
   }
 
   function load(append) {
@@ -326,8 +335,9 @@
     acct.appendChild(el('span', 'ac-item-part-value mono', String(l.accountId || '') + (l.displayName ? ' (' + l.displayName + ')' : '')));
     main.appendChild(acct);
     var comp = el('span', 'ac-item-part');
-    comp.appendChild(el('span', 'ac-item-part-label', 'Companion key: '));
-    var ck = el('span', 'ac-item-part-value mono owners-key', String(l.companionPubkey || ''));
+    var keys = companionKeys(l.companionPubkeys);
+    comp.appendChild(el('span', 'ac-item-part-label', keys.label + ': '));
+    var ck = el('span', 'ac-item-part-value mono owners-key', keys.text);
     ck.setAttribute('data-testid', 'owners-admin-companion');
     comp.appendChild(ck);
     main.appendChild(comp);
@@ -370,7 +380,8 @@
     box.appendChild(el('strong', null, 'Objection: '));
     box.appendChild(document.createTextNode((REASON_TEXT[o.reason] || o.reason) + ' — from account ' + o.byAccountId +
       (o.byDisplayName ? ' (' + o.byDisplayName + ')' : '') + ', ' + fmt(o.createdAt)));
-    var ck = el('div', 'ac-item-meta mono owners-key', 'Companion key ' + (o.byCompanionPubkey || ''));
+    var byKeys = companionKeys(o.byCompanionPubkeys);
+    var ck = el('div', 'ac-item-meta mono owners-key', byKeys.label + ' ' + byKeys.text);
     box.appendChild(ck);
     if (o.note) box.appendChild(el('div', 'owners-note', '“' + o.note + '”'));
     var actions = el('div', 'ac-item-actions');
@@ -416,6 +427,13 @@
   }
 
   if (typeof root.registerPage === 'function') root.registerPage('node-owners-tool', { init: init, destroy: destroy });
+  // companionKeys is how the list shows an account's companions (#1129: the
+  // account, every companion of it, oldest first).
+  function companionKeys(list) {
+    var keys = Array.isArray(list) ? list.map(String) : [];
+    return { label: keys.length === 1 ? 'Companion key' : 'Companion keys', text: keys.join(', ') };
+  }
+
   root.AccountOwnersAdmin = { filterQuery: filterQuery, parseFilter: parseFilter, linkSummary: linkSummary, parseView: parseView,
-    changeText: changeText, photosHeading: photosHeading };
+    changeText: changeText, photosHeading: photosHeading, companionKeys: companionKeys };
 })(typeof window !== 'undefined' ? window : this);

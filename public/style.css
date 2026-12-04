@@ -218,6 +218,9 @@
   --dagi-choro-4: #2c7fb8;
   --dagi-choro-5: #253494;
   --dagi-choro-none: var(--border);
+  /* #1034 M2 — the same map with a Gaps filter: the areas of the gap list
+     (the rest use --dagi-choro-none). */
+  --dagi-gap: #e11d48;
   /* #1017 M7 — Analytics Hardware groups and Power cut classes, read by
      public/analytics-stations.js. Dark values live in BOTH dark blocks. */
   --hw-esp: #b45309;
@@ -585,6 +588,7 @@
     --dagi-choro-3: #2a9d9a;
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
+    --dagi-gap: #fb7185;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -712,6 +716,7 @@
   --dagi-choro-3: #2a9d9a;
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
+  --dagi-gap: #fb7185;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -7985,14 +7990,33 @@ body.embed .warmup-pills { display: none !important; }
 .swatch-dagi-choro-4 { background: var(--dagi-choro-4); }
 .swatch-dagi-choro-5 { background: var(--dagi-choro-5); }
 .swatch-dagi-choro-none { background: var(--dagi-choro-none); }
+.swatch-dagi-gap { background: var(--dagi-gap); }
 .analytics-dagi-legend-note { margin: 4px 0 0; font-size: 12px; }
 .dagi-choro-tip strong { display: block; }
 /* end #1002 M3 */
+/* #1034 M2 — the gap list: the Gaps select, the hidden rows, the gap-only
+   columns (shown by the table's data-gap), the notes and the stale hint. */
+.analytics-dagi-gap-select { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.analytics-dagi-gap-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.analytics-dagi-row[hidden] { display: none; }
+.analytics-dagi-table:not([data-gap="repeater"]) [data-k="nearestRepeaterKm"],
+.analytics-dagi-table:not([data-gap="observer"]) [data-k="nearestObserverKm"] { display: none; }
+.analytics-dagi-gapinfo[hidden] { display: none; }
+/* #1119: the population credit under the table and under the map. */
+.analytics-dagi-pop-credit { margin: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+.analytics-dagi-pop-credit[hidden] { display: none; }
+.analytics-dagi-pop-credit a { color: var(--link-color); }
+.analytics-dagi-gapinfo { margin: 0 0 8px; }
+.analytics-dagi-gapinfo p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+.analytics-dagi-gap-count { color: var(--text); font-weight: var(--fw-medium); }
+.analytics-dagi-gapinfo a { color: var(--link-color); }
+.analytics-dagi-stale { display: inline-block; margin: 1px 4px 1px 0; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+/* end #1034 M2 */
 @media (max-width: 600px) {
   .analytics-dagi-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-dagi-card { padding: 10px; }
   .analytics-dagi-sort-select { display: inline-flex; }
-  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-map-toggle { min-height: 44px; }
+  .analytics-dagi-layer, .analytics-dagi-sort-select select, .analytics-dagi-gap-select select, .analytics-dagi-map-toggle { min-height: 44px; }
   .analytics-dagi-map-canvas { height: 300px; }
   .analytics-dagi-table-wrap { max-height: none; overflow: visible; }
   .analytics-dagi-table, .analytics-dagi-table tbody { display: block; }
@@ -8018,11 +8042,14 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table[data-sort="heard"] td[data-k="heard"],
   .analytics-dagi-table[data-sort="relayed"] td[data-k="relayed"],
   .analytics-dagi-table[data-sort="avgHopsHeard"] td[data-k="avgHopsHeard"],
+  .analytics-dagi-table[data-sort="population"] td[data-k="population"],
+  .analytics-dagi-table[data-sort="nearestRepeaterKm"] td[data-k="nearestRepeaterKm"],
+  .analytics-dagi-table[data-sort="nearestObserverKm"] td[data-k="nearestObserverKm"],
   .analytics-dagi-table[data-sort="name"] td[data-k="nodes"] { display: block; font-size: 14px; }
   /* A flex line of fixed-height chips: the row's height does not depend on
      the font's line metrics (the content-visibility estimate below). */
   .analytics-dagi-table td.analytics-dagi-gaps { display: flex; flex-wrap: wrap; flex-basis: 100%; padding-top: 0; }
-  .analytics-dagi-table td.analytics-dagi-gaps .analytics-dagi-gap { line-height: 16px; }
+  .analytics-dagi-table td.analytics-dagi-gaps .analytics-dagi-gap, .analytics-dagi-table td.analytics-dagi-gaps .analytics-dagi-stale { line-height: 16px; }
   .analytics-dagi-table td.analytics-dagi-gaps:empty { display: none; }
   /* N3: the shown number's label (the header row is hidden on a phone).
      The same texts as METRICS[].label in analytics-dagi-areas.js;
@@ -8036,6 +8063,9 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table td[data-k="heard"]::before { content: "Heard"; }
   .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
   .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
+  .analytics-dagi-table td[data-k="population"]::before { content: "Population"; }
+  .analytics-dagi-table td[data-k="nearestRepeaterKm"]::before { content: "Nearest rep., any status (km)"; }
+  .analytics-dagi-table td[data-k="nearestObserverKm"]::before { content: "Nearest obs. (km)"; }
 }
 
 /* #1017 M7 — Analytics Hardware and Power cut (public/analytics-stations.js).
@@ -8128,6 +8158,27 @@ body.embed .warmup-pills { display: none !important; }
   .own-an-control select { min-height: 44px; }
   .own-an-kv, .own-an-areas-table, .own-an-activity { font-size: 12px; }
 }
+/* #1114 M4 owner trends: small inline SVG line charts (analytics-owners.js
+   trendSection, also on the admin Summary). The SVG stretches to the box
+   (preserveAspectRatio none) with non-scaling strokes; the axis labels are
+   HTML so they stay readable at 375 px. Each series has a colour AND a dash
+   pattern, so the lines differ without colour too. */
+.own-an-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 8px; }
+.own-an-chart { margin: 0; min-width: 0; }
+.own-an-chart-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.own-an-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 120px auto; gap: 2px 6px; }
+.own-an-yaxis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.own-an-svg { display: block; width: 100%; height: 120px; overflow: visible; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.own-an-xaxis { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.own-an-line { fill: none; stroke: var(--link-color); stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.own-an-line[data-series="verifiedLinks"] { stroke: var(--status-green-text); }
+.own-an-line[data-series="selfReportedLinks"], .own-an-line[data-series="openObjections"] { stroke: var(--status-amber-text); stroke-dasharray: 6 3; }
+.own-an-line[data-series="owners"], .own-an-line[data-series="pendingPhotos"] { stroke: var(--text); stroke-dasharray: 1 4; stroke-width: 2.5px; }
+.own-an-line[data-series="advertEdits"] { stroke: var(--text); stroke-dasharray: 6 3; }
+.own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
+.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).

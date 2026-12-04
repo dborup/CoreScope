@@ -30,6 +30,10 @@ package main
 // elevation.go), through the same route, gate, budget, admission, flight
 // and cache.
 //
+// #1124 M1: elevation-raw is the same raster as raw heights (int16
+// decimetres in a lossless PNG, internal/dhm/elevation_raw.go) for the
+// browser to colour; it shares all of the above, under its own cache key.
+//
 // Security properties, each pinned by dhm_proxy_test.go and the
 // internal/dhm tests:
 //   - Not an open proxy. The upstream service is a constant, every client
@@ -234,14 +238,17 @@ type DHMOverlayClientConfig struct {
 	// LegendM are the ramp stops in metres of the elevation colours
 	// (#792); the colours are --dhm-elevation-<m> in public/style.css.
 	LegendM []int `json:"legendM,omitempty"`
-	// Style is the ramp's id (dhm.ElevationStyle, #860), which the page
-	// sends as the tile's `styles`: a new ramp is a new tile URL.
+	// Style is the ramp's id (dhm.ElevationStyle, #860), or for
+	// elevation-raw the encoding's (dhm.ElevationRawStyle, #1124), which
+	// the page sends as the tile's `styles`: a new ramp or encoding is a
+	// new tile URL. Only elevation has LegendM.
 	Style string `json:"style,omitempty"`
 }
 
 // dhmClientOverlayIDs are the overlays offered to the page: every id the
-// proxy serves (#734 M2 adds contours, from z14; #792 elevation, z9–13).
-var dhmClientOverlayIDs = []string{"terrain", "surface", "contours", "elevation"}
+// proxy serves (#734 M2 adds contours, from z14; #792 elevation, z9–13;
+// #1124 elevation-raw, which the page uses only behind a flag until M3).
+var dhmClientOverlayIDs = []string{"terrain", "surface", "contours", "elevation", "elevation-raw"}
 
 func dhmOverlayClientConfigs() []DHMOverlayClientConfig {
 	out := make([]DHMOverlayClientConfig, 0, len(dhmClientOverlayIDs))
@@ -259,10 +266,12 @@ func dhmOverlayClientConfigs() []DHMOverlayClientConfig {
 		}
 		if o.Rendered() {
 			e.Attribution = dhm.AttributionDerived
+			e.Style = o.TileStyle()
+		}
+		if e.Style == dhm.ElevationStyle {
 			for _, s := range dhm.ElevationRamp {
 				e.LegendM = append(e.LegendM, s.M)
 			}
-			e.Style = dhm.ElevationStyle
 		}
 		out = append(out, e)
 	}
@@ -387,7 +396,7 @@ func dhmTileQueryParams() []paramMeta {
 			// TileParams' layers is the #680 value, the terrain alias.
 			out = append(out, paramMeta{Name: k, Type: "string", Required: true,
 				Enum: append(dhm.OverlayIDs(), fixed[k]),
-				Description: "the overlay id: terrain, surface, contours or elevation; " + strconv.Quote(fixed[k]) +
+				Description: "the overlay id: terrain, surface, contours, elevation or elevation-raw; " + strconv.Quote(fixed[k]) +
 					" is the #680 alias of terrain, accepted for one release"})
 			continue
 		}
@@ -397,7 +406,8 @@ func dhmTileQueryParams() []paramMeta {
 		}
 		if k == "styles" {
 			desc = "must be present and empty, except for layers=elevation: the ramp id from /api/config/client " +
-				"dhm.overlays[].style (" + strconv.Quote(dhm.ElevationStyle) + "), or empty for one release (#860)"
+				"dhm.overlays[].style (" + strconv.Quote(dhm.ElevationStyle) + "), or empty for one release (#860); " +
+				"for layers=elevation-raw: exactly its encoding id (" + strconv.Quote(dhm.ElevationRawStyle) + ", #1124)"
 		}
 		out = append(out, paramMeta{Name: k, Description: desc, Type: "string", Required: true})
 	}
@@ -803,16 +813,19 @@ type dhmProxy struct {
 type dhmProduct uint8
 
 const (
-	dhmProductTerrain     dhmProduct = iota // #680 hillshade
-	dhmProductExaggerated                   // #687 hillshade
-	dhmProductOrtho                         // #728 orthophoto
-	dhmProductSurface                       // #734 surface hillshade
-	dhmProductContours                      // #734 contour lines
-	dhmProductElevation                     // #792 colour by elevation, rendered here
+	dhmProductTerrain      dhmProduct = iota // #680 hillshade
+	dhmProductExaggerated                    // #687 hillshade
+	dhmProductOrtho                          // #728 orthophoto
+	dhmProductSurface                        // #734 surface hillshade
+	dhmProductContours                       // #734 contour lines
+	dhmProductElevation                      // #792 colour by elevation, rendered here
+	dhmProductElevationRaw                   // #1124 raw heights, rendered here
 )
 
 // overlayProduct is the product an upstream overlay's tiles are, by its
-// upstream layer: the terrain id is two products, one per #687 layer.
+// upstream layer: the terrain id is two products, one per #687 layer. The
+// two rendered ids share the WCS coverage, so they are told apart by
+// style (#1124): a raw tile must never be served as a coloured one.
 // Every overlay in internal/dhm's table has one (TestDHM734_
 // EveryOverlayHasItsOwnProduct); one without would be a programming
 // error, and must not share another product's cache entries.
@@ -827,6 +840,9 @@ func overlayProduct(o dhm.Overlay) dhmProduct {
 	case dhm.ContourLayer:
 		return dhmProductContours
 	case dhm.TerrainCoverage:
+		if o.TileStyle() == dhm.ElevationRawStyle {
+			return dhmProductElevationRaw
+		}
 		return dhmProductElevation
 	}
 	panic("dhm: overlay without a cache product")
@@ -845,6 +861,8 @@ func (pr dhmProduct) name() string {
 		return "contours"
 	case dhmProductElevation:
 		return "elevation"
+	case dhmProductElevationRaw:
+		return "elevation-raw"
 	}
 	return "terrain"
 }
@@ -862,6 +880,8 @@ func (pr dhmProduct) tileLabel() string {
 		return "contour tile"
 	case dhmProductElevation:
 		return "elevation tile"
+	case dhmProductElevationRaw:
+		return "raw elevation tile"
 	}
 	return "hillshade tile"
 }

@@ -97,8 +97,7 @@ func (o *owners1114) link(l link1114) string {
 		ended = o.ms(l.ended)
 	}
 	id := fmt.Sprintf("%032x", 0x1114000+l.id)
-	mustExec(o.t, o.srv.db, `INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, display_name, created_at, last_login_at)
-		VALUES (?, ?, 'ZZDISPLAY', 1, 1)`, acc1114(l.acc), fmt.Sprintf("%064x", 0xfeed0000+l.acc))
+	seedAccount1129(o.t, o.srv.db.conn, acc1114(l.acc), fmt.Sprintf("%064x", 0xfeed0000+l.acc), "ZZDISPLAY", 1)
 	consent := account.ConsentNodeCount
 	if l.public {
 		consent = account.ConsentOwnerList
@@ -863,5 +862,70 @@ func TestOwnerAnalytics1114_ConcurrentMissesBuildOnce(t *testing.T) {
 	close(release)
 	if p, err := o.srv.ownerAnalytics(context.Background()); err != nil || p == nil || p.base.Totals.Links == 0 {
 		t.Fatalf("after a cancelled request: %v", err)
+	}
+}
+
+// #1129: three companions are one owner, and no public response names an
+// account's companions. Every account of the mixed fixture gets two more
+// companions (keys that are no node, so any appearance is a leak); the
+// public owner figures stay exactly as with one companion each, and no
+// public owner, node or station response carries any companion key.
+func TestOwnerAnalytics1129_CompanionsAreOneOwnerAndNeverPublic(t *testing.T) {
+	strip := func(body string) string {
+		var resp OwnerAnalyticsResponse
+		json.Unmarshal([]byte(body), &resp)
+		resp.GeneratedAt = ""
+		b, _ := json.Marshal(resp)
+		return string(b)
+	}
+	_, before := ownersFixture1114(t).owners("")
+
+	o := ownersFixture1114(t)
+	var companions []string
+	rows, err := o.srv.db.conn.Query(`SELECT account_id, pubkey FROM account_identities`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type acct struct{ aid, pk string }
+	var accts []acct
+	for rows.Next() {
+		var a acct
+		rows.Scan(&a.aid, &a.pk)
+		accts = append(accts, a)
+	}
+	rows.Close()
+	if len(accts) < 5 {
+		t.Fatalf("fixture has %d accounts", len(accts))
+	}
+	for i, a := range accts {
+		companions = append(companions, a.pk)
+		for j := 1; j <= 2; j++ {
+			pk := fmt.Sprintf("c0ffee%02d%02d", i, j) + strings.Repeat("5a", 27)
+			mustExec(t, o.srv.db, `INSERT INTO account_identities (identity_id, account_id, pubkey, label, added_at) VALUES (?, ?, ?, 'ZZLABEL', 2)`,
+				fmt.Sprintf("%032x", 0x1129000+i*10+j), a.aid, pk)
+			companions = append(companions, pk)
+		}
+	}
+	_, after := o.owners("")
+	if strip(after) != strip(before) {
+		t.Fatalf("extra companions changed the public owner figures:\nbefore %s\nafter  %s", strip(before), strip(after))
+	}
+	paths := []string{"/api/analytics/owners", "/api/analytics/owners?sort=nodes", "/api/account/config"}
+	for _, n := range []int{n1002AarC, n1002KbhK, n1002HvSande, n1002AarN, n1002Prefix, n1002AarStale, n1002AarRoom} {
+		pk := pk1002(n)
+		paths = append(paths, "/api/nodes/"+pk, "/api/nodes/"+pk+"/owners", "/api/nodes/"+pk+"/station")
+	}
+	for _, p := range paths {
+		body := o.get(p).Body.String()
+		if strings.Contains(body, "ZZLABEL") {
+			t.Errorf("%s carries a companion label", p)
+		}
+		for _, c := range companions {
+			// The fixture's own keys are zero-padded: only the full key
+			// is distinctive there; the added ones are from their start.
+			if strings.Contains(body, c) || (strings.HasPrefix(c, "c0ffee") && strings.Contains(body, c[:16])) {
+				t.Errorf("%s carries companion %s…", p, c[:8])
+			}
+		}
 	}
 }

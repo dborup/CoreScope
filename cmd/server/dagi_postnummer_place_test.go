@@ -141,8 +141,8 @@ func TestDagiPlacePostnummerInside(t *testing.T) {
 	}
 	li := &idx.layers[DagiPostnummer]
 	f := &li.features[li.byCode["8000"]]
-	if lon != f.label[0]*idx.quantum || lat != f.label[1]*idx.quantum {
-		t.Errorf("placed at (%v, %v), want the label point %v", lat, lon, f.label)
+	if lon != roundCoord5(f.label[0]*idx.quantum) || lat != roundCoord5(f.label[1]*idx.quantum) {
+		t.Errorf("placed at (%v, %v), want the label point %v, rounded", lat, lon, f.label)
 	}
 }
 

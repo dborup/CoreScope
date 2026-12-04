@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 )
 
 const ownerAdminPath1114 = "/api/admin/owner-analytics"
@@ -49,8 +50,7 @@ func (o *owners1114) admin() OwnerAdminSummaryResponse {
 func (o *owners1114) objection(id int, linkID string, byAcc int, status string, ago time.Duration) string {
 	o.t.Helper()
 	oid := fmt.Sprintf("%032x", 0x3114000+id)
-	mustExec(o.t, o.srv.db, `INSERT OR IGNORE INTO accounts (account_id, identity_pubkey, display_name, created_at, last_login_at)
-		VALUES (?, ?, 'ZZOBJECTOR', 1, 1)`, acc1114(byAcc), fmt.Sprintf("%064x", 0xfeed0000+byAcc))
+	seedAccount1129(o.t, o.srv.db.conn, acc1114(byAcc), fmt.Sprintf("%064x", 0xfeed0000+byAcc), "ZZOBJECTOR", 1)
 	mustExec(o.t, o.srv.db, `INSERT INTO link_objections (objection_id, link_id, by_account, reason, note, status, created_at)
 		VALUES (?, ?, ?, 'default_password', 'ZZNOTE', ?, ?)`, oid, linkID, acc1114(byAcc), status, o.ms(ago))
 	return oid
@@ -242,6 +242,30 @@ func TestOwnerAdminSummary1114_SupersededEditsStay(t *testing.T) {
 	}
 }
 
+// Review "CS-Testmachine1 PR#1118" R1: a station edit still waiting for
+// review (status proven: an edit under probation or with an open objection,
+// #1120) is not a saved change, so it stays out of the recent changes, even
+// as the newest claim. The approved edit saved just before it is listed.
+func TestOwnerAdminSummary1114_HeldEditNotInRecentChanges(t *testing.T) {
+	o := adminFixture1114(t)
+	o.claim("b000000000000060", n1002KbhK, 1, 2*time.Second, nil)
+	o.claim("b000000000000061", n1002KbhK, 1, time.Second, func(r *claimRow898) {
+		r.status, r.dIn = antennaclaim.StatusProven, false
+	})
+	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET reviewed_at = NULL, approved_by = NULL WHERE request_id = 'b000000000000061'`)
+	got := o.admin()
+	listed := map[string]bool{}
+	for _, c := range got.RecentChanges {
+		listed[c.ID] = true
+	}
+	if listed["b000000000000061"] {
+		t.Error("a held edit, still waiting for review, is listed as a saved change")
+	}
+	if !listed["b000000000000060"] {
+		t.Error("the approved edit saved before it is missing")
+	}
+}
+
 // No second pass: the summary reads M1's cached pass, so within the TTL its
 // totals are the pass's even when the links changed, and a visibility
 // change (which rebuilds the pass) takes the node out of every list.
@@ -305,7 +329,8 @@ func TestOwnerAdminSummary1114_AccountsOff(t *testing.T) {
 	o := newOwners1114(t, false)
 	got := o.admin()
 	want := OwnerAdminSummaryResponse{OpenObjections: OwnerAdminObjections{Rows: []OwnerAdminObjection{}},
-		PendingPhotos: OwnerAdminPendingPhotos{Rows: []OwnerAdminPendingPhoto{}}, RecentChanges: []OwnerAdminChange{}, GeneratedAt: got.GeneratedAt}
+		PendingPhotos: OwnerAdminPendingPhotos{Rows: []OwnerAdminPendingPhoto{}}, RecentChanges: []OwnerAdminChange{},
+		Trend: AdminOwnerTrend{ReconstructDays: 180, MaxDays: 730, Points: []AdminOwnerTrendPoint{}}, GeneratedAt: got.GeneratedAt} // #1114 M4: an empty trend
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("accounts off: %+v", got)
 	}

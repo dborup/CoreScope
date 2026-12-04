@@ -544,8 +544,8 @@
     // #896 — the open distribution bucket (#896 M1 block below).
     'advert-intervals': ['bucket'],
     // #1002 M2/M3 — the Areas (DAGI) comparison's layer and sort, and
-    // whether its map is shown.
-    'dagi-areas': ['layer', 'sort', 'map'],
+    // whether its map is shown; #1034 M2 — its gap list.
+    'dagi-areas': ['layer', 'sort', 'map', 'gap'],
     // #1114 M2 — the Owners tab's coverage layer, list order and page.
     'owners': ['olayer', 'osort', 'opage'],
   };

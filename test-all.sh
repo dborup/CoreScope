@@ -39,6 +39,7 @@ run test-issue-180-packets-detail-close.js
 run test-aging.js
 run test-issue-1065-gesture-hints-gates.js
 run test-frontend-helpers.js
+run test-deep-link-scroll.js
 run test-health-status.js
 run test-issue-902-observer-credit.js
 run test-issue-918-observer-credit-parity.js
@@ -154,10 +155,12 @@ run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
 run test-1018-m2a-links.js
+run test-1129-companions.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1114-m4-owners-trend.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -205,6 +208,7 @@ run test-issue-811-m4-docs.js
 run test-issue-812-m4-packet-share.js
 run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
+run test-issue-1018-owner-guide-docs.js
 run test-issue-727-m4-share-customizer.js
 run test-issue-789-m3-customizer.js
 run test-issue-781-profile-cursor.js

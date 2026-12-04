@@ -1490,9 +1490,97 @@ lists it neither as a candidate nor as `bestCandidate`. The ping-bot reply
 of `/api/channels/:hash/messages` (`botReply.text`) shows the hidden relay
 by its raw path prefix, never by its name or key. `/api/packets?node=` and
 `?nodes=` with a hidden identity's key or name answer an empty list (a
-`nodes` list keeps its visible entries). Not yet covered (#1023 M3/M4): the
-hidden identity as `observer_id`/`observer_name` of the packets it heard in
-the list, and `/api/nodes/:pubkey/paths`.
+`nodes` list keeps its visible entries).
+
+Aggregate and analytics endpoints and node-page sections never name, key or
+position a hidden identity in its node role either (#1023 M3). A hop through it is shown as
+its raw prefix, like a hop that resolves to no node: `/api/nodes/:pubkey/paths`
+(where it is grouped with the same route through an unresolved hop) and the
+`topHops` of `/api/analytics/hash-sizes`; `POST /api/paths/inspect` never
+picks it, as a hop or as an alternative. It is left out of the node lists of
+`/api/nodes/:pubkey/neighbors` (also as an ambiguous neighbour's candidate),
+`/api/analytics/neighbor-graph`, `/api/analytics/topology`,
+`/api/analytics/distance` (`topHops`, `topPaths`), `/api/analytics/hash-sizes`
+(`multiByteNodes`, `multiByteCapability`), `/api/analytics/hash-collisions`
+(a collision left with one node is no longer listed), `/api/analytics/hop-depth`
+(`unscopedByRepeater`), `/api/scope-stats` (repeaters and originating nodes
+per region, bridges, scope adoption per area), `/api/nodes/clock-skew`,
+`/api/observers/:id/neighbors` and `/api/observers/neighbors` (as a reported
+neighbour) and `/api/ping-scores` (`relayLeaderboard`; cut to ten when the
+board is built, so it may show fewer rows). The stations of the
+ping-score records (`deepestNode*`/`farthestNode*` of `farthestPing`,
+`mostHopsPing`, … and `thisWeek`) are the observers that heard the ping, so
+they follow the observer rule below. `senderLeaderboard` keys channel display names,
+which are not treated as identities (channel messages stay served).
+`/api/analytics/gps-sanity` runs its check without the hidden node: it is
+not flagged and is no neighbour in a visible node's cluster, and
+`totalRealGps`/`evaluated` do not count it. The link history
+`/api/observers/:id/neighbors/:pubkey/metrics` of a hidden neighbour answers
+like a link never reported. Its own `/api/nodes/:pubkey/clock-skew` and
+`/battery` answer `404` like its detail. Counts, histograms and summaries
+keep their meaning over all traffic. Cached results are filtered when
+served, so hiding follows the identity's current state there as well; two
+exceptions follow within their 30 s cache: `/api/scope-stats` (filtered
+where it is built) and, in `/api/analytics/gps-sanity`, the cluster centre
+of a visible node whose neighbour was hidden after the cached pass (the
+hidden node itself is left out at once). A key
+that is only in `observerBlacklist` still has its node detail, node-page
+sections and node lists (`/api/nodes`, `/api/nodes/bulk-health`) served; the
+aggregates leave it out.
+
+**Observers are public.** Hiding by `hiddenNamePrefixes` or `nodeBlacklist`
+applies to the node role only. A hidden node that is also an observer (it
+reports over MQTT) stays served in its observer role, with its observer
+name, key and position: `/api/observers` (the Map's observer marker),
+`/api/observers/:id` with its `/analytics`, `/metrics` and `/neighbors`, the
+reporting observer (`observerId`, `observerName`) of `/api/observers/neighbors`,
+`/api/observers/clock-skew`, `/api/observers/metrics/summary`, the
+observers of `/api/analytics/topology` (`observers`, the `perObserverReach`
+keys, `multiObsNodes[].observers`, `bestPathList[].observer_id`/`observer_name`),
+`observerLeaderboard` and the record stations (`deepestNodePubkey`/`Name`,
+`farthestNodePubkey`/`Name`) of `/api/ping-scores`, the observers named in
+node-page sections (`observer_id`/`observer_name` of `recentAdverts` with
+their `observations` and of the opt-in `recentAdvertsByRoute` rows in
+`/api/nodes/:pubkey`, of `recentPackets` in `/health`, and of
+`observerCoverage` in `/analytics`; `clockSkew.recentHashEvidence[].observers`
+of `/analytics` and `recentHashEvidence[].observers` of `/clock-skew`;
+`neighbors[].observers` of `/neighbors`), and `observer_id`/`observer_name` of the
+packets it heard (the packet list, `/api/traces/:hash`, batch observations,
+the audio lab). In its node role it stays hidden in those same responses: it
+is in no node list, node detail, neighbour list or node entry
+(`topRepeaters`, `topPairs`, `multiObsNodes[].pubkey`, `bestPathList[].pubkey`,
+`perObserverReach` ring nodes), and it is not listed as a reported neighbour.
+The observer position is the position of the node with the observer's key,
+so a hidden node that is an observer has its position served this way: to
+keep it private, turn the location off on the device. Two packet rules of M1/M2 still apply to it: its own
+adverts and ANON_REQ packets are not served (they carry its node identity),
+and `/api/packets/:hash/path` leaves out the observation it heard. One
+older rule also applies to it: the Heard By lists (`directObservers`,
+`relayObservers`) of `/api/nodes/:pubkey/health` and
+`/api/nodes/bulk-health` leave out every hidden identity (#76), its observer
+role included. Apart from that, only
+`observerBlacklist` hides an observer in its observer role
+(owner decision on #1023, 2026-12-03). In `/api/analytics/topology` an
+observer-blacklisted observer's `observers` entry and `perObserverReach` key
+are left out, it is removed from `multiObsNodes[].observers` (a node left
+with one observer leaves `multiObsNodes`), and a `bestPathList` entry whose
+best observer it is goes; in `/api/ping-scores` it leaves
+`observerLeaderboard`, and a record it is the station of keeps its numbers
+with the station fields left out. It also leaves `/api/observers` and
+`/api/observers/neighbors` (as the reporting observer), and `/api/observers/:id`, `/:id/neighbors` and
+`/:id/neighbors/:pubkey/metrics` answer `404`. It is **not** filtered from
+the other responses listed above: `/api/observers/:id/analytics` and
+`/metrics`, `/api/observers/clock-skew`, `/api/observers/metrics/summary`,
+the observers named in node-page sections (`recentAdverts` and
+`recentAdvertsByRoute` of `/api/nodes/:pubkey`, `recentPackets` of
+`/health`, `observerCoverage` and `clockSkew.recentHashEvidence[].observers`
+of `/analytics`, `recentHashEvidence[].observers` of `/clock-skew`,
+`neighbors[].observers` of `/neighbors`) and `observer_id`/`observer_name` of the packets it heard
+(`/api/packets`, `/api/packets/:hash` and its observations) can still name
+it. The Heard By lists (`directObservers`, `relayObservers`) of `/health`
+and `/api/nodes/bulk-health` leave it out. The ingestor drops every message of a blacklisted observer (packets,
+status and metrics), so all of this concerns data from before it was
+listed.
 
 ---
 

@@ -110,7 +110,14 @@
       return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
     });
     var source = data.source && typeof data.source === 'object' ? data.source : {};
-    return { credit: typeof data.credit === 'string' ? data.credit : '', source: source, layers: layers };
+    // #1034 M2: the gap list's recruiting links (dagi.gapLinks), strings
+    // only; the Areas tab checks each URL before it links it.
+    var gl = data.gapLinks && typeof data.gapLinks === 'object' ? data.gapLinks : {};
+    var gapLinks = {
+      observerGuideUrl: typeof gl.observerGuideUrl === 'string' ? gl.observerGuideUrl : '',
+      hardwareUrl: typeof gl.hardwareUrl === 'string' ? gl.hardwareUrl : '',
+    };
+    return { credit: typeof data.credit === 'string' ? data.credit : '', source: source, layers: layers, gapLinks: gapLinks };
   }
 
   /** The entry a {param, code} selects (a street-postcode member selects
@@ -387,6 +394,12 @@
    *  failed config request reads as off until the next call retries. */
   function enabled() {
     return load().then(function (c) { return !!(c && c.layers.length); });
+  }
+
+  /** #1034 M2: the loaded config's gap links {observerGuideUrl,
+   *  hardwareUrl} ('' when not configured; both '' before the config). */
+  function gapLinks() {
+    return (_config && _config.gapLinks) || { observerGuideUrl: '', hardwareUrl: '' };
   }
 
   /** The checked selection's entry, {layer, param, code, name, label,
@@ -1040,6 +1053,7 @@
     compareNames: compareNames,
     select: select,
     labelFor: labelFor,
+    gapLinks: gapLinks,
     onChange: onChange,
     offChange: offChange
   };
