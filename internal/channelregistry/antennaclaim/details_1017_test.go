@@ -73,8 +73,8 @@ func TestDetails1017_RetiredAndEveryKeyAccepted(t *testing.T) {
 	}
 }
 
-// Free text under `other` always waits for an administrator; a catalogue
-// key alone does not.
+// Only an unusual gain flags details. Free text under `other` no longer
+// does (#1018 owner decision of 2026-12-03, "only photos are reviewed").
 func TestDetails1017_NeedsReview(t *testing.T) {
 	g := 5.8
 	high := 16.0
@@ -82,11 +82,12 @@ func TestDetails1017_NeedsReview(t *testing.T) {
 		d    DetailsInput
 		want bool
 	}{
-		"hardware key":       {DetailsInput{StationDetails: StationDetails{Hardware: "heltec-v3", GainDBi: &g}}, false},
-		"other, no model":    {DetailsInput{StationDetails: StationDetails{Hardware: "other"}}, false},
-		"other with a model": {DetailsInput{StationDetails: StationDetails{Hardware: "other", HardwareModel: "CT62"}}, true},
-		"unusual gain":       {DetailsInput{StationDetails: StationDetails{GainDBi: &high}}, true},
-		"nothing flagged":    {DetailsInput{StationDetails: StationDetails{AntennaType: "omni"}}, false},
+		"hardware key":        {DetailsInput{StationDetails: StationDetails{Hardware: "heltec-v3", GainDBi: &g}}, false},
+		"other, no model":     {DetailsInput{StationDetails: StationDetails{Hardware: "other"}}, false},
+		"other with a model":  {DetailsInput{StationDetails: StationDetails{Hardware: "other", HardwareModel: "CT62"}}, false},
+		"model, unusual gain": {DetailsInput{StationDetails: StationDetails{Hardware: "other", HardwareModel: "CT62", GainDBi: &high}}, true},
+		"unusual gain":        {DetailsInput{StationDetails: StationDetails{GainDBi: &high}}, true},
+		"nothing flagged":     {DetailsInput{StationDetails: StationDetails{AntennaType: "omni"}}, false},
 	} {
 		if got := DetailsNeedReview(tc.d); got != tc.want {
 			t.Errorf("%s: DetailsNeedReview = %v, want %v", name, got, tc.want)

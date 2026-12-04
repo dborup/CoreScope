@@ -1098,6 +1098,9 @@ func (a *accountService) adminEnqueue(w http.ResponseWriter, cmd account.Command
 	if !a.enqueueWithHeadroom(w, cmd) {
 		return
 	}
+	if ownerListOp(cmd.Op) {
+		a.rememberOwnerEdit(cmd.RequestID)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(AccountAcceptedResponse{RequestID: cmd.RequestID})

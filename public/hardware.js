@@ -36,7 +36,7 @@
   }
 
   // label is an entry's one-line description, "Heltec v3 · ESP32-S3 ·
-  // SX1262"; for `other` it is "Other", followed by the reviewed free-text
+  // SX1262"; for `other` it is "Other", followed by the free-text
   // model when there is one. Nothing for no entry.
   function label(e, model) {
     if (!e || typeof e !== 'object') return '';

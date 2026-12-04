@@ -386,8 +386,10 @@ func (c *antennaClaimService) ownerStations(ctx context.Context) map[string]owne
 	return c.stations.get(ctx, c.now, "station details", c.readOwnerStations)
 }
 
-// invalidateOwners drops the snapshots: an owner's station edit through a
-// link was applied (#1018 M2d), and tests.
+// invalidateOwners drops the snapshots and bumps the epoch the owner
+// analytics pass is keyed on: an owner's station edit through a link
+// (#1018 M2d) or an owner-list change (#1114, ownerListOp) was applied, and
+// tests.
 func (c *antennaClaimService) invalidateOwners() {
 	c.epoch.Add(1)
 	c.owners.invalidate()
