@@ -3250,7 +3250,10 @@
       var mk = m._leafletMarker;
       if (!mk) continue;
       mk.off('click', onProfileMarkerPick);
-      if (on) {
+      // #1122: an approximate observer marker stands on its postnummer's
+      // label point, not where the radio is: it is never an endpoint. It
+      // keeps its popup, and a click on it picks nothing.
+      if (on && !m.approx) {
         mk.unbindPopup();
         mk.on('click', onProfileMarkerPick);
       } else if (!mk.getPopup() && typeof m.popupFn === 'function') {
@@ -3498,12 +3501,15 @@
     if (!moved) profileDrawLine();
   }
 
-  /* profileSnapCandidates lists the node markers drawn on screen right now:
+  /* profileSnapCandidates lists the node markers drawn on screen right now
+   * (approximate observer markers excluded):
    * one pass over the rendered markers, once per drop. A marker folded into
    * a cluster has no icon and cannot be dropped on. */
   function profileSnapCandidates() {
     var out = [];
     for (var i = 0; i < _currentMarkerData.length; i++) {
+      // #1122: never snap onto an approximate (postnummer) observer marker.
+      if (_currentMarkerData[i].approx) continue;
       var mk = _currentMarkerData[i]._leafletMarker;
       if (!mk || !mk._icon || !mk._nodeKey) continue;
       var ll = mk.getLatLng(), p = map.latLngToContainerPoint(ll);

@@ -13,13 +13,19 @@
  * Asserts, in light and dark:
  *   1. Desktop 1440x900, Observers: each placed row has a dashed "≈ <code>
  *      <town>" chip in the Name cell with the title "estimated from N
- *      neighbours" (1 neighbour singular); no other row has one; the name's
+ *      neighbours" (1 neighbour singular), exactly one per row; no other row
+ *      has one; the name's
  *      markup is text (no <img>, no script ran); no coordinates on the page;
  *      the chip's border is dashed in --mc-role-observer.
  *   2. Desktop Map: two approximate markers (dashed, see-through dot and the
- *      label), at the server's approxLat/approxLon; a click opens the popup
- *      with the code, "from 2 neighbours" and no coordinates; the real
- *      fixture observers are drawn as before.
+ *      label, both dashed), at the server's approxLat/approxLon; a click
+ *      opens the popup with the code, "from 2 neighbours" and no
+ *      coordinates; the real fixture observers are drawn as before.
+ *   4. Path profile tool (dhm block given in the browser only, profile
+ *      endpoint stubbed): with the picker armed, a click (desktop) or a real
+ *      tap (phone) on an approximate marker picks no endpoint and sends no
+ *      /api/terrain/profile request; on desktop an end dragged onto the
+ *      marker does not snap to it (the drop stays a free point).
  *   3. Phone 375x560 with touch, cold start on Observers: a real tap on the
  *      Odense row opens the slide-over, which says "≈ 5000 Odense C" and
  *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. On the
@@ -52,15 +58,67 @@ async function step(name, fn) {
   catch (e) { failed++; console.error('  ❌ ' + name + ': ' + (e && e.stack || e)); }
 }
 
-async function newPage(browser, theme, viewport, touch) {
+async function newPage(browser, theme, viewport, touch, profile) {
   const context = await browser.newContext({ viewport, hasTouch: !!touch, isMobile: !!touch, serviceWorkers: 'block' });
   await context.addInitScript(t => {
     localStorage.setItem('meshcore-theme', t);
     localStorage.setItem('meshcore-map-clustering', 'false');
+    ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+      .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
   }, theme);
+  const profileReqs = [];
+  if (profile) await stubProfileTool(context, profileReqs);
   const page = await context.newPage();
+  page._profileReqs = profileReqs;
   page.on('pageerror', e => { page._errors = (page._errors || []).concat(String(e)); });
   return page;
+}
+
+// The Path profile tool, as in test-issue-681-profile-tool-e2e.js: the
+// server here has no DHM config, so the browser is given the `dhm` block
+// and /api/terrain/profile is answered with a small synthetic profile
+// (every request recorded). Hillshade tiles are stubbed; nothing leaves
+// localhost.
+const PROFILE_PATH = '/api/terrain/profile';
+const DHM_BLOCK = {
+  enabled: true, url: '/api/map/dhm/wms', layer: 'dhm_terraen_skyggekort',
+  minZoom: 7, maxZoom: 19, profile: true,
+  bounds: [[54.4265, 7.99125], [57.778, 15.5995]],
+  attribution: 'Indeholder data fra Klimadatastyrelsen, Danmarks Højdemodel, CC BY 4.0',
+};
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4ceIEAAS0AlkWLoFAAAAAAElFTkSuQmCC', 'base64');
+
+function stubProfile(q) {
+  const end = (p) => {
+    const [lat, lon] = String(p || '').split(',').map(Number);
+    return { lat: lat || 56, lon: lon || 10, kind: 'point', groundM: 40, antennaM: 2, antennaSource: 'point-default', assumed: true };
+  };
+  const D = 3000, samples = [];
+  for (let i = 0; i < 60; i++) { const d = Math.round(D * i / 59); samples.push({ d, dtm: 30 + 5 * Math.sin(d / 500), dsm: 35 + 5 * Math.sin(d / 500) }); }
+  return {
+    a: end(q.get('a')), b: end(q.get('b')), distanceM: D, stepM: 11.7, sampleCount: 257, model: 'both',
+    coverage: { state: 'full', pct: 100, firstGapM: null }, samples,
+    physics: { freqMHz: 869.618, freqSource: 'firmware', lambdaM: 0.34474, k: 1.3333333333333333, kSource: 'default', f1MaxM: 16 },
+    verdict: { state: 'clear', model: 'dtm', criterion: 0.6, worstClearanceM: 20, worstAtM: 1500, worstF1Fraction: 1.4,
+      surface: { state: 'clear', worstClearanceM: 15, worstAtM: 1500, worstF1Fraction: 1.0 } },
+    attribution: DHM_BLOCK.attribution,
+  };
+}
+
+async function stubProfileTool(context, reqs) {
+  await context.route(url => new URL(url).pathname === '/api/config/client', async (route) => {
+    const response = await route.fetch();
+    const config = await response.json();
+    config.dhm = DHM_BLOCK;
+    await route.fulfill({ response, json: config });
+  });
+  await context.route(url => new URL(url).pathname === PROFILE_PATH, async (route) => {
+    const u = new URL(route.request().url());
+    reqs.push(u);
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stubProfile(u.searchParams)) });
+  });
+  await context.route(url => new URL(url).pathname === '/api/map/dhm/wms', route =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
 }
 
 async function shot(page, name) {
@@ -77,11 +135,14 @@ async function observersDesktop(page, base, api, theme) {
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), theme);
   const chips = await page.$$eval('#obsTable tbody tr', rows => rows.map(r => {
     const b = r.querySelector('.obs-approx-badge');
-    return b && { id: r.getAttribute('data-observer-id'), text: b.firstChild.textContent, title: b.getAttribute('title') };
+    return b && { id: r.getAttribute('data-observer-id'), text: b.firstChild.textContent, title: b.getAttribute('title'),
+      n: r.querySelectorAll('.obs-approx-badge').length };
   }).filter(Boolean));
+  // Exactly one chip per placed row (a second decoration pass must not add
+  // another).
   assert.deepEqual(chips.sort((a, b) => a.id < b.id ? -1 : 1), [
-    { id: AAR, text: '≈ 8000 Aarhus C', title: 'Approximate position: estimated from 2 neighbours' },
-    { id: ODE, text: '≈ 5000 Odense C', title: 'Approximate position: estimated from 1 neighbour' },
+    { id: AAR, text: '≈ 8000 Aarhus C', title: 'Approximate position: estimated from 2 neighbours', n: 1 },
+    { id: ODE, text: '≈ 5000 Odense C', title: 'Approximate position: estimated from 1 neighbour', n: 1 },
   ]);
   const xss = await page.evaluate(id => ({
     ran: window.__xss1122 === 1,
@@ -117,20 +178,34 @@ async function mapReady(page, base) {
 async function mapDesktop(page, base, api, theme) {
   await mapReady(page, base);
   const markers = await page.evaluate(() => {
-    const out = [];
+    const out = [], want = cssColor('var(--mc-role-observer)');
     window.__mc_map.eachLayer(l => {
       const el = l.getElement && l.getElement();
       const m = el && el.querySelector && el.querySelector('.obs-approx-marker');
-      if (m) out.push({ label: m.querySelector('.obs-approx-label').textContent, title: m.getAttribute('title'), lat: l.getLatLng().lat, lon: l.getLatLng().lng,
-        dot: getComputedStyle(m.querySelector('.obs-approx-dot')).borderTopStyle, opacity: Number(getComputedStyle(m.querySelector('.obs-approx-dot')).opacity) });
+      if (!m) return;
+      const lab = m.querySelector('.obs-approx-label'), lcs = getComputedStyle(lab);
+      out.push({ label: lab.textContent, title: m.getAttribute('title'), lat: l.getLatLng().lat, lon: l.getLatLng().lng,
+        dot: getComputedStyle(m.querySelector('.obs-approx-dot')).borderTopStyle, opacity: Number(getComputedStyle(m.querySelector('.obs-approx-dot')).opacity),
+        pill: ['Top', 'Right', 'Bottom', 'Left'].map(s => lcs['border' + s + 'Style']), pillColor: lcs.borderTopColor, want });
     });
     return out.sort((a, b) => a.label < b.label ? -1 : 1);
+    function cssColor(v) {
+      const probe = document.createElement('span');
+      probe.style.color = v;
+      document.body.appendChild(probe);
+      const c = getComputedStyle(probe).color;
+      probe.remove();
+      return c;
+    }
   });
   const want = api.map(o => ({ label: '≈ ' + o.approxPostnummer.code + ' ' + o.approxPostnummer.name, lat: o.approxLat, lon: o.approxLon })).sort((a, b) => a.label < b.label ? -1 : 1);
   assert.equal(markers.length, 2);
   for (let i = 0; i < 2; i++) {
     assert.equal(markers[i].label, want[i].label);
     assert.equal(markers[i].dot, 'dashed');
+    // The label pill is dashed too, all round, in the observer colour.
+    assert.deepEqual(markers[i].pill, ['dashed', 'dashed', 'dashed', 'dashed'], markers[i].label + ' pill');
+    assert.equal(markers[i].pillColor, markers[i].want, markers[i].label + ' pill colour');
     assert.ok(markers[i].opacity < 1, 'dot must be see-through');
   }
   assert.equal(markers[0].title, 'Approximate position: estimated from 1 neighbour');
@@ -211,6 +286,92 @@ async function phone(page, base, api, theme) {
   await shot(page, 'map-phone-' + theme);
 }
 
+const TOGGLE = '[data-testid="map-profile-toggle"]';
+
+async function approxDot(page, code) {
+  return page.evaluate(code => {
+    const m = [...document.querySelectorAll('.obs-approx-marker')].find(e => e.textContent.includes(code));
+    const r = m.querySelector('.obs-approx-dot').getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  }, code);
+}
+
+async function markerLatLng(page, code) {
+  return page.evaluate(code => {
+    let got = null;
+    window.__mc_map.eachLayer(l => {
+      const el = l.getElement && l.getElement();
+      const m = el && el.querySelector && el.querySelector('.obs-approx-marker');
+      if (m && m.textContent.includes(code)) got = { lat: l.getLatLng().lat, lon: l.getLatLng().lng };
+    });
+    return got;
+  }, code);
+}
+
+/* #1122 review finding 1: the approximate marker stands on a postnummer's
+ * label point; it must never become a Path profile endpoint. */
+async function profileNoPick(page, base, api, touch) {
+  await mapReady(page, base);
+  await page.waitForSelector(TOGGLE, { timeout: 10000 });
+  const aar = api.find(o => o.id === AAR);
+  await page.evaluate(p => window.__mc_map.setView([p.lat, p.lon], 14, { animate: false }), { lat: aar.approxLat, lon: aar.approxLon });
+  await page.waitForTimeout(400);
+  if (touch) await tapWhenSettled(page, TOGGLE, { minHeight: 20 });
+  else await page.click(TOGGLE);
+  await page.waitForTimeout(200);
+  assert.equal(await page.getAttribute(TOGGLE, 'aria-pressed'), 'true', 'picker not armed');
+  const reqs = page._profileReqs;
+  if (touch) await tapWhenSettled(page, '.obs-approx-marker:has-text("8000") .obs-approx-dot', { minHeight: 12 });
+  else { const d = await approxDot(page, '8000'); await page.mouse.click(d.x, d.y); }
+  await page.waitForTimeout(800);
+  const st = await page.evaluate(() => ({
+    hash: location.hash,
+    ends: document.querySelectorAll('.tp-end-marker').length,
+    hint: (document.querySelector('[data-testid="map-profile-hint"]:not([hidden])') || {}).textContent || '',
+    armed: document.querySelector('[data-testid="map-profile-toggle"]').getAttribute('aria-pressed'),
+  }));
+  assert.equal(reqs.length, 0, 'tap on the approximate marker sent ' + PROFILE_PATH + ': ' + reqs.map(String).join(' '));
+  assert.equal(st.ends, 0, 'an endpoint marker was drawn');
+  assert.ok(!/profile=/.test(st.hash), 'endpoint in the hash: ' + st.hash);
+  assert.ok(!/other end/i.test(st.hint), 'picker moved on to B: ' + st.hint);
+  assert.equal(st.armed, 'true', 'picker disarmed');
+  if (touch) return;
+
+  // Drag-snap: measure between two free points, then drop B within the
+  // snap radius (24 px) of the approximate marker. It must stay a free
+  // point at the drop, not jump onto the marker's position.
+  await page.evaluate(() => window.__mc_map.closePopup());
+  await page.waitForTimeout(200);
+  const d = await approxDot(page, '8000');
+  await page.mouse.click(d.x - 260, d.y + 140);
+  await page.waitForTimeout(300);
+  await page.mouse.click(d.x - 260, d.y - 140);
+  await page.waitForTimeout(1200);
+  assert.equal(reqs.length, 1, 'two free points: ' + reqs.length + ' requests');
+  const mk = await markerLatLng(page, '8000');
+  const dot = await approxDot(page, '8000');
+  const b = await page.evaluate(() => {
+    const r = document.querySelector('[data-testid="tp-end-marker-b"]').getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+  const drop = { x: dot.x + 12, y: dot.y };
+  await page.mouse.move(b.x, b.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) {
+    await page.mouse.move(b.x + (drop.x - b.x) * i / 12, b.y + (drop.y - b.y) * i / 12);
+    await page.waitForTimeout(25);
+  }
+  await page.mouse.up();
+  await page.waitForTimeout(1200);
+  assert.equal(reqs.length, 2, 'the drop measured ' + (reqs.length - 1) + ' times');
+  const q = reqs[1].searchParams.get('b') || '';
+  const [blat, blon] = q.split(',').map(Number);
+  assert.ok(isFinite(blat) && isFinite(blon), 'B is not a point: ' + q);
+  assert.ok(Math.abs(blon - mk.lon) > 5e-4, 'B snapped onto the approximate marker: b=' + q + ', marker ' + JSON.stringify(mk));
+  const hash = await page.evaluate(() => location.hash);
+  assert.ok(!hash.includes(mk.lat.toFixed(5) + ',' + mk.lon.toFixed(5)), 'marker position in the hash: ' + hash);
+}
+
 (async () => {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   requiredFile('CORESCOPE_MIGRATE_BIN');
@@ -240,6 +401,14 @@ async function phone(page, base, api, theme) {
       await step('phone 375x560 ' + theme + ': real taps, slide-over and map popup', () => phone(ph, srv.base, api, theme));
       await ph.context().close();
     }
+    const dp = await newPage(browser, 'light', { width: 1440, height: 900 }, false, true);
+    await step('desktop: the Path profile tool never picks or snaps to an approximate marker', () => profileNoPick(dp, srv.base, api, false));
+    assert.deepEqual(dp._errors || [], []);
+    await dp.context().close();
+    const pp = await newPage(browser, 'light', { width: 375, height: 560 }, true, true);
+    await step('phone 375x560: a real tap on an approximate marker picks no profile endpoint', () => profileNoPick(pp, srv.base, api, true));
+    assert.deepEqual(pp._errors || [], []);
+    await pp.context().close();
   } finally {
     await browser.close();
     await stop(srv.child);
