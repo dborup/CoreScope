@@ -1538,9 +1538,13 @@ reporting observer (`observerId`, `observerName`) of `/api/observers/neighbors`,
 observers of `/api/analytics/topology` (`observers`, the `perObserverReach`
 keys, `multiObsNodes[].observers`, `bestPathList[].observer_id`/`observer_name`),
 `observerLeaderboard` and the record stations (`deepestNodePubkey`/`Name`,
-`farthestNodePubkey`/`Name`) of `/api/ping-scores`, the observer lists of node-page
-sections (`observers` of `/api/nodes/:pubkey`, `/health`, `/analytics`,
-`/clock-skew`, `/neighbors`), and `observer_id`/`observer_name` of the
+`farthestNodePubkey`/`Name`) of `/api/ping-scores`, the observers named in
+node-page sections (`observer_id`/`observer_name` of `recentAdverts` with
+their `observations` and of the opt-in `recentAdvertsByRoute` rows in
+`/api/nodes/:pubkey`, of `recentPackets` in `/health`, and of
+`observerCoverage` in `/analytics`; `clockSkew.recentHashEvidence[].observers`
+of `/analytics` and `recentHashEvidence[].observers` of `/clock-skew`;
+`neighbors[].observers` of `/neighbors`), and `observer_id`/`observer_name` of the
 packets it heard (the packet list, `/api/traces/:hash`, batch observations,
 the audio lab). In its node role it stays hidden in those same responses: it
 is in no node list, node detail, neighbour list or node entry
@@ -1550,7 +1554,11 @@ The observer position is the position of the node with the observer's key,
 so a hidden node that is an observer has its position served this way: to
 keep it private, turn the location off on the device. Two packet rules of M1/M2 still apply to it: its own
 adverts and ANON_REQ packets are not served (they carry its node identity),
-and `/api/packets/:hash/path` leaves out the observation it heard. Only
+and `/api/packets/:hash/path` leaves out the observation it heard. One
+older rule also applies to it: the Heard By lists (`directObservers`,
+`relayObservers`) of `/api/nodes/:pubkey/health` and
+`/api/nodes/bulk-health` leave out every hidden identity (#76), its observer
+role included. Apart from that, only
 `observerBlacklist` hides an observer in its observer role
 (owner decision on #1023, 2026-12-03). In `/api/analytics/topology` an
 observer-blacklisted observer's `observers` entry and `perObserverReach` key
@@ -1563,10 +1571,14 @@ with the station fields left out. It also leaves `/api/observers` and
 `/:id/neighbors/:pubkey/metrics` answer `404`. It is **not** filtered from
 the other responses listed above: `/api/observers/:id/analytics` and
 `/metrics`, `/api/observers/clock-skew`, `/api/observers/metrics/summary`,
-the observer lists of node-page sections (`/api/nodes/:pubkey`, `/health`,
-`/analytics`) and `observer_id`/`observer_name` of the packets it heard
+the observers named in node-page sections (`recentAdverts` and
+`recentAdvertsByRoute` of `/api/nodes/:pubkey`, `recentPackets` of
+`/health`, `observerCoverage` and `clockSkew.recentHashEvidence[].observers`
+of `/analytics`, `recentHashEvidence[].observers` of `/clock-skew`,
+`neighbors[].observers` of `/neighbors`) and `observer_id`/`observer_name` of the packets it heard
 (`/api/packets`, `/api/packets/:hash` and its observations) can still name
-it. The ingestor drops every message of a blacklisted observer (packets,
+it. The Heard By lists (`directObservers`, `relayObservers`) of `/health`
+and `/api/nodes/bulk-health` leave it out. The ingestor drops every message of a blacklisted observer (packets,
 status and metrics), so all of this concerns data from before it was
 listed.
 
