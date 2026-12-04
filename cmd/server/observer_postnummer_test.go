@@ -9,7 +9,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -414,4 +416,191 @@ func BenchmarkObserverPostnummerServe(b *testing.B) {
 			}
 		})
 	}
+}
+
+// An observer whose own identity is hidden (#1023/#1181: its key in a
+// blacklist, or its observer or node name starting with a hidden-name
+// prefix) is never placed: not in the snapshot, not in the list, not in the
+// detail. Placing it would publish a location for an identity that asked
+// not to have one. A rename into a hidden prefix after the rebuild is
+// caught on the next uncached request, before the next rebuild.
+func TestObserverPostnummerHiddenObserverItself(t *testing.T) {
+	hide := func(c *Config) *Config { c.SetHiddenNamePrefixes([]string{"🚫"}); return c }
+	for _, tc := range []struct {
+		name  string
+		cfg   func() *Config
+		setup func(t *testing.T, db *DB) // before the rebuild
+		after func(t *testing.T, db *DB) // after the rebuild
+	}{
+		{name: "observer key in nodeBlacklist", cfg: func() *Config {
+			c := &Config{Port: 3000}
+			c.SetNodeBlacklist([]string{op1122Inside})
+			return c
+		}},
+		{name: "observer name with a hidden prefix", cfg: func() *Config { return hide(&Config{Port: 3000}) },
+			setup: func(t *testing.T, db *DB) {
+				op1122Exec(t, db, "UPDATE observers SET name = '🚫 Inside' WHERE id = ?", op1122Inside)
+			}},
+		{name: "only the node name with a hidden prefix", cfg: func() *Config { return hide(&Config{Port: 3000}) },
+			setup: func(t *testing.T, db *DB) {
+				op1122Exec(t, db, "INSERT INTO nodes (public_key, name, role) VALUES (?, '🚫 Inside node', 'repeater')", op1122Inside)
+			}},
+		{name: "observer renamed between rebuilds", cfg: func() *Config { return hide(&Config{Port: 3000}) },
+			after: func(t *testing.T, db *DB) {
+				op1122Exec(t, db, "UPDATE observers SET name = '🚫 Inside' WHERE id = ?", op1122Inside)
+			}},
+		{name: "node renamed between rebuilds", cfg: func() *Config { return hide(&Config{Port: 3000}) },
+			setup: func(t *testing.T, db *DB) {
+				op1122Exec(t, db, "INSERT INTO nodes (public_key, name, role) VALUES (?, 'Inside node', 'repeater')", op1122Inside)
+			},
+			after: func(t *testing.T, db *DB) {
+				op1122Exec(t, db, "UPDATE nodes SET name = '🚫 Inside node' WHERE public_key = ?", op1122Inside)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, router := op1122Server(t, tc.cfg())
+			if tc.setup != nil {
+				tc.setup(t, srv.db)
+			}
+			srv.recomputeObserverPostnummer()
+			if tc.after != nil {
+				// Placed before the rename: the snapshot holds it, so the
+				// serve-side check is what withholds it.
+				if _, ok := srv.observerPostnummer.Load().byID[op1122Inside]; !ok {
+					t.Fatalf("not placed before the rename")
+				}
+				tc.after(t, srv.db)
+			} else if _, ok := srv.observerPostnummer.Load().byID[op1122Inside]; ok {
+				t.Errorf("hidden observer is in the snapshot")
+			}
+			rows := op1122List(t, router, "/api/observers?bypass=1")
+			op1122AssertNotPlaced(t, rows[op1122Inside])
+			o, _ := op1122Detail(t, router, op1122Inside)
+			op1122AssertNotPlaced(t, o)
+			// The others are still placed: only the hidden identity is withheld.
+			op1122AssertPlaced(t, rows[op1122Sea], "8000", "Aarhus C", 1)
+		})
+	}
+}
+
+// The default (cached) /api/observers list is keyed on the visibility
+// generation: a blacklist or hidden-prefix change is served on the next
+// request, not after the 30 s TTL.
+func TestObserverPostnummerCachedListAfterVisibilityChange(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	srv, router := op1122Server(t, cfg)
+	srv.recomputeObserverPostnummer()
+	op1122AssertPlaced(t, op1122List(t, router, "/api/observers")[op1122Hidden], "5000", "Odense C", 1)
+
+	cfg.SetNodeBlacklist([]string{nb1122Odense})
+	op1122AssertNotPlaced(t, op1122List(t, router, "/api/observers")[op1122Hidden])
+
+	// A rebuild alone is not a visibility change: the cached list may show
+	// the new placement only at its next fill (withholding, never leaking).
+	srv.recomputeObserverPostnummer()
+	op1122AssertPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Hidden], "8000", "Aarhus C", 1)
+	op1122AssertPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside], "8000", "Aarhus C", 2)
+
+	cfg.SetHiddenNamePrefixes([]string{"Inside"})
+	op1122AssertNotPlaced(t, op1122List(t, router, "/api/observers")[op1122Inside])
+	if fills := srv.observersCacheV2.fillCount.Load(); fills != 3 {
+		t.Errorf("cache fills = %d, want 3 (one per visibility generation)", fills)
+	}
+	op1122List(t, router, "/api/observers")
+	if fills := srv.observersCacheV2.fillCount.Load(); fills != 3 {
+		t.Errorf("cache fills = %d after an unchanged request, want still 3", fills)
+	}
+}
+
+// The approximate point is coarse on purpose: 5 decimals (the asset
+// quantum, about 1 m), and still inside its own code, for every code.
+func TestObserverPostnummerPointRounded(t *testing.T) {
+	idx := dagiTestIndex(t)
+	li := &idx.layers[DagiPostnummer]
+	rounded := func(v float64) bool { return v == math.Round(v*1e5)/1e5 }
+	for i := range li.features {
+		f := &li.features[i]
+		lat, lon := f.label[1]*idx.quantum, f.label[0]*idx.quantum
+		area, plat, plon, ok := idx.postnummerPlacement(lat, lon, observerPostnummerCapKm)
+		if !ok {
+			t.Errorf("%s: its own label point is not placed", f.key)
+			continue
+		}
+		if !rounded(plat) || !rounded(plon) {
+			t.Errorf("%s: point (%v, %v) not rounded to 5 decimals", f.key, plat, plon)
+		}
+		got := idx.Lookup(plat, plon).Postnummer
+		if got == nil || li.features[li.byCode[got.Code]].key != area.Code {
+			t.Errorf("%s: rounded point (%v, %v) is in %+v, want %s", f.key, plat, plon, got, area.Code)
+		}
+	}
+	srv, router := op1122Server(t, &Config{Port: 3000})
+	srv.recomputeObserverPostnummer()
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/observers/"+op1122Inside, nil))
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"approxLat", "approxLon"} {
+		s := string(raw[k])
+		if dot := strings.IndexByte(s, '.'); s == "" || (dot >= 0 && len(s)-dot-1 > 5) {
+			t.Errorf("%s = %s, want at most 5 decimals", k, s)
+		}
+	}
+}
+
+// The detail endpoint never sets lat/lon (they are always null there; only
+// the list looks up the observer's node position), so its schema says so,
+// while the list's Observer schema documents the real position.
+func TestObserverPostnummerOpenAPIDetailSchema(t *testing.T) {
+	if got, _ := routeDescriptions()["GET /api/observers/{id}"].Response["$ref"].(string); got != "#/components/schemas/ObserverDetail" {
+		t.Fatalf("detail response = %q, want ObserverDetail", got)
+	}
+	schemas := componentSchemas()
+	detail, ok := schemas["ObserverDetail"].(*openAPISchema)
+	if !ok {
+		t.Fatalf("no ObserverDetail schema")
+	}
+	list := schemas["Observer"].(*openAPISchema)
+	for _, k := range []string{"lat", "lon"} {
+		if p := detail.Properties[k]; p == nil || !p.Nullable || !strings.Contains(p.Description, "Always null") {
+			t.Errorf("ObserverDetail %s = %+v, want documented as always null", k, p)
+		}
+		if p := list.Properties[k]; p == nil || strings.Contains(p.Description, "Always null") {
+			t.Errorf("Observer %s = %+v, want the observer's own position", k, p)
+		}
+	}
+	for _, k := range []string{"id", "positionSource", "approxPostnummer", "approxNeighborCount", "approxLat", "approxLon"} {
+		if detail.Properties[k] == nil || list.Properties[k] == nil {
+			t.Errorf("ObserverDetail or Observer lacks %s", k)
+		}
+	}
+	// What the schema says is what the handler does: null even for an
+	// observer with a real node position, and for a placed one.
+	srv, router := op1122Server(t, &Config{Port: 3000})
+	srv.recomputeObserverPostnummer()
+	for _, id := range []string{op1122Inside, op1122Real} {
+		_, raw := op1122Detail(t, router, id)
+		for _, k := range []string{"lat", "lon"} {
+			if string(raw[k]) != "null" {
+				t.Errorf("detail %s: %s = %s, want null", id, k, raw[k])
+			}
+		}
+	}
+}
+
+// A failed live name lookup serves no placement (fail closed): it cannot
+// tell whether the observer renamed itself into a hidden prefix.
+func TestObserverPostnummerHiddenLookupFailsClosed(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	cfg.SetHiddenNamePrefixes([]string{"🚫"})
+	srv, router := op1122Server(t, cfg)
+	srv.recomputeObserverPostnummer()
+	op1122AssertPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside], "8000", "Aarhus C", 2)
+
+	op1122Exec(t, srv.db, "ALTER TABLE nodes RENAME TO nodes_gone_1122") // the name query now errors
+	op1122AssertNotPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside])
+	o, _ := op1122Detail(t, router, op1122Inside)
+	op1122AssertNotPlaced(t, o)
 }
