@@ -50,6 +50,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { touchSwipe, TOUCH_SLOP_PX } = require('./tests/e2e-touch-swipe');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13839';
 const PNG_1X1 = Buffer.from(
@@ -580,6 +581,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const { ctx, page, rec } = await newCtx(v);
       try {
         await gotoMap(page, '');
+        // #1033 E: Branding, Home and GeoFilter are admin tabs; unlock so
+        // every tab is still opened.
+        await unlockSiteAdmin(page);
         if (v.touch) {
           await page.tap('[data-bottom-nav-tab="more"]');
           await page.waitForSelector('[data-mpa-mirror="customizeToggle"]', { state: 'visible', timeout: 5000 });

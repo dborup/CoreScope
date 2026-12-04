@@ -1956,32 +1956,70 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   });
 
   // #315: theme-refresh re-selects the node only while the URL names it.
+  // #1033 E: the side pane's URL is #/nodes?node=<key>; #/nodes/<key> is
+  // always the full node page, so it never names the pane's selection.
   const hashNames = ctx._nodesHashNamesNode;
   const key = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
   const other = '11' + key.slice(2);
 
-  test('hashNamesNode: #/nodes/<key> names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key, key), true);
+  test('hashNamesNode: #/nodes?node=<key> names the node', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + key, key), true);
   });
 
-  test('hashNamesNode: #/nodes/<key>?section=x names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), true);
+  test('hashNamesNode: the list params beside node= do not matter', () => {
+    assert.strictEqual(hashNames('#/nodes?tab=repeater&search=ab&node=' + key, key), true);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + '&adverts=flood', key), true);
   });
 
-  test('hashNamesNode: #/nodes/<otherkey>?x does not name the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + other + '?x', key), false);
+  test('hashNamesNode: #/nodes/<key> is the full page, not the pane', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key, key), false);
+    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), false);
   });
 
-  test('hashNamesNode: a longer key that starts with <key> does not name it', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff?x', key), false);
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff', key), false);
+  test('hashNamesNode: another or a longer key does not name it', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + other, key), false);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + 'ff', key), false);
   });
 
-  test('hashNamesNode: list and search hashes do not name the node', () => {
+  test('hashNamesNode: list, search and other pages do not name the node', () => {
     assert.strictEqual(hashNames('#/nodes?search=' + key, key), false);
     assert.strictEqual(hashNames('#/nodes', key), false);
+    assert.strictEqual(hashNames('#/map?node=' + key, key), false);
+    assert.strictEqual(hashNames('#/nodesx?node=' + key, key), false);
     assert.strictEqual(hashNames('', key), false);
     assert.strictEqual(hashNames(null, key), false);
+  });
+
+  test('paneHash: the list URL plus node=<key>, never #/nodes/<key>', () => {
+    const h = ctx._nodesPaneHash(key);
+    assert.strictEqual(h, '#/nodes?node=' + key);
+    assert.strictEqual(hashNames(h, key), true);
+    assert.strictEqual(ctx._nodesPaneHash('a b/c'), '#/nodes?node=a%20b%2Fc');
+  });
+
+  // #1033 E: the node status row when estimated positions are off.
+  test('estimate policy row: visitors read "Position unknown" only without a fix', () => {
+    const policy = ctx._nodesRenderEstimatePolicy;
+    ctx.window.EstimatedPositions = {
+      enabled: () => false,
+      disabledHTML: (w) => '<p data-estimated-positions-disabled>' + (ctx.window.SiteAdmin && ctx.window.SiteAdmin.isAdmin() ? 'OPERATOR' : 'Position unknown') + '-' + w + '</p>',
+    };
+    delete ctx.window.SiteAdmin;
+    assert.strictEqual(policy(true, true), '', 'a node with a GPS fix has no row for visitors');
+    assert.strictEqual(policy(true, false), '');
+    const full = policy(false, true);
+    assert.ok(/^<tr><td>Location<\/td><td><p data-estimated-positions-disabled>Position unknown-node<\/p><\/td><\/tr>$/.test(full), full);
+    const pane = policy(false, false);
+    assert.ok(/^<dt>Location<\/dt><dd><p data-estimated-positions-disabled>Position unknown-node<\/p><\/dd>$/.test(pane), pane);
+    ctx.window.SiteAdmin = { isAdmin: () => true };
+    for (const hasLoc of [true, false]) {
+      assert.ok(policy(hasLoc, true).startsWith('<tr><td>Position estimates</td><td><p data-estimated-positions-disabled>OPERATOR'), 'admin full ' + hasLoc);
+      assert.ok(policy(hasLoc, false).startsWith('<dt>Position estimates</dt><dd><p data-estimated-positions-disabled>OPERATOR'), 'admin pane ' + hasLoc);
+    }
+    ctx.window.EstimatedPositions.enabled = () => true;
+    assert.strictEqual(policy(false, true), '', 'estimates on: no row');
+    delete ctx.window.SiteAdmin;
+    delete ctx.window.EstimatedPositions;
   });
 }
 
@@ -4807,6 +4845,67 @@ function makeNodesSandbox(opts) {
   ctx.Set = Set;
   loadInCtx(ctx, 'public/nodes.js');
   return ctx;
+}
+
+// ===== NODES.JS: full node page re-render guards (#1017, review of PR #1153) =====
+console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsHeading / loadClockSkewInto) ===');
+{
+  const fakeBody = (node, scrollTop) => ({
+    scrollTop,
+    getAttribute: (k) => (k === 'data-node' && node != null ? node : null),
+    hasAttribute: (k) => k === 'data-node' && node != null,
+  });
+  const byId = (id) => ({ id });
+
+  test('fullNodeKeep: a re-render of the node shown keeps its scrollTop and late parts', () => {
+    const ctx = makeNodesSandbox();
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'aa11', byId);
+    assert.ok(keep, 'same node must count as a re-render');
+    assert.strictEqual(keep.scrollTop, 1492);
+    assert.deepStrictEqual(Array.from(keep.parts, p => p.id), ['fullPathsSection', 'node-clock-skew']);
+  });
+
+  test('fullNodeKeep: another node keeps neither the parts nor the scroll', () => {
+    const ctx = makeNodesSandbox();
+    let looked = 0;
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'bb22', (id) => { looked++; return { id }; });
+    assert.strictEqual(keep, null, 'a body that showed node A must not count as a re-render of node B');
+    assert.strictEqual(looked, 0, 'no part of node A may be looked up for node B');
+  });
+
+  test('fullNodeKeep: a first render (no data-node) keeps nothing', () => {
+    const ctx = makeNodesSandbox();
+    assert.strictEqual(ctx.window._nodesFullNodeKeep(fakeBody(null, 300), 'aa11', byId), null);
+  });
+
+  test('fullPathsHeading: counts only for an answer with paths', () => {
+    const ctx = makeNodesSandbox();
+    const h = ctx.window._nodesFullPathsHeading;
+    assert.strictEqual(h({ paths: [{}], totalPaths: 1, totalTransmissions: 2 }),
+      'Paths Through This Node (1 unique, 2 transmissions)');
+    assert.strictEqual(h({ paths: [], totalPaths: 0, totalTransmissions: 0 }), 'Paths Through This Node');
+    assert.strictEqual(h({}), 'Paths Through This Node');
+    assert.strictEqual(h(null), 'Paths Through This Node');
+  });
+
+  for (const [label, answer] of [['{}', {}], ['null', null], ['no severity', { driftPerDaySec: 2 }]]) {
+    test('loadClockSkewInto: an answer without severity (' + label + ') hides a section a re-render kept shown', async () => {
+      const ctx = makeNodesSandbox();
+      ctx.api = () => Promise.resolve(answer);
+      const container = { style: { display: '' }, innerHTML: '<div>old skew</div>' };
+      await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+      assert.strictEqual(container.style.display, 'none');
+    });
+  }
+
+  test('loadClockSkewInto: an answer with severity shows the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ severity: 'warning', recentMedianSkewSec: 120, samples: [] });
+    const container = { style: { display: 'none' }, innerHTML: '' };
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, '');
+    assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
 }
 
 // ===== NODES.JS: toggleSort / sortNodes / sortArrow (P0 coverage) =====

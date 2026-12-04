@@ -124,6 +124,7 @@ run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
 run test-1033-live-feed-hold.js
+run test-1033-e-visitor.js
 run test-live-scope-color.js
 run test-881-live-moments.js
 run test-881-m3-customizer-moments.js
@@ -153,6 +154,7 @@ run test-1150-installations.js
 run test-station-photos.js
 run test-1145-owner-photo.js
 run test-issue-1017-station-block.js
+run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js

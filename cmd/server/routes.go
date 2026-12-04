@@ -456,6 +456,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// runs the DELETE. /status reports completion.
 	r.Handle("/api/admin/prune-geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePruneGeoFilter))).Methods("POST")
 	r.Handle("/api/admin/prune-geo-filter/status", s.requireAPIKey(http.HandlerFunc(s.handlePruneGeoFilterStatus))).Methods("GET")
+	// #1033 E: the customizer asks whether a typed key is the admin key.
+	r.Handle("/api/admin/check", s.requireAPIKey(http.HandlerFunc(handleAdminCheck))).Methods("GET")
 	// Shared channel proposals: admin review uses the existing apiKey. The
 	// server only queues decisions; the ingestor applies them.
 	r.Handle("/api/admin/channel-proposals", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposals))).Methods("GET")
@@ -4633,6 +4635,18 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Helpers ---
+
+// AdminCheckResponse is GET /api/admin/check's answer (#1033 E).
+type AdminCheckResponse struct {
+	OK bool `json:"ok"`
+}
+
+// handleAdminCheck runs behind requireAPIKey, which refuses every key but
+// the admin key: reaching it is the answer. It reads and writes nothing.
+func handleAdminCheck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, AdminCheckResponse{OK: true})
+}
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")

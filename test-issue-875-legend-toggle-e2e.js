@@ -27,6 +27,19 @@ async function setup(page, corner, hidden) {
     const v = getComputedStyle(document.querySelector('.live-page')).getPropertyValue('--vcr-bar-height');
     return v && parseFloat(v) > 0;
   });
+  // A bottom-corner legend is capped under the MESH LIVE panel by
+  // --live-panel-bottom (live.js initPanelReserveTracker). That value is first
+  // measured while the panel is still tall and is only corrected on a later
+  // ResizeObserver -> rAF frame; until then the legend sits at its header-only
+  // floor and the scroll rail is 0px tall. Wait for the published value to
+  // match the panel as laid out, so every check below sees the settled legend
+  // (a tracker that never catches up still fails here, on the timeout).
+  await page.waitForFunction(() => {
+    const pg = document.querySelector('.live-page'), h = document.getElementById('liveHeader');
+    if (!pg || !h) return false;
+    const want = Math.ceil(h.getBoundingClientRect().bottom - pg.getBoundingClientRect().top) + 'px';
+    return pg.style.getPropertyValue('--live-panel-bottom') === want;
+  });
   await page.waitForTimeout(400);
 }
 
@@ -176,9 +189,11 @@ const STACK = ['.leaflet-control-zoom-in', '#liveFullscreenToggle', '#liveContro
     await setup(page, 'br', false);
     const r = await page.$eval('#liveLegend', (e) => ({ cls: e.classList.contains('is-scrollable'), rail: getComputedStyle(e.querySelector('.legend-scroll-rail')).display }));
     assert(r.cls && r.rail !== 'none', 'rail not active on an overflowing legend: ' + JSON.stringify(r));
+    const railH = await page.$eval('#liveLegend .legend-scroll-rail', (e) => e.getBoundingClientRect().height);
+    assert(railH >= 8, 'rail too short to use (' + railH + 'px)');
     const [rx, ry] = await centre(page, '#liveLegend .legend-scroll-rail');
-    const onRail = await page.evaluate(([px, py]) => { const e = document.elementFromPoint(px, py); return !!(e && e.closest('.legend-scroll-rail')); }, [rx, ry]);
-    assert(onRail, 'rail is not hit-testable');
+    const onRail = await page.evaluate(([px, py]) => { const e = document.elementFromPoint(px, py); return e && e.closest('.legend-scroll-rail') ? null : (e ? e.tagName + '.' + e.className : 'none'); }, [rx, ry]);
+    assert(onRail === null, 'rail is not hit-testable (covered by ' + onRail + ')');
     await page.mouse.move(rx, ry);
     await page.mouse.wheel(0, 400);
     await page.waitForTimeout(300);
