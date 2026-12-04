@@ -234,7 +234,7 @@
     setupSearch(container);
     loadStats();
     // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
-    if (window.HomeGapCard) HomeGapCard.mount(document.getElementById('homeGapCard'));
+    if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
     if (hasNodes) loadMyNodes();
     // #1018 M1: the sign-in entry, and a re-render once the account's list
     // arrives (or changes from another page's add/remove).
@@ -343,7 +343,7 @@
 
   function destroy() {
     clearTimeout(searchTimeout);
-    if (window.HomeGapCard) HomeGapCard.stop();
+    if (window.HomeGapCard) window.HomeGapCard.stop();
     if (searchAbort) { searchAbort.abort(); searchAbort = null; }
     if (miniMap) { miniMap.remove(); miniMap = null; }
     const observersDialog = document.getElementById('homeObserversDialog');
