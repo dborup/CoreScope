@@ -510,6 +510,71 @@ func TestSea1123_ClientConfig(t *testing.T) {
 	}
 }
 
+// F2: the clipped tiles' URLs carry the clip's version, so a browser that
+// cached a tile before #1123 (24 h, public) asks for a new URL: the ortho
+// template's one query, the hillshades' styles. Pages loaded before it
+// (no version) are still served; any other version or query is 400.
+func TestSea1123_TileURLsCarryTheClip(t *testing.T) {
+	up := seaUpstream(t, orthoJPEG, pngStub)
+	srv, router := setupTestServer(t)
+	srv.cfg.DHM = orthoTestConfig()
+	srv.dhm = seaProxy(t, up)
+	var block DHMClientConfig
+	if err := json.Unmarshal(clientConfigBody(t, router)["dhm"], &block); err != nil {
+		t.Fatal(err)
+	}
+	if block.Ortho == nil || block.Ortho.URL != dhmOrthoRoute+"?v="+dhm.SeaClipVersion {
+		t.Fatalf("ortho url %+v", block.Ortho)
+	}
+	style := map[string]string{}
+	for _, o := range block.Overlays {
+		style[o.ID] = o.Style
+	}
+	want := map[string]string{"terrain": dhm.SeaClipVersion, "surface": dhm.SeaClipVersion, "contours": "", "elevation": dhm.ElevationStyle}
+	if !reflect.DeepEqual(style, want) {
+		t.Fatalf("styles %v, want %v", style, want)
+	}
+
+	h := orthoRouter(srv.dhm)
+	inland := dhm.TileKey{Z: 12, X: 2185, Y: 1275} // Arresø
+	for q, code := range map[string]int{"": 200, "?v=" + dhm.SeaClipVersion: 200, "?": 400, "?v=sea0": 400,
+		"?v=" + dhm.SeaClipVersion + "&x=1": 400, "?x=1": 400} {
+		if w := doOrtho(h, seaOrthoPath(inland)+q); w.Code != code {
+			t.Errorf("ortho %q: %d, want %d", q, w.Code, code)
+		}
+	}
+	wms := func(id, style string) int {
+		q := leafletQuery(inland.Z, inland.X, inland.Y)
+		q.Set("layers", id)
+		q.Set("styles", style)
+		return doOrtho(h, dhmClientPath+"?"+q.Encode()).Code
+	}
+	for _, c := range []struct {
+		id, style string
+		code      int
+	}{
+		{"terrain", dhm.SeaClipVersion, 200}, {"surface", dhm.SeaClipVersion, 200}, {"terrain", "", 200},
+		{"terrain", "sea0", 400}, {"terrain", dhm.ElevationStyle, 400},
+		{"contours", dhm.SeaClipVersion, 400}, {"elevation", dhm.SeaClipVersion, 400},
+	} {
+		if got := wms(c.id, c.style); got != c.code {
+			t.Errorf("%s styles=%q: %d, want %d", c.id, c.style, got, c.code)
+		}
+	}
+}
+
+// Without the land clip nothing is clipped, so the ortho URL and the
+// hillshade styles stay as before #1123.
+func TestSea1123_NoClipNoVersion(t *testing.T) {
+	p := newTestOrthoProxy(t, seaUpstream(t, orthoJPEG, pngStub), &dhmLogSink{}, func(o *dhmProxyOptions) { o.land = nil })
+	if p.seaMask != nil {
+		t.Fatal("proxy without land has a sea mask")
+	}
+	if c := dhmOrthoClientConfig(p); c.URL != dhmOrthoRoute {
+		t.Fatalf("ortho url %q", c.URL)
+	}
+}
+
 // The shipped options clip; the server built from a config has the land.
 func TestSea1123_ShippedProxyClips(t *testing.T) {
 	if defaultDHMProxyOptions().land == nil {
@@ -606,7 +671,26 @@ func TestSea1123_CacheEffect(t *testing.T) {
 	if sizes[0] != clipB {
 		t.Fatalf("the shipped level is not BestSpeed: %d vs %d bytes", clipB, sizes[0])
 	}
-
+	// F3: a clipped hillshade coast tile is re-encoded as an RGBA PNG at
+	// BestSpeed and grows a little against the upstream PNG; the hillshade
+	// cache's entry cap, not its byte cap, still binds.
+	var upB, hsB int
+	for _, name := range []string{"terrain-mols-12-2167-1273.png", "terrain-kattegat-14-8671-4991.png"} {
+		data, k := seaFixture(t, name)
+		out, clipped, err := c.ClipOverlay(data, k)
+		if err != nil || !clipped {
+			t.Fatalf("%s: clipped %v, %v", name, clipped, err)
+		}
+		t.Logf("hillshade %s: %d → %d bytes (%+.0f%%)", name, len(data), len(out), 100*float64(len(out)-len(data))/float64(len(data)))
+		upB += len(data)
+		hsB += len(out)
+	}
+	t.Logf("hillshade cache %d entries / %d MiB holds %d such clipped tiles (%d upstream ones)",
+		opts.cacheMaxEntries, opts.cacheMaxBytes>>20,
+		min(opts.cacheMaxEntries, opts.cacheMaxBytes/(hsB/2)), min(opts.cacheMaxEntries, opts.cacheMaxBytes/(upB/2)))
+	if hsB > 2*upB || opts.cacheMaxBytes/(hsB/2) < opts.cacheMaxEntries {
+		t.Fatalf("clipped hillshades %d bytes against %d upstream: the byte cap binds before %d entries", hsB, upB, opts.cacheMaxEntries)
+	}
 }
 
 func flatSeaGrey(p []uint8) bool {

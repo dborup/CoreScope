@@ -239,8 +239,10 @@ type DHMOverlayClientConfig struct {
 	// LegendM are the ramp stops in metres of the elevation colours
 	// (#792); the colours are --dhm-elevation-<m> in public/style.css.
 	LegendM []int `json:"legendM,omitempty"`
-	// Style is the ramp's id (dhm.ElevationStyle, #860), which the page
-	// sends as the tile's `styles`: a new ramp is a new tile URL.
+	// Style is the ramp's id (dhm.ElevationStyle, #860), or for an
+	// overlay with SkipSea the clip's (dhm.SeaClipVersion, #1123), which
+	// the page sends as the tile's `styles`: a new ramp or clip is a new
+	// tile URL, so no browser keeps showing the tile from before it.
 	Style string `json:"style,omitempty"`
 	// SkipSea marks an overlay the proxy clips to Danish land plus the
 	// buffer (#1123, dhm.Overlay.SeaClipped): the page requests none of
@@ -323,9 +325,18 @@ func dhmCoverageBounds() [2][2]float64 {
 	return [2][2]float64{{c.South, c.West}, {c.North, c.East}}
 }
 
+// dhmOrthoClipQuery is the ortho tile URL's one accepted query (#1123):
+// the sea clip's version, so a browser holds no tile from before the clip
+// (or a later one) under the URL the page asks for.
+const dhmOrthoClipQuery = "v=" + dhm.SeaClipVersion
+
 func dhmOrthoClientConfig(p *dhmProxy) *DHMOrthoClientConfig {
+	url := dhmOrthoRoute
+	if p.seaMask != nil {
+		url += "?" + dhmOrthoClipQuery
+	}
 	return &DHMOrthoClientConfig{
-		URL:         dhmOrthoRoute,
+		URL:         url,
 		MinZoom:     dhm.OrthoMinZoom,
 		MaxZoom:     p.orthoMaxZoom,
 		Bounds:      dhmCoverageBounds(),
@@ -408,7 +419,8 @@ func dhmTileQueryParams() []paramMeta {
 		}
 		if k == "styles" {
 			desc = "must be present and empty, except for layers=elevation: the ramp id from /api/config/client " +
-				"dhm.overlays[].style (" + strconv.Quote(dhm.ElevationStyle) + "), or empty for one release (#860)"
+				"dhm.overlays[].style (" + strconv.Quote(dhm.ElevationStyle) + "), or empty for one release (#860); " +
+				"for terrain and surface, empty or the sea clip version dhm.overlays[].style (" + strconv.Quote(dhm.SeaClipVersion) + ", #1123)"
 		}
 		out = append(out, paramMeta{Name: k, Description: desc, Type: "string", Required: true})
 	}
@@ -1127,7 +1139,9 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+	// No query, or exactly the clip's version (#1123): empty from pages
+	// loaded before it, and from a server whose land clip did not load.
+	if q := r.URL.RawQuery; q != "" && q != dhmOrthoClipQuery || r.URL.ForceQuery && q == "" {
 		writeError(w, http.StatusBadRequest, dhm.ErrBadRequest.Error())
 		return
 	}
@@ -1247,6 +1261,9 @@ func (s *Server) dhmClientConfig() *DHMClientConfig {
 		for i := range c.Overlays {
 			if o, ok := dhm.LookupOverlay(c.Overlays[i].ID); ok {
 				c.Overlays[i].SkipSea = o.SeaClipped()
+				if o.SeaClipped() {
+					c.Overlays[i].Style = dhm.SeaClipVersion
+				}
 			}
 		}
 	}

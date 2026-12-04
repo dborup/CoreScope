@@ -62,8 +62,11 @@ const (
 	OrthoSeedReachPx = 12
 )
 
-// SeaClipVersion names the clip in tile URLs and cache keys: tiles served
-// before #1123 (white or grey sea) are never served again under it.
+// SeaClipVersion names the clip in the proxy's cache keys and in the
+// clipped tiles' URLs: the hillshades' `styles` (Overlay.acceptsStyle) and
+// the ortho route's `v` query (cmd/server). A tile cached before #1123
+// (white or grey sea), by the server or by a browser, is never served
+// again under it; a new clip is a new version.
 const SeaClipVersion = "sea1"
 
 // TileClass is what Classify answers for a tile.

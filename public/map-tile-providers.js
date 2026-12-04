@@ -732,7 +732,12 @@
       }
       // #1123: the server clips this overlay to Danish land, so the tiles
       // dhm.seaMask skips would come back empty: they are not requested.
+      // Its style is the clip's version, sent as the tile's WMS styles
+      // like the ramp id, so no browser keeps a tile from before the clip.
       cfg.skipMask = e.skipSea === true ? decodeTileMask(c.seaMask) : null;
+      if (e.skipSea === true && id !== 'elevation' && typeof e.style === 'string' && RAMP_STYLE_RE.test(e.style)) {
+        cfg.style = e.style;
+      }
       cfg.label = DHM_OVERLAY_LABELS[id](cfg);
       return cfg;
     }
@@ -987,7 +992,9 @@
       customDefault: function () { return dhmOverlaySettings().hillshade === 'terrain'; },
       config: function () { return getDHMOverlayConfig('terrain'); },
       label: function (cfg) { return cfg.label; },
-      layers: function (cfg) { return cfg.layers; }
+      layers: function (cfg) { return cfg.layers; },
+      // #1123: the sea clip's version, or '' (getDHMOverlayConfig).
+      styles: function (cfg) { return cfg.style || ''; }
     },
     {
       // #734 M2: the surface hillshade, the terrain one's either-or twin
@@ -999,7 +1006,9 @@
       customDefault: function () { return dhmOverlaySettings().hillshade === 'surface'; },
       config: function () { return getDHMOverlayConfig('surface'); },
       label: function (cfg) { return cfg.label; },
-      layers: function (cfg) { return cfg.layers; }
+      layers: function (cfg) { return cfg.layers; },
+      // #1123: the sea clip's version, or '' (getDHMOverlayConfig).
+      styles: function (cfg) { return cfg.style || ''; }
     },
     {
       // #734 M2: contour lines, drawn as served (opacity 1) between the

@@ -149,9 +149,11 @@ func (o Overlay) Rendered() bool { return o.Service == WCSService }
 // (#734). A rendered overlay names its ramp, ElevationStyle (#860), so a
 // new ramp is a new tile URL that no browser or shared cache holds; empty
 // is still accepted for one release, from pages loaded before #860, and
-// renders the current ramp.
+// renders the current ramp. A sea-clipped overlay (#1123) names the clip,
+// SeaClipVersion, the same way; empty is accepted for pages loaded before
+// it, and for a server whose land clip did not load.
 func (o Overlay) acceptsStyle(style string) bool {
-	return style == "" || o.Rendered() && style == ElevationStyle
+	return style == "" || o.Rendered() && style == ElevationStyle || o.SeaClipped() && style == SeaClipVersion
 }
 
 // Covers reports whether tile k can hold any of o's data: it meets the
