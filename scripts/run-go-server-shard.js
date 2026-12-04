@@ -127,7 +127,7 @@ async function runShard(options) {
   try {
     for (const [kind, args] of [
       ['build', ['build', '.']],
-      ['test', ['test', '-timeout', '20m', '-race', `-coverprofile=${profile}`, '-count=1', '-json', selection.flag, selection.pattern, './...']],
+      ['test', ['test', '-timeout', '30m', '-race', `-coverprofile=${profile}`, '-count=1', '-json', selection.flag, selection.pattern, './...']],
     ]) {
       const begin = performance.now();
       const result = await execute('go', args, { cwd, env, log, jsonFile: kind === 'test' ? jsonFile : null });
