@@ -231,6 +231,7 @@ run test-issue-734-dhm-overlays.js
 run test-issue-734-customizer-overlays.js
 run test-issue-792-elevation-overlay.js
 run test-issue-860-elevation-ramp.js
+run test-issue-1124-elevation-raw.js
 run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
