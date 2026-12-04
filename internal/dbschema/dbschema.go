@@ -23,6 +23,7 @@ package dbschema
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"regexp"
@@ -2201,6 +2202,15 @@ var claimsTableHeadRe = regexp.MustCompile(`^CREATE TABLE\s+(?:"node_antenna_cla
 // checks; tests use it to break the rebuild. nil in production.
 var rebuildHook func(tx *sql.Tx)
 
+// restoreForeignKeys is the deferred PRAGMA foreign_keys restore of the
+// rebuild; a variable so a test can make it fail.
+var restoreForeignKeys = defaultRestoreForeignKeys
+
+func defaultRestoreForeignKeys(ctx context.Context, conn *sql.Conn, fk int) error {
+	_, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA foreign_keys = %d`, fk))
+	return err
+}
+
 // ensureAntennaClaimInstallations widens the installation CHECK when the
 // stored one is older (a table rebuild), then adds installation_note and
 // records AntennaClaimInstallationsMigration. The two steps are separate
@@ -2256,7 +2266,7 @@ func storedInstallations(q querier) (ddl string, values []string, err error) {
 //
 // Detection reads the stored DDL, so it is idempotent and a fresh database
 // (whose CHECK is already current) needs no rebuild.
-func rebuildAntennaClaimInstallations(rw *sql.DB) (bool, error) {
+func rebuildAntennaClaimInstallations(rw *sql.DB) (rebuilt bool, err error) {
 	_, stored, err := storedInstallations(rw)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -2283,7 +2293,14 @@ func rebuildAntennaClaimInstallations(rw *sql.DB) (bool, error) {
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		return false, err
 	}
-	defer conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA foreign_keys = %d`, fk))
+	// Put foreign_keys back. If that fails, the connection must not go back
+	// to the pool with it OFF: discard it and report the error.
+	defer func() {
+		if rerr := restoreForeignKeys(ctx, conn, fk); rerr != nil {
+			_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
+			err = errors.Join(err, fmt.Errorf("#1150 rebuild: restoring foreign_keys = %d: %w", fk, rerr))
+		}
+	}()
 	var off int
 	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&off); err != nil || off != 0 {
 		return false, fmt.Errorf("#1150 rebuild: foreign_keys still %d (%v)", off, err)
