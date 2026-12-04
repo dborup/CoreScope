@@ -27,13 +27,24 @@
  *      masked tile, the view holds sea tiles, and every unmasked tile in
  *      view is requested by both layers;
  *   3. the surface hillshade on the Sæby coast: the same;
- *   4. 375x560 touch, cold start, z12 over Aarhus and its bay: the same;
+ *   4. 375x560 touch, deep link, z12 over Aarhus and its bay: the same;
+ *   4b. 375x560 touch, cold start by real taps (R3): open /, tap Map in
+ *      the bottom nav (the server's mapDefaults put it over Aarhus Bugt
+ *      at z10), tap the layers button, tap Aerial photo and Hillshade:
+ *      terrain in the open Denmark group, tap the map to close the list,
+ *      then − three times (z7) and + five times (z12): after each, no
+ *      masked tile is requested and every land tile in view is, and the
+ *      walk meets sea tiles (z7, z12);
  *   5. every ortho request carries ?v=<clip>, every hillshade request
  *      styles=<clip>, the version the server sends (F2); and the server
  *      itself answers a sea tile "outside", without the page.
  *
  * Red without the skip: with skipMaskedTiles (public/map-tile-providers.js)
- * returning the layer unchanged, 1-4 fail.
+ * returning the layer unchanged, 1-4b fail.
+ *
+ * Before the first case one map page is loaded and dropped (R5): on a
+ * freshly started server the first map load can take longer than a case's
+ * wait.
  *
  * Env: CORESCOPE_SERVER_BIN (default ./corescope-server), FIXTURE_DB
  * (default test-fixtures/e2e-fixture.db, migrated as in CI), PUBLIC_DIR
@@ -138,6 +149,8 @@ const VIEWS = {
   country: { lat: 56.1, lon: 11.0, zoom: 8 },
   aarhus: { lat: 56.15, lon: 10.25, zoom: 12 },
 };
+const COLD = { lat: 56.12, lon: 10.45, zoom: 10 }; // Aarhus Bugt
+
 
 async function main() {
   for (const f of [SERVER_BIN, FIXTURE_DB]) {
@@ -169,6 +182,8 @@ async function main() {
   // the browser answers every tile itself, so the key is never sent.
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify({
     map: { datafordeler: { apiKey: 'e2e-1123-dummy' }, dhm: { enabled: true, ortho: { enabled: true } } },
+    // The map a cold start opens (4b): Aarhus Bugt at z10.
+    mapDefaults: { center: [COLD.lat, COLD.lon], zoom: COLD.zoom },
   }));
   const port = Number(process.env.E2E_1123_PORT) || await freePort();
   const base = 'http://127.0.0.1:' + port;
@@ -286,12 +301,12 @@ async function main() {
 
     // No masked tile is requested; the view has sea; every unmasked tile in
     // view is requested by both layers.
-    async function assertSkipsSea(p, hillshade, name) {
+    async function assertSkipsSea(p, hillshade, name, { needSea = true } = {}) {
       const st = await mapState(p.page);
       assert(st.ortho && st.hill === hillshade, `layers not on: ortho ${st.ortho}, hillshade ${st.hill}`);
       const view = inView(st);
       const seaInView = view.filter(isSea);
-      assert(seaInView.length > 0, `precondition: no sea tile in view at z${st.z} (${view.length} tiles)`);
+      assert(!needSea || seaInView.length > 0, `precondition: no sea tile in view at z${st.z} (${view.length} tiles)`);
       const masked = p.tiles.filter((t) => sea.skips(t.z, t.x, t.y));
       assert(!masked.length, `${masked.length} masked tile(s) requested: ${fmt(masked)}`);
       const want = view.filter((t) => !sea.skips(t.z, t.x, t.y));
@@ -305,6 +320,18 @@ async function main() {
       assert(!p.errors.length, 'page errors: ' + p.errors.join(' | '));
       console.log(`     z${st.z}: ${view.length} tiles in view, ${seaInView.length} sea, ${want.length} land, all requested, ${p.tiles.length} requests`);
       if (SHOTS) await p.page.screenshot({ path: path.join(SHOTS, `1123-${name}.png`) });
+      return seaInView.length;
+    }
+
+    // R5: one map load on the fresh server before the first case, with a
+    // long wait; its result is not a case.
+    {
+      const w = await newPage();
+      try {
+        await w.page.goto(`${base}/#/map?lat=${VIEWS.saeby.lat}&lon=${VIEWS.saeby.lon}&zoom=${VIEWS.saeby.zoom}`, { waitUntil: 'domcontentloaded' });
+        await w.page.waitForSelector('.leaflet-control-layers', { timeout: 60000 });
+      } catch (e) { console.log('     warm-up: ' + e.message.split('\n')[0]); }
+      finally { await w.ctx.close(); }
     }
 
     await step('1280x800 z12 open Kattegat: no ortho or hillshade request; the coast then is', async () => {
@@ -331,9 +358,67 @@ async function main() {
       });
     }
 
-    await step('375x560 touch, cold start, z12 Aarhus: no masked tile requested, every land tile is', async () => {
+    await step('375x560 touch, deep link, z12 Aarhus: no masked tile requested, every land tile is', async () => {
       const p = await openMap(VIEWS.aarhus, 'terrain', { viewport: { width: 375, height: 560 }, touch: true });
       try { await assertSkipsSea(p, 'terrain', 'phone-aarhus'); } finally { await p.ctx.close(); }
+    });
+
+    // R3: the phone walk a viewer takes, every step a real tap, from a
+    // page with no map state (only the gesture hints marked seen).
+    await step('375x560 touch, cold start by taps: nav → map → layers → Aerial + Hillshade: terrain → −×3 → +×5', async () => {
+      const p = await newPage({ viewport: { width: 375, height: 560 }, touch: true });
+      const { page } = p;
+      // A real tap at the centre of sel, which must be the element on top there.
+      async function tapOn(sel) {
+        const el = page.locator(sel).first();
+        await el.waitFor({ state: 'visible', timeout: 10000 });
+        const b = await el.boundingBox();
+        const x = Math.round(b.x + Math.min(b.width / 2, 40)), y = Math.round(b.y + b.height / 2);
+        const top = await page.evaluate(({ s, x, y }) => {
+          const e = document.querySelector(s), t = document.elementFromPoint(x, y);
+          return !!t && (t === e || e.contains(t)) ? '' : (t ? (t.id || t.className || t.tagName) : 'nothing');
+        }, { s: sel, x, y });
+        assert(!top, `${sel} is covered at (${x},${y}) by ${top}`);
+        await page.touchscreen.tap(x, y);
+        await page.waitForTimeout(300);
+      }
+      try {
+        await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+        await tapOn('[data-bottom-nav-tab="map"]');
+        await page.waitForSelector('.leaflet-control-layers-toggle', { timeout: 30000 });
+        await page.waitForFunction(() => (window.__e2eMaps || []).length > 0, null, { timeout: 10000 });
+        let st = await mapState(page);
+        assert(st.z === COLD.zoom && !st.ortho && !st.hill, `cold map: z${st.z}, ortho ${st.ortho}, hillshade ${st.hill}`);
+        assert(p.tiles.length === 0, `${p.tiles.length} clipped-layer requests before any layer was picked`);
+        await tapOn('.leaflet-control-layers-toggle');
+        await page.waitForSelector('.leaflet-control-layers-expanded', { timeout: 3000 });
+        await tapOn('.leaflet-control-layers-base label[data-tile-id="dhm-ortho"]');
+        await tapOn('.leaflet-control-layers-overlays label[data-overlay-id="dhm-terrain"]');
+        // Close the list with a tap on bare map, as a viewer does.
+        const pt = await page.evaluate(() => {
+          const c = document.querySelector('.leaflet-container').getBoundingClientRect();
+          for (let y = c.top + 20; y < c.bottom - 20; y += 20) {
+            for (let x = c.right - 12; x > c.left + 12; x -= 20) {
+              const t = document.elementFromPoint(x, y);
+              if (t && t.closest('.leaflet-container') && !t.closest('.leaflet-control-container, .leaflet-marker-pane, .leaflet-popup-pane, .leaflet-overlay-pane svg path')) return { x: Math.round(x), y: Math.round(y) };
+            }
+          }
+          return null;
+        });
+        assert(pt, 'no bare map to tap');
+        await page.touchscreen.tap(pt.x, pt.y);
+        await page.waitForSelector('.leaflet-control-layers-expanded', { state: 'detached', timeout: 3000 });
+        await settle(page, p.tiles);
+        let seaSeen = await assertSkipsSea(p, 'terrain', 'cold-z10', { needSea: false });
+        for (const [sel, n, want] of [['.leaflet-control-zoom-out', 3, COLD.zoom - 3], ['.leaflet-control-zoom-in', 5, COLD.zoom + 2]]) {
+          for (let i = 0; i < n; i++) { await tapOn(sel); await page.waitForTimeout(400); }
+          await settle(page, p.tiles);
+          st = await mapState(page);
+          assert(st.z === want, `after ${n} taps on ${sel}: z${st.z}, want z${want}`);
+          seaSeen += await assertSkipsSea(p, 'terrain', 'cold-z' + want, { needSea: true });
+        }
+        console.log(`     walk: ${seaSeen} sea tiles in view over the three stops, ${p.tiles.length} requests`);
+      } finally { await p.ctx.close(); }
     });
   } finally {
     await browser.close().catch(() => {});
