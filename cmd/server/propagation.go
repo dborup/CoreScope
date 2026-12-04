@@ -37,9 +37,17 @@ import (
 // propRingHours hourly buckets, at most propNodeCap short-neighbour node
 // rows and propTxMarkCap per-transmission dedup entries.
 //
-// GET /api/analytics/propagation reads that state under propagationIndex.mu
-// only (no s.mu, no SQL) and copies what it needs; names, the hidden check,
-// sorting and JSON happen after the lock is released.
+// GET /api/analytics/propagation copies that state under propagationIndex.mu
+// only (no s.mu, no SQL): the hour ring and a fixed-size value per edge last
+// seen in the window, O(edges) with no per-hour work (snapshot). Ingest
+// takes prop.mu while it holds s.mu, so everything else runs after the lock
+// is released (propBuild): the per-edge hour walk, the isolation tests, the
+// hidden check, the endpoint lookups, sorting and JSON.
+//
+// Memory with every cap filled (5,000 edges with SNR histograms, 5,000
+// short-neighbour rows, 2,048 per-tx marks) is about 2.6 MiB, plus about
+// 0.36 MiB for the resolver at 1,695 nodes (BenchmarkPropagation_1111_
+// MemoryAtCap, _ResolverMemory).
 
 const (
 	propLongHopKm      = 150.0
@@ -983,18 +991,35 @@ func (s *PacketStore) propNow() time.Time {
 	return time.Now()
 }
 
-// propEdgeView is what a request copies of one edge under the lock.
-type propEdgeView struct {
-	k                  propEdgeKey
-	km                 float32
-	obsSide            uint8
-	packets            uint32
-	first, last        int64
-	median             float64
-	hasMedian          bool
-	snrN               uint32
-	days, hours, isol  int
-	persistent, suspct bool
+// propSnapEdge is what a request copies of one edge under
+// propagationIndex.mu: plain values only, nothing that points into the
+// index, so the walk after the lock reads no shared state.
+type propSnapEdge struct {
+	k              propEdgeKey
+	hours          propHourBits
+	shortA, shortB propHourBits // short-neighbour hours of a non-observer end; zero for the observer end or without a row
+	first, last    int64
+	median         float64
+	km             float32
+	packets, snrN  uint32
+	obsSide        uint8
+	hasMedian      bool
+}
+
+// propSnapshot is a request's copy of the index. r is shared, not copied:
+// a resolver is never changed once built (a rebuild swaps the pointer).
+type propSnapshot struct {
+	r       *propResolver
+	ring    [propRingHours]propBucket
+	edges   []propSnapEdge
+	tracked int
+	evicted uint64
+}
+
+// propWindow is the hour range of one request.
+type propWindow struct {
+	fromHour, nowHour, persistFrom int32
+	fromUnix                       int64
 }
 
 func (e *propEdge) median() (float64, bool) {
@@ -1012,86 +1037,130 @@ func (e *propEdge) median() (float64, bool) {
 	return 0, false
 }
 
-// isolated reports whether hour h has an endpoint (not the observer end)
-// without a short neighbour.
-func (ix *propagationIndex) isolated(k propEdgeKey, obsSide uint8, h int32) bool {
-	if obsSide&1 == 0 {
-		if hb := ix.short[k.a]; hb == nil || !hb.has(h) {
-			return true
+// snapshot copies what a request needs: the hour ring and every edge last
+// seen in the window (an edge last seen before it has no hour in the
+// window, so it is in no bucket, no list and not withheld). Per edge that
+// is a fixed-size copy, two short-row lookups and the SNR median (at most
+// propSNRBins steps), so the read lock is held for O(edges), never for the
+// per-hour walk. The slice is allocated before the lock.
+func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
+	ix.mu.RLock()
+	n := len(ix.edges)
+	ix.mu.RUnlock()
+	snap := propSnapshot{edges: make([]propSnapEdge, 0, n)}
+
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	snap.r, snap.ring, snap.tracked, snap.evicted = ix.r, ix.ring, len(ix.edges), ix.evicted
+	for k, e := range ix.edges {
+		if e.last < fromUnix {
+			continue
+		}
+		snap.edges = append(snap.edges, propSnapEdge{k: k, hours: e.hours, first: e.first, last: e.last,
+			km: e.km, packets: e.packets, snrN: e.snrN, obsSide: e.obsSide})
+		v := &snap.edges[len(snap.edges)-1]
+		v.median, v.hasMedian = e.median()
+		if e.obsSide&1 == 0 {
+			if hb := ix.short[k.a]; hb != nil {
+				v.shortA = *hb
+			}
+		}
+		if e.obsSide&2 == 0 {
+			if hb := ix.short[k.b]; hb != nil {
+				v.shortB = *hb
+			}
 		}
 	}
-	if obsSide&2 == 0 {
-		if hb := ix.short[k.b]; hb == nil || !hb.has(h) {
-			return true
-		}
-	}
-	return false
+	return snap
 }
 
-// GetPropagation answers GET /api/analytics/propagation for the last hours
-// UTC hours (clamped to 1..propMaxHours). It reads the index under its own
-// read lock: no s.mu, no SQL.
-func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
+// isolated reports whether hour h has an endpoint (not the observer end)
+// without a short neighbour.
+func (v *propSnapEdge) isolated(h int32) bool {
+	return (v.obsSide&1 == 0 && !v.shortA.has(h)) || (v.obsSide&2 == 0 && !v.shortB.has(h))
+}
+
+// propNewResponse is the empty response and the hour window of a request
+// for the last hours UTC hours (clamped to 1..propMaxHours) at now.
+func propNewResponse(hours int, now time.Time) (PropagationResponse, propWindow) {
 	hours = propClampHours(hours)
-	now := s.propNow().UTC()
-	nowHour := int32(now.Unix() / 3600)
-	fromHour := nowHour - int32(hours) + 1
-	fromUnix := int64(fromHour) * 3600
-	nowDay := nowHour / 24
-	persistFrom := (nowDay - propPersistWindowDays + 1) * 24
+	now = now.UTC()
+	var w propWindow
+	w.nowHour = int32(now.Unix() / 3600)
+	w.fromHour = w.nowHour - int32(hours) + 1
+	w.fromUnix = int64(w.fromHour) * 3600
+	w.persistFrom = (w.nowHour/24 - propPersistWindowDays + 1) * 24 // independent of hours
 	resp := PropagationResponse{
 		Hours: hours, GeneratedAt: now.Format(time.RFC3339), Rules: propRules(),
 		Buckets:  make([]PropagationHour, hours),
 		TopEdges: []PropagationEdge{}, PersistentEdges: []PropagationEdge{}, SuspectEdges: []PropagationEdge{},
 	}
-	ix := s.prop
-	if ix == nil {
-		propFillHours(resp.Buckets, fromHour)
+	return resp, w
+}
+
+// GetPropagation answers GET /api/analytics/propagation for the last hours
+// UTC hours (clamped to 1..propMaxHours). It copies the index under its
+// read lock (no s.mu, no SQL) and builds the response after releasing it.
+func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
+	resp, w := propNewResponse(hours, s.propNow())
+	if s.prop == nil {
+		propFillHours(resp.Buckets, w.fromHour)
 		return resp
 	}
-	var r *propResolver
-	views := make([]propEdgeView, 0, 64)
 	hidden := s.hiddenRowPredicate()
-	ix.mu.RLock()
-	r = ix.r
-	resp.TrackedEdges = len(ix.edges)
-	resp.EvictedEdges = ix.evicted
-	for i := range ix.ring {
-		b := &ix.ring[i]
-		if b.hour >= fromHour && b.hour <= nowHour && b.hour != 0 {
-			hb := &resp.Buckets[b.hour-fromHour]
-			hb.UniquePackets = int(b.packets)
+	snap := s.prop.snapshot(w.fromUnix)
+	propBuild(&resp, &snap, hidden, w)
+	return resp
+}
+
+// propEdgeView is one listed candidate of a request.
+type propEdgeView struct {
+	e                   *propSnapEdge
+	days, hours, isol   int
+	persistent, suspect bool
+}
+
+// propBuild fills resp from a snapshot. It takes no lock: the per-edge
+// hour walk, the isolation tests, the hidden check, the endpoint lookups,
+// sorting and formatting all read the snapshot only.
+func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPredicate, w propWindow) {
+	resp.TrackedEdges = snap.tracked
+	resp.EvictedEdges = snap.evicted
+	for i := range snap.ring {
+		b := &snap.ring[i]
+		if b.hour >= w.fromHour && b.hour <= w.nowHour && b.hour != 0 {
+			resp.Buckets[b.hour-w.fromHour].UniquePackets = int(b.packets)
 		}
 	}
-	for k, e := range ix.edges {
+	r := snap.r
+	views := make([]propEdgeView, 0, 64)
+	for i := range snap.edges {
+		e := &snap.edges[i]
 		// Hidden identities (#1023) are left out of every list and of the
 		// hourly edges / maxKm; uniquePackets still counts their packets.
-		from, okA := propEndpoint(r, k.a, false)
-		to, okB := propEndpoint(r, k.b, false)
-		visible := okA && okB && !hidden.hidesIdentity(from.PublicKey, from.Name) && !hidden.hidesIdentity(to.PublicKey, to.Name)
+		from, okA := propEndpoint(r, e.k.a, false)
+		to, okB := propEndpoint(r, e.k.b, false)
+		if !okA || !okB || hidden.hidesIdentity(from.PublicKey, from.Name) || hidden.hidesIdentity(to.PublicKey, to.Name) {
+			resp.WithheldEdges++
+			continue
+		}
 		days := 0
 		lastDay := int32(-1)
 		hoursN, isol := 0, 0
-		e.hours.each(persistFrom, nowHour, func(h int32) {
+		e.hours.each(w.persistFrom, w.nowHour, func(h int32) {
 			if d := h / 24; d != lastDay {
 				days++
 				lastDay = d
 			}
 			hoursN++
-			if ix.isolated(k, e.obsSide, h) {
+			if e.isolated(h) {
 				isol++
 			}
 		})
 		persistent := days >= propPersistMinDays
-		if !visible {
-			if e.last >= fromUnix {
-				resp.WithheldEdges++
-			}
-			continue
-		}
 		km := math.Round(float64(e.km)*10) / 10
-		e.hours.each(fromHour, nowHour, func(h int32) {
-			hb := &resp.Buckets[h-fromHour]
+		e.hours.each(w.fromHour, w.nowHour, func(h int32) {
+			hb := &resp.Buckets[h-w.fromHour]
 			hb.Edges++
 			if persistent {
 				hb.PersistentEdges++
@@ -1100,20 +1169,13 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 				hb.MaxKm = km
 			}
 		})
-		if e.last < fromUnix {
-			continue
-		}
-		v := propEdgeView{k: k, km: e.km, obsSide: e.obsSide, packets: e.packets, first: e.first, last: e.last,
-			snrN: e.snrN, days: days, hours: hoursN, isol: isol, persistent: persistent}
-		v.median, v.hasMedian = e.median()
-		v.suspct = hoursN >= propSuspectMinHours && isol*propSuspectShareDen >= hoursN*propSuspectShareNum
-		views = append(views, v)
+		views = append(views, propEdgeView{e: e, days: days, hours: hoursN, isol: isol, persistent: persistent,
+			suspect: hoursN >= propSuspectMinHours && isol*propSuspectShareDen >= hoursN*propSuspectShareNum})
 	}
-	ix.mu.RUnlock()
-	propFillHours(resp.Buckets, fromHour)
+	propFillHours(resp.Buckets, w.fromHour)
 
 	sort.Slice(views, func(i, j int) bool {
-		a, b := &views[i], &views[j]
+		a, b := views[i].e, views[j].e
 		if a.packets != b.packets {
 			return a.packets > b.packets
 		}
@@ -1129,20 +1191,21 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 		v := &views[i]
 		listTop := !v.persistent && len(resp.TopEdges) < propListLimit
 		listPersistent := v.persistent && len(resp.PersistentEdges) < propListLimit
-		listSuspect := v.suspct && len(resp.SuspectEdges) < propListLimit
+		listSuspect := v.suspect && len(resp.SuspectEdges) < propListLimit
 		if !listTop && !listPersistent && !listSuspect {
 			continue
 		}
-		from, _ := propEndpoint(r, v.k.a, v.obsSide&1 != 0)
-		to, _ := propEndpoint(r, v.k.b, v.obsSide&2 != 0)
+		e := v.e
+		from, _ := propEndpoint(r, e.k.a, e.obsSide&1 != 0)
+		to, _ := propEndpoint(r, e.k.b, e.obsSide&2 != 0)
 		out := PropagationEdge{
-			From: from, To: to, Km: math.Round(float64(v.km)*10) / 10, Packets: int(v.packets),
-			FirstSeen: time.Unix(v.first, 0).UTC().Format(time.RFC3339), LastSeen: time.Unix(v.last, 0).UTC().Format(time.RFC3339),
-			SnrSamples: int(v.snrN), DaysSeen: v.days, HoursSeen: v.hours, IsolatedHours: v.isol,
-			Persistent: v.persistent, Suspect: v.suspct,
+			From: from, To: to, Km: math.Round(float64(e.km)*10) / 10, Packets: int(e.packets),
+			FirstSeen: time.Unix(e.first, 0).UTC().Format(time.RFC3339), LastSeen: time.Unix(e.last, 0).UTC().Format(time.RFC3339),
+			SnrSamples: int(e.snrN), DaysSeen: v.days, HoursSeen: v.hours, IsolatedHours: v.isol,
+			Persistent: v.persistent, Suspect: v.suspect,
 		}
-		if v.hasMedian {
-			m := v.median
+		if e.hasMedian {
+			m := e.median
 			out.MedianSnr = &m
 		}
 		if listPersistent {
@@ -1155,7 +1218,6 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 			resp.SuspectEdges = append(resp.SuspectEdges, out)
 		}
 	}
-	return resp
 }
 
 func propFillHours(b []PropagationHour, fromHour int32) {
