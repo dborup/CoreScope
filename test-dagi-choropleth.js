@@ -493,6 +493,71 @@ test('#1034 show() and restyle() in the gap mode: two colours on the same shapes
   assert.strictEqual(w2.made.find((p) => p.key === '0101').style.fillColor, 'c5');
 });
 
+/* ---------- 3. #1119: the population line ---------- */
+
+// The tooltip's lines, as the browser shows them (name, value, population).
+const lines = (tip) => tip.children.map((c) => c.textContent);
+const tipOf = (w, key) => w.map.layers.find((l) => l.list).tooltip(w.made.find((p) => p.key === key));
+
+test('#1119 the tooltip\'s third line is the population, on every layer (kommune, postnummer, landsdel, region)', async () => {
+  // Polygon keys per layer are the fixture's codes; the rows carry the
+  // server's population (landsdel and region summed from kommuner, #1119).
+  const cases = [
+    ['kommune', [{ code: '0751', name: 'Aarhus', v: 3, population: 375000 }, { code: '0101', name: 'København', v: 9, population: 671714 }], '0751', 'Population: 375,000'],
+    ['postnummer', [{ code: '1050', name: 'København K', group: '1050', v: 2, population: 63214 }], '1050', 'Population: 63,214'],
+    ['landsdel', [{ code: '0751', name: 'Landsdel Østjylland', v: 1, population: 941602 }], '0751', 'Population: 941,602'],
+    ['region', [{ code: '0101', name: 'Region Hovedstaden', v: 1, population: 1923614 }], '0101', 'Population: 1,923,614'],
+  ];
+  for (const [layer, rows, key, want] of cases) {
+    const w = instance();
+    await w.ch.show(layer, rows, valueOf, String);
+    const ls = lines(tipOf(w, key));
+    assert.strictEqual(ls.length, 3, layer + ': lines ' + JSON.stringify(ls));
+    assert.strictEqual(ls[2], want, layer);
+    assert.strictEqual(ls[0], rows.find((r) => String(r.group || r.code) === key).name, layer + ': the name stays first');
+  }
+});
+
+test('#1119 an unknown population is a dash: missing, null, non-numeric, and a shape with no row', async () => {
+  const w = instance();
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', v: 3 }, { code: '0101', name: 'København', v: 2, population: null },
+    { code: '0411', name: 'Christiansø', outsideKommune: true, v: 1, population: 'x' }], valueOf, String);
+  ['0751', '0101', '0411', '1050'].forEach((k) => assert.strictEqual(lines(tipOf(w, k))[2], 'Population: —', k));
+  // Zero is a population, not unknown.
+  w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 3, population: 0 }], valueOf, String);
+  assert.strictEqual(lines(tipOf(w, '0751'))[2], 'Population: 0');
+});
+
+test('#1119 the population follows a restyle (a new pass), and is textContent (no markup)', async () => {
+  const w = instance();
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', v: 3, population: 375000 }], valueOf, String);
+  w.ch.restyle([{ code: '0751', name: 'Aarhus', v: 3, population: 376123 }], valueOf, String);
+  const tip = tipOf(w, '0751');
+  assert.strictEqual(lines(tip)[2], 'Population: 376,123');
+  assert.ok(tip.all().every((e) => ['DIV', 'STRONG'].includes(e.tagName)), 'an element other than text lines: ' + tip.all().map((e) => e.tagName));
+});
+
+test('#1119 the gap mode keeps the population line', async () => {
+  const w = instance({ vars: { '--dagi-gap': 'gp' } });
+  await w.ch.show('kommune', [{ code: '0751', name: 'Aarhus', population: 375000, gaps: ['no-observer'] }],
+    (r) => (r.gaps ? 1 : 0), (v) => (v ? 'No observer' : 'Has one'), { gap: true });
+  eq(lines(tipOf(w, '0751')), ['Aarhus', 'No observer', 'Population: 375,000']);
+});
+
+test('#1119 perf: a draw builds no tooltip DOM (no element is created per shape); the tooltip is made when it opens', async () => {
+  const w = instance();
+  let made = 0;
+  const create = doc.createElement;
+  doc.createElement = function (t) { made++; return create.call(this, t); };
+  try {
+    await w.ch.show('kommune', KROWS.map((r) => Object.assign({ population: 1000 }, r)), valueOf, String);
+    w.ch.restyle(KROWS, valueOf, String);
+    assert.strictEqual(made, 0, 'elements created during show()/restyle(): ' + made);
+    tipOf(w, '0751');
+    assert.strictEqual(made, 4, 'one tooltip = a div, the name, the value and the population: ' + made);
+  } finally { doc.createElement = create; }
+});
+
 (async () => {
   console.log('\n=== dagi-choropleth.js (#1002 M3) ===');
   for (const [name, fn] of queue) {

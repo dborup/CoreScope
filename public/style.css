@@ -7995,10 +7995,13 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-gap-select { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
 .analytics-dagi-gap-select select { min-height: 36px; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
 .analytics-dagi-row[hidden] { display: none; }
-.analytics-dagi-table:not([data-gap]) [data-k="population"],
 .analytics-dagi-table:not([data-gap="repeater"]) [data-k="nearestRepeaterKm"],
 .analytics-dagi-table:not([data-gap="observer"]) [data-k="nearestObserverKm"] { display: none; }
 .analytics-dagi-gapinfo[hidden] { display: none; }
+/* #1119: the population credit under the table and under the map. */
+.analytics-dagi-pop-credit { margin: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+.analytics-dagi-pop-credit[hidden] { display: none; }
+.analytics-dagi-pop-credit a { color: var(--link-color); }
 .analytics-dagi-gapinfo { margin: 0 0 8px; }
 .analytics-dagi-gapinfo p { margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .analytics-dagi-gap-count { color: var(--text); font-weight: var(--fw-medium); }
@@ -8057,7 +8060,7 @@ body.embed .warmup-pills { display: none !important; }
   .analytics-dagi-table td[data-k="relayed"]::before { content: "Relayed"; }
   .analytics-dagi-table td[data-k="avgHopsHeard"]::before { content: "Hops"; }
   .analytics-dagi-table td[data-k="population"]::before { content: "Population"; }
-  .analytics-dagi-table td[data-k="nearestRepeaterKm"]::before { content: "Nearest rep. (km)"; }
+  .analytics-dagi-table td[data-k="nearestRepeaterKm"]::before { content: "Nearest rep., any status (km)"; }
   .analytics-dagi-table td[data-k="nearestObserverKm"]::before { content: "Nearest obs. (km)"; }
 }
 

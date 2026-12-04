@@ -53,7 +53,13 @@
  * areas in --dagi-gap and the rest neutral (a restyle). A note counts the
  * observers without a position (they count in no area), and the recruiting
  * links come from /api/config/dagi's gapLinks (none by default). A row
- * whose repeaters are all inactive says when one was last heard.
+ * whose repeaters are all inactive says when one was last seen
+ * (nodes.last_seen).
+ *
+ * #1119: Population is a column and a sort on every layer, with or without
+ * a gap (landsdel and region are summed from kommuner by the server). Its
+ * credit, linked to the layer's StatBank table, shows under the table and
+ * under the map whenever the answer has a population source.
  *
  * Region and time-window filters do not apply: the numbers cover the whole
  * network and the last 24 h, which the tab says above the card.
@@ -168,11 +174,12 @@
 
   /** The stale-repeater hint (#1034): an area whose repeaters are all
    *  inactive (staleRepeaterLastSeen) still has repeaters, so it is not a
-   *  gap; this says when one was last heard. '' without one. */
+   *  gap; this says when one was last seen (nodes.last_seen, #1117 F7).
+   *  '' without one. */
   function staleHint(r, refIso) {
     if (!r || !r.staleRepeaterLastSeen || !(Number(r.repeaters) > 0)) return '';
     var ago = agoText(r.staleRepeaterLastSeen, refIso);
-    return ago ? plural(Number(r.repeaters), 'repeater', 'repeaters') + ', last heard ' + ago + ' ago' : '';
+    return ago ? plural(Number(r.repeaters), 'repeater', 'repeaters') + ', last seen ' + ago + ' ago' : '';
   }
 
   /** A recruiting link from dagi.gapLinks, or '' : an absolute http(s) URL
@@ -182,6 +189,43 @@
     if (typeof u !== 'string') return '';
     u = u.trim();
     return /^https?:\/\/[^\s\/]\S*$/i.test(u) || /^\/(?![\/\\])\S*$/.test(u) ? u : '';
+  }
+
+  /** #1119: fill `el` with the population credit of `pop` (a response's
+   *  population source): "Population: <credit>", the credit linked to the
+   *  layer's first StatBank table (else the terms page), any further table
+   *  linked by its id. Only absolute http(s) URLs become links. Hidden and
+   *  empty without a credit; returns whether it shows. */
+  function fillPopCredit(doc, el, pop) {
+    el.textContent = '';
+    var credit = pop && typeof pop.credit === 'string' ? pop.credit : '';
+    el.hidden = !credit;
+    if (!credit) return false;
+    var abs = function (u) { u = safeLink(u); return /^https?:/i.test(u) ? u : ''; };
+    var links = (Array.isArray(pop.tableLinks) ? pop.tableLinks : []).map(function (t) {
+      return [String((t && t.id) || ''), abs(t && t.url)];
+    }).filter(function (t) { return t[1]; });
+    var link = function (text, href) {
+      var a = make(doc, 'a', 'analytics-dagi-pop-link', text);
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      return a;
+    };
+    el.appendChild(make(doc, 'span', '', 'Population: '));
+    var first = links.length ? links[0][1] : abs(pop.termsUrl);
+    el.appendChild(first ? link(credit, first) : make(doc, 'span', '', credit));
+    links.slice(1).forEach(function (t) {
+      el.appendChild(make(doc, 'span', '', ' · '));
+      el.appendChild(link(t[0], t[1]));
+    });
+    return true;
+  }
+
+  /** A new credit paragraph for `pop`, null without a credit. */
+  function popCredit(doc, pop) {
+    var el = make(doc, 'p', 'analytics-dagi-pop-credit text-muted');
+    return fillPopCredit(doc, el, pop) ? el : null;
   }
 
   /** The gap list's links: [[text, href]], only the configured ones. */
@@ -413,10 +457,13 @@
     { key: 'heard', label: 'Heard', option: 'Packets heard (24 h)' },
     { key: 'relayed', label: 'Relayed', option: 'Packets relayed (24 h)' },
     { key: 'avgHopsHeard', label: 'Hops', option: 'Avg hops, heard' },
-    // #1034 M2: shown with a gap filter only (gap: true for both, else the
-    // one it belongs to); asc sorts low first (the nearest first).
-    { key: 'population', label: 'Population', option: 'Population', gap: true },
-    { key: 'nearestRepeaterKm', label: 'Nearest rep. (km)', option: 'Nearest repeater (km)', gap: 'repeater', asc: true },
+    // #1119: on every layer, with or without a gap.
+    { key: 'population', label: 'Population', option: 'Population' },
+    // #1034 M2: shown with their gap filter only; asc sorts low first (the
+    // nearest first). The repeater distance counts repeaters of any status
+    // (owner Q1; #1117 F9), which its label says.
+    { key: 'nearestRepeaterKm', label: 'Nearest rep., any status (km)', option: 'Nearest repeater, any status (km)', gap: 'repeater', asc: true,
+      title: 'From the area\'s border to the nearest repeater of any status: an inactive one counts.' },
     { key: 'nearestObserverKm', label: 'Nearest obs. (km)', option: 'Nearest observer (km)', gap: 'observer', asc: true },
   ];
   var METRIC_KEYS = METRICS.map(function (m) { return m.key; });
@@ -708,9 +755,13 @@
     mapBox.appendChild(mapStatus);
     var legendBox = make(doc, 'div', 'analytics-dagi-legend');
     mapBox.appendChild(legendBox);
+    // #1119: the tooltips show the population, so its credit is under the map.
+    var mapCredit = make(doc, 'p', 'analytics-dagi-pop-credit text-muted');
+    mapCredit.hidden = true;
+    mapBox.appendChild(mapCredit);
     sec.appendChild(mapBox);
     // #1034 M2: the gap list's notes (count, unpositioned observers,
-    // recruiting links, the population credit), shown with a gap filter.
+    // recruiting links), shown with a gap filter.
     var gapBox = make(doc, 'div', 'analytics-dagi-gapinfo');
     gapBox.hidden = true;
     sec.appendChild(gapBox);
@@ -728,6 +779,7 @@
       th.setAttribute('data-k', m.key);
       th.setAttribute('scope', 'col');
       if (m.key === DENSITY_KEY) th.setAttribute('title', DENSITY_HOW);
+      else if (m.title) th.setAttribute('title', m.title);
       var b = make(doc, 'button', 'analytics-dagi-sort', m.label);
       b.type = 'button';
       b.addEventListener('click', function () { cmp.sortBy(m.key, true); });
@@ -751,6 +803,10 @@
     table.appendChild(tbody);
     wrap.appendChild(table);
     sec.appendChild(wrap);
+    // #1119: the population credit, under the table (Population is a column).
+    var tableCredit = make(doc, 'p', 'analytics-dagi-pop-credit text-muted');
+    tableCredit.hidden = true;
+    sec.appendChild(tableCredit);
     // The tooltip's text, also visible: a phone has no hover.
     var DENSITY_NOTE = DENSITY_HOW + ' Christiansø (0.35 km², outside the kommune division) has none.';
     var densityNote = make(doc, 'p', 'analytics-dagi-density-note text-muted', DENSITY_NOTE);
@@ -828,6 +884,12 @@
       layerBtns.forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-layer') === cmp.layer ? 'true' : 'false'); });
     }
 
+    /** #1119: the population credits under the table and the map. */
+    function fillCredits() {
+      fillPopCredit(doc, tableCredit, cmp.population);
+      fillPopCredit(doc, mapCredit, cmp.population);
+    }
+
     /** #1034 M2: the gap list's notes, rebuilt when the filter, the layer
      *  or the pass changes (a few nodes). */
     function fillGapBox(shown) {
@@ -857,8 +919,6 @@
         });
         gapBox.appendChild(lp);
       }
-      var credit = cmp.population && typeof cmp.population.credit === 'string' ? cmp.population.credit : '';
-      if (credit) gapBox.appendChild(make(doc, 'p', 'analytics-dagi-pop-credit text-muted', 'Population: ' + credit));
     }
 
     /** Hide the rows outside the gap list (the same <tr>s, no rebuild). */
@@ -1052,6 +1112,7 @@
           cmp.rows = rows;
           cmp.totals = resp.totals || null;
           cmp.population = resp.population || null;
+          fillCredits();
           applyGap(); // a row may have joined or left the gap list
           cmp.sortBy(cmp.sort, false); // the values may have moved rows
           if (ctx.onTotals) ctx.onTotals(resp);
@@ -1074,6 +1135,8 @@
       cmp.layer = layer;
       cmp.sort = sort;
       cmp.rows = []; cmp.trs = []; cmp.ranks = null; cmp.param = ''; cmp.selected = '';
+      cmp.population = null;
+      fillCredits();
       tbody.textContent = '';
       wrap.hidden = true;
       status.hidden = false;
@@ -1095,6 +1158,7 @@
           cmp.generatedAt = String(resp.generatedAt || '');
           cmp.totals = resp.totals || null;
           cmp.population = resp.population || null;
+          fillCredits();
           cmp.ranks = nameRanks(cmp.rows, ctx.dagi.compareNames);
           cmp.trs = cmp.rows.map(buildRow);
           applyGap();
@@ -1286,7 +1350,7 @@
     mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
-    _test: { gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
+    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,

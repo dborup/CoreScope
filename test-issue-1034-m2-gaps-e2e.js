@@ -32,6 +32,12 @@
  *     (the real /api/config/dagi has no gapLinks).
  *  5. With gapLinks in /api/config/dagi (routed): the safe link shows, a
  *     javascript: one does not.
+ *  6. #1119, real rows, 1440x900 without a gap: Population is a column and
+ *     sorts; the credit, linked to the layer's StatBank table, is under the
+ *     table and the map; hovering a kommune, a postnummer and a landsdel
+ *     shows "Population: …" with no request.
+ *  7. #1119, 375x560 touch: a tap on a kommune opens its tooltip with the
+ *     population.
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -312,7 +318,7 @@ function populate(resp) {
     assert((await shownCodes(page)).length === 99, 'All areas hides rows');
     if (staleRow) {
       const hint = await text(page, '.analytics-dagi-row[data-code="' + staleRow.code + '"] .analytics-dagi-stale');
-      assert(/^\d+ repeaters?, last heard 6 d ago$/.test(hint || ''), 'stale hint ' + hint);
+      assert(/^\d+ repeaters?, last seen 6 d ago$/.test(hint || ''), 'stale hint ' + hint);
     }
     assert(polys.length >= 1 && cmpReqs.length >= 1, 'requests');
     await ctx.close();
@@ -340,6 +346,115 @@ function populate(resp) {
     await rowsBuilt(page, 99);
     const links = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-gap-link')).map((a) => [a.textContent, a.getAttribute('href')]));
     assert(JSON.stringify(links) === JSON.stringify([['Set up an observer', '/observer/']]), JSON.stringify(links));
+    await ctx.close();
+  });
+
+  // ---------- #1119 fix round: population on hover and as a column ----------
+
+  // A point inside shape `key` on the map, or null.
+  const pointIn = (page, key) => page.evaluate((k) => {
+    const p = document.querySelector('.analytics-dagi-map path.dagi-choro-k-' + k);
+    const b = p && p.getBoundingClientRect();
+    if (!b) return null;
+    for (let fy = 0.5, i = 0; i < 9; i++, fy = 0.5 + ((i % 2 ? 1 : -1) * Math.ceil(i / 2)) / 10) {
+      for (let fx = 0.5, j = 0; j < 9; j++, fx = 0.5 + ((j % 2 ? 1 : -1) * Math.ceil(j / 2)) / 10) {
+        const x = b.left + b.width * fx, y = b.top + b.height * fy;
+        if (document.elementFromPoint(x, y) === p) return { x, y };
+      }
+    }
+    return null;
+  }, key);
+  // The open tooltip's lines: name, value, population.
+  const tipLines = (page) => page.evaluate(() => {
+    const t = document.querySelector('.leaflet-tooltip .dagi-choro-tip');
+    return t ? Array.from(t.children).map((c) => c.textContent) : null;
+  });
+  const popLine = (v) => 'Population: ' + (v == null ? '—' : Number(v).toLocaleString('en-US'));
+  async function hoverTip(page, key, name) {
+    const pt = await pointIn(page, key);
+    assert(pt, 'no point inside ' + key + ' on the map');
+    await page.mouse.move(pt.x, pt.y);
+    await page.waitForFunction((n) => ((document.querySelector('.leaflet-tooltip .dagi-choro-tip strong') || {}).textContent) === n, name);
+    return tipLines(page);
+  }
+  const realRows = {};
+  for (const l of ['postnummer', 'landsdel']) realRows[l] = await realGet('/api/analytics/dagi-areas?layer=' + l);
+  const realRow = (layer, code) => (layer === 'kommune' ? realKommune : realRows[layer]).rows.find((r) => r.code === code);
+
+  await step('1440x900 light, no gap (real rows): Population is a column and sorts; the linked credit under the table and the map; hovering a kommune, a postnummer and a landsdel shows its population', async () => {
+    const { ctx, page, cmpReqs } = await cold({ width: 1440, height: 900 }, false, 'light', { real: true });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune&map=1', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 99);
+    assert((await page.getAttribute('.analytics-dagi-table', 'data-gap')) === null, 'a gap filter');
+    assert(await page.evaluate(() => getComputedStyle(document.querySelector('th[data-k="population"]')).display !== 'none'), 'no Population column without a gap');
+    const aarhus = realRow('kommune', '0751');
+    assert(aarhus.population > 0, 'the real Aarhus row has no population');
+    const cell = await text(page, '.analytics-dagi-row[data-code="0751"] td[data-k="population"]');
+    assert(cell === Number(aarhus.population).toLocaleString('en-US'), 'Aarhus population cell ' + cell);
+    // The credits: under the table and under the map, linked to FOLK1A.
+    const credits = await page.evaluate(() => ['.analytics-dagi-table-wrap + .analytics-dagi-pop-credit', '.analytics-dagi-map .analytics-dagi-pop-credit'].map((s) => {
+      const e = document.querySelector(s);
+      const a = e && e.querySelector('a.analytics-dagi-pop-link');
+      return e && { shown: getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().height > 0, text: e.textContent, href: a && a.getAttribute('href') };
+    }));
+    const folk = realKommune.population.tableLinks[0];
+    assert(folk && folk.id === 'FOLK1A', 'the real response has no FOLK1A link');
+    credits.forEach((c, i) => {
+      assert(c && c.shown, 'credit ' + i + ' not shown');
+      assert(c.text === 'Population: ' + realKommune.population.credit, 'credit text ' + c.text);
+      assert(c.href === folk.url, 'credit link ' + c.href);
+    });
+    // Hover: a kommune.
+    let lines = await hoverTip(page, '0751', 'Aarhus');
+    assert(lines.length === 3 && lines[2] === popLine(aarhus.population), 'Aarhus tooltip ' + JSON.stringify(lines));
+    // Population sorts without a gap, high first: København first.
+    await page.click('th[data-k="population"] .analytics-dagi-sort');
+    await page.waitForFunction(() => /sort=population/.test(location.hash));
+    assert(!/gap=/.test(await page.evaluate(() => location.hash)), 'a gap in the URL');
+    assert((await shownCodes(page))[0] === '0101', 'not København first');
+    await shot(page, 'm2-1119-desktop-kommune');
+    // A postnummer: the layer's own table and the hover.
+    const before = cmpReqs.length;
+    await page.click('.analytics-dagi-layer[data-layer="postnummer"]');
+    await rowsBuilt(page, 605);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 605);
+    assert(cmpReqs.length === before + 1, 'requests for the postnummer layer: ' + (cmpReqs.length - before));
+    const p8000 = realRow('postnummer', '8000');
+    assert(p8000 && p8000.population > 0, 'no population for 8000');
+    await page.evaluate(() => document.querySelector('.analytics-dagi-map').scrollIntoView());
+    const sent = cmpReqs.length;
+    lines = await hoverTip(page, '8000', p8000.name);
+    assert(lines[2] === popLine(p8000.population), '8000 tooltip ' + JSON.stringify(lines));
+    assert(cmpReqs.length === sent, 'a hover sent a request');
+    const pHref = await page.getAttribute('.analytics-dagi-table-wrap + .analytics-dagi-pop-credit a', 'href');
+    assert(pHref === realRows.postnummer.population.tableLinks[0].url && /POSTNR1$/.test(pHref), 'postnummer credit link ' + pHref);
+    await shot(page, 'm2-1119-desktop-postnummer');
+    // A landsdel: summed from its kommuner by the server.
+    await page.click('.analytics-dagi-layer[data-layer="landsdel"]');
+    await rowsBuilt(page, 11);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 11);
+    const ld = realRows.landsdel.rows.slice().sort((a, b) => b.areaKm2 - a.areaKm2)[0];
+    assert(ld.population > 0, 'landsdel ' + ld.code + ' has no population');
+    lines = await hoverTip(page, ld.code, ld.name);
+    assert(lines[2] === popLine(ld.population), 'landsdel tooltip ' + JSON.stringify(lines));
+    await ctx.close();
+  });
+
+  await step('375x560 touch (real rows): a tap on a kommune opens its tooltip with the population', async () => {
+    const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'light', { real: true });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune&map=1', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 99);
+    await page.evaluate(() => document.querySelector('.analytics-dagi-map').scrollIntoView());
+    const pt = await pointIn(page, '0751');
+    assert(pt, 'no point inside Aarhus on the phone map');
+    await page.touchscreen.tap(pt.x, pt.y);
+    await page.waitForFunction(() => ((document.querySelector('.leaflet-tooltip .dagi-choro-tip strong') || {}).textContent) === 'Aarhus');
+    const lines = await tipLines(page);
+    assert(lines[2] === popLine(realRow('kommune', '0751').population), 'tapped tooltip ' + JSON.stringify(lines));
+    assert(await noSideways(page, 375), 'scrolls sideways');
+    await shot(page, 'm2-1119-phone-tap');
     await ctx.close();
   });
 

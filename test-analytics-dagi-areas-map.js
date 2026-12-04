@@ -105,6 +105,11 @@ function world(opts) {
     if (m) {
       const body = Object.assign(kommuner(), { layer: m[1], param: m[1] });
       if (opts.gaps) body.rows.forEach((r) => { r.gaps = opts.gaps[r.code]; }); // #1034 M2
+      if (opts.population) { // #1119
+        body.rows.forEach((r) => { if (opts.population[r.code] != null) r.population = opts.population[r.code]; });
+        body.population = { credit: 'Kilde: Danmarks Statistik', termsUrl: 'https://www.dst.dk/t',
+          tableLinks: [{ id: 'FOLK1A', period: '2026K1', url: 'https://www.statistikbanken.dk/FOLK1A' }] };
+      }
       return json(body);
     }
     m = /dagi\/polygons\?layer=(\w+)/.exec(url);
@@ -413,6 +418,23 @@ test('#1034 a Gaps filter colours the gap areas in --dagi-gap and the rest neutr
   assert.strictEqual(w.shapes().length, shapes.length, 'new shapes');
   assert.ok(w.shapes().every((p, i) => p === shapes[i]), 'a shape was replaced');
   assert.strictEqual(w.leaflet.length, 1, 'a second map');
+});
+
+test('#1119 the map\'s tooltip shows the row\'s population from the table\'s own answer (no request), and the linked credit is under the map', async () => {
+  const w = world({ population: { '0751': 375000, '0101': 671714 } });
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  const comparisons = w.calls.filter((u) => /dagi-areas\?/.test(u)).length;
+  const grp = w.leaflet[0].map.layers.find((l) => l.list);
+  const tip = (k) => grp.tooltip(w.shapes().find((p) => p.key === k)).children.map((c) => c.textContent);
+  assert.strictEqual(tip('0751')[2], 'Population: 375,000');
+  assert.strictEqual(tip('0147')[2], 'Population: —', 'no population: a dash');
+  assert.strictEqual(w.calls.filter((u) => /dagi-areas\?/.test(u)).length, comparisons, 'a hover sent a request');
+  const mapBox = w.q('analytics-dagi-map');
+  const credit = mapBox.find('analytics-dagi-pop-credit')[0];
+  assert.ok(credit && !credit.hidden, 'no credit under the map');
+  assert.strictEqual(credit.find('analytics-dagi-pop-link')[0].href, 'https://www.statistikbanken.dk/FOLK1A');
+  assert.strictEqual(credit.textContent, 'Population: Kilde: Danmarks Statistik');
 });
 
 test('index.html loads theme-watch.js and dagi-choropleth.js after dagi-filter.js and before the tab', () => {

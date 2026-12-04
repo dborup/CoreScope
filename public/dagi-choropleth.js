@@ -40,6 +40,10 @@
  * any other, and the map has two colours: --dagi-gap for the gap areas
  * (Christiansø too: it is a kommune like any other here) and the no-data
  * colour for the rest. The same shapes are restyled; nothing is fetched.
+ *
+ * #1119: the tooltip's third line is the area's population ("Population:
+ * 63,214", "—" when unknown), from the rows' `population` (the server sums
+ * landsdel and region from their kommuner): no request of its own.
  */
 (function () {
   var STEPS = 5;
@@ -49,6 +53,12 @@
   var GAP_SLOT = 'gap';
 
   /* ---------- pure helpers (tested) ---------- */
+
+  /** The tooltip's population line: grouped as en-US, a dash for none. */
+  function popText(v) {
+    var n = num(v);
+    return 'Population: ' + (n == null || n < 0 ? '\u2014' : Math.round(n).toLocaleString('en-US'));
+  }
 
   function num(v) {
     if (v == null || v === '' || typeof v === 'boolean') return null;
@@ -273,13 +283,14 @@
 
     /** The tooltip of shape sh, built when it opens (Leaflet calls the
      *  group's content function then, with the shape under the pointer),
-     *  so a draw makes no tooltip DOM: name and value as textContent, so an
-     *  area name cannot inject markup. */
+     *  so a draw makes no tooltip DOM: name, value and population (#1119)
+     *  as textContent, so an area name cannot inject markup. */
     function tooltipOf(sh) {
       var tip = doc.createElement('div');
       tip.className = 'dagi-choro-tip';
       tip.appendChild(doc.createElement('strong')).textContent = sh.name;
       tip.appendChild(doc.createElement('div')).textContent = sh.label;
+      tip.appendChild(doc.createElement('div')).textContent = popText(sh.pop);
       return tip;
     }
 
@@ -314,7 +325,7 @@
       var list = [];
       var s = Infinity, w = Infinity, n = -Infinity, ea = -Infinity;
       decoded.forEach(function (x) {
-        var sh = { poly: null, name: x.name, label: '' };
+        var sh = { poly: null, name: x.name, label: '', pop: null };
         var p = sh.poly = new cls.Shape(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: col.line, fillColor: col.pal[sc.slotOf.get(x.key) || 0] }, x.d.bounds);
         p.key = x.key;
         p.on('click', function () { if (opts.onPick) opts.onPick(x.key); });
@@ -350,6 +361,7 @@
         if (r && r.outsideKommune && !sc.gap) label += ' (outside the colour scale)';
         sh.name = (r && r.name) || sh.name;
         sh.label = label;
+        sh.pop = r ? r.population : null;
       });
       lastScale = sc;
       return sc;
@@ -391,6 +403,6 @@
   window.DagiChoropleth = {
     create: create,
     THEME_VARS: THEME_VARS,
-    _test: { shapeClasses: shapeClasses, quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend, gapScale: gapScale, scaleFor: scaleFor },
+    _test: { popText: popText, shapeClasses: shapeClasses, quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend, gapScale: gapScale, scaleFor: scaleFor },
   };
 })();
