@@ -45,9 +45,9 @@
  * #1034 M2, the gap list: a "Gaps" select (All areas / No repeater / No
  * observer, gap= in the URL) hides the rows that do not have that gap
  * (the server's `gaps`, the one definition the badges use) on the same
- * <tr>s: no request, no rebuild. With a gap chosen the table also shows the
- * population (with Danmarks Statistik's credit) and the distance from the
- * area's border to the nearest repeater or observer; the default sort is
+ * <tr>s: no request, no rebuild. With a gap chosen the table also shows
+ * the distance from the area's border to the nearest repeater or observer
+ * (Population is a column on every view, #1119 below); the default sort is
  * the nearest repeater first ("No repeater", the cheapest gaps to close)
  * or the most repeaters first ("No observer"). The map colours the gap
  * areas in --dagi-gap and the rest neutral (a restyle). A note counts the
@@ -1013,7 +1013,12 @@
       return cmp.mapObj.choro.show(cmp.layer, cmp.rows, spec.valueOf, spec.fmt, spec.mode).then(function () {
         if (my !== cmp.mapToken) return;
         mapStatus.hidden = true;
-        buildLegend(mapSpec(cmp.sort, cmp.layer, cmp.gap));
+        // The shapes are coloured with `spec`, so the legend is built from
+        // it too. A gap or sort change during the load restyled no shape
+        // (none were drawn yet): colour them with the current spec now, and
+        // recolour() builds the legend from that same spec.
+        if (mapSpec(cmp.sort, cmp.layer, cmp.gap).title !== spec.title) cmp.recolour();
+        else buildLegend(spec);
       }, function () {
         if (my !== cmp.mapToken) return;
         mapStatus.textContent = MAP_FAILED;
@@ -1137,6 +1142,9 @@
       cmp.rows = []; cmp.trs = []; cmp.ranks = null; cmp.param = ''; cmp.selected = '';
       cmp.population = null;
       fillCredits();
+      // The old layer's gap notes go with its rows (#1119 R3).
+      gapBox.textContent = '';
+      gapBox.hidden = true;
       tbody.textContent = '';
       wrap.hidden = true;
       status.hidden = false;

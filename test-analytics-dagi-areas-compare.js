@@ -82,6 +82,7 @@ function world(opts) {
     if (m) body = w.answers[m[1]] || Object.assign(kommuner(), { layer: m[1] });
     else body = Object.assign(overviewOf(kommuner().rows[3]), opts.overviewGeneratedAt ? { generatedAt: opts.overviewGeneratedAt } : {});
     if (opts.holdComparison && m) return new Promise(() => {});
+    if (w.fail && m) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
     if (w.hold && m) return new Promise((res) => { w.held.push(() => res({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) })); });
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
   };
@@ -1020,6 +1021,59 @@ test('#1117 F9: the nearest-repeater label says it counts repeaters of any statu
   assert.ok(before && /any status/.test(before[1]), 'the phone label: ' + (before && before[1]));
   assert.ok(!/:not\(\[data-gap\]\) \[data-k="population"\]/.test(css), 'style.css still hides Population without a gap');
   assert.ok(!/last heard/.test(w.box.textContent), 'a "last heard" left in the table');
+});
+
+
+test('#1119 R1: analytics.js drops gap= with layer=, sort= and map= when another tab is chosen', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, 'public', 'analytics.js'), 'utf8');
+  const m = /'dagi-areas': \[([^\]]*)\]/.exec(src);
+  assert.ok(m, 'no TAB_URL_PARAMS entry for dagi-areas');
+  const keys = m[1].split(',').map((k) => k.trim().replace(/'/g, '')).sort();
+  // Every key the tab writes (viewParams) belongs to the tab, and only those.
+  const t = world().mod._test;
+  const written = Object.keys(t.viewParams({ layer: 'kommune', sort: 'heard', map: true, gap: 'repeater' })).sort();
+  assert.deepStrictEqual(keys, written, 'TAB_URL_PARAMS[\'dagi-areas\'] is out of step with viewParams');
+  assert.ok(keys.includes('gap'), 'gap= is not dropped on a tab switch');
+});
+
+test('#1119 R3: the gap notes go while a new layer loads, come back for it, and stay gone if its fetch fails', async () => {
+  const lands = Object.assign(kommuner(), { layer: 'landsdel', param: 'landsdel' });
+  lands.rows.forEach((r, i) => { r.gaps = i === 0 ? ['no-observer'] : undefined; });
+  const w = world({ hash: '#/analytics?tab=dagi-areas&layer=kommune&gap=observer', answers: { kommune: gapKommuner(), landsdel: lands } });
+  await w.render();
+  await settle();
+  assert.strictEqual(gapInfo(w).hidden, false);
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, '6 of 8 kommuner have no observer.');
+  const layerBtn = (l) => w.box.all().find((e) => e.getAttribute && e.getAttribute('data-layer') === l && e.tagName === 'BUTTON');
+  w.hold = true;
+  layerBtn('landsdel').click();
+  await settle();
+  assert.strictEqual(w.held.length, 1, 'the landsdel request is not in flight');
+  assert.strictEqual(gapInfo(w).hidden, true, 'the kommune notes show under "Loading…"');
+  assert.strictEqual(gapInfo(w).textContent, '', 'the kommune notes are still there');
+  w.hold = false;
+  w.held.splice(0).forEach((f) => f());
+  await settle();
+  assert.strictEqual(gapInfo(w).hidden, false);
+  assert.strictEqual(gapInfo(w).find('analytics-dagi-gap-count')[0].textContent, '1 of ' + lands.rows.length + ' landsdele have no observer.');
+  w.fail = true;
+  layerBtn('region').click();
+  await settle();
+  assert.ok(/Could not load the comparison/.test(w.box.textContent), 'no failure message');
+  assert.strictEqual(gapInfo(w).hidden, true, 'the landsdel notes stay after a failed fetch');
+  assert.strictEqual(gapInfo(w).textContent, '');
+});
+
+test('#1119 R4 (V6): style.css shows the sorted number on a phone for every sort, Population included', () => {
+  const css = require('fs').readFileSync(require('path').join(__dirname, 'public', 'style.css'), 'utf8');
+  const t = world().mod._test;
+  const start = css.indexOf('.analytics-dagi-table td::before');
+  const phone = css.lastIndexOf('@media (max-width: 600px)', start);
+  const block = css.slice(phone, css.indexOf('}\n}', phone));
+  t.METRICS.filter((m) => m.key !== 'name').forEach((m) => {
+    const sel = '.analytics-dagi-table[data-sort="' + m.key + '"] td[data-k="' + m.key + '"]';
+    assert.ok(block.includes(sel), 'the phone list shows no number when sorted by ' + m.option + ': ' + sel);
+  });
 });
 
 (async () => {

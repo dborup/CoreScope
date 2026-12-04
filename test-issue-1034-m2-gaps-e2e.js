@@ -38,6 +38,12 @@
  *     shows "Population: …" with no request.
  *  7. #1119, 375x560 touch: a tap on a kommune opens its tooltip with the
  *     population.
+ *  8. #1119 R1, 1440x900: another Analytics tab drops gap= together with
+ *     layer=, sort= and map=; coming back shows All areas.
+ *  9. #1119 R2, 375x560 touch: a gap change while the polygons load; when
+ *     they arrive the map and the legend show the same (new) colouring.
+ * 10. #1119 R4, 375x560 touch: sorted by Population, the phone list shows
+ *     each row's population with its label.
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -150,6 +156,18 @@ function populate(resp) {
       await ctx.route(/\/api\/analytics\/dagi-areas\?/, async (route) => {
         const real = await (await route.fetch()).json();
         route.fulfill({ json: populate(real) });
+      });
+    }
+    if (o.holdPolygons) {
+      // #1119 R2: the polygon answer waits until o.holdPolygons.release().
+      let release;
+      const gate = new Promise((res) => { release = res; });
+      o.holdPolygons.release = release;
+      await ctx.route(/\/api\/config\/dagi\/polygons\?/, async (route) => {
+        const resp = await route.fetch();
+        const body = await resp.body();
+        await gate;
+        route.fulfill({ response: resp, body });
       });
     }
     if (o.gapLinks) {
@@ -455,6 +473,76 @@ function populate(resp) {
     assert(lines[2] === popLine(realRow('kommune', '0751').population), 'tapped tooltip ' + JSON.stringify(lines));
     assert(await noSideways(page, 375), 'scrolls sideways');
     await shot(page, 'm2-1119-phone-tap');
+    await ctx.close();
+  });
+
+  await step('#1119 R1 1440x900: another tab drops gap= with layer=, sort= and map=; coming back shows All areas', async () => {
+    const { ctx, page } = await cold({ width: 1440, height: 900 }, false, 'light');
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune&gap=repeater&sort=population&map=1', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    assert(sameSet(await shownCodes(page), repGap), 'the No repeater rows');
+    await page.click('.tab-btn[data-tab="overview"]');
+    await page.waitForFunction(() => !/tab=dagi-areas/.test(location.hash));
+    const away = await page.evaluate(() => location.hash);
+    assert(!/[?&](layer|sort|map|gap)=/.test(away), 'the Areas keys outlive the tab: ' + away);
+    await page.click('.tab-btn[data-tab="dagi-areas"]');
+    await page.waitForFunction(() => /tab=dagi-areas/.test(location.hash));
+    await rowsBuilt(page, 99);
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-row:not([hidden])').length === 99);
+    const back = await page.evaluate(() => location.hash);
+    assert(!/[?&]gap=/.test(back), 'gap= came back: ' + back);
+    assert((await page.inputValue('.analytics-dagi-gap-select select')) === '', 'the Gaps select kept the old gap');
+    assert(await page.evaluate(() => !document.querySelector('.analytics-dagi-table').hasAttribute('data-gap')), 'data-gap kept');
+    assert((await shownCodes(page)).length === 99, 'rows hidden after coming back');
+    await ctx.close();
+  });
+
+  await step('#1119 R2 375x560 touch: a gap change while the polygons load; when they arrive the map and the legend show the same colouring', async () => {
+    const hold = {};
+    const { ctx, page, polys } = await cold({ width: 375, height: 560 }, true, 'light', { holdPolygons: hold });
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    await tapWhenSettled(page, '.analytics-dagi-map-toggle', { minHeight: 44 });
+    await page.waitForFunction(() => /Loading map/.test((document.querySelector('.analytics-dagi-map-status') || {}).textContent || ''));
+    await tapWhenSettled(page, '.analytics-dagi-gap-select select', { minHeight: 44 });
+    await page.locator('.analytics-dagi-gap-select select').selectOption('repeater');
+    await page.waitForFunction(() => /[?&]gap=repeater\b/.test(location.hash));
+    assert((await shapes(page)) === 0, 'drawn before the release');
+    hold.release();
+    await page.waitForFunction(() => document.querySelectorAll('.analytics-dagi-map path.dagi-choro-shape').length === 99);
+    await page.waitForFunction(() => document.querySelector('.analytics-dagi-map-status').hidden);
+    const gapC = await token(page, '--dagi-gap'), noneC = await token(page, '--dagi-choro-none');
+    const f = await fills(page);
+    const wrong = Object.keys(f).filter((k) => f[k] !== (repGap.includes(k) ? gapC : noneC));
+    assert(!wrong.length, 'the map is not coloured as the No repeater list: ' + wrong.slice(0, 5).map((k) => k + '=' + f[k]).join(','));
+    assert((await text(page, '.analytics-dagi-legend-title')) === 'Colour: No repeater (the gap list)', 'legend title');
+    const legend = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-legend-item')).map((li) => [li.textContent, li.querySelector('.analytics-dagi-swatch').classList.contains('swatch-dagi-gap')]));
+    assert(JSON.stringify(legend) === JSON.stringify([[`No repeater (${repGap.length})`, true], ['Has a repeater', false]]), 'the legend does not describe the map: ' + JSON.stringify(legend));
+    assert(polys.length === 1, 'polygon requests ' + polys.length);
+    await ctx.close();
+  });
+
+  await step('#1119 R4 375x560 touch: sorted by Population, the phone list shows each row\'s population with its label', async () => {
+    const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'light');
+    await page.goto(BASE + '/#/analytics?tab=dagi-areas&layer=kommune', { waitUntil: 'domcontentloaded' });
+    await rowsBuilt(page, 99);
+    const sortSel = page.locator('.analytics-dagi-sort-select select');
+    await tapWhenSettled(page, '.analytics-dagi-sort-select select', { minHeight: 24 });
+    await sortSel.selectOption('population');
+    await page.waitForFunction(() => /sort=population/.test(location.hash));
+    const top = await page.evaluate(() => Array.from(document.querySelectorAll('.analytics-dagi-row')).slice(0, 3).map((tr) => {
+      const td = tr.querySelector('td[data-k="population"]');
+      const r = td.getBoundingClientRect();
+      return { code: tr.getAttribute('data-code'), display: getComputedStyle(td).display, label: getComputedStyle(td, '::before').content, text: td.textContent, h: r.height };
+    }));
+    const pops = synth.rows.filter((r) => r.population != null).sort((a, b) => b.population - a.population);
+    top.forEach((t, i) => {
+      assert(t.display !== 'none' && t.h > 0, 'no population shown on ' + t.code + ': ' + JSON.stringify(t));
+      assert(t.label === '"Population"', 'label ' + t.label);
+      assert(t.code === pops[i].code && t.text === pops[i].population.toLocaleString('en-US'), 'row ' + i + ' ' + JSON.stringify(t) + ' vs ' + pops[i].code + ' ' + pops[i].population);
+    });
+    assert(await noSideways(page, 375), 'scrolls sideways');
+    await shot(page, 'm2-1119-phone-population');
     await ctx.close();
   });
 

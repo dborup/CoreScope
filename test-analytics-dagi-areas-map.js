@@ -420,6 +420,37 @@ test('#1034 a Gaps filter colours the gap areas in --dagi-gap and the rest neutr
   assert.strictEqual(w.leaflet.length, 1, 'a second map');
 });
 
+test('#1119 R2: a gap change while the polygons load: when they arrive, the map and the legend show the same (the new) colouring', async () => {
+  const gaps = { '0147': ['no-observer', 'no-repeater'], '0580': ['no-observer'] };
+  const w = world({ holdPolygons: true, gaps });
+  w.vars['--dagi-gap'] = 'gp';
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  assert.strictEqual(w.polyCalls().length, 1);
+  const sel = w.box.find('analytics-dagi-gap-select')[0].children.find((c) => c.tagName === 'SELECT');
+  sel.value = 'repeater';
+  sel.fire('change', { target: sel });
+  await settle();
+  w.held.forEach((f) => f()); await settle();
+  assert.strictEqual(w.polyCalls().length, 1, 'a second polygon request');
+  const fills = ['0101', '0147', '0411', '0751', '0580'].map(w.fill);
+  assert.deepStrictEqual(fills, ['cn', 'gp', 'cn', 'cn', 'cn'], 'the map is not coloured as the gap list');
+  assert.strictEqual(w.q('analytics-dagi-legend-title').textContent, 'Colour: No repeater (the gap list)');
+  const legend = w.box.find('analytics-dagi-legend-item').map((li) => [li.textContent, li.find('analytics-dagi-swatch')[0].classList.contains('swatch-dagi-gap')]);
+  assert.deepStrictEqual(legend, [['No repeater (1)', true], ['Has a repeater', false]], 'the legend does not describe the map');
+  assert.strictEqual(w.box.find('analytics-dagi-legend-note').length, 0, 'the quantile note in the gap mode');
+});
+
+test('#1119 R2: with no change during the load, the legend is the drawn one (one colouring, no extra restyle)', async () => {
+  const w = world({ holdPolygons: true });
+  await w.render(); await settle();
+  w.toggle().click(); await settle();
+  w.held.forEach((f) => f()); await settle();
+  assert.strictEqual(w.fill('0147'), 'c5');
+  assert.ok(/Repeaters \/ 100 km²/.test(w.q('analytics-dagi-legend-title').textContent));
+  assert.ok(w.box.find('analytics-dagi-legend-item').length > 2, 'no ramp in the legend');
+});
+
 test('#1119 the map\'s tooltip shows the row\'s population from the table\'s own answer (no request), and the linked credit is under the map', async () => {
   const w = world({ population: { '0751': 375000, '0101': 671714 } });
   await w.render(); await settle();
