@@ -226,7 +226,11 @@ async function main() {
       const chooser = p.page.waitForEvent('filechooser', { timeout: 10000 });
       chooser.catch(() => {});
       await p.tap(OPEN);
-      await (await chooser).setFiles({ name: 'mast.jpg', mimeType: 'image/jpeg', buffer: jpeg });
+      const picked = await chooser.catch(async (e) => {
+        const mounted = !!(await p.page.$(BLOCK + ' [data-testid="ac-photo-upload"]'));
+        throw new Error('no file picker from the tap (uploader mounted: ' + mounted + '): ' + e.message);
+      });
+      await picked.setFiles({ name: 'mast.jpg', mimeType: 'image/jpeg', buffer: jpeg });
       await p.page.waitForSelector(SEND + ':visible:enabled', { timeout: 15000 });
       assert.ok(await p.page.isHidden(OPEN), 'the open button stays next to the uploader');
       await p.tap(SEND);

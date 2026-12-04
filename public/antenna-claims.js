@@ -1755,8 +1755,12 @@
       if (view.ownerPhoto) return;
       view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
       open.hidden = true;
-      var choose = host.querySelector('.ac-photo-choose');
-      if (choose) { choose.focus({ preventScroll: true }); choose.click(); }
+      // The picker opens from this tap: the file input itself, one
+      // programmatic click deep as "Choose photo" does it (a click chained
+      // through that button does not open it in every browser).
+      var choose = host.querySelector('.ac-photo-choose'), file = host.querySelector('.ac-photo-file');
+      if (choose) choose.focus({ preventScroll: true });
+      if (file) file.click();
     });
   }
   function disposeOwnerPhoto(view) {
