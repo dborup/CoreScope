@@ -149,6 +149,7 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
+run test-1150-installations.js
 run test-station-photos.js
 run test-issue-1017-station-block.js
 run test-issue-1146-m1-popup-photo.js
@@ -222,6 +223,7 @@ run test-issue-839-card-skraafoto.js
 run test-issue-390-legacy-tile-followups.js
 run test-issue-728-esri-imagery.js
 run test-issue-728-ortho-base.js
+run test-issue-1123-sea-skip.js
 run test-issue-728-dhm-tile-retry.js
 run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
@@ -343,6 +345,7 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
+run test-issue-1122-observer-approx.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

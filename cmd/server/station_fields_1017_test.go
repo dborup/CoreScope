@@ -162,7 +162,7 @@ func TestOpenAPI1017M3_ClaimDescribesStationFields(t *testing.T) {
 	post := routes["POST /api/nodes/{pubkey}/antenna-claims"].Description
 	for _, want := range []string{"txPowerDbm", "-9 to 37 dBm", "at the antenna port", "cableLossDb", "0-20 dB",
 		"azimuthDeg", "0-359", "beamwidthDeg", "10-180", "only with antennaType yagi or panel",
-		"batteryWh", "only with power battery", "solarW", "only with power solar", "all fourteen fields"} {
+		"batteryWh", "only with power battery", "solarW", "only with power solar", "all fifteen fields"} {
 		if !strings.Contains(post, want) {
 			t.Errorf("POST antenna-claims description lacks %q", want)
 		}

@@ -2616,6 +2616,24 @@
         const latLng = L.latLng(obs.lat, obs.lon);
         allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
       }
+      // #1122: an observer with no position of its own, placed by the server
+      // on its postnummer's label point: a dashed, see-through marker with
+      // "≈ <code> <town>", built as DOM (no HTML parsed), no coordinates.
+      if (window.ObserverApprox) {
+        for (const e of window.ObserverApprox.mapEntries(observers, displayedNodePubkeys)) {
+          const obs = e.obs;
+          const icon = L.divIcon({
+            html: window.ObserverApprox.markerElement(obs, document),
+            className: 'meshcore-marker obs-approx-icon',
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+            popupAnchor: [0, -12],
+          });
+          allMarkers.push({ latLng: L.latLng(e.lat, e.lon), node: obs, icon, isLabel: false, approx: true,
+            popupFn: function() { return window.ObserverApprox.popupElement(obs, timeAgo, document); },
+            alt: (obs.name || obs.id || 'Unknown') + ' (observer, approximate ' + window.ObserverApprox.label(obs) + ')' });
+        }
+      }
     }
 
     // Ensure map has correct pixel dimensions before deconfliction
@@ -3251,7 +3269,10 @@
       var mk = m._leafletMarker;
       if (!mk) continue;
       mk.off('click', onProfileMarkerPick);
-      if (on) {
+      // #1122: an approximate observer marker stands on its postnummer's
+      // label point, not where the radio is: it is never an endpoint. It
+      // keeps its popup, and a click on it picks nothing.
+      if (on && !m.approx) {
         mk.unbindPopup();
         mk.on('click', onProfileMarkerPick);
       } else if (!mk.getPopup() && typeof m.popupFn === 'function') {
@@ -3499,12 +3520,15 @@
     if (!moved) profileDrawLine();
   }
 
-  /* profileSnapCandidates lists the node markers drawn on screen right now:
+  /* profileSnapCandidates lists the node markers drawn on screen right now
+   * (approximate observer markers excluded):
    * one pass over the rendered markers, once per drop. A marker folded into
    * a cluster has no icon and cannot be dropped on. */
   function profileSnapCandidates() {
     var out = [];
     for (var i = 0; i < _currentMarkerData.length; i++) {
+      // #1122: never snap onto an approximate (postnummer) observer marker.
+      if (_currentMarkerData[i].approx) continue;
       var mk = _currentMarkerData[i]._leafletMarker;
       if (!mk || !mk._icon || !mk._nodeKey) continue;
       var ll = mk.getLatLng(), p = map.latLngToContainerPoint(ll);

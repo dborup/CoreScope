@@ -149,7 +149,7 @@ func TestAntennaClaimParts898_Checks(t *testing.T) {
 		"gain over 20":                  {"details_op, gain_dbi", "'set', 20.5", false},
 		"power mask 0":                  {"details_op, power_mask", "'set', 0", false},
 		"power mask 8":                  {"details_op, power_mask", "'set', 8", false},
-		"bad installation":              {"details_op, installation", "'set', 'tower'", false},
+		"bad installation":              {"details_op, installation", "'set', 'garage'", false},
 		"contact_public 33 chars":       {"details_op, contact_public", "'set', '" + strings.Repeat("x", 33) + "'", false},
 		"height in force without op":    {"details_op, height_in_force", "'clear', 1", false},
 		"details in force without op":   {"height_m, height_op, details_in_force", "3, 'set', 1", false},

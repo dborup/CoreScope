@@ -172,6 +172,11 @@ type DHMClientConfig struct {
 	Overlays []DHMOverlayClientConfig `json:"overlays"`
 	// Ortho is present only while map.dhm.ortho.enabled is set (#728).
 	Ortho *DHMOrthoClientConfig `json:"ortho,omitempty"`
+	// SeaMask marks the z12 tiles no Danish layer paints (#1123): the
+	// foreign mask's tiles plus those with no Danish land within
+	// dhm.SeaBufferM. The overlays with skipSea request no tile it skips,
+	// at any zoom; the ortho layer gets the same mask as its foreignMask.
+	SeaMask *dhm.TileMask `json:"seaMask,omitempty"`
 	// Fill is the foreign fill's credit (#738 M2), present only while the
 	// profile is served with map.dhm.profile.foreignFill.enabled.
 	Fill *DHMFillClientConfig `json:"fill,omitempty"`
@@ -238,11 +243,17 @@ type DHMOverlayClientConfig struct {
 	// LegendM are the ramp stops in metres of the elevation colours
 	// (#792); the colours are --dhm-elevation-<m> in public/style.css.
 	LegendM []int `json:"legendM,omitempty"`
-	// Style is the ramp's id (dhm.ElevationStyle, #860), or for
-	// elevation-raw the encoding's (dhm.ElevationRawStyle, #1124), which
-	// the page sends as the tile's `styles`: a new ramp or encoding is a
-	// new tile URL. Only elevation has LegendM.
+	// Style is the ramp's id (dhm.ElevationStyle, #860), for
+	// elevation-raw the encoding's (dhm.ElevationRawStyle, #1124), or for
+	// an overlay with SkipSea the clip's (dhm.SeaClipVersion, #1123),
+	// which the page sends as the tile's `styles`: a new ramp, encoding or
+	// clip is a new tile URL, so no browser keeps showing the tile from
+	// before it. Only elevation has LegendM.
 	Style string `json:"style,omitempty"`
+	// SkipSea marks an overlay the proxy clips to Danish land plus the
+	// buffer (#1123, dhm.Overlay.SeaClipped): the page requests none of
+	// its tiles that the block's seaMask skips.
+	SkipSea bool `json:"skipSea,omitempty"`
 }
 
 // dhmClientOverlayIDs are the overlays offered to the page: every id the
@@ -298,7 +309,9 @@ type DHMOrthoClientConfig struct {
 	// ForeignMask marks the z12 tiles inside Bounds that DHM does not
 	// cover: Skåne, Schleswig and Rügen away from the coast (M3). The
 	// base layer requests no ortho tile there, so the Esri imagery under
-	// it shows and no upstream fetch is spent on another country.
+	// it shows and no upstream fetch is spent on another country. Since
+	// #1123 it is the block's seaMask: the sea beyond the buffer is
+	// skipped too, and below z12 a tile whose z12 tiles are all marked.
 	ForeignMask *dhm.TileMask `json:"foreignMask"`
 }
 
@@ -321,9 +334,18 @@ func dhmCoverageBounds() [2][2]float64 {
 	return [2][2]float64{{c.South, c.West}, {c.North, c.East}}
 }
 
+// dhmOrthoClipQuery is the ortho tile URL's one accepted query (#1123):
+// the sea clip's version, so a browser holds no tile from before the clip
+// (or a later one) under the URL the page asks for.
+const dhmOrthoClipQuery = "v=" + dhm.SeaClipVersion
+
 func dhmOrthoClientConfig(p *dhmProxy) *DHMOrthoClientConfig {
+	url := dhmOrthoRoute
+	if p.seaMask != nil {
+		url += "?" + dhmOrthoClipQuery
+	}
 	return &DHMOrthoClientConfig{
-		URL:         dhmOrthoRoute,
+		URL:         url,
 		MinZoom:     dhm.OrthoMinZoom,
 		MaxZoom:     p.orthoMaxZoom,
 		Bounds:      dhmCoverageBounds(),
@@ -407,7 +429,8 @@ func dhmTileQueryParams() []paramMeta {
 		if k == "styles" {
 			desc = "must be present and empty, except for layers=elevation: the ramp id from /api/config/client " +
 				"dhm.overlays[].style (" + strconv.Quote(dhm.ElevationStyle) + "), or empty for one release (#860); " +
-				"for layers=elevation-raw: exactly its encoding id (" + strconv.Quote(dhm.ElevationRawStyle) + ", #1124)"
+				"for layers=elevation-raw: exactly its encoding id (" + strconv.Quote(dhm.ElevationRawStyle) + ", #1124); " +
+				"for terrain and surface, empty or the sea clip version dhm.overlays[].style (" + strconv.Quote(dhm.SeaClipVersion) + ", #1123)"
 		}
 		out = append(out, paramMeta{Name: k, Description: desc, Type: "string", Required: true})
 	}
@@ -713,6 +736,10 @@ type dhmProxyOptions struct {
 	orthoCacheMaxEntries int
 	orthoCacheMaxBytes   int
 	orthoCacheTTL        time.Duration
+	// land is the land the ortho and the hillshades are clipped to
+	// (#1123): dhmLandClip, the embedded DAGI regions. nil serves every
+	// tile as fetched, as before #1123.
+	land func() (*dhm.LandClip, error)
 }
 
 // dhmTileMaxInFlight is the shipped bound on cold-tile fetch workers
@@ -786,6 +813,7 @@ func defaultDHMProxyOptions() dhmProxyOptions {
 		orthoCacheMaxEntries: 2048,
 		orthoCacheMaxBytes:   96 << 20,
 		orthoCacheTTL:        7 * 24 * time.Hour,
+		land:                 dhmLandClip,
 	}
 }
 
@@ -798,7 +826,14 @@ type dhmProxy struct {
 	orthoCache *dhm.Cache[dhmCacheKey]
 	// orthoMask is dhm.OrthoForeignMask, built when the proxy starts so no
 	// client config request pays for it (#728 M3); nil with orthoCache.
+	// Since #1123 it is seaMask whenever the land clip loaded.
 	orthoMask *dhm.TileMask
+	// land is the DAGI land the ortho and the hillshades are clipped to
+	// (#1123); seaMask is dhm.SeaTileMask of it. Both nil if the embedded
+	// asset failed to load, which only a broken build can do: the layers
+	// are then served unclipped, as before #1123.
+	land    *dhm.LandClip
+	seaMask *dhm.TileMask
 	// orthoMaxZoom is the top ortho zoom served and offered:
 	// map.dhm.ortho.maxZoom, resolved (#1065 M4).
 	orthoMaxZoom int
@@ -895,10 +930,35 @@ func hillshadeProduct(h dhm.Hillshade) dhmProduct {
 
 // dhmCacheKey is a tile of the product it actually is, so a terrain
 // fallback is never served as an exaggerated tile (#687), nor any tile as
-// another product's.
+// another product's. Clip is dhm.SeaClipVersion for a product the proxy
+// clips to land (#1123), so a tile stored before the clip, or under
+// another version of it, is never served as a clipped one.
 type dhmCacheKey struct {
 	Product dhmProduct
 	Tile    dhm.TileKey
+	Clip    string
+}
+
+// cacheKey is the key of tile k of product pr: clipped products carry
+// the clip version while the proxy clips.
+func (p *dhmProxy) cacheKey(pr dhmProduct, k dhm.TileKey) dhmCacheKey {
+	ck := dhmCacheKey{Product: pr, Tile: k}
+	if p.land != nil && pr.seaClipped() {
+		ck.Clip = dhm.SeaClipVersion
+	}
+	return ck
+}
+
+// seaClipped reports whether the proxy clips the product's tiles to land
+// (#1123): the orthophoto and the three hillshades. The contour lines lie
+// on land, and the M0 measurement found no sea band in the elevation
+// colours (their sea at 0 m is transparent already).
+func (pr dhmProduct) seaClipped() bool {
+	switch pr {
+	case dhmProductOrtho, dhmProductTerrain, dhmProductExaggerated, dhmProductSurface:
+		return true
+	}
+	return false
 }
 
 // newDHMProxy returns nil unless map.dhm is enabled with a Datafordeleren
@@ -934,10 +994,21 @@ func newDHMProxy(cfg dhm.Config, opts dhmProxyOptions) *dhmProxy {
 	}
 	// #1065 M4: one rule for the orthophoto, the config's own (enabled and
 	// the Datafordeleren key); NewClient above already refused the rest.
+	foreign := dhm.OrthoForeignMask()
+	if opts.land != nil {
+		if land, err := opts.land(); err != nil {
+			opts.client.Logf("[dhm] land clip unavailable, the sea is not clipped: %v", err)
+		} else {
+			sea := dhm.SeaTileMask(foreign, land)
+			p.land, p.seaMask = land, &sea
+		}
+	}
 	if cfg.OrthoActive() {
 		p.orthoCache = dhm.NewCache[dhmCacheKey](opts.orthoCacheMaxEntries, opts.orthoCacheMaxBytes, opts.orthoCacheTTL)
-		mask := dhm.OrthoForeignMask()
-		p.orthoMask = &mask
+		p.orthoMask = &foreign
+		if p.seaMask != nil {
+			p.orthoMask = p.seaMask
+		}
 		p.orthoMaxZoom = resolveOrthoMaxZoom(cfg.Ortho, opts.client.Logf)
 	}
 	return p
@@ -998,13 +1069,13 @@ func (p *dhmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, dhm.ErrBadRequest.Error())
 		return
 	}
-	if !overlay.Covers(key) {
+	src := overlay.Resolve(p.layer) // the terrain id is the configured chain (#687)
+	if !overlay.Covers(key) || p.seaOnly(overlayProduct(src), key) {
 		writeDHMTile(w, dhmTransparentPNG, dhmBrowserMaxAge, "outside")
 		return
 	}
-	src := overlay.Resolve(p.layer) // the terrain id is the configured chain (#687)
 	// Only a tile that will go upstream is charged to the client.
-	if _, cached := p.cache.Get(dhmCacheKey{Product: overlayProduct(src), Tile: key}, p.now()); !cached {
+	if _, cached := p.cache.Get(p.cacheKey(overlayProduct(src), key), p.now()); !cached {
 		if ok, retry := p.limiter.allow(r); !ok {
 			writeRateLimited(w, retry)
 			return
@@ -1056,13 +1127,20 @@ func (p *dhmProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // upstream, and whether it was a cache hit. Only successes are cached. A
 // cold tile is admitted against p.admit and waited for until ctx is done.
 func (p *dhmProxy) layerTile(ctx context.Context, o dhm.Overlay, k dhm.TileKey) ([]byte, bool, error) {
-	ck := dhmCacheKey{Product: overlayProduct(o), Tile: k}
+	ck := p.cacheKey(overlayProduct(o), k)
 	if data, ok := p.cache.Get(ck, p.now()); ok {
 		return data, true, nil
 	}
 	data, err := p.client.FetchOverlayAdmitted(ctx, p.admit, o, k)
 	if err != nil {
 		return nil, false, err
+	}
+	if ck.Clip != "" && p.land.Classify(k) == dhm.TileCoast {
+		// #1123: the flat sea relief beyond the buffer goes. The clipped
+		// tile is what is cached, so a tile is clipped once.
+		if data, _, err = p.land.ClipOverlay(data, k); err != nil {
+			return nil, false, err
+		}
 	}
 	p.cache.Put(ck, data, p.now())
 	return data, false, nil
@@ -1081,7 +1159,9 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+	// No query, or exactly the clip's version (#1123): empty from pages
+	// loaded before it, and from a server whose land clip did not load.
+	if q := r.URL.RawQuery; q != "" && q != dhmOrthoClipQuery || r.URL.ForceQuery && q == "" {
 		writeError(w, http.StatusBadRequest, dhm.ErrBadRequest.Error())
 		return
 	}
@@ -1093,13 +1173,14 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 	}
 	// A masked tile (#728 M3) is never asked for by the page; nor is it
 	// fetched for anyone else on the operator's key (#1065 M4).
-	if !key.IntersectsCoverage() || p.orthoMask.Has(key) {
+	// #1123: below the mask zoom too, and a sea-only tile at any zoom.
+	if !key.IntersectsCoverage() || p.orthoMask.Skips(key) || p.seaOnly(dhmProductOrtho, key) {
 		writeDHMTile(w, dhmTransparentPNG, dhmBrowserMaxAge, "outside")
 		return
 	}
-	ck := dhmCacheKey{Product: dhmProductOrtho, Tile: key}
+	ck := p.cacheKey(dhmProductOrtho, key)
 	if data, ok := p.orthoCache.Get(ck, p.now()); ok {
-		writeTileImage(w, "image/jpeg", data, dhmBrowserMaxAge, "hit")
+		writeTileImage(w, orthoContentType(data), data, dhmBrowserMaxAge, "hit")
 		return
 	}
 	// Only a tile that will go upstream is charged, from the hillshade's
@@ -1110,9 +1191,14 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	data, err := p.client.FetchOrthoAdmitted(ctx, p.admit, key)
+	if err == nil && ck.Clip != "" && p.land.Classify(key) == dhm.TileCoast {
+		// #1123: the white no-photo area becomes transparent (a PNG); a
+		// coast tile without any stays the upstream JPEG.
+		data, _, err = p.land.ClipOrtho(data, key)
+	}
 	if err == nil {
 		p.orthoCache.Put(ck, data, p.now())
-		writeTileImage(w, "image/jpeg", data, dhmBrowserMaxAge, "miss")
+		writeTileImage(w, orthoContentType(data), data, dhmBrowserMaxAge, "miss")
 		return
 	}
 	if ctx.Err() != nil {
@@ -1126,6 +1212,27 @@ func (p *dhmProxy) serveOrtho(w http.ResponseWriter, r *http.Request) {
 	}
 	p.client.LogFailure("ortho tile", err)
 	writeDHMTile(w, dhmTransparentPNG, 0, "unavailable")
+}
+
+// seaOnly reports whether tile k of product pr lies wholly on the sea
+// beyond the buffer, where the proxy clips pr to nothing (#1123): it is
+// answered as outside, with no upstream fetch.
+func (p *dhmProxy) seaOnly(pr dhmProduct, k dhm.TileKey) bool {
+	if p.land == nil || !pr.seaClipped() {
+		return false
+	}
+	return p.seaMask.Skips(k) || p.land.Classify(k) == dhm.TileSeaOnly
+}
+
+var pngSignature = []byte("\x89PNG\r\n\x1a\n")
+
+// orthoContentType is a cached or fetched ortho tile's type: the upstream
+// JPEG, or a clipped coast tile's PNG (#1123).
+func orthoContentType(data []byte) string {
+	if bytes.HasPrefix(data, pngSignature) {
+		return "image/png"
+	}
+	return "image/jpeg"
 }
 
 // tileState is the X-CoreScope-Tile value: hit/miss, or with a prefix
@@ -1168,6 +1275,17 @@ func (s *Server) dhmClientConfig() *DHMClientConfig {
 	}
 	if s.dhm.orthoCache != nil {
 		c.Ortho = dhmOrthoClientConfig(s.dhm)
+	}
+	if s.dhm.seaMask != nil {
+		c.SeaMask = s.dhm.seaMask
+		for i := range c.Overlays {
+			if o, ok := dhm.LookupOverlay(c.Overlays[i].ID); ok {
+				c.Overlays[i].SkipSea = o.SeaClipped()
+				if o.SeaClipped() {
+					c.Overlays[i].Style = dhm.SeaClipVersion
+				}
+			}
+		}
 	}
 	if s.terrain != nil && s.terrain.fill != nil {
 		c.Fill = &DHMFillClientConfig{

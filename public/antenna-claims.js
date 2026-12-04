@@ -6,7 +6,7 @@
  *        pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
- *        installation, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
+ *        installation, installationNote, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
  *   POST /api/nodes/{pubkey}/antenna-claims: one combined claim (#898) with a
  *        height part ({heightM} | {clear:true}) and/or a details part
  *        ({details:{…, contactAdmin}} | {clearDetails:true}); photo:"keep" with details moves the
@@ -79,7 +79,19 @@
   // The values and labels the server accepts (antennaclaim/details.go).
   // POWER is in the server's canonical order.
   var ANTENNA_TYPES = [['omni', 'Omni'], ['yagi', 'Yagi'], ['panel', 'Panel'], ['other', 'Other']];
-  var INSTALLATIONS = [['roof', 'Roof'], ['mast', 'Mast'], ['indoor', 'Indoor'], ['portable', 'Portable']];
+  // INSTALLATION_GROUPS is the form's grouped list (#1150), in the order of
+  // antennaclaim.Installations; cmd/server/installations_sync_1150_test.go
+  // parses it, so keep one [value, label] pair per option.
+  var INSTALLATION_GROUPS = [
+    ['Outdoor on a building', [['roof', 'Roof'], ['chimney', 'Chimney'], ['wall', 'Wall / facade'], ['balcony', 'Balcony']]],
+    ['Indoor', [['attic', 'Attic / under the roof'], ['window', 'Window'], ['indoor', 'Indoor']]],
+    ['High places', [['mast', 'Mast'], ['tower', 'Tower / tall structure'], ['tree', 'Tree']]],
+    ['Mobile', [['vehicle', 'Vehicle (car, boat)'], ['portable', 'Portable']]],
+    ['Other', [['other', 'Other']]]
+  ];
+  var INSTALLATIONS = [];
+  INSTALLATION_GROUPS.forEach(function (g) { INSTALLATIONS = INSTALLATIONS.concat(g[1]); });
+  var INST_OTHER = 'other';
   var POWER = [['mains', 'Mains'], ['solar', 'Solar'], ['battery', 'Battery']];
   var GAIN_MIN = -5, GAIN_MAX = 20, GAIN_REVIEW_MIN = 0, GAIN_REVIEW_MAX = 15;
   var CONTACT_MAX_RUNES = 32, CONTACT_MAX_BYTES = 64;
@@ -150,6 +162,11 @@
   function checkHardwareModel(raw) {
     return checkText(raw, MODEL_CHAR_RE, MODEL_RULE, 'The model name is too long.');
   }
+  // The note under installation Other (#1150) has the model name's rules
+  // (antennaclaim.ValidInstallationNote).
+  function checkInstallationNote(raw) {
+    return checkText(raw, MODEL_CHAR_RE, MODEL_RULE, 'The note is too long.');
+  }
   function validHardwareKey(k) {
     return typeof k === 'string' && k.length <= HW_KEY_MAX && HW_KEY_RE.test(k);
   }
@@ -197,6 +214,12 @@
       var p = powerList(d.power);
       if (p) det.power = p;
       if (labelOf(INSTALLATIONS, d.installation)) det.installation = d.installation;
+      // The note belongs to Other only: a hidden field is not sent (#1150).
+      if (det.installation === INST_OTHER) {
+        var note = checkInstallationNote(d.installationNote);
+        if (note.error) return { error: 'Installation note: ' + note.error, field: 'installationNote' };
+        if (note.value) det.installationNote = note.value;
+      }
       var kept = d.kept;
       if (d.stationRaw) {
         var sf = parseStationFields(d.stationRaw);
@@ -282,6 +305,7 @@
     }
     if (power.length) out.push(['Power', power.join(SEP)]);
     var inst = labelOf(INSTALLATIONS, d.installation);
+    if (inst && d.installation === INST_OTHER && typeof d.installationNote === 'string' && d.installationNote) inst += ': ' + d.installationNote;
     if (inst) out.push(['Installation', inst]);
     return out;
   }
@@ -460,6 +484,7 @@
       gainRaw: typeof d.gainDbi === 'number' && isFinite(d.gainDbi) ? d.gainDbi.toFixed(1) : '',
       power: power,
       installation: labelOf(INSTALLATIONS, d.installation) ? d.installation : '',
+      installationNote: d.installation === INST_OTHER && typeof d.installationNote === 'string' ? d.installationNote : '',
       contactPublic: typeof d.contactPublic === 'string' ? d.contactPublic : '',
       hardware: hwKey,
       hardwareModel: hwKey === HW_OTHER && typeof d.hardwareModel === 'string' ? d.hardwareModel : ''
@@ -1273,6 +1298,37 @@
     return sel;
   }
 
+  // installationPicker is the details form's Installation row (#1150): a
+  // native <select> with an optgroup per group, "Not given" first, and the
+  // note field, shown only under Other (as the hardware model is).
+  function installationPicker() {
+    var box = el('div', 'ac-installation');
+    var sel = el('select', 'input ac-select');
+    sel.appendChild(el('option', null, 'Not given')).value = '';
+    INSTALLATION_GROUPS.forEach(function (g) {
+      var og = el('optgroup');
+      og.label = g[0];
+      g[1].forEach(function (o) { og.appendChild(el('option', null, o[1])).value = o[0]; });
+      sel.appendChild(og);
+    });
+    sel.setAttribute('data-testid', 'ac-installation');
+    box.appendChild(field('Installation', sel, 'Tower covers a church tower, water tower, silo or lattice mast.', 'acInstallation'));
+    var note = textInput('ac-installation-note', { maxlength: '64' });
+    note.className = 'input ac-installation-note';
+    var noteRow = field('Installation note (optional)', note, 'Shown on the node page as you write it.', 'acInstallationNote');
+    noteRow.hidden = true;
+    box.appendChild(noteRow);
+    function sync() { noteRow.hidden = sel.value !== INST_OTHER; }
+    sel.addEventListener('change', sync);
+    return {
+      el: box, select: sel, note: note, noteRow: noteRow,
+      // set is the /station pre-fill.
+      set: function (inst, n) { sel.value = inst || ''; note.value = n || ''; sync(); },
+      // read: the note under Other only.
+      read: function () { return { installation: sel.value, installationNote: sel.value === INST_OTHER ? note.value : '' }; }
+    };
+  }
+
   function textInput(testid, opts) {
     var i = el('input', 'input');
     i.type = 'text';
@@ -1429,8 +1485,8 @@
     });
     powerSet.appendChild(powerRow);
     wrap.appendChild(powerSet);
-    var inst = selectOf(INSTALLATIONS, 'ac-installation');
-    wrap.appendChild(field('Installation', inst, null, 'acInstallation'));
+    var inst = installationPicker();
+    wrap.appendChild(inst.el);
     // The radio, direction and power values (#1017 M3), each shown only
     // where the server's rules let it apply.
     var radio = el('fieldset', 'ac-fieldset ac-radio');
@@ -1504,7 +1560,7 @@
       if (untouched(type)) type.value = pf.antennaType;
       if (untouched(gain)) gain.value = pf.gainRaw;
       POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]])) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
-      if (untouched(inst)) inst.value = pf.installation;
+      if (untouched(inst.select) && untouched(inst.note)) inst.set(pf.installation, pf.installationNote);
       if (untouched(pub)) pub.value = pf.contactPublic;
       if (untouched(hwp.focus.hardware) && untouched(hwp.focus.hardwareModel)) hwp.set(pf.hardware, pf.hardwareModel);
       var kept = keptStationFields(r);
@@ -1523,12 +1579,13 @@
         var shown = stationFieldsShown(type.value, power);
         var stationRaw = {};
         STATION_FIELDS.forEach(function (f) { if (shown[f[0]]) stationRaw[f[0]] = sfInputs[f[0]].value; });
-        return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
+        return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power,
           contactPublic: pub.value, contactAdmin: adm.value, stationRaw: stationRaw,
-          keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, hwp.read());
+          keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, inst.read(), hwp.read());
       },
       activate: hwp.activate,
-      focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }, sfInputs)
+      focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel,
+        installationNote: inst.note }, sfInputs)
     };
   }
 
@@ -2274,6 +2331,9 @@
     STATION_FIELDS: STATION_FIELDS,
     stationHardwareKey: stationHardwareKey,
     checkHardwareModel: checkHardwareModel,
+    INSTALLATION_GROUPS: INSTALLATION_GROUPS,
+    INSTALLATIONS: INSTALLATIONS,
+    installationPicker: installationPicker,
     adminNeedsHardware: adminNeedsHardware,
     observerPath: observerPath,
     observerPrefill: observerPrefill,
