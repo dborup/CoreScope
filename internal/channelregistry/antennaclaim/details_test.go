@@ -36,7 +36,7 @@ func TestDetails898_ValidateTable(t *testing.T) {
 		"installation mast":        {ok(func(d *DetailsInput) { d.Installation = "mast" }), nil},
 		"installation indoor":      {ok(func(d *DetailsInput) { d.Installation = "indoor" }), nil},
 		"installation portable":    {ok(func(d *DetailsInput) { d.Installation = "portable" }), nil},
-		"installation unknown":     {ok(func(d *DetailsInput) { d.Installation = "tower" }), ErrDetailsInstallation},
+		"installation unknown":     {ok(func(d *DetailsInput) { d.Installation = "garage" }), ErrDetailsInstallation},
 		"gain -5.0":                {ok(func(d *DetailsInput) { d.GainDBi = fp(-5.0) }), nil},
 		"gain 20.0":                {ok(func(d *DetailsInput) { d.GainDBi = fp(20.0) }), nil},
 		"gain 0":                   {ok(func(d *DetailsInput) { d.GainDBi = fp(0) }), nil},

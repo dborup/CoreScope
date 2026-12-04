@@ -729,7 +729,7 @@ const (
 	COALESCE(n.name, ''), COALESCE(n.role, ''), n.lat, n.lon,
 	COALESCE(c.height_op, ''), COALESCE(c.details_op, ''), c.height_in_force, c.details_in_force,
 	c.antenna_type, c.gain_dbi, c.power_mask, c.installation, c.contact_public, c.hardware, c.hardware_model,
-	c.tx_power_dbm, c.cable_loss_db, c.azimuth_deg, c.beamwidth_deg, c.battery_wh, c.solar_w, c.keep_photos`
+	c.tx_power_dbm, c.cable_loss_db, c.azimuth_deg, c.beamwidth_deg, c.battery_wh, c.solar_w, c.installation_note, c.keep_photos`
 	claimFrom   = ` FROM node_antenna_claims c LEFT JOIN nodes n ON n.public_key = c.pubkey`
 	claimSelect = `SELECT ` + claimColumns + claimFrom
 	// adminClaimSelect is the admin list's read, the only one that joins
@@ -786,18 +786,21 @@ func claimDetails(typ sql.NullString, gain sql.NullFloat64, mask sql.NullInt64, 
 	return d
 }
 
-// stationFieldsSQL are the #1017 M3 columns, in stationFieldsScan's order.
-const stationFieldsSQL = `tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w`
+// stationFieldsSQL are the #1017 M3 columns and the #1150 installation
+// note, in stationFieldsScan's order (claimColumns names them with c.).
+const stationFieldsSQL = `tx_power_dbm, cable_loss_db, azimuth_deg, beamwidth_deg, battery_wh, solar_w, installation_note`
 
-// stationFieldsScan reads the #1017 M3 columns of one claim row: the public
-// snapshot and the admin row share it, so both serve the same values.
+// stationFieldsScan reads the #1017 M3 columns and the #1150 installation
+// note of one claim row: the public snapshot, the admin row and the owner
+// change log share it, so all serve the same values.
 type stationFieldsScan struct {
 	tx, cable, battery, solar sql.NullFloat64
 	azimuth, beamwidth        sql.NullInt64
+	installationNote          sql.NullString
 }
 
 func (f *stationFieldsScan) dest() []interface{} {
-	return []interface{}{&f.tx, &f.cable, &f.azimuth, &f.beamwidth, &f.battery, &f.solar}
+	return []interface{}{&f.tx, &f.cable, &f.azimuth, &f.beamwidth, &f.battery, &f.solar, &f.installationNote}
 }
 
 // apply sets d's M3 fields: nil for a NULL column, a zero kept as a value.
@@ -805,6 +808,7 @@ func (f *stationFieldsScan) apply(d *antennaclaim.StationDetails) {
 	d.TxPowerDbm, d.CableLossDb = claimFloat(f.tx), claimFloat(f.cable)
 	d.AzimuthDeg, d.BeamwidthDeg = claimIntValue(f.azimuth), claimIntValue(f.beamwidth)
 	d.BatteryWh, d.SolarW = claimFloat(f.battery), claimFloat(f.solar)
+	d.InstallationNote = f.installationNote.String
 }
 
 // claimIntValue is v as an *int, nil when NULL.

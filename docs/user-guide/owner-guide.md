@@ -102,7 +102,7 @@ Once the node is linked, you fill in its station data on the node page. No code 
 | Power | mains, solar, battery (one or more) | — |
 | Battery capacity | Battery size (needs power battery) | 0.1–5000 Wh |
 | Solar panel | Panel size (needs power solar) | 0.1–500 W |
-| Installation | roof, mast, indoor or portable | — |
+| Installation | Where the antenna sits, in five groups: on a building (roof, chimney, wall, balcony), indoor (attic, window, indoor), high places (mast, tower, tree), mobile (vehicle, portable) and **Other** with a short note | note: up to 32 characters |
 | Public contact | For example a call sign. Shown on the node page | up to 32 characters |
 | Contact for this site’s administrator | How the administrator can reach you | up to 32 characters |
 
