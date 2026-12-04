@@ -41,6 +41,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 
@@ -502,6 +503,41 @@ type DagiPopulationSource struct {
 	TermsURL      string `json:"termsUrl"`
 	// Tables are the Statistikbanken tables and periods, e.g. "FOLK1A 2026K1".
 	Tables []string `json:"tables"`
+	// TableLinks are the StatBank tables this layer's numbers come from,
+	// with their URLs, for the credit's link (#1119, review F8 on #1117):
+	// FOLK1A for kommune, landsdel and region, POSTNR1 for postnummer.
+	TableLinks []DagiPopulationTable `json:"tableLinks,omitempty"`
+	// tables is every table with its layer, for linksFor.
+	tables []dagiPopulationTableRef
+}
+
+// DagiPopulationTable is one StatBank table: its id, period and page.
+type DagiPopulationTable struct {
+	ID     string `json:"id"`
+	Period string `json:"period"`
+	URL    string `json:"url"`
+}
+
+type dagiPopulationTableRef struct {
+	layer string // the file's "kommune" or "postnummer"
+	table DagiPopulationTable
+}
+
+// linksFor is the tables layer l's population comes from: postnumre from
+// the postnummer table, every other layer from the kommune table (landsdel
+// and region are summed from kommuner).
+func (s *DagiPopulationSource) linksFor(l DagiLayer) []DagiPopulationTable {
+	want := "kommune"
+	if l == DagiPostnummer {
+		want = "postnummer"
+	}
+	var out []DagiPopulationTable
+	for _, t := range s.tables {
+		if t.layer == want {
+			out = append(out, t.table)
+		}
+	}
+	return out
 }
 
 // dagiPopulation is the parsed table: population by kommunekode and by
@@ -521,8 +557,10 @@ type dagiPopulationFile struct {
 	LicenseURL    string `json:"licenseUrl"`
 	TermsURL      string `json:"termsUrl"`
 	Tables        []struct {
-		ID   string `json:"id"`
-		Time string `json:"time"`
+		ID    string `json:"id"`
+		Time  string `json:"time"`
+		URL   string `json:"url"`
+		Layer string `json:"layer"`
 	} `json:"tables"`
 	Kommune    map[string]int `json:"kommune"`
 	Postnummer map[string]int `json:"postnummer"`
@@ -548,6 +586,11 @@ func parseDagiPopulation(raw []byte) (*dagiPopulation, error) {
 		Tables: make([]string, 0, len(f.Tables))}}
 	for _, t := range f.Tables {
 		p.source.Tables = append(p.source.Tables, t.ID+" "+t.Time)
+		// Only an http(s) URL becomes a link; the table stays named.
+		if validSourceURL(t.URL) {
+			p.source.tables = append(p.source.tables, dagiPopulationTableRef{layer: t.Layer,
+				table: DagiPopulationTable{ID: t.ID, Period: t.Time, URL: t.URL}})
+		}
 	}
 	return p, nil
 }
@@ -589,7 +632,57 @@ func dagiSlotPopulations(idx *dagiIndex, t *dagiAreaSlots, p *dagiPopulation) []
 			}
 		}
 	}
+	// Landsdel and region have no table of their own: each is the sum of
+	// its kommuner (#1119). A kommune's region is its regionskode; its
+	// landsdel is the one an inside point of it lies in (kommune, landsdel
+	// and region are one topology, so a kommune is in exactly one).
+	add := func(l DagiLayer, key string, v int) {
+		if si, ok := t.slotOf[l][key]; ok {
+			out[si] = max(out[si], 0) + v
+		}
+	}
+	kl := &idx.layers[DagiKommune]
+	for fi := range kl.features {
+		f := &kl.features[fi]
+		v, ok := p.kommune[f.area.Code]
+		if !ok {
+			continue
+		}
+		add(DagiRegion, f.region, v)
+		if x, y, ok := f.insidePoint(); ok {
+			if li := idx.layers[DagiLandsdel].find(x, y); li >= 0 {
+				add(DagiLandsdel, idx.layers[DagiLandsdel].features[li].key, v)
+			}
+		}
+	}
 	return out
+}
+
+// insidePoint is a point inside f, off its border: the middle of the widest
+// span a horizontal line cuts out of it (even-odd), trying a few lines
+// across its height. Once per kommune per process (the slot table).
+func (f *dagiFeature) insidePoint() (x, y float64, ok bool) {
+	for _, frac := range []float64{0.5013, 0.3011, 0.7019, 0.1009, 0.9007} {
+		y = f.minY + (f.maxY-f.minY)*frac
+		var xs []float64
+		for i := range f.segs {
+			s := &f.segs[i]
+			if (s.y0 > y) != (s.y1 > y) {
+				xs = append(xs, s.x0+(y-s.y0)*(s.x1-s.x0)/(s.y1-s.y0))
+			}
+		}
+		sort.Float64s(xs)
+		best := -1.0
+		for i := 0; i+1 < len(xs); i += 2 {
+			if w := xs[i+1] - xs[i]; w > best {
+				best, x = w, (xs[i]+xs[i+1])/2
+			}
+		}
+		if best > 0 && f.contains(x, y) {
+			return x, y, true
+		}
+	}
+	return 0, 0, false
 }
 
 /* ---------- dagi.gapLinks ---------- */
