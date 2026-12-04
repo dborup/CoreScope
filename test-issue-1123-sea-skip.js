@@ -155,21 +155,32 @@ test('S4 the ortho layer skips by its foreignMask (the server\'s sea mask)', () 
 // Perf: Leaflet runs _isValidTile for every tile in range on each move.
 // Worst case is a low zoom tile over marked tiles (1024 z12 tiles under
 // one z7 tile), as in #728 A5, over a window of the server mask's size.
-test('S1 perf: every z7–z11 tile and 1000 per zoom above of a full 88×69 window check in well under the budget', () => {
+// Best of 5 runs, each on freshly built overlays (no state carried over),
+// so one run slowed by background load or a GC pause does not fail it
+// (R2); a real regression (e.g. O(window) per check) is slow every run.
+test('S1 perf: every z7–z11 tile and 1000 per zoom above of a full 88×69 window check in well under the budget (best of 5)', () => {
   const marked = [];
   for (let r = 0; r < 69; r++) for (let c = 0; c < 88; c++) marked.push([c, r]);
-  const o = overlays(dhmBlock({ seaMask: mask(12, 2138, 1238, 88, 69, marked) }));
+  const block = dhmBlock({ seaMask: mask(12, 2138, 1238, 88, 69, marked) });
   let checks = 0;
-  const t0 = process.hrtime.bigint();
-  for (let z = 7; z <= 11; z++) {
-    const s = 2 ** (12 - z);
-    for (let y = Math.floor(1238 / s); y <= Math.floor((1238 + 68) / s); y++)
-      for (let x = Math.floor(2138 / s); x <= Math.floor((2138 + 87) / s); x++) { o.terrain(z, x, y); checks++; }
+  let best = Infinity;
+  const runs = [];
+  for (let run = 0; run < 5; run++) {
+    const o = overlays(block);
+    checks = 0;
+    const t0 = process.hrtime.bigint();
+    for (let z = 7; z <= 11; z++) {
+      const s = 2 ** (12 - z);
+      for (let y = Math.floor(1238 / s); y <= Math.floor((1238 + 68) / s); y++)
+        for (let x = Math.floor(2138 / s); x <= Math.floor((2138 + 87) / s); x++) { o.terrain(z, x, y); checks++; }
+    }
+    for (let z = 13; z <= 19; z++) for (let i = 0; i < 1000; i++) { o.surface(z, (2138 << (z - 12)) + i, 1238 << (z - 12)); checks++; }
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    runs.push(ms.toFixed(1));
+    if (ms < best) best = ms;
   }
-  for (let z = 13; z <= 19; z++) for (let i = 0; i < 1000; i++) { o.surface(z, (2138 << (z - 12)) + i, 1238 << (z - 12)); checks++; }
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  console.log('       ' + checks + ' tile checks in ' + ms.toFixed(1) + ' ms');
-  assert.ok(ms < 100, checks + ' checks took ' + ms.toFixed(1) + ' ms');
+  console.log('       ' + checks + ' tile checks, best ' + best.toFixed(1) + ' ms (runs ' + runs.join(', ') + ')');
+  assert.ok(best < 100, checks + ' checks took ' + best.toFixed(1) + ' ms at best');
 });
 
 console.log(`\n#1123 sea skip: ${passed} passed, ${failed} failed`);
