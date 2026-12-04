@@ -95,12 +95,12 @@ Once the node is linked, you fill in its station data on the node page. No code 
 | Hardware | Your board, from the list (or **Other** and a model name) | — |
 | Antenna type | omni, yagi, panel or other | — |
 | Gain | The antenna's gain | −5 to 20 dBi, steps of 0.1 |
-| Direction | Where a yagi or panel points, clockwise from true north | 0–359°, whole degrees |
+| Direction the antenna points | Where a yagi or panel points, clockwise from true north | 0–359°, whole degrees |
 | Beamwidth | The horizontal beam of a yagi or panel (needs a direction) | 10–180°, whole degrees |
-| TX power | Power at the antenna port, after any amplifier | −9 to 37 dBm, steps of 0.1 |
-| Cable loss | Loss in the cable between radio and antenna | 0–20 dB, steps of 0.1 |
+| TX power at the antenna port | Power at the antenna port, after any amplifier | −9 to 37 dBm, steps of 0.1 |
+| Cable and connector loss | Loss in the cable and connectors between radio and antenna | 0–20 dB, steps of 0.1 |
 | Power | mains, solar, battery (one or more) | — |
-| Battery | Battery size (needs power battery) | 0.1–5000 Wh |
+| Battery capacity | Battery size (needs power battery) | 0.1–5000 Wh |
 | Solar panel | Panel size (needs power solar) | 0.1–500 W |
 | Installation | roof, mast, indoor or portable | — |
 | Public contact | For example a call sign. Shown on the node page | up to 32 characters |
@@ -114,8 +114,8 @@ TX power is what leaves the radio at the antenna port. The firmware's `set tx` v
 
 ### What is used at once, and what waits
 
-- **Used at once:** every value above, except the two below.
-- **Waits for an administrator:** a new public contact, and a hardware model you typed in by hand. The page says so after **Save**. The rest of your change is used straight away.
+- **Used at once:** everything you save, the public contact and a hardware model typed in by hand included.
+- **Waits for an administrator:** only station photos (step 4), and all your changes while probation is on for you or another owner has objected to you.
 - The **Contact for this site’s administrator** is never shown publicly, and never to other owners.
 
 ### Several owners, the change log and objections
@@ -126,10 +126,10 @@ A node can have more than one owner, for example a club. The newest change wins.
 
 - **Change log.** Under the form, the **Change log** lists every change: when, who (*You*, *Co-owner A*, *Co-owner B*, never a name) and whether it is in use, replaced or waiting. Only the owners of the node see it.
 - **Co-owners** are never shown by name, key or account. When someone links your node, you get a notice on the account page.
-- **Object.** If you were an owner first and do not know a new co-owner, tap **Object** next to them within 30 days. An administrator decides. While an objection is open, that co-owner's changes wait for the administrator.
+- **Object.** If you are a verified owner, were there first and do not know a new co-owner, tap **Object** next to them within 30 days. An administrator decides. While an objection is open, that co-owner's changes wait for the administrator.
 - **Probation is off unless the operator turns it on.** When it is on, a new co-owner's changes wait for an administrator for the first hours after joining. Proving the node later does not start it again.
 - A node takes at most 100 changes a day through links, from all owners together.
-- The node must send its position in its adverts before you can set station data.
+- The node must send its position in its adverts before you can set station data. If it stops sending one, you can still remove your data with **Remove my station data**.
 
 ## 4. Add a station photo
 
@@ -137,11 +137,11 @@ Show the mast, the antenna or the view. Up to three approved photos are shown pe
 
 ![The photo part on a phone: the text about the review, and the preview of the chosen photo](img/owner-guide/owner-photo-preview-phone.png)
 
-1. On the node page, the owner section shows **Photos of the installation** once your station details claim is proven.
+1. On the node page, the owner section offers the photo. After **Save** with **Set the details** (step 3), **Photos of the installation** appears under **Saved.**. With the code steps, it appears once the advert with the code is heard.
 2. Tap **Choose photo**, and check the preview. The preview is exactly what is sent.
 3. Tap **Upload photo**. The line below then follows the photo: waiting for review, then shown.
 
-The photo part comes with the code steps (see [Setting your node's antenna height](antenna-height-claims.md)): after the advert with the code is heard, the claim view offers the photo. You can come back to the claim's link within 7 days to add another photo. Saving through your link (step 3) does not offer the photo part on the page yet.
+For the code steps, see [Setting your node's antenna height](antenna-height-claims.md). You can come back to the claim's link within 7 days to add another photo.
 
 ![The photo waiting for review on a desktop, with Add another photo](img/owner-guide/owner-photo-waiting-desktop.png)
 
@@ -160,10 +160,10 @@ The photo part comes with the code steps (see [Setting your node's antenna heigh
 
 **When it goes away:**
 
-- A new upload replaces your photo that is still waiting for review.
+- A new upload replaces the photo still waiting for review on this node, also one a co-owner sent.
 - A photo that waited 7 days without a decision is removed. Upload it again.
 - A fourth approved photo replaces the oldest one.
-- New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It is ticked by default.
+- New station details replace the photos too, unless **Keep the photos shown on this node’s page** stays ticked under the details. It shows only when the node has photos, and is ticked by default.
 - A browser that already loaded an approved photo may keep its copy after the photo is removed.
 
 ## 5. Where your data shows up
@@ -190,9 +190,9 @@ On sites with terrain data, your values make the models better:
 - A visitor can turn this off with **Use the owner's values for this node**. Their browser remembers that.
 - The **terrain profile** between two nodes uses your antenna height instead of an estimate. Its link line shows the **Path loss** and the margin in each direction, with your radio and aim.
 
-### Analytics: Hardware and Power cut
+### Analytics: Hardware, Power cut and Owners
 
-Two Analytics tabs count only approved station data. Hidden nodes are left out.
+Three Analytics tabs count owner data. **Hardware** and **Power cut** count only approved station data. Hidden nodes are left out.
 
 - **Hardware** (`#/analytics?tab=hardware`): which boards the stations run, ESP32, nRF52 or other, by role and by device. Owner-confirmed stations and observers are counted apart.
 
@@ -213,17 +213,20 @@ There is no runtime in hours: the site does not measure consumption. The station
 
 ![The Power cut tab on a desktop: the classes, by role, and the station list with battery and solar](img/owner-guide/analytics-power-desktop.png)
 
+- **Owners** (`#/analytics?tab=owners`): how many nodes have an owner, how much of the network is covered and how complete the station data is. The totals count every link, whether the owner opted in or not, and name no one.
+- **The public owner list** on the Owners tab names only owners who opt in. To opt in, tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card on your account page. If you opt in, your newest public contact saved through a link becomes your name there. Without a public contact you are listed as "Anonymous owner".
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |
 |---|---|---|---|
 | Station values, once approved | yes | yes | yes |
-| Public contact | yes, after review | yes | yes |
+| Public contact | yes | yes | yes |
 | Contact for this site’s administrator | no | no, not even shown back to you | yes |
 | Approved photos | yes | yes | yes |
 | Photos waiting for review | no | the uploader sees its status | yes |
 | Change log | no | yes | — |
-| Who the owners are | no; at most "N verified owners", if an owner chose to show it | as *Co-owner A*, *Co-owner B* | yes |
+| Who the owners are | no names. Anonymous totals (how many nodes have owners) count every link. The node page shows "N verified owners" only if a verified owner opted in. | as *Co-owner A*, *Co-owner B* | yes |
 | Your companion's key | no | no | — |
 
 ## If something does not work
@@ -231,5 +234,5 @@ There is no runtime in hours: the site does not measure consumption. The station
 - **No sign-in buttons:** your browser has no Bluetooth or USB access (Safari, Firefox, iPhone). Use the code.
 - **The Bluetooth list is empty:** the MeshCore app still holds your companion, or it runs USB firmware.
 - **"No answer" when linking:** a wrong password, or the node is out of your companion's reach.
-- **No owner form on the node page:** you are signed out, the node is not linked to your account, or the node sends no position.
-- **A value is not shown:** it waits for the administrator. The change log says so.
+- **No owner form on the node page:** you are signed out, the node is not linked to your account, or the node sends no position (then you only see **Remove my station data**).
+- **A value is not shown:** you are on probation, or another owner objected to you. The change log says *Waiting for the administrator*.

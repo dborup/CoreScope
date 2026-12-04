@@ -90,13 +90,13 @@ test('3. station data: every field with its unit and range', () => {
   const s = section(guide, '3. Enter your station data');
   has(s, ['**Edit station data**', '**Save**', 'You own this node',
     'Antenna height', '0–100 m', 'Hardware', 'Antenna type', 'omni', 'yagi', 'panel',
-    'Gain', '−5 to 20 dBi', 'Direction', '0–359°', 'Beamwidth', '10–180°',
-    'TX power', '−9 to 37 dBm', 'Cable loss', '0–20 dB', 'Battery', 'Wh', '5000', 'Solar panel', '500 W',
+    'Gain', '−5 to 20 dBi', 'Direction the antenna points', '0–359°', 'Beamwidth', '10–180°',
+    'TX power at the antenna port', '−9 to 37 dBm', 'Cable and connector loss', '0–20 dB', 'Battery capacity', 'Wh', '5000', 'Solar panel', '500 W',
     'Power', 'mains', 'solar', 'battery', 'Installation', 'roof', 'mast', 'indoor', 'portable',
     'Public contact', 'Contact for this site’s administrator']);
   // Each numeric field's table row names its own unit and range.
-  [['Antenna height', '0–100 m'], ['Gain', '−5 to 20 dBi'], ['Direction', '0–359°'], ['Beamwidth', '10–180°'],
-    ['TX power', '−9 to 37 dBm'], ['Cable loss', '0–20 dB'], ['Battery', '0.1–5000 Wh'], ['Solar panel', '0.1–500 W']]
+  [['Antenna height', '0–100 m'], ['Gain', '−5 to 20 dBi'], ['Direction the antenna points', '0–359°'], ['Beamwidth', '10–180°'],
+    ['TX power at the antenna port', '−9 to 37 dBm'], ['Cable and connector loss', '0–20 dB'], ['Battery capacity', '0.1–5000 Wh'], ['Solar panel', '0.1–500 W']]
     .forEach(([f, unit]) => {
       const row = s.split('\n').find((l) => l.startsWith('| ' + f + ' |'));
       assert.ok(row, 'no table row for ' + f);
@@ -108,6 +108,72 @@ test('3. station data: public vs owner-only, the change log, co-owners, objectio
   const s = section(guide, '3. Enter your station data');
   has(s, ['**Change log**', /only the owners/i, 'Co-owner A', '**Object**', '30 days', /probation/i, /off unless/i,
     /never shown publicly/i, /waits for an administrator|waits for the administrator/i, '100']);
+});
+
+// F1 (review PR#1109, owner decision #1018 2026-12-03): only photos wait for
+// an administrator. The public contact and a hand-typed hardware model are
+// used at once.
+test('3. station data: the public contact and a typed hardware model are used at once (only photos wait)', () => {
+  const s = section(guide, '3. Enter your station data');
+  assert.ok(/Used at once:\*\* everything you save, the public contact and a hardware model typed in by hand included/.test(s), 'no "used at once" line naming the contact and the model');
+  assert.ok(/Waits for an administrator:\*\* only station photos/.test(s), 'no "only station photos wait" line');
+  assert.ok(!/(public contact|hardware model)[^.\n]*(waits|waiting|checked by an administrator|after review)/i.test(s), '§3 says the public contact or the hardware model waits for review');
+  assert.ok(!/waits? for an administrator:\*\* a new public contact/i.test(s), 'the old waiting rule is still there');
+  const all = section(guide, 'Who sees what') + section(guide, 'If something does not work');
+  assert.ok(!/yes, after review/.test(all), 'the overview still says the public contact comes after review');
+  assert.ok(/\| Public contact \| yes \| yes \| yes \|/.test(all), 'the public contact row is not yes/yes/yes');
+  assert.ok(/probation/i.test(section(guide, 'If something does not work')), 'troubleshooting does not name probation');
+  assert.ok(!/it waits for the administrator\. The change log says so/.test(guide), 'the old troubleshooting line is back');
+});
+
+test('3. station data: Object is for a verified owner, and a node without a position offers Remove my station data (F7, F8)', () => {
+  const s = section(guide, '3. Enter your station data');
+  assert.ok(/If you are a verified owner, were there first/.test(s), 'Object is not limited to verified owners');
+  assert.ok(!/If you were an owner first/.test(s), 'the old Object wording is back');
+  assert.ok(s.includes('**Remove my station data**'), 'no Remove my station data');
+  assert.ok(/node sends no position[^\n]*Remove my station data/.test(section(guide, 'If something does not work')), 'troubleshooting lacks the no-position case');
+});
+
+test('3. station data: the field table uses the form labels (F11)', () => {
+  const s = section(guide, '3. Enter your station data');
+  ['TX power at the antenna port', 'Cable and connector loss', 'Direction the antenna points', 'Battery capacity']
+    .forEach((f) => assert.ok(s.split('\n').some((l) => l.startsWith('| ' + f + ' |')), 'no table row named ' + f));
+});
+
+test('4. photo: shipped UI, the photo follows Save through the link, replace rules (F3, F4, F9, F10)', () => {
+  const s = section(guide, '4. Add a station photo');
+  assert.ok(!/arrive with the next release|in advance/i.test(s), '§4 still says the photo UI is not shipped');
+  assert.ok(!/does not offer the photo part|Saving through your link \(step 3\)/.test(s), 'the stale known gap is still in §4');
+  assert.ok(/After \*\*Save\*\* with \*\*Set the details\*\* \(step 3\), \*\*Photos of the installation\*\* appears under \*\*Saved\.\*\*/.test(s), 'no photo-after-Save line');
+  assert.ok(/replaces the photo still waiting for review on this node, also one a co-owner sent/.test(s), 'F9 wording missing');
+  assert.ok(/shows only when the node has photos, and is ticked by default/.test(s), 'F10 wording missing');
+});
+
+test('4. photo: the code path needs the claim approved first (F5)', () => {
+  assert.ok(/Code path:[^\n]*under \*\*To review\*\* first[^\n]*only then can the photo be approved/.test(checklist), 'checklist lacks the code-path approval item');
+  assert.ok(!/Known gap/.test(checklist), 'the checklist still names the closed known gap');
+  assert.ok(/After \*\*Save\*\* with details through the link, \*\*Photos of the installation\*\* shows under \*\*Saved\.\*\*/.test(checklist), 'checklist lacks the photo-after-Save item');
+});
+
+test('who sees what: owner totals count every link, the owner list needs consent, and the Owners tab exists (F6, F13)', () => {
+  const s = section(guide, 'Who sees what');
+  const row = s.split('\n').find((l) => l.startsWith('| Who the owners are'));
+  assert.ok(row, 'no "Who the owners are" row');
+  assert.ok(/Anonymous totals/.test(row) && /only if a verified owner opted in/.test(row), 'F6 row wording missing: ' + row);
+  assert.ok(/public owner list/i.test(guide) && guide.includes('Show me as an owner of this node publicly'), 'the owner-list opt-in is not explained');
+  assert.ok(/your newest public contact saved through a link becomes your name/.test(guide), 'the owner-list name rule is missing');
+  assert.ok(guide.includes('`#/analytics?tab=owners`') && /Three Analytics tabs/.test(guide) && !/Two Analytics tabs/.test(guide), 'the Owners tab is not covered');
+  assert.ok(read('public/analytics.js').includes('data-tab="owners"'), 'public/analytics.js has no Owners tab');
+});
+
+test('the checklist: wording fixes (F1, F12, F14)', () => {
+  assert.ok(/shows every value at once, the public contact included/.test(checklist), 'checklist :34 is stale');
+  assert.ok(!/waiting for the administrator\./.test(section(checklist, '3. Station data').split('\n').filter((l) => /public contact/.test(l)).join('\n')), 'checklist still has the public contact waiting');
+  assert.ok(!/approves the public contact/i.test(checklist), 'the checklist still has the public-contact approval step');
+  assert.ok(/With probation on \(`probationHours`\)[^\n]*Waiting for the administrator/.test(section(checklist, '3. Station data')), 'checklist lacks the probation item');
+  assert.ok(/\*\*Object\*\* from the first \(verified\) account/.test(checklist), 'F7 checklist wording missing');
+  assert.ok(/no \*\*You own this node\*\* form and no \*\*Change log\*\*/.test(checklist), 'F12 wording missing');
+  assert.ok(/In a phone-sized window \(375×560\) or on a real phone/.test(checklist), 'F14 wording missing');
 });
 
 test('4. photo: requirements, downscale, metadata stripped, admin approval, limits', () => {
@@ -137,7 +203,14 @@ test('quoted UI labels of merged features exist in public/', () => {
   const src = publicJs();
   ['Sign in with Bluetooth', 'Sign in with USB', 'Link with Bluetooth or USB', 'Admin login (self-reported)',
     'Use the owner\\\'s values for this node', 'Power cut', 'Path loss', 'Antenna and station (owner)',
-    'Given by the node owner']
+    'Given by the node owner', 'Edit station data', 'You own this node', 'Change log', 'Get one code', 'Link over ',
+    'Remove my station data', 'Waiting for the administrator', 'Own this node',
+    // the photo UI (#1102, merged)
+    'Photos of the installation', 'Choose photo', 'Upload photo', 'Add another photo', 'Confirmed by the owner',
+    ' shown on this node’s page',
+    // the form labels the guide's field table uses
+    'TX power at the antenna port', 'Cable and connector loss', 'Direction the antenna points', 'Battery capacity',
+    'Show me as an owner of this node publicly']
     .forEach((label) => assert.ok(src.includes(label), 'not in public/: ' + label));
   const tabs = read('public/analytics.js');
   assert.ok(tabs.includes('data-tab="hardware">Hardware<') && tabs.includes('data-tab="power">Power cut<'), 'the Analytics tab buttons are not Hardware and Power cut');
@@ -188,7 +261,7 @@ test('the checklist covers USB and Bluetooth linking, station data, the photo an
     /blank password/i, /`password`/, /Edit station data/, /Change log/, /photo/i, /Approve/, /visitor/i, /signed out/i,
     /Power cut/, /Hardware/, /Predicted reach/, '375×560', 'owner-guide.md']);
   const photo = section(checklist, '4. Station photo');
-  has(photo, ['Tick it and **Approve**', 'checklist box', '**Reject**', /no location or camera data/, /Known gap/]);
+  has(photo, ['Tick it and **Approve**', 'checklist box', '**Reject**', /no location or camera data/]);
   const items = checklist.match(/^\s*- \[ \]/gm) || [];
   assert.ok(items.length >= 15, 'only ' + items.length + ' checklist items');
 });
