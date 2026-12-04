@@ -2,7 +2,9 @@ package dbschema
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -157,5 +159,27 @@ func TestEnsureAccountsAddsLinkConsentColumn(t *testing.T) {
 	}
 	if has, err := TableHasColumn(fresh, "account_node_links", "show_public_consent"); err != nil || !has {
 		t.Fatalf("a fresh table: has=%v err=%v", has, err)
+	}
+}
+
+// #1114 (review "CS-Testmachine3 PR#1115" R5): the show_public_consent
+// column is defined once, as LinkConsentColumnDDL, and the CREATE TABLE
+// interpolates it, so a fresh table and the self-healing ALTER cannot drift.
+func TestLinkConsentColumnDefinedOnce(t *testing.T) {
+	var create string
+	for _, s := range accountDDL {
+		if strings.Contains(s, "CREATE TABLE IF NOT EXISTS account_node_links (") {
+			create = s
+		}
+	}
+	if !strings.Contains(create, LinkConsentColumnDDL+",") {
+		t.Fatalf("the account_node_links CREATE TABLE does not use LinkConsentColumnDDL:\n%s", create)
+	}
+	src, err := os.ReadFile("dbschema.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(src), "show_public_consent INTEGER"); n != 1 {
+		t.Fatalf("the show_public_consent column definition is written %d times in dbschema.go, want once (LinkConsentColumnDDL)", n)
 	}
 }

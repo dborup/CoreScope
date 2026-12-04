@@ -56,7 +56,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -303,13 +307,22 @@ func (s *Server) handleOwnerAnalytics(w http.ResponseWriter, r *http.Request) {
 // from the first caller's, so its cancelled request cannot fail the others;
 // it is bounded by its own SELECT limits.
 func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error) {
-	key := ownerAnalyticsKey{gen: currentVisibilityGen(s.cfg), epoch: s.antennaClaims().epoch.Load()}
+	key := s.currentOwnerAnalyticsKey()
 	if p := s.cachedOwnerAnalytics(key); p != nil {
 		return p, nil
 	}
-	// The flight is per key: a request after a bump (a withdrawn opt-in,
-	// #1114 M2 review F1) never joins a build that read the DB before it.
-	ch := s.ownerAnalyticsFlight.DoChan(key.flight(), func() (interface{}, error) {
+	// The flight is keyed on the cache key: a request after a visibility or
+	// epoch change (e.g. a withdrawn opt-in, #1114 M2 review F1) never joins
+	// a build that read the DB under the old key.
+	ch := s.ownerAnalyticsFlight.DoChan(key.flight(), func() (_ interface{}, err error) {
+		// singleflight re-panics a panicking build on its own goroutine,
+		// out of net/http's reach: recover it into an error (a 500).
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[owners] analytics pass panicked: %v\n%s", r, debug.Stack())
+				err = fmt.Errorf("%w: %v", errOwnerPassPanicked, r)
+			}
+		}()
 		// A build that finished while this one waited for the flight.
 		if p := s.cachedOwnerAnalytics(key); p != nil {
 			return p, nil
@@ -321,9 +334,13 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 		if err != nil {
 			return nil, err
 		}
-		s.ownerAnalyticsMu.Lock()
-		s.ownerAnalyticsCache, s.ownerAnalyticsAt, s.ownerAnalyticsKey = p, time.Now(), key
-		s.ownerAnalyticsMu.Unlock()
+		// A pass whose key changed during the build is never served from the
+		// cache, so it does not evict the pass of the newer key.
+		if key == s.currentOwnerAnalyticsKey() {
+			s.ownerAnalyticsMu.Lock()
+			s.ownerAnalyticsCache, s.ownerAnalyticsAt, s.ownerAnalyticsKey = p, time.Now(), key
+			s.ownerAnalyticsMu.Unlock()
+		}
 		return p, nil
 	})
 	select {
@@ -336,6 +353,15 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 		return nil, ctx.Err()
 	}
 }
+
+// currentOwnerAnalyticsKey is the key a pass built now is valid under.
+func (s *Server) currentOwnerAnalyticsKey() ownerAnalyticsKey {
+	return ownerAnalyticsKey{gen: currentVisibilityGen(s.cfg), epoch: s.antennaClaims().epoch.Load()}
+}
+
+// errOwnerPassPanicked wraps the error of a panicking build. The flight has
+// already logged the panic with its stack, so callers do not log it again.
+var errOwnerPassPanicked = errors.New("owners pass panicked")
 
 // ownerAnalyticsBuildHook runs before each build: a test seam, nil in
 // production.
