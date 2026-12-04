@@ -294,7 +294,7 @@ async function main() {
       await p2.waitForSelector('#node-antenna [data-testid="ac-station"]:not([hidden])', { timeout: 20000 });
       const block = await p2.locator('#node-antenna [data-testid="ac-station"]').textContent();
       assert.ok(block.includes('Other: ' + NOTE), block);
-      assert.strictEqual(await p2.locator('[data-testid="ac-installation"]').count(), 0, 'a visitor gets the owner form');
+      assert.strictEqual(await p2.locator('[data-testid="acst-owner-hint"]').count(), 0, 'a visitor gets the owner form');
       await anon.close();
     });
 
