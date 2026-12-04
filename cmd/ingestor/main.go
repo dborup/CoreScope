@@ -173,6 +173,10 @@ func main() {
 	}
 	accounts := newAccountRunner(store, cfg.Accounts)
 	accounts.blacklisted = cfg.IsNodeBlacklisted
+	if cfg.Accounts.Requested() {
+		oc := newOwnerSnapshotConfig(cfg)
+		accounts.snapshot = &oc
+	}
 	accounts.RunOnce(context.Background())
 	store.accounts = accounts
 	stopAccounts := accounts.Start(2*time.Second, time.Hour)
