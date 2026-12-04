@@ -64,6 +64,7 @@ import (
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/dhm"
 )
 
@@ -241,6 +242,9 @@ type ownerAnalyticsPass struct {
 	base   OwnerAnalyticsResponse
 	byNode []PublicOwnerRow
 	byName []PublicOwnerRow
+	// trend and adminTrend are the daily trends (#1114 M4).
+	trend      OwnerTrendResponse
+	adminTrend AdminOwnerTrend
 	// names is the visible nodes whose hidden names this pass looked up, by
 	// key, with their names: the admin summary's rows (#1114 M3) show only
 	// these. Never serialised.
@@ -362,15 +366,18 @@ type ownerLink struct {
 	public bool
 }
 
-// readOwnerLinks reads the active links and every link created or upgraded
-// within the long activity window (idx_links_node_active,
-// idx_links_created). A missing table (an ingestor older than #1018) is none.
-func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since int64) ([]ownerLink, error) {
+// readOwnerLinks reads the active links, every link created or upgraded
+// within the long activity window, and every link that ended since
+// trendSince, the start of the trend's reconstruction (#1114 M4): each link
+// active at the end of a reconstructed day. A missing table (an ingestor
+// older than #1018) is none. The ingestor keeps ended links
+// LinkHistoryRetentionDays, so the rows are bounded by the link caps.
+func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since, trendSince int64) ([]ownerLink, error) {
 	rows, err := queryLinks(ctx, db, `SELECT l.account_id, l.pubkey, l.tier, l.method, l.status, l.created_at, COALESCE(l.ended_at, 0),
 		l.show_public = 1 AND `+linkConsentCol+` >= ?3
 		FROM account_node_links l
-		WHERE l.status = 'active' OR l.created_at >= ?1 OR (l.status = 'upgraded' AND l.ended_at >= ?1)
-		LIMIT ?2`, since, maxOwnerAnalyticsRows, account.ConsentOwnerList)
+		WHERE l.status = 'active' OR l.created_at >= ?1 OR (l.status = 'upgraded' AND l.ended_at >= ?1) OR l.ended_at >= ?4
+		LIMIT ?2`, since, maxOwnerAnalyticsRows, account.ConsentOwnerList, trendSince)
 	if isMissingAccountTable(err) {
 		return nil, nil
 	}
@@ -456,6 +463,7 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		Owners:      OwnerListPage{Rows: []PublicOwnerRow{}},
 		GeneratedAt: now.UTC().Format(time.RFC3339),
 	}, byNode: []PublicOwnerRow{}, byName: []PublicOwnerRow{}}
+	p.trend, p.adminTrend = emptyOwnerTrend(now)
 	for i, m := range ownerMethods {
 		p.base.Methods[i].Method = m
 	}
@@ -467,7 +475,8 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 	nowMs := now.UnixMilli()
 	since := now.Add(-ownerActivityLong).UnixMilli()
 
-	links, err := s.readOwnerLinks(ctx, a.db, since)
+	trendSince := ownertrend.DayStart(nowMs) - ownerTrendReconstructDays*ownertrend.DayMs
+	links, err := s.readOwnerLinks(ctx, a.db, since, trendSince)
 	if err != nil {
 		return nil, err
 	}
@@ -771,6 +780,23 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 			}
 			p.base.Coverage.Layers = append(p.base.Coverage.Layers, layer)
 		}
+	}
+
+	// The trends (#1114 M4): the links and edits on visible nodes.
+	trendLinks := make([]ownertrend.Link, 0, len(links))
+	for i := range links {
+		if l := &links[i]; visible[l.pubkey] != nil {
+			trendLinks = append(trendLinks, ownertrend.Link{AccountID: l.accountID, PubKey: l.pubkey, Tier: l.tier, Method: l.method, Created: l.created, Ended: l.ended})
+		}
+	}
+	trendEdits := make([]ownerEdit, 0, len(edits))
+	for i := range edits {
+		if visible[edits[i].pubkey] != nil {
+			trendEdits = append(trendEdits, edits[i])
+		}
+	}
+	if p.trend, p.adminTrend, err = buildOwnerTrend(ctx, a.db, trendLinks, trendEdits, since, now); err != nil {
+		return nil, err
 	}
 
 	// The owner list: one row per owner with an opted-in visible node.

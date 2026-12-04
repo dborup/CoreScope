@@ -8128,6 +8128,27 @@ body.embed .warmup-pills { display: none !important; }
   .own-an-control select { min-height: 44px; }
   .own-an-kv, .own-an-areas-table, .own-an-activity { font-size: 12px; }
 }
+/* #1114 M4 owner trends: small inline SVG line charts (analytics-owners.js
+   trendSection, also on the admin Summary). The SVG stretches to the box
+   (preserveAspectRatio none) with non-scaling strokes; the axis labels are
+   HTML so they stay readable at 375 px. Each series has a colour AND a dash
+   pattern, so the lines differ without colour too. */
+.own-an-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 8px; }
+.own-an-chart { margin: 0; min-width: 0; }
+.own-an-chart-title { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+.own-an-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 120px auto; gap: 2px 6px; }
+.own-an-yaxis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.own-an-svg { display: block; width: 100%; height: 120px; overflow: visible; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.own-an-xaxis { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.own-an-line { fill: none; stroke: var(--link-color); stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.own-an-line[data-series="verifiedLinks"] { stroke: var(--status-green-text); }
+.own-an-line[data-series="selfReportedLinks"], .own-an-line[data-series="openObjections"] { stroke: var(--status-amber-text); stroke-dasharray: 6 3; }
+.own-an-line[data-series="owners"], .own-an-line[data-series="pendingPhotos"] { stroke: var(--text); stroke-dasharray: 1 4; stroke-width: 2.5px; }
+.own-an-line[data-series="advertEdits"] { stroke: var(--text); stroke-dasharray: 6 3; }
+.own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
+.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).
