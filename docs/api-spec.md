@@ -1558,8 +1558,17 @@ are left out, it is removed from `multiObsNodes[].observers` (a node left
 with one observer leaves `multiObsNodes`), and a `bestPathList` entry whose
 best observer it is goes; in `/api/ping-scores` it leaves
 `observerLeaderboard`, and a record it is the station of keeps its numbers
-with the station fields left out. The ingestor drops a blacklisted
-observer's packets, so this concerns traffic from before it was listed.
+with the station fields left out. It also leaves `/api/observers` and
+`/api/observers/neighbors` (as the reporting observer), and `/api/observers/:id`, `/:id/neighbors` and
+`/:id/neighbors/:pubkey/metrics` answer `404`. It is **not** filtered from
+the other responses listed above: `/api/observers/:id/analytics` and
+`/metrics`, `/api/observers/clock-skew`, `/api/observers/metrics/summary`,
+the observer lists of node-page sections (`/api/nodes/:pubkey`, `/health`,
+`/analytics`) and `observer_id`/`observer_name` of the packets it heard
+(`/api/packets`, `/api/packets/:hash` and its observations) can still name
+it. The ingestor drops every message of a blacklisted observer (packets,
+status and metrics), so all of this concerns data from before it was
+listed.
 
 ---
 

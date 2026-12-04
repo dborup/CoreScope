@@ -789,6 +789,21 @@ func TestFilterBlacklistedFromTopology_ObserverBlacklist(t *testing.T) {
 		t.Error("the shared multiObsNodes entry was modified in place")
 	}
 
+	// An observers[] id that is not a string cannot be checked against the
+	// blacklist: it fails closed and the entry is dropped (#1104 review N2).
+	numeric := map[string]interface{}{}
+	for k, v := range data {
+		numeric[k] = v
+	}
+	numeric["observers"] = []map[string]interface{}{
+		{"id": float64(42), "name": "Numeric Observer"},
+		{"id": "obs1", "name": "Observer One"},
+	}
+	obsOut := jsonOf(t, srv.filterBlacklistedFromTopology(numeric)["observers"])
+	if strings.Contains(obsOut, "Numeric Observer") || !strings.Contains(obsOut, "obs1") {
+		t.Errorf("observers = %s, want the numeric-id entry dropped and obs1 kept", obsOut)
+	}
+
 	// No observer blacklisted: the shared input itself comes back.
 	srv2, _ := setupTopologyPrivacyServerCfg(t, &Config{Port: 3000, ObserverBlacklist: []string{"not-an-observer"}})
 	data2 := srv2.store.computeAnalyticsTopology("", "", TimeWindow{})
