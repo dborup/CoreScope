@@ -356,7 +356,7 @@ func TestPropagation_HourlyBuckets_1111(t *testing.T) {
 	h3 := propTestNow.Add(-150 * time.Minute) // hour 09:00, buckets[0]
 	s.prop.addTx(r, propTx(1, RouteFlood, h1, propObs("x", `["A1B2","C3D4"]`)))
 	s.prop.addTx(r, propTx(2, RouteFlood, h1, propObs("x", `["E5F6","A1B2","C3D4","0A0B"]`)))
-	s.prop.addTx(r, propTx(3, RouteFlood, h1, propObs("x", `["E5F6","A1B2"]`))) // short only
+	s.prop.addTx(r, propTx(3, RouteFlood, h1, propObs("x", `["E5F6","A1B2"]`)))        // short only
 	s.prop.addTx(r, propTx(4, RouteFlood, h3, propObs("x", `["C3D4","A1B2","B3B3"]`))) // two long edges, one packet
 	resp := s.GetPropagation(4)
 	if resp.Hours != 4 || len(resp.Buckets) != 4 {
