@@ -65,7 +65,11 @@ step('legend toggle control hidden on phone and in fullscreen like before', () =
 
 step('legend is height-capped with an internal scroll, and the landscape rail fits five controls', () => {
   assert(/\.live-legend\s*\{[^}]*max-height:\s*max\([^;]*calc\(100%/.test(css), 'no max-height on .live-legend');
-  assert(/--live-ctrl-rail:\s*312px/.test(css), 'landscape rail not sized for five controls');
+  // #1055: the header's reserve is the row's measured width (live.js), not
+  // a fixed 312px, so it fits five controls, or four where Legend is hidden.
+  assert(/@media \(orientation: landscape\) and \(max-height: 500px\) \{[\s\S]*?\.live-header:has\(\.live-controls\.is-expanded\) \{\s*max-width: calc\(100vw - 12px - var\(--live-map-rail/.test(css),
+    'landscape header does not stop short of the measured control row');
+  assert(/setProperty\('--live-map-rail'/.test(js), 'live.js does not publish --live-map-rail');
 });
 
 step('toggle title and aria-expanded follow the state; x hands focus to the toggle', () => {

@@ -1965,7 +1965,8 @@ atest('the old answer landing inside the debounce window is dropped', async () =
   live.dom.find('tp-h-a-plus').fire('click');
   assert.strictEqual(tool.getState().ha, 1);
   assert.strictEqual(f.calls.length, 1, 'setup: the edit must still be waiting for its debounce');
-  assert.strictEqual(live.timers.size, 1, 'setup: no debounce timer');
+  // The debounce, and the deadline of the request in flight (#1033).
+  assert.strictEqual(live.timers.size, 2, 'setup: no debounce timer');
   f.calls[0].settle.resolve(answer('blocked'));
   await sleep(0);
   assert.strictEqual(live.dom.find('tp-h-a').value, '1', 'the old answer overwrote the height being edited');
@@ -2181,6 +2182,96 @@ console.log('\n=== #746 N-d: "antennas" for both ends, "antenna" for one ===');
     const detail = TP.surfaceChip(below(endpoint)).detail;
     assert.ok(detail.indexOf(words) >= 0, detail);
   });
+});
+
+// ── #1033: a failed or hanging request ends in a retryable error ──────────
+
+console.log('\n=== #1033: the profile never stays on "Measuring…" ===');
+
+function httpError(status, msg) {
+  const e = new Error(msg || 'Request failed (' + status + ')');
+  e.status = status;
+  return e;
+}
+function statusOf(dom) {
+  const s = dom.find('tp-status');
+  return s ? { text: s.textContent, cls: s.className } : null;
+}
+
+test('failureText: 502, 504, timeout, busy and network each say what happened and to try again', () => {
+  [httpError(502, 'terrain data unavailable'), httpError(504, 'terrain data timed out'),
+    Object.assign(new Error('timeout'), { timeout: true }), httpError(503), httpError(429),
+    new TypeError('Failed to fetch')].forEach((err) => {
+    const f = TP.failureText(err);
+    assert.ok(f && f.label && f.text, 'no words for ' + err.message);
+    assert.ok(/in a moment|try again/i.test(f.text), err.message + ': no retry hint: ' + f.text);
+    assert.notStrictEqual(f.text, err.message, 'the bare error text is shown');
+  });
+  // An outage and a timeout pass by themselves, and say so (#1033).
+  for (const err of [Object.assign(new Error('x'), { timeout: true }), httpError(504)]) {
+    const t = TP.failureText(err).text;
+    assert.ok(/took too long/.test(t) && /temporary/.test(t), t);
+  }
+  const t502 = TP.failureText(httpError(502)).text;
+  assert.ok(/unavailable/.test(t502) && /temporary/.test(t502), t502);
+  assert.ok(/connection/.test(TP.failureText(Object.assign(new TypeError('Failed to fetch'), { network: true })).text));
+});
+
+for (const [label, err] of [['a 502', httpError(502, 'terrain data unavailable')], ['a network failure', new TypeError('Failed to fetch')]]) {
+  atest(label + ' ends in the error state with a Try again that measures again', async () => {
+    const { TP: T, dom } = loadLive();
+    const fetchJSON = deferredFetch();
+    openPair(T, dom, fetchJSON);
+    assert.strictEqual(fetchJSON.calls.length, 1);
+    fetchJSON.calls[0].settle.reject(err);
+    await sleep(0);
+    const st = statusOf(dom);
+    assert.ok(st && /tp-error/.test(st.cls), 'status = ' + JSON.stringify(st));
+    assert.ok(!/Measuring/.test(st.text), 'still measuring: ' + st.text);
+    assert.strictEqual(chipOf(dom).state, 'error');
+    const retry = dom.find('tp-retry');
+    assert.ok(retry && !retry.hidden, 'no Try again button');
+    retry.fire('click');
+    assert.strictEqual(fetchJSON.calls.length, 2, 'Try again did not measure');
+    assert.ok(/Measuring/.test(statusOf(dom).text), 'Try again did not show the measuring state');
+    fetchJSON.calls[1].settle.resolve(answer('clear'));
+    await sleep(0);
+    assert.strictEqual(chipOf(dom).state, 'clear', 'the retried answer was not drawn');
+  });
+}
+
+atest('a request that never answers times out into the error state', async () => {
+  const { TP: T, dom } = loadLive();
+  const fetchJSON = deferredFetch();
+  const tool = T.create({ mount: dom.body, fetchJSON: fetchJSON, syncHash: false, timeoutMs: 40,
+    resolveNode: (pk) => ({ name: pk.slice(0, 4), lat: 56, lon: 10, role: 'repeater' }) });
+  tool.setEndpoint('a', { kind: 'node', pubkey: PK_A });
+  tool.setEndpoint('b', { kind: 'node', pubkey: PK_B });
+  assert.ok(/Measuring/.test(statusOf(dom).text));
+  await sleep(80);
+  const st = statusOf(dom);
+  assert.ok(/tp-error/.test(st.cls) && /took too long/.test(st.text), 'status = ' + JSON.stringify(st));
+  assert.ok(dom.find('tp-retry'), 'no Try again after a timeout');
+  // The answer that finally lands is the old request's: it is dropped,
+  // so the panel does not flip back to a chart the viewer did not ask for.
+  fetchJSON.calls[0].settle.resolve(answer('blocked'));
+  await sleep(0);
+  assert.strictEqual(chipOf(dom).state, 'error', 'a timed-out answer still landed');
+});
+
+test('the default request timeout outlasts the server\'s 25 s deadline', () => {
+  assert.ok(TP.REQUEST_TIMEOUT_MS > 25000 && TP.REQUEST_TIMEOUT_MS <= 45000, String(TP.REQUEST_TIMEOUT_MS));
+});
+
+atest('a refusal the viewer can fix keeps its words and offers no Try again', async () => {
+  const { TP: T, dom } = loadLive();
+  const fetchJSON = deferredFetch();
+  openPair(T, dom, fetchJSON);
+  const e = httpError(400, 'path too long'); e.maxPathKm = 80;
+  fetchJSON.calls[0].settle.reject(e);
+  await sleep(0);
+  assert.ok(/too long/.test(statusOf(dom).text));
+  assert.strictEqual(dom.find('tp-retry'), null, 'a refusal offered Try again');
 });
 
 // ── Summary ────────────────────────────────────────────────────────────────

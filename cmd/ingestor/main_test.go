@@ -1238,3 +1238,44 @@ func TestHandleMessageAdvert_MatchedScopeUpdatesDefaultScope(t *testing.T) {
 		t.Errorf("default_scope after matched-scope advert = %q (valid=%v), want #de", got.String, got.Valid)
 	}
 }
+
+// TestHandleMessageAdvert_UndecodableScopeRowShape pins the row shape the
+// server's node scope check (#1035 M2, cmd/server/node_scope_check.go,
+// nodeFloodAdvertSQL) reads for "the scope cannot be decoded here": a real
+// transport-flood ADVERT whose Code1 matches no configured region is stored
+// as route_type 0, payload_type 4, from_pubkey = the advertiser and
+// scope_name '' (scopeNameForDB), while nodes.default_scope of a node
+// without an earlier named scope stays NULL (#1534 guard). The ingestor
+// never writes '' to nodes.default_scope, so the server must take this
+// state from transmissions (review F1 on #1106). The E2E seed
+// test-fixtures/seed-1035-scope-check-nodes.sql writes rows of this shape.
+func TestHandleMessageAdvert_UndecodableScopeRowShape(t *testing.T) {
+	store := newTestStore(t)
+	const rawHex = "10AABB00000046D62DE27D4C5194D7821FC5A34A45565DCC2537B300B9AB6275255CEFB65D840CE5C169C94C9AED39E8BCB6CB6EB0335497A198B33A1A610CD3B03D8DCFC160900E5244280323EE0B44CACAB8F02B5B38B91CFA18BD067B0B5E63E94CFC85F758A8530B9240933402E0E6B8F84D5252322D52"
+	const pubkey = "46d62de27d4c5194d7821fc5a34a45565dcc2537b300b9ab6275255cefb65d84"
+	if _, err := store.db.Exec(`INSERT INTO nodes (public_key, name) VALUES (?, 'Node1')`, pubkey); err != nil {
+		t.Fatalf("seed node: %v", err)
+	}
+	handleMessage(store, "test", MQTTSource{Name: "test"}, &mockMessage{
+		topic:   "meshcore/SJC/obs1/packets",
+		payload: []byte(`{"raw":"` + rawHex + `"}`),
+	}, nil, map[string][]byte{"#de": []byte("0123456789abcdef")}, &Config{})
+
+	var route, ptype int
+	var from, scope sql.NullString
+	if err := store.db.QueryRow(`SELECT route_type, payload_type, from_pubkey, scope_name FROM transmissions
+		WHERE from_pubkey = ? ORDER BY id DESC LIMIT 1`, pubkey).Scan(&route, &ptype, &from, &scope); err != nil {
+		t.Fatalf("read advert: %v", err)
+	}
+	if route != 0 || ptype != 4 || from.String != pubkey || !scope.Valid || scope.String != "" {
+		t.Errorf("undecodable flood advert stored as route=%d payload=%d from=%q scope=%q (valid=%v); want 0, 4, %s, '' (not NULL)",
+			route, ptype, from.String, scope.String, scope.Valid, pubkey)
+	}
+	var def sql.NullString
+	if err := store.db.QueryRow(`SELECT default_scope FROM nodes WHERE public_key = ?`, pubkey).Scan(&def); err != nil {
+		t.Fatalf("read default_scope: %v", err)
+	}
+	if def.Valid {
+		t.Errorf("nodes.default_scope = %q after an undecodable advert; want NULL", def.String)
+	}
+}

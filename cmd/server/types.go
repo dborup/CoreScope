@@ -1741,6 +1741,12 @@ type ClientConfigResponse struct {
 	// Nodes carries the #1076 recommended advert settings check
 	// (nodes.recommendedAdverts). Omitted unless it is on.
 	Nodes *NodesClientConfig `json:"nodes,omitempty"`
+
+	// HiddenNamePrefixes is exactly what IsNameHidden enforces (#1181), so
+	// the Nodes page can drop a cached node the moment a WebSocket advert
+	// renames it into hiding instead of showing that advert's name and
+	// position (#1023 M4). Always present; [] when hiding by name is off.
+	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

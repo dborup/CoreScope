@@ -27,6 +27,15 @@ func identityHidden(cfg *Config, pubkey string, names ...string) bool {
 	return false
 }
 
+// hiddenPrefixesForClient is the /api/config/client hiddenNamePrefixes
+// list: the enforced prefixes, never nil, so the JSON is [] rather than null.
+func hiddenPrefixesForClient(cfg *Config) []string {
+	if p := cfg.EnforcedHiddenNamePrefixes(); p != nil {
+		return p
+	}
+	return []string{}
+}
+
 // hiddenNamesSQL builds the lookup for a JSON array (?1) of lower-case
 // pubkeys that returns only names starting with one of the n hidden-name
 // prefixes bound as ?2..?n+1 — normally no rows at all, so a Reach serve does

@@ -36,6 +36,10 @@ type resolvedPathJob struct {
 }
 
 func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob) {
+	if len(jobs) == 0 {
+		return
+	}
+	hops := s.hiddenHopPredicate() // #1023 M2: served, so hidden hops are null
 	for _, job := range jobs {
 		var rp []*string
 		if job.forTx {
@@ -44,7 +48,7 @@ func (s *PacketStore) applyResolvedPathJobs(jobs []resolvedPathJob) {
 			rp = s.fetchResolvedPathForObs(job.obsID)
 		}
 		if rp != nil {
-			job.set(rp)
+			job.set(hops.redactPath(rp))
 		}
 	}
 }

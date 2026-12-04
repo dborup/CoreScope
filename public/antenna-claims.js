@@ -2,14 +2,15 @@
  * and the administrator's queue (Tools → Antenna Height Claims).
  *
  * Server contract (cmd/server/antenna_claims.go, #789 M2a and M3):
- *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, pollInitialMs, pollBackoff,
- *        pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
+ *   GET  /api/antenna-claims/config                → {enabled, detailsEnabled, autoApproveDetails, photosEnabled,
+ *        pollInitialMs, pollBackoff, pollMaxMs, pollMaxAttempts, adminDefaultFilter}   (antennaClaims.* in config.json)
  *   GET  /api/nodes/{pubkey}/antenna               → {antennaM, antennaSource, assumed, estimatePending}
  *   GET  /api/nodes/{pubkey}/station (#898)        → {details: {antennaType, gainDbi, power,
- *        installation, contactPublic} | null, approvedAt, stale}   (never contactAdmin)
+ *        installation, contactPublic} | null, approvedAt, stale, photos}   (never contactAdmin)
  *   POST /api/nodes/{pubkey}/antenna-claims: one combined claim (#898) with a
  *        height part ({heightM} | {clear:true}) and/or a details part
- *        ({details:{…, contactAdmin}} | {clearDetails:true})
+ *        ({details:{…, contactAdmin}} | {clearDetails:true}); photo:"keep" with details moves the
+ *        node's photos to the new claim (#1017 M5)
  *        → 202 {requestId, code, expiresAt, nameBudgetBytes, suggestedName}
  *          403 closed · 404 hidden/unknown/no position · 429/503 Retry-After
  *   GET  /api/antenna-claims/requests/{id}         → {status, expiresAt, error}
@@ -29,6 +30,10 @@
  *
  * Every string from the server or the node reaches the page through
  * textContent or a non-URL attribute; there is no HTML built from data.
+ *
+ * Station photos (#1017 M6, station-photos.js): the upload in the claim view
+ * once the claim is proven, the thumbnails in the Station block, and the
+ * Photos view of the admin queue (#/tools/antenna-claims?filter=photos).
  *
  * Pure helpers (parseHeight, parseGain, checkContact, buildClaimBody,
  * stationView, adminParts, checkName, statusInfo, pollDelay,
@@ -150,6 +155,14 @@
   }
   // hw is hardware.js (MCHardware) when the page has it.
   function hw() { return root.MCHardware || null; }
+  // sp is station-photos.js (MCStationPhotos, #1017 M6) when the page has it.
+  function sp() { return root.MCStationPhotos || null; }
+  // photosOf is the approved photos a /station answer shows (none without
+  // station-photos.js).
+  function photosOf(r) {
+    var P = sp();
+    return P ? P.stationPhotos(r) : [];
+  }
   // hardwareText is the label of a catalogue key, '' when the catalogue is
   // not there or does not know the key.
   function hardwareText(entries, key, model) {
@@ -184,7 +197,13 @@
       var p = powerList(d.power);
       if (p) det.power = p;
       if (labelOf(INSTALLATIONS, d.installation)) det.installation = d.installation;
-      addKept(det, d.kept);
+      var kept = d.kept;
+      if (d.stationRaw) {
+        var sf = parseStationFields(d.stationRaw);
+        if (sf.error) return { error: sf.error, field: sf.field };
+        kept = sf.values;
+      }
+      addKept(det, kept);
       if (d.hardware) {
         if (!validHardwareKey(d.hardware)) return { error: 'Choose the hardware from the list.', field: 'hardware' };
         det.hardware = d.hardware;
@@ -203,6 +222,8 @@
       if (ca.value) det.contactAdmin = ca.value;
       if (!Object.keys(det).length) return { error: 'Fill in at least one station detail, or choose Keep.', field: 'details' };
       body.details = det;
+      // #1017 M5: a details set drops the node's photos unless it keeps them.
+      if (d.keepPhotos === true) body.photo = 'keep';
     } else if (d.op === 'clear') body.clearDetails = true;
     if (!Object.keys(body).length) return { error: 'Choose what to change: the height, the station details or both.', field: 'mode' };
     return { body: body };
@@ -327,13 +348,14 @@
     if (hwText) rows.unshift(['Hardware', hwText]);
     var contact = typeof d.contactPublic === 'string' && d.contactPublic ? d.contactPublic : '';
     if (contact) rows.push(['Owner contact', contact]);
-    if (!rows.length) return null;
-    return { rows: rows, approvedAt: typeof r.approvedAt === 'number' ? r.approvedAt : null };
+    var photos = photosOf(r);
+    if (!rows.length && !photos.length) return null;
+    return { rows: rows, approvedAt: typeof r.approvedAt === 'number' ? r.approvedAt : null, photos: photos };
   }
 
-  // KEPT_FIELDS are the #1017 M3 radio, direction and power fields. The
-  // form has no inputs for them yet (M4), but a details set replaces every
-  // field, so the form carries the approved values forward.
+  // KEPT_FIELDS are the #1017 M3 radio, direction and power fields. A
+  // details set replaces every field, so a caller without inputs for them
+  // carries the approved values forward (addKept).
   var KEPT_FIELDS = ['txPowerDbm', 'cableLossDb', 'azimuthDeg', 'beamwidthDeg', 'batteryWh', 'solarW'];
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
 
@@ -362,6 +384,55 @@
     var power = det.power || [];
     if (power.indexOf('battery') >= 0 && isNum(kept.batteryWh)) det.batteryWh = kept.batteryWh;
     if (power.indexOf('solar') >= 0 && isNum(kept.solarW)) det.solarW = kept.solarW;
+  }
+
+  // STATION_FIELDS are the form's inputs for the #1017 M3 values (#1018
+  // M2d: an owner fills in everything in one sitting): [key, label, unit,
+  // min, max, step (0.1 or 1), example], with the bounds of
+  // antennaclaim.DetailsInput.Validate. A value off its grid is refused,
+  // never rounded, like a height; empty means "not given".
+  var STATION_FIELDS = [
+    ['txPowerDbm', 'TX power at the antenna port', 'dBm', -9, 37, 0.1, '22'],
+    ['cableLossDb', 'Cable and connector loss', 'dB', 0, 20, 0.1, '1.5'],
+    ['azimuthDeg', 'Direction the antenna points', '\u00b0 from north', 0, 359, 1, '270'],
+    ['beamwidthDeg', 'Beamwidth', '\u00b0', 10, 180, 1, '60'],
+    ['batteryWh', 'Battery capacity', 'Wh', 0.1, 5000, 0.1, '100'],
+    ['solarW', 'Solar panel', 'W', 0.1, 500, 0.1, '20']
+  ];
+
+  // parseStationFields reads the raw inputs ({txPowerDbm: '22', …}) into
+  // numbers: → { values } or { error, field }. A decimal comma and a minus
+  // sign (U+2212) are accepted. Which values are sent is addKept's rule.
+  function parseStationFields(raw) {
+    var values = {};
+    raw = raw || {};
+    for (var i = 0; i < STATION_FIELDS.length; i++) {
+      var f = STATION_FIELDS[i];
+      var s = String(raw[f[0]] == null ? '' : raw[f[0]]).trim().replace(',', '.').replace(/^\u2212/, '-');
+      if (!s) continue;
+      var whole = f[5] === 1;
+      var ok = whole ? /^-?[0-9]{1,4}$/.test(s) : /^-?[0-9]{1,4}(\.[0-9]+)?$/.test(s);
+      var unit = f[2].charAt(0) === '\u00b0' ? '\u00b0' : ' ' + f[2];
+      var range = f[1] + ' must be ' + f[3] + ' to ' + f[4] + unit + (whole ? ', a whole number.' : ', in steps of 0.1.');
+      if (!ok || (!whole && /\.[0-9]{2,}$/.test(s) && !/\.[0-9]0+$/.test(s))) return { error: range, field: f[0] };
+      var n = whole ? Number(s) : Math.round(Number(s) * 10) / 10;
+      if (n === 0) n = 0; // no -0 on the wire
+      if (!(n >= f[3] && n <= f[4])) return { error: range, field: f[0] };
+      values[f[0]] = n;
+    }
+    if (isNum(values.beamwidthDeg) && !isNum(values.azimuthDeg)) return { error: 'Give the direction too, or leave the beamwidth empty.', field: 'beamwidthDeg' };
+    return { values: values };
+  }
+
+  // stationFieldsShown is which of the M3 inputs apply to the form's other
+  // choices: the direction and beamwidth for yagi or panel, the battery with
+  // power battery, the solar panel with power solar (the server's
+  // cross-field rules). A hidden input is not sent.
+  function stationFieldsShown(antennaType, power) {
+    var directional = antennaType === 'yagi' || antennaType === 'panel';
+    power = power || {};
+    return { txPowerDbm: true, cableLossDb: true, azimuthDeg: directional, beamwidthDeg: directional,
+      batteryWh: !!power.battery, solarW: !!power.solar };
   }
 
   // keptValues is the admin row's text for the M3 values a claim sets.
@@ -465,18 +536,15 @@
   // covers an unusual height and an unusual gain, and only the server knows
   // the surface estimate: so every reason that can apply is listed, and with
   // an unusual gain the height reason says it may also apply (review PR#908
-  // F3) instead of being dropped.
+  // F3) instead of being dropped. A free-text hardware model is no longer a
+  // reason (#1018, 2026-12-03: only photos are reviewed).
   function reviewReasons(c) {
     if (!c || !c.needsReview) return [];
     var g = c.details && c.details.gainDbi;
     var gainOdd = c.detailsOp === 'set' && typeof g === 'number' && (g < GAIN_REVIEW_MIN || g > GAIN_REVIEW_MAX);
     var out = [];
     if (gainOdd) out.push('Check: gain outside the usual ' + GAIN_REVIEW_MIN + '\u2013' + GAIN_REVIEW_MAX + ' dBi');
-    // A free-text model always sets the flag (#1017), so the height reason
-    // then only "may also" apply.
-    var model = !!hardwareModelOf(c);
-    if (model) out.push('Check: free-text hardware model');
-    if (c.heightOp === 'set') out.push(gainOdd || model ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
+    if (c.heightOp === 'set') out.push(gainOdd ? 'Check: the height may also be far from the surface estimate' : 'Check: far from the surface estimate');
     if (!out.length) out.push('Check: flagged for review');
     return out;
   }
@@ -665,8 +733,12 @@
   // the first view and is left out of the link.
   var FILTERS = [['proven', 'To review'], ['pending', 'Waiting for advert'], ['approved', 'Approved'],
     ['rejected', 'Rejected'], ['revoked', 'Revoked'], ['expired', 'Expired'], ['superseded', 'Superseded']];
+  // The views of the admin page: the claim filters, then the station photos
+  // (#1017 M6), each with its own link.
+  var PHOTOS_VIEW = 'photos';
+  var ADMIN_VIEWS = FILTERS.concat([[PHOTOS_VIEW, 'Photos']]);
   function parseFilter(v, def) {
-    for (var i = 0; i < FILTERS.length; i++) if (FILTERS[i][0] === v) return v;
+    for (var i = 0; i < ADMIN_VIEWS.length; i++) if (ADMIN_VIEWS[i][0] === v) return v;
     return def || settings.adminDefaultFilter;
   }
   function adminHash(filter, def) {
@@ -706,17 +778,24 @@
     return request('GET', '/antenna-claims/requests/' + encodeURIComponent(id));
   }
 
+  // configFlags reads the switches of GET /api/antenna-claims/config: each
+  // needs the one before it (photos need station details, #1017 M5).
+  function configFlags(c) {
+    var enabled = !!(c && c.enabled === true);
+    var details = enabled && c.detailsEnabled === true;
+    return { enabled: enabled, detailsEnabled: details, photosEnabled: details && c.photosEnabled === true };
+  }
+
   // One config read per page load; a failed read is retried next time.
   var configPromise = null;
   function loadConfig() {
     if (!configPromise) {
       configPromise = request('GET', '/antenna-claims/config').then(function (c) {
         settings = clientSettings(c);
-        var enabled = !!(c && c.enabled === true);
-        return { enabled: enabled, detailsEnabled: enabled && c.detailsEnabled === true };
+        return configFlags(c);
       }, function () {
         configPromise = null;
-        return { enabled: false, detailsEnabled: false };
+        return configFlags(null);
       });
     }
     return configPromise;
@@ -825,7 +904,7 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
-      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); },
+      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); },
       adopt: function (next) {
         if (!view.alive) return false;
         var old = view.section;
@@ -859,6 +938,7 @@
       if (!alive() || !cfg.enabled) return;
       var target = view.section;
       view.detailsEnabled = cfg.detailsEnabled;
+      view.photosEnabled = cfg.photosEnabled;
       renderOwnerSection(target, n, view);
       view.rendered = true;
       target.hidden = false;
@@ -942,8 +1022,9 @@
   }
 
   // renderStation fills the read-only Station block, for everyone, once
-  // /station answers with details. Every value goes in through textContent.
-  function renderStation(block, r, entries) {
+  // /station answers with details. Every value goes in through textContent;
+  // the approved photos (#1017 M6) are lazy thumbnails of node pubkey.
+  function renderStation(block, r, entries, pubkey) {
     var sv = stationView(r, entries);
     block.textContent = '';
     if (!sv) { block.hidden = true; return; }
@@ -957,7 +1038,9 @@
       item.appendChild(dd);
       dl.appendChild(item);
     });
-    block.appendChild(dl);
+    if (sv.rows.length) block.appendChild(dl);
+    var pics = sv.photos.length && sp() ? sp().renderPhotos(pubkey, sv.photos) : null;
+    if (pics) block.appendChild(pics);
     block.appendChild(el('p', 'ac-station-note', 'Given by the node owner' + (sv.approvedAt ? ', confirmed ' + fmtTime(sv.approvedAt) : '') + '.'));
     block.hidden = false;
   }
@@ -996,7 +1079,13 @@
         // requests on a node page without it.
         var H = hw();
         var ready = stationHardwareKey(r) && H ? H.load() : Promise.resolve(null);
-        return ready.then(function (entries) { if (view.alive) renderStation(station, r, entries); });
+        return ready.then(function (entries) {
+          if (!view.alive) return;
+          renderStation(station, r, entries, n.public_key);
+          // The Station block above it has grown: show the "Saved." line
+          // again if it was pushed under the bottom nav (review PR#1095 F7).
+          if (view.flashLine) { reveal(view.flashLine); view.flashLine = null; }
+        });
       });
     }
     var body = el('div', 'ac-body');
@@ -1005,9 +1094,100 @@
     if (id) { renderClaim(body, n, view, id, recall(id)); return; }
     if (!hasPos) {
       body.appendChild(el('p', 'text-muted', NO_POSITION));
+      // An owner can still withdraw what they gave for the node (review
+      // PR#1095 N4); the server takes a clear-only edit without a position.
+      var AS0 = root.AccountStation;
+      if (AS0) AS0.ownerLink(n.public_key).then(function (link) {
+        if (link && view.alive && body.isConnected) renderRemove(body, n, view);
+      });
       return;
     }
-    renderForm(body, n, view);
+    // An owner linked to this node through their account (#1018 M2d)
+    // saves without a code; everyone else gets the claim form.
+    var AS = root.AccountStation;
+    if (!AS) { renderForm(body, n, view); return; }
+    AS.ownerLink(n.public_key).then(function (link) {
+      if (!view.alive || !body.isConnected) return;
+      view.link = link;
+      renderForm(body, n, view);
+      if (!link) return;
+      var hist = el('div', 'acst-history-host');
+      hist.hidden = true;
+      section.appendChild(hist);
+      var H = hw();
+      (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
+        AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
+          var line = body.querySelector('.acst-review');
+          if (line) { line.textContent = text; line.hidden = !text; }
+        });
+      });
+    });
+  }
+
+  // renderRemove adds "Remove my station data" for an owner of a node
+  // that sends no position: one tap asks, a second confirms, then one
+  // clear-only edit goes through the account link.
+  function renderRemove(body, n, view) {
+    var AS = root.AccountStation;
+    var box = el('div', 'acst-remove-box');
+    var ask = button('Remove my station data', 'btn btn-secondary acst-remove', { 'data-testid': 'acst-remove' });
+    var confirmRow = el('div', 'acst-remove-confirm-row');
+    confirmRow.hidden = true;
+    confirmRow.appendChild(el('p', 'ac-hint', 'This removes the antenna height and station details you gave for this node from this site. Remove them?'));
+    var yes = button('Yes, remove', 'btn btn-primary', { 'data-testid': 'acst-remove-confirm' });
+    var no = button('Cancel', 'btn btn-secondary', { 'data-testid': 'acst-remove-cancel' });
+    var actions = el('div', 'ac-row ac-submit-row');
+    actions.appendChild(yes);
+    actions.appendChild(no);
+    confirmRow.appendChild(actions);
+    var status = el('div', 'ac-status');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.setAttribute('data-testid', 'acst-remove-status');
+    box.appendChild(ask);
+    box.appendChild(confirmRow);
+    box.appendChild(status);
+    body.appendChild(box);
+    ask.addEventListener('click', function () {
+      ask.hidden = true;
+      confirmRow.hidden = false;
+      focusQuietly(yes);
+    });
+    no.addEventListener('click', function () {
+      confirmRow.hidden = true;
+      ask.hidden = false;
+      focusQuietly(ask);
+    });
+    yes.addEventListener('click', function () {
+      yes.disabled = true;
+      no.disabled = true;
+      setStatus(status, { text: 'Removing\u2026', kind: 'info' });
+      AS.save(n.public_key, AS.removeBody(!!view.detailsEnabled), function () { return view.alive; }).then(function (res) {
+        if (!view.alive) return;
+        view.station = null;
+        confirmRow.hidden = true;
+        ask.hidden = true;
+        setStatus(status, AS.removedText(res.review));
+      }, function (err) {
+        if (!view.alive) return;
+        yes.disabled = false;
+        no.disabled = false;
+        setStatus(status, { text: err.message, kind: 'error' });
+      });
+    });
+  }
+
+  // detailsText is a details set in one line, for the owner's change log.
+  function detailsText(d, entries) {
+    if (!d) return '';
+    var out = [];
+    var hwText = hardwareText(entries, typeof d.hardware === 'string' ? d.hardware : '', d.hardwareModel);
+    if (hwText) out.push(hwText);
+    else if (d.hardware) out.push(String(d.hardware) + (d.hardwareModel ? ' ' + String(d.hardwareModel) : ''));
+    detailValues(d).forEach(function (r) { out.push(r[0].toLowerCase() + ' ' + r[1]); });
+    out = out.concat(keptValues(d));
+    if (typeof d.contactPublic === 'string' && d.contactPublic) out.push('public contact ' + d.contactPublic);
+    return out.join(', ');
   }
 
   // radioGroup builds one fieldset of Keep/Set/Remove-style radios. It
@@ -1115,7 +1295,7 @@
     box.appendChild(offer);
     var model = textInput('ac-hardware-model', { maxlength: '64' });
     model.className = 'input ac-hardware-model';
-    var modelRow = field('Model name (not in the list)', model, 'An administrator checks the name before it is shown.', 'acHardwareModel');
+    var modelRow = field('Model name (not in the list)', model, 'Shown on the node page as you write it.', 'acHardwareModel');
     modelRow.hidden = true;
     box.appendChild(modelRow);
 
@@ -1192,8 +1372,8 @@
   }
 
   // detailsFields builds the details "Set" fields. The public values are
-  // pre-filled from /station once it answers, unless the owner has already
-  // typed; the administrator contact always starts empty (N5).
+  // pre-filled from /station once it answers, each unless the owner has
+  // already touched it; the administrator contact always starts empty (N5).
   function detailsFields(n, view) {
     var wrap = el('div', 'ac-details');
     wrap.setAttribute('data-testid', 'ac-details-fields');
@@ -1222,6 +1402,30 @@
     wrap.appendChild(powerSet);
     var inst = selectOf(INSTALLATIONS, 'ac-installation');
     wrap.appendChild(field('Installation', inst, null, 'acInstallation'));
+    // The radio, direction and power values (#1017 M3), each shown only
+    // where the server's rules let it apply.
+    var radio = el('fieldset', 'ac-fieldset ac-radio');
+    radio.appendChild(el('legend', 'ac-label', 'Radio and power (optional)'));
+    var sfInputs = {}, sfRows = {};
+    STATION_FIELDS.forEach(function (f) {
+      var inp = textInput('ac-' + f[0], { inputmode: f[3] < 0 ? 'text' : (f[5] === 1 ? 'numeric' : 'decimal'), placeholder: f[6] });
+      inp.className = 'input ac-num';
+      var id = 'ac' + f[0].charAt(0).toUpperCase() + f[0].slice(1);
+      var row = field(f[1] + ' (' + f[2] + ')', inp, null, id);
+      sfInputs[f[0]] = inp;
+      sfRows[f[0]] = row;
+      radio.appendChild(row);
+    });
+    wrap.appendChild(radio);
+    function syncShown() {
+      var ticked = {};
+      POWER.forEach(function (p) { ticked[p[0]] = powerBoxes[p[0]].checked; });
+      var shown = stationFieldsShown(type.value, ticked);
+      STATION_FIELDS.forEach(function (f) { sfRows[f[0]].hidden = !shown[f[0]]; });
+    }
+    type.addEventListener('change', syncShown);
+    powerSet.addEventListener('change', syncShown);
+    syncShown();
     var pub = textInput('ac-contact-public', { maxlength: '64' });
     pub.className = 'input ac-contact';
     var pubRow = field('Public contact (optional)', pub, 'Shown publicly to everyone on this node\u2019s page.', 'acContactPublic', 'Shown publicly');
@@ -1235,44 +1439,84 @@
     admRow.classList.add('ac-contact-admin');
     wrap.appendChild(admRow);
     wrap.appendChild(el('p', 'ac-field-hint ac-replace-note', 'Saving details replaces all of them: an administrator contact you leave empty is removed.'));
+    // #1017 M5/M6: new details drop the node's photos unless they keep them;
+    // offered only when the node has photos, and ticked.
+    var keepRow = el('label', 'ac-mode ac-keep-photos');
+    var keep = el('input');
+    keep.type = 'checkbox';
+    keep.checked = true;
+    keep.setAttribute('data-testid', 'ac-keep-photos');
+    var keepText = el('span');
+    keepRow.appendChild(keep);
+    keepRow.appendChild(keepText);
+    keepRow.hidden = true;
+    wrap.appendChild(keepRow);
+    var stationKnown = false;
 
-    var dirty = false;
-    var kept = {};
-    wrap.addEventListener('input', function () { dirty = true; });
-    wrap.addEventListener('change', function () { dirty = true; });
+    // Each input is pre-filled from /station unless the owner has already
+    // touched that input (#1017 M4, M3 review nit 3; #1018 M2d): typing in
+    // one field before /station answers must not leave the others empty,
+    // since a details set replaces every value.
+    var touched = [];
+    function touch(e) { if (e.target && touched.indexOf(e.target) < 0) touched.push(e.target); }
+    function untouched(inp) { return touched.indexOf(inp) < 0; }
+    wrap.addEventListener('input', touch);
+    wrap.addEventListener('change', touch);
     loadStation(n, view).then(function (r) {
+      // Keep the node's photos unless the owner unticks the box; until
+      // /station answers, or when it fails, the photos are kept, since an
+      // unknown photo count must not delete them (review PR#1102 F6).
+      stationKnown = !!r;
+      var shown = photosOf(r).length;
+      keepText.textContent = ' Keep the ' + (shown === 1 ? 'photo' : shown + ' photos') + ' shown on this node’s page';
+      keepRow.hidden = !shown;
       if (!view.alive || !r || !r.details) return;
-      // The M3 values have no inputs, so they are kept whatever the timing
-      // (#1017 M4, M3 review nit 3): addKept re-applies their rules to
-      // whatever is submitted. The visible fields are pre-filled only while
-      // the owner has not started typing.
-      kept = keptStationFields(r);
-      if (dirty) return;
       var pf = stationPrefill(r);
-      type.value = pf.antennaType;
-      gain.value = pf.gainRaw;
-      POWER.forEach(function (p) { powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
-      inst.value = pf.installation;
-      pub.value = pf.contactPublic;
-      hwp.set(pf.hardware, pf.hardwareModel);
+      if (untouched(type)) type.value = pf.antennaType;
+      if (untouched(gain)) gain.value = pf.gainRaw;
+      POWER.forEach(function (p) { if (untouched(powerBoxes[p[0]])) powerBoxes[p[0]].checked = !!pf.power[p[0]]; });
+      if (untouched(inst)) inst.value = pf.installation;
+      if (untouched(pub)) pub.value = pf.contactPublic;
+      if (untouched(hwp.focus.hardware) && untouched(hwp.focus.hardwareModel)) hwp.set(pf.hardware, pf.hardwareModel);
+      var kept = keptStationFields(r);
+      STATION_FIELDS.forEach(function (f) {
+        if (!untouched(sfInputs[f[0]])) return;
+        var v = kept[f[0]];
+        sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
+      });
+      syncShown();
     });
     return {
       el: wrap,
       read: function () {
         var power = {};
         POWER.forEach(function (p) { power[p[0]] = powerBoxes[p[0]].checked; });
+        var shown = stationFieldsShown(type.value, power);
+        var stationRaw = {};
+        STATION_FIELDS.forEach(function (f) { if (shown[f[0]]) stationRaw[f[0]] = sfInputs[f[0]].value; });
         return Object.assign({ antennaType: type.value, gainRaw: gain.value, power: power, installation: inst.value,
-          contactPublic: pub.value, contactAdmin: adm.value, kept: kept }, hwp.read());
+          contactPublic: pub.value, contactAdmin: adm.value, stationRaw: stationRaw,
+          keepPhotos: keepPhotosChoice(stationKnown, !keepRow.hidden, keep.checked) }, hwp.read());
       },
       activate: hwp.activate,
-      focus: { gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }
+      focus: Object.assign({ gain: gain, contactPublic: pub, contactAdmin: adm, details: type, hardware: hwp.focus.hardware, hardwareModel: hwp.focus.hardwareModel }, sfInputs)
     };
   }
 
   function renderForm(body, n, view) {
+    disposeUploaders(view);
     body.textContent = '';
     var details = !!view.detailsEnabled;
-    body.appendChild(el('p', 'ac-hint', details
+    var link = view.link || null;
+    if (link) {
+      var hint = el('p', 'ac-hint acst-owner-hint', root.AccountStation.ownerHint(link));
+      hint.setAttribute('data-testid', 'acst-owner-hint');
+      body.appendChild(hint);
+      var review = el('p', 'acst-review');
+      review.setAttribute('data-testid', 'acst-review');
+      review.hidden = true;
+      body.appendChild(review);
+    } else body.appendChild(el('p', 'ac-hint', details
       ? 'Own this node? Tell this site how high its antenna is and how the station is built. Terrain profiles use the height instead of an estimate; the station details are shown on this page. ' +
         'You prove you control the node by putting a short code into its name and sending an advert. One code covers everything you change here.'
       : 'Own this node? Tell this site how high its antenna is. Terrain profiles use it instead of an estimate. ' +
@@ -1310,7 +1554,7 @@
       form.appendChild(detailModes.fieldset);
     }
     var actions = el('div', 'ac-row ac-submit-row');
-    var submit = el('button', 'btn btn-primary ac-submit', 'Get code');
+    var submit = el('button', 'btn btn-primary ac-submit', link ? 'Save' : 'Get code');
     submit.type = 'submit';
     submit.setAttribute('data-testid', 'ac-submit');
     actions.appendChild(submit);
@@ -1345,6 +1589,28 @@
     heightModes.on(sync);
     if (detailModes) detailModes.on(sync);
     sync();
+    if (view.flash) {
+      setStatus(status, view.flash);
+      status.setAttribute('data-testid', 'ac-form-status');
+      view.flash = null;
+      // The section was drawn again: on a phone the line can end up under
+      // the bottom nav (review PR#1095 F7).
+      reveal(status);
+      view.flashLine = status;
+      // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
+      // station details and photos are on, so its request id is a claim id
+      // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
+      // the owner can add a photo right under the "Saved." line. Without
+      // station-photos.js the host stays empty.
+      if (view.savedClaimId) {
+        var photoHost = el('div', 'ac-photo-host');
+        photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
+        photoHost.setAttribute('data-claim-id', view.savedClaimId);
+        status.parentNode.insertBefore(photoHost, status.nextSibling);
+        trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
+        view.savedClaimId = null;
+      }
+    }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var built = buildClaimBody(choice());
@@ -1355,6 +1621,7 @@
         return;
       }
       var claim = built.body;
+      if (link) { saveAsOwner(); return; }
       submit.disabled = true;
       status.setAttribute('data-busy', '');
       setStatus(status, { text: 'Asking for a code…', kind: 'info' });
@@ -1382,9 +1649,91 @@
         setStatus(status, { text: msg, kind: 'error' });
       }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
     });
+
+    // saveAsOwner sends the edit through the account link and, once the
+    // ingestor applied it, draws the section again: the height line, the
+    // Station block and the change log then show the new values.
+    function saveAsOwner() {
+      var AS = root.AccountStation;
+      submit.disabled = true;
+      status.setAttribute('data-busy', '');
+      setStatus(status, { text: 'Saving\u2026', kind: 'info' });
+      loadStation(n, view).then(function () {
+        // The body is built only now: the inputs are pre-filled from
+        // /station by this point, and a details set replaces every value,
+        // so a Save tapped before the answer must not drop the approved
+        // ones (review PR#1095 L1).
+        var built2 = buildClaimBody(choice());
+        if (built2.error) {
+          setStatus(status, { text: built2.error, kind: 'error' });
+          return;
+        }
+        var claim = built2.body;
+        return AS.save(n.public_key, claim, function () { return view.alive; }).then(function (res) {
+          if (!view.alive) return;
+          view.station = null;
+          view.flash = AS.savedText(res.review);
+          view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
+          renderOwnerSection(view.section, n, view);
+        });
+      }).then(null, function (err) {
+        if (view.alive && status.isConnected) setStatus(status, { text: err.message, kind: 'error' });
+      }).then(function () { status.removeAttribute('data-busy'); if (submit.isConnected) sync(); });
+    }
+  }
+
+  // ownerPhotoClaim is the claim id an owner's saved edit offers a photo
+  // for (#1017 M6, review PR#1102 F4): the edit's request id is its claim
+  // row's id, which the photo upload takes while it sets station details;
+  // null without details or with photos off.
+  function ownerPhotoClaim(claim, requestId, cfg) {
+    return claim && claim.details && cfg && cfg.photosEnabled && ID_RE.test(String(requestId || '')) ? String(requestId) : null;
+  }
+
+  // photoUploadOffered: the claim view offers a photo upload once the claim
+  // is proven or approved, sets station details (unknown when another tab
+  // made it: the server decides), and photos are on (cfg.photosEnabled).
+  // Before the proof the upload route answers 409.
+  function photoUploadOffered(st, info, cfg) {
+    if (!cfg || !cfg.photosEnabled || !st || (st.status !== 'proven' && st.status !== 'approved')) return false;
+    return !info || partsOf(info).details === 'set';
+  }
+
+  // mountPhotoUpload puts the owner's photo upload for claim requestId into
+  // host (station-photos.js); null without that module. It is the one entry
+  // point for any owner flow that holds a claim's request id.
+  function mountPhotoUpload(host, requestId) {
+    var P = sp();
+    if (!P || !host || !ID_RE.test(requestId)) return null;
+    return P.mountUploader(host, { requestId: requestId, request: request, createStatusPoller: createStatusPoller });
+  }
+
+  // trackUploader keeps an owner view's uploader so disposeUploaders can
+  // stop its poller and revoke its preview's object URL when the view is
+  // drawn again, started over or left (review PR#1102 F7).
+  function trackUploader(view, u) {
+    if (u) (view.uploaders || (view.uploaders = [])).push(u);
+    return u;
+  }
+  function disposeUploaders(view) {
+    var us = view.uploaders || [];
+    view.uploaders = [];
+    us.forEach(function (u) { u.destroy(); });
+  }
+
+  // keepPhotosChoice is whether a details set sends photo "keep": the
+  // owner's tick when /station answered and the node has photos, nothing
+  // when it answered without photos, and keep while the answer is unknown
+  // (not yet there, or failed), so a quick Save never drops photos the form
+  // could not show (review PR#1102 F6; the server takes "keep" with any
+  // details).
+  function keepPhotosChoice(known, offered, ticked) {
+    if (!known) return true;
+    return offered && ticked;
   }
 
   function renderClaim(body, n, view, id, info) {
+    disposeUploaders(view);
     body.textContent = '';
     var wrap = el('div', 'ac-claim');
     wrap.setAttribute('data-claim-id', id);
@@ -1416,6 +1765,10 @@
     var restore = el('p', 'ac-restore');
     restore.hidden = true;
     wrap.appendChild(restore);
+    // #1017 M6: once proven, the photo upload, in the same view.
+    var photoHost = el('div', 'ac-photo-host');
+    wrap.appendChild(photoHost);
+    var uploader = null;
 
     setStatus(status, statusInfo({ status: 'queued' }));
     var last = null;
@@ -1429,6 +1782,7 @@
         restore.textContent = 'You can now give the node its usual name back' +
           (info && info.originalName ? ' (set name ' + info.originalName + ')' : '') + ' and send an advert again.';
       }
+      if (!uploader && photoUploadOffered(st, info, view)) uploader = trackUploader(view, mountPhotoUpload(photoHost, id));
     };
     view.onGiveUp = function () {
       setStatus(status, { text: giveUpText(last), kind: 'info' });
@@ -1441,6 +1795,7 @@
     });
     fresh.addEventListener('click', function () {
       view.poller.cancel();
+      disposeUploaders(view);
       history.replaceState(null, '', claimHash(n.public_key, null));
       if (hasPosition(n)) {
         renderForm(body, n, view);
@@ -1504,7 +1859,7 @@
   var admin = null; // { container, filter, poller, deciding: {id, text} }
 
   function adminInit(container) {
-    admin = { container: container, filter: null, deciding: null };
+    admin = { container: container, filter: null, deciding: null, disposers: [] };
     admin.poller = createStatusPoller({
       fetchStatus: statusOf,
       isAlive: function () { return !!admin && admin.container.isConnected; },
@@ -1553,6 +1908,7 @@
 
   function adminDestroy() {
     if (admin && admin.poller) admin.poller.cancel();
+    disposePhotoRows();
     admin = null;
   }
 
@@ -1575,9 +1931,13 @@
     else if (r.top < (parseFloat(cs.scrollMarginTop) || 0)) line.scrollIntoView({ block: 'start' });
   }
 
+  // rowOf is the list row of a claim or a photo id.
   function rowOf(id) {
     var rows = document.querySelectorAll('#acAdminList .ac-item');
-    for (var i = 0; i < rows.length; i++) if (id && rows[i].getAttribute('data-claim-id') === String(id)) return rows[i];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (id && (r.getAttribute('data-claim-id') === String(id) || r.getAttribute('data-photo-id') === String(id))) return r;
+    }
     return null;
   }
 
@@ -1602,6 +1962,9 @@
   function renderAdminBody() {
     var body = document.getElementById('acAdminBody');
     if (!body || !admin || !admin.filter) return;
+    // The photo rows' object URLs and observers go with the list: on a
+    // filter switch (review PR#1102 F8), on Lock and on a refused key (N4).
+    disposePhotoRows();
     body.textContent = '';
     if (!adminSession.has()) {
       var form = el('form', 'ac-key-form');
@@ -1634,7 +1997,7 @@
     var group = el('div', 'ac-filters');
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', 'Show claims');
-    FILTERS.forEach(function (f) {
+    ADMIN_VIEWS.forEach(function (f) {
       var b = button(f[1], 'btn btn-secondary ac-filter', { 'data-filter': f[0], 'aria-pressed': String(admin.filter === f[0]) });
       b.addEventListener('click', function () {
         admin.filter = f[0];
@@ -1670,6 +2033,7 @@
     var list = document.getElementById('acAdminList');
     if (!list || !admin) return Promise.resolve();
     var filter = admin.filter;
+    if (filter === PHOTOS_VIEW) return loadAdminPhotos(list);
     list.setAttribute('aria-busy', 'true');
     return request('GET', '/admin/antenna-claims?status=' + encodeURIComponent(filter), { admin: true }).then(function (data) {
       var claims = data && Array.isArray(data.claims) ? data.claims : [];
@@ -1702,6 +2066,63 @@
       return;
     }
     adminStatus((err && err.message) || 'Something went wrong.', 'error');
+  }
+
+  // ── Admin Photos view (#1017 M6) ───────────────────────────────────────
+  // The station photos, newest first, under the review checklist. Each
+  // image is fetched with the key as a blob when its row nears the screen
+  // (one request per photo, the key never in a URL); its object URL and
+  // observer go with the list.
+  function disposePhotoRows() {
+    if (!admin) return;
+    admin.disposers.forEach(function (f) { f(); });
+    admin.disposers = [];
+  }
+
+  function loadAdminPhotos(list) {
+    var P = sp();
+    list.setAttribute('aria-busy', 'true');
+    return request('GET', '/admin/antenna-claims/photos', { admin: true }).then(function (data) {
+      if (!admin || admin.filter !== PHOTOS_VIEW || !list.isConnected) return;
+      var photos = data && Array.isArray(data.photos) ? data.photos : [];
+      disposePhotoRows();
+      list.textContent = '';
+      var parent = list.parentNode;
+      var old = parent && parent.querySelector('.ac-photo-checklist');
+      if (P && parent && !old) parent.insertBefore(P.renderChecklist(), list);
+      if (!photos.length || !P) list.appendChild(el('li', 'ac-empty', 'No photos to review or shown.'));
+      if (P) {
+        photos.forEach(function (p) {
+          list.appendChild(P.renderAdminRow(p, {
+            loadImage: function (id) { return request('GET', '/admin/antenna-claims/photos/' + encodeURIComponent(id), { admin: true, blob: true }); },
+            track: function (f) { if (admin) admin.disposers.push(f); else f(); },
+            nodeHref: function (pk) { return PUBKEY_RE.test(pk) ? claimHash(pk, null) : ''; },
+            onDecide: decidePhoto
+          }));
+        });
+      }
+      list.setAttribute('aria-busy', 'false');
+      if (data && data.enabled === false) adminStatus('Station photos are currently off; photos can still be removed.', 'info');
+    }, onAdminError);
+  }
+
+  var PHOTO_DONE = { approve: 'approved', reject: 'taken down' };
+
+  function decidePhoto(p, op, li) {
+    var buttons = li.querySelectorAll('button');
+    Array.prototype.forEach.call(buttons, function (b) { b.disabled = true; });
+    admin.deciding = { id: p.id, text: 'the photo of ' + (p.name || 'the node') + ' ' + PHOTO_DONE[op], claim: null };
+    showDecision(p.id, (op === 'approve' ? 'Approving' : 'Taking down') + ' the photo…', 'info');
+    request('POST', '/admin/antenna-claims/photos/' + encodeURIComponent(p.id) + '/' + op, { admin: true }).then(function (res) {
+      if (!admin) return;
+      admin.poller.start(res.requestId);
+    }, function (err) {
+      Array.prototype.forEach.call(buttons, function (b) { b.disabled = false; });
+      if (err && (err.status === 401 || err.status === 403) && err.message !== 'station photos are disabled') { onAdminError(err); return; }
+      var text = 'Not possible: ' + ((err && err.message) || 'the request failed') + '.';
+      if (err && (err.status === 409 || err.status === 404)) loadAdminList().then(function () { showDecision(p.id, text + ' The list is refreshed.', 'error'); });
+      else showDecision(p.id, text, 'error');
+    });
   }
 
   var DECISION_LABEL = { approve: 'Approve', reject: 'Reject', revoke: 'Revoke' };
@@ -1817,7 +2238,11 @@
     stationView: stationView,
     compassPoint: compassPoint,
     stationPrefill: stationPrefill,
+    ownerPhotoClaim: ownerPhotoClaim,
     keptStationFields: keptStationFields,
+    parseStationFields: parseStationFields,
+    stationFieldsShown: stationFieldsShown,
+    STATION_FIELDS: STATION_FIELDS,
     stationHardwareKey: stationHardwareKey,
     checkHardwareModel: checkHardwareModel,
     adminNeedsHardware: adminNeedsHardware,
@@ -1829,6 +2254,13 @@
     currentHeight: currentHeight,
     hasPosition: hasPosition,
     FILTERS: FILTERS,
+    ADMIN_VIEWS: ADMIN_VIEWS,
+    configFlags: configFlags,
+    photoUploadOffered: photoUploadOffered,
+    mountPhotoUpload: mountPhotoUpload,
+    trackUploader: trackUploader,
+    disposeUploaders: disposeUploaders,
+    keepPhotosChoice: keepPhotosChoice,
     parseHeight: parseHeight,
     utf8Length: utf8Length,
     checkName: checkName,

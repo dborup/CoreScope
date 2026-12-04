@@ -4,7 +4,8 @@
 // Node links on the account page: link repeaters and room servers you
 // control with one code (the manual proof: the code in each node's name and
 // an advert from each), the owner card per node with its anonymous
-// co-owners, leaving, the public "N verified owners" opt-in, objections to
+// co-owners, leaving, the public opt-in (owner list and node page count,
+// #1114 M2), objections to
 // the administrator, and the notices. Also the node page's public owner
 // count.
 //
@@ -13,7 +14,8 @@
 //                                                     404 unknown/hidden/not a repeater or room · 409 at the cap / already an owner · 429
 //   GET    /api/account/links/requests/{id}        → {status: queued|pending|error, error, expiresAt, nodes:[{pubkey, status: pending|linked|expired|refused, refusal}]}
 //   DELETE /api/account/links/{pubkey}             → 202 {requestId} (leave; never budget-blocked)
-//   POST   /api/account/links/{pubkey}/visibility  {showPublic} → 202 {requestId}
+//   POST   /api/account/links/{pubkey}/visibility  {showPublic, consent} → 202 {requestId}
+//                                                     consent 1 = the owner-list label (#1114); 400 for consent with showPublic false
 //   POST   /api/account/notices/read {noticeId}    → 202 {requestId}
 //   POST   /api/account/objections {linkId, reason, note} → 202 {requestId} · 403 not allowed · 409 already open
 //   POST   /api/account/objections/{id}/withdraw   → 202 {requestId}
@@ -44,6 +46,31 @@
 
   function tierLabel(tier) {
     return tier === 'self_reported' ? 'Admin login (self-reported)' : 'Verified owner';
+  }
+
+  // #1114 M2: the public opt-in, under the owner-list label. Only an opt-in
+  // given under this label (showPublicConsent 1) puts the owner on the
+  // public owner list; one given under the old "Show 'N verified owners'"
+  // label (consent 0) does not (owner decision on the #1115 review), so the
+  // box is ticked only for consent 1 and an old opt-in is told apart.
+  var VISIBILITY_LABEL = 'Show me as an owner of this node publicly (owner list and the node page count)';
+  var CONSENT_OWNER_LIST = 1;
+
+  function visibilityState(l) {
+    var on = !!(l && l.showPublic);
+    var listed = on && Number(l.showPublicConsent) === CONSENT_OWNER_LIST;
+    return { checked: listed, legacy: on && !listed };
+  }
+
+  // visibilityBody is the POST body: an opt-out carries no consent (the
+  // server refuses consent 1 with showPublic false, so none is sent).
+  function visibilityBody(checked) {
+    return checked ? { showPublic: true, consent: CONSENT_OWNER_LIST } : { showPublic: false };
+  }
+
+  // Offered to both tiers (owner decision 1 on #1114).
+  function visibilityOffered(l) {
+    return !!(l && (l.tier === 'verified' || l.tier === 'self_reported'));
   }
 
   // linkable is the account's My nodes that can be linked: repeaters and
@@ -213,7 +240,7 @@
     links.id = 'acct-links';
     links.setAttribute('data-testid', 'account-links');
     links.appendChild(el('h2', 'acct-h2', 'Nodes you own'));
-    links.appendChild(el('p', 'acct-note', 'Prove that you control a repeater or room server: put a code in its name and send an advert. Nobody else can see that you own it.'));
+    links.appendChild(el('p', 'acct-note', 'Prove that you control a repeater or room server: put a code in its name and send an advert. Nobody else can see that you own it unless you choose to show it below.'));
     var line = el('p', 'acct-status');
     line.setAttribute('aria-live', 'polite');
     line.setAttribute('data-testid', 'account-links-status');
@@ -289,29 +316,14 @@
       li.appendChild(ul);
     }
     var actions = el('div', 'acct-actions');
-    if (l.tier === 'verified') {
-      var lab = el('label', 'acct-check');
-      var box = el('input');
-      box.type = 'checkbox';
-      box.checked = !!l.showPublic;
-      box.setAttribute('data-testid', 'account-show-public');
-      lab.appendChild(box);
-      lab.appendChild(document.createTextNode(' Show “N verified owners” on the node page'));
-      box.addEventListener('change', function () {
-        box.disabled = true;
-        queueWrite(deps, line, {
-          waiting: 'Saving…',
-          done: box.checked ? 'Saved: the node page will show its number of verified owners.' : 'Saved: the node page shows no owners.',
-          failed: 'That did not save'
-        }, function () {
-          return deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', { showPublic: box.checked });
-        }, function () { box.disabled = false; }, function () {
-          box.checked = !box.checked;
-          status(line, 'That did not save. Try again.', 'error');
-        });
-      });
-      actions.appendChild(lab);
-    }
+    // #1018 M2d: the owner edits the station data on the node page, with
+    // no code and no advert.
+    var edit = el('a', 'btn btn-primary acct-edit-station', 'Edit station data');
+    var key = encodeURIComponent(l.pubkey); // a hex key, encoded: no markup and no scheme can reach the hash link
+    edit.setAttribute('href', '#/nodes/' + key + '?section=node-antenna');
+    edit.setAttribute('data-testid', 'account-edit-station');
+    actions.appendChild(edit);
+    if (visibilityOffered(l)) actions.appendChild(visibilityControl(l, deps, line));
     var leave = button('Leave', 'btn btn-secondary acct-btn-danger', 'account-leave');
     leave.setAttribute('aria-label', 'Stop being an owner of ' + (l.name || 'this node'));
     leave.addEventListener('click', function () {
@@ -334,6 +346,49 @@
     actions.appendChild(leave);
     li.appendChild(actions);
     return li;
+  }
+
+  // visibilityControl is the opt-in checkbox, plus, for an opt-in given
+  // under the old label, a line that says so and a way to withdraw it.
+  function visibilityControl(l, deps, line) {
+    var st = visibilityState(l);
+    var wrap = el('div', 'acct-visibility');
+    var lab = el('label', 'acct-check');
+    var box = el('input');
+    box.type = 'checkbox';
+    box.checked = st.checked;
+    box.setAttribute('data-testid', 'account-show-public');
+    lab.appendChild(box);
+    lab.appendChild(document.createTextNode(' ' + VISIBILITY_LABEL));
+    wrap.appendChild(lab);
+    function send(checked, restore, onFail) {
+      queueWrite(deps, line, {
+        waiting: 'Saving…',
+        done: checked ? 'Saved: you are shown as an owner of this node on the public owner list.' : 'Saved: you are not shown publicly as an owner of this node.',
+        failed: 'That did not save'
+      }, function () {
+        return deps.call('POST', '/account/links/' + encodeURIComponent(l.pubkey) + '/visibility', visibilityBody(checked));
+      }, restore, onFail);
+    }
+    box.addEventListener('change', function () {
+      box.disabled = true;
+      send(box.checked, function () { box.disabled = false; }, function () {
+        box.checked = !box.checked;
+        status(line, 'That did not save. Try again.', 'error');
+      });
+    });
+    if (st.legacy) {
+      var note = el('p', 'acct-muted acct-legacy-public', 'You chose earlier to show only the “N verified owners” count on the node page. That does not put you on the owner list. ');
+      note.setAttribute('data-testid', 'account-show-public-legacy');
+      var stop = button('Stop showing the count', 'btn btn-secondary', 'account-show-public-stop');
+      stop.addEventListener('click', function () {
+        stop.disabled = true;
+        send(false, function () { stop.disabled = false; }, function () { status(line, 'That did not save. Try again.', 'error'); });
+      });
+      note.appendChild(stop);
+      wrap.appendChild(note);
+    }
+    return wrap;
   }
 
   function coOwnerRow(l, c, deps, line) {
@@ -642,6 +697,10 @@
     scrollToTab: scrollToTab,
     mountNodeOwners: mountNodeOwners,
     tierLabel: tierLabel,
+    VISIBILITY_LABEL: VISIBILITY_LABEL,
+    visibilityState: visibilityState,
+    visibilityBody: visibilityBody,
+    visibilityOffered: visibilityOffered,
     linkable: linkable,
     chip: chip,
     batchDone: batchDone,

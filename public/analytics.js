@@ -252,6 +252,7 @@
             <button class="tab-btn" data-tab="areas">Areas</button>
             <button class="tab-btn" data-tab="hardware">Hardware</button>
             <button class="tab-btn" data-tab="power">Power cut</button>
+            <button class="tab-btn" data-tab="owners" hidden>Owners</button>
             <button class="tab-btn" data-tab="dagi-areas" hidden>Areas (DAGI)</button>
             <button class="tab-btn" data-tab="prefix-tool">Prefix Tool</button>
           </div>
@@ -338,6 +339,14 @@
       const dagiBtn = tabBtns.find(b => b.dataset.tab === 'dagi-areas');
       DagiFilter.enabled().then(function (on) { if (on && dagiBtn && dagiBtn.isConnected) dagiBtn.hidden = false; });
     }
+    // #1114 M2: the Owners button shows once /api/account/config says owner
+    // accounts are on. A deep link still opens the tab, which then says so.
+    const ownersBtn = tabBtns.find(b => b.dataset.tab === 'owners');
+    if (ownersBtn) {
+      api('/account/config', { ttl: 60000 }).then(function (c) {
+        if (c && c.enabled === true && ownersBtn.isConnected) ownersBtn.hidden = false;
+      }).catch(function () { /* stays hidden */ });
+    }
     setAreaFilterVisibility(_currentTab);
     _regionChangeHandler = RegionFilter.onChange(reloadForFilters);
     _areaChangeHandler = AreaFilter.onChange(reloadForFilters);
@@ -411,6 +420,9 @@
       // overview again: its table uses CSS variables, and its map restyles
       // itself through ThemeWatch (theme-watch.js), dark-mode toggle included.
       if (_currentTab === 'dagi-areas') return;
+      // #1114 M2: Owners is drawn on CSS variables only; a redraw would
+      // only lose the open page of the owner list.
+      if (_currentTab === 'owners') return;
       renderTab(_currentTab);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -526,7 +538,7 @@
     'rf-health': ['range', 'observer', 'from', 'to'],
     collisions: ['section'],
     hashsizes: [HASHSTATS_MB_FILTER.param, HASHSTATS_MB_SORT.param, HASHSTATS_MB_DIR.param],
-    scopes: [SCOPES_SUBTAB.param, SCOPES_WINDOW.param, 'saq', 'sap', 'sav', 'scope'],
+    scopes: [SCOPES_SUBTAB.param, SCOPES_WINDOW.param, 'saq', 'sap', 'sav', 'scope', 'slf', 'sls'],
     wardriving: [WARDRIVING_WINDOW.param],
     'repeater-metrics': [BUSIEST_SORT.param, BUSIEST_OBSERVERS.param, BUSIEST_LIMIT.param],
     // #896 — the open distribution bucket (#896 M1 block below).
@@ -534,6 +546,8 @@
     // #1002 M2/M3 — the Areas (DAGI) comparison's layer and sort, and
     // whether its map is shown.
     'dagi-areas': ['layer', 'sort', 'map'],
+    // #1114 M2 — the Owners tab's coverage layer, list order and page.
+    'owners': ['olayer', 'osort', 'opage'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -720,6 +734,8 @@
       case 'dagi-areas': if (window.AnalyticsDagiAreas) await AnalyticsDagiAreas.render(el); break;
       // #1017 M7 — public/analytics-stations.js, one cached /analytics/stations.
       case 'hardware': case 'power': if (window.AnalyticsStations) await AnalyticsStations.render(el, tab, api, function () { return _currentTab === tab; }); break;
+      // #1114 M2 — public/analytics-owners.js, one page of /analytics/owners.
+      case 'owners': if (window.AnalyticsOwners) await AnalyticsOwners.render(el, api, function () { return _currentTab === 'owners'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {
@@ -5596,9 +5612,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
         },
         // #414 — the transport view counts only observers in the global region selection.
         region: function() { return window.RegionFilter && RegionFilter.getRegionParam ? RegionFilter.getRegionParam() : ''; },
-        onState: function(query, page, view, scope) {
+        onState: function(query, page, view, scope, loc) {
           var region = view === 'transport' && window.RegionFilter && RegionFilter.getRegionParam ? RegionFilter.getRegionParam() : '';
-          history.replaceState(history.state, '', window.ScopeAudit.hashWithState(location.hash, query, page, view, scope, region));
+          history.replaceState(history.state, '', window.ScopeAudit.hashWithState(location.hash, query, page, view, scope, region, loc));
         }
       }) : null;
       _scopeAuditView = auditView;

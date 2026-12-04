@@ -76,7 +76,11 @@ func (f *fake) requests() []seen {
 
 func tile(t testing.TB, format string) []byte {
 	var buf bytes.Buffer
-	img := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	edge := 256
+	if format == "png512" { // the Skærmkort WMS tile (#1065 M6)
+		edge, format = 512, "png"
+	}
+	img := image.NewRGBA(image.Rect(0, 0, edge, edge))
 	var err error
 	if format == "png" {
 		err = png.Encode(&buf, img)
@@ -142,6 +146,12 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Host == "api.dataforsyningen.dk" && r.URL.Path == "/"+dhm.ExaggeratedWMSService,
 		r.Host == "wms.datafordeler.dk" && r.URL.Path == "/"+dhm.WMSService:
 		answer("image/png", tile(nil, "png"))
+	case r.Host == "wms.datafordeler.dk" && strings.HasPrefix(r.URL.Path, "/Dkskaermkort/"): // #1065 M6 Skærmkort
+		if r.URL.Query().Get(dhm.APIKeyParam) == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		answer("image/png", tile(nil, "png512"))
 	case r.Host == "wmts.datafordeler.dk" && r.URL.Path == "/"+dhm.OrthoWMTSService:
 		// #1065 M4: like the real WMTS, 401 without a key.
 		if r.URL.Query().Get(dhm.APIKeyParam) == "" {
@@ -612,28 +622,6 @@ func TestProbeURLsAreTheClientBuilders(t *testing.T) {
 	for _, name := range append(append(append(append([]string(nil), tokenProbes...), keyProbes...), orthoKeyProbes...), append(tokenlessProbes, "skraafoto-cdn-range")...) {
 		if _, ok := urls[name]; !ok {
 			t.Errorf("no probe %s", name)
-		}
-	}
-}
-
-// Skærmkort has no Go request builder (#741 builds its WMS URL in the
-// browser), so it is listed as SKIP with that reason, never as a
-// hand-written URL. #741 is merged (#805), so the reason must not say it
-// is pending.
-func TestSkaermkortIsSkippedWithoutABuilder(t *testing.T) {
-	f := newFake(t)
-	code, out := runSmoke(t, f, "-config", writeConfig(t, `{"map":{"dhm":{"token":"`+testToken+`"}}}`))
-	if code != 0 {
-		t.Fatalf("exit %d\n%s", code, out)
-	}
-	if l := resultLine(t, out, "skaermkort-wms"); !strings.HasPrefix(l, "SKIP") || !strings.Contains(l, "#741") ||
-		!strings.Contains(l, "built in the browser") || strings.Contains(l, "not merged") ||
-		!strings.Contains(l, "map.tiles.providers.datafordeler.apiKey") || strings.Contains(l, "dataforsyningen.token") {
-		t.Fatalf("%q", l)
-	}
-	for _, s := range f.requests() {
-		if strings.Contains(strings.ToLower(s.rawQuery), "skaermkort") {
-			t.Fatalf("Skærmkort requested: %s", s.rawQuery)
 		}
 	}
 }

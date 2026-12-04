@@ -153,6 +153,12 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimStationFields(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims station fields: %w", err)
 	}
+	if err := ensureAntennaClaimPhotos(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_claim_photos: %w", err)
+	}
+	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
+	}
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
 	}
@@ -222,7 +228,8 @@ func (e *NotReadyError) Transient() bool {
 	}
 	for _, m := range e.Missing {
 		switch {
-		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem:
+		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
+			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -453,6 +460,30 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 			} else {
 				for _, c := range antennaClaimStationFieldColumns {
 					mustCol("node_antenna_claims", c.name)
+				}
+				// #1017 M5: the photo table and keep_photos, added
+				// after the station fields.
+				ph, err := migrationRecorded(tx, AntennaClaimPhotosMigration)
+				if err != nil {
+					probeFailed(AntennaClaimPhotosItem, err)
+				} else if !ph {
+					missing = append(missing, AntennaClaimPhotosItem)
+				} else {
+					for _, c := range antennaClaimPhotoColumns {
+						mustCol("node_antenna_claims", c.name)
+					}
+					mustTable("node_claim_photos")
+				}
+				// #1018 M2d: who edited through an account link.
+				lc, err := migrationRecorded(tx, AntennaClaimLinkMigration)
+				if err != nil {
+					probeFailed(AntennaClaimLinkItem, err)
+				} else if !lc {
+					missing = append(missing, AntennaClaimLinkItem)
+				} else {
+					for _, c := range antennaClaimLinkColumns {
+						mustCol("node_antenna_claims", c.name)
+					}
 				}
 			}
 		}
@@ -1498,7 +1529,13 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimHardware(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
-	return ensureAntennaClaimStationFields(rw, func(string, ...interface{}) {})
+	if err := ensureAntennaClaimStationFields(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	if err := ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	return ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {})
 }
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
@@ -1575,6 +1612,7 @@ var accountDDL = []string{
 		ended_at INTEGER NULL,
 		ended_by TEXT NULL CHECK(ended_by IS NULL OR ended_by IN ('owner','admin','verified_at_cap','upgrade')),
 		show_public INTEGER NOT NULL DEFAULT 0 CHECK(show_public IN (0,1)),
+		show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0),
 		CHECK((tier = 'verified') = (proof_hash IS NOT NULL)),
 		CHECK((status = 'active') = (ended_at IS NULL))
 	)`,
@@ -1638,9 +1676,25 @@ func EnsureAccounts(rw *sql.DB) error {
 			}
 		}
 	}
-	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
+	// #1114: the label an opt-in was given under (account.ConsentNodeCount,
+	// ConsentOwnerList). Rows opted in before it existed keep 0, the old
+	// "N verified owners" label: they are not in the public owner list.
+	has, err := TableHasColumn(rw, "account_node_links", "show_public_consent")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE account_node_links ADD COLUMN ` + LinkConsentColumnDDL); err != nil {
+			return err
+		}
+	}
+	_, err = rw.Exec(`CREATE INDEX IF NOT EXISTS idx_account_proofs_batch ON account_proofs(batch_id) WHERE batch_id IS NOT NULL`)
 	return err
 }
+
+// LinkConsentColumnDDL is account_node_links.show_public_consent as
+// EnsureAccounts adds it to an older table (#1114).
+const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the
@@ -1795,11 +1849,90 @@ func ensureAntennaClaimStationFields(rw *sql.DB, logf Logger) error {
 	return addAntennaClaimColumns(rw, logf, AntennaClaimStationFieldsMigration, antennaClaimStationFieldColumns, "#1017 M3 station-field")
 }
 
-// addAntennaClaimColumns adds cols to node_antenna_claims in one transaction
-// and records migration. Each column is guarded by tableHasColumn, so it is
-// idempotent and also repairs a table that was rebuilt under a recorded
-// migration. It logs only when it added a column.
-func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []struct{ name, ddl string }, what string) error {
+// AntennaClaimLinkMigration records the #1018 M2d columns: an owner's edit
+// through an account link names the account and the link, and every row
+// says how it came (via).
+const AntennaClaimLinkMigration = "antenna_claim_link_columns_v1"
+
+// AntennaClaimLinkItem is AssertReady's item for a claims table the ingestor
+// has not given the M2d columns yet: transient.
+const AntennaClaimLinkItem = "migration:" + AntennaClaimLinkMigration
+
+// antennaClaimLinkColumns are the #1018 M2d columns. via is NULL on older
+// rows (an advert claim); a link edit names its account and link, an advert
+// claim names neither. The account and link ids are not foreign keys: the
+// change log keeps an edit after its account or link is gone, as "a former
+// owner".
+var antennaClaimLinkColumns = []struct{ name, ddl string }{
+	{"via", `via TEXT NULL CHECK(via IS NULL OR via IN ('advert','link'))`},
+	{"account_id", `account_id TEXT NULL CHECK(account_id IS NULL OR (via IS 'link' AND length(account_id) = 32))`},
+	{"link_id", `link_id TEXT NULL CHECK(link_id IS NULL OR (via IS 'link' AND length(link_id) = 32))`},
+}
+
+// ensureAntennaClaimLinkColumns adds the #1018 M2d columns and their index
+// (the change log reads one node's rows; the per-node edit limit counts
+// them), and records AntennaClaimLinkMigration.
+func ensureAntennaClaimLinkColumns(rw *sql.DB, logf Logger) error {
+	if err := addAntennaClaimColumns(rw, logf, AntennaClaimLinkMigration, antennaClaimLinkColumns, "#1018 M2d link"); err != nil {
+		return err
+	}
+	_, err := rw.Exec(`CREATE INDEX IF NOT EXISTS idx_node_antenna_claims_pubkey_created ON node_antenna_claims(pubkey, created_at)`)
+	return err
+}
+
+// AntennaClaimPhotosMigration records the #1017 M5 station photos: the
+// node_claim_photos table and node_antenna_claims.keep_photos.
+const AntennaClaimPhotosMigration = "antenna_claim_photos_v1"
+
+// AntennaClaimPhotosItem is AssertReady's item for a claims table the
+// ingestor has not given the photo table yet: transient.
+const AntennaClaimPhotosItem = "migration:" + AntennaClaimPhotosMigration
+
+// antennaClaimPhotoColumns: keep_photos is the claim's "photo: keep"
+// (antennaclaim.Command.KeepPhotos), only on a details set.
+var antennaClaimPhotoColumns = []struct{ name, ddl string }{
+	{"keep_photos", `keep_photos INTEGER NOT NULL DEFAULT 0 CHECK(keep_photos IN (0,1) AND (keep_photos = 0 OR details_op IS 'set'))`},
+}
+
+// CreateNodeClaimPhotosSQL is the station photo table (#1017 M5). The
+// ingestor is its only writer; the files live in antennaclaim.PhotoDir under
+// the photo id. A photo is pending or approved: a rejected one is deleted,
+// row and files. The CHECKs mirror antennaclaim.PhotoFiles.Valid: the id is
+// exactly 16 lowercase hex characters (it names a directory), bytes counts
+// both files, and the dimensions are the full image's. The cascade drops
+// the rows of a pruned claim; the ingestor's sweep then removes the files.
+const CreateNodeClaimPhotosSQL = `CREATE TABLE IF NOT EXISTS node_claim_photos (
+		photo_id TEXT PRIMARY KEY CHECK(length(photo_id) = 16 AND photo_id NOT GLOB '*[^0-9a-f]*'),
+		request_id TEXT NOT NULL REFERENCES node_antenna_claims(request_id) ON DELETE CASCADE,
+		pubkey TEXT NOT NULL CHECK(length(pubkey) = 64),
+		status TEXT NOT NULL CHECK(status IN ('pending','approved')),
+		sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+		thumb_sha256 TEXT NOT NULL CHECK(length(thumb_sha256) = 64),
+		bytes INTEGER NOT NULL CHECK(bytes BETWEEN 1 AND 1048576),
+		width INTEGER NOT NULL CHECK(width BETWEEN 1 AND 1600),
+		height INTEGER NOT NULL CHECK(height BETWEEN 1 AND 1600),
+		created_at INTEGER NOT NULL,
+		reviewed_at INTEGER NULL,
+		CHECK((status = 'approved') = (reviewed_at IS NOT NULL))
+	)`
+
+// ensureAntennaClaimPhotos adds keep_photos and the photo table in one
+// transaction and records AntennaClaimPhotosMigration.
+func ensureAntennaClaimPhotos(rw *sql.DB, logf Logger) error {
+	return addAntennaClaimColumns(rw, logf, AntennaClaimPhotosMigration, antennaClaimPhotoColumns, "#1017 M5 photo",
+		CreateNodeClaimPhotosSQL,
+		// PREFLIGHT: async=false reason="index on node_claim_photos, a new table bounded by the photo caps; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photos_pubkey ON node_claim_photos(pubkey, status)`,
+		// PREFLIGHT: async=false reason="index on node_claim_photos, a new table bounded by the photo caps; no scan of existing data"
+		`CREATE INDEX IF NOT EXISTS idx_node_claim_photos_request ON node_claim_photos(request_id)`)
+}
+
+// addAntennaClaimColumns adds cols to node_antenna_claims in one transaction,
+// runs the idempotent statements extra (CREATE … IF NOT EXISTS) in the same
+// transaction, and records migration. Each column is guarded by
+// tableHasColumn, so it is idempotent and also repairs a table that was
+// rebuilt under a recorded migration. It logs only when it added a column.
+func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []struct{ name, ddl string }, what string, extra ...string) error {
 	if err := ensureMigrationsTable(rw); err != nil {
 		return err
 	}
@@ -1822,6 +1955,11 @@ func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []st
 			return fmt.Errorf("add %s: %w", c.name, err)
 		}
 		added++
+	}
+	for _, q := range extra {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`, migration); err != nil {
 		return fmt.Errorf("record %s: %w", migration, err)

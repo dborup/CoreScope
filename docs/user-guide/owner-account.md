@@ -101,9 +101,30 @@ A node can have up to 5 owners (the operator may set another limit), for a club 
 - **Object.** If you were an owner before someone joined and do not know them, tap **Object** next to them within 30 days, choose a reason and, if you like, add a note. The note is only shown to the administrator, who decides: the co-owner is removed or kept, and you get a notice either way.
 - A node that already has the maximum number of owners takes no new one; a code for it is refused. A node can also gain at most 3 new owners in 24 hours.
 
+### Station data for your nodes
+
+Once a node is linked to your account, you fill in its station data on the node page, with no code and no advert:
+
+1. On the account page, tap **Edit station data** on the node's card (or open the node page while signed in).
+2. The owner section says **You own this node** and its button is **Save**. Choose **Set the height** and **Set the details**, fill in what you know: the hardware, the antenna (type, gain, direction and beamwidth for a yagi or panel), the installation, the power sources (battery and solar panel size), the TX power at the antenna port and the cable loss, and a public contact if you want one.
+3. Tap **Save**. The page waits a moment until it is stored and then shows the new values in the **Station** block straight away.
+
+This works the same whether you linked the node with a code in its name (verified owner) or in one go with Bluetooth or USB (admin login).
+
+- **What waits for the administrator:** only station photos. Everything you save is used at once, the public contact and a hardware model typed in by hand included. The contact for the administrator is never shown publicly or to other owners.
+- **A new co-owner:** probation is off unless the operator turns it on (`probationHours`, e.g. 72). When it is on, and you joined a node that already had an owner, your changes are checked by an administrator for that many hours after you joined. Proving a self-reported link later does not start it again. If another owner objects to you, your changes wait for the administrator's decision, also after you prove the node, and also if you leave the node and link it again.
+- **Several owners:** the newest change wins. The node page's **Change log**, which only the owners see, lists every change, who made it (*You*, *Co-owner A*, …, never a name) and whether it is in use, replaced or waiting.
+- The node needs a position (it sends one in its adverts) before station data can be set.
+
 ### What is public
 
-Nothing, unless you choose it: tick **Show "N verified owners" on the node page** on the node's card. Once at least one owner has, the node page shows how many verified owners the node has, never who they are.
+Nothing about you, unless you choose it: tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card. Both verified and self-reported owners can tick it, per node.
+
+- **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is the public contact you last saved through your account on one of those nodes; without one you are listed as "Anonymous owner". Your display name and companion key are never shown.
+- **The node page** shows how many verified owners the node has, never who they are. Self-reported owners are not counted there.
+- An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node card says so, and **Stop showing the count** withdraws it.
+
+The totals on the Owners tab (how many owners and owned nodes, coverage, station data) count every owner, ticked or not, without naming anyone.
 
 ## Privacy
 

@@ -215,6 +215,15 @@ type accountService struct {
 	linkOwners map[string]string
 	// linkOwnerOrder holds linkOwners' ids oldest first, for the eviction.
 	linkOwnerOrder []string
+	// ownerEdits holds the queued writes whose "done" has not been answered
+	// yet and that change what the public owner data shows: station edits
+	// (#1018 M2d), and the visibility changes, leaves and removals that can
+	// take an owner off the public owner list (#1114; ownerListOp). The
+	// first "done" drops the claim snapshots and the owner-list pass, so the
+	// node page and the Owners tab show it at once. Bounded
+	// (rememberOwnerEdit).
+	ownerEdits      map[string]bool
+	ownerEditsOrder []string
 
 	keyMu        sync.Mutex
 	key          []byte
@@ -234,7 +243,8 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 		trusted = cfg.WSTrustedProxies()
 	}
 	svc := &accountService{limits: ac.Limits(), db: db, now: time.Now, trusted: parseCIDRListQuiet(trusted),
-		redeemed: map[string]int64{}, revocations: map[string]string{}, linkOwners: map[string]string{}}
+		redeemed: map[string]int64{}, revocations: map[string]string{}, linkOwners: map[string]string{},
+		ownerEdits: map[string]bool{}}
 	svc.acctWrites = newKeyedRateLimiter(svc.limits.WritesPerHourPerAcct, time.Hour)
 	svc.acctWrites.now = func() time.Time { return svc.now() }
 	svc.linkCodes = newKeyedRateLimiter(svc.limits.LinkCodesPerHourPerAcct, time.Hour)
@@ -293,6 +303,22 @@ func (a *accountService) sessionKey() []byte {
 	}
 	a.key = k
 	return k
+}
+
+// linkConsentCol stands for account_node_links.show_public_consent (#1114)
+// in a query queryLinks runs.
+const linkConsentCol = "{{show_public_consent}}"
+
+// queryLinks runs q with linkConsentCol as the column l.show_public_consent.
+// On a table an ingestor older than #1114 made (no such column yet: it adds
+// it at start-up), it runs q again with 0, account.ConsentNodeCount: every
+// opt-in there was given under the old label.
+func queryLinks(ctx context.Context, db *sql.DB, q string, args ...interface{}) (*sql.Rows, error) {
+	rows, err := db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "l.show_public_consent"), args...)
+	if err != nil && strings.Contains(err.Error(), "no such column: l.show_public_consent") {
+		return db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "0"), args...)
+	}
+	return rows, err
 }
 
 func isMissingAccountTable(err error) bool {
@@ -635,6 +661,12 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 	case queued:
 		writeJSON(w, AccountRequestStatusResponse{Status: account.RequestQueued})
 	default:
+		if res.Status == account.RequestDone && a.takeOwnerEdit(id) {
+			// One bump per applied write, not per request: the next owner
+			// analytics request rebuilds once under the new epoch.
+			s.antennaClaims().invalidateOwners()
+			a.publicOwners.invalidate()
+		}
 		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error})
 	}
 }
@@ -896,6 +928,9 @@ func (s *Server) accountWrite(w http.ResponseWriter, r *http.Request, withBody, 
 	}
 	if cmd.Op == account.OpLink {
 		a.rememberLinkOwner(cmd.RequestID, cmd.AccountID)
+	}
+	if ownerListOp(cmd.Op) {
+		a.rememberOwnerEdit(cmd.RequestID)
 	}
 	if endSession {
 		clearSessionCookie(w)

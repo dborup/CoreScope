@@ -218,6 +218,17 @@ test('errorText: 429, 503, 404 and anything else in their own words', () => {
   assert.notStrictEqual(SF.errorText(429), SF.errorText(503));
 });
 
+// #1033 UX note: during an upstream outage the dialog said only "Oblique
+// photos are unavailable right now." and nothing said it would pass.
+test('#1033 errorText: an outage or a network failure says it is temporary', () => {
+  for (const status of [502, 504, 500, 0]) {
+    const t = SF.errorText(status);
+    assert.ok(/unavailable right now/i.test(t), t);
+    assert.ok(/temporary/i.test(t) && /try again/i.test(t), status + ': ' + t);
+  }
+  assert.ok(!/temporary/i.test(SF.errorText(404)), 'a missing photo is not an outage: ' + SF.errorText(404));
+});
+
 // ── 6. Deep link ────────────────────────────────────────────────────────────
 
 test('formatLink / parseLink round trip; junk is refused', () => {

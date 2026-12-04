@@ -147,13 +147,17 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
+run test-station-photos.js
 run test-issue-1017-station-block.js
 run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
 run test-1018-m2a-links.js
+run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
+run test-1018-m2d-station.js
+run test-1114-m2-owners-tab.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -448,6 +452,8 @@ run test-table-sort.js
 run test-regions-map.js
 run test-meshguide-sync.js
 run test-1035-scope-guide.js
+run test-1035-node-scope-check.js
+run test-1035-meshguide-drift.js
 
 # test-all.sh self-test (#174)
 run test-test-all.js

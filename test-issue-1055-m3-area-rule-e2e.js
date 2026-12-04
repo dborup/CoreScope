@@ -23,7 +23,12 @@
  *      new hop, observer and sender packets are shown; one touching nothing
  *      (and one with only unknown hops) is dropped. Back to From: the param
  *      goes and the hop packets leave the feed.
- *   3. Area AARHUS under Touches: a hop in it passes, København does not.
+ *   2b. Keyboard (#1087 review N3): the selector is one Tab stop, on the
+ *      checked radio; the arrow keys check and focus the other one,
+ *      wrapping; Space keeps the focused one checked.
+ *   3. Area AARHUS under Touches: a hop in it passes, København does not;
+ *      with the filter cleared the selector is hidden by its computed
+ *      display, not only by its attribute (#1087 review N1).
  *   4. The hash round-trip: a cold #/live?kommune=0751&areaRule=touches
  *      selects Touches; a DAGI clear and a pick keep areaRule=; follow= is
  *      kept by a switch.
@@ -31,7 +36,7 @@
  *      written; &areaRule=from is From; a switch to From there writes
  *      areaRule=from and keeps kiosk=1.
  *   6. No listener leak: rule switches add none on window or document, and
- *      the selector keeps one; after leaving Live none of its own is left.
+ *      the selector keeps its click and keydown; after leaving Live none of its own is left.
  *   7. Perf: Touches over 30,000 Live-shaped messages with 64-hop paths.
  *   8. Packets is unchanged: #/packets?kommune=0751&areaRule=touches shows
  *      the sender-rule notice word for word, has no selector, and its member
@@ -129,14 +134,15 @@ async function selectorBox(page, minHeight) {
   return r;
 }
 
-// Event listeners on window and document (CDP), and on the selector.
+// Event listeners on window and document (CDP): their counts; on the
+// selector: their types.
 async function listenerCounts(page, cdp) {
   const out = {};
   for (const expr of ['window', 'document', "document.getElementById('liveAreaRule')"]) {
     const { result } = await cdp.send('Runtime.evaluate', { expression: expr });
     if (!result.objectId) { out[expr] = null; continue; }
     const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
-    out[expr] = listeners.length;
+    out[expr] = expr === 'window' || expr === 'document' ? listeners.length : listeners.map(l => l.type).sort().join(',');
     await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
   }
   return { win: out.window, doc: out.document, sel: out["document.getElementById('liveAreaRule')"] };
@@ -218,6 +224,37 @@ async function main() {
       assert.equal(req.members.length + req.maps.length, before);
     });
 
+    await step('keyboard: the selector is one Tab stop and the arrow keys switch the rule (#1087 review N3)', async () => {
+      const focused = () => page.evaluate(() => {
+        const a = document.activeElement;
+        return a && a.closest('#liveAreaRule') ? a.dataset.rule : (a && (a.id || a.className)) || null;
+      });
+      await page.focus('#liveDagiFilter .dagi-clear');
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(), 'from', 'Tab from the DAGI clear does not land on the checked radio');
+      assert.deepEqual(await page.$$eval('#liveAreaRule [data-rule]', bs => bs.map(b => b.tabIndex)), [0, -1]);
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await page.evaluate(() => window._liveAreaRule()), 'touches');
+      assert.equal(await focused(), 'touches');
+      assert.deepEqual(await checked(page), ['touches']);
+      assert.equal((await hashParams(page)).areaRule, 'touches');
+      await noticeStarts(page, TOUCHES_DAGI);
+      await page.keyboard.press('Tab');
+      assert.notEqual(await focused(), 'from', 'Tab went to the unchecked radio');
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await focused(), 'touches', 'Shift+Tab does not come back to the checked radio');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await page.evaluate(() => window._liveAreaRule()), 'from');
+      assert.equal(await focused(), 'from');
+      await page.keyboard.press('ArrowLeft');
+      assert.equal(await page.evaluate(() => window._liveAreaRule()), 'touches', 'ArrowLeft does not wrap');
+      await page.keyboard.press(' ');
+      assert.equal(await page.evaluate(() => window._liveAreaRule()), 'touches', 'Space unchecked the radio');
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await page.evaluate(() => window._liveAreaRule()), 'from');
+      assert(!('areaRule' in await hashParams(page)), 'From kept the param');
+    });
+
     await step('Area AARHUS under Touches: a hop in the area passes, København does not', async () => {
       await page.click('#liveDagiFilter .dagi-clear');
       await page.waitForFunction(() => !/kommune=/.test(location.hash));
@@ -232,6 +269,10 @@ async function main() {
       await page.click('#liveAreaFilter [data-area="__all__"]');
       await page.waitForFunction(() => document.getElementById('liveScopeNotice').hidden);
       assert.equal(await page.evaluate(() => document.getElementById('liveAreaRule').hidden), true, 'the selector outlived the filter');
+      // #1087 review N1: hidden on screen too, not only by its attribute
+      // (the class's display beats the UA [hidden] rule).
+      assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('liveAreaRule')).display), 'none');
+      assert.equal(await page.locator('#liveAreaRule').isVisible(), false, 'the selector shows with no filter');
     });
 
     await step('perf: Touches over 30,000 Live-shaped messages with 64-hop paths', async () => {
@@ -300,7 +341,7 @@ async function main() {
       assert.equal(await p.evaluate(() => window._liveAreaRule()), 'touches');
       assert(!('areaRule' in await hashParams(p)), 'the kiosk default was written');
       assert.deepEqual(await passes(p, [grp([B1, A1]), grp([B1])]), [true, false]);
-      assert((await p.evaluate(() => document.getElementById('liveScopeNotice').textContent)).startsWith(TOUCHES_DAGI));
+      assert((await p.evaluate(() => document.getElementById('liveScopeWhy').textContent)).startsWith(TOUCHES_DAGI));
       // A switch to From in kiosk mode names it, since absent means Touches.
       await p.evaluate(() => document.querySelector('#liveAreaRule [data-rule="from"]').click());
       let q = await hashParams(p);
@@ -342,7 +383,8 @@ async function main() {
       const v3 = await visit(6);
       assert.equal(v3.afterSwitches.win, v3.inLive.win, 'switches added window listeners: ' + JSON.stringify(v3));
       assert.equal(v3.afterSwitches.doc, v3.inLive.doc, 'switches added document listeners: ' + JSON.stringify(v3));
-      assert.equal(v3.afterSwitches.sel, 1, 'the selector has ' + v3.afterSwitches.sel + ' listeners');
+      // One click and one keydown (the arrow keys, #1087 review N3).
+      assert.equal(v3.afterSwitches.sel, 'click,keydown', 'the selector has listeners ' + v3.afterSwitches.sel);
       // A visit with switches leaves what a visit without them leaves.
       assert.equal(v3.left.win - v2.left.win, v2.left.win - v1.left.win, 'window: ' + JSON.stringify([v1.left, v2.left, v3.left]));
       assert.equal(v3.left.doc - v2.left.doc, v2.left.doc - v1.left.doc, 'document: ' + JSON.stringify([v1.left, v2.left, v3.left]));

@@ -203,10 +203,13 @@ type Command struct {
 	Reason      string   `json:"reason,omitempty"`      // OpObject
 	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
 	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
+	Consent     int      `json:"consent,omitempty"`     // OpLinkVisibility: the label ShowPublic was given under (ConsentNodeCount, ConsentOwnerList)
 	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
 	// M2b admin-login link: what the node's login answer reported.
 	Perms   *int `json:"perms,omitempty"`   // OpLinkAdminLogin: the ACL permissions byte (admin role)
 	FwLevel *int `json:"fwLevel,omitempty"` // OpLinkAdminLogin: FIRMWARE_VER_LEVEL, when reported
+	// M2d station data through a link.
+	Station *antennaclaim.Edit `json:"station,omitempty"` // OpStationSet
 	// M1b signed sign-in.
 	Challenge string `json:"challenge,omitempty"` // OpLoginSigned: the signed message
 	Signature string `json:"signature,omitempty"` // OpLoginSigned: hex ed25519
@@ -238,6 +241,8 @@ const (
 	fSignature
 	fPerms
 	fFwLevel
+	fStation
+	fConsent
 )
 
 func (c Command) fields() cmdField {
@@ -265,6 +270,8 @@ func (c Command) fields() cmdField {
 	set(c.Signature != "", fSignature)
 	set(c.Perms != nil, fPerms)
 	set(c.FwLevel != nil, fFwLevel)
+	set(c.Station != nil, fStation)
+	set(c.Consent != 0, fConsent)
 	return f
 }
 
@@ -283,12 +290,13 @@ var opFields = map[string]cmdField{
 	OpLink:                 fCode | fPubKeys,
 	OpLinkAdminLogin:       fPubKey | fPerms | fFwLevel,
 	OpLeave:                fPubKey,
-	OpLinkVisibility:       fPubKey | fShowPublic,
+	OpLinkVisibility:       fPubKey | fShowPublic | fConsent,
 	OpNoticesRead:          fNoticeID,
 	OpObject:               fLinkID | fReason | fNote,
 	OpObjectionWithdraw:    fObjectionID,
 	OpAdminLinkRemove:      fLinkID,
 	OpAdminObjectionDecide: fObjectionID | fDecision,
+	OpStationSet:           fPubKey | fStation,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -329,7 +337,9 @@ func (c Command) Validate() error {
 	case OpLinkAdminLogin:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && c.Perms != nil && AdminPerms(*c.Perms) && validByte(c.FwLevel)
 	case OpLinkVisibility:
-		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil
+		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil && ValidConsent(*c.ShowPublic, c.Consent)
+	case OpStationSet:
+		ok = antennaclaim.ValidPubKey(c.PubKey) && validStationEdit(c.Station)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
@@ -432,6 +442,9 @@ type Config struct {
 	MaxLinkedNodes          int `json:"maxLinkedNodes,omitempty"`
 	LinkCodesPerHourPerAcct int `json:"linkCodesPerHourPerAccount,omitempty"`
 	NewOwnersPerNodePerDay  int `json:"newOwnersPerNodePerDay,omitempty"`
+	// Station data through links (#1018 M2d): a new co-owner's probation;
+	// unset is DefaultProbationHours (0, off); a positive value turns it on.
+	ProbationHours *int `json:"probationHours,omitempty"`
 }
 
 // Requested reports whether the operator switched accounts on. Callers must
@@ -476,6 +489,8 @@ type Limits struct {
 	MaxPendingLinksPerAcct  int           // one account's unproven link codes: one full code
 	MaxPendingLinksPerNode  int           // one node's unproven link codes, all accounts
 	MaxPendingLinks         int           // unproven link codes in all
+	// Station data through links (#1018 M2d).
+	Probation time.Duration // a new co-owner's edits go to review this long; 0 is off
 }
 
 // Limits resolves the configured limits. Safe on a nil *Config.
@@ -513,6 +528,7 @@ func (c *Config) Limits() Limits {
 	l.MaxPendingLinksPerAcct = l.MaxNodesPerCode
 	l.MaxPendingLinksPerNode = MaxPendingLinksPerNode
 	l.MaxPendingLinks = MaxPendingLinks
+	l.Probation = probationLimit(in.ProbationHours)
 	return l
 }
 

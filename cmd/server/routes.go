@@ -106,6 +106,8 @@ type Server struct {
 
 	// Cached /api/scope-audit response — per-window, recomputed at most once every 30s
 	scopeAudit scopeAuditCache[ScopeAuditResponse]
+	// #1035 M3: the cached Location list (one key), see scope_check_list.go.
+	scopeCheckList scopeAuditCache[scopeCheckListBuild]
 	// Cached /api/scope-audit/transport scans — per window and observer region, bounded
 	scopeTransport scopeAuditCache[scopeTransportScan]
 
@@ -222,6 +224,15 @@ type Server struct {
 	stationAnalyticsCache *StationAnalyticsResponse
 	stationAnalyticsAt    time.Time
 	stationAnalyticsGen   visibilityGen
+
+	// The cached /api/analytics/owners pass (#1114 M1): ownerAnalyticsTTL,
+	// rebuilt on a visibility or claim-snapshot change (ownerAnalyticsKey).
+	ownerAnalyticsMu    sync.Mutex
+	ownerAnalyticsCache *ownerAnalyticsPass
+	ownerAnalyticsAt    time.Time
+	ownerAnalyticsKey   ownerAnalyticsKey
+	// ownerAnalyticsFlight shares one build between concurrent misses.
+	ownerAnalyticsFlight singleflight.Group
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
@@ -403,6 +414,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
+	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
 	r.Handle("/api/config/geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePutConfigGeoFilter))).Methods("PUT")
 
 	// Readiness endpoint (gated on background init completion)
@@ -414,6 +426,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/scope-stats", s.handleScopeStats).Methods("GET")
 	r.HandleFunc("/api/scope-audit", s.handleScopeAudit).Methods("GET")
 	r.HandleFunc("/api/scope-audit/transport", s.handleScopeTransport).Methods("GET")
+	// #1035 M3: every positioned repeater and room next to meshguide.dk's
+	// recommendation (Scope Audit "Location"). See scope_check_list.go.
+	r.HandleFunc("/api/scope-check", s.handleScopeCheckList).Methods("GET")
 	r.HandleFunc("/api/analytics/hop-depth", s.handleHopDepthAnalytics).Methods("GET")
 	r.HandleFunc("/api/analytics/observer-comparison", s.handleObserverComparison).Methods("GET")
 	r.HandleFunc("/api/analytics/wardriving", s.handleWardrivingStats).Methods("GET")
@@ -441,10 +456,16 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/channel-proposals/{id}/reject", s.requireAPIKey(s.handleAdminChannelProposalDecision(channelregistry.OpReject))).Methods("POST")
 	r.Handle("/api/admin/channel-proposals/{id}/revoke", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposalRevoke))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims", s.requireAPIKey(http.HandlerFunc(s.handleAdminAntennaClaims))).Methods("GET")
+	// Station photos (#1017 M5): review, queued for the ingestor.
+	r.Handle("/api/admin/antenna-claims/photos", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotos))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}", s.requireAPIKey(http.HandlerFunc(s.handleAdminStationPhotoImage))).Methods("GET")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/approve", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoApprove))).Methods("POST")
+	r.Handle("/api/admin/antenna-claims/photos/{photoId}/reject", s.requireAPIKey(s.handleAdminStationPhotoDecision(antennaclaim.OpPhotoReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/approve", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpApprove))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/reject", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpReject))).Methods("POST")
 	r.Handle("/api/admin/antenna-claims/{id}/revoke", s.requireAPIKey(s.handleAdminAntennaClaimDecision(antennaclaim.OpRevoke))).Methods("POST")
 	r.Handle("/api/admin/account-links", s.requireAPIKey(http.HandlerFunc(s.handleAdminAccountLinks))).Methods("GET")
+	r.Handle("/api/admin/owner-analytics", s.requireAPIKey(http.HandlerFunc(s.handleAdminOwnerAnalytics))).Methods("GET") // #1114 M3
 	r.Handle("/api/admin/account-links/{linkId}/remove", s.requireAPIKey(http.HandlerFunc(s.handleAdminLinkRemove))).Methods("POST")
 	r.Handle("/api/admin/link-objections/{id}/decide", s.requireAPIKey(http.HandlerFunc(s.handleAdminObjectionDecide))).Methods("POST")
 	// Admin decisions on OTA-observed region scopes use an ingestor-owned
@@ -499,6 +520,9 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Declared-region reports (#126): always registered, 404 while the opt-in
 	// clientRegions flag is off. See declared_regions.go.
 	r.HandleFunc("/api/nodes/{pubkey}/declared-regions", s.handleNodeDeclaredRegions).Methods("GET")
+	// #1035 M2: meshguide.dk's recommended scopes for where the node stands,
+	// next to its own. 404 while dagi.enabled is off. See node_scope_check.go.
+	r.HandleFunc("/api/nodes/{pubkey}/scope-check", s.handleNodeScopeCheck).Methods("GET")
 	r.HandleFunc("/api/nodes/resolve", s.handleResolvePrefix).Methods("GET")
 	r.HandleFunc("/api/rx-coverage", s.handleRxCoverage).Methods("GET")
 	r.HandleFunc("/api/rx-leaderboard", s.handleRxLeaderboard).Methods("GET")
@@ -535,6 +559,11 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/nodes/{pubkey}/station", s.handleNodeStation).Methods("GET")
 	r.HandleFunc("/api/hardware", s.handleHardwareCatalogue).Methods("GET")
 	r.HandleFunc("/api/antenna-claims/requests/{requestId}", s.handleAntennaClaimRequest).Methods("GET")
+	// Station photos (#1017 M5): the owner's upload and its status, and the
+	// public approved photo.
+	r.HandleFunc("/api/antenna-claims/requests/{requestId}/photo", s.handleStationPhotoUpload).Methods("POST")
+	r.HandleFunc("/api/antenna-claims/photos/{photoId}", s.handleStationPhotoStatus).Methods("GET")
+	r.HandleFunc("/api/nodes/{pubkey}/photo/{file}", s.handleStationPhotoPublic).Methods("GET")
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")
@@ -559,6 +588,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/notices/read", s.handleAccountNoticesRead).Methods("POST")
 	r.HandleFunc("/api/account/objections", s.handleAccountObject).Methods("POST")
 	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
+	r.HandleFunc("/api/account/nodes/{pubkey}/station", s.handleAccountStation).Methods("POST")
+	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
@@ -759,6 +790,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Coverage:            s.coverageClientConfig(),
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
+		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 	})
 }
 
@@ -1525,6 +1557,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, nodesErr.Error())
 			return
 		}
+		// #1023 M2: a hidden identity's key or name does not re-link the
+		// packets it relayed or sent; only the visible filters stay.
+		visible, ok := s.visibleNodeFilters(w, cleaned)
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: queryLimit(r, 50, s.cfg.ListLimits.PacketsMax), Offset: queryInt(r, "offset", 0)})
+			return
+		}
+		cleaned = visible
 		order := "DESC"
 		if r.URL.Query().Get("order") == "asc" {
 			order = "ASC"
@@ -1571,6 +1614,17 @@ func (s *Server) handlePackets(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("order") == "asc" {
 		q.Order = "ASC"
+	}
+	if q.Node != "" {
+		// #1023 M2: as for nodes above; a hidden node lists nothing.
+		visible, ok := s.visibleNodeFilters(w, []string{q.Node})
+		if !ok {
+			return
+		}
+		if len(visible) == 0 {
+			writeJSON(w, &PacketResult{Packets: []jsonObject{}, Limit: q.Limit, Offset: q.Offset})
+			return
+		}
 	}
 	if v := r.URL.Query().Get("type"); v != "" {
 		t, _ := strconv.Atoi(v)
@@ -3598,6 +3652,20 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 	if s.store != nil {
 		_, pm = s.store.getCachedNodesAndPM()
 	}
+	// #1023 M2: a hidden identity (M1's rule: blacklists, a hidden current
+	// name, or a newest advert with one) is neither a candidate nor a pick.
+	// Without a store there is no prefix map and nothing to resolve.
+	var hiddenHops *hiddenPredicate
+	if pm != nil {
+		var err error
+		if hiddenHops, err = s.hiddenHops(); err != nil {
+			writeError(w, 500, "identity visibility lookup failed")
+			return
+		}
+	}
+	hidden := func(ni *nodeInfo) bool {
+		return hiddenHops.hidesKey(ni.PublicKey) || (s.cfg != nil && s.cfg.IsNameHidden(ni.Name))
+	}
 
 	for _, hop := range hops {
 		if hop == "" {
@@ -3611,13 +3679,9 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 		if pm != nil {
 			if matched, ok := pm.m[hopLower]; ok {
 				for _, ni := range matched {
-					// Skip blacklisted nodes from resolution results.
-					if s.cfg != nil && s.cfg.IsBlacklisted(ni.PublicKey) {
-						continue
-					}
-					// #1181: skip hidden-prefix nodes too. We have the
-					// name on ni so no extra DB lookup is needed.
-					if s.cfg != nil && s.cfg.IsNameHidden(ni.Name) {
+					// Skip hidden nodes (#742 blacklist, #1181 hidden-prefix
+					// name on ni, #1023 the shared hidden set).
+					if hidden(&ni) {
 						continue
 					}
 					c := HopCandidate{Pubkey: ni.PublicKey}
@@ -3688,9 +3752,13 @@ func (s *Server) handleResolveHops(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// Use the resolved node as the default (best-effort pick).
-			// Skip if the best pick is blacklisted or has a hidden-prefix
-			// name (#1181).
-			if best != nil && !(s.cfg != nil && (s.cfg.IsBlacklisted(best.PublicKey) || s.cfg.IsNameHidden(best.Name))) {
+			// A hidden pick is dropped entirely: not the default, not the
+			// bestCandidate (it leaked here before #1023 M2), and its
+			// confidence tier is not reported.
+			if best != nil && hidden(best) {
+				best = nil
+			}
+			if best != nil {
 				hr.Name = best.Name
 				hr.Pubkey = best.PublicKey
 			}
@@ -3904,7 +3972,13 @@ func (s *Server) handleChannelMessages(w http.ResponseWriter, r *http.Request) {
 	region := r.URL.Query().Get("region")
 	// Prefer DB for full history (in-memory store has limited retention)
 	if s.db != nil {
-		messages, total, err := s.db.GetChannelMessages(hash, limit, offset, region)
+		// #1023 M2: the ping-bot reply does not name a hidden relay.
+		hops, err := s.hiddenHops()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		messages, total, err := s.db.getVisibleChannelMessages(hash, limit, offset, region, hops)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -4258,7 +4332,13 @@ func (s *Server) handlePacketPath(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "Not found")
 		return
 	}
-	resp, err := s.db.getPacketPath(hash, EstimateMaxEdgeKm, s.estimatedPositionsEnabled())
+	// #1023 M2: nor does a hidden identity appear as one of its hops.
+	hops, err := s.hiddenHops()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	resp, err := s.db.getVisiblePacketPath(hash, EstimateMaxEdgeKm, s.estimatedPositionsEnabled(), hops)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return

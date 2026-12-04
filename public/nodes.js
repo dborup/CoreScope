@@ -881,13 +881,24 @@
         return;
       }
 
+      // #1023 M4: an advert whose name starts with a hidden-name prefix is
+      // a node hiding itself. Its name and position are never written into
+      // the list: a listed node is dropped, an unlisted one is not reloaded
+      // (the server leaves it out anyway). Neither costs a request.
+      const hiddenPrefixes = window.MC_HIDDEN_NAME_PREFIXES || [];
+      const byKey = new Map(_allNodes.map(n => [n.public_key, n]));
       let needReload = false;
+      let dropped = null;
       for (const m of advertMsgs) {
         const payload = m.data && m.data.decoded && m.data.decoded.payload;
         const pubKey = payload && (payload.pubKey || payload.public_key);
         if (!pubKey) { needReload = true; break; }
 
-        const existing = _allNodes.find(n => n.public_key === pubKey);
+        if (isHiddenNodeName(payload.name, hiddenPrefixes)) {
+          (dropped || (dropped = new Set())).add(pubKey);
+          continue;
+        }
+        const existing = byKey.get(pubKey);
         if (existing) {
           if (payload.name) existing.name = payload.name;
           if (payload.lat != null) existing.lat = payload.lat;
@@ -903,6 +914,10 @@
       if (needReload) {
         _allNodes = null;
         _fleetSkew = null;
+        invalidateApiCache('/nodes');
+      } else if (dropped) {
+        _allNodes = _allNodes.filter(n => !dropped.has(n.public_key));
+        // A cached /nodes answer still lists it; don't let a later load reuse it.
         invalidateApiCache('/nodes');
       }
       loadNodes(true, { bust: true });  // #279, as above
@@ -1200,7 +1215,8 @@
 
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}`;
+        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1258,6 +1274,15 @@
       else destroyAntennaClaimView();
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
+      // #1035 M2: meshguide.dk's recommended scopes for where the node stands
+      // (info only). Filled after one request; scrolls itself into view for
+      // ?section=node-scope-check, since it is still hidden at the generic
+      // deep-link scroll below.
+      if (window.NodeScopeCheck) {
+        window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n, {
+          scroll: new URLSearchParams(location.hash.split('?')[1] || '').get('section') === 'node-scope-check',
+        });
+      }
 
       bindNodeAdverts(document.getElementById('node-packets'));
 
@@ -2127,6 +2152,14 @@
     init(appEl, pubkey);
   }
 
+  // Whether `hash` is the URL selectNode() writes for `pubkey`
+  // (#/nodes/<key>, any query after it).
+  function hashNamesNode(hash, pubkey) {
+    const want = '#/nodes/' + encodeURIComponent(pubkey);
+    const h = String(hash || '');
+    return h === want || h.indexOf(want + '?') === 0;
+  }
+
   async function selectNode(pubkey) {
     // On mobile, navigate to full-screen node view
     if (window.innerWidth <= 640) {
@@ -2404,6 +2437,18 @@
     });
   }
 
+  // #1023 M4: true when name starts with one of the hidden-name prefixes the
+  // server enforces (/api/config/client hiddenNamePrefixes, the same
+  // byte-prefix test as Config.IsNameHidden).
+  function isHiddenNodeName(name, prefixes) {
+    if (typeof name !== 'string' || !name || !prefixes) return false;
+    for (let i = 0; i < prefixes.length; i++) {
+      const p = prefixes[i];
+      if (typeof p === 'string' && p && name.startsWith(p)) return true;
+    }
+    return false;
+  }
+
   function isAdvertMessage(m) {
     if (m.type !== 'packet') return false;
     if (m.data && m.data.packet && m.data.packet.payload_type === 4) return true;
@@ -2417,7 +2462,13 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
-          if (selectedKey) selectNode(selectedKey);
+          // selectNode() writes #/nodes/<key>. A theme-refresh (a 300 ms
+          // timer, app.js) can run after a navigation has put its new hash
+          // in place but before its hashchange: re-selecting then rewrote
+          // the hash and the router opened that node's full page instead
+          // of the page asked for. Only a selection the URL still names
+          // is re-rendered.
+          if (selectedKey && hashNamesNode(location.hash, selectedKey)) selectNode(selectedKey);
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -2431,6 +2482,8 @@
 
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
+  window._nodesHashNamesNode = hashNamesNode;
+  window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };
   window._nodesSetAllNodes = function(n) { _allNodes = n; _allNodesKey = wantedNodesQueryKey(); };
