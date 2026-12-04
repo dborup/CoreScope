@@ -151,6 +151,7 @@ run test-hardware.js
 run test-antenna-claims.js
 run test-station-photos.js
 run test-issue-1017-station-block.js
+run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js

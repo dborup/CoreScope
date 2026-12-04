@@ -107,6 +107,10 @@ type NodeStationResponse struct {
 	ApprovedAt *int64                       `json:"approvedAt,omitempty"`
 	Stale      bool                         `json:"stale,omitempty"`
 	Photos     []antennaclaim.StationPhoto  `json:"photos,omitempty"`
+	// CoverPhotoID (#1146) is the id of the newest approved photo of
+	// Photos (shownPhotos): the one the Map popup shows. Absent with no
+	// photos. The list keeps its approval order.
+	CoverPhotoID string `json:"coverPhotoId,omitempty"`
 }
 
 // NodeAntennaResponse is GET /api/nodes/{pubkey}/antenna (#789 M3): the
@@ -527,15 +531,15 @@ func (s *Server) handleNodeStation(w http.ResponseWriter, r *http.Request) {
 	}
 	c := s.antennaClaims()
 	resp := NodeStationResponse{}
-	if c.detailsEnabled {
-		if st, ok := c.ownerStations(r.Context())[pk]; ok {
-			if st.staleAt(c, end.pt) {
-				resp.Stale = true
-			} else {
-				d, at := st.details, st.approvedAt
-				resp.Details, resp.ApprovedAt = &d, &at
-				resp.Photos = c.nodePhotos(r.Context(), pk, end.pt)
-			}
+	if st, stale, ok := c.shownStation(r.Context(), pk, end.pt); stale {
+		resp.Stale = true
+	} else if ok {
+		d, at := st.details, st.approvedAt
+		resp.Details, resp.ApprovedAt = &d, &at
+		shown := c.shownPhotos(r.Context(), pk, end.pt)
+		resp.Photos = shown.list
+		if shown.cover != nil {
+			resp.CoverPhotoID = shown.cover.ID
 		}
 	}
 	writeJSON(w, resp)
