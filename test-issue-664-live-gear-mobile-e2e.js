@@ -15,7 +15,8 @@
 //   - close it with a real tap/click at the same point; the panel is
 //     collapsed and aria-expanded="false"
 //   - open → close twice
-// Desktop also asserts the expanded header keeps its pre-#664 geometry.
+// Desktop also asserts the expanded header keeps its origin and, since the
+// #1055 owner report, stops short of the whole control column.
 //
 // Usage: BASE_URL=http://localhost:13581 node test-issue-664-live-gear-mobile-e2e.js
 'use strict';
@@ -61,6 +62,11 @@ function gearState(page) {
       chips: body.querySelectorAll('.region-quick-pick').length,
       area: !!body.querySelector('#liveAreaFilter .region-dropdown-trigger'),
       vw: window.innerWidth,
+      // #1055: the header's reserve is the control column's measured width
+      // (live.js --live-map-rail), from the leftmost control plus a 6px gap.
+      rail: parseFloat(getComputedStyle(document.querySelector('.live-page')).getPropertyValue('--live-map-rail')),
+      railLeft: Math.min(...[...document.querySelectorAll('#liveMap .leaflet-top.leaflet-right > .leaflet-control')]
+        .filter((c) => c.getClientRects().length).map((c) => c.getBoundingClientRect().left)),
       maxWidth: getComputedStyle(header).maxWidth,
     };
   });
@@ -110,8 +116,13 @@ async function runViewport(browser, w, h, touch) {
       assert(s.panel[0] >= 0 && s.panel[2] <= s.vw, `panel ${s.panel} outside viewport ${s.vw}`);
     });
     if (!touch) {
-      await step(`${tag} round ${round}: desktop header geometry unchanged`, async () => {
-        assert(s.maxWidth === (s.vw - 24) + 'px', `max-width ${s.maxWidth}, expected ${s.vw - 24}px`);
+      // #1055 owner report: on desktop the expanded panel stops short of the
+      // whole control column (it covered the zoom buttons at full width).
+      await step(`${tag} round ${round}: desktop header keeps its origin and stops short of the control column`, async () => {
+        const expected = (s.vw - 12 - s.rail) + 'px';
+        assert(s.maxWidth === expected, `max-width ${s.maxWidth}, expected ${expected}`);
+        assert(Math.abs(s.vw - s.railLeft + 6 - s.rail) <= 1, `rail ${s.rail}px, column starts at ${s.railLeft}`);
+        assert(s.panel[2] <= s.railLeft, `panel ${s.panel} reaches the column at ${s.railLeft}`);
         assert(s.panel[0] === 12 && s.panel[1] === 64, `panel origin ${s.panel}`);
       });
     }

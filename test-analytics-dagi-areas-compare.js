@@ -22,7 +22,7 @@ const realDagi = loadPublic('dagi-filter.js', { document: makeDoc(), Intl, fetch
 
 function row(code, name, over) {
   return Object.assign({ code, name, areaKm2: 100, nodes: 0, repeaters: 0, activeRepeaters: 0, rooms: 0, companions: 0, sensors: 0, otherRoles: 0, active: 0, degraded: 0,
-    silent: 0, new7d: 0, observers: 0, heard: 0, relayed: 0, avgHopsHeard: null, avgHopsRelayed: null, repeatersPer100Km2: 0, observersPer100Km2: 0, gaps: ['no-nodes'] }, over || {});
+    silent: 0, new7d: 0, observers: 0, heard: 0, relayed: 0, avgHopsHeard: null, avgHopsRelayed: null, repeatersPer100Km2: 0, observersPer100Km2: 0, gaps: ['no-nodes', 'no-repeater', 'no-observer'] }, over || {}); // #1034: an empty area misses both
 }
 
 function kommuner() {
@@ -313,6 +313,15 @@ test('no selection: the kommune comparison, every row, values and gaps as text',
   assert.strictEqual(w.cell('0751', 'heard').textContent, '14,233');
   assert.strictEqual(w.cell('0580', 'gaps').textContent, 'No observerNothing heard');
   assert.strictEqual(w.cell('0751', 'gaps').textContent, '');
+  // #1034: the server sets no-repeater and no-observer on an empty area
+  // too (one definition for the badges and the gap list); the badge says
+  // only "No nodes", which implies both, as before.
+  assert.strictEqual(w.cell('0727', 'gaps').textContent, 'No nodes');
+  assert.strictEqual(w.cell('0727', 'gaps').children.length, 1);
+  const badges = (g) => JSON.stringify(w.mod._test.gapBadges(g)); // a vm-realm array
+  assert.strictEqual(badges(['no-nodes', 'no-repeater', 'no-observer']), '["no-nodes"]');
+  assert.strictEqual(badges(['no-repeater', 'no-observer', 'nothing-heard']), '["no-repeater","no-observer","nothing-heard"]');
+  assert.strictEqual(badges(undefined), '[]');
   assert.ok(w.header('repeatersPer100Km2').getAttribute('title').includes(w.mod._test.DENSITY_HOW));
   assert.strictEqual(w.header('name').getAttribute('aria-sort'), 'ascending');
   const notes = w.box.find('analytics-dagi-notices')[0].children.map((p) => p.textContent);

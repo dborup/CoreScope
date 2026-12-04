@@ -69,7 +69,8 @@ type StationDetails struct {
 	// Hardware is a key of the hardware catalogue (#1017, GET /api/hardware).
 	Hardware string `json:"hardware,omitempty"`
 	// HardwareModel is a short free-text model name, only under hardware
-	// "other". It is never auto-approved: an administrator reviews it.
+	// "other". It follows the auto-approval switches like the other fields
+	// (#1018, 2026-12-03: only photos are reviewed).
 	HardwareModel string `json:"hardwareModel,omitempty"`
 	// The radio, direction and power fields (#1017 M3). Each is nil when not
 	// given; a zero (no cable loss, due north) is a value.
@@ -214,13 +215,14 @@ func GainNeedsReview(g float64) bool {
 
 // DetailsNeedReview reports whether a details set must wait for an
 // administrator whatever the auto-approval switches say: a gain outside the
-// usual range, or free text under hardware "other" (#1017, owner decision 4).
-// The ingestor re-applies the free-text rule from the stored row.
+// usual range. Free text under hardware "other" no longer flags a claim
+// (#1018 owner decision of 2026-12-03, "only photos are reviewed"): it
+// follows autoApproveDetails like contactPublic.
 // The #1017 M3 radio, direction and power fields never flag a claim: there is
 // no EIRP check (owner decision 6 of 2026-11-29), so a high stated EIRP is
 // auto-approvable like the other bounded fields.
 func DetailsNeedReview(d DetailsInput) bool {
-	return (d.GainDBi != nil && GainNeedsReview(*d.GainDBi)) || d.HardwareModel != ""
+	return d.GainDBi != nil && GainNeedsReview(*d.GainDBi)
 }
 
 // PowerMask encodes 1–3 different power sources as a bitmask; ok is false

@@ -147,6 +147,7 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
+run test-station-photos.js
 run test-issue-1017-station-block.js
 run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js

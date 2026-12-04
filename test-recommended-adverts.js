@@ -50,7 +50,7 @@ test('config: only the JSON true switches it on, even with every value present',
 
 test('config: casts the server values at the boundary', () => {
   assert.deepStrictEqual(plain(RA.config({ enabled: true, zeroHopIntervalMinutes: '120', floodIntervalHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x' })),
-    { zeroHopIntervalMinutes: 120, floodIntervalHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x' });
+    { zeroHopIntervalMinutes: 120, floodIntervalHours: 48, floodIntervalMinHours: 48, floodIntervalMaxHours: 48, minObservations: 5, tolerancePercent: 15, sourceName: 'Guide', sourceUrl: 'https://guide.example/x' });
 });
 
 test('config: missing or unusable numbers mean no check, never a guessed default', () => {
@@ -421,6 +421,94 @@ test('240/47: the default source credits the admin, with no link', () => {
   const h = RA.html(RA.verdict(iv(est(12 * H, 5), NONE), owner(), 'repeater', DONE));
   assert.ok(h.includes('Recommended by this server&#39;s admin: every 47 h'), h);
   assert.ok(!h.includes('<a '));
+});
+
+// ── #1130: the recommended flood interval may be a range (e.g. 47–84 h) ──
+// /api/config/client ships floodIntervalMinHours / floodIntervalMaxHours
+// (min = max = floodIntervalHours in the single-value form). Missed
+// receptions only lengthen an observed interval, so only "clearly shorter
+// than min" is a deviation; the fix sets min, the smallest change into the
+// range; above max is only "not in conflict".
+console.log('\n=== recommended-adverts.js: flood range (#1130) ===');
+const RANGE = Object.assign({}, OWNER, { floodIntervalMinHours: 47, floodIntervalMaxHours: 84 });
+const range = extra => RA.config(Object.assign({}, RANGE, extra || {}));
+const floodAt = (h, c, samples) => line(RA.verdict(iv(est(h * H, samples || 5), est(240 * M, 5)), c || range(), 'repeater', DONE), 'flood');
+
+test('range config: min and max are cast; floodIntervalHours is not used when they are present', () => {
+  const c = range({ floodIntervalMinHours: '47', floodIntervalHours: 99 });
+  assert.strictEqual(c.floodIntervalMinHours, 47);
+  assert.strictEqual(c.floodIntervalMaxHours, 84);
+  assert.strictEqual(floodAt(23, c).command, 'set flood.advert.interval 47');
+});
+
+test('range config: a block without min/max (an older server) means min = max = floodIntervalHours', () => {
+  const c = RA.config(OWNER);
+  assert.strictEqual(c.floodIntervalMinHours, 47);
+  assert.strictEqual(c.floodIntervalMaxHours, 47);
+  const off = RA.config(Object.assign({}, OWNER, { floodIntervalHours: 0 }));
+  assert.strictEqual(off.floodIntervalMinHours, 0);
+  assert.strictEqual(off.floodIntervalMaxHours, 0);
+});
+
+test('range config: min above max, 0 on one side only, or a bad bound is a broken block', () => {
+  for (const extra of [{ floodIntervalMinHours: 84, floodIntervalMaxHours: 47 }, { floodIntervalMinHours: 0, floodIntervalMaxHours: 84 },
+    { floodIntervalMinHours: 47, floodIntervalMaxHours: 0 }, { floodIntervalMaxHours: 'x' }, { floodIntervalMinHours: -1 }]) {
+    assert.strictEqual(range(extra), null, JSON.stringify(extra));
+  }
+});
+
+test('range: clearly shorter than min is a deviation; the fix names the range and sets min', () => {
+  const v = RA.verdict(iv(est(23 * H, 20), est(240 * M, 5)), range(), 'repeater', DONE);
+  const f = line(v, 'flood');
+  assert.strictEqual(v.status, 'deviation');
+  assert.strictEqual(f.level, 'warn');
+  assert.strictEqual(f.text, 'Flood advert about every 23 h (observed) — more often than recommended');
+  assert.strictEqual(f.recommended, 'every 47–84 h');
+  assert.strictEqual(f.command, 'set flood.advert.interval 47');
+  const h = RA.html(v);
+  assert.ok(h.includes('Recommended by this server&#39;s admin: every 47–84 h · <code>set flood.advert.interval 47</code>'), h);
+});
+
+test('range: the tolerance applies to min (47 h × 0.9 = 42.3 h)', () => {
+  assert.strictEqual(floodAt(42).level, 'warn');
+  assert.strictEqual(floodAt(42.3).level, 'ok');
+});
+
+test('range: at min, inside, at max and above max are "not in conflict", never a warning', () => {
+  for (const h of [47, 66, 84, 85, 120, 168]) {
+    const f = floodAt(h);
+    assert.strictEqual(f.level, 'ok', h + ' h');
+    assert.strictEqual(f.text, 'Flood advert about every ' + h + ' h (observed) — not in conflict with the recommendation', h + ' h');
+    assert.strictEqual(f.command, 'set flood.advert.interval 47');
+  }
+  assert.strictEqual(RA.verdict(iv(est(120 * H, 5), est(240 * M, 5)), range(), 'repeater', DONE).status, 'ok');
+});
+
+test('range: below min with too few observations is not enough data, not a deviation', () => {
+  const f = floodAt(23, range(), 2);
+  assert.strictEqual(f.level, 'unknown');
+  assert.strictEqual(f.text, 'Flood: not enough data (2 adverts heard, 3 needed)');
+});
+
+test('range: provisional route classes still downgrade a deviation to "may differ"', () => {
+  const v = RA.verdict(iv(est(23 * H, 20), est(240 * M, 5)), range(), 'repeater', { status: 'pending' });
+  assert.strictEqual(line(v, 'flood').level, 'maybe');
+});
+
+test('range: min = max keeps the single-value wording exactly', () => {
+  const ivs = iv(est(23 * H, 20), est(240 * M, 5));
+  const single = RA.verdict(ivs, owner(), 'repeater', DONE);
+  const same = RA.verdict(ivs, range({ floodIntervalMinHours: 47, floodIntervalMaxHours: 47 }), 'repeater', DONE);
+  assert.deepStrictEqual(plain(same), plain(single));
+  assert.strictEqual(line(same, 'flood').recommended, 'every 47 h');
+  assert.strictEqual(RA.html(same), RA.html(single));
+  assert.ok(RA.html(same).includes('every 47 h · <code>set flood.advert.interval 47</code>'));
+});
+
+test('range: zero-hop keeps one value', () => {
+  const z = line(RA.verdict(iv(est(66 * H, 5), est(2 * M, 20)), range(), 'repeater', DONE), 'zero_hop');
+  assert.strictEqual(z.recommended, 'every 240 min');
+  assert.strictEqual(z.command, 'set advert.interval 240');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
