@@ -1281,6 +1281,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	if c.Dagi != nil {
 		// On by default: only a canonical boolean switches DAGI off (#740).
 		c.Dagi.Enabled = keys.Bool("dagi", "enabled")
+		c.Dagi.GapLinks = readDagiGapLinks(keys, c.logf) // #1034
 	}
 	if c.ScopeCheck != nil {
 		// Public by default: only a canonical boolean restricts it (#1035).

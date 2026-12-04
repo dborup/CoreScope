@@ -203,6 +203,7 @@ type Command struct {
 	Reason      string   `json:"reason,omitempty"`      // OpObject
 	Note        *string  `json:"note,omitempty"`        // OpObject, administrator only
 	ShowPublic  *bool    `json:"showPublic,omitempty"`  // OpLinkVisibility
+	Consent     int      `json:"consent,omitempty"`     // OpLinkVisibility: the label ShowPublic was given under (ConsentNodeCount, ConsentOwnerList)
 	Decision    string   `json:"decision,omitempty"`    // OpAdminObjectionDecide
 	// M2b admin-login link: what the node's login answer reported.
 	Perms   *int `json:"perms,omitempty"`   // OpLinkAdminLogin: the ACL permissions byte (admin role)
@@ -241,6 +242,7 @@ const (
 	fPerms
 	fFwLevel
 	fStation
+	fConsent
 )
 
 func (c Command) fields() cmdField {
@@ -269,6 +271,7 @@ func (c Command) fields() cmdField {
 	set(c.Perms != nil, fPerms)
 	set(c.FwLevel != nil, fFwLevel)
 	set(c.Station != nil, fStation)
+	set(c.Consent != 0, fConsent)
 	return f
 }
 
@@ -287,7 +290,7 @@ var opFields = map[string]cmdField{
 	OpLink:                 fCode | fPubKeys,
 	OpLinkAdminLogin:       fPubKey | fPerms | fFwLevel,
 	OpLeave:                fPubKey,
-	OpLinkVisibility:       fPubKey | fShowPublic,
+	OpLinkVisibility:       fPubKey | fShowPublic | fConsent,
 	OpNoticesRead:          fNoticeID,
 	OpObject:               fLinkID | fReason | fNote,
 	OpObjectionWithdraw:    fObjectionID,
@@ -334,7 +337,7 @@ func (c Command) Validate() error {
 	case OpLinkAdminLogin:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && c.Perms != nil && AdminPerms(*c.Perms) && validByte(c.FwLevel)
 	case OpLinkVisibility:
-		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil
+		ok = antennaclaim.ValidPubKey(c.PubKey) && c.ShowPublic != nil && ValidConsent(*c.ShowPublic, c.Consent)
 	case OpStationSet:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && validStationEdit(c.Station)
 	case OpNoticesRead:

@@ -18,7 +18,7 @@ import (
 
 func recommendedAdvertsDefaults() RecommendedAdvertsConfig {
 	return RecommendedAdvertsConfig{
-		Enabled: true, ZeroHopIntervalMinutes: 240, FloodIntervalHours: 47, MinObservations: 3, TolerancePercent: 10,
+		Enabled: true, ZeroHopIntervalMinutes: 240, FloodIntervalHours: 47, FloodIntervalMinHours: 47, FloodIntervalMaxHours: 47, MinObservations: 3, TolerancePercent: 10,
 		SourceName: "this server's admin", SourceURL: "",
 	}
 }
@@ -96,9 +96,15 @@ func TestRecommendedAdvertsValuesInRange1076(t *testing.T) {
 	}{
 		{"zero-hop 60", `"zeroHopIntervalMinutes":60`, func(c *RecommendedAdvertsConfig) { c.ZeroHopIntervalMinutes = 60 }},
 		{"zero-hop 240", `"zeroHopIntervalMinutes":240`, func(c *RecommendedAdvertsConfig) { c.ZeroHopIntervalMinutes = 240 }},
-		{"flood 0 (off)", `"floodIntervalHours":0`, func(c *RecommendedAdvertsConfig) { c.FloodIntervalHours = 0 }},
-		{"flood 3", `"floodIntervalHours":3`, func(c *RecommendedAdvertsConfig) { c.FloodIntervalHours = 3 }},
-		{"flood 168", `"floodIntervalHours":168`, func(c *RecommendedAdvertsConfig) { c.FloodIntervalHours = 168 }},
+		{"flood 0 (off)", `"floodIntervalHours":0`, func(c *RecommendedAdvertsConfig) {
+			c.FloodIntervalHours, c.FloodIntervalMinHours, c.FloodIntervalMaxHours = 0, 0, 0
+		}},
+		{"flood 3", `"floodIntervalHours":3`, func(c *RecommendedAdvertsConfig) {
+			c.FloodIntervalHours, c.FloodIntervalMinHours, c.FloodIntervalMaxHours = 3, 3, 3
+		}},
+		{"flood 168", `"floodIntervalHours":168`, func(c *RecommendedAdvertsConfig) {
+			c.FloodIntervalHours, c.FloodIntervalMinHours, c.FloodIntervalMaxHours = 168, 168, 168
+		}},
 		{"minObservations 20", `"minObservations":20`, func(c *RecommendedAdvertsConfig) { c.MinObservations = 20 }},
 		{"tolerance 0", `"tolerancePercent":0`, func(c *RecommendedAdvertsConfig) { c.TolerancePercent = 0 }},
 		{"tolerance 50", `"tolerancePercent":50`, func(c *RecommendedAdvertsConfig) { c.TolerancePercent = 50 }},
@@ -194,7 +200,7 @@ func TestRecommendedAdvertsBadValuesTakeTheDefault1076(t *testing.T) {
 			}
 			want := recommendedAdvertsDefaults()
 			if tc.key != "floodIntervalHours" {
-				want.FloodIntervalHours = 24
+				want.FloodIntervalHours, want.FloodIntervalMinHours, want.FloodIntervalMaxHours = 24, 24, 24
 			}
 			if cfg.RecommendedAdverts == nil || *cfg.RecommendedAdverts != want {
 				t.Fatalf("resolved %+v, want %+v", cfg.RecommendedAdverts, want)
@@ -216,7 +222,7 @@ func TestRecommendedAdvertsClientConfigShape1076(t *testing.T) {
 		t.Fatalf("nodes block: %v in %s", err, body)
 	}
 	want := map[string]interface{}{
-		"enabled": true, "zeroHopIntervalMinutes": 120.0, "floodIntervalHours": 48.0, "minObservations": 5.0,
+		"enabled": true, "zeroHopIntervalMinutes": 120.0, "floodIntervalHours": 48.0, "floodIntervalMinHours": 48.0, "floodIntervalMaxHours": 48.0, "minObservations": 5.0,
 		"tolerancePercent": 15.0, "sourceName": "Guide", "sourceUrl": "https://guide.example/x",
 	}
 	if len(nodes) != 1 || !reflect.DeepEqual(nodes["recommendedAdverts"], want) {
@@ -230,19 +236,7 @@ func TestRecommendedAdvertsClientConfigShape1076(t *testing.T) {
 // are no longer meshguide.dk's 0 / 66, so neither the source nor the
 // comment may attribute them to meshguide.dk.
 func TestRecommendedAdvertsExampleConfig1076(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Nodes struct {
-			RecommendedAdverts map[string]interface{} `json:"recommendedAdverts"`
-		} `json:"nodes"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	ra := doc.Nodes.RecommendedAdverts
+	ra := exampleRecommendedAdverts(t)
 	if ra["enabled"] != false || ra["zeroHopIntervalMinutes"] != 240.0 || ra["floodIntervalHours"] != 47.0 ||
 		ra["sourceName"] != "this server's admin" || ra["sourceUrl"] != "" || ra["_comment"] == nil {
 		t.Fatalf("config.example.json nodes.recommendedAdverts = %v", ra)
@@ -256,10 +250,32 @@ func TestRecommendedAdvertsExampleConfig1076(t *testing.T) {
 			t.Fatalf("the example comment does not mention %s: %s", want, comment)
 		}
 	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg, logged := loadConfigLogged(t, string(data))
 	if cfg.RecommendedAdverts != nil || strings.Contains(logged, "recommendedAdverts") {
 		t.Fatalf("example: resolved %+v, logged:\n%s", cfg.RecommendedAdverts, logged)
 	}
+}
+
+// exampleRecommendedAdverts is config.example.json's nodes.recommendedAdverts.
+func exampleRecommendedAdverts(t *testing.T) map[string]interface{} {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Nodes struct {
+			RecommendedAdverts map[string]interface{} `json:"recommendedAdverts"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Nodes.RecommendedAdverts
 }
 
 // #1076 F2: room servers run the same CommonCLI advert timers as repeaters

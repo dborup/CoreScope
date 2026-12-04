@@ -16,6 +16,8 @@ const HEIGHT_SRC_PATH = path.join(__dirname, 'public', 'antenna-height.js');
 const ADMIN_KEY_PATH = path.join(__dirname, 'public', 'admin-key.js');
 // #1017 M2: hardware.js loads before antenna-claims.js on the page.
 const HARDWARE_SRC_PATH = path.join(__dirname, 'public', 'hardware.js');
+// #1017 M6: station-photos.js loads before antenna-claims.js on the page.
+const PHOTOS_SRC_PATH = path.join(__dirname, 'public', 'station-photos.js');
 const HW_ENTRIES = JSON.parse(fs.readFileSync(path.join(__dirname, 'internal', 'channelregistry', 'hardware', 'catalogue.json'), 'utf8')).entries;
 
 function load() {
@@ -27,6 +29,7 @@ function load() {
   vm.runInContext(fs.readFileSync(HEIGHT_SRC_PATH, 'utf8'), ctx, { filename: HEIGHT_SRC_PATH });
   vm.runInContext(fs.readFileSync(ADMIN_KEY_PATH, 'utf8'), ctx, { filename: ADMIN_KEY_PATH });
   vm.runInContext(fs.readFileSync(HARDWARE_SRC_PATH, 'utf8'), ctx, { filename: HARDWARE_SRC_PATH });
+  vm.runInContext(fs.readFileSync(PHOTOS_SRC_PATH, 'utf8'), ctx, { filename: PHOTOS_SRC_PATH });
   vm.runInContext(SRC, ctx, { filename: SRC_PATH });
   return ctx.AntennaClaims;
 }
@@ -800,6 +803,101 @@ test('#1017 M3 adminParts lists the radio, direction and power values the admini
   // Absent or non-numeric values add nothing.
   const d = { status: 'proven', detailsOp: 'set', details: { antennaType: 'omni', txPowerDbm: '30', azimuthDeg: null } };
   eq(AC.adminParts(d).lines[0].text, 'Omni');
+});
+
+// ── #1017 M6: station photos ─────────────────────────────────────────────
+const PHOTO = { id: '0123456789abcdef', width: 1600, height: 1200, approvedAt: Date.UTC(2026, 11, 1) };
+
+test('configFlags: photos only with station details and the server saying so', () => {
+  eq(AC.configFlags({ enabled: true, detailsEnabled: true, photosEnabled: true }), { enabled: true, detailsEnabled: true, photosEnabled: true });
+  eq(AC.configFlags({ enabled: true, detailsEnabled: false, photosEnabled: true }), { enabled: true, detailsEnabled: false, photosEnabled: false });
+  eq(AC.configFlags({ enabled: false, detailsEnabled: true, photosEnabled: true }), { enabled: false, detailsEnabled: false, photosEnabled: false });
+  eq(AC.configFlags({ enabled: true, detailsEnabled: true, photosEnabled: 'yes' }), { enabled: true, detailsEnabled: true, photosEnabled: false });
+  eq(AC.configFlags({ enabled: true, detailsEnabled: true }), { enabled: true, detailsEnabled: true, photosEnabled: false });
+  eq(AC.configFlags(null), { enabled: false, detailsEnabled: false, photosEnabled: false });
+});
+
+test('photoUploadOffered: after the proof, for a claim that sets details, while photos are on', () => {
+  const on = { photosEnabled: true };
+  const details = { parts: { height: '', details: 'set' } };
+  assert.strictEqual(AC.photoUploadOffered({ status: 'proven' }, details, on), true);
+  assert.strictEqual(AC.photoUploadOffered({ status: 'approved' }, details, on), true);
+  // Before the proof the server refuses the upload (409): nothing is offered.
+  for (const st of ['queued', 'pending', 'rejected', 'expired', 'superseded', 'revoked', 'error', 'gone']) {
+    assert.strictEqual(AC.photoUploadOffered({ status: st }, details, on), false, st);
+  }
+  assert.strictEqual(AC.photoUploadOffered({ status: 'approved' }, details, { photosEnabled: false }), false);
+  assert.strictEqual(AC.photoUploadOffered({ status: 'approved' }, { parts: { height: 'set', details: '' } }, on), false);
+  assert.strictEqual(AC.photoUploadOffered({ status: 'approved' }, { parts: { height: '', details: 'clear' } }, on), false);
+  // Another tab made the claim: its parts are unknown, the server decides.
+  assert.strictEqual(AC.photoUploadOffered({ status: 'approved' }, null, on), true);
+  assert.strictEqual(AC.photoUploadOffered(null, details, on), false);
+});
+
+test('stationView carries the approved photos; photos alone still make a block', () => {
+  const r = { details: { antennaType: 'omni' }, approvedAt: 5, photos: [PHOTO, { id: 'bad', width: 1, height: 1 }] };
+  eq(AC.stationView(r).photos, [PHOTO]);
+  eq(AC.stationView({ details: { antennaType: 'omni' }, approvedAt: 5 }).photos, []);
+  const only = AC.stationView({ details: {}, approvedAt: 5, photos: [PHOTO] });
+  assert.ok(only, 'details with photos only gave no block');
+  eq(only.rows, []);
+  eq(only.photos, [PHOTO]);
+  assert.strictEqual(AC.stationView({ details: {}, approvedAt: 5 }), null);
+  assert.strictEqual(AC.stationView({ details: { antennaType: 'omni' }, stale: true, photos: [PHOTO] }), null);
+});
+
+test('buildClaimBody: "keep my photos" sends photo:"keep", only with a details set', () => {
+  const set = (keepPhotos) => ({ height: { op: 'keep' }, details: { op: 'set', antennaType: 'omni', keepPhotos } });
+  eq(AC.buildClaimBody(set(true)).body, { details: { antennaType: 'omni' }, photo: 'keep' });
+  eq(AC.buildClaimBody(set(false)).body, { details: { antennaType: 'omni' } });
+  eq(AC.buildClaimBody(set(undefined)).body, { details: { antennaType: 'omni' } });
+  eq(AC.buildClaimBody({ height: { op: 'keep' }, details: { op: 'clear', keepPhotos: true } }).body, { clearDetails: true });
+  eq(AC.buildClaimBody({ height: { op: 'set', raw: '12' }, details: { op: 'keep', keepPhotos: true } }).body, { heightM: 12 });
+});
+
+test('the admin Photos view is its own link, next to the claim filters', () => {
+  assert.strictEqual(AC.parseFilter('photos'), 'photos');
+  assert.strictEqual(AC.adminHash('photos'), '#/tools/antenna-claims?filter=photos');
+  eq(AC.ADMIN_VIEWS.map(([f]) => f), AC.FILTERS.map(([f]) => f).concat(['photos']));
+});
+
+// Review PR#1102 F6: an unknown photo count (the /station answer not yet
+// there, or failed) keeps the photos; a known one follows the box.
+test('keepPhotosChoice keeps photos while /station is unknown, else follows the box', () => {
+  assert.strictEqual(AC.keepPhotosChoice(false, false, true), true);
+  assert.strictEqual(AC.keepPhotosChoice(false, false, false), true);
+  assert.strictEqual(AC.keepPhotosChoice(true, true, true), true);
+  assert.strictEqual(AC.keepPhotosChoice(true, true, false), false);
+  assert.strictEqual(AC.keepPhotosChoice(true, false, true), false);
+  // buildClaimBody turns it into photo "keep" for a details set only.
+  const det = { op: 'set', antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '', contactAdmin: '' };
+  const kept = AC.buildClaimBody({ height: { op: 'keep' }, details: Object.assign({ keepPhotos: AC.keepPhotosChoice(false, false, true) }, det) });
+  assert.strictEqual(kept.body && kept.body.photo, 'keep', JSON.stringify(kept));
+});
+
+// Review PR#1102 F7: an owner view's uploaders are destroyed once, when the
+// view is drawn again, started over or left.
+test('disposeUploaders destroys each tracked uploader once and forgets it', () => {
+  const view = {};
+  let n = 0;
+  const u = { destroy() { n++; } };
+  assert.strictEqual(AC.trackUploader(view, u), u);
+  assert.strictEqual(AC.trackUploader(view, null), null);
+  AC.trackUploader(view, { destroy() { n++; } });
+  AC.disposeUploaders(view);
+  assert.strictEqual(n, 2);
+  AC.disposeUploaders(view);
+  assert.strictEqual(n, 2);
+  AC.disposeUploaders({});
+});
+
+// Review PR#1102 F2: a disabled button is dimmed in a photo row only; the
+// claim rows keep their look while a decision is in flight (#898 PR#908 F7).
+test('antenna-claims.css dims disabled buttons in photo rows only', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'antenna-claims.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = css.split('}').map(r => r.split('{')[0].trim()).filter(r => /:disabled/.test(r) && /\.ac-item-actions/.test(r));
+  assert.ok(rules.length > 0, 'no disabled rule for the admin actions');
+  for (const r of rules) for (const sel of r.split(',')) assert.ok(/\.ac-photo-item\b/.test(sel), 'unscoped: ' + sel.trim());
 });
 
 (async () => {

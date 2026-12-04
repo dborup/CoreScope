@@ -53,6 +53,9 @@ import (
 // DagiConfig is config.json's "dagi" block.
 type DagiConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// GapLinks are the recruiting links the gap list shows (#1034); nil:
+	// none (the default).
+	GapLinks *DagiGapLinks `json:"gapLinks,omitempty"`
 }
 
 // DagiEnabled reports whether dagi.enabled is on (missing: on). The
@@ -322,6 +325,8 @@ type DagiConfigResponse struct {
 	Credit string            `json:"credit,omitempty"`
 	Source *DagiSource       `json:"source,omitempty"`
 	Layers []DagiConfigLayer `json:"layers"`
+	// GapLinks is dagi.gapLinks, absent when not configured (#1034).
+	GapLinks *DagiGapLinks `json:"gapLinks,omitempty"`
 }
 
 // DagiConfigLayer is one layer and its filter param.
@@ -380,7 +385,12 @@ func (s *Server) handleConfigDagi(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, DagiConfigResponse{Layers: []DagiConfigLayer{}})
 		return
 	}
-	writeJSON(w, idx.configResponse())
+	resp := idx.configResponse()
+	if s.cfg != nil && s.cfg.Dagi != nil && s.cfg.Dagi.GapLinks != nil {
+		links := *s.cfg.Dagi.GapLinks
+		resp.GapLinks = &links
+	}
+	writeJSON(w, resp)
 }
 
 // DagiPolygonsResponse is GET /api/config/dagi/polygons: boundaries to
