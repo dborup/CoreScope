@@ -1,11 +1,13 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/hardware"
 )
 
 // #1018 M2d with #1017 M5: an owner's details edit through a link replaces
@@ -62,20 +64,34 @@ func TestStation1018_LinkEditDropsOrKeepsPhotos(t *testing.T) {
 	}
 }
 
-// Review PR#1102 N1: a save with a new public contact used to be split into
-// an approved row and a held review row; the photo uploaded on the saved
-// edit's id was deleted, files included, when the administrator approved
-// the held row. Now the save is one approved row: the photo waits only for
-// its own review, and once approved nothing the administrator still has to
-// decide for the node takes it away.
+// Review PR#1102 N1: a save with new free text (a public contact, a
+// hardware model under "other") used to be split into an approved row and
+// a held review row; the photo uploaded on the saved edit's id was deleted,
+// files included, when the administrator approved the held row. Now the
+// save is one approved row: the photo waits only for its own review, and
+// once approved nothing the administrator still has to decide for the node
+// takes it away, nor the free text with it.
 func TestStation1018_PhotoAfterFreeTextSaveIsKept(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		det  antennaclaim.StationDetails
+	}{
+		{"public contact", antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC"}},
+		{"public contact and hardware model", antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC",
+			Hardware: hardware.OtherKey, HardwareModel: "Mast Box 2 (1W)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { photoAfterFreeTextSave(t, tc.det) })
+	}
+}
+
+func photoAfterFreeTextSave(t *testing.T, det antennaclaim.StationDetails) {
 	r := stationRig(t, nil)
 	r.runner.photos = photoPolicy{on: true, limits: photosOn(nil).PhotoLimits()}
 	a := r.acct(1)
 	r.heard(0, advRepeater)
 	r.linked(a, 0)
 	pk := r.nodes[0].pk
-	id := r.mustEdit(a, 0, detailsEdit(antennaclaim.StationDetails{AntennaType: "yagi", ContactPublic: "OZ1ABC"}, ""))
+	id := r.mustEdit(a, 0, detailsEdit(det, ""))
 	if res := r.uploadPhoto(photo1, id); res.Error != "" {
 		t.Fatalf("upload: %+v", res)
 	}
@@ -105,7 +121,15 @@ func TestStation1018_PhotoAfterFreeTextSaveIsKept(t *testing.T) {
 	if p := r.photo(photo1); p.status != antennaclaim.PhotoApproved || p.claim != id || !p.stored {
 		t.Fatalf("photo after the queue was worked through (%d held rows approved): %+v", len(waiting), p)
 	}
-	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != "OZ1ABC" {
+	if typ, contact := r.detailsInForce(0); typ != "yagi" || contact != det.ContactPublic {
 		t.Fatalf("in force %q %q", typ, contact)
+	}
+	var hw, model sql.NullString
+	if err := r.store.db.QueryRow(`SELECT hardware, hardware_model FROM node_antenna_claims WHERE pubkey = ? AND status = 'approved' AND details_in_force = 1`,
+		pk).Scan(&hw, &model); err != nil {
+		t.Fatal(err)
+	}
+	if hw.String != det.Hardware || model.String != det.HardwareModel {
+		t.Fatalf("hardware in force %q %q, want %q %q", hw.String, model.String, det.Hardware, det.HardwareModel)
 	}
 }

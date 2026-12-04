@@ -15,7 +15,9 @@
  *   4. the link wins over a stored Aerial pick;
  *   5. #/live?base=<id> opens the Live map on that base map;
  *   6. the client config answering late (400 ms and 1500 ms, on Map and on
- *      Live): the link still wins and stays in the address bar;
+ *      Live): the link still wins and stays in the address bar; a pick made
+ *      while the config is held back is not undone by the link when it
+ *      arrives;
  *   7. a rejected link (unknown, gated) logs exactly one console warning
  *      naming it, and a valid link logs none; a late config does not
  *      change that.
@@ -104,15 +106,20 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const ctx = await browser.newContext({
       viewport: { width: v.width, height: v.height }, hasTouch: v.touch, isMobile: v.touch, colorScheme: 'light',
     });
-    const rec = { errors: [], warnings: [], carto: 0 };
+    const rec = { errors: [], warnings: [], carto: 0, configServed: false };
     await ctx.route(BASE + '/api/config/client', async (route) => {
-      if (o.configDelayMs) await new Promise((r) => setTimeout(r, o.configDelayMs));
+      // o.configGate: the config is held until the case releases it, so
+      // "before it arrives" is an order the case sets, not a race with a
+      // cold start (a fixed delay lost that race on CI).
+      if (o.configGate) await o.configGate;
+      else if (o.configDelayMs) await new Promise((r) => setTimeout(r, o.configDelayMs));
       const response = await route.fetch();
       const config = await response.json();
       const providers = o.providers || PROVIDERS;
       config.map = Object.assign({}, config.map, { tiles: { providers } });
       if (!o.noDhm) config.dhm = DHM_BLOCK;
       if (!o.noOverlays) { config.heritage = HERITAGE_BLOCK; config.masts = MASTS_BLOCK; }
+      rec.configServed = true; // set before the answer, so the page never sees it first
       await route.fulfill({ response, json: config });
     });
     await ctx.route((u) => new URL(u).pathname === MASTS_BLOCK.url, (route) =>
@@ -372,20 +379,30 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     } finally { await ctx.close(); }
   });
 
-  await step('375x560: config 1500 ms late, a pick made before it arrives is not undone by the link', async () => {
-    const { ctx, page } = await newCtx({ view: VIEWS[0], configDelayMs: 1500 });
+  // The config is held until the pick is made. With a fixed 1500 ms delay
+  // it could land between opening the list and the tap on a slow cold
+  // start: the control is rebuilt then (closed), the tap missed the row and
+  // the case failed with "not on the page" (5 of 70 CI runs).
+  await step('375x560: config held back, a pick made before it arrives is not undone by the link', async () => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const { ctx, page, rec } = await newCtx({ view: VIEWS[0], configGate: gate });
     try {
       await page.goto(`${BASE}/#/map?lat=${JELLING.lat}&lon=${JELLING.lon}&zoom=15&base=esri-imagery`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.leaflet-control-layers-toggle', { timeout: 20000 });
       await openControl(page, VIEWS[0]);
       await pickBase(page, VIEWS[0], 'osm-standard');
+      assert(!rec.configServed, 'the config arrived before the pick');
+      assert(/[?&]base=osm-standard(&|$)/.test(await hashOf(page)), 'hash before the config: ' + await hashOf(page));
+      release();
       await page.evaluate(() => window.MeshConfigReady).catch(() => {});
+      assert(rec.configServed, 'the config was never answered');
       await page.waitForTimeout(1200);
       await openControl(page, VIEWS[0]);
       const on = await checkedId(page);
       assert(on.length === 1 && on[0] === 'osm-standard', 'checked: ' + on);
       assert(/[?&]base=osm-standard(&|$)/.test(await hashOf(page)), 'hash: ' + await hashOf(page));
-    } finally { await ctx.close(); }
+    } finally { release(); await ctx.close(); }
   });
 
   // Review finding 4: a link that cannot be shown is Auto for that open; a

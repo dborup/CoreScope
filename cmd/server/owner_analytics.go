@@ -311,7 +311,8 @@ func (s *Server) ownerAnalytics(ctx context.Context) (*ownerAnalyticsPass, error
 		return p, nil
 	}
 	// The flight is keyed on the cache key: a request after a visibility or
-	// epoch change never joins a build started under the old key.
+	// epoch change (e.g. a withdrawn opt-in, #1114 M2 review F1) never joins
+	// a build that read the DB under the old key.
 	ch := s.ownerAnalyticsFlight.DoChan(key.flight(), func() (_ interface{}, err error) {
 		// singleflight re-panics a panicking build on its own goroutine,
 		// out of net/http's reach: recover it into an error (a 500).

@@ -223,7 +223,9 @@ The switches `enabled`, `detailsEnabled`, `autoApproveProven` and `autoApproveDe
 With `detailsEnabled`, a claim can carry station details next to the height, under one code. Owners follow [Station details](antenna-height-claims.md#station-details). What an operator needs to know:
 
 - **Review.** An administrator approves or rejects the whole claim in the admin queue. A claim that sets details is never approved by `autoApproveProven`, because the public contact is free text. A claim that only removes the height or the details takes effect at once after its advert.
-- **Auto-approval of details (opt-in).** With `autoApproveDetails` (and `detailsEnabled`), a proven claim that sets details is approved at its advert, without an administrator, all fields included. A flagged claim (a height far from the surface estimate, a gain outside 0–15 dBi, or a free-text hardware model under `other`, #1017) still waits, whole. The admin queue lists these claims as approved by `auto`, and an administrator can revoke them as usual. Claims proven before the switch was turned on stay in the queue. Changing the switch needs an ingestor restart.
+- **Auto-approval of details (opt-in).** With `autoApproveDetails` (and `detailsEnabled`), a proven claim that sets details is approved at its advert, without an administrator, all fields included. A flagged claim (a height far from the surface estimate, or a gain outside 0–15 dBi) still waits, whole. A free-text hardware model under `other` is not a flag (#1018, 2026-12-03): it is approved with the other fields. The admin queue lists these claims as approved by `auto`, and an administrator can revoke them as usual. Claims proven before the switch was turned on stay in the queue. Changing the switch needs an ingestor restart.
+
+  > **Only photos reviewed.** An operator who wants only station photos to wait for an administrator on the advert-claim path too, as on the owner-link path (#1018), sets both `autoApproveProven` and `autoApproveDetails` to `true` (with `detailsEnabled`). Both are off by default.
 
   > **Warning:** with `autoApproveDetails` on, the public contact (`contactPublic`) is free text that anyone who controls a node can publish on that node's page without review. Revoking the claim is the only remedy.
 
@@ -301,6 +303,36 @@ A value outside its range falls back to its default, except `sessionDays` and `s
 **Sign-in with Bluetooth or USB (#1018 M1b).** In Chrome, Edge and Brave the owner can also sign in without renaming: the browser reads the companion's key over Web Bluetooth or Web Serial, asks for a challenge (`POST /api/account/login/challenge`), has the companion sign it with its own key and sends the signature back (`POST /api/account/login/signed`). The server checks the ed25519 signature itself; the ingestor checks it again and stores the proven sign-in, which is redeemed for the same session as a code. The challenge is text starting with the fixed prefix `MVLOGIN1`, names the companion's key, is kept in the server's memory only, works once and for 2 minutes (fixed), and is forgotten on a restart. The same companion rule applies, and a challenge is charged to `loginsPerHour` and `loginsPerMinutePerIP` like a code; at most `maxPendingLogins` challenges are live at once. There is no new setting. If your reverse proxy sends a `Permissions-Policy` header, it must allow `bluetooth` and `serial` for the site itself, or the buttons do nothing.
 
 **Customizer.** None of these are visitor preferences; they stay operator settings in `config.json` (rule 8: a later milestone may expose display-only values).
+
+## Recommended advert settings
+
+`nodes.recommendedAdverts` adds a check to the **My Mesh** card and the **Full health** page of a repeater or room server: does its observed advert interval follow the recommended settings (#1076)? Only the admin sets the recommendation, here; there is no customizer setting.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `enabled` | `false` | Turns the check on. Read by its exact spelling. |
+| `zeroHopIntervalMinutes` | `240` | Recommended `advert.interval`: `0` (off) or 60–240, even (an odd value is rounded down, as the firmware stores minutes / 2). |
+| `floodIntervalHours` | `47` | Recommended `flood.advert.interval` as one value: `0` (off) or 3–168 whole hours. |
+| `floodIntervalMinHours`, `floodIntervalMaxHours` | — | Recommended `flood.advert.interval` as a range (#1130), e.g. `47` and `84`. Both are needed, both whole hours in 3–168, min ≤ max. `0` (off) exists only as `floodIntervalHours`. |
+| `minObservations` | `3` | Fewest adverts of a class the check uses, 3–20. |
+| `tolerancePercent` | `10` | How much shorter than recommended an observed interval may be and still not count as a deviation, 0–50. |
+| `sourceName`, `sourceUrl` | this server's admin, no link | Who the recommendation is credited to, and an absolute http(s) link or `""`. |
+
+```json
+"nodes": {
+  "recommendedAdverts": {
+    "enabled": true,
+    "zeroHopIntervalMinutes": 240,
+    "floodIntervalMinHours": 47,
+    "floodIntervalMaxHours": 84
+  }
+}
+```
+
+- **Single value or range.** `floodIntervalHours` alone means min = max, so existing configs are unchanged. With both forms set, the range wins and the server logs a warning. An unusable range (one bound missing, out of 3–168, `0`, or min above max) is ignored with a warning, and `floodIntervalHours` (or its default) applies.
+- **What the check can claim.** Missed receptions make an observed interval look longer, never shorter. A flood interval clearly shorter than the minimum (more than `tolerancePercent` shorter, with at least `minObservations` adverts) is a deviation, e.g. "Flood advert about every 23 h (observed) — more often than recommended", with the fix `set flood.advert.interval 47`: the minimum, the smallest change that brings the node into the range. Inside the range, and longer than the maximum, it says only "not in conflict with the recommendation": a longer interval cannot be proven. With min = max the text is the single-value one, e.g. "every 47 h".
+- **Zero-hop** keeps one value.
+- A bad value logs a warning and takes its default. Changing the block needs a server restart.
 
 ## Map defaults
 

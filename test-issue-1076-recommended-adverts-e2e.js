@@ -34,6 +34,13 @@
  *   - minObservations 20: repeater 02 is "not enough data".
  *   - off (the real response): no check on the card or the health panel,
  *     while the observed interval rows still render.
+ *   - #1130, a recommended flood range (floodIntervalMinHours /
+ *     floodIntervalMaxHours as the server ships them): 47-84 h, both
+ *     repeaters flood more often, the fix sets the minimum 47 and the line
+ *     names "every 47-84 h", on the card and in Full health; 6-20 h,
+ *     repeater 01 (12 h) is inside and repeater 02 (24 h, above the
+ *     maximum) only "not in conflict"; min = max = 47 reads exactly as the
+ *     single value. At 1280x900 and at 375x560 (real taps).
  * At 1280x900 and at 375x560 (touch); the block never widens the card.
  * The injected config lands 1.5 s late, after the health responses, so a
  * card that renders before /api/config/client resolves fails here.
@@ -361,6 +368,59 @@ async function claimFromPanel(browser) {
   await ctx.close();
 }
 
+// #1130: a recommended flood range, the block as the server ships it
+// (floodIntervalHours is the lower bound).
+const RANGE = (lo, hi) => Object.assign({}, OWNER, { floodIntervalHours: lo, floodIntervalMinHours: lo, floodIntervalMaxHours: hi });
+async function floodLine(viewport, block) {
+  await tapOrClick(viewport, block.locator('summary'));
+  return (await lines(block)).find(l => l.cls === 'flood');
+}
+async function floodRange(browser, viewport) {
+  console.log(`\n=== #1130 flood range 47-84 h, backfill complete, ${viewport.width}x${viewport.height} ===`);
+  let o = await open(browser, viewport, { recAdverts: RANGE(47, 84), backfillComplete: true });
+  const b1 = o.card(K1).locator('.rec-adverts');
+  check(squash(await b1.locator('summary').innerText()) === 'Advert settings: 2 differ from recommended', 'repeater 01: 2 differ');
+  const sh = await b1.locator('summary').evaluate(el => el.getBoundingClientRect().height);
+  check(sh > 0 && sh <= ONE_LINE_PX, `the summary stays one line (${sh.toFixed(1)} px)`);
+  let f = await floodLine(viewport, b1);
+  check(f && f.visible && f.level === 'warn' && squash(f.text) === 'Flood advert about every 12 h (observed) — more often than recommended', `flood 12 h below 47-84 h: warn ("${f && f.text}")`);
+  check(f && f.code === 'set flood.advert.interval 47', `the fix sets the minimum ("${f && f.code}")`);
+  const fix = squash(await b1.locator('.rec-adverts-line[data-class="flood"] .rec-adverts-fix').innerText());
+  check(fix === 'Recommended by Example guide: every 47–84 h · set flood.advert.interval 47', `fix text names the range: "${fix}"`);
+  const f2 = await floodLine(viewport, o.card(K2).locator('.rec-adverts'));
+  check(f2 && f2.level === 'warn' && f2.code === 'set flood.advert.interval 47', 'repeater 02 (24 h): warn, fix 47');
+  check(await noOverflow(o.page, '.my-node-card') && await noOverflow(o.page, '.rec-adverts'), 'the range does not widen the card');
+  await tapOrClick(viewport, o.card(K1).locator('.mnc-btn[data-action="health"]'));
+  const hb = o.page.locator('#homeHealth .rec-adverts');
+  await hb.waitFor({ state: 'visible', timeout: 10000 });
+  const hf = await floodLine(viewport, hb);
+  check(hf && hf.visible && hf.level === 'warn' && hf.code === 'set flood.advert.interval 47', 'Full health: the same flood warning and fix');
+  const hfix = squash(await hb.locator('.rec-adverts-line[data-class="flood"] .rec-adverts-fix').innerText());
+  check(/every 47–84 h · set flood\.advert\.interval 47$/.test(hfix), `Full health names the range: "${hfix}"`);
+  check(await noOverflow(o.page, '#homeHealth .rec-adverts'), 'Full health check fits');
+  if (process.env.SCREENSHOT_DIR) await o.page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/1130-${viewport.width}.png`, fullPage: true });
+  check(o.errors.length === 0, 'no page errors' + (o.errors.length ? ': ' + o.errors.join(' | ') : ''));
+  await o.ctx.close();
+
+  console.log(`  -- 6-20 h: inside and above the range, ${viewport.width}x${viewport.height}`);
+  o = await open(browser, viewport, { recAdverts: RANGE(6, 20), backfillComplete: true });
+  f = await floodLine(viewport, o.card(K1).locator('.rec-adverts'));
+  check(f && f.level === 'ok' && squash(f.text) === 'Flood advert about every 12 h (observed) — not in conflict with the recommendation', `repeater 01, 12 h inside 6-20 h: ok ("${f && f.text}")`);
+  const b2 = o.card(K2).locator('.rec-adverts');
+  f = await floodLine(viewport, b2);
+  check(f && f.level === 'ok' && squash(f.text) === 'Flood advert about every 24 h (observed) — not in conflict with the recommendation', `repeater 02, 24 h above the maximum: only not in conflict ("${f && f.text}")`);
+  check(o.errors.length === 0, 'no page errors' + (o.errors.length ? ': ' + o.errors.join(' | ') : ''));
+  await o.ctx.close();
+
+  console.log(`  -- min = max = 47 reads as the single value, ${viewport.width}x${viewport.height}`);
+  o = await open(browser, viewport, { recAdverts: RANGE(47, 47), backfillComplete: true });
+  await floodLine(viewport, o.card(K1).locator('.rec-adverts'));
+  const same = squash(await o.card(K1).locator('.rec-adverts-line[data-class="flood"] .rec-adverts-fix').innerText());
+  check(same === 'Recommended by Example guide: every 47 h · set flood.advert.interval 47', `min = max: "${same}"`);
+  check(o.errors.length === 0, 'no page errors' + (o.errors.length ? ': ' + o.errors.join(' | ') : ''));
+  await o.ctx.close();
+}
+
 async function variant(browser, name, extra, assertFn) {
   console.log(`\n=== ${name} ===`);
   const { ctx, page, errors, card } = await open(browser, { width: 1280, height: 900 }, { recAdverts: Object.assign({}, OWNER, extra), backfillComplete: true });
@@ -403,6 +463,7 @@ async function off(browser, viewport) {
       check(on - before <= ONE_LINE_PX + 8, `the check adds one line to the card (+${(on - before).toFixed(1)} px <= ${ONE_LINE_PX + 8})`);
     }
     for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 560 }]) await provisional(browser, viewport);
+    for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 560 }]) await floodRange(browser, viewport);
     await claimFromPanel(browser);
     await variant(browser, 'zero-hop off, floodIntervalHours 24: no deviation observed', { zeroHopIntervalMinutes: 0, floodIntervalHours: 24 }, async (b) => {
       check(await b.getAttribute('data-status') === 'ok', 'repeater 02: ok');

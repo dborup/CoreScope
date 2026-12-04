@@ -89,6 +89,7 @@ const ROUTES = [
   '/analytics?tab=advert-intervals&bucket=flood.10800.s', // #896: a bucket's node list open
   '/analytics?tab=hardware', // #1017 M7
   '/analytics?tab=power',    // #1017 M7
+  '/analytics?tab=owners',   // #1114 M2 (accounts off on the CI server: the note)
   '/audio-lab',
   '/reach-rank',                    // Reach leaderboard (reach-rank.js)
 ];
@@ -107,7 +108,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
   'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
-  'advert-intervals', 'hardware', 'power',
+  'advert-intervals', 'hardware', 'power', 'owners',
 ];
 
 const THEMES = ['dark', 'light'];

@@ -63,6 +63,10 @@
  *   areaEmpty  the Area has no member, so it filters nothing: the line names
  *              only the filters that still filter.
  *
+ * advertsOnlyShort(sel) is that line in a few words that name the rule
+ * ("From the area: adverts only"), for Live's one-line notice (#1055 owner
+ * report); '' where the line is ''.
+ *
  * packetSender(p, parseRow) is the shared sender key for both packet shapes:
  * a Live-shaped packet (a WS message or a replay packet) carries a parsed
  * decoded.payload; a row-shaped one (/api/packets, the Packets WS rows) only
@@ -218,6 +222,21 @@
     return rule ? text + ' Rule: ' + RULE_LABELS[rule] + '.' : text;
   }
 
+  // #1055 owner report: advertsOnlyNotice's state in a few words, for a
+  // page that shows one line and the full text on request. The trigger
+  // beside it names the filter, the line names the rule (#1055 M3, From
+  // unless given); '' where advertsOnlyNotice is ''.
+  function advertsOnlyShort(sel) {
+    var area = !!(sel && sel.area);
+    var dagi = !!(sel && sel.dagi);
+    if (!area && !dagi) return '';
+    if (area && sel.areaEmpty && !dagi && !sel.loading) return 'Empty area: not filtering';
+    var rule = parseAreaRule(sel.rule, false);
+    var state = sel.loading ? 'loading member nodes\u2026'
+      : rule === RULE_TOUCHES ? 'any type' : 'adverts only';
+    return RULE_LABELS[rule] + ': ' + state;
+  }
+
   function createScopes(opts) {
     var fetchAllNodes = opts.fetchAllNodes;
     var keyOf = opts.keyOf;
@@ -294,6 +313,7 @@
     advertSender: advertSender,
     packetSender: packetSender,
     advertsOnlyNotice: advertsOnlyNotice,
+    advertsOnlyShort: advertsOnlyShort,
     packetTouches: packetTouches,
     parseAreaRule: parseAreaRule,
     areaRuleParam: areaRuleParam,
