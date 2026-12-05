@@ -23,10 +23,11 @@ package account
 //     session of the account (session_gen + 1), like removing a companion: a
 //     passkey a stolen session added must not outlive that session. Never
 //     charged to a write window (SkipsWriteBudget).
-//   - OpPasskeyUsed records a sign-in: last_used_at, the sign counter (never
-//     lowered) and accounts.last_login_at, so an account that signs in only
-//     by passkey is not pruned as inactive. The server queues it at most once
-//     per credential per PasskeyUseInterval, never once per sign-in.
+//   - OpPasskeyUsed records a sign-in: last_used_at and the sign counter
+//     (never lowered). The server queues it at most once per credential per
+//     PasskeyUseInterval, never once per sign-in. The account's last sign-in
+//     (accounts.last_login_at, which keeps an account used only by passkey
+//     from being pruned as inactive) is OpSignInTouch's (signin_touch.go).
 
 import (
 	"encoding/base64"

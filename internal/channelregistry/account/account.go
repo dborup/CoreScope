@@ -220,7 +220,7 @@ type Command struct {
 	Passkey      *Passkey `json:"passkey,omitempty"`      // OpPasskeyAdd
 	CredentialID string   `json:"credentialId,omitempty"` // OpPasskeyRemove, OpPasskeyUsed
 	SignCount    *int64   `json:"signCount,omitempty"`    // OpPasskeyUsed
-	CreatedAt  int64   `json:"createdAt"`
+	CreatedAt    int64    `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -321,6 +321,7 @@ var opFields = map[string]cmdField{
 	OpPasskeyAdd:           fPasskey,
 	OpPasskeyRemove:        fCredentialID,
 	OpPasskeyUsed:          fCredentialID | fSignCount,
+	OpSignInTouch:          0,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on

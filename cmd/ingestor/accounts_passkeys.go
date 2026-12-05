@@ -15,9 +15,10 @@ package main
 //     session of the account (endSessions), like removing a companion: a
 //     passkey a stolen session added must not outlive it.
 //   - passkey-used records a sign-in, queued by the server at most once per
-//     credential per day: last_used_at, the sign counter (never lowered) and
-//     accounts.last_login_at, so an account that signs in only by passkey is
-//     not pruned as inactive.
+//     credential per day: last_used_at and the sign counter (never lowered).
+//     The account's last sign-in, which keeps an account used only by
+//     passkey from being pruned as inactive, is the sign-in touch's
+//     (accounts_signin_touch.go).
 //
 // Nothing here parses a key or a signature: the ingestor stores the opaque
 // base64url values Command.Validate bounded.
@@ -103,8 +104,7 @@ func applyPasskeyWrite(ctx context.Context, tx *sql.Tx, cmd account.Command, now
 		} else if n == 0 {
 			return errPasskeyNotFound
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE accounts SET last_login_at = MAX(last_login_at, ?) WHERE account_id = ?`, nowMs, aid)
-		return err
+		return nil
 	}
 	return account.ErrInvalidCommand
 }

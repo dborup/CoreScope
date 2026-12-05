@@ -246,6 +246,9 @@ type accountService struct {
 	// highest counter, bounded by passkeyUseCap. Both under claimMu.
 	passkeyChallenges map[string]passkeyChallenge
 	passkeyUse        map[string]passkeyUseEntry
+	// signInTouched is when each account's sign-in touch was last queued
+	// (touchLastSignIn), bounded by signInTouchCap; under claimMu.
+	signInTouched map[string]int64
 
 	// publicOwners is the public "N verified owners" snapshot (#1018 M2a).
 	publicOwners claimSnapshot[publicOwnerCount]

@@ -281,7 +281,7 @@ A value outside its range falls back to its default.
 | `maxPendingLogins` | `512` | Unproven sign-ins over all companions. A sign-in over the limit is refused; it never evicts another. |
 | `maxPendingPerKey` | `8` | Unproven sign-ins per companion. |
 | `maxQueuedRequests` | `256` | Requests waiting for the ingestor in `account-requests/` next to the database. |
-| `inactiveMonths` | `24` | Accounts without a sign-in for this long are deleted with their list (owner decision 9). At most 120. |
+| `inactiveMonths` | `24` | Accounts without a sign-in for this long are deleted with their list (owner decision 9). At most 120. A passkey sign-in counts: the server queues a `signin-touch` to the ingestor at most once per account per day. |
 | `maxOwnersPerNode` | `5` | Owners one repeater or room server can have (#1018 M2a), verified and self-reported together. A new owner never removes a verified one: at the cap a verified proof replaces the newest self-reported owner, or is refused when there is none. At most 20. |
 | `objectionDays` | `30` | How long after a new owner joins a node its earlier verified owners can object to the administrator. At most 365. |
 | `maxNodesPerCode` | `20` | Nodes one link code covers. It is also how many link codes one account can have waiting for adverts. At most 50. |

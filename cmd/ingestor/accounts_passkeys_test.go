@@ -149,10 +149,15 @@ func TestPasskeys1170_UsedRecordsAndKeepsAccountAlive(t *testing.T) {
 		WHERE p.credential_id = ?`, credID(0)).Scan(&count, &used, &last); err != nil {
 		t.Fatal(err)
 	}
-	if count != 42 || used != r.clock.UnixMilli() || last != r.clock.UnixMilli() {
-		t.Errorf("count %d (the counter must never go down), used %d, last login %d, now %d", count, used, last, r.clock.UnixMilli())
+	if count != 42 || used != r.clock.UnixMilli() || last == r.clock.UnixMilli() {
+		t.Errorf("count %d (the counter must never go down), used %d, last login %d (the sign-in touch's, not passkey-used's), now %d",
+			count, used, last, r.clock.UnixMilli())
 	}
-	// 400 days of passkey sign-ins: retention (24 months) keeps it.
+	// 400 days of passkey sign-ins: the sign-in touch the server queues
+	// with it keeps the account from retention (24 months).
+	if res := r.touch(aid, 1); res.Status != account.RequestDone {
+		t.Fatalf("touch: %+v", res)
+	}
 	r.acc.Prune(t.Context())
 	if r.count(`SELECT COUNT(*) FROM accounts WHERE account_id = ?`, aid) != 1 {
 		t.Error("an account that signs in by passkey was pruned")

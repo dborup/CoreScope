@@ -27,7 +27,7 @@ package main
 //
 // The sign counter: go-webauthn refuses a counter that did not grow past the
 // stored one (synced passkeys report 0 and are never checked). The stored
-// counter, last_used_at and accounts.last_login_at are written by
+// counter and last_used_at are written by
 // passkey-used at most once per credential per account.PasskeyUseInterval,
 // never once per sign-in; between those writes passkeyUse keeps each
 // credential's highest counter in memory (bounded, passkeyUseCap), so a
@@ -37,7 +37,9 @@ package main
 // the account's oldest companion that is not blacklisted (a passkey belongs
 // to the account, not to a companion); an account whose companions are all
 // blacklisted cannot sign in by passkey either. The session check then holds
-// that companion to the blacklist on every request, as for any session.
+// that companion to the blacklist on every request, as for any session. It
+// keeps the account's last sign-in fresh with touchLastSignIn
+// (accounts_signin_touch.go), at most once per account per day.
 //
 // Cost: not a hot path. A registration reads the account's passkeys (at most
 // MaxPasskeys rows by index); a sign-in reads one passkey by primary key and
@@ -534,6 +536,7 @@ func (s *Server) handlePasskeyLoginOptions(w http.ResponseWriter, r *http.Reques
 // passkeyIdentity is the companion a passkey sign-in names.
 type passkeyIdentity struct {
 	gen        int64
+	lastLogin  int64 // accounts.last_login_at, for touchLastSignIn
 	identityID string
 	pubkey     string
 	name       string
@@ -544,7 +547,7 @@ type passkeyIdentity struct {
 // that is not blacklisted; ok is false when there is none.
 func (s *Server) passkeySignInIdentity(ctx context.Context, aid string) (passkeyIdentity, bool, error) {
 	a := s.accountsSvc()
-	rows, err := a.db.QueryContext(ctx, `SELECT a.session_gen, i.identity_id, i.pubkey, COALESCE(n.name, '')
+	rows, err := a.db.QueryContext(ctx, `SELECT a.session_gen, a.last_login_at, i.identity_id, i.pubkey, COALESCE(n.name, '')
 		FROM accounts a JOIN account_identities i ON i.account_id = a.account_id LEFT JOIN nodes n ON n.public_key = i.pubkey
 		WHERE a.account_id = ? ORDER BY i.added_at, i.identity_id LIMIT ?`, aid, account.HardMaxIdentities)
 	if err != nil {
@@ -553,7 +556,7 @@ func (s *Server) passkeySignInIdentity(ctx context.Context, aid string) (passkey
 	defer rows.Close()
 	for rows.Next() {
 		var p passkeyIdentity
-		if err := rows.Scan(&p.gen, &p.identityID, &p.pubkey, &p.name); err != nil {
+		if err := rows.Scan(&p.gen, &p.lastLogin, &p.identityID, &p.pubkey, &p.name); err != nil {
 			return p, false, err
 		}
 		if !identityHidden(s.cfg, p.pubkey) && len(p.pubkey) >= identityPrefixLen {
@@ -703,6 +706,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	if due {
 		a.queuePasskeyUse(aid, who.gen, row.id, count, nowMs)
 	}
+	a.touchLastSignIn(aid, who.gen, who.lastLogin, nowMs)
 	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: who.pubkey[:identityPrefixLen], IdentityName: who.name, ExpiresAt: claims.ExpiresAt})
 }

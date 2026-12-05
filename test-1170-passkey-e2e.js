@@ -217,11 +217,16 @@ async function main() {
           return { slot: !!slot, before: !!(slot && (pk.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING)) };
         });
         assert.ok(order.slot && order.before, 'passkey above the companion slot: ' + JSON.stringify(order));
+        // Test fixture: the account's last sign-in 30 days ago, so the
+        // passkey sign-in below must queue the sign-in touch (#1170 owner
+        // decision 2026-12-05); a sign-in within the day queues none.
+        sql(`UPDATE accounts SET last_login_at = last_login_at - ${30 * 24 * 3600 * 1000} WHERE account_id = (SELECT account_id FROM account_identities WHERE pubkey = '${me.pk}')`);
         await page.evaluate(() => window.scrollTo(0, 0));
         await shot('1170-' + slug + '-sign-in');
       });
 
-      await step(`${run.label}: sign in with the passkey alone; its use is recorded once`, async () => {
+      await step(`${run.label}: sign in with the passkey alone; its use and the last sign-in are recorded once`, async () => {
+        const signInAt = Date.now();
         await tap('[data-testid="account-passkey-signin"]');
         await page.waitForSelector('[data-testid="account-signed-in"]', { timeout: 30000 });
         const acc = await api('GET', '/account');
@@ -233,6 +238,8 @@ async function main() {
         }, 20000);
         const used = sql(`SELECT COUNT(*) FROM account_passkeys WHERE last_used_at IS NOT NULL AND account_id = (SELECT account_id FROM account_identities WHERE pubkey = '${me.pk}')`);
         assert.strictEqual(used, '1');
+        const lastLogin = () => Number(sql(`SELECT last_login_at FROM accounts WHERE account_id = (SELECT account_id FROM account_identities WHERE pubkey = '${me.pk}')`));
+        await waitFor('sign-in touch applied', async () => lastLogin() >= signInAt - 1000, 20000);
       });
 
       await step(`${run.label}: 44 px controls, no sideways scroll, theme colours`, async () => {

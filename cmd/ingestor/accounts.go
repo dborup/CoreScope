@@ -661,6 +661,10 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		}
 		res.Status = status
 		return res
+	case cmd.Op == account.OpSignInTouch:
+		if err := r.store.touchSignIn(ctx, cmd, nowMs, r.isBlacklisted); err != nil {
+			return fail(err)
+		}
 	case account.IsAdminOp(cmd.Op):
 		if err := r.store.applyAdminLink(ctx, cmd, nowMs); err != nil {
 			return fail(err)

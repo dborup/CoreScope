@@ -198,7 +198,7 @@ func SkipsWriteBudget(op string) bool {
 func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
 		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet,
-		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel, OpPasskeyAdd, OpPasskeyRemove, OpPasskeyUsed}
+		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel, OpPasskeyAdd, OpPasskeyRemove, OpPasskeyUsed, OpSignInTouch}
 }
 
 // ValidObjectionReason accepts the fixed reasons.
