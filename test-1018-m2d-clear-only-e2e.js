@@ -32,7 +32,7 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -219,6 +219,10 @@ async function main() {
         try {
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+          // The deep link scrolls the page to the section on its own, 300 ms after
+          // it renders; a tap aimed before that scroll lands on the wrong
+          // element. Tap once the page is still (tests/e2e-tap.js).
+          if (run.phone) await waitForArrivalScroll(page);
           await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
           await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]').catch(() => page.click(OWNER + ' [data-testid="ac-gain"]'));
           await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');
@@ -314,6 +318,10 @@ async function main() {
         await page.goto(nodeUrl, { waitUntil: 'domcontentloaded' });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector(OWNER + ' [data-testid="acst-remove"]');
+        // The deep link scrolls the page to the section on its own, 300 ms
+        // after it renders; a tap aimed before that scroll lands on the wrong
+        // element. Tap once the page is still (tests/e2e-tap.js).
+        if (run.phone) await waitForArrivalScroll(page);
         assert.ok(/no position/.test(await page.locator(OWNER).textContent()));
         const posts = [];
         const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };

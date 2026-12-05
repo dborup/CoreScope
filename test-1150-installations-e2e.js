@@ -35,7 +35,7 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -179,6 +179,10 @@ async function main() {
     const openForm = async () => {
       await page.goto(base + '/#/nodes/' + REP + '?section=node-antenna', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+      // The deep link scrolls the page to the section on its own, 300 ms
+      // after it renders; a tap aimed before that scroll lands on the wrong
+      // element. Tap once the page is still (tests/e2e-tap.js).
+      await waitForArrivalScroll(page);
       await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
       await page.waitForSelector(SELECT + ':visible');
     };
@@ -209,6 +213,10 @@ async function main() {
       await page.waitForSelector(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
       await tap(`[data-testid="account-owner-card"][data-pubkey="${REP}"] [data-testid="account-edit-station"]`);
       await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+      // The deep link scrolls the page to the section on its own, 300 ms
+      // after it renders; a tap aimed before that scroll lands on the wrong
+      // element. Tap once the page is still (tests/e2e-tap.js).
+      await waitForArrivalScroll(page);
     });
 
     await step('the Installation select: Not given, then 5 groups with 13 options; the note is hidden', async () => {
