@@ -157,6 +157,9 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   assert(/står den ikke med navn i ruten/.test(hide), 'a hidden relay is not named as a hop');
   assert(/gemt som før, til de udløber efter 30 dage/.test(hide) && /omdøber du noden tilbage, vises den og alle dens adverts igen/.test(hide), 'packets are kept 30 days and a rename back shows them again');
   assert(/andre, der lytter med, kan stadig se navn og position/.test(hide), 'adverts are still public on air');
+  // #1023 M3 (#1104): analytics and tools no longer name a hidden node; observers stay public.
+  assert(!/Enkelte node- og analysevisninger/.test(hide) && /Analytics og Værktøjer nævner den heller ikke/.test(hide), 'analytics and tools do not name a hidden node');
+  assert(/Er noden også observer, vises den stadig som observer med navn og position/.test(hide), 'a hidden node that is an observer is still shown as an observer');
   assert(/forsvinder den fra MeshViews nodekort, nodeliste og søgning/.test(hide) && !/slettes helt/.test(hide), 'hiding is scoped to the node map, list and search');
   assert(/Direkte beskeder mellem to noder er krypteret, og MeshView kan ikke læse dem/.test(await text('beskeder')), 'DMs are not readable');
   const msgs = await text('beskeder');
