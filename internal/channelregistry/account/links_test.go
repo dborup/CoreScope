@@ -243,6 +243,9 @@ func TestLinks1018_NoAccountOpNamesAnotherOwnersLink(t *testing.T) {
 		if strings.HasPrefix(op, "identity-") {
 			base = idCmd(op)
 		}
+		if strings.HasPrefix(op, "passkey-") {
+			base = pkCmd(op)
+		}
 		if err := base.Validate(); err != nil {
 			t.Fatalf("%s: the base command is invalid: %v", op, err)
 		}

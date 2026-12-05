@@ -594,6 +594,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
 	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
 	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
+	// Passkeys (#1170 M1): 404 while accounts.passkeys.enabled is off.
+	r.HandleFunc("/api/account/passkeys/register/options", s.handlePasskeyRegisterOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/register", s.handlePasskeyRegister).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login/options", s.handlePasskeyLoginOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login", s.handlePasskeyLogin).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/credentials/{credentialId}", s.handlePasskeyRemove).Methods("DELETE")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).

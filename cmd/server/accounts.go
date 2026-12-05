@@ -87,6 +87,9 @@ type AccountConfigResponse struct {
 	SessionDays      int  `json:"sessionDays"`
 	LoginCodeMinutes int  `json:"loginCodeMinutes"`
 	MaxMyNodes       int  `json:"maxMyNodes"`
+	// Passkeys (#1170): accounts.passkeys.enabled with a usable
+	// branding.publicBaseUrl. Absent while off.
+	Passkeys bool `json:"passkeys,omitempty"`
 }
 
 // AccountLoginRequest is the body of POST /api/account/login.
@@ -144,7 +147,8 @@ type AccountLimits struct {
 	MaxNodesPerCode  int `json:"maxNodesPerCode"`
 	MaxLinkedNodes   int `json:"maxLinkedNodes"`
 	ObjectionDays    int `json:"objectionDays"`
-	MaxIdentities    int `json:"maxIdentities"` // #1129: companions per account
+	MaxIdentities    int `json:"maxIdentities"`         // #1129: companions per account
+	MaxPasskeys      int `json:"maxPasskeys,omitempty"` // #1170: absent while passkeys are off
 }
 
 // AccountResponse is GET /api/account, for the account itself only. It has
@@ -164,6 +168,8 @@ type AccountResponse struct {
 	Links         []AccountLink   `json:"links"`
 	Notices       []AccountNotice `json:"notices"`
 	UnreadNotices int             `json:"unreadNotices"`
+	// Passkeys (#1170 M1), oldest first; absent while passkeys are off.
+	Passkeys []AccountPasskey `json:"passkeys,omitempty"`
 }
 
 // AccountMyNodesRequest is POST /api/account/my-nodes: op "set" replaces the
@@ -233,6 +239,14 @@ type accountService struct {
 	key          []byte
 	keyCheckedAt time.Time
 
+	// passkeys is the relying party (#1170 M1); nil while passkeys are off.
+	passkeys *passkeyRP
+	// passkeyChallenges holds the live passkey ceremonies, bounded by
+	// MaxPendingLogins; passkeyUse each credential's last written use and
+	// highest counter, bounded by passkeyUseCap. Both under claimMu.
+	passkeyChallenges map[string]passkeyChallenge
+	passkeyUse        map[string]passkeyUseEntry
+
 	// publicOwners is the public "N verified owners" snapshot (#1018 M2a).
 	publicOwners claimSnapshot[publicOwnerCount]
 	// ownerBadges is the owner-badge snapshot of every linked node (#1127).
@@ -263,6 +277,9 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 	if ac.Requested() && !svc.enabled {
 		log.Printf("[accounts] WARNING: accounts.enabled is set but sign-in stays closed: " +
 			"it needs a strong apiKey (16+ characters, not a placeholder) and a database")
+	}
+	if svc.enabled && ac.PasskeysRequested() {
+		svc.passkeys = newPasskeyRP(cfg)
 	}
 	if svc.enabled {
 		svc.ipLimiter = newIPRateLimiter("accounts", "accounts.loginsPerMinutePerIP", svc.limits.LoginsPerMinutePerIP,
@@ -530,6 +547,7 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		SessionDays:      int(a.limits.SessionTTL / (24 * time.Hour)),
 		LoginCodeMinutes: int(a.limits.LoginTTL / time.Minute),
 		MaxMyNodes:       a.limits.MaxMyNodes,
+		Passkeys:         a.enabled && a.passkeys != nil,
 	})
 }
 
@@ -957,6 +975,9 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 			resp.MyNodes = append(resp.MyNodes, n)
 		}
 	}
+	if err := s.readAccountPasskeys(ctx, sess.claims.AccountID, &resp); err != nil {
+		return resp, err
+	}
 	return resp, s.readLinks(ctx, sess, &resp)
 }
 
@@ -1047,7 +1068,7 @@ func (a *accountService) revocationCap() int { return 2 * a.limits.MaxQueuedRequ
 // held over the queue file checks so two at once cannot both queue;
 // revocations are rare.
 func (a *accountService) queueRevocation(w http.ResponseWriter, cmd account.Command) (string, bool) {
-	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID
+	key := cmd.Op + "|" + cmd.AccountID + "|" + strconv.FormatInt(cmd.Gen, 10) + "|" + cmd.PubKey + "|" + cmd.IdentityID + "|" + cmd.CredentialID
 	a.claimMu.Lock()
 	defer a.claimMu.Unlock()
 	if id, ok := a.revocations[key]; ok {

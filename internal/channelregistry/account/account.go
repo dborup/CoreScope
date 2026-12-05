@@ -216,6 +216,10 @@ type Command struct {
 	// #1129 several companions per account.
 	IdentityID string  `json:"identityId,omitempty"` // OpIdentityRemove, OpIdentityLabel
 	Label      *string `json:"label,omitempty"`      // OpIdentityLabel: "" clears it
+	// #1170 passkeys.
+	Passkey      *Passkey `json:"passkey,omitempty"`      // OpPasskeyAdd
+	CredentialID string   `json:"credentialId,omitempty"` // OpPasskeyRemove, OpPasskeyUsed
+	SignCount    *int64   `json:"signCount,omitempty"`    // OpPasskeyUsed
 	CreatedAt  int64   `json:"createdAt"`
 }
 
@@ -248,6 +252,9 @@ const (
 	fConsent
 	fIdentityID
 	fLabel
+	fPasskey
+	fCredentialID
+	fSignCount
 )
 
 func (c Command) fields() cmdField {
@@ -279,6 +286,9 @@ func (c Command) fields() cmdField {
 	set(c.Consent != 0, fConsent)
 	set(c.IdentityID != "", fIdentityID)
 	set(c.Label != nil, fLabel)
+	set(c.Passkey != nil, fPasskey)
+	set(c.CredentialID != "", fCredentialID)
+	set(c.SignCount != nil, fSignCount)
 	return f
 }
 
@@ -308,6 +318,9 @@ var opFields = map[string]cmdField{
 	OpIdentityAddSigned:    fPubKey | fChallenge | fSignature,
 	OpIdentityRemove:       fIdentityID,
 	OpIdentityLabel:        fIdentityID | fLabel,
+	OpPasskeyAdd:           fPasskey,
+	OpPasskeyRemove:        fCredentialID,
+	OpPasskeyUsed:          fCredentialID | fSignCount,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -360,6 +373,12 @@ func (c Command) Validate() error {
 		ok = ValidIdentityID(c.IdentityID)
 	case OpIdentityLabel:
 		ok = ValidIdentityID(c.IdentityID) && c.Label != nil && (*c.Label == "" || ValidLabel(*c.Label))
+	case OpPasskeyAdd:
+		ok = c.Passkey.Valid()
+	case OpPasskeyRemove:
+		ok = ValidCredentialID(c.CredentialID)
+	case OpPasskeyUsed:
+		ok = ValidCredentialID(c.CredentialID) && c.SignCount != nil && validSignCount(*c.SignCount)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
@@ -467,6 +486,8 @@ type Config struct {
 	ProbationHours *int `json:"probationHours,omitempty"`
 	// Companions per account (#1129).
 	MaxIdentities int `json:"maxIdentities,omitempty"`
+	// Passkeys (#1170 M1).
+	Passkeys *PasskeysConfig `json:"passkeys,omitempty"`
 }
 
 // Requested reports whether the operator switched accounts on. Callers must
@@ -481,6 +502,8 @@ func (c *Config) ApplyGates(on func(path ...string) bool) {
 	}
 	enabled := on("accounts", "enabled")
 	c.Enabled = &enabled
+	passkeys := on("accounts", "passkeys", "enabled")
+	c.Passkeys = &PasskeysConfig{Enabled: &passkeys}
 }
 
 // Limits are the resolved limits.
