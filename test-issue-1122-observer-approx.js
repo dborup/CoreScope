@@ -147,7 +147,13 @@ const iataPlaced = Object.assign({}, placed, { id: 'cph1', iata: 'CPH' });
 const wdRow = { observerId: '7', observerName: 'WD <b>x</b>', iata: 'CPH', positionSource: 'postnummer',
   approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2 };
 
-t('isApprox: an IATA-coded observer with a placement is approximate', () => {
+// Documentation only, not red→green: isApprox and mapEntries never read the
+// IATA code, so these two assertions passed before M3 too. The M3 change
+// (an IATA code no longer keeps an observer off the placement) is
+// server-side and is pinned by TestObserverPostnummerIATACodePlaced in
+// cmd/server. They stay as a guard that the frontend does not start
+// dropping an IATA-coded observer's placement on its own.
+t('[documentation only] isApprox/mapEntries ignore the IATA code: an IATA-coded observer with a placement is approximate', () => {
   assert.strictEqual(A.isApprox(iataPlaced), true);
   assert.strictEqual(A.mapEntries([iataPlaced], new Set()).length, 1);
   assert.strictEqual(A.label(iataPlaced), '≈ 8000 Aarhus C');
