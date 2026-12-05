@@ -56,13 +56,15 @@ async function step(name, fn) {
 }
 
 // open loads the node page by a cold link, or (inApp) the Nodes list first
-// and then the link by a hash change, as a link inside the app does.
-async function open(browser, base, ctxOpts, link, inApp) {
+// and then the link by a hash change, as a link inside the app does. With
+// gate (a promise), the paths answer waits for it too, so a reader's input
+// comes before the paths, however long the page took to settle.
+async function open(browser, base, ctxOpts, link, inApp, gate) {
   const ctx = await browser.newContext(ctxOpts);
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
-  await page.route(/\/api\/nodes\/[^/]+\/paths/, async (route) => { await delay(PATHS_DELAY_MS); await route.continue(); });
+  await page.route(/\/api\/nodes\/[^/]+\/paths/, async (route) => { await delay(PATHS_DELAY_MS); await gate; await route.continue(); });
   if (inApp) {
     await page.goto(base + '/#/nodes', { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nodesLeft tbody tr', { timeout: 15000 });
@@ -112,6 +114,13 @@ async function assertLands(page, id) {
   await delay(700);
   const again = await where(page, id);
   assert.ok(landed(again), id + ' moved away: ' + JSON.stringify(again));
+}
+
+// gated: a gate for open() and the function that opens it.
+function gated() {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  return { gate, release };
 }
 
 // settled waits until the arrival scroll has moved the box and then left
@@ -167,14 +176,24 @@ async function main() {
     }
 
     // The late content moves the page only for a reader who has not taken
-    // over: after a wheel or a tap, nothing scrolls it back.
+    // over: after a wheel or a tap, nothing scrolls it back. The paths are
+    // held back until the input, so it always comes first.
     await step('1280x768: a wheel before the paths arrive keeps the reader\'s place', async () => {
-      const { ctx, page } = await open(browser, BASE, DESKTOP, '#/nodes/' + PK + '?section=node-neighbors');
+      const paths = gated();
+      const { ctx, page } = await open(browser, BASE, DESKTOP, '#/nodes/' + PK + '?section=node-neighbors', false, paths.gate);
       await settled(page);
       const box = await page.$eval('#nodeFullBody', (b) => { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
       await page.mouse.move(box.x, box.y);
-      await page.mouse.wheel(0, -100000);
+      // The reader wheels up until the top. One wheel is not always enough:
+      // when the hold's last correction lands a frame before it, Chromium
+      // applies the wheel to the old offset and the box stops short of the
+      // top (49 px in a run), with no scroll call from the page after it.
+      for (let i = 0; i < 5 && await page.$eval('#nodeFullBody', (b) => b.scrollTop) !== 0; i++) {
+        await page.mouse.wheel(0, -100000);
+        await delay(200);
+      }
       await page.waitForFunction(() => document.getElementById('nodeFullBody').scrollTop === 0, null, { timeout: 5000 });
+      paths.release();
       await pathsIn(page);
       await delay(1500);
       assert.equal(await page.$eval('#nodeFullBody', (b) => b.scrollTop), 0, 'scrolled after the reader\'s wheel');
@@ -182,11 +201,13 @@ async function main() {
     });
 
     await step('375x560 touch: a tap before the paths arrive keeps the reader\'s place', async () => {
-      const { ctx, page } = await open(browser, BASE, PHONE, '#/nodes/' + PK + '?section=node-neighbors');
+      const paths = gated();
+      const { ctx, page } = await open(browser, BASE, PHONE, '#/nodes/' + PK + '?section=node-neighbors', false, paths.gate);
       await settled(page);
       const at = await page.$eval('#fullNeighborsHeader', (h) => { const r = h.getBoundingClientRect(); return { x: r.x + 8, y: r.y + r.height / 2 }; });
       const before = await page.$eval('#nodeFullBody', (b) => b.scrollTop);
       await page.touchscreen.tap(at.x, at.y);
+      paths.release();
       await pathsIn(page);
       await delay(1500);
       assert.equal(await page.$eval('#nodeFullBody', (b) => b.scrollTop), before, 'scrolled after the reader\'s tap');
