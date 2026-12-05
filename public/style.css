@@ -3316,21 +3316,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
    control: the ramp as a bar (its gradient is set from the
    --dhm-elevation-<m> variables) and the metres under it. */
 .mc-elev-legend {
-  margin: 2px 0 6px 20px;
+  margin: 0 0 6px 20px;
   width: 180px;
   max-width: calc(100% - 20px);
 }
 .mc-elev-legend[hidden] { display: none; }
+/* PR#1180: kept 6 px shorter than the first cut (no top margin, an 8 px
+   bar, 12 px lines). The legend is the last thing in the layer list, which
+   ends above the credit; at 375x560 the list has no room left, and the
+   correct 58 px bottom-nav reserve took 2 px of it, which put the metres
+   under the list's bottom edge. */
 .mc-elev-legend-bar {
-  height: 10px;
+  height: 8px;
   border: 1px solid var(--border);
   border-radius: 2px;
 }
 .mc-elev-legend-scale {
   position: relative;
-  height: 14px;
+  height: 12px;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   color: var(--text-muted);
 }
 .mc-elev-legend-scale span {
