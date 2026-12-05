@@ -128,6 +128,36 @@ test('customizer: ownerVerified / ownerSelf map onto --owner-verified / --owner-
   assert.ok(/--owner-verified:\s*var\(--accent\)/.test(css) && /--owner-self:\s*var\(--text-muted\)/.test(css), 'CSS defaults');
 });
 
+// F5 (review PR#1166): a title attribute never shows on a touch screen, so
+// the verified date and the self-reported caveat are also visible text.
+test('F5: the date and the caveat are visible text, not only a tooltip', () => {
+  const v = OB.note(verified), s = OB.note(selfRep);
+  assert.ok(/data-testid="owner-note"/.test(v), v);
+  assert.strictEqual(v.replace(/<[^>]*>/g, '').trim(), 'Proven by the node’s own advert, 2026-11-30');
+  assert.strictEqual(OB.note({ ownerTier: 'verified' }).replace(/<[^>]*>/g, '').trim(), 'Proven by the node’s own advert');
+  assert.strictEqual(s.replace(/<[^>]*>/g, '').trim(), 'The owner signed in as admin; MeshView has not checked this itself');
+  assert.strictEqual(OB.note(none), '');
+  const evil = '"><img src=x onerror=alert(1)>';
+  assert.ok(!/<img/i.test(OB.note({ ownerTier: 'verified', ownerSince: evil })));
+});
+
+// F6: a second tap on a link to the hash we are already on must scroll.
+test('F6: the owner badge is a section link (data-section-link), so a re-tap can scroll', () => {
+  assert.ok(/<a [^>]*data-section-link/.test(OB.header(verified)), OB.header(verified));
+  assert.ok(/<a [^>]*data-section-link/.test(OB.header(selfRep)));
+});
+
+// F7: the text on the filled badge follows the badge colour.
+test('F7: --owner-verified-text is derived from --owner-verified, with a dark fallback first', () => {
+  const css = fs.readFileSync(pub('style.css'), 'utf8');
+  const decls = css.match(/--owner-verified-text:[^;]+;/g) || [];
+  assert.ok(decls.length >= 2, 'a fallback and a derived declaration: ' + decls.join(' | '));
+  assert.ok(/#0f0f23/.test(decls[0]), 'first declaration is the dark fallback');
+  const derived = decls[decls.length - 1];
+  assert.ok(/oklch\(from var\(--owner-verified\)/.test(derived), 'derived from the badge colour: ' + derived);
+  assert.ok(/\.owner-badge-verified\s*\{[^}]*color:\s*var\(--owner-verified-text\)/.test(css), 'the badge uses it');
+});
+
 test('icons: both symbols are in the vendored sprite', () => {
   const sprite = fs.readFileSync(pub('icons/phosphor-sprite.svg'), 'utf8');
   assert.ok(sprite.includes('<symbol id="ph-seal-check"'));
