@@ -864,6 +864,19 @@
     return `<span class="timestamp-text" title="${escapeHtml(f.tooltip)}">${escapeHtml(f.text)}</span>${warn}`;
   }
 
+  // #1160: tell the map its container changed size. pan:false keeps the
+  // top-left corner where it is, so the centre moves and Leaflet fires a
+  // moveend (synchronously, no debounceMoveend); _fittingMap tells the
+  // live-map-view saver that this move is not the viewer's. Saving it made
+  // the saved view drift 26 px south on every mount at 1280x720 (the map
+  // is created in the 668 px CSS box, then refitted to the 720 px JS one).
+  let _fittingMap = false;
+  function fitMapToContainer() {
+    if (!map) return;
+    _fittingMap = true;
+    try { map.invalidateSize({ animate: false, pan: false }); } finally { _fittingMap = false; }
+  }
+
   function initResizeHandler() {
     let resizeTimer = null;
     _onResize = function() {
@@ -902,9 +915,7 @@
         const h = Math.max(0, window.innerHeight - reserve - pills);
         if (page) page.style.height = h + 'px';
         if (appEl) appEl.style.height = h + 'px';
-        if (map) {
-          map.invalidateSize({ animate: false, pan: false });
-        }
+        fitMapToContainer();
       }, 50);
     };
     // Run immediately to set correct initial height
@@ -3641,6 +3652,8 @@
       // #883: the tour moves the map every step; the viewer's saved view
       // stays as it was before kiosk.
       if (kioskOn) return;
+      // #1160: a container resize moved the centre, not the viewer.
+      if (_fittingMap) return;
       const c = map.getCenter();
       localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
     });
