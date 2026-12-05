@@ -166,6 +166,103 @@
     return !!(p && typeof p.requestId === 'string' && typeof p.redeemSecret === 'string' && p.expiresAt + REDEEM_WINDOW_MS > nowMs);
   }
 
+  // dateText is the account pages' one date format (#1170 I2): day, month
+  // name and year in the viewer's locale ("5 Dec 2026", "Dec 5, 2026"),
+  // never the all-number form whose day and month order depends on the
+  // locale. '' for no date. The account modules use it too.
+  function dateText(ms) {
+    var d = new Date(ms);
+    if (!ms || !isFinite(d.getTime())) return '';
+    try { return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return ''; }
+  }
+
+  // ── Focus and confirm (#1170 F1, F2) ──────────────────────────────────
+
+  // landFocus puts focus back on the page after a re-render took it away:
+  // on target, else the first status line that says something (the
+  // outcome; each is a live region), else the first heading, made
+  // focusable with tabindex="-1". Focus on a live element elsewhere (the
+  // nav, a field) is left alone. Returns the element focused, or null.
+  function landFocus(scope, target) {
+    var doc = root.document;
+    if (!scope || !doc) return null;
+    var a = doc.activeElement;
+    if (a && a !== doc.body && a.isConnected !== false && doc.contains(a)) return null;
+    var t = target || outcomeLine(scope) || scope.querySelector('h1, h2');
+    if (!t) return null;
+    if (t.getAttribute('tabindex') == null) t.setAttribute('tabindex', '-1');
+    t.focus();
+    return t;
+  }
+  function outcomeLine(scope) {
+    var lines = scope.querySelectorAll('.acct-status');
+    for (var i = 0; i < lines.length; i++) if (String(lines[i].textContent || '').trim()) return lines[i];
+    return null;
+  }
+
+  // openConfirm opens the yes/Keep question next to the control that asked
+  // for it: inside the opener's list item, else right after its row of
+  // buttons. Focus goes to Keep; Keep and Escape close it and give focus
+  // back to the opener. One box at a time in scope. Built with DOM calls:
+  // the question can hold a passkey's or a companion's name.
+  function openConfirm(scope, opener, question, action) {
+    var doc = root.document;
+    var old = scope.querySelector('#acctConfirm');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    function make(tag, cls, text) {
+      var e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+    var box = make('div', 'acct-confirm');
+    box.id = 'acctConfirm';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-labelledby', 'acctConfirmQ');
+    var q = make('p', null, question);
+    q.id = 'acctConfirmQ';
+    var row = make('div', 'acct-actions');
+    var yes = make('button', 'btn btn-secondary acct-btn-danger acct-confirm-yes', action);
+    yes.type = 'button';
+    yes.setAttribute('data-testid', 'account-confirm-yes');
+    var no = make('button', 'btn btn-secondary acct-confirm-no', 'Keep');
+    no.type = 'button';
+    no.setAttribute('data-testid', 'account-confirm-no');
+    var line = make('p', 'acct-status');
+    line.setAttribute('data-testid', 'account-confirm-status');
+    line.setAttribute('aria-live', 'polite');
+    row.appendChild(yes);
+    row.appendChild(no);
+    box.appendChild(q);
+    box.appendChild(row);
+    box.appendChild(line);
+
+    var li = opener && opener.closest('li');
+    var after = opener && (opener.closest('.acct-actions') || opener);
+    if (li) li.insertBefore(box, li.contains(after) ? after.nextSibling : null);
+    else if (after && after.parentNode) after.parentNode.insertBefore(box, after.nextSibling);
+    else scope.appendChild(box);
+
+    var c = { box: box, yes: yes, no: no, line: line, running: false };
+    c.busy = function (on) { c.running = !!on; yes.disabled = no.disabled = !!on; };
+    c.close = function () {
+      if (!box.parentNode) return;
+      box.parentNode.removeChild(box);
+      if (opener && opener.isConnected) opener.focus();
+    };
+    no.addEventListener('click', c.close);
+    box.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || c.running) return;
+      e.preventDefault();
+      c.close();
+    });
+    // At phone height the box can open under the fold (and the bottom nav):
+    // bring the question to the middle of the screen (#1020 review N4).
+    if (typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'center' });
+    no.focus({ preventScroll: true });
+    return c;
+  }
+
   // ── Network ───────────────────────────────────────────────────────────
 
   function call(method, path, body) {
@@ -363,7 +460,15 @@
 
   function init(container, param) {
     destroy();
-    view = { container: container, alive: true, poller: null, hintTimer: null };
+    view = { container: container, alive: true, poller: null, hintTimer: null, hadFocus: false };
+    // hadFocus: the owner is working on this page, so a re-render that
+    // drops focus puts it back (refocus). Not on the first draw or a
+    // background sync while focus is elsewhere.
+    var v = view;
+    v.onFocusIn = function () { v.hadFocus = true; };
+    v.onFocusOut = function (e) { if (e.relatedTarget && !container.contains(e.relatedTarget)) v.hadFocus = false; };
+    container.addEventListener('focusin', v.onFocusIn);
+    container.addEventListener('focusout', v.onFocusOut);
     container.innerHTML = '<div class="acct-page" data-testid="account-page"><p class="acct-muted">Loading…</p></div>';
     // Booted earlier in this page load (SPA navigation): the account may
     // have changed since, so read it again once the page is drawn.
@@ -378,6 +483,8 @@
   function destroy() {
     if (!view) return;
     view.alive = false;
+    view.container.removeEventListener('focusin', view.onFocusIn);
+    view.container.removeEventListener('focusout', view.onFocusOut);
     if (view.poller) view.poller.cancel();
     if (view.linkPoller) view.linkPoller.cancel();
     if (view.hintTimer) clearTimeout(view.hintTimer);
@@ -385,6 +492,10 @@
   }
 
   function page() { return view && view.container.querySelector('.acct-page'); }
+
+  // refocus: after a re-render of the page the owner was working on, focus
+  // goes to the outcome or the heading instead of falling to <body> (F1).
+  function refocus(el) { if (view && view.hadFocus) landFocus(el); }
 
   function hashParam(name) {
     var q = (root.location.hash.split('?')[1] || '');
@@ -406,8 +517,9 @@
     renderChoose(normalizeKey(hashParam('pubkey')));
   }
 
-  // Step 1: which companion?
-  function renderChoose(prefill) {
+  // Step 1: which companion? line (optional) is the outcome of what came
+  // before (sign out everywhere, delete, a removal).
+  function renderChoose(prefill, line) {
     var el = page();
     el.innerHTML =
       '<section class="acct-card" data-testid="account-signin">' +
@@ -429,6 +541,13 @@
     });
     var update = searchCompanions(el.querySelector('#acctSearch'), el.querySelector('#acctResults'), startSignIn);
     if (prefill) update();
+    var out = line && line.text && el.querySelector('#acctError');
+    if (out) {
+      out.textContent = line.text;
+      out.setAttribute('data-kind', line.kind);
+      out.setAttribute('data-testid', 'account-outcome');
+    }
+    refocus(el);
   }
 
   // slotCompanionSignIn wraps the Bluetooth/USB block (deviceBlock) in the
@@ -633,6 +752,7 @@
       writePending(null);
       renderChoose('');
     });
+    refocus(el);
     pollSignIn(p);
   }
 
@@ -686,6 +806,7 @@
       var h = page() && page().querySelector('#acctHint');
       if (h) h.hidden = false;
     }, wait);
+    refocus(el);
     pollSignIn(p);
   }
 
@@ -753,6 +874,7 @@
         if (view) renderChoose('');
       });
     });
+    refocus(el);
   }
 
   // The signed-in account.
@@ -779,7 +901,7 @@
       '<section class="acct-card" data-testid="account-signed-in">' +
         '<h1>Your account</h1>' +
         '<p>Signed in as <strong>' + esc(acc.displayName || who) + '</strong> <span class="acct-muted">(' + esc(acc.identityPrefix) + '…)</span>' +
-          (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(new Date(acc.signedInAt).toLocaleDateString()) + '</span>' : '') + '</p>' +
+          (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(dateText(acc.signedInAt)) + '</span>' : '') + '</p>' +
         banner +
         '<h2 class="acct-h2">My nodes <span class="acct-muted" data-testid="account-node-count">' + nodes.length + (max ? ' / ' + max : '') + '</span></h2>' +
         (rows ? '<ul class="acct-nodes" data-testid="account-nodes">' + rows + '</ul>'
@@ -797,12 +919,12 @@
           '<button type="button" class="btn btn-secondary acct-signout-all" data-testid="account-sign-out-all">Sign out everywhere</button>' +
           '<button type="button" class="btn btn-secondary acct-delete" data-testid="account-delete">Delete account</button>' +
         '</div>' +
-        '<div class="acct-confirm" id="acctConfirm" hidden></div>' +
       '</section>';
     wireAccount(el, max);
     renderLinks(el);
     renderIdentities(el);
     renderMethods(el);
+    refocus(el);
   }
 
   // renderMethods fills "Login methods" (#1170 M1, account-passkeys.js)
@@ -832,8 +954,8 @@
         v.pkFlash = outcome || null;
         refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
       },
-      confirmRemove: function (k) {
-        confirmStep('Remove the passkey “' + String(k.name || 'Passkey') + '” from your account? Every session of your account ends, this one too: ' +
+      confirmRemove: function (k, opener) {
+        confirmStep(opener, 'Remove the passkey “' + String(k.name || 'Passkey') + '” from your account? Every session of your account ends, this one too: ' +
           'sign in again with a companion or another passkey.',
           'Remove passkey', function () {
             return call('DELETE', '/account/passkeys/credentials/' + encodeURIComponent(k.id));
@@ -875,9 +997,9 @@
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
       signWithCompanion: signWithCompanion,
       searchCompanions: searchCompanions,
-      confirmRemove: function (id) {
+      confirmRemove: function (id, opener) {
         var AI = root.AccountIdentities;
-        confirmStep('Remove ' + AI.title(id) + ' (' + id.prefix + '…) from your account? Every session of your account ends, this one too: sign in again with one of your other companions.',
+        confirmStep(opener, 'Remove ' + AI.title(id) + ' (' + id.prefix + '…) from your account? Every session of your account ends, this one too: sign in again with one of your other companions.',
           'Remove companion', function () {
             return call('DELETE', '/account/identities/' + encodeURIComponent(id.id));
           }, REVOKE_TEXT.removeCompanion, AI.removeError);
@@ -962,12 +1084,12 @@
       call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
     });
     el.querySelector('.acct-signout-all').addEventListener('click', function () {
-      confirmStep('End every session of this account, on all devices?', 'Sign out everywhere', function () {
+      confirmStep(this, 'End every session of this account, on all devices?', 'Sign out everywhere', function () {
         return call('POST', '/account/sign-out-all');
       }, REVOKE_TEXT.signOutAll);
     });
     el.querySelector('.acct-delete').addEventListener('click', function () {
-      confirmStep('Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
+      confirmStep(this, 'Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
         return call('DELETE', '/account');
       }, REVOKE_TEXT.del);
     });
@@ -1008,25 +1130,17 @@
     return { done: true, ok: false, text: text.failed + why, kind: 'error' };
   }
 
-  // errorText (optional) is the line for a refused request.
-  function confirmStep(question, action, run, text, errorText) {
-    var box = page() && page().querySelector('#acctConfirm');
-    if (!box) return;
-    box.hidden = false;
-    box.innerHTML = '<p>' + esc(question) + '</p><div class="acct-actions">' +
-      '<button type="button" class="btn btn-secondary acct-btn-danger acct-confirm-yes" data-testid="account-confirm-yes">' + esc(action) + '</button>' +
-      '<button type="button" class="btn btn-secondary acct-confirm-no">Keep</button></div>' +
-      '<p class="acct-status" data-testid="account-confirm-status" aria-live="polite"></p>';
-    // At phone height the box opens under the fold (and the bottom nav):
-    // bring the question to the middle of the screen (#1020 review N4).
-    if (typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'center' });
-    var yes = box.querySelector('.acct-confirm-yes');
-    var no = box.querySelector('.acct-confirm-no');
-    var line = box.querySelector('.acct-status');
-    function show(l) { line.textContent = l.text; line.setAttribute('data-kind', l.kind); }
-    no.addEventListener('click', function () { box.hidden = true; box.innerHTML = ''; });
-    yes.addEventListener('click', function () {
-      yes.disabled = no.disabled = true;
+  // confirmStep asks before a request that ends every session (remove a
+  // passkey or a companion, sign out everywhere, delete), in a box next to
+  // opener (openConfirm). errorText (optional) is the line for a refused
+  // request.
+  function confirmStep(opener, question, action, run, text, errorText) {
+    var el = page();
+    if (!el) return;
+    var c = openConfirm(el, opener, question, action);
+    function show(l) { c.line.textContent = l.text; c.line.setAttribute('data-kind', l.kind); }
+    c.yes.addEventListener('click', function () {
+      c.busy(true);
       show({ text: text.waiting, kind: '' });
       run().then(function (res) {
         // The server ended this browser's cookie already; the others end
@@ -1034,7 +1148,7 @@
         signedOut();
         waitForRevocation(res && res.requestId, text, show);
       }, function (e) {
-        yes.disabled = no.disabled = false;
+        c.busy(false);
         writeFailed(e);
         show({ text: (e && e.status === 401) ? 'This session has already ended. Sign in again.' : (errorText ? errorText(e) : 'That did not work. Try again.'), kind: 'error' });
       });
@@ -1066,13 +1180,7 @@
   function afterSignOut(line) {
     signedOut();
     if (!view) return;
-    renderChoose('');
-    var p = line && line.text && page() && page().querySelector('#acctError');
-    if (p) {
-      p.textContent = line.text;
-      p.setAttribute('data-kind', line.kind);
-      p.setAttribute('data-testid', 'account-outcome');
-    }
+    renderChoose('', line);
   }
 
   if (typeof root.registerPage === 'function') root.registerPage('account', { init: init, destroy: destroy });
@@ -1101,6 +1209,9 @@
     companions: companions,
     toServerNode: toServerNode,
     fromServerNode: fromServerNode,
-    pendingUsable: pendingUsable
+    pendingUsable: pendingUsable,
+    dateText: dateText,
+    landFocus: landFocus,
+    openConfirm: openConfirm
   };
 })(typeof window !== 'undefined' ? window : this);

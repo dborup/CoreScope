@@ -38,9 +38,8 @@
     return (id && (id.label || id.name)) || 'Companion';
   }
 
-  function dateText(ms) {
-    try { return new Date(ms).toLocaleDateString(); } catch (e) { return ''; }
-  }
+  // The account pages' one date format (account.js, #1170 I2).
+  function dateText(ms) { return root.Account.dateText(ms); }
 
   // lastSignInText is the line under a companion.
   function lastSignInText(id) {
@@ -145,7 +144,7 @@
 
   // render fills host with the section. deps (from account.js):
   //   account, call, poll(id, onUpdate), stopPoll(), waitApplied(id, onDone),
-  //   refresh(flash), confirmRemove(identity), signWithCompanion(kind, challengePath, signedPath, status),
+  //   refresh(flash), confirmRemove(identity, opener), signWithCompanion(kind, challengePath, signedPath, status),
   //   searchCompanions(input, results, onPick), flash.
   function render(host, deps) {
     host.textContent = '';
@@ -193,7 +192,7 @@
     if (count > 1) {
       var rm = button('btn-secondary acct-btn-danger', 'Remove', 'account-companion-remove');
       rm.setAttribute('aria-label', 'Remove ' + title(id));
-      rm.addEventListener('click', function () { deps.confirmRemove(id); });
+      rm.addEventListener('click', function () { deps.confirmRemove(id, rm); });
       actions.appendChild(rm);
     }
     li.appendChild(actions);
