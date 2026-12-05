@@ -4172,7 +4172,7 @@
       console.warn('[map] L.markerClusterGroup not loaded — clustering disabled');
       return null;
     }
-    return L.markerClusterGroup({
+    return keepPopupMarkerShown(L.markerClusterGroup({
       chunkedLoading: true,
       chunkInterval: 100,
       chunkDelay: 25,
@@ -4186,7 +4186,26 @@
       animate: !isMobileForClustering(),
       animateAddingMarkers: false,
       iconCreateFunction: makeClusterIcon,
-    });
+    }));
+  }
+
+  /* #1146: markercluster takes the markers outside its bounds off the map
+   * on every move, and on a phone (L.Browser.mobile) those bounds are the
+   * view itself, not padded by a screen. A popup taller than the room above
+   * its marker (a station photo, the #959 actions) is panned into view with
+   * its marker below the edge, and Leaflet's remove handler closed it about
+   * 300 ms after the tap. The bounds take in the open popup's marker, which
+   * stays on the map off screen as it does on a desktop; one more point per
+   * move, and a zoom out that clusters it still closes the popup (#979). */
+  function keepPopupMarkerShown(group) {
+    var bounds = group._getExpandedVisibleBounds;
+    if (typeof bounds !== 'function') return group;
+    group._getExpandedVisibleBounds = function () {
+      var b = bounds.call(this), keep = openPopupMarker();
+      if (!keep || b === this._mapBoundsInfinite) return b;
+      return L.latLngBounds(b.getSouthWest(), b.getNorthEast()).extend(keep.getLatLng());
+    };
+    return group;
   }
 
   function makeClusterIcon(cluster) {
