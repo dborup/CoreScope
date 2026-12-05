@@ -4,8 +4,7 @@ package main
 // postnummer their neighbours put them in.
 //
 // For every listed observer with no real position (no node row with a valid
-// lat/lon) and no IATA fix (an IATA code iataCoords knows), the neighbour
-// estimate nearestVisiblePositionedNeighbor gives (EstimateMaxEdgeKm, hidden
+// lat/lon), the neighbour estimate nearestVisiblePositionedNeighbor gives (EstimateMaxEdgeKm, hidden
 // neighbours left out) is looked up in DAGI postnummer; outside every code
 // the nearest within observerPostnummerCapKm is used, else nothing. The
 // observer is drawn at that code's label point, a coarse place on purpose:
@@ -24,6 +23,17 @@ package main
 // never as lat/lon, so everything that reads an observer's lat/lon
 // (distances, coverage, the map's real markers) keeps ignoring it, as it
 // ignores IATA positions. estimatedPositions.enabled=false turns it off.
+//
+// #1122 M3 (owner decision 2026-12-05): an IATA code, even one iataCoords
+// knows, does not keep an observer off the placement. An IATA area is far
+// too large to be a useful position, so the centroid is only the very last
+// resort, where one was served before: the wardriving observer coverage
+// (applyWardrivingPostnummer) goes real, postnummer, IATA, none.
+// /api/observers never served an IATA centroid and still does not. The
+// owner's chain has town and kommune between postnummer and IATA; with our
+// DAGI data a town is a postnummer name and kommune covers the same land as
+// postnummer, so under the 10 km cap neither places an observer postnummer
+// does not (measured on the asset, #1122 M3 plan).
 
 import (
 	"context"
@@ -52,16 +62,6 @@ func observerHasRealPosition(lat, lon interface{}) bool {
 	la, ok1 := lat.(float64)
 	lo, ok2 := lon.(float64)
 	return ok1 && ok2 && isValidNodePosition(la, lo)
-}
-
-// observerHasIATAFix reports whether an observer's IATA code has a fixed
-// position (the fallback /api/packets/{hash}/path uses before an estimate).
-func observerHasIATAFix(iata *string) bool {
-	if iata == nil {
-		return false
-	}
-	_, ok := iataCoords[strings.ToUpper(strings.TrimSpace(*iata))]
-	return ok
 }
 
 // recomputeObserverPostnummer rebuilds the placements and publishes them.
@@ -109,9 +109,6 @@ func (s *Server) computeObserverPostnummer() (*observerPostnummerSnapshot, error
 	for i := range observers {
 		o := &observers[i]
 		if loc, ok := locs[strings.ToLower(o.ID)]; ok && observerHasRealPosition(loc["lat"], loc["lon"]) {
-			continue
-		}
-		if observerHasIATAFix(o.IATA) {
 			continue
 		}
 		candidates = append(candidates, o)
@@ -175,8 +172,7 @@ func (s *Server) hiddenObserverIDs(ctx context.Context, obs []*Observer) (map[st
 // observerPostnummerFor returns the placements to serve for obs, by
 // lowercase id: only when the feature is on, the snapshot was built under
 // the current visibility config and places the observer, and the observer
-// has no IATA fix and no real position now (hasReal, asked only for a
-// placed observer so a caller can make it a query) and its own identity is
+// has no real position now (hasReal, asked only for a placed observer so a caller can make it a query) and its own identity is
 // not hidden now (hiddenObserverIDs, over the placed ones only, so a rename
 // into a hidden prefix since the rebuild is caught). A failed visibility
 // lookup serves no placement (fail closed).
@@ -190,7 +186,7 @@ func (s *Server) observerPostnummerFor(ctx context.Context, obs []*Observer, has
 	}
 	var placed []*Observer
 	for _, o := range obs {
-		if _, ok := snap.byID[strings.ToLower(o.ID)]; ok && !observerHasIATAFix(o.IATA) && !hasReal(o) {
+		if _, ok := snap.byID[strings.ToLower(o.ID)]; ok && !hasReal(o) {
 			placed = append(placed, o)
 		}
 	}
@@ -222,4 +218,39 @@ func applyObserverPostnummer(resp *ObserverResp, o *Observer, placements map[str
 	resp.ApproxPostnummer = &area
 	resp.ApproxNeighborCount = p.neighborCount
 	resp.ApproxLat, resp.ApproxLon = &lat, &lon
+}
+
+// applyWardrivingPostnummer places the wardriving observer rows that have no
+// real position (#1122 M3): a placed row gets positionSource "postnummer",
+// the code and the neighbour count, and loses any IATA centroid; Lat/Lon
+// stay nil, as no coordinates are shown for an estimate. Unplaced rows keep
+// the IATA centroid or none. The same snapshot and checks as /api/observers
+// apply (feature on, visibility generation, identity read live).
+func (s *Server) applyWardrivingPostnummer(ctx context.Context, rows []WardrivingObserverCoverage) {
+	var obs []*Observer
+	var at []int
+	for i := range rows {
+		if rows[i].PositionSource == PositionSourceReal || rows[i].observerPubkey == "" {
+			continue
+		}
+		// Name is left nil: hiddenObserverIDs reads the observer's names live.
+		obs = append(obs, &Observer{ID: rows[i].observerPubkey})
+		at = append(at, i)
+	}
+	if len(obs) == 0 {
+		return
+	}
+	placements := s.observerPostnummerFor(ctx, obs, func(*Observer) bool { return false })
+	for k, o := range obs {
+		p, ok := placements[strings.ToLower(o.ID)]
+		if !ok {
+			continue
+		}
+		area := p.area
+		r := &rows[at[k]]
+		r.Lat, r.Lon = nil, nil
+		r.PositionSource = PositionSourcePostnummer
+		r.ApproxPostnummer = &area
+		r.ApproxNeighborCount = p.neighborCount
+	}
 }
