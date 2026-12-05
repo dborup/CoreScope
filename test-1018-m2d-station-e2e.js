@@ -254,6 +254,24 @@ async function main() {
         await page.waitForSelector(hintSel);
       });
 
+      // Review PR#1177 #3: a failed /history settles to the default hint (the
+      // pre-PR behaviour) instead of staying neutral for good.
+      await step(`${run.label}: the owner hint settles to the default when /history fails (500)`, async () => {
+        const HIST = '**/account/nodes/*/history';
+        const hintSel = OWNER + ' [data-testid="acst-owner-hint"]';
+        const handler = (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' });
+        await page.route(HIST, handler);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.waitForSelector(hintSel);
+          await page.waitForFunction((sel) => /used straight away/.test(document.querySelector(sel).textContent), hintSel, { timeout: 10000 });
+          const t = await page.locator(hintSel).textContent();
+          assert.ok(/You own this node/.test(t) && !/waits for the administrator/.test(t), 'hint after failed /history: ' + t);
+        } finally { await page.unroute(HIST, handler); }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(hintSel);
+      });
+
       await step(`${run.label}: everything in one go — Save applies it and the Station block shows it at once`, async () => {
         const posts = [];
         const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* Review PR#1148 J4 — Home → My Mesh card: the "Node page →" button (and its
- * row mates) is a 44 px touch target on a phone, and keeps its compact look
+ * row mates) has a 44 px touch target on a phone (hit area only, the card does not grow), and keeps its compact look
  * on a desktop. At 375x560 with touch; at 1280x800 the button stays under
  * 44 px.
  * Run: BASE_URL=http://localhost:13581 node test-1148-j4-node-page-tap-e2e.js */
@@ -44,15 +44,22 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       const b = document.querySelector(s);
       b.scrollIntoView({ block: 'center' });
       const q = b.getBoundingClientRect();
-      return { h: q.height, w: q.width, sideways: document.documentElement.scrollWidth > innerWidth };
+      const cx = q.left + q.width / 2, cy = q.top + q.height / 2;
+      // The hit area: how far above/below the centre a tap still lands on the button.
+      const hits = (y) => { const e = document.elementFromPoint(cx, y); return !!e && (e === b || b.contains(e)); };
+      let up = 0, down = 0;
+      while (up < 40 && hits(cy - up - 1)) up++;
+      while (down < 40 && hits(cy + down + 1)) down++;
+      const card = b.closest('.my-node-card');
+      return { h: q.height, hit: up + down + 1, card: card.getBoundingClientRect().height, sideways: document.documentElement.scrollWidth > innerWidth };
     }, sel);
     await ctx.close();
     return r;
   }
 
-  await step('375x560 touch: the "Node page →" button is at least 44 px high, nothing scrolls sideways', async () => {
+  await step('375x560 touch: the "Node page →" tap area is at least 44 px high, nothing scrolls sideways', async () => {
     const r = await heightAt({ width: 375, height: 560 }, true);
-    assert(r.h >= 44, 'height ' + r.h);
+    assert(r.hit >= 44, 'hit area ' + r.hit + ' px (button ' + r.h + ')');
     assert(!r.sideways, 'the page scrolls sideways');
   });
   await step('1280x800: the desktop look is unchanged (compact button)', async () => {

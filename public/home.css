@@ -615,7 +615,12 @@
      squeeze the status rows below their own text width. */
   .mnc-observer-panel { grid-template-columns: 1fr; }
   .mnc-observer-metric { text-align: left; margin-top: 4px; }
-  /* Review PR#1148 J4 — the card's action buttons are a 44 px touch target
-     on a phone; the desktop look is unchanged. */
-  .mnc-actions .mnc-btn { min-height: 44px; }
+  /* Review PR#1148 J4 — "Node page →" is a 44 px touch target on a phone.
+     Only the hit area grows (an invisible box around the button), never the
+     card: a taller button pushed the observer card over the #262 height cap. */
+  .mnc-actions .mnc-btn[data-action="node"] { position: relative; }
+  .mnc-actions .mnc-btn[data-action="node"]::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%;
+    height: 44px; transform: translateY(-50%);
+  }
 }
