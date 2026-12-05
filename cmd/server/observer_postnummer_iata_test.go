@@ -290,6 +290,23 @@ func TestWardrivingObserverPostnummerHiddenAndCache(t *testing.T) {
 	op1122AssertWardrivingPlaced(t, rows, raw, "IATA", "8000", "Aarhus C", 1)
 }
 
+// The wardriving pass reads the observer's identity live, not only through
+// the snapshot: renaming an observer into an already configured hidden
+// prefix after the rebuild leaves the visibility generation unchanged, yet
+// the observer is withheld on the next request and falls back to its IATA
+// centroid. The others keep their placement (#1167 review).
+func TestWardrivingLiveIdentityRename1122(t *testing.T) {
+	cfg := &Config{Port: 3000}
+	cfg.SetHiddenNamePrefixes([]string{"Secret"})
+	srv, router := op1122ServerIATA(t, cfg)
+	op1122Wardriving(t, srv.db)
+	srv.recomputeObserverPostnummer()
+	op1122Exec(t, srv.db, "UPDATE observers SET name = 'Secret IATA' WHERE id = ?", op1122IATA)
+	rows, raw := op1122WardrivingRows(t, router)
+	op1122AssertWardrivingSource(t, rows, raw, "Secret IATA", PositionSourceIATA)
+	op1122AssertWardrivingPlaced(t, rows, raw, "Inside", "8000", "Aarhus C", 2)
+}
+
 // The OpenAPI says what M3 does: an IATA code no longer excludes the
 // placement, and wardriving names the postnummer source before IATA.
 func TestObserverPostnummerIATAOpenAPI(t *testing.T) {
