@@ -102,13 +102,21 @@
     antennaClaimView = null;
   }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
+  // It holds the section in place while the parts that fill in after their
+  // own request (paths, neighbours, the scope card) come in (#1106).
+  // DEEP_LINK_HOLD_MS is a constant for now (rule 8: customizer later).
+  const DEEP_LINK_HOLD_MS = 10000;
   let deepLinkScroll = null;
-  function scheduleDeepLinkScroll(key, scroll) {
-    if (!deepLinkScroll) {
-      if (!window.DeepLinkScroll) { setTimeout(scroll, 300); return; }
-      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), delayMs: 300 });
+  function scheduleDeepLinkScroll(key, sectionId) {
+    const find = () => ({ box: document.getElementById('nodeFullBody'), el: document.getElementById(sectionId) });
+    if (!window.DeepLinkScroll) {
+      setTimeout(() => { const el = find().el; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
+      return;
     }
-    deepLinkScroll.schedule(key, scroll);
+    if (!deepLinkScroll) {
+      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), delayMs: 300, holdMs: DEEP_LINK_HOLD_MS, checkMs: 250 });
+    }
+    deepLinkScroll.schedule(key, window.DeepLinkScroll.aligner(find));
   }
 
   // Disposes the detail map together with its pending resize, so the timer
@@ -1398,30 +1406,24 @@
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
-      // (info only). Filled after one request; scrolls itself into view for
-      // ?section=node-scope-check, since it is still hidden at the generic
-      // deep-link scroll below.
-      if (window.NodeScopeCheck) {
-        window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n, {
-          scroll: new URLSearchParams(location.hash.split('?')[1] || '').get('section') === 'node-scope-check',
-        });
-      }
+      // (info only). Filled after one request; ?section=node-scope-check
+      // reaches it through the deep-link scroll below, which holds on until
+      // the card is shown (#1106).
+      if (window.NodeScopeCheck) window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n);
 
       bindNodeAdverts(document.getElementById('node-packets'));
 
       // Deep-link scroll: ?section=node-antenna, ?highlight= (node-packets).
       // Once per arrival: the page's own re-renders (the load-time
       // theme-refresh) and a reader who already touched the page do not
-      // scroll it back (deep-link-scroll.js). The section is looked up when
-      // the scroll runs, since a re-render may have replaced it.
+      // scroll it back (deep-link-scroll.js). The section is looked up on
+      // every run, since a re-render may have replaced it, and is held in
+      // place while the late parts of the page come in (#1106).
       const hashParams = location.hash.split('?')[1] || '';
       const urlParams = new URLSearchParams(hashParams);
       const scrollTarget = urlParams.get('section') || (urlParams.has('highlight') ? 'node-packets' : null);
       if (scrollTarget && document.getElementById(scrollTarget)) {
-        scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, () => {
-          const targetEl = document.getElementById(scrollTarget);
-          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        });
+        scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, scrollTarget);
       }
 
       // QR code for full-screen view
