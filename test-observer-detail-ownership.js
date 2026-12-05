@@ -14,7 +14,7 @@ function harness() {
   let page;
   function element(id) {
     const el = { textContent: '', firstChild: { textContent: '' }, listeners: {}, value: '',
-      addEventListener(name, fn) { this.listeners[name] = fn; }, setAttribute() {}, replaceWith() {} };
+      addEventListener(name, fn) { this.listeners[name] = fn; }, setAttribute() {}, replaceWith() {}, querySelector() { return null; } };
     let html = '';
     Object.defineProperty(el, 'innerHTML', {
       get() { return html; },

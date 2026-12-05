@@ -467,7 +467,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
         </div>
-        <div class="stat-card">
+        <div class="stat-card" data-obs-card="region">
           <div class="stat-label">Region</div>
           <div class="stat-value">${obs.iata ? '<span class="badge-region">' + escapeHtml(obs.iata) + '</span>' : '—'}</div>
         </div>
@@ -562,6 +562,38 @@ window.ObserverDetailNaiveBanner = {
         <h3 style="font-size:0.95em">Recent Packets</h3>
         <div id="obsRecentPackets"><div class="text-muted">Loading…</div></div>
       </div>`;
+    // The card is an extra: a failure in it must never swap the whole
+    // observer page for the error view.
+    try { appendApproxLocationCard(el, obs); }
+    catch (e) { console.warn('[observer-detail] Location card skipped:', e); }
+  }
+
+  // #1122: an observer placed by postnummer gets a Location card next to
+  // Region: "≈ <code> <town>" and "Estimated from N neighbours (no GPS)",
+  // spelled out because touch has no hover title. Built as DOM; the chip
+  // and the neighbour count come from observer-approx.js.
+  function appendApproxLocationCard(el, obs) {
+    var A = window.ObserverApprox;
+    if (!A || !A.isApprox(obs) || !el || typeof el.querySelector !== 'function') return;
+    var grid = el.querySelector('.obs-info-grid');
+    if (!grid) return;
+    var card = document.createElement('div');
+    card.className = 'stat-card';
+    card.setAttribute('data-testid', 'obs-detail-approx-location');
+    var label = document.createElement('div');
+    label.className = 'stat-label';
+    label.textContent = 'Location';
+    var value = document.createElement('div');
+    value.className = 'stat-value';
+    value.appendChild(A.badge(obs, document));
+    var note = document.createElement('div');
+    note.className = 'text-muted obs-approx-note';
+    note.textContent = 'Estimated from ' + A.neighbours(obs) + ' (no GPS)';
+    card.appendChild(label);
+    card.appendChild(value);
+    card.appendChild(note);
+    var region = grid.querySelector('[data-obs-card="region"]');
+    grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);
   }
 
   function renderAnalytics(analytics) {
