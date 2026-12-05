@@ -596,6 +596,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       '</dl>' +
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
     appendApproxDetail(content.querySelector('dl'), o);
+    // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
+    // cleanup only closes on a first-segment change, so close it here or it
+    // stays over the full page.
+    var full = content.querySelector('a.btn-primary');
+    if (full) full.addEventListener('click', function () { window.SlideOver.close(); });
   }
 
   // #1122: the placement spelled out for touch (no hover title there):

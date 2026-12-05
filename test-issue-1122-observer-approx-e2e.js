@@ -37,8 +37,16 @@
  *      badge; the CPH observer falls back to its IATA centroid and badge.
  *   3. Phone 375x560 with touch, cold start on Observers: a real tap on the
  *      Odense row opens the slide-over, which says "≈ 5000 Odense C" and
- *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. On the
- *      Map a real tap on the Aarhus marker opens its popup.
+ *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. A real tap
+ *      on "Open full detail" closes the slide-over and opens the full page,
+ *      which shows the same Location card, uncovered. On the Map a real tap on the Aarhus marker opens its
+ *      popup.
+ *   6. Full detail page #/observers/<id> (desktop, light and dark): a placed
+ *      observer has a Location card with the chip and "Estimated from N
+ *      neighbours (no GPS)", its name markup as text and no coordinates; a
+ *      fixture observer (not placed) has no Location card. (#1122 M3) The
+ *      BLL observer's page shows Region BLL and "≈ 7100 Vejle"; the CPH
+ *      observer's shows Region CPH and no Location card.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -60,6 +68,7 @@ const SHOTS = process.env.SCREENSHOT_DIR || '';
 const AAR = '1122a10000000000000000000000000000000000000000000000000000000001';
 const ODE = '1122a20000000000000000000000000000000000000000000000000000000002';
 const BLL = '1122a30000000000000000000000000000000000000000000000000000000003';
+const CPH = '1122a40000000000000000000000000000000000000000000000000000000004';
 const SEED = 'test-fixtures/seed-1122-observer-postnummer.sql';
 
 let passed = 0, failed = 0;
@@ -135,6 +144,64 @@ async function shot(page, name) {
   if (!SHOTS) return;
   await page.waitForTimeout(500); // let popup / slide-over animations finish
   await page.screenshot({ path: path.join(SHOTS, '1122-' + name + '.png') });
+}
+
+// #1122: the full detail page's Location card for a placed observer.
+const DETAIL_LOC = '[data-testid="obs-detail-approx-location"]';
+
+async function detailLocation(page, code, town, nb) {
+  await page.waitForSelector(DETAIL_LOC, { timeout: 15000 });
+  const c = await page.$eval(DETAIL_LOC, e => ({
+    label: e.querySelector('.stat-label').textContent,
+    chip: e.querySelector('.obs-approx-badge').firstChild.textContent,
+    note: e.querySelector('.obs-approx-note').textContent,
+    n: document.querySelectorAll('[data-testid="obs-detail-approx-location"]').length,
+    inGrid: !!e.closest('.obs-info-grid'),
+    afterRegion: !!e.previousElementSibling && e.previousElementSibling.matches('[data-obs-card="region"]'),
+    vis: e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0,
+    text: e.innerText,
+  }));
+  assert.equal(c.label, 'Location');
+  assert.equal(c.chip, '≈ ' + code + ' ' + town);
+  assert.equal(c.note, 'Estimated from ' + nb + ' (no GPS)');
+  assert.equal(c.n, 1, 'one Location card');
+  assert.ok(c.inGrid, 'Location card sits among the observer facts');
+  assert.ok(c.afterRegion, 'Location card sits right after Region');
+  assert.ok(c.vis, 'Location card not visible');
+  assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Location card: ' + c.text);
+}
+
+async function detailDesktop(page, base, theme) {
+  await page.goto(base + '/#/observers/' + AAR);
+  await detailLocation(page, '8000', 'Aarhus C', '2 neighbours');
+  const xss = await page.evaluate(() => ({ ran: window.__xss1122 === 1, img: !!document.querySelector('#obsDetailContent img, #obsTitle img'), title: (document.getElementById('obsTitle') || {}).textContent || '' }));
+  assert.equal(xss.ran, false, 'markup in the name ran');
+  assert.equal(xss.img, false, 'markup in the name became an element');
+  assert.ok(xss.title.includes('<img src=x'), 'name kept as text: ' + xss.title);
+  await shot(page, 'detail-desktop-' + theme);
+  // A fixture observer (IATA fix, not placed) gets no Location card.
+  const other = (await (await fetch(base + '/api/observers')).json()).observers.find(o => o.positionSource !== 'postnummer');
+  assert.ok(other, 'no unplaced observer in the fixture');
+  await page.goto(base + '/#/observers/' + encodeURIComponent(other.id));
+  await page.waitForSelector('#obsDetailContent .obs-info-grid', { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.equal(await page.$$eval(DETAIL_LOC, l => l.length), 0, 'Location card on an unplaced observer');
+  assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on an unplaced observer');
+}
+
+// #1122 M3: the BLL observer (IATA code and a neighbour) is placed, so its
+// full page shows Region BLL and the Location card; the CPH one (no
+// neighbour) keeps its region and gets no Location card.
+async function detailIata(page, base) {
+  await page.goto(base + '/#/observers/' + BLL);
+  await detailLocation(page, '7100', 'Vejle', '1 neighbour');
+  assert.equal(await page.$eval('[data-obs-card="region"] .badge-region', b => b.textContent), 'BLL');
+  await page.goto(base + '/#/observers/' + CPH);
+  await page.waitForSelector('#obsDetailContent .obs-info-grid', { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.equal(await page.$eval('[data-obs-card="region"] .badge-region', b => b.textContent), 'CPH');
+  assert.equal(await page.$$eval(DETAIL_LOC, l => l.length), 0, 'Location card on the CPH observer');
+  assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on the CPH observer');
 }
 
 const rowSel = (id) => '#obsTable tbody tr[data-observer-id="' + id + '"]';
@@ -291,6 +358,26 @@ async function phone(page, base, api, theme) {
   assert.ok(overflow <= 1, 'sideways scroll ' + overflow);
   await shot(page, 'observers-phone-' + theme);
 
+  // The full page, by a real tap on the slide-over's link.
+  await tapWhenSettled(page, 'a.btn-primary[href="#/observers/' + ODE + '"]', { minHeight: 20 });
+  await page.waitForFunction(id => location.hash === '#/observers/' + id, ODE, { timeout: 5000 });
+  await detailLocation(page, '5000', 'Odense C', '1 neighbour');
+  // The slide-over closed, so the card is what the phone shows, not covered.
+  await page.waitForFunction(() => !window.SlideOver.isOpen(), null, { timeout: 5000 });
+  await page.$eval(DETAIL_LOC, e => e.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(400);
+  const onTop = await page.$eval(DETAIL_LOC, e => {
+    const r = e.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!hit && e.contains(hit);
+  });
+  assert.ok(onTop, 'Location card is covered');
+  // The card fits the phone (the page header's "Compare with" picker
+  // overflows on every observer's detail page already; not this card).
+  const fit = await page.$eval(DETAIL_LOC, e => ({ right: e.getBoundingClientRect().right, w: document.documentElement.clientWidth, sw: e.scrollWidth, cw: e.clientWidth }));
+  assert.ok(fit.right <= fit.w + 1 && fit.sw <= fit.cw + 1, 'Location card overflows the phone: ' + JSON.stringify(fit));
+  await shot(page, 'detail-phone-' + theme);
+
   await mapReady(page, base);
   const aar = api.find(o => o.id === AAR);
   await page.evaluate(p => window.__mc_map.setView([p.lat, p.lon], 14, { animate: false }), { lat: aar.approxLat, lon: aar.approxLon });
@@ -443,11 +530,13 @@ async function profileNoPick(page, base, api, touch) {
       const desk = await newPage(browser, theme, { width: 1440, height: 900 });
       await step('desktop ' + theme + ': Observers chips', () => observersDesktop(desk, srv.base, api, theme));
       await step('desktop ' + theme + ': Map markers and popup', () => mapDesktop(desk, srv.base, api, theme));
+      await step('desktop ' + theme + ': full detail page Location card', () => detailDesktop(desk, srv.base, theme));
+      await step('desktop ' + theme + ': full detail page of the IATA-coded observers', () => detailIata(desk, srv.base));
       await step('desktop ' + theme + ': Wardriving chip before IATA', () => wardriving(desk, srv.base, theme, false));
       assert.deepEqual(desk._errors || [], []);
       await desk.context().close();
       const ph = await newPage(browser, theme, { width: 375, height: 560 }, true);
-      await step('phone 375x560 ' + theme + ': real taps, slide-over and map popup', () => phone(ph, srv.base, api, theme));
+      await step('phone 375x560 ' + theme + ': real taps, slide-over, full detail page and map popup', () => phone(ph, srv.base, api, theme));
       await step('phone 375x560 ' + theme + ': Wardriving chip before IATA', () => wardriving(ph, srv.base, theme, true));
       await ph.context().close();
     }
