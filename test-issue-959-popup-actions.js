@@ -230,6 +230,28 @@ test('mountConfigAction waits for the config, appends once per test id, and reso
   assert.deepStrictEqual(got.slice(1), [null, null, null], 'nothing appended resolves to null');
 });
 
+// Phone polish D1: a re-render of the node page (theme-refresh, which only
+// fires after the config) puts the reader's scrollTop back at the end of
+// the same task. A chip appended a microtask later wrapped the phone's
+// action row onto a new line above the reader and moved the page 50-100 px.
+test('once the config has settled, mountConfigAction appends in the caller\'s task', async () => {
+  await W.MeshConfigReady; // released by the test above
+  await new Promise(r => setTimeout(r, 0));
+  const row = fakeRow();
+  const done = W.mountConfigAction(row, 'node-terrain-profile', () => TP.nodeEntryAction(FIX, DHM.on));
+  assert.deepStrictEqual(row.kids.map(k => k.getAttribute('data-testid')), ['node-terrain-profile'],
+    'appended before the caller\'s task ended');
+  assert.strictEqual(await done, row.kids[0], 'still resolves to the action');
+  const again = W.mountConfigAction(row, 'node-terrain-profile', () => { throw new Error('built twice'); });
+  assert.strictEqual(await again, null, 'a row that holds the test id gets nothing');
+  // A build() that throws rejects the mount; the caller's task goes on
+  // (nodes.js mounts every action, then puts the reader's scroll back).
+  let mount;
+  assert.doesNotThrow(() => { mount = W.mountConfigAction(fakeRow(), 'node-x', () => { throw new Error('boom'); }); },
+    'a throwing build() must not throw into the caller');
+  await assert.rejects(mount, /boom/, 'the mount rejects with the build error');
+});
+
 // ── 5. Wiring ────────────────────────────────────────────────────────────
 
 const nodesJs = read('nodes.js');

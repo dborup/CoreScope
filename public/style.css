@@ -5461,11 +5461,50 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 /* #839 — Nodes in phone landscape (640x360, 568x320): the stacked top bar
    and region chips fill #app above the bottom nav and left the list's own
    scroll box ~12px, so no row could be reached. On a short phone the page
-   scrolls as one: the top bar scrolls away and the list follows it. */
-@media (max-width: 640px) and (max-height: 500px) {
+   scrolls as one: the top bar scrolls away and the list follows it.
+   A portrait phone up to 720px tall is short too (phone polish D2): with
+   region quick picks, Area and DAGI the stack above the list is ~410px, so
+   at 375x560 the list's box was 12-40px tall and sat under the bottom nav. */
+@media (max-width: 640px) and (max-height: 720px) {
   .nodes-page { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .nodes-page .split-layout { flex: none; height: auto; overflow: visible; }
   .nodes-page .panel-left { flex: none; }
+}
+
+/* Phone polish D3 (rc18/rc19 smoke): tap targets under 44 px on phones.
+   Each control below owns at least a --tap-target-min square. Where the
+   design has room the box grows; where it is tight (Home's "Show new user
+   tips", the adverts' "Analyze →", the map gear) a centred ::before grows
+   the hit area and the look stays as it was, but only where nothing else
+   tappable is within its reach (the Paths list's "View example packet →"
+   sits 2 px under a line of hop links, so it is not grown). Map attribution links and
+   links inside running text are left alone on purpose. Desktop is
+   unchanged (test-phone-polish-d3-tap-targets-e2e.js). */
+:root { --tap-target-min: 44px; }
+@media (max-width: 768px) {
+  .top-nav .nav-brand,
+  .node-tab,
+  #nodesExportBtn,
+  #nodeLastHeard,
+  .analytics-dagi-table .analytics-dagi-sort { min-height: var(--tap-target-min); }
+  .rf-range-btn { min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+  /* The ⓘ help buttons are bare text. A sortable table header sits 4 px
+     under "Heard via relay ⓘ", so a hit area grown over it would take the
+     header's taps: the line grows instead and the table moves down. */
+  #nodeFullBody .sort-help { line-height: var(--tap-target-min); }
+  #toggleLevel,
+  #node-packets .ch-analyze-link { position: relative; }
+  #toggleLevel::before,
+  #node-packets .ch-analyze-link::before,
+  .map-controls-toggle::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--tap-target-min));
+    height: max(100%, var(--tap-target-min));
+    transform: translate(-50%, -50%);
+  }
 }
 
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
