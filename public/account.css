@@ -208,3 +208,23 @@
   background: var(--surface-1);
 }
 .acct-ids-flow .acct-h3 { margin-top: 0; }
+
+/* #1170 M1 — passkeys: "Sign in with passkey" on the sign-in card and
+ * "Login methods" on the account page (account-passkeys.js). */
+.acct-passkey-signin { margin: 12px 0; }
+.acct-passkey-signin .acct-passkey-btn { width: 100%; }
+.acct-passkey-signin .acct-status:empty { display: none; }
+.acct-sep { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+.acct-methods { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--border); }
+.acct-method { margin: 8px 0 12px; }
+.acct-method-list, .acct-pk-list { list-style: none; margin: 8px 0; padding: 0; }
+.acct-method-item { font-size: 14px; padding: 4px 0; overflow-wrap: anywhere; }
+.acct-method-slot:empty { display: none; }
+.acct-pk { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.acct-pk-name { display: block; overflow-wrap: anywhere; }
+.acct-pk-meta { font-size: 13px; margin: 2px 0 6px; }
+.acct-pk .acct-actions { margin-top: 4px; }
+.acct-pk-small { font-size: 12px; margin: 4px 0; }
+.acct-pk-add { margin-top: 8px; }
+.acct-pk-row { flex-wrap: wrap; }
+.acct-pk-row .acct-input { flex: 1 1 160px; }
