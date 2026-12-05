@@ -235,6 +235,8 @@ type accountService struct {
 
 	// publicOwners is the public "N verified owners" snapshot (#1018 M2a).
 	publicOwners claimSnapshot[publicOwnerCount]
+	// ownerBadges is the owner-badge snapshot of every linked node (#1127).
+	ownerBadges claimSnapshot[nodeOwnerBadge]
 }
 
 func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
@@ -709,6 +711,7 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 			// analytics request rebuilds once under the new epoch.
 			s.antennaClaims().invalidateOwners()
 			a.publicOwners.invalidate()
+			a.ownerBadges.invalidate()
 		}
 		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error})
 	}
