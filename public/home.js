@@ -201,6 +201,8 @@
 
       <div class="home-stats" id="homeStats"></div>
 
+      <section class="home-gap-card" id="homeGapCard" aria-label="Missing observers and repeaters" hidden></section>
+
       ${exp ? '' : `
       <section class="home-checklist">
         <h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> Getting on the mesh${homeCfg?.steps ? '' : ' — SF Bay Area'}</h2>
@@ -231,6 +233,8 @@
 
     setupSearch(container);
     loadStats();
+    // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
+    if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
     if (hasNodes) loadMyNodes();
     // #1018 M1: the sign-in entry, and a re-render once the account's list
     // arrives (or changes from another page's add/remove).
@@ -339,6 +343,7 @@
 
   function destroy() {
     clearTimeout(searchTimeout);
+    if (window.HomeGapCard) window.HomeGapCard.stop();
     if (searchAbort) { searchAbort.abort(); searchAbort = null; }
     if (miniMap) { miniMap.remove(); miniMap = null; }
     const observersDialog = document.getElementById('homeObserversDialog');
