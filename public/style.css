@@ -2493,6 +2493,28 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   height: 34px; min-height: 34px; box-sizing: border-box; line-height: 1;
 }
 
+/* Nodes toolbar on a phone: the five role tabs (417 px) and the status, geo
+   and Last-heard row (417 px) were wider than a 375 px screen and ran off its
+   right edge. The tab strip scrolls on its own, with an edge shade where more
+   tabs wait (the local/scroll background trick: a shade shows only on a side
+   with hidden content), and the filter row wraps. */
+@media (max-width: 640px) {
+  .nodes-tabs-bar { flex-wrap: nowrap; align-items: stretch; min-width: 0; }
+  .nodes-tabs {
+    min-width: 0; overflow-x: auto; overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    background:
+      linear-gradient(to right, var(--content-bg) 30%, transparent) left center / 24px 100% no-repeat local,
+      linear-gradient(to left, var(--content-bg) 30%, transparent) right center / 24px 100% no-repeat local,
+      linear-gradient(to right, var(--border), transparent) left center / 10px 100% no-repeat scroll,
+      linear-gradient(to left, var(--border), transparent) right center / 10px 100% no-repeat scroll;
+  }
+  .nodes-tabs::-webkit-scrollbar { display: none; }
+  .node-tab { flex: none; white-space: nowrap; }
+  .nodes-filters { flex-wrap: wrap; min-width: 0; }
+  .nodes-filters select { max-width: 100%; min-width: 0; }
+}
+
 /* Node Detail */
 .node-detail { padding: 4px 0; }
 .node-detail-name { font-size: 20px; font-weight: 700; margin: 12px 0 4px; }
@@ -3314,21 +3336,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
    control: the ramp as a bar (its gradient is set from the
    --dhm-elevation-<m> variables) and the metres under it. */
 .mc-elev-legend {
-  margin: 2px 0 6px 20px;
+  margin: 0 0 6px 20px;
   width: 180px;
   max-width: calc(100% - 20px);
 }
 .mc-elev-legend[hidden] { display: none; }
+/* PR#1180: kept 6 px shorter than the first cut (no top margin, an 8 px
+   bar, 12 px lines). The legend is the last thing in the layer list, which
+   ends above the credit; at 375x560 the list has no room left, and the
+   correct 58 px bottom-nav reserve took 2 px of it, which put the metres
+   under the list's bottom edge. */
 .mc-elev-legend-bar {
-  height: 10px;
+  height: 8px;
   border: 1px solid var(--border);
   border-radius: 2px;
 }
 .mc-elev-legend-scale {
   position: relative;
-  height: 14px;
+  height: 12px;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   color: var(--text-muted);
 }
 .mc-elev-legend-scale span {
