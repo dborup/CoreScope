@@ -64,7 +64,9 @@
   // retap: a link (a[data-section-link]) to the hash the page is already on
   // fires no hashchange, so a second tap did nothing while the section was
   // out of view. Scrolls to the section itself and cancels the no-op
-  // navigation. deps: { hash, doc }. Returns true when it scrolled.
+  // navigation. A modified click (Ctrl/Cmd/Shift/Alt: new tab, new window,
+  // download) or a non-primary button stays the browser's. deps: { hash,
+  // doc }. Returns true when it scrolled.
   function parts(hash) {
     var s = String(hash || ''), i = s.indexOf('?');
     var q = i < 0 ? '' : s.slice(i + 1);
@@ -72,7 +74,8 @@
   }
 
   function retap(ev, deps) {
-    var link = ev && ev.target && ev.target.closest ? ev.target.closest('a[data-section-link]') : null;
+    if (!ev || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+    var link = ev.target && ev.target.closest ? ev.target.closest('a[data-section-link]') : null;
     if (!link) return false;
     var to = parts(link.getAttribute('href')), cur = parts(deps.hash);
     if (!to.section || to.path !== cur.path || to.section !== cur.section) return false;

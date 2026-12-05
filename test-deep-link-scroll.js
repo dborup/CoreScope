@@ -169,10 +169,10 @@ test('reset() (the page left) cancels a pending scroll and lets the same link sc
 
 // F6 (review PR#1166): a link to the hash the page is already on fires no
 // hashchange, so a second tap did nothing. retap() scrolls instead.
-function retapFixture(href, hash, withSection) {
+function retapFixture(href, hash, withSection, extra) {
   const scrolled = [];
   const link = { getAttribute: (n) => (n === 'href' ? href : null) };
-  const ev = { target: { closest: (sel) => (sel === 'a[data-section-link]' ? link : null) }, prevented: false, preventDefault() { this.prevented = true; } };
+  const ev = Object.assign({ button: 0, target: { closest: (sel) => (sel === 'a[data-section-link]' ? link : null) }, prevented: false, preventDefault() { this.prevented = true; } }, extra);
   const doc = { getElementById: (id) => (withSection === id ? { scrollIntoView: (o) => scrolled.push([id, o]) } : null) };
   const win = load().win;
   return { ev, scrolled, run: () => win.DeepLinkScroll.retap(ev, { hash, doc }) };
@@ -200,6 +200,18 @@ test('retap: no section element (or a click elsewhere) is left alone', () => {
   assert.strictEqual(f.ev.prevented, false);
   const win = load().win;
   assert.strictEqual(win.DeepLinkScroll.retap({ target: { closest: () => null }, preventDefault() { throw new Error('x'); } }, { hash: '', doc: {} }), false);
+});
+
+// F3 (review PR#1174): a modified click (new tab, new window, download) or
+// a middle/right button is the browser's, never a re-tap.
+test('retap: a modifier key or a non-primary button is left to the browser', () => {
+  const H = '#/nodes/ab?section=node-antenna';
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }]) {
+    const f = retapFixture(H, H, 'node-antenna', extra);
+    assert.strictEqual(f.run(), false, JSON.stringify(extra));
+    assert.strictEqual(f.ev.prevented, false, 'preventDefault on ' + JSON.stringify(extra));
+    assert.strictEqual(f.scrolled.length, 0, 'scrolled on ' + JSON.stringify(extra));
+  }
 });
 
 console.log(`\ntest-deep-link-scroll.js: ${passed} passed, ${failed} failed`);

@@ -13,8 +13,8 @@ const vm = require('vm');
 
 const pub = (f) => path.join(__dirname, 'public', f);
 
-function load() {
-  const ctx = { console, Math, JSON, Object, Array, String, Number, Date, isNaN, encodeURIComponent };
+function load(over) {
+  const ctx = Object.assign({ console, Math, JSON, Object, Array, String, Number, Date, isNaN, encodeURIComponent }, over);
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(pub('owner-badge.js'), 'utf8'), ctx, { filename: pub('owner-badge.js') });
@@ -147,15 +147,78 @@ test('F6: the owner badge is a section link (data-section-link), so a re-tap can
   assert.ok(/<a [^>]*data-section-link/.test(OB.header(selfRep)));
 });
 
-// F7: the text on the filled badge follows the badge colour.
-test('F7: --owner-verified-text is derived from --owner-verified, with a dark fallback first', () => {
+// F4 (review PR#1174): note() escapes what it prints. Markup in ownerSince
+// never reaches it through real data (sinceDate turns it into an ISO date
+// or ''), so a Date whose ISO string is markup stands in for "sinceDate
+// stops normalising": dropping esc() in note() then lets the tag through.
+test('F4: note() escapes its text', () => {
+  assert.ok(!/<img/i.test(OB.note({ ownerTier: 'verified', ownerSince: '"><img src=x onerror=alert(1)>' })));
+  class MarkupDate extends Date { toISOString() { return '<img src=x onerror=alert(1)>'; } }
+  const ob = load({ Date: MarkupDate }).OwnerBadge;
+  const html = ob.note({ ownerTier: 'verified', ownerSince: SINCE });
+  assert.ok(!/<img/i.test(html), html);
+  assert.ok(/&lt;img src=x/.test(html), html);
+});
+
+// The stylesheet as (selector chain, declaration) pairs, comments removed:
+// for each `--name: value;` the chain of block preludes around it.
+function cssDecls(css, name) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const out = [], stack = [];
+  let start = 0;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === '{') { stack.push(css.slice(start, i).trim()); start = i + 1; }
+    else if (ch === '}') { stack.pop(); start = i + 1; }
+    else if (ch === ';') {
+      const d = css.slice(start, i).trim();
+      if (d.startsWith(name + ':')) out.push({ chain: stack.slice(), value: d.slice(name.length + 1).trim(), at: i });
+      start = i + 1;
+    }
+  }
+  return out;
+}
+
+// F7 (review PR#1166), F1 + F2 (review PR#1174): the text on the filled badge
+// is black or white by the fill's relative luminance (the XYZ Y channel is
+// WCAG's luminance), with #0f0f23 for browsers without relative colours.
+// A custom property is not validated at parse time, so a later derived
+// declaration would always replace the fallback; the derived one must sit
+// inside an @supports for exactly the syntax it uses. Chromium supports
+// relative colours, so only this structure test can see a broken fallback.
+test('F1: the #0f0f23 fallback is unconditional; the derived colour is only inside @supports', () => {
   const css = fs.readFileSync(pub('style.css'), 'utf8');
-  const decls = css.match(/--owner-verified-text:[^;]+;/g) || [];
-  assert.ok(decls.length >= 2, 'a fallback and a derived declaration: ' + decls.join(' | '));
-  assert.ok(/#0f0f23/.test(decls[0]), 'first declaration is the dark fallback');
-  const derived = decls[decls.length - 1];
-  assert.ok(/oklch\(from var\(--owner-verified\)/.test(derived), 'derived from the badge colour: ' + derived);
+  const decls = cssDecls(css, '--owner-verified-text');
+  const fallback = decls.filter((d) => /^#0f0f23$/i.test(d.value));
+  const derived = decls.filter((d) => /\bfrom\b/.test(d.value));
+  assert.strictEqual(fallback.length, 1, JSON.stringify(decls));
+  assert.deepStrictEqual(fallback[0].chain, [':root'], 'the fallback is a plain :root declaration');
+  assert.strictEqual(derived.length, 1, JSON.stringify(decls));
+  assert.strictEqual(decls.length, 2, 'no other declaration can replace either: ' + JSON.stringify(decls));
+  const d = derived[0];
+  assert.strictEqual(d.chain.length, 2, 'derived: ' + JSON.stringify(d.chain));
+  assert.ok(/^@supports\s*\(\s*color:\s*color\(from\s/.test(d.chain[0]), 'inside @supports (color: color(from …)): ' + d.chain[0]);
+  assert.ok(/xyz-d65/.test(d.chain[0]) && /calc\(/.test(d.chain[0]) && /clamp\(/.test(d.chain[0]), 'the @supports tests the colour space and channel maths it uses: ' + d.chain[0]);
+  assert.strictEqual(d.chain[1], ':root');
+  assert.ok(d.at > fallback[0].at, 'the derived declaration comes after the fallback');
+  assert.ok(/^color\(from var\(--owner-verified\) xyz-d65\s/.test(d.value), 'derived from the badge colour in XYZ: ' + d.value);
   assert.ok(/\.owner-badge-verified\s*\{[^}]*color:\s*var\(--owner-verified-text\)/.test(css), 'the badge uses it');
+});
+
+// F2 (review PR#1174): the switch from white to black text sits where both
+// reach the same contrast, Y = sqrt(1.05 * 0.05) - 0.05 = 0.1791, so every
+// opaque fill gets >= 4.58:1 (the E2E measures every shipped preset accent).
+test('F2: the black/white switch is at the luminance where both give >= 4.5:1', () => {
+  const css = fs.readFileSync(pub('style.css'), 'utf8');
+  const d = cssDecls(css, '--owner-verified-text').find((x) => /\bfrom\b/.test(x.value));
+  const ts = (d.value.match(/\(\s*([0-9.]+)\s*-\s*y\s*\)/g) || []).map((m) => Number(m.match(/[0-9.]+/)[0]));
+  assert.strictEqual(ts.length, 3, 'one threshold per channel: ' + d.value);
+  for (const t of ts) {
+    assert.strictEqual(t, ts[0], 'the same threshold on x, y and z');
+    const worst = Math.min(1.05 / (t + 0.05), (t + 0.05) / 0.05);
+    assert.ok(worst >= 4.5, `threshold ${t}: worst case ${worst.toFixed(2)}:1`);
+  }
+  assert.ok(/\/\s*1\s*\)$/.test(d.value), 'opaque text even on a translucent fill: ' + d.value);
 });
 
 test('icons: both symbols are in the vendored sprite', () => {

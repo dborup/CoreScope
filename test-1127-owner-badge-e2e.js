@@ -36,7 +36,8 @@
  *   desktop 1280x800, light and dark, mouse:
  *     6. the badge colours are the --owner-verified / --owner-self tokens
  *        (filled vs outlined), a click goes to the owner section;
- *        F7: with --owner-verified set dark or light, the text on the
+ *        F7/F2: with --owner-verified set to every shipped preset accent
+ *        and to dark, light and mid-tone saturated fills, the text on the
  *        filled badge stays >= 4.5:1 against it;
  *   and no uncaught page error.
  *
@@ -71,6 +72,12 @@ const REP = {
   none: { pk: '5f' + '33'.repeat(31), name: 'P1127 Unclaimed', lat: 55.841, lon: 12.701 },
 };
 const VERIFIED_AT = Date.UTC(2026, 10, 30, 8, 15); // 2026-11-30
+// F2 (review PR#1174): every accent a shipped customizer preset sets (the
+// badge fill follows --accent), plus dark, light and mid-tone saturated
+// fills (Ember light #dc2626 and cyan/green mid-tones failed 4.5:1 before).
+const PRESET_ACCENTS = [...new Set((fs.readFileSync(path.join(PUBLIC_DIR, 'customize-v2.js'), 'utf8')
+  .match(/\baccent: '#[0-9a-fA-F]{6}'/g) || []).map((m) => m.slice(9, 16).toLowerCase()))];
+const EXTRA_FILLS = ['#101030', '#1b5e20', '#ffe066', '#f5f5f5', '#00bcd4', '#009688', '#00a86b', '#0097a7', '#2e7d32', '#ff0000', '#0000ff', '#767676'];
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -353,8 +360,10 @@ async function main() {
         await openNode(p, REP.ver);
         await p.page.waitForSelector(BADGE);
         assert.strictEqual(await p.page.getAttribute(BADGE, 'title'), 'Ownership proven by the node’s own advert, 2026-11-30');
-        // F7: an operator-set fill, dark or light, keeps the label readable.
-        for (const fill of ['#101030', '#1b5e20', '#ffe066', '#f5f5f5', '#00bcd4']) {
+        // F7/F2: every shipped preset accent and an operator-set fill, dark,
+        // light or mid-tone, keeps the label readable.
+        assert.ok(PRESET_ACCENTS.length >= 15, 'preset accents found: ' + PRESET_ACCENTS.join(' '));
+        for (const fill of PRESET_ACCENTS.concat(EXTRA_FILLS)) {
           const c = await p.page.evaluate((f) => {
             document.documentElement.style.setProperty('--owner-verified', f);
             const el = document.querySelector('.node-full-card [data-testid="owner-badge"]');
