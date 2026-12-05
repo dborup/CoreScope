@@ -3,8 +3,9 @@
 #
 # Read-only: a single GET against /api/analytics/wardriving (no API key,
 # that route carries none -- see cmd/server/routes.go). Prints ONLY
-# aggregate counts of each observer's positionSource ("real"/"iata"/
-# "none") plus the total observer count -- never an observer name, id, or
+# aggregate counts of each observer's positionSource ("real"/"postnummer"/
+# "iata"/"none", #1122) plus the total observer count, so the four counts
+# add up to the total -- never an observer name, id, postnummer, or
 # coordinate. Safe to run against staging and to paste the output
 # anywhere; it does not touch stg/prod state (GET only) and does not
 # publish any precise or individual observer position.
@@ -29,5 +30,5 @@ echo "$body" | jq -r --arg window "$window" '
     totalObservers: (.observers | length),
     bySource: (.observers | group_by(.positionSource) | map({(.[0].positionSource // "none"): length}) | add // {}),
   }
-  | "window=\(.window) totalObservers=\(.totalObservers) real=\((.bySource.real // 0)) iata=\((.bySource.iata // 0)) none=\((.bySource.none // 0))"
+  | "window=\(.window) totalObservers=\(.totalObservers) real=\((.bySource.real // 0)) postnummer=\((.bySource.postnummer // 0)) iata=\((.bySource.iata // 0)) none=\((.bySource.none // 0))"
 '

@@ -101,6 +101,8 @@ function summaryBody(noObjections) {
     }, theme);
     const rec = { keys: [], summaryGets: 0, linkQueries: [], status: 200, hold: null, noObjections: false, accountsOff: false };
     const json = (r, status, body) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    // The Node Owners page and its Tools card need owner accounts on (#1170).
+    await ctx.route((u) => pathOf(u) === '/api/account/config', (r) => json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 }));
     await ctx.route((u) => {
       const p = pathOf(u);
       return p === '/api/admin/owner-analytics' || p === '/api/admin/account-links';

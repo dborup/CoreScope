@@ -1203,15 +1203,9 @@
       var H = hw();
       var history = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
         return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text, review) {
-          var line = body.querySelector('.acst-review');
-          if (line) { line.textContent = text; line.hidden = !text; }
-          // Under probation or an objection a save waits for the
-          // administrator: the hint above the form says so too (review
-          // PR#1148 round 3, N2).
-          var hint = body.querySelector('.acst-owner-hint');
-          if (hint) hint.textContent = AS.ownerHint(link, review);
+          applyOwnerReview(body, view, text, review);
         });
-      });
+      }).then(function (h) { settleOwnerHint(body, view, h); return h; });
       // The photo block waits for the change log too: an edit of the
       // owner's that waits for review is read from it (review PR#1148 G1).
       // It is drawn above the form last, so the "Saved." line is shown
@@ -1640,13 +1634,38 @@
     };
   }
 
+  // The owner hint under review (review PR#1148 round 3 N2, J1, J2). Until
+  // /history has answered, the hint makes no promise either way: a link
+  // that may be held must not first read "used straight away".
+  function ownerHintFor(view) {
+    var AS = root.AccountStation;
+    return view.reviewKnown ? AS.ownerHint(view.link, view.review) : AS.ownerHintPending(view.link);
+  }
+
+  // applyOwnerReview is the /history answer: the review line and the hint.
+  function applyOwnerReview(body, view, text, review) {
+    view.reviewKnown = true;
+    view.review = review;
+    var line = body.querySelector('.acst-review');
+    if (line) { line.textContent = text; line.hidden = !text; }
+    var hint = body.querySelector('.acst-owner-hint');
+    if (hint) hint.textContent = ownerHintFor(view);
+  }
+
+  // settleOwnerHint ends the neutral state when /history failed: the
+  // server decides on save anyway, so the default hint is shown.
+  function settleOwnerHint(body, view, answer) {
+    if (view.reviewKnown) return;
+    applyOwnerReview(body, view, '', (answer && answer.review) || '');
+  }
+
   function renderForm(body, n, view) {
     disposeUploaders(view);
     body.textContent = '';
     var details = !!view.detailsEnabled;
     var link = view.link || null;
     if (link) {
-      var hint = el('p', 'ac-hint acst-owner-hint', root.AccountStation.ownerHint(link));
+      var hint = el('p', 'ac-hint acst-owner-hint', ownerHintFor(view));
       hint.setAttribute('data-testid', 'acst-owner-hint');
       body.appendChild(hint);
       var review = el('p', 'acst-review');
@@ -2510,6 +2529,9 @@
     configFlags: configFlags,
     photoUploadOffered: photoUploadOffered,
     ownerPhotoState: ownerPhotoState,
+    applyOwnerReview: applyOwnerReview,
+    settleOwnerHint: settleOwnerHint,
+    ownerHintFor: ownerHintFor,
     ownerPhotoPath: ownerPhotoPath,
     savedPhotoOffered: savedPhotoOffered,
     mountPhotoUpload: mountPhotoUpload,

@@ -42,6 +42,13 @@
     return 'You own this node (' + how + '). What you save here is used straight away: no code and no advert needed.';
   }
 
+  // ownerHintPending is the line before the change log has answered: it
+  // does not say whether a save is used at once or waits.
+  function ownerHintPending(link) {
+    var how = link && link.tier === 'self_reported' ? 'linked by an admin login' : 'a verified owner';
+    return 'You own this node (' + how + '). What you save here needs no code and no advert.';
+  }
+
   // reviewText says why every edit of this owner waits for the
   // administrator now, or '' when they apply at once.
   function reviewText(review, until) {
@@ -227,6 +234,7 @@
 
   root.AccountStation = {
     ownerHint: ownerHint,
+    ownerHintPending: ownerHintPending,
     reviewText: reviewText,
     savedText: savedText,
     removeBody: removeBody,
