@@ -583,8 +583,8 @@ func TestDagiAreaNearestKmRingSearch1034(t *testing.T) {
 // for a candidate. The worst case for the distance step (AGENTS.md rule 0).
 //
 // raceRatio is the world's gap distance step over perfReference1034 under
-// -race on CI's runners: the median of ten runs, which spanned all four
-// runner speeds seen there (see TestDagiAreaGapDistanceSparseWithinBudget1034).
+// -race on CI's runners: the median of ten runs on four runner speeds
+// (see TestDagiAreaGapDistanceSparseWithinBudget1034).
 var sparseWorlds1034 = []struct {
 	name                   string
 	nodes                  int
@@ -697,7 +697,8 @@ func perfReference1034() time.Duration {
 var perfRefSink1034 float64
 
 // perfRatioMargin1034 is the room above a world's CI raceRatio before the
-// test fails: none of the ten CI runs went above 1.02x the median, while
+// test fails, about midway between the clean and the 2x runs on CI: no
+// clean run went above 1.11x the median (on five runner speeds), while
 // twice the lowest ratio measured is 1.57x the median or more.
 const perfRatioMargin1034 = 1.3
 
