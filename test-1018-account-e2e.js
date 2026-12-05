@@ -12,7 +12,7 @@
  * Asserts:
  *   1. feature off (the real server): Home has no account entry and
  *      #/account says accounts are off;
- *   2. Home signed out offers "Sign in with your companion"; the search
+ *   2. Home signed out offers "Sign in to keep My Mesh on every device"; the search
  *      lists the companion only, never the repeater; tapping it posts
  *      {pubkey} and shows the code, the suggested name with its byte count
  *      against the 31-byte budget, and the steps; nothing secret reaches the
