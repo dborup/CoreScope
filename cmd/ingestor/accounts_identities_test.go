@@ -279,6 +279,34 @@ func TestAccount1129_AddNeedsAFreshProof(t *testing.T) {
 	}
 }
 
+// #1172 F5: the ingestor re-checks that the challenge names the signing
+// key. Companion 2's own valid signature over a challenge naming
+// companion 3 adds neither of them.
+func TestAccount1172_AddChallengeMustNameTheSigner(t *testing.T) {
+	r := newAccountRig(t, nil)
+	aid := r.signIn(nextID())
+	r.use(3)
+	pk3 := r.pk
+	r.use(2)
+	_, msg, err := account.NewAddIdentityChallenge(testSignHost, pk3, r.clock.Add(time.Minute).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := nextID()
+	r.send(account.Command{RequestID: id, Op: account.OpIdentityAddSigned, AccountID: aid, Gen: 1, PubKey: r.pk,
+		Challenge: msg, Signature: hex.EncodeToString(ed25519.Sign(r.priv, []byte(msg)))})
+	if res := r.res(id); res.Status != account.RequestError {
+		t.Fatalf("a challenge naming another companion: %+v", res)
+	}
+	if r.identityOf(r.pk) != "" || r.identityOf(pk3) != "" || r.identities(aid) != 1 {
+		t.Fatal("a challenge naming another companion added one")
+	}
+	// The same companion's challenge naming itself is added.
+	if _, res := r.addSigned(aid, 1); res.Status != account.StatusProven || r.identityOf(r.pk) != aid {
+		t.Fatalf("control: the signer's own challenge: %+v", res)
+	}
+}
+
 func (r *accountRig) identityID(pk string) string {
 	r.t.Helper()
 	var id string

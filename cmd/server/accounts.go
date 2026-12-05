@@ -88,8 +88,12 @@ type AccountConfigResponse struct {
 	LoginCodeMinutes int  `json:"loginCodeMinutes"`
 	MaxMyNodes       int  `json:"maxMyNodes"`
 	// CompanionSignIn: signing in with the companion's signature over
-	// Bluetooth/USB is on (#1170 M2, accounts.companionSignIn.enabled).
+	// Bluetooth/USB is on (#1170 M2, accounts.companionSignIn.enabled and
+	// a valid branding.publicBaseUrl).
 	CompanionSignIn bool `json:"companionSignIn"`
+	// SignatureAdd: adding a companion by its signature over Bluetooth/USB
+	// is on (#1129; needs a valid branding.publicBaseUrl, #1172 F1).
+	SignatureAdd bool `json:"signatureAdd"`
 }
 
 // AccountLoginRequest is the body of POST /api/account/login.
@@ -207,8 +211,9 @@ type accountService struct {
 	// (#1170 M2).
 	companionSignIn bool
 	// publicHost is the host of branding.publicBaseUrl, lowercase, that
-	// sign-in and add-companion challenges are bound to; "" falls back to
-	// the request's Origin host. Set by newHTTPRouter before serving.
+	// sign-in and add-companion challenges are bound to; "" turns both
+	// signature paths off (404), #1172 F1. Never taken from a request
+	// header. Set by newHTTPRouter (setPublicHost) before serving.
 	publicHost string
 
 	// claimMu guards redeemed, revocations and challenges, the in-memory
@@ -542,7 +547,8 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		SessionDays:      int(a.limits.SessionTTL / (24 * time.Hour)),
 		LoginCodeMinutes: int(a.limits.LoginTTL / time.Minute),
 		MaxMyNodes:       a.limits.MaxMyNodes,
-		CompanionSignIn:  a.companionSignIn,
+		CompanionSignIn:  a.companionSignIn && a.publicHost != "",
+		SignatureAdd:     a.enabled && a.publicHost != "",
 	})
 }
 

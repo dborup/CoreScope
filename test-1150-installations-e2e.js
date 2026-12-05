@@ -86,7 +86,7 @@ async function main() {
   const db = path.join(dir, 'meshcore.db');
   fs.copyFileSync(FIXTURE_DB, db);
   const me = companion();
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN }, antennaClaims: { enabled: true, detailsEnabled: true }, branding: { publicBaseUrl: base } }; // #1172: signature sign-in needs it
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));

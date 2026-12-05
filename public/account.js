@@ -126,7 +126,7 @@
     if (st === 401) return NOT_ACCEPTED_TEXT;
     if (st === 404) return 'Signing in with Bluetooth or USB is switched off on this site. Use the code below.';
     if (st) return loginError(err);
-    if (err && err.badChallenge) return 'The server sent a challenge this page does not sign. Reload the page and try again.';
+    if (err && err.badChallenge) return challengeError(err);
     var CL = root.CompanionLink;
     return CL ? CL.errorText(err, kind) : 'The connection to your companion failed.';
   }
@@ -168,12 +168,49 @@
   // loginChallengeOk checks the server's sign-in challenge before the
   // companion signs it (#1170 M2): a 32 hex id and the ASCII text
   // "CoreScope-login-v1\n" + host + "\n" + nonce(32 hex) + "\n" + expiresAt
-  // (ms). Anything else is not signed: the radio's key signs only what
-  // this page means to sign.
-  var LOGIN_CHALLENGE_RE = /^CoreScope-login-v1\n[\x21-\x7e]+\n[0-9a-f]{32}\n[0-9]{1,16}$/;
-  function loginChallengeOk(c) {
-    return !!(c && typeof c.challengeId === 'string' && /^[0-9a-f]{32}$/.test(c.challengeId) &&
-      typeof c.challenge === 'string' && LOGIN_CHALLENGE_RE.test(c.challenge));
+  // (ms), whose host is host, this page's location.host (#1172 F7).
+  // Anything else is not signed: the radio's key signs only what this page
+  // means to sign.
+  var LOGIN_CHALLENGE_RE = /^CoreScope-login-v1\n([\x21-\x7e]+)\n[0-9a-f]{32}\n[0-9]{1,16}$/;
+  function loginChallengeOk(c, host) {
+    var m = c && typeof c.challengeId === 'string' && /^[0-9a-f]{32}$/.test(c.challengeId) &&
+      typeof c.challenge === 'string' && LOGIN_CHALLENGE_RE.exec(c.challenge);
+    return !!m && sameHost(m[1], host);
+  }
+
+  // addChallengeOk is the same check for an add-companion challenge
+  // (#1129): "CoreScope-addid-v1\n" + host + "\n" + pubkey + "\n" + nonce +
+  // "\n" + expiresAt, naming this page's host and the companion that is
+  // asked to sign it (its SELF_INFO key).
+  var ADD_CHALLENGE_RE = /^CoreScope-addid-v1\n([\x21-\x7e]+)\n([0-9a-f]{64})\n[0-9a-f]{32}\n[0-9]{1,16}$/;
+  function addChallengeOk(c, host, pubkey) {
+    var m = c && typeof c.challengeId === 'string' && /^[0-9a-f]{32}$/.test(c.challengeId) &&
+      typeof c.challenge === 'string' && ADD_CHALLENGE_RE.exec(c.challenge);
+    return !!m && sameHost(m[1], host) && typeof pubkey === 'string' && m[2] === pubkey.toLowerCase();
+  }
+
+  // sameHost: a challenge's host line is the page's host (location.host,
+  // with its port), compared lower-cased as the server writes it.
+  function sameHost(line, host) {
+    return typeof host === 'string' && host !== '' && line === host.toLowerCase();
+  }
+
+  // challengeError is the text for a challenge this page refused to sign,
+  // else ''. Nothing was signed then.
+  function challengeError(err) {
+    if (!err || !err.badChallenge) return '';
+    if (err.otherHost) return 'This site’s challenge names another address than this page, so your companion signed nothing. Open the site at its public address and try again.';
+    return 'The server sent a challenge this page does not sign. Reload the page and try again.';
+  }
+
+  // refuseChallenge is the error for a challenge that failed its check:
+  // otherHost when only its host line differs from this page's.
+  function refuseChallenge(c, host, prefix) {
+    var e = new Error('not a ' + prefix + ' challenge');
+    e.badChallenge = true;
+    var lines = c && typeof c.challenge === 'string' ? c.challenge.split('\n') : [];
+    e.otherHost = lines[0] === prefix && lines.length > 1 && !sameHost(lines[1], host);
+    return e;
   }
 
   // ── Network ───────────────────────────────────────────────────────────
@@ -552,11 +589,7 @@
     busy(true);
     withCompanion(kind, deviceStatus, function (link, info) {
       return call('POST', '/account/login/challenge', {}).then(function (c) {
-        if (!loginChallengeOk(c)) {
-          var e = new Error('not a sign-in challenge');
-          e.badChallenge = true;
-          throw e;
-        }
+        if (!loginChallengeOk(c, root.location && root.location.host)) throw refuseChallenge(c, root.location && root.location.host, 'CoreScope-login-v1');
         return root.CompanionLink.sign(link, asciiBytes(c.challenge)).then(function (sig) {
           return call('POST', '/account/login/signed', { challengeId: c.challengeId, pubkey: info.pubkey, signature: root.CompanionLink.hex(sig) });
         });
@@ -601,6 +634,8 @@
     return withCompanion(kind, status, function (link, i) {
       info = i;
       return call('POST', challengePath, { pubkey: i.pubkey }).then(function (c) {
+        var host = root.location && root.location.host;
+        if (!addChallengeOk(c, host, i.pubkey)) throw refuseChallenge(c, host, 'CoreScope-addid-v1');
         return CL.sign(link, asciiBytes(c.challenge)).then(function (sig) {
           return call('POST', signedPath, { challengeId: c.challengeId, signature: CL.hex(sig) });
         });
@@ -808,6 +843,7 @@
       stopPoll: function () { if (v.idPoller) v.idPoller.cancel(); },
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
       signWithCompanion: signWithCompanion,
+      signatureAdd: !!(state.config && state.config.signatureAdd),
       searchCompanions: searchCompanions,
       confirmRemove: function (id) {
         var AI = root.AccountIdentities;
@@ -1025,6 +1061,9 @@
     signedError: signedError,
     NOT_ACCEPTED_TEXT: NOT_ACCEPTED_TEXT,
     loginChallengeOk: loginChallengeOk,
+    addChallengeOk: addChallengeOk,
+    challengeError: challengeError,
+    refuseChallenge: refuseChallenge,
     firmwareNote: firmwareNote,
     normalizeKey: normalizeKey,
     companions: companions,

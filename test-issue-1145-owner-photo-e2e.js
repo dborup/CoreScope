@@ -141,7 +141,7 @@ async function main() {
   const owners = { phone: companion(), desk: companion() };
   // Probation on (72 h, review PR#1148 N2): only P1145 Probation has an
   // owner from before the phone owner joined, so no other node's edit waits.
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN, probationHours: 72 }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN, probationHours: 72 }, antennaClaims: { enabled: true, detailsEnabled: true }, branding: { publicBaseUrl: base } }; // #1172: signature sign-in needs it
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));

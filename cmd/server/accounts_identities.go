@@ -223,7 +223,7 @@ func (s *Server) handleAccountIdentityAdd(w http.ResponseWriter, r *http.Request
 // Charged to the account's write window.
 func (s *Server) handleAccountIdentityChallenge(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
-	if identitiesDisabled(w, a) {
+	if identitiesDisabled(w, a) || a.signatureClosed(w) {
 		return
 	}
 	noStore(w)
@@ -245,13 +245,7 @@ func (s *Server) handleAccountIdentityChallenge(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusTooManyRequests, "too many account changes right now, please try again later")
 		return
 	}
-	host := a.signInHost(r)
-	if host == "" {
-		a.acctWrites.refundKey(aid)
-		writeError(w, http.StatusForbidden, "cross-site request refused")
-		return
-	}
-	id, c, ok, err := a.issueChallenge(host, pk, a.now().UnixMilli(), aid, sess.claims.Gen)
+	id, c, ok, err := a.issueChallenge(a.publicHost, pk, a.now().UnixMilli(), aid, sess.claims.Gen)
 	if err != nil || !ok {
 		a.acctWrites.refundKey(aid)
 		if err != nil {
@@ -271,7 +265,7 @@ func (s *Server) handleAccountIdentityChallenge(w http.ResponseWriter, r *http.R
 // signature the companion's. The ingestor checks it again and decides.
 func (s *Server) handleAccountIdentitySigned(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
-	if identitiesDisabled(w, a) {
+	if identitiesDisabled(w, a) || a.signatureClosed(w) {
 		return
 	}
 	noStore(w)
@@ -291,7 +285,7 @@ func (s *Server) handleAccountIdentitySigned(w http.ResponseWriter, r *http.Requ
 	}
 	nowMs := a.now().UnixMilli()
 	c, ok := a.takeChallenge(body.ChallengeID, nowMs)
-	if !ok || c.accountID != sess.claims.AccountID || c.gen != sess.claims.Gen || c.host != a.signInHost(r) ||
+	if !ok || c.accountID != sess.claims.AccountID || c.gen != sess.claims.Gen || c.host != a.publicHost ||
 		!account.VerifyAddIdentityChallenge(c.pubkey, c.message, body.Signature) {
 		writeError(w, http.StatusUnauthorized, errAddSignatureRefused)
 		return

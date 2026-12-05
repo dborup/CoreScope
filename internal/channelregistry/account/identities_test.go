@@ -116,6 +116,12 @@ func TestIdentities1129_ChallengeDomainsAreSeparate(t *testing.T) {
 	if VerifyAddIdentityChallenge(other, msg, signHex(priv, msg)) {
 		t.Fatal("a signature for another key is accepted")
 	}
+	// The challenge must name the signing key: pk's own valid signature
+	// over a challenge naming another companion adds nothing (#1172 F5).
+	_, forOther, _ := NewAddIdentityChallenge(signHost, other, signExp)
+	if VerifyAddIdentityChallenge(pk, forOther, signHex(priv, forOther)) {
+		t.Fatal("a challenge naming another companion is accepted")
+	}
 	if _, _, err := NewAddIdentityChallenge("", pk, signExp); err == nil {
 		t.Fatal("an add challenge without a host was issued")
 	}

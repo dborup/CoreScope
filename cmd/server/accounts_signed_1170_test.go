@@ -172,11 +172,9 @@ func TestAccounts1170M2_RefusalsAreIdentical(t *testing.T) {
 			return e.signed(c.ChallengeID, blacklisted, m2Sign(blPriv, c.Challenge))
 		},
 		"wrong host": func(e *acc1018Env, pk string, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
-			c := e.challenge()
-			return e.signed(c.ChallengeID, pk, m2Sign(priv, c.Challenge), func(r *http.Request) {
-				r.Host = "other.example"
-				r.Header.Set("Origin", "https://other.example")
-			})
+			c := e.challenge() // names scope.example
+			e.svc.publicHost = "other.example"
+			return e.signed(c.ChallengeID, pk, m2Sign(priv, c.Challenge))
 		},
 		"expired": func(e *acc1018Env, pk string, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
 			c := e.challenge()

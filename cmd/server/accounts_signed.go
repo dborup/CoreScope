@@ -20,8 +20,8 @@ package main
 // the account, not blacklisted) applies to this session as to any other.
 //
 // A challenge (account.SignChallengeMessage) is:
-//   - bound to the public host (accounts.go publicHost: branding.publicBaseUrl,
-//     else the host the browser named in Origin), so a signature made for
+//   - bound to the public host (accounts.go publicHost: the host of
+//     branding.publicBaseUrl, never a request header), so a signature made for
 //     another honest site is useless here, and one made for this site is
 //     useless there. It does not stop a live relay: the companion signs
 //     whatever it is given and the owner never sees the text, so a page that
@@ -42,7 +42,9 @@ package main
 // have an account.
 //
 // The whole sign-in is behind accounts.companionSignIn.enabled (off by
-// default): with it off, both routes answer 404.
+// default) and a valid branding.publicBaseUrl (#1172 F1): without either,
+// both routes answer 404. Without a configured host there is nothing to
+// bind a challenge to: Host and Origin are the client's to choose.
 //
 // Adding another companion by signature (#1129, accounts_identities.go)
 // shares the challenge table and the host binding, with its own prefix
@@ -52,7 +54,6 @@ import (
 	"database/sql"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -98,21 +99,36 @@ const (
 // table (MaxPendingLogins), so adds can never crowd out the sign-ins.
 const maxAddChallengesPerAccount = 3
 
-// signInHost is the host a challenge is bound to: the configured public
-// host, else the host of r's Origin, which sameOriginWrite has checked is
-// this site. "" when neither is usable.
-func (a *accountService) signInHost(r *http.Request) string {
+// setPublicHost sets the host challenges are bound to (the host of
+// branding.publicBaseUrl, from newHTTPRouter) when it is a valid sign host,
+// and warns at startup when there is none while accounts are open: then
+// signing in and adding a companion by signature stay off (404), #1172 F1.
+func (a *accountService) setPublicHost(h string) {
+	h = strings.ToLower(h)
+	if !account.ValidSignHost(h) {
+		h = ""
+	}
+	a.publicHost = h
+	if h != "" || !a.enabled {
+		return
+	}
+	what := "adding a companion by Bluetooth/USB is"
+	if a.companionSignIn {
+		what = "companion sign-in (accounts.companionSignIn) and adding a companion by Bluetooth/USB are"
+	}
+	log.Printf("[accounts] WARNING: branding.publicBaseUrl is missing or invalid, so %s off: "+
+		"a signature challenge must name the configured public host", what)
+}
+
+// signatureClosed answers 404 while no public host is configured: signing
+// in and adding a companion by signature are off then (#1172 F1).
+func (a *accountService) signatureClosed(w http.ResponseWriter) bool {
 	if a.publicHost != "" {
-		return a.publicHost
+		return false
 	}
-	u, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil {
-		return ""
-	}
-	if h := strings.ToLower(u.Host); account.ValidSignHost(h) {
-		return h
-	}
-	return ""
+	noStore(w)
+	writeError(w, http.StatusNotFound, "Not found")
+	return true
 }
 
 // issueChallenge stores a new challenge for host: a sign-in when aid is "",
@@ -183,15 +199,16 @@ func (a *accountService) takeChallenge(id string, nowMs int64) (signChallenge, b
 	return c, nowMs <= c.expiresAt
 }
 
-// companionSignInClosed answers 404 while the companion sign-in is off, and
-// 403 for a cross-site request.
-func (a *accountService) companionSignInClosed(w http.ResponseWriter, r *http.Request) bool {
+// companionSignInClosed answers 404 while the companion sign-in is off (or
+// no public host is configured), and 403 for a cross-site request; jsonBody
+// also requires Content-Type: application/json (#1172 F2).
+func (a *accountService) companionSignInClosed(w http.ResponseWriter, r *http.Request, jsonBody bool) bool {
 	noStore(w)
-	if !a.enabled || !a.companionSignIn {
+	if !a.enabled || !a.companionSignIn || a.publicHost == "" {
 		writeError(w, http.StatusNotFound, "Not found")
 		return true
 	}
-	if !sameOriginWrite(r, false, a.trusted) {
+	if !sameOriginWrite(r, jsonBody, a.trusted) {
 		writeError(w, http.StatusForbidden, "cross-site request refused")
 		return true
 	}
@@ -201,12 +218,7 @@ func (a *accountService) companionSignInClosed(w http.ResponseWriter, r *http.Re
 // POST /api/account/login/challenge: no body (any is ignored).
 func (s *Server) handleAccountChallenge(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
-	if a.companionSignInClosed(w, r) {
-		return
-	}
-	host := a.signInHost(r)
-	if host == "" {
-		writeError(w, http.StatusForbidden, "cross-site request refused")
+	if a.companionSignInClosed(w, r, false) {
 		return
 	}
 	if a.sessionKey() == nil {
@@ -223,7 +235,7 @@ func (s *Server) handleAccountChallenge(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, "too many sign-ins right now, please try again later")
 		return
 	}
-	id, c, ok, err := a.issueChallenge(host, "", a.now().UnixMilli(), "", 0)
+	id, c, ok, err := a.issueChallenge(a.publicHost, "", a.now().UnixMilli(), "", 0)
 	if err != nil || !ok {
 		a.logins.refund()
 		a.ipLimiter.refund(r)
@@ -264,7 +276,7 @@ const signedCompanionSQL = `SELECT i.identity_id, a.account_id, a.session_gen, n
 // the session cookie and AccountSessionResponse, or the one 401.
 func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
-	if a.companionSignInClosed(w, r) {
+	if a.companionSignInClosed(w, r, true) {
 		return
 	}
 	var body AccountSignedLoginRequest
@@ -280,7 +292,7 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 	refused := func() { writeError(w, http.StatusUnauthorized, errSignatureRefused) }
 	nowMs := a.now().UnixMilli()
 	c, ok := a.takeChallenge(body.ChallengeID, nowMs)
-	if !ok || c.accountID != "" || c.host != a.signInHost(r) ||
+	if !ok || c.accountID != "" || c.host != a.publicHost ||
 		!account.VerifySignedChallenge(body.PubKey, c.message, body.Signature) {
 		refused()
 		return

@@ -314,13 +314,13 @@ func TestAccounts1129_AddBySignature(t *testing.T) {
 		nonce != c.ChallengeID || exp != e.now.Add(account.SignChallengeTTL).UnixMilli() {
 		t.Fatalf("add challenge %q", c.Challenge)
 	}
-	// Answered through another host name, it is refused (and used up).
-	if w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok), func(r *http.Request) {
-		r.Host = "other.example"
-		r.Header.Set("Origin", "https://other.example")
-	}); w.Code != http.StatusUnauthorized {
+	// Answered after the configured host changed, it is refused (and used
+	// up).
+	e.svc.publicHost = "other.example"
+	if w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("another host: %d", w.Code)
 	}
+	e.svc.publicHost = "scope.example"
 	c = challenge()
 	w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok))
 	if w.Code != http.StatusAccepted {

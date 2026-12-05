@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/pprofbind"
 )
 
@@ -731,14 +730,14 @@ func newHTTPRouter(srv *Server, hub *Hub, publicDir string) *mux.Router {
 		doc := newIndexDoc(absPublic, ogMetaFromConfig(srv.cfg, absPublic, "."))
 		// /p must be matched before the SPA catch-all (#727).
 		srv.registerShareRoutes(router, doc)
-		// Sign-in challenges name the configured public host (#1170).
-		if h := strings.ToLower(doc.og.publicHost()); account.ValidSignHost(h) {
-			srv.accountsSvc().publicHost = h
-		}
+		// Signature challenges name the configured public host (#1170);
+		// without one they are off (#1172 F1).
+		srv.accountsSvc().setPublicHost(doc.og.publicHost())
 		router.PathPrefix("/").Handler(wsOrStatic(hub, spaHandlerDoc(absPublic, fs, doc)))
 		log.Printf("[static] serving %s", absPublic)
 	} else {
 		log.Printf("[static] directory %s not found — API-only mode", absPublic)
+		srv.accountsSvc().setPublicHost("")
 		router.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html")
 			w.Write([]byte(`<!DOCTYPE html><html><body><h1>CoreScope</h1><p>Frontend not found. API available at /api/spec (interactive docs: /api/docs, needs internet).</p></body></html>`))

@@ -17,7 +17,7 @@ There are two ways. Both end in the same session.
 
 This works for a companion that is **already on your account**: it proved itself once with the code in its name. A companion that is on no account yet gets "Prove it once with the code in the name": use the code steps below once, then Bluetooth or USB works from then on. A signature never creates an account.
 
-If the operator switched it on (`accounts.companionSignIn.enabled`) and your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
+If the operator switched it on (`accounts.companionSignIn.enabled`, which also needs the site's public address in `branding.publicBaseUrl`) and your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
 
 Pick the button that matches how your companion was flashed. Most companion builds have either Bluetooth or USB: Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**). The Bluetooth list shows only companions that are free to connect, so an empty list means the MeshCore app still holds your companion, or it runs USB firmware. Android Chrome has no USB sign-in: there, a USB companion uses the code steps below.
 
@@ -55,7 +55,7 @@ Then give your companion its old name back. The name with the code is public for
 
 An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Your companions** on the account page lists them by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
 
-- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours. With Bluetooth or USB, the new companion must have been heard on the mesh here before (one flood advert is enough).
+- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours. With Bluetooth or USB, the new companion must have been heard on the mesh here before (one flood advert is enough), and the site needs its public address configured: without it, only the code is offered.
 - **A companion that already has its own account cannot be added.** Accounts are never merged: sign in with that companion and remove it from that account (or delete that account if it is its only companion), then add it here.
 - **Rename** gives a companion a label only you see (up to 32 characters).
 - **Remove** takes a companion off the account and ends every session of the account, this one too: sign in again with one of your other companions. The only companion cannot be removed; delete the account instead.

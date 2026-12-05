@@ -8,7 +8,9 @@
  * {challengeId, challenge (ASCII), expiresAt}; POST /api/account/login/signed
  * {challengeId, pubkey, signature} → 200 {identityPrefix, identityName,
  * expiresAt} with the session cookie set, or one 401 for every refusal.
- * The servers' config needs accounts.companionSignIn.enabled (COMPANION_SIGNIN).
+ * The servers' config needs accounts.companionSignIn.enabled (COMPANION_SIGNIN)
+ * and branding.publicBaseUrl set to the base the page opens (#1172: without
+ * a configured public host both signature routes answer 404).
  */
 const assert = require('assert');
 const crypto = require('crypto');

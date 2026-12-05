@@ -115,13 +115,13 @@ function accountBody(rec) {
       const m = req.method();
       const body = req.postData() ? JSON.parse(req.postData()) : null;
       if (m !== 'GET') rec.posts.push({ m, p, body });
-      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, signatureAdd: o.signatureAdd !== false });
       if (p === '/api/account' && m === 'GET') return rec.signedIn ? json(r, 200, accountBody(rec)) : json(r, 401, { error: 'not signed in' });
       if (p === '/api/account/identities/add/challenge' && m === 'POST') {
         rec.challenges.push(body);
         const exp = Date.now() + 120000;
         // #1170 M2: "CoreScope-addid-v1\n" + host + "\n" + pubkey + "\n" + nonce + "\n" + expiresAtMs.
-        rec.issued = 'CoreScope-addid-v1\n' + new URL(req.url()).host + '\n' + body.pubkey + '\n' + 'ad'.repeat(16) + '\n' + exp;
+        rec.issued = 'CoreScope-addid-v1\n' + (o.challengeHost || new URL(req.url()).host) + '\n' + body.pubkey + '\n' + 'ad'.repeat(16) + '\n' + exp;
         return json(r, 200, { challengeId: CHALLENGE_ID, challenge: rec.issued, expiresAt: exp });
       }
       if (p === '/api/account/identities/add/signed' && m === 'POST') {
@@ -258,6 +258,42 @@ function accountBody(rec) {
     assert(/v1\.4\.0 or newer/.test(t), 'the too-old text: ' + t);
     assert(rec.signed.length === 0, 'nothing signed was posted');
     assert(!(await page.locator('[data-testid="account-add-usb"]').isDisabled()), 'the button works again');
+    await ctx.close();
+  });
+
+  // #1172 F7: an add challenge naming another host is never signed.
+  await step('375x560 light: an add challenge naming another host is refused before the companion signs anything', async () => {
+    const { ctx, rec } = await newCtx('light', { bluetooth: false, challengeHost: 'evil.example' });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await tap(page, '[data-testid="account-add-usb"]', true);
+    await page.waitForFunction(() => /another address/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await page.locator('[data-testid="account-add-status"]').textContent();
+    assert(/signed nothing/.test(t), 'the other-host text: ' + t);
+    assert(rec.challenges.length === 1 && rec.signed.length === 0, 'a challenge, nothing posted');
+    const fake = await page.evaluate(() => window.__fakeRec);
+    assert(!fake.sent.some((f) => f[0] === 33 || f[0] === 34 || f[0] === 35), 'no SIGN_* command reached the companion: ' + JSON.stringify(fake.sent.map((f) => f[0])));
+    assert(fake.closed, 'the USB port was closed');
+    assert(!(await page.locator('[data-testid="account-add-usb"]').isDisabled()), 'the button works again');
+    await ctx.close();
+  });
+
+  // #1172 F1: with the site's signature add off (no public address), only
+  // the code is offered, whatever the browser can do.
+  await step('375x560 light: signatureAdd off offers the code only', async () => {
+    const { ctx, rec } = await newCtx('light', { signatureAdd: false });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-search"]');
+    for (const id of ['account-add-usb', 'account-add-bluetooth', 'account-add-unsupported']) {
+      assert(await page.locator(`[data-testid="${id}"]`).count() === 0, id + ' is not shown');
+    }
+    assert(/code in its name/.test(await page.locator('[data-testid="account-add-flow"]').textContent()), 'the code is offered');
+    assert(rec.challenges.length === 0, 'no challenge asked for');
+    await noSideScroll(page);
     await ctx.close();
   });
 

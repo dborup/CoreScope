@@ -89,7 +89,8 @@ const pathOf = (u) => new URL(u).pathname;
   // newCtx answers the account API. o: viewport 'desktop', serial/bluetooth
   // false to leave that API out, firmware ('' | 'bluetooth' | 'usb'),
   // signFirmware ('old'), pickerErrors (['cancel']), key (the companion's
-  // key), companionSignIn (default true), pending (a stored sign-in).
+  // key), companionSignIn (default true), pending (a stored sign-in),
+  // challengeHost (a host line other than the page's, #1172 F7).
   async function newCtx(theme, o) {
     o = o || {};
     const phone = o.viewport !== 'desktop';
@@ -136,7 +137,7 @@ const pathOf = (u) => new URL(u).pathname;
         if (o.companionSignIn === false) return json(r, 404, { error: 'Not found' });
         const exp = Date.now() + 120000;
         rec.host = new URL(req.url()).host;
-        rec.issued = 'CoreScope-login-v1\n' + rec.host + '\n' + NONCE + '\n' + exp;
+        rec.issued = 'CoreScope-login-v1\n' + (o.challengeHost || rec.host) + '\n' + NONCE + '\n' + exp;
         return json(r, 200, { challengeId: CHALLENGE_ID, challenge: rec.issued, expiresAt: exp });
       }
       if (p === '/api/account/login/signed' && m === 'POST') {
@@ -323,6 +324,29 @@ const pathOf = (u) => new URL(u).pathname;
     });
     assert(box.top >= 0 && box.bottom <= box.vh, 'the text is in view: ' + JSON.stringify(box));
     await shot(page, 'm2-4-not-linked');
+    await noSideScroll(page);
+    await ctx.close();
+  });
+
+  // 4b. #1172 F7: a challenge naming another host is never signed.
+  await step('375x560: a challenge naming another host is refused before the companion signs anything', async () => {
+    const { ctx, rec } = await newCtx('light', { challengeHost: 'evil.example' });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await openSignIn(page);
+    await tap(page, '[data-testid="account-sign-usb"]', true);
+    await page.waitForFunction(() => /another address/.test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), null, { timeout: 10000 });
+    const t = await deviceStatusText(page);
+    assert(/signed nothing/.test(t), 'the other-host text: ' + t);
+    assert(await page.locator('[data-testid="account-device-status"]').getAttribute('data-kind') === 'error', 'shown as an error');
+    assert(rec.challenges.length === 1 && rec.signed.length === 0, 'a challenge, nothing posted: ' + JSON.stringify(rec.signed));
+    const fake = await fakeState(page);
+    assert(fake.signed.length === 0, 'the companion signed nothing');
+    assert(!fake.sent.some((c) => c === 33 || c === 34 || c === 35), 'no SIGN_* command reached the companion: ' + fake.sent);
+    assert(fake.rec.closed, 'the port is closed');
+    await buttonsUsable(page);
+    assert(!errors.length, 'page errors: ' + errors.join(' | '));
     await noSideScroll(page);
     await ctx.close();
   });

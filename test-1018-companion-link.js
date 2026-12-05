@@ -327,8 +327,8 @@ test('#1170 M2: firmware before v1.4.0 ([1]) and without the commands ([1, 1]) r
 test('#1170 M2: the sign-in challenge is checked before the companion signs it', () => {
   const A = load({ files: ['companion-link.js', 'account.js'] }).Account;
   const id = 'c0'.repeat(16);
-  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: CHALLENGE }));
-  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: 'CoreScope-login-v1\nlocalhost:13711\n' + 'f'.repeat(32) + '\n' + Date.now() }));
+  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: CHALLENGE }, 'analyzer.example'));
+  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: 'CoreScope-login-v1\nlocalhost:13711\n' + 'f'.repeat(32) + '\n' + Date.now() }, 'localhost:13711'));
   for (const bad of [
     null, {}, { challengeId: id }, { challenge: CHALLENGE },
     { challengeId: id.toUpperCase(), challenge: CHALLENGE },
@@ -337,7 +337,39 @@ test('#1170 M2: the sign-in challenge is checked before the companion signs it',
     { challengeId: id, challenge: CHALLENGE + '\n' },
     { challengeId: id, challenge: CHALLENGE.replace('analyzer.example', 'h\u00f8st') },
     { challengeId: id, challenge: 'CoreScope-login-v1\n\n' + id + '\n1' },
-  ]) assert.ok(!A.loginChallengeOk(bad), JSON.stringify(bad));
+  ]) assert.ok(!A.loginChallengeOk(bad, 'analyzer.example'), JSON.stringify(bad));
+});
+
+test('#1172 F7: a challenge is signed only when its host line is this page\'s host', () => {
+  const A = load({ files: ['companion-link.js', 'account.js'] }).Account;
+  const id = 'c0'.repeat(16);
+  const c = { challengeId: id, challenge: CHALLENGE };
+  assert.ok(A.loginChallengeOk(c, 'Analyzer.Example'), 'location.host compares lower-cased');
+  for (const host of ['evil.example', 'analyzer.example:8443', 'www.analyzer.example', '', undefined, null])
+    assert.ok(!A.loginChallengeOk(c, host), 'sign-in, page host ' + host);
+  // The add path: prefix, host and the companion's own key.
+  const add = { challengeId: id, challenge: 'CoreScope-addid-v1\nanalyzer.example\n' + KEY.pubHex + '\n' + 'ab'.repeat(16) + '\n1800000120000' };
+  assert.ok(A.addChallengeOk(add, 'analyzer.example', KEY.pubHex));
+  assert.ok(A.addChallengeOk(add, 'analyzer.example', KEY.pubHex.toUpperCase()));
+  assert.ok(!A.addChallengeOk(add, 'evil.example', KEY.pubHex), 'add: another host');
+  assert.ok(!A.addChallengeOk(add, '', KEY.pubHex), 'add: no page host');
+  assert.ok(!A.addChallengeOk(add, 'analyzer.example', 'ab'.repeat(32)), 'add: another companion\'s key');
+  assert.ok(!A.addChallengeOk(c, 'analyzer.example', KEY.pubHex), 'add: a sign-in challenge');
+  assert.ok(!A.loginChallengeOk(add, 'analyzer.example'), 'sign-in: an add challenge');
+  assert.ok(!A.addChallengeOk({ challengeId: id, challenge: add.challenge + '\n' }, 'analyzer.example', KEY.pubHex));
+  assert.ok(!A.addChallengeOk(null, 'analyzer.example', KEY.pubHex));
+  // The refusal: another host gets its own text, any other shape the old one.
+  const other = A.refuseChallenge(c, 'evil.example', 'CoreScope-login-v1');
+  assert.ok(other.badChallenge && other.otherHost);
+  assert.match(A.challengeError(other), /another address than this page/);
+  assert.match(A.signedError(other, 'serial'), /signed nothing/);
+  const otherAdd = A.refuseChallenge(add, 'evil.example', 'CoreScope-addid-v1');
+  assert.ok(otherAdd.otherHost);
+  const shape = A.refuseChallenge({ challengeId: id, challenge: 'MVLOGIN1\nx' }, 'analyzer.example', 'CoreScope-login-v1');
+  assert.ok(shape.badChallenge && !shape.otherHost);
+  assert.match(A.challengeError(shape), /does not sign/);
+  assert.strictEqual(A.challengeError(new Error('x')), '');
+  assert.strictEqual(A.challengeError(null), '');
 });
 
 test('feature detection and the fallback text', () => {
