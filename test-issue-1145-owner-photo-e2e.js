@@ -73,6 +73,7 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
+const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
 const { tapWhenSettled } = require('./tests/e2e-tap');
 const JPEG = require('./tests/jpeg-fixture');
 
@@ -140,7 +141,7 @@ async function main() {
   const owners = { phone: companion(), desk: companion() };
   // Probation on (72 h, review PR#1148 N2): only P1145 Probation has an
   // owner from before the phone owner joined, so no other node's edit waits.
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true, probationHours: 72 }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN, probationHours: 72 }, antennaClaims: { enabled: true, detailsEnabled: true } };
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
@@ -164,6 +165,7 @@ async function main() {
     const now = Date.now();
     Object.values(owners).forEach((o, i) => {
       sql(`INSERT INTO nodes (public_key, name, role, last_seen, first_seen, advert_count) VALUES ('${o.pk}', 'E2E 1145 Companion ${i}', 'companion', '${iso}', '${iso}', 1)`);
+      seedAccount(sql, o.pk); // #1170 M2: a signature signs in, never creates an account
     });
     for (const r of Object.values(REP)) {
       sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.pk}', '${r.name}', 'repeater', ${r.lat}, ${r.lon}, '${iso}', '${iso}', 1)`);
@@ -229,14 +231,7 @@ async function main() {
 
     async function signIn(p, me) {
       await p.page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
-      const ch = await p.api('POST', '/account/login/challenge', { pubkey: me.pk });
-      assert.strictEqual(ch.status, 200, JSON.stringify(ch));
-      const sig = crypto.sign(null, Buffer.from(ch.body.challenge), me.privateKey).toString('hex');
-      const signed = await p.api('POST', '/account/login/signed', { challengeId: ch.body.challengeId, signature: sig });
-      assert.strictEqual(signed.status, 202, JSON.stringify(signed));
-      await waitFor('the sign-in proven', async () => (await p.api('GET', '/account/login/' + signed.body.requestId)).body.status === 'proven');
-      const sess = await p.api('POST', '/account/session', { requestId: signed.body.requestId, redeemSecret: signed.body.redeemSecret });
-      assert.strictEqual(sess.status, 200, JSON.stringify(sess));
+      await signInSigned(p.api, me); // #1170 M2: the account is seeded
     }
 
     async function openNode(p, rep, what) {

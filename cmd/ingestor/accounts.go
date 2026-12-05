@@ -26,10 +26,11 @@ package main
 // session is only handed to the browser that holds the redeem secret, whose
 // hash alone is stored here.
 //
-// Sign-in by signature (#1018 M1b): the server checked the companion's
-// ed25519 signature over its challenge and queued login-signed; Validate
-// checks it again here, and insertSignedLogin stores the sign-in proven at
-// once (an unexpired challenge, used once), for the same redeem.
+// Sign-in by signature (#1170 M2) never reaches this file: the server
+// checks the signature and signs a companion that is already on an account
+// in by itself, with no command and no write. A signature never creates an
+// account (owner decision 2026-12-05); #1018 M1b's login-signed op is gone,
+// so an old queued file of it is refused by Validate as an unknown op.
 //
 // Writes carry the session generation of the token that asked for them; a
 // command whose generation is no longer the account's is refused, so nothing
@@ -64,7 +65,7 @@ var (
 	errTooManyMyNodes    = errors.New("the list has reached its maximum number of nodes")
 	errAccountReqExpired = errors.New("the request expired before it could be processed")
 	errAccountStorage    = errors.New("the request could not be saved")
-	errChallengeUsed     = errors.New("this challenge was used already, please sign in again")
+	errChallengeUsed     = errors.New("this challenge was used already, please try again")
 )
 
 // pendingLogin is one code waiting for its companion's advert: a sign-in,
@@ -231,8 +232,8 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 // lands on the same account. An unknown companion creates a new account
 // with it as the first companion; a known one refreshes the account's and
 // the companion's last sign-in. Three statements either way, one indexed
-// lookup among them. Shared by both proofs: an advert with the code
-// (proveLogin) and a signed challenge (insertSignedLogin).
+// lookup among them. Used by the advert proof with the code
+// (proveLogin), the only way an account is created.
 func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (string, int64, error) {
 	var aid, iid string
 	gen := int64(1) // a new account's first generation (the column default)
@@ -264,59 +265,6 @@ func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (
 		}
 	}
 	return aid, gen, nil
-}
-
-// insertSignedLogin stores a sign-in the companion proved by signing the
-// server's challenge (#1018 M1b): proven at once, under the account's
-// current generation, for the server to redeem as any proven sign-in.
-// Validate checked the signature already; here the challenge must not have
-// expired, and must not have proven a sign-in before (the challenge's
-// nonce is kept as the row's code). A replayed command (its request id) is
-// answered with the stored status.
-func (s *Store) insertSignedLogin(ctx context.Context, cmd account.Command, _ account.Limits, nowMs int64) (string, error) {
-	_, nonce, exp, ok := account.ParseSignChallenge(cmd.Challenge)
-	if !ok {
-		return "", account.ErrInvalidCommand
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM account_proofs WHERE request_id = ?`, cmd.RequestID).Scan(&status)
-	if err == nil {
-		return status, nil
-	}
-	if err != sql.ErrNoRows {
-		return "", err
-	}
-	if nowMs > exp {
-		return "", errAccountReqExpired
-	}
-	var used int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'login' AND code = ?`,
-		cmd.PubKey, nonce).Scan(&used); err != nil {
-		return "", err
-	}
-	if used > 0 {
-		return "", errChallengeUsed
-	}
-	aid, gen, err := signInAccount(ctx, tx, cmd.PubKey, nowMs)
-	if err != nil {
-		return "", err
-	}
-	created := cmd.CreatedAt
-	if created <= 0 {
-		created = nowMs
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
-		(request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proven_gen)
-		VALUES (?, 'login', ?, ?, ?, ?, 'proven', ?, ?, ?, ?)`,
-		cmd.RequestID, aid, cmd.PubKey, nonce, cmd.RedeemHash, created, exp, nowMs, gen); err != nil {
-		return "", err
-	}
-	return account.StatusProven, tx.Commit()
 }
 
 // insertLogin stores a new pending sign-in, or reports the stored status of
@@ -626,12 +574,10 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		return fail(errAccountReqExpired)
 	}
 	switch {
-	case cmd.Op == account.OpLogin || cmd.Op == account.OpLoginSigned || cmd.Op == account.OpLink ||
+	case cmd.Op == account.OpLogin || cmd.Op == account.OpLink ||
 		cmd.Op == account.OpIdentityAdd || cmd.Op == account.OpIdentityAddSigned:
 		insert := r.store.insertLogin
 		switch cmd.Op {
-		case account.OpLoginSigned:
-			insert = r.store.insertSignedLogin
 		case account.OpLink:
 			insert = r.store.insertLinks
 		case account.OpIdentityAdd:

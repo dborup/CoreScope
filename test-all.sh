@@ -160,6 +160,7 @@ run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
+run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1129-companions.js
 run test-1114-m3-owners-admin.js

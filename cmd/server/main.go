@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/pprofbind"
 )
 
@@ -730,6 +731,10 @@ func newHTTPRouter(srv *Server, hub *Hub, publicDir string) *mux.Router {
 		doc := newIndexDoc(absPublic, ogMetaFromConfig(srv.cfg, absPublic, "."))
 		// /p must be matched before the SPA catch-all (#727).
 		srv.registerShareRoutes(router, doc)
+		// Sign-in challenges name the configured public host (#1170).
+		if h := strings.ToLower(doc.og.publicHost()); account.ValidSignHost(h) {
+			srv.accountsSvc().publicHost = h
+		}
 		router.PathPrefix("/").Handler(wsOrStatic(hub, spaHandlerDoc(absPublic, fs, doc)))
 		log.Printf("[static] serving %s", absPublic)
 	} else {

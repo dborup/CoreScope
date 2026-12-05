@@ -10,18 +10,23 @@ The site's operator must switch this on (`accounts.enabled`, see [Configuration 
 
 There are two ways. Both end in the same session.
 
+- **The first time**, a companion proves itself with **a code in its name**, heard on the mesh. That creates your account (or adds the companion to it, see [Your companions](#your-companions)).
+- **After that**, the same companion can sign in **with Bluetooth or USB** in a few seconds, where the site's operator has switched it on.
+
 ### With Bluetooth or USB (Chrome, Edge, Brave)
 
-If your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
+This works for a companion that is **already on your account**: it proved itself once with the code in its name. A companion that is on no account yet gets "Prove it once with the code in the name": use the code steps below once, then Bluetooth or USB works from then on. A signature never creates an account.
+
+If the operator switched it on (`accounts.companionSignIn.enabled`) and your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
 
 Pick the button that matches how your companion was flashed. Most companion builds have either Bluetooth or USB: Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**). The Bluetooth list shows only companions that are free to connect, so an empty list means the MeshCore app still holds your companion, or it runs USB firmware. Android Chrome has no USB sign-in: there, a USB companion uses the code steps below.
 
 1. Close the MeshCore app on your phone first: a companion talks to one app at a time.
 2. Tap **Sign in with Bluetooth** (the companion must have Bluetooth on and be close) or **Sign in with USB** (plug the companion into this computer), then pick your companion in the browser's list. A Bluetooth companion may ask for its PIN the first time.
-3. The page reads your companion's public key, asks the site for a one-time challenge for that key and has your companion sign it. Your companion's private key never leaves the radio: the browser only carries the challenge and the signature.
-4. Within a few seconds the page says **Signed in as** your companion's name and the first 8 characters of its key. Tap **This is me**, or **Not me – cancel**.
+3. The page asks the site for a one-time challenge, reads your companion's public key and has your companion sign the challenge. Your companion's private key never leaves the radio: the browser only carries the challenge, the public key and the signature.
+4. At once the page says **Signed in as** your companion's name and the first 8 characters of its key. Tap **This is me**, or **Not me – cancel**.
 
-Your companion must have been heard here before (one flood advert is enough), as for the code. A challenge works once, for 2 minutes. If your companion's firmware is too old to sign, the page says so: use the code instead.
+A challenge works once, for 2 minutes. Signing needs companion firmware **v1.4.0 or newer** (March 2025); with older firmware the page says the firmware is too old: update it, or use the code instead.
 
 Web Bluetooth and Web Serial only exist in Chrome, Edge and Brave (in Brave, Bluetooth must be switched on at `brave://flags/#brave-web-bluetooth-api`). In Safari, in Firefox and on any iPhone the buttons are not shown; use the code below. A WiFi companion cannot be reached from a browser.
 
@@ -44,13 +49,13 @@ Then give your companion its old name back. The name with the code is public for
 - The advert is signed by your companion's private key, and the signature covers the name. Only your companion (or someone holding it) can send the code.
 - The code is new for every sign-in, works once and is tied to the companion you chose. Someone who sees it on the air cannot use it: the session goes only to the browser that asked for the code.
 - A repeater, room server or sensor can never sign in, whatever its name says.
-- With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names your companion's key, works once and only for 2 minutes, so a signature can never be reused, nor taken for an advert.
+- With Bluetooth or USB, your companion signs the site's challenge with the same key. The challenge starts with a fixed prefix, names this site, works once and only for 2 minutes, so a signature can never be reused here or on another site, nor taken for an advert. Only a companion that already proved itself on air can sign in this way.
 
 ## Your companions
 
 An account can have several companions, for example the one at home and the one in your pocket. Any of them signs in to the same account, with the same My nodes and node links. **Your companions** on the account page lists them by the label you gave them (or their name) and the first 8 characters of their key, marks the one this browser signed in with, and shows when each last signed in.
 
-- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours.
+- **Add another companion**: with Bluetooth or USB the new companion signs a challenge, as when signing in; or paste its key and put the code you get in its name, then send a **Flood** advert from it. Nothing is added until the companion has proved it is yours. With Bluetooth or USB, the new companion must have been heard on the mesh here before (one flood advert is enough).
 - **A companion that already has its own account cannot be added.** Accounts are never merged: sign in with that companion and remove it from that account (or delete that account if it is its only companion), then add it here.
 - **Rename** gives a companion a label only you see (up to 32 characters).
 - **Remove** takes a companion off the account and ends every session of the account, this one too: sign in again with one of your other companions. The only companion cannot be removed; delete the account instead.

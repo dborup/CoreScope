@@ -87,6 +87,9 @@ type AccountConfigResponse struct {
 	SessionDays      int  `json:"sessionDays"`
 	LoginCodeMinutes int  `json:"loginCodeMinutes"`
 	MaxMyNodes       int  `json:"maxMyNodes"`
+	// CompanionSignIn: signing in with the companion's signature over
+	// Bluetooth/USB is on (#1170 M2, accounts.companionSignIn.enabled).
+	CompanionSignIn bool `json:"companionSignIn"`
 }
 
 // AccountLoginRequest is the body of POST /api/account/login.
@@ -200,11 +203,19 @@ type accountService struct {
 	linkCodes  *ipRateLimiter   // per-account link codes (#1018 M2a), keyed by account id
 	trusted    []*net.IPNet     // webSocket.trustedProxies: who may send X-Forwarded-Host
 
+	// companionSignIn: accounts.companionSignIn.enabled, and accounts open
+	// (#1170 M2).
+	companionSignIn bool
+	// publicHost is the host of branding.publicBaseUrl, lowercase, that
+	// sign-in and add-companion challenges are bound to; "" falls back to
+	// the request's Origin host. Set by newHTTPRouter before serving.
+	publicHost string
+
 	// claimMu guards redeemed, revocations and challenges, the in-memory
 	// claims.
 	claimMu sync.Mutex
-	// challenges maps a signed sign-in's challenge id to its challenge
-	// (#1018 M1b, accounts_signed.go): single use, expired ones swept when
+	// challenges maps a sign-in or add-companion challenge id to its
+	// challenge (#1170 M2, #1129; accounts_signed.go): single use, expired ones swept when
 	// full. Bounded by MaxPendingLogins.
 	challenges map[string]signChallenge
 	// redeemed maps a redeemed proof's request id to the end of its redeem
@@ -260,6 +271,7 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 		svc.readKey = func() ([]byte, error) { return account.ReadKey(dbPath) }
 	}
 	svc.enabled = ac.Requested() && strongKey && svc.queue != nil && db != nil
+	svc.companionSignIn = svc.enabled && ac.CompanionSignInOn()
 	if ac.Requested() && !svc.enabled {
 		log.Printf("[accounts] WARNING: accounts.enabled is set but sign-in stays closed: " +
 			"it needs a strong apiKey (16+ characters, not a placeholder) and a database")
@@ -530,6 +542,7 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		SessionDays:      int(a.limits.SessionTTL / (24 * time.Hour)),
 		LoginCodeMinutes: int(a.limits.LoginTTL / time.Minute),
 		MaxMyNodes:       a.limits.MaxMyNodes,
+		CompanionSignIn:  a.companionSignIn,
 	})
 }
 

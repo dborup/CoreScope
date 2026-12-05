@@ -23,7 +23,10 @@
  *   4. long data is sent in SIGN_DATA chunks; push frames are skipped; a
  *      device error, a silent device and an old firmware are reported;
  *   5. feature detection and the fallback text (Chrome, Edge, Brave only);
- *   6. account.js: the signed sign-in's status lines and error texts.
+ *   6. account.js: the signed sign-in's error texts and challenge check;
+ *   7. #1170 M2: the exact SIGN_START/SIGN_DATA/SIGN_FINISH frames; firmware
+ *      before v1.4.0 (a bare [1]) and firmware without the commands ([1, 1])
+ *      both read as too old to sign; one 401 text that names the code.
  *
  * Usage: node test-1018-companion-link.js
  */
@@ -79,7 +82,8 @@ function fakeCompanion(o) {
       dev.signData = null;
       return reply(Buffer.concat([Buffer.from([20]), sig]));
     }
-    reply([1, 1]); // ERR_CODE_UNSUPPORTED_CMD
+    // Before v1.4.0 an unknown command got a bare RESP_CODE_ERR.
+    reply(o.oldFirmware === 'bare' ? [1] : [1, 1]); // else ERR_CODE_UNSUPPORTED_CMD
   };
   return dev;
 }
@@ -172,7 +176,7 @@ function load(env) {
 const arr = (v) => Array.from(v);
 const verify = (msg, sig) => crypto.verify(null, Buffer.from(msg), crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), KEY.pub]), format: 'der', type: 'spki' }), Buffer.from(sig));
 
-const CHALLENGE = 'MVLOGIN1\n' + KEY.pubHex + '\n' + 'ab'.repeat(16) + '\n1800000120000';
+const CHALLENGE = 'CoreScope-login-v1\nanalyzer.example\n' + 'ab'.repeat(16) + '\n1800000120000';
 
 console.log('\n=== #1018 M1b companion transport ===\n');
 
@@ -266,8 +270,8 @@ test('a device error, a silent device and an old firmware are reported', async (
   const link = C.serial();
   await link.connect();
   const e = await C.sign(link, new Uint8Array([1])).then(() => null, (x) => x);
-  assert.ok(e && e.deviceError === 1, 'ERR_CODE_UNSUPPORTED_CMD surfaces: ' + e);
-  assert.match(C.errorText(e), /firmware/i);
+  assert.ok(e && e.deviceError === 1 && e.signUnsupported, 'ERR_CODE_UNSUPPORTED_CMD surfaces: ' + e);
+  assert.strictEqual(C.errorText(e), C.TOO_OLD_TEXT);
   old.silent = true;
   const t = await C.selfInfo(link, { timeoutMs: 30 }).then(() => null, (x) => x);
   assert.ok(t && t.timeout, 'a silent companion times out');
@@ -281,6 +285,59 @@ test('a device error, a silent device and an old firmware are reported', async (
   const first = C.selfInfo(link, { timeoutMs: 40 }).catch(() => {});
   await assert.rejects(C.selfInfo(link), /busy/);
   await first;
+});
+
+test('#1170 M2: the sign frames, byte for byte', () => {
+  const C = load().CompanionLink;
+  const data = new Uint8Array(250).map((_, i) => (i * 7) & 0xff);
+  const fr = Array.from(C.signFrames(data), arr);
+  assert.deepStrictEqual(fr[0], [33], 'CMD_SIGN_START alone');
+  assert.deepStrictEqual(fr[fr.length - 1], [35], 'CMD_SIGN_FINISH alone');
+  const mid = fr.slice(1, -1);
+  assert.deepStrictEqual(mid.map((f) => f.length), [121, 121, 11], 'SIGN_DATA in 120-byte chunks');
+  assert.ok(mid.every((f) => f[0] === 34 && f.length <= C.MAX_FRAME));
+  assert.deepStrictEqual([].concat(...mid.map((f) => f.slice(1))), arr(data), 'the chunks are the data, in order');
+  assert.strictEqual(C.SIGN_CHUNK, 120);
+  const one = Array.from(C.signFrames(new TextEncoder().encode("ab")), arr);
+  assert.deepStrictEqual(one, [[33], [34, 97, 98], [35]]);
+});
+
+test('#1170 M2: firmware before v1.4.0 ([1]) and without the commands ([1, 1]) read as too old', async () => {
+  for (const mode of ['bare', 'unsupported']) {
+    const dev = fakeCompanion({ oldFirmware: mode });
+    const s = fakeSerial(dev);
+    const C = load({ navigator: { serial: s.api } }).CompanionLink;
+    const link = C.serial();
+    await link.connect();
+    const e = await C.sign(link, new TextEncoder().encode(CHALLENGE)).then(() => null, (x) => x);
+    assert.ok(e && e.signUnsupported, mode + ': ' + e);
+    assert.strictEqual(e.deviceError, mode === 'bare' ? 0 : 1);
+    assert.strictEqual(C.errorText(e, 'serial', { serial: true, bluetooth: true }), C.TOO_OLD_TEXT, mode);
+    assert.match(C.TOO_OLD_TEXT, /too old to sign/);
+    assert.match(C.TOO_OLD_TEXT, /v1\.4\.0/);
+    assert.deepStrictEqual(dev.frames.map((f) => f[0]), [33], 'nothing after the refused SIGN_START');
+    // A bare [1] to any other command is still a plain refusal.
+    assert.match(C.errorText({ deviceError: 0 }), /refused/);
+    // The account page's text is the same.
+    const A = load({ navigator: { serial: s.api }, files: ['companion-link.js', 'account.js'] }).Account;
+    assert.strictEqual(A.signedError(e, 'serial'), C.TOO_OLD_TEXT);
+  }
+});
+
+test('#1170 M2: the sign-in challenge is checked before the companion signs it', () => {
+  const A = load({ files: ['companion-link.js', 'account.js'] }).Account;
+  const id = 'c0'.repeat(16);
+  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: CHALLENGE }));
+  assert.ok(A.loginChallengeOk({ challengeId: id, challenge: 'CoreScope-login-v1\nlocalhost:13711\n' + 'f'.repeat(32) + '\n' + Date.now() }));
+  for (const bad of [
+    null, {}, { challengeId: id }, { challenge: CHALLENGE },
+    { challengeId: id.toUpperCase(), challenge: CHALLENGE },
+    { challengeId: id, challenge: 'MVLOGIN1\n' + KEY.pubHex + '\n' + id + '\n1' },
+    { challengeId: id, challenge: 'CoreScope-addid-v1\nh\n' + KEY.pubHex + '\n' + id + '\n1' },
+    { challengeId: id, challenge: CHALLENGE + '\n' },
+    { challengeId: id, challenge: CHALLENGE.replace('analyzer.example', 'h\u00f8st') },
+    { challengeId: id, challenge: 'CoreScope-login-v1\n\n' + id + '\n1' },
+  ]) assert.ok(!A.loginChallengeOk(bad), JSON.stringify(bad));
 });
 
 test('feature detection and the fallback text', () => {
@@ -358,16 +415,18 @@ test('account.js: the firmware line names only the offered buttons', () => {
   for (const t of [both, bt, usb]) assert.ok(!/never both/.test(t) && /most companion builds have either Bluetooth or USB/i.test(t), t);
 });
 
-test('account.js: the signed sign-in status lines and errors', () => {
+test('account.js: the signed sign-in errors', () => {
   const ctx = load({ files: ['companion-link.js', 'account.js'] });
   const A = ctx.Account;
-  assert.match(A.statusLine({ status: 'proven' }, true).text, /signed/i);
-  assert.ok(A.statusLine({ status: 'proven' }, true).redeem);
-  assert.doesNotMatch(A.statusLine({ status: 'proven' }, true).text, /observer/);
   assert.match(A.statusLine({ status: 'proven' }).text, /observer/, 'the code flow is unchanged');
-  assert.match(A.statusLine({ status: 'queued' }, true).text, /Checking/);
-  assert.match(A.signedError({ status: 401 }), /signature/);
-  assert.match(A.signedError({ status: 404 }), /No companion with that key/);
+  // #1170 M2: one 401 for every refusal, so the text covers a companion on
+  // no account as well as a bad signature.
+  const t401 = A.signedError({ status: 401, message: 'not accepted' });
+  assert.strictEqual(t401, A.NOT_ACCEPTED_TEXT);
+  assert.match(t401, /signature was not accepted/);
+  assert.ok(t401.includes('Prove it once with the code in the name'), t401);
+  assert.match(A.signedError({ status: 404 }), /switched off/);
+  assert.match(A.signedError({ badChallenge: true }), /Reload/);
   assert.match(A.signedError({ status: 429 }), /Too many/);
   assert.strictEqual(A.signedError({ name: 'NotFoundError' }), '');
   assert.match(A.signedError({ timeout: true }), /did not answer/);

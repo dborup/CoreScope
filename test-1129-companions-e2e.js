@@ -17,10 +17,11 @@
  *   1. the section lists the companions by label or name and 8 hex
  *      characters only, marks this browser's, shows the last sign-in, and
  *      no full key reaches the page, the URL or storage;
- *   2. add with USB: SELF_INFO's key gets an MVADDID1 challenge, the
+ *   2. add with USB: SELF_INFO's key gets a CoreScope-addid-v1 challenge, the
  *      companion signs it, the signature is posted, "Added" once the
  *      ingestor says so, and the list then has the new companion; only
  *      APP_START and SIGN_* frames reach the companion;
+ *   2b. firmware before v1.4.0 (#1170 M2): the too-old text, nothing posted;
  *   3. add with a code: the key is pasted, the code and the name to set
  *      are shown and fit, the status follows queued → pending → refused
  *      (taken), which says the other account must be deleted first and
@@ -97,7 +98,7 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
-    await ctx.addInitScript(installFake, { pubkey: POCKET.pubHex, name: 'Anna Pocket', serial: o.serial !== false, bluetooth: o.bluetooth !== false, firmware: '' });
+    await ctx.addInitScript(installFake, { pubkey: POCKET.pubHex, name: 'Anna Pocket', serial: o.serial !== false, bluetooth: o.bluetooth !== false, firmware: o.firmware || '' });
     await ctx.exposeFunction('__fakeSign', (hexData) => crypto.sign(null, Buffer.from(hexData, 'hex'), POCKET.priv).toString('hex'));
     const rec = {
       ids: (o.ids || [
@@ -119,7 +120,8 @@ function accountBody(rec) {
       if (p === '/api/account/identities/add/challenge' && m === 'POST') {
         rec.challenges.push(body);
         const exp = Date.now() + 120000;
-        rec.issued = 'MVADDID1\n' + body.pubkey + '\n' + CHALLENGE_ID + '\n' + exp;
+        // #1170 M2: "CoreScope-addid-v1\n" + host + "\n" + pubkey + "\n" + nonce + "\n" + expiresAtMs.
+        rec.issued = 'CoreScope-addid-v1\n' + new URL(req.url()).host + '\n' + body.pubkey + '\n' + 'ad'.repeat(16) + '\n' + exp;
         return json(r, 200, { challengeId: CHALLENGE_ID, challenge: rec.issued, expiresAt: exp });
       }
       if (p === '/api/account/identities/add/signed' && m === 'POST') {
@@ -242,6 +244,22 @@ function accountBody(rec) {
       await ctx.close();
     });
   }
+
+  // #1170 M2: firmware before v1.4.0 answers SIGN_START with a bare [1].
+  await step('375x560 light: add with USB on firmware before v1.4.0 says it is too old', async () => {
+    const { ctx, rec } = await newCtx('light', { bluetooth: false, firmware: 'old' });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await tap(page, '[data-testid="account-add-usb"]', true);
+    await page.waitForFunction(() => /too old to sign/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await page.locator('[data-testid="account-add-status"]').textContent();
+    assert(/v1\.4\.0 or newer/.test(t), 'the too-old text: ' + t);
+    assert(rec.signed.length === 0, 'nothing signed was posted');
+    assert(!(await page.locator('[data-testid="account-add-usb"]').isDisabled()), 'the button works again');
+    await ctx.close();
+  });
 
   await step('375x560 light: add with a code, refused because the companion has its own account; a reload resumes the code', async () => {
     const { ctx, rec } = await newCtx('light', { serial: false, bluetooth: false, refuseAfter: 6 });
