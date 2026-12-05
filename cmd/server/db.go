@@ -6372,6 +6372,7 @@ func (db *DB) GetWardrivingStats(window, channel string) (*WardrivingStatsRespon
 	resp.Observers = make([]WardrivingObserverCoverage, 0, len(obsRowsList))
 	for _, row := range obsRowsList {
 		oc := row.coverage
+		oc.observerPubkey = row.pubkey
 		if pos, ok := positions[row.pubkey]; row.pubkey != "" && ok {
 			lat, lon := pos.Lat, pos.Lon
 			oc.Lat, oc.Lon = &lat, &lon

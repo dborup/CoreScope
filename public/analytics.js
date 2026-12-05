@@ -7200,9 +7200,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       // shown top-N slice, so the numbers stay meaningful when collapsed.
       var totalObsCount = observers.reduce(function(sum, o) { return sum + o.observationCount; }, 0);
       var shown = expanded ? observers : observers.slice(0, TOP_N_LIMIT);
-      var rows = shown.map(function(o) {
+      var rows = shown.map(function(o, i) {
         var loc = '—';
-        if (o.lat != null && o.lon != null) {
+        if (o.positionSource === 'postnummer') {
+          // #1122 M3: no coordinates for an estimate. The chip is built as
+          // DOM by ObserverApprox.fillSlots once this HTML is in place; the
+          // string carries only the row index.
+          loc = '<span data-obs-approx-slot="' + i + '">—</span>';
+        } else if (o.lat != null && o.lon != null) {
           loc = o.lat.toFixed(2) + ', ' + o.lon.toFixed(2);
           // #381: positionSource distinguishes a real node fix from the
           // IATA/region-code centroid used only as a fallback when no real
@@ -7219,7 +7224,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
           '<td>' + o.messageCount.toLocaleString() + '</td></tr>';
       }).join('');
       return '<table class="data-table analytics-table">' +
-        '<thead><tr><th>Observer</th><th>Region</th><th>Lat, Lon</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
+        '<thead><tr><th>Observer</th><th>Region</th><th>Location</th><th>Observations</th><th>% of Observations</th><th>Distinct Messages</th></tr></thead>' +
         '<tbody>' + rows + '</tbody>' +
         '</table>' + topNToggleHtml(observers.length, expanded, 'observers');
     }
@@ -7482,11 +7487,14 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     // re-renders just that section's content on click and rewires the
     // (freshly-created) toggle button, since innerHTML replacement drops
     // the old node's listener.
-    function wireExpandToggle(containerId, renderFn) {
+    // afterRender(container), if given, runs after each render (the
+    // initial one included) for DOM the HTML string cannot carry.
+    function wireExpandToggle(containerId, renderFn, afterRender) {
       var expanded = false;
       function attach() {
         var container = document.getElementById(containerId);
         if (!container) return;
+        if (afterRender) afterRender(container);
         var btn = container.querySelector('[data-wd-toggle]');
         if (btn) {
           btn.addEventListener('click', function() {
@@ -7547,7 +7555,9 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       attachSenderDrilldown();
       if (d) {
         wireExpandToggle('wardrivingSenders', function(exp) { return sendersHtml(d.topSenders, d.totalMessages, exp); });
-        wireExpandToggle('wardrivingObservers', function(exp) { return observersHtml(d.observers, exp); });
+        wireExpandToggle('wardrivingObservers', function(exp) { return observersHtml(d.observers, exp); }, function(container) {
+          if (window.ObserverApprox) window.ObserverApprox.fillSlots(container, d.observers);
+        });
         wireExpandToggle('wardrivingSessions', function(exp) { return sessionsHtml(d.sessions, exp); });
         wireExpandToggle('wardrivingEntryPoints', function(exp) { return entryPointsHtml(entryData, exp); });
       }

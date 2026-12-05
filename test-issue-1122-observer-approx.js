@@ -139,5 +139,52 @@ t('perf: 10,000 observers classified in under 50 ms', () => {
   assert.ok(ms < 50, ms + ' ms');
 });
 
+// ── #1122 M3: an IATA code does not keep an observer off the placement ──
+console.log('\n=== #1122 M3 postnummer before IATA ===');
+
+const iataPlaced = Object.assign({}, placed, { id: 'cph1', iata: 'CPH' });
+// A wardriving observer row: the placement without coordinates.
+const wdRow = { observerId: '7', observerName: 'WD <b>x</b>', iata: 'CPH', positionSource: 'postnummer',
+  approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2 };
+
+t('isApprox: an IATA-coded observer with a placement is approximate', () => {
+  assert.strictEqual(A.isApprox(iataPlaced), true);
+  assert.strictEqual(A.mapEntries([iataPlaced], new Set()).length, 1);
+  assert.strictEqual(A.label(iataPlaced), '≈ 8000 Aarhus C');
+});
+t('hasPlacement: a placement with or without coordinates; IATA rows are not', () => {
+  assert.strictEqual(A.hasPlacement(placed), true);
+  assert.strictEqual(A.hasPlacement(wdRow), true);
+  assert.strictEqual(A.isApprox(wdRow), false, 'no coordinates: never a map marker');
+  for (const o of [null, {}, { positionSource: 'iata', lat: 55.6, lon: 12.6 },
+    Object.assign({}, wdRow, { approxPostnummer: null }),
+    Object.assign({}, wdRow, { approxPostnummer: { code: '' } })]) {
+    assert.strictEqual(A.hasPlacement(o), false, JSON.stringify(o));
+  }
+});
+
+function fakeRoot(slotIdx) {
+  const slots = slotIdx.map(i => { const s = ctx.document.createElement('span'); s.setAttribute('data-obs-approx-slot', i); return s; });
+  return { slots, querySelectorAll(sel) { assert.strictEqual(sel, '[data-obs-approx-slot]'); return slots; } };
+}
+t('fillSlots: each slot gets its row\'s chip, built as DOM', () => {
+  const rows = [{ positionSource: 'real' }, wdRow, Object.assign({}, wdRow, { approxNeighborCount: 1, approxPostnummer: { code: '5000', name: '<img src=x>' } })];
+  const root = fakeRoot(['1', '2']);
+  assert.strictEqual(A.fillSlots(root, rows, ctx.document), 2);
+  const b1 = root.slots[0].children[0], b2 = root.slots[1].children[0];
+  assert.strictEqual(b1.className, 'obs-approx-badge');
+  assert.strictEqual(b1._text, '≈ 8000 Aarhus C');
+  assert.strictEqual(b1.getAttribute('title'), 'Approximate position: estimated from 2 neighbours');
+  assert.strictEqual(b2._text, '≈ 5000 <img src=x>');
+  assert.strictEqual(b2.getAttribute('title'), 'Approximate position: estimated from 1 neighbour');
+  assert.ok(!find(b2, n => n.tagName === 'IMG'), 'a hostile name stays text');
+});
+t('fillSlots: a bad index or a row without a placement gets a dash', () => {
+  const root = fakeRoot(['0', '9', 'x', '-1']);
+  assert.strictEqual(A.fillSlots(root, [{ positionSource: 'iata' }], ctx.document), 0);
+  for (const s of root.slots) assert.strictEqual(s.textContent, '—');
+  assert.strictEqual(A.fillSlots(null, [wdRow], ctx.document), 0);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exit(1);
