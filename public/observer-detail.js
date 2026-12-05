@@ -588,7 +588,7 @@ window.ObserverDetailNaiveBanner = {
     value.appendChild(A.badge(obs, document));
     var note = document.createElement('div');
     note.className = 'text-muted obs-approx-note';
-    note.textContent = 'Estimated from ' + A.neighbours(obs) + ' (no GPS)';
+    note.textContent = A.estimateNote(obs);
     card.appendChild(label);
     card.appendChild(value);
     card.appendChild(note);

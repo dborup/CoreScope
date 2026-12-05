@@ -35,6 +35,9 @@
  *      observer's Location is the "≈ 7100 Vejle" chip (DOM-built, title
  *      "estimated from 1 neighbour"), with no coordinates and no IATA
  *      badge; the CPH observer falls back to its IATA centroid and badge.
+ *      On the phone (touch) "Estimated from 1 neighbour (no GPS)" is
+ *      visible text under the chip, in --text-muted, wrapped inside its
+ *      cell (not clipped), with no sideways scroll; on desktop it stays hidden (the title has it).
  *   3. Phone 375x560 with touch, cold start on Observers: a real tap on the
  *      Odense row opens the slide-over, which says "≈ 5000 Odense C" and
  *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. A real tap
@@ -414,6 +417,40 @@ async function wardriving(page, base, theme, phoneView) {
   if (phoneView) {
     const vis = await page.$eval('#wardrivingObservers .obs-approx-badge', b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
     assert.ok(vis, 'chip not visible on the phone');
+  }
+  // #1167 review: touch has no hover title, so the explanation is visible
+  // text under the chip there (as on the Observers page); with a mouse it
+  // stays hidden and the title carries it. The cell gains no tap target.
+  const note = await page.evaluate((name) => {
+    const tr = [...document.querySelectorAll('#wardrivingObservers tbody tr')].find(t => t.cells[0].textContent === name);
+    const cell = tr.cells[2];
+    const n = cell.querySelector('.obs-approx-touch-note');
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--text-muted)';
+    document.body.appendChild(probe);
+    const muted = getComputedStyle(probe).color;
+    probe.remove();
+    const r = n && n.getBoundingClientRect();
+    const chip = cell.querySelector('.obs-approx-badge').getBoundingClientRect();
+    return n && {
+      text: n.textContent, ariaHidden: n.getAttribute('aria-hidden'), display: getComputedStyle(n).display,
+      shown: r.width > 0 && r.height > 0, below: r.top >= chip.bottom - 1, color: getComputedStyle(n).color, muted,
+      fits: r.right <= cell.getBoundingClientRect().right + 0.5 && n.scrollWidth <= n.clientWidth,
+      targets: cell.querySelectorAll('a, button, input, [tabindex]').length,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  }, 'E2E 1122 Airport');
+  assert.ok(note, 'no touch note in the BLL Location cell');
+  assert.equal(note.text, 'Estimated from 1 neighbour (no GPS)');
+  assert.equal(note.ariaHidden, 'true');
+  assert.equal(note.targets, 0, 'a tap target in the Location cell');
+  if (phoneView) {
+    assert.ok(note.display === 'block' && note.shown && note.below, 'touch note not visible under the chip: ' + JSON.stringify(note));
+    assert.ok(note.fits, 'touch note clipped by its cell: ' + JSON.stringify(note));
+    assert.equal(note.color, note.muted, 'touch note is not --text-muted');
+    assert.ok(note.overflow <= 0, 'sideways scroll on the phone: ' + note.overflow);
+  } else {
+    assert.equal(note.display, 'none', 'touch note shown with a mouse');
   }
   await shot(page, 'wardriving-' + (phoneView ? 'phone-' : 'desktop-') + theme);
 }

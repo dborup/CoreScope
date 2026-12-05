@@ -39,6 +39,12 @@
  *        F7/F2: with --owner-verified set to every shipped preset accent
  *        and to dark, light and mid-tone saturated fills, the text on the
  *        filled badge stays >= 4.5:1 against it;
+ *   accounts off (a second server on the same database with
+ *   accounts.enabled false, the release default):
+ *     7. /api/account/config reports enabled:false; on the unclaimed node's
+ *        page, desktop 1280x800 and phone 375x560 touch, the claim line is
+ *        in the DOM but hidden and "Is this your node? Claim it" is not
+ *        visible (.owner-line's display must not beat [hidden]);
  *   and no uncaught page error.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
@@ -196,8 +202,8 @@ async function main() {
     }
 
     const BADGE = '.node-full-card [data-testid="owner-badge"]';
-    async function openNode(p, rep) {
-      await p.page.goto(base + '/#/nodes/' + rep.pk, { waitUntil: 'domcontentloaded' });
+    async function openNode(p, rep, origin) {
+      await p.page.goto((origin || base) + '/#/nodes/' + rep.pk, { waitUntil: 'domcontentloaded' });
       await p.page.reload({ waitUntil: 'domcontentloaded' });
       await p.page.waitForSelector('.node-detail-name', { timeout: 30000 });
       await p.page.waitForFunction((n) => (document.querySelector('.node-detail-name') || {}).textContent.includes(n), rep.name);
@@ -291,6 +297,7 @@ async function main() {
         assert.strictEqual(await p.page.$(BADGE), null, 'a badge without an active link');
         assert.strictEqual(await p.page.$('[data-testid="owner-upgrade-hint"]'), null);
         assert.strictEqual((await p.page.textContent('[data-testid="owner-claim"]')).trim(), 'Is this your node? Claim it');
+        assert.ok(await p.page.isVisible('[data-testid="owner-claim"]'), 'accounts on: the claim link is not visible');
         await p.shot(`1127-phone-${theme}-unclaimed`, '.node-full-card');
         await p.tap('[data-testid="owner-claim"]');
         await p.page.waitForFunction((pk) => location.hash === '#/account?tab=links&node=' + pk, REP.none.pk);
@@ -378,6 +385,43 @@ async function main() {
           assert.ok(c.ratio >= 4.5, `Verified owner on ${fill}: ${c.ratio.toFixed(2)}:1 (${c.color} on ${c.bg})`);
         }
         await p.page.evaluate(() => document.documentElement.style.removeProperty('--owner-verified'));
+      });
+      await p.ctx.close();
+    }
+
+    // Accounts off: the same seeded database behind a second server whose
+    // config turns accounts off. The claim line is rendered hidden and must
+    // stay invisible (the .owner-line display beat the [hidden] attribute).
+    await procs.stop(server);
+    const offPort = await portFrom(port + 1);
+    const offBase = 'http://localhost:' + offPort;
+    const offDir = path.join(dir, 'server-accounts-off');
+    fs.mkdirSync(offDir);
+    fs.writeFileSync(path.join(offDir, 'config.json'), JSON.stringify(Object.assign({}, cfg, { accounts: { enabled: false } })));
+    const offServer = procs.start('server-accounts-off', SERVER_BIN, ['-port', String(offPort), '-db', db, '-public', PUBLIC_DIR, '-config-dir', offDir]);
+    await waitFor('accounts-off server health', async () => {
+      if (offServer.exitCode !== null) throw new Error('server exited: see ' + offServer.logFile);
+      return (await fetch(offBase + '/api/healthz')).ok;
+    }, 60000);
+    await step('accounts off: /api/account/config reports enabled:false', async () => {
+      const c = await (await fetch(offBase + '/api/account/config')).json();
+      assert.strictEqual(c.enabled, false, JSON.stringify(c));
+    });
+    for (const o of [{ vp: { width: 1280, height: 800 }, label: 'desktop' }, { vp: { width: 375, height: 560 }, phone: true, label: 'phone' }]) {
+      const p = await newPage(Object.assign({ theme: 'light' }, o, { label: 'accounts off ' + o.label }));
+      await step(`accounts off, ${o.label}: the unclaimed node shows no "Claim it" link`, async () => {
+        await openNode(p, REP.none, offBase);
+        await p.page.waitForSelector('.owner-claim-line', { state: 'attached' });
+        // Wait until the page itself knows accounts are off (Account.boot
+        // resolved), so the check runs after showOwnerClaim decided.
+        assert.strictEqual(await p.page.evaluate(() => Promise.resolve(window.Account.boot()).then(() => window.Account.enabled())), false);
+        await p.page.waitForTimeout(300);
+        const line = await p.page.$eval('.owner-claim-line', (el) => ({ hidden: el.hidden, display: getComputedStyle(el).display }));
+        assert.strictEqual(line.hidden, true, 'accounts off: the claim line was un-hidden');
+        assert.strictEqual(line.display, 'none', 'accounts off: the hidden claim line renders as ' + line.display);
+        assert.strictEqual(await p.page.isVisible('[data-testid="owner-claim"]'), false, 'accounts off: "Claim it" is visible');
+        assert.strictEqual(await p.page.locator('[data-testid="owner-claim"]:visible').count(), 0);
+        await p.shot(`1127-${o.label}-accounts-off-unclaimed`, '.node-full-card');
       });
       await p.ctx.close();
     }

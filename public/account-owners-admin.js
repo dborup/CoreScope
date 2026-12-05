@@ -99,8 +99,9 @@
     var page = el('div', 'tools-landing ac-admin');
     page.setAttribute('data-testid', 'owners-admin');
     page.appendChild(el('h2', null, 'Node Owners'));
-    page.appendChild(el('p', 'help-text', 'Owners link a repeater or room server to their account by putting a code in its name and sending an advert. ' +
-      'A node can have several owners; no owner can remove another. The other owners are told when one joins, and those who were there first can object here within the objection window.'));
+    var help = el('p', 'help-text', 'Owners link a repeater or room server to their account by putting a code in its name and sending an advert. ' +
+      'A node can have several owners; no owner can remove another. The other owners are told when one joins, and those who were there first can object here within the objection window.');
+    page.appendChild(help);
     var st = el('div', 'ac-status ac-admin-status');
     st.id = 'ownersAdminStatus';
     st.setAttribute('role', 'status');
@@ -110,7 +111,17 @@
     body.id = 'ownersAdminBody';
     page.appendChild(body);
     container.appendChild(page);
-    renderBody();
+    // With owner accounts off there is nothing to unlock (#1170).
+    var mine = view;
+    var acct = root.Account;
+    (acct && acct.isOn ? acct.isOn() : Promise.resolve(false)).then(function (on) {
+      if (view !== mine) return;
+      if (on) { renderBody(); return; }
+      if (help.parentNode) help.parentNode.removeChild(help);
+      var off = el('p', 'text-muted', 'Owner accounts are not switched on for this site.');
+      off.setAttribute('data-testid', 'owners-admin-off');
+      body.appendChild(off);
+    });
   }
 
   function destroy() {
