@@ -64,6 +64,9 @@
     // #789 M3 — the badge of a height the node's owner set (Path profile and
     // the node page's antenna section).
     ownerBadge: '--owner-badge',
+    // #1127 — the owner badge next to a node's name: verified (filled) and
+    // self-reported (outlined).
+    ownerVerified: '--owner-verified', ownerSelf: '--owner-self',
     // #724 M3 — the antenna sites map layer (canvas markers + popup).
     mastSite: '--mast-site', mastInterference: '--mast-interference',
     // #914 — the node heat map's five-stop gradient (violet -> magenta).
@@ -107,6 +110,8 @@
     'terrainBuilding', 'terrainVegetation', 'ownerBadge'];
   // #724 M3 — likewise outside preset detection: no preset defines them.
   var MASTS_COLOR_KEYS = ['mastSite', 'mastInterference'];
+  // #1127 — likewise: the owner badge.
+  var OWNER_COLOR_KEYS = ['ownerVerified', 'ownerSelf'];
   // #914 — likewise: the heat map gradient; colour-blind presets set it
   // through --mc-heat-{light,dark}-N, not through these keys.
   var HEAT_COLOR_KEYS = ['heat1', 'heat2', 'heat3', 'heat4', 'heat5'];
@@ -168,6 +173,7 @@
 
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) {
     return k !== 'font' && k !== 'mono' && TERRAIN_COLOR_KEYS.indexOf(k) === -1 && MASTS_COLOR_KEYS.indexOf(k) === -1 &&
+      OWNER_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
       STATION_AN_COLOR_KEYS.indexOf(k) === -1;
@@ -454,6 +460,7 @@
     profileBlocked: 'Obstruction',
     terrainBuilding: 'Buildings (DSM)', terrainVegetation: 'Trees/other (DSM)',
     ownerBadge: 'Owner Height Badge',
+    ownerVerified: 'Verified Owner Badge', ownerSelf: 'Self-reported Owner Badge',
     mastSite: 'Antenna Site', mastInterference: 'Interference Ring',
     heat1: 'Heat: low', heat2: 'Heat: low-mid', heat3: 'Heat: mid', heat4: 'Heat: high', heat5: 'Heat: peak',
     momentCardBg: 'Card Fill', momentNewNode: 'New Node', momentBackOnline: 'Back Online',
@@ -495,6 +502,8 @@
     terrainBuilding: 'Path profile: the surface inside a building footprint, where buildings are told from trees',
     terrainVegetation: 'Path profile: the raised surface with no building footprint — trees or other',
     ownerBadge: 'Path profile and node page: the badge on an antenna height the node\u2019s owner set',
+    ownerVerified: 'Node page, Nodes list and map: the filled badge of an owner the node\u2019s own advert proved',
+    ownerSelf: 'Node page, Nodes list and map: the outlined badge of an owner who signed in to the node as admin',
     mastSite: 'Map: every Mastedatabasen antenna site (mast, tower or rooftop)',
     mastInterference: 'Map: the ring around sites with a 700/800/900 MHz transmitter',
     heat1: 'Map and Live heat map: the faintest areas (violet by default)',
@@ -2459,6 +2468,11 @@
       // actually drawing with (style.css), not to an empty black swatch.
       terrainRows += _renderColorRow(tk, section, current[tk] || _cssVarValue(tk), serverCurrent[tk]);
     }
+    var ownerRows = '';
+    for (var oi = 0; oi < OWNER_COLOR_KEYS.length; oi++) {
+      var owk = OWNER_COLOR_KEYS[oi];
+      ownerRows += _renderColorRow(owk, section, current[owk] || _cssVarValue(owk), serverCurrent[owk]);
+    }
     var mastsRows = '';
     for (var mi = 0; mi < MASTS_COLOR_KEYS.length; mi++) {
       var mk = MASTS_COLOR_KEYS[mi];
@@ -2510,6 +2524,7 @@
       basicRows +
       '<details class="cust-advanced"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Advanced (' + ADVANCED_KEYS.length + ' options)</summary>' + advancedRows + '</details>' +
       '<details class="cust-terrain-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Terrain profile chart (' + TERRAIN_COLOR_KEYS.length + ' options)</summary>' + terrainRows + '</details>' +
+      '<details class="cust-owner-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Owner badge (' + OWNER_COLOR_KEYS.length + ' options)</summary>' + ownerRows + '</details>' +
       '<details class="cust-masts-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Antenna sites map layer (' + MASTS_COLOR_KEYS.length + ' options)</summary>' + mastsRows + '</details>' +
       '<details class="cust-heat-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Heat map (' + HEAT_COLOR_KEYS.length + ' options)</summary>' + heatRows + '</details>' +
       '<details class="cust-moments-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live moments cards (' + MOMENTS_COLOR_KEYS.length + ' options)</summary>' + momentsRows + '</details>' +
@@ -5148,6 +5163,7 @@
     TERRAIN_OWNER_KEY: TERRAIN_OWNER_KEY,
     ownerSettings: ownerSettings,
     MASTS_COLOR_KEYS: MASTS_COLOR_KEYS,
+    OWNER_COLOR_KEYS: OWNER_COLOR_KEYS,
     HEAT_COLOR_KEYS: HEAT_COLOR_KEYS,
     VALID_SECTIONS: VALID_SECTIONS,
     isValidAntennaHeight: isValidAntennaHeight,
