@@ -21,7 +21,7 @@
  *        brings the owner section into view;
  *     2. Self: the outlined "Owner" badge with the admin-login tooltip,
  *        never the verified style; the "Make it verified" hint links to the
- *        claim flow;
+ *        claim flow and is a 44 px target;
  *     3. Unclaimed: no badge; "Is this your node? Claim it" is tapped and
  *        opens the claim flow for that node;
  *     4. the Nodes list: icon-only badges with accessible labels on the two
@@ -238,6 +238,9 @@ async function main() {
         const hint = await p.page.$eval('[data-testid="owner-upgrade-hint"]', (el) => ({ text: el.textContent.trim(), href: el.querySelector('a').getAttribute('href') }));
         assert.strictEqual(hint.text, 'Make it verified: put the code in the node’s name');
         assert.strictEqual(hint.href, '#/account?tab=links&node=' + REP.self.pk);
+        // A finger-sized target (review PR#1166 F3).
+        const hintBox = await p.page.locator('[data-testid="owner-upgrade-hint"] a').boundingBox();
+        assert.ok(hintBox && hintBox.height >= 44, 'hint link is not a 44 px target: ' + JSON.stringify(hintBox));
         assert.strictEqual(await p.page.$('[data-testid="owner-name"]'), null);
         await p.shot(`1127-phone-${theme}-self`, '.node-full-card');
         await p.tap(BADGE);

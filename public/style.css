@@ -8317,6 +8317,7 @@ p.scope-check-note { margin: 6px 0 0; }
 @media (pointer: coarse) {
   .owner-badge, .owner-claim { min-height: 44px; }
   .owner-badge { border-radius: 22px; padding: 2px 14px; }
+  .owner-upgrade-hint a { display: inline-flex; align-items: center; min-height: 44px; }
 }
 .owner-upgrade-hint {
   margin: 0 0 8px; padding: 8px 12px; border: 1px dashed var(--owner-self); border-radius: 6px;

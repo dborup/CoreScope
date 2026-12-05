@@ -264,15 +264,11 @@ func TestOwnerBadge1127_BulkListIsOneQuery(t *testing.T) {
 	}
 }
 
-// The snapshot query uses the partial index over active links.
+// The query readOwnerBadges runs (ownerBadgesSQL, with the column queryLinks
+// substitutes) uses the partial index over active links.
 func TestOwnerBadge1127_QueryUsesActiveLinksIndex(t *testing.T) {
 	e, _ := linksEnv(t, nil)
-	rows, err := e.srv.db.conn.Query(`EXPLAIN QUERY PLAN SELECT l.pubkey, MAX(l.tier = 'verified'),
-		MIN(CASE WHEN l.tier = 'verified' THEN l.created_at END), MIN(l.created_at), COALESCE(n.name, ''),
-		COALESCE(GROUP_CONCAT(CASE WHEN l.show_public = 1 AND l.show_public_consent >= ?2 THEN l.account_id END, ' '), '')
-		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
-		WHERE l.status = 'active'
-		GROUP BY l.pubkey LIMIT ?1`, 10, 1)
+	rows, err := e.srv.db.conn.Query(`EXPLAIN QUERY PLAN `+withLinkConsentCol(ownerBadgesSQL), maxOwnerHeights, account.ConsentOwnerList)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,5 +282,59 @@ func TestOwnerBadge1127_QueryUsesActiveLinksIndex(t *testing.T) {
 	}
 	if !strings.Contains(plan, "idx_links_node_active") {
 		t.Fatalf("plan does not use idx_links_node_active:\n%s", plan)
+	}
+}
+
+// Owner decision 2026-12-05 on the #1166 review: the badge names only a
+// listed owner whose own link has the tier the badge shows.
+func TestOwnerBadge1127_OwnerNameOnlyAtTheShownTier(t *testing.T) {
+	const claimID = "b000000000011272"
+	cases := []struct {
+		name string
+		// links: account -> tier, listed
+		authorTier   string // the claim author's (accOtherAID's) link tier
+		authorListed bool
+		otherTier    string // accAID's link tier ("" = none)
+		otherListed  bool
+		wantTier     string
+		wantName     bool
+	}{
+		{"verified not listed + self-reported listed author: verified, no name", account.TierSelfReported, true, account.TierVerified, false, account.TierVerified, false},
+		{"verified listed author: verified, named", account.TierVerified, true, "", false, account.TierVerified, true},
+		{"verified listed author beside a self-reported owner: named", account.TierVerified, true, account.TierSelfReported, true, account.TierVerified, true},
+		{"self-reported listed author alone: self-reported, named", account.TierSelfReported, true, "", false, account.TierSelfReported, true},
+		{"self-reported listed author, a listed verified co-owner: verified, no name", account.TierSelfReported, true, account.TierVerified, true, account.TierVerified, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, _ := stationEnv(t, nil, detailsOn(nil))
+			e.signedInAs(linkSecondCompanion, accOtherAID, "e000000000000009")
+			pk := pk789("1")
+			e.addPlacedNode(pk, "Hilltop", true)
+			listed := func(id string, on bool) {
+				if on {
+					mustExec(t, e.srv.db, `UPDATE account_node_links SET show_public = 1, show_public_consent = ? WHERE link_id = ?`, account.ConsentOwnerList, id)
+				}
+			}
+			e.linkFixture(lnkID(1), accOtherAID, pk, c.authorTier, e.now)
+			listed(lnkID(1), c.authorListed)
+			if c.otherTier != "" {
+				e.linkFixture(lnkID(2), accAID, pk, c.otherTier, e.now)
+				listed(lnkID(2), c.otherListed)
+			}
+			insertClaimRow898(t, e.srv.db.conn, e.now, claimRow898{id: claimID, pk: pk, status: antennaclaim.StatusApproved,
+				detailsOp: "set", dIn: true, contactPublic: "Bea", contactAdmin: "ZZADMIN", lat: 55.6761, lon: 12.5683,
+				reviewedAt: e.now.UnixMilli(), provenAt: e.now.UnixMilli()})
+			mustExec(t, e.srv.db, `UPDATE node_antenna_claims SET via = 'link', account_id = ?, link_id = ? WHERE request_id = ?`, accOtherAID, lnkID(1), claimID)
+			e.srv.antennaClaims().invalidateOwners()
+			e.refresh1127()
+			n := e.nodeDetail1127(pk)
+			if tier, _ := badgeOf(n); tier != c.wantTier {
+				t.Fatalf("tier %q, want %q", tier, c.wantTier)
+			}
+			if got := n[nodeFieldOwnerName]; (got == "Bea") != c.wantName || (!c.wantName && got != nil) {
+				t.Fatalf("ownerName %v, want named=%v", got, c.wantName)
+			}
+		})
 	}
 }

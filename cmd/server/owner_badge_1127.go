@@ -14,7 +14,9 @@ package main
 // station claim GET /api/nodes/{pubkey}/station serves for the node, when
 // the account that saved it through a link has an active link on this node
 // opted in to the public owner list under its own label
-// (account.ConsentOwnerList, #1114 M2). The #1114 owner list's rule.
+// (account.ConsentOwnerList, #1114 M2), and that link has the tier the
+// badge shows (owner decision 2026-12-05 on the #1166 review): a verified
+// badge never names a self-reported owner, nor the reverse.
 //
 // Performance: one indexed query (idx_links_node_active) reads every node's
 // tier into a snapshot refreshed every ownerHeightsTTL; the node list joins
@@ -46,22 +48,28 @@ type nodeOwnerBadge struct {
 	tier  string   // account.TierVerified or account.TierSelfReported
 	since int64    // ms: the oldest active link of tier
 	names []string // the names the hidden-identity check needs
-	// listAccounts: the accounts with an active link on the node opted in
-	// to the public owner list (account.ConsentOwnerList). Internal only.
-	listAccounts []string
+	// listed: the accounts with an active link on the node opted in to the
+	// public owner list (account.ConsentOwnerList), each with its own
+	// link's tier. Internal only.
+	listed map[string]string
 }
+
+// ownerBadgesSQL is the snapshot's one query (?1 the row cap, ?2
+// account.ConsentOwnerList), run through queryLinks: one row per node with
+// an active link (idx_links_node_active).
+const ownerBadgesSQL = `SELECT l.pubkey, MAX(l.tier = 'verified'),
+		MIN(CASE WHEN l.tier = 'verified' THEN l.created_at END), MIN(l.created_at), COALESCE(n.name, ''),
+		COALESCE(GROUP_CONCAT(CASE WHEN l.show_public = 1 AND ` + linkConsentCol + ` >= ?2 THEN l.account_id || ':' || l.tier END, ' '), '')
+		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
+		WHERE l.status = 'active'
+		GROUP BY l.pubkey LIMIT ?1`
 
 // readOwnerBadges reads the tier of every node with an active link: one
 // query on idx_links_node_active, plus the hidden-name lookup when hidden
 // prefixes are set. Bounded by maxOwnerHeights. A missing table (an
 // ingestor older than #1018) is no owners.
 func (s *Server) readOwnerBadges(ctx context.Context) (map[string]nodeOwnerBadge, error) {
-	rows, err := queryLinks(ctx, s.accountsSvc().db, `SELECT l.pubkey, MAX(l.tier = 'verified'),
-		MIN(CASE WHEN l.tier = 'verified' THEN l.created_at END), MIN(l.created_at), COALESCE(n.name, ''),
-		COALESCE(GROUP_CONCAT(CASE WHEN l.show_public = 1 AND `+linkConsentCol+` >= ?2 THEN l.account_id END, ' '), '')
-		FROM account_node_links l LEFT JOIN nodes n ON n.public_key = l.pubkey
-		WHERE l.status = 'active'
-		GROUP BY l.pubkey LIMIT ?1`, maxOwnerHeights, account.ConsentOwnerList)
+	rows, err := queryLinks(ctx, s.accountsSvc().db, ownerBadgesSQL, maxOwnerHeights, account.ConsentOwnerList)
 	if isMissingAccountTable(err) {
 		return map[string]nodeOwnerBadge{}, nil
 	}
@@ -80,7 +88,7 @@ func (s *Server) readOwnerBadges(ctx context.Context) (map[string]nodeOwnerBadge
 			return nil, err
 		}
 		pk = strings.ToLower(pk)
-		b := nodeOwnerBadge{tier: account.TierSelfReported, since: oldest, names: []string{name}, listAccounts: strings.Fields(listed)}
+		b := nodeOwnerBadge{tier: account.TierSelfReported, since: oldest, names: []string{name}, listed: parseListedLinks(listed)}
 		if verified && verifiedSince.Valid {
 			b.tier, b.since = account.TierVerified, verifiedSince.Int64
 		}
@@ -101,6 +109,22 @@ func (s *Server) readOwnerBadges(ctx context.Context) (map[string]nodeOwnerBadge
 		}
 	}
 	return out, nil
+}
+
+// parseListedLinks reads the snapshot's "account:tier" list.
+func parseListedLinks(s string) map[string]string {
+	var out map[string]string
+	for _, f := range strings.Fields(s) {
+		aid, tier, ok := strings.Cut(f, ":")
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[aid] = tier
+	}
+	return out
 }
 
 // ownerBadges is the snapshot, or nil with accounts off.
@@ -161,9 +185,11 @@ func (s *Server) enrichNodeDetailWithOwnerBadge(ctx context.Context, node jsonOb
 
 // ownerPublicName is the contact text of the station claim the node's
 // /station serves, when its author's link on the node is opted in to the
-// public owner list; "" otherwise.
+// public owner list and has the tier the badge shows (owner decision
+// 2026-12-05: a "Verified owner" badge names only a verified owner, an
+// "Owner" badge only a self-reported one); "" otherwise.
 func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string, b nodeOwnerBadge) string {
-	if len(b.listAccounts) == 0 {
+	if len(b.listed) == 0 {
 		return ""
 	}
 	lat, okLat := node["lat"].(float64)
@@ -179,10 +205,8 @@ func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string
 	if !ok || st.via != "link" {
 		return ""
 	}
-	for _, aid := range b.listAccounts {
-		if aid == st.accountID {
-			return strings.TrimSpace(st.details.ContactPublic)
-		}
+	if tier, ok := b.listed[st.accountID]; !ok || tier != b.tier {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(st.details.ContactPublic)
 }
