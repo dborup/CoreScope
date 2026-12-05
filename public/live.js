@@ -3675,7 +3675,11 @@
       // viewer's own saved view.
       const savedView = localStorage.getItem('live-map-view');
       if (savedView) {
-        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom); } catch {}
+        // #1160: no animation. A saved view less than a screen from the
+        // default centre at the same zoom was restored as a 250 ms pan; the
+        // mount's first refit landed inside it, and the pan's moveend (not
+        // a refit, so saved) stored a centre 26 px off on every visit.
+        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
       }
     }
     map.on('moveend', () => {

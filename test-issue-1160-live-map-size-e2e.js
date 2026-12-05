@@ -28,6 +28,14 @@
  *   6. The map box collapsing to 0x0 through CSS alone and coming back
  *      throws nothing (leaflet.heat cannot draw a 0-wide canvas) and the
  *      map fits again.
+ *   7. Cold start at #/ with no saved view, real clicks on the nav
+ *      (Live -> Packets -> Live) and a small drag on each visit, at
+ *      1280x720, 1440x900 and 1920x1080, both motion preferences: the
+ *      map reopens where it was left (under 1 px) and the saved view is
+ *      where it was left. The saved view is then less than a screen from
+ *      the default centre at the default zoom, so Leaflet animated its
+ *      restore; the mount's first refit landed inside that animation and
+ *      the animation's moveend saved a centre 26 px off, on every visit.
  *
  * Real clock throughout: the fake clock first used to find this (#1159)
  * hid the cause.
@@ -57,7 +65,7 @@ async function open(browser, o) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message)));
   await page.goto(BASE + '/' + (o.hash || '#/live'));
-  await ready(page);
+  if (!o.noReady) await ready(page);
   return { ctx, page, errors };
 }
 
@@ -133,6 +141,21 @@ async function dragMap(page, dx) {
     }));
     if (still) return;
     assert(Date.now() < end, 'the map did not come to rest with its view saved');
+  }
+}
+
+// Wait until no Leaflet pan animation runs and the centre holds still
+// for three frames (a restore may be animated, 250 ms).
+async function mapAtRest(page) {
+  for (const end = Date.now() + 10000; ;) {
+    const still = await page.evaluate(() => new Promise((resolve) => {
+      const m = window._liveGetMap(), c0 = m.getCenter();
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+        resolve(m.getCenter().equals(c0) && !(m._panAnim && m._panAnim._inProgress));
+      })));
+    }));
+    if (still) return;
+    assert(Date.now() < end, 'the map did not come to rest');
   }
 }
 
@@ -275,6 +298,36 @@ function sameView(a, b) {
       assert(!t.errors.length, t.errors.join('; '));
       await t.ctx.close();
     });
+
+    // ── 7. Cold start, nav clicks, a small pan near the default centre ──
+    for (const c of [{ w: 1280, h: 720 }, { w: 1440, h: 900 }, { w: 1920, h: 1080 }]) {
+      for (const motion of ['no-preference', 'reduce']) {
+        await step(`7 ${c.w}x${c.h}, ${motion} motion: no saved view, nav clicks and a small drag per visit, the map reopens where it was left`, async () => {
+          const t = await open(browser, { w: c.w, h: c.h, motion, hash: '#/', noReady: true });
+          await t.page.click('.nav-link[data-route="live"]');
+          await ready(t.page);
+          await settle(t.page);
+          await mapAtRest(t.page);
+          for (let i = 1; i <= 4; i++) {
+            await dragMap(t.page, 60);
+            const left = await t.page.evaluate(() => { const m = window._liveGetMap(), x = m.getCenter(); return { lat: x.lat, lng: x.lng, zoom: m.getZoom() }; });
+            await t.page.evaluate(() => { window.__oldMap = window._liveGetMap(); });
+            await t.page.click('.nav-link[data-route="packets"]');
+            await t.page.waitForFunction(() => !document.querySelector('.live-page'), null, { timeout: 15000 });
+            await t.page.click('.nav-link[data-route="live"]');
+            await ready(t.page);
+            await settle(t.page);
+            await mapAtRest(t.page);
+            const s = await sizes(t.page);
+            assert(s.map === s.box, `visit ${i}: map ${s.map}, container ${s.box}`);
+            assertShows(await offsetFrom(t.page, left), `visit ${i}, shown`);
+            assertShows(await offsetFrom(t.page, JSON.parse(s.saved)), `visit ${i}, saved vs shown`);
+          }
+          assert(!t.errors.length, t.errors.join('; '));
+          await t.ctx.close();
+        });
+      }
+    }
   } finally {
     await browser.close();
   }
