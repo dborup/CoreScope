@@ -12,7 +12,10 @@ package main
 // decision 2): the code in its name and a flood advert (POST
 // /api/account/identities, as a sign-in code), or its signature over a
 // challenge with its own prefix (POST /api/account/identities/add/challenge and
-// /signed, as the Bluetooth/USB sign-in). Before queueing, the server only
+// /signed, bound to the public host like the Bluetooth/USB sign-in, #1170).
+// The signature path needs a known companion (heard on air, not
+// blacklisted: knownCompanion at the challenge and again at the signature);
+// it never creates an account. Before queueing, the server only
 // refuses what the account may know: an unknown, non-companion or
 // blacklisted key (the sign-in's 404), a companion on this account already,
 // and the cap. Whether the key belongs to another account is decided by the
@@ -65,6 +68,13 @@ type AccountIdentityIssuedResponse struct {
 	ExpiresAt       int64  `json:"expiresAt"`
 	NameBudgetBytes int    `json:"nameBudgetBytes"`
 	SuggestedName   string `json:"suggestedName"`
+}
+
+// AccountIdentitySignedRequest is POST /api/account/identities/add/signed:
+// the companion's signature over this account's add challenge.
+type AccountIdentitySignedRequest struct {
+	ChallengeID string `json:"challengeId"`
+	Signature   string `json:"signature"`
 }
 
 // AccountIdentityLabelRequest is POST /api/account/identities/{id}/label;
@@ -235,7 +245,13 @@ func (s *Server) handleAccountIdentityChallenge(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusTooManyRequests, "too many account changes right now, please try again later")
 		return
 	}
-	id, c, ok, err := a.issueChallenge(pk, a.now().UnixMilli(), aid, sess.claims.Gen)
+	host := a.signInHost(r)
+	if host == "" {
+		a.acctWrites.refundKey(aid)
+		writeError(w, http.StatusForbidden, "cross-site request refused")
+		return
+	}
+	id, c, ok, err := a.issueChallenge(host, pk, a.now().UnixMilli(), aid, sess.claims.Gen)
 	if err != nil || !ok {
 		a.acctWrites.refundKey(aid)
 		if err != nil {
@@ -267,7 +283,7 @@ func (s *Server) handleAccountIdentitySigned(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	var body AccountSignedLoginRequest
+	var body AccountIdentitySignedRequest
 	if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxAccountBodyBytes), &body); err != nil ||
 		!account.ValidAccountID(body.ChallengeID) || len(body.Signature) != account.SignatureHexLen || strings.ToLower(body.Signature) != body.Signature {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -275,9 +291,9 @@ func (s *Server) handleAccountIdentitySigned(w http.ResponseWriter, r *http.Requ
 	}
 	nowMs := a.now().UnixMilli()
 	c, ok := a.takeChallenge(body.ChallengeID, nowMs)
-	if !ok || c.accountID != sess.claims.AccountID || c.gen != sess.claims.Gen ||
+	if !ok || c.accountID != sess.claims.AccountID || c.gen != sess.claims.Gen || c.host != a.signInHost(r) ||
 		!account.VerifyAddIdentityChallenge(c.pubkey, c.message, body.Signature) {
-		writeError(w, http.StatusUnauthorized, errSignatureRefused)
+		writeError(w, http.StatusUnauthorized, errAddSignatureRefused)
 		return
 	}
 	if !s.knownCompanion(w, r, c.pubkey) { // blacklisted since the challenge

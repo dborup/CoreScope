@@ -34,7 +34,7 @@ func nextID() string {
 // account aid under generation gen, signed by that companion.
 func (r *accountRig) addSigned(aid string, gen int64) (string, account.Result) {
 	r.t.Helper()
-	_, msg, err := account.NewAddIdentityChallenge(r.pk, r.clock.Add(account.SignChallengeTTL).UnixMilli())
+	_, msg, err := account.NewAddIdentityChallenge(testSignHost, r.pk, r.clock.Add(account.SignChallengeTTL).UnixMilli())
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -108,7 +108,8 @@ func TestAccount1129_SecondCompanionSignsInToSameAccount(t *testing.T) {
 	if r.count(`SELECT COUNT(*) FROM accounts`) != 1 {
 		t.Fatal("adding a companion made another account")
 	}
-	// Companion 3 signs in by code, companion 2 by signature: same account.
+	// Companions 3 and 2 sign in by code: same account. (A signature sign-in
+	// never reaches the ingestor since #1170: the server mints it itself.)
 	r.clock = r.clock.Add(time.Minute)
 	if got := r.signIn(nextID()); got != aid {
 		t.Fatalf("companion 3 signed in to %q, want %q", got, aid)
@@ -119,9 +120,7 @@ func TestAccount1129_SecondCompanionSignsInToSameAccount(t *testing.T) {
 		t.Fatal("the companion's last sign-in was not refreshed")
 	}
 	r.use(2)
-	sid := nextID()
-	r.send(r.signedLogin(sid, r.priv, account.SignChallengeTTL))
-	if _, got := r.proof(sid); got != aid {
+	if got := r.signIn(nextID()); got != aid {
 		t.Fatalf("companion 2 signed in to %q, want %q", got, aid)
 	}
 	// An unknown companion still creates a new account.
@@ -256,7 +255,7 @@ func TestAccount1129_AddNeedsAFreshProof(t *testing.T) {
 		t.Fatalf("a signed add under an old generation: %+v", res)
 	}
 	// A signed challenge adds once: its nonce cannot be used again.
-	_, msg, _ := account.NewAddIdentityChallenge(r.pk, r.clock.Add(time.Minute).UnixMilli())
+	_, msg, _ := account.NewAddIdentityChallenge(testSignHost, r.pk, r.clock.Add(time.Minute).UnixMilli())
 	sig := hex.EncodeToString(ed25519.Sign(r.priv, []byte(msg)))
 	first := nextID()
 	r.send(account.Command{RequestID: first, Op: account.OpIdentityAddSigned, AccountID: aid, Gen: 2, PubKey: r.pk, Challenge: msg, Signature: sig})
@@ -271,7 +270,7 @@ func TestAccount1129_AddNeedsAFreshProof(t *testing.T) {
 		t.Fatalf("a replayed add challenge: %+v", res)
 	}
 	// An expired challenge adds nothing.
-	_, old, _ := account.NewAddIdentityChallenge(r.pk, r.clock.Add(-time.Second).UnixMilli())
+	_, old, _ := account.NewAddIdentityChallenge(testSignHost, r.pk, r.clock.Add(-time.Second).UnixMilli())
 	late := nextID()
 	r.send(account.Command{RequestID: late, Op: account.OpIdentityAddSigned, AccountID: aid, Gen: 3, PubKey: r.pk, Challenge: old,
 		Signature: hex.EncodeToString(ed25519.Sign(r.priv, []byte(old)))})
