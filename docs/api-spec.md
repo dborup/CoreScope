@@ -76,8 +76,17 @@
 `config.json` accepts `estimatedPositions: { "enabled": false }`. Missing
 section or field defaults to `true`. This is a server-startup policy, not a
 request parameter or a browser preference. Restart the server to change it.
-`GET /api/config/client` always publishes the effective value as
-`estimatedPositions: { "enabled": <boolean> }`.
+`GET /api/config/client` always publishes the effective values as
+`estimatedPositions: { "enabled": <boolean>, "observers": <boolean> }`.
+
+`estimatedPositions.observers` switches only the #1122 postnummer placement
+of observers without a position (`/api/observers` `positionSource:
+"postnummer"`, `approxPostnummer`, `approxNeighborCount`, `approxLat`,
+`approxLon`, and the same placement in the wardriving observer coverage).
+Missing, it follows `enabled`; set, it decides that placement alone, so
+`{ "enabled": false, "observers": true }` places observers and leaves every
+estimate below disabled, and `{ "enabled": true, "observers": false }` turns
+only the observer placement off.
 
 When disabled:
 
@@ -3185,7 +3194,7 @@ Client-side configuration values.
   "cacheInvalidateMs":  number | null,
   "externalUrls":       object | null,
   "propagationBufferMs": number,         // default: 5000
-  "estimatedPositions": { "enabled": boolean }, // default: true; operator policy
+  "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
   "customizer": {
     "disabledTabs":       string[],      // default: []
