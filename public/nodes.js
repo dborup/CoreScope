@@ -516,7 +516,7 @@
   function renderOwnerHeader(n) {
     var ob = window.OwnerBadge;
     if (!ob) return '';
-    var html = ob.tier(n) ? ob.header(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') : '';
+    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') : '';
     if (!html) {
       var claim = ob.claimLink(n);
       return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
@@ -559,7 +559,7 @@
       html += ' ' + renderPathHashSize(1, 'Recommended: 2- or 3-byte path hash', { block: 'node-path-hash-badge', cls: 'badge', recInLabel: true });
     }
     if (n.hash_size_inconsistent) {
-      html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
+      html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" data-section-link class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
     }
     html += ` <span title="${info.statusTooltip}">${info.statusLabel}</span>`;
     return html;
@@ -815,6 +815,13 @@
     }
   }
 
+  // #1127 F6: a second tap on a section link to the hash the page is already
+  // on (the owner badge, "variable hash size") scrolls to the section.
+  // Module level, so a repeat add is a no-op and destroy() removes it.
+  function _onSectionLinkRetap(e) {
+    if (window.DeepLinkScroll) window.DeepLinkScroll.retap(e, { hash: location.hash, doc: document });
+  }
+
   // #259: the list view's Escape-to-close-the-detail-panel handler, same class
   // of leak. It used to be a fresh closure registered inside renderLeft(), and
   // renderLeft() runs on every load of the list -- a visit, a region change, a
@@ -883,6 +890,7 @@
       // same hash three times. _nodesEsc is a stable module-level reference, so
       // a repeat add is a DOM no-op, and destroy() takes it off again.
       document.addEventListener('keydown', _nodesEsc);
+      document.addEventListener('click', _onSectionLinkRetap);
       return;
     }
 
@@ -1661,6 +1669,7 @@
     // full-screen view, _nodesPanelEsc for the list view.
     document.removeEventListener('keydown', _nodesEsc);
     document.removeEventListener('keydown', _nodesPanelEsc);
+    document.removeEventListener('click', _onSectionLinkRetap);
     closeDetailView();
     destroyAntennaClaimView();
     // Coming back to the same deep link later scrolls to it again.
