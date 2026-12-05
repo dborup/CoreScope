@@ -3,7 +3,9 @@ package main
 // Station photos (#1017 M5) — the read-only server side.
 //
 // An owner uploads a photo with the request id of their claim (the
-// capability they already hold) within the upload window after its proof.
+// capability they already hold) within the upload window after its proof,
+// or (#1145) signed in, through an active verified link, to the details in
+// force with no window (station_photos_owner.go).
 // The server checks the claim, refuses an oversize upload or a header that
 // would decode too large before any pixel is decoded, re-encodes the image
 // in memory (station_photo_image.go) and writes the two JPEG files only
@@ -397,13 +399,8 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid request id")
 		return
 	}
-	declared, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if declared != photoFormatJPEG && declared != photoFormatPNG {
-		writeError(w, http.StatusUnsupportedMediaType, errPhotoFormat.Error())
-		return
-	}
-	if r.ContentLength > p.limits.MaxUploadBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "the photo is too large to upload")
+	declared, ok := p.uploadHeaders(w, r)
+	if !ok {
 		return
 	}
 	row, ok, err := s.visibleClaim(r.Context(), id)
@@ -420,6 +417,31 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, errPhotoClaimClosed.Error())
 		return
 	}
+	s.uploadStationPhoto(w, r, antennaclaim.Command{ClaimID: row.ID}, declared)
+}
+
+// uploadHeaders checks what can be checked before the body is read: the
+// declared type (image/jpeg or image/png, which it returns) and a declared
+// length over the cap.
+func (p *photoService) uploadHeaders(w http.ResponseWriter, r *http.Request) (string, bool) {
+	declared, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if declared != photoFormatJPEG && declared != photoFormatPNG {
+		writeError(w, http.StatusUnsupportedMediaType, errPhotoFormat.Error())
+		return "", false
+	}
+	if r.ContentLength > p.limits.MaxUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "the photo is too large to upload")
+		return "", false
+	}
+	return declared, true
+}
+
+// uploadStationPhoto is the tail both upload routes share once they know
+// the claim: the per-IP budget, a decode slot, then acceptStationPhoto.
+// target carries the claim id and, for an owner (#1145), the account and
+// its session generation.
+func (s *Server) uploadStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) {
+	p := &s.antennaClaims().photos
 	if ok, wait := p.perIP.allow(r); !ok {
 		writeRateLimited(w, wait)
 		return
@@ -433,7 +455,7 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "photo processing is busy, please try again shortly")
 		return
 	}
-	status, msg, resp, decoded := s.acceptStationPhoto(w, r, row, declared)
+	status, msg, resp, decoded := s.acceptStationPhoto(w, r, target, declared)
 	if status != http.StatusAccepted {
 		if !decoded {
 			p.perIP.refund(r)
@@ -452,7 +474,7 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 // upload inside a decode slot. It returns the status to answer, for a
 // refusal the message ("" when the response was already written), and
 // whether the decode ran.
-func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row claimRow, declared string) (status int, msg string, resp StationPhotoUploadResponse, decoded bool) {
+func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) (status int, msg string, resp StationPhotoUploadResponse, decoded bool) {
 	c := s.antennaClaims()
 	p := &c.photos
 	var none StationPhotoUploadResponse
@@ -485,7 +507,7 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row 
 		FullBytes: len(out.full), ThumbBytes: len(out.thumb), Width: out.width, Height: out.height,
 		ThumbWidth: out.thumbWidth, ThumbHeight: out.thumbH}
 	cmd := antennaclaim.Command{RequestID: photoID, Op: antennaclaim.OpPhotoSubmit, PhotoID: photoID,
-		ClaimID: row.ID, Photo: &files, CreatedAt: c.now().UnixMilli()}
+		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, Photo: &files, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		removePhotoInbox(p.root, photoID)
 		return http.StatusServiceUnavailable, "", none, true

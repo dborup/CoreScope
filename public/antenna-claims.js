@@ -958,7 +958,7 @@
     trackFocus(view, section);
     var api = {
       pubkey: pubkey,
-      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); },
+      destroy: function () { view.alive = false; if (view.poller) view.poller.cancel(); disposeUploaders(view); disposeOwnerPhoto(view); },
       adopt: function (next) {
         if (!view.alive) return false;
         var old = view.section;
@@ -1134,7 +1134,11 @@
   }
 
   function renderOwnerSection(section, n, view) {
+    disposeOwnerPhoto(view);
+    view.savedLineClaim = null;
+    view.savedLine = null;
     section.textContent = '';
+    var photoHost = null;
     markSection(section);
     var title = el('h4', null, view.detailsEnabled ? 'Antenna and station (owner)' : 'Antenna height (owner)');
     title.id = 'antennaClaimTitle';
@@ -1150,6 +1154,12 @@
       station.setAttribute('data-testid', 'ac-station');
       station.hidden = true;
       section.appendChild(station);
+      // #1145: the owner's photo upload sits under the Station block, drawn
+      // once the account's link is known.
+      photoHost = el('div', 'ac-owner-photo');
+      photoHost.setAttribute('data-testid', 'ac-owner-photo');
+      photoHost.hidden = true;
+      section.appendChild(photoHost);
       loadStation(n, view).then(function (r) {
         // The catalogue only when the details name hardware (#1017): +0
         // requests on a node page without it.
@@ -1160,7 +1170,7 @@
           renderStation(station, r, entries, n.public_key);
           // The Station block above it has grown: show the "Saved." line
           // again if it was pushed under the bottom nav (review PR#1095 F7).
-          if (view.flashLine) { reveal(view.flashLine); view.flashLine = null; }
+          if (view.savedLine) reveal(view.savedLine);
         });
       });
     }
@@ -1191,12 +1201,31 @@
       hist.hidden = true;
       section.appendChild(hist);
       var H = hw();
-      (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
-        AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text) {
+      var history = (H ? H.load().then(null, function () { return null; }) : Promise.resolve(null)).then(function (entries) {
+        return AS.mountHistory(hist, n.public_key, function (d) { return detailsText(d, entries); }, function (text, review) {
           var line = body.querySelector('.acst-review');
           if (line) { line.textContent = text; line.hidden = !text; }
+          // Under probation or an objection a save waits for the
+          // administrator: the hint above the form says so too (review
+          // PR#1148 round 3, N2).
+          var hint = body.querySelector('.acst-owner-hint');
+          if (hint) hint.textContent = AS.ownerHint(link, review);
         });
       });
+      // The photo block waits for the change log too: an edit of the
+      // owner's that waits for review is read from it (review PR#1148 G1).
+      // It is drawn above the form last, so the "Saved." line is shown
+      // again after it, once (review PR#1148 round 3, H1).
+      var drawn = !photoHost ? history : Promise.all([loadStation(n, view), history]).then(function (rs) {
+        var held = AS.heldDetailsEdit ? AS.heldDetailsEdit(rs[1]) : null;
+        if (view.alive && photoHost.isConnected) renderOwnerPhoto(photoHost, n, view, ownerPhotoState(link, rs[0], view, held));
+      });
+      var saved = view.savedLine; // this drawing's, set by renderForm
+      var shown = function () {
+        if (view.alive && saved && saved.isConnected) reveal(saved);
+        if (view.savedLine === saved) view.savedLine = null;
+      };
+      drawn.then(shown, shown);
     });
   }
 
@@ -1704,20 +1733,26 @@
       // The section was drawn again: on a phone the line can end up under
       // the bottom nav (review PR#1095 F7).
       reveal(status);
-      view.flashLine = status;
+      // Drawn again once the blocks above it are (renderOwnerSection).
+      view.savedLine = status;
       // #1017 M6 (review PR#1102 F4, #1018 M2d): the edit just saved set
       // station details and photos are on, so its request id is a claim id
       // the photo upload takes (POST /api/antenna-claims/requests/{id}/photo):
       // the owner can add a photo right under the "Saved." line. Without
       // station-photos.js the host stays empty.
-      if (view.savedClaimId) {
+      // A verified owner has the upload under the Station block instead
+      // (#1145): the permanent one, or the one for their edit that waits
+      // for review (review PR#1148 F1/G1).
+      if (view.savedClaimId && savedPhotoOffered(link, view)) {
         var photoHost = el('div', 'ac-photo-host');
         photoHost.setAttribute('data-testid', 'ac-owner-photo-host');
         photoHost.setAttribute('data-claim-id', view.savedClaimId);
         status.parentNode.insertBefore(photoHost, status.nextSibling);
         trackUploader(view, mountPhotoUpload(photoHost, view.savedClaimId));
-        view.savedClaimId = null;
+        // The Station block does not offer the same edit a second time.
+        view.savedLineClaim = view.savedClaimId;
       }
+      view.savedClaimId = null;
     }
     form.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -1782,6 +1817,9 @@
           view.station = null;
           view.flash = AS.savedText(res.review);
           view.savedClaimId = ownerPhotoClaim(claim, res.requestId, view);
+          // An edit that waits for review is in the change log the section
+          // reads again: the photo block takes it from there, after a
+          // reload too (review PR#1148 G1).
           renderOwnerSection(view.section, n, view);
         });
       }).then(null, function (err) {
@@ -1796,6 +1834,107 @@
   // null without details or with photos off.
   function ownerPhotoClaim(claim, requestId, cfg) {
     return claim && claim.details && cfg && cfg.photosEnabled && ID_RE.test(String(requestId || '')) ? String(requestId) : null;
+  }
+
+  // ── The owner's permanent photo upload (#1145) ──────────────────────────
+  // Owner decision 2026-12-04: a signed-in owner adds a photo any time, with
+  // no upload window and no Save first. Shown with photos on to every owner
+  // the account is linked to; enabled for a verified link while the node
+  // has station details in force (a /station answer with details), else
+  // disabled with the reason. The server decides again.
+  var OWNER_PHOTO_NO_DETAILS = 'Save station details first.';
+  var OWNER_PHOTO_SELF_REPORTED = 'Adding a photo at any time needs a verified link (proven by an advert). You can add one right after saving station details.';
+  var OWNER_PHOTO_IN_REVIEW = 'Your new station details wait for the administrator. A photo you add here goes with them.';
+  var OWNER_PHOTO_IN_REVIEW_BELOW = 'Your new station details wait for the administrator. Add a photo with them under \u201cSent to the administrator\u201d below.';
+  var OWNER_PHOTO_HELD = 'Station details for this node wait for the administrator. A photo can be added once they are decided.';
+  // held (AccountStation.heldDetailsEdit of the change log the page reads
+  // anyway): an owner's edit that sets or clears details waits for review
+  // (probation or an objection), the viewer's or a co-owner's (owner
+  // decision 2026-12-04). Its approval replaces the details in force and
+  // their photos, and the server refuses a photo on them meanwhile (409,
+  // review PR#1148 G1). The permanent button gives way to a note, with or
+  // without details in force, naming no other owner; when the viewer's own
+  // details set waits, the state names it (claimId) and the block offers
+  // its own upload instead. From the data, not the view: a reload or a way
+  // back shows the same.
+  function ownerPhotoState(link, station, cfg, held) {
+    if (!link || !cfg || !cfg.photosEnabled) return { show: false, enabled: false, reason: '' };
+    if (held) {
+      var claimId = held.mine && ID_RE.test(String(held.requestId || '')) ? String(held.requestId) : '';
+      return { show: true, enabled: false, reason: claimId ? OWNER_PHOTO_IN_REVIEW : OWNER_PHOTO_HELD, note: true, claimId: claimId };
+    }
+    if (link.tier !== 'verified') return { show: true, enabled: false, reason: OWNER_PHOTO_SELF_REPORTED };
+    var d = station && !station.stale && station.details;
+    if (!d || typeof d !== 'object') return { show: true, enabled: false, reason: OWNER_PHOTO_NO_DETAILS };
+    return { show: true, enabled: true, reason: '' };
+  }
+
+  // ownerPhotoPath is the owner's upload route for a node.
+  function ownerPhotoPath(pubkey) {
+    return '/account/nodes/' + encodeURIComponent(String(pubkey || '').toLowerCase()) + '/photo';
+  }
+
+  // savedPhotoOffered: the upload under "Saved." (#1017 M6) is for owners
+  // without the permanent one; a verified owner has that, or the upload for
+  // their edit that waits for review, under the Station block, so the page
+  // never shows two.
+  function savedPhotoOffered(link, cfg) {
+    return !(link && link.tier === 'verified' && cfg && cfg.photosEnabled);
+  }
+
+  // renderOwnerPhoto fills host with the owner's photo upload: "Upload
+  // photo", which opens the uploader and its file picker in one tap, or the
+  // button disabled with its reason, or, while the owner's edit waits for
+  // review, a note and that edit's own upload (the claim-id route). No
+  // request of its own: the link comes from the account's boot, the state
+  // from the /station and change-log answers the section already has.
+  function renderOwnerPhoto(host, n, view, state) {
+    disposeOwnerPhoto(view);
+    host.textContent = '';
+    host.hidden = !state.show || !sp();
+    if (host.hidden) return;
+    if (state.note) {
+      // The same edit already has its upload under "Sent to the
+      // administrator" (an owner without a verified link, just saved).
+      var below = state.claimId && state.claimId === view.savedLineClaim;
+      var note = el('p', 'ac-hint ac-owner-photo-reason', below ? OWNER_PHOTO_IN_REVIEW_BELOW : state.reason);
+      note.setAttribute('data-testid', 'ac-owner-photo-note');
+      host.appendChild(note);
+      if (state.claimId && !below) {
+        var up = el('div', 'ac-photo-host');
+        up.setAttribute('data-testid', 'ac-owner-photo-host');
+        up.setAttribute('data-claim-id', state.claimId);
+        host.appendChild(up);
+        view.ownerPhoto = mountPhotoUpload(up, state.claimId);
+      }
+      return;
+    }
+    var open = button('Upload photo', 'btn btn-secondary ac-owner-photo-open', { 'data-testid': 'ac-owner-photo-open' });
+    host.appendChild(open);
+    if (!state.enabled) {
+      open.disabled = true;
+      var why = el('p', 'ac-hint ac-owner-photo-reason', state.reason);
+      why.id = 'acOwnerPhotoReason';
+      why.setAttribute('data-testid', 'ac-owner-photo-reason');
+      open.setAttribute('aria-describedby', why.id);
+      host.appendChild(why);
+      return;
+    }
+    open.addEventListener('click', function () {
+      if (view.ownerPhoto) return;
+      view.ownerPhoto = sp().mountUploader(host, { uploadPath: ownerPhotoPath(n.public_key), owner: true, request: request, createStatusPoller: createStatusPoller });
+      open.hidden = true;
+      // The picker opens from this tap: the file input itself, one
+      // programmatic click deep as "Choose photo" does it (a click chained
+      // through that button does not open it in every browser).
+      var choose = host.querySelector('.ac-photo-choose'), file = host.querySelector('.ac-photo-file');
+      if (choose) choose.focus({ preventScroll: true });
+      if (file) file.click();
+    });
+  }
+  function disposeOwnerPhoto(view) {
+    if (view.ownerPhoto) view.ownerPhoto.destroy();
+    view.ownerPhoto = null;
   }
 
   // photoUploadOffered: the claim view offers a photo upload once the claim
@@ -2370,6 +2509,9 @@
     ADMIN_VIEWS: ADMIN_VIEWS,
     configFlags: configFlags,
     photoUploadOffered: photoUploadOffered,
+    ownerPhotoState: ownerPhotoState,
+    ownerPhotoPath: ownerPhotoPath,
+    savedPhotoOffered: savedPhotoOffered,
     mountPhotoUpload: mountPhotoUpload,
     trackUploader: trackUploader,
     disposeUploaders: disposeUploaders,

@@ -74,7 +74,10 @@ function portFrom(from) {
   const tryPort = (p) => new Promise((resolve) => {
     const s = net.createServer();
     s.once('error', () => resolve(false));
-    s.listen(p, '127.0.0.1', () => s.close(() => resolve(true)));
+    // Every interface, not only 127.0.0.1: on macOS a bind to 127.0.0.1
+    // succeeds next to another process's wildcard listener, and the suite's
+    // http://localhost then reaches that process instead of its own server.
+    s.listen(p, () => s.close(() => resolve(true)));
   });
   return (async () => {
     for (let p = from || 13700; p < (from || 13700) + 200; p++) if (await tryPort(p)) return p;
