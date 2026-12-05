@@ -264,8 +264,9 @@
   --owner-badge: var(--success);
   /* #1127 — the owner badge next to a node's name: filled for a verified
      owner, outlined for a self-reported one. The customizer's Theme tab sets
-     ownerVerified / ownerSelf. The text on the filled badge is dark: >= 4.5:1
-     on the default accent in light and dark. */
+     ownerVerified / ownerSelf. The text on the filled badge
+     (--owner-verified-text) follows the fill, see the @supports below; this
+     dark value is the fallback for browsers without relative colours. */
   --owner-verified: var(--accent);
   --owner-self: var(--text-muted);
   --owner-verified-text: #0f0f23;
@@ -566,6 +567,25 @@
   --z-modal: 9100;
   --z-tooltip: 9200;
 }
+
+/* #1127 (reviews of PR #1166 F7, PR #1174 F1/F2): the text on the filled
+   owner badge is white on a dark fill and black on a light one, chosen by
+   the fill's relative luminance. The Y channel of xyz-d65 is the WCAG
+   luminance; the switch sits at Y = 0.1791, where white and black give the
+   same contrast, so every opaque sRGB fill gets >= 4.58:1. White is the
+   D65 white point. A custom property is not validated at parse time, so
+   this must stay inside @supports: outside it, it would replace the
+   #0f0f23 fallback even where the browser cannot compute it. Guarded by
+   test-1127-owner-badge.js and test-1127-owner-badge-e2e.js. */
+@supports (color: color(from red xyz-d65 calc(x * 1) clamp(0, y, 1) z)) {
+  :root {
+    --owner-verified-text: color(from var(--owner-verified) xyz-d65
+      calc(0.95047 * clamp(0, (0.1791 - y) * 1000000, 1))
+      clamp(0, (0.1791 - y) * 1000000, 1)
+      calc(1.08883 * clamp(0, (0.1791 - y) * 1000000, 1)) / 1);
+  }
+}
+
 
 /* ⚠️ DARK THEME VARIABLES — KEEP BOTH BLOCKS IN SYNC EMOJI-OK-COMMENT
    The media query handles OS-level dark mode (auto); [data-theme="dark"] handles manual toggle.
@@ -5461,11 +5481,50 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 /* #839 — Nodes in phone landscape (640x360, 568x320): the stacked top bar
    and region chips fill #app above the bottom nav and left the list's own
    scroll box ~12px, so no row could be reached. On a short phone the page
-   scrolls as one: the top bar scrolls away and the list follows it. */
-@media (max-width: 640px) and (max-height: 500px) {
+   scrolls as one: the top bar scrolls away and the list follows it.
+   A portrait phone up to 720px tall is short too (phone polish D2): with
+   region quick picks, Area and DAGI the stack above the list is ~410px, so
+   at 375x560 the list's box was 12-40px tall and sat under the bottom nav. */
+@media (max-width: 640px) and (max-height: 720px) {
   .nodes-page { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .nodes-page .split-layout { flex: none; height: auto; overflow: visible; }
   .nodes-page .panel-left { flex: none; }
+}
+
+/* Phone polish D3 (rc18/rc19 smoke): tap targets under 44 px on phones.
+   Each control below owns at least a --tap-target-min square. Where the
+   design has room the box grows; where it is tight (Home's "Show new user
+   tips", the adverts' "Analyze →", the map gear) a centred ::before grows
+   the hit area and the look stays as it was, but only where nothing else
+   tappable is within its reach (the Paths list's "View example packet →"
+   sits 2 px under a line of hop links, so it is not grown). Map attribution links and
+   links inside running text are left alone on purpose. Desktop is
+   unchanged (test-phone-polish-d3-tap-targets-e2e.js). */
+:root { --tap-target-min: 44px; }
+@media (max-width: 768px) {
+  .top-nav .nav-brand,
+  .node-tab,
+  #nodesExportBtn,
+  #nodeLastHeard,
+  .analytics-dagi-table .analytics-dagi-sort { min-height: var(--tap-target-min); }
+  .rf-range-btn { min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+  /* The ⓘ help buttons are bare text. A sortable table header sits 4 px
+     under "Heard via relay ⓘ", so a hit area grown over it would take the
+     header's taps: the line grows instead and the table moves down. */
+  #nodeFullBody .sort-help { line-height: var(--tap-target-min); }
+  #toggleLevel,
+  #node-packets .ch-analyze-link { position: relative; }
+  #toggleLevel::before,
+  #node-packets .ch-analyze-link::before,
+  .map-controls-toggle::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--tap-target-min));
+    height: max(100%, var(--tap-target-min));
+    transform: translate(-50%, -50%);
+  }
 }
 
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
@@ -8317,6 +8376,7 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
 .owner-badge:focus-visible, .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .owner-name { color: var(--text); }
+.owner-note { color: var(--text-muted); font-size: 12px; }
 .owner-claim { color: var(--link-color, var(--accent)); display: inline-flex; align-items: center; min-height: 24px; }
 /* The compact badge is one empty span whose icon is a CSS mask (the
    sprite's seal-check / user-check paths): no <svg><use> per row, which
