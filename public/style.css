@@ -8236,6 +8236,13 @@ p.scope-check-note { margin: 6px 0 0; }
   cursor: help;
 }
 .obs-approx-note { font-size: 11px; margin-top: 2px; }
+/* The wardriving chip's explanation as text (#1167 review): only where a
+ * pointer cannot hover, as the chip's title covers it elsewhere. It wraps,
+ * as the narrow .data-table cell (nowrap, ellipsis) would clip it. */
+.obs-approx-touch-note { display: none; }
+@media (hover: none), (pointer: coarse) {
+  .obs-approx-touch-note { display: block; white-space: normal; overflow-wrap: anywhere; }
+}
 .obs-approx-icon { background: none; border: 0; }
 .obs-approx-marker { position: relative; width: 24px; height: 24px; cursor: pointer; }
 .obs-approx-dot {
