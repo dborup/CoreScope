@@ -235,6 +235,8 @@ type accountService struct {
 
 	// publicOwners is the public "N verified owners" snapshot (#1018 M2a).
 	publicOwners claimSnapshot[publicOwnerCount]
+	// ownerBadges is the owner-badge snapshot of every linked node (#1127).
+	ownerBadges claimSnapshot[nodeOwnerBadge]
 }
 
 func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
@@ -313,12 +315,18 @@ func (a *accountService) sessionKey() []byte {
 // in a query queryLinks runs.
 const linkConsentCol = "{{show_public_consent}}"
 
+// withLinkConsentCol is q with linkConsentCol as the column
+// l.show_public_consent: what queryLinks runs first.
+func withLinkConsentCol(q string) string {
+	return strings.ReplaceAll(q, linkConsentCol, "l.show_public_consent")
+}
+
 // queryLinks runs q with linkConsentCol as the column l.show_public_consent.
 // On a table an ingestor older than #1114 made (no such column yet: it adds
 // it at start-up), it runs q again with 0, account.ConsentNodeCount: every
 // opt-in there was given under the old label.
 func queryLinks(ctx context.Context, db *sql.DB, q string, args ...interface{}) (*sql.Rows, error) {
-	rows, err := db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "l.show_public_consent"), args...)
+	rows, err := db.QueryContext(ctx, withLinkConsentCol(q), args...)
 	if err != nil && strings.Contains(err.Error(), "no such column: l.show_public_consent") {
 		return db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "0"), args...)
 	}
@@ -709,6 +717,7 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 			// analytics request rebuilds once under the new epoch.
 			s.antennaClaims().invalidateOwners()
 			a.publicOwners.invalidate()
+			a.ownerBadges.invalidate()
 		}
 		writeJSON(w, AccountRequestStatusResponse{Status: res.Status, Error: res.Error})
 	}

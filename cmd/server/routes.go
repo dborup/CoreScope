@@ -2355,6 +2355,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	s.enrichNodesWithOwnerBadges(r.Context(), nodes) // #1127: one snapshot, no query per node
 	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, NextOffset: nextOffset, Dagi: dagiInfo})
 }
 
@@ -2502,6 +2503,8 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		advertRoutes = err == nil && !hidden
 	}
+
+	s.enrichNodeDetailWithOwnerBadge(r.Context(), node, pubkey) // #1127
 
 	// #1143: GetRecentTransmissionsForNode no longer accepts a name fallback;
 	// attribution is strict exact-match on the indexed from_pubkey column.

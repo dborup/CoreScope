@@ -502,6 +502,33 @@
     return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, role };
   }
 
+  // #1127: the owner badge (owner-badge.js). The header line holds the
+  // badge and the public owner name; a repeater or room with no owner gets
+  // the claim link instead, shown only once accounts are known to be on.
+  function renderOwnerHeader(n) {
+    var ob = window.OwnerBadge;
+    if (!ob) return '';
+    var html = ob.tier(n) ? ob.header(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') : '';
+    if (!html) {
+      var claim = ob.claimLink(n);
+      return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
+    }
+    return '<div class="owner-line">' + html + '</div>';
+  }
+
+  function showOwnerClaim(scope) {
+    var line = scope && scope.querySelector('.owner-claim-line');
+    var acc = window.Account;
+    if (!line || !acc || typeof acc.boot !== 'function') return;
+    Promise.resolve(acc.boot()).then(function () {
+      if (line.isConnected && acc.enabled()) line.hidden = false;
+    }).catch(function () { /* no claim link */ });
+  }
+
+  function ownerCompact(n) {
+    return window.OwnerBadge && window.OwnerBadge.tier(n) ? ' ' + window.OwnerBadge.compact(n) : '';
+  }
+
   function renderNodeBadges(n, roleColor) {
     // Returns HTML for: role badge, hash prefix badge, hash inconsistency link, status label
     const info = getStatusInfo(n);
@@ -1209,6 +1236,7 @@
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
+          ${renderOwnerHeader(n)}
           ${dupSection}
           <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
           ${renderHashInconsistencyWarning(n)}
@@ -1280,7 +1308,7 @@
           ${renderHashPrefix(n, true)}
         </table>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
+        ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1361,6 +1389,7 @@
       });
 
       mountNodeActions(body.querySelector('.node-full-actions'), n);
+      showOwnerClaim(body);
 
       // #789 M2b: shown only while owner claims are open on this site. A
       // re-render of the same node keeps the owner's flow where it was.
@@ -2208,7 +2237,7 @@
       const cs = _fleetSkew && _fleetSkew[n.public_key];
       const skewBadgeHtml = cs && cs.severity && cs.severity !== 'ok' ? renderSkewBadge(cs.severity, window.currentSkewValue(cs), cs) : '';
       return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
-        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}</td>
+        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${ownerCompact(n)}${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}</td>
         <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
         <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span></td>
         <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>

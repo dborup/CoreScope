@@ -2804,7 +2804,7 @@
 
     return `
       <div class="map-popup" data-node-popup style="font-family:var(--font);min-width:180px;">
-        <h3 style="font-weight:700;font-size:14px;margin:0 0 4px;">${safeEsc(node.name || 'Unknown')}</h3>
+        <h3 style="font-weight:700;font-size:14px;margin:0 0 4px;">${safeEsc(node.name || 'Unknown')}${window.OwnerBadge && window.OwnerBadge.tier(node) ? ' ' + window.OwnerBadge.compact(node) : ''}</h3>
         ${roleBadge}${obsBadge}
         <dl style="margin-top:8px;font-size:12px;">
           ${hashPrefixRow}
