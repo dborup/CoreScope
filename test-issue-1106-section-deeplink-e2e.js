@@ -27,7 +27,11 @@
  *      late list) shows the card at the top, or at the end of the page with
  *      the card on screen;
  *   3. the same links reached in the app (from the Nodes list) land too;
- *   4. a reader who scrolls (wheel) or taps before the late content arrives
+ *   4. a re-render of the same node during the hold (theme-refresh about
+ *      1.6 s or more after the page rendered, the paths still out) does not
+ *      end the hold: the section still lands once the paths are in (#1184
+ *      review F2);
+ *   5. a reader who scrolls (wheel) or taps before the late content arrives
  *      keeps their place: nothing scrolls the page after their input.
  *
  * Needs: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN; optional
@@ -136,6 +140,15 @@ async function settled(page) {
   }
 }
 
+// refreshed: a re-render of the node already shown (theme-refresh, as the
+// customizer and the load-time config do), at least atMs after the page
+// first rendered; resolves once the new body is in.
+async function refreshed(page, renderedAt, atMs) {
+  await delay(Math.max(0, renderedAt + atMs - Date.now()));
+  await page.evaluate(() => { window.__oldCard = document.querySelector('.node-full-card'); window.dispatchEvent(new Event('theme-refresh')); });
+  await page.waitForFunction(() => { const c = document.querySelector('.node-full-card'); return c && c !== window.__oldCard; }, null, { timeout: 5000 });
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1106-'));
@@ -168,6 +181,25 @@ async function main() {
       await step(label + ' in the app: ?section=node-scope-check and ?section=node-neighbors land', async () => {
         for (const [key, id] of [[PK, 'node-scope-check'], [SHORT, 'node-neighbors']]) {
           const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + key + '?section=' + id, true);
+          await assertLands(page, id);
+          assert.deepEqual(errors, []);
+          await ctx.close();
+        }
+      });
+
+      // #1184 review F2: loadFullNode replaces the body and restores (or the
+      // shorter page clamps) scrollTop. The hold read that as someone else's
+      // scroll and let go before the paths came in. The paths wait until the
+      // re-render is in, so it always falls inside the hold.
+      await step(label + ' cold: a re-render (theme-refresh) during the hold still lands', async () => {
+        for (const id of ['node-neighbors', 'node-scope-check']) {
+          const paths = gated();
+          const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + SHORT + '?section=' + id, false, paths.gate);
+          const renderedAt = Date.now();
+          await settled(page);
+          await refreshed(page, renderedAt, 1600);
+          await delay(300);
+          paths.release();
           await assertLands(page, id);
           assert.deepEqual(errors, []);
           await ctx.close();

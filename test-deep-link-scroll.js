@@ -359,6 +359,21 @@ test('#1106 aligner keeps holding when the section moves in the page (late conte
   assert.strictEqual(el.scrolls.length, 1);
 });
 
+test('#1106 aligner keeps holding across a re-render of the same node (new section element, other scrollTop)', () => {
+  // loadFullNode replaces #nodeFullBody on theme-refresh / timestamp-mode-changed /
+  // site-admin-changed and restores (or the shorter page clamps) scrollTop. The
+  // section is a new element at the same place in the page: not someone else's scroll.
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  const run = api.aligner(() => ({ box, el }));
+  assert.notStrictEqual(run(), false); // in place
+  el = fakeSection(box, 1550); // the re-render: same box, new section element
+  box.scrollTop = 1303; // restored / clamped by the re-render
+  assert.notStrictEqual(run(), false, 'let go after a re-render of the same node');
+  assert.strictEqual(el.scrolls.length, 1, 'did not put the section back after the re-render');
+});
+
 test('#1106 aligner: an instant correction is its own scroll, not someone else\'s', () => {
   const { api } = loadHold();
   const box = fakeBox({ scrollTop: 1550 });
