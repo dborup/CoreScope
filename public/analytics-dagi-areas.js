@@ -570,6 +570,16 @@
     return out;
   }
 
+  /** The hash of the gap list `gap` on `layer` (#1034 M3, the Home card's
+   *  link): the tab, the layer and the gap, the gap's default sort left
+   *  out (viewParams). parseView reads it back as that view. */
+  function gapViewHash(layer, gap) {
+    var p = viewParams({ layer: layer, sort: defaultSort(gap), gap: gap });
+    var q = 'tab=dagi-areas&layer=' + encodeURIComponent(p.layer);
+    if (p.gap) q += '&gap=' + encodeURIComponent(p.gap);
+    return '#/analytics?' + q;
+  }
+
   /* ---------- the map (M3) ---------- */
 
   /** The metric the map colours by: the sort, or repeater density for the
@@ -1358,12 +1368,16 @@
     mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
+    // #1034 M3: the gap list's helpers, shared with the Home card
+    // (home-gap-card.js), so the card has no second gap definition, link
+    // check, sort or view URL.
+    gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
     _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,
       GAPS: GAPS, gapKey: gapKey, inGap: inGap, agoText: agoText, staleHint: staleHint, safeLink: safeLink, gapLinkList: gapLinkList,
       gapCountText: gapCountText, unpositionedText: unpositionedText, defaultSort: defaultSort, sortFor: sortFor, mapSpec: mapSpec,
-      cellText: cellText, POSITION_HELP: POSITION_HELP }
+      cellText: cellText, POSITION_HELP: POSITION_HELP, gapViewHash: gapViewHash }
   };
 })();
