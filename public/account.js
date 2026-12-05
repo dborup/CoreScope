@@ -976,6 +976,8 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    // isOn resolves true once boot knows that owner accounts are switched on.
+    isOn: function () { return boot().then(function () { return !!(state.config && state.config.enabled); }); },
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,
