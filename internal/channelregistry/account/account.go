@@ -216,7 +216,11 @@ type Command struct {
 	// #1129 several companions per account.
 	IdentityID string  `json:"identityId,omitempty"` // OpIdentityRemove, OpIdentityLabel
 	Label      *string `json:"label,omitempty"`      // OpIdentityLabel: "" clears it
-	CreatedAt  int64   `json:"createdAt"`
+	// #1170 passkeys.
+	Passkey      *Passkey `json:"passkey,omitempty"`      // OpPasskeyAdd
+	CredentialID string   `json:"credentialId,omitempty"` // OpPasskeyRemove, OpPasskeyUsed
+	SignCount    *int64   `json:"signCount,omitempty"`    // OpPasskeyUsed
+	CreatedAt    int64    `json:"createdAt"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -248,6 +252,9 @@ const (
 	fConsent
 	fIdentityID
 	fLabel
+	fPasskey
+	fCredentialID
+	fSignCount
 )
 
 func (c Command) fields() cmdField {
@@ -279,6 +286,9 @@ func (c Command) fields() cmdField {
 	set(c.Consent != 0, fConsent)
 	set(c.IdentityID != "", fIdentityID)
 	set(c.Label != nil, fLabel)
+	set(c.Passkey != nil, fPasskey)
+	set(c.CredentialID != "", fCredentialID)
+	set(c.SignCount != nil, fSignCount)
 	return f
 }
 
@@ -307,6 +317,10 @@ var opFields = map[string]cmdField{
 	OpIdentityAddSigned:    fPubKey | fChallenge | fSignature,
 	OpIdentityRemove:       fIdentityID,
 	OpIdentityLabel:        fIdentityID | fLabel,
+	OpPasskeyAdd:           fPasskey,
+	OpPasskeyRemove:        fCredentialID,
+	OpPasskeyUsed:          fCredentialID | fSignCount,
+	OpSignInTouch:          0,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -356,6 +370,12 @@ func (c Command) Validate() error {
 		ok = ValidIdentityID(c.IdentityID)
 	case OpIdentityLabel:
 		ok = ValidIdentityID(c.IdentityID) && c.Label != nil && (*c.Label == "" || ValidLabel(*c.Label))
+	case OpPasskeyAdd:
+		ok = c.Passkey.Valid()
+	case OpPasskeyRemove:
+		ok = ValidCredentialID(c.CredentialID)
+	case OpPasskeyUsed:
+		ok = ValidCredentialID(c.CredentialID) && c.SignCount != nil && validSignCount(*c.SignCount)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
@@ -467,6 +487,8 @@ type Config struct {
 	// over Bluetooth/USB. Off by default; read from the exact key
 	// accounts.companionSignIn.enabled only (ApplyGates).
 	CompanionSignIn *CompanionSignInConfig `json:"companionSignIn,omitempty"`
+	// Passkeys (#1170 M1).
+	Passkeys *PasskeysConfig `json:"passkeys,omitempty"`
 }
 
 // CompanionSignInConfig is accounts.companionSignIn.
@@ -493,6 +515,8 @@ func (c *Config) ApplyGates(on func(path ...string) bool) {
 	enabled := on("accounts", "enabled")
 	c.Enabled = &enabled
 	c.CompanionSignIn = &CompanionSignInConfig{Enabled: on("accounts", "companionSignIn", "enabled")}
+	passkeys := on("accounts", "passkeys", "enabled")
+	c.Passkeys = &PasskeysConfig{Enabled: &passkeys}
 }
 
 // Limits are the resolved limits.

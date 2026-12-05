@@ -1,7 +1,7 @@
-/* === CoreScope — account.js (#1018 M1, M2a; #1170 M2) === */
+/* === CoreScope — account.js (#1018 M1, M2a; #1170 M1, M2) === */
 'use strict';
 
-// Owner account: sign in with your companion, and the synced My nodes list.
+// Owner account: sign in (companion or passkey), and the synced My nodes list.
 //
 // Route #/account. Signed out it is the sign-in card: choose the companion
 // (search or paste its key), get a code, put it in the companion's name and
@@ -33,6 +33,11 @@
 // identical 401. With the switch on but no Web Bluetooth or Web Serial
 // (Safari, Firefox, iPhone) the card says so; with it off the card is the
 // code flow alone.
+//
+// Passkeys (#1170 M1, account-passkeys.js): with the operator's
+// accounts.passkeys on, the card starts with "Sign in with passkey" and the
+// account page lists the login methods, where passkeys are added and
+// removed.
 //
 // The pending code sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
@@ -399,7 +404,7 @@
       } else {
         el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
           '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' +
-          'Sign in with your companion to keep My Mesh on every device</a>';
+          'Sign in to keep My Mesh on every device</a>';
       }
     });
   }
@@ -458,8 +463,8 @@
     var el = page();
     el.innerHTML =
       '<section class="acct-card" data-testid="account-signin">' +
-        '<h1>Sign in with your companion</h1>' +
-        '<p class="acct-lead">Your companion radio is your account: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
+        '<h1>Sign in</h1>' +
+        '<p class="acct-lead">Your companion radio is your account’s identity: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
         '<label class="acct-label" for="acctSearch">Which companion?</label>' +
         '<input id="acctSearch" class="input acct-input" type="text" autocomplete="off" spellcheck="false" placeholder="Companion name or public key" value="' + esc(prefill) + '">' +
         '<ul class="acct-results" id="acctResults" aria-live="polite"></ul>' +
@@ -475,8 +480,65 @@
         if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
       });
     }
+    slotCompanionSignIn(el);
+    renderPasskeySignIn(el);
     var update = searchCompanions(el.querySelector('#acctSearch'), el.querySelector('#acctResults'), startSignIn);
     if (prefill) update();
+  }
+
+  // slotCompanionSignIn wraps the Bluetooth/USB block (deviceBlock) in the
+  // companion sign-in slot. #1170 M2 puts its "Sign in with companion"
+  // button here.
+  function slotCompanionSignIn(el) {
+    var dev = el.querySelector('.acct-device');
+    if (!dev) return;
+    var or = dev.nextElementSibling;
+    var slot = root.document.createElement('div');
+    slot.className = 'acct-companion-slot';
+    slot.setAttribute('data-slot', 'companion-signin');
+    slot.setAttribute('data-testid', 'account-companion-slot');
+    dev.parentNode.insertBefore(slot, dev);
+    slot.appendChild(dev);
+    if (or && or.classList.contains('acct-or')) slot.appendChild(or);
+  }
+
+  // renderPasskeySignIn puts "Sign in with passkey" at the top of the
+  // sign-in card (#1170 M1, account-passkeys.js), then a separator before
+  // the companion. Only when the operator switched passkeys on and this
+  // browser has WebAuthn.
+  function renderPasskeySignIn(el) {
+    var AP = root.AccountPasskeys;
+    var card = el.querySelector('.acct-card');
+    if (!card || !AP || !state.config || !state.config.passkeys || !AP.supported(root)) return;
+    var lead = card.querySelector('.acct-lead');
+    var host = root.document.createElement('div');
+    host.className = 'acct-passkey-host';
+    var sep = root.document.createElement('hr');
+    sep.className = 'acct-sep';
+    var at = lead ? lead.nextSibling : card.firstChild;
+    card.insertBefore(host, at);
+    card.insertBefore(sep, at);
+    var v = view;
+    AP.renderSignIn(host, {
+      call: call,
+      get: function (opts) { return root.navigator.credentials.get(opts); },
+      onSignedIn: function () { return passkeySignedIn(v); }
+    });
+  }
+
+  // passkeySignedIn: the session cookie is set, so read the account again
+  // (boot caches its first answer) and draw it. No "This is me" step: the
+  // passkey was added from inside this account. Resolves false when the
+  // account could not be read.
+  function passkeySignedIn(v) {
+    writePending(null);
+    state.boot = null;
+    return boot().then(function () {
+      if (view !== v || !v.alive) return true;
+      if (!state.account) return false;
+      render();
+      return true;
+    });
   }
 
   // searchCompanions wires a search box to its result list: a pasted key is
@@ -809,6 +871,44 @@
     wireAccount(el, max);
     renderLinks(el);
     renderIdentities(el);
+    renderMethods(el);
+  }
+
+  // renderMethods fills "Login methods" (#1170 M1, account-passkeys.js)
+  // right after "Your companions", only with passkeys switched on.
+  function renderMethods(el) {
+    var AP = root.AccountPasskeys;
+    var ids = el.querySelector('#acctIdsHost');
+    if (!ids || !AP || !view || !state.config || !state.config.passkeys) return;
+    var host = root.document.createElement('div');
+    host.className = 'acct-methods-host';
+    host.id = 'acctMethodsHost';
+    ids.parentNode.insertBefore(host, ids.nextSibling);
+    var v = view;
+    var flash = v.pkFlash || null;
+    v.pkFlash = null;
+    var AI = root.AccountIdentities;
+    AP.render(host, {
+      call: call,
+      account: state.account,
+      flash: flash,
+      supported: AP.supported(root),
+      defaultName: AP.defaultName(root.navigator && root.navigator.userAgent),
+      title: AI ? AI.title : null,
+      create: function (opts) { return root.navigator.credentials.create(opts); },
+      waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
+      refresh: function (outcome) {
+        v.pkFlash = outcome || null;
+        refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
+      },
+      confirmRemove: function (k) {
+        confirmStep('Remove the passkey “' + String(k.name || 'Passkey') + '” from your account? Every session of your account ends, this one too: ' +
+          'sign in again with a companion or another passkey.',
+          'Remove passkey', function () {
+            return call('DELETE', '/account/passkeys/credentials/' + encodeURIComponent(k.id));
+          }, REVOKE_TEXT.removePasskey, function (e) { return AP.errorText(e, 'remove'); });
+      }
+    });
   }
 
   // renderIdentities fills "Your companions" (#1129, account-identities.js).
@@ -949,6 +1049,11 @@
       done: 'The companion is removed and every session of your account has ended. Sign in again with one of your other companions.',
       failed: 'The companion was not removed. Sign in again and retry.'
     },
+    removePasskey: {
+      waiting: 'Removing the passkey…',
+      done: 'The passkey is removed and every session of your account has ended. Sign in again with a companion or another passkey.',
+      failed: 'The passkey was not removed. Sign in again and retry.'
+    },
     signOutAll: {
       waiting: 'Signing out everywhere…',
       done: 'Signed out everywhere. Every session of this account has ended.',
@@ -1046,6 +1151,8 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    // isOn resolves true once boot knows that owner accounts are switched on.
+    isOn: function () { return boot().then(function () { return !!(state.config && state.config.enabled); }); },
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,

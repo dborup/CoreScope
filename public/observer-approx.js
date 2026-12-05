@@ -46,6 +46,12 @@
     return 'Approximate position: estimated from ' + neighbours(o);
   }
 
+  // estimateNote is the explanation spelled out as visible text, for where
+  // the tooltip cannot be seen (touch): "Estimated from N neighbours (no GPS)".
+  function estimateNote(o) {
+    return 'Estimated from ' + neighbours(o) + ' (no GPS)';
+  }
+
   // badge is the inline "≈ 8000 Aarhus C" chip for a table cell or a
   // detail line; the tooltip is its title and its accessible description.
   function badge(o, doc) {
@@ -133,6 +139,9 @@
   // root, for rows[i]; a slot whose row has no placement gets a dash. The
   // caller's HTML string carries only the numeric index, so no name is ever
   // parsed as HTML. Returns how many chips it placed.
+  // Each chip is followed by its estimateNote, which CSS shows only where a
+  // pointer cannot hover (no title there); it is aria-hidden because the
+  // chip's .sr-only text already carries it.
   function fillSlots(root, rows, doc) {
     if (!root || !root.querySelectorAll) return 0;
     var d = doc || document;
@@ -145,6 +154,11 @@
       if (hasPlacement(o)) {
         slots[i].textContent = '';
         slots[i].appendChild(badge(o, d));
+        var note = d.createElement('span');
+        note.className = 'text-muted obs-approx-note obs-approx-touch-note';
+        note.setAttribute('aria-hidden', 'true');
+        note.textContent = estimateNote(o);
+        slots[i].appendChild(note);
         n++;
       } else {
         slots[i].textContent = '—';
@@ -153,7 +167,7 @@
     return n;
   }
 
-  var api = { hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries };
+  var api = { hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries };
   if (typeof window !== 'undefined') window.ObserverApprox = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

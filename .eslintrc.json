@@ -48,6 +48,7 @@
     "AccountLinks": "readonly",
     "OwnerBadge": "readonly",
     "AccountIdentities": "readonly",
+    "AccountPasskeys": "readonly",
     "ObserverAirtime": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",

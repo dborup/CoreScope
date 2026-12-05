@@ -202,6 +202,46 @@ test('uploadErrorText: the owner route explains its own refusals', () => {
   assert.ok(/no longer/i.test(SP.uploadErrorText({ status: 404 })));
 });
 
+// ── Review PR#1148 J1/J2: the owner hint under review ───────────────────
+function fakeBody() {
+  const hint = { textContent: '' }, line = { textContent: '', hidden: true };
+  return { hint, line, querySelector(sel) { return sel === '.acst-owner-hint' ? hint : sel === '.acst-review' ? line : null; } };
+}
+
+test('J1: applyOwnerReview passes the review to ownerHint (the history callback wiring)', () => {
+  const body = fakeBody(), view = { link: verified };
+  AC.applyOwnerReview(body, view, 'Another owner objected.', 'objection');
+  assert.ok(/waits for the administrator/i.test(body.hint.textContent), body.hint.textContent);
+  assert.strictEqual(body.line.textContent, 'Another owner objected.');
+  assert.strictEqual(body.line.hidden, false);
+  const ok = fakeBody();
+  AC.applyOwnerReview(ok, { link: verified }, '', '');
+  assert.ok(/used straight away/i.test(ok.hint.textContent), ok.hint.textContent);
+  assert.strictEqual(ok.line.hidden, true);
+});
+
+test('J2: before /history answers the hint never promises "used straight away"', () => {
+  const pending = AC.ownerHintFor({ link: verified });
+  assert.ok(!/straight away|waits for the administrator/i.test(pending), pending);
+  assert.ok(/own this node/i.test(pending), pending);
+  const view = { link: verified };
+  AC.applyOwnerReview(fakeBody(), view, '', '');
+  assert.ok(/straight away/i.test(AC.ownerHintFor(view)), 'known state survives a form redraw');
+  const held = { link: verified };
+  AC.applyOwnerReview(fakeBody(), held, 'x', 'probation');
+  assert.ok(/waits for the administrator/i.test(AC.ownerHintFor(held)));
+});
+
+test('J2: a failed /history settles the hint to the default instead of leaving it neutral', () => {
+  const body = fakeBody(), view = { link: verified };
+  AC.settleOwnerHint(body, view, null);
+  assert.ok(/straight away/i.test(body.hint.textContent), body.hint.textContent);
+  const known = fakeBody(), v2 = { link: verified };
+  AC.applyOwnerReview(known, v2, 'x', 'objection');
+  AC.settleOwnerHint(known, v2, null);
+  assert.ok(/waits for the administrator/i.test(known.hint.textContent), 'settle never overrides a known state');
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

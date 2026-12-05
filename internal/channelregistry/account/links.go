@@ -191,14 +191,14 @@ func IsAdminOp(op string) bool { return op == OpAdminLinkRemove || op == OpAdmin
 // budget. Marking notices read is charged like any other write: uncharged,
 // one account could fill the queue with it.
 func SkipsWriteBudget(op string) bool {
-	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove
+	return IsRevocation(op) || op == OpLeave || op == OpIdentityRemove || op == OpPasskeyRemove
 }
 
 // AccountOps lists every op a signed-in account can send.
 func AccountOps() []string {
 	return []string{OpLogin, OpMyNodesSet, OpMyNodeAdd, OpMyNodeRemove, OpProfileSet, OpSignOutAll, OpDelete, OpRedeem,
 		OpLink, OpLinkAdminLogin, OpLeave, OpLinkVisibility, OpNoticesRead, OpObject, OpObjectionWithdraw, OpStationSet,
-		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel}
+		OpIdentityAdd, OpIdentityAddSigned, OpIdentityRemove, OpIdentityLabel, OpPasskeyAdd, OpPasskeyRemove, OpPasskeyUsed, OpSignInTouch}
 }
 
 // ValidObjectionReason accepts the fixed reasons.
