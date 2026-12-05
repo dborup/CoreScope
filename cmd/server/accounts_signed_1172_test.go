@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 )
@@ -198,5 +199,56 @@ func TestAccounts1172_AddChallengeChecksRoom(t *testing.T) {
 	}
 	if n := len(e.svc.challenges); n != 0 {
 		t.Fatalf("%d challenges issued for refused adds", n)
+	}
+}
+
+// N1: the challenge host drops a default port and is lower case, like the
+// browser's location.host, so the client's comparison still matches.
+func TestAccounts1172_PublicHostDefaultPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.org:443":      "example.org",
+		"http://example.org:80":        "example.org",
+		"https://Mesh.Example.ORG:443": "mesh.example.org",
+		"HTTP://Example.org:80/x":      "example.org",
+		"https://example.org":          "example.org",
+		"https://example.org:8443":     "example.org:8443",
+		"http://example.org:443":       "example.org:443",
+		"https://example.org:80":       "example.org:80",
+	} {
+		if got := (&ogMeta{publicBase: in}).publicHost(); got != want {
+			t.Errorf("publicHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// F3: a companion signature sign-in keeps the account's last sign-in fresh
+// through the shared touchLastSignIn (as the passkey sign-in does): one
+// signin-touch for the account and its session generation, at most once a
+// day, none when the account row already shows a sign-in within the day.
+func TestAccounts1172_SignatureSignInTouchesLastSignIn(t *testing.T) {
+	e, pk, priv := newM2Env(t, nil)
+	setLast := func(ago time.Duration) {
+		if _, err := e.srv.db.conn.Exec(`UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, e.now.Add(-ago).UnixMilli(), accAID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLast(30 * 24 * time.Hour)
+	for i := 0; i < 5; i++ {
+		e.m2SignIn(pk, priv)
+	}
+	touches := e.queuedOps(account.OpSignInTouch)
+	if len(touches) != 1 {
+		t.Fatalf("%d sign-in touches after 5 signature sign-ins in a day, want 1", len(touches))
+	}
+	if c := touches[0]; c.AccountID != accAID || c.Gen != 1 || c.Validate() != nil {
+		t.Errorf("touch %+v", c)
+	}
+	// A row that already shows a sign-in within the day queues nothing.
+	e.drain()
+	e.now = e.now.Add(account.SignInTouchInterval + time.Hour) // the guard has expired
+	setLast(2 * time.Hour)
+	e.m2SignIn(pk, priv)
+	if n := len(e.queuedOps(account.OpSignInTouch)); n != 0 {
+		t.Errorf("%d touches for a sign-in 2 h after the last", n)
 	}
 }

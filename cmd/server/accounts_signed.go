@@ -267,7 +267,7 @@ func (s *Server) knownCompanion(w http.ResponseWriter, r *http.Request, pk strin
 
 // signedCompanionSQL finds the account a companion is on: one read by
 // account_identities' UNIQUE pubkey index, the account by primary key.
-const signedCompanionSQL = `SELECT i.identity_id, a.account_id, a.session_gen, n.name
+const signedCompanionSQL = `SELECT i.identity_id, a.account_id, a.session_gen, a.last_login_at, n.name
 	FROM account_identities i JOIN accounts a ON a.account_id = i.account_id
 	LEFT JOIN nodes n ON n.public_key = i.pubkey
 	WHERE i.pubkey = ?`
@@ -303,9 +303,9 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var iid, aid string
-	var gen int64
+	var gen, lastLogin int64
 	var name sql.NullString
-	err := a.db.QueryRowContext(r.Context(), signedCompanionSQL, pk).Scan(&iid, &aid, &gen, &name)
+	err := a.db.QueryRowContext(r.Context(), signedCompanionSQL, pk).Scan(&iid, &aid, &gen, &lastLogin, &name)
 	if isMissingIdentitiesTable(err) {
 		setRetryAfter(w, time.Minute)
 		writeError(w, http.StatusServiceUnavailable, "accounts are being upgraded, please try again in a minute")
@@ -330,6 +330,9 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "could not start the session")
 		return
 	}
+	// The sign-in wrote nothing else, so keep the account's last sign-in
+	// fresh like the passkey sign-in does (#1172 F3).
+	a.touchLastSignIn(aid, gen, lastLogin, nowMs)
 	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: pk[:identityPrefixLen], IdentityName: name.String, ExpiresAt: claims.ExpiresAt})
 }

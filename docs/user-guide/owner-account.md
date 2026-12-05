@@ -17,7 +17,7 @@ There are two ways. Both end in the same session.
 
 This works for a companion that is **already on your account**: it proved itself once with the code in its name. A companion that is on no account yet gets "Prove it once with the code in the name": use the code steps below once, then Bluetooth or USB works from then on. A signature never creates an account.
 
-If the operator switched it on (`accounts.companionSignIn.enabled`, which also needs the site's public address in `branding.publicBaseUrl`) and your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air.
+If the operator switched it on (`accounts.companionSignIn.enabled`, which also needs the site's public address in `branding.publicBaseUrl`) and your browser can talk to your companion directly, the sign-in card shows **Sign in with Bluetooth** and **Sign in with USB** above the code steps. Nothing is renamed and nothing is sent on air. Open the site at the address the operator configured (`branding.publicBaseUrl`): opened by IP address or under another name, the sign-in is refused with a host-mismatch message, and passkeys refuse too.
 
 Pick the button that matches how your companion was flashed. Most companion builds have either Bluetooth or USB: Bluetooth firmware (use **Sign in with Bluetooth**; its USB cable only carries a debug log) or USB firmware (use **Sign in with USB**). The Bluetooth list shows only companions that are free to connect, so an empty list means the MeshCore app still holds your companion, or it runs USB firmware. Android Chrome has no USB sign-in: there, a USB companion uses the code steps below.
 
