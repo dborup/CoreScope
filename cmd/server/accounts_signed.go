@@ -14,8 +14,11 @@ package main
 //
 // Owner decision (2026-12-05): only a companion that is already on an
 // account (proven once by the code in its name, heard on air) and not
-// blacklisted may sign in this way. A signature never creates an account:
-// nothing is queued and nothing is written (#1283). The per-request
+// blacklisted may sign in this way. A signature never creates an account,
+// and the server writes nothing (#1283): the only command it queues is a
+// signin-touch after a successful sign-in, at most once per account per day
+// (touchLastSignIn), so an account used only this way is not deleted as
+// inactive. A refusal queues nothing. The per-request
 // revocation read of the session check (session_gen, the companion still on
 // the account, not blacklisted) applies to this session as to any other.
 //
