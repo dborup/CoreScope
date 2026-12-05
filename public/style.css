@@ -5461,8 +5461,11 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 /* #839 — Nodes in phone landscape (640x360, 568x320): the stacked top bar
    and region chips fill #app above the bottom nav and left the list's own
    scroll box ~12px, so no row could be reached. On a short phone the page
-   scrolls as one: the top bar scrolls away and the list follows it. */
-@media (max-width: 640px) and (max-height: 500px) {
+   scrolls as one: the top bar scrolls away and the list follows it.
+   A portrait phone up to 720px tall is short too (phone polish D2): with
+   region quick picks, Area and DAGI the stack above the list is ~410px, so
+   at 375x560 the list's box was 12-40px tall and sat under the bottom nav. */
+@media (max-width: 640px) and (max-height: 720px) {
   .nodes-page { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .nodes-page .split-layout { flex: none; height: auto; overflow: visible; }
   .nodes-page .panel-left { flex: none; }
