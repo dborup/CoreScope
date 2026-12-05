@@ -57,6 +57,17 @@ An account can have several companions, for example the one at home and the one 
 - An account has up to 5 companions (the operator may set another limit).
 - If a companion is blacklisted on this site, it can no longer sign in or be added (a waiting add code then runs out); your other companions still can.
 
+## Passkeys
+
+When the operator has switched passkeys on, **Login methods** on the account page lets you sign in with a passkey: Face ID, a fingerprint or your device PIN, with no rename and no advert. It also lists the code in the name for each of your companions, which always works.
+
+- **Add a passkey** only while you are signed in: give it a name (for example "Phone") and confirm in your browser's prompt. An account has up to 10 passkeys.
+- **Sign in with passkey** is at the top of the sign-in page. It signs you in to the account the passkey belongs to.
+- **A passkey cannot make an account or add a companion.** That still needs the code in your companion's name (or its Bluetooth/USB signature). If you lose a passkey, sign in with your companion and add a new one.
+- **Remove** takes a passkey off the account and ends every session of the account, this one too. Sign out everywhere does not remove passkeys: remove any passkey you do not recognise.
+- If all your companions are blacklisted on this site, a passkey cannot sign you in either.
+- **Privacy:** the company that keeps your passkey (for example the password manager built into your phone or computer) learns that you have an account on this site. It cannot read the passkey or sign in with it. To avoid that, keep the passkey in an independent password manager or on a hardware security key. The site stores only the passkey's public key, its id, a counter and when it was added and last used ("last used" is updated at most once a day).
+
 ## My nodes
 
 Signed in, **My Mesh** on Home shows your account's list. Add a node with the search on Home, remove it with ✕ on its card or on the account page. The change reaches your other devices the next time they load a page.
@@ -148,7 +159,7 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 - **Sign out** ends the session in this browser.
 - **Sign out everywhere** ends every session of the account, on every device, within a few seconds. Use it if you lost a phone or signed in on a shared computer. It always works, however many changes the account made before, and the page says it is done only once the server confirms it; if it could not be applied, the page says so. A sign-in code you proved but did not finish using cannot be used after it either.
 - **Delete account** deletes the account, its list and its node links; the other owners of your nodes get a notice that a co-owner left. Station data you set for your nodes is not touched (it is not part of the account).
-- An account nobody signs in to for 24 months is deleted automatically.
+- An account nobody signs in to for 24 months is deleted automatically. A sign-in with a passkey counts: the site records the account's last sign-in at most once a day.
 - A session lasts 30 days and is renewed while you use it, but you must sign in again with your companion at least every 90 days.
 
 Deletion is logical: as with every other deletion on this site, an earlier database backup can still hold the deleted rows until it is replaced.
