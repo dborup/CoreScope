@@ -1,0 +1,204 @@
+#!/usr/bin/env node
+/**
+ * E2E (#1106): a node page deep link (?section=…) lands on its section, also
+ * when the parts of the page that fill in after their own request (the
+ * paths list, the neighbours, the scope card) arrive after the scroll.
+ *
+ * The bug: the page scrolled once, 300 ms after it rendered (and the scope
+ * card once more when it filled). The paths list below or above the target
+ * was still "Loading paths…" then, so the scroll was clamped to the short
+ * page, or the target was pushed down once the list came in. A link to
+ * #/nodes/<prefix>?section=node-scope-check showed the paths list, not the
+ * card.
+ *
+ * The suite starts its own server (CORESCOPE_SERVER_BIN) on a migrated copy
+ * of test-fixtures/e2e-fixture.db seeded with
+ * test-fixtures/seed-1106-section-deeplink-node.sql (a busy fixture repeater
+ * moved to Odense, so it has 50 paths, neighbours and the scope card)
+ * through the #1055 harness (tests/e2e-1055-live.js). Every answer is the
+ * server's own; /api/nodes/<pk>/paths is only held back for a moment
+ * (PATHS_DELAY_MS), as a slow instance does, so the late content arrives
+ * after the arrival scroll every time.
+ *
+ * Asserts, at 1280x768 and at 375x560 with touch:
+ *   1. a cold ?section=node-neighbors link (the target above the late paths
+ *      list) has the section at the top once the paths are in;
+ *   2. a cold short-URL ?section=node-scope-check link (the card below the
+ *      late list) shows the card at the top, or at the end of the page with
+ *      the card on screen;
+ *   3. the same links reached in the app (from the Nodes list) land too;
+ *   4. a reader who scrolls (wheel) or taps before the late content arrives
+ *      keeps their place: nothing scrolls the page after their input.
+ *
+ * Needs: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN; optional
+ * CHROMIUM_PATH, E2E_PORT_BASE, E2E_FIXTURE_DB.
+ */
+'use strict';
+
+const assert = require('assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+const { requiredFile, stop, startServer, delay } = require('./tests/e2e-1055-live');
+
+const SEED = 'test-fixtures/seed-1106-section-deeplink-node.sql';
+const PK = 'eeb75b1f886ef78a2986dd1948742819b74c3e3ab4f0911879aa484628bc20e4';
+const SHORT = PK.slice(0, 8);
+const PATHS_DELAY_MS = 2000;
+const DESKTOP = { viewport: { width: 1280, height: 768 } };
+const PHONE = { viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+}
+
+// open loads the node page by a cold link, or (inApp) the Nodes list first
+// and then the link by a hash change, as a link inside the app does.
+async function open(browser, base, ctxOpts, link, inApp) {
+  const ctx = await browser.newContext(ctxOpts);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.route(/\/api\/nodes\/[^/]+\/paths/, async (route) => { await delay(PATHS_DELAY_MS); await route.continue(); });
+  if (inApp) {
+    await page.goto(base + '/#/nodes', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#nodesLeft tbody tr', { timeout: 15000 });
+    await page.evaluate((h) => { location.hash = h; }, link);
+  } else {
+    await page.goto(base + '/' + link, { waitUntil: 'domcontentloaded' });
+  }
+  await page.waitForSelector('.node-full-card', { timeout: 15000 });
+  return { ctx, page, errors };
+}
+
+const pathsIn = (page) => page.waitForFunction(() => {
+  const el = document.getElementById('fullPathsContent');
+  return el && !/Loading paths/.test(el.textContent) && el.querySelectorAll('a, .path-row, tr, li').length > 0;
+}, null, { timeout: 15000 });
+
+// Where the section sits in the node page's scroll box: its top relative to
+// the box, the box's scroll position and how far it can scroll.
+const where = (page, id) => page.evaluate((sid) => {
+  const box = document.getElementById('nodeFullBody');
+  const el = document.getElementById(sid);
+  if (!box || !el || el.hidden) return null;
+  return {
+    top: Math.round(el.getBoundingClientRect().top - box.getBoundingClientRect().top),
+    scrollTop: Math.round(box.scrollTop),
+    max: box.scrollHeight - box.clientHeight,
+    height: box.clientHeight,
+  };
+}, id);
+
+// landed: the section's top is at the top of the box, or the box is at its
+// end (the section is the last one) with the section's top on screen.
+function landed(w) {
+  if (!w) return false;
+  if (Math.abs(w.top) <= 3) return true;
+  return w.scrollTop >= w.max - 1 && w.top >= -3 && w.top < w.height - 40;
+}
+
+// assertLands waits for the late paths, then for the section to be in place,
+// then checks it stays there (no scroll moving through it).
+async function assertLands(page, id) {
+  await pathsIn(page);
+  const deadline = Date.now() + 4000;
+  let w = await where(page, id);
+  while (!landed(w) && Date.now() < deadline) { await delay(100); w = await where(page, id); }
+  assert.ok(landed(w), id + ' did not land: ' + JSON.stringify(w));
+  await delay(700);
+  const again = await where(page, id);
+  assert.ok(landed(again), id + ' moved away: ' + JSON.stringify(again));
+}
+
+// settled waits until the arrival scroll has moved the box and then left
+// it still for 400 ms, so the reader's input comes after it.
+async function settled(page) {
+  await page.waitForFunction(() => document.getElementById('nodeFullBody').scrollTop > 0, null, { timeout: 5000 });
+  let last = -1, still = 0;
+  for (let i = 0; i < 60 && still < 4; i++) {
+    const top = await page.$eval('#nodeFullBody', (b) => b.scrollTop);
+    still = top === last ? still + 1 : 0;
+    last = top;
+    await delay(100);
+  }
+}
+
+async function main() {
+  const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1106-'));
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  let server = null;
+  try {
+    server = await startServer(serverBin, path.join(scratch, 'srv'), {}, SEED);
+    const BASE = server.base;
+    console.log('\n#1106 — node page section deep links land on their section (' + BASE + ')\n');
+
+    for (const [label, ctxOpts] of [['1280x768', DESKTOP], ['375x560 touch', PHONE]]) {
+      await step(label + ' cold: ?section=node-neighbors lands above the late paths list', async () => {
+        const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + PK + '?section=node-neighbors');
+        await assertLands(page, 'node-neighbors');
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      });
+
+      await step(label + ' cold: short URL ?section=node-scope-check lands on the card', async () => {
+        const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + SHORT + '?section=node-scope-check');
+        await page.waitForSelector('#node-scope-check:not([hidden]) .scope-check', { timeout: 10000 });
+        await assertLands(page, 'node-scope-check');
+        assert.deepEqual(errors, []);
+        await ctx.close();
+      });
+
+      await step(label + ' in the app: ?section=node-scope-check and ?section=node-neighbors land', async () => {
+        for (const [key, id] of [[PK, 'node-scope-check'], [SHORT, 'node-neighbors']]) {
+          const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + key + '?section=' + id, true);
+          await assertLands(page, id);
+          assert.deepEqual(errors, []);
+          await ctx.close();
+        }
+      });
+    }
+
+    // The late content moves the page only for a reader who has not taken
+    // over: after a wheel or a tap, nothing scrolls it back.
+    await step('1280x768: a wheel before the paths arrive keeps the reader\'s place', async () => {
+      const { ctx, page } = await open(browser, BASE, DESKTOP, '#/nodes/' + PK + '?section=node-neighbors');
+      await settled(page);
+      const box = await page.$eval('#nodeFullBody', (b) => { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      await page.mouse.move(box.x, box.y);
+      await page.mouse.wheel(0, -100000);
+      await page.waitForFunction(() => document.getElementById('nodeFullBody').scrollTop === 0, null, { timeout: 5000 });
+      await pathsIn(page);
+      await delay(1500);
+      assert.equal(await page.$eval('#nodeFullBody', (b) => b.scrollTop), 0, 'scrolled after the reader\'s wheel');
+      await ctx.close();
+    });
+
+    await step('375x560 touch: a tap before the paths arrive keeps the reader\'s place', async () => {
+      const { ctx, page } = await open(browser, BASE, PHONE, '#/nodes/' + PK + '?section=node-neighbors');
+      await settled(page);
+      const at = await page.$eval('#fullNeighborsHeader', (h) => { const r = h.getBoundingClientRect(); return { x: r.x + 8, y: r.y + r.height / 2 }; });
+      const before = await page.$eval('#nodeFullBody', (b) => b.scrollTop);
+      await page.touchscreen.tap(at.x, at.y);
+      await pathsIn(page);
+      await delay(1500);
+      assert.equal(await page.$eval('#nodeFullBody', (b) => b.scrollTop), before, 'scrolled after the reader\'s tap');
+      await ctx.close();
+    });
+  } finally {
+    await browser.close();
+    if (server) await stop(server.child);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+  console.log('\n--- ' + passed + ' passed, ' + failed + ' failed ---\n');
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
