@@ -8289,6 +8289,9 @@ p.scope-check-note { margin: 6px 0 0; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }
+/* The claim line is rendered hidden and shown only with accounts on; the
+   display above would otherwise beat the [hidden] attribute. */
+.owner-line[hidden] { display: none; }
 .owner-badge {
   display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px;
   border-radius: 12px; border: 1.5px solid var(--owner-verified); font-size: 12px; font-weight: 600;
