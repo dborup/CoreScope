@@ -144,6 +144,7 @@ async function detailLocation(page, code, town, nb) {
     note: e.querySelector('.obs-approx-note').textContent,
     n: document.querySelectorAll('[data-testid="obs-detail-approx-location"]').length,
     inGrid: !!e.closest('.obs-info-grid'),
+    afterRegion: !!e.previousElementSibling && e.previousElementSibling.matches('[data-obs-card="region"]'),
     vis: e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0,
     text: e.innerText,
   }));
@@ -152,6 +153,7 @@ async function detailLocation(page, code, town, nb) {
   assert.equal(c.note, 'Estimated from ' + nb + ' (no GPS)');
   assert.equal(c.n, 1, 'one Location card');
   assert.ok(c.inGrid, 'Location card sits among the observer facts');
+  assert.ok(c.afterRegion, 'Location card sits right after Region');
   assert.ok(c.vis, 'Location card not visible');
   assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Location card: ' + c.text);
 }

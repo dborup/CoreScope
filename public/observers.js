@@ -596,8 +596,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       '</dl>' +
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
     appendApproxDetail(content.querySelector('dl'), o);
-    // The link's hash is the one the row already wrote, so no page-route
-    // change closes the slide-over; close it here or it covers the page.
+    // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
+    // cleanup only closes on a first-segment change, so close it here or it
+    // stays over the full page.
     var full = content.querySelector('a.btn-primary');
     if (full) full.addEventListener('click', function () { window.SlideOver.close(); });
   }

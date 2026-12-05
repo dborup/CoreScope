@@ -562,16 +562,21 @@ window.ObserverDetailNaiveBanner = {
         <h3 style="font-size:0.95em">Recent Packets</h3>
         <div id="obsRecentPackets"><div class="text-muted">Loading…</div></div>
       </div>`;
-    appendApproxLocationCard(el.querySelector('.obs-info-grid'), obs);
+    // The card is an extra: a failure in it must never swap the whole
+    // observer page for the error view.
+    try { appendApproxLocationCard(el, obs); }
+    catch (e) { console.warn('[observer-detail] Location card skipped:', e); }
   }
 
   // #1122: an observer placed by postnummer gets a Location card next to
   // Region: "≈ <code> <town>" and "Estimated from N neighbours (no GPS)",
   // spelled out because touch has no hover title. Built as DOM; the chip
   // and the neighbour count come from observer-approx.js.
-  function appendApproxLocationCard(grid, obs) {
+  function appendApproxLocationCard(el, obs) {
     var A = window.ObserverApprox;
-    if (!grid || !A || !A.isApprox(obs)) return;
+    if (!A || !A.isApprox(obs) || !el || typeof el.querySelector !== 'function') return;
+    var grid = el.querySelector('.obs-info-grid');
+    if (!grid) return;
     var card = document.createElement('div');
     card.className = 'stat-card';
     card.setAttribute('data-testid', 'obs-detail-approx-location');
