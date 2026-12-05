@@ -8287,7 +8287,15 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
-.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
+/* #1188 folded sections: the summary holds the heading and a one-line hint
+   that says what is inside, so a closed section still says something. */
+.own-an-foldsec { padding-top: 4px; padding-bottom: 4px; }
+.own-an-fold-sum { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; box-sizing: border-box; }
+.own-an-fold-sum .own-an-title { display: inline; margin: 0; }
+.own-an-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-fold-hint { display: block; color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+.own-an-fold-body { padding-bottom: 12px; }
+.own-an-fold-body[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).

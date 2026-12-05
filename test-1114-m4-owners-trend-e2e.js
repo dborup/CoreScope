@@ -12,11 +12,12 @@
  *
  * Asserts:
  *   1. desktop 1440x900 dark: the Trends section sits between Recent
- *      activity and the owner list, draws 3 charts (each an img with a name,
- *      a legend and first/last day labels), the gap and the null break the
- *      lines, the rebuilt/snapshot note names the first snapshot day; one
- *      trend request; no admin label (Accounts, Open objections, Pending
- *      photos) anywhere on the tab;
+ *      activity and the owner list, folded, and is asked for only when it
+ *      is opened (#1188); then it draws 3 charts (each an img with a name, a
+ *      legend and first/last day labels, the y-axis from 0), the gap and the
+ *      null break the lines, the rebuilt/snapshot note names the first
+ *      snapshot day; one trend request; no admin label (Accounts, Open
+ *      objections, Pending photos) anywhere on the tab;
  *   2. 375x560 light and dark: every chart box inside the screen, no
  *      sideways scroll;
  *   2b. axe with the CI ruleset on the drawn section, desktop and phone,
@@ -160,6 +161,8 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
   }
   const shown = (page) => page.waitForSelector('.own-an[data-own-tab="owners"]', { state: 'visible', timeout: 15000 });
   const charts = (page) => page.waitForSelector('.own-an-sec[data-sec="trends"] .own-an-chart', { timeout: 15000 });
+  // The Trends section is folded and fetched on its first opening (#1188).
+  const openTrends = (page) => page.click('.own-an-sec[data-sec="trends"] summary');
   const vw = (page) => page.viewportSize().width;
   const sideways = (page) => page.evaluate((w) => document.scrollingElement.scrollWidth - w, vw(page));
   const outside = (page, scope) => page.evaluate(([w, s]) => Array.from(document.querySelectorAll(s + ' .own-an-chart, ' + s + ' .own-an-svg, ' + s + ' .own-an-legend-item, ' + s + ' .own-an-xaxis'))
@@ -176,6 +179,10 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     const { ctx, rec, page, errors } = await newCtx({ theme: 'dark' });
     await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
     await shown(page);
+    await page.waitForTimeout(300);
+    assert(rec.trend === 0, rec.trend + ' trend requests before Trends was opened');
+    assert(!(await page.$eval('.own-an-sec[data-sec="trends"] details', (d) => d.open)), 'Trends is open by default');
+    await openTrends(page);
     await charts(page);
     const order = await page.$$eval('.own-an-sec', (ss) => ss.map((s) => s.dataset.sec));
     assert(JSON.stringify(order) === JSON.stringify(['totals', 'coverage', 'completeness', 'activity', 'trends', 'owners']), 'order ' + JSON.stringify(order));
@@ -201,9 +208,13 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     assert(n(info[0], 'verifiedLinks') === 3 && n(info[0], 'selfReportedLinks') === 3 && n(info[0], 'owners') === 3, 'link paths ' + JSON.stringify(info[0].paths));
     assert(n(info[1], 'coverage') === 2, 'coverage paths ' + JSON.stringify(info[1].paths));
     assert(n(info[2], 'linkEdits') === 3 && n(info[2], 'advertEdits') === 2, 'edit paths ' + JSON.stringify(info[2].paths));
-    assert(JSON.stringify(info[0].x) === JSON.stringify([FIRST_DAY, LAST_DAY]), 'link x ' + info[0].x);
+    // #1188: the link chart starts the day before its first link (day 9
+    // has the first self-reported link), and every y-axis starts at 0.
+    assert(JSON.stringify(info[0].x) === JSON.stringify([iso(END - (REBUILT + SNAPS - 1 - 8) * DAY), LAST_DAY]), 'link x ' + info[0].x);
     assert(JSON.stringify(info[1].x) === JSON.stringify([FIRST_SNAPSHOT, LAST_DAY]), 'coverage x ' + info[1].x);
-    assert(info[1].y[0] === '25%' && info[1].y[1] === '68.2%', 'coverage y ' + info[1].y);
+    assert(info[1].y[0] === '0%' && info[1].y[1] === '100%', 'coverage y ' + info[1].y);
+    assert(info.every((c) => c.y[0] !== c.y[1]), 'equal y labels ' + JSON.stringify(info.map((c) => c.y)));
+    assert(!(await page.$('.own-an-trend-gate')), 'a gate note with 20 snapshot days');
     assert(info[2].x[0] === iso(END - (SNAPS + 29) * DAY), 'edits start ' + info[2].x[0]);
     const note = await page.$eval('.own-an-trend-note', (e) => e.textContent);
     assert(note === 'Before ' + FIRST_SNAPSHOT + ' the lines are rebuilt from link history (180 days); coverage needs the daily snapshots.', note);
@@ -213,6 +224,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     const text = await page.$eval('.own-an', (e) => e.textContent);
     assert(!ADMIN_LABELS.test(text), 'an admin label on the public tab: ' + (text.match(ADMIN_LABELS) || [])[0]);
     assert(rec.trend === 1, rec.trend + ' trend requests');
+    assert(/[?&]oopen=trends\b/.test(await page.evaluate(() => location.hash)), 'oopen not written: ' + await page.evaluate(() => location.hash));
     assert(await sideways(page) <= 0, 'sideways scroll');
     await shot(page, '.own-an-sec[data-sec="trends"]', 'm4-trends-1440-dark');
     assert(errors.length === 0, errors.join('; '));
@@ -223,7 +235,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
   for (const theme of ['light', 'dark']) {
     await step('375x560 ' + theme + ': every chart inside the screen, no sideways scroll', async () => {
       const { ctx, page, errors } = await newCtx({ viewport: { width: 375, height: 560 }, theme });
-      await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+      await page.goto(BASE + '/#/analytics?tab=owners&oopen=trends', { waitUntil: 'domcontentloaded' });
       await shown(page);
       await charts(page);
       assert((await page.$$('.own-an-sec[data-sec="trends"] .own-an-chart')).length === 3, 'three charts');
@@ -249,7 +261,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     for (const vp of [{ width: 1200, height: 900, rules: RULES_DESKTOP }, { width: 375, height: 812, rules: RULES_MOBILE }]) {
       for (const theme of ['light', 'dark']) {
         const { ctx, page, errors } = await newCtx({ viewport: { width: vp.width, height: vp.height }, theme });
-        await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+        await page.goto(BASE + '/#/analytics?tab=owners&oopen=trends', { waitUntil: 'domcontentloaded' });
         await shown(page);
         await charts(page);
         await page.waitForTimeout(300);
@@ -267,6 +279,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     const { ctx, page, errors } = await newCtx({ trendStatus: 500 });
     await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
     await shown(page);
+    await openTrends(page);
     await page.waitForSelector('.own-an-trend-error', { timeout: 15000 });
     assert(await page.$eval('.own-an-trend-error', (e) => e.textContent) === 'Could not load the trends.', 'error text');
     assert(!(await page.$('.own-an-chart')), 'a chart without data');
@@ -283,11 +296,13 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     const { ctx, rec, page, errors } = await newCtx({ trendDelayMs: 1500 });
     await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
     await shown(page);
+    await openTrends(page);
     await page.waitForSelector('.own-an-trend-loading');
     await page.click('.tab-btn[data-tab="topology"]');
     await page.waitForTimeout(2200);
     assert(rec.trend === 1, rec.trend + ' trend requests');
     assert(!(await page.$('.own-an-chart, .own-an-trend-error, .own-an-sec[data-sec="trends"]')), 'the trend was drawn after leaving the tab');
+    assert(!/oopen=/.test(await page.evaluate(() => location.hash)), 'oopen kept on another tab');
     assert(await page.$eval('.tab-btn.active', (b) => b.dataset.tab) === 'topology', 'the active tab changed');
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();

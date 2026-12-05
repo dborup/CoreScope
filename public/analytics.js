@@ -547,7 +547,7 @@
     // whether its map is shown; #1034 M2 — its gap list.
     'dagi-areas': ['layer', 'sort', 'map', 'gap'],
     // #1114 M2 — the Owners tab's coverage layer, list order and page.
-    'owners': ['olayer', 'osort', 'opage'],
+    'owners': ['olayer', 'osort', 'opage', 'oopen'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,

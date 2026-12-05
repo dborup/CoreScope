@@ -12,9 +12,10 @@
  * aggregates count every active link (owner decisions on #1114 and #1115).
  *
  * Deep links: #/analytics?tab=owners&olayer=kommune|landsdel|dkregion
- * &osort=nodes|name&opage=N. The keys carry an "o" so they never meet the
- * Areas (DAGI) tab's layer= and sort=, which analytics.js drops when
- * another tab is shown.
+ * &osort=nodes|name&opage=N&oopen=trends (#1188: the folded sections that
+ * are open). The keys carry an "o" so they never meet the Areas (DAGI)
+ * tab's layer= and sort=, which analytics.js drops when another tab is
+ * shown.
  *
  * The view models are pure and tested in Node (test-1114-m2-owners-tab.js);
  * render() only turns them into elements with textContent, never HTML from
@@ -29,7 +30,9 @@
   // Below this width the per-area table starts folded, so the owner list
   // (the tab's headline, #1114 owner decision) is not behind ~99 kommuner.
   var NARROW_QUERY = '(max-width: 640px)';
-  var URL_PARAMS = ['olayer', 'osort', 'opage'];
+  var URL_PARAMS = ['olayer', 'osort', 'opage', 'oopen'];
+  // The folded sections a deep link can open (#1188), in page order.
+  var OPEN_KEYS = ['trends'];
   var SORTS = ['nodes', 'name'];
   var LAYERS = [
     { param: 'kommune', label: 'Kommune' },
@@ -46,6 +49,11 @@
   // The trend changes once a day; a minute in the page cache is plenty.
   var TREND_PATH = '/analytics/owners/trend';
   var TREND_TTL_MS = 60000;
+  // A trend chart is drawn from this many days with a value; before that it
+  // is one line of a note (#1188 owner decision: 7 on the public tab, 2 on
+  // the admin summary).
+  var TREND_MIN_DAYS = 7;
+  var TREND_ADMIN_MIN_DAYS = 2;
 
   function num(v) { var n = Number(v); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
   function str(v) { return typeof v === 'string' ? v : ''; }
@@ -59,6 +67,13 @@
     return false;
   }
 
+  // parseOpen reads oopen=: the known keys of a comma list, in page order,
+  // each once; anything else is dropped.
+  function parseOpen(v) {
+    var want = str(v).split(',');
+    return OPEN_KEYS.filter(function (k) { return want.indexOf(k) >= 0; });
+  }
+
   // parseView reads the tab's hash params; an unknown value is the default.
   function parseView(params) {
     var p = obj(params);
@@ -67,6 +82,7 @@
       layer: layerKnown(p.olayer) ? p.olayer : LAYERS[0].param,
       sort: SORTS.indexOf(p.osort) >= 0 ? p.osort : SORTS[0],
       page: page >= 1 && page <= MAX_PAGE ? page : 1,
+      open: parseOpen(p.oopen),
     };
   }
 
@@ -76,6 +92,7 @@
       olayer: v.layer === LAYERS[0].param ? '' : v.layer,
       osort: v.sort === SORTS[0] ? '' : v.sort,
       opage: v.page > 1 ? String(v.page) : '',
+      oopen: parseOpen(list(v.open).join(',')).join(','),
     };
   }
 
@@ -236,20 +253,20 @@
     'publicOwners', 'publicLinks', 'linkEdits', 'advertEdits'];
   var TREND_ADMIN_KEYS = ['accounts', 'openObjections', 'pendingPhotos'];
   var TREND_CHARTS = [
-    { key: 'links', title: 'Links by proof', series: [
+    { key: 'links', title: 'Links by proof', gate: 'Links', series: [
       { key: 'verifiedLinks', label: 'Verified links' },
       { key: 'selfReportedLinks', label: 'Self-reported links' },
       { key: 'owners', label: 'Owners' },
     ] },
-    { key: 'coverage', title: 'Coverage', unit: '%', empty: 'Coverage history starts with the first daily snapshot.', series: [
+    { key: 'coverage', title: 'Coverage', gate: 'Coverage', snapshots: true, unit: '%', empty: 'Coverage history starts with the first daily snapshot.', series: [
       { key: 'coverage', label: 'Active repeaters and room servers with an owner' },
     ] },
-    { key: 'edits', title: 'Station edits per day', empty: 'No station edit counts in this period.', series: [
+    { key: 'edits', title: 'Station edits per day', gate: 'Station edits', empty: 'No station edit counts in this period.', series: [
       { key: 'linkEdits', label: 'Station edits by owners' },
       { key: 'advertEdits', label: 'Station edits by a code in the name' },
     ] },
   ];
-  var TREND_ADMIN_CHART = { key: 'admin', title: 'Accounts and open work', admin: true, empty: 'These counts start with the first daily snapshot.', series: [
+  var TREND_ADMIN_CHART = { key: 'admin', title: 'Accounts and open work', gate: 'Accounts and open work', snapshots: true, admin: true, empty: 'These counts start with the first daily snapshot.', series: [
     { key: 'accounts', label: 'Accounts' },
     { key: 'openObjections', label: 'Open objections' },
     { key: 'pendingPhotos', label: 'Pending photos' },
@@ -320,24 +337,56 @@
 
   function r1(x) { return Math.round(x * 10) / 10; }
 
+  // niceTop is the top of a y-axis that starts at 0 (#1188): the max rounded
+  // up to a multiple of the largest 1, 2 or 5 × 10ⁿ step not above it, so
+  // the top is never more than twice the max (0.317 → 0.4, 6 → 10, 68.2 →
+  // 100). A share stops at 100; no positive max is a range of 1.
+  function niceTop(max, unit) {
+    var m = Number(max);
+    if (!(isFinite(m) && m > 0)) return 1;
+    var base = Math.pow(10, Math.floor(Math.log10(m)));
+    if (base * 10 <= m) base *= 10;
+    if (base > m) base /= 10;
+    var f = m / base;
+    var step = f >= 5 ? 5 * base : f >= 2 ? 2 * base : base;
+    var top = Number((Math.ceil(m / step - 1e-9) * step).toPrecision(12));
+    return unit === '%' ? Math.min(100, top) : top;
+  }
+
+  function roundTo(x, d) { var f = Math.pow(10, d); return String(Math.round(x * f) / f); }
+
+  function exactAt(x, d) { return Math.abs(Number(roundTo(x, d)) - x) <= 1e-9 * Math.max(1, Math.abs(x)); }
+
+  // axisLabels is the text of the bottom and top of the drawn y range: the
+  // fewest decimals (at most 2) that show both exactly and tell them apart,
+  // so the two labels never read the same (0 and 0.4 % are "0%" and
+  // "0.4%"; 0.05 % is never rounded to "0.1%"). A top too small for 2
+  // decimals shows its first digit.
+  function axisLabels(lo, hi, unit) {
+    var u = unit === '%' ? '%' : '';
+    for (var d = 0; d <= 2; d++) {
+      var a = roundTo(lo, d), b = roundTo(hi, d);
+      if (a !== b && exactAt(lo, d) && exactAt(hi, d)) return { min: a + u, max: b + u };
+    }
+    return { min: roundTo(lo, 2) + u, max: String(Number(Number(hi).toPrecision(1))) + u };
+  }
+
   // chartModel scales the series (each a list of segments) into a w × h
-  // box, y up: x from the first to the last day, y from the lowest to the
-  // highest value. Equal values get a 2-wide range (never below 0) so the
-  // line is not on the edge; one day sits in the middle. A segment of one
-  // day is a dot ("M x y h 0", drawn with a round cap).
-  function chartModel(segmentsBySeries, w, h) {
+  // box, y up: x from the first to the last day, y from 0 to niceTop of the
+  // highest value (opts.unit '%' caps it at 100). One day sits in the
+  // middle. A segment of one day is a dot ("M x y h 0", drawn with a round
+  // cap).
+  function chartModel(segmentsBySeries, w, h, opts) {
     var all = [];
     list(segmentsBySeries).forEach(function (segs) { list(segs).forEach(function (s) { list(s).forEach(function (q) { all.push(q); }); }); });
     if (!all.length) return { empty: true, paths: [], yMin: null, yMax: null, xFirst: '', xLast: '' };
-    var tMin = Infinity, tMax = -Infinity, vMin = Infinity, vMax = -Infinity, first = all[0], last = all[0];
+    var tMin = Infinity, tMax = -Infinity, vMax = -Infinity, first = all[0], last = all[0];
     all.forEach(function (q) {
       if (q.t < tMin) { tMin = q.t; first = q; }
       if (q.t > tMax) { tMax = q.t; last = q; }
-      if (q.v < vMin) vMin = q.v;
       if (q.v > vMax) vMax = q.v;
     });
-    var lo = vMin, hi = vMax;
-    if (hi === lo) { lo = vMin - 1 < 0 ? 0 : vMin - 1; hi = lo + 2; }
+    var lo = 0, hi = niceTop(vMax, obj(opts).unit);
     var x = function (t) { return tMax === tMin ? w / 2 : (t - tMin) / (tMax - tMin) * w; };
     var y = function (v) { return h - (v - lo) / (hi - lo) * h; };
     var paths = list(segmentsBySeries).map(function (segs) {
@@ -346,7 +395,7 @@
         return s.map(function (q, i) { return (i ? 'L' : 'M') + r1(x(q.t)) + ' ' + r1(y(q.v)); }).join(' ');
       });
     });
-    return { empty: false, paths: paths, yMin: vMin, yMax: vMax, xFirst: first.day, xLast: last.day };
+    return { empty: false, paths: paths, yMin: lo, yMax: hi, xFirst: first.day, xLast: last.day };
   }
 
   function trendValue(v, unit) {
@@ -354,14 +403,64 @@
     return unit === '%' ? r1(v) + '%' : String(v);
   }
 
-  // trendCharts is the charts for a trendView: the scaled lines, the axis
-  // labels and an accessible summary of each series' first and last value.
+  function hasValue(p, keys) {
+    for (var i = 0; i < keys.length; i++) { var v = p[keys[i]]; if (typeof v === 'number' && isFinite(v)) return true; }
+    return false;
+  }
+
+  // trimPoints drops the empty start of a chart (#1188): it starts on the
+  // day before the first non-zero value of any of keys (when that day is in
+  // the list), so 177 rebuilt days of 0 links are not drawn. Nothing
+  // non-zero is nothing to draw.
+  function trimPoints(points, keys) {
+    var ps = list(points), i;
+    for (i = 0; i < ps.length; i++) {
+      var p = ps[i];
+      if (p && keys.some(function (k) { return typeof p[k] === 'number' && p[k] > 0; })) break;
+    }
+    if (i >= ps.length) return [];
+    if (i > 0 && ps[i - 1] && ps[i - 1].t === ps[i].t - 1) i--;
+    return ps.slice(i);
+  }
+
+  function chartDefs(view) { return TREND_CHARTS.concat(obj(view).admin ? [TREND_ADMIN_CHART] : []); }
+  function seriesKeys(d) { return d.series.map(function (s) { return s.key; }); }
+
+  // trendGate says per chart whether it is drawn: from minDays (opts.minDays,
+  // else 7, or 2 with an admin view) days with a value in its trimmed range.
+  // days and since (the first such day) feed the note for the others.
+  function trendGate(view, opts) {
+    var v = obj(view), o = obj(opts);
+    var min = num(o.minDays) || (v.admin ? TREND_ADMIN_MIN_DAYS : TREND_MIN_DAYS);
+    return chartDefs(v).map(function (d) {
+      var keys = seriesKeys(d);
+      var days = trimPoints(v.points, keys).filter(function (p) { return hasValue(p, keys); });
+      return { key: d.key, label: d.gate, snapshots: !!d.snapshots, show: days.length >= min, days: days.length, since: days.length ? days[0].day : '', min: min };
+    });
+  }
+
+  // trendGateNote is one line for every chart that is not drawn yet, or ''.
+  function trendGateNote(gate) {
+    var g = list(gate).filter(function (x) { return x && !x.show; });
+    if (!g.length) return '';
+    var out = ['A chart appears once it has ' + g[0].min + ' days of data.'];
+    g.forEach(function (x) {
+      if (!x.days) out.push(x.label + ': ' + (x.snapshots ? 'no daily snapshot yet.' : 'no data yet.'));
+      else if (x.snapshots) out.push(x.label + ': ' + x.days + (x.days === 1 ? ' daily snapshot' : ' daily snapshots') + ' so far.');
+      else out.push(x.label + ': ' + x.days + (x.days === 1 ? ' day' : ' days') + ' so far (since ' + x.since + ').');
+    });
+    return out.join(' ');
+  }
+
+  // trendCharts is the charts for a trendView: each from its trimmed range,
+  // the scaled lines, the axis labels of the drawn range and an accessible
+  // summary of each series' first and last value.
   function trendCharts(view, w, h) {
     var v = obj(view);
-    var defs = TREND_CHARTS.concat(v.admin ? [TREND_ADMIN_CHART] : []);
-    return defs.map(function (d) {
-      var series = d.series.map(function (s) { return { key: s.key, label: s.label, segments: trendSeries(v.points, s.key) }; });
-      var model = chartModel(series.map(function (s) { return s.segments; }), w, h);
+    return chartDefs(v).map(function (d) {
+      var ps = trimPoints(v.points, seriesKeys(d));
+      var series = d.series.map(function (s) { return { key: s.key, label: s.label, segments: trendSeries(ps, s.key) }; });
+      var model = chartModel(series.map(function (s) { return s.segments; }), w, h, { unit: d.unit });
       var parts = series.map(function (s) {
         var flat = [];
         s.segments.forEach(function (seg) { flat = flat.concat(seg); });
@@ -369,10 +468,11 @@
         var a = flat[0], b = flat[flat.length - 1];
         return s.label + ' ' + trendValue(a.v, d.unit) + ' on ' + a.day + ', ' + trendValue(b.v, d.unit) + ' on ' + b.day;
       });
+      var ax = model.empty ? { min: '—', max: '—' } : axisLabels(model.yMin, model.yMax, d.unit);
       return {
         key: d.key, title: d.title, unit: d.unit || '', empty: model.empty ? (d.empty || 'No data yet.') : '',
         series: series, model: model,
-        yMinText: trendValue(model.yMin, d.unit), yMaxText: trendValue(model.yMax, d.unit),
+        yMinText: ax.min, yMaxText: ax.max,
         ariaLabel: d.title + '. ' + parts.join('; ') + '.',
       };
     });
@@ -653,20 +753,59 @@
     return box;
   }
 
-  // trendSection draws the Trends section from a trend answer (public:
-  // /api/analytics/owners/trend; admin: owner-analytics' trend with
-  // opts.admin, which adds the admin-only chart).
-  function trendSection(resp, opts) {
+  // trendBody is the Trends content for a trend answer: the notes and the
+  // charts that pass trendGate (opts: admin, minDays).
+  function trendBody(resp, opts) {
     var v = trendView(resp, opts);
-    var s = section('trends', 'Trends');
+    var box = h('div', 'own-an-trend-body');
     if (!v.points.length) {
-      s.appendChild(h('p', 'own-an-note own-an-trend-empty', 'No history yet. The trends start with the first owner link.'));
-      return s;
+      box.appendChild(h('p', 'own-an-note own-an-trend-empty', 'No history yet. The trends start with the first owner link.'));
+      return box;
     }
-    s.appendChild(h('p', 'own-an-note own-an-trend-note', trendNote(v)));
+    var gate = trendGate(v, opts);
+    var gateNote = trendGateNote(gate);
+    if (gateNote) box.appendChild(h('p', 'own-an-note own-an-trend-gate', gateNote));
+    var shown = {};
+    gate.forEach(function (g) { if (g.show) shown[g.key] = true; });
+    var charts = trendCharts(v, CHART_W, CHART_H).filter(function (c) { return shown[c.key]; });
+    if (!charts.length) return box;
+    box.appendChild(h('p', 'own-an-note own-an-trend-note', trendNote(v)));
     var grid = h('div', 'own-an-charts');
-    trendCharts(v, CHART_W, CHART_H).forEach(function (c) { grid.appendChild(trendChart(c)); });
-    s.appendChild(grid);
+    charts.forEach(function (c) { grid.appendChild(trendChart(c)); });
+    box.appendChild(grid);
+    return box;
+  }
+
+  // trendSection draws the Trends section, unfolded, from a trend answer
+  // (the admin summary: owner-analytics' trend with opts.admin, which adds
+  // the admin-only chart and draws a chart from 2 days).
+  function trendSection(resp, opts) {
+    var s = section('trends', 'Trends');
+    s.appendChild(trendBody(resp, opts));
+    return s;
+  }
+
+  // foldSection is a section folded behind its title (#1188): a <details>
+  // whose summary holds the heading and a one-line hint. Its open state is
+  // the openKey in oopen=; onOpen(body) runs on every opening.
+  function foldSection(key, title, hint, openKey, state, onOpen) {
+    var s = h('section', 'analytics-card own-an-sec own-an-foldsec');
+    s.dataset.sec = key;
+    var d = h('details', 'own-an-fold');
+    d.dataset.open = openKey;
+    var sum = h('summary', 'own-an-fold-sum');
+    sum.appendChild(h('h3', 'own-an-title', title));
+    if (hint) sum.appendChild(h('span', 'own-an-fold-hint', hint));
+    var body = h('div', 'own-an-fold-body');
+    d.appendChild(sum);
+    d.appendChild(body);
+    s.appendChild(d);
+    d.open = list(state.view.open).indexOf(openKey) >= 0;
+    d.addEventListener('toggle', function () {
+      state.setOpen(openKey, d.open);
+      if (d.open && onOpen) onOpen(body);
+    });
+    if (d.open && onOpen) onOpen(body);
     return s;
   }
 
@@ -743,28 +882,29 @@
     return s;
   }
 
-  // trendSlot holds the Trends section until the trend answer is in; an
-  // answer after the user left the tab (live() false) is dropped.
-  function trendSlot(trend, live) {
-    var slot = h('div', 'own-an-trend-slot');
-    var wait = section('trends', 'Trends');
-    wait.appendChild(h('p', 'own-an-note own-an-trend-loading', 'Loading the trends…'));
-    slot.appendChild(wait);
-    slot.setAttribute('aria-busy', 'true');
-    trend.then(function (t) {
-      if (!live() || !slot.isConnected) return;
-      slot.removeAttribute('aria-busy');
-      slot.textContent = '';
-      slot.appendChild(trendSection(t));
-    }, function () {
-      if (!live() || !slot.isConnected) return;
-      slot.removeAttribute('aria-busy');
-      slot.textContent = '';
-      var s = section('trends', 'Trends');
-      s.appendChild(h('p', 'own-an-error own-an-trend-error', 'Could not load the trends.'));
-      slot.appendChild(s);
+  // trendFold is the folded Trends section of the public tab (#1188): the
+  // trend is asked for on the first opening only (a deep link with
+  // oopen=trends opens it at once), so most visits make one request, not
+  // two. An answer after the user left the tab (live() false) is dropped.
+  function trendFold(state, fetchJSON, live) {
+    var asked = false;
+    return foldSection('trends', 'Trends', 'links, coverage and station edits per day', 'trends', state, function (body) {
+      if (asked) return;
+      asked = true;
+      body.appendChild(h('p', 'own-an-note own-an-trend-loading', 'Loading the trends…'));
+      body.setAttribute('aria-busy', 'true');
+      Promise.resolve().then(function () { return fetchJSON(TREND_PATH, { ttl: TREND_TTL_MS }); }).then(function (t) {
+        if (!live() || !body.isConnected) return;
+        body.removeAttribute('aria-busy');
+        body.textContent = '';
+        body.appendChild(trendBody(t));
+      }, function () {
+        if (!live() || !body.isConnected) return;
+        body.removeAttribute('aria-busy');
+        body.textContent = '';
+        body.appendChild(h('p', 'own-an-error own-an-trend-error', 'Could not load the trends.'));
+      });
     });
-    return slot;
   }
 
   function hashParams(getHash) {
@@ -798,6 +938,13 @@
       try { narrow = !!(root.matchMedia && root.matchMedia(NARROW_QUERY).matches); } catch (e) { narrow = false; }
     }
     state.areasOpen = areasOpen(narrow, params);
+    // setOpen keeps oopen= in step with a fold's open state.
+    state.setOpen = function (key, open) {
+      var now = list(state.view.open).filter(function (k) { return k !== key; });
+      if (open) now.push(key);
+      now = parseOpen(now.join(','));
+      if (now.join(',') !== list(state.view.open).join(',')) state.setView({ open: now });
+    };
     state.setView = function (patch) {
       Object.keys(patch).forEach(function (k) { state.view[k] = patch[k]; });
       if (urlState && live()) {
@@ -842,9 +989,6 @@
     };
     el.textContent = '';
     el.appendChild(h('div', 'text-center text-muted own-an-loading', 'Loading…'));
-    // The trend is asked for once, beside the first page (#1114 M4).
-    var trend = Promise.resolve().then(function () { return fetchJSON(TREND_PATH, { ttl: TREND_TTL_MS }); });
-    trend.catch(function () { /* drawn as a note in the slot below */ });
     return fetchPage().then(function (d) {
       if (!d || !live()) return;
       el.textContent = '';
@@ -860,7 +1004,7 @@
       wrap.appendChild(coverageSection(d, state));
       wrap.appendChild(completenessSection(d));
       wrap.appendChild(activitySection(d));
-      wrap.appendChild(trendSlot(trend, live));
+      wrap.appendChild(trendFold(state, fetchJSON, live));
       wrap.appendChild(ownersSection(d, state));
       el.appendChild(wrap);
     }, function () {
@@ -871,7 +1015,8 @@
   }
 
   root.AnalyticsOwners = {
-    PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS, OWNER_LIST_TTL_MS: OWNER_LIST_TTL_MS,
+    PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS, OWNER_LIST_TTL_MS: OWNER_LIST_TTL_MS, OPEN_KEYS: OPEN_KEYS,
+    parseOpen: parseOpen,
     foldAreas: foldAreas, areasOpen: areasOpen, areasSummary: areasSummary,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath,
     pct: pct, share: share, tierLabel: tierLabel, roleLabel: roleLabel,
@@ -880,7 +1025,9 @@
     pageInfo: pageInfo, lastPage: lastPage, ownerRowsView: ownerRowsView,
     TREND_PATH: TREND_PATH, TREND_TTL_MS: TREND_TTL_MS, TREND_ADMIN_KEYS: TREND_ADMIN_KEYS,
     trendView: trendView, trendSeries: trendSeries, chartModel: chartModel, trendCharts: trendCharts, trendNote: trendNote,
-    trendSection: trendSection,
+    TREND_MIN_DAYS: TREND_MIN_DAYS, TREND_ADMIN_MIN_DAYS: TREND_ADMIN_MIN_DAYS,
+    niceTop: niceTop, axisLabels: axisLabels, trimPoints: trimPoints, trendGate: trendGate, trendGateNote: trendGateNote,
+    trendSection: trendSection, trendBody: trendBody,
     render: render,
   };
 })(typeof window !== 'undefined' ? window : this);

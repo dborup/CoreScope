@@ -66,26 +66,26 @@ const COVERAGE = {
 console.log('\n=== #1114 M2 owners tab and owner-list consent (unit) ===');
 
 // ── 1. The deep-link view ───────────────────────────────────────────────
-test('the URL keys are olayer, osort and opage', () => {
-  eq(AO.URL_PARAMS, ['olayer', 'osort', 'opage']);
+test('the URL keys are olayer, osort, opage and oopen (#1188)', () => {
+  eq(AO.URL_PARAMS, ['olayer', 'osort', 'opage', 'oopen']);
 });
 
 test('parseView reads known values and falls back to the defaults', () => {
-  eq(AO.parseView({}), { layer: 'kommune', sort: 'nodes', page: 1 });
-  eq(AO.parseView({ olayer: 'landsdel', osort: 'name', opage: '3' }), { layer: 'landsdel', sort: 'name', page: 3 });
+  eq(AO.parseView({}), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
+  eq(AO.parseView({ olayer: 'landsdel', osort: 'name', opage: '3' }), { layer: 'landsdel', sort: 'name', page: 3, open: [] });
   eq(AO.parseView({ olayer: 'dkregion' }).layer, 'dkregion');
-  eq(AO.parseView({ olayer: 'postnr', osort: 'bogus', opage: '0' }), { layer: 'kommune', sort: 'nodes', page: 1 });
+  eq(AO.parseView({ olayer: 'postnr', osort: 'bogus', opage: '0' }), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
   eq(AO.parseView({ opage: '-2' }).page, 1);
   eq(AO.parseView({ opage: '2.5' }).page, 1, 'a fraction is not a page');
   eq(AO.parseView({ opage: '1e3' }).page, 1, 'only digits');
   eq(AO.parseView({ opage: '99999999999' }).page, 1, 'absurd pages fall back');
   eq(AO.parseView({ olayer: '"><img>' }).layer, 'kommune');
-  eq(AO.parseView(null), { layer: 'kommune', sort: 'nodes', page: 1 });
+  eq(AO.parseView(null), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
 });
 
 test('viewParams leaves the defaults out', () => {
-  eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1 }), { olayer: '', osort: '', opage: '' });
-  eq(AO.viewParams({ layer: 'dkregion', sort: 'name', page: 4 }), { olayer: 'dkregion', osort: 'name', opage: '4' });
+  eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1 }), { olayer: '', osort: '', opage: '', oopen: '' });
+  eq(AO.viewParams({ layer: 'dkregion', sort: 'name', page: 4, open: ['trends'] }), { olayer: 'dkregion', osort: 'name', opage: '4', oopen: 'trends' });
 });
 
 // ── 2. The request ──────────────────────────────────────────────────────
@@ -331,7 +331,7 @@ test('analytics.js wires the tab: a hidden button, the render case, its URL keys
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
   assert.ok(/data-tab="owners" hidden>Owners</.test(src), 'no hidden Owners button');
   assert.ok(/case 'owners':[^\n]*AnalyticsOwners\.render/.test(src), 'no render case');
-  assert.ok(/'owners': \['olayer', 'osort', 'opage'\]/.test(src), 'no URL keys');
+  assert.ok(/'owners': \['olayer', 'osort', 'opage', 'oopen'\]/.test(src), 'no URL keys');
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   assert.ok(/<script src="analytics-owners\.js\?v=__BUST__"/.test(html), 'not loaded by index.html');
 });
