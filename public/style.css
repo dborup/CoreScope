@@ -3635,7 +3635,19 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .timeline-legend { display: flex; gap: 16px; justify-content: center; margin-top: 8px; font-size: 12px; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 .timeline-chart svg { display: block; }
+/* Relay Airtime Share dumbbell (analytics.js): label | 0–100 % track | values. */
+.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 180px; gap: 10px; }
+.dumbbell-axis-scale { display: flex; justify-content: space-between; }
+.dumbbell-values { text-align: right; }
 @media (max-width: 640px) {
+  /* #1180 review F7 — a 180 px values column left the track ~20 px wide and
+     the "0% 50% 100%" axis labels pushed the grid past the screen. On a
+     phone the values go on a second line under the track, which then gets
+     the full card width. */
+  .dumbbell-row, .dumbbell-axis { grid-template-columns: 80px 1fr; row-gap: 2px; }
+  .dumbbell-values { grid-column: 2; text-align: left; }
+  /* Channels timeline legend: wrap the channel names instead of one long row. */
+  .timeline-legend { flex-wrap: wrap; row-gap: 4px; }
   .hash-bar-label { min-width: 80px; }
   .hash-bar-value { min-width: 80px; font-size: 12px; }
   .hash-bar-label span { display: none; }
@@ -3691,6 +3703,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   .reach-ring { flex-wrap: wrap; }
   .analytics-page { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .analytics-grid { grid-template-columns: 1fr; }
+  /* #1180 review F7 — Distance tab's 800 px "Average Distance Over Time"
+     sparkline: scale it to the card instead of widening the page. */
+  .analytics-section > svg { max-width: 100%; }
 }
 .observer-selector { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
 .node-qr { text-align: center; margin-top: 8px; }
