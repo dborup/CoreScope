@@ -870,11 +870,24 @@
   // live-map-view saver that this move is not the viewer's. Saving it made
   // the saved view drift 26 px south on every mount at 1280x720 (the map
   // is created in the 668 px CSS box, then refitted to the 720 px JS one).
-  let _fittingMap = false;
+  //
+  // The first refit of a mount that changes the size keeps the centre
+  // (pan:true) instead: the map is created in the CSS box and the saved
+  // view is restored there, so with pan:false the viewer saw it 26 px
+  // south, and their first pan or zoom saved that, drifting the view 26 px
+  // on every visit. Later refits keep pan:false, so window resizes behave
+  // as before. A 0x0 box (hidden by CSS) is skipped: leaflet.heat cannot
+  // draw a 0-wide canvas, and the observer refits when the box returns.
+  let _fittingMap = false, _firstFitDone = false;
   function fitMapToContainer() {
     if (!map) return;
+    const el = map.getContainer();
+    if (!el.clientWidth || !el.clientHeight) return;
+    const before = map.getSize();
     _fittingMap = true;
-    try { map.invalidateSize({ animate: false, pan: false }); } finally { _fittingMap = false; }
+    try { map.invalidateSize({ animate: false, pan: !_firstFitDone }); } finally { _fittingMap = false; }
+    const after = map.getSize();
+    if (before.x !== after.x || before.y !== after.y) _firstFitDone = true;
   }
   // #1160: _onResize refits in the task that writes the height, but under
   // prefers-reduced-motion the global `transition-duration: 0.01ms` rule
@@ -887,6 +900,7 @@
   let _mapResizeObs = null;
   function observeMapContainer() {
     if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
+    _firstFitDone = false;
     if (!map || typeof ResizeObserver !== 'function') return;
     _mapResizeObs = new ResizeObserver(fitMapToContainer);
     _mapResizeObs.observe(map.getContainer());

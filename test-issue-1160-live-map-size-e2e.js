@@ -20,6 +20,14 @@
  *      (ResizeObserver coalesces per frame), and the map ends at the last.
  *   4. Leaving Live inside the resize debounce, or the orientationchange
  *      re-measures, leaves no inline height on the next page's #app.
+ *   5. The viewer drags the map once per visit, 5 visits: the map reopens
+ *      where it was left (under 1 px) at 1280x720 and 375x560, both motion
+ *      preferences. The map is created in the CSS box and refitted to the
+ *      JS height; a pan:false first refit showed the restored centre 26 px
+ *      south at 1280x720, and the viewer's next move saved that.
+ *   6. The map box collapsing to 0x0 through CSS alone and coming back
+ *      throws nothing (leaflet.heat cannot draw a 0-wide canvas) and the
+ *      map fits again.
  *
  * Real clock throughout: the fake clock first used to find this (#1159)
  * hid the cause.
@@ -84,6 +92,50 @@ async function remount(page, hash) {
   await ready(page);
 }
 
+// How far the map's shown centre is from `ref`, in screen pixels at the
+// map's zoom (dx, dy), and whether the zoom matches.
+function offsetFrom(page, ref) {
+  return page.evaluate((r) => {
+    const m = window._liveGetMap(), z = m.getZoom();
+    const a = m.project(m.getCenter(), z), b = m.project([r.lat, r.lng], z);
+    return { dx: a.x - b.x, dy: a.y - b.y, zoom: z, refZoom: r.zoom };
+  }, ref);
+}
+function assertShows(o, what) {
+  assert(o.zoom === o.refZoom && Math.abs(o.dx) < 1 && Math.abs(o.dy) < 1,
+    `${what}: shown centre off by dx ${o.dx.toFixed(2)} px, dy ${o.dy.toFixed(2)} px, zoom ${o.zoom} vs ${o.refZoom}`);
+}
+
+// A real pointer drag on the map, then wait until the map has stopped
+// moving (inertia) and the saver has stored where it stopped.
+async function dragMap(page, dx) {
+  const pt = await page.evaluate(() => {
+    const el = document.getElementById('liveMap'), r = el.getBoundingClientRect();
+    for (const fy of [0.4, 0.3, 0.5, 0.6, 0.2]) for (const fx of [0.5, 0.35, 0.65]) {
+      const x = Math.round(r.left + r.width * fx), y = Math.round(r.top + r.height * fy);
+      const hit = document.elementFromPoint(x, y);
+      if (hit && hit.closest('#liveMap') && !hit.closest('.leaflet-control, .leaflet-marker-icon')) return { x, y };
+    }
+    return null;
+  });
+  assert(pt, 'no free point on the map to drag');
+  await page.mouse.move(pt.x, pt.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(pt.x + dx * i / 6, pt.y);
+  await page.mouse.up();
+  for (const end = Date.now() + 10000; ;) {
+    const still = await page.evaluate(() => new Promise((resolve) => {
+      const m = window._liveGetMap(), c0 = m.getCenter();
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const c = m.getCenter(), v = JSON.parse(localStorage.getItem('live-map-view') || 'null');
+        resolve(c.equals(c0) && !!v && Math.abs(v.lat - c.lat) < 1e-9 && Math.abs(v.lng - c.lng) < 1e-9);
+      })));
+    }));
+    if (still) return;
+    assert(Date.now() < end, 'the map did not come to rest with its view saved');
+  }
+}
+
 function sameView(a, b) {
   return !!a && !!b && Math.abs(a.lat - b.lat) < 1e-9 && Math.abs(a.lng - b.lng) < 1e-9 && a.zoom === b.zoom;
 }
@@ -123,8 +175,7 @@ function sameView(a, b) {
           const v = JSON.parse(s.saved);
           assert(sameView(v, SAVED), `mount ${i}: the saved view moved to ${s.saved}`);
           // The map shows the saved view where it was restored.
-          const c = await t.page.evaluate(() => { const m = window._liveGetMap(); return { zoom: m.getZoom() }; });
-          assert(c.zoom === SAVED.zoom, `mount ${i}: zoom ${c.zoom}`);
+          assertShows(await offsetFrom(t.page, SAVED), `mount ${i}`);
         }
         assert(!t.errors.length, t.errors.join('; '));
         await t.ctx.close();
@@ -181,6 +232,46 @@ function sameView(a, b) {
       await t.page.waitForTimeout(2600);
       const h = await t.page.evaluate(() => document.getElementById('app').style.height);
       assert(h === '', 'Packets kept Live\'s #app height: ' + JSON.stringify(h));
+      assert(!t.errors.length, t.errors.join('; '));
+      await t.ctx.close();
+    });
+
+    // ── 5. The viewer moves the map on every visit ──────────────────────
+    for (const c of [{ name: '1280x720', w: 1280, h: 720 }, { name: '375x560 phone', w: 375, h: 560 }]) {
+      for (const motion of ['no-preference', 'reduce']) {
+        await step(`5 ${c.name}, ${motion} motion: a drag on each of 5 visits, the map reopens where it was left`, async () => {
+          const t = await open(browser, { w: c.w, h: c.h, motion, saved: SAVED });
+          await settle(t.page);
+          for (let i = 1; i <= 5; i++) {
+            const before = await t.page.evaluate(() => { const m = window._liveGetMap(), x = m.getCenter(); return { lat: x.lat, lng: x.lng, zoom: m.getZoom() }; });
+            await dragMap(t.page, 60);
+            const moved = await offsetFrom(t.page, before);
+            assert(Math.abs(moved.dx) >= 30, `visit ${i}: the drag moved the map only ${moved.dx.toFixed(1)} px`);
+            const left = await t.page.evaluate(() => { const m = window._liveGetMap(), x = m.getCenter(); return { lat: x.lat, lng: x.lng, zoom: m.getZoom() }; });
+            await remount(t.page, '#/live?r1160d=' + i);
+            await settle(t.page);
+            const s = await sizes(t.page);
+            assert(s.map === s.box, `visit ${i}: map ${s.map}, container ${s.box}`);
+            assertShows(await offsetFrom(t.page, left), `visit ${i}`);
+          }
+          assert(!t.errors.length, t.errors.join('; '));
+          await t.ctx.close();
+        });
+      }
+    }
+
+    // ── 6. The box collapses to 0x0 and comes back ──────────────────────
+    await step('6 the map box hidden by CSS and shown again: no error, the map fits again', async () => {
+      const t = await open(browser, { w: 1280, h: 720, motion: 'no-preference', saved: SAVED });
+      await settle(t.page);
+      const frames = () => t.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+      await t.page.evaluate(() => { document.getElementById('liveMap').style.display = 'none'; });
+      await frames();
+      await t.page.evaluate(() => { document.getElementById('liveMap').style.display = ''; });
+      await frames();
+      const s = await sizes(t.page);
+      assert(s.map === s.box && s.box === '1280x720', `map ${s.map}, container ${s.box}`);
+      assert(sameView(JSON.parse(s.saved), SAVED), 'the refit saved a view: ' + s.saved);
       assert(!t.errors.length, t.errors.join('; '));
       await t.ctx.close();
     });
