@@ -895,8 +895,11 @@
   function initResizeHandler() {
     let resizeTimer = null;
     _onResize = function() {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
+      // #1160: armed through liveLater(), so destroy() clears it: a pending
+      // one fired after teardown and left Live's height on the next page's
+      // #app (and wrote the next mount's page before its map existed).
+      if (resizeTimer) { clearTimeout(resizeTimer); liveTimeouts.delete(resizeTimer); }
+      resizeTimer = liveLater(() => {
         // Set live-page height from JS — most reliable across all mobile browsers
         const page = document.querySelector('.live-page');
         const appEl = document.getElementById('app');
@@ -942,7 +945,7 @@
     // Store it so destroy() removes the actual listener.
     _onOrientationChange = () => {
       // Orientation change is async — viewport dimensions settle late
-      [50, 200, 500, 1000, 2000].forEach(ms => setTimeout(_onResize, ms));
+      [50, 200, 500, 1000, 2000].forEach(ms => liveLater(_onResize, ms));
     };
     window.addEventListener('orientationchange', _onOrientationChange);
     window.addEventListener('warmup-pills-resize', _onResize);
