@@ -14,7 +14,8 @@
  *      marker → the popup shows the cover photo (the newest, not the first
  *      listed); no /station while markers are drawn, one on the first open,
  *      none on reopening; with the #959 tool chips on, the photo, the links and the chips stay
- *      inside the map and above the bottom nav; a tap on the photo opens
+ *      inside the map and above the bottom nav, and the photo is 72 px
+ *      tall (#1146 follow-up: phones keep 72); a tap on the photo opens
  *      #/nodes/{pk}?section=node-antenna with the Station block and its
  *      photos in view;
  *   2. a repeater with no photo and a hidden node (404): nothing is added and
@@ -23,7 +24,12 @@
  *      uses the cached answer (no second request);
  *   4. a thumbnail that fails to load (rejected meanwhile) is taken out;
  *   5. desktop 1280x800, light and dark: the popup is as wide with the
- *      photo as before it came, and the frame is the theme's --border;
+ *      photo as before it came, the frame is the theme's --border and the
+ *      photo is 120 px tall;
+ *   5b. tool chips and clustering on, desktop 1280x800 and 1024x600 with
+ *      the 120 px photo and a landscape phone 932x430 with the 72 px one:
+ *      every control is inside the map after the autopan and the popup
+ *      stays open on its marker;
  *   6. phone 375x560 touch with clustering on (the default): the photo's
  *      refit pans the marker out of view and the popup stays open with its
  *      marker on the map; panned back it is the same popup, and a zoom out
@@ -224,6 +230,24 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     const r = document.querySelector('.leaflet-popup .leaflet-popup-content').getBoundingClientRect();
     return { w: Math.round(r.width), h: Math.round(r.height) };
   });
+  // controlsOnMap lists the popup's photo, links and tool chips, and the ones
+  // not wholly inside the map and above the bottom nav (when it shows).
+  const controlsOnMap = (page) => page.evaluate((sel) => {
+    const map = document.getElementById('leaflet-map').getBoundingClientRect();
+    const nav = document.querySelector('.bottom-nav');
+    const bottom = Math.min(map.bottom, nav && nav.offsetParent ? nav.getBoundingClientRect().top : Infinity);
+    const els = document.querySelectorAll(sel + ' [data-testid="map-popup-photo"], ' + sel + ' .map-popup-links a, ' + sel + ' .map-popup-tools [data-testid]');
+    const bad = [];
+    els.forEach(e => {
+      const r = e.getBoundingClientRect();
+      if (r.top < map.top - 0.5 || r.bottom > bottom + 0.5 || r.left < map.left - 0.5 || r.right > map.right + 0.5) {
+        bad.push((e.getAttribute('data-testid') || e.textContent.trim()) + ' ' + JSON.stringify([r.top, r.bottom, r.left, r.right]));
+      }
+    });
+    const ids = Array.prototype.map.call(els, e => e.getAttribute('data-testid') || 'link');
+    return { n: els.length, ids, bad, map: [map.top, bottom] };
+  }, POPUP);
+  const photoHeight = (page) => page.$eval(PHOTO + ' img', i => Math.round(i.getBoundingClientRect().height));
   const closePopup = (page) => page.evaluate(() => window.__maps.find(x => x.getContainer().id === 'leaflet-map').closePopup());
   async function shot(page, name) {
     if (!SHOTS) return;
@@ -254,21 +278,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
 
     // Everything tappable sits inside the map and above the bottom nav.
     await page.waitForTimeout(600); // Leaflet's autopan after the refit
-    const out = await page.evaluate((sel) => {
-      const map = document.getElementById('leaflet-map').getBoundingClientRect();
-      const nav = document.querySelector('.bottom-nav');
-      const bottom = Math.min(map.bottom, nav && nav.offsetParent ? nav.getBoundingClientRect().top : Infinity);
-      const els = document.querySelectorAll(sel + ' [data-testid="map-popup-photo"], ' + sel + ' .map-popup-links a, ' + sel + ' .map-popup-tools [data-testid]');
-      const bad = [];
-      els.forEach(e => {
-        const r = e.getBoundingClientRect();
-        if (r.top < map.top - 0.5 || r.bottom > bottom + 0.5 || r.left < map.left - 0.5 || r.right > map.right + 0.5) {
-          bad.push((e.getAttribute('data-testid') || e.textContent.trim()) + ' ' + JSON.stringify([r.top, r.bottom, r.left, r.right]));
-        }
-      });
-      const ids = Array.prototype.map.call(els, e => e.getAttribute('data-testid') || 'link');
-      return { n: els.length, ids, bad, map: [map.top, bottom] };
-    }, POPUP);
+    const out = await controlsOnMap(page);
     // The actions the phone criterion is about are all there: the photo, both
     // links and both #959 tool chips (review F2).
     for (const id of ['map-popup-photo', 'node-terrain-profile', 'node-predicted-reach']) {
@@ -276,6 +286,9 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     }
     assert(out.n >= 5, 'too few controls found: ' + out.ids);
     assert(out.bad.length === 0, 'off the map or under the nav: ' + out.bad.join('; ') + ' map ' + out.map);
+    // A phone keeps the 72 px strip; the 120 px one is desktop only.
+    const h = await photoHeight(page);
+    assert(h === 72, 'phone thumbnail height ' + h);
     await shot(page, 'popup-phone-light');
 
     // Close and reopen: the cached answer, no second request.
@@ -388,7 +401,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
         return { got: cs.borderTopColor, want, h: img.getBoundingClientRect().height, theme: document.documentElement.getAttribute('data-theme') };
       }, PHOTO + ' img');
       assert(c.got === c.want, 'frame ' + c.got + ', --border ' + c.want);
-      assert(Math.round(c.h) === 72, 'thumbnail height ' + c.h);
+      assert(Math.round(c.h) === 120, 'desktop thumbnail height ' + c.h);
       // Reopened from the cache, with the image decoded: still as wide.
       await closePopup(page);
       await page.waitForSelector(POPUP, { state: 'detached', timeout: 5000 });
@@ -424,6 +437,46 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     await page.waitForFunction(() => window.__popupCloses > 0 || window.__photoAt > 0, null, { timeout: 10000 });
     await page.waitForFunction(() => window.__popupCloses > 0 ||
       window.__moveEnds.some(t => t >= window.__photoAt), null, { timeout: 5000 });
+  }
+
+  // ── 5b. Desktop and a phone on its side: the photo fits and pans in ───
+  // The marker is centred, so the popup has half the map above it; on the
+  // short desktop the 120 px photo needs Leaflet's autopan, which must bring
+  // every control into the map and keep the popup open (#1168 keeps the
+  // marker on the map within a screen). A phone on its side is wider than
+  // the bottom nav's breakpoint but short (#839): it keeps 72 px, with
+  // which its popup fits as on master (120 px pushed the chips off the map).
+  for (const [label, vp, touch, want] of [
+    ['desktop 1280x800', { width: 1280, height: 800 }, false, 120],
+    ['desktop 1024x600', { width: 1024, height: 600 }, false, 120],
+    ['landscape phone 932x430 touch', { width: 932, height: 430 }, true, 72],
+  ]) {
+    await step(label + ', tool chips and clustering on: the ' + want + ' px photo, the links and the chips are inside the map and the popup stays open', async () => {
+      const { ctx, page, rec } = await newCtx({ viewport: vp, touch, theme: 'light', tools: true, cluster: true });
+      await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+      await mapReady(page);
+      await watchMap(page);
+      await openPopup(page, A, touch);
+      await settleAfterPhoto(page);
+      await page.waitForFunction((s) => document.querySelector(s).naturalWidth > 0, PHOTO + ' img', { timeout: 10000 });
+      await page.waitForTimeout(600); // a pan the refit started
+      const h = await photoHeight(page);
+      assert(h === want, 'thumbnail height ' + h + ', want ' + want);
+      const out = await controlsOnMap(page);
+      for (const id of ['map-popup-photo', 'node-terrain-profile', 'node-predicted-reach']) {
+        assert(out.ids.includes(id), id + ' not in the popup: ' + out.ids);
+      }
+      assert(out.n >= 5, 'too few controls found: ' + out.ids);
+      assert(out.bad.length === 0, 'off the map: ' + out.bad.join('; ') + ' map ' + out.map);
+      const st = await page.evaluate(() => {
+        const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+        return { closes: window.__popupCloses, open: !!(m._popup && m._popup.isOpen()), markerOnMap: !!(m._popup && m.hasLayer(m._popup._source)) };
+      });
+      assert(st.closes === 0 && st.open && st.markerOnMap, 'the popup did not stay open on its marker: ' + JSON.stringify(st));
+      await shot(page, 'popup-' + vp.width + 'x' + vp.height + '-tools');
+      assert(rec.errors.length === 0, rec.errors.join('; '));
+      await ctx.close();
+    });
   }
 
   // ── 6. Phone, clustering on: the photo's refit pan keeps the popup ─────
