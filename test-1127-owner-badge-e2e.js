@@ -29,9 +29,15 @@
  *        per-node request;
  *     5. the map popup (#/map?node=): the compact badge with its label;
  *     no sideways scroll, 44 px targets;
+ *     (review of PR#1166) F5 the verified date / the self-reported caveat
+ *     are visible text in the owner line, not only a tooltip; F6 a second
+ *     tap on the badge, on the hash it already opened, scrolls to the
+ *     section again;
  *   desktop 1280x800, light and dark, mouse:
  *     6. the badge colours are the --owner-verified / --owner-self tokens
  *        (filled vs outlined), a click goes to the owner section;
+ *        F7: with --owner-verified set dark or light, the text on the
+ *        filled badge stays >= 4.5:1 against it;
  *   and no uncaught page error.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_INGESTOR_BIN, FIXTURE_DB, PUBLIC_DIR,
@@ -203,6 +209,24 @@ async function main() {
       }, null, { timeout: 15000 });
     }
 
+    // F6: the page is on the badge's own hash; scroll the section away and
+    // tap again.
+    async function retapScrollsAgain(p, sel) {
+      await p.page.evaluate(() => {
+        // The scrolled box is a container, not the window.
+        let box = document.getElementById('node-antenna').parentElement;
+        while (box && box !== document.documentElement && !(box.scrollTop > 0)) box = box.parentElement;
+        (box || document.scrollingElement).scrollTop = 0;
+      });
+      await p.page.waitForFunction(() => { const r = document.getElementById('node-antenna').getBoundingClientRect(); return r.top > window.innerHeight; });
+      const hash = await p.page.evaluate(() => location.hash);
+      // Let the first tap's own smooth scroll and the double-tap window pass.
+      await p.page.waitForTimeout(800);
+      await p.tap(sel);
+      await sectionInView(p);
+      assert.strictEqual(await p.page.evaluate(() => location.hash), hash, 'the hash changed on a re-tap');
+    }
+
     for (const theme of ['light', 'dark']) {
       const p = await newPage({ vp: { width: 375, height: 560 }, phone: true, theme, label: 'phone ' + theme });
       await step(`phone ${theme}: verified — filled badge, advert tooltip and date, owner name as text; a tap opens the owner section`, async () => {
@@ -221,8 +245,13 @@ async function main() {
         assert.strictEqual(await p.page.evaluate(() => window.__x1127), undefined, 'the contact ran script');
         assert.strictEqual(await p.page.$('[data-testid="owner-claim"]'), null, 'an owned node offers a claim');
         await p.shot(`1127-phone-${theme}-verified`, '.node-full-card');
+        // F5: the date is on the page, not only in the title.
+        const note = await p.page.$eval('[data-testid="owner-note"]', (el) => ({ text: el.textContent.trim(), shown: el.getBoundingClientRect().width > 0 }));
+        assert.strictEqual(note.text, 'Proven by the node’s own advert, 2026-11-30');
+        assert.ok(note.shown, 'the note is not rendered');
         await p.tap(BADGE);
         await sectionInView(p);
+        await retapScrollsAgain(p, BADGE);
         await noSidewaysScroll(p, 'verified');
       });
       await step(`phone ${theme}: self-reported — outlined "Owner", admin-login tooltip, the make-it-verified hint`, async () => {
@@ -243,8 +272,11 @@ async function main() {
         assert.ok(hintBox && hintBox.height >= 44, 'hint link is not a 44 px target: ' + JSON.stringify(hintBox));
         assert.strictEqual(await p.page.$('[data-testid="owner-name"]'), null);
         await p.shot(`1127-phone-${theme}-self`, '.node-full-card');
+        // F5: the caveat is on the page, not only in the title.
+        assert.strictEqual((await p.page.textContent('[data-testid="owner-note"]')).trim(), 'The owner signed in as admin; MeshView has not checked this itself');
         await p.tap(BADGE);
         await sectionInView(p);
+        await retapScrollsAgain(p, BADGE);
       });
       await step(`phone ${theme}: unclaimed — no badge; "Is this your node? Claim it" opens the claim flow`, async () => {
         await openNode(p, REP.none);
@@ -317,6 +349,26 @@ async function main() {
         assert.strictEqual(s.color, s.tok);
         assert.strictEqual(s.bg, 'rgba(0, 0, 0, 0)');
         await p.shot(`1127-desktop-${theme}-self`, '.node-full-card');
+        // The tooltip stays on desktop (F5 adds text, it does not replace it).
+        await openNode(p, REP.ver);
+        await p.page.waitForSelector(BADGE);
+        assert.strictEqual(await p.page.getAttribute(BADGE, 'title'), 'Ownership proven by the node’s own advert, 2026-11-30');
+        // F7: an operator-set fill, dark or light, keeps the label readable.
+        for (const fill of ['#101030', '#1b5e20', '#ffe066', '#f5f5f5', '#00bcd4']) {
+          const c = await p.page.evaluate((f) => {
+            document.documentElement.style.setProperty('--owner-verified', f);
+            const el = document.querySelector('.node-full-card [data-testid="owner-badge"]');
+            const cs = getComputedStyle(el);
+            const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+            const g = cv.getContext('2d', { willReadFrequently: true });
+            const rgb = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = '#000'; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return Array.from(g.getImageData(0, 0, 1, 1).data.slice(0, 3)); };
+            const lum = (c3) => { const l = c3.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]; };
+            const a = lum(rgb(cs.color)), b = lum(rgb(cs.backgroundColor));
+            return { ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), color: cs.color, bg: cs.backgroundColor };
+          }, fill);
+          assert.ok(c.ratio >= 4.5, `Verified owner on ${fill}: ${c.ratio.toFixed(2)}:1 (${c.color} on ${c.bg})`);
+        }
+        await p.page.evaluate(() => document.documentElement.style.removeProperty('--owner-verified'));
       });
       await p.ctx.close();
     }
