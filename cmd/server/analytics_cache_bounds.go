@@ -45,9 +45,11 @@ const (
 	analyticsFilterMaxLen = 128
 
 	// wardrivingStatsMaxEntries bounds wardrivingStatsCache, whose key is
-	// window|channel with a free-text channel. The window is a 3-value
-	// whitelist, so legitimate use needs only a few entries per real channel;
-	// this caps a client cycling distinct channel filters.
+	// window|channel|blacklistGen|hiddenPrefixesGen with a free-text channel.
+	// The window is a 3-value whitelist and the visibility generation (#1122)
+	// only changes on a config reload, so legitimate use needs only a few
+	// entries per real channel; this caps a client cycling distinct channel
+	// filters.
 	wardrivingStatsMaxEntries = 64
 
 	// regionObsCacheMaxEntries bounds regionObsCache (region → observer-id set).
