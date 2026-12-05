@@ -1,6 +1,6 @@
 module github.com/corescope/server
 
-go 1.22
+go 1.26.0
 
 require (
 	github.com/gorilla/mux v1.8.1
@@ -41,8 +41,8 @@ require (
 	github.com/ncruces/go-strftime v0.1.9 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/image v0.23.0 // indirect
-	golang.org/x/sys v0.22.0 // indirect
-	golang.org/x/text v0.21.0 // indirect
+	golang.org/x/sys v0.48.0
+	golang.org/x/text v0.42.0 // indirect
 	modernc.org/libc v1.55.3 // indirect
 	modernc.org/mathutil v1.6.0 // indirect
 	modernc.org/memory v1.8.0 // indirect
@@ -54,7 +54,7 @@ replace github.com/meshcore-analyzer/prunequeue => ../../internal/prunequeue
 
 require (
 	github.com/meshcore-analyzer/mbcapqueue v0.0.0
-	golang.org/x/sync v0.10.0
+	golang.org/x/sync v0.23.0
 )
 
 replace github.com/meshcore-analyzer/mbcapqueue => ../../internal/mbcapqueue
@@ -108,7 +108,18 @@ require github.com/meshcore-analyzer/areacard v0.0.0
 
 replace github.com/meshcore-analyzer/areacard => ../../internal/areacard
 
-require github.com/meshcore-analyzer/cardkit v0.0.0 // indirect
+require (
+	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
+	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+	github.com/go-webauthn/x v0.3.1 // indirect
+	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+	github.com/google/go-tpm v0.9.8 // indirect
+	github.com/meshcore-analyzer/cardkit v0.0.0 // indirect
+	github.com/philhofer/fwd v1.2.0 // indirect
+	github.com/tinylib/msgp v1.6.4 // indirect
+	github.com/x448/float16 v0.8.4 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
+)
 
 replace github.com/meshcore-analyzer/cardkit => ../../internal/cardkit
 
@@ -128,7 +139,10 @@ require github.com/meshcore-analyzer/skraafoto v0.0.0
 
 replace github.com/meshcore-analyzer/skraafoto => ../../internal/skraafoto
 
-require github.com/meshcore-analyzer/configkey v0.0.0
+require (
+	github.com/go-webauthn/webauthn v0.18.2
+	github.com/meshcore-analyzer/configkey v0.0.0
+)
 
 replace github.com/meshcore-analyzer/configkey => ../../internal/configkey
 

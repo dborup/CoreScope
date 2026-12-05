@@ -8,14 +8,25 @@
  * code's label point, and the text names only the code and town.
  * Distance and coverage features read lat/lon, which stay the observer's
  * own (none), so they keep ignoring this placement.
+ *
+ * #1122 M3: an IATA code no longer keeps an observer off the placement (a
+ * region code is far too coarse to be a position). The wardriving observer
+ * table (analytics.js) shows the same chip for its rows with positionSource
+ * "postnummer"; those carry no coordinates at all (hasPlacement, fillSlots).
  */
 (function () {
   'use strict';
 
-  // isApprox reports whether o carries a usable postnummer placement.
+  // hasPlacement reports whether o is placed at a postnummer, with or
+  // without a point to draw it at (a wardriving row has none).
+  function hasPlacement(o) {
+    return !!(o && o.positionSource === 'postnummer' && o.approxPostnummer && o.approxPostnummer.code);
+  }
+
+  // isApprox reports whether o carries a usable postnummer placement with
+  // a point to draw it at (/api/observers approxLat/approxLon).
   function isApprox(o) {
-    return !!(o && o.positionSource === 'postnummer' && o.approxPostnummer &&
-      o.approxPostnummer.code && Number.isFinite(o.approxLat) && Number.isFinite(o.approxLon));
+    return hasPlacement(o) && Number.isFinite(o.approxLat) && Number.isFinite(o.approxLon);
   }
 
   // label is "≈ 8000 Aarhus C".
@@ -33,6 +44,12 @@
   // tooltip is the explanation shown on hover and spelled out on touch.
   function tooltip(o) {
     return 'Approximate position: estimated from ' + neighbours(o);
+  }
+
+  // estimateNote is the explanation spelled out as visible text, for where
+  // the tooltip cannot be seen (touch): "Estimated from N neighbours (no GPS)".
+  function estimateNote(o) {
+    return 'Estimated from ' + neighbours(o) + ' (no GPS)';
   }
 
   // badge is the inline "≈ 8000 Aarhus C" chip for a table cell or a
@@ -118,7 +135,39 @@
     return out;
   }
 
-  var api = { isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries };
+  // fillSlots puts the chip into every [data-obs-approx-slot="<i>"] under
+  // root, for rows[i]; a slot whose row has no placement gets a dash. The
+  // caller's HTML string carries only the numeric index, so no name is ever
+  // parsed as HTML. Returns how many chips it placed.
+  // Each chip is followed by its estimateNote, which CSS shows only where a
+  // pointer cannot hover (no title there); it is aria-hidden because the
+  // chip's .sr-only text already carries it.
+  function fillSlots(root, rows, doc) {
+    if (!root || !root.querySelectorAll) return 0;
+    var d = doc || document;
+    var slots = root.querySelectorAll('[data-obs-approx-slot]');
+    var n = 0;
+    for (var i = 0; i < slots.length; i++) {
+      var raw = slots[i].getAttribute('data-obs-approx-slot');
+      var idx = /^[0-9]+$/.test(String(raw)) ? Number(raw) : -1;
+      var o = rows && idx >= 0 && idx < rows.length ? rows[idx] : null;
+      if (hasPlacement(o)) {
+        slots[i].textContent = '';
+        slots[i].appendChild(badge(o, d));
+        var note = d.createElement('span');
+        note.className = 'text-muted obs-approx-note obs-approx-touch-note';
+        note.setAttribute('aria-hidden', 'true');
+        note.textContent = estimateNote(o);
+        slots[i].appendChild(note);
+        n++;
+      } else {
+        slots[i].textContent = '—';
+      }
+    }
+    return n;
+  }
+
+  var api = { hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries };
   if (typeof window !== 'undefined') window.ObserverApprox = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

@@ -162,6 +162,7 @@ run test-1018-account.js
 run test-1018-companion-link.js
 run test-1018-m2a-links.js
 run test-1129-companions.js
+run test-1170-passkeys.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1018-m2d-station.js
@@ -349,6 +350,7 @@ run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

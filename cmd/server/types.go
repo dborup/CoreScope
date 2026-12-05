@@ -453,13 +453,22 @@ type WardrivingObserverCoverage struct {
 	Lat          *float64 `json:"lat,omitempty"`
 	Lon          *float64 `json:"lon,omitempty"`
 	// PositionSource is "real" when Lat/Lon came from the observer's own
-	// node position, "iata" when it's the configured IATA centroid used
-	// as a fallback (no real position known), or "none" when neither is
-	// available (#381: a real position must never be dropped just because
-	// the observer's IATA code isn't in the static table).
-	PositionSource   PositionSource `json:"positionSource"`
-	ObservationCount int            `json:"observationCount"`
-	MessageCount     int            `json:"messageCount"` // distinct transmissions this observer heard
+	// node position, "postnummer" when it has none but its neighbours place
+	// it in a postnummer (#1122 M3: ApproxPostnummer, no Lat/Lon), "iata"
+	// when it's the configured IATA centroid used as the last resort (no
+	// real position, no placement), or "none" when nothing is available
+	// (#381: a real position must never be dropped just because the
+	// observer's IATA code isn't in the static table).
+	PositionSource PositionSource `json:"positionSource"`
+	// ApproxPostnummer and ApproxNeighborCount are the #1122 placement,
+	// set only with PositionSource "postnummer" (see ObserverResp).
+	ApproxPostnummer    *DagiArea `json:"approxPostnummer,omitempty"`
+	ApproxNeighborCount int       `json:"approxNeighborCount,omitempty"`
+	ObservationCount    int       `json:"observationCount"`
+	MessageCount        int       `json:"messageCount"` // distinct transmissions this observer heard
+	// observerPubkey is obs.id, the key the #1122 placement is stored
+	// under (ObserverID is obs.rowid on v3). Never serialised.
+	observerPubkey string
 }
 
 // WardrivingSignalPoint is one time bucket of average signal quality across

@@ -1569,7 +1569,8 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // user agent is stored.
 // #1018 M2a adds the node links, the notices to co-owners and the
 // objections to the administrator.
-var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections"}
+// #1170 M1 adds the account's passkeys.
+var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys"}
 
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
@@ -1708,6 +1709,25 @@ var accountDDL = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_objection ON link_objections(link_id, by_account) WHERE status = 'open'`,
 	`CREATE INDEX IF NOT EXISTS idx_objections_by ON link_objections(by_account, status)`,
+	// #1170 M1: an account's passkeys, at most account.MaxPasskeys each
+	// (the ingestor counts them in the add's transaction). credential_id and
+	// public_key are unpadded base64url; user_handle is the account's random
+	// WebAuthn user id (never the account id or a key); flags are
+	// go-webauthn's credential flags (it checks backup eligibility at each
+	// sign-in). sign_count and last_used_at are written at most once a day
+	// per passkey (account.PasskeyUseInterval).
+	`CREATE TABLE IF NOT EXISTS account_passkeys (
+		credential_id TEXT PRIMARY KEY CHECK(length(credential_id) BETWEEN 22 AND 1364),
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		user_handle TEXT NOT NULL CHECK(length(user_handle) = 32),
+		public_key TEXT NOT NULL CHECK(length(public_key) BETWEEN 2 AND 2731),
+		sign_count INTEGER NOT NULL DEFAULT 0 CHECK(sign_count >= 0),
+		flags INTEGER NOT NULL DEFAULT 0 CHECK(flags BETWEEN 0 AND 255),
+		name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 32),
+		created_at INTEGER NOT NULL,
+		last_used_at INTEGER NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_account_passkeys_account ON account_passkeys(account_id, created_at)`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for

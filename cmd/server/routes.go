@@ -594,6 +594,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
 	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
 	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
+	// Passkeys (#1170 M1): 404 while accounts.passkeys.enabled is off.
+	r.HandleFunc("/api/account/passkeys/register/options", s.handlePasskeyRegisterOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/register", s.handlePasskeyRegister).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login/options", s.handlePasskeyLoginOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login", s.handlePasskeyLogin).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/credentials/{credentialId}", s.handlePasskeyRemove).Methods("DELETE")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).
@@ -5242,7 +5248,11 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "channel filter too long")
 		return
 	}
-	cacheKey := window + "|" + channel
+	// The visibility generation is part of the key, as for /api/observers:
+	// a blacklist or hidden-prefix change must not be served a cached
+	// #1122 placement made under the old config.
+	gen := currentVisibilityGen(s.cfg)
+	cacheKey := fmt.Sprintf("%s|%s|%d|%d", window, channel, gen.blacklist, gen.hiddenPrefixes)
 
 	s.wardrivingStatsMu.Lock()
 	if s.wardrivingStatsCache != nil {
@@ -5271,6 +5281,10 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+
+	// #1122 M3: an observer with no real position is shown at its
+	// postnummer before its IATA centroid.
+	s.applyWardrivingPostnummer(r.Context(), resp.Observers)
 
 	if s.cfg != nil && len(s.cfg.Areas) > 0 {
 		for i := range resp.GPSShares {

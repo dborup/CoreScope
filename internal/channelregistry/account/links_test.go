@@ -237,11 +237,14 @@ func TestLinks1018_NoAccountOpNamesAnotherOwnersLink(t *testing.T) {
 	typ := reflect.TypeOf(Command{})
 	for _, op := range AccountOps() {
 		base := lnkCmd(op)
-		if op == OpLogin || op == OpRedeem || strings.HasPrefix(op, "my-node") || op == OpProfileSet || op == OpSignOutAll || op == OpDelete {
+		if op == OpLogin || op == OpRedeem || strings.HasPrefix(op, "my-node") || op == OpProfileSet || op == OpSignOutAll || op == OpDelete || op == OpSignInTouch {
 			base = m1Valid(op)
 		}
 		if strings.HasPrefix(op, "identity-") {
 			base = idCmd(op)
+		}
+		if strings.HasPrefix(op, "passkey-") {
+			base = pkCmd(op)
 		}
 		if err := base.Validate(); err != nil {
 			t.Fatalf("%s: the base command is invalid: %v", op, err)

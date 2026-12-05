@@ -18,7 +18,7 @@ Your companion radio is your account. There is no password and no e-mail.
 
 ![The sign-in card on a phone: Sign in with Bluetooth, Sign in with USB, and the code steps below](img/owner-guide/owner-signin-phone.png)
 
-1. Open **Home** and tap **Sign in with your companion**, or go to `#/account`.
+1. Open **Home** and tap **Sign in to keep My Mesh on every device**, or go to `#/account`.
 2. Close the MeshCore app on your phone first. A companion talks to one app at a time.
 3. Choose how:
    - **Sign in with Bluetooth**: your companion has Bluetooth firmware and is close by.

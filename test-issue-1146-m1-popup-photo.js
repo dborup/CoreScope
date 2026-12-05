@@ -271,6 +271,50 @@ test('popupStation keeps at most 200 nodes: the 201st evicts the first', async (
   assert.strictEqual(calls.length, n0 + 1, 'the first was evicted');
 });
 
+// ── The thumbnail's height: 120 px on a desktop, 72 px on a phone ────────
+// Innermost style rules of a stylesheet, one pass: { sel, body, media },
+// media being the nearest enclosing @media prelude ('' outside any).
+function cssRules(file) {
+  const css = fs.readFileSync(PUB(file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const out = [], stack = [];
+  let start = 0;
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === '{') {
+      stack.push({ prelude: css.slice(start, i).split(';').pop().trim(), body: i + 1 });
+      start = i + 1;
+    } else if (css[i] === '}') {
+      const top = stack.pop();
+      if (top && top.prelude[0] !== '@') {
+        const media = stack.filter((s) => s.prelude.startsWith('@media')).pop();
+        out.push({ sel: top.prelude, body: css.slice(top.body, i), media: media ? media.prelude : '' });
+      }
+      start = i + 1;
+    }
+  }
+  return out;
+}
+const declOf = (body, prop) => {
+  const m = body.match(new RegExp('(?:^|[;{\\s])' + prop + '\\s*:\\s*([^;]+)'));
+  return m ? m[1].trim() : null;
+};
+
+test('the popup photo is 120 px tall on a desktop and 72 px on a phone (the bottom nav\'s breakpoint or a short landscape screen), cover in both', () => {
+  const NAV = '(max-width: 768px)', SHORT = '(max-height: 560px)';
+  const PHONE = '@media ' + NAV + ', ' + SHORT;
+  // The width is the one the bottom nav and the popup's other phone rules
+  // use (#982), so a popup with the nav under it is a phone one; the height
+  // is #839's short landscape screen (a phone on its side, no bottom nav).
+  assert.ok(cssRules('bottom-nav.css').some((r) => r.media === '@media ' + NAV && r.sel === '.bottom-nav' && declOf(r.body, 'display') === 'flex'),
+    'the bottom nav is no longer shown at ' + NAV);
+  assert.ok(cssRules('style.css').some((r) => r.media.startsWith('@media ' + SHORT + ' and (orientation: landscape)')),
+    'no short landscape rules at ' + SHORT);
+  const rules = cssRules('style.css').filter((r) => r.sel.split(',').map((s) => s.trim()).includes('.map-popup-photo img'));
+  const heights = rules.filter((r) => declOf(r.body, 'height') !== null).map((r) => [r.media, declOf(r.body, 'height')]);
+  assert.deepStrictEqual(heights, [['', '120px'], [PHONE, '72px']], 'heights by media: ' + JSON.stringify(heights));
+  const fits = rules.filter((r) => declOf(r.body, 'object-fit') !== null).map((r) => [r.media, declOf(r.body, 'object-fit')]);
+  assert.deepStrictEqual(fits, [['', 'cover']], 'object-fit by media: ' + JSON.stringify(fits));
+});
+
 (async () => {
   let passed = 0, failed = 0;
   for (const t of tests) {

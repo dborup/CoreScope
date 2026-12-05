@@ -615,7 +615,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     dd.appendChild(A.badge(o, document));
     var note = document.createElement('div');
     note.className = 'text-muted obs-approx-note';
-    note.textContent = 'Estimated from ' + A.neighbours(o) + ' (no GPS)';
+    note.textContent = A.estimateNote(o);
     dd.appendChild(note);
     dl.insertBefore(dd, dl.children[2] || null);
     dl.insertBefore(dt, dd);

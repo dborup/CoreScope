@@ -7,8 +7,13 @@
  * of test-fixtures/e2e-fixture.db (or E2E_FIXTURE_DB) seeded with
  * test-fixtures/seed-1122-observer-postnummer.sql: one observer placed in
  * 8000 Aarhus C from 2 neighbours (its name carries markup), one in 5000
- * Odense C from 1 neighbour. The fixture's own observers all have an IATA
- * fix, so they are not placed. Ports from E2E_PORT_BASE (default 13900).
+ * Odense C from 1 neighbour, and (#1122 M3) one with the IATA code BLL in
+ * 7100 Vejle from 1 neighbour: a known region code no longer keeps an
+ * observer off the placement. A CPH-coded observer with no neighbour is not
+ * placed (nothing to place it by). The fixture's own observers (US IATA
+ * codes) have no Danish neighbours, so they are not placed. One #wardriving
+ * message is heard by the BLL and the CPH observer. Ports from
+ * E2E_PORT_BASE (default 13900).
  *
  * Asserts, in light and dark:
  *   1. Desktop 1440x900, Observers: each placed row has a dashed "≈ <code>
@@ -26,16 +31,25 @@
  *      tap (phone) on an approximate marker picks no endpoint and sends no
  *      /api/terrain/profile request; on desktop an end dragged onto the
  *      marker does not snap to it (the drop stays a free point).
+ *   5. (#1122 M3) Analytics → Wardriving, desktop and phone: the BLL
+ *      observer's Location is the "≈ 7100 Vejle" chip (DOM-built, title
+ *      "estimated from 1 neighbour"), with no coordinates and no IATA
+ *      badge; the CPH observer falls back to its IATA centroid and badge.
+ *      On the phone (touch) "Estimated from 1 neighbour (no GPS)" is
+ *      visible text under the chip, in --text-muted, wrapped inside its
+ *      cell (not clipped), with no sideways scroll; on desktop it stays hidden (the title has it).
  *   3. Phone 375x560 with touch, cold start on Observers: a real tap on the
  *      Odense row opens the slide-over, which says "≈ 5000 Odense C" and
  *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. A real tap
  *      on "Open full detail" closes the slide-over and opens the full page,
  *      which shows the same Location card, uncovered. On the Map a real tap on the Aarhus marker opens its
  *      popup.
- *   5. Full detail page #/observers/<id> (desktop, light and dark): a placed
+ *   6. Full detail page #/observers/<id> (desktop, light and dark): a placed
  *      observer has a Location card with the chip and "Estimated from N
  *      neighbours (no GPS)", its name markup as text and no coordinates; a
- *      fixture observer (not placed) has no Location card.
+ *      fixture observer (not placed) has no Location card. (#1122 M3) The
+ *      BLL observer's page shows Region BLL and "≈ 7100 Vejle"; the CPH
+ *      observer's shows Region CPH and no Location card.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -56,6 +70,8 @@ const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const AAR = '1122a10000000000000000000000000000000000000000000000000000000001';
 const ODE = '1122a20000000000000000000000000000000000000000000000000000000002';
+const BLL = '1122a30000000000000000000000000000000000000000000000000000000003';
+const CPH = '1122a40000000000000000000000000000000000000000000000000000000004';
 const SEED = 'test-fixtures/seed-1122-observer-postnummer.sql';
 
 let passed = 0, failed = 0;
@@ -176,6 +192,21 @@ async function detailDesktop(page, base, theme) {
   assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on an unplaced observer');
 }
 
+// #1122 M3: the BLL observer (IATA code and a neighbour) is placed, so its
+// full page shows Region BLL and the Location card; the CPH one (no
+// neighbour) keeps its region and gets no Location card.
+async function detailIata(page, base) {
+  await page.goto(base + '/#/observers/' + BLL);
+  await detailLocation(page, '7100', 'Vejle', '1 neighbour');
+  assert.equal(await page.$eval('[data-obs-card="region"] .badge-region', b => b.textContent), 'BLL');
+  await page.goto(base + '/#/observers/' + CPH);
+  await page.waitForSelector('#obsDetailContent .obs-info-grid', { timeout: 15000 });
+  await page.waitForTimeout(300);
+  assert.equal(await page.$eval('[data-obs-card="region"] .badge-region', b => b.textContent), 'CPH');
+  assert.equal(await page.$$eval(DETAIL_LOC, l => l.length), 0, 'Location card on the CPH observer');
+  assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on the CPH observer');
+}
+
 const rowSel = (id) => '#obsTable tbody tr[data-observer-id="' + id + '"]';
 
 async function observersDesktop(page, base, api, theme) {
@@ -192,7 +223,10 @@ async function observersDesktop(page, base, api, theme) {
   assert.deepEqual(chips.sort((a, b) => a.id < b.id ? -1 : 1), [
     { id: AAR, text: '≈ 8000 Aarhus C', title: 'Approximate position: estimated from 2 neighbours', n: 1 },
     { id: ODE, text: '≈ 5000 Odense C', title: 'Approximate position: estimated from 1 neighbour', n: 1 },
+    { id: BLL, text: '≈ 7100 Vejle', title: 'Approximate position: estimated from 1 neighbour', n: 1 },
   ]);
+  // #1122 M3: the IATA-coded observer keeps its region badge next to the chip.
+  assert.equal(await page.$eval(rowSel(BLL) + ' .badge-region', b => b.textContent), 'BLL');
   const xss = await page.evaluate(id => ({
     ran: window.__xss1122 === 1,
     img: !!document.querySelector('#obsTable tr[data-observer-id="' + id + '"] img'),
@@ -221,7 +255,7 @@ async function observersDesktop(page, base, api, theme) {
 
 async function mapReady(page, base) {
   await page.goto(base + '/#/map');
-  await page.waitForFunction(() => document.querySelectorAll('.obs-approx-marker').length === 2 && window.__mc_map, null, { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll('.obs-approx-marker').length === 3 && window.__mc_map, null, { timeout: 20000 });
 }
 
 async function mapDesktop(page, base, api, theme) {
@@ -248,8 +282,8 @@ async function mapDesktop(page, base, api, theme) {
     }
   });
   const want = api.map(o => ({ label: '≈ ' + o.approxPostnummer.code + ' ' + o.approxPostnummer.name, lat: o.approxLat, lon: o.approxLon })).sort((a, b) => a.label < b.label ? -1 : 1);
-  assert.equal(markers.length, 2);
-  for (let i = 0; i < 2; i++) {
+  assert.equal(markers.length, 3);
+  for (let i = 0; i < 3; i++) {
     assert.equal(markers[i].label, want[i].label);
     assert.equal(markers[i].dot, 'dashed');
     // The label pill is dashed too, all round, in the observer colour.
@@ -257,8 +291,11 @@ async function mapDesktop(page, base, api, theme) {
     assert.equal(markers[i].pillColor, markers[i].want, markers[i].label + ' pill colour');
     assert.ok(markers[i].opacity < 1, 'dot must be see-through');
   }
-  assert.equal(markers[0].title, 'Approximate position: estimated from 1 neighbour');
-  assert.equal(markers[1].title, 'Approximate position: estimated from 2 neighbours');
+  assert.deepEqual(markers.map(m => m.label + ' | ' + m.title), [
+    '≈ 5000 Odense C | Approximate position: estimated from 1 neighbour',
+    '≈ 7100 Vejle | Approximate position: estimated from 1 neighbour',
+    '≈ 8000 Aarhus C | Approximate position: estimated from 2 neighbours',
+  ]);
   // At street zoom nothing overlaps, so (no deconfliction offset) each
   // marker sits on the server's approxLat/approxLon (within the ~1 m a
   // zoom repositioning's pixel rounding moves it).
@@ -355,6 +392,69 @@ async function phone(page, base, api, theme) {
   await shot(page, 'map-phone-' + theme);
 }
 
+// #1122 M3: Analytics → Wardriving, Coverage by Observer.
+async function wardriving(page, base, theme, phoneView) {
+  await page.goto(base + '/#/analytics?tab=wardriving');
+  await page.waitForSelector('#wardrivingObservers .obs-approx-badge', { timeout: 20000 });
+  const rows = await page.$$eval('#wardrivingObservers tbody tr', trs => trs.map(tr => ({
+    name: tr.cells[0].textContent, region: tr.cells[1].textContent, loc: tr.cells[2].textContent,
+    chip: tr.cells[2].querySelector('.obs-approx-badge') && {
+      text: tr.cells[2].querySelector('.obs-approx-badge').firstChild.textContent,
+      title: tr.cells[2].querySelector('.obs-approx-badge').getAttribute('title'),
+      dashed: getComputedStyle(tr.cells[2].querySelector('.obs-approx-badge')).borderTopStyle,
+    },
+    iataBadge: [...tr.cells[2].querySelectorAll('.badge')].some(b => b.textContent === 'IATA'),
+  })));
+  const placed = rows.find(r => r.name === 'E2E 1122 Airport');
+  assert.ok(placed, 'no wardriving row for the BLL observer: ' + JSON.stringify(rows));
+  assert.equal(placed.region, 'BLL');
+  assert.deepEqual(placed.chip, { text: '≈ 7100 Vejle', title: 'Approximate position: estimated from 1 neighbour', dashed: 'dashed' });
+  assert.equal(placed.iataBadge, false, 'IATA badge on a postnummer row');
+  assert.ok(!/\d+\.\d{2}/.test(placed.loc), 'coordinates on a postnummer row: ' + placed.loc);
+  const cph = rows.find(r => r.name === 'E2E 1122 Airport only');
+  assert.ok(cph && cph.iataBadge && !cph.chip && cph.loc.startsWith('55.62, 12.66'),
+    'the CPH observer falls back to its IATA centroid: ' + JSON.stringify(cph));
+  if (phoneView) {
+    const vis = await page.$eval('#wardrivingObservers .obs-approx-badge', b => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    assert.ok(vis, 'chip not visible on the phone');
+  }
+  // #1167 review: touch has no hover title, so the explanation is visible
+  // text under the chip there (as on the Observers page); with a mouse it
+  // stays hidden and the title carries it. The cell gains no tap target.
+  const note = await page.evaluate((name) => {
+    const tr = [...document.querySelectorAll('#wardrivingObservers tbody tr')].find(t => t.cells[0].textContent === name);
+    const cell = tr.cells[2];
+    const n = cell.querySelector('.obs-approx-touch-note');
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--text-muted)';
+    document.body.appendChild(probe);
+    const muted = getComputedStyle(probe).color;
+    probe.remove();
+    const r = n && n.getBoundingClientRect();
+    const chip = cell.querySelector('.obs-approx-badge').getBoundingClientRect();
+    return n && {
+      text: n.textContent, ariaHidden: n.getAttribute('aria-hidden'), display: getComputedStyle(n).display,
+      shown: r.width > 0 && r.height > 0, below: r.top >= chip.bottom - 1, color: getComputedStyle(n).color, muted,
+      fits: r.right <= cell.getBoundingClientRect().right + 0.5 && n.scrollWidth <= n.clientWidth,
+      targets: cell.querySelectorAll('a, button, input, [tabindex]').length,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  }, 'E2E 1122 Airport');
+  assert.ok(note, 'no touch note in the BLL Location cell');
+  assert.equal(note.text, 'Estimated from 1 neighbour (no GPS)');
+  assert.equal(note.ariaHidden, 'true');
+  assert.equal(note.targets, 0, 'a tap target in the Location cell');
+  if (phoneView) {
+    assert.ok(note.display === 'block' && note.shown && note.below, 'touch note not visible under the chip: ' + JSON.stringify(note));
+    assert.ok(note.fits, 'touch note clipped by its cell: ' + JSON.stringify(note));
+    assert.equal(note.color, note.muted, 'touch note is not --text-muted');
+    assert.ok(note.overflow <= 0, 'sideways scroll on the phone: ' + note.overflow);
+  } else {
+    assert.equal(note.display, 'none', 'touch note shown with a mouse');
+  }
+  await shot(page, 'wardriving-' + (phoneView ? 'phone-' : 'desktop-') + theme);
+}
+
 const TOGGLE = '[data-testid="map-profile-toggle"]';
 
 async function approxDot(page, code) {
@@ -448,27 +548,33 @@ async function profileNoPick(page, base, api, touch) {
   const srv = await startServer(serverBin, dir, {}, SEED);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
-    console.log('\n=== #1122 M2 approximate observers (E2E) ===');
+    console.log('\n=== #1122 M2/M3 approximate observers (E2E) ===');
     // The placement is built on the neighbour-graph rebuild at startup.
     let api = [];
-    for (let n = 0; n < 100 && api.length < 2; n++) {
+    for (let n = 0; n < 100 && api.length < 3; n++) {
       const r = await (await fetch(srv.base + '/api/observers?fresh=' + n)).json();
       api = r.observers.filter(o => o.positionSource === 'postnummer');
-      if (api.length < 2) await new Promise(res => setTimeout(res, 200));
+      if (api.length < 3) await new Promise(res => setTimeout(res, 200));
     }
-    await step('API: the two seeded observers are placed, nobody else', async () => {
-      assert.deepEqual(api.map(o => o.id).sort(), [AAR, ODE]);
+    await step('API: the three seeded observers are placed (the IATA-coded one too), nobody else', async () => {
+      assert.deepEqual(api.map(o => o.id).sort(), [AAR, ODE, BLL]);
       for (const o of api) assert.equal(o.lat, null);
+      const bll = api.find(o => o.id === BLL);
+      assert.equal(bll.iata, 'BLL');
+      assert.deepEqual(bll.approxPostnummer, { code: '7100', name: 'Vejle' });
     });
     for (const theme of ['light', 'dark']) {
       const desk = await newPage(browser, theme, { width: 1440, height: 900 });
       await step('desktop ' + theme + ': Observers chips', () => observersDesktop(desk, srv.base, api, theme));
       await step('desktop ' + theme + ': Map markers and popup', () => mapDesktop(desk, srv.base, api, theme));
       await step('desktop ' + theme + ': full detail page Location card', () => detailDesktop(desk, srv.base, theme));
+      await step('desktop ' + theme + ': full detail page of the IATA-coded observers', () => detailIata(desk, srv.base));
+      await step('desktop ' + theme + ': Wardriving chip before IATA', () => wardriving(desk, srv.base, theme, false));
       assert.deepEqual(desk._errors || [], []);
       await desk.context().close();
       const ph = await newPage(browser, theme, { width: 375, height: 560 }, true);
       await step('phone 375x560 ' + theme + ': real taps, slide-over, full detail page and map popup', () => phone(ph, srv.base, api, theme));
+      await step('phone 375x560 ' + theme + ': Wardriving chip before IATA', () => wardriving(ph, srv.base, theme, true));
       await ph.context().close();
     }
     const dp = await newPage(browser, 'light', { width: 1440, height: 900 }, false, true);

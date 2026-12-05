@@ -1,7 +1,7 @@
 package main
 
-// #1122 M1 — an observer with no position of its own and no IATA fix is
-// placed at the postnummer its neighbours put it in: /api/observers and
+// #1122 M1 — an observer with no position of its own (since M3 also one
+// with a known IATA code, observer_postnummer_iata_test.go) is placed at the postnummer its neighbours put it in: /api/observers and
 // /api/observers/{id} carry positionSource "postnummer", the code and name,
 // the neighbour count and the code's label point. Computed on the neighbour
 // graph rebuild, never on a request.
@@ -200,8 +200,8 @@ func TestObserverPostnummerPlacement(t *testing.T) {
 			t.Errorf("real lat/lon = %v, %v", o.Lat, o.Lon)
 		}
 	})
-	t.Run("IATA fix unchanged", func(t *testing.T) {
-		op1122AssertNotPlaced(t, rows[op1122IATA])
+	t.Run("IATA code placed too (M3)", func(t *testing.T) {
+		op1122AssertPlaced(t, rows[op1122IATA], "8000", "Aarhus C", 1)
 	})
 	t.Run("detail endpoint", func(t *testing.T) {
 		o, raw := op1122Detail(t, router, op1122Inside)
@@ -209,7 +209,7 @@ func TestObserverPostnummerPlacement(t *testing.T) {
 		if string(raw["positionSource"]) != `"postnummer"` || string(raw["approxPostnummer"]) != `{"code":"8000","name":"Aarhus C"}` {
 			t.Errorf("wire shape: positionSource=%s approxPostnummer=%s", raw["positionSource"], raw["approxPostnummer"])
 		}
-		for _, id := range []string{op1122Real, op1122IATA, op1122Far} {
+		for _, id := range []string{op1122Real, op1122Far} {
 			o, raw := op1122Detail(t, router, id)
 			op1122AssertNotPlaced(t, o)
 			for _, k := range []string{"positionSource", "approxPostnummer", "approxNeighborCount", "approxLat", "approxLon"} {
@@ -302,24 +302,20 @@ func TestObserverPostnummerRefreshedOnGraphRebuild(t *testing.T) {
 	op1122AssertPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside], "8000", "Aarhus C", 2)
 }
 
-// An observer that gains a real position, or an IATA fix, between two
-// rebuilds is served as it is now, not as the snapshot saw it.
+// An observer that gains a real position between two rebuilds is served as
+// it is now, not as the snapshot saw it. (Gaining an IATA code no longer
+// withdraws a placement: TestObserverPostnummerIATAGainedKeepsPlacement.)
 func TestObserverPostnummerRealPositionWins(t *testing.T) {
 	srv, router := op1122Server(t, &Config{Port: 3000})
 	srv.recomputeObserverPostnummer()
 	op1122Exec(t, srv.db, "INSERT INTO nodes (public_key, name, role, lat, lon) VALUES (?, 'Inside', 'repeater', 56.2, 10.1)", op1122Inside)
-	op1122Exec(t, srv.db, "UPDATE observers SET iata = 'AAR' WHERE id = ?", op1122Sea)
-	rows := op1122List(t, router, "/api/observers?bypass=1")
-	op1122AssertNotPlaced(t, rows[op1122Inside])
-	op1122AssertNotPlaced(t, rows[op1122Sea])
-	for _, id := range []string{op1122Inside, op1122Sea} {
-		o, _ := op1122Detail(t, router, id)
-		op1122AssertNotPlaced(t, o)
-	}
+	op1122AssertNotPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside])
+	o, _ := op1122Detail(t, router, op1122Inside)
+	op1122AssertNotPlaced(t, o)
 }
 
 // The snapshot itself holds only observers to place: none with a real
-// position, an IATA fix or no estimate, and nothing at all when the feature
+// position or no estimate (an IATA code does not matter since M3), and nothing at all when the feature
 // is off. The serving path checks again (TestObserverPostnummerRealPositionWins).
 func TestObserverPostnummerSnapshotContents(t *testing.T) {
 	srv, _ := op1122Server(t, &Config{Port: 3000})
@@ -331,7 +327,7 @@ func TestObserverPostnummerSnapshotContents(t *testing.T) {
 	for id := range snap.byID {
 		got[id] = true
 	}
-	want := map[string]bool{op1122Inside: true, op1122Sea: true, op1122Hidden: true, op1122Zero: true}
+	want := map[string]bool{op1122Inside: true, op1122Sea: true, op1122Hidden: true, op1122Zero: true, op1122IATA: true}
 	if len(got) != len(want) {
 		t.Fatalf("snapshot ids %v, want %v", got, want)
 	}
@@ -357,7 +353,8 @@ func TestObserverPostnummerDisabledServesNothing(t *testing.T) {
 	op1122AssertNotPlaced(t, o)
 }
 
-// An unknown IATA code is no fix: the observer is placed.
+// An unknown IATA code: the observer is placed (as is one with a known code
+// since M3).
 func TestObserverPostnummerUnknownIATA(t *testing.T) {
 	srv, router := op1122Server(t, &Config{Port: 3000})
 	op1122Exec(t, srv.db, "UPDATE observers SET iata = 'ZZ9' WHERE id = ?", op1122Inside)
@@ -366,13 +363,40 @@ func TestObserverPostnummerUnknownIATA(t *testing.T) {
 }
 
 // The rebuild cost at the scale the issue measured (about 25 unpositioned
-// observers of 95), each with a few positioned neighbours.
+// observers of 95), each with a few positioned neighbours. "iata" gives
+// every unpositioned one a known IATA code: since #1122 M3 they are placed
+// too, so the rebuild must cost the same.
 func BenchmarkObserverPostnummerRecompute(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		iata string
+		pad  int
+	}{{"no-iata", "", 0}, {"iata", "CPH", 0}, {"iata-2k-nodes", "CPH", 2000}} {
+		b.Run(tc.name, func(b *testing.B) { benchObserverPostnummerRecompute(b, tc.iata, tc.pad) })
+	}
+}
+
+// benchObserverPostnummerRecompute builds the fixture: 95 observers, the
+// first 25 unpositioned (with iata, if set) with 4 neighbours each, plus pad
+// unrelated positioned nodes, each with one neighbour edge, so the node and
+// edge tables are at production size (about 2K nodes).
+func benchObserverPostnummerRecompute(b *testing.B, iata string, pad int) {
 	db := setupTestDB(b)
 	now := time.Now().UTC().Format(time.RFC3339)
+	for i := 0; i < pad; i++ {
+		pk := fmt.Sprintf("e122%060d", i)
+		db.conn.Exec("INSERT INTO nodes (public_key, name, lat, lon) VALUES (?, ?, ?, ?)", pk, pk, 54.8+0.001*float64(i), 9.0+0.002*float64(i))
+		if i > 0 {
+			db.conn.Exec("INSERT INTO neighbor_edges (node_a, node_b, count) VALUES (?, ?, 3)", pk, fmt.Sprintf("e122%060d", i-1))
+		}
+	}
 	for i := 0; i < 95; i++ {
 		id := fmt.Sprintf("c1220000000000000000000000000000000000000000000000000000000%05d", i)
-		if _, err := db.conn.Exec("INSERT INTO observers (id, name, last_seen) VALUES (?, ?, ?)", id, id, now); err != nil {
+		var ia interface{}
+		if iata != "" && i < 25 {
+			ia = iata
+		}
+		if _, err := db.conn.Exec("INSERT INTO observers (id, name, iata, last_seen) VALUES (?, ?, ?, ?)", id, id, ia, now); err != nil {
 			b.Fatal(err)
 		}
 		if i >= 25 {

@@ -400,6 +400,29 @@ function makeApiStub(wardrivingResp, resolveHopsResp) {
     assert.ok(unknownRow.includes('—'), 'UnknownObs (no resolvable IATA) should show a dash for its location, not blank/null');
   });
 
+  await testAsync('#1122 M3: a postnummer row shows a chip slot, no coordinates and no IATA badge', async () => {
+    const resp = makeWardrivingResponse();
+    resp.observers = resp.observers.concat([{ observerId: '3', observerName: 'PlacedObs', iata: 'CPH', positionSource: 'postnummer',
+      approxPostnummer: { code: '8000', name: '<img src=x onerror=alert(1)>' }, approxNeighborCount: 2, observationCount: 1, messageCount: 1 }]);
+    const ctx = makeAnalyticsSandbox(makeApiStub(resp));
+    const container = { querySelector: () => null };
+    const filled = [];
+    ctx.document.getElementById = (id) => id === 'wardrivingObservers' ? container : null;
+    ctx.window.ObserverApprox = { fillSlots: (root, rows) => { filled.push([root, rows]); return 1; } };
+    const el = fakeEl();
+    await ctx.window._analyticsRenderWardrivingTab(el);
+    const section = el.innerHTML.slice(el.innerHTML.indexOf('Coverage by Observer'));
+    const i = section.indexOf('PlacedObs');
+    const row = section.slice(i, section.indexOf('</tr>', i));
+    assert.ok(row.includes('data-obs-approx-slot="2"'), 'the row carries its chip slot: ' + row);
+    assert.ok(!row.includes('onerror'), 'the DAGI name is never in the HTML string');
+    assert.ok(!row.includes('55.62') && !row.includes('>IATA<'), 'no coordinates and no IATA badge: ' + row);
+    assert.ok(section.includes('<th>Location</th>'), 'the column is named Location');
+    assert.strictEqual(filled.length, 1, 'fillSlots runs once after the render');
+    assert.strictEqual(filled[0][0], container);
+    assert.strictEqual(filled[0][1].length, 3);
+  });
+
   await testAsync('shows empty-state messages when the window has no wardriving activity', async () => {
     const ctx = makeAnalyticsSandbox(makeApiStub(makeWardrivingResponse({
       totalMessages: 0, topSenders: [], entryPoints: [], observers: [], timeSeries: [],
