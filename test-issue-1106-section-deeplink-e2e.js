@@ -31,8 +31,10 @@
  *      1.6 s or more after the page rendered, the paths still out) does not
  *      end the hold: the section still lands once the paths are in (#1184
  *      review F2);
- *   5. a reader who scrolls (wheel) or taps before the late content arrives
- *      keeps their place: nothing scrolls the page after their input.
+ *   5. a reader who scrolls (wheel on desktop, a real touch swipe on the
+ *      phone) before the late content arrives keeps their place: nothing
+ *      scrolls the page after their input, and the page calls no
+ *      scrollIntoView after it (#1184 review F3).
  *
  * Needs: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN; optional
  * CHROMIUM_PATH, E2E_PORT_BASE, E2E_FIXTURE_DB.
@@ -68,6 +70,13 @@ async function open(browser, base, ctxOpts, link, inApp, gate) {
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
+  // Counts the page's own scrollIntoView calls, so a step can assert that
+  // none came after the reader's input.
+  await page.addInitScript(() => {
+    window.__sivCalls = 0;
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () { window.__sivCalls++; return orig.apply(this, arguments); };
+  });
   await page.route(/\/api\/nodes\/[^/]+\/paths/, async (route) => { await delay(PATHS_DELAY_MS); await gate; await route.continue(); });
   if (inApp) {
     await page.goto(base + '/#/nodes', { waitUntil: 'domcontentloaded' });
@@ -131,13 +140,20 @@ function gated() {
 // it still for 400 ms, so the reader's input comes after it.
 async function settled(page) {
   await page.waitForFunction(() => document.getElementById('nodeFullBody').scrollTop > 0, null, { timeout: 5000 });
-  let last = -1, still = 0;
-  for (let i = 0; i < 60 && still < 4; i++) {
+  return still(page);
+}
+
+// still waits until the box has not moved for 400 ms (a smooth scroll or a
+// swipe's fling is over) and returns its scrollTop.
+async function still(page) {
+  let last = -1, same = 0;
+  for (let i = 0; i < 60 && same < 4; i++) {
     const top = await page.$eval('#nodeFullBody', (b) => b.scrollTop);
-    still = top === last ? still + 1 : 0;
+    same = top === last ? same + 1 : 0;
     last = top;
     await delay(100);
   }
+  return last;
 }
 
 // refreshed: a re-render of the node already shown (theme-refresh, as the
@@ -232,18 +248,34 @@ async function main() {
       await ctx.close();
     });
 
-    await step('375x560 touch: a tap before the paths arrive keeps the reader\'s place', async () => {
-      const paths = gated();
-      const { ctx, page } = await open(browser, BASE, PHONE, '#/nodes/' + PK + '?section=node-neighbors', false, paths.gate);
-      await settled(page);
-      const at = await page.$eval('#fullNeighborsHeader', (h) => { const r = h.getBoundingClientRect(); return { x: r.x + 8, y: r.y + r.height / 2 }; });
-      const before = await page.$eval('#nodeFullBody', (b) => b.scrollTop);
-      await page.touchscreen.tap(at.x, at.y);
-      paths.release();
-      await pathsIn(page);
-      await delay(1500);
-      assert.equal(await page.$eval('#nodeFullBody', (b) => b.scrollTop), before, 'scrolled after the reader\'s tap');
-      await ctx.close();
+    // #1184 review F3: a real touch swipe (a tap does not move the box, so
+    // nothing needed correcting and the step passed without any let-go).
+    // The reader swipes 200 px up, away from the section; under the hold the
+    // late paths would put the section back with a scrollIntoView, undoing
+    // it. The browser's own scroll anchoring may still shift scrollTop by a
+    // few px when the paths heading fills in above the reader's view (17 px
+    // in a run, with no scroll call), so the step checks the page's scroll
+    // calls and the section, not scrollTop.
+    await step('375x560 touch: a swipe before the paths arrive keeps the reader\'s place', async () => {
+      for (const id of ['node-neighbors', 'node-scope-check']) {
+        const paths = gated();
+        const { ctx, page } = await open(browser, BASE, PHONE, '#/nodes/' + PK + '?section=' + id, false, paths.gate);
+        const before = await settled(page);
+        const box = await page.$eval('#nodeFullBody', (b) => { const r = b.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height * 0.3) }; });
+        const cdp = await ctx.newCDPSession(page);
+        const calls = await page.evaluate(() => window.__sivCalls);
+        await cdp.send('Input.synthesizeScrollGesture', { x: box.x, y: box.y, yDistance: 200, gestureSourceType: 'touch', speed: 800 });
+        const swiped = await still(page);
+        assert.equal(await page.evaluate(() => window.__sivCalls), calls, id + ': scrollIntoView during the reader\'s swipe (' + before + ' → ' + swiped + ')');
+        assert.ok(swiped < before - 50, id + ': the swipe did not scroll the page (' + before + ' → ' + swiped + ')');
+        paths.release();
+        await pathsIn(page);
+        await delay(1500);
+        assert.equal(await page.evaluate(() => window.__sivCalls), calls, id + ': scrollIntoView after the reader\'s swipe');
+        const w = await where(page, id);
+        assert.ok(w && w.top > 50, id + ': put back after the reader\'s swipe ' + JSON.stringify(w));
+        await ctx.close();
+      }
     });
   } finally {
     await browser.close();
