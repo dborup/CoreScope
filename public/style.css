@@ -7634,10 +7634,16 @@ body.embed .warmup-pills { display: none !important; }
 /* #1146: the station photo in a node popup, as wide as the popup's text
  * (the percentage width adds nothing to Leaflet's width measurement; the
  * E2E pins that the popup keeps its width). The fixed height keeps it from
- * jumping while the image loads. */
+ * jumping while the image loads. A desktop has the room for a 120 px strip;
+ * a phone keeps 72 px so the popup's links and chips stay on screen: up
+ * to the bottom nav's breakpoint, and on a short landscape screen (#839's
+ * max-height), where a 120 px strip pushes the chips off the map. */
 .map-popup-photo { display: block; margin-top: 8px; }
-.map-popup-photo img { display: block; width: 100%; height: 72px; object-fit: cover;
+.map-popup-photo img { display: block; width: 100%; height: 120px; object-fit: cover;
   border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+@media (max-width: 768px), (max-height: 560px) {
+  .map-popup-photo img { height: 72px; }
+}
 .leaflet-container .map-popup-tools .node-action-chip { color: var(--text-on-accent); }
 /* #982: on a phone View Node and Show Neighbors are finger-sized, like the
    chips under them, and so is the popup's × (on a dense map it is how a
