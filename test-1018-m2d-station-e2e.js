@@ -221,6 +221,39 @@ async function main() {
         assert.strictEqual((await page.locator(OWNER + ' [data-testid="ac-submit"]').textContent()).trim(), 'Save');
       });
 
+      // Review PR#1148 J2: while /history is slow the hint makes no promise;
+      // for a held link it never reads "used straight away" at all.
+      await step(`${run.label}: the owner hint stays neutral until /history answers (J2)`, async () => {
+        const HIST = '**/account/nodes/*/history';
+        const hintSel = OWNER + ' [data-testid="acst-owner-hint"]';
+        for (const held of [false, true]) {
+          let release;
+          const gate = new Promise((res) => { release = res; });
+          const seen = [];
+          const handler = async (r) => {
+            await gate;
+            if (!held) return r.continue().catch(() => {});
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries: [], review: 'objection' }) });
+          };
+          await page.route(HIST, handler);
+          try {
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.waitForSelector(hintSel);
+            seen.push(await page.locator(hintSel).textContent());
+            await page.waitForTimeout(400);
+            seen.push(await page.locator(hintSel).textContent());
+            release();
+            const want = held ? /waits for the administrator/ : /used straight away/;
+            await page.waitForFunction(([sel, re]) => new RegExp(re).test(document.querySelector(sel).textContent), [hintSel, want.source], { timeout: 10000 });
+          } finally { release(); await page.unroute(HIST, handler); }
+          for (const t of seen) {
+            assert.ok(/You own this node/.test(t) && !/straight away|waits for the administrator/.test(t), (held ? 'held: ' : 'free: ') + 'hint before /history: ' + t);
+          }
+        }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(hintSel);
+      });
+
       await step(`${run.label}: everything in one go — Save applies it and the Station block shows it at once`, async () => {
         const posts = [];
         const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };

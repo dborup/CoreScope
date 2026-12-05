@@ -615,4 +615,7 @@
      squeeze the status rows below their own text width. */
   .mnc-observer-panel { grid-template-columns: 1fr; }
   .mnc-observer-metric { text-align: left; margin-top: 4px; }
+  /* Review PR#1148 J4 — the card's action buttons are a 44 px touch target
+     on a phone; the desktop look is unchanged. */
+  .mnc-actions .mnc-btn { min-height: 44px; }
 }
