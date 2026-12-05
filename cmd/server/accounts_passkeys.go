@@ -9,9 +9,12 @@ package main
 //
 // Both WebAuthn ceremonies run here with github.com/go-webauthn/webauthn:
 //   - the relying party id is the host of branding.publicBaseUrl and the only
-//     accepted origin its scheme://host[:port], compared exactly by the
-//     library; without it passkeys stay off;
-//   - user verification is required, attestation is "none" (nothing about
+//     accepted origin its scheme://host[:port]; without it passkeys stay off.
+//     The library checks the authenticator's rpIdHash byte for byte and
+//     compares the client's origin by scheme and host (case-insensitive),
+//     dropping a default port (:443, :80) and ignoring any path;
+//   - user verification is required (by the library, and again here from
+//     this assertion's own flags, passkeyAssertionOK), attestation is "none" (nothing about
 //     the authenticator's make is asked for or kept), a resident key is
 //     required so the sign-in needs no user name;
 //   - a ceremony's challenge lives in passkeyChallenges only (#1283: no
@@ -25,13 +28,15 @@ package main
 // removal as passkey-remove (a revocation: never charged, ends every
 // session), and a sign-in's use as passkey-used.
 //
-// The sign counter: go-webauthn refuses a counter that did not grow past the
-// stored one (synced passkeys report 0 and are never checked). The stored
+// The sign counter: go-webauthn never refuses a counter itself; it sets
+// CloneWarning when one did not grow past the stored one (synced passkeys
+// report 0 and are never checked), and passkeyAssertionOK refuses it. The stored
 // counter and last_used_at are written by
 // passkey-used at most once per credential per account.PasskeyUseInterval,
 // never once per sign-in; between those writes passkeyUse keeps each
 // credential's highest counter in memory (bounded, passkeyUseCap), so a
-// counter that goes back is refused at once too.
+// counter that goes back is refused at once too. Only a sign-in that is about
+// to succeed is remembered (counterOK runs after the companion read).
 //
 // A passkey sign-in mints exactly the session of any other sign-in. It names
 // the account's oldest companion that is not blacklisted (a passkey belongs
@@ -40,6 +45,11 @@ package main
 // that companion to the blacklist on every request, as for any session. It
 // keeps the account's last sign-in fresh with touchLastSignIn
 // (accounts_signin_touch.go), at most once per account per day.
+//
+// Sign-in options are charged to their own hourly window (passkeyOptions,
+// loginsPerHour in size) and the per-IP window, not to the global sign-in
+// window: they cost only a bounded in-memory challenge, and a script that
+// spends them must not block code or companion sign-ins.
 //
 // Cost: not a hot path. A registration reads the account's passkeys (at most
 // MaxPasskeys rows by index); a sign-in reads one passkey by primary key and
@@ -77,9 +87,6 @@ const (
 	// last PasskeyUseInterval. Past it a sign-in still works; its use is
 	// then neither remembered nor written.
 	passkeyUseCap = 4096
-	// passkeyUserName is the user name the passkey's provider shows when
-	// the account has no display name: nothing that names the companion.
-	passkeyUserName = "Owner account"
 	// errPasskeyRefused is the one answer for a sign-in that does not do.
 	errPasskeyRefused = "this passkey cannot sign in here. Sign in with your companion instead"
 )
@@ -88,6 +95,7 @@ const (
 type passkeyRP struct {
 	rpID   string
 	origin string
+	site   string // branding.siteName, for the passkey's user name
 	wa     *webauthn.WebAuthn
 }
 
@@ -108,7 +116,7 @@ func newPasskeyRP(cfg *Config) *passkeyRP {
 	if strings.TrimSpace(site) == "" {
 		site = "CoreScope"
 	}
-	rp := &passkeyRP{rpID: strings.ToLower(u.Hostname()), origin: strings.ToLower(u.Scheme + "://" + u.Host)}
+	rp := &passkeyRP{rpID: strings.ToLower(u.Hostname()), origin: strings.ToLower(u.Scheme + "://" + u.Host), site: strings.TrimSpace(site)}
 	rp.wa, err = webauthn.New(&webauthn.Config{
 		RPID: rp.rpID, RPDisplayName: site, RPOrigins: []string{rp.origin},
 		AttestationPreference: protocol.PreferNoAttestation,
@@ -242,13 +250,18 @@ func (a *accountService) readPasskeys(ctx context.Context, aid string) ([]stored
 	return out, rows.Err()
 }
 
+// passkeyUserName is the user name and display name the passkey's provider
+// stores and shows: the site and the day the passkey is added, never the
+// account's display name or a companion's (the provider must learn no more
+// than that an account exists).
+func passkeyUserName(site string, now time.Time) string {
+	return site + " account, added " + now.UTC().Format("2006-01-02")
+}
+
 // passkeyUserOf is the webauthn user of an account with passkeys list: its
 // user handle is the stored one, or a fresh random one for the first.
-func passkeyUserOf(list []storedPasskey, displayName string) (passkeyUser, error) {
-	u := passkeyUser{name: displayName}
-	if u.name == "" {
-		u.name = passkeyUserName
-	}
+func passkeyUserOf(list []storedPasskey, name string) (passkeyUser, error) {
+	u := passkeyUser{name: name}
 	for _, p := range list {
 		if u.handle == "" {
 			u.handle = p.handle
@@ -366,7 +379,7 @@ func (s *Server) handlePasskeyRegisterOptions(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusConflict, "your account has the maximum number of passkeys. Remove one first")
 		return
 	}
-	user, err := passkeyUserOf(list, sess.displayName)
+	user, err := passkeyUserOf(list, passkeyUserName(a.passkeys.site, a.now()))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not start the passkey")
 		return
@@ -433,7 +446,7 @@ func (s *Server) handlePasskeyRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "your account has the maximum number of passkeys. Remove one first")
 			return false
 		}
-		user, _ := passkeyUserOf(list, "")
+		user, _ := passkeyUserOf(list, passkeyUserName(a.passkeys.site, a.now()))
 		user.handle = c.userHandle // the handle the authenticator was given
 		cred, err := a.passkeys.wa.CreateCredential(user, c.session, parsed)
 		if err != nil {
@@ -481,7 +494,7 @@ func (s *Server) handlePasskeyRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/account/passkeys/login/options: a sign-in ceremony, charged to
-// the sign-in windows.
+// the per-IP window and to its own hourly window (see the file comment).
 func (s *Server) handlePasskeyLoginOptions(w http.ResponseWriter, r *http.Request) {
 	a := s.accountsSvc()
 	noStore(w)
@@ -505,13 +518,13 @@ func (s *Server) handlePasskeyLoginOptions(w http.ResponseWriter, r *http.Reques
 		writeRateLimited(w, wait)
 		return
 	}
-	if ok, wait := a.logins.allow(a.now(), a.limits.LoginsPerHour); !ok {
+	if ok, wait := a.passkeyOptions.allow(a.now(), a.limits.LoginsPerHour); !ok {
 		a.ipLimiter.refund(r)
 		setRetryAfter(w, wait)
 		writeError(w, http.StatusTooManyRequests, "too many sign-ins right now, please try again later")
 		return
 	}
-	refund := func() { a.logins.refund(); a.ipLimiter.refund(r) }
+	refund := func() { a.passkeyOptions.refund(); a.ipLimiter.refund(r) }
 	assertion, session, err := a.passkeys.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		refund()
@@ -659,7 +672,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return nil, errors.New("unusable stored passkey")
 		}
-		return passkeyUser{handle: row.handle, name: passkeyUserName, creds: []webauthn.Credential{cred}}, nil
+		return passkeyUser{handle: row.handle, creds: []webauthn.Credential{cred}}, nil
 	}
 	_, cred, err := a.passkeys.wa.ValidatePasskeyLogin(handler, c.session, parsed)
 	if lookupErr != nil {
@@ -667,14 +680,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read the passkey")
 		return
 	}
-	if err != nil || cred == nil || cred.Authenticator.CloneWarning || !cred.Flags.UserVerified {
-		refused()
-		return
-	}
-	count := cred.Authenticator.SignCount
-	ok, due := a.counterOK(row.id, count, nowMs)
-	if !ok {
-		log.Printf("[accounts] a passkey sign-in was refused: its counter went back")
+	if err != nil || !passkeyAssertionOK(parsed, cred) {
 		refused()
 		return
 	}
@@ -703,12 +709,30 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not start the session")
 		return
 	}
+	// Last before the session: a sign-in refused above uses up neither the
+	// in-memory counter nor the credential's daily passkey-used.
+	count := cred.Authenticator.SignCount
+	ok, due := a.counterOK(row.id, count, nowMs)
+	if !ok {
+		log.Printf("[accounts] a passkey sign-in was refused: its counter went back")
+		refused()
+		return
+	}
 	if due {
 		a.queuePasskeyUse(aid, who.gen, row.id, count, nowMs)
 	}
 	a.touchLastSignIn(aid, who.gen, who.lastLogin, nowMs)
 	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: who.pubkey[:identityPrefixLen], IdentityName: who.name, ExpiresAt: claims.ExpiresAt})
+}
+
+// passkeyAssertionOK is the handler's own check of a verified assertion:
+// user verification from this assertion's authenticator data (cred.Flags
+// keeps the stored UV bit, so it says nothing about this sign-in) and no
+// clone warning (a counter that did not grow past the stored one).
+func passkeyAssertionOK(parsed *protocol.ParsedCredentialAssertionData, cred *webauthn.Credential) bool {
+	return parsed != nil && cred != nil && !cred.Authenticator.CloneWarning &&
+		parsed.Response.AuthenticatorData.Flags.HasUserVerified()
 }
 
 // queuePasskeyUse queues passkey-used, best effort: a full queue skips it

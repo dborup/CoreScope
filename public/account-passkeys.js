@@ -319,7 +319,8 @@
       pk.appendChild(addForm(status, deps));
     }
     pk.appendChild(el('p', 'acct-note', 'Your passkey’s provider (for example iCloud Keychain or Google Password Manager) learns that you have an account on this site. ' +
-      'It cannot read it or sign in with it. To avoid that, keep the passkey in an independent password manager or on a hardware security key.',
+      'It cannot read it or sign in with it. To avoid that, keep the passkey in an independent password manager or on a hardware security key. ' +
+      'The provider labels the passkey with this site’s name and the day it was added, never with your display name or your companion.',
       { 'data-testid': 'account-passkey-privacy' }));
     pk.appendChild(el('p', 'acct-note', 'Sign out everywhere does not remove passkeys. Remove any passkey you do not recognise.'));
     sec.appendChild(pk);

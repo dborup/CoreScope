@@ -179,3 +179,30 @@ func TestPasskeys1170_DeleteAccountRemovesPasskeys(t *testing.T) {
 		t.Error("the deleted account's passkeys are kept")
 	}
 }
+
+// #1171 review F1: a passkey-add is bound to the generation and the account
+// the server's challenge was bound to. One queued under a session that
+// ended since (sign out everywhere) stores nothing; the same passkey under
+// the current generation is stored, and only on the sender's account.
+func TestPasskeys1171_AddBoundToGenerationAndAccount(t *testing.T) {
+	r := newAccountRig(t, passkeysOn())
+	aid := r.signIn(loginA)
+	r.send(account.Command{RequestID: nextID(), Op: account.OpSignOutAll, AccountID: aid, Gen: 1})
+	if r.gen(aid) != 2 {
+		t.Fatalf("gen %d after sign out everywhere", r.gen(aid))
+	}
+	if res := r.addPasskey(aid, 1, 0, pkHandle); res.Status != account.RequestError || res.Error != errSessionEnded.Error() {
+		t.Errorf("an ended generation's add: %+v", res)
+	}
+	if n := r.passkeys(aid); n != 0 {
+		t.Fatalf("%d passkeys stored from an ended generation", n)
+	}
+	r.use(2)
+	other := r.signIn(loginB)
+	if res := r.addPasskey(aid, 2, 0, pkHandle); res.Status != account.RequestDone {
+		t.Fatalf("add under the current generation: %+v", res)
+	}
+	if r.passkeys(aid) != 1 || r.passkeys(other) != 0 {
+		t.Errorf("stored %d on the sender, %d on another account", r.passkeys(aid), r.passkeys(other))
+	}
+}

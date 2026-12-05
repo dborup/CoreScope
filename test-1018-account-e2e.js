@@ -166,7 +166,7 @@ const pathOf = (u) => new URL(u).pathname;
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       const entry = page.locator('[data-testid="home-account"]');
       await entry.waitFor({ timeout: 15000 });
-      assert(/Sign in with your companion/.test(await entry.textContent()), 'Home offers the sign-in');
+      assert(/Sign in to keep My Mesh on every device/.test(await entry.textContent()), 'Home offers the sign-in');
       await tapWhenSettled(page, '[data-testid="home-account"]');
       await page.waitForSelector('[data-testid="account-signin"]', { timeout: 10000 });
       await shot(page, `account-1-choose-${theme}`);

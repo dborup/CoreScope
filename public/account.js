@@ -1,7 +1,7 @@
 /* === CoreScope — account.js (#1018 M1, M1b, M2a; #1170 M1) === */
 'use strict';
 
-// Owner account: sign in with your companion, and the synced My nodes list.
+// Owner account: sign in (companion or passkey), and the synced My nodes list.
 //
 // Route #/account. Signed out it is the sign-in card: choose the companion
 // (search or paste its key), get a code, put it in the companion's name and
@@ -352,7 +352,7 @@
       } else {
         el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
           '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' +
-          'Sign in with your companion to keep My Mesh on every device</a>';
+          'Sign in to keep My Mesh on every device</a>';
       }
     });
   }
@@ -411,8 +411,8 @@
     var el = page();
     el.innerHTML =
       '<section class="acct-card" data-testid="account-signin">' +
-        '<h1>Sign in with your companion</h1>' +
-        '<p class="acct-lead">Your companion radio is your account: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
+        '<h1>Sign in</h1>' +
+        '<p class="acct-lead">Your companion radio is your account’s identity: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
         deviceBlock() +
         '<label class="acct-label" for="acctSearch">Which companion?</label>' +
         '<input id="acctSearch" class="input acct-input" type="text" autocomplete="off" spellcheck="false" placeholder="Companion name or public key" value="' + esc(prefill) + '">' +

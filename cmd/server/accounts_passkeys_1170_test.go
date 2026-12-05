@@ -666,12 +666,7 @@ func TestPasskeys1170_LoginWindows(t *testing.T) {
 	if _, w := e.options("/api/account/passkeys/login/options", ""); w.Code != http.StatusTooManyRequests {
 		t.Errorf("past loginsPerHour: %d", w.Code)
 	}
-	// They share the window with the code sign-ins.
-	pk := pk789("a")
-	e.addNode(pk, "Anna", "companion", false)
-	if w := e.req("POST", "/api/account/login", `{"pubkey":"`+pk+`"}`); w.Code != http.StatusTooManyRequests {
-		t.Errorf("a code sign-in after the passkey ones spent the window: %d", w.Code)
-	}
+	// Their window is their own (#1171 O1): TestPasskeys1171_LoginOptionsOwnWindow.
 }
 
 // Off (the default, or without publicBaseUrl): every passkey route is 404

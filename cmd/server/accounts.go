@@ -206,6 +206,10 @@ type accountService struct {
 	linkCodes  *ipRateLimiter   // per-account link codes (#1018 M2a), keyed by account id
 	trusted    []*net.IPNet     // webSocket.trustedProxies: who may send X-Forwarded-Host
 
+	// passkeyOptions is passkey sign-in options' own window (#1170), so
+	// spending it never blocks a code or companion sign-in.
+	passkeyOptions submissionWindow
+
 	// claimMu guards redeemed, revocations and challenges, the in-memory
 	// claims.
 	claimMu sync.Mutex

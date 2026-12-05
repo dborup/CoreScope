@@ -194,6 +194,11 @@ async function main() {
         const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
         assert.strictEqual(credentials.length, 1, 'one credential on the authenticator');
         assert.ok(credentials[0].isResidentCredential, 'a discoverable passkey');
+        // #1171 F3: the provider stores the site and the day, never the display name.
+        const day = new Date().toISOString().slice(0, 10);
+        if (credentials[0].userName !== undefined) {
+          assert.ok(/^CoreScope E2E account, added \d{4}-\d{2}-\d{2}$/.test(credentials[0].userName), 'user.name: ' + credentials[0].userName + ' (' + day + ')');
+        }
         const acc = await api('GET', '/account');
         assert.strictEqual(acc.status, 200);
         assert.strictEqual(acc.body.passkeys.length, 1, JSON.stringify(acc.body.passkeys));
@@ -217,6 +222,11 @@ async function main() {
           return { slot: !!slot, before: !!(slot && (pk.compareDocumentPosition(slot) & Node.DOCUMENT_POSITION_FOLLOWING)) };
         });
         assert.ok(order.slot && order.before, 'passkey above the companion slot: ' + JSON.stringify(order));
+        // #1171 F6: method-neutral heading, the companion stays the identity.
+        const head = await page.locator('[data-testid="account-signin"] h1').textContent();
+        assert.strictEqual(head.trim(), 'Sign in', 'sign-in heading');
+        const lead = await page.locator('[data-testid="account-signin"] .acct-lead').textContent();
+        assert.ok(/companion radio is your account’s identity/.test(lead), 'lead: ' + lead);
         // Test fixture: the account's last sign-in 30 days ago, so the
         // passkey sign-in below must queue the sign-in touch (#1170 owner
         // decision 2026-12-05); a sign-in within the day queues none.

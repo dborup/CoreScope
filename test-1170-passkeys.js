@@ -219,5 +219,19 @@ test('wiring: account.js, index.html, .eslintrc.json', () => {
   assert.strictEqual(eslint.globals.AccountPasskeys, 'readonly');
 });
 
+test('#1171 F6: the sign-in card and the Home entry are method-neutral; the companion stays the identity', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
+  assert.ok(src.indexOf("'<h1>Sign in</h1>'") >= 0, 'the sign-in card heading is "Sign in"');
+  assert.ok(!/Sign in with your companion/.test(src), 'a companion-only heading or Home entry is left');
+  assert.ok(!/companion radio is your account:/.test(src), 'the lead still says the companion is the account');
+  assert.ok(/Your companion radio is your account’s identity/.test(src), 'the lead names the companion as the identity');
+  assert.ok(/'Sign in to keep My Mesh on every device<\/a>'/.test(src), 'the Home entry');
+});
+
+test('#1171 F3: the privacy note says the provider never gets the display name', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'account-passkeys.js'), 'utf8');
+  assert.ok(/labels the passkey with this site’s name and the day it was added, never with your display name or your companion/.test(src));
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed\n');
 process.exit(failed ? 1 : 0);

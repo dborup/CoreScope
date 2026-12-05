@@ -29,7 +29,7 @@ Web Bluetooth and Web Serial only exist in Chrome, Edge and Brave (in Brave, Blu
 
 You need your companion and the MeshCore app that controls it.
 
-1. Open **Home** and tap **Sign in with your companion** (or go to `#/account`).
+1. Open **Home** and tap **Sign in to keep My Mesh on every device** (or go to `#/account`).
 2. **Which companion?** Type its name and pick it from the list, or paste its public key. Only companions can sign in. If yours is not found, send a flood advert from it first so an observer hears it, then search again.
 3. **Your code.** The page shows a 6-character code and a suggested name: your current name with the code appended. Tap **Copy name**, set it as your companion's name in the app, then send a **Flood** advert.
    - The byte counter says whether the code fits. A companion that does not share its position has 31 bytes for its name on air; one that shares its position has 23. A code past that point is cut off by the radio and proves nothing.
@@ -66,7 +66,7 @@ When the operator has switched passkeys on, **Login methods** on the account pag
 - **A passkey cannot make an account or add a companion.** That still needs the code in your companion's name (or its Bluetooth/USB signature). If you lose a passkey, sign in with your companion and add a new one.
 - **Remove** takes a passkey off the account and ends every session of the account, this one too. Sign out everywhere does not remove passkeys: remove any passkey you do not recognise.
 - If all your companions are blacklisted on this site, a passkey cannot sign you in either.
-- **Privacy:** the company that keeps your passkey (for example the password manager built into your phone or computer) learns that you have an account on this site. It cannot read the passkey or sign in with it. To avoid that, keep the passkey in an independent password manager or on a hardware security key. The site stores only the passkey's public key, its id, a counter and when it was added and last used ("last used" is updated at most once a day).
+- **Privacy:** the company that keeps your passkey (for example the password manager built into your phone or computer) learns that you have an account on this site. It cannot read the passkey or sign in with it. To avoid that, keep the passkey in an independent password manager or on a hardware security key. The provider shows the passkey as "<site name> account, added <date>", never your display name or your companion's name. The site stores only the passkey's public key, its id, a counter and when it was added and last used ("last used" is updated at most once a day).
 
 ## My nodes
 
