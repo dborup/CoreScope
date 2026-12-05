@@ -26,6 +26,8 @@
  *   5. desktop 1280x800, light and dark: the popup is as wide with the
  *      photo as before it came, the frame is the theme's --border and the
  *      photo is 120 px tall;
+ *   5a. desktop 1280x1600 where the refit starts no pan: the settle step
+ *      returns on a stable popup instead of waiting for a moveend;
  *   5b. tool chips and clustering on, desktop 1280x800 and 1024x600 with
  *      the 120 px photo and a landscape phone 932x430 with the 72 px one:
  *      every control is inside the map after the autopan and the popup
@@ -432,12 +434,62 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     }).observe(document.body, { childList: true, subtree: true });
   }, PHOTO + ' img');
   // settleAfterPhoto waits (bounded) for the photo or a popupclose, then for
-  // one moveend after the photo came (the refit's pan).
+  // the photo to be loaded and the popup layout to settle: a moveend after the
+  // photo came (the refit's autopan), or, when no pan starts within
+  // PAN_WINDOW ms of the photo, a popup box that has not moved for STABLE_MS
+  // (a layout that needs no pan has no moveend to wait for).
   async function settleAfterPhoto(page) {
     await page.waitForFunction(() => window.__popupCloses > 0 || window.__photoAt > 0, null, { timeout: 10000 });
-    await page.waitForFunction(() => window.__popupCloses > 0 ||
-      window.__moveEnds.some(t => t >= window.__photoAt), null, { timeout: 5000 });
+    await page.waitForFunction(([photoSel, popupSel, PAN_WINDOW, STABLE_MS]) => {
+      if (window.__popupCloses > 0) return true;
+      const img = document.querySelector(photoSel);
+      if (!img || !img.complete || !img.naturalWidth) return false;
+      if (window.__moveEnds.some(t => t >= window.__photoAt)) return true;
+      const now = performance.now();
+      if (now - window.__photoAt < PAN_WINDOW) return false;
+      const el = document.querySelector(popupSel);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const key = [r.left, r.top, r.width, r.height].map(Math.round).join(',');
+      const st = window.__boxState;
+      if (!st || st.key !== key) { window.__boxState = { key, since: now }; return false; }
+      return now - st.since >= STABLE_MS;
+    }, [PHOTO + ' img', POPUP, 1500, 400], { timeout: 8000, polling: 50 });
   }
+
+  // assertSettled pins what settleAfterPhoto promises: no pan in flight and a
+  // popup box that does not move over the next 300 ms.
+  async function assertSettled(page) {
+    const box = () => page.evaluate((sel) => {
+      const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return { panning: !!(m._panAnim && m._panAnim._inProgress), box: [r.left, r.top, r.width, r.height].map(Math.round).join(',') };
+    }, POPUP);
+    const a = await box();
+    await page.waitForTimeout(300);
+    const b = await box();
+    assert(!a.panning && !b.panning, 'a pan was still in flight after the settle step');
+    assert(a.box === b.box, 'the popup moved after the settle step: ' + a.box + ' -> ' + b.box);
+  }
+
+  // ── 5a. A layout that needs no pan still settles ───────────────────────
+  // On a tall desktop the popup has room above its marker, so the refit starts
+  // no pan and there is no moveend: the settle step must not wait for one.
+  await step('desktop 1280x1600, no pan needed: the settle step returns on a stable popup, with the 120 px photo in the map', async () => {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 1280, height: 1600 }, touch: false, theme: 'light', tools: true, cluster: false });
+    await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+    await mapReady(page);
+    await watchMap(page);
+    await openPopup(page, A, false);
+    await settleAfterPhoto(page);
+    const st = await page.evaluate(() => ({ closes: window.__popupCloses, moves: window.__moveEnds.filter(t => t >= window.__photoAt).length }));
+    await assertSettled(page);
+    assert(st.moves === 0, 'a pan started (' + st.moves + ' moveend): the viewport does not exercise the no-pan path');
+    assert(st.closes === 0, 'the popup closed');
+    assert(await photoHeight(page) === 120, 'thumbnail height');
+    assert(rec.errors.length === 0, rec.errors.join('; '));
+    await ctx.close();
+  });
 
   // ── 5b. Desktop and a phone on its side: the photo fits and pans in ───
   // The marker is centred, so the popup has half the map above it; on the
@@ -492,6 +544,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     await watchMap(page);
     await openPopup(page, A, true);
     await settleAfterPhoto(page);
+    await assertSettled(page);
     const st = await page.evaluate((sel) => {
       const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
       const p = m._popup;
