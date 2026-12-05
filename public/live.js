@@ -876,6 +876,21 @@
     _fittingMap = true;
     try { map.invalidateSize({ animate: false, pan: false }); } finally { _fittingMap = false; }
   }
+  // #1160: _onResize refits in the task that writes the height, but under
+  // prefers-reduced-motion the global `transition-duration: 0.01ms` rule
+  // turns that write into a transition, so the map still read the old
+  // height and kept it (668 px in a 720 px box: no tiles in the bottom
+  // strip). Nothing else tells the map when CSS alone (kiosk, fullscreen,
+  // the pill row) changes its box. A ResizeObserver sees every final size;
+  // it reports at most once per frame, after layout, so a burst of sizes
+  // costs one refit. destroy() disconnects it.
+  let _mapResizeObs = null;
+  function observeMapContainer() {
+    if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
+    if (!map || typeof ResizeObserver !== 'function') return;
+    _mapResizeObs = new ResizeObserver(fitMapToContainer);
+    _mapResizeObs.observe(map.getContainer());
+  }
 
   function initResizeHandler() {
     let resizeTimer = null;
@@ -2586,6 +2601,7 @@
       markerZoomAnimation: true,
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
+    observeMapContainer();
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');
@@ -7124,6 +7140,7 @@
     releaseLiveMemberScopes();
     areaOutlinePending = false;
     liveNoticeGeneration++;
+    if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
     if (map) { map.remove(); map = null; }
     if (_onResize) {
       window.removeEventListener('resize', _onResize);
