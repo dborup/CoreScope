@@ -185,6 +185,36 @@ t('fillSlots: each slot gets its row\'s chip, built as DOM', () => {
   assert.strictEqual(b2.getAttribute('title'), 'Approximate position: estimated from 1 neighbour');
   assert.ok(!find(b2, n => n.tagName === 'IMG'), 'a hostile name stays text');
 });
+// #1167 review: on touch there is no hover title, so each wardriving chip
+// also gets the explanation as visible text, the same note the Observers
+// page spells out. Hidden where a pointer can hover (the title is there),
+// aria-hidden because the chip's .sr-only text already says it.
+t('estimateNote: "Estimated from N neighbours (no GPS)"', () => {
+  assert.strictEqual(A.estimateNote(wdRow), 'Estimated from 2 neighbours (no GPS)');
+  assert.strictEqual(A.estimateNote(single), 'Estimated from 1 neighbour (no GPS)');
+});
+t('fillSlots: each chip has the touch note after it, built as DOM', () => {
+  const rows = [wdRow, Object.assign({}, wdRow, { approxNeighborCount: 1, approxPostnummer: { code: '5000', name: '<img src=x>' } })];
+  const root = fakeRoot(['0', '1']);
+  assert.strictEqual(A.fillSlots(root, rows, ctx.document), 2);
+  const want = ['Estimated from 2 neighbours (no GPS)', 'Estimated from 1 neighbour (no GPS)'];
+  root.slots.forEach((slot, i) => {
+    assert.strictEqual(slot.children.length, 2, 'chip and note');
+    const note = slot.children[1];
+    assert.strictEqual(note.tagName, 'SPAN');
+    assert.strictEqual(note.className, 'text-muted obs-approx-note obs-approx-touch-note');
+    assert.strictEqual(note.getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(note._text, want[i]);
+    assert.strictEqual(note.children.length, 0);
+  });
+});
+t('style.css: the touch note shows only where a pointer cannot hover', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+  assert.ok(/(^|\n)\.obs-approx-touch-note\s*\{\s*display:\s*none;?\s*\}/.test(css), 'not hidden by default');
+  const m = css.match(/@media \(hover: none\), \(pointer: coarse\)\s*\{\s*\.obs-approx-touch-note\s*\{([^}]*)\}/);
+  assert.ok(m && /display:\s*block/.test(m[1]), 'not shown on touch');
+  assert.ok(!/#[0-9a-f]{3,8}\b/i.test(m[1]), 'hard-coded colour');
+});
 t('fillSlots: a bad index or a row without a placement gets a dash', () => {
   const root = fakeRoot(['0', '9', 'x', '-1']);
   assert.strictEqual(A.fillSlots(root, [{ positionSource: 'iata' }], ctx.document), 0);
