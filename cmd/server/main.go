@@ -173,6 +173,7 @@ func main() {
 		return
 	}
 	cfg.logf("[config] port=%d db=%s public=%s", cfg.Port, resolvedDB, publicDir)
+	log.Print(cfg.observerPlacementLogLine())
 	if len(cfg.NodeBlacklist) > 0 {
 		log.Printf("[config] nodeBlacklist: %d node(s) will be hidden from API", len(cfg.NodeBlacklist))
 		for _, pk := range cfg.NodeBlacklist {

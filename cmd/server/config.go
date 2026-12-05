@@ -1309,6 +1309,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	if c.EstimatedPositions != nil {
 		before := keys.Ignored()
 		c.EstimatedPositions.Enabled = keys.Bool("estimatedPositions", "enabled")
+		c.EstimatedPositions.Observers = keys.Bool("estimatedPositions", "observers")
 		if c.EstimatedPositions.Enabled == nil && keys.Ignored() > before {
 			// A variant used to switch this default-on feature off; now it
 			// is ignored, so say that the feature stays on.

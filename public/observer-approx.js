@@ -13,20 +13,41 @@
  * region code is far too coarse to be a position). The wardriving observer
  * table (analytics.js) shows the same chip for its rows with positionSource
  * "postnummer"; those carry no coordinates at all (hasPlacement, fillSlots).
+ *
+ * The switch is estimatedPositions.observers (EstimatedPositions.
+ * observersEnabled in roles.js), not estimatedPositions.enabled: an
+ * instance with the other estimates off still draws these placements.
  */
 (function () {
   'use strict';
 
+  // placementOn is the operator's estimatedPositions.observers switch
+  // (roles.js), independent of the other estimates; without roles.js the
+  // server's response decides alone.
+  function placementOn() {
+    var EP = typeof window !== 'undefined' && window.EstimatedPositions;
+    return !EP || typeof EP.observersEnabled !== 'function' || EP.observersEnabled() !== false;
+  }
+
+  // placed and drawable are hasPlacement and isApprox without the switch,
+  // for the loops below, which read it once.
+  function placed(o) {
+    return !!(o && o.positionSource === 'postnummer' && o.approxPostnummer && o.approxPostnummer.code);
+  }
+  function drawable(o) {
+    return placed(o) && Number.isFinite(o.approxLat) && Number.isFinite(o.approxLon);
+  }
+
   // hasPlacement reports whether o is placed at a postnummer, with or
   // without a point to draw it at (a wardriving row has none).
   function hasPlacement(o) {
-    return !!(o && o.positionSource === 'postnummer' && o.approxPostnummer && o.approxPostnummer.code);
+    return placementOn() && placed(o);
   }
 
   // isApprox reports whether o carries a usable postnummer placement with
   // a point to draw it at (/api/observers approxLat/approxLon).
   function isApprox(o) {
-    return hasPlacement(o) && Number.isFinite(o.approxLat) && Number.isFinite(o.approxLon);
+    return placementOn() && drawable(o);
   }
 
   // label is "≈ 8000 Aarhus C".
@@ -125,10 +146,10 @@
   // lowercase key in shownKeys). O(n), one Set lookup each.
   function mapEntries(observers, shownKeys) {
     var out = [];
-    if (!observers) return out;
+    if (!observers || !placementOn()) return out;
     for (var i = 0; i < observers.length; i++) {
       var o = observers[i];
-      if (!isApprox(o) || (o.lat && o.lon)) continue;
+      if (!drawable(o) || (o.lat && o.lon)) continue;
       if (o.id && shownKeys && shownKeys.has(String(o.id).toLowerCase())) continue;
       out.push({ obs: o, lat: o.approxLat, lon: o.approxLon });
     }
@@ -146,12 +167,13 @@
     if (!root || !root.querySelectorAll) return 0;
     var d = doc || document;
     var slots = root.querySelectorAll('[data-obs-approx-slot]');
+    var on = placementOn();
     var n = 0;
     for (var i = 0; i < slots.length; i++) {
       var raw = slots[i].getAttribute('data-obs-approx-slot');
       var idx = /^[0-9]+$/.test(String(raw)) ? Number(raw) : -1;
       var o = rows && idx >= 0 && idx < rows.length ? rows[idx] : null;
-      if (hasPlacement(o)) {
+      if (on && placed(o)) {
         slots[i].textContent = '';
         slots[i].appendChild(badge(o, d));
         var note = d.createElement('span');

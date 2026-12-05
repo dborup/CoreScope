@@ -343,11 +343,12 @@ func TestObserverPostnummerSnapshotContents(t *testing.T) {
 	}
 }
 
-// A snapshot that exists is not served while the feature is off.
+// A snapshot that exists is not served while the placement is off
+// (estimatedPositions.observers, which follows enabled when missing).
 func TestObserverPostnummerDisabledServesNothing(t *testing.T) {
 	srv, router := op1122Server(t, &Config{Port: 3000})
 	srv.recomputeObserverPostnummer()
-	srv.estimatedPositionsDisabled = true
+	srv.observerPlacementDisabled = true
 	op1122AssertNotPlaced(t, op1122List(t, router, "/api/observers?bypass=1")[op1122Inside])
 	o, _ := op1122Detail(t, router, op1122Inside)
 	op1122AssertNotPlaced(t, o)
