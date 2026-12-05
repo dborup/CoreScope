@@ -355,6 +355,15 @@
   .home-footer-links { flex-direction: column; align-items: center; }
 }
 
+/* Phone polish D3: html and body are 100% tall, so body's bottom-nav
+   padding never reaches under content that overflows it. The page's last
+   line ("Show new user tips") ended under the bottom nav even scrolled to
+   the end. The footer keeps the nav's height free below it, plus half a
+   tap target for the link's grown hit area (style.css). */
+@media (max-width: 768px) {
+  .home-footer { padding-bottom: calc(var(--bottom-nav-reserve) + var(--tap-target-min) / 2); }
+}
+
 /* Favorites */
 .home-favorites { max-width: 720px; margin: 0 auto 24px; padding: 0 20px; }
 .fav-title { font-size: 1rem; margin-bottom: 12px; color: var(--text); }
