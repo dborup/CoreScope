@@ -4194,15 +4194,20 @@
    * view itself, not padded by a screen. A popup taller than the room above
    * its marker (a station photo, the #959 actions) is panned into view with
    * its marker below the edge, and Leaflet's remove handler closed it about
-   * 300 ms after the tap. The bounds take in the open popup's marker, which
-   * stays on the map off screen as it does on a desktop; one more point per
-   * move, and a zoom out that clusters it still closes the popup (#979). */
+   * 300 ms after the tap. The bounds take in the open popup's marker while
+   * it is within a screen of the view, so it stays on the map off screen as
+   * it does on a desktop; one more point per move, and a zoom out that
+   * clusters it still closes the popup (#979). */
   function keepPopupMarkerShown(group) {
     var bounds = group._getExpandedVisibleBounds;
     if (typeof bounds !== 'function') return group;
     group._getExpandedVisibleBounds = function () {
       var b = bounds.call(this), keep = openPopupMarker();
       if (!keep || b === this._mapBoundsInfinite) return b;
+      // At most a screen of grace, as a desktop has (pad(1)): panned
+      // further, the marker is culled and its popup closes, and the shown
+      // markers stay bounded by the view (review #1168 F1).
+      if (!this._map.getBounds().pad(1).contains(keep.getLatLng())) return b;
       return L.latLngBounds(b.getSouthWest(), b.getNorthEast()).extend(keep.getLatLng());
     };
     return group;

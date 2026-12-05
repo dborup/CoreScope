@@ -27,7 +27,11 @@
  *   6. phone 375x560 touch with clustering on (the default): the photo's
  *      refit pans the marker out of view and the popup stays open with its
  *      marker on the map; panned back it is the same popup, and a zoom out
- *      that clusters the marker still closes it (#979).
+ *      that clusters the marker still closes it (#979);
+ *   7. desktop 1280x800 and phone 375x560 touch, clustering on: a popup's
+ *      marker panned more than a screen away is culled and the popup closes
+ *      exactly once (desktop as on master), and every marker the cluster
+ *      group shows stays within a screen of the view.
  *   No page errors in any case.
  *
  * Usage:
@@ -177,6 +181,9 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
 
   /* markerPoint centres the Map page's map on node n at zoom 17 and answers
    * the middle of its marker icon. */
+  // markerPoint centres n at z17 and tags its icon data-e2e-marker so a
+  // phone tap can go through tapWhenSettled.
+  const MARKER = '.leaflet-marker-icon[data-e2e-marker]';
   async function markerPoint(page, n) {
     await page.evaluate((n) => {
       const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
@@ -194,6 +201,8 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
       const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
       let hit = null;
       m.eachLayer(l => { if (l._nodeKey && l._nodeKey.toLowerCase() === pk && l._icon) hit = l; });
+      document.querySelectorAll('[data-e2e-marker]').forEach(e => e.removeAttribute('data-e2e-marker'));
+      hit._icon.setAttribute('data-e2e-marker', '1');
       const r = hit._icon.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     }, n.public_key);
@@ -201,7 +210,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
 
   async function openPopup(page, n, touch) {
     const p = await markerPoint(page, n);
-    if (touch) await page.touchscreen.tap(p.x, p.y); else await page.mouse.click(p.x, p.y);
+    if (touch) await tapWhenSettled(page, MARKER, { minHeight: 10 }); else await page.mouse.click(p.x, p.y);
     await page.waitForFunction((a) => {
       const h = document.querySelector(a.sel + ' h3');
       return h && h.textContent === a.name;
@@ -396,6 +405,27 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     });
   }
 
+  // watchMap counts popupclose and records when each moveend and the photo
+  // came, so a case can wait on events instead of a fixed sleep.
+  const watchMap = (page) => page.evaluate((photoSel) => {
+    const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+    window.__popupCloses = 0;
+    window.__moveEnds = [];
+    window.__photoAt = 0;
+    m.on('popupclose', () => { window.__popupCloses++; });
+    m.on('moveend', () => { window.__moveEnds.push(performance.now()); });
+    new MutationObserver(() => {
+      if (!window.__photoAt && document.querySelector(photoSel)) window.__photoAt = performance.now();
+    }).observe(document.body, { childList: true, subtree: true });
+  }, PHOTO + ' img');
+  // settleAfterPhoto waits (bounded) for the photo or a popupclose, then for
+  // one moveend after the photo came (the refit's pan).
+  async function settleAfterPhoto(page) {
+    await page.waitForFunction(() => window.__popupCloses > 0 || window.__photoAt > 0, null, { timeout: 10000 });
+    await page.waitForFunction(() => window.__popupCloses > 0 ||
+      window.__moveEnds.some(t => t >= window.__photoAt), null, { timeout: 5000 });
+  }
+
   // ── 6. Phone, clustering on: the photo's refit pan keeps the popup ─────
   // markercluster takes markers outside the view off the map on every
   // moveend, and on a phone (L.Browser.mobile) the view is not padded. The
@@ -406,14 +436,9 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light', tools: true, cluster: true });
     await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
     await mapReady(page);
-    await page.evaluate(() => {
-      const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
-      window.__popupCloses = 0;
-      m.on('popupclose', () => { window.__popupCloses++; });
-    });
+    await watchMap(page);
     await openPopup(page, A, true);
-    await page.waitForSelector(PHOTO + ' img', { timeout: 10000 });
-    await page.waitForTimeout(800); // the refit's animated pan and its moveend
+    await settleAfterPhoto(page);
     const st = await page.evaluate((sel) => {
       const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
       const p = m._popup;
@@ -451,6 +476,47 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     assert(rec.errors.length === 0, rec.errors.join('; '));
     await ctx.close();
   });
+
+  // ── 7. A popup's marker panned far away is culled and closes it ───────
+  // The kept marker gets at most one screen of grace, as a desktop always
+  // had (markercluster's pad(1)): panned further, it leaves the map and its
+  // popup closes once, and every marker the cluster group shows stays
+  // within a screen of the view (no growing rectangle; review #1168 F1).
+  for (const [label, vp, touch] of [['desktop 1280x800', { width: 1280, height: 800 }, false], ['phone 375x560 touch', { width: 375, height: 560 }, true]]) {
+    await step(label + ', clustering on: a popup\'s marker panned far away is culled once and the shown markers stay bounded', async () => {
+      const { ctx, page, rec } = await newCtx({ viewport: vp, touch, theme: 'light', cluster: true });
+      await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
+      await mapReady(page);
+      await watchMap(page);
+      await openPopup(page, A, touch);
+      // The refit pans only when the popup lacks room (the phone, not the
+      // desktop), so wait for the loaded photo and no pan in progress.
+      await page.waitForFunction((sel) => {
+        const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+        const img = document.querySelector(sel);
+        return window.__popupCloses > 0 || (img && img.naturalWidth > 0 && !(m._panAnim && m._panAnim._inProgress));
+      }, PHOTO + ' img', { timeout: 10000 });
+      assert(await page.evaluate(() => window.__popupCloses) === 0, 'the popup closed before the pans');
+      const pans = [];
+      for (let i = 0; i < 6; i++) {
+        pans.push(await page.evaluate(() => {
+          const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+          m.panBy([0, -Math.round(m.getSize().y * 0.9)], { animate: false });
+          let group = null;
+          m.eachLayer(l => { if (l._featureGroup && typeof l._getExpandedVisibleBounds === 'function') group = l; });
+          const outer = m.getBounds().pad(1.05);
+          let shown = 0, outside = 0;
+          group._featureGroup.eachLayer(l => { shown++; if (!outer.contains(l.getLatLng())) outside++; });
+          return { closes: window.__popupCloses, open: !!(m._popup && m._popup.isOpen()), shown, outside };
+        }));
+      }
+      const last = pans[pans.length - 1];
+      assert(last.closes === 1 && !last.open, 'the far-panned popup did not close exactly once: ' + JSON.stringify(pans));
+      assert(pans.every(p => p.outside === 0), 'markers shown more than a screen from the view: ' + JSON.stringify(pans));
+      assert(rec.errors.length === 0, rec.errors.join('; '));
+      await ctx.close();
+    });
+  }
 
   await browser.close();
   console.log(`\n#1146 M1 popup photo E2E: ${passed} passed, ${failed} failed`);
