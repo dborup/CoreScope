@@ -805,9 +805,16 @@
   // One operator-owned policy for every estimated-position surface. Local
   // preferences and deep links cannot enable it; older servers default on.
   var estimatedPositionsEnabled = true;
+  // #1122: the postnummer placement of observers has its own switch,
+  // estimatedPositions.observers (missing: it follows enabled), so an
+  // instance can place observers and show no other estimate.
+  var observerPlacementEnabled = true;
   window.EstimatedPositions = {
     enabled: function (response) {
       return estimatedPositionsEnabled && (!response || response.estimatedPositionsEnabled !== false);
+    },
+    observersEnabled: function () {
+      return observerPlacementEnabled;
     },
     disabledMessage: 'Estimated positions are disabled by the instance operator.',
     // #1033 E: every surface says it neutrally to visitors; an admin who
@@ -877,7 +884,9 @@
 
   // ─── Fetch server overrides ───
   window.MeshConfigReady = fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
-    estimatedPositionsEnabled = !cfg.estimatedPositions || cfg.estimatedPositions.enabled !== false;
+    var ep = cfg.estimatedPositions;
+    estimatedPositionsEnabled = !ep || ep.enabled !== false;
+    observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics

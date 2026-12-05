@@ -665,7 +665,7 @@
   },
   "estimatedPositions": {
     "enabled": true,
-    "_comment": "Operator policy for neighbor-derived position estimates. Omit this section or enabled to preserve the default (true). Set false to disable estimates in node details, packet/Ping Scores paths, maps, and estimate-dependent analytics. Reported GPS, ordinary neighbor graphs, and independent IATA/name-based fallbacks are unchanged. Requires a Go server restart and browser refresh; not reloaded by SIGHUP."
+    "_comment": "Operator policy for neighbor-derived position estimates. Omit this section or enabled to preserve the default (true). Set enabled false to disable estimates in node details, packet/Ping Scores paths, maps, and estimate-dependent analytics. An optional observers key (#1122, not set here) is the switch for one estimate only: an observer without a position of its own drawn at the postnummer its neighbors put it in (Observers page, Map, Wardriving). Omit observers and it follows enabled; set it and it decides the observer placement alone, so {\"enabled\": false, \"observers\": true} places observers and shows no other estimate, and {\"enabled\": true, \"observers\": false} turns only the observer placement off. Both must be JSON booleans; anything else stops startup. Reported GPS, ordinary neighbor graphs, and independent IATA/name-based fallbacks are unchanged. Requires a Go server restart and browser refresh; not reloaded by SIGHUP."
   },
   "dagi": {
     "enabled": true,

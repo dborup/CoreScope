@@ -238,6 +238,9 @@ type Server struct {
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
+	// #1122: estimatedPositions.observers (missing: follows enabled),
+	// copied once by NewServer like the field above.
+	observerPlacementDisabled bool
 
 	// #1122: where observers without a position are placed, rebuilt with
 	// the neighbour graph (observer_postnummer.go); nil before the first.
@@ -284,6 +287,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 		buildTime: resolveBuildTime(),
 
 		estimatedPositionsDisabled: !cfg.estimatedPositionsEnabled(),
+		observerPlacementDisabled:  !cfg.observerPlacementEnabled(),
 
 		// Keys come from request parameters (window × region), so bound them.
 		scopeTransport: scopeAuditCache[scopeTransportScan]{max: scopeTransportCacheMax},
@@ -800,7 +804,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		GeoFilter:           s.getGeoFilter(),
 		Privacy:             privacy,
 		Retention:           s.cfg.retentionClientConfig(),
-		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled()},
+		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled(), Observers: s.observerPlacementEnabled()},
 		DHM:                 s.dhmClientConfig(),
 		GeoDanmark:          geoDanmarkSource(),
 		Heritage:            s.heritageClientConfig(),
