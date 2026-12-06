@@ -351,6 +351,59 @@ async function main() {
       await ctx.close();
     });
 
+    await step('nit 3: #/home?postnr=8000&kommune=0751 applies and saves the kommune, keeps the lookup', async () => {
+      const ctx = await context(browser, BASE, DESKTOP, { level: 'experienced' });
+      const page = await ctx.newPage();
+      track(page);
+      await page.goto('/#/home?postnr=8000&kommune=0751');
+      await waitCard(page, '8000 Aarhus C');
+      await page.waitForFunction(() => { const s = window.DagiFilter.getSelected(); return s && s.param === 'kommune' && s.code === '0751'; });
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('meshcore-dagi-filter'))), { param: 'kommune', code: '0751' });
+      assert.equal((await hashParams(page)).postnr, '8000', 'the lookup stays in the hash');
+      await ctx.close();
+    });
+
+    await step('nit 1: the hint is a polite live region that announces the result', async () => {
+      const ctx = await context(browser, BASE, DESKTOP, { level: 'new' });
+      const page = await ctx.newPage();
+      track(page);
+      await page.goto('/#/home?postnr=8000');
+      await waitCard(page, '8000 Aarhus C');
+      assert.equal(await page.evaluate(() => document.getElementById('homeAreaHint').getAttribute('aria-live')), 'polite');
+      assert.equal(await hintText(page), 'Showing 8000 Aarhus C');
+      await ctx.close();
+    });
+
+    for (const route of ['/api/config/dagi', '/api/analytics/dagi-area']) {
+      await step('nit 2: a failed ' + route + ' keeps the link and says "Try again"', async () => {
+        const ctx = await context(browser, BASE, DESKTOP, { level: 'experienced' });
+        const page = await ctx.newPage();
+        // Not tracked: the forced 500 is a console error by design.
+        await page.route('**' + route + '*', r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+        await page.goto('/#/home?postnr=8000');
+        await page.waitForFunction(() => /Could not load this area/.test((document.getElementById('homeAreaHint') || {}).textContent || ''), null, { timeout: 15000 });
+        assert.equal(await hintText(page), 'Could not load this area. Try again.');
+        assert.equal(await page.evaluate(() => document.getElementById('homeAreaInput').getAttribute('aria-invalid')), 'true');
+        assert.equal(await cardShown(page), false, 'no card on a failure');
+        assert.equal((await hashParams(page)).postnr, '8000', 'the link stays so a reload retries');
+        await ctx.close();
+      });
+    }
+
+    for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
+      await step('nit 4: the gap call to action is a 44 px tap target at ' + vp.width + ' px', async () => {
+        const ctx = await context(browser, BASE, vp, { level: 'new' });
+        const page = await ctx.newPage();
+        track(page);
+        await page.goto('/#/home?postnr=7620');
+        await waitCard(page, '7620 Lemvig');
+        const h = await page.evaluate(() => [...document.querySelectorAll('#homeAreaCard .home-area-gap-link')].map(a => Math.round(a.getBoundingClientRect().height)));
+        assert(h.length > 0, 'a gap link is shown');
+        assert(h.every(x => x >= 44), 'gap links are ' + h.join(',') + ' px tall');
+        await ctx.close();
+      });
+    }
+
     await step('deep links with an unknown or invalid postnummer: the error, no request, postnr gone', async () => {
       for (const [code, msg] of [['9999', 'No Danish postnummer 9999'], ['abc', 'A postnummer is 4 digits, like 8000'], ['80', 'Enter a 4-digit postnummer']]) {
         const ctx = await context(browser, BASE, DESKTOP, { level: 'experienced' });

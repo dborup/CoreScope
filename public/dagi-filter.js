@@ -287,12 +287,12 @@
 
   /** Put the selection in the current hash with replaceState: its param
    *  set, every other DAGI param removed, other params kept. */
-  function writeUrl() {
+  function writeUrl(keep) {
     if (!window.URLState || !window.location || !window.history) return;
     var hash = String(window.location.hash || '');
     if (hash.indexOf('#/') !== 0) return;
     var upd = {};
-    PARAMS.forEach(function (p) { upd[p] = ''; });
+    PARAMS.forEach(function (p) { if (p !== keep) upd[p] = ''; });
     if (_sel) upd[_sel.param] = _sel.code;
     var next = window.URLState.updateHashParams(upd, hash);
     if (next === hash) return;
@@ -351,9 +351,17 @@
   /** #531-style: a link's DAGI param is the selection, saved like a pick.
    *  The router calls this before the new page's init(). Several params:
    *  the most specific wins and the rest leave the URL. No DAGI param keeps
-   *  the saved choice. Returns whether the selection changed. */
-  function syncFromUrl(hash) {
-    var u = parseUrl(hash);
+   *  the saved choice. keep (optional) names a param the page owns (Home's
+   *  ?postnr=, #1039 M1): it is neither applied nor saved, and stays in the
+   *  URL. Returns whether the selection changed. */
+  function syncFromUrl(hash, keep) {
+    var src = hash;
+    if (keep && window.URLState) {
+      var drop = {};
+      drop[keep] = '';
+      src = window.URLState.updateHashParams(drop, String(hash || ''));
+    }
+    var u = parseUrl(src);
     if (!u.present || !u.sel) return false;
     var before = _sel;
     if (!sameSel(_sel, u.sel)) {
@@ -361,7 +369,7 @@
       _valid = false;
       saveToStorage();
     }
-    writeUrl();
+    writeUrl(keep);
     if (_config) validate();
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();

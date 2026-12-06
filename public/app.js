@@ -1642,8 +1642,7 @@ function navigate() {
   // #1039 M1: not for Home's ?postnr=, which is its own "Find your area"
   // lookup: it never sets (or saves) the site-wide filter. Home's other
   // DAGI params (?kommune=, …) still do.
-  const homeLookup = basePage === 'home' && window.HomeArea && HomeArea.hashCode(location.hash) !== '';
-  if (window.DagiFilter && !homeLookup) DagiFilter.syncFromUrl(location.hash);
+  if (window.DagiFilter) DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears

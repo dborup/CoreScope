@@ -768,4 +768,11 @@
   .home-area { padding: 0 16px; }
   .home-area-row { max-width: none; }
   .home-area-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* The gap call to action ("Set up an observer") is a 44 px tap target. */
+  .home-area-gap-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--tap-target-min, 44px);
+    box-sizing: border-box;
+  }
 }
