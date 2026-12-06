@@ -11,7 +11,10 @@ package main
 // companion keys by index, and one primary-key update that never moves the
 // clock back, so a repeated or late touch is a no-op. An account whose every
 // companion is blacklisted is left alone: it cannot sign in by any method,
-// and a touch must not keep it alive.
+// and a touch must not keep it alive. A touch that names a companion (a
+// companion signature sign-in, #1170 R3) also moves that companion's own
+// last_login_at the same way, when it is on this account and not
+// blacklisted.
 
 import (
 	"context"
@@ -28,20 +31,22 @@ func (s *Store) touchSignIn(ctx context.Context, cmd account.Command, nowMs int6
 	if err := checkGen(ctx, tx, cmd); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT pubkey FROM account_identities WHERE account_id = ? LIMIT ?`, cmd.AccountID, account.HardMaxIdentities)
+	rows, err := tx.QueryContext(ctx, `SELECT identity_id, pubkey FROM account_identities WHERE account_id = ? LIMIT ?`, cmd.AccountID, account.HardMaxIdentities)
 	if err != nil {
 		return err
 	}
-	usable := false
+	usable, touchIdentity := false, false
 	for rows.Next() {
-		var pk string
-		if err := rows.Scan(&pk); err != nil {
+		var iid, pk string
+		if err := rows.Scan(&iid, &pk); err != nil {
 			rows.Close()
 			return err
 		}
 		if blacklisted == nil || !blacklisted(pk) {
 			usable = true
-			break
+			if iid == cmd.IdentityID {
+				touchIdentity = true
+			}
 		}
 	}
 	rows.Close()
@@ -53,6 +58,12 @@ func (s *Store) touchSignIn(ctx context.Context, cmd account.Command, nowMs int6
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET last_login_at = MAX(last_login_at, ?) WHERE account_id = ?`, nowMs, cmd.AccountID); err != nil {
 		return err
+	}
+	if touchIdentity {
+		if _, err := tx.ExecContext(ctx, `UPDATE account_identities SET last_login_at = MAX(COALESCE(last_login_at, 0), ?) WHERE identity_id = ? AND account_id = ?`,
+			nowMs, cmd.IdentityID, cmd.AccountID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
