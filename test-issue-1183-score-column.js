@@ -57,8 +57,11 @@ function all(node, pred, out) {
 const cls = (node, c) => (' ' + (node.className || '') + ' ').includes(' ' + c + ' ');
 
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
+// The guide links use #1182's repository URL (nav-drawer.js, window.SOURCE_REPO_URL).
+const NAV_SRC = fs.readFileSync(path.join(__dirname, 'public/nav-drawer.js'), 'utf8');
+const REPO = (NAV_SRC.match(/window\.SOURCE_REPO_URL = '([^']+)'/) || [])[1];
 const ctx = {
-  window: {}, document: fakeDoc(), Number, Math, String, Date, Map, Array, Object, JSON, isFinite,
+  window: { SOURCE_REPO_URL: REPO }, document: fakeDoc(), Number, Math, String, Date, Map, Array, Object, JSON, isFinite,
   encodeURIComponent, decodeURIComponent, URLSearchParams,
 };
 vm.createContext(ctx);
@@ -78,7 +81,7 @@ const deps = extra => Object.assign({ now: NOW, classify, positionState: P.posit
 // Online, no position (−20), packets lag (−10): 70 with 2 deductions.
 const twoDed = { id: 'AA01', name: 'Two ' + HOSTILE, last_seen: ago(MIN), last_packet_at: ago(MIN + 61 * MIN), hasPosition: false };
 const perfect = { id: 'AA02', name: 'Perfect', last_seen: ago(MIN), last_packet_at: ago(MIN), hasPosition: true };
-const offline = { id: 'AA03', name: 'Off ' + HOSTILE, last_seen: ago(3 * HOUR), last_packet_at: null, hasPosition: true, last_neighbors_report_at: ago(30 * HOUR) };
+const offline = { id: 'AA03', name: 'Off ' + HOSTILE, last_seen: ago(3 * HOUR), last_packet_at: null, hasPosition: true, last_neighbors_report_at: ago(60 * HOUR) };
 
 console.log('\n=== #1183 M2 Score column ===');
 
@@ -190,12 +193,31 @@ t('topicContent: every topic has a title, steps and its own guide section', () =
     const links = all(c.body, n => n.tagName === 'A');
     const guide = links.find(a => a.textContent === 'Full guide →');
     assert.ok(guide, topic + ': a Full guide link');
-    assert.ok(guide.href.startsWith('https://github.com/dborup/CoreScope/blob/master/docs/user-guide/owner-guide.md#'), guide.href);
+    assert.ok(guide.href.startsWith(REPO + '/blob/HEAD/docs/user-guide/owner-guide.md#'), guide.href);
     anchors.add(guide.href.split('#')[1]);
     assert.ok(links.every(a => a.getAttribute('rel') === 'noopener noreferrer'), topic + ' rel');
     if (topic !== 'position') assert.ok(all(c.body, n => n.tagName === 'LI').length >= 2, topic + ': at least two steps');
   }
   assert.strictEqual(anchors.size, U.TOPICS.length, 'each topic links to its own section: ' + [...anchors].join(', '));
+});
+
+t('topicContent: the guide links share #1182’s SOURCE_REPO_URL; without an https one there is no link', () => {
+  assert.ok(REPO && /^https:\/\//.test(REPO), 'nav-drawer.js defines window.SOURCE_REPO_URL');
+  const src = fs.readFileSync(path.join(__dirname, 'public/observer-score-ui.js'), 'utf8');
+  assert.ok(!src.includes('github.com/'), 'observer-score-ui.js hardcodes no repository URL');
+  const saved = ctx.window.SOURCE_REPO_URL;
+  try {
+    for (const bad of [undefined, 'javascript:alert(1)//']) {
+      ctx.window.SOURCE_REPO_URL = bad;
+      for (const topic of U.TOPICS) {
+        const c = U.topicContent(topic, twoDed, ctx.document);
+        assert.ok(c, topic + ': still has content');
+        assert.ok(!all(c.body, n => n.tagName === 'A').some(a => /owner-guide/.test(a.href)), topic + ': no guide link for ' + bad);
+        // position is #1182's helpContent, whose link row is #1199's.
+        if (topic !== 'position') assert.strictEqual(all(c.body, n => cls(n, 'obs-pos-help-links')).length, 0, topic + ': no empty link row');
+      }
+    }
+  } finally { ctx.window.SOURCE_REPO_URL = saved; }
 });
 
 t('topicContent: position is #1182’s help, unchanged', () => {

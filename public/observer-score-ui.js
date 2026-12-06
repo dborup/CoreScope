@@ -112,9 +112,12 @@
   function S() { return typeof window !== 'undefined' && window.ObserverScore; }
   function P() { return typeof window !== 'undefined' && window.ObserverPosition; }
 
+  // guideUrl(anchor) -> the owner-guide section, on the repository copy
+  // #1182's help links to (ObserverPosition.guideUrl(): window.SOURCE_REPO_URL,
+  // https only), or '' without one, so no broken link is drawn.
   function guideUrl(anchor) {
-    var base = (P() && P().GUIDE_URL) || 'https://github.com/dborup/CoreScope/blob/master/docs/user-guide/owner-guide.md';
-    return base.split('#')[0] + '#' + anchor;
+    var base = P() && typeof P().guideUrl === 'function' ? P().guideUrl() : '';
+    return base ? base.split('#')[0] + '#' + anchor : '';
   }
 
   // Each topic: a title, a lead, steps (strings, or parts with ['code', s])
@@ -217,8 +220,11 @@
     root.appendChild(ol);
     if (t.note) root.appendChild(mk(d, 'p', 'obs-pos-help-note text-muted', t.note));
     var foot = mk(d, 'p', 'obs-pos-help-links');
-    foot.appendChild(link(d, guideUrl(t.anchor), 'Full guide →'));
-    root.appendChild(foot);
+    var guide = guideUrl(t.anchor);
+    if (guide) {
+      foot.appendChild(link(d, guide, 'Full guide →'));
+      root.appendChild(foot);
+    }
     return { title: t.title, body: root, testid: 'obs-help' };
   }
 

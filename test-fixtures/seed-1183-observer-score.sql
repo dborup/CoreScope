@@ -8,7 +8,7 @@
 --              status -> 100 - 15 - 20 = 65.
 --   1183d3...: Online, GPS, last packet 2 h before the status (-10), naive
 --              timestamps 1 h ago + a 4000 s offset (critical; clock capped
---              at -20), neighbour reports stopped 30 h ago (-10) -> 60.
+--              at -20), neighbour reports stopped 60 h ago, past the 48 h default (-10) -> 60.
 --   1183d4...: Online, no position (-20), never a packet (-20), a 400 s
 --              offset (warning, -10) -> 50. Its name carries markup.
 --   1183d5...: Offline (3 days), GPS -> 70, capped at 30.
@@ -23,7 +23,7 @@ INSERT INTO observers (id, name, iata, first_seen, last_seen, packet_count, last
  ('1183d20000000000000000000000000000000000000000000000000000000002', 'E2E 1183 Stale', 'CPH', datetime('now', '-1 day'),
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours'), 7, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours'), NULL, 0, NULL, NULL),
  ('1183d30000000000000000000000000000000000000000000000000000000003', 'E2E 1183 Lag', 'CPH', datetime('now', '-1 day'),
-   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 5, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours'), 1800, 4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 hours')),
+   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 5, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours'), 1800, 4, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 hours')),
  ('1183d40000000000000000000000000000000000000000000000000000000004', 'E2E 1183 Never <img src=x onerror="window.__xss1183=1">', NULL, datetime('now', '-1 day'),
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 0, NULL, NULL, 0, NULL, NULL),
  ('1183d50000000000000000000000000000000000000000000000000000000005', 'E2E 1183 Offline', 'CPH', datetime('now', '-4 days'),

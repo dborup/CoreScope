@@ -259,7 +259,7 @@ At the default weights:
 | Position | 20 | An estimated position costs half; none costs all of it ([how to set it](#set-your-observers-position)) |
 | Packets | 20 | Packets stopped more than 60 minutes before the last status costs half; never a packet costs all of it. Not scored while offline |
 | Clock | 20 | Timestamps without a time zone cost half; a clock 5 minutes off costs half, 1 hour off all of it (at most 20) |
-| Neighbour reports | 10 | Reports that used to arrive but stopped for 24 hours. An observer that never sent one loses nothing |
+| Neighbour reports | 10 | Reports that used to arrive but stopped for 48 hours. An observer that never sent one loses nothing |
 
 An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`).
 
