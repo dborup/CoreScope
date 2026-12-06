@@ -1774,6 +1774,11 @@ type ClientConfigResponse struct {
 	// renames it into hiding instead of showing that advert's name and
 	// position (#1023 M4). Always present; [] when hiding by name is off.
 	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
+
+	// ObserverScore is the #1183 observer score's weights and thresholds
+	// (observer_score_config.go). Always present: the defaults when
+	// config.json has no usable observerScore section.
+	ObserverScore ObserverScoreConfig `json:"observerScore"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries
