@@ -107,6 +107,9 @@ func TestLongNameTruncated(t *testing.T) {
 func TestCardSizeBound(t *testing.T) {
 	largest, largestDense := 0, 0
 	for _, c := range goldenCases() {
+		if c.in.Photo != nil {
+			continue // TestPhoto1146_WorstCaseSize bounds a photo card
+		}
 		dense := len(tiles(c.in)) > 2*tileCols
 		bound := maxCardBytes
 		if dense {

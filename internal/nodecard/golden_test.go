@@ -63,7 +63,21 @@ func goldenCases() []goldenCase {
 	// and avg hops (no scopes known, no confident interval).
 	eight := fxRepeater()
 	eight.FirstSeen, eight.AvgHops = ago(243*24*time.Hour+5*time.Hour), ip(8)
+	// #1146 M2: the station photo panel. A landscape and a portrait
+	// thumbnail are centre-cropped, a small one is centred on Surface, and
+	// a twelve-clause node draws its first six.
+	photoLandscape := withPhoto(fxRepeater(), fxPhoto(nil, 480, 360, 0))
+	photoPortrait := withPhoto(fxRoom(), fxPhoto(nil, 270, 480, 30))
+	photoSmall := withPhoto(fxSensor(), fxPhoto(nil, 200, 150, 60))
+	photoDense := withPhoto(fxRepeaterFull(), fxPhoto(nil, 480, 480, 15))
 	return []goldenCase{
+		{name: "photo-landscape", in: photoLandscape, opt: Options{Site: "mesh.example"}, lightPNG: true,
+			want: map[string]string{"title": "DK_7800_Kjeldbjerg", "label": "Last heard | Relayed 24 h"}},
+		{name: "photo-portrait", in: photoPortrait, want: map[string]string{"badge": "Room Server"}},
+		{name: "photo-small", in: photoSmall, lightPNG: true, want: map[string]string{"badge": "Sensor"}},
+		{name: "photo-dense", in: photoDense, opt: Options{Site: "mesh.example"},
+			want:   map[string]string{"label": "Last heard | Relayed 24 h | Relayed 1 h | Seen airtime 24 h | Busiest hour | Neighbors"},
+			absent: map[string]string{"label": "First Seen"}},
 		{name: "repeater-full", in: fxRepeaterFull(), opt: Options{Site: "mesh.example"}, lightPNG: true,
 			want: map[string]string{"label": "First Seen | Avg Hops | Own scope | Transported scopes | Estimated flood interval | Estimated zero-hop interval",
 				"value": "≈ 47 h | ≈ 120 min", "detail": "confirmed | high confidence | medium confidence"}},
