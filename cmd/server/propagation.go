@@ -1546,12 +1546,15 @@ func propParseRange(fromS, toS string, now time.Time) (fromHour, toHour int32, e
 		if err != nil || t.Nanosecond() != 0 || t.Unix()%3600 != 0 {
 			return 0, false
 		}
+		if _, off := t.Zone(); off != 0 || !strings.HasSuffix(v, "Z") {
+			return 0, false // only UTC ("Z"), as the response echoes
+		}
 		return int32(t.Unix() / 3600), true
 	}
 	fromHour, ok1 := parse(fromS)
 	toHour, ok2 := parse(toS)
 	if !ok1 || !ok2 {
-		return 0, 0, "from and to must be whole UTC hours in RFC3339, e.g. 2026-12-04T09:00:00Z"
+		return 0, 0, "from and to must be whole UTC hours in RFC3339 with the Z suffix, e.g. 2026-12-04T09:00:00Z"
 	}
 	nowHour := int32(now.Unix() / 3600)
 	if toHour < fromHour || fromHour < nowHour-propMaxHours+1 || toHour > nowHour {

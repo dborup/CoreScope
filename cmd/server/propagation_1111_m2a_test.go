@@ -287,6 +287,43 @@ func TestPropagation_FromToRange_1111(t *testing.T) {
 	}
 }
 
+// Review N1: persistence (and the suspect rule) are judged over the 14 days
+// ending now, also for a from/to range in the past. An edge seen on each of
+// the last 7 days is persistent now, so a 1-hour range 5 days back must list
+// it as persistent, not in topEdges.
+func TestPropagation_FromToPersistenceJudgedAtNow_1111(t *testing.T) {
+	nodes := propM2aNodes(0, 1)
+	s, r := propTestStore(nodes, nil)
+	f := &propM2aFeed{s: s, r: r}
+	for d := 0; d < 7; d++ {
+		f.edges(propTestNow.Add(-time.Duration(d)*24*time.Hour), 1, propM2aPair(0, 0))
+	}
+	h := propTestNow.Add(-5 * 24 * time.Hour).Format(time.RFC3339)
+	resp := s.GetPropagationRange(int32(propTestNow.Add(-5*24*time.Hour).Unix()/3600), int32(propTestNow.Add(-5*24*time.Hour).Unix()/3600))
+	if resp.From != h || len(resp.PersistentEdges) != 1 || len(resp.TopEdges) != 0 || resp.Buckets[0].PersistentEdges != 1 {
+		t.Fatalf("range %s: persistent %d top %d bucket.persistent %d, want 1/0/1", h, len(resp.PersistentEdges), len(resp.TopEdges), resp.Buckets[0].PersistentEdges)
+	}
+}
+
+// Review N2: from/to must be in Z; another offset is rejected with a clear 400.
+func TestPropagation_FromToRejectsNonUTC_1111(t *testing.T) {
+	s, _ := propTestStore(propM2aNodes(0, 1), nil)
+	srv := &Server{store: s}
+	loc := time.FixedZone("CET", 3600)
+	from := propTestNow.Add(-3 * time.Hour).In(loc).Format(time.RFC3339)
+	to := propTestNow.Add(-time.Hour).Format(time.RFC3339)
+	rec := httptest.NewRecorder()
+	srv.handleAnalyticsPropagation(rec, httptest.NewRequest(http.MethodGet, "/api/analytics/propagation?from="+url.QueryEscape(from)+"&to="+url.QueryEscape(to), nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "UTC") {
+		t.Fatalf("+01:00 offset: %d %s, want 400 mentioning UTC", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.handleAnalyticsPropagation(rec, httptest.NewRequest(http.MethodGet, "/api/analytics/propagation?from="+url.QueryEscape(propTestNow.Add(-3*time.Hour).Format(time.RFC3339))+"&to="+url.QueryEscape(to), nil))
+	if rec.Code != 200 {
+		t.Fatalf("Z range: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // Plan: indexFrom is the oldest hour the index holds data for (any
 // transmission it classified, long or not), null before the first, and at
 // most the ring's length back.
