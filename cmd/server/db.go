@@ -3149,10 +3149,87 @@ func (db *DB) nearestPositionedNeighbor(pubkey string, maxEdgeKm float64) (name 
 // neighbours for which hidden(lowercase pubkey, stored name) is true dropped
 // before the anchor and centroid are chosen, so a hidden identity's position
 // never shapes a visible node's estimate (#1005). A nil hidden keeps all.
+// It is the tuple form of positionEstimateFor, which the observer placement
+// reads for its contributors (#1197).
 func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64, hidden func(pubkey, name string) bool) (name string, lat, lon float64, contributorCount int, spreadKm float64, ok bool) {
+	est, ok := db.positionEstimateFor(pubkey, maxEdgeKm, hidden)
+	if !ok {
+		return "", 0, 0, 0, 0, false
+	}
+	return est.Contributors[0].Name, est.Lat, est.Lon, len(est.Contributors), est.SpreadKm, true
+}
+
+// estimateContributor is one positioned neighbour of a position estimate
+// (#1197): its key and stored name as the nodes row has them, its own
+// public position and the neighbour_edges count that weights it.
+type estimateContributor struct {
+	Pubkey, Name string
+	Lat, Lon     float64
+	Count        int
+}
+
+// positionEstimate is a neighbour-centroid estimate: the weighted mean, the
+// widest distance between two contributors, and the contributors that made
+// it, strongest (highest count) first. Internal only: the node APIs serve
+// the tuple (neighborEstimate), the observer placement only what #1197
+// allows (never Lat/Lon, the raw estimate).
+type positionEstimate struct {
+	Lat, Lon, SpreadKm float64
+	Contributors       []estimateContributor
+}
+
+// estimateWeight is a contributor's weight: its edge count, at least 1.
+func estimateWeight(count int) float64 {
+	if count <= 0 {
+		return 1
+	}
+	return float64(count)
+}
+
+// estimateFromCandidates is the one estimator both the single and the bulk
+// query feed (#1197): cands are the positioned, visible neighbours in
+// count DESC, neighbour ASC order. The strongest is the geo-sanity anchor
+// (always kept); one beyond maxEdgeKm of it is dropped (maxEdgeKm <= 0
+// keeps all); the rest give the count-weighted mean and the spread. ok is
+// false without candidates. cands is not modified.
+func estimateFromCandidates(cands []estimateContributor, maxEdgeKm float64) (positionEstimate, bool) {
+	if len(cands) == 0 {
+		return positionEstimate{}, false
+	}
+	contributors := make([]estimateContributor, 0, len(cands))
+	anchor := cands[0]
+	for i, c := range cands {
+		if i > 0 && maxEdgeKm > 0 && haversineKm(anchor.Lat, anchor.Lon, c.Lat, c.Lon) > maxEdgeKm {
+			continue
+		}
+		contributors = append(contributors, c)
+	}
+	var sumLat, sumLon, sumWeight float64
+	for _, c := range contributors {
+		w := estimateWeight(c.Count)
+		sumLat += c.Lat * w
+		sumLon += c.Lon * w
+		sumWeight += w
+	}
+	var spread float64
+	for i := 0; i < len(contributors); i++ {
+		for j := i + 1; j < len(contributors); j++ {
+			if d := haversineKm(contributors[i].Lat, contributors[i].Lon, contributors[j].Lat, contributors[j].Lon); d > spread {
+				spread = d
+			}
+		}
+	}
+	return positionEstimate{Lat: sumLat / sumWeight, Lon: sumLon / sumWeight, SpreadKm: spread, Contributors: contributors}, true
+}
+
+// positionEstimateFor is the estimate for one pubkey: its top 20 edges by
+// count (neighbour ASC on a tie), the positioned ones, without those
+// hidden(lowercase pubkey, stored name) hides, through
+// estimateFromCandidates. ok is false without a positioned neighbour.
+func (db *DB) positionEstimateFor(pubkey string, maxEdgeKm float64, hidden func(pubkey, name string) bool) (positionEstimate, bool) {
 	pk := strings.ToLower(strings.TrimSpace(pubkey))
 	if pk == "" {
-		return "", 0, 0, 0, 0, false
+		return positionEstimate{}, false
 	}
 	// Secondary sort `neighbor ASC` is a deterministic tie-break for
 	// candidates with exactly equal count -- previously undefined (whichever
@@ -3168,39 +3245,30 @@ func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64,
 		ORDER BY count DESC, neighbor ASC
 		LIMIT 20`, pk, pk, pk)
 	if err != nil {
-		return "", 0, 0, 0, 0, false
+		return positionEstimate{}, false
 	}
-	type candidate struct {
-		pubkey string
-		weight float64
-	}
-	var candidates []candidate
+	var edges []estimateEdge
 	for rows.Next() {
-		var neighborPK string
-		var count float64
-		if rows.Scan(&neighborPK, &count) == nil {
-			candidates = append(candidates, candidate{pubkey: neighborPK, weight: count})
+		var e estimateEdge
+		if rows.Scan(&e.neighbor, &e.count) == nil {
+			edges = append(edges, e)
 		}
 	}
 	rows.Close()
-	if len(candidates) == 0 {
-		return "", 0, 0, 0, 0, false
+	if len(edges) == 0 {
+		return positionEstimate{}, false
 	}
 
-	placeholders := make([]byte, 0, len(candidates)*2)
-	args := make([]interface{}, len(candidates))
-	for i, c := range candidates {
+	placeholders := make([]byte, 0, len(edges)*2)
+	args := make([]interface{}, len(edges))
+	for i, e := range edges {
 		if i > 0 {
 			placeholders = append(placeholders, ',')
 		}
 		placeholders = append(placeholders, '?')
-		args[i] = c.pubkey
+		args[i] = e.neighbor
 	}
-	type posInfo struct {
-		name     string
-		lat, lon float64
-	}
-	posByPK := make(map[string]posInfo, len(candidates))
+	posByPK := make(map[string]estimatePos, len(edges))
 	nodeRows, err := db.conn.Query(
 		"SELECT public_key, name, lat, lon FROM nodes WHERE public_key IN ("+string(placeholders)+") AND lat IS NOT NULL AND lon IS NOT NULL AND lat != 0 AND lon != 0", args...)
 	if err == nil {
@@ -3209,66 +3277,38 @@ func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64,
 			var candName sql.NullString
 			var candLat, candLon float64
 			if nodeRows.Scan(&candPK, &candName, &candLat, &candLon) == nil {
-				posByPK[candPK] = posInfo{name: candName.String, lat: candLat, lon: candLon}
+				posByPK[candPK] = estimatePos{name: candName.String, lat: candLat, lon: candLon}
 			}
 		}
 		nodeRows.Close()
 	}
+	return estimateFromCandidates(estimateCandidates(edges, posByPK, hidden), maxEdgeKm)
+}
 
-	// candidates is count-DESC ordered, so the first resolved contributor
-	// is the strongest (most-observed) -- both the geo-sanity anchor
-	// below and, for the returned name, the presumed most trustworthy.
-	type weighted struct {
-		posInfo
-		weight float64
-	}
-	var contributors []weighted
-	for _, c := range candidates {
-		p, found := posByPK[c.pubkey]
-		if !found || (hidden != nil && hidden(strings.ToLower(c.pubkey), p.name)) {
+// estimateEdge is one ranked neighbour_edges row of an estimate query.
+type estimateEdge struct {
+	neighbor string
+	count    int
+}
+
+// estimatePos is a candidate neighbour's nodes row.
+type estimatePos struct {
+	name     string
+	lat, lon float64
+}
+
+// estimateCandidates keeps, in edge order, the edges whose neighbour has a
+// position and is not hidden: the input of estimateFromCandidates.
+func estimateCandidates(edges []estimateEdge, posByPK map[string]estimatePos, hidden func(pubkey, name string) bool) []estimateContributor {
+	var out []estimateContributor
+	for _, e := range edges {
+		p, found := posByPK[e.neighbor]
+		if !found || (hidden != nil && hidden(strings.ToLower(e.neighbor), p.name)) {
 			continue
 		}
-		w := c.weight
-		if w <= 0 {
-			w = 1
-		}
-		contributors = append(contributors, weighted{posInfo: p, weight: w})
+		out = append(out, estimateContributor{Pubkey: e.neighbor, Name: p.name, Lat: p.lat, Lon: p.lon, Count: e.count})
 	}
-	if len(contributors) == 0 {
-		return "", 0, 0, 0, 0, false
-	}
-
-	if maxEdgeKm > 0 && len(contributors) > 1 {
-		anchor := contributors[0]
-		filtered := contributors[:1:1] // anchor always survives (distance to itself is 0)
-		for _, c := range contributors[1:] {
-			if haversineKm(anchor.lat, anchor.lon, c.lat, c.lon) <= maxEdgeKm {
-				filtered = append(filtered, c)
-			}
-		}
-		contributors = filtered
-	}
-
-	var sumLat, sumLon, sumWeight float64
-	var strongestName string
-	for _, c := range contributors {
-		sumLat += c.lat * c.weight
-		sumLon += c.lon * c.weight
-		sumWeight += c.weight
-		if strongestName == "" {
-			strongestName = c.name
-		}
-	}
-	var spread float64
-	for i := 0; i < len(contributors); i++ {
-		for j := i + 1; j < len(contributors); j++ {
-			d := haversineKm(contributors[i].lat, contributors[i].lon, contributors[j].lat, contributors[j].lon)
-			if d > spread {
-				spread = d
-			}
-		}
-	}
-	return strongestName, sumLat / sumWeight, sumLon / sumWeight, len(contributors), spread, true
+	return out
 }
 
 // channelHashIndex is the ingestor's partial index
