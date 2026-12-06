@@ -225,12 +225,12 @@ func TestNodeShare857_IntervalsPeekNotLoad(t *testing.T) {
 func TestNodeShare857_Version(t *testing.T) {
 	e := newFullEnv(t)
 	base := e.input(t, nsRepeater)
-	v0 := e.c.version(base)
+	v0 := e.c.version(base, "")
 	same := func(name string, edit func(*nodecard.NodeCardInput), want bool) {
 		t.Helper()
 		in := e.input(t, nsRepeater)
 		edit(&in)
-		if got := e.c.version(in) == v0; got != want {
+		if got := e.c.version(in, "") == v0; got != want {
 			t.Errorf("%s: v unchanged = %v, want %v", name, got, want)
 		}
 	}
@@ -248,10 +248,10 @@ func TestNodeShare857_Version(t *testing.T) {
 	}
 	in4 := e.input(t, nsRepeater)
 	four("#d")(&in4)
-	v4 := e.c.version(in4)
+	v4 := e.c.version(in4, "")
 	in4e := e.input(t, nsRepeater)
 	four("#e")(&in4e)
-	if e.c.version(in4e) == v4 {
+	if e.c.version(in4e, "") == v4 {
 		t.Error("a 4th drawn scope changed (#d → #e) but v did not")
 	}
 	if a, b := nodeCardBytes(t, in4), nodeCardBytes(t, in4e); bytes.Equal(a, b) {
@@ -275,7 +275,7 @@ func TestNodeShare857_DescriptionOrderAndLength(t *testing.T) {
 	e := newFullEnv(t)
 	in := e.input(t, nsRepeater)
 	all := clauses(in)
-	pg := e.c.page(in)
+	pg := e.c.page(nodeShare{in: in})
 	if !strings.HasPrefix(pg.Description, "Midtjylland · Last heard: 3h ago") {
 		t.Errorf("description starts %q", pg.Description)
 	}
@@ -296,7 +296,7 @@ func TestNodeShare857_DescriptionOrderAndLength(t *testing.T) {
 	}
 	// A short card keeps every clause.
 	sensor := e.input(t, nsSensor)
-	if got := e.c.page(sensor).Description; got != strings.Join(clauses(sensor), " · ") {
+	if got := e.c.page(nodeShare{in: sensor}).Description; got != strings.Join(clauses(sensor), " · ") {
 		t.Errorf("sensor description %q", got)
 	}
 	// One clause too long on its own is kept and cut by ogText.
