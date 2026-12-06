@@ -388,6 +388,9 @@
         status.parentNode.appendChild(row);
       }
       again.addEventListener('click', function () { deps.refresh(null); });
+      // A refusal after the queue (by signature: the add buttons are still
+      // disabled; by code: Cancel just went) drops focus: onto the outcome.
+      if (root.Account && root.Account.landFocus) root.Account.landFocus(add, status);
     });
   }
 

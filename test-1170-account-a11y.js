@@ -303,6 +303,7 @@ test('wiring: every re-render ends in refocus, the confirm callers pass their op
   assert.ok(/deps\.confirmRemove\(id, rm\)/.test(ids), 'companions pass the Remove button');
   assert.ok(/function signInWithDevice[\s\S]*?busy\(false\);[\s\S]*?refocus\(el, text \? null : opener\)/.test(src), 'the device sign-in lands focus after a failure');
   assert.ok(/function viaDevice[\s\S]*?landFocus\(add, text \? status : opener\)/.test(ids), 'adding by signature lands focus after a failure');
+  assert.ok(/function poll\([\s\S]*?replaceChild\(again, cancel\)[\s\S]*?landFocus\(add, status\)/.test(ids), 'a refusal after the queue lands focus on the add status line (PR#1190 N1)');
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
