@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 )
 
+// EstimatedPositionsConfig holds the startup switches for neighbour-derived
+// positions. Enabled covers every estimate; Observers, when set, decides the
+// #1122 postnummer placement of observers alone (missing: it follows
+// Enabled), so {"enabled": false, "observers": true} places observers and
+// estimates nothing else.
 type EstimatedPositionsConfig struct {
-	Enabled *bool `json:"enabled,omitempty"`
+	Enabled   *bool `json:"enabled,omitempty"`
+	Observers *bool `json:"observers,omitempty"`
 }
 
 type invalidEstimatedPositionsConfigError struct{ reason string }
@@ -15,7 +22,8 @@ type invalidEstimatedPositionsConfigError struct{ reason string }
 func (e *invalidEstimatedPositionsConfigError) Error() string { return e.reason }
 
 type EstimatedPositionsClientConfig struct {
-	Enabled bool `json:"enabled"`
+	Enabled   bool `json:"enabled"`
+	Observers bool `json:"observers"`
 }
 
 // Disabled analytics deliberately omit uncomputed measurements rather than
@@ -39,6 +47,41 @@ func (s *Server) estimatedPositionsEnabled() bool {
 	return !s.estimatedPositionsDisabled
 }
 
+// observerPlacementEnabled is estimatedPositions.observers when set, else
+// estimatedPositions.enabled.
+func (cfg *Config) observerPlacementEnabled() bool {
+	if cfg != nil && cfg.EstimatedPositions != nil && cfg.EstimatedPositions.Observers != nil {
+		return *cfg.EstimatedPositions.Observers
+	}
+	return cfg.estimatedPositionsEnabled()
+}
+
+// observerPlacementEnabled gates the #1122 observer postnummer placement
+// only; every other estimate stays on estimatedPositionsEnabled.
+func (s *Server) observerPlacementEnabled() bool {
+	return !s.observerPlacementDisabled
+}
+
+// observerPlacementLogLine is the startup line naming the effective observer
+// placement and which key decided it.
+func (cfg *Config) observerPlacementLogLine() string {
+	state := func(on bool) string {
+		if on {
+			return "ON"
+		}
+		return "OFF"
+	}
+	const prefix = "[config] estimatedPositions: observer postnummer placement "
+	on := cfg.observerPlacementEnabled()
+	if cfg != nil && cfg.EstimatedPositions != nil && cfg.EstimatedPositions.Observers != nil {
+		return fmt.Sprintf("%s%s (estimatedPositions.observers=%t; other estimates %s)", prefix, state(on), on, state(cfg.estimatedPositionsEnabled()))
+	}
+	if cfg == nil || cfg.EstimatedPositions == nil || cfg.EstimatedPositions.Enabled == nil {
+		return prefix + state(on) + " (follows estimatedPositions.enabled, default true)"
+	}
+	return fmt.Sprintf("%s%s (follows estimatedPositions.enabled=%t)", prefix, state(on), on)
+}
+
 // LoadConfig historically tolerates malformed JSON. A syntactically valid
 // operator policy with a wrong type must instead fail startup explicitly:
 // silently treating "false" as true would defeat the operator's intent.
@@ -53,7 +96,8 @@ func validateEstimatedPositionsConfig(data []byte) error {
 		return nil
 	}
 	var block struct {
-		Enabled json.RawMessage `json:"enabled"`
+		Enabled   json.RawMessage `json:"enabled"`
+		Observers json.RawMessage `json:"observers"`
 	}
 	if bytes.Equal(bytes.TrimSpace(envelope.EstimatedPositions), []byte("null")) {
 		return &invalidEstimatedPositionsConfigError{reason: "estimatedPositions must be an object"}
@@ -61,12 +105,16 @@ func validateEstimatedPositionsConfig(data []byte) error {
 	if err := json.Unmarshal(envelope.EstimatedPositions, &block); err != nil {
 		return &invalidEstimatedPositionsConfigError{reason: "estimatedPositions must be an object"}
 	}
-	if len(block.Enabled) == 0 {
-		return nil
-	}
-	raw := string(bytes.TrimSpace(block.Enabled))
-	if raw != "true" && raw != "false" {
-		return &invalidEstimatedPositionsConfigError{reason: "estimatedPositions.enabled must be a boolean"}
+	for _, key := range []struct {
+		name string
+		raw  json.RawMessage
+	}{{"enabled", block.Enabled}, {"observers", block.Observers}} {
+		if len(key.raw) == 0 {
+			continue
+		}
+		if raw := string(bytes.TrimSpace(key.raw)); raw != "true" && raw != "false" {
+			return &invalidEstimatedPositionsConfigError{reason: "estimatedPositions." + key.name + " must be a boolean"}
+		}
 	}
 	return nil
 }

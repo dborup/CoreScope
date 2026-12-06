@@ -160,6 +160,7 @@ run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
+run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1129-companions.js
 run test-1170-passkeys.js
@@ -350,6 +351,7 @@ run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js

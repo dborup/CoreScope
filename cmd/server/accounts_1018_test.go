@@ -62,6 +62,9 @@ func newAcc1018Env(t *testing.T, apiKey string, ac *account.Config) *acc1018Env 
 	e.svc = newAccountService(srv.cfg, srv.db.conn, filepath.Join(t.TempDir(), "meshcore.db"))
 	e.svc.now = func() time.Time { return e.now }
 	e.svc.readKey = func() ([]byte, error) { return accKey, nil }
+	// branding.publicBaseUrl's host, as newHTTPRouter sets it: signature
+	// challenges need one (#1172 F1).
+	e.svc.publicHost = "scope.example"
 	srv.accounts = e.svc
 	return e
 }
