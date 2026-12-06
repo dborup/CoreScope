@@ -189,7 +189,274 @@
     return n;
   }
 
-  var api = { hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries };
-  if (typeof window !== 'undefined') window.ObserverApprox = api;
+  // ---- #1182: the observer's Position state (GPS / ≈ postnummer / None) ----
+  // One rule for the Observers list, the slide-over, the detail page and My
+  // Mesh (and #1183's score). GPS is the server's hasPosition (its own
+  // observerHasRealPosition: not 0,0, NaN or out of range); only a real
+  // `true` counts, so a 0,0 row or a string never reads as GPS. GPS always
+  // wins over an estimate.
+
+  var POSITION_STATES = { gps: 1, approx: 1, none: 1 };
+  var RANK = { none: 0, approx: 1, gps: 2 };
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  // The owner-guide section the help links to (docs are not served by the
+  // app, so it is the repository copy).
+  var GUIDE_URL = 'https://github.com/dborup/CoreScope/blob/master/docs/user-guide/owner-guide.md#set-your-observers-position';
+  var CONFIG_URL = 'https://config.meshcore.io';
+  var NONE_LABEL = 'No position — how to set it';
+
+  // positionState(o) -> 'gps' | 'approx' | 'none'.
+  function positionState(o) {
+    if (o && o.hasPosition === true) return 'gps';
+    if (hasPlacement(o)) return 'approx';
+    return 'none';
+  }
+
+  // positionRank(o) -> 2/1/0, the Position column's sort value: ascending
+  // puts None first, so an owner finds it.
+  function positionRank(o) { return RANK[positionState(o)]; }
+
+  // positionCounts(list) -> {gps, approx, none}, one pass.
+  function positionCounts(list) {
+    var c = { gps: 0, approx: 0, none: 0 };
+    var on = placementOn();
+    for (var i = 0; list && i < list.length; i++) {
+      var o = list[i];
+      if (o && o.hasPosition === true) c.gps++;
+      else if (on && placed(o)) c.approx++;
+      else c.none++;
+    }
+    return c;
+  }
+
+  // matchesPosition(o, filter) -> true with no filter, else o's state is it.
+  function matchesPosition(o, filter) {
+    return !filter || positionState(o) === filter;
+  }
+
+  function hashParams(hash) {
+    var q = String(hash || '');
+    var at = q.indexOf('?');
+    return { base: at < 0 ? q : q.slice(0, at), params: new URLSearchParams(at < 0 ? '' : q.slice(at + 1)) };
+  }
+
+  // parsePositionFilter(hash) -> 'gps' | 'approx' | 'none' | null, from the
+  // hash's ?position=. Anything else is ignored.
+  function parsePositionFilter(hash) {
+    var v = String(hashParams(hash).params.get('position') || '').toLowerCase();
+    return Object.prototype.hasOwnProperty.call(POSITION_STATES, v) ? v : null;
+  }
+
+  // withPositionFilter(hash, state) -> the hash with ?position= set to a
+  // known state, or removed; the other params are kept in their order.
+  function withPositionFilter(hash, state) {
+    var h = hashParams(hash);
+    if (Object.prototype.hasOwnProperty.call(POSITION_STATES, String(state))) h.params.set('position', state);
+    else h.params.delete('position');
+    var qs = h.params.toString();
+    return h.base + (qs ? '?' + qs : '');
+  }
+
+  function icon(d, id) {
+    var svg = d.createElementNS ? d.createElementNS(SVG_NS, 'svg') : d.createElement('svg');
+    svg.setAttribute('class', 'ph-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var use = d.createElementNS ? d.createElementNS(SVG_NS, 'use') : d.createElement('use');
+    use.setAttribute('href', '/icons/phosphor-sprite.svg#' + id);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  // helpButton is a real <button> that opens the help for o. Its click and
+  // Enter/Space are stopped here, so the table row or My Mesh card around
+  // it never navigates.
+  function helpButton(d, o, cls) {
+    var btn = d.createElement('button');
+    btn.type = 'button';
+    btn.className = 'obs-position-help-btn ' + cls;
+    btn.setAttribute('data-observer-id', String((o && o.id) || ''));
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      e.preventDefault();
+      api._open(btn, o);
+    });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+    });
+    return btn;
+  }
+
+  // positionCell(o, doc) -> the Position content: "GPS", the ≈ chip (opens
+  // the help) or the None button (opens the help). Built as DOM.
+  function positionCell(o, doc) {
+    var d = doc || document;
+    var state = positionState(o);
+    var wrap = d.createElement('span');
+    wrap.className = 'obs-position obs-position-is-' + state;
+    wrap.setAttribute('data-position', state);
+    if (state === 'gps') {
+      wrap.setAttribute('title', 'Position from the observer’s own adverts');
+      wrap.appendChild(icon(d, 'ph-map-pin'));
+      var txt = d.createElement('span');
+      txt.textContent = 'GPS';
+      wrap.appendChild(txt);
+    } else if (state === 'approx') {
+      var ab = helpButton(d, o, 'obs-position-approx-btn');
+      ab.setAttribute('title', 'Estimated position — how to set a real one');
+      ab.appendChild(badge(o, d));
+      wrap.appendChild(ab);
+    } else {
+      var nb = helpButton(d, o, 'obs-position-none');
+      nb.setAttribute('aria-label', NONE_LABEL);
+      nb.setAttribute('title', NONE_LABEL);
+      nb.appendChild(icon(d, 'ph-warning'));
+      var t = d.createElement('span');
+      t.textContent = 'None';
+      nb.appendChild(t);
+      wrap.appendChild(nb);
+    }
+    return wrap;
+  }
+
+  // safeLink keeps only an http(s) URL (an operator setting).
+  function safeLink(u) {
+    return typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim() : '';
+  }
+
+  function guideLinks() {
+    var F = typeof window !== 'undefined' && window.DagiFilter;
+    try { return F && typeof F.gapLinks === 'function' ? F.gapLinks() : {}; } catch (e) { return {}; }
+  }
+
+  // helpContent(o, doc, links?) -> the help's body, as DOM: why a position
+  // matters, the repeater/room server and companion steps (MeshCore
+  // docs/cli_commands.md and docs/faq.md, companion NodePrefs
+  // advert_loc_policy = 0), the IATA note and the guide links. `links` is
+  // {observerGuideUrl}; it defaults to the operator's DAGI gap links.
+  function helpContent(o, doc, links) {
+    var d = doc || document;
+    var root = d.createElement('div');
+    root.className = 'obs-pos-help-body';
+    function el(tag, cls, text) {
+      var e = d.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+    // A paragraph from parts: strings are text, ['code', s] is a <code>.
+    function para(tag, parts, cls) {
+      var p = el(tag, cls);
+      for (var i = 0; i < parts.length; i++) {
+        var part = parts[i];
+        if (typeof part === 'string') p.appendChild(d.createTextNode(part));
+        else if (part[0] === 'code') p.appendChild(el('code', null, part[1]));
+        else p.appendChild(part[1]);
+      }
+      return p;
+    }
+    function link(href, text) {
+      var a = el('a', null, text);
+      a.href = href;
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+      return a;
+    }
+    var name = String((o && (o.name || o.id)) || 'This observer');
+    var state = positionState(o);
+    root.appendChild(el('p', 'obs-pos-help-lead', state === 'approx'
+      ? name + ' is shown at an estimated position.'
+      : name + ' has no position.'));
+    if (state === 'approx') {
+      var n = Math.max(0, Math.floor(Number(o.approxNeighborCount) || 0));
+      root.appendChild(el('p', 'obs-pos-help-estimate', 'This is an estimate from ' + n + (n === 1 ? ' neighbour' : ' neighbours') + '; set a real position to replace it.'));
+    }
+    root.appendChild(el('p', null, 'Without a position the observer is not on the map, and distance and coverage features leave it out.'));
+
+    root.appendChild(el('h4', null, 'Repeater or room server'));
+    var rl = el('ol');
+    rl.appendChild(para('li', ['Set the position in decimal degrees: ', ['code', 'set lat 55.6761'], ' and ', ['code', 'set lon 12.5683'],
+      '. Or connect over USB at ', ['a', link(CONFIG_URL, 'config.meshcore.io')], ' and set the location there.']));
+    rl.appendChild(para('li', ['Send an advert with ', ['code', 'advert'], ', or wait for the automatic one (up to 12 h).']));
+    rl.appendChild(para('li', ['Still missing? ', ['code', 'get advert.loc'], ' must not say ', ['code', 'none'], '; set it with ', ['code', 'set advert.loc prefs'], '.']));
+    root.appendChild(rl);
+
+    root.appendChild(el('h4', null, 'Companion'));
+    var cl = el('ol');
+    cl.appendChild(el('li', null, 'Set the position in the MeshCore app, and turn on sharing your location in adverts (it is off by default).'));
+    cl.appendChild(el('li', null, 'Send an advert from the app.'));
+    root.appendChild(cl);
+
+    root.appendChild(el('p', 'obs-pos-help-note text-muted', 'The uploader’s IATA code is only a region, not a position.'));
+
+    var foot = el('p', 'obs-pos-help-links');
+    foot.appendChild(link(GUIDE_URL, 'Full guide →'));
+    var setup = safeLink((links || guideLinks() || {}).observerGuideUrl);
+    if (setup) {
+      foot.appendChild(d.createTextNode(' · '));
+      foot.appendChild(link(setup, 'Set up an observer'));
+    }
+    root.appendChild(foot);
+    return root;
+  }
+
+  var _openDialog = null;
+
+  // openPositionHelp(anchor, o) shows the help as a modal <dialog>: a small
+  // dialog on desktop, a bottom sheet on a phone (CSS). Escape, the close
+  // button and a backdrop click close it; focus returns to the button that
+  // opened it (or its re-rendered twin after a list refresh).
+  function openPositionHelp(anchor, o) {
+    var d = document;
+    if (_openDialog) _openDialog.close();
+    var dlg = d.createElement('dialog');
+    dlg.className = 'obs-pos-help';
+    dlg.setAttribute('data-testid', 'obs-position-help');
+    dlg.setAttribute('aria-labelledby', 'obsPosHelpTitle');
+    var head = d.createElement('div');
+    head.className = 'obs-pos-help-head';
+    var h = d.createElement('h3');
+    h.id = 'obsPosHelpTitle';
+    h.textContent = positionState(o) === 'approx' ? 'Set a real position' : 'How to set your observer’s position';
+    var close = d.createElement('button');
+    close.type = 'button';
+    close.className = 'obs-pos-help-close';
+    close.setAttribute('aria-label', 'Close');
+    close.appendChild(icon(d, 'ph-x'));
+    close.addEventListener('click', function () { dlg.close(); });
+    head.appendChild(h);
+    head.appendChild(close);
+    dlg.appendChild(head);
+    dlg.appendChild(helpContent(o, d));
+    var id = String((o && o.id) || '');
+    function onHash() { dlg.close(); }
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('close', function () {
+      window.removeEventListener('hashchange', onHash);
+      if (_openDialog === dlg) _openDialog = null;
+      if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      var back = anchor && anchor.isConnected ? anchor : null;
+      if (!back && id && window.CSS && CSS.escape) back = d.querySelector('.obs-position-help-btn[data-observer-id="' + CSS.escape(id) + '"]');
+      if (back) back.focus();
+    });
+    window.addEventListener('hashchange', onHash);
+    d.body.appendChild(dlg);
+    _openDialog = dlg;
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    close.focus();
+    return dlg;
+  }
+
+  var api = {
+    hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
+    positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition,
+    parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter,
+    positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp,
+    GUIDE_URL: GUIDE_URL, NONE_LABEL: NONE_LABEL,
+    _open: openPositionHelp,
+  };
+  // #1182: one module, two names. ObserverPosition is the Position state and
+  // its help; ObserverApprox (#1122) is kept for the map and wardriving.
+  if (typeof window !== 'undefined') { window.ObserverApprox = api; window.ObserverPosition = api; }
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

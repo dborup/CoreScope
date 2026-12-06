@@ -17,7 +17,7 @@
  *
  * Asserts, in light and dark:
  *   1. Desktop 1440x900, Observers: each placed row has a dashed "≈ <code>
- *      <town>" chip in the Name cell with the title "estimated from N
+ *      <town>" chip in the Position cell (#1182; the Name cell before) with the title "estimated from N
  *      neighbours" (1 neighbour singular), exactly one per row; no other row
  *      has one; the name's
  *      markup is text (no <img>, no script ran); no coordinates on the page;
@@ -216,14 +216,14 @@ async function observersDesktop(page, base, api, theme) {
   const chips = await page.$$eval('#obsTable tbody tr', rows => rows.map(r => {
     const b = r.querySelector('.obs-approx-badge');
     return b && { id: r.getAttribute('data-observer-id'), text: b.firstChild.textContent, title: b.getAttribute('title'),
-      n: r.querySelectorAll('.obs-approx-badge').length };
+      n: r.querySelectorAll('.obs-approx-badge').length, cell: b.closest('td').getAttribute('data-testid') };
   }).filter(Boolean));
   // Exactly one chip per placed row (a second decoration pass must not add
   // another).
   assert.deepEqual(chips.sort((a, b) => a.id < b.id ? -1 : 1), [
-    { id: AAR, text: '≈ 8000 Aarhus C', title: 'Approximate position: estimated from 2 neighbours', n: 1 },
-    { id: ODE, text: '≈ 5000 Odense C', title: 'Approximate position: estimated from 1 neighbour', n: 1 },
-    { id: BLL, text: '≈ 7100 Vejle', title: 'Approximate position: estimated from 1 neighbour', n: 1 },
+    { id: AAR, text: '≈ 8000 Aarhus C', title: 'Approximate position: estimated from 2 neighbours', n: 1, cell: 'obs-cell-position' },
+    { id: ODE, text: '≈ 5000 Odense C', title: 'Approximate position: estimated from 1 neighbour', n: 1, cell: 'obs-cell-position' },
+    { id: BLL, text: '≈ 7100 Vejle', title: 'Approximate position: estimated from 1 neighbour', n: 1, cell: 'obs-cell-position' },
   ]);
   // #1122 M3: the IATA-coded observer keeps its region badge next to the chip.
   assert.equal(await page.$eval(rowSel(BLL) + ' .badge-region', b => b.textContent), 'BLL');
@@ -344,16 +344,16 @@ async function checkPopup(page) {
 
 async function phone(page, base, api, theme) {
   await page.goto(base + '/#/observers');
-  await page.waitForSelector(rowSel(ODE) + ' .obs-approx-badge', { timeout: 20000 });
-  const chipBox = await page.$eval(rowSel(ODE) + ' .obs-approx-badge', b => { const r = b.getBoundingClientRect(); return { w: r.width, vis: r.width > 0 && r.height > 0 }; });
-  assert.ok(chipBox.vis, 'chip not visible on the phone');
+  // #1182: the chip lives in the Position column, which TableResponsive
+  // hides at 375 px; the phone shows it in the slide-over's Position row.
+  await page.waitForSelector(rowSel(ODE) + ' .obs-approx-badge', { state: 'attached', timeout: 20000 });
   // Centre the row first and let the (smooth) scroll finish, so the tap
   // helper's own scrollIntoView is a no-op.
   await page.$eval(rowSel(ODE), r => r.scrollIntoView({ block: 'center' }));
   await page.waitForTimeout(600);
   await tapWhenSettled(page, rowSel(ODE) + ' [data-testid="obs-cell-name"]', { minHeight: 20 });
-  await page.waitForSelector('[data-testid="obs-approx-location"]', { timeout: 5000 });
-  const loc = await page.$eval('[data-testid="obs-approx-location"]', e => e.innerText);
+  await page.waitForSelector('[data-testid="obs-position-detail"] .obs-approx-badge', { timeout: 5000 });
+  const loc = await page.$eval('[data-testid="obs-position-detail"]', e => e.innerText);
   assert.ok(loc.includes('≈ 5000 Odense C'), loc);
   assert.ok(loc.includes('Estimated from 1 neighbour (no GPS)'), loc);
   assert.ok(!/\d+\.\d{4,}/.test(loc), 'coordinates in the slide-over');
