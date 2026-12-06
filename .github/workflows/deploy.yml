@@ -11,7 +11,7 @@ on:
       - 'sites/meshview-info/**'
   pull_request:
     branches: [master]
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - 'sites/meshview-info/**'
   workflow_dispatch:
@@ -49,8 +49,12 @@ env:
 # go-libraries, js-test, script-test and image-check. The Go server shards,
 # the E2E shards and the go-test, e2e-report and build-and-publish aggregates
 # carry the shared `full-ci-guard` condition and are skipped. Marking the PR
-# "Ready for review" (ready_for_review) or adding the `full-ci` label starts
-# the full suite. Push, workflow_dispatch and non-draft PRs run everything.
+# "Ready for review" (ready_for_review) starts the full suite; that is the
+# normal path. `labeled` is deliberately not a trigger: every label on a ready
+# PR would cancel and restart a ~230-minute run, and `gh pr create --label`
+# would fire twice. The `full-ci` label is a sticky opt-in for a draft that
+# takes effect on the next push. Push, workflow_dispatch and non-draft PRs run
+# everything.
 
 jobs:
   # ───────────────────────────────────────────────────────────────

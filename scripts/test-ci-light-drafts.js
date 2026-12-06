@@ -10,7 +10,8 @@
  *      aggregates, and on none of the light jobs.
  *   2. A draft PR without `full-ci` skips every heavy job and every job that
  *      needs one. Push, workflow_dispatch, ready PRs and `full-ci` drafts run them.
- *   3. pull_request types include ready_for_review (and labeled, for full-ci).
+ *   3. pull_request types include ready_for_review and NOT labeled: a label
+ *      must not restart a full run; full-ci is a sticky opt-in for the next push.
  *   4. Master pushes cancel in progress. Tag runs never do and never share a group with master.
  *   5. paths-ignore is exactly the info site on push and pull_request.
  *
@@ -71,6 +72,10 @@ function usesGuard(name) {
 }
 
 // ── Tiny evaluator for the GitHub expressions used here ───────────────────
+// GitHub compares strings case-insensitively (==, and contains() on an array);
+// this evaluator compares array elements and == case-sensitively. The test is
+// therefore stricter than GitHub: e.g. a 'Full-CI' label in the guard fails
+// here but would behave the same on GitHub. Keep the guard spelled 'full-ci'.
 function evaluate(expr, github) {
   let body = String(expr).trim();
   const wrapped = body.match(/^\$\{\{([\s\S]*)\}\}$/);
@@ -119,8 +124,8 @@ while (grew) {
 }
 const scenarios = [
   ['draft PR', pr(true), false],
-  ['draft PR labelled for another reason', pr(true, ['bug'], 'labeled'), false],
-  ['draft PR with full-ci', pr(true, ['full-ci'], 'labeled'), true],
+  ['draft PR labelled for another reason', pr(true, ['bug']), false],
+  ['draft PR with full-ci (next push)', pr(true, ['full-ci']), true],
   ['ready PR', pr(false), true],
   ['ready_for_review', pr(false, [], 'ready_for_review'), true],
   ['push to master', push('refs/heads/master'), true],
@@ -140,8 +145,10 @@ const onBlock = src.slice(src.indexOf('\non:\n'), src.indexOf('\npermissions:'))
 const trigger = key => { const m = onBlock.match(new RegExp(`\\n  ${key}:\\n((?:    .*\\n|\\n)*)`)); return m ? m[1] : ''; };
 const typesLine = trigger('pull_request').match(/^    types: \[([^\]]*)\]$/m);
 const types = typesLine ? typesLine[1].split(',').map(s => s.trim()) : [];
-check('pull_request types are opened, synchronize, reopened, ready_for_review, labeled',
-  JSON.stringify(types) === JSON.stringify(['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled']), types.join(','));
+check('pull_request types are opened, synchronize, reopened, ready_for_review',
+  JSON.stringify(types) === JSON.stringify(['opened', 'synchronize', 'reopened', 'ready_for_review']), types.join(','));
+check('pull_request types do NOT include labeled (a label must not restart a full run)',
+  typesLine !== null && !types.includes('labeled'), types.join(','));
 check('push still only on master (tags belong to release-fast-path.yml)', /^    branches: \[master\]$/m.test(trigger('push')) && !/tags:/.test(trigger('push')));
 
 // ── 4. Concurrency ────────────────────────────────────────────────────────
