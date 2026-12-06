@@ -30,7 +30,9 @@
  *   4. a re-render of the same node during the hold (theme-refresh about
  *      1.6 s or more after the page rendered, the paths still out) does not
  *      end the hold: the section still lands once the paths are in (#1184
- *      review F2);
+ *      review F2), also ?section=fullPathsSection, a part the re-render
+ *      keeps (the same element) while the new page, still without the
+ *      scope card, clamps the scrollTop it puts back (#1184 round 2 F3);
  *   5. a reader who scrolls (wheel on desktop, a real touch swipe on the
  *      phone) before the late content arrives keeps their place: nothing
  *      scrolls the page after their input, and the page calls no
@@ -206,9 +208,11 @@ async function main() {
       // #1184 review F2: loadFullNode replaces the body and restores (or the
       // shorter page clamps) scrollTop. The hold read that as someone else's
       // scroll and let go before the paths came in. The paths wait until the
-      // re-render is in, so it always falls inside the hold.
+      // re-render is in, so it always falls inside the hold. #1184 round 2
+      // F3: fullPathsSection is kept across the re-render (FULL_NODE_LATE_PARTS),
+      // so a check on a new section element never saw that re-render.
       await step(label + ' cold: a re-render (theme-refresh) during the hold still lands', async () => {
-        for (const id of ['node-neighbors', 'node-scope-check']) {
+        for (const id of ['node-neighbors', 'node-scope-check', 'fullPathsSection']) {
           const paths = gated();
           const { ctx, page, errors } = await open(browser, BASE, ctxOpts, '#/nodes/' + SHORT + '?section=' + id, false, paths.gate);
           const renderedAt = Date.now();

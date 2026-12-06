@@ -412,6 +412,26 @@ test('#1184 F1 rerender(): a re-render that puts back a clamped scrollTop (new s
   assert.ok(clock.pending() > 0, 'the hold ended');
 });
 
+// #1184 round 2 F3: the re-render keeps the paths list and the clock skew
+// card (FULL_NODE_LATE_PARTS), so ?section=fullPathsSection is the same
+// element before and after. The new page has no scope card yet, so the
+// scrollTop it puts back is clamped while the section keeps its place in
+// the page: the same signs as someone else's scroll.
+test('#1184 F3 a re-render that keeps the section element and clamps scrollTop keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 913, scrollHeight: 1513, clientHeight: 600 });
+  const el = fakeSection(box, 1084);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // the box is at its end, the section on screen: waits
+  assert.deepStrictEqual(el.scrolls, []);
+  dls.rerender();
+  box.scrollTop = 665; // put back on the shorter new page
+  box.scrollHeight = 2000; // the scope card and the paths are in again
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
 // Why the check runs before the re-render: scroll anchoring moves the box
 // with the section when content above it comes in. Comparing only the
 // scrollTop the re-render keeps with the last run's would read that as
