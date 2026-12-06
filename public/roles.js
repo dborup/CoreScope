@@ -964,6 +964,8 @@
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
+    // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
+    window.MC_DAGI = cfg.dagi === true;
     // #723 — protected ancient monuments overlay; absent unless map.heritage is on.
     window.MC_HERITAGE_CFG = cfg.heritage || null;
     // #724 — antenna sites overlay; absent unless map.masts is on.

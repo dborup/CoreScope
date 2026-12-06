@@ -1295,6 +1295,43 @@ test('Share: a failed copy shows no check', async () => {
   assert.strictEqual(one(c, 'dagi-share-status').textContent, '');
 });
 
+/* ---------- #1039 M1: entryFor and shareOrCopy, for Home's Find your area ---------- */
+
+test('#1039 entryFor: any code to its entry without touching the selection; a member gives its group', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' } });
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '8000' }), null, 'null before the config');
+  await s.DF.enabled();
+  same(s.DF.entryFor({ param: 'postnr', code: '8000' }),
+    { layer: 'postnummer', param: 'postnr', code: '8000', name: 'Aarhus C', label: '8000 Aarhus C', title: 'Postnr', codes: null });
+  const g = s.DF.entryFor({ param: 'postnr', code: '1200' });
+  assert.strictEqual(g.code, '1050', 'a street-postcode member gives its group key');
+  assert.ok(g.label.startsWith('1050–') && g.label.endsWith(' København K'), g.label);
+  assert.ok(Array.isArray(g.codes) && g.codes.includes('1200'));
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '9999' }), null);
+  assert.strictEqual(s.DF.entryFor({ param: 'nope', code: '8000' }), null);
+  assert.strictEqual(s.DF.entryFor(null), null);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' }, 'the selection is untouched');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' }, 'the storage is untouched');
+  same(s.replaced, [], 'the URL is untouched');
+});
+
+test('#1039 shareOrCopy: copies with a callback on desktop; touch with navigator.share opens the sheet', async () => {
+  const s = load();
+  let ok = 0;
+  s.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  same(s.copied, ['https://mesh.example/p?postnr=8000']);
+  assert.strictEqual(ok, 1);
+  const t = load({ touch: true, share: () => Promise.resolve() });
+  t.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  await flush();
+  same(t.shared, [{ title: '8000 Aarhus C', url: 'https://mesh.example/p?postnr=8000' }]);
+  same(t.copied, []);
+  const f = load({ touch: true, share: () => Promise.reject(new Error('no')) });
+  f.DF.shareOrCopy('https://mesh.example/p?postnr=8000', 'x', null);
+  await flush();
+  same(f.copied, ['https://mesh.example/p?postnr=8000'], 'a failed sheet copies');
+});
+
 /* ---------- run ---------- */
 
 (async () => {

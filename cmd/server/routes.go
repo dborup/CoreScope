@@ -820,6 +820,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
+		Dagi:                s.dagiIndex() != nil,
 	})
 }
 

@@ -332,6 +332,7 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-1039-home-area.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-dagi-choropleth.js
