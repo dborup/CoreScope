@@ -403,6 +403,12 @@
      it follows the amber --warning palette in both themes. Themeable via the
      customizer (obsPositionNone). */
   --obs-position-none: var(--warning);
+  /* #1183 — the observer score bands (>= 90 / 60-89 / < 60), drawn as the
+     bar under the number (the number is always shown, so colour is never
+     the only signal). Themeable via the customizer (obsScoreGood/Warn/Bad). */
+  --obs-score-good: var(--status-green);
+  --obs-score-warn: var(--status-amber);
+  --obs-score-bad: var(--status-red);
   --link-color: var(--palette-blue-600);
   --accent-bg: rgba(59, 130, 246, 0.12);
   --accent-border: rgba(59, 130, 246, 0.25);
@@ -8457,6 +8463,55 @@ p.scope-check-note { margin: 6px 0 0; }
     border-radius: 14px 14px 0 0; border-bottom: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* #1183 — the observer score (observer-score-ui.js). The list cell is ONE
+ * span per row: the number, and the bar as two background layers (band
+ * over --border), sized by its data-w decile (no per-row inline style).
+ * No per-row SVG or <button> (the render cost #1199 had to remove). */
+.obs-table td[data-testid="obs-cell-score"] { max-width: none; overflow: visible; white-space: nowrap; }
+.obs-score {
+  display: inline-block; min-width: 3.6em; padding: 1px 2px 6px; border-radius: 3px; cursor: pointer;
+  font-variant-numeric: tabular-nums; color: var(--text);
+  background:
+    linear-gradient(var(--obs-score-band), var(--obs-score-band)) 0 100% / var(--obs-score-pct, 0%) 3px no-repeat,
+    linear-gradient(var(--border), var(--border)) 0 100% / 100% 3px no-repeat;
+}
+.obs-score:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-good { --obs-score-band: var(--obs-score-good); }
+.obs-score-warn { --obs-score-band: var(--obs-score-warn); }
+.obs-score-bad { --obs-score-band: var(--obs-score-bad); }
+.obs-score[data-w="0"] { --obs-score-pct: 0%; }
+.obs-score[data-w="1"] { --obs-score-pct: 10%; }
+.obs-score[data-w="2"] { --obs-score-pct: 20%; }
+.obs-score[data-w="3"] { --obs-score-pct: 30%; }
+.obs-score[data-w="4"] { --obs-score-pct: 40%; }
+.obs-score[data-w="5"] { --obs-score-pct: 50%; }
+.obs-score[data-w="6"] { --obs-score-pct: 60%; }
+.obs-score[data-w="7"] { --obs-score-pct: 70%; }
+.obs-score[data-w="8"] { --obs-score-pct: 80%; }
+.obs-score[data-w="9"] { --obs-score-pct: 90%; }
+.obs-score[data-w="10"] { --obs-score-pct: 100%; }
+/* The breakdown (the sheet on the list, inline in the slide-over). */
+.obs-score-breakdown h4 { margin: 12px 0 4px; font-size: 13px; }
+.obs-score-head { margin: 0 0 8px; }
+.obs-score-total {
+  display: inline-block; padding-bottom: 4px; font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums;
+  border-bottom: 3px solid var(--obs-score-band);
+}
+.obs-score-capped { margin: 0 0 8px; }
+.obs-score-deds, .obs-score-rest { list-style: none; margin: 0; padding: 0; }
+.obs-score-deds li { margin: 0 0 6px; }
+.obs-score-ded {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px;
+  box-sizing: border-box; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.obs-score-ded:hover { border-color: var(--accent); }
+.obs-score-ded:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-ded-label { font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.obs-score-ded-detail { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.obs-score-rest li { margin: 0 0 4px; overflow-wrap: anywhere; }
+.slide-over-dl [data-testid="obs-score-detail"] { min-width: 0; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }
