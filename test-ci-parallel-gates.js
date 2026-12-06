@@ -26,7 +26,13 @@ for (const [name, body] of [...goJobs.map(name => [name, job(name)]), ['image', 
   assert.ok(!/^    needs:/m.test(body), `${name} must start independently`);
 }
 assert.ok(go.includes(`    needs: [${goJobs.join(', ')}]\n`), 'Go coverage must depend on every Go shard and split job');
-assert.match(go, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+// The aggregates share the full-ci-guard anchor (light CI on drafts); its
+// expression keeps !cancelled() so they stay fail-closed after a failed shard.
+// scripts/test-ci-light-drafts.js checks the guard's behaviour per event.
+const fullCiGuard = workflow.match(/^    if: &full-ci-guard (.*)$/m);
+assert.ok(fullCiGuard, 'missing full-ci-guard anchor');
+assert.match(fullCiGuard[1], /^\$\{\{ !cancelled\(\) && \(/);
+assert.match(go, /^    if: \*full-ci-guard$/m);
 assert.match(go, /node scripts\/report-go-server-shards\.js/);
 assert.match(job('go-shards-check'), /node scripts\/run-go-server-shard\.js --validate/);
 assert.match(job('go-shards-check'), /--runtime-list/);
@@ -56,14 +62,14 @@ assert.match(shards[0], /node scripts\/run-e2e-shard\.js\n/);
 assert.match(shards[0], /name: e2e-shard-\$\{\{ env\.E2E_SHARD \}\}\n          overwrite: true\n/);
 assert.match(shards[0], /github\.event_name == 'push' && steps\.shard-meta\.outputs\.core_shard == env\.E2E_SHARD/);
 assert.match(report, /^    needs: \[e2e-test-1, e2e-test-2, e2e-test-3\]$/m);
-assert.match(report, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+assert.match(report, /^    if: \*full-ci-guard$/m);
 assert.match(report, /node scripts\/report-e2e-shards\.js/);
 assert.match(report, /name: e2e-badges\n          overwrite: true\n/);
 assert.match(image, /docker compose .* build/);
 assert.match(publish, /^    name: "🏗️ Build & Publish Docker Image"$/m);
 const prerequisites = [...goJobs, 'go-test', 'e2e-test-1', 'e2e-test-2', 'e2e-test-3', 'e2e-report', 'image-check'];
 assert.ok(publish.includes(`    needs: [${prerequisites.join(', ')}]\n`), 'stable gate must require every split job');
-assert.match(publish, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+assert.match(publish, /^    if: \*full-ci-guard$/m);
 assert.match(publish, /github\.repository == 'Kpa-clawbot\/CoreScope'/);
 assert.doesNotMatch(publish, /^        if:.*\b(always|cancelled|failure)\(\)/m);
 
