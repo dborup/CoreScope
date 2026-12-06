@@ -454,20 +454,16 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     );
     for (var _i = 0; _i < _prevBoxes.length; _i++) _prevSelected.add(_prevBoxes[_i].value);
 
-    // Apply the region filter and the #1182 ?position= filter in one O(n)
-    // pass. The "without position" count is over the region's observers, so
-    // it does not drop to 0 while another position filter is on.
+    // The region filter, then the #1182 ?position= filter through the shared
+    // ObserverPosition.positionPass: its counts are over the region's
+    // observers, so "N without position" does not drop to 0 while another
+    // position filter is on. O(n) each.
     const selectedRegions = RegionFilter.getSelected();
     const P = window.ObserverPosition;
-    const filtered = [];
-    let noPosition = 0;
-    for (const o of observers) {
-      if (selectedRegions && !(o.iata && selectedRegions.includes(o.iata))) continue;
-      const state = P ? P.positionState(o) : 'none';
-      if (state === 'none') noPosition++;
-      if (!positionFilter || state === positionFilter) filtered.push(o);
-    }
-    const positionSummary = P ? { none: noPosition, filter: positionFilter } : null;
+    const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
+    const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
+    const filtered = pass.rows;
+    const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
 
     if (filtered.length === 0) {
       el.innerHTML = (positionFilter && positionSummary
@@ -548,9 +544,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           </tr>`;
         }).join('')}</tbody>
       </table></div>`;
-    makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     const obsTbl = document.getElementById('obsTable');
+    // #1182 review F1: fill the Position cells before makeColumnsResizable,
+    // which measures the columns (a forced layout): filled after it, the
+    // whole table is laid out a second time, and the Position column is
+    // measured empty.
     fillPositionCells(obsTbl, filtered);
+    makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     // #1644 — restore previously-checked compare-select boxes.
     if (obsTbl && _prevSelected.size > 0) {
       var _tbody = obsTbl.querySelector('tbody');
@@ -630,13 +630,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   }
 
   // #1182: the Position cell (GPS / the #1122 "≈ <code> <town>" chip /
-  // None), built as DOM by observer-approx.js. The rows are in `list`
+  // None), built as DOM by observer-approx.js straight into the <td> (its
+  // lean form: no wrapper, no icons; review F1). The rows are in `list`
   // order, so one pass, no lookup.
   function fillPositionCells(tbl, list) {
     var P = window.ObserverPosition;
     if (!tbl || !P) return;
     var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
-    for (var i = 0; i < cells.length && i < list.length; i++) cells[i].appendChild(P.positionCell(list[i], document));
+    for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
   }
 
   // #1182: set or clear the ?position= filter without a history entry (and

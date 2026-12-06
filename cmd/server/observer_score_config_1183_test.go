@@ -16,7 +16,7 @@ func observerScoreDefaults() ObserverScoreConfig {
 	return ObserverScoreConfig{
 		Weights:             ObserverScoreWeights{Reporting: 30, Position: 20, Packets: 20, Clock: 20, Neighbors: 10},
 		PacketGapMinutes:    60,
-		NeighborsStaleHours: 24,
+		NeighborsStaleHours: 48,
 		OfflineCap:          30,
 	}
 }
@@ -64,10 +64,10 @@ func TestObserverScoreValidOverrides1183(t *testing.T) {
 		name, section string
 		want          func(*ObserverScoreConfig)
 	}{
-		{"all members", `{"weights":{"reporting":40,"position":10,"packets":20,"clock":20,"neighbors":10},"packetGapMinutes":30,"neighborsStaleHours":48,"offlineCap":20}`,
+		{"all members", `{"weights":{"reporting":40,"position":10,"packets":20,"clock":20,"neighbors":10},"packetGapMinutes":30,"neighborsStaleHours":96,"offlineCap":20}`,
 			func(c *ObserverScoreConfig) {
 				c.Weights = ObserverScoreWeights{Reporting: 40, Position: 10, Packets: 20, Clock: 20, Neighbors: 10}
-				c.PacketGapMinutes, c.NeighborsStaleHours, c.OfflineCap = 30, 48, 20
+				c.PacketGapMinutes, c.NeighborsStaleHours, c.OfflineCap = 30, 96, 20
 			}},
 		{"packet gap only", `{"packetGapMinutes":10}`, func(c *ObserverScoreConfig) { c.PacketGapMinutes = 10 }},
 		{"neighbours stale only", `{"neighborsStaleHours":72}`, func(c *ObserverScoreConfig) { c.NeighborsStaleHours = 72 }},

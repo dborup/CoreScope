@@ -14,7 +14,7 @@
  *                  thresholds), capped at the weight; n/a with no
  *                  calibration samples and not naive
  *   Neighbours 10  a /neighbors report sent before but not in
- *                  neighborsStaleHours (24) −all; n/a when never sent (the
+ *                  neighborsStaleHours (48) −all; n/a when never sent (the
  *                  feature is opt-in and hardware-gated, #1867)
  *
  * The weights and thresholds come from /api/config/client observerScore
@@ -29,7 +29,7 @@
   var DEFAULTS = {
     weights: { reporting: 30, position: 20, packets: 20, clock: 20, neighbors: 10 },
     packetGapMinutes: 60,
-    neighborsStaleHours: 24,
+    neighborsStaleHours: 48,
     offlineCap: 30,
   };
   var WEIGHT_KEYS = ['reporting', 'position', 'packets', 'clock', 'neighbors'];

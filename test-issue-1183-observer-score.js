@@ -110,7 +110,7 @@ t('ObserverScore is exposed with compute, computeAll, deductions and DEFAULTS', 
   const d = S.DEFAULTS;
   assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), {
     weights: { reporting: 30, position: 20, packets: 20, clock: 20, neighbors: 10 },
-    packetGapMinutes: 60, neighborsStaleHours: 24, offlineCap: 30,
+    packetGapMinutes: 60, neighborsStaleHours: 48, offlineCap: 30,
   });
 });
 
@@ -158,7 +158,10 @@ t('Reporting: Offline at the Stale threshold + tolerance costs 30', () => {
 t('Reporting: no last_seen (Unknown) costs 30', () => {
   for (const v of [null, undefined, '']) {
     const r = score(base({ last_seen: v }));
-    assert.strictEqual(comp(r, 'reporting').lost, 30, String(v));
+    const c = comp(r, 'reporting');
+    assert.strictEqual(c.lost, 30, String(v));
+    assert.strictEqual(c.label, 'No status received', String(v));
+    assert.strictEqual(c.detail, 'Status: Unknown', String(v));
   }
 });
 t('Reporting follows the operator thresholds (HEALTH_THRESHOLDS), no own classifier', () => {
@@ -242,6 +245,11 @@ t('Reporting follows the injected now (nit 3)', () => {
   assert.strictEqual(comp(score(o, { now: NOW }), 'reporting').lost, 0);
   assert.strictEqual(comp(score(o, { now: later }), 'reporting').lost, 15);
 });
+t('computeAll honours an injected now (review r2 nit 1)', () => {
+  const o = base({ last_seen: ago(0), last_packet_at: ago(0) });
+  assert.strictEqual(comp(S.computeAll([o], { now: NOW }).get(o.id), 'reporting').lost, 0);
+  assert.strictEqual(comp(S.computeAll([o], { now: NOW + 2 * HOUR }).get(o.id), 'reporting').lost, 15);
+});
 t('Packets: a Stale observer is still scored', () => {
   const r = score(base({ last_seen: ago(2 * HOUR), last_packet_at: null }));
   assert.strictEqual(comp(r, 'packets').lost, 20);
@@ -306,24 +314,24 @@ t('Neighbours: never sent costs nothing (n/a) (mutant 4)', () => {
     assert.strictEqual(c.lost, 0);
   }
 });
-t('Neighbours: 23 h 59 m ago costs nothing', () => {
-  const c = comp(score(base({ last_neighbors_report_at: ago(23 * HOUR + 59 * MIN) })), 'neighbors');
+t('Neighbours: 47 h 59 m ago costs nothing', () => {
+  const c = comp(score(base({ last_neighbors_report_at: ago(47 * HOUR + 59 * MIN) })), 'neighbors');
   assert.strictEqual(c.lost, 0);
   assert.strictEqual(c.state, 'ok');
 });
-t('Neighbours: exactly 24 h costs nothing, 24 h + 1 s costs 10', () => {
-  assert.strictEqual(comp(score(base({ last_neighbors_report_at: ago(24 * HOUR) })), 'neighbors').lost, 0);
-  const c = comp(score(base({ last_neighbors_report_at: ago(24 * HOUR + 1000) })), 'neighbors');
+t('Neighbours: exactly 48 h costs nothing, 48 h + 1 s costs 10', () => {
+  assert.strictEqual(comp(score(base({ last_neighbors_report_at: ago(48 * HOUR) })), 'neighbors').lost, 0);
+  const c = comp(score(base({ last_neighbors_report_at: ago(48 * HOUR + 1000) })), 'neighbors');
   assert.strictEqual(c.lost, 10);
   assert.strictEqual(c.state, 'bad');
 });
 t('Neighbours: an epoch-ms number or numeric string is cast', () => {
-  assert.strictEqual(comp(score(base({ last_neighbors_report_at: NOW - 25 * HOUR })), 'neighbors').lost, 10);
-  assert.strictEqual(comp(score(base({ last_neighbors_report_at: String(NOW - 25 * HOUR) })), 'neighbors').lost, 10);
+  assert.strictEqual(comp(score(base({ last_neighbors_report_at: NOW - 49 * HOUR })), 'neighbors').lost, 10);
+  assert.strictEqual(comp(score(base({ last_neighbors_report_at: String(NOW - 49 * HOUR) })), 'neighbors').lost, 10);
 });
 t('Neighbours: uses the injected now', () => {
   const o = base({ last_neighbors_report_at: ago(HOUR) });
-  assert.strictEqual(comp(score(o, { now: NOW + 30 * HOUR }), 'neighbors').lost, 10);
+  assert.strictEqual(comp(score(o, { now: NOW + 50 * HOUR }), 'neighbors').lost, 10);
 });
 
 // ── Offline cap ──
@@ -359,7 +367,7 @@ t('deductions are the components with points lost, largest first', () => {
   assert.strictEqual(r.score, 100 - 20 - 15 - 10 - 10);
 });
 t('every deduction at once never goes below 0', () => {
-  const r = score(base(Object.assign({ last_seen: ago(2 * HOUR), last_packet_at: null, clock_naive: true, last_neighbors_report_at: ago(48 * HOUR) }, noPos)), { calibration: cal(9999) });
+  const r = score(base(Object.assign({ last_seen: ago(2 * HOUR), last_packet_at: null, clock_naive: true, last_neighbors_report_at: ago(72 * HOUR) }, noPos)), { calibration: cal(9999) });
   assert.strictEqual(r.score, 100 - 15 - 20 - 20 - 20 - 10);
   assert.ok(r.score >= 0);
 });
@@ -374,7 +382,7 @@ t('null, undefined and an empty object never throw', () => {
 });
 t('a hostile name never reaches a label or detail', () => {
   const HOSTILE = '<img src=x onerror=alert(1)>';
-  const r = score(base(Object.assign({ name: HOSTILE, id: HOSTILE, last_packet_at: null, last_neighbors_report_at: ago(48 * HOUR) }, approxPos)), { calibration: cal(4000) });
+  const r = score(base(Object.assign({ name: HOSTILE, id: HOSTILE, last_packet_at: null, last_neighbors_report_at: ago(72 * HOUR) }, approxPos)), { calibration: cal(4000) });
   const text = JSON.stringify(r);
   assert.ok(!text.includes('<'), 'no markup in the result: ' + text);
   assert.ok(!text.includes('onerror'));
@@ -396,7 +404,7 @@ t('resolveConfig: a bad number takes that default', () => {
   assert.strictEqual(p.weights.reporting, 30);
 });
 t('the server config (window.OBSERVER_SCORE_CONFIG) is used when none is injected', () => {
-  ctx.window.OBSERVER_SCORE_CONFIG = { weights: { reporting: 40, position: 10, packets: 20, clock: 20, neighbors: 10 }, packetGapMinutes: 60, neighborsStaleHours: 24, offlineCap: 30 };
+  ctx.window.OBSERVER_SCORE_CONFIG = { weights: { reporting: 40, position: 10, packets: 20, clock: 20, neighbors: 10 }, packetGapMinutes: 60, neighborsStaleHours: 48, offlineCap: 30 };
   try {
     const r = score(base(Object.assign({ last_seen: ago(2 * HOUR), last_packet_at: ago(2 * HOUR) }, noPos)));
     assert.strictEqual(comp(r, 'reporting').max, 40);
@@ -442,7 +450,7 @@ t('perf: 5,000 observers scored in under 20 ms (median of 5, real classifiers)',
   const list = [], cals = [];
   for (let i = 0; i < 5000; i++) {
     const id = i.toString(16).padStart(8, '0').toUpperCase();
-    const o = base({ id, last_seen: ago((i % 50) * HOUR), last_packet_at: i % 7 ? ago((i % 50) * HOUR + (i % 90) * MIN) : null, clock_naive: i % 11 === 0, last_neighbors_report_at: i % 3 ? ago((i % 40) * HOUR) : null });
+    const o = base({ id, last_seen: ago((i % 50) * HOUR), last_packet_at: i % 7 ? ago((i % 50) * HOUR + (i % 90) * MIN) : null, clock_naive: i % 11 === 0, last_neighbors_report_at: i % 3 ? ago((i % 80) * HOUR) : null });
     if (i % 4 === 1) Object.assign(o, approxPos);
     if (i % 4 === 2) Object.assign(o, noPos);
     list.push(o);
