@@ -864,30 +864,28 @@
     return `<span class="timestamp-text" title="${escapeHtml(f.tooltip)}">${escapeHtml(f.text)}</span>${warn}`;
   }
 
-  // #1160: tell the map its container changed size. pan:false keeps the
-  // top-left corner where it is, so the centre moves and Leaflet fires a
-  // moveend (synchronously, no debounceMoveend); _fittingMap tells the
-  // live-map-view saver that this move is not the viewer's. Saving it made
-  // the saved view drift 26 px south on every mount at 1280x720 (the map
-  // is created in the 668 px CSS box, then refitted to the 720 px JS one).
+  // #1160: tell the map its container changed size. Every refit keeps the
+  // centre (pan:true), the same as Leaflet's own trackResize does for width
+  // changes. Leaflet still fires a moveend; _fittingMap tells the
+  // live-map-view saver that this move is not the viewer's.
   //
-  // The first refit of a mount that changes the size keeps the centre
-  // (pan:true) instead: the map is created in the CSS box and the saved
-  // view is restored there, so with pan:false the viewer saw it 26 px
-  // south, and their first pan or zoom saved that, drifting the view 26 px
-  // on every visit. Later refits keep pan:false, so window resizes behave
-  // as before. A 0x0 box (hidden by CSS) is skipped: leaflet.heat cannot
-  // draw a 0-wide canvas, and the observer refits when the box returns.
-  let _fittingMap = false, _firstFitDone = false;
+  // pan:false (keep the top-left corner) moved the centre by half the
+  // height change without saving it: the map is created in the 668 px CSS
+  // box and refitted to the 720 px JS one at 1280x720, so the restored
+  // view was shown 26 px south and the viewer's first pan saved that,
+  // drifting 26 px on every visit; and a height-only window resize while
+  // on Live left the saved view 60 px (half of 120 px) behind the shown
+  // one. A width change was saved by trackResize's debounced moveend, so
+  // only height changes hit this. A 0x0 box (hidden by CSS) is skipped:
+  // leaflet.heat cannot draw a 0-wide canvas, and the observer refits
+  // when the box returns.
+  let _fittingMap = false;
   function fitMapToContainer() {
     if (!map) return;
     const el = map.getContainer();
     if (!el.clientWidth || !el.clientHeight) return;
-    const before = map.getSize();
     _fittingMap = true;
-    try { map.invalidateSize({ animate: false, pan: !_firstFitDone }); } finally { _fittingMap = false; }
-    const after = map.getSize();
-    if (before.x !== after.x || before.y !== after.y) _firstFitDone = true;
+    try { map.invalidateSize({ animate: false, pan: true }); } finally { _fittingMap = false; }
   }
   // #1160: _onResize refits in the task that writes the height, but under
   // prefers-reduced-motion the global `transition-duration: 0.01ms` rule
@@ -900,7 +898,6 @@
   let _mapResizeObs = null;
   function observeMapContainer() {
     if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
-    _firstFitDone = false;
     if (!map || typeof ResizeObserver !== 'function') return;
     _mapResizeObs = new ResizeObserver(fitMapToContainer);
     _mapResizeObs.observe(map.getContainer());

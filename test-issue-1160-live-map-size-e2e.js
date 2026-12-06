@@ -36,6 +36,18 @@
  *      the default centre at the default zoom, so Leaflet animated its
  *      restore; the mount's first refit landed inside that animation and
  *      the animation's moveend saved a centre 26 px off, on every visit.
+ *      The pointer moves over the map before each nav click, as a real
+ *      one does, so the click never waits on Live's 4 s nav auto-hide.
+ *   8. Window resizes that change only the height while on Live, then
+ *      leaving through the nav and coming back (1280x720) or an in-place
+ *      remount (375x560 phone), both motion preferences: the map reopens
+ *      where it was shown before leaving (under 1 px) and the saved view
+ *      is the shown one. A pan:false refit kept the top-left corner, so
+ *      the centre moved by half the height change without being saved
+ *      (Leaflet's trackResize saves only width changes): 60 px for 120 px.
+ *      Two resizes of 60 px each, because the old code kept the centre on a
+ *      mount's first size-changing refit, and the phone's map is created
+ *      at its final size.
  *
  * Real clock throughout: the fake clock first used to find this (#1159)
  * hid the cause.
@@ -157,6 +169,18 @@ async function mapAtRest(page) {
     if (still) return;
     assert(Date.now() < end, 'the map did not come to rest');
   }
+}
+
+// Move the pointer over the map, as a real one does on its way to the
+// nav: Live hides the top nav 4 s after the last mousemove on the page.
+async function pointerOverMap(page) {
+  const r = await page.evaluate(() => { const b = document.getElementById('liveMap').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
+  await page.mouse.move(r.x, r.y - 3);
+  await page.mouse.move(r.x, r.y);
+}
+
+function centreNow(page) {
+  return page.evaluate(() => { const m = window._liveGetMap(), x = m.getCenter(); return { lat: x.lat, lng: x.lng, zoom: m.getZoom() }; });
 }
 
 function sameView(a, b) {
@@ -312,6 +336,7 @@ function sameView(a, b) {
             await dragMap(t.page, 60);
             const left = await t.page.evaluate(() => { const m = window._liveGetMap(), x = m.getCenter(); return { lat: x.lat, lng: x.lng, zoom: m.getZoom() }; });
             await t.page.evaluate(() => { window.__oldMap = window._liveGetMap(); });
+            await pointerOverMap(t.page);
             await t.page.click('.nav-link[data-route="packets"]');
             await t.page.waitForFunction(() => !document.querySelector('.live-page'), null, { timeout: 15000 });
             await t.page.click('.nav-link[data-route="live"]');
@@ -323,6 +348,54 @@ function sameView(a, b) {
             assertShows(await offsetFrom(t.page, left), `visit ${i}, shown`);
             assertShows(await offsetFrom(t.page, JSON.parse(s.saved)), `visit ${i}, saved vs shown`);
           }
+          assert(!t.errors.length, t.errors.join('; '));
+          await t.ctx.close();
+        });
+      }
+    }
+    // ── 8. Height-only window resizes while on Live ────────────────────────
+    for (const c of [{ name: '1280x720', w: 1280, h: 720, nav: true }, { name: '375x560 phone', w: 375, h: 560, nav: false }]) {
+      for (const motion of ['no-preference', 'reduce']) {
+        await step(`8 ${c.name}, ${motion} motion: two height-only window resizes on Live, then leave and come back, the map reopens where it was shown`, async () => {
+          const t = await open(browser, { w: c.w, h: c.h, motion, saved: SAVED });
+          await settle(t.page);
+          await mapAtRest(t.page);
+          // Two height-only resizes (-60 px each): a mount whose map was
+          // created at its final size (the phone) has not refitted yet, and
+          // the old code kept the centre on a mount's first refit only.
+          for (const dh of [60, 120]) {
+            const boxBefore = await t.page.evaluate(() => document.getElementById('liveMap').clientHeight);
+            await t.page.setViewportSize({ width: c.w, height: c.h - dh });
+            // Wait for live.js's resize debounce to write the new height and
+            // the map to take it.
+            await t.page.waitForFunction((b) => {
+              const el = document.getElementById('liveMap'), s = window._liveGetMap().getSize();
+              return el.clientHeight < b && s.x === el.clientWidth && s.y === el.clientHeight;
+            }, boxBefore, { timeout: 15000 });
+            await settle(t.page);
+            await mapAtRest(t.page);
+          }
+          // Past trackResize's 200 ms debounced moveend, which saves a width
+          // change only; nothing else should save now.
+          await t.page.waitForTimeout(400);
+          const left = await centreNow(t.page);
+          const saved = await t.page.evaluate(() => JSON.parse(localStorage.getItem('live-map-view') || 'null'));
+          assertShows(await offsetFrom(t.page, saved), 'after the resize, saved vs shown');
+          if (c.nav) {
+            await t.page.evaluate(() => { window.__oldMap = window._liveGetMap(); });
+            await pointerOverMap(t.page);
+            await t.page.click('.nav-link[data-route="packets"]');
+            await t.page.waitForFunction(() => !document.querySelector('.live-page'), null, { timeout: 15000 });
+            await t.page.click('.nav-link[data-route="live"]');
+            await ready(t.page);
+          } else {
+            await remount(t.page, '#/live?r1160h=1');
+          }
+          await settle(t.page);
+          await mapAtRest(t.page);
+          const s = await sizes(t.page);
+          assert(s.map === s.box, `map ${s.map}, container ${s.box}`);
+          assertShows(await offsetFrom(t.page, left), 'reopened');
           assert(!t.errors.length, t.errors.join('; '));
           await t.ctx.close();
         });
