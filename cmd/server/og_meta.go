@@ -352,10 +352,20 @@ func ogClip(s string, maxRunes int) string {
 
 // publicHost is the host of the configured public base URL, or "".
 func (o *ogMeta) publicHost() string {
-	if u, err := url.Parse(o.publicBase); err == nil {
-		return u.Host
+	u, err := url.Parse(o.publicBase)
+	if err != nil {
+		return ""
 	}
-	return ""
+	// Browsers drop a default port from location.host, so the signed
+	// challenge's host must too (#1172 N1): https://x:443 -> x, http://x:80 -> x.
+	h := strings.ToLower(u.Host)
+	switch u.Scheme {
+	case "https":
+		h = strings.TrimSuffix(h, ":443")
+	case "http":
+		h = strings.TrimSuffix(h, ":80")
+	}
+	return h
 }
 
 // render returns the final document for one request.

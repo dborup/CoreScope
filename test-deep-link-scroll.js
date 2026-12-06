@@ -60,7 +60,7 @@ function fakeClock() {
 
 function load() {
   const win = fakeWindow();
-  const ctx = vm.createContext({ window: win });
+  const ctx = vm.createContext({ window: win, URLSearchParams });
   vm.runInContext(SRC, ctx, { filename: 'deep-link-scroll.js' });
   assert.ok(win.DeepLinkScroll, 'window.DeepLinkScroll');
   const clock = fakeClock();
@@ -132,7 +132,7 @@ test('the input listeners are capturing and passive (they never block a scroll o
   const seen = [];
   const add = win.addEventListener;
   win.addEventListener = (type, fn, opts) => { seen.push([type, opts && opts.capture, opts && opts.passive]); add(type, fn, opts); };
-  const ctx = vm.createContext({ window: win });
+  const ctx = vm.createContext({ window: win, URLSearchParams });
   vm.runInContext(SRC, ctx);
   const clock = fakeClock();
   win.DeepLinkScroll.create({ win, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, delayMs: 300 }).schedule('k', () => {});
@@ -165,6 +165,53 @@ test('reset() (the page left) cancels a pending scroll and lets the same link sc
   dls.schedule('#/nodes/ab?section=node-antenna', () => scrolls++);
   clock.advance(300);
   assert.strictEqual(scrolls, 1);
+});
+
+// F6 (review PR#1166): a link to the hash the page is already on fires no
+// hashchange, so a second tap did nothing. retap() scrolls instead.
+function retapFixture(href, hash, withSection, extra) {
+  const scrolled = [];
+  const link = { getAttribute: (n) => (n === 'href' ? href : null) };
+  const ev = Object.assign({ button: 0, target: { closest: (sel) => (sel === 'a[data-section-link]' ? link : null) }, prevented: false, preventDefault() { this.prevented = true; } }, extra);
+  const doc = { getElementById: (id) => (withSection === id ? { scrollIntoView: (o) => scrolled.push([id, o]) } : null) };
+  const win = load().win;
+  return { ev, scrolled, run: () => win.DeepLinkScroll.retap(ev, { hash, doc }) };
+}
+
+test('retap: a tap on a section link to the current hash scrolls to the section and cancels the no-op navigation', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-antenna', 'node-antenna');
+  assert.strictEqual(f.run(), true);
+  assert.strictEqual(f.ev.prevented, true);
+  assert.strictEqual(JSON.stringify(f.scrolled), JSON.stringify([['node-antenna', { behavior: 'smooth', block: 'start' }]]));
+});
+
+test('retap: a link to another hash is left to the router', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-packets', 'node-antenna');
+  assert.strictEqual(f.run(), false);
+  assert.strictEqual(f.ev.prevented, false);
+  assert.strictEqual(f.scrolled.length, 0);
+  const g = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/cd?section=node-antenna', 'node-antenna');
+  assert.strictEqual(g.run(), false, 'another node, same section');
+});
+
+test('retap: no section element (or a click elsewhere) is left alone', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-antenna', null);
+  assert.strictEqual(f.run(), false);
+  assert.strictEqual(f.ev.prevented, false);
+  const win = load().win;
+  assert.strictEqual(win.DeepLinkScroll.retap({ target: { closest: () => null }, preventDefault() { throw new Error('x'); } }, { hash: '', doc: {} }), false);
+});
+
+// F3 (review PR#1174): a modified click (new tab, new window, download) or
+// a middle/right button is the browser's, never a re-tap.
+test('retap: a modifier key or a non-primary button is left to the browser', () => {
+  const H = '#/nodes/ab?section=node-antenna';
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }]) {
+    const f = retapFixture(H, H, 'node-antenna', extra);
+    assert.strictEqual(f.run(), false, JSON.stringify(extra));
+    assert.strictEqual(f.ev.prevented, false, 'preventDefault on ' + JSON.stringify(extra));
+    assert.strictEqual(f.scrolled.length, 0, 'scrolled on ' + JSON.stringify(extra));
+  }
 });
 
 console.log(`\ntest-deep-link-scroll.js: ${passed} passed, ${failed} failed`);

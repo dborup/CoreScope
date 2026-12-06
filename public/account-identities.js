@@ -145,7 +145,8 @@
   // render fills host with the section. deps (from account.js):
   //   account, call, poll(id, onUpdate), stopPoll(), waitApplied(id, onDone),
   //   refresh(flash), confirmRemove(identity, opener), signWithCompanion(kind, challengePath, signedPath, status),
-  //   searchCompanions(input, results, onPick), flash.
+  //   searchCompanions(input, results, onPick), flash, signatureAdd (the
+  //   site offers adding by signature: config signatureAdd).
   function render(host, deps) {
     host.textContent = '';
     var acc = deps.account || {};
@@ -253,8 +254,11 @@
     box.appendChild(el('p', 'acct-note', 'The companion proves it is yours, as when you sign in. A companion that already has its own account cannot be added: remove it from that account first.'));
     var CL = root.CompanionLink;
     var sup = CL ? CL.support() : { any: false };
+    // The site's operator may have the signature add off (no public
+    // address configured, #1172): then a code only, and no browser note.
+    var bySignature = !!deps.signatureAdd;
     var status = el('p', 'acct-status', null, { 'aria-live': 'polite', 'data-testid': 'account-add-status' });
-    if (sup.any) {
+    if (sup.any && bySignature) {
       var row = el('div', 'acct-actions');
       var btns = [];
       if (sup.bluetooth) btns.push(button('btn-primary', 'Add with Bluetooth', 'account-add-bluetooth'));
@@ -262,14 +266,16 @@
       btns.forEach(function (b, i) {
         row.appendChild(b);
         var kind = b.getAttribute('data-testid') === 'account-add-usb' ? 'serial' : 'bluetooth';
-        b.addEventListener('click', function () { viaDevice(kind, btns, status, add, deps); });
+        b.addEventListener('click', function () { viaDevice(kind, btns, status, add, deps, b); });
       });
       box.appendChild(row);
       box.appendChild(status);
       if (root.Account && root.Account.firmwareNote) box.appendChild(el('p', 'acct-note', root.Account.firmwareNote(sup)));
       box.appendChild(el('p', 'acct-or', 'Or add it with a code in its name:'));
-    } else {
+    } else if (bySignature) {
       box.appendChild(el('p', 'acct-note', CL ? CL.UNSUPPORTED_TEXT : '', { 'data-testid': 'account-add-unsupported' }));
+      box.appendChild(el('p', 'acct-or', 'Add it with a code in its name:'));
+    } else {
       box.appendChild(el('p', 'acct-or', 'Add it with a code in its name:'));
     }
     var label = el('label', 'acct-label', 'Which companion?', { for: 'acctAddSearch' });
@@ -279,7 +285,7 @@
     box.appendChild(label);
     box.appendChild(input);
     box.appendChild(results);
-    if (!sup.any) box.appendChild(status);
+    if (!(sup.any && bySignature)) box.appendChild(status);
     var cancel = button('btn-secondary', 'Cancel', 'account-add-cancel');
     var actions = el('div', 'acct-actions');
     actions.appendChild(cancel);
@@ -289,7 +295,8 @@
     deps.searchCompanions(input, results, function (pubkey) { startCode(pubkey, status, add, deps); });
   }
 
-  function viaDevice(kind, btns, status, add, deps) {
+  // opener is the button pressed: a closed picker gives focus back to it.
+  function viaDevice(kind, btns, status, add, deps, opener) {
     function busy(on) { btns.forEach(function (b) { b.disabled = on; }); }
     busy(true);
     deps.signWithCompanion(kind, '/account/identities/add/challenge', '/account/identities/add/signed', function (text) {
@@ -299,9 +306,12 @@
     }, function (e) {
       busy(false);
       var st = e && e.status;
-      var text = st === 401 && /signature/.test(String(e.message)) ? 'The companion’s signature was not accepted. Try again.'
+      var bad = root.Account && root.Account.challengeError ? root.Account.challengeError(e) : '';
+      var text = bad ? bad : st === 401 && /signature/.test(String(e.message)) ? 'The companion’s signature was not accepted. Try again.'
         : st ? issueError(e) : (root.CompanionLink ? root.CompanionLink.errorText(e, kind) : 'The connection to the companion failed.');
       setLine(status, { text: text || '', kind: text ? 'error' : 'info' });
+      // The disabled buttons dropped focus (#1170 F1): onto the outcome.
+      if (root.Account && root.Account.landFocus) root.Account.landFocus(add, text ? status : opener);
     });
   }
 

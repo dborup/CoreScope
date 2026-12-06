@@ -12,7 +12,8 @@
 //                  checked this itself"
 //   (absent)       no badge; the node page offers "Is this your node? Claim it"
 // The badge is about owning the node, not about the person. A click goes to
-// the node page's owner/antenna section (?section=node-antenna). The compact
+// the node page's owner/antenna section (?section=node-antenna; a second
+// tap scrolls again, see DeepLinkScroll.retap). The compact
 // form (icon only, with an accessible label) is for the Nodes list and the
 // map popup. The owner name (ownerName, node detail only) is the owner's
 // public contact, given under the #1114 owner-list consent; the server
@@ -62,6 +63,18 @@
     return '';
   }
 
+  // note is the same facts as the tooltip, as visible text: a title never
+  // shows on a touch screen, and a tap on the badge navigates away
+  // (review of PR #1166, F5).
+  function note(n) {
+    var t = tier(n);
+    if (!t) return '';
+    var text = t === VERIFIED
+      ? 'Proven by the node’s own advert' + (sinceDate(n) ? ', ' + sinceDate(n) : '')
+      : 'The owner signed in as admin; MeshView has not checked this itself';
+    return '<span class="owner-note" data-testid="owner-note">' + esc(text) + '</span>';
+  }
+
   function icon(n) {
     return tier(n) === VERIFIED ? 'ph-seal-check' : 'ph-user-check';
   }
@@ -82,7 +95,7 @@
   function header(n) {
     if (!tier(n)) return '';
     return '<a class="owner-badge ' + cls(n) + '" href="' + sectionHref(n) + '" title="' + esc(tooltip(n)) + '"' +
-      ' data-owner-tier="' + tier(n) + '" data-testid="owner-badge">' + svg(n) + '<span>' + esc(label(n)) + '</span></a>';
+      ' data-owner-tier="' + tier(n) + '" data-section-link data-testid="owner-badge">' + svg(n) + '<span>' + esc(label(n)) + '</span></a>';
   }
 
   // ownerName is "Owned by …" when the server sent a public name.
@@ -121,6 +134,7 @@
     sectionHref: sectionHref,
     claimHref: claimHref,
     header: header,
+    note: note,
     ownerName: ownerName,
     claimLink: claimLink,
     compact: compact,

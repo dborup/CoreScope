@@ -133,6 +133,14 @@ test('F1 landFocus: an explicit target wins; an existing tabindex is kept', () =
   assert.strictEqual(p.after.getAttribute('tabindex'), '0');
 });
 
+test('F1 landFocus: a button target is focused without tabindex -1, so it stays in the Tab order', () => {
+  const { doc, A } = load();
+  const p = accountPage(doc);
+  assert.strictEqual(A.landFocus(p.page, p.rm), p.rm);
+  assert.strictEqual(doc.activeElement, p.rm);
+  assert.strictEqual(p.rm.getAttribute('tabindex'), null, 'no tabindex on a natively focusable button');
+});
+
 test('F1 landFocus: whitespace-only status lines are not an outcome', () => {
   const { doc, A } = load();
   const p = accountPage(doc);
@@ -279,7 +287,9 @@ test('I2 no account page formats a bare toLocaleDateString() any more; one helpe
 
 test('wiring: every re-render ends in refocus, the confirm callers pass their opener, no static box', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
-  for (const fn of ['renderChoose', 'renderSigned', 'renderCode', 'renderConfirm', 'renderAccount']) {
+  // renderSigned went with M1b (#1172): the signed sign-in goes straight
+  // to renderConfirm; its failure path lands focus itself (below).
+  for (const fn of ['renderChoose', 'renderCode', 'renderConfirm', 'renderAccount']) {
     const m = new RegExp('function ' + fn + '\\([^)]*\\) \\{([\\s\\S]*?)\\n  \\}\\n').exec(src);
     assert.ok(m, fn + ' found');
     assert.ok(/refocus\(el\)/.test(m[1]), fn + ' calls refocus(el)');
@@ -291,6 +301,8 @@ test('wiring: every re-render ends in refocus, the confirm callers pass their op
   const ids = fs.readFileSync(path.join(__dirname, 'public', 'account-identities.js'), 'utf8');
   assert.ok(/deps\.confirmRemove\(k, rm\)/.test(pk), 'passkeys pass the Remove button');
   assert.ok(/deps\.confirmRemove\(id, rm\)/.test(ids), 'companions pass the Remove button');
+  assert.ok(/function signInWithDevice[\s\S]*?busy\(false\);[\s\S]*?refocus\(el, text \? null : opener\)/.test(src), 'the device sign-in lands focus after a failure');
+  assert.ok(/function viaDevice[\s\S]*?landFocus\(add, text \? status : opener\)/.test(ids), 'adding by signature lands focus after a failure');
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

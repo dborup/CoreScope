@@ -805,9 +805,16 @@
   // One operator-owned policy for every estimated-position surface. Local
   // preferences and deep links cannot enable it; older servers default on.
   var estimatedPositionsEnabled = true;
+  // #1122: the postnummer placement of observers has its own switch,
+  // estimatedPositions.observers (missing: it follows enabled), so an
+  // instance can place observers and show no other estimate.
+  var observerPlacementEnabled = true;
   window.EstimatedPositions = {
     enabled: function (response) {
       return estimatedPositionsEnabled && (!response || response.estimatedPositionsEnabled !== false);
+    },
+    observersEnabled: function () {
+      return observerPlacementEnabled;
     },
     disabledMessage: 'Estimated positions are disabled by the instance operator.',
     // #1033 E: every surface says it neutrally to visitors; an admin who
@@ -877,7 +884,9 @@
 
   // ─── Fetch server overrides ───
   window.MeshConfigReady = fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
-    estimatedPositionsEnabled = !cfg.estimatedPositions || cfg.estimatedPositions.enabled !== false;
+    var ep = cfg.estimatedPositions;
+    estimatedPositionsEnabled = !ep || ep.enabled !== false;
+    observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics
@@ -1014,6 +1023,10 @@
     // Sync ROLE_STYLE colors with ROLE_COLORS
     // #1407 — both are now live getters; no manual sync needed. Kept as no-op for clarity.
   }).catch(function () { /* use defaults */ });
+  // Set as soon as the config above has settled (it never rejects). This
+  // callback is registered first, so it runs before anyone else's.
+  var meshConfigSettled = false;
+  Promise.resolve(window.MeshConfigReady).then(function () { meshConfigSettled = true; });
 
   /* Node actions owned by other modules: #681 M5 "Terrain profile"
    * (terrain-profile.js) and #941 "Predicted reach" (coverage.js), in node
@@ -1035,14 +1048,25 @@
 
   /* mountConfigAction waits for the client config and appends what build()
    * hands back. A row that left the page, or already holds that test id,
-   * gets nothing. Resolves to the appended action, or null. */
+   * gets nothing. Resolves to the appended action, or null.
+   * Once the config has settled the action goes in at once, in the caller's
+   * task: a re-render of the node page (theme-refresh, which only fires
+   * after the config) puts the reader's scrollTop back at its end, and a
+   * chip that came a microtask later wrapped the phone's action row onto a
+   * new line above the reader and moved the page under them. */
   window.mountConfigAction = function (row, testid, build) {
-    return Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+    function append() {
       if (!row.isConnected || row.querySelector('[data-testid="' + testid + '"]')) return null;
       var action = build();
       if (action) row.appendChild(action);
       return action || null;
-    });
+    }
+    if (meshConfigSettled) {
+      // A build() that throws rejects the mount, as it did when the append
+      // always came a microtask later; the caller's task goes on.
+      try { return Promise.resolve(append()); } catch (e) { return Promise.reject(e); }
+    }
+    return Promise.resolve(window.MeshConfigReady).catch(function () {}).then(append);
   };
 
   // ─── Built-in IATA airport code → city name mapping ───
