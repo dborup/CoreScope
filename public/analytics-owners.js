@@ -13,7 +13,8 @@
  *
  * Deep links: #/analytics?tab=owners&olayer=kommune|landsdel|dkregion
  * &osort=nodes|name&opage=N&oopen=areas,station,trends,details (#1188:
- * the folded sections that are open). The keys carry an "o" so they never meet the Areas (DAGI)
+ * the folded sections that are open)&oasort=owned|share|active|name (the
+ * areas' order)&oempty=1 (the table shows the areas without an owner). The keys carry an "o" so they never meet the Areas (DAGI)
  * tab's layer= and sort=, which analytics.js drops when another tab is
  * shown.
  *
@@ -32,14 +33,20 @@
   var OWNER_NODES_CAP = 5;
   // The page, top to bottom (#1188): the owner list right under the summary.
   var SECTION_ORDER = ['summary', 'owners', 'coverage', 'completeness', 'trends', 'details'];
-  var URL_PARAMS = ['olayer', 'osort', 'opage', 'oopen'];
+  var URL_PARAMS = ['olayer', 'osort', 'opage', 'oopen', 'oasort', 'oempty'];
+  // The areas' orders (#1188): the first is the default.
+  var AREA_SORTS = ['owned', 'share', 'active', 'name'];
+  // The bar list shows this many areas, then "Show all N".
+  var AREA_BARS_MAX = 10;
   // The folded sections a deep link can open (#1188), in page order.
   var OPEN_KEYS = ['areas', 'station', 'trends', 'details'];
   var SORTS = ['nodes', 'name'];
+  // one / many: the noun in the page (as on the Areas (DAGI) tab); dagi:
+  // that tab's layer= for the same areas.
   var LAYERS = [
-    { param: 'kommune', label: 'Kommune' },
-    { param: 'landsdel', label: 'Landsdel' },
-    { param: 'dkregion', label: 'Region' },
+    { param: 'kommune', label: 'Kommune', one: 'kommune', many: 'kommuner', dagi: 'kommune' },
+    { param: 'landsdel', label: 'Landsdel', one: 'landsdel', many: 'landsdele', dagi: 'landsdel' },
+    { param: 'dkregion', label: 'Region', one: 'region', many: 'regioner', dagi: 'region' },
   ];
   var MAX_PAGE = 100000;
   var METHODS = [
@@ -85,6 +92,8 @@
       sort: SORTS.indexOf(p.osort) >= 0 ? p.osort : SORTS[0],
       page: page >= 1 && page <= MAX_PAGE ? page : 1,
       open: parseOpen(p.oopen),
+      areaSort: AREA_SORTS.indexOf(p.oasort) >= 0 ? p.oasort : AREA_SORTS[0],
+      showEmpty: p.oempty === '1',
     };
   }
 
@@ -95,6 +104,8 @@
       osort: v.sort === SORTS[0] ? '' : v.sort,
       opage: v.page > 1 ? String(v.page) : '',
       oopen: parseOpen(list(v.open).join(',')).join(','),
+      oasort: AREA_SORTS.indexOf(v.areaSort) > 0 ? v.areaSort : '',
+      oempty: v.showEmpty ? '1' : '',
     };
   }
 
@@ -173,16 +184,22 @@
     };
   }
 
-  // coverageView is the overall rows and the chosen layer's areas, the
-  // lowest share first (where owners are missing), areas without active
-  // nodes last.
+  function layerOf(param) {
+    for (var i = 0; i < LAYERS.length; i++) if (LAYERS[i].param === param) return LAYERS[i];
+    return LAYERS[0];
+  }
+
+  // coverageView is the overall coverage (#1188: one meter, then a line of
+  // repeaters, room servers and verified owners) and the chosen layer's
+  // areas in the answer's order (areaRowsView sorts them).
   function coverageView(cov, layer) {
     var c = obj(cov), o = obj(c.overall);
     var active = num(o.activeRepeaters) + num(o.activeRooms);
+    var owned = num(o.ownedActiveRepeaters) + num(o.ownedActiveRooms);
     var overall = [
-      { key: 'repeaters', label: 'Active repeaters with an owner', text: share(o.ownedActiveRepeaters, o.activeRepeaters) },
-      { key: 'rooms', label: 'Active room servers with an owner', text: share(o.ownedActiveRooms, o.activeRooms) },
-      { key: 'verified', label: 'Active, with a verified owner', text: share(o.verifiedActive, active) },
+      { key: 'repeaters', label: 'Active repeaters with an owner', short: 'Repeaters', text: share(o.ownedActiveRepeaters, o.activeRepeaters) },
+      { key: 'rooms', label: 'Active room servers with an owner', short: 'Room servers', text: share(o.ownedActiveRooms, o.activeRooms) },
+      { key: 'verified', label: 'Active, with a verified owner', short: 'Verified owner', text: share(o.verifiedActive, active) },
     ];
     var layers = [];
     var byParam = {};
@@ -194,43 +211,59 @@
     var chosen = layerKnown(layer) ? layer : LAYERS[0].param;
     var rows = list((byParam[chosen] || {}).rows).filter(Boolean).map(function (r) {
       var act = num(r.activeRepeaters) + num(r.activeRooms);
-      var own = num(r.ownedActiveRepeaters) + num(r.ownedActiveRooms);
+      var own = Math.min(num(r.ownedActiveRepeaters) + num(r.ownedActiveRooms), act);
       return {
         code: str(r.code), name: str(r.name) || str(r.code), active: act, owned: own, pct: pct(own, act),
-        ratio: act ? own / act : -1,
+        ratio: act ? own / act : 0,
         href: '#/nodes?' + chosen + '=' + encodeURIComponent(str(r.code)),
       };
     });
-    rows.sort(function (a, b) {
-      if ((a.ratio < 0) !== (b.ratio < 0)) return a.ratio < 0 ? 1 : -1;
-      if (a.ratio !== b.ratio) return a.ratio - b.ratio;
-      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-    });
-    rows.forEach(function (r) { delete r.ratio; });
-    return { overall: overall, layer: chosen, layers: layers, rows: rows };
+    return {
+      overall: overall, total: { text: share(owned, active), ratio: active ? Math.min(1, owned / active) : 0 },
+      layer: chosen, layers: layers, rows: rows,
+    };
   }
 
-  // foldAreas splits coverageView's rows: the areas with active repeaters or
-  // room servers are shown, the empty ones ("—") are folded behind a
-  // button (#1114 M2 review F3).
-  function foldAreas(rows) {
-    var shown = [], folded = [];
-    list(rows).forEach(function (r) { if (r) (r.active > 0 ? shown : folded).push(r); });
-    return { shown: shown, folded: folded };
+  function byName(a, b) { return a.name.localeCompare(b.name, 'da') || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0); }
+  var AREA_ORDER = {
+    // Owned nodes, then share, then name.
+    owned: function (a, b) { return (b.owned - a.owned) || (b.ratio - a.ratio) || byName(a, b); },
+    share: function (a, b) { return (b.ratio - a.ratio) || (b.owned - a.owned) || byName(a, b); },
+    active: function (a, b) { return (b.active - a.active) || (b.owned - a.owned) || byName(a, b); },
+    name: byName,
+  };
+
+  // areaRowsView is the areas of one layer for the bars and the table
+  // (#1188): sorted by sort (owned nodes, share, active nodes or name; an
+  // unknown one is owned), the bars are the areas with an owner, the table
+  // has them too unless showEmpty, which adds every other area (those
+  // without active nodes last). barText is "owned of active · share".
+  function areaRowsView(cov, layer, sort, showEmpty) {
+    var v = coverageView(cov, layer);
+    var key = AREA_SORTS.indexOf(sort) >= 0 ? sort : AREA_SORTS[0];
+    var order = AREA_ORDER[key];
+    var rows = v.rows.slice().sort(function (a, b) {
+      if ((a.active > 0) !== (b.active > 0)) return a.active > 0 ? -1 : 1;
+      return order(a, b);
+    });
+    rows.forEach(function (r) { r.barText = r.owned + ' of ' + r.active + ' · ' + r.pct; });
+    var owned = rows.filter(function (r) { return r.owned > 0; });
+    var activeCount = rows.filter(function (r) { return r.active > 0; }).length;
+    var l = layerOf(v.layer);
+    return {
+      layer: v.layer, layers: v.layers, sort: key, showEmpty: !!showEmpty, one: l.one, many: l.many,
+      bars: owned, table: showEmpty ? rows : owned,
+      ownedCount: owned.length, activeCount: activeCount, withoutOwner: rows.length - owned.length,
+      mapHref: '#/analytics?tab=dagi-areas&layer=' + l.dagi + '&map=1',
+    };
   }
 
   // areasOpen says whether the per-area table starts unfolded: it is
-  // folded on every width (#1188) unless a deep link chose a layer or has
-  // oopen=areas.
+  // folded on every width (#1188) unless a deep link chose a layer, an
+  // order or the empty areas, or has oopen=areas.
   function areasOpen(params) {
     var p = obj(params);
-    return layerKnown(p.olayer) || parseOpen(p.oopen).indexOf('areas') >= 0;
-  }
-
-  function areasSummary(layerParam, shownCount) {
-    var label = 'area';
-    LAYERS.forEach(function (l) { if (l.param === layerParam) label = l.label.toLowerCase(); });
-    return 'Coverage per ' + label + ' · ' + shownCount + (shownCount === 1 ? ' area' : ' areas') + ' with active nodes';
+    return layerKnown(p.olayer) || AREA_SORTS.indexOf(p.oasort) >= 0 || p.oempty === '1' || parseOpen(p.oopen).indexOf('areas') >= 0;
   }
 
   // completenessView is the station data of the owned nodes: a bar per
@@ -660,69 +693,151 @@
     return s;
   }
 
+  var AREA_SORT_LABELS = { owned: 'Owned nodes', share: 'Share', active: 'Active nodes', name: 'Name' };
+  // The table's columns; a header button sorts by its key.
+  var AREA_COLS = [
+    { key: 'name', label: 'Area' },
+    { key: 'active', label: 'Active' },
+    { key: 'owned', label: 'With an owner' },
+    { key: 'share', label: 'Share' },
+  ];
+
+  // coverageSection (#1188 M3): the overall meter and its line, then the
+  // areas with an owner as bars (layer and order selects, at most
+  // AREA_BARS_MAX, then "Show all N"), then the folded table of every
+  // area with sortable headers and the "without an owner" checkbox. A
+  // layer, order or checkbox change redraws the bars and the table body
+  // only, from the answer in hand (no request).
   function coverageSection(resp, state) {
     var s = section('coverage', 'Coverage');
     s.appendChild(h('p', 'own-an-note', 'The share of active repeaters and room servers that have at least one owner. "Active" is the same as in Areas (DAGI).'));
     var v = coverageView(resp.coverage, state.view.layer);
-    s.appendChild(kv(v.overall, 'text', 'Coverage'));
+    var total = h('ul', 'own-an-bars own-an-cov-total');
+    total.appendChild(barRow('total', h('span', 'own-an-bar-label', 'Active repeaters and room servers'), v.total.text, v.total.ratio));
+    s.appendChild(total);
+    s.appendChild(h('p', 'own-an-note own-an-cov-parts', v.overall.map(function (r) { return r.short + ' ' + r.text; }).join(' · ')));
     if (!v.layers.length) return s;
+
+    var head = h('h4', 'own-an-sub own-an-areas-head');
+    s.appendChild(head);
+    var ctl = h('div', 'own-an-controls');
+    var sortSel;
+    ctl.appendChild(select('ownAnLayer', 'Areas by', v.layers.map(function (l) { return { value: l.param, label: l.label }; }), v.layer, function (val) {
+      state.setView({ layer: val });
+      draw();
+    }));
+    ctl.appendChild(sortSel = select('ownAnAreaSort', 'Sort', AREA_SORTS.map(function (k) { return { value: k, label: AREA_SORT_LABELS[k] }; }), state.view.areaSort, function (val) {
+      state.setView({ areaSort: val });
+      draw();
+    }));
+    s.appendChild(ctl);
+    var bars = h('div', 'own-an-area-bars');
+    s.appendChild(bars);
+    var barsAll = false;
+
     var fold = h('details', 'own-an-areas-fold');
     fold.dataset.open = 'areas';
-    fold.open = !!state.areasOpen;
-    fold.addEventListener('toggle', function () { state.setOpen('areas', fold.open); });
     var sum = h('summary', 'own-an-areas-sum');
     fold.appendChild(sum);
     var slot = h('div', 'own-an-areas');
-    function draw(layer) {
-      var w = coverageView(resp.coverage, layer);
-      var f = foldAreas(w.rows);
-      sum.textContent = areasSummary(w.layer, f.shown.length);
-      slot.textContent = '';
-      var head = h('div', 'own-an-controls');
-      head.appendChild(select('ownAnLayer', 'Areas by', w.layers.map(function (l) { return { value: l.param, label: l.label }; }), w.layer, function (val) {
-        state.setView({ layer: val });
-        draw(val);
-      }));
-      slot.appendChild(head);
-      var t = h('table', 'own-an-areas-table');
+    var empty = h('input');
+    empty.type = 'checkbox';
+    empty.id = 'ownAnEmpty';
+    var emptyLabel = h('label', 'own-an-check');
+    emptyLabel.htmlFor = 'ownAnEmpty';
+    var emptyText = h('span');
+    emptyLabel.appendChild(empty);
+    emptyLabel.appendChild(emptyText);
+    empty.addEventListener('change', function () {
+      state.setView({ showEmpty: empty.checked });
+      draw();
+    });
+    slot.appendChild(emptyLabel);
+    var t = h('table', 'own-an-areas-table');
+    var hr = t.createTHead().insertRow();
+    var ths = {};
+    AREA_COLS.forEach(function (c) {
+      var th = h('th');
+      th.scope = 'col';
+      var btn = h('button', 'own-an-th-btn', c.label);
+      btn.type = 'button';
+      btn.dataset.sort = c.key;
+      btn.addEventListener('click', function () {
+        state.setView({ areaSort: c.key });
+        sortSel.querySelector('select').value = c.key;
+        draw();
+      });
+      th.appendChild(btn);
+      hr.appendChild(th);
+      ths[c.key] = th;
+    });
+    var tbody = t.createTBody();
+    slot.appendChild(t);
+    var note = h('p', 'own-an-note', 'Column headers sort the table. An area links to its nodes. ');
+    var mapLink = h('a', 'own-an-map-link', 'Areas on the map');
+    note.appendChild(mapLink);
+    slot.appendChild(note);
+    fold.appendChild(slot);
+    fold.open = !!state.areasOpen;
+    fold.addEventListener('toggle', function () { state.setOpen('areas', fold.open); });
+    s.appendChild(fold);
+
+    function areaLink(r, cls) {
+      var a = h('a', cls, r.name);
+      a.href = r.href;
+      return a;
+    }
+    function draw() {
+      var w = areaRowsView(resp.coverage, state.view.layer, state.view.areaSort, state.view.showEmpty);
+      head.textContent = 'Areas with an owner · ' + w.ownedCount + ' of ' + plural(w.activeCount, w.one, w.many);
+      bars.textContent = '';
+      if (!w.bars.length) {
+        bars.appendChild(h('p', 'own-an-note own-an-no-areas', 'No area has an owner yet.'));
+      } else {
+        var ul = h('ul', 'own-an-bars');
+        ul.setAttribute('aria-label', 'Areas with an owner');
+        var rest = [];
+        w.bars.forEach(function (r, i) {
+          var li = barRow(r.code, areaLink(r, 'own-an-bar-label'), r.barText, r.ratio);
+          if (i >= AREA_BARS_MAX && !barsAll) { li.hidden = true; rest.push(li); }
+          ul.appendChild(li);
+        });
+        bars.appendChild(ul);
+        if (rest.length) {
+          var more = h('button', 'btn btn-secondary own-an-more-areas', 'Show all ' + w.bars.length);
+          more.type = 'button';
+          more.addEventListener('click', function () {
+            barsAll = true;
+            rest.forEach(function (li) { li.hidden = false; });
+            more.remove();
+            // The button is gone: focus the first area it showed.
+            rest[0].querySelector('a').focus();
+          });
+          bars.appendChild(more);
+        }
+      }
+      sum.textContent = 'All ' + w.many + ' as a table · ' + w.activeCount + ' with active nodes';
+      empty.checked = w.showEmpty;
+      emptyText.textContent = 'Show the ' + plural(w.withoutOwner, w.one, w.many) + ' without an owner';
       t.dataset.layer = w.layer;
-      var hr = t.createTHead().insertRow();
-      ['Area', 'Active', 'With an owner', 'Share'].forEach(function (x) { var th = h('th', null, x); th.scope = 'col'; hr.appendChild(th); });
-      var body = t.createTBody();
-      var foldedRows = [];
-      f.shown.concat(f.folded).forEach(function (r, i) {
-        var tr = body.insertRow();
+      AREA_COLS.forEach(function (c) {
+        if (c.key === w.sort) ths[c.key].setAttribute('aria-sort', c.key === 'name' ? 'ascending' : 'descending');
+        else ths[c.key].removeAttribute('aria-sort');
+      });
+      mapLink.href = w.mapHref;
+      tbody.textContent = '';
+      w.table.forEach(function (r) {
+        var tr = tbody.insertRow();
         tr.dataset.code = r.code;
-        if (i >= f.shown.length) { tr.hidden = true; tr.dataset.empty = '1'; foldedRows.push(tr); }
         var td = h('td', 'own-an-area');
-        var a = h('a', null, r.name);
-        a.href = r.href;
-        td.appendChild(a);
+        td.appendChild(areaLink(r));
         tr.appendChild(td);
         tr.appendChild(h('td', 'own-an-num', String(r.active)));
         tr.appendChild(h('td', 'own-an-num', String(r.owned)));
         tr.appendChild(h('td', 'own-an-num', r.pct));
       });
-      slot.appendChild(t);
-      if (foldedRows.length) {
-        var more = h('button', 'btn btn-secondary own-an-empty-toggle');
-        more.type = 'button';
-        var showText = 'Show ' + foldedRows.length + (foldedRows.length === 1 ? ' area' : ' areas') + ' without active repeaters or room servers';
-        more.textContent = showText;
-        more.setAttribute('aria-expanded', 'false');
-        more.addEventListener('click', function () {
-          var open = more.getAttribute('aria-expanded') !== 'true';
-          foldedRows.forEach(function (tr) { tr.hidden = !open; });
-          more.setAttribute('aria-expanded', open ? 'true' : 'false');
-          more.textContent = open ? 'Hide the areas without active repeaters or room servers' : showText;
-        });
-        slot.appendChild(more);
-      }
-      slot.appendChild(h('p', 'own-an-note', 'Lowest share first. An area links to its nodes.'));
     }
-    draw(v.layer);
-    fold.appendChild(slot);
-    s.appendChild(fold);
+    draw();
     return s;
   }
 
@@ -1141,8 +1256,8 @@
 
   root.AnalyticsOwners = {
     PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS, OWNER_LIST_TTL_MS: OWNER_LIST_TTL_MS, OPEN_KEYS: OPEN_KEYS,
-    OWNER_NODES_CAP: OWNER_NODES_CAP, parseOpen: parseOpen, sectionOrder: sectionOrder, summaryView: summaryView, plural: plural,
-    foldAreas: foldAreas, areasOpen: areasOpen, areasSummary: areasSummary,
+    OWNER_NODES_CAP: OWNER_NODES_CAP, AREA_SORTS: AREA_SORTS, AREA_BARS_MAX: AREA_BARS_MAX, areaRowsView: areaRowsView, parseOpen: parseOpen, sectionOrder: sectionOrder, summaryView: summaryView, plural: plural,
+    areasOpen: areasOpen,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath,
     pct: pct, share: share, tierLabel: tierLabel, roleLabel: roleLabel,
     methodsView: methodsView, totalsView: totalsView, coverageView: coverageView,

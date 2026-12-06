@@ -30,6 +30,18 @@
  *      every summary, button and select at least 44 px tall on the phone;
  *   6. oopen=station,details opens those folds and survives a reload; a
  *      fold toggle writes oopen= and asks for nothing.
+ *   M3 (coverage)
+ *   7. the total meter and its line; the 5 owned kommuner as bars, owned
+ *      nodes first, each meter as wide as its share; the order select
+ *      (oasort=) and the table's header buttons (aria-sort, the select
+ *      follows); the folded table shows the owned areas only until the
+ *      checkbox (oempty=1) adds the 94 others, those without active nodes
+ *      last; the map link per layer; no request for any of it; 44 px tap
+ *      targets on the phone;
+ *   8. olayer + oasort + oempty open the table and survive a reload;
+ *   9. 14 owned kommuner show 10 bars and "Show all 14" (focus moves to
+ *      the first new bar); none shows "No area has an owner yet.";
+ *  10. everything open: axe with the CI ruleset, no sideways scroll.
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1188-owners-layout-e2e.js
@@ -63,7 +75,9 @@ function ownerRow(name, n, at) {
   for (let i = 0; i < n; i++) nodes.push({ pubkey: hex(at + i), name: name + ' node ' + (i + 1), role: i === 1 ? 'room' : 'repeater', tier: i % 3 ? 'self_reported' : 'verified' });
   return { name, anonymous: false, nodeCount: n, nodes };
 }
-function ownersBody() {
+// o.ownedK: kommuner with an owner (default 5).
+function ownersBody(o) {
+  o = o || {};
   return {
     enabled: true,
     totals: { owners: 4, linkedNodes: 15, links: 15, publicOwners: 3, publicLinks: 14 },
@@ -73,7 +87,7 @@ function ownersBody() {
     coverage: {
       overall: { activeRepeaters: 1344, ownedActiveRepeaters: 15, activeRooms: 68, ownedActiveRooms: 0, verifiedActive: 7, ownedNotActive: 0 },
       layers: [
-        { layer: 'kommune', param: 'kommune', rows: areaRows('k', 99, 86, 5) },
+        { layer: 'kommune', param: 'kommune', rows: areaRows('k', 99, 86, o.ownedK == null ? 5 : o.ownedK) },
         { layer: 'landsdel', param: 'landsdel', rows: areaRows('l', 11, 11, 3) },
         { layer: 'region', param: 'dkregion', rows: areaRows('r', 5, 5, 2) },
       ],
@@ -129,13 +143,14 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
   });
   console.log(`\n=== #1188 owners tab layout against ${BASE} ===\n`);
 
-  // o.snaps: coverage snapshot days in the trend (default 2).
+  // o.snaps: coverage snapshot days in the trend (default 2); o.ownedK:
+  // kommuner with an owner (default 5).
   async function newCtx(vp, theme, o) {
     o = o || {};
     const touch = vp.width < 600;
     const ctx = await browser.newContext({ viewport: vp, hasTouch: touch, isMobile: touch });
     const rec = { owners: [], trend: 0 };
-    await ctx.route((u) => pathOf(u) === '/api/analytics/owners', (r) => { rec.owners.push(r.request().url()); return json(r, 200, ownersBody()); });
+    await ctx.route((u) => pathOf(u) === '/api/analytics/owners', (r) => { rec.owners.push(r.request().url()); return json(r, 200, ownersBody(o)); });
     await ctx.route((u) => pathOf(u) === '/api/analytics/owners/trend', (r) => { rec.trend++; return json(r, 200, trendBody(o.snaps || 2)); });
     await ctx.route((u) => pathOf(u) === '/api/account/config', (r) => json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 }));
     await ctx.addInitScript((th) => {
@@ -311,6 +326,119 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
     assert(rec.owners.length === 2 && rec.trend === 0, rec.owners.length + ' owners (one per load) and ' + rec.trend + ' trend requests');
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
+  });
+
+  // ── M3.7 Coverage: bars, order, table, checkbox ───────────────────────
+  for (const [vp, theme] of SIZES) {
+    await step(label(vp, theme) + ': the owned areas as bars, the order select and header buttons, the checkbox, no request', async () => {
+      const { ctx, rec, page, errors } = await newCtx(vp, theme);
+      await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+      await shown(page);
+      const sec = '.own-an-sec[data-sec="coverage"]';
+      const total = await page.$eval(sec, (s) => [s.querySelector('.own-an-cov-total .own-an-bar-text').textContent, s.querySelector('.own-an-cov-parts').textContent, s.querySelector('.own-an-areas-head').textContent]);
+      assert(JSON.stringify(total) === JSON.stringify(['15 of 1412 (1%)', 'Repeaters 15 of 1344 (1%) · Room servers 0 of 68 (0%) · Verified owner 7 of 1412 (<1%)', 'Areas with an owner · 5 of 86 kommuner']), JSON.stringify(total));
+      const bars = () => page.$$eval(sec + ' .own-an-area-bars .own-an-bar', (bs) => bs.map((b) => b.dataset.key + ' ' + b.querySelector('.own-an-bar-text').textContent));
+      // areaRows: k000 1 of 6 (+1 room), k001 2 of 12, k002 3 of 19, k003 4 of 26, k004 1 of 33.
+      assert(JSON.stringify(await bars()) === JSON.stringify(['k003 4 of 26 · 15%', 'k002 3 of 19 · 16%', 'k001 2 of 12 · 17%', 'k000 1 of 6 · 17%', 'k004 1 of 33 · 3%']), 'owned order ' + JSON.stringify(await bars()));
+      // Each bar's meter is as wide as its share of the row.
+      const fill = await page.$eval(sec + ' .own-an-area-bars .own-an-bar .own-an-meter', (m) => m.firstChild.getBoundingClientRect().width / m.getBoundingClientRect().width);
+      assert(Math.abs(fill - 4 / 26) < 0.01, 'meter ' + fill);
+      await page.selectOption('#ownAnAreaSort', 'share');
+      assert((await bars())[0] === 'k001 2 of 12 · 17%' && /[?&]oasort=share\b/.test(await hash(page)), 'share order ' + JSON.stringify(await bars()) + ' ' + await hash(page));
+      // The table: folded; the header buttons sort it and say so.
+      assert(!(await page.$eval('details.own-an-areas-fold', (d) => d.open)), 'the table open by default');
+      await tap(page, '.own-an-areas-sum');
+      assert(await page.$eval('.own-an-areas-sum', (e) => e.textContent) === 'All kommuner as a table · 86 with active nodes', 'table summary');
+      const sorted = () => page.$$eval('.own-an-areas-table thead th', (ts) => ts.map((t) => t.getAttribute('aria-sort') || '-'));
+      assert(JSON.stringify(await sorted()) === '["-","-","-","descending"]', 'aria-sort ' + JSON.stringify(await sorted()));
+      await tap(page, '.own-an-th-btn[data-sort="active"]');
+      assert(JSON.stringify(await sorted()) === '["-","descending","-","-"]', 'aria-sort after Active ' + JSON.stringify(await sorted()));
+      assert(await page.$eval('#ownAnAreaSort', (x) => x.value) === 'active' && /[?&]oasort=active\b/.test(await hash(page)), 'the select and the URL follow the header');
+      await tap(page, '.own-an-th-btn[data-sort="name"]');
+      assert(JSON.stringify(await sorted()) === '["ascending","-","-","-"]', 'aria-sort after Area');
+      const rows = () => page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.map((r) => r.dataset.code));
+      assert(JSON.stringify(await rows()) === '["k000","k001","k002","k003","k004"]', 'the owned areas by name ' + JSON.stringify(await rows()));
+      assert(await page.$eval('label[for="ownAnEmpty"]', (l) => l.textContent) === 'Show the 94 kommuner without an owner', 'checkbox');
+      await tap(page, 'label[for="ownAnEmpty"]');
+      await page.waitForFunction(() => /[?&]oempty=1\b/.test(location.hash));
+      const all = await rows();
+      assert(all.length === 99 && all[0] === 'k000' && all[98] === 'k098' && all.indexOf('k085') < all.indexOf('k086'), 'every kommune, those without active nodes last: ' + all.length);
+      assert(await page.$eval('.own-an-map-link', (a) => a.getAttribute('href')) === '#/analytics?tab=dagi-areas&layer=kommune&map=1', 'map link');
+      await page.selectOption('#ownAnLayer', 'dkregion');
+      assert(await page.$eval('.own-an-map-link', (a) => a.getAttribute('href')) === '#/analytics?tab=dagi-areas&layer=region&map=1', 'region map link');
+      assert(await page.$eval(sec + ' .own-an-areas-head', (e) => e.textContent) === 'Areas with an owner · 2 of 5 regioner', 'region head');
+      assert(rec.owners.length === 1 && rec.trend === 0, rec.owners.length + ' owners and ' + rec.trend + ' trend requests after sorting and filtering');
+      assert(await page.evaluate((w) => document.scrollingElement.scrollWidth <= w, vp.width), 'sideways scroll');
+      if (vp === PHONE) {
+        const small = await page.$$eval('.own-an-sec[data-sec="coverage"] summary, .own-an-sec[data-sec="coverage"] button, .own-an-sec[data-sec="coverage"] select, .own-an-check', (es) => es.filter((e) => e.getClientRects().length).map((e) => [e.className || e.tagName, e.offsetHeight]).filter(([, hh]) => hh < 44));
+        assert(small.length === 0, 'tap targets under 44 px: ' + JSON.stringify(small));
+      }
+      await shot(page, 'm3-coverage-' + vp.width + '-' + theme);
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  await step('olayer, oasort and oempty deep links open the table and survive a reload', async () => {
+    const { ctx, page, errors } = await newCtx(DESK, 'dark');
+    await page.goto(BASE + '/#/analytics?tab=owners&olayer=landsdel&oasort=active&oempty=1', { waitUntil: 'domcontentloaded' });
+    await shown(page);
+    for (let i = 0; i < 2; i++) {
+      assert(await page.$eval('details.own-an-areas-fold', (d) => d.open), 'the table is folded');
+      const st = await page.evaluate(() => [document.querySelector('#ownAnLayer').value, document.querySelector('#ownAnAreaSort').value, document.querySelector('#ownAnEmpty').checked,
+        document.querySelectorAll('.own-an-areas-table tbody tr').length, document.querySelector('.own-an-areas-table').dataset.layer]);
+      assert(JSON.stringify(st) === '["landsdel","active",true,11,"landsdel"]', 'state ' + JSON.stringify(st) + ' (' + i + ')');
+      if (!i) { await page.reload({ waitUntil: 'domcontentloaded' }); await shown(page); }
+    }
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
+
+  await step('14 owned areas show 10 bars and "Show all 14"; no owned area says so', async () => {
+    const { ctx, rec, page, errors } = await newCtx(PHONE, 'light', { ownedK: 14 });
+    await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+    await shown(page);
+    const vis = () => page.$$eval('.own-an-area-bars .own-an-bar', (bs) => bs.filter((b) => b.getBoundingClientRect().height > 0).length);
+    assert(await vis() === 10, await vis() + ' bars visible');
+    assert(await page.$eval('.own-an-more-areas', (b) => b.textContent) === 'Show all 14', 'the button');
+    await tap(page, '.own-an-more-areas');
+    assert(await vis() === 14 && !(await page.$('.own-an-more-areas')), 'Show all');
+    assert(await page.evaluate(() => document.activeElement && document.activeElement.closest('.own-an-bar') && document.activeElement.closest('.own-an-bar').dataset.key), 'focus is lost');
+    await page.selectOption('#ownAnAreaSort', 'name');
+    assert(await vis() === 14, 'a re-sort hid the bars Show all opened');
+    assert(rec.owners.length === 1, rec.owners.length + ' owners requests');
+    await ctx.close();
+    const none = await newCtx(DESK, 'light', { ownedK: 0 });
+    await none.page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+    await shown(none.page);
+    assert(await none.page.$eval('.own-an-no-areas', (e) => e.textContent) === 'No area has an owner yet.', 'the note');
+    assert(!(await none.page.$('.own-an-area-bars .own-an-bar')), 'bars without an owner');
+    assert(errors.length === 0 && none.errors.length === 0, errors.concat(none.errors).join('; '));
+    await none.ctx.close();
+  });
+
+  // ── Everything open: axe, no sideways scroll ───────────────────────────
+  await step('everything open (oopen=areas,station,trends,details): axe with the CI ruleset, 375x560 touch and 1280x800, light and dark', async () => {
+    const { AxeBuilder } = require('@axe-core/playwright');
+    const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
+    const found = [];
+    for (const [vp, theme] of SIZES) {
+      const { ctx, page, errors } = await newCtx(vp, theme, { snaps: 8 });
+      await page.goto(BASE + '/#/analytics?tab=owners&oopen=areas,station,trends,details', { waitUntil: 'domcontentloaded' });
+      await shown(page);
+      await page.waitForSelector('.own-an-chart[data-chart="coverage"]', { timeout: 15000 });
+      for (const sec of ['completeness', 'trends', 'details']) assert(await isOpen(page, sec), sec + ' closed');
+      await page.waitForTimeout(300);
+      const r = await new AxeBuilder({ page }).include('.own-an').withRules(vp === PHONE ? RULES_MOBILE : RULES_DESKTOP).analyze();
+      r.violations.forEach((v) => found.push(label(vp, theme) + ' ' + v.id + ': ' + v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(', ')));
+      assert(await page.evaluate((w) => document.scrollingElement.scrollWidth <= w, vp.width), label(vp, theme) + ' sideways scroll');
+      const h = await page.evaluate(() => document.scrollingElement.scrollHeight);
+      console.log('    ' + label(vp, theme) + ': everything open, page ' + h + ' px');
+      await shot(page, 'm3-all-open-' + vp.width + '-' + theme);
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    }
+    assert(found.length === 0, found.join(' | '));
   });
 
   await browser.close();

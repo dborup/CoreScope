@@ -17,6 +17,10 @@
  *   5. the section order, the summary cards (coverage with 0 active), the
  *      owner rows' cap (5 / 6 / 7 nodes), the station data hint and note
  *      (singular and plural), and no "Account names are never shown".
+ * M3 (coverage):
+ *   6. areaRowsView: every order and its ties, the areas without an owner
+ *      only behind showEmpty (no active nodes last), an unknown layer or
+ *      order, the map link, the bar cap and oasort / oempty.
  *
  * Usage: node test-1188-owners-layout.js
  */
@@ -263,6 +267,69 @@ test('the owner-list note no longer says account names are never shown (#1186 ma
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-owners.js'), 'utf8');
   assert.ok(!/Account names are never shown/.test(src));
   assert.ok(!/NARROW_QUERY|matchMedia/.test(src), 'the narrow-screen special case is gone');
+});
+
+// ── M3.6 Coverage: areaRowsView ─────────────────────────────────────────
+// A: 4 of 40 (10 %), B: 4 of 8 (50 %), C: 1 of 2 (50 %), D: 0 of 30,
+// E: 0 of 0 (no active nodes), Æ: 2 of 4 (50 %, sorts after B by Danish
+// name order), F: 4 of 8 again (tie with B: name breaks it).
+const AREA = (code, name, active, owned, rooms) => ({ code, name, activeRepeaters: active, ownedActiveRepeaters: owned, activeRooms: rooms || 0, ownedActiveRooms: 0 });
+const COV3 = {
+  overall: { activeRepeaters: 92, ownedActiveRepeaters: 19, activeRooms: 0, ownedActiveRooms: 0 },
+  layers: [
+    { param: 'kommune', rows: [AREA('a', 'A', 40, 4), AREA('d', 'D', 30, 0), AREA('e', 'E', 0, 0), AREA('b', 'B', 8, 4), AREA('c', 'C', 1, 1, 1), AREA('ae', 'Æ', 4, 2), AREA('f', 'F', 8, 4)] },
+    { param: 'dkregion', rows: [AREA('r', 'R', 3, 0)] },
+  ],
+};
+const codes = (rows) => rows.map((r) => r.code);
+
+test('areaRowsView: owned nodes first (default), ties by share and then name', () => {
+  const v = AO.areaRowsView(COV3, 'kommune', 'owned', false);
+  eq(v.sort, 'owned');
+  eq(codes(v.bars), ['b', 'f', 'a', 'ae', 'c'], 'B and F tie on 4 and 50 %: by name; A has 4 at 10 %');
+  eq(codes(v.table), codes(v.bars), 'the table shows the areas with an owner only');
+  eq([v.ownedCount, v.activeCount, v.withoutOwner, v.one, v.many], [5, 6, 2, 'kommune', 'kommuner']);
+  eq(v.bars[0].barText, '4 of 8 · 50%');
+  eq(v.bars.find((r) => r.code === 'c').barText, '1 of 2 · 50%', 'rooms count as active nodes');
+});
+
+test('areaRowsView: share, active nodes and name orders; an unknown order is owned', () => {
+  eq(codes(AO.areaRowsView(COV3, 'kommune', 'share', false).bars), ['b', 'f', 'ae', 'c', 'a'], 'share, ties by owned then name');
+  eq(codes(AO.areaRowsView(COV3, 'kommune', 'active', false).bars), ['a', 'b', 'f', 'ae', 'c']);
+  eq(codes(AO.areaRowsView(COV3, 'kommune', 'name', false).bars), ['a', 'b', 'c', 'f', 'ae'], 'Danish order: Æ after F');
+  eq(AO.areaRowsView(COV3, 'kommune', 'bogus', false).sort, 'owned');
+  eq(codes(AO.areaRowsView(COV3, 'kommune', undefined, false).bars), ['b', 'f', 'a', 'ae', 'c']);
+});
+
+test('areaRowsView: showEmpty adds the areas without an owner, those without active nodes last', () => {
+  const v = AO.areaRowsView(COV3, 'kommune', 'owned', true);
+  eq(codes(v.table), ['b', 'f', 'a', 'ae', 'c', 'd', 'e']);
+  eq(codes(AO.areaRowsView(COV3, 'kommune', 'name', true).table), ['a', 'b', 'c', 'd', 'f', 'ae', 'e'], 'by name, no active nodes still last');
+  eq(codes(v.bars), ['b', 'f', 'a', 'ae', 'c'], 'the bars never show an area without an owner');
+  eq(v.table.find((r) => r.code === 'e').pct, '—');
+});
+
+test('areaRowsView: an unknown layer is the first; a layer with no owner has no bars; the map link', () => {
+  const k = AO.areaRowsView(COV3, 'postnr', 'owned', false);
+  eq([k.layer, k.mapHref], ['kommune', '#/analytics?tab=dagi-areas&layer=kommune&map=1']);
+  const r = AO.areaRowsView(COV3, 'dkregion', 'owned', false);
+  eq([r.bars.length, r.table.length, r.ownedCount, r.activeCount, r.withoutOwner, r.many], [0, 0, 0, 1, 1, 'regioner']);
+  eq(r.mapHref, '#/analytics?tab=dagi-areas&layer=region&map=1', 'the DAGI tab calls it region');
+  eq(AO.areaRowsView(COV3, 'landsdel', 'owned', false).bars, [], 'a layer missing from the answer');
+  eq(AO.areaRowsView(null, 'kommune', 'owned', false).bars, []);
+});
+
+test('areaRowsView: more owned than active (a race in the counts) is never past 100 %', () => {
+  const v = AO.areaRowsView({ layers: [{ param: 'kommune', rows: [AREA('x', 'X', 2, 5)] }] }, 'kommune', 'owned', false);
+  eq([v.bars[0].owned, v.bars[0].ratio, v.bars[0].pct], [2, 1, '100%']);
+});
+
+test('the bar cap and the area keys in the URL', () => {
+  eq(AO.AREA_BARS_MAX, 10);
+  eq(plain(AO.AREA_SORTS), ['owned', 'share', 'active', 'name']);
+  eq([AO.parseView({ oasort: 'share', oempty: '1' }).areaSort, AO.parseView({ oasort: 'share', oempty: '1' }).showEmpty], ['share', true]);
+  eq([AO.parseView({ oasort: 'nope', oempty: 'true' }).areaSort, AO.parseView({ oasort: 'nope', oempty: 'true' }).showEmpty], ['owned', false]);
+  eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1, areaSort: 'owned', showEmpty: false }).oasort, '', 'the default is left out');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

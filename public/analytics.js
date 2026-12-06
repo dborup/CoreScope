@@ -546,8 +546,9 @@
     // #1002 M2/M3 — the Areas (DAGI) comparison's layer and sort, and
     // whether its map is shown; #1034 M2 — its gap list.
     'dagi-areas': ['layer', 'sort', 'map', 'gap'],
-    // #1114 M2 — the Owners tab's coverage layer, list order and page.
-    'owners': ['olayer', 'osort', 'opage', 'oopen'],
+    // #1114 M2 — the Owners tab's coverage layer, list order and page;
+    // #1188 — its open folds, the areas' order and the areas without an owner.
+    'owners': ['olayer', 'osort', 'opage', 'oopen', 'oasort', 'oempty'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,

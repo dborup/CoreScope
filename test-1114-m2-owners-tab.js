@@ -10,8 +10,8 @@
  *   2. the request path: one page of the server's owner list;
  *   3. formatting: shares and percentages (never 0 % or 100 % for a part),
  *      counts, the method and tier labels (no browser method);
- *   4. the coverage view: overall rows, the per-area table ordered by the
- *      lowest share first, empty areas last, node-filter links;
+ *   4. the coverage view: overall rows and meter, the areas in the answer's
+ *      order (sorted by areaRowsView since #1188), node-filter links;
  *   5. completeness (direction over directional antennas only) and
  *      activity;
  *   6. pagination: page, pages, the shown range, prev/next, clamping;
@@ -66,26 +66,27 @@ const COVERAGE = {
 console.log('\n=== #1114 M2 owners tab and owner-list consent (unit) ===');
 
 // ── 1. The deep-link view ───────────────────────────────────────────────
-test('the URL keys are olayer, osort, opage and oopen (#1188)', () => {
-  eq(AO.URL_PARAMS, ['olayer', 'osort', 'opage', 'oopen']);
+test('the URL keys are olayer, osort, opage, oopen, oasort and oempty (#1188)', () => {
+  eq(AO.URL_PARAMS, ['olayer', 'osort', 'opage', 'oopen', 'oasort', 'oempty']);
 });
 
 test('parseView reads known values and falls back to the defaults', () => {
-  eq(AO.parseView({}), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
-  eq(AO.parseView({ olayer: 'landsdel', osort: 'name', opage: '3' }), { layer: 'landsdel', sort: 'name', page: 3, open: [] });
+  eq(AO.parseView({}), { layer: 'kommune', sort: 'nodes', page: 1, open: [], areaSort: 'owned', showEmpty: false });
+  eq(AO.parseView({ olayer: 'landsdel', osort: 'name', opage: '3' }), { layer: 'landsdel', sort: 'name', page: 3, open: [], areaSort: 'owned', showEmpty: false });
   eq(AO.parseView({ olayer: 'dkregion' }).layer, 'dkregion');
-  eq(AO.parseView({ olayer: 'postnr', osort: 'bogus', opage: '0' }), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
+  eq(AO.parseView({ olayer: 'postnr', osort: 'bogus', opage: '0' }), { layer: 'kommune', sort: 'nodes', page: 1, open: [], areaSort: 'owned', showEmpty: false });
   eq(AO.parseView({ opage: '-2' }).page, 1);
   eq(AO.parseView({ opage: '2.5' }).page, 1, 'a fraction is not a page');
   eq(AO.parseView({ opage: '1e3' }).page, 1, 'only digits');
   eq(AO.parseView({ opage: '99999999999' }).page, 1, 'absurd pages fall back');
   eq(AO.parseView({ olayer: '"><img>' }).layer, 'kommune');
-  eq(AO.parseView(null), { layer: 'kommune', sort: 'nodes', page: 1, open: [] });
+  eq(AO.parseView(null), { layer: 'kommune', sort: 'nodes', page: 1, open: [], areaSort: 'owned', showEmpty: false });
 });
 
 test('viewParams leaves the defaults out', () => {
-  eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1 }), { olayer: '', osort: '', opage: '', oopen: '' });
-  eq(AO.viewParams({ layer: 'dkregion', sort: 'name', page: 4, open: ['trends'] }), { olayer: 'dkregion', osort: 'name', opage: '4', oopen: 'trends' });
+  eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1 }), { olayer: '', osort: '', opage: '', oopen: '', oasort: '', oempty: '' });
+  eq(AO.viewParams({ layer: 'dkregion', sort: 'name', page: 4, open: ['trends'], areaSort: 'share', showEmpty: true }),
+    { olayer: 'dkregion', osort: 'name', opage: '4', oopen: 'trends', oasort: 'share', oempty: '1' });
 });
 
 // ── 2. The request ──────────────────────────────────────────────────────
@@ -150,18 +151,19 @@ test('coverage overall: repeaters, rooms, verified (owned not active is in More 
   ]);
 });
 
-test('coverage per area: lowest share first, empty areas last, links to the node filter', () => {
+test('coverage per area: in the order of the answer (#1188: areaRowsView sorts), links to the node filter', () => {
   const v = AO.coverageView(COVERAGE, 'kommune');
   eq(v.layer, 'kommune');
   eq(v.layers.map((l) => [l.param, l.label]), [['kommune', 'Kommune'], ['landsdel', 'Landsdel'], ['dkregion', 'Region']]);
   eq(v.rows.map((r) => [r.code, r.active, r.owned, r.pct]), [
-    ['0101', 10, 2, '20%'],
-    ['0461', 5, 1, '20%'],
     ['0751', 10, 5, '50%'],
+    ['0101', 10, 2, '20%'],
     ['0147', 0, 0, '—'],
+    ['0461', 5, 1, '20%'],
   ]);
-  eq(v.rows[0].href, '#/nodes?kommune=0101');
-  eq(v.rows[0].name, 'København');
+  eq([v.total.text, v.total.ratio], ['13 of 44 (30%)', 13 / 44], 'the overall meter');
+  eq(v.rows[1].href, '#/nodes?kommune=0101');
+  eq(v.rows[1].name, 'København');
   const r = AO.coverageView(COVERAGE, 'dkregion');
   eq(r.rows.map((x) => x.href), ['#/nodes?dkregion=1084']);
   eq(AO.coverageView(COVERAGE, 'landsdel').rows, []);
@@ -281,30 +283,17 @@ test('the owner list is never cached in the page (a withdrawn opt-in leaves at o
   assert.ok(/fetchJSON\(requestPath\(state\.view\), \{ ttl: OWNER_LIST_TTL_MS \}\)/.test(src), 'fetchPage does not use OWNER_LIST_TTL_MS');
 });
 
-test('foldAreas: areas with active nodes are shown, the empty ones folded, order kept', () => {
-  const v = AO.coverageView(COVERAGE, 'kommune');
-  const f = AO.foldAreas(v.rows);
-  eq(f.shown.map((r) => r.code), ['0101', '0461', '0751']);
-  eq(f.folded.map((r) => r.code), ['0147']);
-  eq(f.folded[0].pct, '—');
-  eq(AO.foldAreas(null), { shown: [], folded: [] });
-  eq(AO.foldAreas([null, { code: 'x', active: 0 }]).folded.map((r) => r.code), ['x']);
-});
-
 test('areasOpen: folded on every width (#1188) unless a deep link chose a layer or oopen=areas', () => {
   eq(AO.areasOpen({}), false);
   eq(AO.areasOpen({ olayer: 'landsdel' }), true);
   eq(AO.areasOpen({ olayer: 'kommune' }), true);
   eq(AO.areasOpen({ oopen: 'trends,areas' }), true);
   eq(AO.areasOpen({ oopen: 'trends' }), false);
+  eq(AO.areasOpen({ oasort: 'share' }), true, 'an order opens it too');
+  eq(AO.areasOpen({ oempty: '1' }), true, 'the empty areas open it too');
+  eq(AO.areasOpen({ oasort: 'bogus', oempty: 'yes' }), false);
   eq(AO.areasOpen({ olayer: 'postnr' }), false, 'an unknown layer is no choice');
   eq(AO.areasOpen(null), false);
-});
-
-test('areasSummary names the layer and counts the areas with active nodes', () => {
-  eq(AO.areasSummary('kommune', 25), 'Coverage per kommune · 25 areas with active nodes');
-  eq(AO.areasSummary('dkregion', 1), 'Coverage per region · 1 area with active nodes');
-  eq(AO.areasSummary('bogus', 0), 'Coverage per area · 0 areas with active nodes');
 });
 
 // ── 9. No HTML from data, no hardcoded colour ───────────────────────────
@@ -330,7 +319,7 @@ test('analytics.js wires the tab: a hidden button, the render case, its URL keys
   const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics.js'), 'utf8');
   assert.ok(/data-tab="owners" hidden>Owners</.test(src), 'no hidden Owners button');
   assert.ok(/case 'owners':[^\n]*AnalyticsOwners\.render/.test(src), 'no render case');
-  assert.ok(/'owners': \['olayer', 'osort', 'opage', 'oopen'\]/.test(src), 'no URL keys');
+  assert.ok(/'owners': \['olayer', 'osort', 'opage', 'oopen', 'oasort', 'oempty'\]/.test(src), 'no URL keys');
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   assert.ok(/<script src="analytics-owners\.js\?v=__BUST__"/.test(html), 'not loaded by index.html');
 });
