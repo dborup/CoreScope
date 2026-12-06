@@ -454,6 +454,22 @@ async function axe(browser, base, theme, phoneView) {
   assert.deepEqual(v, []);
 }
 
+async function forcedColors(browser, base) {
+  const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+  try {
+    await page.emulateMedia({ forcedColors: 'active' });
+    for (const id of [GPS, ZERO]) {
+      await page.goto(base + '/#/observers/' + id);
+      await page.waitForSelector('[data-testid="obs-detail-position"] .obs-position', { timeout: 20000 });
+      const r = await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="obs-detail-position"] .obs-position-none, [data-testid="obs-detail-position"] .obs-position-is-gps');
+        return { icon: getComputedStyle(el, '::before').backgroundColor, page: getComputedStyle(document.body).backgroundColor };
+      });
+      assert.notEqual(r.icon, r.page, id + ': the icon vanished in forced colours: ' + JSON.stringify(r));
+    }
+  } finally { await page.context().close(); }
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1182-'));
@@ -499,6 +515,7 @@ async function main() {
         finally { await page.context().close(); }
       });
     }
+    await step('forced colours: the mask icons stay visible (review N1)', () => forcedColors(browser, srv.base));
     for (const theme of ['light', 'dark']) {
       for (const phoneView of [false, true]) {
         const size = phoneView ? '375x560 touch ' : '1280x800 ';

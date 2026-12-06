@@ -1,7 +1,7 @@
 /* === CoreScope — perf.js === */
 'use strict';
 
-var SOURCE_REPO_URL = 'https://github.com/dborup/CoreScope';
+// The repository URL is defined once, in nav-drawer.js (window.SOURCE_REPO_URL).
 
 // detectPerfAnomalies — pure, testable.
 // Computes per-component write rates over a rolling time window and flags any
@@ -219,7 +219,7 @@ function renderVersionCard(health) {
   if (sha) parts.push('<span title="' + esc(sha) + '">' + esc(sha.slice(0, 8)) + '</span>');
   return '<div class="perf-card"><div class="perf-num perf-num--small">' + parts.join(' · ') + '</div>' +
     '<div class="perf-label">Version</div>' +
-    '<div class="perf-num--small"><a href="' + SOURCE_REPO_URL + '" target="_blank" rel="noopener">Source Code</a></div></div>';
+    '<div class="perf-num--small"><a href="' + window.SOURCE_REPO_URL + '" target="_blank" rel="noopener">Source Code</a></div></div>';
 }
 
 (function () {
