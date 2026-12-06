@@ -54,6 +54,22 @@ func jobIf(job string) string {
 	return m[1]
 }
 
+// fullCIGuard reports whether a job-level condition is the shared
+// full-ci-guard anchor (light CI on draft PRs, CI-cost plan): the defining
+// `&full-ci-guard ${{ !cancelled() && (...) }}` or its `*full-ci-guard` alias.
+// The anchor keeps !cancelled(), so the aggregates still run fail-closed after
+// failed or skipped prerequisites on every non-draft run.
+// scripts/test-ci-light-drafts.js checks the expression's behaviour per event.
+func fullCIGuard(t *testing.T, src, cond string) bool {
+	t.Helper()
+	def := regexp.MustCompile(`(?m)^    if: &full-ci-guard (.*)$`).FindStringSubmatch(src)
+	if def == nil || !strings.HasPrefix(def[1], "${{ !cancelled() && (") {
+		t.Fatalf("deploy.yml must define the full-ci-guard anchor starting with !cancelled(); got %v", def)
+	}
+	cond = strings.TrimSpace(cond)
+	return cond == "*full-ci-guard" || cond == "&full-ci-guard "+def[1]
+}
+
 func TestForkGuardOnSideEffectJobs(t *testing.T) {
 	deploy := readWorkflow(t, deployWorkflowRel)
 	fastPath := readWorkflow(t, fastPathWorkflowRel)
@@ -96,8 +112,8 @@ func TestForkGuardOnPublishSteps(t *testing.T) {
 	job := workflowJob(t, workflow, "build-and-publish")
 	// !cancelled() runs the gate after failed or skipped prerequisites. A
 	// cancelled run reports the gate as cancelled, which does not pass.
-	if cond := strings.TrimSpace(jobIf(job)); cond != "${{ !cancelled() }}" {
-		t.Errorf("build-and-publish must run as a fork-safe fail-closed gate, not skip after test failures; want if ${{ !cancelled() }}, got %q", cond)
+	if cond := jobIf(job); !fullCIGuard(t, workflow, cond) {
+		t.Errorf("build-and-publish must run as a fork-safe fail-closed gate, not skip after test failures; want if *full-ci-guard, got %q", cond)
 	}
 	steps := regexp.MustCompile(`(?m)^      - name:`).Split(job, -1)[1:]
 	publishMarkers := []string{"docker/setup-buildx-action", "docker/setup-qemu-action", "docker/login-action", "docker/metadata-action", "docker/build-push-action"}
@@ -228,7 +244,10 @@ func TestForkGuardLeavesTestJobsRunning(t *testing.T) {
 	goKeys = append(goKeys, "GO_INGESTOR_RESULT", "GO_LIBRARIES_RESULT", "JS_RESULT", "SCRIPTS_RESULT")
 	for _, name := range append(append([]string{}, goJobs...), "e2e-test-1", "e2e-test-2", "e2e-test-3", "image-check") {
 		job := workflowJob(t, deploy, name)
-		if cond := jobIf(job); cond != "" {
+		heavy := strings.HasPrefix(name, "go-server-") || strings.HasPrefix(name, "e2e-test-")
+		if cond := jobIf(job); heavy && !fullCIGuard(t, deploy, cond) {
+			t.Errorf("%s must carry only the full-ci-guard condition; got %q", name, cond)
+		} else if !heavy && cond != "" {
 			t.Errorf("%s must not gain a job-level condition; got %q", name, cond)
 		}
 		if strings.Contains(job, "github.repository") {
@@ -250,7 +269,7 @@ func TestForkGuardLeavesTestJobsRunning(t *testing.T) {
 			append(append([]string{}, goKeys...), "GO_RESULT", "E2E_1_RESULT", "E2E_2_RESULT", "E2E_3_RESULT", "E2E_REPORT_RESULT", "IMAGE_RESULT")},
 	} {
 		job := workflowJob(t, deploy, c.job)
-		if strings.TrimSpace(jobIf(job)) != "${{ !cancelled() }}" {
+		if !fullCIGuard(t, deploy, jobIf(job)) {
 			t.Errorf("%s must run fail-closed after failed or skipped prerequisites", c.job)
 		}
 		if !strings.Contains(job, "    needs: ["+strings.Join(c.needs, ", ")+"]\n") {
@@ -299,7 +318,7 @@ func TestForkGuardLeavesTestJobsRunning(t *testing.T) {
 		t.Error("Go coverage merge must run and must not be repository-guarded")
 	}
 	report := workflowJob(t, deploy, "e2e-report")
-	if cond := strings.TrimSpace(jobIf(report)); cond != "${{ !cancelled() }}" {
+	if cond := jobIf(report); !fullCIGuard(t, deploy, cond) {
 		t.Errorf("e2e-report must run after failed or skipped shards; got if %q", cond)
 	}
 	if strings.Contains(report, "github.repository") {
