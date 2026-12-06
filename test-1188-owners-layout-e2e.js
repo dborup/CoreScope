@@ -203,10 +203,19 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       assert(note === want, 'gate note\n  got  ' + note + '\n  want ' + want);
       assert(!(await page.$('.own-an-chart')), 'a chart drawn under the gate');
       assert(/[?&]oopen=trends\b/.test(await hash(page)), 'hash ' + await hash(page));
+      // The drawn body is kept across a close and reopen (#1192 F5): a fold
+      // toggle draws nothing, so the very same node must still be there.
+      await page.evaluate(() => { window.__e2eTrendBody = document.querySelector('.own-an-trend-body'); });
+      assert(await page.evaluate(() => !!window.__e2eTrendBody), 'no .own-an-trend-body after opening');
       await tap(page, '.own-an-sec[data-sec="trends"] summary');
       await page.waitForFunction(() => !/oopen=/.test(location.hash));
       await tap(page, '.own-an-sec[data-sec="trends"] summary');
       await page.waitForTimeout(300);
+      const kept = await page.evaluate(() => {
+        const b = document.querySelector('.own-an-trend-body');
+        return { same: b === window.__e2eTrendBody, connected: window.__e2eTrendBody.isConnected, busy: !!document.querySelector('.own-an-sec[data-sec="trends"] [aria-busy]') };
+      });
+      assert(kept.same && kept.connected && !kept.busy, 'trend body redrawn on reopen ' + JSON.stringify(kept));
       assert(rec.trend === 1, rec.trend + ' trend requests after closing and opening again');
       assert(rec.owners.length === 1, rec.owners.length + ' owners requests after the folds');
       assert(await page.evaluate((w) => document.scrollingElement.scrollWidth <= w, vp.width), 'sideways scroll');
