@@ -12,8 +12,8 @@ package main
 //     approxSpreadKm, on the detail only, only for a placed observer;
 //   - GET /api/observers/approx-neighbors?ids=…&limit=N: the strongest N
 //     (1–20, default 20) of up to 50 observers, for the map, the ≈ help and
-//     My Mesh. An id that is unknown, hidden or not placed is absent, so
-//     those cases give the same body.
+//     My Mesh. An id that is unknown, removed since the rebuild, hidden or
+//     not placed is absent, so those cases give the same body.
 //
 // GET /api/observers (the list) is unchanged.
 //
@@ -216,17 +216,56 @@ func (s *Server) observerPostnummerWithNeighbours(ctx context.Context, obs []*Ob
 	return s.observerPlacementsFor(ctx, obs, hasReal, true)
 }
 
+// existingObserverIDs is the subset of ids (lowercase) that still has an
+// active observers row (#1201 review N6), so an observer removed since the
+// last rebuild is not served from the snapshot while its detail 404s. One
+// bulk query (resolveObserverIdentities, the active roster the rebuild
+// places from) over at most 2 × 50 keys: the stored id's case is not known,
+// so each id is looked up lowercase and uppercase, which keeps the id index.
+func (s *Server) existingObserverIDs(ids []string) (map[string]bool, error) {
+	keys := make([]string, 0, 2*len(ids))
+	for _, id := range ids {
+		keys = append(keys, id)
+		if up := strings.ToUpper(id); up != id {
+			keys = append(keys, up)
+		}
+	}
+	found, err := s.db.resolveObserverIdentities(keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(found))
+	for id := range found {
+		out[strings.ToLower(id)] = true
+	}
+	return out, nil
+}
+
 // handleObserverApproxNeighbors serves GET /api/observers/approx-neighbors.
 func (s *Server) handleObserverApproxNeighbors(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ids := parseApproxNeighborIDs(q.Get("ids"))
 	limit := clampApproxNeighborLimit(q.Get("limit"))
 	resp := ObserverApproxNeighborsResponse{Observers: []ObserverApproxNeighborSet{}}
+	// Timing (#1201 review N3, a deliberate decision): an id placed at the
+	// last rebuild costs more than an unknown or unplaced one (the location
+	// and live-name queries run only for placed ids), but every absent case
+	// returns the same 200 body. The extra cost tells only that the id was
+	// in the snapshot at the last rebuild (at most 5 minutes ago), and the
+	// detail already serves a hidden-name observer with 200 and its name,
+	// so it reveals nothing new. Not equalised, and no artificial delay.
 	if len(ids) > 0 && s.db != nil {
-		obs := make([]*Observer, len(ids))
-		for i, id := range ids {
-			// Name is left nil: the observer's names are read live.
-			obs[i] = &Observer{ID: id}
+		existing, err := s.existingObserverIDs(ids)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		obs := make([]*Observer, 0, len(ids))
+		for _, id := range ids {
+			if existing[id] {
+				// Name is left nil: the observer's names are read live.
+				obs = append(obs, &Observer{ID: id})
+			}
 		}
 		var realPos map[string]bool
 		placements := s.observerPostnummerWithNeighbours(r.Context(), obs, func(o *Observer) bool {

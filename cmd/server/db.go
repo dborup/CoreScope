@@ -3156,7 +3156,7 @@ func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64,
 	if !ok {
 		return "", 0, 0, 0, 0, false
 	}
-	return est.Contributors[0].Name, est.Lat, est.Lon, len(est.Contributors), est.SpreadKm, true
+	return est.firstName(), est.Lat, est.Lon, len(est.Contributors), est.SpreadKm, true
 }
 
 // estimateContributor is one positioned neighbour of a position estimate
@@ -3176,6 +3176,19 @@ type estimateContributor struct {
 type positionEstimate struct {
 	Lat, Lon, SpreadKm float64
 	Contributors       []estimateContributor
+}
+
+// firstName is the name of the strongest contributor that has one, "" when
+// none has: the name the tuple wrappers (nearestVisiblePositionedNeighbor,
+// nearestPositionedNeighborsBulk) have always returned, so an unnamed
+// strongest neighbour does not blank it (#1201 review N1).
+func (e positionEstimate) firstName() string {
+	for _, c := range e.Contributors {
+		if c.Name != "" {
+			return c.Name
+		}
+	}
+	return ""
 }
 
 // estimateWeight is a contributor's weight: its edge count, at least 1.

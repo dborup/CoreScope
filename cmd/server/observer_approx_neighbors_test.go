@@ -263,7 +263,7 @@ func TestPositionEstimateSingleBulkGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e := old[ob1197Main]; e.Lat != bulk[ob1197Main].Lat || e.ContributorCount != len(bulk[ob1197Main].Contributors) || e.Name != bulk[ob1197Main].Contributors[0].Name {
+	if e := old[ob1197Main]; e.Lat != bulk[ob1197Main].Lat || e.ContributorCount != len(bulk[ob1197Main].Contributors) || e.Name != bulk[ob1197Main].firstName() {
 		t.Errorf("neighborEstimate %+v disagrees with %+v", e, bulk[ob1197Main])
 	}
 }
@@ -799,5 +799,118 @@ func BenchmarkNearestPositionedNeighborsBulk2000x20(b *testing.B) {
 		if err != nil || len(got) != 2000 {
 			b.Fatalf("%d estimates, %v", len(got), err)
 		}
+	}
+}
+
+// --- review fixes (#1201) ----------------------------------------------------
+
+// N1: the tuple wrappers name the first contributor that has a name, as
+// before #1197, also when the strongest one has none. Node estimates read
+// them; single and bulk agree.
+func TestNeighborEstimateNameSkipsUnnamedAnchor(t *testing.T) {
+	srv, _ := e1197Server(t, &Config{Port: 3000})
+	db := srv.db
+	target := e1197Key("1197e100")
+	unnamed, named := e1197Key("1197e101"), e1197Key("1197e102")
+	op1122Exec(t, db, "INSERT INTO nodes (public_key, name, lat, lon) VALUES (?, NULL, ?, ?)", unnamed, 56.1572, 10.2107)
+	op1122Exec(t, db, "INSERT INTO nodes (public_key, name, lat, lon) VALUES (?, ?, ?, ?)", named, "Named B", 56.1550, 10.2050)
+	op1122Exec(t, db, "INSERT INTO neighbor_edges (node_a, node_b, count) VALUES (?, ?, ?)", target, unnamed, 50)
+	op1122Exec(t, db, "INSERT INTO neighbor_edges (node_a, node_b, count) VALUES (?, ?, ?)", target, named, 10)
+
+	est, ok := db.positionEstimateFor(target, EstimateMaxEdgeKm, nil)
+	if !ok || len(est.Contributors) != 2 || est.Contributors[0].Name != "" {
+		t.Fatalf("fixture: strongest contributor should be unnamed: %+v", est)
+	}
+	name, _, _, n, _, ok := db.nearestVisiblePositionedNeighbor(target, EstimateMaxEdgeKm, nil)
+	if !ok || n != 2 || name != "Named B" {
+		t.Errorf("single wrapper name = %q (n=%d ok=%v), want \"Named B\"", name, n, ok)
+	}
+	bulk, err := db.nearestPositionedNeighborsBulk([]string{target}, EstimateMaxEdgeKm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := bulk[target]; e.Name != "Named B" || e.ContributorCount != 2 {
+		t.Errorf("bulk wrapper = %+v, want name \"Named B\"", e)
+	}
+}
+
+// N7: a neighbour exactly maxEdgeKm from the anchor is kept; one just
+// beyond it is dropped.
+func TestEstimateFromCandidatesAnchorBoundary(t *testing.T) {
+	cands := []estimateContributor{
+		{Pubkey: "a", Lat: 56.0, Lon: 10.0, Count: 30},
+		{Pubkey: "b", Lat: 56.2, Lon: 10.0, Count: 10},
+	}
+	d := haversineKm(56.0, 10.0, 56.2, 10.0)
+	if est, _ := estimateFromCandidates(cands, d); len(est.Contributors) != 2 {
+		t.Errorf("at exactly maxEdgeKm: %d contributors, want 2", len(est.Contributors))
+	}
+	if est, _ := estimateFromCandidates(cands, math.Nextafter(d, 0)); len(est.Contributors) != 1 {
+		t.Errorf("just beyond maxEdgeKm: %d contributors, want 1", len(est.Contributors))
+	}
+}
+
+// N4: the endpoint answers in the request's order, for many placed
+// observers and several orders, so a map-ordered answer cannot pass by
+// chance.
+func TestObserverApproxNeighborsRequestOrder(t *testing.T) {
+	srv, router := e1197Server(t, e1197Config())
+	now := time.Now().UTC().Format(time.RFC3339)
+	ids := []string{ob1197Main, ob1197Second, ob1197Many, ob1197HideObs}
+	for i := 0; i < 16; i++ {
+		id := e1197Key(fmt.Sprintf("1197c1%02d", i))
+		op1122Exec(t, srv.db, "INSERT INTO observers (id, name, last_seen, first_seen) VALUES (?, ?, ?, ?)", id, fmt.Sprintf("Order %d", i), now, now)
+		op1122Exec(t, srv.db, "INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)", id, nb1197B, 5+i, now)
+		ids = append(ids, id)
+	}
+	srv.recomputeObserverPostnummer()
+
+	reversed := make([]string, len(ids))
+	for i, id := range ids {
+		reversed[len(ids)-1-i] = id
+	}
+	interleaved := []string{}
+	for i := 0; i < len(ids); i += 2 {
+		interleaved = append(interleaved, ids[i])
+	}
+	for i := len(ids) - 1; i > 0; i -= 2 {
+		interleaved = append(interleaved, ids[i])
+	}
+	for _, order := range [][]string{ids, reversed, interleaved} {
+		code, body := e1197Get(t, router, "/api/observers/approx-neighbors?limit=1&ids="+strings.Join(order, ","))
+		if code != 200 {
+			t.Fatalf("%d %s", code, body)
+		}
+		var resp ObserverApproxNeighborsResponse
+		if err := json.Unmarshal([]byte(body), &resp); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, len(resp.Observers))
+		for i, s := range resp.Observers {
+			got[i] = s.ID
+		}
+		if strings.Join(got, ",") != strings.Join(order, ",") {
+			t.Errorf("order:\n got  %v\n want %v", got, order)
+		}
+	}
+}
+
+// N6: an observer removed from the observers table after the rebuild is not
+// served, as the detail 404s it; one whose row only differs in case is.
+func TestObserverApproxNeighborsDropsRemovedObserver(t *testing.T) {
+	srv, router := e1197Server(t, e1197Config())
+	srv.recomputeObserverPostnummer()
+	op1122Exec(t, srv.db, "UPDATE observers SET id = UPPER(id) WHERE id = ?", ob1197Second)
+	sets, body := e1197Sets(t, router, "ids="+ob1197Main+","+ob1197Second)
+	if len(sets) != 2 {
+		t.Fatalf("before removal: %s", body)
+	}
+	op1122Exec(t, srv.db, "DELETE FROM observers WHERE id = ?", ob1197Main)
+	if code, _ := e1197Get(t, router, "/api/observers/"+ob1197Main); code != 404 {
+		t.Fatalf("fixture: detail of a removed observer = %d, want 404", code)
+	}
+	sets, body = e1197Sets(t, router, "ids="+ob1197Main+","+ob1197Second)
+	if _, ok := sets[ob1197Main]; ok || len(sets) != 1 {
+		t.Errorf("removed observer still served: %s", body)
 	}
 }

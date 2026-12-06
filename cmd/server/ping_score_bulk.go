@@ -126,7 +126,7 @@ func (db *DB) nearestPositionedNeighborsBulk(pubkeys []string, maxEdgeKm float64
 	result := make(map[string]neighborEstimate, len(ests))
 	for pk, e := range ests {
 		result[pk] = neighborEstimate{
-			Name: e.Contributors[0].Name, Lat: e.Lat, Lon: e.Lon,
+			Name: e.firstName(), Lat: e.Lat, Lon: e.Lon,
 			ContributorCount: len(e.Contributors), SpreadKm: e.SpreadKm,
 		}
 	}
