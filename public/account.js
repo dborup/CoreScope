@@ -177,6 +177,17 @@
     return body.showNamePublic ? 'Saved. Your name is shown on the public owner list.' : 'Saved. Your name is not shown publicly.';
   }
 
+  // profileOutcome is the page's answer to a profile write once polled
+  // (out: AccountLinks.writeOutcome of its status). Applied: saved. The
+  // ingestor refused it: its reason, and the box goes back. Not confirmed
+  // (the poll gave up, the request is gone): the write may still be
+  // applied, so the box keeps the choice and the page says so.
+  function profileOutcome(out, body) {
+    if (out.ok) return { text: profileSaved(body), kind: 'success', revert: false };
+    if (out.unknown) return { text: 'Not confirmed yet: the name may still be saved. Reload the page in a moment.', kind: 'warn', revert: false };
+    return { text: 'Could not save the name' + (out.error ? ': ' + out.error + '.' : '. Try again.'), kind: 'error', revert: true };
+  }
+
   // pendingUsable: a stored code sign-in can still be polled or redeemed.
   // A signed one ({signed: true}) is the retired M1b flow: never resumed.
   function pendingUsable(p, nowMs) {
@@ -1052,29 +1063,28 @@
       var v = view;
       var body = profileBody(nameInput.value, namePublic.checked);
       var was = { show: !!state.account.showNamePublic };
-      function settle(ok) {
+      function settle(revert) {
         profileSave.disabled = nameInput.disabled = false;
-        if (!ok) namePublic.checked = was.show;
+        if (revert) namePublic.checked = was.show;
         nameChanged();
       }
       profileSave.disabled = nameInput.disabled = namePublic.disabled = true;
       showStatus({ text: 'Saving…', kind: 'info' });
       call('POST', '/account/profile', body).then(function (res) {
         waitApplied(res && res.requestId, function () { return v.alive; }, function (st) {
-          var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: false };
+          var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: false, unknown: true, error: '' };
+          var o = profileOutcome(out, body);
           if (out.ok) {
             state.account.displayName = body.displayName;
             state.account.showNamePublic = body.showNamePublic;
-            showStatus({ text: profileSaved(body), kind: 'success' });
-          } else {
-            showStatus({ text: 'Could not save the name. Try again.', kind: 'error' });
           }
-          settle(out.ok);
+          showStatus(o);
+          settle(o.revert);
         });
       }, function (er) {
         writeFailed(er);
         showStatus({ text: er && er.status === 400 ? 'Use 1-32 printable characters.' : 'Could not save the name.', kind: 'error' });
-        settle(false);
+        settle(true);
       });
     }
     nameInput.addEventListener('input', nameChanged);
@@ -1233,6 +1243,7 @@
     fromServerNode: fromServerNode,
     pendingUsable: pendingUsable,
     profileBody: profileBody,
-    profileSaved: profileSaved
+    profileSaved: profileSaved,
+    profileOutcome: profileOutcome
   };
 })(typeof window !== 'undefined' ? window : this);

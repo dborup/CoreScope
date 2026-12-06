@@ -22,7 +22,11 @@
  *   4. unticking posts showNamePublic: false and the Owners tab falls back
  *      to the contact;
  *   5. an account without a name gets a disabled box; naming it and ticking
- *      saves both at once.
+ *      saves both at once;
+ *   6. a failed save puts the box back (an HTTP 500 on the POST, and the
+ *      ingestor's status "error", whose reason is shown); a write the poll
+ *      cannot confirm keeps the tick and says it may still be saved
+ *      (review PR#1193 #1, #6).
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1186-owner-name-e2e.js
@@ -100,10 +104,11 @@ function owners(st) {
       if (p === '/api/account/profile' && m === 'POST') {
         const body = JSON.parse(req.postData() || '{}');
         st.posts.push(body);
+        if (st.failPost) return json(r, st.failPost, { error: 'internal error' });
         const name = String(body.displayName || '').trim();
         if (body.showNamePublic === true && !name) return json(r, 400, { error: 'set a display name to show it on the owner list' });
         const id = 'f0000000000011' + String(st.posts.length).padStart(2, '0');
-        st.queued[id] = { polls: 0, apply: () => {
+        st.queued[id] = { polls: 0, result: st.result, apply: () => {
           st.applied.displayName = name;
           if (!name) st.applied.showNamePublic = false;
           else if (typeof body.showNamePublic === 'boolean') st.applied.showNamePublic = body.showNamePublic;
@@ -114,6 +119,8 @@ function owners(st) {
       if (q && st.queued[q[1]]) {
         const x = st.queued[q[1]];
         if (++x.polls < 2) return json(r, 200, { status: 'queued' });
+        if (x.result === 'error') return json(r, 200, { status: 'error', error: 'account not found' });
+        if (x.result === 'gone') return json(r, 404, { error: 'Not found' });
         if (!x.applied) { x.applied = true; x.apply(); }
         return json(r, 200, { status: 'done' });
       }
@@ -226,6 +233,51 @@ function owners(st) {
     assert(errors.length === 0, errors.join('; '));
     await ctx.close();
   });
+
+  for (const v of [{ tag: '375x560', viewport: { width: 375, height: 560 }, touch: true, theme: 'light' },
+    { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, theme: 'dark' }]) {
+    await step(v.tag + ' ' + v.theme + ': a failed save puts the box back; an unconfirmed one keeps it and says so', async () => {
+      const st = { applied: { displayName: 'Anna', showNamePublic: false }, contact: 'Borup', posts: [], queued: {} };
+      const ctx = await newCtx(v, st);
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await openAccount(page);
+      await page.$eval('.acct-profile', (e) => e.scrollIntoView({ block: 'center' }));
+      const settled = async (what) => {
+        await page.waitForFunction(() => !document.querySelector('#acctName').disabled && !/Saving/.test(document.querySelector('#acctStatus').textContent), null, { timeout: 20000 });
+        assert(!(await page.isDisabled(BOX)), what + ': the box is left disabled');
+      };
+
+      // An HTTP 500 on the POST.
+      st.failPost = 500;
+      await press(page, v.touch, '.acct-profile label.acct-check');
+      await settled('500');
+      assert(!(await page.isChecked(BOX)), 'after a 500 the box stays ticked');
+      assert(await status(page) === 'Could not save the name.', '500 status: ' + await status(page));
+
+      // The ingestor refuses it: its reason, and the box goes back.
+      st.failPost = 0;
+      st.result = 'error';
+      await press(page, v.touch, '.acct-profile label.acct-check');
+      await savedWith(page, /^Could not save the name: account not found\.$/);
+      await settled('error');
+      assert(!(await page.isChecked(BOX)), 'after the ingestor refused it the box stays ticked');
+      await shot(page, '1186-account-refused-' + v.tag + '-' + v.theme);
+
+      // Not confirmed: the write may still be applied, so the tick stays.
+      st.result = 'gone';
+      await press(page, v.touch, '.acct-profile label.acct-check');
+      await savedWith(page, /^Not confirmed yet: the name may still be saved\. Reload the page in a moment\.$/);
+      await settled('gone');
+      assert(await page.isChecked(BOX), 'an unconfirmed save took the tick back');
+      assert(await page.$eval('#acctStatus', (e) => e.getAttribute('data-kind')) === 'warn', 'not a warning');
+      await shot(page, '1186-account-unconfirmed-' + v.tag + '-' + v.theme);
+      assert(st.posts.length === 3 && st.posts.every((b) => b.showNamePublic === true), 'bodies ' + JSON.stringify(st.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);

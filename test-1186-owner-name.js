@@ -5,6 +5,8 @@
  *   1. profileBody: the trimmed name, and the opt-in only with a name (the
  *      server refuses showNamePublic without one);
  *   2. profileSaved: the status line says whether the name is public;
+ *      profileOutcome: a refusal shows the ingestor's reason and puts the
+ *      box back; an unconfirmed write keeps it (review PR#1193 #6);
  *   3. the form: the checkbox and its one-line explanation sit next to the
  *      name, the old "not shown publicly" placeholder is gone, the tick and
  *      Save share one sender that waits for the ingestor (waitApplied) and
@@ -53,6 +55,23 @@ test('profileSaved: says whether the name is public', () => {
   assert.ok(/shown on the public owner list/.test(A.profileSaved({ displayName: 'Anna', showNamePublic: true })));
   assert.ok(/not shown publicly/.test(A.profileSaved({ displayName: 'Anna', showNamePublic: false })));
   assert.ok(/not shown publicly/.test(A.profileSaved({ displayName: '', showNamePublic: false })));
+});
+
+test('profileOutcome: saved; a refusal shows the reason and reverts; not confirmed keeps the choice', () => {
+  const AL = load(['account-links.js']).AccountLinks;
+  const body = { displayName: 'Anna', showNamePublic: true };
+  const done = A.profileOutcome(AL.writeOutcome({ status: 'done' }), body);
+  assert.deepStrictEqual(j(done), { text: 'Saved. Your name is shown on the public owner list.', kind: 'success', revert: false });
+  const refused = A.profileOutcome(AL.writeOutcome({ status: 'error', error: 'account not found' }), body);
+  assert.deepStrictEqual(j(refused), { text: 'Could not save the name: account not found.', kind: 'error', revert: true });
+  const bare = A.profileOutcome(AL.writeOutcome({ status: 'error' }), body);
+  assert.deepStrictEqual(j(bare), { text: 'Could not save the name. Try again.', kind: 'error', revert: true });
+  for (const st of [{ status: 'timeout' }, { status: 'gone' }, null]) {
+    const o = A.profileOutcome(AL.writeOutcome(st), body);
+    assert.strictEqual(o.revert, false, JSON.stringify(st) + ' reverts the box');
+    assert.strictEqual(o.kind, 'warn');
+    assert.ok(/may still be saved/.test(o.text), o.text);
+  }
 });
 
 test('the form: checkbox with its explanation, disabled without a name, one sender that waits for the ingestor', () => {
