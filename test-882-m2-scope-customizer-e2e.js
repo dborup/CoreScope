@@ -44,6 +44,7 @@ const A = 'e2e882m2' + 'a'.repeat(56);
 const B = 'e2e882m2' + 'b'.repeat(56);
 const VIEW = 'lat=50.5&lon=10.5&zoom=11';
 const KEY = (slot) => 'scope' + (slot + 1);
+const ROUTE_FRAMES = 90; // ~4x the frames one drawn segment takes
 
 function nodesBody() {
   const now = new Date().toISOString();
@@ -94,8 +95,19 @@ async function open(browser, opts) {
     } }), { seq, hash, scope, a: A, b: B });
     return hash;
   };
+  // A route is clickable once its line is drawn, and the line advances at
+  // most 32 ms per rendered frame (#1524): ~22 frames for a 660 ms segment,
+  // however long a frame takes. So the wait counts frames, not seconds. A
+  // software renderer drew the 1400x900 dark map at 300-500 ms a frame, and
+  // the same 22 frames took 7-11 s, past the old 8 s wait (#1181).
   h.routeColor = async (hash) => {
-    await page.waitForFunction((x) => window._liveClickablePaths.some((e) => e.hash === x), hash, { timeout: 8000 });
+    await page.evaluate(() => { window.__e2e882Frames = 0; });
+    const drawn = await page.waitForFunction((a) => {
+      if (window._liveClickablePaths.some((e) => e.hash === a.hash)) return 'drawn';
+      return ++window.__e2e882Frames > a.max ? 'frames' : false;
+    }, { hash, max: ROUTE_FRAMES }, { polling: 'raf', timeout: 60000 });
+    const why = await drawn.jsonValue();
+    assert(why === 'drawn', 'route ' + hash + ' not drawn within ' + ROUTE_FRAMES + ' frames');
     return page.evaluate((x) => window._liveClickablePaths.find((e) => e.hash === x).color, hash);
   };
   h.cssVar = (n) => page.evaluate((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim(), n);
