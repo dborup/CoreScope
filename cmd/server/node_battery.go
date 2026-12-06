@@ -49,6 +49,9 @@ func (db *DB) GetNodeBatteryHistory(pubkey, since string) ([]NodeBatterySample, 
 	if pubkey == "" {
 		return nil, nil
 	}
+	if !db.hasObserverMetrics() {
+		return nil, nil
+	}
 	pk := strings.ToLower(pubkey)
 	rows, err := db.conn.Query(`
 		SELECT timestamp, battery_mv
