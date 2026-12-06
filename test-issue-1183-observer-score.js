@@ -229,6 +229,19 @@ t('Packets: n/a when Offline, no double deduction (mutant 3)', () => {
   assert.strictEqual(c.lost, 0);
   assert.strictEqual(r.score, 70);
 });
+t('Packets: Unknown (no last_seen) is scored like Offline, Packets n/a (nit 1)', () => {
+  const r = score(base({ last_seen: null, last_packet_at: null }), { config: { offlineCap: 100 } });
+  const c = comp(r, 'packets');
+  assert.strictEqual(c.state, 'na');
+  assert.strictEqual(c.lost, 0);
+  assert.strictEqual(r.score, 70);
+});
+t('Reporting follows the injected now (nit 3)', () => {
+  const o = base({ last_seen: ago(0), last_packet_at: ago(0) });
+  const later = NOW + 2 * HOUR; // 2 h past last_seen: Stale at the default 60 min Online threshold
+  assert.strictEqual(comp(score(o, { now: NOW }), 'reporting').lost, 0);
+  assert.strictEqual(comp(score(o, { now: later }), 'reporting').lost, 15);
+});
 t('Packets: a Stale observer is still scored', () => {
   const r = score(base({ last_seen: ago(2 * HOUR), last_packet_at: null }));
   assert.strictEqual(comp(r, 'packets').lost, 20);
@@ -328,6 +341,9 @@ t('Offline below the cap is not raised and not marked capped', () => {
 });
 t('The cap follows offlineCap', () => {
   assert.strictEqual(score(base({ last_seen: null }), { config: { offlineCap: 50 } }).score, 50);
+});
+t('resolveConfig clamps offlineCap to 100 (nit 2)', () => {
+  assert.strictEqual(S.resolveConfig({ offlineCap: 500 }).offlineCap, 100);
 });
 t('A Stale observer is not capped', () => {
   const r = score(base({ last_seen: ago(2 * HOUR), last_packet_at: ago(2 * HOUR) }));

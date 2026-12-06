@@ -87,8 +87,8 @@
 
   // statusLabel: 'Online' | 'Stale' | 'Offline' | 'Unknown' from the
   // shared classifier.
-  function statusLabel(o, classify) {
-    var st = classify ? classify(o.last_seen) : null;
+  function statusLabel(o, classify, now) {
+    var st = classify ? classify(o.last_seen, now) : null;
     var label = st && typeof st === 'object' ? st.label : st;
     return label === 'Online' || label === 'Stale' || label === 'Offline' ? label : 'Unknown';
   }
@@ -161,7 +161,7 @@
   function score(o, calibration, d) {
     o = o && typeof o === 'object' ? o : {};
     var cfg = d.config, w = cfg.weights;
-    var label = statusLabel(o, d.classify);
+    var label = statusLabel(o, d.classify, d.now);
     var offline = label === 'Offline' || label === 'Unknown';
     var components = [
       reporting(label, w.reporting),

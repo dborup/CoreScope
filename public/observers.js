@@ -365,9 +365,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
 
   // NOTE: Comparing server timestamps to Date.now() can skew if client/server
   // clocks differ. We add ±30s tolerance to thresholds to reduce false positives.
-  function healthStatus(lastSeen) {
+  // `now` (ms) is optional and defaults to Date.now(), so a caller scoring many
+  // rows in one pass (ObserverScore, #1183) can use one timestamp for all.
+  function healthStatus(lastSeen, now) {
     if (!lastSeen) return { cls: 'health-red', label: 'Unknown' };
-    const ago = Date.now() - new Date(lastSeen).getTime();
+    const ago = (now != null && isFinite(Number(now)) ? Number(now) : Date.now()) - new Date(lastSeen).getTime();
     const tolerance = 30000; // 30s tolerance for clock skew
     // Issue #1552 — thresholds are operator-configurable via config.json
     // healthThresholds.observerOnlineMinutes / observerStaleMinutes, surfaced
