@@ -162,8 +162,11 @@ func TestOwnerName1186_ProfileEndpoint(t *testing.T) {
 		!strings.Contains(w.Body.String(), "set a display name") {
 		t.Fatalf("opt in without a name: %d %s", w.Code, w.Body)
 	}
-	if c := post(`{"displayName":"  ","showNamePublic":true}`); c != http.StatusBadRequest {
-		t.Fatalf("opt in with a blank name: %d", c)
+	// A name of spaces only is no name: the same refusal, before the
+	// generic name check (review PR#1193 nit 3).
+	if w := e.req("POST", "/api/account/profile", `{"displayName":"  ","showNamePublic":true}`, withCookie(tok)); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "set a display name") {
+		t.Fatalf("opt in with a blank name: %d %s", w.Code, w.Body)
 	}
 	if c := post(`{"displayName":"Anna","showNamePublic":true}`); c != http.StatusAccepted {
 		t.Fatalf("opt in: %d", c)
