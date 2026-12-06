@@ -381,8 +381,35 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       if (vp === PHONE) {
         const small = await page.$$eval('.own-an-sec[data-sec="coverage"] summary, .own-an-sec[data-sec="coverage"] button, .own-an-sec[data-sec="coverage"] select, .own-an-check', (es) => es.filter((e) => e.getClientRects().length).map((e) => [e.className || e.tagName, e.offsetHeight]).filter(([, hh]) => hh < 44));
         assert(small.length === 0, 'tap targets under 44 px: ' + JSON.stringify(small));
+        // #1192 F4: the area links in the bars and "Areas on the map" own a
+        // 44 px tap area on a phone; their text stays as it is.
+        const links = sec + ' a.own-an-bar-label, ' + sec + ' a.own-an-map-link';
+        const probe = await page.$$eval(links, (as) => as.map((a) => {
+          a.scrollIntoView({ block: 'center' });
+          const r = a.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const hit = (y) => { const e = document.elementFromPoint(cx, y); return !!e && (e === a || a.contains(e)); };
+          return { text: a.textContent, h: Math.round(r.height), w: Math.round(r.width), top: hit(r.top + 2), bottom: hit(r.bottom - 2) };
+        }));
+        assert(probe.length >= 3, 'area links found: ' + JSON.stringify(probe));
+        const bad = probe.filter((x) => x.h < 44 || x.w < 44 || !x.top || !x.bottom);
+        assert(bad.length === 0, 'area links under a 44 px tap area: ' + JSON.stringify(bad));
+        assert(probe[probe.length - 1].text === 'Areas on the map', 'map link text ' + JSON.stringify(probe[probe.length - 1]));
+      } else {
+        // Desktop keeps the compact text-height links.
+        const hs = await page.$$eval(sec + ' a.own-an-bar-label, ' + sec + ' a.own-an-map-link', (as) => as.map((a) => Math.round(a.getBoundingClientRect().height)));
+        assert(hs.length >= 3 && hs.every((x) => x < 30), 'desktop link heights ' + JSON.stringify(hs));
       }
       await shot(page, 'm3-coverage-' + vp.width + '-' + theme);
+      if (vp === PHONE) {
+        // A real tap 3 px above the link's bottom edge (outside the text line) follows it.
+        const first = await page.$(sec + ' .own-an-area-bars a.own-an-bar-label');
+        await first.scrollIntoViewIfNeeded();
+        const href = await first.getAttribute('href');
+        const box = await first.boundingBox();
+        await page.touchscreen.tap(box.x + Math.min(10, box.width / 2), box.y + box.height - 3);
+        await page.waitForFunction((hr) => location.hash === hr, href, { timeout: 5000 });
+      }
       assert(errors.length === 0, errors.join('; '));
       await ctx.close();
     });

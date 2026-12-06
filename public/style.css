@@ -8331,6 +8331,9 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
 @media (max-width: 480px) {
   .own-an-th-btn, .own-an-check { min-height: 44px; }
+  /* #1192 F4: the area links in the bars and "Areas on the map" are the
+     way into an area on a phone; give each a 44 px tap area, same text. */
+  a.own-an-bar-label, a.own-an-map-link { display: inline-flex; align-items: center; min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
 }
 /* #1188 folded sections: the summary holds the heading and a one-line hint
    that says what is inside, so a closed section still says something. */
