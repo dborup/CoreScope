@@ -740,7 +740,7 @@ func propagationSchemas() map[string]*openAPISchema {
 				"start":         {Type: "string", Description: "RFC3339 first lifted hour (clipped to the window)."},
 				"end":           {Type: "string", Description: "RFC3339 last lifted hour, inclusive (clipped to the window)."},
 				"hours":         count("Hours from start to end, merged gaps included."),
-				"peakHour":      {Type: "string", Description: "RFC3339 hour with the most hubEdges (then the most uniquePackets, then the earliest)."},
+				"peakHour":      {Type: "string", Description: "RFC3339 hour with the most hubEdges (then the most uniquePackets, then the earliest). The search covers every hour of an opening, so a gap hour inside it (not itself lifted) can be the peak."},
 				"peakPackets":   count("uniquePackets of the peak hour."),
 				"peakHubEdges":  count("hubEdges of the peak hour."),
 				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
