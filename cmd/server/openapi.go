@@ -1363,7 +1363,7 @@ func componentSchemas() map[string]interface{} {
 			"server_time": {Type: "string", Description: "RFC3339 UTC time the list was built."},
 		}},
 		"Observer":       &openAPISchema{Type: "object", Description: "A packet observer/gateway, as GET /api/observers lists it. Only the position fields are spelled out here; the row carries more (packet counts, firmware, clock and relay fields).", Properties: observerSchemaProperties(true)},
-		"ObserverDetail": &openAPISchema{Type: "object", Description: "One packet observer/gateway, as GET /api/observers/{id} returns it. Unlike the list, its lat/lon are always null (the observer's own node position is not looked up); the approximate placement fields are the same. Only the position fields are spelled out here.", Properties: observerSchemaProperties(false)},
+		"ObserverDetail": &openAPISchema{Type: "object", Description: "One packet observer/gateway, as GET /api/observers/{id} returns it. Unlike the list, its lat/lon are always null (only hasPosition says whether the observer has a position of its own); the approximate placement fields are the same. Only the position fields are spelled out here.", Properties: observerSchemaProperties(false)},
 		"ObserverPostnummer": &openAPISchema{Type: "object", Description: "The postnummer an observer is approximately placed in (#1122). A block-sized street postcode is reported as its group (e.g. 1050 København K). Present only with positionSource.", Properties: map[string]*openAPISchema{
 			"code": {Type: "string", Description: "Postnummer, e.g. \"8000\"."},
 			"name": {Type: "string", Description: "Postnummer name (town), e.g. \"Aarhus C\"."},
@@ -1955,6 +1955,7 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 		"approxNeighborCount": {Type: "integer", Description: "How many positioned neighbours the estimate rests on (1 or more). Present only with positionSource."},
 		"approxLat":           {Type: "number", Description: "The postnummer's label point (a point inside the code, not the estimate itself), rounded to 5 decimals, for drawing an approximate marker. Present only with positionSource. Not a position fix: distance and coverage features ignore it."},
 		"approxLon":           {Type: "number", Description: "Paired with approxLat."},
+		"hasPosition":         {Type: "boolean", Description: "True when the observer's own node holds a real position (#1182): set by its own adverts, not 0,0 (the firmware default for set lat/set lon), NaN or out of range. Always sent. An approximate placement (positionSource) never sets it; an IATA code does not either (a region, not a position)."},
 	}
 	if withLatLon {
 		p["lat"] = &openAPISchema{Type: "number", Nullable: true, Description: "The observer's own node position, null when it has none. Never the approximate placement."}
