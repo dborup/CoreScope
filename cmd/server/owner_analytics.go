@@ -433,7 +433,7 @@ func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since, trendSin
 func readShownOwnerNames(ctx context.Context, db *sql.DB) (map[string]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT account_id, display_name FROM accounts
 		WHERE show_name_public = 1 AND display_name IS NOT NULL LIMIT ?`, maxOwnerAnalyticsRows)
-	if isMissingAccountTable(err) || (err != nil && strings.Contains(err.Error(), "no such column: show_name_public")) {
+	if isMissingAccountTable(err) || isMissingNamePublicColumn(err) {
 		return nil, nil
 	}
 	if err != nil {

@@ -377,6 +377,13 @@ func queryLinks(ctx context.Context, db *sql.DB, q string, args ...interface{}) 
 	return rows, err
 }
 
+// isMissingNamePublicColumn reports an accounts table from an ingestor
+// older than #1186: no show_name_public column yet (the ingestor adds it at
+// start-up). Its reads count as not opted in.
+func isMissingNamePublicColumn(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such column: show_name_public")
+}
+
 func isMissingAccountTable(err error) bool {
 	if err == nil {
 		return false
@@ -1020,7 +1027,7 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 func readShowNamePublic(ctx context.Context, db *sql.DB, accountID string) (bool, error) {
 	var on bool
 	err := db.QueryRowContext(ctx, `SELECT show_name_public = 1 FROM accounts WHERE account_id = ?`, accountID).Scan(&on)
-	if err != nil && strings.Contains(err.Error(), "no such column: show_name_public") {
+	if isMissingNamePublicColumn(err) {
 		return false, nil
 	}
 	return on, err

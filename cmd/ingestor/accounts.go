@@ -374,13 +374,11 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		// #1186: show_name_public is the opt-in to show the name on the
 		// public owner list. A write without it keeps it; clearing the name
 		// turns it off, so a later name is never shown without a new opt-in.
-		var show interface{}
-		if cmd.ShowNamePublic != nil {
-			show = *cmd.ShowNamePublic
-		}
+		// A nil ShowNamePublic is bound as NULL (database/sql), so
+		// COALESCE keeps the stored flag.
 		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET display_name = ?1,
 			show_name_public = CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(?2, show_name_public) END WHERE account_id = ?3`,
-			nullString(*cmd.DisplayName), show, aid); err != nil {
+			nullString(*cmd.DisplayName), cmd.ShowNamePublic, aid); err != nil {
 			return err
 		}
 	case account.OpRedeem:
