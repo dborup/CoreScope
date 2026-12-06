@@ -104,15 +104,15 @@ func TestOwnerAnalytics1114_WithdrawalLeavesTheListAtOnce(t *testing.T) {
 }
 
 // Only the owner-list writes (and station edits) are remembered. A profile
-// change is one since #1186: it can name or un-name an owner.
+// change is remembered by its handler only when it changes the public name
+// (#1186, TestOwnerName1186_OnlyPublicNameChangesDropTheList).
 func TestOwnerAnalytics1114_OwnerListOps(t *testing.T) {
-	for _, op := range []string{account.OpLinkVisibility, account.OpLeave, account.OpDelete, account.OpAdminLinkRemove, account.OpAdminObjectionDecide,
-		account.OpProfileSet} {
+	for _, op := range []string{account.OpLinkVisibility, account.OpLeave, account.OpDelete, account.OpAdminLinkRemove, account.OpAdminObjectionDecide} {
 		if !ownerListOp(op) {
 			t.Errorf("%s is not an owner-list op", op)
 		}
 	}
-	for _, op := range []string{account.OpLink, account.OpNoticesRead, account.OpMyNodeAdd, account.OpStationSet} {
+	for _, op := range []string{account.OpLink, account.OpNoticesRead, account.OpMyNodeAdd, account.OpStationSet, account.OpProfileSet} {
 		if ownerListOp(op) {
 			t.Errorf("%s is an owner-list op", op)
 		}

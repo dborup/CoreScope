@@ -279,3 +279,117 @@ func TestOwnerName1186_SortLowersEachNameOnce(t *testing.T) {
 		}
 	}
 }
+
+// publicNameAfter: only a write that changes the public name changes it
+// (review PR#1193 #2).
+func TestOwnerName1186_PublicNameAfter(t *testing.T) {
+	on, off := true, false
+	for _, c := range []struct {
+		now, name string
+		flag      *bool
+		want      string
+	}{
+		{"", "Anna", nil, ""},         // a rename without the opt-in
+		{"", "Anna", &off, ""},        // the page sends the flag off
+		{"", "Anna", &on, "Anna"},     // opt in
+		{"Anna", "Anna", &on, "Anna"}, // saved again unchanged
+		{"Anna", "Anna B", nil, "Anna B"},
+		{"Anna", "Anna B", &on, "Anna B"},
+		{"Anna", "Anna", &off, ""}, // opt out
+		{"Anna", "", nil, ""},      // clearing the name turns it off
+	} {
+		if got := publicNameAfter(c.now, c.name, c.flag); got != c.want {
+			t.Errorf("publicNameAfter(%q, %q, %v) = %q, want %q", c.now, c.name, c.flag, got, c.want)
+		}
+	}
+}
+
+// A profile write is remembered as an owner-list edit (its done drops the
+// claim snapshots, the owner list, badges and counts) only when it changes
+// the public name: the flag flips, or an opted-in account renames.
+func TestOwnerName1186_OnlyPublicNameChangesDropTheList(t *testing.T) {
+	e, tok := linksEnv(t, nil)
+	e.svc.now = func() time.Time { e.now = e.now.Add(time.Millisecond); return e.now }
+	for _, c := range []struct {
+		name       string
+		dbName     string
+		dbShow     int
+		body       string
+		remembered bool
+	}{
+		{"rename without the opt-in", "Anna", 0, `{"displayName":"Anna B"}`, false},
+		{"rename with the flag off", "Anna", 0, `{"displayName":"Anna B","showNamePublic":false}`, false},
+		{"name a nameless account", "", 0, `{"displayName":"Anna"}`, false},
+		{"clear a private name", "Anna", 0, `{"displayName":""}`, false},
+		{"opt in", "Anna", 0, `{"displayName":"Anna","showNamePublic":true}`, true},
+		{"opted in, saved unchanged", "Anna", 1, `{"displayName":"Anna","showNamePublic":true}`, false},
+		{"opted in, rename", "Anna", 1, `{"displayName":"Anna B","showNamePublic":true}`, true},
+		{"opted in, rename without the flag", "Anna", 1, `{"displayName":"Anna B"}`, true},
+		{"opt out", "Anna", 1, `{"displayName":"Anna","showNamePublic":false}`, true},
+		{"opted in, clear the name", "Anna", 1, `{"displayName":""}`, true},
+	} {
+		var dn interface{}
+		if c.dbName != "" {
+			dn = c.dbName
+		}
+		mustExec(t, e.srv.db, `UPDATE accounts SET display_name = ?, show_name_public = ? WHERE account_id = ?`, dn, c.dbShow, accAID)
+		w := e.req("POST", "/api/account/profile", c.body, withCookie(tok))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", c.name, w.Code, w.Body)
+		}
+		if got := e.svc.takeOwnerEdit(acceptedID(t, w.Body.String())); got != c.remembered {
+			t.Errorf("%s: remembered %v, want %v", c.name, got, c.remembered)
+		}
+	}
+}
+
+// End to end: an applied rename by an account that did not opt in leaves
+// the built owner list as it is; an opted-in rename rebuilds it once.
+func TestOwnerName1186_PrivateRenameKeepsTheList(t *testing.T) {
+	e, tok := stationEnv(t, nil, detailsOn(nil))
+	hill := pk789("1")
+	e.addPlacedNode(hill, "Hilltop", true)
+	e.linkFixture(lnkID(1), accAID, hill, account.TierVerified, e.now.Add(-time.Hour))
+	mustExec(t, e.srv.db, `UPDATE account_node_links SET show_public = 1, show_public_consent = ?`, account.ConsentOwnerList)
+	mustExec(t, e.srv.db, `UPDATE accounts SET display_name = 'Anna', show_name_public = 0 WHERE account_id = ?`, accAID)
+	name := func() string {
+		t.Helper()
+		var resp OwnerAnalyticsResponse
+		if w := e.req("GET", "/api/analytics/owners", ""); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+			t.Fatalf("owners: %d %s", w.Code, w.Body)
+		}
+		if len(resp.Owners.Rows) != 1 {
+			t.Fatalf("rows %+v", resp.Owners.Rows)
+		}
+		return resp.Owners.Rows[0].Name
+	}
+	apply := func(body, set string) {
+		t.Helper()
+		w := e.req("POST", "/api/account/profile", body, withCookie(tok))
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("profile %s: %d %s", body, w.Code, w.Body)
+		}
+		id := acceptedID(t, w.Body.String())
+		mustExec(t, e.srv.db, set)
+		if err := e.svc.queue.CompleteValue(id, account.Result{RequestID: id, Status: account.RequestDone}); err != nil {
+			t.Fatal(err)
+		}
+		if w := e.req("GET", "/api/account/requests/"+id, ""); !strings.Contains(w.Body.String(), `"done"`) {
+			t.Fatalf("status %s", w.Body)
+		}
+	}
+	if n := name(); n != "" {
+		t.Fatalf("not opted in: %q", n)
+	}
+	// The private rename is applied; a stand-in opt-in written behind it
+	// shows whether the list was rebuilt.
+	apply(`{"displayName":"Anna B","showNamePublic":false}`, `UPDATE accounts SET display_name = 'Anna B', show_name_public = 1`)
+	if n := name(); n != "" {
+		t.Fatalf("a private rename rebuilt the owner list: %q", n)
+	}
+	// Opted in now: a rename rebuilds it.
+	apply(`{"displayName":"Anna C"}`, `UPDATE accounts SET display_name = 'Anna C'`)
+	if n := name(); n != "Anna C" {
+		t.Fatalf("after an opted-in rename: %q", n)
+	}
+}

@@ -1189,6 +1189,8 @@ func (s *Server) handleAccountMyNodes(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/account/profile
 func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
+	a := s.accountsSvc()
+	renames := false
 	s.accountWrite(w, r, true, false, func(cmd *account.Command) bool {
 		var body AccountProfileRequest
 		if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxAccountBodyBytes), &body); err != nil {
@@ -1205,8 +1207,60 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		cmd.Op, cmd.DisplayName, cmd.ShowNamePublic = account.OpProfileSet, &name, body.ShowNamePublic
+		// Only a write that changes the public name drops the owner
+		// snapshots once it is applied (review PR#1193 #2): a rename by an
+		// account that did not opt in leaves the list, badges and counts.
+		// A failed read counts as a change.
+		renames = true
+		if a.db != nil {
+			if now, err := readPublicName(r.Context(), a.db, cmd.AccountID); err == nil {
+				renames = publicNameAfter(now, name, body.ShowNamePublic) != now
+			}
+		}
 		return true
-	}, nil)
+	}, func(cmd account.Command) interface{} {
+		if renames {
+			a.rememberOwnerEdit(cmd.RequestID)
+		}
+		return AccountAcceptedResponse{RequestID: cmd.RequestID}
+	})
+}
+
+// readPublicName is the name the account shows on the public owner list
+// now (#1186): its trimmed display name when it opted in, else "". One
+// read by primary key; a table without the column shows none.
+func readPublicName(ctx context.Context, db *sql.DB, accountID string) (string, error) {
+	var name sql.NullString
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT display_name, show_name_public = 1 FROM accounts WHERE account_id = ?`, accountID).Scan(&name, &on)
+	if isMissingNamePublicColumn(err) || err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil || !on {
+		return "", err
+	}
+	return strings.TrimSpace(name.String), nil
+}
+
+// publicNameAfter is the public name a profile write of name (trimmed) and
+// flag leaves, given the public name now: the new name when the write opts
+// in, or keeps an opt-in (flag absent) the account has; "" otherwise, as the
+// ingestor applies it (an empty name turns the opt-in off).
+//
+// The read before the write can miss a write still queued ahead of it. The
+// only case that skips a drop is a rename queued behind a pending opt-in:
+// the opt-in's own done drops the list, and the newer name follows within
+// the snapshots' expiry. A queued opt-out is not missed: the rename then
+// reads the account as opted in and drops the list too.
+func publicNameAfter(now, name string, flag *bool) string {
+	show := now != ""
+	if flag != nil {
+		show = *flag
+	}
+	if !show || name == "" {
+		return ""
+	}
+	return name
 }
 
 // POST /api/account/sign-out-all: every session of the account ends once
