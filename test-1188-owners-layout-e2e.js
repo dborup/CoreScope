@@ -162,6 +162,11 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
           ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh'].forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
         }
       } catch (_) {}
+      // #1192 F7: every hash a hashchange went to, so a tap's navigation can
+      // be asserted even when a page rewrites the hash right after (the
+      // Nodes page's dagi-filter.js drops an area code it does not know).
+      window.__e2eHashes = [];
+      window.addEventListener('hashchange', (e) => { try { window.__e2eHashes.push(new URL(e.newURL).hash); } catch (_) {} });
       const apply = () => document.documentElement && document.documentElement.setAttribute('data-theme', th);
       apply();
       document.addEventListener('DOMContentLoaded', apply);
@@ -408,7 +413,11 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
         const href = await first.getAttribute('href');
         const box = await first.boundingBox();
         await page.touchscreen.tap(box.x + Math.min(10, box.width / 2), box.y + box.height - 3);
-        await page.waitForFunction((hr) => location.hash === hr, href, { timeout: 5000 });
+        // Wait for the hashchange to href, not for location.hash: dagi-filter.js
+        // strips the mock area code (unknown to the fixture server) with
+        // replaceState some 50 ms later (#1192 F7).
+        await page.waitForFunction((hr) => (window.__e2eHashes || []).indexOf(hr) >= 0, href, { timeout: 5000 });
+        assert((await hash(page)).startsWith('#/nodes'), 'the tap did not open Nodes: ' + await hash(page));
       }
       assert(errors.length === 0, errors.join('; '));
       await ctx.close();
