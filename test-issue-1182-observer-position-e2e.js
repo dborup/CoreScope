@@ -302,6 +302,14 @@ async function phone(page, base, api, theme) {
   await tapWhenSettled(page, DLG + ' .obs-pos-help-close', { minHeight: 20 });
   await closedWithFocusOn(page, ZERO);
   assert.ok(await page.evaluate(() => window.SlideOver.isOpen()), 'the slide-over stays open under the help');
+  // Escape closes the help only, not the slide-over it was opened from
+  // (SlideOver listens for Escape on the document; review finding).
+  await page.focus('[data-testid="obs-position-detail"] .obs-position-none');
+  await page.keyboard.press('Enter');
+  await helpOpen(page);
+  await page.keyboard.press('Escape');
+  await closedWithFocusOn(page, ZERO);
+  assert.ok(await page.evaluate(() => window.SlideOver.isOpen()), 'Escape in the help closed the slide-over too');
   await page.evaluate(() => window.SlideOver.close());
 
   // The estimate's Position row spells the neighbour count out for touch.

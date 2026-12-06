@@ -224,7 +224,7 @@ An observer is a device that uploads what it hears (an MQTT uplink). The **Obser
 - **≈ 8000 Aarhus C** (an example): no position of its own, so the site estimates the postnummer from the observer's neighbours. Shown only where the operator turned the estimate on.
 - **None**: no position. The observer is not on the map, and distance and coverage features leave it out.
 
-Tap **None** or the **≈** chip for these steps. `#/observers?position=none` lists every observer without a position.
+Tap **None** or the **≈** chip for these steps. `#/observers?position=none` lists the observers without a position (in the region you have selected, if any).
 
 CoreScope takes an observer's position **only from its own node adverts**. A position of `0, 0` counts as none: that is the firmware default before anyone sets one.
 

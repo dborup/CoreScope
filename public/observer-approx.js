@@ -431,6 +431,10 @@
     var id = String((o && o.id) || '');
     function onHash() { dlg.close(); }
     dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+    // Escape closes this dialog only: stop it here (no preventDefault, so
+    // the native cancel still runs), or SlideOver's document-level Escape
+    // handler closes the slide-over the help was opened from as well.
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
     dlg.addEventListener('close', function () {
       window.removeEventListener('hashchange', onHash);
       if (_openDialog === dlg) _openDialog = null;
