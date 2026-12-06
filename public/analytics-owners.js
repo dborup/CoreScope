@@ -12,8 +12,8 @@
  * aggregates count every active link (owner decisions on #1114 and #1115).
  *
  * Deep links: #/analytics?tab=owners&olayer=kommune|landsdel|dkregion
- * &osort=nodes|name&opage=N&oopen=trends (#1188: the folded sections that
- * are open). The keys carry an "o" so they never meet the Areas (DAGI)
+ * &osort=nodes|name&opage=N&oopen=areas,station,trends,details (#1188:
+ * the folded sections that are open). The keys carry an "o" so they never meet the Areas (DAGI)
  * tab's layer= and sort=, which analytics.js drops when another tab is
  * shown.
  *
@@ -27,12 +27,14 @@
   // The owner list is never cached in the page: consent withdrawn on the
   // account page must not linger here (#1114 M2 review F1).
   var OWNER_LIST_TTL_MS = 0;
-  // Below this width the per-area table starts folded, so the owner list
-  // (the tab's headline, #1114 owner decision) is not behind ~99 kommuner.
-  var NARROW_QUERY = '(max-width: 640px)';
+  // An owner with more than OWNER_NODES_CAP + 1 nodes shows the first
+  // OWNER_NODES_CAP and a "Show all N nodes" button (#1188 owner decision).
+  var OWNER_NODES_CAP = 5;
+  // The page, top to bottom (#1188): the owner list right under the summary.
+  var SECTION_ORDER = ['summary', 'owners', 'coverage', 'completeness', 'trends', 'details'];
   var URL_PARAMS = ['olayer', 'osort', 'opage', 'oopen'];
   // The folded sections a deep link can open (#1188), in page order.
-  var OPEN_KEYS = ['trends'];
+  var OPEN_KEYS = ['areas', 'station', 'trends', 'details'];
   var SORTS = ['nodes', 'name'];
   var LAYERS = [
     { param: 'kommune', label: 'Kommune' },
@@ -120,6 +122,8 @@
     return b ? a + ' of ' + b + ' (' + pct(a, b) + ')' : a + ' of ' + b;
   }
 
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
   function tierLabel(t) { return t === 'verified' ? 'Verified' : 'Self-reported'; }
   function roleLabel(r) { return ROLE_ONE[r] || str(r); }
 
@@ -129,20 +133,37 @@
     return METHODS.map(function (m) { return { method: m.method, label: m.label, links: by[m.method] || 0 }; });
   }
 
+  function sectionOrder() { return SECTION_ORDER.slice(); }
+
+  // summaryView is the four cards at the top (#1188): owners, listed
+  // owners, nodes with an owner and the coverage of active repeaters and
+  // room servers, with its meter (ratio 0…1).
+  function summaryView(resp) {
+    var r = obj(resp), t = obj(r.totals), o = obj(obj(r.coverage).overall);
+    var active = num(o.activeRepeaters) + num(o.activeRooms);
+    var owned = num(o.ownedActiveRepeaters) + num(o.ownedActiveRooms);
+    return [
+      { key: 'owners', label: 'Owners', hint: 'accounts with a linked node', value: String(num(t.owners)) },
+      { key: 'publicOwners', label: 'Listed owners', hint: 'chose to be on the list below', value: String(num(t.publicOwners)) },
+      { key: 'linkedNodes', label: 'Nodes with an owner', hint: 'repeaters and room servers', value: String(num(t.linkedNodes)) },
+      { key: 'coverage', label: 'Coverage', hint: active ? owned + ' of ' + active + ' active' : 'no active nodes', value: pct(owned, active),
+        meter: active ? Math.min(1, owned / active) : 0 },
+    ];
+  }
+
+  // totalsView is the numbers of the folded "More numbers" section: the
+  // proof rows (with the links and the owned nodes that are not active,
+  // #1188), how links were made, owners per node.
   function totalsView(resp) {
-    var r = obj(resp), t = obj(r.totals), ti = obj(r.tiers), o = obj(r.ownersPerNode);
+    var r = obj(resp), t = obj(r.totals), ti = obj(r.tiers), o = obj(r.ownersPerNode), ov = obj(obj(r.coverage).overall);
     return {
-      cards: [
-        { key: 'owners', label: 'Owners', hint: 'accounts with a linked node', value: String(num(t.owners)) },
-        { key: 'linkedNodes', label: 'Nodes with an owner', hint: 'repeaters and room servers', value: String(num(t.linkedNodes)) },
-        { key: 'links', label: 'Links', hint: 'owner × node', value: String(num(t.links)) },
-        { key: 'publicOwners', label: 'Listed owners', hint: 'chose to be on the list below', value: String(num(t.publicOwners)) },
-      ],
       tiers: [
+        { key: 'links', label: 'Links (owner × node)', value: num(t.links) },
         { key: 'verifiedLinks', label: 'Verified links (proved with a code)', value: num(ti.verifiedLinks) },
         { key: 'selfReportedLinks', label: 'Self-reported links (admin login)', value: num(ti.selfReportedLinks) },
         { key: 'nodesWithVerified', label: 'Nodes with a verified owner', value: num(ti.nodesWithVerified) },
         { key: 'nodesSelfReportedOnly', label: 'Nodes with self-reported owners only', value: num(ti.nodesSelfReportedOnly) },
+        { key: 'notActive', label: 'Owned but degraded or silent', value: num(ov.ownedNotActive) },
       ],
       ownersPerNode: [
         { key: 'one', label: '1 owner', value: num(o.one) },
@@ -162,7 +183,6 @@
       { key: 'repeaters', label: 'Active repeaters with an owner', text: share(o.ownedActiveRepeaters, o.activeRepeaters) },
       { key: 'rooms', label: 'Active room servers with an owner', text: share(o.ownedActiveRooms, o.activeRooms) },
       { key: 'verified', label: 'Active, with a verified owner', text: share(o.verifiedActive, active) },
-      { key: 'notActive', label: 'Owned but degraded or silent', text: String(num(o.ownedNotActive)) },
     ];
     var layers = [];
     var byParam = {};
@@ -199,10 +219,12 @@
     return { shown: shown, folded: folded };
   }
 
-  // areasOpen says whether the per-area table starts unfolded: always on a
-  // wide screen; on a narrow one only when a deep link chose a layer.
-  function areasOpen(narrow, params) {
-    return !narrow || layerKnown(obj(params).olayer);
+  // areasOpen says whether the per-area table starts unfolded: it is
+  // folded on every width (#1188) unless a deep link chose a layer or has
+  // oopen=areas.
+  function areasOpen(params) {
+    var p = obj(params);
+    return layerKnown(p.olayer) || parseOpen(p.oopen).indexOf('areas') >= 0;
   }
 
   function areasSummary(layerParam, shownCount) {
@@ -211,21 +233,40 @@
     return 'Coverage per ' + label + ' · ' + shownCount + (shownCount === 1 ? ' area' : ' areas') + ' with active nodes';
   }
 
+  // completenessView is the station data of the owned nodes: a bar per
+  // field (n of the owned nodes), the one-line hint of the folded section
+  // and the note (direction, photos, unowned nodes), singular and plural
+  // right (#1188).
   function completenessView(c0) {
     var c = obj(c0), d = num(c.ownedNodes);
-    var row = function (key, label, n, of) { return { key: key, label: label, text: share(n, of) }; };
+    var row = function (key, label, n, of) {
+      var a = num(n), b = num(of);
+      return { key: key, label: label, n: a, of: b, text: share(a, b), ratio: b ? Math.min(1, a / b) : 0 };
+    };
+    var withStation = row('withStation', 'Any station data', c.withStation, d);
+    var direction = row('direction', 'Direction (directional antennas)', c.direction, c.directionalAntennas);
+    var photos = num(c.approvedPhotos), unowned = num(c.unownedWithStation);
+    var note = [
+      direction.of ? 'Direction: ' + direction.text + ' of the directional antennas.' : 'Direction: no directional antennas yet.',
+      plural(photos, 'approved photo', 'approved photos') + ' in all.',
+      unowned === 1 ? '1 repeater or room server without an owner has station data too.'
+        : unowned ? unowned + ' repeaters and room servers without an owner have station data too.'
+          : 'No repeater or room server without an owner has station data.',
+    ].join(' ');
     return {
       ownedNodes: d,
-      approvedPhotos: num(c.approvedPhotos),
-      unownedWithStation: num(c.unownedWithStation),
+      approvedPhotos: photos,
+      unownedWithStation: unowned,
+      withStation: withStation,
+      direction: direction,
+      hint: d ? withStation.n + ' of ' + plural(d, 'owned node', 'owned nodes') + (d === 1 ? ' has' : ' have') + ' some (' + pct(withStation.n, d) + ')' : 'no owned nodes yet',
+      note: note,
       rows: [
-        row('withStation', 'Any station data', c.withStation, d),
         row('hardware', 'Hardware', c.hardware, d),
         row('antenna', 'Antenna', c.antenna, d),
         row('height', 'Antenna height', c.height, d),
-        row('txPower', 'TX power', c.txPower, d),
         row('power', 'Power sources', c.power, d),
-        row('direction', 'Direction (directional antennas)', c.direction, c.directionalAntennas),
+        row('txPower', 'TX power', c.txPower, d),
         row('photos', 'Approved photos', c.nodesWithPhotos, d),
       ],
     };
@@ -520,7 +561,9 @@
         };
       });
       var count = num(r.nodeCount) || nodes.length;
-      return { label: anon ? 'Anonymous owner' : str(r.name), anonymous: anon, countText: count + (count === 1 ? ' node' : ' nodes'), nodes: nodes };
+      var shown = nodes.length > OWNER_NODES_CAP + 1 ? OWNER_NODES_CAP : nodes.length;
+      return { label: anon ? 'Anonymous owner' : str(r.name), anonymous: anon, countText: plural(count, 'node', 'nodes'), nodes: nodes,
+        shown: shown, hiddenCount: nodes.length - shown };
     });
   }
 
@@ -575,33 +618,45 @@
     return wrap;
   }
 
-  function totalsSection(resp) {
-    var v = totalsView(resp);
-    var s = section('totals', 'Owners and claimed nodes');
+  // meter is a bar of ratio 0…1 (aria-hidden: the text beside it says
+  // the same).
+  function meter(ratio) {
+    var m = h('div', 'own-an-meter');
+    m.setAttribute('aria-hidden', 'true');
+    var f = h('span', 'own-an-meter-fill');
+    f.style.width = (Math.round(Math.max(0, Math.min(1, ratio)) * 1000) / 10) + '%';
+    m.appendChild(f);
+    return m;
+  }
+
+  // barRow is a label, a meter and its text ("4 of 39 (10%)").
+  function barRow(key, labelEl, text, ratio) {
+    var row = h('li', 'own-an-bar');
+    row.dataset.key = key;
+    var head = h('div', 'own-an-bar-head');
+    head.appendChild(labelEl);
+    head.appendChild(h('span', 'own-an-bar-text', text));
+    row.appendChild(head);
+    row.appendChild(meter(ratio));
+    return row;
+  }
+
+  function summarySection(resp) {
+    var s = section('summary', 'Summary');
+    s.classList.add('own-an-summary');
+    // The cards say what they are; the heading is for screen readers.
+    s.firstChild.classList.add('sr-only');
     var cards = h('div', 'own-an-cards');
-    v.cards.forEach(function (c) {
+    summaryView(resp).forEach(function (c) {
       var d = h('div', 'own-an-card');
       d.dataset.key = c.key;
       d.appendChild(h('div', 'own-an-value', c.value));
       d.appendChild(h('div', 'own-an-label', c.label));
       d.appendChild(h('div', 'own-an-hint', c.hint));
+      if (c.meter != null) d.appendChild(meter(c.meter));
       cards.appendChild(d);
     });
     s.appendChild(cards);
-    var grid = h('div', 'own-an-grid');
-    var a = h('div');
-    a.appendChild(h('h4', 'own-an-sub', 'Proof'));
-    a.appendChild(kv(v.tiers, 'value', 'Proof'));
-    grid.appendChild(a);
-    var b = h('div');
-    b.appendChild(h('h4', 'own-an-sub', 'How links were made'));
-    var methods = kv(methodsView(resp.methods).map(function (m) { return { key: m.method, label: m.label, links: m.links }; }), 'links', 'How links were made');
-    methods.classList.add('own-an-methods');
-    b.appendChild(methods);
-    b.appendChild(h('h4', 'own-an-sub', 'Owners per node'));
-    b.appendChild(kv(v.ownersPerNode, 'value', 'Owners per node'));
-    grid.appendChild(b);
-    s.appendChild(grid);
     return s;
   }
 
@@ -612,7 +667,9 @@
     s.appendChild(kv(v.overall, 'text', 'Coverage'));
     if (!v.layers.length) return s;
     var fold = h('details', 'own-an-areas-fold');
+    fold.dataset.open = 'areas';
     fold.open = !!state.areasOpen;
+    fold.addEventListener('toggle', function () { state.setOpen('areas', fold.open); });
     var sum = h('summary', 'own-an-areas-sum');
     fold.appendChild(sum);
     var slot = h('div', 'own-an-areas');
@@ -669,18 +726,21 @@
     return s;
   }
 
-  function completenessSection(resp) {
+  function completenessFold(resp, state) {
     var v = completenessView(resp.completeness);
-    var s = section('completeness', 'Station data', 'of ' + v.ownedNodes + ' owned');
-    s.appendChild(h('p', 'own-an-note', 'What the owned repeaters and room servers show on their node page.'));
-    s.appendChild(kv(v.rows, 'text', 'Station data'));
-    s.appendChild(h('p', 'own-an-note', v.approvedPhotos + ' approved photos in all. ' + v.unownedWithStation + ' repeaters and room servers without an owner have station data too.'));
-    return s;
+    return foldSection('completeness', 'Station data', v.hint, 'station', state, function (body) {
+      body.appendChild(h('p', 'own-an-note', 'What the owned repeaters and room servers show on their node page, of ' + plural(v.ownedNodes, 'owned node', 'owned nodes') + '.'));
+      var ul = h('ul', 'own-an-bars');
+      ul.setAttribute('aria-label', 'Station data');
+      v.rows.forEach(function (r) { ul.appendChild(barRow(r.key, h('span', 'own-an-bar-label', r.label), r.text, r.ratio)); });
+      body.appendChild(ul);
+      body.appendChild(h('p', 'own-an-note own-an-station-note', v.note));
+    });
   }
 
-  function activitySection(resp) {
-    var s = section('activity', 'Recent activity');
+  function activityTable(resp) {
     var t = h('table', 'own-an-activity');
+    t.setAttribute('aria-label', 'Recent activity');
     var hr = t.createTHead().insertRow();
     ['', 'Last 7 days', 'Last 30 days'].forEach(function (x) { var th = h('th', null, x); th.scope = 'col'; hr.appendChild(th); });
     var body = t.createTBody();
@@ -693,8 +753,34 @@
       tr.appendChild(h('td', 'own-an-num', String(r.d7)));
       tr.appendChild(h('td', 'own-an-num', String(r.d30)));
     });
-    s.appendChild(t);
-    return s;
+    return t;
+  }
+
+  // detailsFold is "More numbers" (#1188): proof, how links were made,
+  // owners per node and recent activity, folded. Every number the tab
+  // showed before #1188 is still on the page.
+  function detailsFold(resp, state) {
+    return foldSection('details', 'More numbers', 'proof, link methods, owners per node, activity', 'details', state, function (body) {
+      var v = totalsView(resp);
+      var grid = h('div', 'own-an-grid');
+      var a = h('div');
+      a.appendChild(h('h4', 'own-an-sub', 'Proof'));
+      a.appendChild(kv(v.tiers, 'value', 'Proof'));
+      grid.appendChild(a);
+      var b = h('div');
+      b.appendChild(h('h4', 'own-an-sub', 'How links were made'));
+      var methods = kv(methodsView(resp.methods).map(function (m) { return { key: m.method, label: m.label, links: m.links }; }), 'links', 'How links were made');
+      methods.classList.add('own-an-methods');
+      b.appendChild(methods);
+      b.appendChild(h('h4', 'own-an-sub', 'Owners per node'));
+      b.appendChild(kv(v.ownersPerNode, 'value', 'Owners per node'));
+      grid.appendChild(b);
+      var c = h('div');
+      c.appendChild(h('h4', 'own-an-sub', 'Recent activity'));
+      c.appendChild(activityTable(resp));
+      grid.appendChild(c);
+      body.appendChild(grid);
+    });
   }
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
@@ -787,8 +873,10 @@
 
   // foldSection is a section folded behind its title (#1188): a <details>
   // whose summary holds the heading and a one-line hint. Its open state is
-  // the openKey in oopen=; onOpen(body) runs on every opening.
-  function foldSection(key, title, hint, openKey, state, onOpen) {
+  // the openKey in oopen=. fill(body) draws the content once, at once;
+  // onOpen(body) runs on every opening (the trend's first request). A
+  // toggle draws nothing else.
+  function foldSection(key, title, hint, openKey, state, fill, onOpen) {
     var s = h('section', 'analytics-card own-an-sec own-an-foldsec');
     s.dataset.sec = key;
     var d = h('details', 'own-an-fold');
@@ -800,6 +888,7 @@
     d.appendChild(sum);
     d.appendChild(body);
     s.appendChild(d);
+    if (fill) fill(body);
     d.open = list(state.view.open).indexOf(openKey) >= 0;
     d.addEventListener('toggle', function () {
       state.setOpen(openKey, d.open);
@@ -809,66 +898,104 @@
     return s;
   }
 
+  function nodeItem(n) {
+    var ni = h('li', 'own-an-node');
+    var link = h(n.href ? 'a' : 'span', 'own-an-node-name', n.name);
+    if (n.href) link.href = n.href;
+    ni.appendChild(link);
+    ni.appendChild(h('span', 'own-an-node-role', n.roleLabel));
+    var tier = h('span', 'own-an-tier', n.tierLabel);
+    tier.dataset.tier = n.tier;
+    ni.appendChild(tier);
+    return ni;
+  }
+
+  // ownerItem is one owner: the name, the count and the nodes; above
+  // OWNER_NODES_CAP + 1 nodes the rest wait behind "Show all N nodes" (in
+  // the page only: the nodes are in the answer already).
+  function ownerItem(r) {
+    var li = h('li', 'own-an-owner');
+    li.dataset.anonymous = r.anonymous ? '1' : '0';
+    var head = h('div', 'own-an-owner-head');
+    head.appendChild(h('span', r.anonymous ? 'own-an-owner-name own-an-anon' : 'own-an-owner-name', r.label));
+    head.appendChild(h('span', 'own-an-n', r.countText));
+    li.appendChild(head);
+    var ul = h('ul', 'own-an-nodes');
+    var rest = [];
+    r.nodes.forEach(function (n, i) {
+      var ni = nodeItem(n);
+      if (i >= r.shown) { ni.hidden = true; rest.push(ni); }
+      ul.appendChild(ni);
+    });
+    li.appendChild(ul);
+    if (rest.length) {
+      var more = h('button', 'btn btn-secondary own-an-more-nodes');
+      more.type = 'button';
+      var showText = 'Show all ' + r.nodes.length + ' nodes';
+      more.textContent = showText;
+      more.setAttribute('aria-expanded', 'false');
+      more.addEventListener('click', function () {
+        var open = more.getAttribute('aria-expanded') !== 'true';
+        rest.forEach(function (x) { x.hidden = !open; });
+        more.setAttribute('aria-expanded', open ? 'true' : 'false');
+        more.textContent = open ? 'Show fewer nodes' : showText;
+      });
+      li.appendChild(more);
+    }
+    return li;
+  }
+
+  function addNodeLink() {
+    var a = h('a', 'own-an-add', 'Add your own node');
+    a.href = '#/account?tab=links';
+    return a;
+  }
+
   function ownersBody(resp, state) {
     var frag = h('div', 'own-an-owners');
     var o = obj(resp.owners);
     var info = pageInfo(o);
     if (!info.total) {
       var p = h('p', 'own-an-empty', 'No owner has chosen to be listed yet. Owners choose it per node on their account page. ');
-      var a = h('a', null, 'Your account');
-      a.href = '#/account?tab=links';
-      p.appendChild(a);
+      p.appendChild(addNodeLink());
       frag.appendChild(p);
       return frag;
     }
     var ol = h('ol', 'own-an-list');
     ol.start = info.from || 1;
-    ownerRowsView(o.rows).forEach(function (r) {
-      var li = h('li', 'own-an-owner');
-      li.dataset.anonymous = r.anonymous ? '1' : '0';
-      var head = h('div', 'own-an-owner-head');
-      head.appendChild(h('span', r.anonymous ? 'own-an-owner-name own-an-anon' : 'own-an-owner-name', r.label));
-      head.appendChild(h('span', 'own-an-n', r.countText));
-      li.appendChild(head);
-      var ul = h('ul', 'own-an-nodes');
-      r.nodes.forEach(function (n) {
-        var ni = h('li', 'own-an-node');
-        var link = h(n.href ? 'a' : 'span', 'own-an-node-name', n.name);
-        if (n.href) link.href = n.href;
-        ni.appendChild(link);
-        ni.appendChild(h('span', 'own-an-node-role', n.roleLabel));
-        var tier = h('span', 'own-an-tier', n.tierLabel);
-        tier.dataset.tier = n.tier;
-        ni.appendChild(tier);
-        ul.appendChild(ni);
-      });
-      li.appendChild(ul);
-      ol.appendChild(li);
-    });
+    ownerRowsView(o.rows).forEach(function (r) { ol.appendChild(ownerItem(r)); });
     frag.appendChild(ol);
-    var nav = h('nav', 'own-an-pager');
-    nav.setAttribute('aria-label', 'Owner list pages');
-    var prev = h('button', 'btn btn-secondary own-an-prev', 'Previous');
-    prev.type = 'button';
-    prev.disabled = !info.hasPrev;
-    prev.addEventListener('click', function () { state.loadOwners({ page: info.page - 1 }); });
-    var next = h('button', 'btn btn-secondary own-an-next', 'Next');
-    next.type = 'button';
-    next.disabled = !info.hasNext;
-    next.addEventListener('click', function () { state.loadOwners({ page: info.page + 1 }); });
-    var at = h('span', 'own-an-page', 'Owners ' + info.from + '–' + info.to + ' of ' + info.total + ' · page ' + info.page + ' of ' + info.pages);
-    at.setAttribute('aria-live', 'polite');
-    nav.appendChild(prev);
-    nav.appendChild(at);
-    nav.appendChild(next);
-    frag.appendChild(nav);
+    var range = 'Owners ' + info.from + '–' + info.to + ' of ' + info.total;
+    // The pager only when there is more than one page (#1188).
+    if (info.pages > 1) {
+      var nav = h('nav', 'own-an-pager');
+      nav.setAttribute('aria-label', 'Owner list pages');
+      var prev = h('button', 'btn btn-secondary own-an-prev', 'Previous');
+      prev.type = 'button';
+      prev.disabled = !info.hasPrev;
+      prev.addEventListener('click', function () { state.loadOwners({ page: info.page - 1 }); });
+      var next = h('button', 'btn btn-secondary own-an-next', 'Next');
+      next.type = 'button';
+      next.disabled = !info.hasNext;
+      next.addEventListener('click', function () { state.loadOwners({ page: info.page + 1 }); });
+      var at = h('span', 'own-an-page', range + ' · page ' + info.page + ' of ' + info.pages);
+      at.setAttribute('aria-live', 'polite');
+      nav.appendChild(prev);
+      nav.appendChild(at);
+      nav.appendChild(next);
+      frag.appendChild(nav);
+    }
+    var foot = h('p', 'own-an-owner-foot');
+    if (info.pages <= 1) foot.appendChild(h('span', 'own-an-page', range + '. '));
+    foot.appendChild(addNodeLink());
+    frag.appendChild(foot);
     return frag;
   }
 
   function ownersSection(resp, state) {
     var o = obj(resp.owners);
     var s = section('owners', 'Owner list', String(num(o.total)));
-    s.appendChild(h('p', 'own-an-note', 'Owners who chose to be listed, with the nodes they chose to show. The name is the public contact the owner gave in their station data; without one, the owner is anonymous. Account names are never shown.'));
+    s.appendChild(h('p', 'own-an-note', 'Owners who chose to be listed, with the nodes they chose to show. An owner without a public name is anonymous.'));
     var ctl = h('div', 'own-an-controls');
     ctl.appendChild(select('ownAnSort', 'Sort by', [{ value: 'nodes', label: 'Most nodes' }, { value: 'name', label: 'Name' }], state.view.sort, function (val) {
       state.loadOwners({ sort: val, page: 1 });
@@ -888,7 +1015,7 @@
   // two. An answer after the user left the tab (live() false) is dropped.
   function trendFold(state, fetchJSON, live) {
     var asked = false;
-    return foldSection('trends', 'Trends', 'links, coverage and station edits per day', 'trends', state, function (body) {
+    return foldSection('trends', 'Trends', 'links, coverage and station edits per day', 'trends', state, null, function (body) {
       if (asked) return;
       asked = true;
       body.appendChild(h('p', 'own-an-note own-an-trend-loading', 'Loading the trends…'));
@@ -922,8 +1049,7 @@
   // render draws the tab into el from fetchJSON(path, opts), the app's
   // cached api() in the page. An answer that arrives after the user left
   // the tab (current() false) or after a newer page was asked for is
-  // dropped. deps (tests): getHash, setHash, urlState, narrow (the
-  // NARROW_QUERY match).
+  // dropped. deps (tests): getHash, setHash, urlState.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var getHash = deps.getHash || function () { return root.location ? root.location.hash : ''; };
@@ -933,11 +1059,7 @@
     var live = function () { return el.isConnected && (!current || current()); };
     var params = hashParams(getHash);
     var state = { view: parseView(params) };
-    var narrow = deps.narrow;
-    if (narrow == null) {
-      try { narrow = !!(root.matchMedia && root.matchMedia(NARROW_QUERY).matches); } catch (e) { narrow = false; }
-    }
-    state.areasOpen = areasOpen(narrow, params);
+    state.areasOpen = areasOpen(params);
     // setOpen keeps oopen= in step with a fold's open state.
     state.setOpen = function (key, open) {
       var now = list(state.view.open).filter(function (k) { return k !== key; });
@@ -994,18 +1116,21 @@
       el.textContent = '';
       var wrap = h('div', 'own-an');
       wrap.dataset.ownTab = 'owners';
-      wrap.appendChild(h('p', 'own-an-intro', 'Who owns the repeaters and room servers, how much of the network has an owner, and how complete the station data is. Hidden nodes are not counted.'));
+      wrap.appendChild(h('p', 'own-an-intro', 'Who owns the repeaters and room servers, and how much of the network has an owner. Hidden nodes are not counted.'));
       if (obj(d).enabled !== true) {
         wrap.appendChild(h('p', 'own-an-empty own-an-off', 'Owner accounts are not enabled on this instance.'));
         el.appendChild(wrap);
         return;
       }
-      wrap.appendChild(totalsSection(d));
-      wrap.appendChild(coverageSection(d, state));
-      wrap.appendChild(completenessSection(d));
-      wrap.appendChild(activitySection(d));
-      wrap.appendChild(trendFold(state, fetchJSON, live));
-      wrap.appendChild(ownersSection(d, state));
+      var build = {
+        summary: function () { return summarySection(d); },
+        owners: function () { return ownersSection(d, state); },
+        coverage: function () { return coverageSection(d, state); },
+        completeness: function () { return completenessFold(d, state); },
+        trends: function () { return trendFold(state, fetchJSON, live); },
+        details: function () { return detailsFold(d, state); },
+      };
+      sectionOrder().forEach(function (k) { wrap.appendChild(build[k]()); });
       el.appendChild(wrap);
     }, function () {
       if (!live()) return;
@@ -1016,7 +1141,7 @@
 
   root.AnalyticsOwners = {
     PAGE_SIZE: PAGE_SIZE, URL_PARAMS: URL_PARAMS, LAYERS: LAYERS, OWNER_LIST_TTL_MS: OWNER_LIST_TTL_MS, OPEN_KEYS: OPEN_KEYS,
-    parseOpen: parseOpen,
+    OWNER_NODES_CAP: OWNER_NODES_CAP, parseOpen: parseOpen, sectionOrder: sectionOrder, summaryView: summaryView, plural: plural,
     foldAreas: foldAreas, areasOpen: areasOpen, areasSummary: areasSummary,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath,
     pct: pct, share: share, tierLabel: tierLabel, roleLabel: roleLabel,

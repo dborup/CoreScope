@@ -13,6 +13,10 @@
  *   3. the gate: a chart is drawn from 7 days with a value (2 on the admin
  *      summary), otherwise it is one line of a note;
  *   4. the oopen deep-link key (known keys only).
+ * M2 (order, folds, summary, owner list first):
+ *   5. the section order, the summary cards (coverage with 0 active), the
+ *      owner rows' cap (5 / 6 / 7 nodes), the station data hint and note
+ *      (singular and plural), and no "Account names are never shown".
  *
  * Usage: node test-1188-owners-layout.js
  */
@@ -39,6 +43,7 @@ function load(file) {
 }
 const AO = load('analytics-owners.js').AnalyticsOwners;
 const plain = (x) => JSON.parse(JSON.stringify(x));
+const hex = (i) => i.toString(16).padStart(2, '0').repeat(32);
 
 const DAY = 86400000;
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -198,13 +203,66 @@ test('trendGate: the admin summary draws from 2 days; opts.minDays wins', () => 
 
 // ── M1.4 oopen ───────────────────────────────────────────────────────────
 test('oopen: known keys only, each once, in page order; left out when nothing is open', () => {
+  eq(plain(AO.OPEN_KEYS), ['areas', 'station', 'trends', 'details']);
   eq(plain(AO.parseOpen('trends')), ['trends']);
   eq(plain(AO.parseOpen('trends,trends,bogus,')), ['trends']);
+  eq(plain(AO.parseOpen('details,trends,station,areas')), ['areas', 'station', 'trends', 'details'], 'page order');
   eq(plain(AO.parseOpen('"><img>')), []);
   eq(plain(AO.parseOpen(undefined)), []);
   eq(plain(AO.parseView({ oopen: 'nope,trends' }).open), ['trends']);
   eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1, open: [] }).oopen, '');
   eq(AO.viewParams({ layer: 'kommune', sort: 'nodes', page: 1, open: ['bogus', 'trends'] }).oopen, 'trends');
+});
+
+// ── M2.5 Order, summary, cap, copy ──────────────────────────────────────
+test('sectionOrder: summary, the owner list, coverage, then the folded sections', () => {
+  eq(plain(AO.sectionOrder()), ['summary', 'owners', 'coverage', 'completeness', 'trends', 'details']);
+  const a = AO.sectionOrder();
+  a.push('x');
+  eq(AO.sectionOrder().length, 6, 'a copy');
+});
+
+test('summaryView: owners, listed owners, nodes with an owner, coverage with its meter', () => {
+  const v = AO.summaryView({ totals: { owners: 4, linkedNodes: 15, links: 15, publicOwners: 3 },
+    coverage: { overall: { activeRepeaters: 1344, ownedActiveRepeaters: 15, activeRooms: 68, ownedActiveRooms: 0 } } });
+  eq(plain(v).map((c) => [c.key, c.value, c.label]), [['owners', '4', 'Owners'], ['publicOwners', '3', 'Listed owners'], ['linkedNodes', '15', 'Nodes with an owner'], ['coverage', '1%', 'Coverage']]);
+  eq(v[3].hint, '15 of 1412 active');
+  assert.ok(Math.abs(v[3].meter - 15 / 1412) < 1e-12, String(v[3].meter));
+  const none = AO.summaryView({});
+  eq(plain(none).map((c) => c.value), ['0', '0', '0', '—'], 'no active nodes is no share');
+  eq([none[3].hint, none[3].meter], ['no active nodes', 0]);
+  const few = AO.summaryView({ coverage: { overall: { activeRepeaters: 1000, ownedActiveRepeaters: 1 } } });
+  eq(few[3].value, '<1%', 'a part is never 0 %');
+  const all = AO.summaryView({ coverage: { overall: { activeRepeaters: 3, ownedActiveRepeaters: 9 } } });
+  eq([all[3].value, all[3].meter], ['100%', 1], 'the meter never passes the end');
+});
+
+test('ownerRowsView: 5 and 6 nodes are shown whole, 7 shows 5 and hides 2', () => {
+  const nodes = (n) => Array.from({ length: n }, (_, i) => ({ pubkey: hex(i), name: 'N' + i, role: 'repeater', tier: 'verified' }));
+  const rows = AO.ownerRowsView([5, 6, 7, 9].map((n) => ({ name: 'O' + n, nodeCount: n, nodes: nodes(n) })));
+  eq(rows.map((r) => [r.nodes.length, r.shown, r.hiddenCount]), [[5, 5, 0], [6, 6, 0], [7, 5, 2], [9, 5, 4]]);
+  eq(AO.OWNER_NODES_CAP, 5);
+  eq(AO.ownerRowsView([{ name: 'X', nodeCount: 1, nodes: nodes(1) }])[0].countText, '1 node');
+  eq(AO.ownerRowsView([{ name: 'X', nodes: [] }])[0].hiddenCount, 0);
+});
+
+test('plural, the station data hint and note: singular and plural right', () => {
+  eq([AO.plural(1, 'node', 'nodes'), AO.plural(0, 'node', 'nodes'), AO.plural(2, 'node', 'nodes')], ['1 node', '0 nodes', '2 nodes']);
+  const one = AO.completenessView({ ownedNodes: 15, withStation: 12, approvedPhotos: 1, unownedWithStation: 1, directionalAntennas: 0 });
+  eq(one.hint, '12 of 15 owned nodes have some (80%)');
+  eq(one.note, 'Direction: no directional antennas yet. 1 approved photo in all. 1 repeater or room server without an owner has station data too.');
+  const many = AO.completenessView({ ownedNodes: 1, withStation: 1, approvedPhotos: 3, unownedWithStation: 4, directionalAntennas: 2, direction: 1 });
+  eq(many.hint, '1 of 1 owned node has some (100%)');
+  eq(many.note, 'Direction: 1 of 2 (50%) of the directional antennas. 3 approved photos in all. 4 repeaters and room servers without an owner have station data too.');
+  const none = AO.completenessView({});
+  eq(none.hint, 'no owned nodes yet');
+  eq(none.note, 'Direction: no directional antennas yet. 0 approved photos in all. No repeater or room server without an owner has station data.');
+});
+
+test('the owner-list note no longer says account names are never shown (#1186 makes it opt-in)', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'analytics-owners.js'), 'utf8');
+  assert.ok(!/Account names are never shown/.test(src));
+  assert.ok(!/NARROW_QUERY|matchMedia/.test(src), 'the narrow-screen special case is gone');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

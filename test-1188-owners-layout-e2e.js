@@ -21,6 +21,15 @@
  *      survives a reload; closing it takes oopen out of the URL;
  *   4. with 8 snapshot days at 0.28–0.31 % the coverage chart is
  *      drawn with y labels "0%" and "0.4%" (never the same label twice).
+ *   M2 (order, folds, summary, owner list first)
+ *   5. the DOM order of [data-sec] (the owner list before coverage); the
+ *      owner list starts within the first screen below the tab bar; the
+ *      folds start closed; four summary cards; Owner A's 9 nodes show 5
+ *      and "Show all 9 nodes" opens the rest (no request); no pager for one
+ *      page, the footer links to the account page; no sideways scroll;
+ *      every summary, button and select at least 44 px tall on the phone;
+ *   6. oopen=station,details opens those folds and survives a reload; a
+ *      fold toggle writes oopen= and asks for nothing.
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1188-owners-layout-e2e.js
@@ -227,6 +236,82 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       await ctx.close();
     });
   }
+
+  // ── M2.5 Order, folds, the owner list ────────────────────────────────
+  const ORDER = ['summary', 'owners', 'coverage', 'completeness', 'trends', 'details'];
+  for (const [vp, theme] of SIZES) {
+    await step(label(vp, theme) + ': the owner list right under the summary, the folds closed, the cap, no pager, no sideways scroll', async () => {
+      const { ctx, rec, page, errors } = await newCtx(vp, theme);
+      await page.goto(BASE + '/#/analytics?tab=owners', { waitUntil: 'domcontentloaded' });
+      await shown(page);
+      const order = await page.$$eval('.own-an [data-sec]', (ss) => ss.map((x) => x.dataset.sec));
+      assert(JSON.stringify(order) === JSON.stringify(ORDER), 'order ' + JSON.stringify(order));
+      const m = await page.evaluate(() => {
+        const top = (e) => e.getBoundingClientRect().top + window.scrollY;
+        const tabs = document.querySelector('.tab-btn[data-tab="owners"]').parentNode;
+        return { tabsBottom: Math.round(tabs.getBoundingClientRect().bottom + window.scrollY), owners: Math.round(top(document.querySelector('[data-sec="owners"]'))),
+          coverage: Math.round(top(document.querySelector('[data-sec="coverage"]'))), page: document.scrollingElement.scrollHeight,
+          content: Math.round(document.querySelector('.own-an').getBoundingClientRect().height) };
+      });
+      const below = m.owners - m.tabsBottom;
+      console.log('    ' + label(vp, theme) + ': owner list ' + below + ' px below the tab bar, content ' + m.content + ' px, page ' + m.page + ' px');
+      assert(below >= 0 && below < (vp === PHONE ? vp.height : vp.height / 2), 'owner list ' + below + ' px below the tab bar');
+      assert(m.owners < m.coverage, 'the owner list after coverage');
+      for (const sec of ['completeness', 'trends', 'details']) assert(!(await isOpen(page, sec)), sec + ' open by default');
+      assert(!(await page.$eval('details.own-an-areas-fold', (d) => d.open)), 'the area table open by default');
+      const cards = await page.$$eval('.own-an-card', (cs) => cs.map((c) => c.dataset.key + ':' + c.querySelector('.own-an-value').textContent + ':' + c.querySelector('.own-an-hint').textContent));
+      assert(JSON.stringify(cards) === JSON.stringify(['owners:4:accounts with a linked node', 'publicOwners:3:chose to be on the list below', 'linkedNodes:15:repeaters and room servers', 'coverage:1%:15 of 1412 active']), JSON.stringify(cards));
+      // The cap: 5 of Owner A's 9 nodes, then the button.
+      const first = '.own-an-owner:first-child';
+      // Drawn, not just flagged: a display rule can beat the hidden attribute.
+      const visible = () => page.$$eval(first + ' .own-an-node', (ns) => ns.filter((n) => n.getBoundingClientRect().height > 0).length);
+      assert(await visible() === 5, await visible() + ' of 9 nodes visible');
+      assert(await page.$eval(first + ' .own-an-more-nodes', (b) => b.textContent + '|' + b.getAttribute('aria-expanded')) === 'Show all 9 nodes|false', 'the cap button');
+      assert((await page.$$('.own-an-owner:nth-child(2) .own-an-more-nodes')).length === 0, 'a button for 3 nodes');
+      await tap(page, first + ' .own-an-more-nodes');
+      assert(await visible() === 9, await visible() + ' of 9 nodes visible after Show all');
+      assert(await page.$eval(first + ' .own-an-more-nodes', (b) => b.textContent + '|' + b.getAttribute('aria-expanded')) === 'Show fewer nodes|true', 'the open cap button');
+      await tap(page, first + ' .own-an-more-nodes');
+      assert(await visible() === 5, 'Show fewer nodes does not fold them again');
+      // One page: no pager; the footer.
+      assert(!(await page.$('.own-an-pager')), 'a pager for one page');
+      const foot = await page.$eval('.own-an-owner-foot', (f) => [f.textContent, f.querySelector('a').getAttribute('href')]);
+      assert(JSON.stringify(foot) === JSON.stringify(['Owners 1–3 of 3. Add your own node', '#/account?tab=links']), JSON.stringify(foot));
+      assert(!/Account names are never shown/.test(await page.$eval('.own-an', (e) => e.textContent)), 'the account-name sentence is back');
+      assert(await page.evaluate((w) => document.scrollingElement.scrollWidth <= w, vp.width), 'sideways scroll ' + await page.evaluate(() => document.scrollingElement.scrollWidth));
+      if (vp === PHONE) {
+        // offsetHeight: the layout box, not a tapped button's :active scale.
+        const small = await page.$$eval('.own-an summary, .own-an button, .own-an select', (es) => es.filter((e) => e.getClientRects().length).map((e) => [e.className || e.tagName, e.offsetHeight]).filter(([, hh]) => hh < 44));
+        assert(small.length === 0, 'tap targets under 44 px: ' + JSON.stringify(small));
+      }
+      assert(rec.owners.length === 1 && rec.trend === 0, rec.owners.length + ' owners and ' + rec.trend + ' trend requests');
+      await shot(page, 'm2-default-' + vp.width + '-' + theme);
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  // ── M2.6 oopen for the folds ──────────────────────────────────────────
+  await step('oopen=station,details opens those folds and survives a reload; a toggle writes oopen and asks for nothing', async () => {
+    const { ctx, rec, page, errors } = await newCtx(PHONE, 'light');
+    await page.goto(BASE + '/#/analytics?tab=owners&oopen=details,bogus,station', { waitUntil: 'domcontentloaded' });
+    await shown(page);
+    assert(await isOpen(page, 'completeness') && await isOpen(page, 'details') && !(await isOpen(page, 'trends')), 'the folds');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await shown(page);
+    assert(await isOpen(page, 'completeness') && await isOpen(page, 'details'), 'lost on reload');
+    const bars = await page.$$eval('.own-an-sec[data-sec="completeness"] .own-an-bar', (bs) => bs.map((b) => b.dataset.key + ':' + b.querySelector('.own-an-bar-text').textContent));
+    assert(bars.length === 6 && bars[3] === 'power:10 of 15 (67%)' && bars[5] === 'photos:1 of 15 (7%)', JSON.stringify(bars));
+    const note = await page.$eval('.own-an-station-note', (e) => e.textContent);
+    assert(note === 'Direction: no directional antennas yet. 1 approved photo in all. 1 repeater or room server without an owner has station data too.', note);
+    await tap(page, '.own-an-sec[data-sec="details"] summary');
+    await page.waitForFunction(() => /[?&]oopen=station(&|$)/.test(location.hash));
+    await tap(page, '.own-an-areas-sum');
+    await page.waitForFunction(() => /[?&]oopen=areas(%2C|,)station(&|$)/.test(location.hash));
+    assert(rec.owners.length === 2 && rec.trend === 0, rec.owners.length + ' owners (one per load) and ' + rec.trend + ' trend requests');
+    assert(errors.length === 0, errors.join('; '));
+    await ctx.close();
+  });
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);

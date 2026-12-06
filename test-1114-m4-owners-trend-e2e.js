@@ -11,8 +11,8 @@
  * them) and 20 daily snapshot days (one day missing, one null edit count).
  *
  * Asserts:
- *   1. desktop 1440x900 dark: the Trends section sits between Recent
- *      activity and the owner list, folded, and is asked for only when it
+ *   1. desktop 1440x900 dark: the Trends section sits between Station data
+ *      and More numbers (#1188), folded, and is asked for only when it
  *      is opened (#1188); then it draws 3 charts (each an img with a name, a
  *      legend and first/last day labels, the y-axis from 0), the gap and the
  *      null break the lines, the rebuilt/snapshot note names the first
@@ -185,7 +185,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     await openTrends(page);
     await charts(page);
     const order = await page.$$eval('.own-an-sec', (ss) => ss.map((s) => s.dataset.sec));
-    assert(JSON.stringify(order) === JSON.stringify(['totals', 'coverage', 'completeness', 'activity', 'trends', 'owners']), 'order ' + JSON.stringify(order));
+    assert(JSON.stringify(order) === JSON.stringify(['summary', 'owners', 'coverage', 'completeness', 'trends', 'details']), 'order ' + JSON.stringify(order));
     const info = await page.$$eval('.own-an-sec[data-sec="trends"] .own-an-chart', (fs) => fs.map((f) => ({
       key: f.dataset.chart,
       title: f.querySelector('figcaption').textContent,
@@ -284,7 +284,7 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     assert(await page.$eval('.own-an-trend-error', (e) => e.textContent) === 'Could not load the trends.', 'error text');
     assert(!(await page.$('.own-an-chart')), 'a chart without data');
     const secs = await page.$$eval('.own-an-sec', (ss) => ss.map((s) => s.dataset.sec));
-    assert(JSON.stringify(secs) === JSON.stringify(['totals', 'coverage', 'completeness', 'activity', 'trends', 'owners']), 'sections ' + JSON.stringify(secs));
+    assert(JSON.stringify(secs) === JSON.stringify(['summary', 'owners', 'coverage', 'completeness', 'trends', 'details']), 'sections ' + JSON.stringify(secs));
     assert(await page.$eval('.own-an-owner-name', (e) => e.textContent) === 'Anna', 'the owner list');
     assert(!(await page.$('.own-an-error:not(.own-an-trend-error)')), 'the whole tab failed');
     assert(errors.length === 0, errors.join('; '));

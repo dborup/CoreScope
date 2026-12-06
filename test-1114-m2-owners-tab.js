@@ -131,24 +131,22 @@ test('tier and role labels', () => {
   eq(AO.roleLabel('other'), 'other');
 });
 
-test('totalsView lists the headline numbers', () => {
+test('totalsView: the More numbers rows (links and owned-not-active moved into Proof, #1188)', () => {
   const t = AO.totalsView({ totals: { owners: 7, linkedNodes: 9, links: 11, publicOwners: 2, publicLinks: 3 },
     tiers: { verifiedLinks: 4, selfReportedLinks: 7, nodesWithVerified: 3, nodesSelfReportedOnly: 6 },
-    ownersPerNode: { one: 7, two: 1, threeToFive: 1 } });
-  eq(t.cards.map((c) => [c.key, c.value]), [['owners', '7'], ['linkedNodes', '9'], ['links', '11'], ['publicOwners', '2']]);
-  eq(t.tiers.map((r) => [r.key, r.value]), [['verifiedLinks', 4], ['selfReportedLinks', 7], ['nodesWithVerified', 3], ['nodesSelfReportedOnly', 6]]);
+    ownersPerNode: { one: 7, two: 1, threeToFive: 1 }, coverage: { overall: { ownedNotActive: 3 } } });
+  eq(t.tiers.map((r) => [r.key, r.value]), [['links', 11], ['verifiedLinks', 4], ['selfReportedLinks', 7], ['nodesWithVerified', 3], ['nodesSelfReportedOnly', 6], ['notActive', 3]]);
   eq(t.ownersPerNode.map((r) => [r.key, r.value]), [['one', 7], ['two', 1], ['threeToFive', 1]]);
-  eq(AO.totalsView({}).cards.map((c) => c.value), ['0', '0', '0', '0']);
+  eq(AO.totalsView({}).tiers.map((r) => r.value), [0, 0, 0, 0, 0, 0]);
 });
 
 // ── 4. Coverage ─────────────────────────────────────────────────────────
-test('coverage overall: repeaters, rooms, verified, owned not active', () => {
+test('coverage overall: repeaters, rooms, verified (owned not active is in More numbers, #1188)', () => {
   const v = AO.coverageView(COVERAGE, 'kommune');
   eq(v.overall.map((r) => [r.key, r.text]), [
     ['repeaters', '12 of 40 (30%)'],
     ['rooms', '1 of 4 (25%)'],
     ['verified', '5 of 44 (11%)'],
-    ['notActive', '3'],
   ]);
 });
 
@@ -186,16 +184,16 @@ test('a code with markup is encoded in the link', () => {
 test('completeness: each field of the owned nodes; direction of the directional antennas', () => {
   const c = AO.completenessView({ ownedNodes: 10, withStation: 6, hardware: 5, antenna: 4, height: 3, txPower: 2, power: 1,
     directionalAntennas: 2, direction: 1, nodesWithPhotos: 2, approvedPhotos: 5, unownedWithStation: 4 });
-  eq(c.rows.map((r) => [r.key, r.text]), [
-    ['withStation', '6 of 10 (60%)'],
-    ['hardware', '5 of 10 (50%)'],
-    ['antenna', '4 of 10 (40%)'],
-    ['height', '3 of 10 (30%)'],
-    ['txPower', '2 of 10 (20%)'],
-    ['power', '1 of 10 (10%)'],
-    ['direction', '1 of 2 (50%)'],
-    ['photos', '2 of 10 (20%)'],
+  eq(c.rows.map((r) => [r.key, r.text, r.ratio]), [
+    ['hardware', '5 of 10 (50%)', 0.5],
+    ['antenna', '4 of 10 (40%)', 0.4],
+    ['height', '3 of 10 (30%)', 0.3],
+    ['power', '1 of 10 (10%)', 0.1],
+    ['txPower', '2 of 10 (20%)', 0.2],
+    ['photos', '2 of 10 (20%)', 0.2],
   ]);
+  eq([c.withStation.text, c.direction.text], ['6 of 10 (60%)', '1 of 2 (50%)'], 'any station data and direction (#1188: hint and note)');
+  eq(c.hint, '6 of 10 owned nodes have some (60%)');
   eq(c.ownedNodes, 10);
   eq(c.approvedPhotos, 5);
   eq(c.unownedWithStation, 4);
@@ -293,13 +291,14 @@ test('foldAreas: areas with active nodes are shown, the empty ones folded, order
   eq(AO.foldAreas([null, { code: 'x', active: 0 }]).folded.map((r) => r.code), ['x']);
 });
 
-test('areasOpen: unfolded on a wide screen; folded on a narrow one unless a deep link chose a layer', () => {
-  eq(AO.areasOpen(false, {}), true);
-  eq(AO.areasOpen(true, {}), false);
-  eq(AO.areasOpen(true, { olayer: 'landsdel' }), true);
-  eq(AO.areasOpen(true, { olayer: 'kommune' }), true);
-  eq(AO.areasOpen(true, { olayer: 'postnr' }), false, 'an unknown layer is no choice');
-  eq(AO.areasOpen(true, null), false);
+test('areasOpen: folded on every width (#1188) unless a deep link chose a layer or oopen=areas', () => {
+  eq(AO.areasOpen({}), false);
+  eq(AO.areasOpen({ olayer: 'landsdel' }), true);
+  eq(AO.areasOpen({ olayer: 'kommune' }), true);
+  eq(AO.areasOpen({ oopen: 'trends,areas' }), true);
+  eq(AO.areasOpen({ oopen: 'trends' }), false);
+  eq(AO.areasOpen({ olayer: 'postnr' }), false, 'an unknown layer is no choice');
+  eq(AO.areasOpen(null), false);
 });
 
 test('areasSummary names the layer and counts the areas with active nodes', () => {
