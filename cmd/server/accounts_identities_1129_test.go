@@ -131,12 +131,10 @@ func TestAccounts1129_BlacklistedCompanionOnly(t *testing.T) {
 	if code, acc, _ := e.account1129(tok1); code != http.StatusOK || acc.IdentityPrefix != pk1[:8] {
 		t.Fatalf("the other companion's session: %d", code)
 	}
-	// It cannot sign in again, by code, challenge or a waiting proof.
+	// It cannot sign in again, by code or a waiting proof (by signature:
+	// TestAccounts1170M2_RefusalsAreIdentical).
 	if w := e.req("POST", "/api/account/login", `{"pubkey":"`+pk2+`"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("code sign-in: %d", w.Code)
-	}
-	if w := e.req("POST", "/api/account/login/challenge", `{"pubkey":"`+pk2+`"}`); w.Code != http.StatusNotFound {
-		t.Fatalf("signed sign-in: %d", w.Code)
 	}
 	ms := e.now.UnixMilli()
 	e.srv.db.conn.Exec(`INSERT INTO account_proofs (request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proven_gen)
@@ -282,12 +280,20 @@ func TestAccounts1129_AddByCode(t *testing.T) {
 	}
 }
 
-// Adding by signature: the challenge has its own prefix and is bound to the
-// account and session; a sign-in challenge never adds, nor the reverse.
+// Adding by signature (kept by the owner decision of 2026-12-05): the
+// challenge has its own prefix, names the companion and the public host
+// (#1170), and is bound to the account and session; a sign-in challenge
+// never adds, nor the reverse. Only a known companion (heard on air, not
+// blacklisted) gets a challenge.
 func TestAccounts1129_AddBySignature(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
+	e.svc.companionSignIn = true
 	tok := e.signedIn(pk789("a"))
-	pk, priv := m1bKey(41)
+	pk, priv := m2Key(41)
+	unheard, _ := m2Key(43)
+	if w := e.req("POST", "/api/account/identities/add/challenge", `{"pubkey":"`+unheard+`"}`, withCookie(tok)); w.Code != http.StatusNotFound {
+		t.Fatalf("a companion never heard on air got an add challenge: %d", w.Code)
+	}
 	e.addNode(pk, "Work T-Deck", "companion", false)
 
 	challenge := func() AccountChallengeResponse {
@@ -304,7 +310,19 @@ func TestAccounts1129_AddBySignature(t *testing.T) {
 		return e.req("POST", "/api/account/identities/add/signed", `{"challengeId":"`+c.ChallengeID+`","signature":"`+sig+`"}`, mod...)
 	}
 	c := challenge()
-	w := signed(c, m1bSign(priv, c.Challenge), withCookie(tok))
+	if host, gotPK, nonce, exp, ok := account.ParseAddIdentityChallenge(c.Challenge); !ok || host != "scope.example" || gotPK != pk ||
+		nonce != c.ChallengeID || exp != e.now.Add(account.SignChallengeTTL).UnixMilli() {
+		t.Fatalf("add challenge %q", c.Challenge)
+	}
+	// Answered after the configured host changed, it is refused (and used
+	// up).
+	e.svc.publicHost = "other.example"
+	if w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("another host: %d", w.Code)
+	}
+	e.svc.publicHost = "scope.example"
+	c = challenge()
+	w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("signed: %d %s", w.Code, w.Body)
 	}
@@ -313,27 +331,27 @@ func TestAccounts1129_AddBySignature(t *testing.T) {
 		t.Fatalf("queued %+v", q)
 	}
 	// Single use.
-	if w := signed(c, m1bSign(priv, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
+	if w := signed(c, m2Sign(priv, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("reused: %d", w.Code)
 	}
 	// Another key's signature, or no session, is refused.
-	_, other := m1bKey(42)
+	_, other := m2Key(42)
 	c = challenge()
-	if w := signed(c, m1bSign(other, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
+	if w := signed(c, m2Sign(other, c.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("another key: %d", w.Code)
 	}
 	c = challenge()
-	if w := signed(c, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+	if w := signed(c, m2Sign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("no session: %d", w.Code)
 	}
 	// A sign-in challenge never adds a companion…
-	login := e.challenge(pk)
-	if w := signed(AccountChallengeResponse{ChallengeID: login.ChallengeID}, m1bSign(priv, login.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
+	login := e.challenge()
+	if w := signed(AccountChallengeResponse{ChallengeID: login.ChallengeID}, m2Sign(priv, login.Challenge), withCookie(tok)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a sign-in challenge added a companion: %d", w.Code)
 	}
 	// …and an add challenge never signs in.
 	c = challenge()
-	if w := e.signed(c.ChallengeID, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+	if w := e.signed(c.ChallengeID, pk, m2Sign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("an add challenge signed in: %d", w.Code)
 	}
 	if n := len(e.queued()); n != 1 {
@@ -448,7 +466,7 @@ func TestAccounts1129_RemoveAndLabel(t *testing.T) {
 func TestAccounts1129_AddChallengesNeverCrowdOutSignIns(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
 	tok := e.signedIn(pk789("a"))
-	pk, _ := m1bKey(41)
+	pk, _ := m2Key(41)
 	e.addNode(pk, "Work T-Deck", "companion", false)
 	add := func() int {
 		return e.req("POST", "/api/account/identities/add/challenge", `{"pubkey":"`+pk+`"}`, withCookie(tok)).Code
@@ -461,7 +479,8 @@ func TestAccounts1129_AddChallengesNeverCrowdOutSignIns(t *testing.T) {
 	if c := add(); c != http.StatusTooManyRequests {
 		t.Fatalf("add challenge over the account's share: %d, want 429", c)
 	}
-	e.challenge(pk) // a sign-in challenge is still issued (fails the test otherwise)
+	e.svc.companionSignIn = true
+	e.challenge() // a sign-in challenge is still issued (fails the test otherwise)
 	e.now = e.now.Add(account.SignChallengeTTL + time.Second)
 	if c := add(); c != http.StatusOK {
 		t.Fatalf("after the challenges expired: %d", c)
@@ -482,8 +501,9 @@ func TestAccounts1129_AddChallengesNeverCrowdOutSignIns(t *testing.T) {
 	if c := addSmall(); c != http.StatusTooManyRequests {
 		t.Fatalf("adds over a quarter of the table: %d, want 429", c)
 	}
+	small.svc.companionSignIn = true
 	for i := 0; i < 6; i++ {
-		small.challenge(pk) // the other three quarters stay for sign-ins
+		small.challenge() // the other three quarters stay for sign-ins
 	}
 }
 
@@ -533,11 +553,11 @@ func TestAccounts1129_AddChallengeOfAnotherAccount(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
 	tokA := e.signedIn(pk789("a"))
 	tokB := e.signedInAs(pk789("b"), accOtherAID, "e000000000000002")
-	pk, priv := m1bKey(43)
+	pk, priv := m2Key(43)
 	e.addNode(pk, "Work T-Deck", "companion", false)
 
 	c := e.addChallenge1129(tokA, pk)
-	if w := e.addSigned1129(tokB, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+	if w := e.addSigned1129(tokB, c, m2Sign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("account B used account A's add challenge: %d %s", w.Code, w.Body)
 	}
 	if q := e.queued(); len(q) != 0 {
@@ -550,7 +570,7 @@ func TestAccounts1129_AddChallengeOfAnotherAccount(t *testing.T) {
 func TestAccounts1129_AddChallengeOfAnOldGeneration(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
 	tok := e.signedIn(pk789("a"))
-	pk, priv := m1bKey(44)
+	pk, priv := m2Key(44)
 	e.addNode(pk, "Work T-Deck", "companion", false)
 
 	c := e.addChallenge1129(tok, pk)
@@ -561,7 +581,7 @@ func TestAccounts1129_AddChallengeOfAnOldGeneration(t *testing.T) {
 	if code, _, _ := e.account1129(tokNew); code != http.StatusOK {
 		t.Fatalf("the new generation's session: %d", code)
 	}
-	if w := e.addSigned1129(tokNew, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
+	if w := e.addSigned1129(tokNew, c, m2Sign(priv, c.Challenge)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("an add challenge of the old generation: %d %s", w.Code, w.Body)
 	}
 	if q := e.queued(); len(q) != 0 {
@@ -599,12 +619,12 @@ func TestAccounts1129_SessionIdentityOfAnotherAccount(t *testing.T) {
 func TestAccounts1129_BlacklistedSinceTheChallenge(t *testing.T) {
 	e := newAcc1018Env(t, accountAdminKey, accountsOn(nil))
 	tok := e.signedIn(pk789("a"))
-	pk, priv := m1bKey(45)
+	pk, priv := m2Key(45)
 	e.addNode(pk, "Work T-Deck", "companion", false)
 
 	c := e.addChallenge1129(tok, pk)
 	e.srv.cfg.SetNodeBlacklist([]string{pk})
-	if w := e.addSigned1129(tok, c, m1bSign(priv, c.Challenge)); w.Code != http.StatusNotFound {
+	if w := e.addSigned1129(tok, c, m2Sign(priv, c.Challenge)); w.Code != http.StatusNotFound {
 		t.Fatalf("signed add of a key blacklisted since the challenge: %d %s", w.Code, w.Body)
 	}
 	if q := e.queued(); len(q) != 0 {

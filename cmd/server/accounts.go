@@ -87,6 +87,13 @@ type AccountConfigResponse struct {
 	SessionDays      int  `json:"sessionDays"`
 	LoginCodeMinutes int  `json:"loginCodeMinutes"`
 	MaxMyNodes       int  `json:"maxMyNodes"`
+	// CompanionSignIn: signing in with the companion's signature over
+	// Bluetooth/USB is on (#1170 M2, accounts.companionSignIn.enabled and
+	// a valid branding.publicBaseUrl).
+	CompanionSignIn bool `json:"companionSignIn"`
+	// SignatureAdd: adding a companion by its signature over Bluetooth/USB
+	// is on (#1129; needs a valid branding.publicBaseUrl, #1172 F1).
+	SignatureAdd bool `json:"signatureAdd"`
 	// Passkeys (#1170): accounts.passkeys.enabled with a usable
 	// branding.publicBaseUrl. Absent while off.
 	Passkeys bool `json:"passkeys,omitempty"`
@@ -210,6 +217,14 @@ type accountService struct {
 	linkCodes  *ipRateLimiter   // per-account link codes (#1018 M2a), keyed by account id
 	trusted    []*net.IPNet     // webSocket.trustedProxies: who may send X-Forwarded-Host
 
+	// companionSignIn: accounts.companionSignIn.enabled, and accounts open
+	// (#1170 M2).
+	companionSignIn bool
+	// publicHost is the host of branding.publicBaseUrl, lowercase, that
+	// sign-in and add-companion challenges are bound to; "" turns both
+	// signature paths off (404), #1172 F1. Never taken from a request
+	// header. Set by newHTTPRouter (setPublicHost) before serving.
+	publicHost string
 	// passkeyOptions is passkey sign-in options' own window (#1170), so
 	// spending it never blocks a code or companion sign-in.
 	passkeyOptions submissionWindow
@@ -217,8 +232,8 @@ type accountService struct {
 	// claimMu guards redeemed, revocations and challenges, the in-memory
 	// claims.
 	claimMu sync.Mutex
-	// challenges maps a signed sign-in's challenge id to its challenge
-	// (#1018 M1b, accounts_signed.go): single use, expired ones swept when
+	// challenges maps a sign-in or add-companion challenge id to its
+	// challenge (#1170 M2, #1129; accounts_signed.go): single use, expired ones swept when
 	// full. Bounded by MaxPendingLogins.
 	challenges map[string]signChallenge
 	// redeemed maps a redeemed proof's request id to the end of its redeem
@@ -285,6 +300,7 @@ func newAccountService(cfg *Config, db *sql.DB, dbPath string) *accountService {
 		svc.readKey = func() ([]byte, error) { return account.ReadKey(dbPath) }
 	}
 	svc.enabled = ac.Requested() && strongKey && svc.queue != nil && db != nil
+	svc.companionSignIn = svc.enabled && ac.CompanionSignInOn()
 	if ac.Requested() && !svc.enabled {
 		log.Printf("[accounts] WARNING: accounts.enabled is set but sign-in stays closed: " +
 			"it needs a strong apiKey (16+ characters, not a placeholder) and a database")
@@ -558,6 +574,8 @@ func (s *Server) handleAccountConfig(w http.ResponseWriter, r *http.Request) {
 		SessionDays:      int(a.limits.SessionTTL / (24 * time.Hour)),
 		LoginCodeMinutes: int(a.limits.LoginTTL / time.Minute),
 		MaxMyNodes:       a.limits.MaxMyNodes,
+		CompanionSignIn:  a.companionSignIn && a.publicHost != "",
+		SignatureAdd:     a.enabled && a.publicHost != "",
 		Passkeys:         a.enabled && a.passkeys != nil,
 	})
 }

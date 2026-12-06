@@ -53,7 +53,8 @@ const (
 	OpSignOutAll   = "sign-out-all"   // end every session: session_gen + 1
 	OpDelete       = "delete"         // delete the account and its list
 	OpRedeem       = "redeem"         // mark a proven sign-in as redeemed (ProofID)
-	// OpLoginSigned (#1018 M1b) is in signin.go.
+	// #1018 M1b's "login-signed" is gone (#1170): a signature never creates
+	// an account, so an old queued file of it is an unknown op and refused.
 )
 
 // IsRevocation reports whether op ends the account's sessions. The server
@@ -177,8 +178,7 @@ type MyNode struct {
 }
 
 // Command is one queued request. OpLogin carries PubKey, Code and
-// RedeemHash, and no account; OpLoginSigned carries PubKey, RedeemHash,
-// Challenge and Signature, and no account. OpRedeem carries the proof's request id as
+// RedeemHash, and no account. OpRedeem carries the proof's request id as
 // ProofID. An administrator op (IsAdminOp) carries no account. Every other
 // op carries AccountID and Gen, the session generation of the token that
 // asked for it: the ingestor refuses a command whose Gen is no longer the
@@ -213,9 +213,9 @@ type Command struct {
 	FwLevel *int `json:"fwLevel,omitempty"` // OpLinkAdminLogin: FIRMWARE_VER_LEVEL, when reported
 	// M2d station data through a link.
 	Station *antennaclaim.Edit `json:"station,omitempty"` // OpStationSet
-	// M1b signed sign-in.
-	Challenge string `json:"challenge,omitempty"` // OpLoginSigned: the signed message
-	Signature string `json:"signature,omitempty"` // OpLoginSigned: hex ed25519
+	// #1129 add a companion by its signature.
+	Challenge string `json:"challenge,omitempty"` // OpIdentityAddSigned: the signed message
+	Signature string `json:"signature,omitempty"` // OpIdentityAddSigned: hex ed25519
 	// #1129 several companions per account.
 	IdentityID string  `json:"identityId,omitempty"` // OpIdentityRemove, OpIdentityLabel
 	Label      *string `json:"label,omitempty"`      // OpIdentityLabel: "" clears it
@@ -301,7 +301,6 @@ func (c Command) fields() cmdField {
 // the command.
 var opFields = map[string]cmdField{
 	OpLogin:                fPubKey | fCode | fRedeemHash,
-	OpLoginSigned:          fPubKey | fRedeemHash | fChallenge | fSignature,
 	OpMyNodesSet:           fNodes,
 	OpMyNodeAdd:            fNodes,
 	OpMyNodeRemove:         fPubKey,
@@ -337,7 +336,7 @@ func (c Command) Validate() error {
 		return ErrInvalidCommand
 	}
 	switch {
-	case c.Op == OpLogin || c.Op == OpLoginSigned || IsAdminOp(c.Op):
+	case c.Op == OpLogin || IsAdminOp(c.Op):
 		if c.AccountID != "" || c.Gen != 0 {
 			return ErrInvalidCommand
 		}
@@ -348,10 +347,6 @@ func (c Command) Validate() error {
 	switch c.Op {
 	case OpLogin:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidCode(c.Code) && validHash(c.RedeemHash)
-	case OpLoginSigned:
-		// The ingestor runs this again: it never stores a signature it
-		// did not check itself.
-		ok = validHash(c.RedeemHash) && VerifySignedChallenge(c.PubKey, c.Challenge, c.Signature)
 	case OpMyNodesSet:
 		ok = validNodes(c.Nodes) == nil
 	case OpMyNodeAdd:
@@ -375,7 +370,8 @@ func (c Command) Validate() error {
 	case OpIdentityAdd:
 		ok = antennaclaim.ValidPubKey(c.PubKey) && antennaclaim.ValidCode(c.Code)
 	case OpIdentityAddSigned:
-		// As OpLoginSigned: the ingestor checks the signature itself.
+		// The ingestor runs this again: it never stores a signature it
+		// did not check itself.
 		ok = VerifyAddIdentityChallenge(c.PubKey, c.Challenge, c.Signature)
 	case OpIdentityRemove:
 		ok = ValidIdentityID(c.IdentityID)
@@ -494,8 +490,23 @@ type Config struct {
 	ProbationHours *int `json:"probationHours,omitempty"`
 	// Companions per account (#1129).
 	MaxIdentities int `json:"maxIdentities,omitempty"`
+	// CompanionSignIn (#1170 M2): signing in with the companion's signature
+	// over Bluetooth/USB. Off by default; read from the exact key
+	// accounts.companionSignIn.enabled only (ApplyGates).
+	CompanionSignIn *CompanionSignInConfig `json:"companionSignIn,omitempty"`
 	// Passkeys (#1170 M1).
 	Passkeys *PasskeysConfig `json:"passkeys,omitempty"`
+}
+
+// CompanionSignInConfig is accounts.companionSignIn.
+type CompanionSignInConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+// CompanionSignInOn reports whether the companion signature sign-in is on.
+// It still needs accounts themselves to be on. Safe on nil.
+func (c *Config) CompanionSignInOn() bool {
+	return c != nil && c.CompanionSignIn != nil && c.CompanionSignIn.Enabled
 }
 
 // Requested reports whether the operator switched accounts on. Callers must
@@ -510,6 +521,7 @@ func (c *Config) ApplyGates(on func(path ...string) bool) {
 	}
 	enabled := on("accounts", "enabled")
 	c.Enabled = &enabled
+	c.CompanionSignIn = &CompanionSignInConfig{Enabled: on("accounts", "companionSignIn", "enabled")}
 	passkeys := on("accounts", "passkeys", "enabled")
 	c.Passkeys = &PasskeysConfig{Enabled: &passkeys}
 }

@@ -43,6 +43,23 @@
  *     (companion :676-709)
  *   - CMD_LOGOUT (29) [pubkey(32)] → RESP_CODE_OK; it only stops the
  *     companion's keep-alive connection: the node is not told (:1699-1702)
+ *   - CMD_APP_START (1) → RESP_CODE_SELF_INFO (5) with the companion's own
+ *     key at [4..36) and its name from [58] (MyMesh.cpp:1051-1081), when the
+ *     fake has a key of its own (opts.selfKey); else unsupported
+ *   - the signing commands (#1170 M2; firmware v1.4.0 and newer,
+ *     MyMesh.cpp:1732-1763): CMD_SIGN_START (33) allocates a fresh buffer
+ *     and answers RESP_CODE_SIGN_START (19) [0 reserved, u32le
+ *     MAX_SIGN_DATA_LEN 8192]; CMD_SIGN_DATA (34) + bytes appends and
+ *     answers RESP_CODE_OK [0], or [1, 4] ERR_CODE_BAD_STATE without a
+ *     buffer, or [1, 3] ERR_CODE_TABLE_FULL past 8192 bytes; CMD_SIGN_FINISH
+ *     (35) answers RESP_CODE_SIGNATURE (20) + the raw 64-byte Ed25519
+ *     signature over the concatenated data (no prefix, no hash) and frees the
+ *     buffer, or [1, 4] without one. The signature comes from opts.signer
+ *     (bytes → 64 bytes, or a Promise of them; in a page the test exposes a
+ *     Node signer), or in Node from opts.signKey (a crypto KeyObject) with
+ *     Node's crypto. Every signed message is kept in state.signed.
+ *     opts.signFirmware 'old' is firmware before v1.4.0: every sign command
+ *     gets a bare one-byte [1] (RESP_CODE_ERR, no error code)
  *   - any other command → ERR_CODE_UNSUPPORTED_CMD here (the page must not
  *     send one; each is recorded in state.sent)
  *   - a busy mesh: PUSH_CODE_LOG_RX_DATA (0x88) and PUSH_CODE_MSG_WAITING
@@ -62,6 +79,8 @@
   var dec = new TextDecoder();
 
   var VOLATILE_RTC_BOOT = 1715770351; // src/helpers/ArduinoHelpers.h:11
+  var MAX_SIGN_DATA_LEN = 8192;        // companion_radio/MyMesh.cpp
+  var nodeCrypto = (typeof module !== 'undefined' && module.exports && typeof require === 'function') ? require('crypto') : null;
   var FIRMWARE_VER_LEVEL = 2;          // simple_repeater/MyMesh.cpp:44
 
   function create(opts) {
@@ -109,6 +128,9 @@
       // circuit): its RTC starts again at VOLATILE_RTC_BOOT.
       rebootOnConnect: !!o.rebootOnConnect,
       noise: !!o.noise,   // pushes 0x88 and 0x83 around every answer
+      signFirmware: o.signFirmware || 'current', // current | old (before v1.4.0)
+      signBuf: null,      // the firmware's sign buffer between START and FINISH
+      signed: [],         // every message the companion signed (Uint8Array)
       dieOn: o.dieOn == null ? null : o.dieOn // the link drops after the browser writes this code
     };
 
@@ -181,6 +203,42 @@
       }, state.loginAnswerMs);
     }
 
+    var signer = o.signer || (o.signKey && nodeCrypto ? function (d) {
+      return new Uint8Array(nodeCrypto.sign(null, Buffer.from(d), o.signKey));
+    } : null);
+
+    function selfInfo() {
+      var name = new TextEncoder().encode(o.selfName || '');
+      var out = new Uint8Array(58 + name.length);
+      out[0] = 5; out[1] = 1; out[2] = 22; out[3] = 22;
+      out.set(fromHex(o.selfKey), 4);
+      out.set(name, 58);
+      return Array.from(out);
+    }
+
+    // onSign answers CMD_SIGN_START/DATA/FINISH as the firmware does.
+    function onSign(f) {
+      var code = f[0];
+      if (state.signFirmware === 'old') { answer(code, [1]); return; }
+      if (code === 33) { state.signBuf = []; answer(33, [19, 0].concat(u32(MAX_SIGN_DATA_LEN))); return; }
+      if (!state.signBuf) { answer(code, [1, 4]); return; }
+      if (code === 34) {
+        if (state.signBuf.length + f.length - 1 > MAX_SIGN_DATA_LEN) { answer(34, [1, 3]); return; }
+        for (var i = 1; i < f.length; i++) state.signBuf.push(f[i]);
+        answer(34, [0]);
+        return;
+      }
+      var msg = new Uint8Array(state.signBuf);
+      state.signBuf = null;
+      if (!signer) { answer(35, [1, 1]); return; }
+      Promise.resolve(signer(msg)).then(function (sig) {
+        var b = typeof sig === 'string' ? fromHex(sig) : new Uint8Array(sig);
+        if (b.length !== 64) throw new Error('a signature is 64 bytes');
+        state.signed.push(msg);
+        answer(35, [20].concat(Array.from(b)));
+      });
+    }
+
     var transport = {
       kind: o.kind || 'serial',
       // A new connection after a drop works again (the radio is still there).
@@ -212,6 +270,11 @@
           }
           case 26: onLogin(f); break;
           case 29: answer(29, [0]); break;
+          case 1:
+            if (o.selfKey && f.length >= 8) answer(1, selfInfo());
+            else answer(1, [1, 1]);
+            break;
+          case 33: case 34: case 35: onSign(f); break;
           default: answer(f[0], [1, 1]);
         }
         if (state.dieOn === f[0]) clock.setTimeout(function () { state.dead = true; }, 0);
@@ -247,6 +310,11 @@
   // browserApis returns { serial, bluetooth } for navigator. opts.errors: a
   // list of 'cancel' | 'busy', one per picker opened, consumed in order
   // (then the picker works). opts.onPicker(kind): called per picker.
+  // opts.firmware: '' (both links work), 'bluetooth' (a Bluetooth build: its
+  // USB port opens but only carries a debug log, so no frame reaches the
+  // companion) or 'usb' (a USB build: the device has no MeshCore Bluetooth
+  // service). opts.rec, when given, records {opened, closed, disconnected,
+  // filters, mode}.
   // Serial frames: browser '<' u16le len payload, companion '>' u16le len
   // payload (src/helpers/ArduinoSerialInterface.cpp:24-73); each companion
   // frame reaches the page in two chunks, as a USB read may cut it. BLE: one
@@ -256,6 +324,7 @@
     var o = opts || {};
     var errors = (o.errors || []).slice();
     var tr = fake.transport;
+    var rec = o.rec || {};
     function picker(kind) {
       if (o.onPicker) o.onPicker(kind);
       var e = errors.shift();
@@ -269,6 +338,8 @@
         open: function (o2) {
           if (fail === 'busy') return Promise.reject(PICKER_ERRORS['busy-serial']());
           if (!o2 || o2.baudRate !== 115200) return Promise.reject(new TypeError('baudRate'));
+          rec.opened = { baudRate: o2.baudRate };
+          var silent = o.firmware === 'bluetooth';
           var inbuf = [];
           port.readable = new ReadableStream({
             start: function (c) {
@@ -290,7 +361,7 @@
                 if (inbuf[0] !== 0x3c) throw new Error('not a browser frame: ' + inbuf[0]);
                 var len = inbuf[1] | (inbuf[2] << 8);
                 if (inbuf.length < 3 + len) break;
-                sends.push(tr.send(new Uint8Array(inbuf.slice(3, 3 + len))));
+                if (!silent) sends.push(tr.send(new Uint8Array(inbuf.slice(3, 3 + len))));
                 inbuf = inbuf.slice(3 + len);
               }
               return Promise.all(sends);
@@ -301,6 +372,7 @@
         close: function () {
           if (off) off();
           off = null;
+          rec.closed = true;
           return tr.close();
         }
       };
@@ -325,24 +397,28 @@
       var svc = { getCharacteristic: function (u) { return u === NUS_RX ? Promise.resolve(rx) : u === NUS_TX ? Promise.resolve(tx) : Promise.reject(domError('NotFoundError', 'No characteristic ' + u)); } };
       var gatt = {
         connected: false,
-        connect: function () { return tr.connect().then(function () { gatt.connected = true; return { getPrimaryService: function (u) { return u === NUS_SERVICE ? Promise.resolve(svc) : Promise.reject(domError('NotFoundError', 'No service ' + u)); } }; }); },
-        disconnect: function () { gatt.connected = false; if (off) off(); off = null; tr.close(); }
+        connect: function () { return tr.connect().then(function () { gatt.connected = true; return { getPrimaryService: function (u) {
+          if (o.firmware === 'usb') return Promise.reject(domError('NotFoundError', 'No Services matching UUID ' + u + ' found in Device.'));
+          return u === NUS_SERVICE ? Promise.resolve(svc) : Promise.reject(domError('NotFoundError', 'No service ' + u)); } }; }); },
+        disconnect: function () { gatt.connected = false; rec.disconnected = true; if (off) off(); off = null; tr.close(); }
       };
       return { name: 'Fake companion', gatt: gatt };
     }
     return {
-      serial: { requestPort: function () { return picker('serial').then(function (e) { return serialPort(e); }); } },
+      serial: { requestPort: function () { rec.mode = 'serial'; return picker('serial').then(function (e) { return serialPort(e); }); } },
       bluetooth: {
         requestDevice: function (q) {
           var ok = q && q.filters && q.filters.some(function (f) { return (f.services || []).indexOf(NUS_SERVICE) >= 0; });
           if (!ok) return Promise.reject(new TypeError('the Nordic UART service filter is missing'));
+          rec.mode = 'bluetooth';
+          rec.filters = q;
           return picker('bluetooth').then(function () { return device(); });
         }
       }
     };
   }
 
-  var api = { create: create, browserApis: browserApis, VOLATILE_RTC_BOOT: VOLATILE_RTC_BOOT };
+  var api = { create: create, browserApis: browserApis, VOLATILE_RTC_BOOT: VOLATILE_RTC_BOOT, MAX_SIGN_DATA_LEN: MAX_SIGN_DATA_LEN };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FakeCompanion = api;
 })(typeof window !== 'undefined' ? window : this);

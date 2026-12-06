@@ -202,6 +202,27 @@ test('pasted keys, companions only, server node shape, stored sign-in lifetime',
   assert.ok(A.pendingUsable(p, now + 9 * 60000), 'usable within the redeem window after the code');
   assert.ok(!A.pendingUsable(p, now + 11 * 60000));
   assert.ok(!A.pendingUsable(null, now));
+  // #1170 M2: a stored M1b signed sign-in is never resumed.
+  assert.ok(!A.pendingUsable(Object.assign({ signed: true }, p), now), 'a stored signed sign-in is dropped');
+});
+
+test('#1170 M2: the code sign-in status lines have no signed branch', () => {
+  // statusLine takes one argument now: a truthy second one changes nothing.
+  for (const s of ['queued', 'pending', 'proven', 'expired']) {
+    assert.deepStrictEqual(j(A.statusLine({ status: s }, true)), j(A.statusLine({ status: s })), s);
+  }
+  assert.match(A.statusLine({ status: 'proven' }).text, /observer/);
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
+  for (const gone of ['renderSigned', 'statusLine(st, p.signed)', 'redeemSecret: r.res.redeemSecret', 'signed: true,']) assert.ok(!src.includes(gone), 'M1b leftover: ' + gone);
+});
+
+test('#1170 M2: a stored signed sign-in is discarded on load, not resumed', () => {
+  const ctx = load(['my-nodes.js', 'account.js']);
+  const p = { requestId: 'e000000000000001', redeemSecret: 's', expiresAt: Date.now() + 60000, signed: true };
+  ctx.sessionStorage.setItem('meshcore-account-signin', JSON.stringify(p));
+  assert.ok(!ctx.Account.pendingUsable(JSON.parse(ctx.sessionStorage.getItem('meshcore-account-signin')), Date.now()));
+  const q = Object.assign({}, p, { signed: undefined });
+  assert.ok(ctx.Account.pendingUsable(q, Date.now()), 'the same code sign-in is still resumed');
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
