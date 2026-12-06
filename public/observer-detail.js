@@ -564,34 +564,39 @@ window.ObserverDetailNaiveBanner = {
       </div>`;
     // The card is an extra: a failure in it must never swap the whole
     // observer page for the error view.
-    try { appendApproxLocationCard(el, obs); }
-    catch (e) { console.warn('[observer-detail] Location card skipped:', e); }
+    try { appendPositionCard(el, obs); }
+    catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
   }
 
-  // #1122: an observer placed by postnummer gets a Location card next to
-  // Region: "≈ <code> <town>" and "Estimated from N neighbours (no GPS)",
-  // spelled out because touch has no hover title. Built as DOM; the chip
-  // and the neighbour count come from observer-approx.js.
-  function appendApproxLocationCard(el, obs) {
-    var A = window.ObserverApprox;
-    if (!A || !A.isApprox(obs) || !el || typeof el.querySelector !== 'function') return;
+  // #1182: the Position card next to Region, for every observer: GPS, the
+  // #1122 "≈ <code> <town>" chip with "Estimated from N neighbours (no
+  // GPS)" spelled out (touch has no hover title), or the None button. The
+  // state comes from this response's hasPosition and positionSource (the
+  // detail sends no lat/lon), so the list is not fetched. Built as DOM by
+  // observer-approx.js; None and the chip open the same help as the list.
+  function appendPositionCard(el, obs) {
+    var P = window.ObserverPosition;
+    if (!P || !el || typeof el.querySelector !== 'function') return;
     var grid = el.querySelector('.obs-info-grid');
     if (!grid) return;
     var card = document.createElement('div');
     card.className = 'stat-card';
-    card.setAttribute('data-testid', 'obs-detail-approx-location');
+    card.setAttribute('data-testid', 'obs-detail-position');
+    card.setAttribute('data-obs-card', 'position');
     var label = document.createElement('div');
     label.className = 'stat-label';
-    label.textContent = 'Location';
+    label.textContent = 'Position';
     var value = document.createElement('div');
     value.className = 'stat-value';
-    value.appendChild(A.badge(obs, document));
-    var note = document.createElement('div');
-    note.className = 'text-muted obs-approx-note';
-    note.textContent = A.estimateNote(obs);
+    value.appendChild(P.positionCell(obs, document));
     card.appendChild(label);
     card.appendChild(value);
-    card.appendChild(note);
+    if (P.positionState(obs) === 'approx') {
+      var note = document.createElement('div');
+      note.className = 'text-muted obs-approx-note';
+      note.textContent = P.estimateNote(obs);
+      card.appendChild(note);
+    }
     var region = grid.querySelector('[data-obs-card="region"]');
     grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);
   }

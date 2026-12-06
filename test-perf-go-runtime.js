@@ -15,7 +15,7 @@ function makeSandbox() {
   let capturedHtml = '';
   const pages = {};
   const ctx = {
-    window: { addEventListener: () => {}, apiPerf: null },
+    window: { addEventListener: () => {}, apiPerf: null, SOURCE_REPO_URL: 'https://github.com/dborup/CoreScope' },
     document: {
       getElementById: (id) => {
         if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
@@ -398,7 +398,8 @@ test('perf.js: no upstream repo or derived release/commit links in source', () =
   assert.ok(!/kpa-clawbot/i.test(src), 'should not reference the upstream repo');
   assert.ok(!src.includes('releases/tag'), 'should not build release-tag links');
   assert.ok(!src.includes('/commit/'), 'should not build commit links');
-  assert.ok(src.includes("'" + SOURCE_REPO + "'"), 'should use the fork repo URL');
+  assert.ok(!src.includes(SOURCE_REPO), 'perf.js reads window.SOURCE_REPO_URL, it does not define it again (#1182 review N2)');
+  assert.ok(fs.readFileSync('public/nav-drawer.js', 'utf8').includes("window.SOURCE_REPO_URL = '" + SOURCE_REPO + "'"), 'nav-drawer.js defines the fork repo URL');
 });
 
 test('renderVersionCard: returns empty string for null health', () => {
