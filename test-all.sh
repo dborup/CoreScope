@@ -168,6 +168,7 @@ run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1111-propagation-tab.js
 run test-1114-m4-owners-trend.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
