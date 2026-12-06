@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // Bounds and validators for observer /neighbors report evidence (#337).
 //
@@ -130,6 +133,18 @@ const (
 	// just as well. Without any bound the freeze lasts until the claimed
 	// timestamp arrives, which for a year-9999 report is forever.
 	maxReportFutureSkew = 15 * time.Minute
+
+	// maxReportNeighborsTotal bounds a report's total_neighbors (#633 M0),
+	// the firmware's own count of its zero-hop neighbour table. The list in
+	// the same report is capped at 20 entries / 10 KB, so the total can
+	// legitimately exceed the list; it cannot exceed the table, which is
+	// MAX_NEIGHBOURS entries. Every variant in the observer firmware
+	// (release/observer-1.19.0, variants/*/platformio.ini) builds with
+	// MAX_NEIGHBOURS=50 or 8. 1000 is 20x the largest, so a custom build
+	// with a bigger table still fits, while a value no radio can hold is
+	// stored as NULL rather than shown as "12 of 100000 listed". Upstream
+	// (#2300) uses 100000; ours is tighter for that display reason only.
+	maxReportNeighborsTotal = 1000
 )
 
 // normalizeNodePubkey validates a report-supplied node public key and returns
@@ -185,4 +200,35 @@ func storedScopeTooLong(normalized string) bool {
 // exceeds maxReportStatusBytes.
 func reportStatusTooLong(status string) bool {
 	return len(status) > maxReportStatusBytes
+}
+
+// reportNeighborsTotal reads a report's total_neighbors (#633 M0) and returns
+// it only when it is believable against the number of list entries that
+// arrived; otherwise nil, which is stored as NULL. The firmware omits the
+// field when it does not know the total (MQTTPayloadBuilder: only written
+// when total_neighbors >= 0), so absent is the common "unknown" case.
+//
+// JSON numbers decode as float64. A non-number, a fraction or a value outside
+// the int32 range is rejected here, before the conversion, so the
+// believability check below only ever sees an exact integer.
+func reportNeighborsTotal(raw interface{}, arrived int) *int {
+	f, ok := raw.(float64)
+	if !ok || f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
+		return nil
+	}
+	n := int(f)
+	if !neighborsTotalBelievable(n, arrived) {
+		return nil
+	}
+	return &n
+}
+
+// neighborsTotalBelievable is the one rule for trusting a reported total
+// (upstream #2300's rule plus a bound): it is at least the number of entries
+// that arrived, since the firmware's list is a subset of its table, and at
+// most maxReportNeighborsTotal. Shared by the handler (against the report's
+// own list length) and by ReplaceObserverNeighbors' row-creating boundary
+// (against the entries it was handed).
+func neighborsTotalBelievable(total, arrived int) bool {
+	return total >= arrived && total <= maxReportNeighborsTotal
 }

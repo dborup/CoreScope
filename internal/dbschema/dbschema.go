@@ -108,6 +108,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureLastNeighborsReportAtColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure observers.last_neighbors_report_at: %w", err)
 	}
+	if err := ensureLastNeighborsTotalColumn(rw, logf); err != nil {
+		return fmt.Errorf("ensure observers.last_neighbors_total: %w", err)
+	}
 	if err := ensureObserverNeighborsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbors: %w", err)
 	}
@@ -422,6 +425,11 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 	// firmware feature). Owned by ingestor — TouchObserverNeighborsReport
 	// is the only writer.
 	mustCol("observers", "last_neighbors_report_at")
+	// #633 M0: the firmware's own total_neighbors from the latest report
+	// (the list itself is capped at 20 entries). NULL = unknown or not
+	// believed. Owned by ingestor — ReplaceObserverNeighbors is the only
+	// writer.
+	mustCol("observers", "last_neighbors_total")
 	mustTable("observer_neighbors")
 	mustTable("observer_neighbor_metrics")
 	// #898: the claims table itself stays optional (a server treats a
@@ -713,6 +721,24 @@ func ensureLastNeighborsReportAtColumn(rw *sql.DB, logf Logger) error {
 		return err
 	}
 	logf("[dbschema] added last_neighbors_report_at column to observers")
+	return nil
+}
+
+// ensureLastNeighborsTotalColumn adds observers.last_neighbors_total (#633
+// M0). Nullable with no default: NULL means the observer never sent a
+// believable total, which the UI must not render as 0.
+func ensureLastNeighborsTotalColumn(rw *sql.DB, logf Logger) error {
+	has, err := TableHasColumn(rw, "observers", "last_neighbors_total")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := rw.Exec("ALTER TABLE observers ADD COLUMN last_neighbors_total INTEGER"); err != nil {
+		return err
+	}
+	logf("[dbschema] added last_neighbors_total column to observers")
 	return nil
 }
 
