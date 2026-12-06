@@ -161,6 +161,19 @@
     return { pubkey: n.pubkey, name: n.name || '', addedAt: n.addedAt ? new Date(n.addedAt).toISOString() : null };
   }
 
+  // profileBody is the POST /api/account/profile body (#1186): the trimmed
+  // display name and the opt-in to show it on the public owner list, which
+  // needs a name (the server refuses one without).
+  function profileBody(name, showPublic) {
+    var n = String(name == null ? '' : name).trim();
+    return { displayName: n, showNamePublic: !!showPublic && n !== '' };
+  }
+
+  // profileSaved is the status line once the ingestor applied body.
+  function profileSaved(body) {
+    return body.showNamePublic ? 'Saved. Your name is shown on the public owner list.' : 'Saved. Your name is not shown publicly.';
+  }
+
   // pendingUsable: a stored sign-in can still be polled or redeemed.
   function pendingUsable(p, nowMs) {
     return !!(p && typeof p.requestId === 'string' && typeof p.redeemSecret === 'string' && p.expiresAt + REDEEM_WINDOW_MS > nowMs);
@@ -788,9 +801,14 @@
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
         '<div class="acct-ids-host" id="acctIdsHost"></div>' +
         '<h2 class="acct-h2">Display name</h2>' +
-        '<form class="acct-row acct-profile"><label class="acct-sr" for="acctName">Display name</label>' +
-          '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional, not shown publicly">' +
-          '<button type="submit" class="btn btn-secondary">Save</button></form>' +
+        '<form class="acct-profile" data-testid="account-profile">' +
+          '<div class="acct-row"><label class="acct-sr" for="acctName">Display name</label>' +
+            '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional">' +
+            '<button type="submit" class="btn btn-secondary" data-testid="account-profile-save">Save</button></div>' +
+          '<label class="acct-check"><input type="checkbox" id="acctNamePublic" data-testid="account-show-name-public" aria-describedby="acctNamePublicHint"' +
+            (acc.showNamePublic && acc.displayName ? ' checked' : '') + (acc.displayName ? '' : ' disabled') + '> Show my name on the public owner list</label>' +
+          '<p class="acct-hint acct-muted" id="acctNamePublicHint">Off by default. When on, Analytics → Owners shows this name for you instead of a node contact. Set a name first.</p>' +
+        '</form>' +
         '<p class="acct-status" id="acctStatus" aria-live="polite"></p>' +
         '<div class="acct-actions acct-danger-zone">' +
           '<button type="button" class="btn btn-secondary acct-signout" data-testid="account-sign-out">Sign out</button>' +
@@ -947,16 +965,53 @@
       MyNodes.remove(b.getAttribute('data-key'));
       renderAccount();
     });
-    el.querySelector('.acct-profile').addEventListener('submit', function (e) {
-      e.preventDefault();
-      var name = el.querySelector('#acctName').value.trim();
-      call('POST', '/account/profile', { displayName: name }).then(function () {
-        state.account.displayName = name;
-        showStatus({ text: 'Saved.', kind: 'success' });
+    // The display name and its owner-list opt-in (#1186) save together:
+    // Save or a tick. The saved state is shown once the ingestor applied
+    // it; that read also drops the server's owner list, so the name
+    // appears or goes at once.
+    var profile = el.querySelector('.acct-profile');
+    var nameInput = profile.querySelector('#acctName');
+    var namePublic = profile.querySelector('#acctNamePublic');
+    var profileSave = profile.querySelector('[data-testid="account-profile-save"]');
+    function nameChanged() {
+      var empty = nameInput.value.trim() === '';
+      namePublic.disabled = empty;
+      if (empty) namePublic.checked = false;
+    }
+    function saveProfile() {
+      var v = view;
+      var body = profileBody(nameInput.value, namePublic.checked);
+      var was = { show: !!state.account.showNamePublic };
+      function settle(ok) {
+        profileSave.disabled = nameInput.disabled = false;
+        if (!ok) namePublic.checked = was.show;
+        nameChanged();
+      }
+      profileSave.disabled = nameInput.disabled = namePublic.disabled = true;
+      showStatus({ text: 'Saving…', kind: 'info' });
+      call('POST', '/account/profile', body).then(function (res) {
+        waitApplied(res && res.requestId, function () { return v.alive; }, function (st) {
+          var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: false };
+          if (out.ok) {
+            state.account.displayName = body.displayName;
+            state.account.showNamePublic = body.showNamePublic;
+            showStatus({ text: profileSaved(body), kind: 'success' });
+          } else {
+            showStatus({ text: 'Could not save the name. Try again.', kind: 'error' });
+          }
+          settle(out.ok);
+        });
       }, function (er) {
         writeFailed(er);
         showStatus({ text: er && er.status === 400 ? 'Use 1-32 printable characters.' : 'Could not save the name.', kind: 'error' });
+        settle(false);
       });
+    }
+    nameInput.addEventListener('input', nameChanged);
+    namePublic.addEventListener('change', saveProfile);
+    profile.addEventListener('submit', function (e) {
+      e.preventDefault();
+      saveProfile();
     });
     el.querySelector('.acct-signout').addEventListener('click', function () {
       call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
@@ -1101,6 +1156,8 @@
     companions: companions,
     toServerNode: toServerNode,
     fromServerNode: fromServerNode,
-    pendingUsable: pendingUsable
+    pendingUsable: pendingUsable,
+    profileBody: profileBody,
+    profileSaved: profileSaved
   };
 })(typeof window !== 'undefined' ? window : this);

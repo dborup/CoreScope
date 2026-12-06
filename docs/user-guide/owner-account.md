@@ -142,7 +142,7 @@ This works the same whether you linked the node with a code in its name (verifie
 
 Nothing about you, unless you choose it: tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card. Both verified and self-reported owners can tick it, per node.
 
-- **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is the public contact you last saved through your account on one of those nodes; without one you are listed as "Anonymous owner". Your display name and companion key are never shown.
+- **The owner list** (Analytics → Owners) then lists you with the nodes you ticked. Your name there is your **display name** if you ticked **Show my name on the public owner list** under it on the account page (off by default; it needs a display name). Otherwise it is the newest public contact you saved through your account on one of those nodes (a save without a contact does not remove it); without one you are listed as "Anonymous owner". Untick the box and the list shows the contact again within a few seconds. Your companion key is never shown.
 - **The node page** shows how many verified owners the node has, never who they are. Self-reported owners are not counted there.
 - An older tick, given under the earlier label **Show "N verified owners" on the node page**, still shows only that count and never puts you on the owner list. The node card says so, and **Stop showing the count** withdraws it.
 
@@ -151,7 +151,7 @@ The totals on the Owners tab (how many owners and owned nodes, coverage, station
 ## Privacy
 
 - Nobody else can see that your companion has an account, which companions belong to the same account, or which nodes are on your list. A companion's key is never shown as part of the account; the account page shows only its first 8 characters, to you.
-- The optional **display name** on the account page is not shown publicly.
+- The optional **display name** on the account page is not shown publicly unless you tick **Show my name on the public owner list**. Clearing the name also unticks it.
 - The site stores your account id (random, not derived from the key), the public key, label and last sign-in of each of your companions, the display name, and when you first and last signed in. It stores no IP address and no browser details.
 
 ## Signing out and deleting

@@ -7,8 +7,9 @@
  * GET /api/analytics/owners/trend, shared with the admin Summary.
  *
  * The owner list holds only owners who opted in under the owner-list label
- * on their account page, with only the nodes they opted in; an owner with
- * no public contact name is an "Anonymous owner" row of its own. The
+ * on their account page, with only the nodes they opted in; an owner who
+ * did not opt in to show their account name (#1186) and has no public
+ * contact name is an "Anonymous owner" row of its own. The
  * aggregates count every active link (owner decisions on #1114 and #1115).
  *
  * Deep links: #/analytics?tab=owners&olayer=kommune|landsdel|dkregion
@@ -729,7 +730,7 @@
   function ownersSection(resp, state) {
     var o = obj(resp.owners);
     var s = section('owners', 'Owner list', String(num(o.total)));
-    s.appendChild(h('p', 'own-an-note', 'Owners who chose to be listed, with the nodes they chose to show. The name is the public contact the owner gave in their station data; without one, the owner is anonymous. Account names are never shown.'));
+    s.appendChild(h('p', 'own-an-note', 'Owners who chose to be listed, with the nodes they chose to show. The name is the account name the owner chose to show, otherwise the public contact the owner gave in their station data; without either, the owner is anonymous.'));
     var ctl = h('div', 'own-an-controls');
     ctl.appendChild(select('ownAnSort', 'Sort by', [{ value: 'nodes', label: 'Most nodes' }, { value: 'name', label: 'Name' }], state.view.sort, function (val) {
       state.loadOwners({ sort: val, page: 1 });
