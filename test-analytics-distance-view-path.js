@@ -68,18 +68,23 @@ test('the View Path wiring block is registered after the innerHTML assignment', 
     'button listeners must attach after the HTML they target has been inserted into the DOM');
 });
 
-test('neither leaderboard needs the analytics-table-scroll wrapper anymore', () => {
-  // A single 48x48 action column plus 9-10 compact text columns fits
-  // without a forced horizontal scroll container -- confirms the row
-  // template really did drop back to one action, not just hide a second.
-  // Only renderDistanceTab's own body: other tabs (Busiest Repeaters) use
-  // the wrapper on purpose.
+test('each Distance table scrolls in its own analytics-table-scroll wrapper, with one action per row', () => {
+  // A single 48x48 action column plus 9-10 compact text columns fits on a
+  // desktop, but on a 375 px phone the Top 20 table is ~585 px wide and
+  // used to scroll the whole page sideways (#1180 review F7). The wrapper
+  // keeps that scroll inside the table; on desktop it is a no-op. Each row
+  // template still carries exactly one action (View Path), not two.
+  // Only renderDistanceTab's own body.
   const start = src.indexOf('async function renderDistanceTab(');
   assert.ok(start > -1, 'renderDistanceTab not found');
   const next = src.indexOf('\n  async function ', start + 1);
   const body = src.slice(start, next > -1 ? next : undefined);
-  const wrapCount = (body.match(/<div class="analytics-table-scroll">/g) || []).length;
-  assert.strictEqual(wrapCount, 0, 'renderDistanceTab should not need analytics-table-scroll, got ' + wrapCount + ' wrapper(s)');
+  const tables = (body.match(/<table class="data-table">/g) || []).length;
+  const wrapped = (body.match(/<div class="analytics-table-scroll"><table class="data-table">/g) || []).length;
+  assert.strictEqual(tables, 3, 'expected 3 Distance tables, got ' + tables);
+  assert.strictEqual(wrapped, tables, 'every Distance table must sit in analytics-table-scroll, got ' + wrapped + '/' + tables);
+  const actions = (body.match(/<button class="btn-icon dist-view-path"/g) || []).length;
+  assert.strictEqual(actions, 2, 'one View Path button template per leaderboard, got ' + actions);
 });
 
 console.log('\n=== style.css: no leftover .col-actions sticky rule ===');
