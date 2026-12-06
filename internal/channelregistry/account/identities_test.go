@@ -19,7 +19,7 @@ func idCmd(op string) Command {
 		c.PubKey, c.Code = testPK, "3HQ7ZB"
 	case OpIdentityAddSigned:
 		pk, priv := signTestKey(7)
-		msg := AddIdentityChallengeMessage(pk, strings.Repeat("0a", 16), signExp)
+		msg := AddIdentityChallengeMessage(signHost, pk, strings.Repeat("0a", 16), signExp)
 		c.PubKey, c.Challenge, c.Signature = pk, msg, signHex(priv, msg)
 	case OpIdentityRemove:
 		c.IdentityID = testIID
@@ -80,16 +80,20 @@ func TestIdentities1129_CommandsValidate(t *testing.T) {
 }
 
 // A sign-in signature never adds a companion, and an add-companion
-// signature never signs in: the two prefixes differ.
+// signature never signs in: the two prefixes differ. Both are bound to the
+// public host (#1170).
 func TestIdentities1129_ChallengeDomainsAreSeparate(t *testing.T) {
 	pk, priv := signTestKey(9)
-	nonce, msg, err := NewAddIdentityChallenge(pk, signExp)
-	if err != nil || !ValidAccountID(nonce) || !strings.HasPrefix(msg, AddIDPrefix) || len(msg) > MaxSignChallengeBytes {
+	nonce, msg, err := NewAddIdentityChallenge(signHost, pk, signExp)
+	if err != nil || !ValidAccountID(nonce) || !strings.HasPrefix(msg, AddIDPrefix) || len(msg) > MaxAddChallengeBytes {
 		t.Fatalf("challenge %q %q %v", nonce, msg, err)
 	}
-	gotPK, gotNonce, gotExp, ok := ParseAddIdentityChallenge(msg)
-	if !ok || gotPK != pk || gotNonce != nonce || gotExp != signExp {
-		t.Fatalf("parse: %q %q %d %v", gotPK, gotNonce, gotExp, ok)
+	if want := "CoreScope-addid-v1\n" + signHost + "\n" + pk + "\n" + nonce + "\n1800000120000"; msg != want {
+		t.Fatalf("message %q, want %q", msg, want)
+	}
+	gotHost, gotPK, gotNonce, gotExp, ok := ParseAddIdentityChallenge(msg)
+	if !ok || gotHost != signHost || gotPK != pk || gotNonce != nonce || gotExp != signExp {
+		t.Fatalf("parse: %q %q %q %d %v", gotHost, gotPK, gotNonce, gotExp, ok)
 	}
 	if !VerifyAddIdentityChallenge(pk, msg, signHex(priv, msg)) {
 		t.Fatal("a good add signature is refused")
@@ -97,23 +101,29 @@ func TestIdentities1129_ChallengeDomainsAreSeparate(t *testing.T) {
 	if VerifySignedChallenge(pk, msg, signHex(priv, msg)) {
 		t.Fatal("an add-companion signature signs in")
 	}
-	login := SignChallengeMessage(pk, nonce, signExp)
+	login := SignChallengeMessage(signHost, nonce, signExp)
 	if VerifyAddIdentityChallenge(pk, login, signHex(priv, login)) {
 		t.Fatal("a sign-in signature adds a companion")
 	}
-	if _, _, _, ok := ParseAddIdentityChallenge(login); ok {
+	if _, _, _, _, ok := ParseAddIdentityChallenge(login); ok {
 		t.Fatal("a sign-in challenge parses as an add challenge")
+	}
+	old := "MVADDID1\n" + pk + "\n" + nonce + "\n1800000120000"
+	if VerifyAddIdentityChallenge(pk, old, signHex(priv, old)) {
+		t.Fatal("a #1129 MVADDID1 signature (no host) still adds a companion")
 	}
 	other, _ := signTestKey(10)
 	if VerifyAddIdentityChallenge(other, msg, signHex(priv, msg)) {
 		t.Fatal("a signature for another key is accepted")
 	}
-	c := idCmd(OpIdentityAddSigned)
-	c.Op = OpLoginSigned
-	c.AccountID, c.Gen = "", 0
-	c.RedeemHash = strings.Repeat("a", 64)
-	if c.Validate() == nil {
-		t.Fatal("login-signed accepts an add-companion signature")
+	// The challenge must name the signing key: pk's own valid signature
+	// over a challenge naming another companion adds nothing (#1172 F5).
+	_, forOther, _ := NewAddIdentityChallenge(signHost, other, signExp)
+	if VerifyAddIdentityChallenge(pk, forOther, signHex(priv, forOther)) {
+		t.Fatal("a challenge naming another companion is accepted")
+	}
+	if _, _, err := NewAddIdentityChallenge("", pk, signExp); err == nil {
+		t.Fatal("an add challenge without a host was issued")
 	}
 }
 

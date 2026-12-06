@@ -264,8 +264,9 @@
   --owner-badge: var(--success);
   /* #1127 — the owner badge next to a node's name: filled for a verified
      owner, outlined for a self-reported one. The customizer's Theme tab sets
-     ownerVerified / ownerSelf. The text on the filled badge is dark: >= 4.5:1
-     on the default accent in light and dark. */
+     ownerVerified / ownerSelf. The text on the filled badge
+     (--owner-verified-text) follows the fill, see the @supports below; this
+     dark value is the fallback for browsers without relative colours. */
   --owner-verified: var(--accent);
   --owner-self: var(--text-muted);
   --owner-verified-text: #0f0f23;
@@ -566,6 +567,25 @@
   --z-modal: 9100;
   --z-tooltip: 9200;
 }
+
+/* #1127 (reviews of PR #1166 F7, PR #1174 F1/F2): the text on the filled
+   owner badge is white on a dark fill and black on a light one, chosen by
+   the fill's relative luminance. The Y channel of xyz-d65 is the WCAG
+   luminance; the switch sits at Y = 0.1791, where white and black give the
+   same contrast, so every opaque sRGB fill gets >= 4.58:1. White is the
+   D65 white point. A custom property is not validated at parse time, so
+   this must stay inside @supports: outside it, it would replace the
+   #0f0f23 fallback even where the browser cannot compute it. Guarded by
+   test-1127-owner-badge.js and test-1127-owner-badge-e2e.js. */
+@supports (color: color(from red xyz-d65 calc(x * 1) clamp(0, y, 1) z)) {
+  :root {
+    --owner-verified-text: color(from var(--owner-verified) xyz-d65
+      calc(0.95047 * clamp(0, (0.1791 - y) * 1000000, 1))
+      clamp(0, (0.1791 - y) * 1000000, 1)
+      calc(1.08883 * clamp(0, (0.1791 - y) * 1000000, 1)) / 1);
+  }
+}
+
 
 /* ⚠️ DARK THEME VARIABLES — KEEP BOTH BLOCKS IN SYNC EMOJI-OK-COMMENT
    The media query handles OS-level dark mode (auto); [data-theme="dark"] handles manual toggle.
@@ -2473,6 +2493,28 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   height: 34px; min-height: 34px; box-sizing: border-box; line-height: 1;
 }
 
+/* Nodes toolbar on a phone: the five role tabs (417 px) and the status, geo
+   and Last-heard row (417 px) were wider than a 375 px screen and ran off its
+   right edge. The tab strip scrolls on its own, with an edge shade where more
+   tabs wait (the local/scroll background trick: a shade shows only on a side
+   with hidden content), and the filter row wraps. */
+@media (max-width: 640px) {
+  .nodes-tabs-bar { flex-wrap: nowrap; align-items: stretch; min-width: 0; }
+  .nodes-tabs {
+    min-width: 0; overflow-x: auto; overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    background:
+      linear-gradient(to right, var(--content-bg) 30%, transparent) left center / 24px 100% no-repeat local,
+      linear-gradient(to left, var(--content-bg) 30%, transparent) right center / 24px 100% no-repeat local,
+      linear-gradient(to right, var(--border), transparent) left center / 10px 100% no-repeat scroll,
+      linear-gradient(to left, var(--border), transparent) right center / 10px 100% no-repeat scroll;
+  }
+  .nodes-tabs::-webkit-scrollbar { display: none; }
+  .node-tab { flex: none; white-space: nowrap; }
+  .nodes-filters { flex-wrap: wrap; min-width: 0; }
+  .nodes-filters select { max-width: 100%; min-width: 0; }
+}
+
 /* Node Detail */
 .node-detail { padding: 4px 0; }
 .node-detail-name { font-size: 20px; font-weight: 700; margin: 12px 0 4px; }
@@ -3294,21 +3336,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
    control: the ramp as a bar (its gradient is set from the
    --dhm-elevation-<m> variables) and the metres under it. */
 .mc-elev-legend {
-  margin: 2px 0 6px 20px;
+  margin: 0 0 6px 20px;
   width: 180px;
   max-width: calc(100% - 20px);
 }
 .mc-elev-legend[hidden] { display: none; }
+/* PR#1180: kept 6 px shorter than the first cut (no top margin, an 8 px
+   bar, 12 px lines). The legend is the last thing in the layer list, which
+   ends above the credit; at 375x560 the list has no room left, and the
+   correct 58 px bottom-nav reserve took 2 px of it, which put the metres
+   under the list's bottom edge. */
 .mc-elev-legend-bar {
-  height: 10px;
+  height: 8px;
   border: 1px solid var(--border);
   border-radius: 2px;
 }
 .mc-elev-legend-scale {
   position: relative;
-  height: 14px;
+  height: 12px;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   color: var(--text-muted);
 }
 .mc-elev-legend-scale span {
@@ -8371,6 +8418,7 @@ p.scope-check-note { margin: 6px 0 0; }
 .owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
 .owner-badge:focus-visible, .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .owner-name { color: var(--text); }
+.owner-note { color: var(--text-muted); font-size: 12px; }
 .owner-claim { color: var(--link-color, var(--accent)); display: inline-flex; align-items: center; min-height: 24px; }
 /* The compact badge is one empty span whose icon is a CSS mask (the
    sprite's seal-check / user-check paths): no <svg><use> per row, which

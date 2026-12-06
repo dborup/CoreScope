@@ -22,7 +22,14 @@ package main
 // only with hidden-name prefixes configured, one bulk name query. The point is served as approxLat/approxLon,
 // never as lat/lon, so everything that reads an observer's lat/lon
 // (distances, coverage, the map's real markers) keeps ignoring it, as it
-// ignores IATA positions. estimatedPositions.enabled=false turns it off.
+// ignores IATA positions. Its switch is estimatedPositions.observers
+// (observerPlacementEnabled); missing, it follows estimatedPositions.enabled.
+// It is independent of the other estimates: {"enabled": false,
+// "observers": true} places observers and estimates nothing else, and
+// {"enabled": true, "observers": false} turns only this placement off. The
+// rebuild below runs on every neighbour-graph rebuild, which nothing gates
+// on enabled, and the hidden-identity and hidden-neighbour rules apply
+// under every combination.
 //
 // #1122 M3 (owner decision 2026-12-05): an IATA code, even one iataCoords
 // knows, does not keep an observer off the placement. An IATA area is far
@@ -84,7 +91,7 @@ func (s *Server) computeObserverPostnummer() (*observerPostnummerSnapshot, error
 	// The generation is read before the hidden rule, so a change racing
 	// this build leaves a snapshot that the next request already rejects.
 	snap := &observerPostnummerSnapshot{byID: map[string]observerPostnummerPlacement{}, gen: currentVisibilityGen(s.cfg)}
-	if !s.estimatedPositionsEnabled() || s.db == nil {
+	if !s.observerPlacementEnabled() || s.db == nil {
 		return snap, nil
 	}
 	idx, err := dagiDefault()
@@ -170,14 +177,14 @@ func (s *Server) hiddenObserverIDs(ctx context.Context, obs []*Observer) (map[st
 }
 
 // observerPostnummerFor returns the placements to serve for obs, by
-// lowercase id: only when the feature is on, the snapshot was built under
+// lowercase id: only when the placement is on (estimatedPositions.observers), the snapshot was built under
 // the current visibility config and places the observer, and the observer
 // has no real position now (hasReal, asked only for a placed observer so a caller can make it a query) and its own identity is
 // not hidden now (hiddenObserverIDs, over the placed ones only, so a rename
 // into a hidden prefix since the rebuild is caught). A failed visibility
 // lookup serves no placement (fail closed).
 func (s *Server) observerPostnummerFor(ctx context.Context, obs []*Observer, hasReal func(o *Observer) bool) map[string]observerPostnummerPlacement {
-	if !s.estimatedPositionsEnabled() {
+	if !s.observerPlacementEnabled() {
 		return nil
 	}
 	snap := s.observerPostnummer.Load()
@@ -225,7 +232,7 @@ func applyObserverPostnummer(resp *ObserverResp, o *Observer, placements map[str
 // the code and the neighbour count, and loses any IATA centroid; Lat/Lon
 // stay nil, as no coordinates are shown for an estimate. Unplaced rows keep
 // the IATA centroid or none. The same snapshot and checks as /api/observers
-// apply (feature on, visibility generation, identity read live).
+// apply (placement on, visibility generation, identity read live).
 func (s *Server) applyWardrivingPostnummer(ctx context.Context, rows []WardrivingObserverCoverage) {
 	var obs []*Observer
 	var at []int
