@@ -93,14 +93,14 @@ function stateOf(o) {
 const rowSel = id => '#obsTable tbody tr[data-observer-id="' + id + '"]';
 
 async function tableReady(page) {
-  await page.waitForFunction(() => document.querySelectorAll('#obsTable tbody [data-testid="obs-cell-position"] .obs-position').length > 0, null, { timeout: 20000 });
+  await page.waitForFunction(() => document.querySelectorAll('#obsTable tbody [data-testid="obs-cell-position"][data-position]').length > 0, null, { timeout: 20000 });
 }
 
 async function rowStates(page) {
   return page.$$eval('#obsTable tbody tr[data-observer-id]', trs => trs.map(tr => ({
     id: tr.getAttribute('data-observer-id'),
     iata: (tr.cells[2] && tr.cells[2].textContent.trim()) || '',
-    state: tr.querySelector('[data-testid="obs-cell-position"] .obs-position').getAttribute('data-position'),
+    state: tr.querySelector('[data-testid="obs-cell-position"]').getAttribute('data-position'),
     rank: tr.querySelector('[data-testid="obs-cell-position"]').getAttribute('data-value'),
   })));
 }
@@ -146,13 +146,16 @@ async function desktop(page, base, api, theme) {
   const cells = await page.evaluate(ids => ids.map(id => {
     const c = document.querySelector('#obsTable tbody tr[data-observer-id="' + id + '"] [data-testid="obs-cell-position"]');
     const btn = c.querySelector('button');
-    return { text: c.innerText.trim(), button: btn && btn.getAttribute('aria-label'), icon: !!c.querySelector('svg use'), w: c.scrollWidth <= c.clientWidth + 1 };
+    // Review F1: the table cell is the lean form (no wrapper, no icon box,
+    // no <svg>); "GPS" and "None" are the text, None keeps its colour.
+    const before = el => el && getComputedStyle(el, '::before').content;
+    return { text: c.innerText.trim(), button: btn && btn.getAttribute('aria-label'), lean: c.classList.contains('obs-position-lean') && !c.querySelector('.obs-position'), icon: [before(c), before(btn)].some(v => v && v !== 'none'), svg: !!c.querySelector('svg'), w: c.scrollWidth <= c.clientWidth + 1 };
   }), [GPS, ZERO, APPROX]);
   assert.equal(cells[0].text, 'GPS');
   assert.equal(cells[0].button, null, 'GPS is not a button');
   assert.equal(cells[1].text, 'None');
   assert.equal(cells[1].button, 'No position — how to set it');
-  assert.ok(cells[1].icon, 'None has an icon (colour is never the only signal)');
+  assert.ok(cells.every(c => c.lean && !c.icon && !c.svg), 'the lean table cell: ' + JSON.stringify(cells));
   assert.ok(cells[2].text.startsWith('≈ 8000 Aarhus C'), cells[2].text);
   assert.ok(cells[2].w, 'the ≈ chip is cut by its cell');
   // The chip moved here from the Name cell: shown once.
@@ -230,10 +233,14 @@ async function desktop(page, base, api, theme) {
 async function deepLink(page, base, api) {
   const ids = async () => (await rowStates(page)).map(r => r.id).sort();
   const expect = (f) => api.filter(f).map(o => o.id).sort();
+  const noneAll = api.filter(o => stateOf(o) === 'none').length;
   for (const state of ['none', 'gps', 'approx']) {
     await page.goto(base + '/#/observers?position=' + state);
     await tableReady(page);
     assert.deepEqual(await ids(), expect(o => stateOf(o) === state), '?position=' + state);
+    // Review F2: the count is over every observer, not the filtered rows, so
+    // it stays the same under ?position=gps and ?position=approx (not 0).
+    assert.equal(await page.$eval('[data-testid="obs-position-stat"]', a => a.textContent.trim()), noneAll + ' without position', 'the count under ?position=' + state);
     const chip = await page.$eval('[data-testid="obs-position-clear"]', b => b.textContent.trim());
     assert.ok(chip.startsWith('Position: ' + { none: 'None', gps: 'GPS', approx: 'Estimated' }[state]), chip);
   }
@@ -250,6 +257,16 @@ async function deepLink(page, base, api) {
   const cphNone = expect(o => o.iata === 'CPH' && stateOf(o) === 'none');
   assert.ok(cphNone.includes(IATA) && cphNone.length >= 1, JSON.stringify(cphNone));
   assert.deepEqual(await ids(), cphNone, 'region CPH and None');
+  // With a region on, the count is the region's None observers, under any
+  // ?position= filter (review F2).
+  for (const state of ['gps', 'approx']) {
+    await page.goto(base + '/#/observers?region=CPH&position=' + state);
+    await page.waitForFunction(l => { const c = document.querySelector('[data-testid="obs-position-clear"]'); return c && c.textContent.trim().startsWith('Position: ' + l); },
+      { gps: 'GPS', approx: 'Estimated' }[state], { timeout: 10000 });
+    assert.equal(await page.$eval('[data-testid="obs-position-stat"]', a => a.textContent.trim()), cphNone.length + ' without position', 'region CPH, ?position=' + state);
+  }
+  await page.goto(base + '/#/observers?region=CPH&position=none');
+  await tableReady(page);
   await page.click('button.btn-icon[data-action="obs-refresh"]');
   await page.waitForTimeout(800);
   assert.deepEqual(await ids(), cphNone, 'after a refresh');
@@ -338,6 +355,8 @@ async function detailPage(page, base, theme, phoneView) {
   const read = () => page.$eval(card, c => ({
     label: c.querySelector('.stat-label').textContent,
     state: c.querySelector('.obs-position').getAttribute('data-position'),
+    // Off the table the GPS and warning icons stay: a CSS mask on a ::before.
+    icon: (el => { const b = el && getComputedStyle(el, '::before'); return !!b && b.content !== 'none' && /^url\(/.test(b.maskImage || b.webkitMaskImage || '') && parseFloat(b.width) > 0; })(c.querySelector('.obs-position-none, .obs-position-is-gps')),
     text: c.innerText,
     afterRegion: c.previousElementSibling && c.previousElementSibling.getAttribute('data-obs-card') === 'region',
     n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
@@ -348,6 +367,7 @@ async function detailPage(page, base, theme, phoneView) {
     const c = await read();
     assert.equal(c.label, 'Position');
     assert.equal(c.state, state, id + ': ' + JSON.stringify(c));
+    if (state !== 'approx') assert.ok(c.icon, id + ': the ' + state + ' icon');
     assert.ok(c.afterRegion, 'the Position card sits right after Region');
     assert.equal(c.n, 1);
     if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
