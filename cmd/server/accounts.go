@@ -157,6 +157,7 @@ type AccountLimits struct {
 // with; Identities (#1129) every companion of the account.
 type AccountResponse struct {
 	DisplayName    string            `json:"displayName,omitempty"`
+	ShowNamePublic bool              `json:"showNamePublic"`
 	IdentityPrefix string            `json:"identityPrefix"`
 	IdentityName   string            `json:"identityName,omitempty"`
 	Identities     []AccountIdentity `json:"identities"`
@@ -181,9 +182,12 @@ type AccountMyNodesRequest struct {
 	PubKey string           `json:"pubkey,omitempty"`
 }
 
-// AccountProfileRequest is POST /api/account/profile; "" clears the name.
+// AccountProfileRequest is POST /api/account/profile; "" clears the name
+// (and the opt-in). ShowNamePublic (#1186) is the opt-in to show the name
+// on the public owner list; absent keeps it.
 type AccountProfileRequest struct {
-	DisplayName string `json:"displayName"`
+	DisplayName    string `json:"displayName"`
+	ShowNamePublic *bool  `json:"showNamePublic,omitempty"`
 }
 
 // AccountAcceptedResponse is the 202 body of a queued account write.
@@ -929,7 +933,8 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 
 // readAccount is two indexed reads: the account's companions (#1129, at most
 // maxIdentities rows) with their names, and the account's list (at most
-// maxMyNodes rows, by primary key) joined to the nodes it names. Hidden
+// maxMyNodes rows, by primary key) joined to the nodes it names; then the
+// passkeys, the display-name opt-in (#1186) and the links. Hidden
 // nodes (#743) are left out of the list, never written; one batched name
 // lookup for the whole list.
 func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountResponse, error) {
@@ -985,7 +990,22 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 	if err := s.readAccountPasskeys(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
+	if resp.ShowNamePublic, err = readShowNamePublic(ctx, a.db, sess.claims.AccountID); err != nil {
+		return resp, err
+	}
 	return resp, s.readLinks(ctx, sess, &resp)
+}
+
+// readShowNamePublic is the account's opt-in to show its display name on
+// the public owner list (#1186): one read by primary key. A table from an
+// ingestor older than #1186 has none: not opted in.
+func readShowNamePublic(ctx context.Context, db *sql.DB, accountID string) (bool, error) {
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT show_name_public = 1 FROM accounts WHERE account_id = ?`, accountID).Scan(&on)
+	if err != nil && strings.Contains(err.Error(), "no such column: show_name_public") {
+		return false, nil
+	}
+	return on, err
 }
 
 // accountWrite is the shared front of every account write: the gate, the
@@ -1155,7 +1175,11 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "the display name must be 1-32 printable characters")
 			return false
 		}
-		cmd.Op, cmd.DisplayName = account.OpProfileSet, &name
+		if body.ShowNamePublic != nil && *body.ShowNamePublic && name == "" {
+			writeError(w, http.StatusBadRequest, "set a display name to show it on the owner list")
+			return false
+		}
+		cmd.Op, cmd.DisplayName, cmd.ShowNamePublic = account.OpProfileSet, &name, body.ShowNamePublic
 		return true
 	}, nil)
 }
