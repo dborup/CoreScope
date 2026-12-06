@@ -392,13 +392,16 @@ async function phone(page, base, api, theme) {
   await shot(page, 'map-phone-' + theme);
 }
 
-// Sideways scroll of the page, read once the layout has settled. Right after
-// the page renders, the Analytics tab strip is briefly wider than the phone
-// (196 px) before it lays out as a scroller; that clears within ~200 ms, so a
-// read straight after waitForSelector is a coin flip. Wait (up to 3 s) for the
-// overflow to reach 0, then re-read after two animation frames. A page that
-// really overflows never reaches 0, so the last reading is returned and the
-// caller's assertion still fails.
+// Sideways scroll of the page, read once the layout has settled. When the
+// Analytics page renders, the Wardriving Sessions table
+// (#wardrivingSessions > table, 559 px, 8 columns) lays out at full width for
+// ONE frame (about 7-13 ms), which makes the page 196 px wider than the phone
+// before it is narrowed again. The tab strip is not the cause: it is already a
+// clipped overflow-x scroller on that frame. A read straight after
+// waitForSelector can land on that frame, so it is a coin flip. Wait (up to
+// 3 s) for the overflow to reach 0, then re-read after two animation frames. A
+// page that really overflows never reaches 0, so the last reading is returned
+// and the caller's assertion still fails.
 async function settledOverflow(page) {
   await page.waitForFunction(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0, null, { timeout: 3000, polling: 'raf' }).catch(() => {});
   return page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() =>
