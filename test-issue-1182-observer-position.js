@@ -29,7 +29,7 @@ function fakeDoc() {
       listeners: {},
       setAttribute(k, v) { this.attrs[k] = String(v); },
       getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
-      appendChild(c) { this.children.push(c); return c; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
       addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
       get textContent() { return this._text + this.children.map(c => c.textContent).join(''); },
       set textContent(v) { this._text = String(v); this.children = []; },
@@ -51,7 +51,11 @@ function all(node, pred, out) {
 }
 const find = (node, pred) => all(node, pred)[0] || null;
 
-const ctx = { window: {}, document: fakeDoc(), Number, Math, String, encodeURIComponent, decodeURIComponent, URLSearchParams };
+// The repository URL comes from nav-drawer.js (window.SOURCE_REPO_URL), the
+// one place it lives (#1182 review F4); read it from the real file.
+const NAV_SRC = fs.readFileSync(path.join(__dirname, 'public/nav-drawer.js'), 'utf8');
+const REPO = (NAV_SRC.match(/window\.SOURCE_REPO_URL = '([^']+)'/) || [])[1];
+const ctx = { window: { SOURCE_REPO_URL: REPO }, document: fakeDoc(), Number, Math, String, WeakMap, encodeURIComponent, decodeURIComponent, URLSearchParams };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/observer-approx.js'), 'utf8'), ctx);
 const P = ctx.window.ObserverPosition;
@@ -124,6 +128,32 @@ t('positionCounts: one pass over the list', () => {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { gps: 1, approx: 1, none: 3 });
 });
 
+t('positionPass: counts are over the whole list, so the None count survives ?position=gps/approx (review F2)', () => {
+  const list = [gps, approx, none, zero, gps];
+  for (const f of [null, 'none', 'gps', 'approx']) {
+    const r = P.positionPass(list, f);
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r.counts)), { gps: 2, approx: 1, none: 2 }, 'counts under ' + f);
+    assert.deepStrictEqual(r.rows.map(o => o.id), list.filter(o => !f || P.positionState(o) === f).map(o => o.id), 'rows under ' + f);
+  }
+  assert.strictEqual(P.positionPass(list, null).rows, list, 'no filter: the list itself, no copy');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(P.positionPass(null, 'gps'))), { rows: [], counts: { gps: 0, approx: 0, none: 0 } });
+});
+
+t('positionCounts and positionState share one rule (switch off: approx counts as none)', () => {
+  ctx.window.EstimatedPositions = { observersEnabled: () => false };
+  try {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(P.positionCounts([gps, approx, none]))), { gps: 1, approx: 0, none: 2 });
+  } finally { delete ctx.window.EstimatedPositions; }
+});
+
+t('observers.js render() runs the shared positionPass, with no inline position loop (review F3)', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/observers.js'), 'utf8');
+  const body = src.slice(src.indexOf('  function render() {'), src.indexOf('  function fillPositionCells('));
+  assert.match(body, /P\.positionPass\(inRegion, positionFilter\)/);
+  assert.match(body, /positionSummary = pass\.counts \? \{ none: pass\.counts\.none/);
+  assert.ok(!/positionState\(/.test(body), 'render() must not classify on its own');
+});
+
 t('parsePositionFilter: none, gps, approx from the hash; garbage is null', () => {
   assert.strictEqual(P.parsePositionFilter('#/observers?position=none'), 'none');
   assert.strictEqual(P.parsePositionFilter('#/observers?region=CPH&position=gps'), 'gps');
@@ -151,11 +181,52 @@ t('matchesPosition: no filter matches everything; a filter matches its state onl
   assert.deepStrictEqual([gps, approx, none, zero].filter(o => P.matchesPosition(o, 'approx')).map(o => o.id), ['a']);
 });
 
-t('positionCell: GPS is an icon + "GPS" text, no button', () => {
+t('positionCell: GPS is "GPS" text (its icon is CSS), no button', () => {
   const cell = P.positionCell(gps, ctx.document);
   assert.strictEqual(cell.getAttribute('data-position'), 'gps');
-  assert.ok(cell.textContent.includes('GPS'));
+  assert.strictEqual(cell.className, 'obs-position obs-position-is-gps');
+  assert.strictEqual(cell.textContent, 'GPS');
   assert.ok(!find(cell, n => n.tagName === 'BUTTON'));
+});
+
+t('the cell is cheap to lay out: no <svg> per row, no flex; icons are CSS masks (review F1)', () => {
+  for (const o of [gps, approx, none, zero]) {
+    assert.ok(!find(P.positionCell(o, ctx.document), n => /^svg$/i.test(n.tagName)), 'an <svg> in the ' + o.id + ' cell');
+  }
+  const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+  const rules = css.slice(css.indexOf('.obs-position { '), css.indexOf('.obs-position-stat {'));
+  assert.ok(rules.length > 0 && !/inline-flex|display:\s*flex/.test(rules), 'flex in the cell rules');
+  assert.match(rules, /\.obs-position-is-gps::before, \.obs-position-none::before \{[^}]*mask: var\(--obs-icon-gps\)/);
+  assert.match(rules, /\.obs-position-none::before \{[^}]*mask-image: var\(--obs-icon-none\)/);
+  for (const v of ['--obs-icon-gps', '--obs-icon-none']) assert.match(css, new RegExp(v + ': url\\("data:image/svg\\+xml'));
+});
+
+t('positionCell with a host (the table cell): content straight into it, lean, no wrapper (review F1)', () => {
+  for (const [o, state] of [[gps, 'gps'], [approx, 'approx'], [none, 'none'], [zero, 'none']]) {
+    const td = ctx.document.createElement('td');
+    const r = P.positionCell(o, ctx.document, td);
+    assert.strictEqual(r, td, 'returns the host');
+    assert.strictEqual(td.className, 'obs-position-lean', 'only the lean class: no .obs-position rules, no icon');
+    assert.strictEqual(td.getAttribute('data-position'), state);
+    assert.ok(!find(td, n => n.tagName === 'SPAN' && / obs-position /.test(' ' + n.className + ' ')), 'no wrapper');
+  }
+  const td = ctx.document.createElement('td');
+  P.positionCell(gps, ctx.document, td);
+  assert.strictEqual(td.textContent, 'GPS');
+  const tn = ctx.document.createElement('td');
+  P.positionCell(none, ctx.document, tn);
+  const btn = find(tn, n => n.tagName === 'BUTTON');
+  assert.ok(btn && btn.textContent === 'None' && btn.getAttribute('aria-label') === 'No position — how to set it', 'still a real help button');
+  const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+  assert.match(css, /\.obs-position-lean \.obs-position-none::before \{ content: none; \}/, 'no icon box in the table');
+});
+
+t('observers.js fills the cells with the host form, before makeColumnsResizable measures them', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/observers.js'), 'utf8');
+  assert.match(src, /P\.positionCell\(list\[i\], document, cells\[i\]\)/);
+  const fill = src.indexOf('    fillPositionCells(obsTbl, filtered);');
+  const measure = src.indexOf("    makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');");
+  assert.ok(fill > 0 && measure > fill, 'fill before the measuring layout');
 });
 
 t('positionCell: approx is the ≈ badge as a help button', () => {
@@ -177,28 +248,41 @@ t('positionCell: None is a real button with a warning icon, text and accessible 
   assert.strictEqual(btn.type, 'button');
   assert.ok((' ' + btn.className + ' ').includes(' obs-position-none '));
   assert.strictEqual(btn.getAttribute('aria-label'), 'No position — how to set it');
-  assert.ok(btn.textContent.includes('None'), 'colour is never the only signal');
-  assert.ok(find(btn, n => n.tagName === 'svg' || n.tagName === 'SVG'), 'the warning icon');
-  assert.ok(btn.listeners.click && btn.listeners.click.length, 'click opens the help');
-  assert.ok(btn.listeners.keydown && btn.listeners.keydown.length, 'Enter/Space must not reach the row');
+  assert.strictEqual(btn.textContent, 'None', 'colour is never the only signal (the warning icon is CSS)');
+  assert.deepStrictEqual(Object.keys(btn.listeners), [], 'no listener per button: one delegated listener handles them');
 });
 
-t('the None click and keydown are stopped from reaching the row', () => {
-  const btn = find(P.positionCell(none, ctx.document), n => n.tagName === 'BUTTON');
-  let opened = 0;
+t('the delegated handler: a click opens the help for its observer; the click and Enter/Space are stopped', () => {
+  const cell = P.positionCell(none, ctx.document);
+  const btn = find(cell, n => n.tagName === 'BUTTON');
+  const ab = find(P.positionCell(approx, ctx.document), n => n.tagName === 'BUTTON');
+  const inner = find(ab, n => n.className === 'sr-only');
+  const opened = [];
   const orig = P._open;
-  P._open = function () { opened++; };
+  P._open = function (b, o) { opened.push([b, o]); };
+  const ev = (type, target, key) => ({ type, target, key, stopped: 0, prevented: 0, stopPropagation() { this.stopped++; }, preventDefault() { this.prevented++; } });
   try {
-    const ev = { stopped: 0, prevented: 0, stopPropagation() { this.stopped++; }, preventDefault() { this.prevented++; } };
-    btn.listeners.click.forEach(fn => fn(ev));
-    assert.ok(ev.stopped > 0, 'click stopPropagation');
-    assert.strictEqual(opened, 1, 'the help opened once');
-    const kev = { key: 'Enter', stopped: 0, stopPropagation() { this.stopped++; }, preventDefault() {} };
-    btn.listeners.keydown.forEach(fn => fn(kev));
-    assert.ok(kev.stopped > 0, 'Enter keydown stopPropagation (the row would navigate)');
-    const sev = { key: ' ', stopped: 0, stopPropagation() { this.stopped++; }, preventDefault() {} };
-    btn.listeners.keydown.forEach(fn => fn(sev));
-    assert.ok(sev.stopped > 0, 'Space keydown stopPropagation');
+    const c = ev('click', btn);
+    P._onHelpEvent(c);
+    assert.ok(c.stopped > 0 && c.prevented > 0, 'click stopped');
+    assert.deepStrictEqual(opened.map(x => [x[0] === btn, x[1] === none]), [[true, true]], 'the help opened once, for this observer');
+    const ci = ev('click', inner);
+    P._onHelpEvent(ci);
+    assert.ok(ci.stopped > 0, 'a click on the chip text inside the button');
+    assert.ok(opened[1][0] === ab && opened[1][1] === approx, 'the ≈ button and its observer');
+    for (const k of ['Enter', ' ']) {
+      const kev = ev('keydown', btn, k);
+      P._onHelpEvent(kev);
+      assert.ok(kev.stopped > 0, JSON.stringify(k) + ' keydown stopPropagation (the row would navigate)');
+    }
+    const tab = ev('keydown', btn, 'Tab');
+    P._onHelpEvent(tab);
+    assert.strictEqual(tab.stopped, 0, 'Tab passes');
+    const other = ev('click', cell);
+    P._onHelpEvent(other);
+    assert.strictEqual(other.stopped, 0, 'a click beside the button reaches the row');
+    P._onHelpEvent(ev('click', null));
+    assert.strictEqual(opened.length, 2, 'keys open nothing on their own');
   } finally { P._open = orig; }
 });
 
@@ -219,8 +303,25 @@ t('helpContent: the full guide link points at the owner-guide section', () => {
   const links = all(h, n => n.tagName === 'A');
   const guide = links.find(a => /owner-guide\.md#set-your-observers-position$/.test(a.href));
   assert.ok(guide, 'Full guide link: ' + links.map(a => a.href).join(', '));
+  assert.strictEqual(guide.href, REPO + '/blob/HEAD/docs/user-guide/owner-guide.md#set-your-observers-position');
   assert.ok(guide.textContent.includes('Full guide'));
   assert.strictEqual(guide.getAttribute('rel'), 'noopener noreferrer');
+});
+
+t('the guide URL comes from the shared SOURCE_REPO_URL, the same constant as the drawer releases link (review F4)', () => {
+  assert.ok(REPO && /^https:\/\/github\.com\//.test(REPO), 'nav-drawer.js defines window.SOURCE_REPO_URL');
+  assert.match(NAV_SRC, /var RELEASES_URL = window\.SOURCE_REPO_URL \+ '\/releases';/);
+  const approxSrc = fs.readFileSync(path.join(__dirname, 'public/observer-approx.js'), 'utf8');
+  assert.ok(!approxSrc.includes('github.com/'), 'observer-approx.js hardcodes no repository URL');
+  assert.strictEqual(P.guideUrl(), REPO + P.GUIDE_PATH);
+  const saved = ctx.window.SOURCE_REPO_URL;
+  try {
+    ctx.window.SOURCE_REPO_URL = undefined;
+    assert.strictEqual(P.guideUrl(), '');
+    assert.ok(!all(helpText(none), n => n.tagName === 'A').some(a => /owner-guide/.test(a.href)), 'no broken link without it');
+    ctx.window.SOURCE_REPO_URL = 'javascript:alert(1)//';
+    assert.strictEqual(P.guideUrl(), '', 'only an https URL');
+  } finally { ctx.window.SOURCE_REPO_URL = saved; }
 });
 
 t('helpContent: an operator observerGuideUrl adds "Set up an observer"; javascript: is refused', () => {
@@ -262,7 +363,7 @@ t('the owner guide has the section the help links to, with the same verified ste
   assert.ok(heading, 'the guide section');
   // GitHub's anchor: lower case, punctuation dropped, spaces to hyphens.
   const slug = heading.replace(/^##\s+/, '').toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-');
-  assert.strictEqual(P.GUIDE_URL.split('#')[1], slug);
+  assert.strictEqual(P.GUIDE_PATH.split('#')[1], slug);
   const sec = md.slice(md.indexOf(heading), md.indexOf('\n## ', md.indexOf(heading) + 3));
   for (const s of ['set lat 55.6761', 'set lon 12.5683', 'config.meshcore.io', '`advert`', '12 hours',
     'get advert.loc', 'set advert.loc prefs', 'off by default', 'IATA', 'region, not a position', '0, 0',
@@ -290,18 +391,17 @@ t('detail page: one Position card from the shared helper, for every state', () =
   assert.ok(!/isApprox\(obs\)/.test(src), 'no longer only for an estimate');
 });
 
-t('perf: classifying and filtering 5 000 observers takes < 20 ms', () => {
+t('perf: the page pass (positionPass, as render() runs it) + rank sort over 5 000 observers takes < 20 ms', () => {
   const list = [];
   for (let i = 0; i < 5000; i++) list.push(i % 3 === 0 ? gps : (i % 3 === 1 ? approx : none));
   // Warm the JIT once, then time.
-  list.filter(o => P.matchesPosition(o, 'none'));
+  P.positionPass(list, 'none');
   const t0 = process.hrtime.bigint();
-  const counts = P.positionCounts(list);
-  const kept = list.filter(o => P.matchesPosition(o, 'none'));
+  const r = P.positionPass(list, 'none');
   list.slice().sort((a, b) => P.positionRank(a) - P.positionRank(b));
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  console.log('    (5 000 observers: counts + filter + sort in ' + ms.toFixed(2) + ' ms)');
-  assert.strictEqual(counts.none, kept.length);
+  console.log('    (5 000 observers: positionPass + sort in ' + ms.toFixed(2) + ' ms)');
+  assert.strictEqual(r.counts.none, r.rows.length);
   assert.ok(ms < 20, ms + ' ms');
 });
 

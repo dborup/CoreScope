@@ -199,18 +199,28 @@
   var POSITION_STATES = { gps: 1, approx: 1, none: 1 };
   var RANK = { none: 0, approx: 1, gps: 2 };
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  // The owner-guide section the help links to (docs are not served by the
-  // app, so it is the repository copy).
-  var GUIDE_URL = 'https://github.com/dborup/CoreScope/blob/master/docs/user-guide/owner-guide.md#set-your-observers-position';
+  // The owner-guide section the help links to. Docs are not served by the
+  // app, so it is the repository copy: window.SOURCE_REPO_URL (nav-drawer.js,
+  // the one place the repository URL lives; the drawer's releases link uses
+  // it too) on its default branch (HEAD).
+  var GUIDE_PATH = '/blob/HEAD/docs/user-guide/owner-guide.md#set-your-observers-position';
+  function guideUrl() {
+    var repo = typeof window !== 'undefined' && window.SOURCE_REPO_URL;
+    return typeof repo === 'string' && /^https:\/\//.test(repo) ? repo + GUIDE_PATH : '';
+  }
   var CONFIG_URL = 'https://config.meshcore.io';
   var NONE_LABEL = 'No position — how to set it';
 
-  // positionState(o) -> 'gps' | 'approx' | 'none'.
-  function positionState(o) {
+  // stateOf is the one classification rule; `on` is placementOn(), read
+  // once per pass by the callers that loop.
+  function stateOf(o, on) {
     if (o && o.hasPosition === true) return 'gps';
-    if (hasPlacement(o)) return 'approx';
+    if (on && placed(o)) return 'approx';
     return 'none';
   }
+
+  // positionState(o) -> 'gps' | 'approx' | 'none'.
+  function positionState(o) { return stateOf(o, placementOn()); }
 
   // positionRank(o) -> 2/1/0, the Position column's sort value: ascending
   // puts None first, so an owner finds it.
@@ -220,18 +230,25 @@
   function positionCounts(list) {
     var c = { gps: 0, approx: 0, none: 0 };
     var on = placementOn();
-    for (var i = 0; list && i < list.length; i++) {
-      var o = list[i];
-      if (o && o.hasPosition === true) c.gps++;
-      else if (on && placed(o)) c.approx++;
-      else c.none++;
-    }
+    for (var i = 0; list && i < list.length; i++) c[stateOf(list[i], on)]++;
     return c;
   }
 
   // matchesPosition(o, filter) -> true with no filter, else o's state is it.
   function matchesPosition(o, filter) {
     return !filter || positionState(o) === filter;
+  }
+
+  // positionPass(list, filter) -> {rows, counts}: the Observers page's
+  // pass. counts are over the whole list (the region's observers), so
+  // "N without position" does not drop to 0 while ?position=gps or
+  // ?position=approx is on; rows are the ones matching the filter, in
+  // order (the list itself with no filter). O(n).
+  function positionPass(list, filter) {
+    var arr = list || [];
+    var counts = positionCounts(arr);
+    var rows = filter ? arr.filter(function (o) { return matchesPosition(o, filter); }) : arr;
+    return { rows: rows, counts: counts };
   }
 
   function hashParams(hash) {
@@ -268,39 +285,64 @@
     return svg;
   }
 
-  // helpButton is a real <button> that opens the help for o. Its click and
-  // Enter/Space are stopped here, so the table row or My Mesh card around
-  // it never navigates.
+  // The observer each help button opens the help for. A WeakMap, so a
+  // re-rendered table's old buttons are collected with it.
+  var _helpFor = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  // helpButton is a real <button> that opens the help for o. It has no
+  // listener of its own: onHelpEvent below, one capture listener on the
+  // document, handles every help button on every surface.
   function helpButton(d, o, cls) {
     var btn = d.createElement('button');
     btn.type = 'button';
     btn.className = 'obs-position-help-btn ' + cls;
     btn.setAttribute('data-observer-id', String((o && o.id) || ''));
-    btn.addEventListener('click', function (e) {
-      e.stopPropagation();
-      e.preventDefault();
-      api._open(btn, o);
-    });
-    btn.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
-    });
+    if (_helpFor) _helpFor.set(btn, o);
     return btn;
   }
 
-  // positionCell(o, doc) -> the Position content: "GPS", the ≈ chip (opens
-  // the help) or the None button (opens the help). Built as DOM.
-  function positionCell(o, doc) {
+  // helpTarget(node) -> the help button node is (or is inside), or null.
+  // The deepest target is the badge's .sr-only text: 3 levels.
+  function helpTarget(node) {
+    for (var i = 0; node && i < 4; i++, node = node.parentNode) {
+      if (_helpFor && _helpFor.has(node)) return node;
+    }
+    return null;
+  }
+
+  // onHelpEvent is the delegated handler, in the capture phase so it runs
+  // before the table row's or the My Mesh card's own handlers: a click opens
+  // the help, and the click and Enter/Space are stopped there, so the row or
+  // card never navigates (stopPropagation leaves the button's own Enter/Space
+  // activation alone, which then arrives here as a click).
+  function onHelpEvent(e) {
+    var btn = helpTarget(e && e.target);
+    if (!btn) return;
+    if (e.type === 'keydown') {
+      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    api._open(btn, _helpFor.get(btn));
+  }
+
+  // positionCell(o, doc, host?) -> the Position content: "GPS", the ≈ chip
+  // (opens the help) or the None button (opens the help). Built as DOM.
+  // The GPS and warning icons are a CSS mask on a ::before (style.css), not
+  // an <svg><use>. With `host` (an Observers table cell, one per row) the
+  // content goes straight into host, with no wrapper and no icons
+  // (.obs-position-lean): #1182 review F1 measured the per-row wrapper and
+  // icons as the table's render regression. Returns the wrapper (or host).
+  function positionCell(o, doc, host) {
     var d = doc || document;
     var state = positionState(o);
-    var wrap = d.createElement('span');
-    wrap.className = 'obs-position obs-position-is-' + state;
+    var wrap = host || d.createElement('span');
+    wrap.className = host ? 'obs-position-lean' : 'obs-position obs-position-is-' + state;
     wrap.setAttribute('data-position', state);
     if (state === 'gps') {
       wrap.setAttribute('title', 'Position from the observer’s own adverts');
-      wrap.appendChild(icon(d, 'ph-map-pin'));
-      var txt = d.createElement('span');
-      txt.textContent = 'GPS';
-      wrap.appendChild(txt);
+      wrap.textContent = 'GPS';
     } else if (state === 'approx') {
       var ab = helpButton(d, o, 'obs-position-approx-btn');
       ab.setAttribute('title', 'Estimated position — how to set a real one');
@@ -310,10 +352,7 @@
       var nb = helpButton(d, o, 'obs-position-none');
       nb.setAttribute('aria-label', NONE_LABEL);
       nb.setAttribute('title', NONE_LABEL);
-      nb.appendChild(icon(d, 'ph-warning'));
-      var t = d.createElement('span');
-      t.textContent = 'None';
-      nb.appendChild(t);
+      nb.textContent = 'None';
       wrap.appendChild(nb);
     }
     return wrap;
@@ -390,10 +429,11 @@
     root.appendChild(el('p', 'obs-pos-help-note text-muted', 'The uploader’s IATA code is only a region, not a position.'));
 
     var foot = el('p', 'obs-pos-help-links');
-    foot.appendChild(link(GUIDE_URL, 'Full guide →'));
+    var guide = guideUrl();
+    if (guide) foot.appendChild(link(guide, 'Full guide →'));
     var setup = safeLink((links || guideLinks() || {}).observerGuideUrl);
     if (setup) {
-      foot.appendChild(d.createTextNode(' · '));
+      if (guide) foot.appendChild(d.createTextNode(' · '));
       foot.appendChild(link(setup, 'Set up an observer'));
     }
     root.appendChild(foot);
@@ -453,12 +493,16 @@
 
   var api = {
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
-    positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition,
+    positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
     parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter,
     positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp,
-    GUIDE_URL: GUIDE_URL, NONE_LABEL: NONE_LABEL,
-    _open: openPositionHelp,
+    guideUrl: guideUrl, GUIDE_PATH: GUIDE_PATH, NONE_LABEL: NONE_LABEL,
+    _open: openPositionHelp, _onHelpEvent: onHelpEvent,
   };
+  if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+    document.addEventListener('click', onHelpEvent, true);
+    document.addEventListener('keydown', onHelpEvent, true);
+  }
   // #1182: one module, two names. ObserverPosition is the Position state and
   // its help; ObserverApprox (#1122) is kept for the map and wardriving.
   if (typeof window !== 'undefined') { window.ObserverApprox = api; window.ObserverPosition = api; }
