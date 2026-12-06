@@ -217,28 +217,35 @@ func (s *Server) observerPostnummerWithNeighbours(ctx context.Context, obs []*Ob
 }
 
 // existingObserverIDs is the subset of ids (lowercase) that still has an
-// active observers row (#1201 review N6), so an observer removed since the
-// last rebuild is not served from the snapshot while its detail 404s. One
-// bulk query (resolveObserverIdentities, the active roster the rebuild
-// places from) over at most 2 × 50 keys: the stored id's case is not known,
-// so each id is looked up lowercase and uppercase, which keeps the id index.
+// active observers row (#1201 review N6, R1), so an observer removed since
+// the last rebuild is not served from the snapshot while its detail 404s.
+// The ingestor stores observer ids verbatim (observerIDRejectReason) and keys
+// neighbour edges by their lowercase form, and the snapshot is keyed
+// lowercase, so the stored id is compared by strings.ToLower in Go, as the
+// rebuild does. SQLite LOWER()/NOCASE fold only ASCII and would miss a label
+// such as "Århus". One query over the active roster, the same rows the
+// rebuild places from.
 func (s *Server) existingObserverIDs(ids []string) (map[string]bool, error) {
-	keys := make([]string, 0, 2*len(ids))
+	want := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		keys = append(keys, id)
-		if up := strings.ToUpper(id); up != id {
-			keys = append(keys, up)
-		}
+		want[id] = true
 	}
-	found, err := s.db.resolveObserverIdentities(keys)
+	rows, err := s.db.conn.Query(`SELECT id FROM observers WHERE inactive IS NULL OR inactive = 0`)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(found))
-	for id := range found {
-		out[strings.ToLower(id)] = true
+	defer rows.Close()
+	out := make(map[string]bool, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id = strings.ToLower(id); want[id] {
+			out[id] = true
+		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // handleObserverApproxNeighbors serves GET /api/observers/approx-neighbors.

@@ -914,3 +914,58 @@ func TestObserverApproxNeighborsDropsRemovedObserver(t *testing.T) {
 		t.Errorf("removed observer still served: %s", body)
 	}
 }
+
+// R1 (#1201 review r2): the ingestor stores observer ids verbatim (operator
+// labels may be mixed case) but keys neighbour edges by the lowercase id, so
+// such an observer is placed by the rebuild. The endpoint must serve it, as
+// the detail does.
+func TestObserverApproxNeighborsServesMixedCaseStoredID(t *testing.T) {
+	srv, router := e1197Server(t, e1197Config())
+	now := time.Now().UTC().Format(time.RFC3339)
+	op1122Exec(t, srv.db, "INSERT INTO observers (id, name, last_seen, first_seen) VALUES (?, ?, ?, ?)", "Aarhus-Obs", "Label", now, now)
+	op1122Exec(t, srv.db, "INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)", "aarhus-obs", nb1197A, 40, now)
+	op1122Exec(t, srv.db, "INSERT INTO neighbor_edges (node_a, node_b, count, last_seen) VALUES (?, ?, ?, ?)", "aarhus-obs", nb1197B, 20, now)
+	srv.recomputeObserverPostnummer()
+	if code, body := e1197Get(t, router, "/api/observers/Aarhus-Obs"); code != 200 || !strings.Contains(body, "approxNeighbors") {
+		t.Fatalf("fixture: detail = %d %s", code, body)
+	}
+	for _, q := range []string{"Aarhus-Obs", "aarhus-obs", "AARHUS-OBS"} {
+		sets, body := e1197Sets(t, router, "ids="+q)
+		if s, ok := sets["aarhus-obs"]; !ok || len(s.Neighbors) != 2 {
+			t.Errorf("ids=%s: mixed-case stored observer not served: %s", q, body)
+		}
+	}
+}
+
+// R2: a failing roster query is a 500, not an empty 200.
+func TestObserverApproxNeighborsRosterErrorIs500(t *testing.T) {
+	srv, router := e1197Server(t, e1197Config())
+	srv.recomputeObserverPostnummer()
+	if err := srv.db.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e1197Get(t, router, "/api/observers/approx-neighbors?ids="+ob1197Main); code != 500 {
+		t.Errorf("roster query error = %d %s, want 500", code, body)
+	}
+}
+
+// R3 (pins today's behaviour, #1201 review r2): an observer made inactive
+// after the rebuild is dropped by the endpoint (active roster) but still
+// served by the detail (GetObserverByID does not filter inactive). They
+// converge at the next rebuild.
+func TestObserverApproxNeighborsInactiveAfterRebuild(t *testing.T) {
+	srv, router := e1197Server(t, e1197Config())
+	srv.recomputeObserverPostnummer()
+	op1122Exec(t, srv.db, "UPDATE observers SET inactive = 1 WHERE id = ?", ob1197Main)
+	sets, body := e1197Sets(t, router, "ids="+ob1197Main)
+	if len(sets) != 0 {
+		t.Errorf("inactive observer served by the endpoint: %s", body)
+	}
+	if code, body := e1197Get(t, router, "/api/observers/"+ob1197Main); code != 200 || !strings.Contains(body, "approxNeighbors") {
+		t.Errorf("inactive observer detail = %d, want 200 with approxNeighbors (until the next rebuild): %s", code, body)
+	}
+	srv.recomputeObserverPostnummer()
+	if code, body := e1197Get(t, router, "/api/observers/"+ob1197Main); code != 200 || strings.Contains(body, "approxNeighbors") {
+		t.Errorf("after the rebuild the detail still serves the inactive observer's neighbours: %d %s", code, body)
+	}
+}
