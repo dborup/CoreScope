@@ -477,11 +477,20 @@
     return unit === '%' ? r1(v) + '%' : String(v);
   }
 
-  // hasData: a day with a non-zero value of any of keys. A 0 is drawn (the
-  // trim anchor, a quiet day) but is not a day of data for the gate (#1192).
-  function hasData(p, keys) {
-    for (var i = 0; i < keys.length; i++) { var v = p[keys[i]]; if (typeof v === 'number' && isFinite(v) && v > 0) return true; }
-    return false;
+  // gateDays is the days the gate counts (#1188 plan: "at least 7 days with
+  // a value"): from the first day with a non-zero value of any of keys, every
+  // day with a value, 0 included (a quiet day). Only null and missing days
+  // are skipped. The 0 anchor trimPoints draws before the first value is not
+  // counted (#1192 F1, F8).
+  function gateDays(points, keys) {
+    var out = [], started = false;
+    list(points).forEach(function (p) {
+      if (!p) return;
+      var vals = keys.map(function (k) { return p[k]; }).filter(function (v) { return typeof v === 'number' && isFinite(v); });
+      if (!started) started = vals.some(function (v) { return v > 0; });
+      if (started && vals.length) out.push(p);
+    });
+    return out;
   }
 
   // trimPoints drops the empty start of a chart (#1188): it starts on the
@@ -503,15 +512,14 @@
   function seriesKeys(d) { return d.series.map(function (s) { return s.key; }); }
 
   // trendGate says per chart whether it is drawn: from minDays (opts.minDays,
-  // else 7, or 2 with an admin view) days with a non-zero value. The zero
-  // anchor trimPoints keeps for drawing is not counted. days and since (the
-  // first such day) feed the note for the others.
+  // else 7, or 2 with an admin view) gateDays. days and since (the first
+  // non-zero day) feed the note for the others.
   function trendGate(view, opts) {
     var v = obj(view), o = obj(opts);
     var min = num(o.minDays) || (v.admin ? TREND_ADMIN_MIN_DAYS : TREND_MIN_DAYS);
     return chartDefs(v).map(function (d) {
       var keys = seriesKeys(d);
-      var days = trimPoints(v.points, keys).filter(function (p) { return p && hasData(p, keys); });
+      var days = gateDays(v.points, keys);
       return { key: d.key, label: d.gate, snapshots: !!d.snapshots, show: days.length >= min, days: days.length, since: days.length ? days[0].day : '', min: min };
     });
   }

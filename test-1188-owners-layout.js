@@ -177,9 +177,25 @@ test('trendGate: the launch shape (180 rebuilt days, links on the last 3) is 3 d
   eq(gateOf(AO.trendGate(AO.trendView({ points: pts(six) })), 'links').show, false, '6 non-zero days after rebuilt zeros');
 });
 
-test('trendGate: a 0 after the first link is drawn but is not a day with data', () => {
+test('trendGate: a 0 after the first link is a day with a value (#1192 F8)', () => {
   const g = gateOf(AO.trendGate(AO.trendView({ points: pts([0, 0, 2, 0, 3]) })), 'links');
+  eq([g.days, g.since], [3, iso(START + 2 * DAY)]);
+  // Station edits on one day, then 6 quiet days: 7 days with a value, a chart.
+  const e = (n) => ({ links: 1, verifiedLinks: 1, owners: 1, linkEdits: n, advertEdits: 0 });
+  const ed = gateOf(AO.trendGate(AO.trendView({ points: pts([e(0), e(0), e(4), e(0), e(0), e(0), e(0), e(0), e(0)]) })), 'edits');
+  eq([ed.show, ed.days, ed.since], [true, 7, iso(START + 2 * DAY)]);
+  // 5 quiet days after it: 6, still a note.
+  const ed6 = gateOf(AO.trendGate(AO.trendView({ points: pts([e(0), e(4), e(0), e(0), e(0), e(0), e(0)]) })), 'edits');
+  eq([ed6.show, ed6.days], [false, 6]);
+});
+
+test('trendGate: the 0 anchor before the first link is drawn but not counted (#1192 F1)', () => {
+  const v = AO.trendView({ points: pts([0, 0, 2, 3]) });
+  eq(AO.trimPoints(v.points, ['links']).map((p) => p.links), [0, 2, 3], 'the anchor is drawn');
+  const g = gateOf(AO.trendGate(v), 'links');
   eq([g.days, g.since], [2, iso(START + 2 * DAY)]);
+  // Nothing non-zero: no days, even with zeros.
+  eq(gateOf(AO.trendGate(AO.trendView({ points: pts([0, 0, 0]) })), 'links').days, 0);
 });
 
 test('trendGate: a missing day and a null value are not days with a value', () => {
