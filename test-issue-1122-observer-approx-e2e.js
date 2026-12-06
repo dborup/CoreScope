@@ -392,6 +392,19 @@ async function phone(page, base, api, theme) {
   await shot(page, 'map-phone-' + theme);
 }
 
+// Sideways scroll of the page, read once the layout has settled. Right after
+// the page renders, the Analytics tab strip is briefly wider than the phone
+// (196 px) before it lays out as a scroller; that clears within ~200 ms, so a
+// read straight after waitForSelector is a coin flip. Wait (up to 3 s) for the
+// overflow to reach 0, then re-read after two animation frames. A page that
+// really overflows never reaches 0, so the last reading is returned and the
+// caller's assertion still fails.
+async function settledOverflow(page) {
+  await page.waitForFunction(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0, null, { timeout: 3000, polling: 'raf' }).catch(() => {});
+  return page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() =>
+    res(document.documentElement.scrollWidth - document.documentElement.clientWidth)))));
+}
+
 // #1122 M3: Analytics → Wardriving, Coverage by Observer.
 async function wardriving(page, base, theme, phoneView) {
   await page.goto(base + '/#/analytics?tab=wardriving');
@@ -437,7 +450,6 @@ async function wardriving(page, base, theme, phoneView) {
       shown: r.width > 0 && r.height > 0, below: r.top >= chip.bottom - 1, color: getComputedStyle(n).color, muted,
       fits: r.right <= cell.getBoundingClientRect().right + 0.5 && n.scrollWidth <= n.clientWidth,
       targets: cell.querySelectorAll('a, button, input, [tabindex]').length,
-      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   }, 'E2E 1122 Airport');
   assert.ok(note, 'no touch note in the BLL Location cell');
@@ -448,7 +460,8 @@ async function wardriving(page, base, theme, phoneView) {
     assert.ok(note.display === 'block' && note.shown && note.below, 'touch note not visible under the chip: ' + JSON.stringify(note));
     assert.ok(note.fits, 'touch note clipped by its cell: ' + JSON.stringify(note));
     assert.equal(note.color, note.muted, 'touch note is not --text-muted');
-    assert.ok(note.overflow <= 0, 'sideways scroll on the phone: ' + note.overflow);
+    const overflow = await settledOverflow(page);
+    assert.ok(overflow <= 0, 'sideways scroll on the phone: ' + overflow);
   } else {
     assert.equal(note.display, 'none', 'touch note shown with a mouse');
   }
