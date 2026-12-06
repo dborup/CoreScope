@@ -63,6 +63,10 @@ func (e *photoCardEnv) card(t *testing.T, pk string) (status int, cache string) 
 	return w.Code, w.Header().Get("X-CoreScope-Card")
 }
 
+func (e *photoCardEnv) cacheControl(pk string) string {
+	return e.ns.get("/api/nodes/" + pk + "/card.png").Header().Get("Cache-Control")
+}
+
 func (e *photoCardEnv) lastDrawn(t *testing.T) image.Image {
 	t.Helper()
 	e.mu.Lock()
@@ -283,8 +287,13 @@ func TestNodeShare1146_UnreadablePhotoIsNotCached(t *testing.T) {
 			spoil(t, e)
 			for i := 0; i < 2; i++ {
 				code, c := e.card(t, pk)
-				if code != 200 || c != "miss" {
-					t.Fatalf("request %d: %d %s, want an uncached 200", i, code, c)
+				if code != 200 || c != "degraded" {
+					t.Fatalf("request %d: %d %s, want an uncached degraded 200", i, code, c)
+				}
+				// A degraded card must not be kept downstream under the
+				// photo's URL (review finding 1).
+				if cc := e.cacheControl(pk); cc != cardCacheDegraded {
+					t.Fatalf("request %d: Cache-Control %q, want %q", i, cc, cardCacheDegraded)
 				}
 				if e.lastDrawn(t) != nil {
 					t.Fatalf("request %d drew %v", i, sizeOf(e.lastDrawn(t)))
@@ -295,6 +304,41 @@ func TestNodeShare1146_UnreadablePhotoIsNotCached(t *testing.T) {
 			}
 		})
 	}
+	// Over the 1 MiB read cap: a valid JPEG padded past MaxPhotoStoredBytes
+	// is refused by readStationThumb, not decoded (review finding 2).
+	t.Run("over the read cap", func(t *testing.T) {
+		e := newPhotoCardEnv(t, nil)
+		pk := e.twoPhotoNode(t)
+		big := append(encodeTestJPEG(t, quadImage(300, 200)), make([]byte, 2<<20)...)
+		if err := os.WriteFile(filepath.Join(e.svc.photos.root, photoIDNewer, antennaclaim.PhotoThumbName), big, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.srv.readStationThumb(photoIDNewer); err == nil {
+			t.Fatal("readStationThumb accepted a 2 MiB thumbnail")
+		}
+		for i := 0; i < 2; i++ {
+			if code, c := e.card(t, pk); code != 200 || c != "degraded" {
+				t.Fatalf("request %d: %d %s", i, code, c)
+			}
+			if e.lastDrawn(t) != nil {
+				t.Fatalf("request %d drew %v", i, sizeOf(e.lastDrawn(t)))
+			}
+		}
+		if n := e.ns.c.cache.Len(); n != 0 {
+			t.Fatalf("%d cards cached", n)
+		}
+	})
+	// A healthy photo card keeps the long lifetime.
+	t.Run("healthy keeps max-age=600", func(t *testing.T) {
+		e := newPhotoCardEnv(t, nil)
+		pk := e.twoPhotoNode(t)
+		if cc := e.cacheControl(pk); cc != nodeCardCacheControl {
+			t.Fatalf("Cache-Control %q, want %q", cc, nodeCardCacheControl)
+		}
+		if cc := e.cacheControl(pk); cc != nodeCardCacheControl {
+			t.Fatalf("hit: Cache-Control %q, want %q", cc, nodeCardCacheControl)
+		}
+	})
 	// The bound itself is the thumbnail's.
 	if nodecard.PhotoMaxPx != antennaclaim.PhotoThumbMaxPx {
 		t.Fatalf("nodecard.PhotoMaxPx %d, thumbnail bound %d", nodecard.PhotoMaxPx, antennaclaim.PhotoThumbMaxPx)

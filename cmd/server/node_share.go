@@ -86,6 +86,10 @@ const (
 	// nodeCardCacheTTL is short: a node's stats move, a terrain does not.
 	nodeCardCacheTTL     = 10 * time.Minute
 	nodeCardCacheControl = "public, max-age=600"
+	// nodeCardDegradedCacheControl is for a card drawn without a photo it
+	// should have shown (#1146 M2): the terrain card's short degraded
+	// lifetime, so a crawler or unfurl does not keep it for the photo's URL.
+	nodeCardDegradedCacheControl = cardCacheDegraded
 )
 
 // nodeCards is the node card's state, built once by initNodeCards.
@@ -602,7 +606,13 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err == nil:
-		writeCardAs(w, b, "miss", nodeCardCacheControl)
+		// A card with a photo that was not cached lost the photo (draw): it
+		// is served as degraded, for the leader and any shared waiter alike.
+		if _, cached := c.cache.Get(key, c.now()); ns.photoID != "" && !cached {
+			writeCardAs(w, b, "degraded", nodeCardDegradedCacheControl)
+		} else {
+			writeCardAs(w, b, "miss", nodeCardCacheControl)
+		}
 	case r.Context().Err() != nil:
 	case isTerrainBusy(err):
 		c.limiter.refund(r)
