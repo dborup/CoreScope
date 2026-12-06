@@ -49,6 +49,7 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { requiredFile, stop, startServer, delay } = require('./tests/e2e-1055-live');
+const { touchSwipe } = require('./tests/e2e-touch-swipe');
 
 const SEED = 'test-fixtures/seed-1106-section-deeplink-node.sql';
 const PK = 'eeb75b1f886ef78a2986dd1948742819b74c3e3ab4f0911879aa484628bc20e4';
@@ -254,6 +255,9 @@ async function main() {
 
     // #1184 review F3: a real touch swipe (a tap does not move the box, so
     // nothing needed correcting and the step passed without any let-go).
+    // Stepped CDP touches (touchSwipe), not Input.synthesizeScrollGesture:
+    // a synthesized touch gesture scrolls nothing on Linux (#841, #1184
+    // round 2 F2), so the step could not tell a broken hold from a working one.
     // The reader swipes 200 px up, away from the section; under the hold the
     // late paths would put the section back with a scrollIntoView, undoing
     // it. The browser's own scroll anchoring may still shift scrollTop by a
@@ -268,7 +272,7 @@ async function main() {
         const box = await page.$eval('#nodeFullBody', (b) => { const r = b.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height * 0.3) }; });
         const cdp = await ctx.newCDPSession(page);
         const calls = await page.evaluate(() => window.__sivCalls);
-        await cdp.send('Input.synthesizeScrollGesture', { x: box.x, y: box.y, yDistance: 200, gestureSourceType: 'touch', speed: 800 });
+        await touchSwipe(page, cdp, box, -200, { scrollers: ['#nodeFullBody'] });
         const swiped = await still(page);
         assert.equal(await page.evaluate(() => window.__sivCalls), calls, id + ': scrollIntoView during the reader\'s swipe (' + before + ' → ' + swiped + ')');
         assert.ok(swiped < before - 50, id + ': the swipe did not scroll the page (' + before + ' → ' + swiped + ')');
