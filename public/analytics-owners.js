@@ -477,8 +477,10 @@
     return unit === '%' ? r1(v) + '%' : String(v);
   }
 
-  function hasValue(p, keys) {
-    for (var i = 0; i < keys.length; i++) { var v = p[keys[i]]; if (typeof v === 'number' && isFinite(v)) return true; }
+  // hasData: a day with a non-zero value of any of keys. A 0 is drawn (the
+  // trim anchor, a quiet day) but is not a day of data for the gate (#1192).
+  function hasData(p, keys) {
+    for (var i = 0; i < keys.length; i++) { var v = p[keys[i]]; if (typeof v === 'number' && isFinite(v) && v > 0) return true; }
     return false;
   }
 
@@ -501,14 +503,15 @@
   function seriesKeys(d) { return d.series.map(function (s) { return s.key; }); }
 
   // trendGate says per chart whether it is drawn: from minDays (opts.minDays,
-  // else 7, or 2 with an admin view) days with a value in its trimmed range.
-  // days and since (the first such day) feed the note for the others.
+  // else 7, or 2 with an admin view) days with a non-zero value. The zero
+  // anchor trimPoints keeps for drawing is not counted. days and since (the
+  // first such day) feed the note for the others.
   function trendGate(view, opts) {
     var v = obj(view), o = obj(opts);
     var min = num(o.minDays) || (v.admin ? TREND_ADMIN_MIN_DAYS : TREND_MIN_DAYS);
     return chartDefs(v).map(function (d) {
       var keys = seriesKeys(d);
-      var days = trimPoints(v.points, keys).filter(function (p) { return hasValue(p, keys); });
+      var days = trimPoints(v.points, keys).filter(function (p) { return p && hasData(p, keys); });
       return { key: d.key, label: d.gate, snapshots: !!d.snapshots, show: days.length >= min, days: days.length, since: days.length ? days[0].day : '', min: min };
     });
   }

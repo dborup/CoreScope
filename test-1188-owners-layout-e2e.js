@@ -198,8 +198,8 @@ const label = (vp, theme) => vp.width + 'x' + vp.height + (vp === PHONE ? ' touc
       await page.waitForSelector('.own-an-trend-gate', { timeout: 15000 });
       assert(rec.trend === 1, rec.trend + ' trend requests after opening');
       const note = await page.$eval('.own-an-trend-gate', (e) => e.textContent);
-      const linksSince = iso(END - 3 * DAY);
-      const want = 'A chart appears once it has 7 days of data. Links: 4 days so far (since ' + linksSince + '). Coverage: 2 daily snapshots so far. Station edits: 3 days so far (since ' + iso(END - 2 * DAY) + ').';
+      const linksSince = iso(END - 2 * DAY);
+      const want = 'A chart appears once it has 7 days of data. Links: 3 days so far (since ' + linksSince + '). Coverage: 2 daily snapshots so far. Station edits: 3 days so far (since ' + iso(END - 2 * DAY) + ').';
       assert(note === want, 'gate note\n  got  ' + note + '\n  want ' + want);
       assert(!(await page.$('.own-an-chart')), 'a chart drawn under the gate');
       assert(/[?&]oopen=trends\b/.test(await hash(page)), 'hash ' + await hash(page));
