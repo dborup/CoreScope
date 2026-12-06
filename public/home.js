@@ -528,6 +528,7 @@
       ? `<div class="my-nodes-more"><button type="button" class="btn btn-secondary my-nodes-more-btn" id="myNodesMore" data-testid="my-nodes-more">Show more (${page.more} more)</button></div>`
       : '';
     grid.innerHTML = observerNotice + cards.join('') + moreHtml;
+    fillObserverPositions(grid, observerRecords);
     keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
@@ -614,12 +615,28 @@
       <div class="mnc-observer-rows">
         <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
         <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
+        <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
       </div>
       <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
         <div class="mnc-val">${escapeHtml(traffic.value)}</div>
         <div class="mnc-lbl">${escapeHtml(traffic.label)}</div>
       </div>
     </div>`;
+  }
+
+  // #1182: each observer card's Position (GPS / ≈ estimate / None), built as
+  // DOM by observer-approx.js from the /api/observers record the grid already
+  // fetched once (observerRecords, one Map lookup per card). None and the ≈
+  // chip open the "how to set your position" help; their click and
+  // Enter/Space stop at the button, so the card does not open its health.
+  function fillObserverPositions(grid, records) {
+    const P = window.ObserverPosition;
+    if (!P) return;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-position-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      if (observer) slot.appendChild(P.positionCell(observer, document));
+    });
   }
 
   // The direct Observer page action. Only rendered for a matched observer;

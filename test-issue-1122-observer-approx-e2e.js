@@ -42,14 +42,14 @@
  *      Odense row opens the slide-over, which says "≈ 5000 Odense C" and
  *      "Estimated from 1 neighbour (no GPS)"; no sideways scroll. A real tap
  *      on "Open full detail" closes the slide-over and opens the full page,
- *      which shows the same Location card, uncovered. On the Map a real tap on the Aarhus marker opens its
+ *      which shows the same Position card (#1182; Location before), uncovered. On the Map a real tap on the Aarhus marker opens its
  *      popup.
  *   6. Full detail page #/observers/<id> (desktop, light and dark): a placed
- *      observer has a Location card with the chip and "Estimated from N
+ *      observer has a Position card (#1182) with the chip and "Estimated from N
  *      neighbours (no GPS)", its name markup as text and no coordinates; a
- *      fixture observer (not placed) has no Location card. (#1122 M3) The
+ *      fixture observer (not placed) has no chip in its Position card. (#1122 M3) The
  *      BLL observer's page shows Region BLL and "≈ 7100 Vejle"; the CPH
- *      observer's shows Region CPH and no Location card.
+ *      observer's shows Region CPH and None in its Position card.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -149,8 +149,10 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(SHOTS, '1122-' + name + '.png') });
 }
 
-// #1122: the full detail page's Location card for a placed observer.
-const DETAIL_LOC = '[data-testid="obs-detail-approx-location"]';
+// #1122: the full detail page's card for a placed observer. Since #1182 it
+// is the Position card, shown for every observer (GPS / ≈ / None); a placed
+// observer's card holds the chip.
+const DETAIL_LOC = '[data-testid="obs-detail-position"]';
 
 async function detailLocation(page, code, town, nb) {
   await page.waitForSelector(DETAIL_LOC, { timeout: 15000 });
@@ -158,20 +160,20 @@ async function detailLocation(page, code, town, nb) {
     label: e.querySelector('.stat-label').textContent,
     chip: e.querySelector('.obs-approx-badge').firstChild.textContent,
     note: e.querySelector('.obs-approx-note').textContent,
-    n: document.querySelectorAll('[data-testid="obs-detail-approx-location"]').length,
+    n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
     inGrid: !!e.closest('.obs-info-grid'),
     afterRegion: !!e.previousElementSibling && e.previousElementSibling.matches('[data-obs-card="region"]'),
     vis: e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0,
     text: e.innerText,
   }));
-  assert.equal(c.label, 'Location');
+  assert.equal(c.label, 'Position');
   assert.equal(c.chip, '≈ ' + code + ' ' + town);
   assert.equal(c.note, 'Estimated from ' + nb + ' (no GPS)');
-  assert.equal(c.n, 1, 'one Location card');
-  assert.ok(c.inGrid, 'Location card sits among the observer facts');
-  assert.ok(c.afterRegion, 'Location card sits right after Region');
-  assert.ok(c.vis, 'Location card not visible');
-  assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Location card: ' + c.text);
+  assert.equal(c.n, 1, 'one Position card');
+  assert.ok(c.inGrid, 'Position card sits among the observer facts');
+  assert.ok(c.afterRegion, 'Position card sits right after Region');
+  assert.ok(c.vis, 'Position card not visible');
+  assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Position card: ' + c.text);
 }
 
 async function detailDesktop(page, base, theme) {
@@ -182,19 +184,20 @@ async function detailDesktop(page, base, theme) {
   assert.equal(xss.img, false, 'markup in the name became an element');
   assert.ok(xss.title.includes('<img src=x'), 'name kept as text: ' + xss.title);
   await shot(page, 'detail-desktop-' + theme);
-  // A fixture observer (IATA fix, not placed) gets no Location card.
+  // A fixture observer (IATA fix, not placed) gets no chip: its Position
+  // card says GPS or None (#1182).
   const other = (await (await fetch(base + '/api/observers')).json()).observers.find(o => o.positionSource !== 'postnummer');
   assert.ok(other, 'no unplaced observer in the fixture');
   await page.goto(base + '/#/observers/' + encodeURIComponent(other.id));
   await page.waitForSelector('#obsDetailContent .obs-info-grid', { timeout: 15000 });
   await page.waitForTimeout(300);
-  assert.equal(await page.$$eval(DETAIL_LOC, l => l.length), 0, 'Location card on an unplaced observer');
+  assert.equal(await page.$eval(DETAIL_LOC + ' .obs-position', e => e.getAttribute('data-position')), other.hasPosition ? 'gps' : 'none', 'Position card on an unplaced observer');
   assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on an unplaced observer');
 }
 
 // #1122 M3: the BLL observer (IATA code and a neighbour) is placed, so its
-// full page shows Region BLL and the Location card; the CPH one (no
-// neighbour) keeps its region and gets no Location card.
+// full page shows Region BLL and the chip; the CPH one (no neighbour) keeps
+// its region and its Position card says None (#1182).
 async function detailIata(page, base) {
   await page.goto(base + '/#/observers/' + BLL);
   await detailLocation(page, '7100', 'Vejle', '1 neighbour');
@@ -203,7 +206,7 @@ async function detailIata(page, base) {
   await page.waitForSelector('#obsDetailContent .obs-info-grid', { timeout: 15000 });
   await page.waitForTimeout(300);
   assert.equal(await page.$eval('[data-obs-card="region"] .badge-region', b => b.textContent), 'CPH');
-  assert.equal(await page.$$eval(DETAIL_LOC, l => l.length), 0, 'Location card on the CPH observer');
+  assert.equal(await page.$eval(DETAIL_LOC + ' .obs-position', e => e.getAttribute('data-position')), 'none', 'Position card on the CPH observer');
   assert.equal(await page.$$eval('#obsDetailContent .obs-approx-badge', l => l.length), 0, 'chip on the CPH observer');
 }
 
@@ -374,7 +377,7 @@ async function phone(page, base, api, theme) {
     const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
     return !!hit && e.contains(hit);
   });
-  assert.ok(onTop, 'Location card is covered');
+  assert.ok(onTop, 'Position card is covered');
   // The card fits the phone (the page header's "Compare with" picker
   // overflows on every observer's detail page already; not this card).
   const fit = await page.$eval(DETAIL_LOC, e => ({ right: e.getBoundingClientRect().right, w: document.documentElement.clientWidth, sw: e.scrollWidth, cw: e.clientWidth }));

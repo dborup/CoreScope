@@ -618,7 +618,10 @@
 
 /* Responsive */
 @media (max-width: 640px) {
-  .my-nodes-grid { grid-template-columns: 1fr; padding: 0 12px 16px; }
+  /* minmax(0, 1fr), not 1fr: a 1fr track is at least the card's min-content
+     width (405 px with the Status evidence rows, #1182), so an observer card
+     pushed the page to 420 px at 375 px. The rows wrap inside the card. */
+  .my-nodes-grid { grid-template-columns: minmax(0, 1fr); padding: 0 12px 16px; }
   .mnc-remove { opacity: 1; }
   /* #262 — one column on a phone: the nowrap traffic label would otherwise
      squeeze the status rows below their own text width. */

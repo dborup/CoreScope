@@ -256,6 +256,40 @@ t('the None colour is a theme variable mapped in the customizer, no hardcoded co
   assert.match(cz, /var ADVANCED_KEYS = \[[^\]]*'obsPositionNone'/);
 });
 
+t('the owner guide has the section the help links to, with the same verified steps', () => {
+  const md = fs.readFileSync(path.join(__dirname, 'docs/user-guide/owner-guide.md'), 'utf8');
+  const heading = md.split('\n').find(l => /^## Set your observer/.test(l));
+  assert.ok(heading, 'the guide section');
+  // GitHub's anchor: lower case, punctuation dropped, spaces to hyphens.
+  const slug = heading.replace(/^##\s+/, '').toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/ /g, '-');
+  assert.strictEqual(P.GUIDE_URL.split('#')[1], slug);
+  const sec = md.slice(md.indexOf(heading), md.indexOf('\n## ', md.indexOf(heading) + 3));
+  for (const s of ['set lat 55.6761', 'set lon 12.5683', 'config.meshcore.io', '`advert`', '12 hours',
+    'get advert.loc', 'set advert.loc prefs', 'off by default', 'IATA', 'region, not a position', '0, 0',
+    '#/observers?position=none', 'a292187']) {
+    assert.ok(sec.includes(s), 'guide mentions ' + JSON.stringify(s));
+  }
+});
+
+t('My Mesh: the Position row label and tip are module constants', () => {
+  const c2 = { window: {} };
+  vm.createContext(c2);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/my-mesh-observers.js'), 'utf8'), c2);
+  const M = c2.window.MyMeshObservers;
+  assert.strictEqual(M.POSITION_ROW_LABEL, 'Position');
+  assert.ok(/GPS/.test(M.POSITION_TIP) && /None/.test(M.POSITION_TIP) && /≈/.test(M.POSITION_TIP));
+  const home = fs.readFileSync(path.join(__dirname, 'public/home.js'), 'utf8');
+  assert.match(home, /MyMeshObservers\.POSITION_ROW_LABEL/);
+  assert.match(home, /P\.positionCell\(observer, document\)/, 'the card uses the shared helper');
+});
+
+t('detail page: one Position card from the shared helper, for every state', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/observer-detail.js'), 'utf8');
+  assert.match(src, /function appendPositionCard\(el, obs\)/);
+  assert.match(src, /P\.positionCell\(obs, document\)/);
+  assert.ok(!/isApprox\(obs\)/.test(src), 'no longer only for an estimate');
+});
+
 t('perf: classifying and filtering 5 000 observers takes < 20 ms', () => {
   const list = [];
   for (let i = 0; i < 5000; i++) list.push(i % 3 === 0 ? gps : (i % 3 === 1 ? approx : none));

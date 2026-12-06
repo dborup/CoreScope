@@ -216,6 +216,37 @@ There is no runtime in hours: the site does not measure consumption. The station
 - **Owners** (`#/analytics?tab=owners`): how many nodes have an owner, how much of the network is covered and how complete the station data is. The totals count every link, whether the owner opted in or not, and name no one.
 - **The public owner list** on the Owners tab names only owners who opt in. To opt in, tick **Show me as an owner of this node publicly (owner list and the node page count)** on the node's card on your account page. If you opt in, your newest public contact saved through a link becomes your name there. Without a public contact you are listed as "Anonymous owner".
 
+## Set your observer's position
+
+An observer is a device that uploads what it hears (an MQTT uplink). The **Observers** page has a **Position** column, and the observer's own page and its My Mesh card show the same thing:
+
+- **GPS**: the observer's node sends its own position in its adverts.
+- **≈ 8000 Aarhus C** (an example): no position of its own, so the site estimates the postnummer from the observer's neighbours. Shown only where the operator turned the estimate on.
+- **None**: no position. The observer is not on the map, and distance and coverage features leave it out.
+
+Tap **None** or the **≈** chip for these steps. `#/observers?position=none` lists every observer without a position.
+
+CoreScope takes an observer's position **only from its own node adverts**. A position of `0, 0` counts as none: that is the firmware default before anyone sets one.
+
+### Repeater or room server
+
+1. Set the position in decimal degrees, for example `set lat 55.6761` and `set lon 12.5683`. Without the command line, connect over USB at [config.meshcore.io](https://config.meshcore.io) and set the location there.
+2. Send an advert with `advert`, or wait for the automatic one. A repeater sends one every 12 hours by default. No reboot is needed.
+3. Still missing? `get advert.loc` must not say `none`. Set it with `set advert.loc prefs` (send the position from `set lat` / `set lon`). A node with GPS can use `share` instead, to send its live GPS fix.
+
+### Companion
+
+1. Set the position in the MeshCore app, **and** turn on sharing your location in adverts. It is off by default on a companion.
+2. Send an advert from the app. A companion advertises only when you tell it to.
+
+The exact menu names in the app are not given here yet: they have not been checked on a current app.
+
+### What does not set a position
+
+The uploader's IATA code (for example `CPH`) is a region, not a position. It never puts the observer on the map as GPS.
+
+Sources: MeshCore `docs/cli_commands.md` ("View or change this node's latitude/longitude", "Send a flood advert", "View or change the GPS advert policy"), `docs/faq.md` (config.meshcore.io, the 12-hour advert), `src/helpers/CommonCLI.cpp` (`set advert.loc`, available on every repeater and room server build) and `src/helpers/CompanionNodePrefs.h` (`advert_loc_policy = 0`, no location in a companion's adverts), checked at MeshCore commit `a292187`.
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |

@@ -25,6 +25,15 @@
  *      bottom sheet inside the screen with a ≥ 44 px close button, and no
  *      sideways scroll.
  *   5. axe (the CI ruleset) on the help, desktop and phone, light and dark.
+ *   6. (M3) The observer detail page, 1280x800 and 375x560 touch, light and
+ *      dark: a Position card right after Region for the GPS, the 0,0 and the
+ *      estimated observer (GPS / None / the chip with "Estimated from 2
+ *      neighbours (no GPS)"), from the detail response alone; None opens the
+ *      help without navigating, inside the screen on the phone.
+ *   7. (M3) My Mesh on Home with the three observers as My Mesh nodes, the
+ *      same sizes and themes: each card's "Observer reporting" section has a
+ *      Position row with the right state; a tap on None opens the help and
+ *      does not open the card's health panel; focus returns to the button.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -316,6 +325,88 @@ async function phone(page, base, api, theme) {
   assert.deepEqual(page._errors, []);
 }
 
+async function detailPage(page, base, theme, phoneView) {
+  const card = '[data-testid="obs-detail-position"]';
+  const read = () => page.$eval(card, c => ({
+    label: c.querySelector('.stat-label').textContent,
+    state: c.querySelector('.obs-position').getAttribute('data-position'),
+    text: c.innerText,
+    afterRegion: c.previousElementSibling && c.previousElementSibling.getAttribute('data-obs-card') === 'region',
+    n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
+  }));
+  for (const [id, state] of [[GPS, 'gps'], [APPROX, 'approx'], [ZERO, 'none']]) {
+    await page.goto(base + '/#/observers/' + id);
+    await page.waitForSelector(card + ' .obs-position', { timeout: 20000 });
+    const c = await read();
+    assert.equal(c.label, 'Position');
+    assert.equal(c.state, state, id + ': ' + JSON.stringify(c));
+    assert.ok(c.afterRegion, 'the Position card sits right after Region');
+    assert.equal(c.n, 1);
+    if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
+    if (state === 'approx') assert.ok(c.text.includes('≈ 8000 Aarhus C') && c.text.includes('Estimated from 2 neighbours (no GPS)'), c.text);
+    if (state === 'none') assert.ok(c.text.includes('None'), c.text);
+    assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Position card: ' + c.text);
+  }
+  // On the 0,0 observer's page: None opens the help, the page stays.
+  const sel = card + ' .obs-position-none';
+  await page.$eval(card, c => c.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(400);
+  if (phoneView) await tapWhenSettled(page, sel, { minHeight: 20 }); else await page.click(sel);
+  await helpOpen(page);
+  assert.equal(await page.evaluate(() => location.hash), '#/observers/' + ZERO);
+  const box = await page.$eval(DLG, d => { const r = d.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, vw: innerWidth, vh: innerHeight }; });
+  assert.ok(box.l >= -0.5 && box.r <= box.vw + 0.5 && box.t >= -0.5 && box.b <= box.vh + 0.5, 'help off screen: ' + JSON.stringify(box));
+  await shot(page, 'detail-help-' + (phoneView ? 'phone-' : 'desktop-') + theme);
+  await page.keyboard.press('Escape');
+  await closedWithFocusOn(page, ZERO);
+  if (phoneView) {
+    const fit = await page.$eval(card, e => ({ right: e.getBoundingClientRect().right, w: document.documentElement.clientWidth }));
+    assert.ok(fit.right <= fit.w + 1, 'the Position card overflows the phone: ' + JSON.stringify(fit));
+  }
+  await shot(page, 'detail-' + (phoneView ? 'phone-' : 'desktop-') + theme);
+  assert.deepEqual(page._errors, []);
+}
+
+async function myMesh(page, base, theme, phoneView) {
+  await page.addInitScript(keys => {
+    localStorage.setItem('meshcore-user-level', 'experienced');
+    localStorage.setItem('meshcore-my-nodes', JSON.stringify(keys.map(pubkey => ({ pubkey, name: 'Node ' + pubkey.slice(0, 6) }))));
+  }, [GPS, ZERO, APPROX]);
+  await page.goto(base + '/#/home');
+  await page.waitForFunction(() => document.querySelectorAll('.my-node-card .mnc-observer-position .obs-position').length === 3, null, { timeout: 20000 });
+  const rows = await page.$$eval('.my-node-card', cards => cards.map(c => {
+    const row = c.querySelector('.mnc-observer-position');
+    return { key: c.getAttribute('data-key'), label: row.querySelector('strong').textContent, state: row.querySelector('.obs-position').getAttribute('data-position'), section: !!row.closest('.mnc-observer-panel') };
+  }));
+  const by = Object.fromEntries(rows.map(r => [r.key, r]));
+  assert.equal(by[GPS].state, 'gps');
+  assert.equal(by[ZERO].state, 'none', 'the 0,0 observer is None on My Mesh');
+  assert.equal(by[APPROX].state, 'approx');
+  assert.ok(rows.every(r => r.label === 'Position' && r.section), JSON.stringify(rows));
+  // My Mesh fetches /api/observers once for the grid, never per card.
+  const sel = '.my-node-card[data-key="' + ZERO + '"] .mnc-observer-position .obs-position-none';
+  await page.$eval(sel, b => b.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(400);
+  await shot(page, 'mymesh-' + (phoneView ? 'phone-' : 'desktop-') + theme);
+  if (phoneView) await tapWhenSettled(page, sel, { minHeight: 20 }); else await page.click(sel);
+  await helpOpen(page);
+  assert.equal(await page.evaluate(() => location.hash), '#/home');
+  assert.equal(await page.evaluate(() => { const h = document.getElementById('homeHealth'); return !!h && h.classList.contains('visible'); }), false, 'the card opened its health panel');
+  const box = await page.$eval(DLG, d => { const r = d.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, vw: innerWidth, vh: innerHeight }; });
+  assert.ok(box.l >= -0.5 && box.r <= box.vw + 0.5 && box.t >= -0.5 && box.b <= box.vh + 0.5, 'help off screen: ' + JSON.stringify(box));
+  await page.keyboard.press('Escape');
+  await closedWithFocusOn(page, ZERO);
+  // Enter on the focused button opens the help, not the card's health.
+  await page.keyboard.press('Enter');
+  await helpOpen(page);
+  assert.equal(await page.evaluate(() => { const h = document.getElementById('homeHealth'); return !!h && h.classList.contains('visible'); }), false, 'Enter reached the card');
+  await page.keyboard.press('Escape');
+  await closedWithFocusOn(page, ZERO);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  assert.ok(overflow <= 1, 'sideways scroll ' + overflow);
+  assert.deepEqual(page._errors, []);
+}
+
 async function axe(browser, base, theme, phoneView) {
   const { AxeBuilder } = require('@axe-core/playwright');
   const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
@@ -379,6 +470,22 @@ async function main() {
         try { await phone(page, srv.base, api, theme); }
         finally { await page.context().close(); }
       });
+    }
+    for (const theme of ['light', 'dark']) {
+      for (const phoneView of [false, true]) {
+        const size = phoneView ? '375x560 touch ' : '1280x800 ';
+        const vp = phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 };
+        await step(size + theme + ': the detail page Position card (GPS, ≈, None) and its help', async () => {
+          const page = await newPage(browser, theme, vp, phoneView);
+          try { await detailPage(page, srv.base, theme, phoneView); }
+          finally { await page.context().close(); }
+        });
+        await step(size + theme + ': My Mesh Position rows, None opens the help, not the card', async () => {
+          const page = await newPage(browser, theme, vp, phoneView);
+          try { await myMesh(page, srv.base, theme, phoneView); }
+          finally { await page.context().close(); }
+        });
+      }
     }
     for (const theme of ['light', 'dark']) {
       for (const phoneView of [false, true]) {
