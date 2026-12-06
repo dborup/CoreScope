@@ -15,12 +15,15 @@
  * deps.holdMs the scroll runs again every deps.checkMs for holdMs after its
  * first run, and aligner() puts the section back where it belongs.
  *
- * create(deps) returns { schedule(key, scroll), reset() }:
+ * create(deps) returns { schedule(key, scroll), rerender(), reset() }:
  *   schedule  runs scroll() after deps.delayMs, then (with deps.holdMs)
  *             every deps.checkMs until holdMs after that first run, unless
  *             key is the deep link already handled (a re-render of the same
  *             one); the reader touching, clicking, scrolling with a wheel
  *             or typing ends it, before or during the hold;
+ *   rerender  the page is about to render the same link again: during a
+ *             pending scroll or a hold it calls scroll(true), which only
+ *             looks at the page before it is replaced and must not scroll;
  *   reset     forgets the handled link and drops a pending scroll or hold
  *             (the page was left).
  * deps: { win, setTimeout, clearTimeout, delayMs, holdMs = 0,
@@ -34,9 +37,11 @@
  * already, box is at its end (el is the last section), box is still moving
  * (its own smooth scroll), or el is hidden or not laid out. It returns
  * false, so the hold ends, once box was scrolled by something else while
- * el kept its place in the page (a script, a scrollbar drag); a new el (a
- * re-render of the same page) is not that, the run starts over from it. Its first
- * scroll is smooth, as the arrival scroll always was; the corrections after
+ * el kept its place in the page (a script, a scrollbar drag). A re-render
+ * moves box too: it puts back scrollTop, or the new page, still shorter,
+ * clamps it. So scroll(true), just before the re-render, does that check on
+ * the page as it still is, and the next run starts over (#1184 review F1,
+ * F3). Its first scroll is smooth, as the arrival scroll always was; the corrections after
  * it are instant, so none is still on its way when the reader takes over
  * (a running smooth scroll outlives the input that ends the hold).
  * Guarded by test-deep-link-scroll.js.
@@ -54,8 +59,10 @@
     var handled = null;
     var timer = null;
     var onInput = null;
+    var current = null;
 
     function stop() {
+      current = null;
       if (timer !== null) { deps.clearTimeout(timer); timer = null; }
       if (onInput) {
         for (var i = 0; i < INPUT_EVENTS.length; i++) win.removeEventListener(INPUT_EVENTS[i], onInput, LISTEN);
@@ -67,6 +74,7 @@
       if (key === handled) return false;
       stop();
       handled = key;
+      current = scroll;
       onInput = function () { stop(); };
       for (var i = 0; i < INPUT_EVENTS.length; i++) win.addEventListener(INPUT_EVENTS[i], onInput, LISTEN);
       var holdMs = deps.holdMs || 0, checkMs = deps.checkMs || 250, held = 0;
@@ -80,12 +88,16 @@
       return true;
     }
 
+    function rerender() {
+      if (current && current(true) === false) stop();
+    }
+
     function reset() {
       stop();
       handled = null;
     }
 
-    return { schedule: schedule, reset: reset };
+    return { schedule: schedule, rerender: rerender, reset: reset };
   }
 
   // How far (px) the section may sit from the top of the box and still be
@@ -93,33 +105,32 @@
   var TOLERANCE_PX = 3;
 
   function aligner(find) {
-    // last: the section element, the box's scrollTop and the section's place
-    // in the scrolled content at the previous run; mine: the box may still be
-    // moving from this aligner's own scroll (smooth, or an instant one since
-    // the last run).
+    // last: the box's scrollTop and the section's place in the scrolled
+    // content at the previous run; mine: the box may still be moving from
+    // this aligner's own scroll (smooth, or an instant one since the last
+    // run).
     var last = null, mine = false, scrolled = false;
-    return function () {
+    return function (beforeRender) {
       var t = find();
       var box = t && t.box, el = t && t.el;
       if (!box || !el || el.hidden || !el.getClientRects().length) { last = null; return true; }
       var top = box.scrollTop;
       var off = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
       var at = top + off;
-      // A new section element: the page re-rendered (theme-refresh and the
-      // like replace the body and restore or clamp scrollTop). That moved the
-      // box, not the reader: align again instead of letting go.
-      if (last && last.el !== el) { last = null; mine = false; }
       if (last && top !== last.top) {
         // The box scrolled while the section kept its place in the page,
         // and not by this aligner: the reader or a page script did it (a
         // scrollbar drag sends no input event). Let go.
         if (!mine && Math.abs(at - last.at) <= TOLERANCE_PX) return false;
         // Its own scroll on its way, or scroll anchoring.
-        last = { el: el, top: top, at: at };
-        return true;
+        if (!beforeRender) { last = { top: top, at: at }; return true; }
       }
+      // The page renders again next (theme-refresh and the like), and
+      // restores or clamps scrollTop: that moves the box, not the reader.
+      // The next run starts over from the new page.
+      if (beforeRender) { last = null; mine = false; return true; }
       mine = false;
-      last = { el: el, top: top, at: at };
+      last = { top: top, at: at };
       if (Math.abs(off) <= TOLERANCE_PX) return true;
       if (off > 0 && top >= box.scrollHeight - box.clientHeight - 1) return true;
       el.scrollIntoView({ behavior: scrolled ? 'auto' : 'smooth', block: 'start' });

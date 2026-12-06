@@ -269,6 +269,7 @@ test('#1106 a scroll() that returns false ends the hold (the page was scrolled a
 
 // aligner(find): one run of the hold. find() returns { box, el }: the scroll
 // box and the section, looked up on each run (a re-render replaces them).
+// scroll(true) runs just before a re-render.
 function fakeBox(o) {
   return Object.assign({ scrollTop: 0, scrollHeight: 3000, clientHeight: 600, getBoundingClientRect() { return { top: 100 }; } }, o);
 }
@@ -361,17 +362,91 @@ test('#1106 aligner keeps holding when the section moves in the page (late conte
 
 test('#1106 aligner keeps holding across a re-render of the same node (new section element, other scrollTop)', () => {
   // loadFullNode replaces #nodeFullBody on theme-refresh / timestamp-mode-changed /
-  // site-admin-changed and restores (or the shorter page clamps) scrollTop. The
-  // section is a new element at the same place in the page: not someone else's scroll.
+  // site-admin-changed and restores (or the shorter page clamps) scrollTop. It
+  // calls scroll(true) first; the box moving after that is not someone else's scroll.
   const { api } = loadHold();
   const box = fakeBox({ scrollTop: 1550 });
   let el = fakeSection(box, 1550);
   const run = api.aligner(() => ({ box, el }));
   assert.notStrictEqual(run(), false); // in place
+  assert.notStrictEqual(run(true), false, 'let go before a re-render of a page in place');
+  assert.deepStrictEqual(el.scrolls, [], 'scroll(true) scrolled');
   el = fakeSection(box, 1550); // the re-render: same box, new section element
   box.scrollTop = 1303; // restored / clamped by the re-render
   assert.notStrictEqual(run(), false, 'let go after a re-render of the same node');
   assert.strictEqual(el.scrolls.length, 1, 'did not put the section back after the re-render');
+});
+
+// #1184 review F1 (test-1018-m2d-clear-only-e2e.js): a page script scrolls
+// the box away and the page re-renders before the next 250 ms run. The
+// re-render keeps the scrolled-away scrollTop and replaces the section; the
+// hold must not put the section back.
+test('#1184 F1 a foreign scroll and a re-render inside one run end the hold', () => {
+  const { win, clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  const first = el;
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  box.scrollTop = 0; // the script scrolls away; no run sees it before…
+  dls.rerender(); // …the re-render, which keeps scrollTop 0
+  el = fakeSection(box, 1550);
+  clock.advance(5000);
+  assert.deepStrictEqual(first.scrolls.concat(el.scrolls), [], 'scrolled back after the page was scrolled away');
+  assert.strictEqual(box.scrollTop, 0);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+  assert.strictEqual(win.count(), 0, 'input listeners left behind');
+});
+
+test('#1184 F1 rerender(): a re-render that puts back a clamped scrollTop (new section element) keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  box.scrollTop = 1303; // the new page was still short when scrollTop was put back
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+// Why the check runs before the re-render: scroll anchoring moves the box
+// with the section when content above it comes in. Comparing only the
+// scrollTop the re-render keeps with the last run's would read that as
+// someone else's scroll and let go; the section's place in the page, still
+// measurable before the re-render, tells them apart.
+test('#1184 F1 scroll anchoring just before a re-render keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  el.docTop = 1750; box.scrollTop = 1750; // content above came in, anchored
+  dls.rerender();
+  el = fakeSection(box, 1750);
+  box.scrollTop = 1500; // restored, then clamped by the shorter new page
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+test('#1184 F1 rerender() with no pending scroll or hold does nothing; during the delay it only looks', () => {
+  const { clock, dls, api } = loadHold();
+  dls.rerender(); // nothing scheduled
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1550, { scrollIntoView(opts) { this.scrolls.push(opts); box.scrollTop = this.docTop; } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(100);
+  dls.rerender(); // inside the delay: no scroll yet
+  assert.deepStrictEqual(el.scrolls, []);
+  clock.advance(200);
+  assert.strictEqual(el.scrolls.length, 1, 'the first run did not scroll');
+  clock.advance(20000);
+  dls.rerender(); // after the hold
+  assert.strictEqual(el.scrolls.length, 1);
+  assert.strictEqual(clock.pending(), 0);
 });
 
 test('#1106 aligner: an instant correction is its own scroll, not someone else\'s', () => {

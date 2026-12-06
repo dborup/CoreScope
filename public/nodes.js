@@ -1247,6 +1247,9 @@
       // keep what they show until their answer replaces it, so the page has
       // its old height by then.
       const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      // The ?section= hold (#1106) checks the page before it is replaced,
+      // since the re-render moves the box too (#1184 review F1, F3).
+      if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
       body.setAttribute('data-node', pubkey);
       body.innerHTML = `
