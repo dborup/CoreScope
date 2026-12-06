@@ -419,7 +419,15 @@
   // (#1182) and #1183's score breakdown and help topics.
   function openSheet(anchor, opts) {
     var d = document;
-    if (_openDialog) _openDialog.close();
+    // Detach the replaced sheet now: the browser fires its `close` event as
+    // a queued task, so removal in that handler alone leaves it in the DOM
+    // for a moment. Its late handler is then a no-op (_openDialog is the
+    // new sheet, so it neither clears it nor moves the focus).
+    if (_openDialog) {
+      var prev = _openDialog;
+      prev.close();
+      if (prev.parentNode) prev.parentNode.removeChild(prev);
+    }
     var dlg = d.createElement('dialog');
     dlg.className = 'obs-pos-help';
     dlg.setAttribute('data-testid', opts.testid || 'obs-help');

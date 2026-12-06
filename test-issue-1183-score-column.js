@@ -226,6 +226,26 @@ t('the guide has a section for every topic anchor', () => {
   }
 });
 
+// The PR #1205 review's F2–F6: the texts say what the ingestor does
+// (cmd/ingestor/main.go: status is counted for any IATA, only the global
+// observerIATAWhitelist drops it; the per-source iataFilter drops packets
+// only; db.go normalizeReportTS: a neighbour report > 15 min ahead or with
+// no time zone is not counted).
+t('topic texts match the ingestor (IATA, region filters, neighbour report times, default weights)', () => {
+  const text = topic => U.topicContent(topic, twoDed, ctx.document).body.textContent;
+  const md = fs.readFileSync(path.join(__dirname, 'docs/user-guide/owner-guide.md'), 'utf8');
+  for (const [where, s] of [['help', text('reporting') + text('packets') + text('clock') + text('clock-offset') + text('neighbors')], ['guide', md]]) {
+    assert.ok(!/or the message is not counted|so set an IATA code|but not status|always has|dated in the future is dropped/.test(s), where + ': an old, wrong claim');
+    assert.ok(s.includes('If the operator limits observers to some regions, the IATA code must be one of them.'), where + ': reporting IATA');
+    assert.ok(s.includes('a per-source region filter drops packets but keeps status'), where + ': packets region filter');
+    assert.ok(/global observer-region limit drops both/.test(s), where + ': the global limit drops both');
+    assert.ok(/more than 15 minutes ahead, or with no time zone in its timestamp, is not counted/.test(s), where + ': neighbour report drop');
+    assert.ok(/clock running behind makes reports look old/.test(s), where + ': a clock behind');
+    assert.ok(/and so does the observer firmware/.test(s), where + ': clock wording');
+    assert.ok(/[Aa]t the default weights/.test(s), where + ': default weights');
+  }
+});
+
 // ── The deep link ──
 t('parseSortLink: ?sort= and ?dir=, unknown values ignored', () => {
   const p = h => JSON.parse(JSON.stringify(U.parseSortLink(h)));
@@ -298,6 +318,75 @@ t('perf: 2,000 score cells as strings in under 10 ms', () => {
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.ok(n > 0);
   assert.ok(ms < 10, ms.toFixed(2) + ' ms');
+});
+
+// A browser fires a <dialog>'s `close` event as a queued task, not inside
+// close(). This fake does the same (the queue runs on flush()), so a sheet
+// that only leaves the DOM in its close handler is still there right after
+// the next one opens: the PR #1205 review's F1.
+function dialogDoc() {
+  const queue = [];
+  function el(tag) {
+    const node = {
+      tagName: tag.toUpperCase(), children: [], attrs: {}, className: '', listeners: {}, parentNode: null, open: false, _text: '',
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+      appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+      removeChild(c) { this.children = this.children.filter(x => x !== c); c.parentNode = null; return c; },
+      remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+      get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === body; },
+      addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+      focus() { doc.activeElement = this; },
+      showModal() { this.open = true; },
+      close() {
+        if (!this.open) return;
+        this.open = false;
+        queue.push(() => (this.listeners.close || []).forEach(fn => fn({ target: this })));
+      },
+      get textContent() { return this._text + this.children.map(c => c.textContent).join(''); },
+      set textContent(v) { this._text = String(v); this.children = []; },
+    };
+    return node;
+  }
+  const body = el('body');
+  const doc = {
+    body, activeElement: null,
+    createElement: el,
+    createElementNS: (_, tag) => el(tag),
+    createTextNode: s => ({ tagName: '#text', children: [], textContent: String(s) }),
+    flush() { while (queue.length) queue.shift()(); },
+  };
+  return doc;
+}
+
+t('openSheet: one sheet at a time, at once — the replaced dialog leaves the DOM synchronously (F1)', () => {
+  const doc = dialogDoc();
+  const win = { addEventListener() {}, removeEventListener() {} };
+  const c = { window: win, document: doc, Number, Math, String, encodeURIComponent, decodeURIComponent, URLSearchParams };
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/observer-approx.js'), 'utf8'), c);
+  const A = c.window.ObserverApprox;
+  const anchor = doc.createElement('span');
+  doc.body.appendChild(anchor);
+  const first = A.openSheet(anchor, { title: 'One', body: doc.createElement('div'), testid: 'obs-score-breakdown' });
+  assert.deepStrictEqual(doc.body.children.filter(n => n.tagName === 'DIALOG'), [first]);
+  const second = A.openSheet(anchor, { title: 'Two', body: doc.createElement('div'), testid: 'obs-help', topic: 'packets' });
+  // Before the queued close event runs: only the new sheet is in the DOM.
+  assert.deepStrictEqual(doc.body.children.filter(n => n.tagName === 'DIALOG').map(n => n.getAttribute('data-testid')), ['obs-help']);
+  assert.strictEqual(first.open, false, 'the replaced sheet is closed');
+  assert.strictEqual(first.parentNode, null, 'the replaced sheet is detached');
+  // The late close event of the first sheet changes nothing: the new one
+  // stays open, keeps its focus, and the anchor does not steal it back.
+  const focused = doc.activeElement;
+  doc.flush();
+  assert.strictEqual(second.open, true);
+  assert.strictEqual(second.parentNode, doc.body);
+  assert.strictEqual(doc.activeElement, focused, 'focus stays in the new sheet');
+  // Closing the second sheet returns focus to the anchor.
+  second.close();
+  doc.flush();
+  assert.strictEqual(second.parentNode, null);
+  assert.strictEqual(doc.activeElement, anchor);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

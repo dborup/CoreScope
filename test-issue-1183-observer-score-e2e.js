@@ -206,6 +206,19 @@ async function desktop(page, base, api, theme) {
   await page.keyboard.press('Escape');
   await closedWithFocusOnScore(page, NEVER);
 
+  // One sheet at a time, at once: in the same task as the click that opens
+  // the help, the breakdown is already gone (a browser queues <dialog>'s
+  // close event, so removal in that handler alone is too late; review F1).
+  await reveal(page);
+  await page.click(scoreSel(LAG));
+  await dialogOpen(page, BD);
+  assert.deepEqual(await page.$eval(BD + ' .obs-score-ded >> nth=0', b => {
+    b.click();
+    return [...document.querySelectorAll('dialog.obs-pos-help')].map(d => d.getAttribute('data-testid') + ':' + d.open);
+  }), ['obs-help:true'], 'the breakdown leaves the DOM in the same task');
+  await page.keyboard.press('Escape');
+  await closedWithFocusOnScore(page, LAG);
+
   // Every deduction of every seeded row opens its own help topic; Escape
   // returns focus to that row's score.
   for (const id of [STALE, LAG, NEVER, OFFLINE]) {
@@ -314,6 +327,18 @@ async function deepLink(browser, base, api) {
     assert.ok(rows.some(r => r.id === NEVER) && rows.some(r => r.id === STALE));
     const v = rows.map(r => Number(r.value));
     for (let i = 1; i < v.length; i++) assert.ok(v[i] >= v[i - 1], 'ascending at ' + i);
+    // A header click while ?position= is set keeps the filter in the hash
+    // and on the table (review F7), without a history entry.
+    const len0 = await page.evaluate(() => history.length);
+    await reveal(page);
+    await page.click('#obsTable thead th[data-sort-key="score"]');
+    await page.waitForFunction(() => /dir=desc/.test(location.hash), null, { timeout: 5000 });
+    const h = new URLSearchParams((await page.evaluate(() => location.hash)).split('?')[1]);
+    assert.deepEqual([h.get('position'), h.get('sort'), h.get('dir')], ['none', 'score', 'desc'], 'the header click kept ?position=');
+    assert.equal(await page.evaluate(() => history.length), len0, 'a header click added a history entry');
+    assert.deepEqual((await scoreRows(page)).map(r => r.id).sort(), noneIds, 'the position filter after a header click');
+    await page.click('#obsTable thead th[data-sort-key="score"]');
+    await page.waitForFunction(() => /dir=asc/.test(location.hash), null, { timeout: 5000 });
     // The Clear chip keeps the sort in the hash.
     await page.click('[data-testid="obs-position-clear"]');
     await page.waitForFunction(() => !/position=/.test(location.hash), null, { timeout: 5000 });
