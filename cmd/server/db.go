@@ -92,6 +92,7 @@ type DB struct {
 	hasRouteMaskFlag               schemaFlag    // transmissions.route_mask (#89) -- read via hasRouteMask()
 	hasClientDeclaredRegionsFlag   schemaFlag    // client_declared_regions table (#126) -- read via hasClientDeclaredRegions()
 	hasProposalApprovedByFlag      schemaFlag    // channel_proposals.approved_by (#616) -- read via hasProposalApprovedBy()
+	hasObserverMetricsFlag         schemaFlag    // observer_metrics table (#1196) -- read via hasObserverMetrics()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -210,6 +211,12 @@ func (db *DB) hasClientDeclaredRegions() bool { return db.hasClientDeclaredRegio
 // channel_proposals.approved_by (#616). Same contract as the other flags.
 func (db *DB) hasProposalApprovedBy() bool { return db.hasProposalApprovedByFlag.get() }
 
+// hasObserverMetrics reports whether the ingestor has created observer_metrics
+// (#1196). The server's startup schema gate does not require the table, so a
+// server may run against a database the ingestor has not migrated yet. Same
+// contract as the other flags: a pure atomic read, latched by detectSchema.
+func (db *DB) hasObserverMetrics() bool { return db.hasObserverMetricsFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -272,7 +279,7 @@ func (db *DB) healSchemaFlags() {
 		&db.isV3Flag, &db.hasResolvedPathFlag, &db.hasObsRawHexFlag, &db.hasScopeNameFlag,
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
-		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag,
+		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -326,10 +333,17 @@ func (db *DB) detectSchema() {
 	// (#616; added by the ingestor, absent together with the whole table on an
 	// older database — a missing table is an empty pragma_table_info, not an
 	// error).
-	var declaredTables, approvedByCols int
+	// One array, not three ints: each escaping Scan destination is an
+	// allocation on every healer tick (TestDetectSchemaApprovedByAddsNoQueryToHealerTick).
+	var probe [3]int
 	if db.conn.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions'),
-		(SELECT COUNT(*) FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by')`).Scan(&declaredTables, &approvedByCols) == nil {
+		(SELECT COUNT(*) FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by'),
+		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'observer_metrics')`).Scan(&probe[0], &probe[1], &probe[2]) == nil {
+		declaredTables, approvedByCols, metricsTables := probe[0], probe[1], probe[2]
+		if metricsTables > 0 {
+			db.hasObserverMetricsFlag.forceTrue()
+		}
 		if declaredTables > 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -5303,6 +5317,11 @@ type MetricsSummaryRow struct {
 // Also returns sparkline data (noise_floor time series) per observer, and the
 // TX/RX airtime share over the hour before now.
 func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
+	// The ingestor creates observer_metrics; before it has, there are no
+	// metrics yet, not an error (#1196).
+	if !db.hasObserverMetrics() {
+		return nil, nil
+	}
 	query := `
 		WITH ranked AS (
 			SELECT observer_id, noise_floor, battery_mv,
