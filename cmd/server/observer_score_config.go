@@ -28,7 +28,7 @@ const (
 	observerScoreDefaultClock      = 20
 	observerScoreDefaultNeighbors  = 10
 	observerScoreDefaultPacketGap  = 60 // minutes
-	observerScoreDefaultNbrStale   = 24 // hours
+	observerScoreDefaultNbrStale   = 48 // hours
 	observerScoreDefaultOfflineCap = 30
 )
 
