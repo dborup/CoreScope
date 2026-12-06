@@ -286,6 +286,7 @@ function harness(o) {
   const timers = [];
   let active = true;
   const maps = [];
+  const watchers = {}, unwatched = [];
   const answers = o.answers || {};
   const fetchJSON = (p) => {
     requests.push(p);
@@ -312,12 +313,13 @@ function harness(o) {
   };
   const deps = {
     doc, narrow: !!o.narrow, coarse: !!o.narrow, now: () => NOW, fmt: null, makeMap,
+    watchMedia: (q, cb) => { watchers[q] = cb; return () => unwatched.push(q); },
     getHash: () => hash, setHash: (h) => { hash = h; }, urlState: URLState,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
   };
   const h = {
-    doc, el, requests, timers, maps, deps,
+    doc, el, requests, timers, maps, deps, watchers, unwatched,
     get hash() { return hash; },
     params: () => Object.fromEntries(Array.from(new URLSearchParams(hash.split('?')[1] || '')).sort((x, y) => (x[0] < y[0] ? -1 : 1))),
     current: () => active,
@@ -528,6 +530,94 @@ test('render: a refresh keeps a selected opening (one window and one from/to req
   await h.fireTimer();
   eq(h.requests.slice(2), ['/analytics/propagation?hours=168', P.rangePath(r.openings[0])]);
   eq(h.params().popen, P.openingKey(r.openings[0]));
+});
+
+test('render: a refresh keeps the user\'s pan and zoom; only a selection moves the map (#1202 N3)', async () => {
+  const h = harness({ hash: '#/analytics?tab=propagation&pedge=' + A + '-' + B });
+  await h.run();
+  const m = h.maps[0];
+  eq(m.focused, [A + '-' + B]);
+  const fits = m.fits, cleared = m.cleared;
+  await h.fireTimer();
+  assert.ok(m.cleared > cleared, 'the refresh did not redraw the layers');
+  eq(m.focused, [A + '-' + B], 'a refresh re-focused the selected link');
+  eq(m.fits, fits, 'a refresh re-fitted the map');
+  eq(m.homes, 0);
+  h.find('prop-an-row').find((r) => r.getAttribute('data-edge') === A + '-' + C).find('prop-an-show')[0].click();
+  eq(m.focused, [A + '-' + B, A + '-' + C], 'an explicit selection did not focus');
+});
+
+test('render: Hide suspect clears a selected suspect link (#1202 N1)', async () => {
+  const h = harness();
+  await h.run();
+  h.find('prop-an-row').find((r) => r.getAttribute('data-edge') === A + '-' + C).find('prop-an-show')[0].click();
+  eq(h.params().pedge, A + '-' + C);
+  const box = h.find('prop-an-noise-input')[0];
+  box.checked = true;
+  box.fire('change');
+  eq(h.params().pnoise, 'hide');
+  eq(h.params().pedge, undefined, 'the suspect link stayed selected');
+  eq(h.maps[0].edges.some((e) => /selected/.test(e.cls)), false);
+});
+
+test('render: a link both persistent and suspect stays selected and on the map under Hide suspect (#1202 N2)', async () => {
+  const both = edge(D, E, { persistent: true, suspect: true, km: 250 });
+  const data = resp({ topEdges: [edge(A, B, { km: 455 }), both], suspectEdges: [both], persistentEdges: [both] });
+  const h = harness({ data, hash: '#/analytics?tab=propagation&pnoise=hide&pedge=' + D + '-' + E });
+  await h.run();
+  eq(h.maps[0].edges.map((e) => e.key), [A + '-' + B, D + '-' + E]);
+  eq(h.params().pedge, D + '-' + E);
+  eq(h.find('prop-an-row').map((x) => x.getAttribute('data-edge')), [A + '-' + B]);
+  // Ticking it off and on again keeps the selection too.
+  const box = h.find('prop-an-noise-input')[0];
+  box.checked = false; box.fire('change');
+  box.checked = true; box.fire('change');
+  eq(h.params().pedge, D + '-' + E);
+});
+
+test('render: a refresh that drops the selected opening clears it and shows the window lists (#1202 N4)', async () => {
+  const r = resp();
+  const key = P.openingKey(r.openings[0]);
+  let calls = 0;
+  const win = '/analytics/propagation?hours=168';
+  const h = harness({ hash: '#/analytics?tab=propagation&popen=' + key, answers: {
+    [win]: () => (++calls === 1 ? resp() : resp({ openings: [r.openings[1]] })),
+  } });
+  await h.run();
+  eq(h.params().popen, key);
+  const before = h.requests.length;
+  await h.fireTimer();
+  eq(h.requests.slice(before), [win], 'a range request for a vanished opening');
+  eq(h.params().popen, undefined, 'the vanished opening stayed in the URL');
+  eq(h.find('prop-an-row').map((x) => x.getAttribute('data-edge')), [A + '-' + B, A + '-' + C]);
+  eq(h.find('prop-an-card').filter((c) => c.classList.contains('selected')).length, 0);
+});
+
+test('render: the map toggle follows a rotation across the phone breakpoint (#1202 N6)', async () => {
+  const h = harness({ narrow: true });
+  await h.run();
+  const q = Object.keys(h.watchers).find((k) => /max-width/.test(k));
+  assert.ok(q, 'no listener on the narrow query');
+  eq(h.maps.length, 0);
+  h.watchers[q](false); // rotated wide
+  eq(h.find('prop-an-map-toggle')[0].hidden, true);
+  eq(h.find('prop-an-map')[0].hidden, false);
+  eq(h.maps.length, 1);
+  h.watchers[q](true); // and back
+  const tog = h.find('prop-an-map-toggle')[0];
+  eq([tog.hidden, tog.textContent, h.find('prop-an-map')[0].hidden], [false, 'Show map', true]);
+  // Left the tab: the next event drops the listeners.
+  h.leave();
+  h.watchers[q](false);
+  assert.ok(h.unwatched.length >= 2, 'listeners not removed');
+});
+
+test('edgeIndex: one key -> edge map, the same edges as mergeEdges (#1202 N5)', () => {
+  const r = resp();
+  const idx = P.edgeIndex(r);
+  eq(Object.keys(idx), P.mergeEdges(r).map(P.edgeKey));
+  eq(idx[A + '-' + B].km, 455);
+  assert.ok(!/findEdge\(d, k\)/.test(SRC), 'markSelectedEdge still calls findEdge per layer');
 });
 
 // ── 10. wiring, colours, hygiene ──

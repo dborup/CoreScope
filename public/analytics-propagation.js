@@ -177,6 +177,13 @@
     return noise === 'hide' ? all.filter(function (e) { return !obj(e).suspect || obj(e).persistent; }) : all;
   }
 
+  // edgeIndex: key -> edge for every listed edge, built once per data load.
+  function edgeIndex(resp) {
+    var idx = Object.create(null);
+    mergeEdges(resp).forEach(function (e) { idx[edgeKey(e)] = e; });
+    return idx;
+  }
+
   function findEdge(resp, key) {
     if (!key) return null;
     var all = mergeEdges(resp);
@@ -417,6 +424,21 @@
     try { return !!(root.matchMedia && root.matchMedia(q).matches); } catch (e) { return false; }
   }
 
+  // watchMedia calls cb(matches) when the query's answer changes; returns
+  // the unsubscribe.
+  function watchMedia(q, cb) {
+    var mq = null;
+    try { mq = root.matchMedia ? root.matchMedia(q) : null; } catch (e) { mq = null; }
+    if (!mq) return function () {};
+    var fn = function (ev) { cb(!!(ev ? ev.matches : mq.matches)); };
+    if (mq.addEventListener) mq.addEventListener('change', fn);
+    else if (mq.addListener) mq.addListener(fn);
+    return function () {
+      if (mq.removeEventListener) mq.removeEventListener('change', fn);
+      else if (mq.removeListener) mq.removeListener(fn);
+    };
+  }
+
   function reducedMotion() { return media('(prefers-reduced-motion: reduce)'); }
 
   // Each render() is one mount; a timer or answer of an older mount (the
@@ -440,9 +462,11 @@
     var fmt = deps.fmt !== undefined ? deps.fmt : (typeof root.formatChartAxisLabel === 'function' ? root.formatChartAxisLabel : null);
     var narrow = deps.narrow != null ? deps.narrow : media(NARROW_QUERY);
     var coarse = deps.coarse != null ? deps.coarse : media(COARSE_QUERY);
+    var watch = deps.watchMedia || watchMedia;
     var makeMap = deps.makeMap || defaultMakeMap;
     var setT = deps.setTimeout || function (fn, ms) { return setTimeout(fn, ms); };
     var clearT = deps.clearTimeout || function (id) { clearTimeout(id); };
+    var unwatch = [];
     var mine = ++mountGen;
     var live = function () { return mine === mountGen && el.isConnected !== false && (!current || current()); };
 
@@ -452,7 +476,7 @@
       range: null,       // the selected opening's answer (lists, map)
       gen: 0, rangeGen: 0,
       map: null, layerByKey: Object.create(null), rowByKey: Object.create(null),
-      cardByKey: Object.create(null), bands: [], timer: null, ui: null,
+      cardByKey: Object.create(null), edgeByKey: Object.create(null), bands: [], timer: null, ui: null,
     };
 
     function writeUrl() {
@@ -791,6 +815,25 @@
       st.ui.mapBox.hidden = !mapVisible();
     }
 
+    // A rotation or resize across the breakpoint updates the toggle and the
+    // map without opening the tab again.
+    function onLayout() {
+      if (!live()) { unwatchAll(); return; }
+      if (!st.ui) return;
+      drawMapToggle();
+      if (!mapVisible()) return;
+      var fresh = !st.map;
+      drawMap(true);
+      if (!fresh && st.map) st.map.resize();
+    }
+
+    function unwatchAll() { unwatch.splice(0).forEach(function (f) { f(); }); }
+
+    function watchLayout() {
+      unwatch.push(watch(NARROW_QUERY, function (v) { narrow = v; onLayout(); }));
+      unwatch.push(watch(COARSE_QUERY, function (v) { coarse = v; }));
+    }
+
     function ensureMap() {
       if (st.map || !mapVisible()) return st.map;
       try {
@@ -807,6 +850,7 @@
       if (!m) return;
       m.clear();
       st.layerByKey = Object.create(null);
+      st.edgeByKey = edgeIndex(listData());
       var edges = mapEdges(listData(), st.view.noise);
       var pts = [];
       edges.forEach(function (e) {
@@ -823,17 +867,19 @@
         });
         pts.push([num(a.lat), num(a.lon)], [num(b.lat), num(b.lon)]);
       });
+      // Only an explicit selection moves the view; a refresh or a list
+      // change keeps the user's pan and zoom.
+      if (!fit) return;
       if (st.view.edge && st.layerByKey[st.view.edge]) m.focus(st.layerByKey[st.view.edge]);
-      else if (fit && pts.length) m.fit(pts);
-      else if (fit) m.home();
+      else if (pts.length) m.fit(pts);
+      else m.home();
     }
 
     function markSelectedEdge() {
       var m = st.map;
       if (!m) return;
-      var d = listData();
       Object.keys(st.layerByKey).forEach(function (k) {
-        var e = findEdge(d, k);
+        var e = st.edgeByKey[k];
         m.setClass(st.layerByKey[k], edgeClass(e, k === st.view.edge));
       });
       if (st.view.edge && st.layerByKey[st.view.edge]) m.focus(st.layerByKey[st.view.edge]);
@@ -984,7 +1030,7 @@
 
     function refresh() {
       st.timer = null;
-      if (!live()) { if (st.map) st.map.destroy(); return; }
+      if (!live()) { unwatchAll(); if (st.map) st.map.destroy(); return; }
       var hidden = doc && doc.visibilityState === 'hidden';
       if (hidden) { schedule(); return; }
       fetchWindow().then(function (d) {
@@ -1006,6 +1052,7 @@
       if (!d) return;
       st.data = d;
       buildShell();
+      watchLayout();
       // A deep-linked opening or link that is not in the data is dropped.
       var o = findOpening(d.openings, st.view.open);
       if (st.view.open && !o) st.view.open = '';
@@ -1090,7 +1137,7 @@
     REFRESH_MS: REFRESH_MS, STROKE_MIN: STROKE_MIN, STROKE_MAX: STROKE_MAX,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath, rangePath: rangePath,
     openingKey: openingKey, findOpening: findOpening,
-    edgeKey: edgeKey, mergeEdges: mergeEdges, listEdges: listEdges, mapEdges: mapEdges, findEdge: findEdge,
+    edgeKey: edgeKey, mergeEdges: mergeEdges, edgeIndex: edgeIndex, listEdges: listEdges, mapEdges: mapEdges, findEdge: findEdge,
     strokeWidth: strokeWidth, edgeClass: edgeClass,
     kmText: kmText, snrText: snrText, edgeRow: edgeRow, openingCard: openingCard,
     statusText: statusText, indexCaveat: indexCaveat,
