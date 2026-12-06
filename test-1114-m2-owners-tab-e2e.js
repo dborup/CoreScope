@@ -19,10 +19,12 @@
  * Asserts:
  *   1. real endpoint, accounts off: tab=owners deep link, the "not enabled"
  *      note, the Owners button hidden, one request;
- *   2. desktop 1440x900 dark: the totals, proof and method rows (code in the
- *      name and admin login only), owners per node, coverage overall and per
- *      area (lowest share first, area links to the node filter; the table
- *      unfolded, the empty area folded behind a toggle), the layer
+ *   2. desktop 1440x900 dark: the summary cards, proof and method rows (code
+ *      in the name and admin login only, in the folded More numbers since
+ *      #1188), owners per node, coverage overall and per area (since #1188
+ *      the areas with an owner as bars, owned nodes first, area links to the
+ *      node filter; the table folded on every width, the area without an
+ *      owner behind a checkbox), the layer
  *      select writing olayer=, completeness, activity, the owner list with
  *      a named and an anonymous row, tier chips on the tier variables (a
  *      live override repaints), markup in a name or a node name stays text;
@@ -205,35 +207,43 @@ const json = (r, status, body) => r.fulfill({ status, contentType: 'application/
     await page.waitForFunction(() => !document.querySelector('.tab-btn[data-tab="owners"]').hidden);
     assert(await page.$eval('.tab-btn.active', (b) => b.dataset.tab) === 'owners', 'Owners is not the active tab');
     const cards = await page.$$eval('.own-an-card', (cs) => cs.map((c) => c.dataset.key + ':' + c.querySelector('.own-an-value').textContent));
-    assert(JSON.stringify(cards) === JSON.stringify(['owners:130', 'linkedNodes:150', 'links:170', 'publicOwners:120']), JSON.stringify(cards));
+    assert(JSON.stringify(cards) === JSON.stringify(['owners:130', 'publicOwners:120', 'linkedNodes:150', 'coverage:30%']), JSON.stringify(cards));
+    const proof = await page.$$eval('.own-an-sec[data-sec="details"] .own-an-kv:not(.own-an-methods) tr', (rs) => rs.map((r) => r.dataset.key + ':' + r.cells[1].textContent)).then((x) => x.filter((k) => /^(links|notActive):/.test(k)));
+    assert(JSON.stringify(proof) === JSON.stringify(['links:170', 'notActive:9']), 'links and owned-not-active in More numbers: ' + JSON.stringify(proof));
     const methods = await page.$$eval('.own-an-methods tr', (rs) => rs.map((r) => r.dataset.key + ':' + r.textContent));
     assert(JSON.stringify(methods) === JSON.stringify(['manual:Code in the name90', 'admin_login:Admin login80']), JSON.stringify(methods));
-    assert(!/browser/i.test(await page.$eval('.own-an-sec[data-sec="totals"]', (s) => s.textContent)), 'a browser method is shown');
-    const cov = await page.$$eval('.own-an-sec[data-sec="coverage"] .own-an-kv tr', (rs) => rs.map((r) => r.cells[1].textContent));
-    assert(JSON.stringify(cov) === JSON.stringify(['60 of 200 (30%)', '5 of 20 (25%)', '30 of 220 (14%)', '9']), JSON.stringify(cov));
+    assert(!/browser/i.test(await page.$eval('.own-an-sec[data-sec="details"]', (s) => s.textContent)), 'a browser method is shown');
+    // #1188 M3: one meter and a line of repeaters, room servers and
+    // verified owners; the areas with an owner as bars, owned nodes first.
+    const cov = await page.$eval('.own-an-sec[data-sec="coverage"]', (s) => [s.querySelector('.own-an-cov-total .own-an-bar-text').textContent, s.querySelector('.own-an-cov-parts').textContent]);
+    assert(JSON.stringify(cov) === JSON.stringify(['65 of 220 (30%)', 'Repeaters 60 of 200 (30%) · Room servers 5 of 20 (25%) · Verified owner 30 of 220 (14%)']), JSON.stringify(cov));
+    const bars = await page.$$eval('.own-an-area-bars .own-an-bar', (bs) => bs.map((b) => [b.dataset.key, b.querySelector('a').getAttribute('href'), b.querySelector('.own-an-bar-text').textContent]));
+    assert(JSON.stringify(bars) === JSON.stringify([['0751', '#/nodes?kommune=0751', '5 of 10 · 50%'], ['0101', '#/nodes?kommune=0101', '2 of 10 · 20%']]), JSON.stringify(bars));
     const areas = await page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.map((r) => [r.dataset.code, r.querySelector('a').getAttribute('href'), r.cells[3].textContent]));
-    assert(JSON.stringify(areas) === JSON.stringify([['0101', '#/nodes?kommune=0101', '20%'], ['0751', '#/nodes?kommune=0751', '50%'], ['0147', '#/nodes?kommune=0147', '—']]), JSON.stringify(areas));
-    // Fix round F3: on a wide screen the area table is unfolded; the empty
-    // area ("—") is folded behind a button.
-    assert(await page.$eval('details.own-an-areas-fold', (d) => d.open), 'the area table is folded on a wide screen');
-    assert(/Coverage per kommune · 2 areas with active nodes/.test(await page.$eval('.own-an-areas-sum', (e) => e.textContent)), 'summary ' + await page.$eval('.own-an-areas-sum', (e) => e.textContent));
+    assert(JSON.stringify(areas) === JSON.stringify([['0751', '#/nodes?kommune=0751', '50%'], ['0101', '#/nodes?kommune=0101', '20%']]), JSON.stringify(areas));
+    // #1188: the area table is folded on every width; the area without an
+    // owner waits behind the checkbox.
+    assert(!(await page.$eval('details.own-an-areas-fold', (d) => d.open)), 'the area table is open by default');
+    await page.click('.own-an-areas-sum');
+    await page.waitForFunction(() => /[?&]oopen=areas\b/.test(location.hash));
+    assert(await page.$eval('.own-an-areas-sum', (e) => e.textContent) === 'All kommuner as a table · 2 with active nodes', 'summary ' + await page.$eval('.own-an-areas-sum', (e) => e.textContent));
     const aligns = await page.$$eval('.own-an-areas-table tbody tr:first-child td.own-an-num, .own-an-kv td.own-an-num', (cs) => cs.map((c) => getComputedStyle(c).textAlign));
     assert(aligns.length > 3 && aligns.every((a) => a === 'right'), 'numbers are not right-aligned under their headers: ' + JSON.stringify(aligns));
-    const hiddenRows = () => page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.filter((r) => r.hidden).map((r) => r.dataset.code));
-    assert(JSON.stringify(await hiddenRows()) === '["0147"]', 'hidden rows ' + JSON.stringify(await hiddenRows()));
-    const toggle = '.own-an-empty-toggle';
-    assert(/Show 1 area without active/.test(await page.$eval(toggle, (b) => b.textContent)), 'toggle text');
-    await page.click(toggle);
-    assert(JSON.stringify(await hiddenRows()) === '[]' && await page.$eval(toggle, (b) => b.getAttribute('aria-expanded')) === 'true', 'the toggle does not show the empty areas');
-    await page.click(toggle);
-    assert(JSON.stringify(await hiddenRows()) === '["0147"]', 'the toggle does not fold them again');
+    const rowCodes = () => page.$$eval('.own-an-areas-table tbody tr', (rs) => rs.map((r) => r.dataset.code));
+    assert(await page.$eval('label[for="ownAnEmpty"]', (l) => l.textContent) === 'Show the 1 kommune without an owner', 'checkbox text');
+    await page.check('#ownAnEmpty');
+    assert(JSON.stringify(await rowCodes()) === '["0751","0101","0147"]' && /[?&]oempty=1\b/.test(await hash(page)), 'the checkbox does not show the area without an owner: ' + JSON.stringify(await rowCodes()));
+    await page.uncheck('#ownAnEmpty');
+    assert(JSON.stringify(await rowCodes()) === '["0751","0101"]' && !/oempty=/.test(await hash(page)), 'the checkbox does not hide it again');
     const layers = await page.$$eval('#ownAnLayer option', (os) => os.map((x) => x.value));
     assert(JSON.stringify(layers) === JSON.stringify(['kommune', 'landsdel', 'dkregion']), JSON.stringify(layers));
     await page.selectOption('#ownAnLayer', 'landsdel');
     await page.waitForSelector('.own-an-areas-table[data-layer="landsdel"]');
     assert(/[?&]olayer=landsdel\b/.test(await hash(page)), 'hash ' + await hash(page));
-    const comp = await page.$$eval('.own-an-sec[data-sec="completeness"] tr', (rs) => rs.map((r) => r.dataset.key + ':' + r.cells[1].textContent));
-    assert(comp[0] === 'withStation:40 of 65 (62%)' && comp[6] === 'direction:3 of 4 (75%)' && comp.length === 8, JSON.stringify(comp));
+    const comp = await page.$$eval('.own-an-sec[data-sec="completeness"] .own-an-bar', (rs) => rs.map((r) => r.dataset.key + ':' + r.querySelector('.own-an-bar-text').textContent));
+    assert(comp[0] === 'hardware:30 of 65 (46%)' && comp.length === 6, JSON.stringify(comp));
+    const station = await page.$eval('.own-an-sec[data-sec="completeness"]', (s) => [s.querySelector('.own-an-fold-hint').textContent, s.querySelector('.own-an-station-note').textContent]);
+    assert(station[0] === '40 of 65 owned nodes have some (62%)' && /^Direction: 3 of 4 \(75%\) of the directional antennas\. 7 approved photos in all\. 6 repeaters and room servers/.test(station[1]), JSON.stringify(station));
     const act = await page.$$eval('.own-an-activity tbody tr', (rs) => rs.map((r) => r.dataset.key + ':' + r.cells[1].textContent + '/' + r.cells[2].textContent));
     assert(JSON.stringify(act) === JSON.stringify(['newLinks:3/12', 'linkEdits:4/20', 'advertEdits:1/5']), JSON.stringify(act));
     // The owner list.
