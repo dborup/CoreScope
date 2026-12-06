@@ -37,13 +37,16 @@
  * already, box is at its end (el is the last section), box is still moving
  * (its own smooth scroll), or el is hidden or not laid out. It returns
  * false, so the hold ends, once box was scrolled by something else while
- * el kept its place in the page (a script, a scrollbar drag). A re-render
- * moves box too: it puts back scrollTop, or the new page, still shorter,
- * clamps it. So scroll(true), just before the re-render, does that check on
- * the page as it still is, and the next run starts over (#1184 review F1,
- * F3). Its first scroll is smooth, as the arrival scroll always was; the corrections after
- * it are instant, so none is still on its way when the reader takes over
- * (a running smooth scroll outlives the input that ends the hold).
+ * el kept its place in the page (a script, a scrollbar drag). The
+ * aligner's first scroll is smooth, as the arrival scroll always was; the
+ * corrections after it are instant, so none is still on its way when the
+ * reader takes over (a running smooth scroll outlives the input that ends
+ * the hold).
+ *
+ * A re-render moves box too: it puts back scrollTop, or the new page, still
+ * shorter, clamps it. So scroll(true), just before the re-render, does that
+ * check on the page as it still is, never scrolls, and the next run starts
+ * over from the new page (#1184 review F1, F3).
  * Guarded by test-deep-link-scroll.js.
  */
 (function (root) {
