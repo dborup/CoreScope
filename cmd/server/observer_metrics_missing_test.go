@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 // #1196: the ingestor creates observer_metrics, and the server's startup
@@ -31,11 +33,15 @@ func TestMetricsSummaryMissingObserverMetricsTable(t *testing.T) {
 		}
 	}
 
-	db, err := OpenDB(dbPath)
+	// Built by hand, not through OpenDB: OpenDB starts its own healer goroutine
+	// (the table is missing), which would race the schemaHealerStop write below.
+	ro, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer ro.Close()
+	db := &DB{conn: ro}
+	db.detectSchema()
 	srv := &Server{db: db, cfg: &Config{}}
 
 	get := func() (int, string, MetricsSummaryResponse) {
@@ -96,11 +102,15 @@ func TestHealSchemaFlagsLatchesObserverMetricsTable(t *testing.T) {
 	if _, err := rw.Exec(`CREATE TABLE nodes (public_key TEXT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	db, err := OpenDB(dbPath)
+	// Built by hand, not through OpenDB: OpenDB starts its own healer goroutine
+	// (the table is missing), which would race the schemaHealerStop write below.
+	ro, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer ro.Close()
+	db := &DB{conn: ro}
+	db.detectSchema()
 	if db.hasObserverMetrics() {
 		t.Fatal("precondition: the table does not exist at server startup")
 	}
@@ -124,4 +134,53 @@ func TestHealSchemaFlagsLatchesObserverMetricsTable(t *testing.T) {
 	if !db.hasObserverMetrics() {
 		t.Fatal("the healer exited without latching the table flag")
 	}
+}
+
+// #1196 review: GetObserverMetrics and GetNodeBatteryHistory read the same
+// table and must answer their normal empty shape without it, not a 500.
+func TestObserverMetricsAndBatteryMissingObserverMetricsTable(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	if _, err := db.conn.Exec(`DROP TABLE observer_metrics`); err != nil {
+		t.Fatal(err)
+	}
+	db.hasObserverMetricsFlag = schemaFlag{}
+	if _, err := db.conn.Exec(`INSERT INTO nodes (public_key, name, role) VALUES ('aabbccdd11223344', 'Rep', 'repeater')`); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{db: db, cfg: &Config{}}
+	router := mux.NewRouter()
+	router.HandleFunc("/api/observers/{id}/metrics", srv.handleObserverMetrics).Methods("GET")
+	router.HandleFunc("/api/nodes/{pubkey}/battery", srv.handleNodeBattery).Methods("GET")
+
+	t.Run("observer metrics", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/observers/obs1/metrics", nil))
+		if w.Code != 200 {
+			t.Fatalf("status %d, want 200: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Reboots []string        `json:"reboots"`
+			Metrics []MetricsSample `json:"metrics"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Reboots == nil || resp.Metrics == nil ||
+			len(resp.Reboots) != 0 || len(resp.Metrics) != 0 {
+			t.Fatalf("want empty metrics and reboots arrays, got %s", w.Body.String())
+		}
+	})
+	t.Run("node battery", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/nodes/aabbccdd11223344/battery", nil))
+		if w.Code != 200 {
+			t.Fatalf("status %d, want 200: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Status  string        `json:"status"`
+			Samples []interface{} `json:"samples"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Status != "unknown" ||
+			resp.Samples == nil || len(resp.Samples) != 0 {
+			t.Fatalf("want status unknown and empty samples, got %s", w.Body.String())
+		}
+	})
 }

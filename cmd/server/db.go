@@ -328,11 +328,12 @@ func (db *DB) detectSchema() {
 		}
 	}
 	// Probed first and closed at once: the PRAGMA passes below can return
-	// early, and these are independent of them. One query for both, so the
-	// healer's tick costs no extra round trip for channel_proposals.approved_by
-	// (#616; added by the ingestor, absent together with the whole table on an
-	// older database — a missing table is an empty pragma_table_info, not an
-	// error).
+	// early, and these are independent of them. One query for all three
+	// probes (client_declared_regions, channel_proposals.approved_by, and the
+	// observer_metrics table, #1196), so the healer's tick costs no extra round
+	// trip. A missing table is an empty pragma_table_info, not an error;
+	// approved_by (#616) is added by the ingestor, absent together with the whole
+	// table on an older database.
 	// One array, not three ints: each escaping Scan destination is an
 	// allocation on every healer tick (TestDetectSchemaApprovedByAddsNoQueryToHealerTick).
 	var probe [3]int
@@ -5100,6 +5101,11 @@ type rawMetricsSample struct {
 // resolution: "5m" (raw), "1h", "1d"
 // sampleIntervalSec: expected interval between samples (default 300)
 func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sampleIntervalSec int) ([]MetricsSample, []string, error) {
+	// The ingestor creates observer_metrics; a database it has not migrated yet
+	// answers the normal empty shape (#1196).
+	if !db.hasObserverMetrics() {
+		return nil, nil, nil
+	}
 	if sampleIntervalSec <= 0 {
 		sampleIntervalSec = 300
 	}
