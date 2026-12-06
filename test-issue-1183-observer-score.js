@@ -158,7 +158,10 @@ t('Reporting: Offline at the Stale threshold + tolerance costs 30', () => {
 t('Reporting: no last_seen (Unknown) costs 30', () => {
   for (const v of [null, undefined, '']) {
     const r = score(base({ last_seen: v }));
-    assert.strictEqual(comp(r, 'reporting').lost, 30, String(v));
+    const c = comp(r, 'reporting');
+    assert.strictEqual(c.lost, 30, String(v));
+    assert.strictEqual(c.label, 'No status received', String(v));
+    assert.strictEqual(c.detail, 'Status: Unknown', String(v));
   }
 });
 t('Reporting follows the operator thresholds (HEALTH_THRESHOLDS), no own classifier', () => {
@@ -241,6 +244,11 @@ t('Reporting follows the injected now (nit 3)', () => {
   const later = NOW + 2 * HOUR; // 2 h past last_seen: Stale at the default 60 min Online threshold
   assert.strictEqual(comp(score(o, { now: NOW }), 'reporting').lost, 0);
   assert.strictEqual(comp(score(o, { now: later }), 'reporting').lost, 15);
+});
+t('computeAll honours an injected now (review r2 nit 1)', () => {
+  const o = base({ last_seen: ago(0), last_packet_at: ago(0) });
+  assert.strictEqual(comp(S.computeAll([o], { now: NOW }).get(o.id), 'reporting').lost, 0);
+  assert.strictEqual(comp(S.computeAll([o], { now: NOW + 2 * HOUR }).get(o.id), 'reporting').lost, 15);
 });
 t('Packets: a Stale observer is still scored', () => {
   const r = score(base({ last_seen: ago(2 * HOUR), last_packet_at: null }));
