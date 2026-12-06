@@ -1,0 +1,621 @@
+#!/usr/bin/env node
+/* #1111 M2b — the Analytics Propagation tab (public/analytics-propagation.js):
+ * unit tests against the real production files in vm contexts (no copies).
+ *
+ * Covers:
+ *   1. the deep-link view (pwin, popen, plist, pedge, pnoise, pmap): known
+ *      values only, crafted values fall back, defaults left out of the URL;
+ *   2. the request paths: one per window; one per opening with from/to as
+ *      whole UTC hours in Z only (#1200 review N2);
+ *   3. the edge key and merging the three overlapping lists once each;
+ *   4. "Hide suspect" (pnoise=hide) on the list and the map;
+ *   5. the packets-to-stroke mapping (log scale, clamped);
+ *   6. timeline geometry for 24 to 336 bars, bands and the nearest opening;
+ *   7. the status line, the indexFrom caveat, rows and cards (totals
+ *      labelled as totals, SNR "—" without samples, never ranked by SNR);
+ *   8. "How we filter" reads every number from rules;
+ *   9. render() with a fake DOM: one request to open, exactly one from/to
+ *      request per opening, deep links restored or dropped, empty and error
+ *      states, the refresh timer (visible only, stops when the tab is left
+ *      or mounted again), markup names as text;
+ *  10. wiring: analytics.js, index.html, .eslintrc.json; colours: the
+ *      --prop-* tokens in :root and both dark blocks, mapped in the
+ *      customizer outside preset detection; no HTML strings, no literal
+ *      colours in the module or its CSS.
+ *
+ * Usage: node test-1111-propagation-tab.js
+ */
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { El, makeDoc, loadPublic, flush } = require('./tests/fake-dom');
+const { loadCustomizer } = require('./tests/customizer-sandbox');
+
+let passed = 0, failed = 0;
+const queue = [];
+function test(name, fn) { queue.push([name, fn]); }
+function eq(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); assert.ok(x === y, (m ? m + ': ' : '') + x + ' !== ' + y); }
+
+const P = loadPublic('analytics-propagation.js').AnalyticsPropagation;
+const URLState = loadPublic('url-state.js', { globalThis: {} }).URLState;
+const SRC = fs.readFileSync(path.join(__dirname, 'public/analytics-propagation.js'), 'utf8');
+const CSS = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+
+const K = (c) => c.repeat(64);
+const A = K('a'), B = K('b'), C = K('c'), D = K('d'), E = K('e'), F = K('f');
+const end = (pk, name, lat, lon) => ({ publicKey: pk, name, role: 'repeater', lat, lon, observer: false });
+function edge(a, b, o) {
+  return Object.assign({ from: end(a, 'N-' + a[0], 55, 9), to: end(b, 'N-' + b[0], 57.5, 12), km: 300, packets: 12,
+    firstSeen: '2026-12-01T10:00:00Z', lastSeen: '2026-12-05T10:00:00Z', medianSnr: null, snrSamples: 0,
+    daysSeen: 2, hoursSeen: 3, isolatedHours: 0, persistent: false, suspect: false }, o || {});
+}
+const RULES = { longHopKm: 150, maxKm: 700, minPrefixBytes: 2, persistentMinDays: 7, persistentWindowDays: 14,
+  suspectNeighbourKm: 100, suspectMinHours: 4, suspectShare: 0.8, edgeCap: 5000, liftedMinPackets: 10,
+  liftedMinHubEdges: 5, hubDrop: 2, openingGapHours: 2 };
+const NOW = Date.UTC(2026, 11, 6, 12, 30, 0);
+function buckets(n, endHourMs, lifted) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const hour = new Date(endHourMs - (n - 1 - i) * 3600000).toISOString().replace('.000Z', 'Z');
+    const on = (lifted || []).includes(i);
+    out.push({ hour, uniquePackets: on ? 12 : 1, edges: on ? 6 : 0, persistentEdges: 0, maxKm: on ? 340 : 0, hubEdges: on ? 6 : (i % 7 === 0 ? 1 : 0), lifted: on });
+  }
+  return out;
+}
+const END_HOUR = Date.UTC(2026, 11, 6, 12, 0, 0);
+function resp(o) {
+  const b = buckets(168, END_HOUR, [100, 101, 150]);
+  return Object.assign({
+    hours: 168, from: b[0].hour, to: b[167].hour, indexFrom: '2026-11-01T00:00:00Z', generatedAt: '2026-12-06T12:30:00Z',
+    rules: RULES, buckets: b,
+    openings: [
+      { start: b[100].hour, end: b[101].hour, hours: 2, peakHour: b[100].hour, peakPackets: 12, peakHubEdges: 6, distinctEdges: 7, maxKm: 340 },
+      { start: b[150].hour, end: b[150].hour, hours: 1, peakHour: b[150].hour, peakPackets: 12, peakHubEdges: 6, distinctEdges: 6, maxKm: 455 },
+    ],
+    topEdges: [edge(A, B, { km: 455, packets: 40 }), edge(A, C, { suspect: true, km: 333 })],
+    suspectEdges: [edge(A, C, { suspect: true, km: 333 })],
+    persistentEdges: [edge(D, E, { persistent: true, km: 192, daysSeen: 13 })],
+    withheldEdges: 1, trackedEdges: 4, evictedEdges: 0,
+  }, o || {});
+}
+
+// ── 1. deep-link view ──
+test('parseView: defaults, known values, crafted values fall back', () => {
+  eq(P.parseView({}), { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false });
+  eq(P.parseView({ pwin: '14d', popen: '2026-12-02T00', plist: 'persistent', pedge: A + '-' + B, pnoise: 'hide', pmap: '1' }),
+    { win: '14d', open: '2026-12-02T00', list: 'persistent', edge: A + '-' + B, noise: 'hide', map: true });
+  const bad = P.parseView({ pwin: '7d"><img src=x>', popen: '2026-12-02T00"]', plist: '__proto__', pedge: A.toUpperCase() + '-' + B,
+    pnoise: 'HIDE', pmap: 'true' });
+  eq(bad, { win: '7d', open: '', list: 'top', edge: '', noise: 'show', map: false });
+  eq(P.parseView({ pwin: 'constructor', popen: '2026-12-02T00:00:00Z', pedge: A + '-' + B + '-' + C, plist: 'toString' }).win, '7d');
+  eq(P.parseView({ pedge: A + B }).edge, '');
+  eq(P.parseView(null).list, 'top');
+});
+
+test('viewParams: defaults are left out; a round trip keeps the view', () => {
+  eq(P.viewParams(P.parseView({})), { pwin: '', popen: '', plist: '', pedge: '', pnoise: '', pmap: '' });
+  const v = { win: '24h', open: '2026-12-02T00', list: 'suspect', edge: A + '-' + B, noise: 'hide', map: true };
+  const p = P.viewParams(v);
+  eq(p, { pwin: '24h', popen: '2026-12-02T00', plist: 'suspect', pedge: A + '-' + B, pnoise: 'hide', pmap: '1' });
+  eq(P.parseView(p), v);
+  eq(Object.keys(p), P.URL_PARAMS.slice());
+});
+
+// ── 2. request paths ──
+test('requestPath: one hours= request per window', () => {
+  eq(['24h', '72h', '7d', '14d'].map((w) => P.requestPath({ win: w })), [
+    '/analytics/propagation?hours=24', '/analytics/propagation?hours=72', '/analytics/propagation?hours=168', '/analytics/propagation?hours=336']);
+  eq(P.requestPath({ win: 'x' }), '/analytics/propagation?hours=168');
+});
+
+test('rangePath: from/to only as whole UTC hours in Z', () => {
+  eq(P.rangePath({ start: '2026-12-02T00:00:00Z', end: '2026-12-02T03:00:00Z' }),
+    '/analytics/propagation?from=2026-12-02T00%3A00%3A00Z&to=2026-12-02T03%3A00%3A00Z');
+  ['2026-12-02T00:00:00+01:00', '2026-12-02T00:30:00Z', '2026-12-02T00:00:00.000Z', '2026-12-02', '', null].forEach((s) => {
+    eq(P.rangePath({ start: s, end: '2026-12-02T03:00:00Z' }), '', String(s));
+    eq(P.rangePath({ start: '2026-12-02T00:00:00Z', end: s }), '', String(s));
+  });
+  eq(P.openingKey({ start: '2026-12-02T00:00:00Z' }), '2026-12-02T00');
+  eq(P.openingKey({ start: 'garbage' }), '');
+});
+
+// ── 3. edges ──
+test('edgeKey: both 64-hex keys in the payload order, lower case; else empty', () => {
+  eq(P.edgeKey(edge(A, B)), A + '-' + B);
+  eq(P.edgeKey(edge(A.toUpperCase(), B)), A + '-' + B);
+  eq(P.edgeKey(edge('abc', B)), '');
+  eq(P.edgeKey({}), '');
+});
+
+test('mergeEdges: every edge once across the overlapping lists, list order', () => {
+  const m = P.mergeEdges(resp());
+  eq(m.map(P.edgeKey), [A + '-' + B, A + '-' + C, D + '-' + E]);
+  eq(P.mergeEdges({ topEdges: [edge(A, B), edge('bad', B)], suspectEdges: [edge(A, B)] }).length, 1);
+  eq(P.mergeEdges(null), []);
+});
+
+// ── 4. noise ──
+test('listEdges / mapEdges: Hide suspect drops suspect links from Openings and the map only', () => {
+  const r = resp();
+  eq(P.listEdges(r, 'top', 'show').map(P.edgeKey), [A + '-' + B, A + '-' + C]);
+  eq(P.listEdges(r, 'top', 'hide').map(P.edgeKey), [A + '-' + B]);
+  eq(P.listEdges(r, 'suspect', 'hide').map(P.edgeKey), [A + '-' + C]);
+  eq(P.listEdges(r, 'persistent', 'hide').map(P.edgeKey), [D + '-' + E]);
+  eq(P.mapEdges(r, 'hide').map(P.edgeKey), [A + '-' + B, D + '-' + E]);
+  eq(P.mapEdges(r, 'show').length, 3);
+  eq(P.listEdges(r, 'nope', 'show').length, 2);
+});
+
+test('rows keep the server order: never ranked by SNR (owner decision 6)', () => {
+  const r = { topEdges: [edge(A, B, { medianSnr: -12, snrSamples: 3 }), edge(A, C, { medianSnr: 8, snrSamples: 9 }), edge(A, D)] };
+  eq(P.listEdges(r, 'top', 'show').map(P.edgeKey), [A + '-' + B, A + '-' + C, A + '-' + D]);
+});
+
+// ── 5. stroke ──
+test('strokeWidth: log scale in packets, clamped to [STROKE_MIN, STROKE_MAX]', () => {
+  eq([0, 1, 10, 100, 1000, 10000, 1e6, NaN, -5, '100'].map(P.strokeWidth), [2, 2, 3.5, 5, 6.5, 8, 8, 2, 2, 5]);
+  let last = 0;
+  for (let p = 1; p < 20000; p = Math.ceil(p * 1.3)) { const w = P.strokeWidth(p); assert.ok(w >= last, 'not monotone at ' + p); last = w; }
+  eq(P.edgeClass(edge(A, B), false), 'prop-an-edge');
+  eq(P.edgeClass(edge(A, B, { suspect: true }), true), 'prop-an-edge prop-an-edge-suspect prop-an-edge-selected');
+  eq(P.edgeClass(edge(A, B, { suspect: true, persistent: true }), false), 'prop-an-edge prop-an-edge-persistent');
+});
+
+// ── 6. timeline ──
+test('timelineModel: 24 to 336 bars fill the viewBox without overflow', () => {
+  [24, 72, 168, 336].forEach((n) => {
+    const m = P.timelineModel({ rules: RULES, buckets: buckets(n, END_HOUR, [n - 2]), openings: [] });
+    eq(m.n, n);
+    eq(m.width, 1000);
+    m.bars.forEach((b) => {
+      assert.ok(b.x >= 0 && b.x + b.w <= 1000.01, n + ': bar ' + b.i + ' overflows ' + (b.x + b.w));
+      assert.ok(b.y >= 0 && b.y + b.h <= m.height + 0.01, n + ': bar ' + b.i + ' height');
+      assert.ok(b.w > 0);
+    });
+    assert.ok(Math.abs(m.bars[n - 1].x + m.barWidth - 1000) < 0.02, n + ': last bar does not reach the end');
+    assert.ok(m.bars[n - 2].lifted && !m.bars[0].lifted);
+  });
+});
+
+test('timelineModel: height is Yh (hubEdges), threshold line at liftedMinHubEdges, one band per opening', () => {
+  const r = resp();
+  const m = P.timelineModel(r);
+  eq(m.maxY, 6);
+  eq(m.threshold.value, 5);
+  assert.ok(m.threshold.y > 0 && m.threshold.y < m.height);
+  const tall = m.bars[100], none = m.bars[1];
+  assert.ok(tall.h > 0 && none.h === 0);
+  // A packet-heavy hour with Yh 0 (a star) draws no bar.
+  const star = P.timelineModel({ rules: RULES, buckets: [{ hour: '2026-12-06T00:00:00Z', uniquePackets: 99, hubEdges: 0, lifted: false }], openings: [] });
+  eq(star.bars[0].h, 0);
+  // Colour follows the server's lifted flag only: 12 packets with Yh 3 is
+  // a drawn bar, but not a lifted one.
+  const busy = P.timelineModel({ rules: RULES, buckets: [
+    { hour: '2026-12-06T00:00:00Z', uniquePackets: 12, hubEdges: 3, lifted: false },
+    { hour: '2026-12-06T01:00:00Z', uniquePackets: 10, hubEdges: 5, lifted: true }], openings: [] });
+  eq(busy.bars.map((b) => [b.h > 0, b.lifted]), [[true, false], [true, true]]);
+  eq(m.bands.map((b) => [b.key, b.i0, b.i1]), [[P.openingKey(r.openings[0]), 100, 101], [P.openingKey(r.openings[1]), 150, 150]]);
+  eq(P.timelineModel({}).bars, []);
+  // An opening outside the buckets draws no band.
+  eq(P.timelineModel({ rules: RULES, buckets: buckets(24, END_HOUR), openings: [{ start: '2020-01-01T00:00:00Z', end: '2020-01-01T00:00:00Z' }] }).bands, []);
+});
+
+test('nearestOpening: the band under the tap, else the nearest by bars', () => {
+  const r = resp();
+  const m = P.timelineModel(r);
+  const k0 = P.openingKey(r.openings[0]), k1 = P.openingKey(r.openings[1]);
+  eq(P.nearestOpening(m, 100.5 / 168), k0);
+  eq(P.nearestOpening(m, 0), k0);
+  eq(P.nearestOpening(m, 0.999), k1);
+  eq(P.nearestOpening(m, 140 / 168), k1);
+  eq(P.nearestOpening(P.timelineModel({ rules: RULES, buckets: buckets(24, END_HOUR), openings: [] }), 0.5), null);
+});
+
+// ── 7. text ──
+test('statusText: openings in the window and the longest listed link', () => {
+  eq(P.statusText(resp(), '7d'), '2 openings in the last 7 days · longest link 455 km');
+  eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link 455 km');
+  eq(P.statusText({ openings: [], topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
+  eq(P.statusText({ openings: [], persistentEdges: [edge(D, E, { persistent: true })] }, '72h'), 'No openings in the last 72 hours');
+});
+
+test('indexCaveat: only when the index is younger than the persistence window', () => {
+  eq(P.indexCaveat(resp({ indexFrom: '2026-11-01T00:00:00Z' }), NOW, null), '');
+  eq(P.indexCaveat(resp({ indexFrom: '2026-12-04T05:00:00Z' }), NOW, null), 'History since 12-04 05:00Z; persistent links need 7 days of data');
+  eq(P.indexCaveat(resp({ indexFrom: null }), NOW, null), 'No history yet; persistent links need 7 days of data');
+  eq(P.indexCaveat(resp({ indexFrom: '2026-12-04T05:00:00Z', rules: Object.assign({}, RULES, { persistentMinDays: 3, persistentWindowDays: 2 }) }), NOW, null), '');
+  eq(P.indexCaveat(resp({ indexFrom: 'nope' }), NOW, null), '');
+  const fmt = (d, short) => 'F' + (short ? 's' : 'l') + d.getUTCDate();
+  eq(P.indexCaveat(resp({ indexFrom: '2026-12-04T05:00:00Z' }), NOW, fmt), 'History since Fl4; persistent links need 7 days of data');
+});
+
+test('edgeRow: totals labelled as totals; SNR with its sample count or a dash', () => {
+  const r = P.edgeRow(edge(A, B, { medianSnr: -10.04, snrSamples: 19, packets: 1, daysSeen: 1 }), null);
+  eq(r.key, A + '-' + B);
+  eq(r.packets, '1 packet in total');
+  eq(r.days, 'on 1 day');
+  eq(r.snr, 'SNR −10 dB (n=19)');
+  eq(r.km, '300 km');
+  eq(r.lastSeen, 'last heard 12-05 10:00Z');
+  eq(P.edgeRow(edge(A, B, { medianSnr: 3.25, snrSamples: 2 })).snr, 'SNR 3.3 dB (n=2)');
+  eq(P.edgeRow(edge(A, B, { medianSnr: null, snrSamples: 0 })).snr, 'SNR —');
+  eq(P.edgeRow(edge(A, B, { medianSnr: 4, snrSamples: 0 })).snr, 'SNR —');
+  const nameless = P.edgeRow({ from: end(A, '  ', 1, 1), to: end(B, '<b>x</b>', 1, 1) });
+  eq([nameless.a.name, nameless.b.name], ['aaaaaaaa', '<b>x</b>']);
+  eq(P.edgeRow(edge(A, B, { suspect: true })).suspect, true);
+});
+
+test('openingCard: start – end of the last hour, peak and the longest link heard', () => {
+  const c = P.openingCard(resp().openings[0], null);
+  const o = resp().openings[0];
+  eq(c.key, o.start.slice(0, 13));
+  eq(c.duration, '2 hours');
+  assert.ok(/^\d\d-\d\d \d\d:00Z – \d\d:00Z$/.test(c.when), c.when);
+  eq(c.when.slice(-6), new Date(Date.parse(o.end) + 3600000).toISOString().slice(11, 16) + 'Z');
+  eq(c.peak.replace(/^Peak .*?: /, ''), '6 links, 12 packets');
+  eq(c.links, '7 distinct links · longest heard 340 km');
+});
+
+// ── 8. explainer ──
+test('filterNotes: every number comes from rules', () => {
+  const n = P.filterNotes(RULES);
+  const all = n.intro.concat(n.rules, n.labels).join(' ');
+  ['150 km', '700 km', '2 bytes', '7 of the last 14 days', '100 km', '80%', '4 hours', '10 packets', '5 distinct links', '2 nodes', '2 hours'].forEach((t) => assert.ok(all.includes(t), 'missing ' + t));
+  const m = P.filterNotes(Object.assign({}, RULES, { longHopKm: 175, maxKm: 650, persistentMinDays: 9, liftedMinPackets: 12, openingGapHours: 3 }));
+  const all2 = m.intro.concat(m.rules, m.labels).join(' ');
+  ['175 km', '650 km', '9 of the last', '12 packets', '3 hours'].forEach((t) => assert.ok(all2.includes(t), 'rules not read: ' + t));
+  assert.ok(/totals since the link was first tracked/.test(all));
+});
+
+// ── 9. render ──
+function harness(o) {
+  o = o || {};
+  const doc = makeDoc();
+  // SVG elements take their class as an attribute, as in the browser.
+  doc.createElementNS = (_ns, t) => {
+    const e = new El(t);
+    const set = e.setAttribute.bind(e);
+    e.setAttribute = (k, v) => { set(k, v); if (k === 'class') e.className = String(v); };
+    return e;
+  };
+  doc.visibilityState = o.hidden ? 'hidden' : 'visible';
+  const el = doc.createElement('div');
+  let hash = o.hash || '#/analytics?tab=propagation';
+  const requests = [];
+  const timers = [];
+  let active = true;
+  const maps = [];
+  const answers = o.answers || {};
+  const fetchJSON = (p) => {
+    requests.push(p);
+    const a = typeof answers[p] === 'function' ? answers[p]() : answers[p];
+    if (a === undefined) {
+      if (o.fail) return Promise.reject(new Error('HTTP 500'));
+      if (/from=/.test(p)) return Promise.resolve(o.range || resp({ topEdges: [edge(B, C, { km: 222 })], suspectEdges: [], persistentEdges: [] }));
+      return Promise.resolve(o.data || resp());
+    }
+    return a instanceof Error ? Promise.reject(a) : Promise.resolve(a);
+  };
+  const makeMap = () => {
+    const m = { edges: [], cleared: 0, focused: [], fits: 0, homes: 0, resized: 0 };
+    m.clear = () => { m.cleared++; m.edges = []; };
+    m.addEdge = (e) => { const l = Object.assign({ cls: e.className }, e); m.edges.push(l); return l; };
+    m.setClass = (l, c) => { l.cls = c; };
+    m.focus = (l) => m.focused.push(l.key);
+    m.fit = () => { m.fits++; };
+    m.home = () => { m.homes++; };
+    m.resize = () => { m.resized++; };
+    m.destroy = () => { m.destroyed = true; };
+    maps.push(m);
+    return m;
+  };
+  const deps = {
+    doc, narrow: !!o.narrow, coarse: !!o.narrow, now: () => NOW, fmt: null, makeMap,
+    getHash: () => hash, setHash: (h) => { hash = h; }, urlState: URLState,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
+  };
+  const h = {
+    doc, el, requests, timers, maps, deps,
+    get hash() { return hash; },
+    params: () => Object.fromEntries(Array.from(new URLSearchParams(hash.split('?')[1] || '')).sort((x, y) => (x[0] < y[0] ? -1 : 1))),
+    current: () => active,
+    leave: () => { active = false; },
+    run: () => P.render(el, fetchJSON, () => active, deps).then(flush),
+    find: (cls) => el.find(cls),
+    text: (cls) => el.find(cls).map((e) => e.textContent),
+    fireTimer: async () => { const t = timers.filter((x) => x.fn).pop(); assert.ok(t, 'no timer'); const fn = t.fn; t.fn = null; fn(); await flush(); await flush(); },
+    liveTimers: () => timers.filter((x) => x.fn).length,
+  };
+  return h;
+}
+
+test('render: one request opens the tab; status, timeline, cards, rows and the map', async () => {
+  const h = harness();
+  await h.run();
+  eq(h.requests, ['/analytics/propagation?hours=168']);
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link 455 km']);
+  eq(h.find('prop-an-caveat')[0].hidden, true);
+  eq(h.find('prop-an-card').length, 2);
+  eq(h.find('prop-an-bar-lifted').length, 3);
+  eq(h.find('prop-an-band').length, 2);
+  eq(h.find('prop-an-row').map((r) => r.getAttribute('data-edge')), [A + '-' + B, A + '-' + C]);
+  eq(h.text('prop-an-list-btn'), ['Openings (2)', 'Suspect (1)', 'Persistent (1)']);
+  eq(h.maps.length, 1);
+  eq(h.maps[0].edges.map((e) => [e.key, e.cls]), [
+    [A + '-' + B, 'prop-an-edge'], [A + '-' + C, 'prop-an-edge prop-an-edge-suspect'], [D + '-' + E, 'prop-an-edge prop-an-edge-persistent']]);
+  eq(h.find('prop-an-scope-notice').length, 1);
+  assert.ok(/network-wide/.test(h.text('prop-an-scope-notice')[0]) && /Region, Area and Danish area filters/.test(h.text('prop-an-scope-notice')[0]));
+  assert.ok(h.text('prop-an-totals-note')[0].includes('totals'));
+  eq(h.find('prop-an-how').length, 1);
+  eq(h.hash, '#/analytics?tab=propagation');
+  eq(h.liveTimers(), 1);
+  eq(h.timers[0].ms, P.REFRESH_MS);
+});
+
+test('render: clicking an opening makes exactly one from/to request and shows its own lists', async () => {
+  const h = harness();
+  await h.run();
+  const r = resp();
+  const card = h.find('prop-an-card').find((c) => c.getAttribute('data-open') === P.openingKey(r.openings[0]));
+  card.click();
+  await flush(); await flush();
+  eq(h.requests.slice(1), [P.rangePath(r.openings[0])]);
+  assert.ok(/from=\d{4}-\d\d-\d\dT\d\d%3A00%3A00Z&to=/.test(h.requests[1]), h.requests[1]);
+  eq(h.params().popen, P.openingKey(r.openings[0]));
+  eq(h.find('prop-an-row').map((x) => x.getAttribute('data-edge')), [B + '-' + C]);
+  eq(card.getAttribute('aria-pressed'), 'true');
+  eq(h.find('prop-an-band-selected').map((b) => b.getAttribute('data-open')), [P.openingKey(r.openings[0])]);
+  assert.ok(/Showing the links heard in the opening/.test(h.text('prop-an-selected')[0]));
+  // Clicking it again clears the opening without a request.
+  card.click();
+  await flush();
+  eq(h.requests.length, 2);
+  eq(h.params().popen, undefined);
+  eq(h.find('prop-an-row').length, 2);
+});
+
+test('render: a tap on the timeline selects the nearest opening', async () => {
+  const h = harness();
+  await h.run();
+  const svg = h.find('prop-an-svg')[0];
+  svg.getBoundingClientRect = () => ({ left: 0, width: 168 });
+  svg.fire('click', { target: svg, clientX: 160 });
+  await flush(); await flush();
+  eq(h.params().popen, P.openingKey(resp().openings[1]));
+  eq(h.requests.length, 2);
+});
+
+test('render: deep links are restored on a cold load; unknown ones are dropped', async () => {
+  const r = resp();
+  const key = P.openingKey(r.openings[1]);
+  const h = harness({ hash: '#/analytics?tab=propagation&pwin=14d&popen=' + key + '&plist=persistent&pedge=' + B + '-' + C + '&pnoise=hide' });
+  await h.run();
+  eq(h.requests, ['/analytics/propagation?hours=336', P.rangePath(r.openings[1])]);
+  eq(h.params(), { pedge: B + '-' + C, plist: 'persistent', pnoise: 'hide', popen: key, pwin: '14d', tab: 'propagation' });
+  eq(h.find('prop-an-win-btn').filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.getAttribute('data-win')), ['14d']);
+  eq(h.find('prop-an-noise-input')[0].checked, true);
+  eq(h.maps[0].edges.filter((e) => /selected/.test(e.cls)).map((e) => e.key), [B + '-' + C]);
+  eq(h.maps[0].focused.slice(-1), [B + '-' + C]);
+
+  const g = harness({ hash: '#/analytics?tab=propagation&popen=2020-01-01T00&pedge=' + F + '-' + E + '&plist=evil' });
+  await g.run();
+  eq(g.requests, ['/analytics/propagation?hours=168']);
+  eq(g.params(), { tab: 'propagation' });
+});
+
+test('render: a link from the list or the map is highlighted, and on a phone the map opens', async () => {
+  const h = harness({ narrow: true });
+  await h.run();
+  eq(h.maps.length, 0); // collapsed on a phone: no Leaflet map yet
+  eq(h.find('prop-an-map')[0].hidden, true);
+  const tog = h.find('prop-an-map-toggle')[0];
+  eq([tog.hidden, tog.textContent, tog.getAttribute('aria-expanded')], [false, 'Show map', 'false']);
+  const row = h.find('prop-an-row')[0];
+  row.find('prop-an-show')[0].click();
+  eq(h.params().pedge, A + '-' + B);
+  eq(h.params().pmap, '1');
+  eq(h.maps.length, 1);
+  eq(h.maps[0].edges.filter((e) => /selected/.test(e.cls)).map((e) => e.key), [A + '-' + B]);
+  eq(row.classList.contains('selected'), true);
+  // The map's own click toggles the highlight off again.
+  h.maps[0].edges[0].onClick();
+  eq(h.params().pedge, undefined);
+  eq(h.maps[0].edges[0].cls, 'prop-an-edge');
+  tog.click();
+  eq([h.params().pmap, h.find('prop-an-map')[0].hidden], [undefined, true]);
+});
+
+test('render: list switch and Hide suspect write the URL and redraw only the list and map', async () => {
+  const h = harness();
+  await h.run();
+  h.find('prop-an-list-btn').find((b) => b.getAttribute('data-list') === 'suspect').click();
+  eq(h.params().plist, 'suspect');
+  eq(h.find('prop-an-row').map((x) => x.getAttribute('data-edge')), [A + '-' + C]);
+  const box = h.find('prop-an-noise-input')[0];
+  box.checked = true;
+  box.fire('change');
+  eq(h.params().pnoise, 'hide');
+  eq(h.maps[0].edges.map((e) => e.key), [A + '-' + B, D + '-' + E]);
+  h.find('prop-an-list-btn').find((b) => b.getAttribute('data-list') === 'top').click();
+  eq(h.find('prop-an-row').map((x) => x.getAttribute('data-edge')), [A + '-' + B]);
+  eq(h.requests.length, 1);
+});
+
+test('render: changing the window is one request and drops the opening and link', async () => {
+  const h = harness({ hash: '#/analytics?tab=propagation&pedge=' + A + '-' + B });
+  await h.run();
+  eq(h.params().pedge, A + '-' + B);
+  h.find('prop-an-win-btn').find((b) => b.getAttribute('data-win') === '24h').click();
+  await flush(); await flush();
+  eq(h.requests, ['/analytics/propagation?hours=168', '/analytics/propagation?hours=24']);
+  eq(h.params(), { pwin: '24h', tab: 'propagation' });
+});
+
+test('render: empty state on an instance without long links', async () => {
+  const empty = { hours: 168, indexFrom: '2026-12-05T00:00:00Z', rules: RULES, buckets: buckets(168, END_HOUR), openings: [],
+    topEdges: [], suspectEdges: [], persistentEdges: [], withheldEdges: 0, trackedEdges: 0, evictedEdges: 0 };
+  const h = harness({ data: empty });
+  await h.run();
+  eq(h.text('prop-an-status'), ['No openings in the last 7 days · no long links in this window']);
+  eq(h.text('prop-an-no-openings'), ['No opening periods in this window.']);
+  eq(h.text('prop-an-no-links'), ['No long links in this window.']);
+  eq(h.find('prop-an-caveat')[0].hidden, false);
+  assert.ok(/^History since .*persistent links need 7 days of data$/.test(h.text('prop-an-caveat')[0]));
+  eq(h.maps[0].homes, 1);
+  eq(h.find('prop-an-bar-lifted').length, 0);
+});
+
+test('render: error state with a retry; a failed opening keeps the window lists', async () => {
+  const h = harness({ fail: true });
+  await h.run();
+  eq(h.text('prop-an-error')[0], 'Could not load the propagation data.Try again');
+  eq(h.find('prop-an-retry').length, 1);
+  eq(h.liveTimers(), 0);
+  const r = resp();
+  const g = harness({ answers: { [P.rangePath(r.openings[0])]: new Error('HTTP 500') } });
+  await g.run();
+  g.find('prop-an-card').find((c) => c.getAttribute('data-open') === P.openingKey(r.openings[0])).click();
+  await flush(); await flush();
+  assert.ok(/Could not load that opening/.test(g.text('prop-an-selected')[0]));
+  eq(g.find('prop-an-row').length, 2);
+});
+
+test('render: names are text, never markup', async () => {
+  const evil = '<img src=x onerror=alert(1)>Evil';
+  const h = harness({ data: resp({ topEdges: [edge(A, B, { from: end(A, evil, 55, 9) })], suspectEdges: [], persistentEdges: [] }) });
+  await h.run();
+  const a = h.find('prop-an-end')[0];
+  eq([a.tagName, a.textContent, a.href], ['A', evil, '#/nodes/' + A]);
+  eq(a.children.length, 0);
+  assert.ok(h.maps[0].edges[0].tooltip.textContent.startsWith(evil + ' ↔ '));
+});
+
+test('render: refresh every REFRESH_MS while shown and visible; stops when left or mounted again', async () => {
+  const h = harness();
+  await h.run();
+  await h.fireTimer();
+  eq(h.requests.length, 2);
+  eq(h.liveTimers(), 1);
+  h.doc.visibilityState = 'hidden';
+  await h.fireTimer();
+  eq(h.requests.length, 2, 'a hidden page made a request');
+  eq(h.liveTimers(), 1);
+  h.doc.visibilityState = 'visible';
+  h.leave();
+  await h.fireTimer();
+  eq(h.requests.length, 2, 'a left tab made a request');
+  eq(h.liveTimers(), 0);
+  eq(h.maps[0].destroyed, true);
+
+  // Mounted again: the first mount's timer stops at once.
+  const g = harness();
+  await g.run();
+  const old = g.timers.filter((t) => t.fn).pop();
+  await P.render(g.el, (p) => { g.requests.push(p); return Promise.resolve(resp()); }, g.current, g.deps).then(flush);
+  const before = g.requests.length;
+  old.fn();
+  await flush(); await flush();
+  eq(g.requests.length, before, 'a stale mount refreshed');
+});
+
+test('render: a refresh keeps a selected opening (one window and one from/to request)', async () => {
+  const r = resp();
+  const h = harness({ hash: '#/analytics?tab=propagation&popen=' + P.openingKey(r.openings[0]) });
+  await h.run();
+  eq(h.requests.length, 2);
+  await h.fireTimer();
+  eq(h.requests.slice(2), ['/analytics/propagation?hours=168', P.rangePath(r.openings[0])]);
+  eq(h.params().popen, P.openingKey(r.openings[0]));
+});
+
+// ── 10. wiring, colours, hygiene ──
+test('analytics.js: tab button, render case, URL keys, no reload on filter changes, no theme redraw', () => {
+  const a = fs.readFileSync(path.join(__dirname, 'public/analytics.js'), 'utf8');
+  assert.ok(/<button class="tab-btn" data-tab="propagation">Propagation<\/button>/.test(a));
+  assert.ok(/case 'propagation': if \(window\.AnalyticsPropagation\) await AnalyticsPropagation\.render\(el, api, function \(\) \{ return _currentTab === 'propagation'; \}\); break;/.test(a));
+  const m = a.match(/'propagation': \[([^\]]*)\]/);
+  assert.ok(m, 'no TAB_URL_PARAMS entry');
+  eq(m[1].split(',').map((s) => s.trim().replace(/'/g, '')), P.URL_PARAMS.slice());
+  assert.ok(/_currentTab !== 'dagi-areas' && _currentTab !== 'propagation'\) renderTab/.test(a), 'filter change re-renders the tab');
+  assert.ok(/if \(_currentTab === 'propagation'\) return;/.test(a), 'theme-refresh redraws the tab');
+  assert.ok(!/'propagation'/.test(a.slice(a.indexOf('var AREA_FILTER_TABS'), a.indexOf(';', a.indexOf('var AREA_FILTER_TABS')))), 'the Area filter applies');
+  const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+  const i = html.indexOf('<script src="analytics-propagation.js?v=__BUST__"');
+  assert.ok(i > 0 && i < html.indexOf('<script src="analytics.js?v=__BUST__"'), 'script tag missing or after analytics.js');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(__dirname, '.eslintrc.json'), 'utf8')).globals.AnalyticsPropagation === 'readonly');
+});
+
+test('module: no HTML strings, no literal colours, no per-edge or per-node requests', () => {
+  const code = SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(code), 'an HTML sink');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(code), 'a literal colour');
+  eq((code.match(/fetchJSON\(/g) || []).length, 2, 'fetch call sites');
+  assert.ok(!/\/api\/nodes|\/nodes\/' \+|fetch\(/.test(code.replace(/'#\/nodes\/' \+ key/, '')), 'a node request');
+});
+
+const TOKENS = { propLifted: '--prop-lifted', propEdge: '--prop-edge', propEdgeSuspect: '--prop-edge-suspect',
+  propEdgePersistent: '--prop-edge-persistent', propEdgeSelected: '--prop-edge-selected' };
+function block(sel) {
+  const i = CSS.indexOf(sel);
+  assert.ok(i >= 0, sel + ' missing');
+  let depth = 0;
+  const j = CSS.indexOf('{', i);
+  for (let k = j; k < CSS.length; k++) {
+    if (CSS[k] === '{') depth++;
+    else if (CSS[k] === '}' && --depth === 0) return CSS.slice(j, k);
+  }
+  return '';
+}
+
+test('style.css: each --prop-* token once in :root and the same in both dark blocks; the tab CSS uses only tokens', () => {
+  const light = CSS.slice(0, CSS.indexOf('@media (prefers-color-scheme: dark)'));
+  const darkMedia = block('@media (prefers-color-scheme: dark)');
+  const darkAttr = block('\n[data-theme="dark"] {');
+  Object.values(TOKENS).forEach((v) => {
+    assert.strictEqual((light.match(new RegExp('^\\s*' + v + ':', 'gm')) || []).length, 1, v + ' not once in :root');
+    const re = new RegExp('^\\s*' + v + ': (#[0-9a-f]{6});', 'm');
+    const a = darkMedia.match(re), b = darkAttr.match(re);
+    assert.ok(a && b, v + ' missing in a dark block');
+    assert.strictEqual(a[1], b[1], v + ': the dark blocks differ');
+  });
+  const start = CSS.indexOf('/* ── #1111 M2b — Analytics Propagation tab');
+  const stop = CSS.indexOf('/* end #1111 M2b */');
+  assert.ok(start > 0 && stop > start);
+  const blk = CSS.slice(start, stop).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(blk), 'a literal colour in the tab CSS');
+  Object.values(TOKENS).forEach((v) => assert.ok(blk.includes('var(' + v + ')'), v + ' unused'));
+  assert.ok(/\.prop-an-map \{ height: 260px; \}/.test(blk), 'phone map height');
+});
+
+test('customizer: --prop-* mapped, labelled, outside preset detection, applied per mode', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'public/customize-v2.js'), 'utf8');
+  const { api } = loadCustomizer({});
+  Object.keys(TOKENS).forEach((k) => eq(api.THEME_CSS_MAP[k], TOKENS[k], k));
+  eq(JSON.parse(JSON.stringify(api.PROP_COLOR_KEYS)), Object.keys(TOKENS));
+  Object.keys(TOKENS).forEach((k) => assert.ok((src.match(new RegExp('\\b' + k + ': \'', 'g')) || []).length >= 3, k + ' lacks a label or description'));
+  assert.ok(/class="cust-prop-colors"/.test(src), 'no Theme tab group');
+  const detect = src.slice(src.indexOf('var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP)'), src.indexOf('// ── Brand logo swap helper'));
+  assert.ok(/PROP_COLOR_KEYS\.indexOf\(k\) === -1/.test(detect), 'the tokens are in preset detection');
+  const light = loadCustomizer({});
+  light.api.init({});
+  light.api.writeOverrides({ theme: { propLifted: '#112233' }, themeDark: { propLifted: '#445566' } });
+  light.api.applyCSS(light.api.computeEffective({}, light.api.readOverrides()), light.api.readOverrides());
+  eq(light.rootStyle._props['--prop-lifted'], '#112233');
+  const dark = loadCustomizer({ theme: 'dark' });
+  dark.api.init({});
+  dark.api.writeOverrides({ theme: { propEdgeSelected: '#112233' }, themeDark: { propEdgeSelected: '#445566' } });
+  dark.api.applyCSS(dark.api.computeEffective({}, dark.api.readOverrides()), dark.api.readOverrides());
+  eq(dark.rootStyle._props['--prop-edge-selected'], '#445566');
+});
+
+(async () => {
+  console.log('\n=== #1111 M2b Propagation tab ===');
+  for (const [name, fn] of queue) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

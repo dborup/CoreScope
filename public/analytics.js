@@ -238,6 +238,8 @@
             <button class="tab-btn" data-tab="my-repeaters">My Repeaters</button>
             <button class="tab-btn" data-tab="repeater-metrics">Repeater Metrics</button>
             <button class="tab-btn" data-tab="distance">Distance</button>
+            <!-- #1111 M2b — long links in lifted conditions, next to Distance. -->
+            <button class="tab-btn" data-tab="propagation">Propagation</button>
             <button class="tab-btn" data-tab="neighbor-graph">Neighbor Graph</button>
             <button class="tab-btn" data-tab="rf-health">RF Health</button>
             <button class="tab-btn" data-tab="clock-health">Clock Health</button>
@@ -423,6 +425,10 @@
       // #1114 M2: Owners is drawn on CSS variables only; a redraw would
       // only lose the open page of the owner list.
       if (_currentTab === 'owners') return;
+      // #1111 M2b: Propagation colours are CSS classes on --prop-* and its
+      // map swaps tiles through ThemeWatch; a redraw would only drop the
+      // selected opening's lists and the map's zoom.
+      if (_currentTab === 'propagation') return;
       renderTab(_currentTab);
     };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
@@ -446,8 +452,9 @@
 
   function reloadForFilters() {
     loadAnalytics();
-    // Areas (DAGI) ignores region, area and window (#1002): no refetch.
-    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas') renderTab(_currentTab);
+    // Areas (DAGI) ignores region, area and window (#1002), and so does the
+    // network-wide Propagation tab (#1111 M2b): no refetch.
+    if (!LOAD_TABS.has(_currentTab) && _currentTab !== 'dagi-areas' && _currentTab !== 'propagation') renderTab(_currentTab);
   }
 
   var _themeRefreshHandler = null;
@@ -548,6 +555,9 @@
     'dagi-areas': ['layer', 'sort', 'map', 'gap'],
     // #1114 M2 — the Owners tab's coverage layer, list order and page.
     'owners': ['olayer', 'osort', 'opage'],
+    // #1111 M2b — the Propagation tab's window, opening, list, link, noise
+    // and phone map (public/analytics-propagation.js URL_PARAMS).
+    'propagation': ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap'],
   };
 
   // A value from the URL wins; an unknown one falls back to the default,
@@ -736,6 +746,8 @@
       case 'hardware': case 'power': if (window.AnalyticsStations) await AnalyticsStations.render(el, tab, api, function () { return _currentTab === tab; }); break;
       // #1114 M2 — public/analytics-owners.js, one page of /analytics/owners.
       case 'owners': if (window.AnalyticsOwners) await AnalyticsOwners.render(el, api, function () { return _currentTab === 'owners'; }); break;
+      // #1111 M2b — public/analytics-propagation.js, one /analytics/propagation per window or opening.
+      case 'propagation': if (window.AnalyticsPropagation) await AnalyticsPropagation.render(el, api, function () { return _currentTab === 'propagation'; }); break;
     }
     // Auto-apply column resizing to all analytics tables
     requestAnimationFrame(() => {

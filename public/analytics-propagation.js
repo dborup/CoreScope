@@ -1,0 +1,1100 @@
+/* === CoreScope — analytics-propagation.js (#1111 M2b) ===
+ * The Analytics "Propagation" tab: long links (≥ rules.longHopKm) heard in
+ * lifted conditions (tropospheric ducting), from GET
+ * /api/analytics/propagation (#1111 M1 + M2a).
+ *
+ * What it shows, top to bottom: a status line, an hourly timeline (bar
+ * height = hub-collapsed distinct links, Yh; lifted hours coloured, opening
+ * periods shaded), one card per opening period, a Leaflet map of the listed
+ * links, the list of long links (Openings / Suspect / Persistent) and a
+ * "How we filter" explainer. The tab is network-wide (owner decision on
+ * #1111): Region, Area, the Danish area filter and the global time window
+ * do not apply, and the tab says so.
+ *
+ * Requests (AGENTS.md rule 0): one per window, one per selected opening
+ * (?from=&to=, whole UTC hours in Z), and a refresh every REFRESH_MS while
+ * the tab is shown and the page visible. Never one per link or node: names
+ * and positions come in the edge payload.
+ *
+ * Privacy: hidden and blacklisted identities never reach this payload
+ * (server, #1111 M1/M2a). withheldEdges is not shown: a count of hidden
+ * long links would itself be a hint.
+ *
+ * Deep links: #/analytics?tab=propagation&pwin=24h|72h|7d|14d
+ * &popen=YYYY-MM-DDTHH&plist=top|suspect|persistent&pedge=<hex64>-<hex64>
+ * &pnoise=show|hide&pmap=1. Values are only compared with ===; they never
+ * go into a selector or markup (#193).
+ *
+ * The view models are pure and tested in Node (test-1111-propagation-tab.js);
+ * render() builds elements with textContent only, never HTML from data.
+ * Colours are CSS variables (--prop-*, style.css), mapped in the customizer. */
+(function (root) {
+  'use strict';
+
+  var WINDOWS = [
+    { key: '24h', hours: 24, label: '24 h', long: 'the last 24 hours' },
+    { key: '72h', hours: 72, label: '72 h', long: 'the last 72 hours' },
+    { key: '7d', hours: 168, label: '7 days', long: 'the last 7 days' },
+    { key: '14d', hours: 336, label: '14 days', long: 'the last 14 days' },
+  ];
+  var DEFAULT_WINDOW = '7d';
+  var LISTS = [
+    { key: 'top', label: 'Openings', field: 'topEdges' },
+    { key: 'suspect', label: 'Suspect', field: 'suspectEdges' },
+    { key: 'persistent', label: 'Persistent', field: 'persistentEdges' },
+  ];
+  var URL_PARAMS = ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap'];
+  var REFRESH_MS = 5 * 60 * 1000;
+  var CACHE_TTL_MS = 60000;
+  var NARROW_QUERY = '(max-width: 640px)';
+  var COARSE_QUERY = '(pointer: coarse)';
+  var HEX64 = /^[0-9a-f]{64}$/;
+  var OPEN_KEY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}$/;
+  var EDGE_KEY = /^[0-9a-f]{64}-[0-9a-f]{64}$/;
+  // A whole UTC hour in RFC3339 with a Z offset: the only form the server
+  // takes for from/to (#1200 review N2).
+  var UTC_HOUR = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z$/;
+  var STROKE_MIN = 2;
+  var STROKE_MAX = 8;
+  var TL_W = 1000;
+  var TL_H = 120;
+
+  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+  function pos(v) { var n = num(v); return n > 0 ? n : 0; }
+  function str(v) { return typeof v === 'string' ? v : ''; }
+  function list(v) { return Array.isArray(v) ? v : []; }
+  function obj(v) { return v && typeof v === 'object' ? v : {}; }
+
+  // ── The view in the URL ───────────────────────────────────────────────
+
+  function windowOf(key) {
+    for (var i = 0; i < WINDOWS.length; i++) if (WINDOWS[i].key === key) return WINDOWS[i];
+    return null;
+  }
+  function listOf(key) {
+    for (var i = 0; i < LISTS.length; i++) if (LISTS[i].key === key) return LISTS[i];
+    return null;
+  }
+
+  // parseView reads the tab's hash params; an unknown value is the
+  // default. popen and pedge are only checked for shape here: whether they
+  // name a loaded opening or link is decided once the data is in.
+  function parseView(params) {
+    var p = obj(params);
+    var open = str(p.popen), edge = str(p.pedge);
+    return {
+      win: windowOf(p.pwin) ? p.pwin : DEFAULT_WINDOW,
+      open: OPEN_KEY.test(open) ? open : '',
+      list: listOf(p.plist) ? p.plist : 'top',
+      edge: EDGE_KEY.test(edge) ? edge : '',
+      noise: p.pnoise === 'hide' ? 'hide' : 'show',
+      map: p.pmap === '1',
+    };
+  }
+
+  // viewParams is the hash update for a view; defaults are left out.
+  function viewParams(v) {
+    return {
+      pwin: v.win === DEFAULT_WINDOW ? '' : v.win,
+      popen: v.open || '',
+      plist: v.list === 'top' ? '' : v.list,
+      pedge: v.edge || '',
+      pnoise: v.noise === 'hide' ? 'hide' : '',
+      pmap: v.map ? '1' : '',
+    };
+  }
+
+  function requestPath(v) {
+    var w = windowOf(v && v.win) || windowOf(DEFAULT_WINDOW);
+    return '/analytics/propagation?hours=' + w.hours;
+  }
+
+  // rangePath is the one request for an opening's own lists, or '' when
+  // its bounds are not whole UTC hours in Z (never sent then).
+  function rangePath(opening) {
+    var o = obj(opening);
+    if (!UTC_HOUR.test(str(o.start)) || !UTC_HOUR.test(str(o.end))) return '';
+    return '/analytics/propagation?from=' + encodeURIComponent(o.start) + '&to=' + encodeURIComponent(o.end);
+  }
+
+  // openingKey is an opening's popen value: its first hour, YYYY-MM-DDTHH.
+  function openingKey(o) {
+    var s = str(obj(o).start);
+    return s.length >= 13 && OPEN_KEY.test(s.slice(0, 13)) ? s.slice(0, 13) : '';
+  }
+
+  function findOpening(openings, key) {
+    if (!key) return null;
+    var l = list(openings);
+    for (var i = 0; i < l.length; i++) if (openingKey(l[i]) === key) return l[i];
+    return null;
+  }
+
+  // ── Edges ─────────────────────────────────────────────────────────────
+
+  function endKey(end) {
+    var k = str(obj(end).publicKey).toLowerCase();
+    return HEX64.test(k) ? k : '';
+  }
+
+  // edgeKey is the client's id for an edge (the payload has none): the two
+  // keys in the server's order (from has the smaller key). '' when a key is
+  // not a 64-hex public key.
+  function edgeKey(e) {
+    var a = endKey(obj(e).from), b = endKey(obj(e).to);
+    return a && b ? a + '-' + b : '';
+  }
+
+  // mergeEdges is every listed edge once, keyed by edgeKey, in list order
+  // (top, suspect, persistent). The lists overlap: a suspect edge is in
+  // both topEdges and suspectEdges.
+  function mergeEdges(resp) {
+    var r = obj(resp), seen = Object.create(null), out = [];
+    LISTS.forEach(function (l) {
+      list(r[l.field]).forEach(function (e) {
+        var k = edgeKey(e);
+        if (!k || seen[k]) return;
+        seen[k] = true;
+        out.push(e);
+      });
+    });
+    return out;
+  }
+
+  // listEdges is the rows of one list. "Hide suspect" drops suspect edges
+  // from the Openings list only; the Suspect list is what it says.
+  function listEdges(resp, listKey, noise) {
+    var l = listOf(listKey) || LISTS[0];
+    var rows = list(obj(resp)[l.field]).filter(function (e) { return !!edgeKey(e); });
+    if (l.key === 'top' && noise === 'hide') rows = rows.filter(function (e) { return !obj(e).suspect; });
+    return rows;
+  }
+
+  // mapEdges is what the map draws: every listed edge once, without the
+  // suspect ones while they are hidden.
+  function mapEdges(resp, noise) {
+    var all = mergeEdges(resp);
+    return noise === 'hide' ? all.filter(function (e) { return !obj(e).suspect || obj(e).persistent; }) : all;
+  }
+
+  function findEdge(resp, key) {
+    if (!key) return null;
+    var all = mergeEdges(resp);
+    for (var i = 0; i < all.length; i++) if (edgeKey(all[i]) === key) return all[i];
+    return null;
+  }
+
+  // strokeWidth: the line grows with the edge's total packets on a log
+  // scale, STROKE_MIN for one packet, STROKE_MAX from 10,000.
+  function strokeWidth(packets) {
+    var p = pos(packets);
+    if (p <= 1) return STROKE_MIN;
+    var w = STROKE_MIN + (STROKE_MAX - STROKE_MIN) * Math.log10(p) / 4;
+    return Math.round(Math.min(STROKE_MAX, w) * 10) / 10;
+  }
+
+  function edgeClass(e, selected) {
+    var c = 'prop-an-edge';
+    if (obj(e).persistent) c += ' prop-an-edge-persistent';
+    else if (obj(e).suspect) c += ' prop-an-edge-suspect';
+    if (selected) c += ' prop-an-edge-selected';
+    return c;
+  }
+
+  // ── Formatting ────────────────────────────────────────────────────────
+
+  function kmText(km) {
+    var k = pos(km);
+    return k ? Math.round(k) + ' km' : '—';
+  }
+
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  function endName(end) {
+    var n = str(obj(end).name).trim();
+    if (n) return n;
+    var k = endKey(end);
+    return k ? k.slice(0, 8) : '?';
+  }
+
+  function snrText(e) {
+    var s = obj(e).medianSnr, n = pos(obj(e).snrSamples);
+    if (s == null || !isFinite(Number(s)) || !n) return 'SNR —';
+    var v = Math.round(Number(s) * 10) / 10;
+    return 'SNR ' + (v < 0 ? '−' + Math.abs(v) : String(v)) + ' dB (n=' + n + ')';
+  }
+
+  // fmtTime: deps.fmt (the app's formatChartAxisLabel, viewer's own
+  // timezone setting) or an ISO-like UTC fallback.
+  function fmtTimeWith(fmt) {
+    return function (iso, short) {
+      var d = new Date(str(iso));
+      if (!isFinite(d.getTime())) return '—';
+      if (typeof fmt === 'function') return fmt(d, !!short);
+      var s = d.toISOString();
+      return short ? s.slice(11, 16) + 'Z' : s.slice(5, 10) + ' ' + s.slice(11, 16) + 'Z';
+    };
+  }
+
+  // edgeRow is one row of the links list. packets, first and last heard
+  // are totals since the edge was first tracked, not counts in the window
+  // (#1111 M1), and the row says so. Rows keep the server's order (never
+  // ranked by SNR, owner decision 6).
+  function edgeRow(e, fmt) {
+    var x = obj(e);
+    var f = fmtTimeWith(fmt);
+    var packets = pos(x.packets), days = pos(x.daysSeen);
+    return {
+      key: edgeKey(x),
+      a: { name: endName(x.from), key: endKey(x.from), observer: !!obj(x.from).observer },
+      b: { name: endName(x.to), key: endKey(x.to), observer: !!obj(x.to).observer },
+      km: kmText(x.km),
+      packets: plural(packets, 'packet', 'packets') + ' in total',
+      lastSeen: 'last heard ' + f(x.lastSeen),
+      days: 'on ' + plural(days, 'day', 'days'),
+      snr: snrText(x),
+      suspect: !!x.suspect,
+      persistent: !!x.persistent,
+    };
+  }
+
+  // openingCard is one opening period. Its "longest link" is the longest
+  // link heard in it, which may be a hub-dropped one (#1200 review N4), and
+  // its peak hour may be a merged gap hour (N3); the text says "heard".
+  function openingCard(o, fmt) {
+    var x = obj(o), f = fmtTimeWith(fmt);
+    var hours = pos(x.hours);
+    var endHour = new Date(str(x.end));
+    var endIso = isFinite(endHour.getTime()) ? new Date(endHour.getTime() + 3600000).toISOString() : '';
+    return {
+      key: openingKey(x),
+      when: f(x.start) + ' – ' + f(endIso, true),
+      duration: plural(hours, 'hour', 'hours'),
+      peak: 'Peak ' + f(x.peakHour) + ': ' + plural(pos(x.peakHubEdges), 'link', 'links') + ', ' + plural(pos(x.peakPackets), 'packet', 'packets'),
+      links: plural(pos(x.distinctEdges), 'distinct link', 'distinct links') + ' · longest heard ' + kmText(x.maxKm),
+    };
+  }
+
+  // statusText is the line above the timeline.
+  function statusText(resp, winKey) {
+    var r = obj(resp), w = windowOf(winKey) || windowOf(DEFAULT_WINDOW);
+    var n = list(r.openings).length;
+    var longest = 0;
+    list(r.topEdges).concat(list(r.suspectEdges)).forEach(function (e) { longest = Math.max(longest, pos(obj(e).km)); });
+    var head = n ? plural(n, 'opening', 'openings') + ' in ' + w.long : 'No openings in ' + w.long;
+    if (!longest && !list(r.persistentEdges).length) return head + ' · no long links in this window';
+    return longest ? head + ' · longest link ' + kmText(longest) : head;
+  }
+
+  // indexCaveat: after a restart, or on an instance that keeps less than
+  // rules.persistentWindowDays of packets, "persistent" cannot be judged
+  // yet. '' when the index reaches back far enough.
+  function indexCaveat(resp, nowMs, fmt) {
+    var r = obj(resp), rules = obj(r.rules);
+    var winDays = pos(rules.persistentWindowDays) || 14, minDays = pos(rules.persistentMinDays) || 7;
+    var need = plural(minDays, 'day', 'days');
+    if (r.indexFrom == null) return 'No history yet; persistent links need ' + need + ' of data';
+    var t = new Date(str(r.indexFrom)).getTime();
+    if (!isFinite(t)) return '';
+    if (t <= num(nowMs) - winDays * 86400000) return '';
+    var f = fmtTimeWith(fmt);
+    return 'History since ' + f(r.indexFrom) + '; persistent links need ' + need + ' of data';
+  }
+
+  // ── Timeline geometry ────────────────────────────────────────────────
+
+  // timelineModel lays out one bar per bucket in a TL_W × TL_H viewBox
+  // (so 24 or 336 bars scale with the width instead of overflowing), the
+  // lifted threshold line and one shaded band per opening.
+  function timelineModel(resp) {
+    var r = obj(resp), b = list(r.buckets), rules = obj(r.rules);
+    var n = b.length;
+    var thr = pos(rules.liftedMinHubEdges) || 5;
+    var maxY = thr + 1;
+    b.forEach(function (h) { maxY = Math.max(maxY, pos(obj(h).hubEdges)); });
+    var bw = n ? TL_W / n : TL_W;
+    var plotH = TL_H - 2;
+    var index = Object.create(null);
+    var bars = b.map(function (h, i) {
+      var x = obj(h);
+      index[str(x.hour)] = i;
+      var hh = Math.round(pos(x.hubEdges) / maxY * plotH * 100) / 100;
+      return {
+        i: i, hour: str(x.hour), x: Math.round(i * bw * 100) / 100, w: Math.max(0.5, Math.round((bw - (bw > 3 ? 1 : 0)) * 100) / 100),
+        h: hh, y: Math.round((TL_H - hh) * 100) / 100, lifted: x.lifted === true,
+        hubEdges: pos(x.hubEdges), packets: pos(x.uniquePackets), maxKm: pos(x.maxKm),
+      };
+    });
+    var bands = [];
+    list(r.openings).forEach(function (o) {
+      var s = index[str(obj(o).start)], e = index[str(obj(o).end)];
+      var key = openingKey(o);
+      if (s == null || e == null || e < s || !key) return;
+      bands.push({ key: key, i0: s, i1: e, x: Math.round(s * bw * 100) / 100, w: Math.round((e - s + 1) * bw * 100) / 100 });
+    });
+    return {
+      n: n, width: TL_W, height: TL_H, barWidth: bw, maxY: maxY, bars: bars, bands: bands,
+      threshold: { value: thr, y: Math.round((TL_H - thr / maxY * plotH) * 100) / 100 },
+    };
+  }
+
+  // nearestOpening: a tap at `frac` (0..1) of the timeline's width selects
+  // the opening under it, else the nearest one by bar distance; null with
+  // no openings.
+  function nearestOpening(model, frac) {
+    var m = obj(model);
+    if (!m.n || !list(m.bands).length) return null;
+    var i = Math.min(m.n - 1, Math.max(0, Math.floor(num(frac) * m.n)));
+    var best = null, bestD = Infinity;
+    m.bands.forEach(function (b) {
+      var d = i < b.i0 ? b.i0 - i : (i > b.i1 ? i - b.i1 : 0);
+      if (d < bestD) { bestD = d; best = b; }
+    });
+    return best ? best.key : null;
+  }
+
+  // filterNotes is the "How we filter" text, every number from rules.
+  function filterNotes(rules) {
+    var r = obj(rules);
+    var lh = pos(r.longHopKm) || 150, mx = pos(r.maxKm) || 700, pb = pos(r.minPrefixBytes) || 2;
+    var pmin = pos(r.persistentMinDays) || 7, pwin = pos(r.persistentWindowDays) || 14;
+    var snk = pos(r.suspectNeighbourKm) || 100, smh = pos(r.suspectMinHours) || 4, ssh = pos(r.suspectShare) || 0.8;
+    var lp = pos(r.liftedMinPackets) || 10, lhe = pos(r.liftedMinHubEdges) || 5, hd = pos(r.hubDrop) || 2, gap = pos(r.openingGapHours) || 2;
+    return {
+      intro: [
+        'Radio waves at 869 MHz normally reach a few tens of kilometres. In lifted conditions (temperature inversions, tropospheric ducting) they can travel hundreds of kilometres, so a ' + lh + '+ km hop between two repeaters can be real.',
+        'This tab shows when that happened, which links opened, and how sure we are of each link.',
+      ],
+      rules: [
+        'Flood packets only, and only hops that are next to each other in a path (no gaps bridged).',
+        'Each hop prefix must be at least ' + pb + ' bytes and match exactly one known key (including hidden ones), and that node must be a positioned repeater or room server.',
+        'A link counts from ' + lh + ' km. Links over ' + mx + ' km are dropped as implausible positions.',
+        'A lifted hour has at least ' + lp + ' packets with a long hop and at least ' + lhe + ' distinct links after the ' + hd + ' nodes with the most links in that hour are left out, so one mobile or misplaced node cannot lift an hour. Bars show that link count.',
+        'Lifted hours with gaps of up to ' + gap + ' hours between them form one opening period. Hours are UTC; times are shown in your own time zone.',
+      ],
+      labels: [
+        'Persistent: heard on at least ' + pmin + ' of the last ' + pwin + ' days. Most likely a mobile node or a node with a stale position, not an opening. Shown dashed, and left out of the bars and openings.',
+        'Suspect: in at least ' + Math.round(ssh * 100) + '% of at least ' + smh + ' hours, one end had no neighbour under ' + snk + ' km. Often a moved or ship-borne node, sometimes a real far node. Shown dotted and kept in the list; "Hide suspect" hides them.',
+        'Packets, first and last heard are totals since the link was first tracked, not counts inside the window.',
+      ],
+    };
+  }
+
+  // ── DOM helpers (textContent only) ────────────────────────────────────
+
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function mk(doc) {
+    return function h(tag, cls, text) {
+      var e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    };
+  }
+
+  function svgEl(doc, tag, attrs) {
+    var e = doc.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, String(attrs[k])); });
+    return e;
+  }
+
+  function nodeHref(key) { return HEX64.test(key) ? '#/nodes/' + key : ''; }
+
+  function hashParams(getHash) {
+    var hs = String(getHash() || '');
+    var q = hs.indexOf('?') >= 0 ? hs.slice(hs.indexOf('?') + 1) : '';
+    var out = {};
+    if (q && typeof URLSearchParams !== 'undefined') new URLSearchParams(q).forEach(function (v, k) { out[k] = v; });
+    return out;
+  }
+
+  function defaultSetHash(hs) {
+    try { root.history.replaceState(root.history.state, '', hs); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
+  function media(q) {
+    try { return !!(root.matchMedia && root.matchMedia(q).matches); } catch (e) { return false; }
+  }
+
+  function reducedMotion() { return media('(prefers-reduced-motion: reduce)'); }
+
+  // Each render() is one mount; a timer or answer of an older mount (the
+  // tab left and opened again) sees a newer mountGen and stops.
+  var mountGen = 0;
+
+  // ── render ────────────────────────────────────────────────────────────
+
+  // render draws the tab into el from fetchJSON(path, opts), the app's
+  // api() in the page. Answers after the user left the tab (current()
+  // false) or after a newer request are dropped. deps (tests): getHash,
+  // setHash, urlState, narrow, coarse, now, fmt, makeMap, doc.
+  function render(el, fetchJSON, current, deps) {
+    deps = deps || {};
+    var doc = deps.doc || root.document;
+    var h = mk(doc);
+    var getHash = deps.getHash || function () { return root.location ? root.location.hash : ''; };
+    var setHash = deps.setHash || defaultSetHash;
+    var urlState = deps.urlState || root.URLState;
+    var now = deps.now || function () { return Date.now(); };
+    var fmt = deps.fmt !== undefined ? deps.fmt : (typeof root.formatChartAxisLabel === 'function' ? root.formatChartAxisLabel : null);
+    var narrow = deps.narrow != null ? deps.narrow : media(NARROW_QUERY);
+    var coarse = deps.coarse != null ? deps.coarse : media(COARSE_QUERY);
+    var makeMap = deps.makeMap || defaultMakeMap;
+    var setT = deps.setTimeout || function (fn, ms) { return setTimeout(fn, ms); };
+    var clearT = deps.clearTimeout || function (id) { clearTimeout(id); };
+    var mine = ++mountGen;
+    var live = function () { return mine === mountGen && el.isConnected !== false && (!current || current()); };
+
+    var st = {
+      view: parseView(hashParams(getHash)),
+      data: null,        // the window's answer (timeline, openings)
+      range: null,       // the selected opening's answer (lists, map)
+      gen: 0, rangeGen: 0,
+      map: null, layerByKey: Object.create(null), rowByKey: Object.create(null),
+      cardByKey: Object.create(null), bands: [], timer: null, ui: null,
+    };
+
+    function writeUrl() {
+      if (!urlState || !live()) return;
+      try {
+        var nh = urlState.updateHashParams(viewParams(st.view), getHash());
+        if (nh !== getHash()) setHash(nh);
+      } catch (e) { /* URL sync is best effort */ }
+    }
+    function setView(patch) {
+      Object.keys(patch).forEach(function (k) { st.view[k] = patch[k]; });
+      writeUrl();
+    }
+
+    // The answer the lists and map show: the opening's own while one is
+    // selected and loaded, else the window's.
+    function listData() { return st.view.open && st.range ? st.range : st.data; }
+
+    function fetchWindow() {
+      var my = ++st.gen;
+      return Promise.resolve().then(function () {
+        return fetchJSON(requestPath(st.view), { ttl: CACHE_TTL_MS });
+      }).then(function (d) { return my === st.gen && live() ? d : null; });
+    }
+
+    function fetchRange(opening) {
+      var p = rangePath(opening);
+      var my = ++st.rangeGen;
+      if (!p) return Promise.resolve(null);
+      return Promise.resolve().then(function () {
+        return fetchJSON(p, { ttl: CACHE_TTL_MS });
+      }).then(function (d) { return my === st.rangeGen && live() ? d : null; });
+    }
+
+    // ── shell ──
+    el.textContent = '';
+    el.appendChild(h('div', 'text-center text-muted prop-an-loading', 'Loading…'));
+
+    function buildShell() {
+      var ui = {};
+      var wrap = h('div', 'prop-an');
+      wrap.setAttribute('data-prop-tab', '1');
+      wrap.appendChild(h('p', 'prop-an-intro', 'Long links heard in lifted conditions (tropospheric ducting): when they opened, and which links they were.'));
+      var notice = h('p', 'prop-an-scope-notice', 'This tab is network-wide: the Region, Area and Danish area filters and the time window above do not apply here. Pick the window below.');
+      notice.setAttribute('role', 'note');
+      wrap.appendChild(notice);
+
+      var wins = h('div', 'prop-an-win');
+      wins.setAttribute('role', 'group');
+      wins.setAttribute('aria-label', 'Propagation window');
+      ui.winBtns = WINDOWS.map(function (w) {
+        var b = h('button', 'prop-an-win-btn', w.label);
+        b.type = 'button';
+        b.setAttribute('data-win', w.key);
+        b.addEventListener('click', function () { selectWindow(w.key); });
+        wins.appendChild(b);
+        return b;
+      });
+      wrap.appendChild(wins);
+
+      ui.status = h('p', 'prop-an-status');
+      ui.status.setAttribute('role', 'status');
+      ui.caveat = h('p', 'prop-an-caveat');
+      ui.caveat.hidden = true;
+      wrap.appendChild(ui.status);
+      wrap.appendChild(ui.caveat);
+
+      var tl = h('section', 'prop-an-section prop-an-timeline-sec');
+      tl.appendChild(h('h3', 'prop-an-h', 'Hours'));
+      ui.timeline = h('div', 'prop-an-timeline');
+      tl.appendChild(ui.timeline);
+      ui.axis = h('div', 'prop-an-axis');
+      tl.appendChild(ui.axis);
+      ui.legend = h('p', 'prop-an-legend');
+      tl.appendChild(ui.legend);
+      wrap.appendChild(tl);
+
+      var op = h('section', 'prop-an-section prop-an-openings-sec');
+      op.appendChild(h('h3', 'prop-an-h', 'Opening periods'));
+      ui.cards = h('div', 'prop-an-cards');
+      op.appendChild(ui.cards);
+      ui.selected = h('div', 'prop-an-selected');
+      ui.selected.hidden = true;
+      op.appendChild(ui.selected);
+      wrap.appendChild(op);
+
+      var mp = h('section', 'prop-an-section prop-an-map-sec');
+      mp.appendChild(h('h3', 'prop-an-h', 'Map'));
+      ui.mapToggle = h('button', 'prop-an-map-toggle');
+      ui.mapToggle.type = 'button';
+      ui.mapToggle.addEventListener('click', function () { setMapOpen(!st.view.map); });
+      ui.mapToggle.hidden = !narrow;
+      mp.appendChild(ui.mapToggle);
+      ui.mapBox = h('div', 'prop-an-map');
+      ui.mapBox.id = 'propAnMap';
+      ui.mapToggle.setAttribute('aria-controls', 'propAnMap');
+      mp.appendChild(ui.mapBox);
+      wrap.appendChild(mp);
+
+      var ls = h('section', 'prop-an-section prop-an-links-sec');
+      ls.appendChild(h('h3', 'prop-an-h', 'Long links'));
+      var sw = h('div', 'prop-an-list-switch');
+      sw.setAttribute('role', 'group');
+      sw.setAttribute('aria-label', 'Which links');
+      ui.listBtns = LISTS.map(function (l) {
+        var b = h('button', 'prop-an-list-btn');
+        b.type = 'button';
+        b.setAttribute('data-list', l.key);
+        b.addEventListener('click', function () { selectList(l.key); });
+        sw.appendChild(b);
+        return b;
+      });
+      ls.appendChild(sw);
+      var noiseLbl = h('label', 'prop-an-noise');
+      ui.noise = h('input');
+      ui.noise.type = 'checkbox';
+      ui.noise.className = 'prop-an-noise-input';
+      ui.noise.addEventListener('change', function () { setNoise(ui.noise.checked ? 'hide' : 'show'); });
+      noiseLbl.appendChild(ui.noise);
+      noiseLbl.appendChild(h('span', '', 'Hide suspect links'));
+      ls.appendChild(noiseLbl);
+      ls.appendChild(h('p', 'prop-an-note prop-an-totals-note', 'Packets, first and last heard are totals since the link was first tracked, not counts in the window.'));
+      ui.rows = h('ul', 'prop-an-rows');
+      ls.appendChild(ui.rows);
+      wrap.appendChild(ls);
+
+      var det = h('details', 'prop-an-how');
+      det.appendChild(h('summary', 'prop-an-how-sum', 'How we filter'));
+      ui.how = h('div', 'prop-an-how-body');
+      det.appendChild(ui.how);
+      wrap.appendChild(det);
+
+      el.textContent = '';
+      el.appendChild(wrap);
+      ui.wrap = wrap;
+      st.ui = ui;
+    }
+
+    // ── drawing ──
+
+    function drawWindowButtons() {
+      st.ui.winBtns.forEach(function (b) {
+        var on = b.getAttribute('data-win') === st.view.win;
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.classList.toggle('active', on);
+      });
+    }
+
+    function drawStatus() {
+      st.ui.status.textContent = statusText(st.data, st.view.win);
+      var c = indexCaveat(st.data, now(), fmt);
+      st.ui.caveat.textContent = c;
+      st.ui.caveat.hidden = !c;
+    }
+
+    function drawTimeline() {
+      var m = timelineModel(st.data);
+      var f = fmtTimeWith(fmt);
+      st.model = m;
+      var box = st.ui.timeline;
+      box.textContent = '';
+      var svg = svgEl(doc, 'svg', { viewBox: '0 0 ' + m.width + ' ' + m.height, preserveAspectRatio: 'none', 'class': 'prop-an-svg', role: 'img' });
+      var lifted = m.bars.filter(function (b) { return b.lifted; }).length;
+      svg.setAttribute('aria-label', 'Long links per hour, ' + m.n + ' hours, ' + plural(lifted, 'lifted hour', 'lifted hours'));
+      st.bands = [];
+      m.bands.forEach(function (b) {
+        var r = svgEl(doc, 'rect', { x: b.x, y: 0, width: b.w, height: m.height, 'class': 'prop-an-band' + (b.key === st.view.open ? ' prop-an-band-selected' : '') });
+        r.setAttribute('data-open', b.key);
+        var t = svgEl(doc, 'title');
+        t.textContent = 'Opening period from ' + f(m.bars[b.i0].hour);
+        r.appendChild(t);
+        svg.appendChild(r);
+        st.bands.push(r);
+      });
+      m.bars.forEach(function (b) {
+        if (!b.h) return;
+        var r = svgEl(doc, 'rect', { x: b.x, y: b.y, width: b.w, height: b.h, 'class': 'prop-an-bar' + (b.lifted ? ' prop-an-bar-lifted' : '') });
+        var t = svgEl(doc, 'title');
+        t.textContent = f(b.hour) + ': ' + plural(b.hubEdges, 'link', 'links') + ', ' + plural(b.packets, 'packet', 'packets') + ' with a long hop' +
+          (b.maxKm ? ', longest ' + kmText(b.maxKm) : '') + (b.lifted ? ' (lifted)' : '');
+        r.appendChild(t);
+        svg.appendChild(r);
+      });
+      svg.appendChild(svgEl(doc, 'line', { x1: 0, x2: m.width, y1: m.threshold.y, y2: m.threshold.y, 'class': 'prop-an-threshold' }));
+      svg.addEventListener('click', function (ev) {
+        var t = ev.target;
+        var key = t && t.getAttribute && t.getAttribute('data-open');
+        if (!key) {
+          var rect = svg.getBoundingClientRect ? svg.getBoundingClientRect() : null;
+          if (!rect || !rect.width) return;
+          key = nearestOpening(m, (ev.clientX - rect.left) / rect.width);
+        }
+        if (key) selectOpening(key);
+      });
+      box.appendChild(svg);
+      st.ui.svg = svg;
+      st.ui.axis.textContent = '';
+      if (m.n) {
+        st.ui.axis.appendChild(h('span', 'prop-an-axis-start', f(m.bars[0].hour)));
+        st.ui.axis.appendChild(h('span', 'prop-an-axis-end', f(m.bars[m.n - 1].hour)));
+      }
+      var rules = obj(obj(st.data).rules);
+      st.ui.legend.textContent = 'Bar height: distinct long links in the hour, without the ' + (pos(rules.hubDrop) || 2) +
+        ' busiest nodes. Coloured bars: lifted hours (at least ' + (pos(rules.liftedMinPackets) || 10) + ' packets and ' +
+        (pos(rules.liftedMinHubEdges) || 5) + ' links, the dashed line). Shaded: opening periods; click or tap one to select it.';
+    }
+
+    function drawCards() {
+      var box = st.ui.cards;
+      box.textContent = '';
+      st.cardByKey = Object.create(null);
+      var ops = list(obj(st.data).openings);
+      if (!ops.length) {
+        box.appendChild(h('p', 'prop-an-empty prop-an-no-openings', 'No opening periods in this window.'));
+        return;
+      }
+      // Newest first: the server lists them oldest first.
+      ops.slice().reverse().forEach(function (o) {
+        var c = openingCard(o, fmt);
+        if (!c.key) return;
+        var b = h('button', 'prop-an-card');
+        b.type = 'button';
+        b.setAttribute('data-open', c.key);
+        b.setAttribute('aria-pressed', c.key === st.view.open ? 'true' : 'false');
+        if (c.key === st.view.open) b.classList.add('selected');
+        b.appendChild(h('span', 'prop-an-card-when', c.when));
+        b.appendChild(h('span', 'prop-an-card-dur', c.duration));
+        b.appendChild(h('span', 'prop-an-card-peak', c.peak));
+        b.appendChild(h('span', 'prop-an-card-links', c.links));
+        b.addEventListener('click', function () { selectOpening(c.key === st.view.open ? '' : c.key); });
+        box.appendChild(b);
+        st.cardByKey[c.key] = b;
+      });
+    }
+
+    function drawSelected() {
+      var s = st.ui.selected;
+      s.textContent = '';
+      var o = findOpening(obj(st.data).openings, st.view.open);
+      if (!o) { s.hidden = true; return; }
+      var c = openingCard(o, fmt);
+      s.hidden = false;
+      s.appendChild(h('span', 'prop-an-selected-text', (st.range ? 'Showing the links heard in the opening ' : 'Loading the opening ') + c.when));
+      var clr = h('button', 'prop-an-clear', 'Show the whole window');
+      clr.type = 'button';
+      clr.addEventListener('click', function () { selectOpening(''); });
+      s.appendChild(clr);
+    }
+
+    function drawListButtons() {
+      var d = listData();
+      st.ui.listBtns.forEach(function (b) {
+        var key = b.getAttribute('data-list');
+        var on = key === st.view.list;
+        b.textContent = listOf(key).label + ' (' + listEdges(d, key, st.view.noise).length + ')';
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.classList.toggle('active', on);
+      });
+      st.ui.noise.checked = st.view.noise === 'hide';
+    }
+
+    function endLink(end) {
+      var href = nodeHref(end.key);
+      var a = h(href ? 'a' : 'span', 'prop-an-end', end.name);
+      if (href) { a.href = href; a.title = 'Open the node page to check its position'; }
+      return a;
+    }
+
+    function drawRows() {
+      var box = st.ui.rows;
+      box.textContent = '';
+      st.rowByKey = Object.create(null);
+      var d = listData();
+      var rows = listEdges(d, st.view.list, st.view.noise);
+      if (!rows.length) {
+        var none = st.view.list === 'top' ? 'No long links in this window.' :
+          (st.view.list === 'suspect' ? 'No suspect links in this window.' : 'No persistent links in this window.');
+        box.appendChild(h('li', 'prop-an-empty prop-an-no-links', none));
+        return;
+      }
+      rows.forEach(function (e) {
+        var r = edgeRow(e, fmt);
+        var li = h('li', 'prop-an-row');
+        li.setAttribute('data-edge', r.key);
+        var l1 = h('div', 'prop-an-row-names');
+        l1.appendChild(endLink(r.a));
+        l1.appendChild(h('span', 'prop-an-sep', ' ↔ '));
+        l1.appendChild(endLink(r.b));
+        if (r.suspect) l1.appendChild(h('span', 'prop-an-badge prop-an-badge-suspect', 'Suspect'));
+        if (r.persistent) l1.appendChild(h('span', 'prop-an-badge prop-an-badge-persistent', 'Persistent'));
+        li.appendChild(l1);
+        var l2 = h('div', 'prop-an-row-meta');
+        [r.km, r.packets, r.lastSeen, r.days, r.snr].forEach(function (t, i) {
+          if (i) l2.appendChild(h('span', 'prop-an-dot', ' · '));
+          l2.appendChild(h('span', 'prop-an-meta', t));
+        });
+        li.appendChild(l2);
+        var show = h('button', 'prop-an-show', 'Show on map');
+        show.type = 'button';
+        show.addEventListener('click', function () { selectEdge(r.key === st.view.edge ? '' : r.key, true); });
+        li.appendChild(show);
+        box.appendChild(li);
+        st.rowByKey[r.key] = { li: li, show: show };
+      });
+      markSelectedRow();
+    }
+
+    function markSelectedRow() {
+      Object.keys(st.rowByKey).forEach(function (k) {
+        var on = k === st.view.edge, row = st.rowByKey[k];
+        row.li.classList.toggle('selected', on);
+        row.show.setAttribute('aria-pressed', on ? 'true' : 'false');
+        row.show.textContent = on ? 'Shown on map' : 'Show on map';
+      });
+    }
+
+    function drawHow() {
+      var box = st.ui.how;
+      box.textContent = '';
+      var n = filterNotes(obj(st.data).rules);
+      n.intro.forEach(function (t) { box.appendChild(h('p', '', t)); });
+      var ul = h('ul', 'prop-an-how-rules');
+      n.rules.forEach(function (t) { ul.appendChild(h('li', '', t)); });
+      box.appendChild(ul);
+      n.labels.forEach(function (t) { box.appendChild(h('p', '', t)); });
+    }
+
+    // ── map ──
+
+    function mapVisible() { return !narrow || st.view.map; }
+
+    function drawMapToggle() {
+      st.ui.mapToggle.hidden = !narrow;
+      st.ui.mapToggle.textContent = st.view.map ? 'Hide map' : 'Show map';
+      st.ui.mapToggle.setAttribute('aria-expanded', mapVisible() ? 'true' : 'false');
+      st.ui.mapBox.hidden = !mapVisible();
+    }
+
+    function ensureMap() {
+      if (st.map || !mapVisible()) return st.map;
+      try {
+        st.map = makeMap({ el: st.ui.mapBox, coarse: coarse, live: live });
+      } catch (e) {
+        st.map = null;
+      }
+      return st.map;
+    }
+
+    function drawMap(fit) {
+      if (!mapVisible()) return;
+      var m = ensureMap();
+      if (!m) return;
+      m.clear();
+      st.layerByKey = Object.create(null);
+      var edges = mapEdges(listData(), st.view.noise);
+      var pts = [];
+      edges.forEach(function (e) {
+        var k = edgeKey(e);
+        var a = obj(e.from), b = obj(e.to);
+        if (typeof a.lat !== 'number' || typeof a.lon !== 'number' || typeof b.lat !== 'number' || typeof b.lon !== 'number') return;
+        var tip = h('div', 'prop-an-tip');
+        tip.appendChild(h('div', 'prop-an-tip-names', endName(a) + ' ↔ ' + endName(b)));
+        tip.appendChild(h('div', 'prop-an-tip-meta', kmText(e.km) + ' · ' + plural(pos(e.packets), 'packet', 'packets') + ' in total'));
+        st.layerByKey[k] = m.addEdge({
+          key: k, a: [num(a.lat), num(a.lon)], b: [num(b.lat), num(b.lon)],
+          weight: strokeWidth(e.packets), className: edgeClass(e, k === st.view.edge), tooltip: tip,
+          onClick: function () { selectEdge(k === st.view.edge ? '' : k, false); },
+        });
+        pts.push([num(a.lat), num(a.lon)], [num(b.lat), num(b.lon)]);
+      });
+      if (st.view.edge && st.layerByKey[st.view.edge]) m.focus(st.layerByKey[st.view.edge]);
+      else if (fit && pts.length) m.fit(pts);
+      else if (fit) m.home();
+    }
+
+    function markSelectedEdge() {
+      var m = st.map;
+      if (!m) return;
+      var d = listData();
+      Object.keys(st.layerByKey).forEach(function (k) {
+        var e = findEdge(d, k);
+        m.setClass(st.layerByKey[k], edgeClass(e, k === st.view.edge));
+      });
+      if (st.view.edge && st.layerByKey[st.view.edge]) m.focus(st.layerByKey[st.view.edge]);
+    }
+
+    // ── actions ──
+
+    function drawLists(fit) {
+      drawSelected();
+      drawListButtons();
+      drawRows();
+      drawMap(fit);
+    }
+
+    function drawAll() {
+      drawWindowButtons();
+      drawStatus();
+      drawTimeline();
+      drawCards();
+      drawMapToggle();
+      drawHow();
+      drawLists(true);
+    }
+
+    function selectWindow(key) {
+      if (key === st.view.win || !windowOf(key)) return;
+      setView({ win: key, open: '', edge: '' });
+      st.range = null;
+      ++st.rangeGen;
+      drawWindowButtons();
+      st.ui.wrap.setAttribute('aria-busy', 'true');
+      return fetchWindow().then(function (d) {
+        if (!d) return;
+        st.ui.wrap.removeAttribute('aria-busy');
+        st.data = d;
+        drawAll();
+      }, loadFailed);
+    }
+
+    // selectOpening: one from/to request for the opening's own lists
+    // (a small opening's links can miss a window's top 50); '' clears.
+    function selectOpening(key) {
+      var o = key ? findOpening(obj(st.data).openings, key) : null;
+      if (key && !o) return Promise.resolve();
+      setView({ open: o ? key : '', edge: '' });
+      st.range = null;
+      ++st.rangeGen;
+      Object.keys(st.cardByKey).forEach(function (k) {
+        var on = k === st.view.open, b = st.cardByKey[k];
+        b.classList.toggle('selected', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      // SVG elements: className is an SVGAnimatedString, so the class
+      // attribute is set whole.
+      st.bands.forEach(function (r) {
+        var on = r.getAttribute('data-open') === st.view.open;
+        r.setAttribute('class', 'prop-an-band' + (on ? ' prop-an-band-selected' : ''));
+      });
+      if (!o) { drawLists(true); return Promise.resolve(); }
+      drawSelected();
+      st.ui.rows.setAttribute('aria-busy', 'true');
+      return fetchRange(o).then(function (d) {
+        if (!d) return;
+        st.ui.rows.removeAttribute('aria-busy');
+        st.range = d;
+        drawLists(true);
+      }, function () {
+        if (!live()) return;
+        st.ui.rows.removeAttribute('aria-busy');
+        // The window's lists stay; the line says the opening failed.
+        drawListButtons();
+        drawRows();
+        drawMap(true);
+        st.ui.selected.textContent = '';
+        st.ui.selected.hidden = false;
+        st.ui.selected.appendChild(h('span', 'prop-an-error', 'Could not load that opening; showing the whole window.'));
+      });
+    }
+
+    function selectList(key) {
+      if (!listOf(key) || key === st.view.list) return;
+      setView({ list: key });
+      drawListButtons();
+      drawRows();
+    }
+
+    function setNoise(noise) {
+      setView({ noise: noise });
+      if (st.view.edge) {
+        var e = findEdge(listData(), st.view.edge);
+        if (noise === 'hide' && e && e.suspect && !e.persistent) setView({ edge: '' });
+      }
+      drawListButtons();
+      drawRows();
+      drawMap(false);
+    }
+
+    function setMapOpen(open) {
+      setView({ map: !!open });
+      drawMapToggle();
+      if (mapVisible()) {
+        var fresh = !st.map;
+        drawMap(true);
+        if (!fresh && st.map) st.map.resize();
+      }
+    }
+
+    // selectEdge highlights one link on the map ('' clears). From a row on
+    // a phone the map opens and is brought into view.
+    function selectEdge(key, fromRow) {
+      setView({ edge: key });
+      markSelectedRow();
+      if (key && fromRow && narrow && !st.view.map) { setMapOpen(true); }
+      else markSelectedEdge();
+      if (key && fromRow) revealMap();
+    }
+
+    // revealMap scrolls the map into view when it is off screen (a row far
+    // below it was picked).
+    function revealMap() {
+      var box = st.ui.mapBox;
+      if (!box.scrollIntoView || !box.getBoundingClientRect) return;
+      var r = box.getBoundingClientRect(), vh = root.innerHeight || 0;
+      if (vh && r.top >= 0 && r.bottom <= vh) return;
+      box.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    }
+
+    function loadFailed() {
+      if (!live()) return;
+      if (st.timer) { clearT(st.timer); st.timer = null; }
+      el.textContent = '';
+      var box = h('div', 'text-center text-muted prop-an-error');
+      box.setAttribute('role', 'alert');
+      box.appendChild(h('p', '', 'Could not load the propagation data.'));
+      var retry = h('button', 'prop-an-retry', 'Try again');
+      retry.type = 'button';
+      retry.addEventListener('click', function () { render(el, fetchJSON, current, deps); });
+      box.appendChild(retry);
+      el.appendChild(box);
+    }
+
+    // ── refresh ──
+
+    function schedule() {
+      if (st.timer) clearT(st.timer);
+      st.timer = setT(refresh, REFRESH_MS);
+    }
+
+    function refresh() {
+      st.timer = null;
+      if (!live()) { if (st.map) st.map.destroy(); return; }
+      var hidden = doc && doc.visibilityState === 'hidden';
+      if (hidden) { schedule(); return; }
+      fetchWindow().then(function (d) {
+        if (!d) return;
+        st.data = d;
+        if (st.view.open && !findOpening(d.openings, st.view.open)) { st.view.open = ''; st.range = null; writeUrl(); }
+        drawStatus();
+        drawTimeline();
+        drawCards();
+        if (st.view.open) {
+          var o = findOpening(d.openings, st.view.open);
+          return fetchRange(o).then(function (r) { if (r) { st.range = r; drawLists(false); } });
+        }
+        drawLists(false);
+      }).then(function () { if (live()) schedule(); }, function () { if (live()) schedule(); });
+    }
+
+    return fetchWindow().then(function (d) {
+      if (!d) return;
+      st.data = d;
+      buildShell();
+      // A deep-linked opening or link that is not in the data is dropped.
+      var o = findOpening(d.openings, st.view.open);
+      if (st.view.open && !o) st.view.open = '';
+      writeUrl();
+      drawWindowButtons();
+      drawStatus();
+      drawTimeline();
+      drawCards();
+      drawMapToggle();
+      drawHow();
+      schedule();
+      if (o) {
+        var wantEdge = st.view.edge;
+        st.view.edge = '';
+        return selectOpening(st.view.open).then(function () {
+          if (wantEdge && findEdge(listData(), wantEdge)) selectEdge(wantEdge, false);
+          else writeUrl();
+        });
+      }
+      if (st.view.edge && !findEdge(d, st.view.edge)) { st.view.edge = ''; writeUrl(); }
+      drawLists(true);
+    }, loadFailed);
+  }
+
+  // ── the browser's map (Leaflet) ───────────────────────────────────────
+
+  // defaultMakeMap: Leaflet in o.el with the node maps' tiles. On a coarse
+  // pointer one finger does not drag the map, so the page scrolls past it;
+  // zoom is on the +/− buttons. Edge colours come from CSS classes
+  // (style.css, --prop-*), so a theme change repaints without a redraw.
+  function defaultMakeMap(o) {
+    var L = root.L;
+    if (!L || !o.el) throw new Error('no Leaflet');
+    var map = L.map(o.el, { zoomControl: true, scrollWheelZoom: false, dragging: !o.coarse, tap: false, zoomSnap: 0.25, attributionControl: false });
+    var tiles = null;
+    function applyTiles() {
+      if (tiles) { try { map.removeLayer(tiles); } catch (e) { /* gone */ } }
+      tiles = root._applyTilesToNodeMap ? root._applyTilesToNodeMap(map) : null;
+    }
+    applyTiles();
+    var unwatch = null;
+    if (root.ThemeWatch && root.ThemeWatch.watch && root.document) {
+      unwatch = root.ThemeWatch.watch(function () { return root.document.documentElement.getAttribute('data-theme') || ''; }, function () {
+        if (o.live && !o.live()) { if (unwatch) unwatch(); return; }
+        applyTiles();
+      });
+    }
+    var group = L.featureGroup().addTo(map);
+    map.setView([56, 11], 5);
+    return {
+      leaflet: map,
+      clear: function () { group.clearLayers(); },
+      addEdge: function (e) {
+        var line = L.polyline([e.a, e.b], { weight: e.weight, className: e.className, interactive: true });
+        line.bindTooltip(e.tooltip, { sticky: true });
+        line.on('click', e.onClick);
+        line.addTo(group);
+        [e.a, e.b].forEach(function (p) {
+          L.circleMarker(p, { radius: 4, className: 'prop-an-end-dot', interactive: false }).addTo(group);
+        });
+        return line;
+      },
+      setClass: function (line, cls) {
+        var p = line && line.getElement ? line.getElement() : null;
+        if (p) p.setAttribute('class', cls + ' leaflet-interactive');
+        if (line && line.options) line.options.className = cls;
+      },
+      focus: function (line) {
+        if (!line) return;
+        if (line.bringToFront) line.bringToFront();
+        try { map.fitBounds(line.getBounds(), { padding: [30, 30], maxZoom: 9 }); } catch (e) { /* no layout */ }
+      },
+      fit: function (pts) { try { map.fitBounds(pts, { padding: [20, 20], maxZoom: 8 }); } catch (e) { /* no layout */ } },
+      home: function () { map.setView([56, 11], 5); },
+      resize: function () { map.invalidateSize(); },
+      destroy: function () { if (unwatch) unwatch(); try { map.remove(); } catch (e) { /* gone */ } },
+    };
+  }
+
+  root.AnalyticsPropagation = {
+    WINDOWS: WINDOWS, LISTS: LISTS, URL_PARAMS: URL_PARAMS, DEFAULT_WINDOW: DEFAULT_WINDOW,
+    REFRESH_MS: REFRESH_MS, STROKE_MIN: STROKE_MIN, STROKE_MAX: STROKE_MAX,
+    parseView: parseView, viewParams: viewParams, requestPath: requestPath, rangePath: rangePath,
+    openingKey: openingKey, findOpening: findOpening,
+    edgeKey: edgeKey, mergeEdges: mergeEdges, listEdges: listEdges, mapEdges: mapEdges, findEdge: findEdge,
+    strokeWidth: strokeWidth, edgeClass: edgeClass,
+    kmText: kmText, snrText: snrText, edgeRow: edgeRow, openingCard: openingCard,
+    statusText: statusText, indexCaveat: indexCaveat,
+    timelineModel: timelineModel, nearestOpening: nearestOpening, filterNotes: filterNotes,
+    render: render,
+  };
+})(typeof window !== 'undefined' ? window : this);
