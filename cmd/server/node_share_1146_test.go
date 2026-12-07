@@ -328,6 +328,36 @@ func TestNodeShare1146_UnreadablePhotoIsNotCached(t *testing.T) {
 			t.Fatalf("%d cards cached", n)
 		}
 	})
+	// Recovery: a degraded card is not remembered. Once the photo is readable
+	// again the next request draws the real card with the photo, caches it
+	// and serves it with the long lifetime (review r2 nit 1, mutant MX9).
+	t.Run("recovers when the photo is readable again", func(t *testing.T) {
+		e := newPhotoCardEnv(t, nil)
+		pk := e.twoPhotoNode(t)
+		thumb := filepath.Join(e.svc.photos.root, photoIDNewer, antennaclaim.PhotoThumbName)
+		if err := os.WriteFile(thumb, []byte("GIF89a not a jpeg"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, c := e.card(t, pk); code != 200 || c != "degraded" {
+			t.Fatalf("unreadable: %d %s, want degraded", code, c)
+		}
+		if n := e.ns.c.cache.Len(); n != 0 {
+			t.Fatalf("%d cards cached while degraded", n)
+		}
+		e.writeThumb(t, photoIDNewer, 300, 200)
+		if code, c := e.card(t, pk); code != 200 || c != "miss" {
+			t.Fatalf("recovered: %d %s, want a miss with the real card", code, c)
+		}
+		if got := sizeOf(e.lastDrawn(t)); got != image.Pt(300, 200) {
+			t.Fatalf("recovered card drew %v, want the 300×200 photo", got)
+		}
+		if cc := e.cacheControl(pk); cc != nodeCardCacheControl {
+			t.Fatalf("recovered Cache-Control %q, want %q", cc, nodeCardCacheControl)
+		}
+		if _, c := e.card(t, pk); c != "hit" {
+			t.Fatalf("after recovery: %s, want hit", c)
+		}
+	})
 	// A healthy photo card keeps the long lifetime.
 	t.Run("healthy keeps max-age=600", func(t *testing.T) {
 		e := newPhotoCardEnv(t, nil)
