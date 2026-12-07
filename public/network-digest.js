@@ -3,12 +3,35 @@
 // summary of New Nodes (new-nodes.js) + Node Changes (node-changes.js)
 // activity: "what happened lately" at a glance. Backend:
 // cmd/server/network_digest.go, GET /api/analytics/network-digest.
+//
+// #1042 M3: the regional digest. The shared Danish area filter
+// (dagi-filter.js, the same control as Nodes and Analytics) narrows the
+// digest to one DAGI area; the answer's three regional sections (#1042 M2:
+// gone quiet, missing observers, busiest repeaters) are drawn below the
+// tiles with createElement + textContent, so a node name is never markup.
+// The busiest list is the DAGI pass's last 24 h whatever window is picked
+// (owner, 2026-12-07), and says so in its heading. The state is in the
+// hash: #/tools/network-digest?window=30d&origin=domestic&landsdel=218546,
+// defaults left out, written with replaceState as the other pages do; the
+// router re-runs init() on every hash change, so Back to a digest link
+// draws that link's digest. The DAGI param is the control's own (a link's
+// param wins over the saved choice; an unknown code is dropped and never
+// sent). Nothing is asked before DagiFilter.ready().
+//
+// Customizer (AGENTS.md rule 8): nothing new here; the list size (20) and
+// the 24 h busiest window are the server's (#1042 M2, #1002 M4).
 (function () {
   'use strict';
 
   var container = null;
-  var window_ = '7d'; // 'window' shadows the DOM global if unqualified
-  var origin_ = 'all';
+  var DEFAULT_WINDOW = '7d';
+  var DEFAULT_ORIGIN = 'all';
+  var window_ = DEFAULT_WINDOW; // 'window' shadows the DOM global if unqualified
+  var origin_ = DEFAULT_ORIGIN;
+  var loadGen = 0;          // the newest request; an older answer is dropped
+  var mountGen = 0;         // one per init()/destroy(), for ready()'s late load
+  var dagiHandler = null;   // DagiFilter.onChange listener while mounted
+  var dagiEl = null;        // the control's container while mounted
 
   function escapeHtml(s) {
     return s == null ? '' : String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -26,6 +49,50 @@
     { key: 'foreign', label: 'Foreign' },
   ];
 
+  function hasKey(tabs, key) {
+    return tabs.some(function (t) { return t.key === key; });
+  }
+
+  /* ---------- URL state (#1042 M3) ---------- */
+
+  /** {window, origin} from a hash; a missing or unknown value is the
+   *  default. The DAGI param is DagiFilter's (parseUrl), not read here. */
+  function parseState(hash) {
+    var h = String(hash || '');
+    var q = h.indexOf('?');
+    var p = new URLSearchParams(q >= 0 ? h.slice(q + 1) : '');
+    var w = p.get('window');
+    var o = p.get('origin');
+    return {
+      window: hasKey(WINDOW_TABS, w) ? w : DEFAULT_WINDOW,
+      origin: hasKey(ORIGIN_TABS, o) ? o : DEFAULT_ORIGIN,
+    };
+  }
+
+  /** The hash with `state` in it, defaults left out, every other param
+   *  (the DAGI one) kept. */
+  function stateHash(state, hash) {
+    return window.URLState.updateHashParams({
+      window: state.window === DEFAULT_WINDOW ? '' : state.window,
+      origin: state.origin === DEFAULT_ORIGIN ? '' : state.origin,
+    }, hash);
+  }
+
+  function writeState() {
+    if (!window.URLState || !window.history || !window.location) return;
+    var hash = String(window.location.hash || '');
+    if (hash.indexOf('#/') !== 0) return;
+    var next = stateHash({ window: window_, origin: origin_ }, hash);
+    if (next === hash) return;
+    try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
+  function dagiQs() {
+    return window.DagiFilter ? window.DagiFilter.queryString() : '';
+  }
+
+  /* ---------- page ---------- */
+
   function windowTabsHtml() {
     return WINDOW_TABS.map(function (t) {
       return '<button type="button" class="tab-btn' + (t.key === window_ ? ' active' : '') + '" data-window="' + t.key + '">' + t.label + '</button>';
@@ -40,21 +107,27 @@
 
   function init(app) {
     container = app;
-    window_ = '7d';
-    origin_ = 'all';
+    mountGen++;
+    var st = parseState(window.location && window.location.hash);
+    window_ = st.window;
+    origin_ = st.origin;
 
     container.innerHTML =
-      '<div class="tools-landing" style="max-width:1100px">' +
+      '<div class="tools-landing network-digest-page" style="max-width:1100px">' +
         '<h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Network Digest</h2>' +
         '<p class="help-text">What happened lately, at a glance -- built on top of ' +
           '<a href="#/tools/new-nodes">New Nodes</a> and <a href="#/tools/node-changes">Node Changes</a>.</p>' +
-        '<div style="display:flex;gap:16px;flex-wrap:wrap;margin:12px 0 16px">' +
-          '<div id="network-digest-window-tabs" style="display:flex;gap:6px">' + windowTabsHtml() + '</div>' +
-          '<div id="network-digest-origin-tabs" style="display:flex;gap:6px">' + originTabsHtml() + '</div>' +
+        '<div class="network-digest-filters">' +
+          '<div id="network-digest-window-tabs" class="network-digest-tabs">' + windowTabsHtml() + '</div>' +
+          '<div id="network-digest-origin-tabs" class="network-digest-tabs">' + originTabsHtml() + '</div>' +
+          '<div id="network-digest-dagi" class="dagi-filter-container" style="display:none"></div>' +
         '</div>' +
+        '<div id="network-digest-scope" class="network-digest-scope"></div>' +
         '<div id="network-digest-status" class="text-muted" style="font-size:12px;margin-bottom:8px"></div>' +
         '<div id="network-digest-content"></div>' +
+        '<div id="network-digest-sections" class="network-digest-sections"></div>' +
       '</div>';
+    writeState();
 
     var tabsWrap = document.getElementById('network-digest-window-tabs');
     if (tabsWrap) {
@@ -62,9 +135,10 @@
         var el = evt.target;
         if (el && el.closest) el = el.closest('[data-window]');
         var w = el && el.dataset ? el.dataset.window : null;
-        if (!w || w === window_) return;
+        if (!w || w === window_ || !hasKey(WINDOW_TABS, w)) return;
         window_ = w;
         tabsWrap.innerHTML = windowTabsHtml();
+        writeState();
         load();
       });
     }
@@ -75,9 +149,10 @@
         var el = evt.target;
         if (el && el.closest) el = el.closest('[data-origin]');
         var o = el && el.dataset ? el.dataset.origin : null;
-        if (!o || o === origin_) return;
+        if (!o || o === origin_ || !hasKey(ORIGIN_TABS, o)) return;
         origin_ = o;
         originWrap.innerHTML = originTabsHtml();
+        writeState();
         load();
       });
     }
@@ -104,28 +179,65 @@
       });
     }
 
-    load();
+    var D = window.DagiFilter;
+    if (!D) {
+      load();
+      return;
+    }
+    // The saved choice in the link the page shows (as Live does), the
+    // control in the filter row, and a reload on every pick or clear.
+    D.writeHash();
+    dagiEl = document.getElementById('network-digest-dagi');
+    D.init(dagiEl);
+    dagiHandler = D.onChange(function () { load(); });
+    // Once the code is checked: the first load, or a reload when a tab
+    // was tapped before (that load went out without the area).
+    var mount = mountGen;
+    D.ready().then(function () {
+      if (container && mount === mountGen) load();
+    });
   }
 
   function destroy() {
+    loadGen++;
+    mountGen++;
+    if (window.DagiFilter) {
+      if (dagiHandler) window.DagiFilter.offChange(dagiHandler);
+      if (dagiEl) window.DagiFilter.release(dagiEl);
+    }
+    dagiHandler = null;
+    dagiEl = null;
     container = null;
   }
 
+  function apiPath() {
+    return '/analytics/network-digest?window=' + encodeURIComponent(window_) + '&origin=' + encodeURIComponent(origin_) + dagiQs();
+  }
+
   function load() {
+    var my = ++loadGen;
     var statusEl = document.getElementById('network-digest-status');
     var contentEl = document.getElementById('network-digest-content');
     areaShowAllExpanded = false;
     expandedAreas = {};
     if (contentEl) contentEl.innerHTML = '<p class="text-muted">Loading…</p>';
     if (statusEl) statusEl.textContent = '';
-    api('/analytics/network-digest?window=' + encodeURIComponent(window_) + '&origin=' + encodeURIComponent(origin_))
+    clearNode(document.getElementById('network-digest-sections'));
+    clearNode(document.getElementById('network-digest-scope'));
+    api(apiPath())
       .then(function (data) {
+        if (my !== loadGen || !container) return;
         render(data);
       })
       .catch(function (e) {
+        if (my !== loadGen || !container) return;
         if (contentEl) contentEl.innerHTML = '';
-        if (statusEl) statusEl.textContent = 'Failed to load: ' + escapeHtml(e.message);
+        if (statusEl) statusEl.textContent = 'Failed to load: ' + (e && e.message ? e.message : String(e));
       });
+  }
+
+  function clearNode(el) {
+    if (el) el.textContent = '';
   }
 
   function tile(icon, value, label, link, capped) {
@@ -198,19 +310,209 @@
     if (listEl) listEl.innerHTML = areaBreakdownInnerHtml(lastAreaBreakdown);
   }
 
+  /* ---------- the regional sections (#1042 M3) ---------- */
+
+  var PARAM_TITLES = { kommune: 'Kommune', landsdel: 'Landsdel', dkregion: 'Region', postnr: 'Postnr' };
+  var LIST_CAP = 20; // the server's digestListCap, for the "showing" line
+
+  function make(doc, tag, cls, text) {
+    var n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  function ago(iso) {
+    return typeof timeAgo === 'function' ? timeAgo(iso) : String(iso || '');
+  }
+
+  function count(n, one, many) {
+    n = Number(n) || 0;
+    return n + ' ' + (n === 1 ? one : many);
+  }
+
+  function keyLabel(name, key) {
+    if (name) return String(name);
+    var k = String(key || '');
+    return k ? k.slice(0, 8) + '…' : 'Unknown';
+  }
+
+  function roleLabel(role) {
+    if (role === 'repeater') return 'Repeater';
+    if (role === 'room' || role === 'room_server') return 'Room';
+    return String(role || '');
+  }
+
+  /** A link to a node page with its name (or short key) as text. */
+  function nodeLink(doc, cls, name, key) {
+    var a = make(doc, 'a', cls, keyLabel(name, key));
+    a.href = '#/nodes/' + encodeURIComponent(String(key || ''));
+    return a;
+  }
+
+  function sectionBox(doc, kind, title, icon) {
+    var box = make(doc, 'section', 'analytics-card network-digest-section');
+    box.setAttribute('data-section', kind);
+    var h = make(doc, 'h3', 'network-digest-section-title');
+    var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'ph-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = doc.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-' + icon);
+    svg.appendChild(use);
+    h.appendChild(svg);
+    h.appendChild(make(doc, 'span', '', title));
+    box.appendChild(h);
+    return box;
+  }
+
+  function goneQuietSection(doc, q) {
+    var box = sectionBox(doc, 'gone-quiet', 'Gone quiet', 'moon');
+    var listed = (Number(q.repeaters) || 0) + (Number(q.rooms) || 0);
+    var summary = listed
+      ? count(q.repeaters, 'repeater', 'repeaters') + ' and ' + count(q.rooms, 'room', 'rooms') + ' went silent in this window.'
+      : 'Repeaters and rooms that went silent in this window.';
+    if (q.companions || q.sensors) {
+      summary += ' Also ' + count(q.companions, 'companion', 'companions') + ' and ' + count(q.sensors, 'sensor', 'sensors') +
+        ' (counted, not listed: a phone that is switched off goes silent too).';
+    }
+    box.appendChild(make(doc, 'p', 'help-text network-digest-section-note', summary));
+    var nodes = Array.isArray(q.nodes) ? q.nodes : [];
+    if (!nodes.length) {
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', 'No repeater or room went quiet in this window.'));
+    } else {
+      var ul = make(doc, 'ul', 'network-digest-list');
+      nodes.forEach(function (n) {
+        var li = make(doc, 'li');
+        li.appendChild(nodeLink(doc, 'network-digest-name', n.name, n.publicKey));
+        var meta = roleLabel(n.role) + ' · silent since ' + ago(n.silentSince);
+        if (n.inactive) meta += ' · no longer in the node list';
+        li.appendChild(make(doc, 'span', 'network-digest-meta', meta));
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+    }
+    if (q.capped) box.appendChild(make(doc, 'p', 'text-muted network-digest-foot', 'Showing the ' + LIST_CAP + ' most recent.'));
+    if (q.inactiveCapped) {
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-foot', 'Counts may be higher: the server read only part of the nodes that left the node list.'));
+    }
+    return box;
+  }
+
+  function missingObserversSection(doc, m) {
+    var box = sectionBox(doc, 'missing-observers', 'Missing observers', 'eye');
+    box.appendChild(make(doc, 'p', 'help-text network-digest-section-note', 'Observers that stopped reporting in this window.'));
+    var list = Array.isArray(m.observers) ? m.observers : [];
+    if (!list.length) {
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', 'No observer went missing in this window.'));
+    } else {
+      var ul = make(doc, 'ul', 'network-digest-list');
+      list.forEach(function (o) {
+        var li = make(doc, 'li');
+        // The node page: the digest's id is the normalised (lower-case)
+        // key, which /api/observers/{id} does not match for an observer
+        // stored upper-case; every scoped observer is a node.
+        li.appendChild(nodeLink(doc, 'network-digest-name', o.name, o.id));
+        li.appendChild(make(doc, 'span', 'network-digest-meta', 'offline since ' + ago(o.missingSince)));
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+      if ((Number(m.count) || 0) > list.length) {
+        box.appendChild(make(doc, 'p', 'text-muted network-digest-foot', 'Showing ' + list.length + ' of ' + m.count + '.'));
+      }
+    }
+    var before = Number(m.missingBefore) || 0;
+    if (before > 0) {
+      var p = make(doc, 'p', 'text-muted network-digest-foot',
+        (before === 1 ? '1 more observer was' : before + ' more observers were') + ' already missing before this window.');
+      var gap = typeof m.gapList === 'string' && m.gapList.indexOf('#/') === 0 ? m.gapList : '';
+      if (gap) {
+        p.appendChild(make(doc, 'span', '', ' '));
+        var a = make(doc, 'a', 'network-digest-gap-link', 'Areas with no observer →');
+        a.href = gap;
+        p.appendChild(a);
+      }
+      box.appendChild(p);
+    }
+    return box;
+  }
+
+  function busiestSection(doc, b) {
+    var box = sectionBox(doc, 'busiest', 'Busiest repeaters — last 24 h', 'broadcast');
+    box.appendChild(make(doc, 'p', 'help-text network-digest-section-note',
+      'Packets relayed in the last 24 hours, whatever window is picked above.'));
+    var list = Array.isArray(b.repeaters) ? b.repeaters : [];
+    if (!list.length) {
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-empty', 'No repeater relayed a packet here in the last 24 h.'));
+    } else {
+      var ol = make(doc, 'ol', 'network-digest-list network-digest-ranked');
+      list.forEach(function (r, i) {
+        var li = make(doc, 'li');
+        var rank = make(doc, 'span', 'network-digest-rank', (i + 1) + '.');
+        rank.setAttribute('aria-hidden', 'true');
+        li.appendChild(rank);
+        li.appendChild(nodeLink(doc, 'network-digest-name', r.name, r.publicKey));
+        li.appendChild(make(doc, 'span', 'network-digest-count', (Number(r.relayed) || 0) + ' relayed'));
+        ol.appendChild(li);
+      });
+      box.appendChild(ol);
+    }
+    if (b.partialWindow) {
+      box.appendChild(make(doc, 'p', 'text-muted network-digest-foot', 'The server holds less than 24 h of traffic: the counts cover what it holds.'));
+    }
+    return box;
+  }
+
+  /** The answer's regional sections as one new element (each section only
+   *  when the answer has it). Every text is set with textContent. */
+  function buildSections(doc, data) {
+    var wrap = make(doc, 'div', 'network-digest-section-list');
+    if (data.goneQuiet) wrap.appendChild(goneQuietSection(doc, data.goneQuiet));
+    if (data.missingObservers) wrap.appendChild(missingObserversSection(doc, data.missingObservers));
+    if (data.busiestRepeaters) wrap.appendChild(busiestSection(doc, data.busiestRepeaters));
+    return wrap;
+  }
+
+  function renderScope(data) {
+    var el = document.getElementById('network-digest-scope');
+    if (!el) return;
+    el.textContent = '';
+    var sc = data.scope;
+    if (!sc) return;
+    var title = PARAM_TITLES[sc.param] || '';
+    el.appendChild(make(document, 'div', 'network-digest-scope-name', (title ? title + ': ' : '') + (sc.name || sc.code || '')));
+    var n = Number(data.unpositioned) || 0;
+    if (n > 0) {
+      el.appendChild(make(document, 'div', 'text-muted network-digest-scope-note',
+        (n === 1 ? '1 node has' : n + ' nodes have') + ' no position, so no area includes ' + (n === 1 ? 'it' : 'them') + '.'));
+    }
+  }
+
+  function renderSections(data) {
+    var el = document.getElementById('network-digest-sections');
+    if (!el) return;
+    el.textContent = '';
+    if (!data.goneQuiet && !data.missingObservers && !data.busiestRepeaters) return;
+    var box = buildSections(document, data);
+    if (origin_ !== DEFAULT_ORIGIN) {
+      el.appendChild(make(document, 'p', 'help-text network-digest-origin-note',
+        'Domestic/Foreign applies to the counts above only: the sections below cover every node.'));
+    }
+    el.appendChild(box);
+  }
+
   function render(data) {
     var statusEl = document.getElementById('network-digest-status');
     var contentEl = document.getElementById('network-digest-content');
     if (!contentEl) return;
 
     if (statusEl) {
-      var statusText = 'Since ' + escapeHtml(data.since) + (typeof timeAgo === 'function' ? ' (' + timeAgo(data.since) + ')' : '');
+      var statusText = 'Since ' + data.since + (typeof timeAgo === 'function' ? ' (' + timeAgo(data.since) + ')' : '');
       if (data.newNodesCapped || data.changesCapped) {
         statusText += ' -- some counts marked "+" may be higher than shown';
       }
       statusEl.textContent = statusText;
     }
-
     var tiles =
       tile(phIcon('rocket'), data.newNodes, 'New Nodes', '#/tools/new-nodes', data.newNodesCapped) +
       tile(phIcon('shuffle'), data.roleChanges, 'Role Changes', '#/tools/node-changes', data.changesCapped) +
@@ -233,14 +535,15 @@
     var allZero = !data.newNodes && !data.roleChanges && !data.nameChanges && !data.positionMoves && !data.resurrections;
     if (allZero) {
       contentEl.innerHTML = '<p class="text-muted" style="padding:20px 0">Nothing to report in this window.</p>';
-      return;
+    } else {
+      contentEl.innerHTML =
+        '<div class="stats-grid">' + tiles + '</div>' +
+        areaBreakdownHtml;
     }
-
-    contentEl.innerHTML =
-      '<div class="stats-grid">' + tiles + '</div>' +
-      areaBreakdownHtml;
+    renderScope(data);
+    renderSections(data);
   }
 
-  window.NetworkDigestTool = { init: init, destroy: destroy };
+  window.NetworkDigestTool = { init: init, destroy: destroy, parseState: parseState, stateHash: stateHash, buildSections: buildSections };
   if (typeof registerPage === 'function') registerPage('network-digest-tool', { init: init, destroy: destroy });
 })();
