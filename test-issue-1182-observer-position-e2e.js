@@ -454,20 +454,56 @@ async function axe(browser, base, theme, phoneView) {
   assert.deepEqual(v, []);
 }
 
-async function forcedColors(browser, base) {
-  const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+// Every surface that shows the mask icons, under both OS schemes (forced
+// colours follows the OS, not the app theme): a rule scoped to one surface
+// must fail here (review r3 R1, mutant MUT-N1b).
+const ICON = '.obs-position-none, .obs-position-is-gps';
+async function forcedIcon(page, scope, what) {
+  const r = await page.$eval(scope, (s, icon) => {
+    const el = s.querySelector(icon);
+    return { icon: el && getComputedStyle(el, '::before').backgroundColor, page: getComputedStyle(document.body).backgroundColor };
+  }, ICON);
+  assert.ok(r.icon, what + ': no icon');
+  assert.notEqual(r.icon, r.page, what + ': the icon vanished in forced colours: ' + JSON.stringify(r));
+}
+
+async function forcedColors(browser, base, scheme) {
+  const desk = await newPage(browser, 'light', { width: 1280, height: 800 });
   try {
-    await page.emulateMedia({ forcedColors: 'active' });
+    await desk.emulateMedia({ forcedColors: 'active', colorScheme: scheme });
     for (const id of [GPS, ZERO]) {
-      await page.goto(base + '/#/observers/' + id);
-      await page.waitForSelector('[data-testid="obs-detail-position"] .obs-position', { timeout: 20000 });
-      const r = await page.evaluate(() => {
-        const el = document.querySelector('[data-testid="obs-detail-position"] .obs-position-none, [data-testid="obs-detail-position"] .obs-position-is-gps');
-        return { icon: getComputedStyle(el, '::before').backgroundColor, page: getComputedStyle(document.body).backgroundColor };
-      });
-      assert.notEqual(r.icon, r.page, id + ': the icon vanished in forced colours: ' + JSON.stringify(r));
+      await desk.goto(base + '/#/observers/' + id);
+      await desk.waitForSelector('[data-testid="obs-detail-position"] .obs-position', { timeout: 20000 });
+      await forcedIcon(desk, '[data-testid="obs-detail-position"]', 'detail ' + id);
     }
-  } finally { await page.context().close(); }
+  } finally { await desk.context().close(); }
+
+  const mesh = await newPage(browser, 'light', { width: 1280, height: 800 });
+  try {
+    await mesh.emulateMedia({ forcedColors: 'active', colorScheme: scheme });
+    await mesh.addInitScript(keys => {
+      localStorage.setItem('meshcore-user-level', 'experienced');
+      localStorage.setItem('meshcore-my-nodes', JSON.stringify(keys.map(pubkey => ({ pubkey, name: 'Node ' + pubkey.slice(0, 6) }))));
+    }, [GPS, ZERO]);
+    await mesh.goto(base + '/#/home');
+    await mesh.waitForFunction(() => document.querySelectorAll('.my-node-card .mnc-observer-position .obs-position').length === 2, null, { timeout: 20000 });
+    for (const id of [GPS, ZERO]) await forcedIcon(mesh, '.my-node-card[data-key="' + id + '"] .mnc-observer-position', 'My Mesh ' + id);
+  } finally { await mesh.context().close(); }
+
+  const slide = await newPage(browser, 'light', { width: 375, height: 560 });
+  try {
+    await slide.emulateMedia({ forcedColors: 'active', colorScheme: scheme });
+    await slide.goto(base + '/#/observers');
+    await tableReady(slide);
+    for (const id of [GPS, ZERO]) {
+      await slide.$eval(rowSel(id), r => r.scrollIntoView({ block: 'center' }));
+      await slide.click(rowSel(id) + ' [data-testid="obs-cell-name"]');
+      await slide.waitForSelector('[data-testid="obs-position-detail"] .obs-position', { timeout: 5000 });
+      await forcedIcon(slide, '[data-testid="obs-position-detail"]', 'slide-over ' + id);
+      await slide.evaluate(() => window.SlideOver.close());
+    }
+    assert.deepEqual(slide._errors, []);
+  } finally { await slide.context().close(); }
 }
 
 async function main() {
@@ -515,7 +551,9 @@ async function main() {
         finally { await page.context().close(); }
       });
     }
-    await step('forced colours: the mask icons stay visible (review N1)', () => forcedColors(browser, srv.base));
+    for (const scheme of ['light', 'dark']) {
+      await step('forced colours, ' + scheme + ' OS scheme: the mask icons stay visible on the detail page, My Mesh and the slide-over (review N1, r3 R1)', () => forcedColors(browser, srv.base, scheme));
+    }
     for (const theme of ['light', 'dark']) {
       for (const phoneView of [false, true]) {
         const size = phoneView ? '375x560 touch ' : '1280x800 ';

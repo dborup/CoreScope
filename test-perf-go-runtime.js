@@ -402,6 +402,18 @@ test('perf.js: no upstream repo or derived release/commit links in source', () =
   assert.ok(fs.readFileSync('public/nav-drawer.js', 'utf8').includes("window.SOURCE_REPO_URL = '" + SOURCE_REPO + "'"), 'nav-drawer.js defines the fork repo URL');
 });
 
+test('renderVersionCard: no SOURCE_REPO_URL (nav-drawer.js missing) drops the link, never href="undefined" (#1182 review r3 R2)', () => {
+  for (const bad of [undefined, null, '', 'javascript:alert(1)', 42]) {
+    const sb = loadPerf();
+    if (bad === undefined) delete sb.ctx.window.SOURCE_REPO_URL; else sb.ctx.window.SOURCE_REPO_URL = bad;
+    const card = sb.ctx.renderVersionCard({ version: 'v3.9.2', commit: MASTER_SHA });
+    assert.ok(card.includes('<div class="perf-label">Version</div>'), 'the card still renders: ' + card);
+    assert.ok(card.includes('v3.9.2'), card);
+    assert.ok(!/<a\b/.test(card), String(bad) + ': no link without a repository URL: ' + card);
+    assert.ok(!card.includes('undefined'), card);
+  }
+});
+
 test('renderVersionCard: returns empty string for null health', () => {
   const sb = loadPerf();
   assert.strictEqual(sb.ctx.renderVersionCard(null), '');

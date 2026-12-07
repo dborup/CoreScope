@@ -217,9 +217,15 @@ function renderVersionCard(health) {
   var parts = [];
   if (ver) parts.push(esc(ver));
   if (sha) parts.push('<span title="' + esc(sha) + '">' + esc(sha.slice(0, 8)) + '</span>');
+  // The same guard as the Position help's guideUrl(): without nav-drawer.js
+  // there is no repository URL, and the card drops the link rather than
+  // render href="undefined" (#1182 review r3 R2).
+  var repo = typeof window !== 'undefined' && window.SOURCE_REPO_URL;
+  var source = typeof repo === 'string' && /^https:\/\//.test(repo)
+    ? '<div class="perf-num--small"><a href="' + esc(repo) + '" target="_blank" rel="noopener">Source Code</a></div>'
+    : '';
   return '<div class="perf-card"><div class="perf-num perf-num--small">' + parts.join(' · ') + '</div>' +
-    '<div class="perf-label">Version</div>' +
-    '<div class="perf-num--small"><a href="' + window.SOURCE_REPO_URL + '" target="_blank" rel="noopener">Source Code</a></div></div>';
+    '<div class="perf-label">Version</div>' + source + '</div>';
 }
 
 (function () {
