@@ -42,10 +42,12 @@ type observersCacheEntry struct {
 	resp ObserverListResponse
 	at   time.Time
 	gen  visibilityGen // the visibility config it was built under (#1122)
-	// hiddenEpoch is the hidden-identity snapshot's epoch it was built
-	// under (#633): the neighbour counts leave hidden identities out, and a
-	// node hidden by a name or an advert moves the epoch, not gen.
-	hiddenEpoch uint64
+	// hiddenKeyEpoch is the hidden-identity snapshot's key epoch it was
+	// built under (#633): the neighbour counts leave hidden keys out, and a
+	// node hidden by a name or an advert moves the key epoch, not gen. A
+	// hidden identity's further packets move only the snapshot's epoch,
+	// which the counts do not depend on.
+	hiddenKeyEpoch uint64
 }
 
 // observersCacheField bundles the atomic pointer with the singleflight

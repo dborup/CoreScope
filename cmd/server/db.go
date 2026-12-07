@@ -1863,20 +1863,24 @@ func (db *DB) packetGraphNeighbors(pubkey string) (map[string]bool, error) {
 // packet-derived neighbor_edges graph via SeenViaPackets, and carries its
 // SNR and heard time from the same report (#633). total is the report's
 // own total_neighbors as the ingestor stored it (#633 M0), nil when not
-// stored or believed; the caller decides what of it may be served.
+// stored or believed, or while the column does not exist yet (a
+// self-healing optional column); the caller decides what of it may be
+// served.
 func (db *DB) GetObserverNeighbors(observerID string) (neighbors []ObserverNeighbor, reportedAt string, total *int, err error) {
 	packetNeighbors, err := db.packetGraphNeighbors(strings.ToLower(observerID))
 	if err != nil {
 		return nil, "", nil, err
 	}
 
-	var storedTotal sql.NullInt64
-	if err := db.conn.QueryRow(`SELECT last_neighbors_total FROM observers WHERE id = ?`, observerID).Scan(&storedTotal); err != nil && err != sql.ErrNoRows {
-		return nil, "", nil, err
-	}
-	if storedTotal.Valid {
-		v := int(storedTotal.Int64)
-		total = &v
+	if db.hasNeighborsTotal() {
+		var storedTotal sql.NullInt64
+		if err := db.conn.QueryRow(`SELECT last_neighbors_total FROM observers WHERE id = ?`, observerID).Scan(&storedTotal); err != nil && err != sql.ErrNoRows {
+			return nil, "", nil, err
+		}
+		if storedTotal.Valid {
+			v := int(storedTotal.Int64)
+			total = &v
+		}
 	}
 
 	// The metrics row of the snapshot's own report: the ingestor writes
@@ -1948,8 +1952,10 @@ type ObserverNeighborTally struct {
 
 // TallyObserverNeighbors counts every observer's snapshot rows in SQL: all
 // rows per observer, then the rows whose neighbour key is in hidden (lower
-// case), so no row is read into Go. Observers with a stored total but no
-// rows are included. One small struct per observer.
+// case), so no row is read into Go; the hidden keys are looked up through
+// the ingestor's index on neighbor_pubkey. Observers with a stored total
+// but no rows are included. Totals are read only once the
+// last_neighbors_total column exists. One small struct per observer.
 func (db *DB) TallyObserverNeighbors(hidden map[string]struct{}) (map[string]ObserverNeighborTally, error) {
 	out := map[string]ObserverNeighborTally{}
 	count := func(query string, args []interface{}, add func(t *ObserverNeighborTally, n int)) error {
@@ -1986,6 +1992,9 @@ func (db *DB) TallyObserverNeighbors(hidden map[string]struct{}) (map[string]Obs
 		if err := count(q, part, func(t *ObserverNeighborTally, n int) { t.Visible -= n; t.Hidden += n }); err != nil {
 			return nil, err
 		}
+	}
+	if !db.hasNeighborsTotal() {
+		return out, nil
 	}
 	return out, count(`SELECT id, last_neighbors_total FROM observers WHERE last_neighbors_total IS NOT NULL`, nil,
 		func(t *ObserverNeighborTally, n int) { v := n; t.Total = &v })

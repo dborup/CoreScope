@@ -744,11 +744,13 @@ type PacketStore struct {
 	// snapshot is swapped atomically. hiddenCoverGen, guarded by mu, counts
 	// the transmissions bulk loads published, so a snapshot knows what it
 	// was not built over. hiddenBuildMu serialises rebuilds and refreshes
-	// and guards hiddenEpoch; it is taken before mu, never under it.
+	// and guards hiddenEpoch and hiddenKeyEpoch; it is taken before mu,
+	// never under it.
 	hiddenSnap     atomic.Pointer[hiddenIdentitySnapshot]
 	hiddenCoverGen uint64
 	hiddenBuildMu  sync.Mutex
 	hiddenEpoch    uint64
+	hiddenKeyEpoch uint64
 	hiddenNow      func() time.Time // test seam; nil = time.Now
 	hiddenRebuilds atomic.Int64
 	// ingestAfterQueryHook, if non-nil, runs in IngestNewFromDB and

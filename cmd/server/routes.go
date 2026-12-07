@@ -4058,13 +4058,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// the 1.9M-row observations table. #1122: an entry is only served
 	// under the visibility generation it was built under, so a blacklist
 	// or hidden-prefix change is served on the next request (O(1) check).
-	// #633: so is a change of the hidden-identity set (its epoch), which
-	// the neighbour counts depend on.
+	// #633: so is a change of the hidden keys (the snapshot's key epoch),
+	// which the neighbour counts depend on.
 	isDefault := r.URL.RawQuery == ""
 	gen := currentVisibilityGen(s.cfg)
-	epoch := s.hiddenSetEpoch()
+	epoch := s.hiddenKeyEpoch()
 	fresh := func(e *observersCacheEntry) bool {
-		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenEpoch == epoch
+		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
 	}
 	if isDefault {
 		if e, ok := s.loadObserversCache(); ok && fresh(e) {
@@ -4083,13 +4083,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			}
 			// Read before the build: a change racing it leaves an
 			// entry the next request already rejects.
-			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenSetEpoch()
+			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenKeyEpoch()
 			resp, herr := s.buildObserversDefaultResponse()
 			if herr != nil {
 				return nil, herr
 			}
 			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenEpoch: buildEpoch}
+			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
 			s.observersCacheV2.ptr.Store(entry)
 			return entry, nil
 		})
@@ -4097,9 +4097,9 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		// A flight started under an older generation or hidden epoch is
-		// not served to this request: it falls through to an uncached build.
-		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenEpoch == epoch {
+		// A flight started under an older generation or key epoch is not
+		// served to this request: it falls through to an uncached build.
+		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
 			writeJSON(w, entry.resp)
 			return

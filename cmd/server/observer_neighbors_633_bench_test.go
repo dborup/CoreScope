@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/meshcore-analyzer/dbschema"
 )
 
 // #633 M1 perf proof: one uncached /api/observers build (the 30 s cache
@@ -13,7 +15,8 @@ import (
 // (40,000 observer_neighbors rows, the firmware's list cap) over 4,000
 // nodes, a hidden-name prefix configured and no node, every 500th or
 // every 50th node hidden by name (0, 8 or 80 hidden keys). The served path
-// is the cache; this is its fill.
+// is the cache; this is its fill. The schema carries the ingestor's index
+// on observer_neighbors(neighbor_pubkey), as production does.
 //
 //	go test -run '^$' -bench BenchmarkObserversList633 -benchtime 20x .
 func BenchmarkObserversList633(b *testing.B) {
@@ -25,6 +28,10 @@ func BenchmarkObserversList633(b *testing.B) {
 func benchObserversList633(b *testing.B, hiddenEvery int) {
 	const observers, perObserver, nodes = 2000, 20, 4000
 	db := setupTestDB(b)
+	var idx int
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, dbschema.ObserverNeighborsPubkeyIndex).Scan(&idx); err != nil || idx != 1 {
+		b.Fatalf("test schema lacks %s (err %v): the bench would not measure production", dbschema.ObserverNeighborsPubkeyIndex, err)
+	}
 	cfg := &Config{Port: 3000}
 	cfg.SetHiddenNamePrefixes([]string{"🚫"})
 	now := time.Now().UTC().Format(time.RFC3339)
