@@ -520,7 +520,7 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: append([]paramMeta{
 				{Name: "window", Description: "Time window, e.g. \"24h\", \"7d\", \"30d\" (default 7d)", Type: "string"},
 				{Name: "origin", Description: "\"all\" (default), \"domestic\", or \"foreign\" -- same nodes.foreign_advert flag as Tools > New Nodes' toggle. Narrows every count (and areaBreakdown) to nodes/changes matching that origin; node_changes rows are matched via the node's current foreign_advert, since the audit log doesn't store its own snapshot of it.", Type: "string"},
-			}, dagiParamMetas("Narrows every count (and areaBreakdown) to the nodes whose current position is in that area, ANDed with origin; nodes without a position are in no area (counted in unpositioned), and so are nodes no longer in the node list, whose changes count nationally only. At most one DAGI param; an unknown code, more than one param, or any code while DAGI is off: 400. The response then carries scope and unpositioned.")...),
+			}, dagiParamMetas("Narrows every count (and areaBreakdown) to the nodes whose current position is in that area, ANDed with origin; nodes without a position are in no area (counted in unpositioned), and so are nodes no longer in the node list, whose changes count nationally only. At most one DAGI param; an unknown code, more than one param, or any code while DAGI is off (the message says so) or without a packet store: 400. The response then carries scope and unpositioned.")...),
 			Response: schemaRef("NetworkDigest")},
 
 		// Misc
@@ -787,7 +787,7 @@ func networkDigestSchemas() map[string]*openAPISchema {
 				"observers":     {Type: "array", Items: openAPIRef("DigestMissingObserver"), Description: "Newest missingSince first, at most 20."},
 				"count":         count("Observers that went offline inside the window, listed or not."),
 				"missingBefore": count("Listed observers already offline when the window started."),
-				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, in the scope's layer; omitted with DAGI off."),
+				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, with the scope's DAGI param in a scoped digest (the tab opens on that area); omitted with DAGI off."),
 			},
 		},
 		"DagiAreaRepeater": {
