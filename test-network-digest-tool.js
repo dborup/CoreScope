@@ -192,7 +192,7 @@ function fullDigest() {
     }),
     missingObservers: {
       observers: [{ id: 'cc'.repeat(32), name: 'Obs One', lastSeen: '2026-12-05T11:24:24Z', missingSince: '2026-12-06T11:24:54Z' }],
-      count: 1, missingBefore: 2, gapList: '#/analytics?tab=dagi-areas&gap=observer&layer=landsdel',
+      count: 1, missingBefore: 2, gapList: '#/analytics?tab=dagi-areas&gap=observer&landsdel=218546',
     },
     busiestRepeaters: {
       windowFrom: '2026-12-06T11:24:24Z', windowTo: '2026-12-07T11:24:24Z', partialWindow: false,
@@ -637,6 +637,37 @@ function section(box, kind) {
     assert.ok(!sb.__dom['network-digest-sections'].textContent.includes('Stale Answer'), 'the older answer was drawn over the newer');
   });
 
+  // #1216 F2a: a reload that fails leaves no sections of the area before.
+  await test('M3: a failed reload clears the previous answer\'s sections and scope line', async () => {
+    let n = 0;
+    const sb = createM3Sandbox(() => (n++ === 0
+      ? Promise.resolve(makeDigest({ scope: { param: 'landsdel', code: '218546', name: 'Østjylland' }, goneQuiet: quiet({ nodes: [quietNode({ name: 'Earlier Area' })] }) }))
+      : Promise.reject(new Error('boom'))));
+    sb.window.NetworkDigestTool.init(sb.__container);
+    await waitForLoad();
+    assert.ok(sb.__dom['network-digest-sections'].textContent.includes('Earlier Area'), 'seed check: the first answer is drawn');
+    sb.__docStore['network-digest-window-tabs']._listeners.click({ target: { closest: () => ({ dataset: { window: '30d' } }) } });
+    await waitForLoad();
+    assert.ok(sb.__docStore['network-digest-status'].textContent.includes('Failed to load'), sb.__docStore['network-digest-status'].textContent);
+    assert.strictEqual(sb.__dom['network-digest-sections'].textContent, '', 'the previous sections stay under the error');
+    assert.strictEqual(sb.__dom['network-digest-scope'].textContent, '', 'the previous scope line stays under the error');
+  });
+
+  // #1216 F2b: an overtaken request that fails does not wipe the newer answer.
+  await test('M3: a failure of a request that a newer one overtook is not shown', async () => {
+    const pending = [];
+    const sb = createM3Sandbox((p) => new Promise((resolve, reject) => pending.push({ p, resolve, reject })));
+    sb.window.NetworkDigestTool.init(sb.__container);
+    sb.__docStore['network-digest-window-tabs']._listeners.click({ target: { closest: () => ({ dataset: { window: '30d' } }) } });
+    pending[1].resolve(makeDigest({ newNodes: 30, goneQuiet: quiet({ nodes: [quietNode({ name: 'Newer Answer' })] }) }));
+    await waitForLoad();
+    pending[0].reject(new Error('old request failed'));
+    await waitForLoad();
+    assert.ok(sb.__docStore['network-digest-content'].innerHTML.includes('>30<'), 'the newer answer was wiped');
+    assert.ok(sb.__dom['network-digest-sections'].textContent.includes('Newer Answer'), 'the newer sections were wiped');
+    assert.strictEqual(sb.__docStore['network-digest-status'].textContent.includes('Failed'), false, sb.__docStore['network-digest-status'].textContent);
+  });
+
   await test('M3: the scope line names the area and counts the nodes without a position', async () => {
     const sb = createM3Sandbox(makeDigest({ scope: { param: 'landsdel', code: '218546', name: 'Østjylland' }, unpositioned: 18 }));
     sb.window.NetworkDigestTool.init(sb.__container);
@@ -670,7 +701,7 @@ function section(box, kind) {
     assert.strictEqual(oa[0].textContent, 'Obs One');
     assert.ok(o.textContent.includes('TIME_AGO(2026-12-06T11:24:54Z)'), o.textContent);
     assert.ok(o.textContent.includes('2 more observers were already missing'), o.textContent);
-    assert.strictEqual(oa[1].href, '#/analytics?tab=dagi-areas&gap=observer&layer=landsdel');
+    assert.strictEqual(oa[1].href, '#/analytics?tab=dagi-areas&gap=observer&landsdel=218546');
     const b = section(box, 'busiest');
     const h = b.all().find((e) => e.tagName === 'H3');
     assert.ok(/last 24 h/.test(h.textContent), 'busiest heading not labelled last 24 h: ' + h.textContent);
@@ -718,6 +749,15 @@ function section(box, kind) {
     const o = section(T.buildSections(doc, d), 'missing-observers');
     assert.ok(o.all().filter((e) => e.tagName === 'A').every((a) => !/javascript/.test(a.href)), 'unsafe link');
     assert.ok(o.textContent.includes('2 more observers were already missing'), 'the count is still said');
+  });
+
+  // #1216 F2c: "Showing N of M" only when the count is more than the list.
+  await test('M3: missing observers say "Showing N of M" only when more went missing than are listed', () => {
+    const { T, doc } = sectionsKit();
+    const d = fullDigest(); // one listed, count 1
+    assert.ok(!section(T.buildSections(doc, d), 'missing-observers').textContent.includes('Showing'), 'Showing 1 of 1');
+    d.missingObservers.count = 2;
+    assert.ok(section(T.buildSections(doc, d), 'missing-observers').textContent.includes('Showing 1 of 2.'), 'no "Showing 1 of 2."');
   });
 
   await test('M3: capped lists and floors say so; a partial busiest window says so', () => {

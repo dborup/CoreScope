@@ -12,10 +12,17 @@
  * by two repeaters in the last hour. Nothing is answered by Playwright
  * except /api/config/dagi in the DAGI-off case.
  *
+ * CI freshens and seeds e2e-fixture.db before the shards run (deploy.yml),
+ * which changes the fixture's own numbers (new nodes, nodes without a
+ * position). So no expected value comes from the fixture (#1216 F1): every
+ * tile, count and list the page draws is compared with the answer the page
+ * itself got from this server run, and the seed's story is checked in that
+ * answer, by the seed's "E2E " names and as floors on the counts.
+ *
  *  1. 375x560 with touch, light and dark, cold start on the digest, real
  *     taps only: the area trigger opens the sheet, a pick of Østjylland puts
  *     landsdel=218546 in the URL and asks once for it, the tiles change
- *     (2 new nodes nationally, 1 here), the scope line, the three sections
+ *     (national and scoped), the scope line, the three sections
  *     (busiest labelled "last 24 h"), no hidden node, the observer's name as
  *     text, 44 px rows, no sideways scroll; a tap on a gone-quiet node opens
  *     its page and Back returns to the scoped digest.
@@ -51,6 +58,8 @@ const FYN = '218540';
 const QUIET_RPTR = '7410420300000000000000000000000000000000000000000000000000000004';
 const OBS_NAME = 'E2E <b>Aarhus</b> Obs';
 const DIGEST_API = /\/api\/analytics\/network-digest\?/;
+const isSeed = (name) => /^E2E /.test(name);
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -75,7 +84,8 @@ async function main() {
   // so every case sees the same answer.
   for (let n = 0; ; n++) {
     const r = await (await fetch(BASE + '/api/analytics/network-digest?landsdel=' + OST)).json();
-    if (r.busiestRepeaters && r.busiestRepeaters.repeaters.length === 2) break;
+    const names = r.busiestRepeaters ? r.busiestRepeaters.repeaters.map((x) => x.name) : [];
+    if (names.includes('E2E Aarhus Busy One') && names.includes('E2E Aarhus Busy Two')) break;
     assert(n < 150, 'the DAGI pass never ranked the seeded repeaters: ' + JSON.stringify(r.busiestRepeaters));
     await delay(200);
   }
@@ -95,7 +105,12 @@ async function main() {
     page.on('pageerror', (e) => errors.push(String(e)));
     const reqs = [];
     page.on('request', (r) => { if (DIGEST_API.test(r.url())) reqs.push(r.url()); });
-    return { ctx, page, reqs };
+    // The answers the page got, to compare what it draws with (F1).
+    const answers = [];
+    page.on('response', (r) => {
+      if (DIGEST_API.test(r.url()) && r.ok()) answers.push({ url: r.url(), json: r.json().catch(() => null) });
+    });
+    return { ctx, page, reqs, answers };
   }
   // Viewport shots only: a fullPage screenshot drops Playwright's touch
   // emulation (pointer: coarse turns false), which shrinks every touch
@@ -123,38 +138,84 @@ async function main() {
   const sectionNames = (page, kind) => page.evaluate((k) => Array.from(document.querySelectorAll('[data-section="' + k + '"] .network-digest-name')).map((a) => a.textContent), kind);
   const scopeText = (page) => page.evaluate(() => document.getElementById('network-digest-scope').textContent);
   const drawn = (page) => page.waitForSelector('[data-section="gone-quiet"]', { state: 'visible' });
-  async function scopedTo(page, name) {
-    await page.waitForFunction((n) => (document.getElementById('network-digest-scope') || {}).textContent === 'Landsdel: ' + n + '18 nodes have no position, so no area includes them.', name);
+  // The newest answer to a request ending in `query` (window=…&origin=…
+  // [&dagi]), once its body is in.
+  async function answer(answers, query) {
+    for (let n = 0; ; n++) {
+      const a = answers.filter((x) => x.url.endsWith('/api/analytics/network-digest?' + query)).pop();
+      const json = a && await a.json;
+      if (json) return json;
+      assert(n < 200, 'no answer to ' + query + ': ' + answers.map((x) => x.url).join(' '));
+      await delay(50);
+    }
+  }
+  // A tile as the page draws it from the answer: the value, "+" if capped.
+  const tileOf = (a, field, capped) => String(a[field]) + (a[capped] ? '+' : '');
+  async function assertTiles(page, a, fields) {
+    for (const [label, field, capped] of fields) {
+      assert.equal(await tileValue(page, label), tileOf(a, field, capped), label);
+    }
+  }
+  const TILE_NEW = ['New Nodes', 'newNodes', 'newNodesCapped'];
+  const TILE_ROLE = ['Role Changes', 'roleChanges', 'changesCapped'];
+  const TILE_NAME = ['Name Changes', 'nameChanges', 'changesCapped'];
+  // The scope line: the area's name, then the answer's unpositioned count.
+  function scopeLine(name, a) {
+    const n = Number(a.unpositioned) || 0;
+    return 'Landsdel: ' + name + (n > 0 ? (n === 1 ? '1 node has' : n + ' nodes have') + ' no position, so no area includes ' + (n === 1 ? 'it' : 'them') + '.' : '');
+  }
+  async function scopedTo(page, name, answers, query) {
+    const a = await answer(answers, query);
+    await page.waitForFunction((t) => (document.getElementById('network-digest-scope') || {}).textContent === t, scopeLine(name, a));
+    return a;
+  }
+  // Each section lists the answer's names in its order; the seed's names
+  // among them are exactly `seed` (no other source writes "E2E " names).
+  async function assertSection(page, kind, list, seed) {
+    const shown = await sectionNames(page, kind);
+    assert.equal(shown.length, list.length, kind + ': ' + shown);
+    assert.deepEqual(shown.filter(isSeed), seed, kind);
+    assert.deepEqual(list.map((x) => x.name).filter(isSeed), seed, kind + ' (answer)');
   }
 
-  async function assertOstjylland(page) {
-    await scopedTo(page, 'Østjylland');
+  const OST_QUERY = 'window=7d&origin=all&landsdel=' + OST;
+  async function assertOstjylland(page, answers, query) {
+    const a = await scopedTo(page, 'Østjylland', answers, query || OST_QUERY);
     await drawn(page);
-    assert.equal(await tileValue(page, 'New Nodes'), '1');
-    assert.equal(await tileValue(page, 'Name Changes'), '1');
-    assert.deepEqual(await sectionNames(page, 'gone-quiet'), ['E2E Aarhus Quiet Room', 'E2E Aarhus Quiet Rptr', 'E2E Aarhus Moved Away']);
+    // The seed's floor: one new node and one name change in Østjylland.
+    assert(a.newNodes >= 1 && a.nameChanges >= 1, JSON.stringify(a));
+    await assertTiles(page, a, [TILE_NEW, TILE_NAME]);
+    const q = a.goneQuiet;
+    await assertSection(page, 'gone-quiet', q.nodes, ['E2E Aarhus Quiet Room', 'E2E Aarhus Quiet Rptr', 'E2E Aarhus Moved Away']);
+    assert(q.repeaters >= 2 && q.rooms >= 1 && q.companions >= 1, JSON.stringify(q));
     const quiet = await page.evaluate(() => document.querySelector('[data-section="gone-quiet"]').textContent);
-    assert(/2 repeaters and 1 room went silent/.test(quiet) && /1 companion and 0 sensors \(counted, not listed/.test(quiet), quiet);
+    assert(quiet.includes(plural(q.repeaters, 'repeater', 'repeaters') + ' and ' + plural(q.rooms, 'room', 'rooms') + ' went silent'), quiet);
+    assert(quiet.includes(plural(q.companions, 'companion', 'companions') + ' and ' + plural(q.sensors, 'sensor', 'sensors') + ' (counted, not listed'), quiet);
     assert(/no longer in the node list/.test(quiet), 'inactive marker: ' + quiet);
-    assert.deepEqual(await sectionNames(page, 'missing-observers'), [OBS_NAME]);
+    await assertSection(page, 'missing-observers', a.missingObservers.observers, [OBS_NAME]);
     assert.equal(await page.evaluate(() => document.querySelectorAll('[data-section="missing-observers"] b').length), 0, 'markup from a name');
     const busiest = await page.evaluate(() => {
       const s = document.querySelector('[data-section="busiest"]');
       return { title: s.querySelector('h3').textContent, rows: Array.from(s.querySelectorAll('li')).map((li) => li.textContent) };
     });
     assert.equal(busiest.title, 'Busiest repeaters — last 24 h');
-    assert.deepEqual(busiest.rows, ['1.E2E Aarhus Busy One4 relayed', '2.E2E Aarhus Busy Two3 relayed']);
+    const rb = a.busiestRepeaters.repeaters;
+    assert.deepEqual(busiest.rows, rb.map((r, i) => (i + 1) + '.' + r.name + r.relayed + ' relayed'));
+    assert.deepEqual(rb.filter((r) => isSeed(r.name)).map((r) => r.name + ' ' + r.relayed), ['E2E Aarhus Busy One 4', 'E2E Aarhus Busy Two 3']);
     const body = await page.evaluate(() => document.getElementById('app').textContent);
     assert(!/Hidden Quiet/.test(body), 'the hidden repeater is named');
+    return a;
   }
 
   try {
     for (const theme of ['light', 'dark']) {
       await step(`375x560 ${theme}, cold start, real taps: pick Østjylland, read the sections, a node and Back`, async () => {
-        const { ctx, page, reqs } = await cold({ width: 375, height: 560 }, true, theme);
+        const { ctx, page, reqs, answers } = await cold({ width: 375, height: 560 }, true, theme);
         await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });
         await drawn(page);
-        assert.equal(await tileValue(page, 'New Nodes'), '2', 'national new nodes');
+        const nat = await answer(answers, 'window=7d&origin=all');
+        assert(nat.newNodes >= 2 && !nat.scope, 'the seed\'s two new nodes, nationally: ' + JSON.stringify(nat));
+        await assertTiles(page, nat, [TILE_NEW, TILE_ROLE, TILE_NAME]);
         assert.equal(await scopeText(page), '');
         assert(await noSideways(page, 375), 'sideways scroll, national');
         await shot(page, `phone-${theme}-1-national`);
@@ -168,7 +229,7 @@ async function main() {
         const before = reqs.length;
         await tapWhenSettled(page, '[data-e2e="ost"]');
         await page.waitForFunction((c) => location.hash.includes('landsdel=' + c), OST);
-        await assertOstjylland(page);
+        const ost = await assertOstjylland(page, answers);
         const after = reqs.slice(before);
         assert.equal(after.length, 1, 'requests after the pick: ' + after.join(' '));
         assert(after[0].endsWith('/api/analytics/network-digest?window=7d&origin=all&landsdel=' + OST), after[0]);
@@ -177,7 +238,22 @@ async function main() {
         await shot(page, `phone-${theme}-2-ostjylland`);
         await shotSections(page, `phone-${theme}-3-sections`);
         const rowH = await page.evaluate(() => Array.from(document.querySelectorAll('.network-digest-name')).map((a) => a.getBoundingClientRect().height));
-        assert(rowH.length === 6 && rowH.every((h) => h >= 44), 'rows under 44 px: ' + rowH);
+        const listed = ost.goneQuiet.nodes.length + ost.missingObservers.observers.length + ost.busiestRepeaters.repeaters.length;
+        assert(rowH.length === listed && rowH.every((h) => h >= 44), 'rows under 44 px: ' + rowH);
+        // #1216 N1: scrolled to the end, the last row is clear of the bottom nav.
+        const clear = await page.evaluate(() => {
+          const sc = document.scrollingElement;
+          sc.scrollTop = sc.scrollHeight;
+          const app = document.getElementById('app');
+          if (app) app.scrollTop = app.scrollHeight;
+          const rows = document.querySelectorAll('.network-digest-list li');
+          const nav = document.querySelector('.bottom-nav');
+          const r = { last: rows[rows.length - 1].getBoundingClientRect().bottom, nav: nav ? nav.getBoundingClientRect().top : innerHeight };
+          sc.scrollTop = 0;
+          if (app) app.scrollTop = 0;
+          return r;
+        });
+        assert(clear.last <= clear.nav, 'the last row runs under the bottom nav: ' + JSON.stringify(clear));
 
         const sel = '[data-section="gone-quiet"] a[href="#/nodes/' + QUIET_RPTR + '"]';
         await tapWhenSettled(page, sel);
@@ -185,16 +261,16 @@ async function main() {
         await page.waitForFunction(() => /E2E Aarhus Quiet Rptr/.test(document.getElementById('app').textContent));
         await page.goBack();
         await page.waitForFunction((c) => location.hash === '#/tools/network-digest?landsdel=' + c, OST);
-        await assertOstjylland(page);
+        await assertOstjylland(page, answers);
         await ctx.close();
       });
     }
 
     for (const theme of ['light', 'dark']) {
       await step(`1280x800 ${theme}, cold deep link: window, origin and area together`, async () => {
-        const { ctx, page, reqs } = await cold({ width: 1280, height: 800 }, false, theme);
+        const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, theme);
         await page.goto(BASE + `/#/tools/network-digest?window=30d&origin=domestic&landsdel=${OST}`, { waitUntil: 'domcontentloaded' });
-        await scopedTo(page, 'Østjylland');
+        const deep = await scopedTo(page, 'Østjylland', answers, 'window=30d&origin=domestic&landsdel=' + OST);
         await drawn(page);
         assert.equal(reqs.length, 1, 'requests: ' + reqs.join(' '));
         assert(reqs[0].endsWith(`/api/analytics/network-digest?window=30d&origin=domestic&landsdel=${OST}`), reqs[0]);
@@ -203,6 +279,7 @@ async function main() {
         assert.equal(await page.evaluate(() => document.querySelector('#network-digest-dagi .dagi-trigger-label').textContent), 'Landsdel: Østjylland');
         const note = await page.evaluate(() => document.querySelector('.network-digest-origin-note').textContent);
         assert(/applies to the counts above only/.test(note), note);
+        await assertTiles(page, deep, [TILE_NEW, TILE_ROLE, TILE_NAME]);
         assert(await noSideways(page, 1280), 'sideways scroll');
         await shot(page, `desktop-${theme}-deep-link`);
         await shotSections(page, `desktop-${theme}-sections`);
@@ -211,7 +288,7 @@ async function main() {
     }
 
     await step('1280x800: the popover picks Fyn; the window tab stays through a node page, Back and Forward', async () => {
-      const { ctx, page, reqs } = await cold({ width: 1280, height: 800 }, false, 'light');
+      const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, 'light');
       await page.goto(BASE + '/#/tools/network-digest', { waitUntil: 'domcontentloaded' });
       await drawn(page);
       await page.click('#network-digest-dagi .dagi-trigger');
@@ -226,12 +303,17 @@ async function main() {
       await page.fill('.dagi-search', 'fyn');
       await page.locator('.dagi-option', { has: page.locator('.dagi-option-label', { hasText: /^Fyn$/ }) }).first().click();
       await page.waitForFunction((c) => location.hash.includes('landsdel=' + c), FYN);
-      await scopedTo(page, 'Fyn');
-      await page.waitForFunction(() => document.querySelector('[data-section="busiest"] .network-digest-empty'));
-      assert.deepEqual(await sectionNames(page, 'gone-quiet'), ['E2E Odense Quiet Rptr']);
-      assert.equal(await tileValue(page, 'New Nodes'), '1');
-      assert.equal(await tileValue(page, 'Role Changes'), '1');
-      assert.equal(await page.evaluate(() => document.querySelector('[data-section="missing-observers"] .network-digest-empty').textContent), 'No observer went missing in this window.');
+      const fyn = await scopedTo(page, 'Fyn', answers, 'window=7d&origin=all&landsdel=' + FYN);
+      await drawn(page);
+      // The seed's floor in Fyn: a new phone and a role change.
+      assert(fyn.newNodes >= 1 && fyn.roleChanges >= 1, JSON.stringify(fyn));
+      await assertTiles(page, fyn, [TILE_NEW, TILE_ROLE, TILE_NAME]);
+      await assertSection(page, 'gone-quiet', fyn.goneQuiet.nodes, ['E2E Odense Quiet Rptr']);
+      await assertSection(page, 'missing-observers', fyn.missingObservers.observers, []);
+      await assertSection(page, 'busiest', fyn.busiestRepeaters.repeaters, []);
+      if (!fyn.missingObservers.observers.length) {
+        assert.equal(await page.evaluate(() => document.querySelector('[data-section="missing-observers"] .network-digest-empty').textContent), 'No observer went missing in this window.');
+      }
       await shot(page, 'desktop-light-fyn');
 
       await page.click('#network-digest-window-tabs [data-window="30d"]');
@@ -245,7 +327,7 @@ async function main() {
       const reqsBefore = reqs.length;
       await page.goBack();
       await page.waitForFunction((x) => location.hash === x, h);
-      await scopedTo(page, 'Fyn');
+      await scopedTo(page, 'Fyn', answers, 'window=30d&origin=all&landsdel=' + FYN);
       const active = await page.evaluate(() => Array.from(document.querySelectorAll('.network-digest-tabs .tab-btn.active')).map((b) => b.textContent));
       assert.deepEqual(active, ['30 Days', 'All']);
       assert(reqs.slice(reqsBefore).some((u) => u.endsWith(`window=30d&origin=all&landsdel=${FYN}`)), 'Back asked for: ' + reqs.slice(reqsBefore).join(' '));
@@ -256,7 +338,7 @@ async function main() {
     });
 
     await step('1280x800: Areas (DAGI) of Østjylland links to its 7-day digest', async () => {
-      const { ctx, page, reqs } = await cold({ width: 1280, height: 800 }, false, 'light');
+      const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, 'light');
       await page.goto(BASE + `/#/analytics?tab=dagi-areas&landsdel=${OST}`, { waitUntil: 'domcontentloaded' });
       const link = page.locator('.analytics-dagi-card .analytics-dagi-digest-link');
       await link.waitFor({ state: 'visible' });
@@ -265,18 +347,18 @@ async function main() {
       assert((await link.boundingBox()).height >= 44, 'link under 44 px');
       await shot(page, 'desktop-light-areas-link');
       await link.click();
-      await assertOstjylland(page);
+      await assertOstjylland(page, answers);
       assert.equal(await hash(page), `#/tools/network-digest?landsdel=${OST}`, 'the default window left in the URL');
       assert(reqs[reqs.length - 1].endsWith(`window=7d&origin=all&landsdel=${OST}`), reqs.join(' '));
       await ctx.close();
     });
 
     await step('375x560: the Areas link by a real tap', async () => {
-      const { ctx, page } = await cold({ width: 375, height: 560 }, true, 'light');
+      const { ctx, page, answers } = await cold({ width: 375, height: 560 }, true, 'light');
       await page.goto(BASE + `/#/analytics?tab=dagi-areas&landsdel=${OST}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.analytics-dagi-digest-link', { state: 'visible' });
       await tapWhenSettled(page, '.analytics-dagi-digest-link');
-      await assertOstjylland(page);
+      await assertOstjylland(page, answers);
       assert(await noSideways(page, 375), 'sideways scroll');
       await ctx.close();
     });
@@ -293,14 +375,16 @@ async function main() {
     });
 
     await step('DAGI off: no control, the param leaves the URL, the national digest', async () => {
-      const { ctx, page, reqs } = await cold({ width: 1280, height: 800 }, false, 'light');
+      const { ctx, page, reqs, answers } = await cold({ width: 1280, height: 800 }, false, 'light');
       await ctx.route('**/api/config/dagi', (route) => route.fulfill({ json: { enabled: false } }));
       await page.goto(BASE + `/#/tools/network-digest?landsdel=${OST}`, { waitUntil: 'domcontentloaded' });
       await drawn(page);
       await page.waitForFunction(() => location.hash === '#/tools/network-digest');
       assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('network-digest-dagi')).display), 'none');
       assert(reqs.every((u) => !/landsdel/.test(u)), reqs.join(' '));
-      assert.equal(await tileValue(page, 'New Nodes'), '2');
+      const nat = await answer(answers, 'window=7d&origin=all');
+      assert(nat.newNodes >= 2 && !nat.scope, JSON.stringify(nat));
+      await assertTiles(page, nat, [TILE_NEW, TILE_ROLE, TILE_NAME]);
       assert.equal(await scopeText(page), '');
       await shot(page, 'desktop-light-dagi-off');
       await ctx.close();

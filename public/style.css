@@ -8449,6 +8449,9 @@ p.scope-check-note { margin: 6px 0 0; }
 /* #1042 M3 — Tools › Network Digest: the area filter in the filter row, the
    scope line and the regional sections (gone quiet, missing observers,
    busiest repeaters). Lists read as 44 px tap rows, like the Areas tab's. */
+/* #1216 N1: on a phone the last row clears the bottom nav (0px on desktop),
+ * as .analytics-page and .compare-page do. */
+.network-digest-page { padding-bottom: calc(24px + var(--bottom-nav-reserve, 0px)); }
 .network-digest-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin: 12px 0 16px; }
 .network-digest-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .network-digest-scope:empty { display: none; }
