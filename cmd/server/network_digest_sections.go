@@ -48,6 +48,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"sort"
 	"time"
 )
@@ -107,7 +108,7 @@ type DigestMissingObservers struct {
 	// MissingBefore is the listed observers that were already offline when
 	// the window started.
 	MissingBefore int `json:"missingBefore"`
-	// GapList is the #1034 gap list's hash route for the scope's layer;
+	// GapList is the #1034 gap list's hash route, on the scope's area;
 	// absent with DAGI off.
 	GapList string `json:"gapList,omitempty"`
 }
@@ -357,12 +358,14 @@ func digestMissingObservers(listed []Observer, nodes []nodeInfo, hiddenNames map
 	return out
 }
 
-// digestGapList is the #1034 gap list's hash route: the scope's layer, or
-// the tab's default layer nationally.
+// digestGapList is the #1034 gap list's hash route. In a scope it carries
+// the scope's DAGI param (#1214 N2), so the Areas (DAGI) tab opens on that
+// area's overview with the gap list of the next finer layer (the tab's
+// default for a picked area); nationally it is the tab's default layer.
 func digestGapList(sc *digestScopeReq) string {
 	route := "#/analytics?tab=dagi-areas&gap=observer"
 	if sc != nil {
-		route += "&layer=" + sc.layer.String()
+		route += "&" + sc.scope.Param + "=" + url.QueryEscape(sc.scope.Code)
 	}
 	return route
 }

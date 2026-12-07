@@ -244,6 +244,18 @@ func TestDigestMissingObserversHidden(t *testing.T) {
 	if m := digestMissingObservers(many, nil, nil, now, since, &Config{}, nil); len(m.Observers) != digestListCap || m.Count != 25 || m.Observers[0].Name != "obs 00" {
 		t.Errorf("25: %d listed, count %d", len(m.Observers), m.Count)
 	}
+	// #1214 N1: same missingSince and same name, so the ID decides, the
+	// lower one first, whatever order the observers come in.
+	twins := []Observer{
+		digestM2Observer(key(301), "twin", atTime(ls)),
+		digestM2Observer(key(300), "twin", atTime(ls)),
+	}
+	for _, in := range [][]Observer{twins, {twins[1], twins[0]}} {
+		m := digestMissingObservers(in, nil, nil, now, since, &Config{}, nil)
+		if len(m.Observers) != 2 || m.Observers[0].ID != key(300) || m.Observers[1].ID != key(301) {
+			t.Errorf("tie-break: %+v", m.Observers)
+		}
+	}
 }
 
 // The inactive read is one range on last_seen, both ends in, newest first,
@@ -465,9 +477,9 @@ func TestNetworkDigestMissingObserversEndpoint(t *testing.T) {
 		gapList string
 	}{
 		{"", []string{"Aarhus N obs", "No GPS obs", "Odense obs"}, 1, "#/analytics?tab=dagi-areas&gap=observer"},
-		{"?landsdel=" + dagiLandsdelOestjylland, []string{"Aarhus N obs"}, 0, "#/analytics?tab=dagi-areas&gap=observer&layer=landsdel"},
-		{"?dkregion=1083", []string{"Odense obs"}, 0, "#/analytics?tab=dagi-areas&gap=observer&layer=region"},
-		{"?kommune=0760", []string{}, 1, "#/analytics?tab=dagi-areas&gap=observer&layer=kommune"},
+		{"?landsdel=" + dagiLandsdelOestjylland, []string{"Aarhus N obs"}, 0, "#/analytics?tab=dagi-areas&gap=observer&landsdel=" + dagiLandsdelOestjylland},
+		{"?dkregion=1083", []string{"Odense obs"}, 0, "#/analytics?tab=dagi-areas&gap=observer&dkregion=1083"},
+		{"?kommune=0760", []string{}, 1, "#/analytics?tab=dagi-areas&gap=observer&kommune=0760"},
 	}
 	for _, c := range cases {
 		m := w.digest(c.q).MissingObservers

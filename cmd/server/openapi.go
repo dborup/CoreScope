@@ -787,7 +787,7 @@ func networkDigestSchemas() map[string]*openAPISchema {
 				"observers":     {Type: "array", Items: openAPIRef("DigestMissingObserver"), Description: "Newest missingSince first, at most 20."},
 				"count":         count("Observers that went offline inside the window, listed or not."),
 				"missingBefore": count("Listed observers already offline when the window started."),
-				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, in the scope's layer; omitted with DAGI off."),
+				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, with the scope's DAGI param in a scoped digest (the tab opens on that area); omitted with DAGI off."),
 			},
 		},
 		"DagiAreaRepeater": {
