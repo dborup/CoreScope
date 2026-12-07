@@ -166,6 +166,7 @@ run test-1129-companions.js
 run test-1170-passkeys.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
+run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
 run test-1114-m4-owners-trend.js
