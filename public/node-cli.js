@@ -49,6 +49,19 @@
 // attempt waits clamp(est_timeout + 3 s, 5 s, 20 s) after RESP_CODE_SENT,
 // the login's rule (NodeLogin.loginWindowMs); 3 attempts, but `advert` is
 // sent once: a resend would be another flood advert.
+//
+// A sync answer that comes after FRAME_TIMEOUT_MS has already been popped
+// from the companion's queue. The listener parses it: an owner's message
+// goes to drained() (owner decision Q1); a CLI reply from the node is
+// dropped, because it can no longer be tied to a line.
+//
+// One run at a time: run() rejects with 'busy' while a run is in flight.
+//
+// For M2 (review N1 on PR #1210): a reply carries no correlation tag. The
+// firmware would reflect an `NN|` prefix (simple_repeater/MyMesh.cpp:1371),
+// but the allowlist pins the exact lines, so M1 sends none. A late "OK" to
+// one `set name` can therefore be taken as the answer to the next one. M2
+// must confirm a restore with `get name` and never trust a bare "OK".
 
 (function (root) {
   var NL = root.NodeLogin;
@@ -61,6 +74,7 @@
     TXT_TYPE_CLI_DATA: 1, TXT_TYPE_SIGNED_PLAIN: 2
   };
   var ALLOWED_FRAME_CODES = [C.CMD_SEND_TXT_MSG, C.CMD_SYNC_NEXT_MESSAGE];
+  var QUEUED_CODES = [C.RESP_CONTACT_MSG, C.RESP_CHANNEL_MSG, C.RESP_CONTACT_MSG_V3, C.RESP_CHANNEL_MSG_V3, C.RESP_CHANNEL_DATA];
   var SYNC_ANSWERS = [C.RESP_CONTACT_MSG, C.RESP_CHANNEL_MSG, C.RESP_NO_MORE, C.RESP_CONTACT_MSG_V3, C.RESP_CHANNEL_MSG_V3, C.RESP_CHANNEL_DATA, C.RESP_ERR];
   var TEXT_AT = 13; // 1 code + 1 txt_type + 1 attempt + 4 ts + 6 prefix
   var ATTEMPTS = 3;
@@ -193,6 +207,8 @@
     var tickleWaiter = null;
     var drained = [];
     var disposed = false;
+    var pending = null; // the expect list of the write in flight
+    var busy = false;
 
     function settle(w, v) { clock.clearTimeout(w.timer); w.resolve(v); }
 
@@ -207,6 +223,10 @@
       if (f[0] >= 0x80) return; // other pushes (RX log, ACKs, logins) are not this channel's
       if (respWaiter && respWaiter.expect.indexOf(f[0]) >= 0) {
         var w = respWaiter; respWaiter = null; settle(w, f);
+        return;
+      }
+      if (QUEUED_CODES.indexOf(f[0]) >= 0 && !(pending && pending.indexOf(f[0]) >= 0)) {
+        late(f); // popped already: no write waits for it any more
         return;
       }
       resp.push(f);
@@ -228,18 +248,29 @@
       if (why) throw new Error(why);
       if (disposed) return null;
       resp.length = 0; // a late answer to an earlier frame is not this one's
-      await tr.send(frame);
-      for (var i = 0; i < resp.length; i++) {
-        if (expect.indexOf(resp[i][0]) >= 0) return resp.splice(i, 1)[0];
+      pending = expect;
+      try {
+        await tr.send(frame);
+        for (var i = 0; i < resp.length; i++) {
+          if (expect.indexOf(resp[i][0]) >= 0) return resp.splice(i, 1)[0];
+        }
+        return await timed(function (w, done) {
+          if (w) { w.expect = expect; respWaiter = w; } else if (respWaiter === done) respWaiter = null;
+        }, FRAME_TIMEOUT_MS);
+      } finally {
+        pending = null;
       }
-      return timed(function (w, done) {
-        if (w) { w.expect = expect; respWaiter = w; } else if (respWaiter === done) respWaiter = null;
-      }, FRAME_TIMEOUT_MS);
     }
 
     function keep(m) {
       drained.push(m);
       if (drained.length > MAX_DRAINED) drained.shift();
+    }
+    function late(f) {
+      var m = parseQueued(f);
+      if (!m || m.kind === 'none') return;
+      if (isReply(m)) onLog('A late CLI reply from the node was skipped');
+      else keep(m);
     }
     function isReply(m) { return m.kind === 'contact' && m.prefix === prefix && m.txtType === C.TXT_TYPE_CLI_DATA; }
 
@@ -285,10 +316,16 @@
 
     // run sends one allowed line and returns { ok: true, text, attempt } or
     // { ok: false, reason: 'no-answer' | 'silent' | 'not-contact' |
-    // 'companion-refused' | 'disposed', attempts }.
+    // 'companion-refused' | 'disposed', attempts }. It rejects for a line
+    // the allowlist refuses, with 'busy' while another run is in flight,
+    // and with the transport's error when send() rejects.
     async function run(text, attempts) {
       if (!allowedCli(text)) throw new Error('CLI line not allowed');
-      var max = attempts || ATTEMPTS;
+      if (busy) throw new Error('busy: a CLI line is already in flight');
+      busy = true;
+      try { return await runOnce(text, attempts || ATTEMPTS); } finally { busy = false; }
+    }
+    async function runOnce(text, max) {
       var reason = 'no-answer';
       for (var attempt = 1; attempt <= max; attempt++) {
         if (disposed) return { ok: false, reason: 'disposed', attempts: attempt - 1 };
@@ -310,7 +347,11 @@
       var r = await run('get name');
       if (!r.ok) return r;
       var name = parseGetName(r.text);
-      return name == null ? { ok: false, reason: 'bad-reply', reply: r.text, attempt: r.attempt } : { ok: true, name: name, attempt: r.attempt };
+      if (name == null) return { ok: false, reason: 'bad-reply', reply: r.text, attempt: r.attempt };
+      // A name setName could not write back (a TAB or another control
+      // character the firmware keeps) cannot be restored, so it is refused.
+      if (!allowedCli('set name ' + name)) return { ok: false, reason: 'unwritable-name', reply: r.text, attempt: r.attempt };
+      return { ok: true, name: name, attempt: r.attempt };
     }
     async function setName(name) {
       var r = await run('set name ' + name);

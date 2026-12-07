@@ -15,7 +15,11 @@
  *      node's CLI reply, a DM, a room post, a channel message and noise
  *      pushes (0x83 / 0x88) are not the reply; drained messages are kept;
  *   5. retries and timeouts: 3 attempts of clamp(est + 3 s, 5 s, 20 s),
- *      then a timeout; `advert` is sent once, never retried.
+ *      then a timeout; `advert` is sent once, never retried;
+ *   6. review fixes on PR #1210: getName refuses a name `set name` could
+ *      not write back (N2); a late sync answer goes to drained (N3); one run
+ *      at a time (N4); dispose, send() rejecting, a stale companion answer
+ *      (N5); and the uncorrelated "OK" M2 must confirm with `get name` (N1).
  *
  * Firmware (MeshCore a2921870, firmware/), the lines these tests follow:
  *
@@ -178,7 +182,7 @@ function channelMsg(idx, text, o) {
 function fakeCompanion(clock, o) {
   const opt = o || {};
   const listeners = new Set();
-  const state = { sent: [], cli: [], queue: [], silentCompanion: false };
+  const state = { sent: [], cli: [], queue: [], silentCompanion: false, listeners };
   const contacts = opt.contacts || [NODE_PRE];
   function emit(f, ms) { clock.setTimeout(() => listeners.forEach((cb) => cb(Uint8Array.from(f))), ms || 1); }
   function enqueue(frame, ms) {
@@ -192,6 +196,8 @@ function fakeCompanion(clock, o) {
     async send(raw) {
       const f = Uint8Array.from(raw);
       state.sent.push({ at: clock.now(), code: f[0], bytes: f });
+      if (opt.sendError) { const e = opt.sendError(f, state.sent.length); if (e) throw e; }
+      if (opt.companion) { const handled = opt.companion(f, state, emit); if (handled) return; }
       if (state.silentCompanion) return;
       if (f[0] === 2 && f.length >= 14) {
         const txt = f[1];
@@ -209,7 +215,7 @@ function fakeCompanion(clock, o) {
       }
       if (f[0] === 10) {
         const top = state.queue.shift();
-        return emit(top ? Array.from(top) : [10]);
+        return emit(top ? Array.from(top) : [10], opt.syncDelayMs ? opt.syncDelayMs(state.sent.length) : 1);
       }
     },
   };
@@ -237,6 +243,15 @@ function honestNode(name) {
     if (text === 'advert') return { reply: 'OK - Advert sent' };
     return { reply: 'Unknown command' };
   };
+}
+// rejectsAtOnce: p must reject with re before any timer runs (a guard
+// that fires on entry, not after a wait).
+async function rejectsAtOnce(p, re, msg) {
+  let done = false, err = null;
+  p.then(() => { done = true; }, (e) => { done = true; err = e; });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(done, (msg || '') + ': still pending');
+  assert.ok(err && re.test(err.message), (msg || '') + ': ' + (err ? err.message : 'resolved'));
 }
 function cliFrames(fake) { return fake.state.sent.filter((s) => s.code === 2); }
 
@@ -303,6 +318,10 @@ test('allowlist: checkFrame refuses txt_type 0/2/3, another prefix, a disallowed
     assert.match(K.checkFrame(f, pre), /txt_type/, 'txt_type ' + t);
   }
   assert.match(K.checkFrame(K.encodeCli(OTHER, 'advert', 0, T0S), pre), /prefix/);
+  for (const at of [0, 5]) {
+    const near = Uint8Array.from(good); near[7 + at] ^= 1; // a prefix that differs in one byte only
+    assert.match(K.checkFrame(near, pre), /prefix/, 'prefix byte ' + at);
+  }
   const reboot = Uint8Array.from([...good.slice(0, 13), ...enc.encode('reboot')]);
   assert.match(K.checkFrame(reboot, pre), /not allowed/);
   assert.match(K.checkFrame(Uint8Array.from([2, 1, 0, 0, 0, 0, 0, ...NODE_PRE]), pre), /not allowed/, 'an empty text');
@@ -463,6 +482,25 @@ test('setName / advert: the firmware\'s replies', async () => {
   assert.ok(s.fake.state.cli.every((x) => x.txtType === 1));
 });
 
+test('getName: refuses a name that `set name` could not write back (a TAB, another control character, DEL) (review N2)', async () => {
+  // The firmware keeps a TAB in node_name (UTF8Helpers.h:56-80 allows \t,
+  // CommonCLI.cpp:22-28 checks only [ ] \\ : , ? *), but allowedCli refuses
+  // it, so a restore of that name would throw. getName must refuse it first.
+  for (const name of ['a\tb', 'x\u0001y', 'del\u007f']) {
+    assert.strictEqual(K.allowedCli('set name ' + name), false, JSON.stringify(name));
+    const s = setup({ node: honestNode(name) });
+    const r = await s.clock.run(s.ch.getName());
+    assert.deepStrictEqual([r.ok, r.reason, r.name], [false, 'unwritable-name', undefined], JSON.stringify(name));
+    assert.strictEqual(r.reply, '> ' + name);
+  }
+  for (const name of ['Hilltop', ' padded ', 'Bjørn 🛰']) {
+    const s = setup({ node: honestNode(name) });
+    const r = await s.clock.run(s.ch.getName());
+    assert.strictEqual(r.name, name, 'a name getName returns can be written back');
+    assert.strictEqual(K.allowedCli('set name ' + r.name), true);
+  }
+});
+
 test('getName: a reply that is not "> name" is a bad reply', async () => {
   const s = setup({ node: () => ({ reply: 'Unknown command' }) });
   const r = await s.clock.run(s.ch.getName());
@@ -537,9 +575,117 @@ test('dispose: unsubscribes and ends a pending wait', async () => {
   const s = setup({ node: () => null, estMs: 20000 });
   const p = s.ch.getName();
   s.clock.setTimeout(() => s.ch.dispose(), 2000);
+  assert.strictEqual(s.fake.state.listeners.size, 1, 'subscribed while open');
   const r = await s.clock.run(p);
-  assert.strictEqual(r.ok, false);
-  assert.ok(cliFrames(s.fake).length <= 1, 'no attempt after dispose');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: false, reason: 'disposed', attempts: 1 });
+  assert.strictEqual(s.fake.state.listeners.size, 0, 'dispose unsubscribed the listener');
+  assert.strictEqual(cliFrames(s.fake).length, 1, 'no attempt after dispose');
+});
+
+test('send() rejecting (the link dropped): run() rejects with the transport error, and the channel is not left busy', async () => {
+  let fail = true;
+  const s = setup({ node: honestNode('Hilltop'), sendError: (f) => (fail && f[0] === 2 ? new Error('NetworkError: device disconnected') : null) });
+  await assert.rejects(s.clock.run(s.ch.getName()), /device disconnected/);
+  assert.strictEqual(cliFrames(s.fake).length, 1, 'not retried: the transport error is the caller\'s to handle');
+  fail = false;
+  const r = await s.clock.run(s.ch.getName());
+  assert.strictEqual(r.name, 'Hilltop', 'a later run works');
+});
+
+test('single flight: run() rejects "busy" while a run is in flight, and writes nothing (review N4)', async () => {
+  const s = setup({ node: honestNode('Hilltop') });
+  const first = s.ch.getName();
+  await Promise.all([
+    rejectsAtOnce(s.ch.run('advert'), /busy/, 'run'),
+    rejectsAtOnce(s.ch.setName('Other'), /busy/, 'setName'),
+    rejectsAtOnce(s.ch.getName(), /busy/, 'getName'),
+    rejectsAtOnce(s.ch.advert(), /busy/, 'advert'),
+  ]);
+  const r = await s.clock.run(first);
+  assert.strictEqual(r.name, 'Hilltop');
+  assert.deepStrictEqual(s.fake.state.cli.map((c) => c.text), ['get name'], 'only the first run wrote a line');
+  const a = await s.clock.run(s.ch.advert());
+  assert.strictEqual(a.ok, true, 'free again once the first run is done');
+  await rejectsAtOnce(s.ch.run('reboot'), /not allowed/, 'the allowlist is still checked');
+});
+
+test('a late sync answer (after the 3 s frame timeout) is kept in drained, not lost (review N3, owner decision Q1)', async () => {
+  // The companion pops the DM on the first sync but answers only at +3.5 s,
+  // after write() gave up on it.
+  const s = setup({ contacts: [NODE_PRE, OTHER_PRE], node: honestNode('Hilltop'), syncDelayMs: (n) => (n === 1 ? 3500 : 1) });
+  s.fake.state.queue.push(contactMsg(OTHER_PRE, 0, 'dinner at 7?'));
+  const r = await s.clock.run(s.ch.getName());
+  assert.strictEqual(r.name, 'Hilltop');
+  assert.deepStrictEqual(Array.from(s.ch.drained(), (m) => m.text), ['dinner at 7?']);
+  assert.strictEqual(s.fake.state.queue.length, 0, 'the companion no longer holds it');
+});
+
+test('a late sync answer that is this node\'s CLI reply is not taken later as the reply', async () => {
+  const s = setup({ node: (text, n) => (n === 1 ? null : { reply: '> Fresh' }), syncDelayMs: (n) => (n === 1 ? 3500 : 1), estMs: 0 });
+  s.fake.state.queue.push(contactMsg(NODE_PRE, 1, '> Stale'));
+  const r = await s.clock.run(s.ch.getName());
+  assert.strictEqual(r.name, 'Fresh');
+  assert.deepStrictEqual(Array.from(s.ch.drained()), [], 'a CLI reply is not an owner\'s message');
+  assert.ok(s.logs.some((l) => /late CLI reply/.test(l)));
+});
+
+test('a stale companion answer from an earlier frame is not taken as the answer to the next write', async () => {
+  // Attempt 1: the companion stays silent past the 3 s frame timeout, then
+  // sends RESP_CODE_SENT late, while attempt 2's drain still waits for its
+  // sync answer. Attempt 2 is refused (ERR_CODE_NOT_FOUND): that refusal is
+  // the answer, not the stale SENT.
+  const s = setup({
+    node: () => null,
+    syncDelayMs: (n) => (n === 3 ? 1000 : 1),
+    companion: (f, state, emit) => {
+      if (f[0] !== 2) return false;
+      const n = state.sent.filter((x) => x.code === 2).length;
+      if (n === 1) { emit([6, 1, 0, 0, 0, 0, ...le32(0)], 3500); return true; }
+      emit([1, 2]); return true;
+    },
+  });
+  const r = await s.clock.run(s.ch.getName());
+  assert.deepStrictEqual([r.ok, r.reason, r.attempts], [false, 'not-contact', 2]);
+});
+
+test('an answer delivered inside send() (before the wait starts) is this write\'s answer, not a late one', async () => {
+  // Some links deliver the answer in the same tick as the write.
+  const s = setup({
+    contacts: [NODE_PRE, OTHER_PRE],
+    node: honestNode('Hilltop'),
+    companion: (f, state) => {
+      if (f[0] !== 10) return false;
+      const top = state.queue.shift();
+      state.listeners.forEach((cb) => cb(top ? Uint8Array.from(top) : Uint8Array.from([10])));
+      return true;
+    },
+  });
+  s.fake.state.queue.push(contactMsg(OTHER_PRE, 0, 'dinner at 7?'));
+  const r = await s.clock.run(s.ch.getName());
+  assert.deepStrictEqual([r.ok, r.name, r.attempt], [true, 'Hilltop', 1]);
+  assert.deepStrictEqual(Array.from(s.ch.drained(), (m) => m.text), ['dinner at 7?'], 'kept once');
+  assert.ok(s.clock.now() - T0 < 3000, 'no frame timed out');
+});
+
+test('documents review N1 for M2: a bare "OK" cannot be told from a late "OK" to the line before; only `get name` confirms a restore', async () => {
+  // Replies carry no correlation (the allowlist pins the exact lines, so no
+  // `NN|` tag in M1). Line 1 is answered after its 3 windows; that "OK"
+  // arrives during line 2, which the node never received, and is taken.
+  let current = 'Orig';
+  const s = setup({
+    estMs: 0,
+    node: (text, n) => {
+      if (n === 1) { current = 'Code1'; return { reply: 'OK', afterMs: 16500 }; }
+      if (text === 'get name') return { reply: '> ' + current };
+      return null; // line 2 is lost on the way
+    },
+  });
+  const one = await s.clock.run(s.ch.setName('Code1'));
+  assert.deepStrictEqual([one.ok, one.reason], [false, 'no-answer']);
+  const two = await s.clock.run(s.ch.setName('Orig'));
+  assert.deepStrictEqual([two.ok, two.reply, two.attempt], [true, 'OK', 1], 'the current behaviour: line 1\'s late OK is taken for line 2');
+  const check = await s.clock.run(s.ch.getName());
+  assert.strictEqual(check.name, 'Code1', 'get name shows the restore did not happen');
 });
 
 test('static: node-cli.js writes no HTML, no storage, no fetch; node-login.js keeps its own allowlist', () => {
