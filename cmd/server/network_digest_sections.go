@@ -1,0 +1,434 @@
+package main
+
+// #1042 M2 — the Network Digest's three regional sections: nodes gone
+// quiet, missing observers and the busiest repeaters, nationally or for the
+// digest's DAGI scope (M1).
+//
+//   - Gone quiet: a node whose health crossed into silent inside the
+//     window: classifyNodeHealthAt says silent now (observer credit
+//     included), and last_seen + its role's silent threshold is not before
+//     the window's start. Repeaters and rooms are listed (owner,
+//     2026-12-07); companions and sensors only counted, since a phone that
+//     is switched off goes silent too. The sources are the node snapshot
+//     and one indexed range read of inactive_nodes (the ingestor moves a
+//     node there after nodeDays without an advert, default 7, so a
+//     repeater that went quiet early in a week may have left nodes). A key
+//     in both counts once, from the snapshot. An inactive row is placed by
+//     its own position with the rule the membership sets are built by.
+//   - Missing observers: a listed observer whose last report crossed into
+//     the Observers page's Offline (healthThresholds.observerStaleMinutes
+//     plus the page's 30 s tolerance) inside the window, placed by its
+//     node's position as in the DAGI pass. The ones missing since before
+//     the window are counted and linked to the #1034 gap list.
+//   - Busiest repeaters: the DAGI pass's top 5 (GetDagiAreaStats, the
+//     source /api/analytics/dagi-area serves), the scope's slot or the
+//     national list, covering the pass's last 24 h (owner, 2026-12-07).
+//
+// origin does not apply to these sections: the busiest list cannot be
+// split by it, and the three describe the area's network, not its
+// newcomers.
+//
+// Hidden identities (identityHidden, a superset of nodeListHidden: node
+// and observer blacklists, hidden name prefixes, for observers also the
+// observer's name) are in no list and no count; the busiest list comes
+// from a pass that never ranks a hidden relay and is replaced on a
+// blacklist or hidden-prefix change.
+//
+// Cost per request: one pass over the node snapshot, the observer roster
+// (one read) and its hidden names (one bulk read, only with hidden-name
+// prefixes), at most digestInactiveReadCap inactive rows per role group, and a DAGI
+// lookup only for an inactive row that went quiet inside a scoped window.
+// No store lock: GetDagiAreaStats is an atomic load while the recomputers
+// run, as they do in production.
+//
+// Config for the customizer later (AGENTS.md rule 8): the list size and the
+// inactive read cap below, with the #1002 M4 items.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"sort"
+	"time"
+)
+
+// digestListCap is how many nodes and observers a section lists.
+const digestListCap = 20
+
+// digestInactiveReadCap bounds each inactive_nodes range read (a var only so
+// a test can hit it with a few rows).
+var digestInactiveReadCap = 500
+
+// DigestQuietNode is a repeater or room that went silent in the window.
+type DigestQuietNode struct {
+	PublicKey string `json:"publicKey"`
+	Name      string `json:"name,omitempty"`
+	Role      string `json:"role"`
+	LastSeen  string `json:"lastSeen"`
+	// SilentSince is last_seen plus the role's silent threshold: when it
+	// crossed into silent.
+	SilentSince string `json:"silentSince"`
+	// Inactive is true when the node is no longer in the node list (the
+	// ingestor moved it to inactive_nodes).
+	Inactive bool `json:"inactive,omitempty"`
+}
+
+// DigestGoneQuiet is the gone-quiet section.
+type DigestGoneQuiet struct {
+	// Nodes is the repeaters and rooms, newest silentSince first, at most
+	// digestListCap.
+	Nodes      []DigestQuietNode `json:"nodes"`
+	Repeaters  int               `json:"repeaters"`
+	Rooms      int               `json:"rooms"`
+	Companions int               `json:"companions"`
+	Sensors    int               `json:"sensors"`
+	// Capped: more repeaters and rooms went quiet than Nodes lists.
+	Capped bool `json:"capped,omitempty"`
+	// InactiveCapped: an inactive_nodes read (listed roles, or counted
+	// roles) hit its cap, so the counts can be a floor.
+	InactiveCapped bool `json:"inactiveCapped,omitempty"`
+}
+
+// DigestMissingObserver is a listed observer that went offline in the
+// window.
+type DigestMissingObserver struct {
+	ID       string `json:"id"` // the normalised (lower-case) key
+	Name     string `json:"name,omitempty"`
+	LastSeen string `json:"lastSeen"`
+	// MissingSince is when it crossed into Offline.
+	MissingSince string `json:"missingSince"`
+}
+
+// DigestMissingObservers is the missing-observers section.
+type DigestMissingObservers struct {
+	// Observers is newest missingSince first, at most digestListCap.
+	Observers []DigestMissingObserver `json:"observers"`
+	Count     int                     `json:"count"`
+	// MissingBefore is the listed observers that were already offline when
+	// the window started.
+	MissingBefore int `json:"missingBefore"`
+	// GapList is the #1034 gap list's hash route for the scope's layer;
+	// absent with DAGI off.
+	GapList string `json:"gapList,omitempty"`
+}
+
+// DigestBusiest is the busiest-repeaters section: the DAGI pass's window,
+// not the digest's.
+type DigestBusiest struct {
+	WindowFrom    string             `json:"windowFrom"`
+	WindowTo      string             `json:"windowTo"`
+	PartialWindow bool               `json:"partialWindow"`
+	Repeaters     []DagiAreaRepeater `json:"repeaters"`
+}
+
+// digestPlacer decides which nodes a scoped digest's sections include; nil
+// includes all.
+type digestPlacer struct {
+	members map[string]bool // the scope's member set (M1)
+	idx     *dagiIndex
+	sel     dagiSelection
+}
+
+// node reports whether a node of the snapshot is in the scope.
+func (p *digestPlacer) node(pk string) bool { return p == nil || p.members[pk] }
+
+// position reports whether a node the snapshot does not hold, at lat/lon,
+// is in the scope.
+func (p *digestPlacer) position(lat, lon sql.NullFloat64) bool {
+	return p == nil || lat.Valid && lon.Valid && p.idx.positionMatches(lat.Float64, lon.Float64, p.sel)
+}
+
+// inactiveNodeRow is one inactive_nodes row the gone-quiet section reads.
+type inactiveNodeRow struct {
+	PublicKey, Name, Role, LastSeen string
+	Lat, Lon                        sql.NullFloat64
+}
+
+// digestListedRoles and digestCountedRoles are the roles the gone-quiet
+// section lists and only counts, normalised; each gets its own inactive
+// read, so moved-away phones cannot crowd a repeater out of the cap.
+var (
+	digestListedRoles  = []string{"repeater", "room", "room_server"}
+	digestCountedRoles = []string{"companion", "sensor"}
+)
+
+// inactiveNodesLastSeenBetween is the inactive_nodes rows of the given
+// roles (normalised as normalizeRole does) with last_seen in [lo, hi]
+// (RFC 3339 strings, as the ingestor writes and compares them), newest
+// first, at most limit: one range read on idx_inactive_nodes_last_seen.
+// capped: the limit was hit, so rows in the range may be unread. A schema
+// without the table has none.
+func (db *DB) inactiveNodesLastSeenBetween(lo, hi string, roles []string, limit int) (rows []inactiveNodeRow, capped bool, err error) {
+	if ok, err := db.hasInactiveNodes(); !ok {
+		return nil, false, err
+	}
+	rolesJSON, err := json.Marshal(roles)
+	if err != nil {
+		return nil, false, err
+	}
+	r, err := db.conn.Query(`SELECT public_key, COALESCE(name, ''), COALESCE(role, ''), lat, lon, last_seen
+		FROM inactive_nodes WHERE last_seen >= ? AND last_seen <= ?
+		AND lower(trim(COALESCE(role, ''))) IN (SELECT value FROM json_each(?))
+		ORDER BY last_seen DESC LIMIT ?`, lo, hi, string(rolesJSON), limit)
+	if err != nil {
+		return nil, false, err
+	}
+	defer r.Close()
+	for r.Next() {
+		var row inactiveNodeRow
+		if err := r.Scan(&row.PublicKey, &row.Name, &row.Role, &row.Lat, &row.Lon, &row.LastSeen); err != nil {
+			return nil, false, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, len(rows) == limit, r.Err()
+}
+
+// digestQuietReadRange is the last_seen range an inactive row can have and
+// cross into silent inside [since, now], over every role's threshold.
+func digestQuietReadRange(now, since time.Time, th HealthThresholds) (lo, hi string) {
+	_, infra := th.GetHealthMs("repeater")
+	_, node := th.GetHealthMs("companion")
+	longest, shortest := infra, node
+	if node > infra {
+		longest, shortest = node, infra
+	}
+	lo = since.Add(-time.Duration(longest) * time.Millisecond).UTC().Format(time.RFC3339)
+	hi = now.Add(-time.Duration(shortest) * time.Millisecond).UTC().Format(time.RFC3339)
+	return lo, hi
+}
+
+// digestQuietBuilder collects the gone-quiet section.
+type digestQuietBuilder struct {
+	now, since time.Time
+	nowMs      int64
+	th         HealthThresholds
+	cfg        *Config
+	obs        ObserverReports
+	out        DigestGoneQuiet
+	listed     []DigestQuietNode
+}
+
+// silentSince is when a node with this role and last_seen crossed into
+// silent, and whether that happened inside [since, now] and it is still
+// silent (observer credit lifts it to active, as classifyNodeHealthAt does).
+func (b *digestQuietBuilder) silentSince(role, pk string, lastSeen time.Time) (time.Time, bool) {
+	if lastSeen.IsZero() {
+		return time.Time{}, false // no last_seen: no crossing to place
+	}
+	if classifyNodeHealthAt(role, pk, lastSeen.UnixMilli(), true, b.nowMs, b.th, b.obs) != "silent" {
+		return time.Time{}, false
+	}
+	_, silentMs := b.th.GetHealthMs(role)
+	at := lastSeen.Add(time.Duration(silentMs) * time.Millisecond)
+	return at, !at.Before(b.since)
+}
+
+// add counts one node that went quiet; in reports whether it is in the
+// scope, asked only once the node qualifies (an inactive row's lookup).
+func (b *digestQuietBuilder) add(pk, name, rawRole string, lastSeen time.Time, inactive bool, in func() bool) {
+	role := normalizeRole(rawRole)
+	at, ok := b.silentSince(role, pk, lastSeen)
+	if !ok || identityHidden(b.cfg, pk, name) || !in() {
+		return
+	}
+	switch role {
+	case "repeater":
+		b.out.Repeaters++
+	case "room", "room_server":
+		b.out.Rooms++
+	case "companion":
+		b.out.Companions++
+		return
+	case "sensor":
+		b.out.Sensors++
+		return
+	default:
+		return // no other role is counted
+	}
+	b.listed = append(b.listed, DigestQuietNode{PublicKey: pk, Name: name, Role: role,
+		LastSeen: lastSeen.UTC().Format(time.RFC3339), SilentSince: at.UTC().Format(time.RFC3339), Inactive: inactive})
+}
+
+// digestGoneQuiet is the gone-quiet section over the node snapshot and the
+// inactive rows read for the window (inactiveCapped: that read hit its cap).
+func digestGoneQuiet(nodes []nodeInfo, inactive []inactiveNodeRow, inactiveCapped bool, now, since time.Time, cfg *Config, obs ObserverReports, place *digestPlacer) *DigestGoneQuiet {
+	b := &digestQuietBuilder{now: now, since: since, nowMs: now.UnixMilli(), th: cfg.GetHealthThresholds(), cfg: cfg, obs: obs}
+	inSnapshot := make(map[string]bool, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		inSnapshot[n.PublicKey] = true
+		b.add(n.PublicKey, n.Name, n.Role, n.LastSeen, false, func() bool { return place.node(n.PublicKey) })
+	}
+	for i := range inactive {
+		r := &inactive[i]
+		if inSnapshot[r.PublicKey] {
+			continue // back in the node list: the snapshot's row is current
+		}
+		b.add(r.PublicKey, r.Name, r.Role, parseNodeTimestamp(r.LastSeen), true, func() bool { return place.position(r.Lat, r.Lon) })
+	}
+	sort.Slice(b.listed, func(i, j int) bool {
+		x, y := b.listed[i], b.listed[j]
+		if x.SilentSince != y.SilentSince {
+			return x.SilentSince > y.SilentSince
+		}
+		if x.Name != y.Name {
+			return x.Name < y.Name
+		}
+		return x.PublicKey < y.PublicKey
+	})
+	b.out.Nodes = b.listed
+	if len(b.out.Nodes) > digestListCap {
+		b.out.Nodes, b.out.Capped = b.out.Nodes[:digestListCap], true
+	}
+	if b.out.Nodes == nil {
+		b.out.Nodes = []DigestQuietNode{}
+	}
+	b.out.InactiveCapped = inactiveCapped
+	return &b.out
+}
+
+// digestMissingObservers is the missing-observers section over the listed
+// observers (GetListedObservers: no soft-deleted rows, no blacklisted ids).
+// hiddenNames is hiddenIdentityNames for their keys: it adds the names the
+// snapshot does not hold, such as a node moved to inactive_nodes.
+func digestMissingObservers(listed []Observer, nodes []nodeInfo, hiddenNames map[string][]string, now, since time.Time, cfg *Config, place *digestPlacer) *DigestMissingObservers {
+	th := cfg.GetHealthThresholds()
+	offline := time.Duration(th.ObserverStaleMinutes)*time.Minute + observerReportToleranceMs*time.Millisecond
+	type candidate struct {
+		o   DigestMissingObserver
+		key string
+		at  time.Time
+	}
+	var cands []candidate
+	keys := map[string]bool{}
+	for _, o := range listed {
+		k, ok := normalizeObserverKey(o.ID)
+		if !ok || o.LastSeen == nil {
+			continue // no identity to place, or no report to date
+		}
+		ms, ok := parseHealthTimestamp(sql.NullString{String: *o.LastSeen, Valid: true})
+		if !ok {
+			continue
+		}
+		last := time.UnixMilli(ms).UTC()
+		at := last.Add(offline)
+		if at.After(now) {
+			continue // not offline (yet)
+		}
+		name := ""
+		if o.Name != nil {
+			name = *o.Name
+		}
+		cands = append(cands, candidate{DigestMissingObserver{ID: k, Name: name, LastSeen: last.Format(time.RFC3339), MissingSince: at.Format(time.RFC3339)}, k, at})
+		keys[k] = true
+	}
+	nodeName := make(map[string]string, len(keys))
+	for i := range nodes {
+		if keys[nodes[i].PublicKey] {
+			nodeName[nodes[i].PublicKey] = nodes[i].Name
+		}
+	}
+	out := &DigestMissingObservers{Observers: []DigestMissingObserver{}}
+	for _, c := range cands {
+		if len(hiddenNames[c.key]) > 0 || identityHidden(cfg, c.key, nodeName[c.key], c.o.Name) || !place.node(c.key) {
+			continue
+		}
+		if c.at.Before(since) {
+			out.MissingBefore++
+			continue
+		}
+		out.Count++
+		out.Observers = append(out.Observers, c.o)
+	}
+	sort.Slice(out.Observers, func(i, j int) bool {
+		x, y := out.Observers[i], out.Observers[j]
+		if x.MissingSince != y.MissingSince {
+			return x.MissingSince > y.MissingSince
+		}
+		if x.Name != y.Name {
+			return x.Name < y.Name
+		}
+		return x.ID < y.ID
+	})
+	if len(out.Observers) > digestListCap {
+		out.Observers = out.Observers[:digestListCap]
+	}
+	return out
+}
+
+// digestGapList is the #1034 gap list's hash route: the scope's layer, or
+// the tab's default layer nationally.
+func digestGapList(sc *digestScopeReq) string {
+	route := "#/analytics?tab=dagi-areas&gap=observer"
+	if sc != nil {
+		route += "&layer=" + sc.layer.String()
+	}
+	return route
+}
+
+// digestBusiest is the busiest-repeaters section from a published pass:
+// the scope's slot, or the national list.
+func digestBusiest(st *dagiAreaStats, sc *digestScopeReq) *DigestBusiest {
+	list := st.busiest
+	if sc != nil {
+		si, ok := st.table.slotOf[sc.layer][sc.scope.Code]
+		if !ok {
+			return nil
+		}
+		list = st.rows[si].busiest
+	}
+	return &DigestBusiest{WindowFrom: st.windowFrom.Format(time.RFC3339), WindowTo: st.windowTo.Format(time.RFC3339),
+		PartialWindow: st.partial, Repeaters: append([]DagiAreaRepeater{}, list...)}
+}
+
+// addDigestSections fills d's three sections for [since, now] and the
+// scope (nil: national). Without a packet store, or without a complete
+// node snapshot (a cold start whose first read failed), the sections are
+// left out rather than shown as a quiet network.
+func (s *Server) addDigestSections(ctx context.Context, d *NetworkDigest, now, since time.Time, sc *digestScopeReq) error {
+	if s.store == nil {
+		return nil
+	}
+	nodes, _, ok := s.store.getCachedNodesAndPMOK()
+	if !ok {
+		return nil
+	}
+	listed, err := s.db.GetListedObservers(s.cfg.IsObserverBlacklisted)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(listed))
+	for _, o := range listed {
+		if k, ok := normalizeObserverKey(o.ID); ok {
+			keys = append(keys, k)
+		}
+	}
+	hiddenNames, err := s.hiddenIdentityNames(ctx, keys)
+	if err != nil {
+		return err
+	}
+	lo, hi := digestQuietReadRange(now, since, s.cfg.GetHealthThresholds())
+	inactive, inactiveCapped, err := s.db.inactiveNodesLastSeenBetween(lo, hi, digestListedRoles, digestInactiveReadCap)
+	if err != nil {
+		return err
+	}
+	counted, countedCapped, err := s.db.inactiveNodesLastSeenBetween(lo, hi, digestCountedRoles, digestInactiveReadCap)
+	if err != nil {
+		return err
+	}
+	inactive, inactiveCapped = append(inactive, counted...), inactiveCapped || countedCapped
+	var place *digestPlacer
+	if sc != nil {
+		place = &digestPlacer{members: sc.members, idx: sc.snap.idx, sel: sc.sel}
+	}
+	d.GoneQuiet = digestGoneQuiet(nodes, inactive, inactiveCapped, now, since, s.cfg, observerReportsOf(listed), place)
+	d.MissingObservers = digestMissingObservers(listed, nodes, hiddenNames, now, since, s.cfg, place)
+	if idx := s.dagiIndex(); idx != nil {
+		d.MissingObservers.GapList = digestGapList(sc)
+		if st := s.store.GetDagiAreaStats(); st != nil && st.idx == idx {
+			d.BusiestRepeaters = digestBusiest(st, sc)
+		}
+	}
+	return nil
+}

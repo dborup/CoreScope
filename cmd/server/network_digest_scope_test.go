@@ -337,13 +337,18 @@ func TestNetworkDigestScopeCappedFlags(t *testing.T) {
 
 var digestTimestamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`)
 
+// digestNoSectionsJSON is the M2 sections (#1042) of a digest in which
+// nothing went quiet or missing and nothing was relayed: lists are [], not
+// null.
+const digestNoSectionsJSON = `,"goneQuiet":{"nodes":[],"repeaters":0,"rooms":0,"companions":0,"sensors":0},"missingObservers":{"observers":[],"count":0,"missingBefore":0,"gapList":"#/analytics?tab=dagi-areas\u0026gap=observer"},"busiestRepeaters":{"windowFrom":"<ts>","windowTo":"<ts>","partialWindow":false,"repeaters":[]}`
+
 // Without DAGI params the response is byte for byte what it was before
-// #1042 (timestamps aside, which move with the clock).
+// #1042 (timestamps aside, which move with the clock), plus M2's sections.
 func TestNetworkDigestNoScopeGolden(t *testing.T) {
 	_, router := newDigestScopeServer(t, digestScopeConfig())
 	for _, c := range []struct{ q, want string }{
-		{"", `{"window":"7d","origin":"all","since":"<ts>","newNodes":4,"roleChanges":2,"nameChanges":1,"positionMoves":1,"resurrections":0,"areaBreakdown":[{"label":"Aarhus C box","count":1,"nodes":[{"publicKey":"` + digestAarhusC + `","name":"Aarhus C","firstSeen":"<ts>"}]}]}`},
-		{"?window=30d&origin=foreign", `{"window":"30d","origin":"foreign","since":"<ts>","newNodes":1,"roleChanges":0,"nameChanges":0,"positionMoves":0,"resurrections":0}`},
+		{"", `{"window":"7d","origin":"all","since":"<ts>","newNodes":4,"roleChanges":2,"nameChanges":1,"positionMoves":1,"resurrections":0,"areaBreakdown":[{"label":"Aarhus C box","count":1,"nodes":[{"publicKey":"` + digestAarhusC + `","name":"Aarhus C","firstSeen":"<ts>"}]}]` + digestNoSectionsJSON + `}`},
+		{"?window=30d&origin=foreign", `{"window":"30d","origin":"foreign","since":"<ts>","newNodes":1,"roleChanges":0,"nameChanges":0,"positionMoves":0,"resurrections":0` + digestNoSectionsJSON + `}`},
 	} {
 		w := dagiGet(t, router, "/api/analytics/network-digest"+c.q)
 		got := digestTimestamp.ReplaceAllString(w.Body.String(), "<ts>")
@@ -355,7 +360,8 @@ func TestNetworkDigestNoScopeGolden(t *testing.T) {
 
 // digestPerfServer is the plan's scale: 3K nodes across Denmark (a quarter
 // around Aarhus, 1 in 25 without a position), 500 of them first seen inside
-// the window, and 500 changes inside it.
+// the window, and 500 changes inside it. #1042 M2 adds the sections' data
+// (seedDigestSectionsPerf) and runs the recomputers, as production does.
 func digestPerfServer(t testing.TB) (*Server, http.Handler) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -384,6 +390,7 @@ func digestPerfServer(t testing.TB) (*Server, http.Handler) {
 	db := setupTestDB(t)
 	t.Cleanup(func() { db.Close() })
 	seedDigestNodes(t, db, now, nodes, changes)
+	seedDigestSectionsPerf(t, db, now, r)
 	cfg := digestScopeConfig()
 	srv := NewServer(db, cfg, NewHub())
 	srv.store = NewPacketStore(db, nil)
@@ -394,9 +401,69 @@ func digestPerfServer(t testing.TB) (*Server, http.Handler) {
 	if !srv.store.WaitIndexesReady(5 * time.Second) {
 		t.Fatal("indexes not ready")
 	}
+	t.Cleanup(srv.store.StartAnalyticsRecomputers(time.Hour))
+	srv.store.recomputer(&srv.store.recompDagiAreas).RecomputeNow()
 	router := mux.NewRouter()
 	srv.RegisterRoutes(router)
 	return srv, router
+}
+
+// seedDigestSectionsPerf gives the perf world's nodes roles (a fifth
+// companions, a fifth rooms, 1 in 13 sensors) and a third of them a last
+// advert 3-11 days ago; adds 2K inactive_nodes rows spread over the last 20
+// days (about 900 in a 7d window's read range, so the 500 cap is hit) and
+// 300 observers, half of them gone 1-10 days.
+func seedDigestSectionsPerf(t testing.TB, db *DB, now time.Time, r *rand.Rand) {
+	t.Helper()
+	tx, err := db.conn.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := func(i int) string {
+		switch {
+		case i%5 == 0:
+			return "companion"
+		case i%5 == 1:
+			return "room"
+		case i%13 == 0:
+			return "sensor"
+		}
+		return "repeater"
+	}
+	for i := 0; i < 3000; i++ {
+		pk := fmt.Sprintf("%060x%04d", i, i)
+		lastSeen := now.Add(-time.Minute)
+		if i%3 == 0 {
+			lastSeen = now.Add(-time.Duration(72+r.Intn(8*24)) * time.Hour)
+		}
+		if _, err := tx.Exec(`UPDATE nodes SET role = ?, last_seen = ? WHERE public_key = ?`, roles(i), lastSeen.Format(time.RFC3339), pk); err != nil {
+			t.Fatal(err)
+		}
+		if i < 300 {
+			seen := now.Add(-10 * time.Minute)
+			if i%2 == 0 {
+				seen = now.Add(-time.Duration(24+r.Intn(9*24)) * time.Hour)
+			}
+			if _, err := tx.Exec(`INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, ?, 'AAR', ?, '2026-01-01T00:00:00Z')`,
+				strings.ToUpper(pk), fmt.Sprintf("Obs %d", i), seen.Format(time.RFC3339)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := 0; i < 2000; i++ {
+		lat, lon := 54.55+r.Float64()*3.25, 8.05+r.Float64()*7.1
+		if i%4 == 0 {
+			lat, lon = 56.12+r.Float64()*0.08, 10.10+r.Float64()*0.12
+		}
+		ls := now.Add(-time.Duration(24+r.Intn(19*24)) * time.Hour)
+		if _, err := tx.Exec(`INSERT INTO inactive_nodes (public_key, name, role, lat, lon, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+			fmt.Sprintf("%060x%04d", 9000+i, i), fmt.Sprintf("Gone %d", i), roles(i), lat, lon, ls.Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // digestBest is the fastest of runs requests for q after a warm-up one.
@@ -449,9 +516,18 @@ func TestNetworkDigestScopePerf(t *testing.T) {
 
 // A scoped digest never takes the packet store's lock: with the store
 // write-locked it still answers.
+//
+// #1042 M2: the busiest list comes from the published #1002 pass, which the
+// recomputers keep, as in production (without them a request runs the pass
+// itself, under the read lock).
 func TestNetworkDigestScopeTakesNoStoreLock(t *testing.T) {
 	srv, router := newDigestScopeServer(t, digestScopeConfig())
-	digestGet(t, router, "?landsdel="+dagiLandsdelFyn) // warm the snapshots
+	stop := srv.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	srv.store.recomputer(&srv.store.recompDagiAreas).RecomputeNow()
+	if d := digestGet(t, router, "?landsdel="+dagiLandsdelFyn); d.BusiestRepeaters == nil { // warm the snapshots
+		t.Fatal("no busiest list")
+	}
 	srv.store.mu.Lock()
 	done := make(chan int, 1)
 	go func() {
@@ -515,6 +591,13 @@ func TestNetworkDigestOpenAPI(t *testing.T) {
 		"DigestScope":   reflect.TypeOf(DigestScope{}),
 		"AreaGrowth":    reflect.TypeOf(AreaGrowth{}),
 		"AreaNodeRef":   reflect.TypeOf(AreaNodeRef{}),
+		// #1042 M2
+		"DigestGoneQuiet":        reflect.TypeOf(DigestGoneQuiet{}),
+		"DigestQuietNode":        reflect.TypeOf(DigestQuietNode{}),
+		"DigestMissingObservers": reflect.TypeOf(DigestMissingObservers{}),
+		"DigestMissingObserver":  reflect.TypeOf(DigestMissingObserver{}),
+		"DigestBusiest":          reflect.TypeOf(DigestBusiest{}),
+		"DagiAreaRepeater":       reflect.TypeOf(DagiAreaRepeater{}),
 	} {
 		props := asMap(t, asMap(t, schemas[name], name)["properties"], name+".properties")
 		var got []string
@@ -527,8 +610,10 @@ func TestNetworkDigestOpenAPI(t *testing.T) {
 		}
 	}
 	nd := asMap(t, asMap(t, schemas["NetworkDigest"], "NetworkDigest")["properties"], "NetworkDigest.properties")
-	if ref, _ := asMap(t, nd["scope"], "scope")["$ref"].(string); !strings.HasSuffix(ref, "/DigestScope") {
-		t.Errorf("scope $ref = %q", ref)
+	for field, schema := range map[string]string{"scope": "DigestScope", "goneQuiet": "DigestGoneQuiet", "missingObservers": "DigestMissingObservers", "busiestRepeaters": "DigestBusiest"} {
+		if ref, _ := asMap(t, nd[field], field)["$ref"].(string); !strings.HasSuffix(ref, "/"+schema) {
+			t.Errorf("%s $ref = %q", field, ref)
+		}
 	}
 	op := asMap(t, asMap(t, asMap(t, spec["paths"], "paths")["/api/analytics/network-digest"], "path")["get"], "get")
 	params, _ := op["parameters"].([]interface{})
