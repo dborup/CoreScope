@@ -42,6 +42,11 @@
   var _listeners = [];
   var _container = null;
   var _ui = null;        // the rendered control (see render())
+  // #1040 M1 (owner decision 3): a kiosk hash (kiosk=1) takes its area from
+  // the link only. While on, the selection is the link's (none without a
+  // DAGI param), nothing is saved, and leaving kiosk puts the saved choice
+  // back.
+  var _linkOnly = false;
 
   /* ---------- pure helpers ---------- */
 
@@ -236,6 +241,7 @@
   }
 
   function saveToStorage() {
+    if (_linkOnly) return; // #1040 M1: a kiosk saves nothing
     try {
       if (_sel) localStorage.setItem(LS_KEY, JSON.stringify(_sel));
       else localStorage.removeItem(LS_KEY);
@@ -258,20 +264,23 @@
     try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; }
   }
 
-  /** The DAGI params in a hash: {present, sel}. `present` is true when any
-   *  DAGI param is there (even empty); `sel` is the most specific one with
-   *  a value (the first of a repeated param), or null. */
+  /** The DAGI params in a hash: {present, sel, count, kiosk}. `present` is
+   *  true when any DAGI param is there (even empty); `sel` is the most
+   *  specific one with a value (the first of a repeated param), or null;
+   *  `pairs` are the DAGI pairs as written; `kiosk` is kiosk=1. */
   function parseUrl(hash) {
     var h = String(hash || '');
     var q = h.indexOf('?');
     var found = {};
-    var present = false;
+    var present = false, pairs = [], kiosk = false;
     if (q >= 0) {
       h.slice(q + 1).split('&').forEach(function (pair) {
         var eq = pair.indexOf('=');
         var k = decodeParam(eq < 0 ? pair : pair.slice(0, eq));
+        if (k === 'kiosk') { kiosk = kiosk || (eq >= 0 && pair.slice(eq + 1) === '1'); return; }
         if (PARAMS.indexOf(k) < 0) return;
         present = true;
+        pairs.push(pair);
         var v = eq < 0 ? '' : decodeParam(pair.slice(eq + 1)).trim();
         if (v && !(k in found)) found[k] = v;
       });
@@ -282,7 +291,7 @@
       sel = { param: p, code: found[p] };
       return true;
     });
-    return { present: present, sel: sel };
+    return { present: present, sel: sel, pairs: pairs, kiosk: kiosk };
   }
 
   /** Put the selection in the current hash with replaceState: its param
@@ -351,17 +360,30 @@
   /** #531-style: a link's DAGI param is the selection, saved like a pick.
    *  The router calls this before the new page's init(). Several params:
    *  the most specific wins and the rest leave the URL. No DAGI param keeps
-   *  the saved choice. Returns whether the selection changed. */
+   *  the saved choice. Returns whether the selection changed.
+   *  #1040 M1: a kiosk hash (kiosk=1) is the selection as it stands, its
+   *  area or none, and is never saved; the first hash without kiosk=1 puts
+   *  the saved choice back. A hash that already states the selection alone
+   *  is not rewritten, so tour=, tour=A,B and every= stay as written. */
   function syncFromUrl(hash) {
     var u = parseUrl(hash);
-    if (!u.present || !u.sel) return false;
-    var before = _sel;
-    if (!sameSel(_sel, u.sel)) {
-      _sel = u.sel;
-      _valid = false;
-      saveToStorage();
+    var next = u.sel;
+    var stored = false; // next came from the storage: nothing to save
+    if (u.kiosk) {
+      _linkOnly = true;
+    } else if (_linkOnly) {
+      _linkOnly = false;
+      if (!next) { next = loadFromStorage(); stored = true; }
+    } else if (!next) {
+      return false;
     }
-    writeUrl();
+    var before = _sel;
+    if (!sameSel(_sel, next)) {
+      _sel = next;
+      _valid = false;
+      if (!stored) saveToStorage();
+    }
+    if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) writeUrl();
     if (_config) validate();
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();
@@ -1030,6 +1052,7 @@
   }
 
   window.DagiFilter = {
+    PARAMS: PARAMS.slice(), // most specific first (live-kiosk.js AREA_PARAMS)
     init: initFilter,
     release: release,
     ready: ready,

@@ -28,6 +28,19 @@
  * Nothing is persisted: kiosk is on by URL only, the tour never writes the
  * hash or localStorage, and exiting strips the kiosk params from the hash.
  *
+ * #1040 M1, one Danish area: a link with a DAGI param (kommune=, landsdel=,
+ * dkregion=, postnr=) is one fixed view of that area. live.js hands in the
+ * area's name and the bounds of the outline DagiOutline already fetched
+ * (showArea); the controller fits them with fly() (the safe-area inset,
+ * maxZoom 12, reduced motion) and again once per burst of the map's own
+ * resize events (fullscreen, a rotated phone, a resized window): Leaflet
+ * fires those once the container has its new size, which Live sets on a
+ * debounce after the window's resize, so a window listener would fit to
+ * the old size. The area wins over a tour in the same link: the tour
+ * is skipped with the "Skipped" note and its areas are not fetched. The
+ * area comes from the link only (DagiFilter saves nothing in kiosk), and
+ * exiting strips the DAGI param too.
+ *
  * #883 M3, running for days: every 6 h (owner decision 6) the controller
  * asks live.js to remount Live in place (destroy() + init() in the same
  * document, so browser fullscreen stays), at a step boundary with no Moments
@@ -72,6 +85,11 @@
   var BEAT_MS = 60000;         // the heartbeat: remount deadline, sleep/wake
   var WAKE_GAP_MS = 2 * BEAT_MS; // a heartbeat later than this: the machine slept
   var CARRY_MS = 60000;        // a remount's step carry-over is used within this
+  var REFIT_MS = 250;          // #1040 M1: an area refits this long after a resize burst
+  var MAX_ZOOM = 12;           // a fit never zooms in further
+  // #1040 M1: DagiFilter's params, most specific first (dagi-filter.js
+  // PARAMS; test-1040-kiosk-area.js holds the two lists equal).
+  var AREA_PARAMS = ['postnr', 'kommune', 'landsdel', 'dkregion'];
   var TILES = ['rate', 'active', 'records'];   // the HUD order
   // #968 M2 — the screen's text and tile size and its edge margin. 'auto'
   // is live.css's own steps by viewport; the inset is % of the short side.
@@ -176,8 +194,16 @@
     every = Math.min(EVERY_MAX, Math.max(EVERY_MIN, every));
     var theme = get('theme');
     if (THEMES.indexOf(theme) === -1) theme = p.theme;
+    // #1040 M1: the link's DAGI area, the most specific param with a value.
+    var area = null;
+    AREA_PARAMS.some(function (k) {
+      var v = get(k);
+      v = v == null ? '' : String(v).trim();
+      if (v) area = { param: k, code: v };
+      return !!v;
+    });
     return { kiosk: get('kiosk') === '1', tour: tour, every: every, theme: theme,
-      tiles: p.tiles, remountMs: p.remountHours * 3600000 };
+      tiles: p.tiles, remountMs: p.remountHours * 3600000, area: area };
   }
 
   // ── #968 M2: scale and inset on body.kiosk ──────────────────────────────
@@ -203,14 +229,24 @@
     return Math.round(vmin / 100 * Math.min(w, h));
   }
 
-  // The hash to leave kiosk by: the same route without kiosk/tour/every.
+  // The fit options of every kiosk fit (a tour step, an area): the inset
+  // keeps the area clear of TV overscan, and maxZoom keeps a small area
+  // from filling the screen with one street.
+  function fitOptions(vmin, w, h) {
+    var pad = insetPx(vmin, w, h);
+    return { padding: [pad, pad], maxZoom: MAX_ZOOM };
+  }
+
+  // The hash to leave kiosk by: the same route without kiosk/tour/every/
+  // theme and without the DAGI area (#1040: the viewer's own Live and saved
+  // choice come back).
   function stripKioskParams(hash) {
     var h = String(hash || '');
     var q = h.indexOf('?');
     var route = (q === -1 ? h : h.slice(0, q)) || '#/live';
     if (q === -1) return route;
     var params = new URLSearchParams(h.slice(q + 1));
-    ['kiosk', 'tour', 'every', 'theme'].forEach(function (k) { params.delete(k); });
+    ['kiosk', 'tour', 'every', 'theme'].concat(AREA_PARAMS).forEach(function (k) { params.delete(k); });
     var rest = params.toString();
     return rest ? route + '?' + rest : route;
   }
@@ -456,7 +492,8 @@
   /* deps:
    *   doc, win            document / window (window only for ws-open)
    *   root                element the UI is appended to (.live-page)
-   *   map                 { on(type, fn), off(type, fn) } (Leaflet), optional
+   *   map                 { on(type, fn), off(type, fn) } (Leaflet), optional;
+ *                       its resize refits an area (#1040 M1)
    *   params              parseKioskParams() result
    *   fetchAreas()        → Promise<[{key,label,polygon?,latMin?,…}]>
    *   fly(bounds, {animate})
@@ -502,6 +539,7 @@
     var stepEl = null, labelEl = null, countEl = null, progressEl = null;
     var exitBtn = null;
     var retryOff = null;
+    var refitTimer = null, refits = 0; // #1040 M1
     // #883 M3
     var mountedAt = deps.now();
     var mountHash = deps.hash ? deps.hash() : null;
@@ -654,12 +692,11 @@
       if (stepEl && tour) stepEl.classList.toggle('is-paused', tour.stats().paused);
     }
 
-    function startTour(areas) {
-      var r = resolveSteps(params.tour, areas);
-      steps = r.steps;
+    // skips: [{key, reason}]; each key warned and noted once.
+    function noteSkipped(skips) {
       var seen = {};
       skipped = [];
-      r.skipped.forEach(function (s) {
+      skips.forEach(function (s) {
         if (seen[s.key]) return;
         seen[s.key] = true;
         skipped.push(s.key);
@@ -670,6 +707,16 @@
         note.setAttribute('role', 'status');
         later(function () { drop(note); }, NOTE_MS);
       }
+    }
+
+    function startTour(areas) {
+      var r = resolveSteps(params.tour, areas);
+      steps = r.steps;
+      noteSkipped(r.skipped);
+      startSteps();
+    }
+
+    function startSteps() {
       if (!steps.length) return;
       buildStepUI();
       tour = createTour({
@@ -698,6 +745,33 @@
           loadAreas(true);
         });
       });
+    }
+
+    // ── One Danish area (#1040 M1) ────────────────────────────────────────
+    // a: {label, bounds} of the link's area (live.js, once its outline has
+    // loaded). The first call starts the one-step "tour"; a later one (a
+    // pick on a mounted kiosk) replaces the step. A kiosk without an area in
+    // its link ignores it.
+    function showArea(a) {
+      if (destroyed || !params.area || !a || !a.bounds) return;
+      steps = [{ key: params.area.param + '=' + params.area.code, label: String(a.label || params.area.code), bounds: a.bounds }];
+      if (tour) showStep(0);
+      else startSteps();
+    }
+    // The map's container changed size (fullscreen, a rotated phone, a
+    // resized window): fit the area again once the burst is over, without
+    // animation (the view only re-frames).
+    function onResize() {
+      refitTimer = cancel(refitTimer);
+      refitTimer = later(refit, REFIT_MS);
+    }
+    function refit() {
+      refitTimer = null;
+      if (!steps.length) return;
+      refits++;
+      ownMove = true;
+      try { deps.fly(steps[0].bounds, { animate: false }); } catch (_) { /* a map mid-teardown */ }
+      finally { ownMove = false; }
     }
 
     // ── In-place remount, heartbeat, wake lock (#883 M3) ──────────────────
@@ -887,7 +961,7 @@
       lastPoll = deps.now();
       polls++;
       read(deps.fetchStatus, function (b) { status = b; });
-      if (params.tour.length) read(deps.fetchAreaStats, function (b) { if (Array.isArray(b.density)) density = b.density; });
+      if (params.tour.length && !params.area) read(deps.fetchAreaStats, function (b) { if (Array.isArray(b.density)) density = b.density; });
       pollTimer = later(poll, NUMBERS_POLL_MS);
     }
     function pollOnShow() {
@@ -950,7 +1024,7 @@
       listeners.splice(0).forEach(unbind);
       timers.forEach(function (id) { deps.clearTimeout(id); });
       timers.clear();
-      idleTimer = overlayTimer = beatTimer = pollTimer = null;
+      idleTimer = overlayTimer = beatTimer = pollTimer = refitTimer = null;
       ui.splice(0).forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
       overlay = stepEl = labelEl = countEl = progressEl = exitBtn = hud = tiles = null;
       setIdle(false);
@@ -977,7 +1051,13 @@
     wake();
     acquireLock();
     armBeat();
-    if (params.tour.length) loadAreas(false);
+    if (params.area) {
+      // #1040 M1 (owner decision 1): the area wins over a tour.
+      noteSkipped(params.tour.map(function (k) { return { key: k, reason: 'area' }; }));
+      if (deps.map) listen(deps.map, 'resize', onResize);
+    } else if (params.tour.length) {
+      loadAreas(false);
+    }
     renderNumbers();
     if (!doc.hidden) poll();
 
@@ -987,12 +1067,13 @@
       onModeChange: onModeChange,
       setRate: setRate,
       onMoment: onMoment,
+      showArea: showArea,
       // Test seam: counts and state, never the elements.
       stats: function () {
         var t = tour ? tour.stats() : null;
         return { timers: timers.size, listeners: listeners.length, step: t ? t.step : -1, steps: steps.length,
           paused: !!(t && t.paused), reasons: t ? t.reasons : [], reanchors: t ? t.reanchors : 0,
-          skipped: skipped.slice(), idle: idle, overlay: !!overlay, fetches: fetches, every: params.every,
+          skipped: skipped.slice(), refits: refits, idle: idle, overlay: !!overlay, fetches: fetches, every: params.every,
           polls: polls, pollTimer: pollTimer != null, tileWrites: tileWrites, destroyed: destroyed, tiles: shown.slice(),
           // #883 M3
           beat: beatTimer != null, wakes: wakes, wakeLock: !!lock, reseeds: reseeds,
@@ -1021,6 +1102,8 @@
     applyDisplay: applyDisplay,
     clearDisplay: clearDisplay,
     insetPx: insetPx,
+    fitOptions: fitOptions,
+    AREA_PARAMS: AREA_PARAMS.slice(),
     stripKioskParams: stripKioskParams,
     resumeAfterMs: resumeAfterMs,
     areaBounds: areaBounds,

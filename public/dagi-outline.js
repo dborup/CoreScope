@@ -12,6 +12,9 @@
  *                     Leaflet's default.
  *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
  *                     control renders as HTML.
+ *   fitTo(bounds)     optional (#1040 M1): does the fit in place of the
+ *                     map's own fitBounds with 24 px padding (Live's kiosk
+ *                     fits with its safe-area inset and refits on resize).
  *
  * The instance:
  *   show(query, {fit})  draws query's area, replacing any other outline at
@@ -85,7 +88,7 @@
       var fit = !!(o && o.fit);
       var gen = ++generation;
       if (query === current && layer) {
-        if (fit) fitTo(cache.get(query));
+        if (fit) fitArea(cache.get(query));
         return Promise.resolve();
       }
       remove();
@@ -93,14 +96,16 @@
       return load(query).then(function (area) {
         if (gen !== generation || !area.rings.length) return;
         draw(area);
-        if (fit) fitTo(area);
+        if (fit) fitArea(area);
       }, function () {
         if (gen === generation) current = ''; // not cached: the next show() asks again
       });
     }
 
-    function fitTo(area) {
-      if (area && area.bounds) map.fitBounds(area.bounds, { padding: [24, 24] });
+    function fitArea(area) {
+      if (!area || !area.bounds) return;
+      if (opts.fitTo) opts.fitTo(area.bounds);
+      else map.fitBounds(area.bounds, { padding: [24, 24] });
     }
 
     function clear() {

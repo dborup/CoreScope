@@ -12,8 +12,8 @@
  *    Packets text is unchanged.
  *  - One member set per selection, keyed on the checked DAGI query and the
  *    area param; the map's node request carries DagiFilter.queryString().
- *  - DagiFilter.writeHash(): the selection into the hash, kiosk= and
- *    follow= kept.
+ *  - DagiFilter.writeHash(): the selection into the hash, the other
+ *    params kept.
  *  - Perf: the member check over 30,000 Live-shaped messages.
  *
  * Usage: node test-1055-live-dagi.js
@@ -795,14 +795,15 @@ function loadDagi(hash, stored) {
   return { DF: ctx.window.DagiFilter, location };
 }
 
-test('DagiFilter.writeHash: a saved selection goes into #/live, kiosk= and follow= kept', () => {
-  const t = loadDagi('#/live?kiosk=1&follow=0123456789abcdef', { param: 'kommune', code: '0751' });
+// #1040 M1: a kiosk link gets no saved selection (test-1040-kiosk-area.js).
+test('DagiFilter.writeHash: a saved selection goes into #/live, follow= and heard= kept', () => {
+  const t = loadDagi('#/live?follow=0123456789abcdef&heard=24h', { param: 'kommune', code: '0751' });
   assert.strictEqual(typeof t.DF.writeHash, 'function');
   t.DF.writeHash();
   const q = new URLSearchParams(t.location.hash.split('?')[1]);
   assert.strictEqual(t.location.hash.split('?')[0], '#/live');
   assert.strictEqual(q.get('kommune'), '0751');
-  assert.strictEqual(q.get('kiosk'), '1');
+  assert.strictEqual(q.get('heard'), '24h');
   assert.strictEqual(q.get('follow'), '0123456789abcdef');
 });
 

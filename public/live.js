@@ -2285,11 +2285,30 @@
     if (!kioskDisplayListening) { window.addEventListener('theme-changed', applyKioskDisplay); kioskDisplayListening = true; }
   }
 
+  // #1040 M1: a kiosk link's DAGI area, {label, bounds}, once its outline
+  // has loaded. The outline's fit lands here (DagiOutline fitTo) and goes to
+  // the kiosk controller, which fits it with its own inset and refits on
+  // resize; kept for a controller that is made later (initKiosk waits for
+  // the operator preset).
+  let kioskArea = null;
+  // An area kiosk watches the map's container: Live's window-resize handler
+  // can invalidate the map before the container has its new height (it
+  // would keep the old size, and the area would be fitted to it), so the
+  // observer tells Leaflet once the size has really changed; Leaflet then
+  // fires the resize the controller refits on. One observer, area kiosk only.
+  let kioskMapRO = null;
+  function fitKioskArea(bounds) {
+    const e = window.DagiFilter && DagiFilter.selectedEntry();
+    kioskArea = { label: e ? e.label : '', bounds: bounds };
+    if (kiosk) kiosk.showArea(kioskArea);
+  }
+
   // #1055 M2: the Danish areas (DAGI) filter on Live. A link's param is
   // already the selection (the router's DagiFilter.syncFromUrl); a saved
-  // choice is written into the hash, beside kiosk= and follow=. A pick or a
-  // clear reloads the map's nodes and the member sets and redraws the
-  // outline; only a user's pick fits the map to it, never in kiosk mode.
+  // choice is written into the hash, beside follow= (never in kiosk, whose
+  // area is the link's only: #1040 M1). A pick or a clear reloads the map's
+  // nodes and the member sets and redraws the outline; a user's pick fits
+  // the map to it, and in kiosk the link's area is fitted by the kiosk.
   function initLiveDagi(generation) {
     if (!window.DagiFilter) return;
     DagiFilter.writeHash();
@@ -2307,6 +2326,7 @@
         decode: DagiFilter.decodeRings,
         color: function () { return cssVar('--geo-filter-color'); },
         escape: escapeHtml,
+        fitTo: kioskOn ? fitKioskArea : null,
       });
     }
     dagiChangeHandler = DagiFilter.onChange(function () {
@@ -2314,12 +2334,12 @@
       renderLiveScopeNotice();
       revealLiveScopeAfterPick();
       loadNodes();
-      refreshLiveBoundary(!kioskOn);
+      refreshLiveBoundary(true);
       // On a phone the open controls cover the map (#740 M3b review F1).
       if (DagiFilter.polygonQuery()) collapseControlsOnPhone();
     });
     DagiFilter.ready().then(function () {
-      if (generation === liveGeneration) refreshLiveBoundary(false);
+      if (generation === liveGeneration) refreshLiveBoundary(kioskOn);
     });
   }
 
@@ -4922,8 +4942,7 @@
         if (!map) return;
         // The safe-area inset (3 % of the short side unless set, #968 M2)
         // keeps the area clear of TV overscan.
-        const pad = K.insetPx(kioskDisplay().safeInsetVmin, window.innerWidth, window.innerHeight);
-        const opts = { padding: [pad, pad], maxZoom: 12 };
+        const opts = K.fitOptions(kioskDisplay().safeInsetVmin, window.innerWidth, window.innerHeight);
         if (o.animate) map.flyToBounds(bounds, Object.assign(opts, { duration: 2.5 }));
         else map.fitBounds(bounds, Object.assign(opts, { animate: false }));
       },
@@ -4954,6 +4973,11 @@
       wakeLock: (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') ? navigator.wakeLock : null,
       setAutoReload: setKioskAutoReload,
     });
+    if (params.area && typeof ResizeObserver === 'function') {
+      kioskMapRO = new ResizeObserver(() => { if (map) map.invalidateSize({ animate: false, pan: false }); });
+      kioskMapRO.observe(map.getContainer());
+    }
+    if (kioskArea) kiosk.showArea(kioskArea);
   }
 
   // #998 — the TV mode dialog (live-tv-mode.js): it builds the kiosk link
@@ -7089,6 +7113,8 @@
     const handover = !!(kiosk && kiosk.handingOver());
     if (kiosk) { kiosk.destroy(); kiosk = null; }
     else if (kioskHandover) setKioskAutoReload(false); // left before its controller came up
+    kioskArea = null;
+    if (kioskMapRO) { kioskMapRO.disconnect(); kioskMapRO = null; }
     kioskHandover = handover;
     if (kioskThemeRestore && !handover) { kioskThemeRestore(); kioskThemeRestore = null; }
     if (!handover) kioskThemeShown = null;
