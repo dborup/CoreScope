@@ -8425,6 +8425,11 @@ p.scope-check-note { margin: 6px 0 0; }
   -webkit-mask: var(--obs-icon-gps) center / contain no-repeat; mask: var(--obs-icon-gps) center / contain no-repeat;
 }
 .obs-position-none::before { -webkit-mask-image: var(--obs-icon-none); mask-image: var(--obs-icon-none); }
+/* Forced colours force background-color to Canvas, which would make the mask
+ * icon vanish; keep it drawn in the text colour (#1182 review N1). */
+@media (forced-colors: active) {
+  .obs-position-is-gps::before, .obs-position-none::before { forced-color-adjust: none; background-color: CanvasText; }
+}
 /* The Observers table cell (positionCell with a host) is only
  * .obs-position-lean: no icon boxes and no wrapper rules, which one per row
  * would cost the table's layout; "GPS" and "None" are the text. */

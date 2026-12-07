@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -184,6 +185,24 @@ func TestObserverScoreClientShape1183(t *testing.T) {
 	}
 	if len(weights) != 5 || weights["reporting"] != 30 || weights["position"] != 20 || weights["packets"] != 20 || weights["clock"] != 20 || weights["neighbors"] != 10 {
 		t.Fatalf("weights %v", weights)
+	}
+}
+
+// The /api/config/client description states the defaults; it is built
+// from the same resolved defaults the server ships, so the text cannot
+// drift from the constants again (it still said 24 after the 48 h change).
+func TestObserverScoreOpenAPIDefaults1183(t *testing.T) {
+	d := defaultObserverScoreConfig()
+	w := d.Weights
+	want := fmt.Sprintf("the defaults %d/%d/%d/%d/%d, %d, %d and %d when config.json has no usable observerScore section",
+		w.Reporting, w.Position, w.Packets, w.Clock, w.Neighbors, d.PacketGapMinutes, d.NeighborsStaleHours, d.OfflineCap)
+	desc := routeDescriptions()["GET /api/config/client"].Description
+	if !strings.Contains(desc, want) {
+		i := strings.Index(desc, "the defaults ")
+		if i < 0 {
+			t.Fatalf("GET /api/config/client description states no observerScore defaults, want %q", want)
+		}
+		t.Fatalf("GET /api/config/client description says %q, want %q", desc[i:min(len(desc), i+len(want))], want)
 	}
 }
 
