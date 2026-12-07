@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -262,8 +263,11 @@ func TestNetworkDigestScopeRejects(t *testing.T) {
 	off := false
 	cfg.Dagi = &DagiConfig{Enabled: &off}
 	_, offRouter := newDigestScopeServer(t, cfg)
-	if w := dagiGet(t, offRouter, "/api/analytics/network-digest?landsdel="+dagiLandsdelFyn); w.Code != 400 {
-		t.Errorf("DAGI off: %d %s", w.Code, w.Body.String())
+	// The message names the cause: DAGI is off, not an unknown code.
+	for _, q := range []string{"?landsdel=" + dagiLandsdelFyn, "?kommune=9999"} {
+		if w := dagiGet(t, offRouter, "/api/analytics/network-digest"+q); w.Code != 400 || !strings.Contains(w.Body.String(), "DAGI is off") {
+			t.Errorf("DAGI off %s: %d %s", q, w.Code, w.Body.String())
+		}
 	}
 	if w := dagiGet(t, offRouter, "/api/analytics/network-digest"); w.Code != 200 {
 		t.Errorf("DAGI off, no params: %d", w.Code)
@@ -275,11 +279,32 @@ func TestNetworkDigestScopeRejects(t *testing.T) {
 func TestNetworkDigestScopeNoStore(t *testing.T) {
 	srv, router := newDigestScopeServer(t, digestScopeConfig())
 	srv.store = nil
-	if w := dagiGet(t, router, "/api/analytics/network-digest?landsdel="+dagiLandsdelFyn); w.Code != 400 {
+	// The message names the missing store, not DAGI, which is on.
+	if w := dagiGet(t, router, "/api/analytics/network-digest?landsdel="+dagiLandsdelFyn); w.Code != 400 ||
+		!strings.Contains(w.Body.String(), "no packet store") || strings.Contains(w.Body.String(), "DAGI is off") {
 		t.Errorf("no store: %d %s", w.Code, w.Body.String())
 	}
 	if w := dagiGet(t, router, "/api/analytics/network-digest"); w.Code != 200 {
 		t.Errorf("no store, no params: %d", w.Code)
+	}
+}
+
+// With every visible node positioned, a scoped digest still carries
+// unpositioned, as 0: the page reads the field, so it must not be dropped.
+func TestNetworkDigestScopeUnpositionedZero(t *testing.T) {
+	var nodes []digestScopeNode
+	for _, n := range digestScopeNodes {
+		if n.pk != digestNoGPS { // zzHidden no GPS stays: hidden, so not counted
+			nodes = append(nodes, n)
+		}
+	}
+	now := time.Now().UTC()
+	_, router := newDagiServerSeeded(t, digestScopeConfig(), "memory", func(t *testing.T, db *DB) {
+		seedDigestNodes(t, db, now, nodes, nil)
+	})
+	w := dagiGet(t, router, "/api/analytics/network-digest?landsdel="+dagiLandsdelOestjylland)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"unpositioned":0`) {
+		t.Errorf("scoped, all positioned: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -511,6 +536,70 @@ func TestNetworkDigestScopePerf(t *testing.T) {
 	}
 	if scoped > national*3/2+2*time.Millisecond {
 		t.Errorf("scoped %v vs national %v", scoped, national)
+	}
+}
+
+// TestNetworkDigestScopeCostWithinBudget times the scope's own work in
+// isolation, at the plan's scale: the request's DAGI params, the member
+// set (matching), the unpositioned count and one inDigestScope per row the
+// digest fetches (500 new nodes + 500 changes), without the SQL reads.
+// The end-to-end test above cannot guard this under -race, the only mode
+// CI runs cmd/server in: there the shared SQLite reads slow ~40x and
+// swamp the scope's cost. Measured locally (arm64) ~50 µs, ~130 µs under
+// -race; a member lookup by linear scan (O(rows x members)) takes ~5 ms,
+// ~14 ms under -race. The budget, 0.5 ms (6 ms under -race), sits between
+// them with room on both sides.
+func TestNetworkDigestScopeCostWithinBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("perf")
+	}
+	srv, _ := digestPerfServer(t)
+	newNodes, _, _, err := srv.fetchNewNodes(newNodesSQLFetchCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, _, _, err := srv.fetchNodeChanges(nodeChangesSQLFetchCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]string, 0, len(newNodes)+len(changes))
+	for _, n := range newNodes {
+		keys = append(keys, n.PublicKey)
+	}
+	for _, c := range changes {
+		keys = append(keys, c.PublicKey)
+	}
+	snap := srv.store.dagiSnapshot()
+	if snap == nil || len(keys) < 900 {
+		t.Fatalf("perf world: snapshot %v, %d rows", snap != nil, len(keys))
+	}
+	q := url.Values{"landsdel": {dagiLandsdelOestjylland}}
+	var best time.Duration
+	in := 0
+	for i := 0; i < 20; i++ {
+		t0 := time.Now()
+		members := snap.matching(srv.dagiRequest(q).sel)
+		_ = snap.unpositionedVisible(srv.cfg)
+		in = 0
+		for _, pk := range keys {
+			if inDigestScope(members, pk) {
+				in++
+			}
+		}
+		if d := time.Since(t0); best == 0 || d < best {
+			best = d
+		}
+	}
+	t.Logf("digest scope work: %v over %d rows, %d in Østjylland", best, len(keys), in)
+	if in < 20 || in > len(keys)*3/4 {
+		t.Fatalf("Østjylland holds %d of %d rows", in, len(keys))
+	}
+	budget := 500 * time.Microsecond
+	if raceBuild {
+		budget *= 12
+	}
+	if best > budget {
+		t.Errorf("digest scope work took %v, budget %v", best, budget)
 	}
 }
 
