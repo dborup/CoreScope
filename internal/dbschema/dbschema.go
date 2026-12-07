@@ -114,6 +114,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureObserverNeighborsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbors: %w", err)
 	}
+	if err := ensureObserverNeighborsPubkeyIndex(rw, logf); err != nil {
+		return fmt.Errorf("ensure %s: %w", ObserverNeighborsPubkeyIndex, err)
+	}
 	if err := ensureObserverNeighborMetricsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbor_metrics: %w", err)
 	}
@@ -425,11 +428,10 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 	// firmware feature). Owned by ingestor — TouchObserverNeighborsReport
 	// is the only writer.
 	mustCol("observers", "last_neighbors_report_at")
-	// #633 M0: the firmware's own total_neighbors from the latest report
-	// (the list itself is capped at 20 entries). NULL = unknown or not
-	// believed. Owned by ingestor — ReplaceObserverNeighbors is the only
-	// writer.
-	mustCol("observers", "last_neighbors_total")
+	// #633 M0: observers.last_neighbors_total is NOT asserted. The server
+	// detects it through a self-healing schema flag and leaves the
+	// neighbour total out until the ingestor has added it, so a server
+	// that starts first does not exit (#1208 review N1).
 	mustTable("observer_neighbors")
 	mustTable("observer_neighbor_metrics")
 	// #898: the claims table itself stays optional (a server treats a
@@ -726,7 +728,8 @@ func ensureLastNeighborsReportAtColumn(rw *sql.DB, logf Logger) error {
 
 // ensureLastNeighborsTotalColumn adds observers.last_neighbors_total (#633
 // M0). Nullable with no default: NULL means the observer never sent a
-// believable total, which the UI must not render as 0.
+// believable total, which the UI must not render as 0. Optional for the
+// server, which detects it through a self-healing schema flag.
 func ensureLastNeighborsTotalColumn(rw *sql.DB, logf Logger) error {
 	has, err := TableHasColumn(rw, "observers", "last_neighbors_total")
 	if err != nil {
@@ -1348,6 +1351,30 @@ func ensureObserverNeighborsTable(rw *sql.DB, logf Logger) error {
 		return fmt.Errorf("record observer_neighbors_v1: %w", err)
 	}
 	logf("[dbschema] created observer_neighbors table")
+	return nil
+}
+
+// ObserverNeighborsPubkeyIndex lets the server count the snapshot rows of
+// hidden neighbour keys (#633) without scanning observer_neighbors: its
+// primary key starts with observer_id.
+const ObserverNeighborsPubkeyIndex = "idx_observer_neighbors_neighbor"
+
+// ensureObserverNeighborsPubkeyIndex adds ObserverNeighborsPubkeyIndex on
+// every Apply, outside observer_neighbors_v1, so databases that already
+// recorded that migration get it too. The table is a current-only snapshot
+// (at most 256 rows per observer), so the build is cheap.
+func ensureObserverNeighborsPubkeyIndex(rw *sql.DB, logf Logger) error {
+	var n int
+	if err := rw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, ObserverNeighborsPubkeyIndex).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS ` + ObserverNeighborsPubkeyIndex + ` ON observer_neighbors(neighbor_pubkey)`); err != nil {
+		return err
+	}
+	logf("[dbschema] created %s on observer_neighbors(neighbor_pubkey)", ObserverNeighborsPubkeyIndex)
 	return nil
 }
 

@@ -92,6 +92,7 @@ type DB struct {
 	hasRouteMaskFlag               schemaFlag    // transmissions.route_mask (#89) -- read via hasRouteMask()
 	hasClientDeclaredRegionsFlag   schemaFlag    // client_declared_regions table (#126) -- read via hasClientDeclaredRegions()
 	hasProposalApprovedByFlag      schemaFlag    // channel_proposals.approved_by (#616) -- read via hasProposalApprovedBy()
+	hasNeighborsTotalFlag          schemaFlag    // observers.last_neighbors_total (#633) -- read via hasNeighborsTotal()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -210,6 +211,12 @@ func (db *DB) hasClientDeclaredRegions() bool { return db.hasClientDeclaredRegio
 // channel_proposals.approved_by (#616). Same contract as the other flags.
 func (db *DB) hasProposalApprovedBy() bool { return db.hasProposalApprovedByFlag.get() }
 
+// hasNeighborsTotal reports whether the ingestor has added
+// observers.last_neighbors_total (#633 M0). Same contract as the other
+// flags: until it latches, the neighbour total is left out, and the server
+// starts without the column instead of failing AssertReady.
+func (db *DB) hasNeighborsTotal() bool { return db.hasNeighborsTotalFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -272,7 +279,7 @@ func (db *DB) healSchemaFlags() {
 		&db.isV3Flag, &db.hasResolvedPathFlag, &db.hasObsRawHexFlag, &db.hasScopeNameFlag,
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
-		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag,
+		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasNeighborsTotalFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -321,20 +328,30 @@ func (db *DB) detectSchema() {
 		}
 	}
 	// Probed first and closed at once: the PRAGMA passes below can return
-	// early, and these are independent of them. One query for both, so the
-	// healer's tick costs no extra round trip for channel_proposals.approved_by
-	// (#616; added by the ingestor, absent together with the whole table on an
-	// older database — a missing table is an empty pragma_table_info, not an
-	// error).
-	var declaredTables, approvedByCols int
+	// early, and these are independent of them. One query and one Scan
+	// destination for all three, so the healer's tick costs no extra round
+	// trip or allocation for channel_proposals.approved_by (#616; added by
+	// the ingestor, absent together with the whole table on an older
+	// database — a missing table is an empty pragma_table_info, not an
+	// error) or observers.last_neighbors_total (#633).
+	const (
+		probeDeclaredRegions = 1 << iota
+		probeApprovedBy
+		probeNeighborsTotal
+	)
+	var found int
 	if db.conn.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions'),
-		(SELECT COUNT(*) FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by')`).Scan(&declaredTables, &approvedByCols) == nil {
-		if declaredTables > 0 {
+		  EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions')
+		+ EXISTS(SELECT 1 FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by') * 2
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'last_neighbors_total') * 4`).Scan(&found) == nil {
+		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
-		if approvedByCols > 0 {
+		if found&probeApprovedBy != 0 {
 			db.hasProposalApprovedByFlag.forceTrue()
+		}
+		if found&probeNeighborsTotal != 0 {
+			db.hasNeighborsTotalFlag.forceTrue()
 		}
 	}
 
