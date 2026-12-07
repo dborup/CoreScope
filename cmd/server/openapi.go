@@ -517,10 +517,10 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{{Name: "limit", Description: "Max entries to return (default 50)", Type: "integer"}},
 			Response:    schemaRef("NodeChangesResponse")},
 		"GET /api/analytics/network-digest": {Summary: "Rolling-window summary of New Nodes + Node Changes activity", Description: "Tools > Network Digest. \"What happened lately\" at a glance: new-node count, role/name changes, position moves, resurrections, and a ranked breakdown of new-node activity by area, all within the requested window (default 7d). Built on top of /api/analytics/new-nodes and /api/analytics/node-changes -- exact up to 500 rows fetched from each (see newNodesCapped/changesCapped on the response). areaBreakdown counts each new node toward its single most specific configured area (smallest bounding box on overlap), not every area its position happens to fall in -- an umbrella area covering a whole country/continent would otherwise \"win\" on virtually every window regardless of where the activity actually concentrated.", Tag: "nodes",
-			QueryParams: []paramMeta{
+			QueryParams: append([]paramMeta{
 				{Name: "window", Description: "Time window, e.g. \"24h\", \"7d\", \"30d\" (default 7d)", Type: "string"},
 				{Name: "origin", Description: "\"all\" (default), \"domestic\", or \"foreign\" -- same nodes.foreign_advert flag as Tools > New Nodes' toggle. Narrows every count (and areaBreakdown) to nodes/changes matching that origin; node_changes rows are matched via the node's current foreign_advert, since the audit log doesn't store its own snapshot of it.", Type: "string"},
-			},
+			}, dagiParamMetas("Narrows every count (and areaBreakdown) to the nodes whose current position is in that area, ANDed with origin; nodes without a position are in no area (counted in unpositioned), and so are nodes no longer in the node list, whose changes count nationally only. At most one DAGI param; an unknown code, more than one param, or any code while DAGI is off: 400. The response then carries scope and unpositioned.")...),
 			Response: schemaRef("NetworkDigest")},
 
 		// Misc
@@ -685,6 +685,63 @@ func momentSchemas() map[string]*openAPISchema {
 		"MomentsResponse": {
 			Type:       "object",
 			Properties: map[string]*openAPISchema{"moments": {Type: "array", Items: openAPIRef("Moment"), Description: "Newest first."}},
+		},
+	}
+}
+
+// networkDigestSchemas documents GET /api/analytics/network-digest (moved
+// from untyped map literals in #1042, which added the DAGI scope).
+func networkDigestSchemas() map[string]*openAPISchema {
+	zero := 0
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	count := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
+	}
+	flag := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
+	return map[string]*openAPISchema{
+		"AreaGrowth": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"label": str("The area's display label."),
+				"count": {Type: "integer", Description: "New nodes in this area within the digest window."},
+				"nodes": {Type: "array", Items: openAPIRef("AreaNodeRef"), Description: "Every new node counted toward this area, newest first."},
+			},
+		},
+		"AreaNodeRef": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"publicKey": str("The node's public key."),
+				"name":      str("Display name, when known."),
+				"firstSeen": str("RFC3339 timestamp the node was first seen."),
+			},
+		},
+		"DigestScope": {
+			Type:        "object",
+			Description: "The DAGI area a scoped digest is narrowed to (#1042).",
+			Properties: map[string]*openAPISchema{
+				"param": {Type: "string", Enum: dagiParams[:], Description: "The query param the area was asked by."},
+				"code":  str("The area's filter code; a street postcode gives its group's code."),
+				"name":  str("The area's name, as GET /api/config/dagi lists it."),
+			},
+		},
+		"NetworkDigest": {
+			Type:        "object",
+			Description: "Rolling-window summary of New Nodes + Node Changes activity (Tools > Network Digest).",
+			Properties: map[string]*openAPISchema{
+				"window":         str("The requested window, e.g. \"7d\"."),
+				"origin":         str("The requested origin filter: \"all\", \"domestic\", or \"foreign\"."),
+				"since":          str("RFC3339 timestamp the window starts at."),
+				"newNodes":       {Type: "integer", Description: "Nodes first seen within the window (same exclusions as /api/analytics/new-nodes)."},
+				"roleChanges":    {Type: "integer"},
+				"nameChanges":    {Type: "integer"},
+				"positionMoves":  {Type: "integer"},
+				"resurrections":  {Type: "integer"},
+				"areaBreakdown":  {Type: "array", Items: openAPIRef("AreaGrowth"), Description: "Every configured area with at least one new node in the window, most active first (ties alphabetical). Omitted when no new node in the window has a known area."},
+				"newNodesCapped": flag("True when the underlying fetch hit its row cap (500) and the oldest fetched row is still inside the window -- newNodes is then a floor, not an exact total. The cap is network-wide, so under a scope this can be true even when the area itself was quiet. Omitted (false) otherwise."),
+				"changesCapped":  flag("Same as newNodesCapped, for roleChanges/nameChanges/positionMoves/resurrections. Omitted (false) otherwise."),
+				"scope":          openAPIRef("DigestScope"),
+				"unpositioned":   count("With a scope only: the visible nodes without a usable position, which are in no area (as dagi.unpositionedHidden on /api/nodes)."),
+			},
 		},
 	}
 }
@@ -1594,39 +1651,6 @@ func componentSchemas() map[string]interface{} {
 				"nodeChanges": map[string]interface{}{"type": "array", "items": schemaRef("NodeChangeEntry")},
 			},
 		},
-		"AreaGrowth": map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"label": str("The area's display label."),
-				"count": map[string]interface{}{"type": "integer", "description": "New nodes in this area within the digest window."},
-				"nodes": map[string]interface{}{"type": "array", "items": schemaRef("AreaNodeRef"), "description": "Every new node counted toward this area, newest first."},
-			},
-		},
-		"AreaNodeRef": map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"publicKey": str("The node's public key."),
-				"name":      str("Display name, when known."),
-				"firstSeen": str("RFC3339 timestamp the node was first seen."),
-			},
-		},
-		"NetworkDigest": map[string]interface{}{
-			"type":        "object",
-			"description": "Rolling-window summary of New Nodes + Node Changes activity (Tools > Network Digest).",
-			"properties": map[string]interface{}{
-				"window":         str("The requested window, e.g. \"7d\"."),
-				"origin":         str("The requested origin filter: \"all\", \"domestic\", or \"foreign\"."),
-				"since":          str("RFC3339 timestamp the window starts at."),
-				"newNodes":       map[string]interface{}{"type": "integer", "description": "Nodes first seen within the window (same exclusions as /api/analytics/new-nodes)."},
-				"roleChanges":    map[string]interface{}{"type": "integer"},
-				"nameChanges":    map[string]interface{}{"type": "integer"},
-				"positionMoves":  map[string]interface{}{"type": "integer"},
-				"resurrections":  map[string]interface{}{"type": "integer"},
-				"areaBreakdown":  map[string]interface{}{"type": "array", "items": schemaRef("AreaGrowth"), "description": "Every configured area with at least one new node in the window, most active first (ties alphabetical). Omitted when no new node in the window has a known area."},
-				"newNodesCapped": map[string]interface{}{"type": "boolean", "description": "True when the underlying fetch hit its row cap (500) and the oldest fetched row is still inside the window -- newNodes is then a floor, not an exact total. Omitted (false) otherwise."},
-				"changesCapped":  map[string]interface{}{"type": "boolean", "description": "Same as newNodesCapped, for roleChanges/nameChanges/positionMoves/resurrections. Omitted (false) otherwise."},
-			},
-		},
 	}
 	schemas["ApiError"] = &openAPISchema{
 		Type:        "object",
@@ -1646,6 +1670,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range momentSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range networkDigestSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range propagationSchemas() {
