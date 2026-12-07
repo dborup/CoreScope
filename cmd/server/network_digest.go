@@ -265,6 +265,11 @@ func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*Diges
 	if !d.asked {
 		return nil, nil, 0, true
 	}
+	// DAGI off first: its parser then reports every code as unknown.
+	if s.dagiIndex() == nil {
+		writeError(w, http.StatusBadRequest, "DAGI is off")
+		return nil, nil, 0, false
+	}
 	if d.unknown != "" {
 		writeError(w, http.StatusBadRequest, "unknown "+d.unknown)
 		return nil, nil, 0, false
@@ -279,10 +284,11 @@ func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*Diges
 		writeError(w, http.StatusBadRequest, "one DAGI area param at most")
 		return nil, nil, 0, false
 	}
-	var snap *dagiMembershipSnapshot
-	if s.store != nil {
-		snap = s.store.dagiSnapshot()
+	if s.store == nil {
+		writeError(w, http.StatusBadRequest, "no packet store, so no area membership")
+		return nil, nil, 0, false
 	}
+	snap := s.store.dagiSnapshot()
 	if snap == nil || snap.idx == nil {
 		writeError(w, http.StatusBadRequest, "DAGI is off")
 		return nil, nil, 0, false
