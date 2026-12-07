@@ -264,7 +264,7 @@
     try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; }
   }
 
-  /** The DAGI params in a hash: {present, sel, count, kiosk}. `present` is
+  /** The DAGI params in a hash: {present, sel, pairs, kiosk}. `present` is
    *  true when any DAGI param is there (even empty); `sel` is the most
    *  specific one with a value (the first of a repeated param), or null;
    *  `pairs` are the DAGI pairs as written; `kiosk` is kiosk=1. */
@@ -319,6 +319,30 @@
     writeUrl();
   }
 
+  /** writeUrl() for a link as written: the DAGI pairs leave the current
+   *  hash and the selection, if any, takes its own param's place (else the
+   *  first DAGI pair's), with replaceState. Every other pair stays as
+   *  written, so tour=, tour=A,B and region= are kept (#1040 review F3),
+   *  which a rebuild through URLState would not do. */
+  function putInUrl() {
+    if (!window.location || !window.history) return;
+    var hash = String(window.location.hash || '');
+    var q = hash.indexOf('?');
+    if (hash.indexOf('#/') !== 0 || q < 0) return;
+    var rest = [], at = -1, first = -1;
+    hash.slice(q + 1).split('&').forEach(function (p) {
+      var eq = p.indexOf('=');
+      var k = decodeParam(eq < 0 ? p : p.slice(0, eq));
+      if (PARAMS.indexOf(k) < 0) { rest.push(p); return; }
+      if (first < 0) first = rest.length;
+      if (_sel && at < 0 && k === _sel.param) at = rest.length;
+    });
+    if (_sel) rest.splice(at >= 0 ? at : Math.max(0, first), 0, hashParam());
+    var next = hash.slice(0, q) + (rest.length ? '?' + rest.join('&') : '');
+    if (next === hash) return;
+    try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
   /** Check the selection against the loaded config. Unknown: dropped from
    *  the selection, the storage and the URL; nothing was sent with it, so
    *  nobody is told. */
@@ -328,7 +352,7 @@
     _sel = null;
     _valid = false;
     saveToStorage();
-    writeUrl();
+    putInUrl();
   }
 
   /** The config, fetched once per page session. A failed request leaves
@@ -364,7 +388,8 @@
    *  #1040 M1: a kiosk hash (kiosk=1) is the selection as it stands, its
    *  area or none, and is never saved; the first hash without kiosk=1 puts
    *  the saved choice back. A hash that already states the selection alone
-   *  is not rewritten, so tour=, tour=A,B and every= stay as written. */
+   *  is not rewritten; any other has its DAGI pairs replaced in place, so
+   *  tour=, tour=A,B and every= stay as written. */
   function syncFromUrl(hash) {
     var u = parseUrl(hash);
     var next = u.sel;
@@ -383,7 +408,7 @@
       _valid = false;
       if (!stored) saveToStorage();
     }
-    if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) writeUrl();
+    if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) putInUrl();
     if (_config) validate();
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();

@@ -16,20 +16,35 @@
  *      outline (inside the map, at least the safe-area inset clear of every
  *      edge, and filling the screen on one axis); the hash is exactly the
  *      link (tour=AARHUS,ODENSE and every= kept); storage untouched.
- *   2. A resize (1600x900) refits once, after the map has its new size,
- *      with the new inset.
+ *   2. A resize (1600x900) refits once, with the new inset. The step waits
+ *      for the map's final size, no refit pending and no animation running
+ *      (#1040 review F2), in a context without reduced motion: its
+ *      `transition-duration: 0.01ms` on every element (style.css) turns the
+ *      height change into a transition that headless Chromium can leave
+ *      running for seconds.
  *   3. Escape leaves to #/live with no kiosk, tour, every, theme or
  *      kommune=0751: the viewer's own saved choice (Hjørring) is back, and
- *      the storage is byte-identical; no controller is left.
+ *      the storage is byte-identical; no controller and no map observer are
+ *      left.
  *   4. An unknown code (kommune=9999) is a plain kiosk: no step, no outline,
- *      the param dropped from the hash, kiosk=1 and tour= kept, nothing saved.
- *   5. 375x560 touch, cold start on the link with an empty tour=: the area
+ *      the param dropped from the hash, every other pair (tour=) as written,
+ *      nothing saved, also after a reload and with an operator preset tour,
+ *      which the empty tour= still turns off (#1040 review F3). With a late
+ *      /api/config/dagi, tour=AARHUS,ODENSE&kommune=9999 runs its tour, as
+ *      written: Live's init waits for the code's check (loadNodes) before
+ *      it makes the controller, so the unknown code is gone by then.
+ *   5. A slow polygon (#1040 review F1): the outline answers 600 ms late,
+ *      after Live's Area outline init has redrawn the slot. The cold link
+ *      is still fitted, with one polygon request; so is an in-place remount
+ *      (the soak test's override, on Playwright's clock) with one map
+ *      observer, and Back into the kiosk after Escape.
+ *   6. 375x560 touch, cold start on the link with an empty tour=: the area
  *      is fitted; a real tap on "Start fullscreen" (44 px, on screen) puts
  *      the page in fullscreen; the viewport then grows as a phone's does
  *      when its browser bar leaves (375x667, through CDP device metrics:
  *      headless Chromium keeps the emulated size in fullscreen and refuses
  *      setViewportSize there) and the map is refitted to Aarhus once.
- *   6. No page errors.
+ *   7. No page errors.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -123,6 +138,47 @@ async function waitFitted(page) {
   return f;
 }
 
+// Counts the ResizeObservers watching a Leaflet map's container that are
+// still connected (live.js kioskMapRO, area kiosk only).
+function countMapObservers() {
+  const RO = window.ResizeObserver;
+  if (!RO) return;
+  const live = new Set();
+  window.__mapObservers = () => live.size;
+  window.ResizeObserver = class extends RO {
+    observe(t, o) {
+      if (t && t.classList && t.classList.contains('leaflet-container')) live.add(this);
+      return super.observe(t, o);
+    }
+    disconnect() { live.delete(this); return super.disconnect(); }
+  };
+}
+const mapObservers = (page) => page.evaluate(() => window.__mapObservers());
+
+// After a size change: the map at its final size, a refit after `after`,
+// none pending and no animation running. Then the screen keeps this view.
+async function waitRefitted(page, size, after) {
+  await page.waitForFunction(([w, h, n]) => {
+    const map = window._liveGetMap && window._liveGetMap();
+    const k = window._liveKiosk && window._liveKiosk();
+    if (!map || !k || map._animatingZoom) return false;
+    const s = map.getSize(), st = k.stats();
+    return s.x === w && s.y === h && st.refits > n && !st.refitPending &&
+      document.getAnimations().every((a) => a.playState !== 'running');
+  }, [size[0], size[1], after], { timeout: 10000 });
+  const f = await fitState(page);
+  assertFitted(f);
+  return f;
+}
+
+// The kiosk up with its one area step, fitted and labelled.
+async function waitAreaKiosk(page) {
+  await page.waitForFunction(() => window._liveKiosk && window._liveKiosk() && window._liveKiosk().stats().steps === 1, null, { timeout: 20000 });
+  const f = await waitFitted(page);
+  assert.match(await label(page), /^Aarhus/);
+  return f;
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1040-m1-'));
@@ -139,6 +195,7 @@ async function main() {
 
     // ── 1280x800 ─────────────────────────────────────────────────────────
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+    await ctx.addInitScript(countMapObservers);
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push('desktop: ' + String(e)));
     let areaRequests = 0;
@@ -167,19 +224,18 @@ async function main() {
       assert.equal(f.inset, 24);
       assert.equal(await page.evaluate(() => location.hash), KIOSK, 'the hash was rewritten');
       assert.deepEqual(await readStorage(page), SEEDED);
+      assert.equal(await mapObservers(page), 1);
       await shot(page, '1280-dark');
     });
 
     await step('a resize refits once, with the new inset', async () => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       const before = (await kioskStats(page)).refits;
       await page.setViewportSize({ width: 1600, height: 900 });
-      await page.waitForFunction((n) => window._liveKiosk().stats().refits === n + 1, before, { timeout: 5000 });
-      await delay(600);
+      const f = await waitRefitted(page, [1600, 900], before);
       assert.equal((await kioskStats(page)).refits, before + 1, 'one refit per burst');
-      const f = await fitState(page);
-      assertFitted(f);
       assert.equal(f.inset, 27);
-      assert.deepEqual(f.size, [1600, 900]);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
     });
 
     await step('Escape leaves to the viewer\'s own Live: no kiosk params, the saved choice back, storage byte-identical', async () => {
@@ -196,28 +252,105 @@ async function main() {
       assert.equal(q.kommune, '0860', 'not the viewer\'s own choice: ' + JSON.stringify(q));
       assert.equal(await page.evaluate(() => window.DagiFilter.getSelected().code), '0860');
       assert.equal(await page.evaluate(() => window.LiveKiosk.liveCount()), 0);
+      assert.equal(await mapObservers(page), 0, 'the map observer was left connected');
       const now = await readStorage(page);
       assert.equal(now['meshcore-dagi-filter'], SAVED);
       assert.equal(now['meshcore-theme'], SEEDED['meshcore-theme']);
     });
     await ctx.close();
 
-    await step('an unknown code is a plain kiosk: no step, no outline, the param dropped, nothing saved', async () => {
+    // An unknown code: the plain kiosk the rest of the link asks for.
+    async function unknownCode(link, want, o) {
+      o = o || {};
       const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
       const p = await c.newPage();
       p.on('pageerror', (e) => errors.push('unknown: ' + String(e)));
-      await p.goto(BASE + '/#/live?kiosk=1&tour=&every=60&kommune=9999');
+      if (o.preset) {
+        await c.route(/\/api\/config\/client(\?|$)/, async (route) => {
+          const res = await route.fetch();
+          await route.fulfill({ response: res, json: Object.assign(await res.json(), { kiosk: o.preset }) });
+        });
+      }
+      if (o.lateConfigMs) {
+        await c.route(/\/api\/config\/dagi(\?|$)/, async (route) => {
+          await delay(o.lateConfigMs);
+          await route.continue();
+        });
+      }
+      await p.goto(BASE + '/' + link);
+      for (let load = 0; load < (o.reload ? 2 : 1); load++) {
+        if (load) await p.reload();
+        await liveReady(p);
+        await p.waitForFunction(() => window._liveKiosk && window._liveKiosk(), null, { timeout: 20000 });
+        await p.waitForFunction(() => !/kommune=/.test(location.hash), null, { timeout: 10000 });
+        await p.waitForFunction((n) => window._liveKiosk().stats().steps === n, o.steps || 0, { timeout: 20000 });
+        const st = await kioskStats(p);
+        assert.deepEqual(st.skipped, [], 'a step was skipped');
+        assert.equal(await p.evaluate(() => location.hash), want, 'after load ' + (load + 1));
+        if (!o.steps) {
+          assert.equal(st.fetches, 0, 'a tour\'s areas were fetched');
+          assert.equal(await label(p), '');
+        }
+        assert.equal(await fitState(p), null, 'an outline is drawn');
+        assert.equal(await p.evaluate(() => localStorage.getItem('meshcore-dagi-filter')), null);
+      }
+      await c.close();
+    }
+
+    await step('an unknown code is a plain kiosk: no step, no outline, the param dropped, tour= kept, nothing saved, after a reload too', async () => {
+      await unknownCode('#/live?kiosk=1&tour=&every=60&kommune=9999', '#/live?kiosk=1&tour=&every=60', { reload: true });
+    });
+
+    await step('an unknown code with an operator preset tour: tour= still turns the tour off, after a reload too', async () => {
+      await unknownCode('#/live?kiosk=1&tour=&every=60&kommune=9999', '#/live?kiosk=1&tour=&every=60',
+        { reload: true, preset: { tour: ['AARHUS', 'ODENSE'] } });
+    });
+
+    await step('an unknown code and a tour, with a late DAGI config: the tour runs', async () => {
+      await unknownCode('#/live?kiosk=1&tour=AARHUS,ODENSE&every=60&kommune=9999', '#/live?kiosk=1&tour=AARHUS,ODENSE&every=60',
+        { steps: 2, lateConfigMs: 1500 });
+    });
+
+    // ── A slow polygon: cold link, in-place remount, Back ────────────────
+    await step('a slow polygon (600 ms): the cold link, an in-place remount and Back are fitted', async () => {
+      const c = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+      await c.addInitScript(countMapObservers);
+      let polygons = 0;
+      await c.route(/\/api\/config\/dagi\/polygons(\?|$)/, async (route) => {
+        polygons++;
+        await delay(600);
+        await route.continue();
+      });
+      const p = await c.newPage();
+      p.on('pageerror', (e) => errors.push('slow: ' + String(e)));
+      await p.clock.install();
+      const link = '#/live?kiosk=1&tour=&every=60&kommune=0751';
+      await p.goto(BASE + '/' + link);
       await liveReady(p);
-      await p.waitForFunction(() => window._liveKiosk && window._liveKiosk(), null, { timeout: 20000 });
-      await p.waitForFunction(() => !/kommune=/.test(location.hash), null, { timeout: 10000 });
-      await delay(500);
-      const st = await kioskStats(p);
-      assert.equal(st.steps, 0);
-      assert.equal(await fitState(p), null);
-      const q = await hashParams(p);
-      assert.equal(q.kiosk, '1');
-      assert.equal(await p.evaluate(() => localStorage.getItem('meshcore-dagi-filter')), null);
-      assert.equal(await label(p), '');
+      await waitAreaKiosk(p);
+      assert.equal(polygons, 1, 'the outline was asked for again');
+      assert.equal(await mapObservers(p), 1);
+      await shot(p, '1280-slow-polygon');
+
+      // The soak test's seam: remount at the next heartbeat.
+      await p.evaluate(() => { window.__k0 = window._liveKiosk(); window.LiveKiosk._setRemountOverrideMs(1000); });
+      await p.clock.runFor(61000);
+      await p.waitForFunction(() => !!window._liveKiosk() && window._liveKiosk() !== window.__k0, null, { timeout: 20000 });
+      await p.evaluate(() => { window.__k0 = null; window.LiveKiosk._setRemountOverrideMs(null); });
+      await waitAreaKiosk(p);
+      assert.equal(await p.evaluate(() => window.LiveKiosk.remounts()), 1);
+      assert.equal(await mapObservers(p), 1, 'one map observer per mount');
+      assert.equal(await p.evaluate(() => location.hash), link);
+
+      await p.keyboard.press('Escape');
+      await p.waitForFunction(() => !document.body.classList.contains('kiosk') && !window._liveKiosk() &&
+        window._liveGetMap && window._liveGetMap() && location.hash === '#/live', null, { timeout: 20000 });
+      assert.equal(await mapObservers(p), 0);
+      await p.goBack();
+      await p.waitForFunction((h) => location.hash === h, link, { timeout: 10000 });
+      await waitAreaKiosk(p);
+      assert.equal(await mapObservers(p), 1);
+      await shot(p, '1280-back');
       await c.close();
     });
 
@@ -247,11 +380,8 @@ async function main() {
       await p.waitForFunction(() => !document.querySelector('.live-kiosk-overlay') && !!document.fullscreenElement, null, { timeout: 5000 });
       const cdp = await c.newCDPSession(p);
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 667, deviceScaleFactor: 1, mobile: true });
-      await p.waitForFunction((n) => window._liveKiosk().stats().refits > n, before, { timeout: 5000 });
-      await delay(600);
+      await waitRefitted(p, [375, 667], before);
       assert.equal((await kioskStats(p)).refits, before + 1, 'one refit for the viewport change');
-      const f1 = await waitFitted(p);
-      assert.deepEqual(f1.size, [375, 667]);
       assert.equal(await label(p), await p.evaluate(() => window.DagiFilter.selectedEntry().label));
       const lb = await p.locator('.live-kiosk-step-label').boundingBox();
       assert(lb && lb.x >= 0 && lb.x + lb.width <= 375 && lb.y >= 0 && lb.y + lb.height <= 667, 'the area name is off screen: ' + JSON.stringify(lb));

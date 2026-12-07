@@ -493,7 +493,7 @@
    *   doc, win            document / window (window only for ws-open)
    *   root                element the UI is appended to (.live-page)
    *   map                 { on(type, fn), off(type, fn) } (Leaflet), optional;
- *                       its resize refits an area (#1040 M1)
+   *                       its resize refits an area (#1040 M1)
    *   params              parseKioskParams() result
    *   fetchAreas()        → Promise<[{key,label,polygon?,latMin?,…}]>
    *   fly(bounds, {animate})
@@ -1073,7 +1073,7 @@
         var t = tour ? tour.stats() : null;
         return { timers: timers.size, listeners: listeners.length, step: t ? t.step : -1, steps: steps.length,
           paused: !!(t && t.paused), reasons: t ? t.reasons : [], reanchors: t ? t.reanchors : 0,
-          skipped: skipped.slice(), refits: refits, idle: idle, overlay: !!overlay, fetches: fetches, every: params.every,
+          skipped: skipped.slice(), refits: refits, refitPending: refitTimer != null, idle: idle, overlay: !!overlay, fetches: fetches, every: params.every,
           polls: polls, pollTimer: pollTimer != null, tileWrites: tileWrites, destroyed: destroyed, tiles: shown.slice(),
           // #883 M3
           beat: beatTimer != null, wakes: wakes, wakeLock: !!lock, reseeds: reseeds,

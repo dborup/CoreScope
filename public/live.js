@@ -4980,6 +4980,12 @@
     if (kioskArea) kiosk.showArea(kioskArea);
   }
 
+  // #1040 M1: destroy() forgets the area and stops watching the map.
+  function releaseKioskArea() {
+    kioskArea = null;
+    if (kioskMapRO) { kioskMapRO.disconnect(); kioskMapRO = null; }
+  }
+
   // #998 — the TV mode dialog (live-tv-mode.js): it builds the kiosk link
   // from the Area filter's cached areas and the operator preset, and starts
   // or copies it. No request of its own; destroy() closes it.
@@ -7113,8 +7119,7 @@
     const handover = !!(kiosk && kiosk.handingOver());
     if (kiosk) { kiosk.destroy(); kiosk = null; }
     else if (kioskHandover) setKioskAutoReload(false); // left before its controller came up
-    kioskArea = null;
-    if (kioskMapRO) { kioskMapRO.disconnect(); kioskMapRO = null; }
+    releaseKioskArea();
     kioskHandover = handover;
     if (kioskThemeRestore && !handover) { kioskThemeRestore(); kioskThemeRestore = null; }
     if (!handover) kioskThemeShown = null;

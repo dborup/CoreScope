@@ -12,8 +12,14 @@
  *   create()            an area is one static step fitted with fly(); a
  *                       tour in the same link is skipped with the note; a
  *                       burst of the map's resize events refits once
- *   DagiOutline         fitTo replaces the fixed 24 px padding
- *   live.js             the outline's fit goes to the kiosk, not the map
+ *   DagiOutline         fitTo replaces the fixed 24 px padding; a show()
+ *                       of the area still loading joins that load, and
+ *                       its fit is kept (#1040 review F1)
+ *   live.js             the outline's fit goes to the kiosk, not the map,
+ *                       also when the Area outline's init redraws it while
+ *                       it loads; initKiosk() hands a known area to the
+ *                       controller and fits with fitOptions; its map
+ *                       observer is released
  */
 'use strict';
 const fs = require('fs');
@@ -182,12 +188,6 @@ test('padding is the safe-area inset of the short side; maxZoom 12', () => {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(K.fitOptions(0, 375, 560))), { padding: [0, 0], maxZoom: 12 });
 });
 
-test('live.js\'s kiosk fly() fits with fitOptions (the inset), not a padding of its own', () => {
-  const live = read('public/live.js');
-  const fly = live.slice(live.indexOf('fly: (bounds, o) =>'), live.indexOf('reducedMotion: prefersReducedMotion'));
-  assert.ok(/K\.fitOptions\(kioskDisplay\(\)\.safeInsetVmin, window\.innerWidth, window\.innerHeight\)/.test(fly), fly);
-});
-
 // ── DagiFilter in kiosk ───────────────────────────────────────────────────
 section('=== #1040 DagiFilter: a kiosk takes its area from the link only ===');
 
@@ -202,11 +202,17 @@ test('syncFromUrl keeps tour= and the tour=A,B commas as written', () => {
   }
 });
 
-test('syncFromUrl still drops the less specific DAGI params of a link', () => {
-  const t = loadDagi('#/');
-  t.go('#/live?kiosk=1&tour=&kommune=0751&postnr=8000');
-  assert.strictEqual(t.DF.getSelected().param, 'postnr');
-  assert.ok(!/kommune=/.test(t.location.hash) && /postnr=8000/.test(t.location.hash), t.location.hash);
+test('syncFromUrl still drops the less specific DAGI params of a link, every other pair as written', () => {
+  for (const [h, want] of [
+    ['#/live?kiosk=1&tour=&kommune=0751&postnr=8000', '#/live?kiosk=1&tour=&postnr=8000'],
+    ['#/live?kiosk=1&tour=AAA,BBB&postnr=8000&every=60&kommune=0751', '#/live?kiosk=1&tour=AAA,BBB&postnr=8000&every=60'],
+    ['#/live?kiosk=1&tour=&kommune=%30751&every=60', '#/live?kiosk=1&tour=&kommune=0751&every=60'],
+    ['#/live?kiosk=1&tour=&kommune=&kommune=0751', '#/live?kiosk=1&tour=&kommune=0751'],
+  ]) {
+    const t = loadDagi('#/');
+    t.go(h);
+    assert.strictEqual(t.location.hash, want, h);
+  }
 });
 
 test('a kiosk link\'s area is not saved (storage untouched, with or without a saved choice)', async () => {
@@ -242,6 +248,22 @@ test('a pick and an unknown code in kiosk are not saved either', async () => {
   assert.strictEqual(t.DF.select({ param: 'kommune', code: '0751' }), true);
   assert.deepStrictEqual(t.writes, []);
   assert.strictEqual(t.storage['meshcore-dagi-filter'], JSON.stringify({ param: 'kommune', code: '0860' }));
+});
+
+test('an unknown or malformed code leaves the hash, every other pair as written (#1040 review F3)', async () => {
+  for (const [h, want] of [
+    ['#/live?kiosk=1&tour=&every=60&kommune=9999', '#/live?kiosk=1&tour=&every=60'],
+    ['#/live?kiosk=1&tour=AAA,BBB&kommune=9999&every=60', '#/live?kiosk=1&tour=AAA,BBB&every=60'],
+    ['#/live?kiosk=1&tour=&kommune=0751%3Cb%3E', '#/live?kiosk=1&tour='],
+    ['#/live?kiosk=1&tour=&kommune=%3Cimg%20src%3Dx%3E&region=', '#/live?kiosk=1&tour=&region='],
+  ]) {
+    const t = loadDagi('#/', { param: 'kommune', code: '0860' });
+    t.go(h);
+    await t.DF.ready();
+    assert.strictEqual(t.DF.getSelected(), null, h);
+    assert.strictEqual(t.location.hash, want, h);
+    assert.deepStrictEqual(t.writes, [], h);
+  }
 });
 
 test('leaving kiosk restores the saved choice (or none), and a normal link saves again', () => {
@@ -425,6 +447,57 @@ test('without fitTo the Map keeps its own fit (24 px)', async () => {
   assert.deepStrictEqual(Array.from(map.fits[0].o.padding), [24, 24]);
 });
 
+// A polygon request the test answers by hand (a slow network, a big area).
+function deferredFetch() {
+  const calls = [];
+  const fetchJson = () => new Promise((resolve) => calls.push(resolve));
+  return { calls, fetchJson, answer: (i) => calls[i]({}) };
+}
+
+test('a show() of the area still loading joins that load: one request, the fit kept (#1040 review F1)', async () => {
+  for (const order of [[true, false], [false, true], [true, true]]) {
+    const O = loadOutline();
+    const { map, L } = fakeLeaflet();
+    const net = deferredFetch();
+    const got = [];
+    const o = O.create({ L, map, fetchJson: net.fetchJson, decode: () => POLY, color: () => '', escape: (s) => s,
+      fitTo: (b) => got.push(b) });
+    const a = o.show('layer=kommune&code=0751', { fit: order[0] });
+    const b = o.show('layer=kommune&code=0751', { fit: order[1] });
+    assert.strictEqual(net.calls.length, 1, 'a second request for the area loading: ' + order);
+    net.answer(0);
+    await Promise.all([a, b]);
+    assert.deepStrictEqual(got, [AARHUS], 'fitted exactly once: ' + order);
+    assert.strictEqual(map.layers.size, 1, 'drawn once: ' + order);
+  }
+});
+
+test('a show() of another area, or a clear(), still drops the load in flight', async () => {
+  const O = loadOutline();
+  const { map, L } = fakeLeaflet();
+  const net = deferredFetch();
+  const got = [];
+  const o = O.create({ L, map, fetchJson: net.fetchJson, decode: () => POLY, color: () => '', escape: (s) => s,
+    fitTo: (b) => got.push(b) });
+  const a = o.show('q1', { fit: true });
+  const b = o.show('q2', { fit: false });
+  assert.strictEqual(net.calls.length, 2);
+  net.answer(0); net.answer(1);
+  await Promise.all([a, b]);
+  assert.deepStrictEqual(got, [], 'the dropped load fitted');
+  assert.strictEqual(o.query(), 'q2');
+  const c = o.show('q3', { fit: true });
+  o.clear();
+  net.answer(2);
+  await c;
+  assert.deepStrictEqual(got, []);
+  assert.strictEqual(map.layers.size, 0, 'the cleared load was drawn');
+  // The dropped answer is still cached: the next show() fits it, no request.
+  await o.show('q3', { fit: true });
+  assert.strictEqual(net.calls.length, 3);
+  assert.strictEqual(got.length, 1);
+});
+
 // ── live.js: the outline's fit goes to the kiosk ──────────────────────────
 const LIVE = read('public/live.js');
 function liveFn(name) {
@@ -435,7 +508,7 @@ function liveFn(name) {
   return (next ? rest.slice(0, next.index + 10) : rest) + '\n';
 }
 
-function liveDagi(kioskOn, withKiosk) {
+function liveDagi(kioskOn, withKiosk, net) {
   const { map, L } = fakeLeaflet();
   const shown = [];
   let ready;
@@ -445,7 +518,7 @@ function liveDagi(kioskOn, withKiosk) {
     kioskArea: null, dagiOutline: null, dagiChangeHandler: null, selectedAreaLayer: null, areaOutlinePending: false,
     localStorage: { getItem: () => null },
     document: { getElementById: () => null },
-    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    fetch: () => (net ? net.fetchJson() : Promise.resolve({})).then((b) => ({ ok: true, json: () => Promise.resolve(b) })),
     cssVar: () => '', escapeHtml: (s) => s,
     DagiFilter: {
       writeHash() {}, init() {}, onChange: (fn) => fn,
@@ -488,6 +561,97 @@ test('not kiosk: a cold link draws the outline without a fit (#740 owner decisio
   assert.strictEqual(t.map.fits.length, 0);
   assert.strictEqual(t.ctx.kioskArea, null);
   assert.strictEqual(t.map.layers.size, 1, 'the outline is drawn');
+});
+
+test('kiosk: the Area outline\'s init redrawing the slot while the area loads keeps the fit (#1040 review F1)', async () => {
+  const net = deferredFetch();
+  const t = liveDagi(true, true, net);
+  t.ready();
+  await flush();
+  assert.strictEqual(net.calls.length, 1, 'the link\'s outline is loading');
+  // live.js's Area outline refresh() with no Area selected (its init).
+  t.ctx.refreshLiveBoundary(false);
+  assert.strictEqual(net.calls.length, 1, 'the redraw asked again');
+  net.answer(0);
+  await flush(); await flush();
+  assert.deepStrictEqual(t.shown, [{ label: 'Aarhus', bounds: AARHUS }]);
+  assert.strictEqual(t.map.fits.length, 0);
+});
+
+// ── live.js initKiosk(): the controller and the map ───────────────────────
+// initKiosk runs in a sandbox with the real LiveKiosk helpers, a fake
+// create() that keeps its deps, a fake map and a ResizeObserver that counts.
+function liveKiosk(o) {
+  o = o || {};
+  const created = [], observers = [];
+  const container = { id: 'liveMap' };
+  const map = { fits: [], flies: [], invalidations: 0,
+    fitBounds(b, op) { this.fits.push({ b, op: JSON.parse(JSON.stringify(op)) }); },
+    flyToBounds(b, op) { this.flies.push({ b, op: JSON.parse(JSON.stringify(op)) }); },
+    getContainer: () => container, invalidateSize() { this.invalidations++; }, on() {}, off() {} };
+  const ctx = {
+    console, Promise, Object, JSON, URLSearchParams,
+    kioskOn: true, kiosk: null, liveGeneration: 1, map, kioskArea: o.kioskArea || null, kioskMapRO: null,
+    LiveKiosk: Object.assign({}, K, { create: (deps) => {
+      const c = { deps, shown: [], showArea(a) { this.shown.push(JSON.parse(JSON.stringify(a))); } };
+      created.push(c);
+      return c;
+    } }),
+    MeshConfigReady: Promise.resolve(), MC_KIOSK_CFG: undefined,
+    innerWidth: 1920, innerHeight: 1080,
+    hash: 'kiosk=1&tour=&kommune=0751',
+    document: { querySelector: () => ({}) },
+    location: { hash: '' }, navigator: {},
+    setKioskTheme() {}, applyKioskDisplay() {}, kioskDisplay: () => ({ safeInsetVmin: 10 }),
+    api() {}, prefersReducedMotion: () => false, liveMode() {}, navigate() {}, setKioskAutoReload() {}, moments: null,
+    ResizeObserver: class {
+      constructor(fn) { this.fn = fn; this.targets = []; this.off = false; observers.push(this); }
+      observe(t) { this.targets.push(t); }
+      disconnect() { this.off = true; }
+    },
+  };
+  ctx.window = ctx;
+  ctx.getHashParams = () => new URLSearchParams(ctx.hash);
+  vm.createContext(ctx);
+  vm.runInContext(liveFn('initKiosk') + liveFn('releaseKioskArea'), ctx);
+  return { ctx, map, created, observers, container };
+}
+
+section('=== #1040 live.js: initKiosk ===');
+
+test('an outline that arrived first is handed to the controller once it is made', async () => {
+  const t = liveKiosk({ kioskArea: { label: 'Aarhus', bounds: AARHUS } });
+  await t.ctx.initKiosk(1);
+  assert.strictEqual(t.created.length, 1);
+  assert.deepStrictEqual(t.created[0].shown, [{ label: 'Aarhus', bounds: AARHUS }]);
+  const u = liveKiosk();
+  await u.ctx.initKiosk(1);
+  assert.deepStrictEqual(u.created[0].shown, [], 'nothing to hand over yet');
+});
+
+test('the controller\'s fly() fits with the kiosk inset and maxZoom 12, animated or not', async () => {
+  const t = liveKiosk();
+  await t.ctx.initKiosk(1);
+  const fly = t.created[0].deps.fly;
+  fly(AARHUS, { animate: false });
+  fly(AARHUS, { animate: true });
+  // 10 vmin of 1920x1080 is 108 px.
+  assert.deepStrictEqual(t.map.fits, [{ b: AARHUS, op: { padding: [108, 108], maxZoom: 12, animate: false } }]);
+  assert.deepStrictEqual(t.map.flies, [{ b: AARHUS, op: { padding: [108, 108], maxZoom: 12, duration: 2.5 } }]);
+});
+
+test('an area kiosk observes the map\'s container; releaseKioskArea disconnects it and forgets the area', async () => {
+  const t = liveKiosk({ kioskArea: { label: 'Aarhus', bounds: AARHUS } });
+  await t.ctx.initKiosk(1);
+  assert.strictEqual(t.observers.length, 1);
+  assert.deepStrictEqual(t.observers[0].targets, [t.container]);
+  t.observers[0].fn();
+  assert.strictEqual(t.map.invalidations, 1, 'the observer tells Leaflet the new size');
+  t.ctx.releaseKioskArea();
+  assert.strictEqual(t.observers[0].off, true, 'the observer is left connected');
+  assert.strictEqual(t.ctx.kioskMapRO, null);
+  assert.strictEqual(t.ctx.kioskArea, null);
+  t.ctx.releaseKioskArea();
 });
 
 (async () => {
