@@ -593,6 +593,41 @@ func hiddenKeysJSON(keys []string) string {
 	return string(b)
 }
 
+// hiddenSetEpoch is the epoch of the store's hidden-identity snapshot, 0
+// without a store or before the first snapshot. Caches whose results leave
+// hidden identities out record it and are not served under another one.
+func (s *Server) hiddenSetEpoch() uint64 {
+	if s.store == nil {
+		return 0
+	}
+	if snap := s.store.hiddenSnap.Load(); snap != nil {
+		return snap.epoch
+	}
+	return 0
+}
+
+// hiddenNeighborKeys is every key the neighbour lists' test
+// (hidesObserverNeighbor: hidesIdentity over the nodes name) hides, as a
+// set the neighbour counts can match in SQL (#633): the snapshot's keys
+// (hidden adverts among them) plus hiddenIdentityKeys read live, i.e. both
+// blacklists and every key whose current name has a hidden prefix. Live
+// names make it a superset of the snapshot during its rebuild lag, never a
+// subset. nil when nothing can be hidden.
+func (s *Server) hiddenNeighborKeys() (map[string]struct{}, error) {
+	p, err := s.hiddenRows()
+	if err != nil || p == nil {
+		return nil, err
+	}
+	keys, err := hiddenIdentityKeys(s.db, s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	for k := range p.snap.pk {
+		keys[k] = struct{}{}
+	}
+	return keys, nil
+}
+
 // hiddenRows returns the predicate for rows read from SQLite: the store's
 // snapshot, or without a store the DB and config rule read now (an error
 // fails the request: fail closed).

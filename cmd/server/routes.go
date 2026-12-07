@@ -4058,9 +4058,14 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// the 1.9M-row observations table. #1122: an entry is only served
 	// under the visibility generation it was built under, so a blacklist
 	// or hidden-prefix change is served on the next request (O(1) check).
+	// #633: so is a change of the hidden-identity set (its epoch), which
+	// the neighbour counts depend on.
 	isDefault := r.URL.RawQuery == ""
 	gen := currentVisibilityGen(s.cfg)
-	fresh := func(e *observersCacheEntry) bool { return !s.observersCacheExpired(e.at) && e.gen == gen }
+	epoch := s.hiddenSetEpoch()
+	fresh := func(e *observersCacheEntry) bool {
+		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenEpoch == epoch
+	}
 	if isDefault {
 		if e, ok := s.loadObserversCache(); ok && fresh(e) {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
@@ -4078,13 +4083,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			}
 			// Read before the build: a change racing it leaves an
 			// entry the next request already rejects.
-			buildGen := currentVisibilityGen(s.cfg)
+			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenSetEpoch()
 			resp, herr := s.buildObserversDefaultResponse()
 			if herr != nil {
 				return nil, herr
 			}
 			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen}
+			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenEpoch: buildEpoch}
 			s.observersCacheV2.ptr.Store(entry)
 			return entry, nil
 		})
@@ -4092,9 +4097,9 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		// A flight started under an older generation is not served to
-		// this request: it falls through to an uncached build.
-		if entry := v.(*observersCacheEntry); entry.gen == gen {
+		// A flight started under an older generation or hidden epoch is
+		// not served to this request: it falls through to an uncached build.
+		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenEpoch == epoch {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
 			writeJSON(w, entry.resp)
 			return
@@ -4132,6 +4137,19 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 		observerIDs[i] = o.ID
 	}
 	nodeLocations := s.db.GetNodeLocationsByKeys(observerIDs)
+
+	// #633: every observer's neighbour count, hidden identities (#1023)
+	// left out. A failed lookup fails closed: the list is served without
+	// any count, never with one that might include a hidden neighbour.
+	hiddenKeys, err := s.hiddenNeighborKeys()
+	var tallies map[string]ObserverNeighborTally
+	if err == nil {
+		tallies, err = s.db.TallyObserverNeighbors(hiddenKeys)
+	}
+	if err != nil {
+		log.Printf("[observers] neighbour counts left out: %v", err)
+		tallies = nil
+	}
 
 	observerPtrs := make([]*Observer, len(observers))
 	for i := range observers {
@@ -4171,6 +4189,11 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			Lat:                   lat, Lon: lon, NodeRole: nodeRole,
 			CanRelay: o.CanRelay,
 			Hardware: observerHardware(o.Model),
+		}
+		if t, ok := tallies[o.ID]; tallies != nil && (ok || o.LastNeighborsReportAt != nil) {
+			n := t.Visible
+			resp.NeighborsCount = &n
+			resp.NeighborsTotal = servedNeighborsTotal(t.Total, t.Visible, t.Hidden)
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
 		applyObserverPostnummer(&resp, o, placements)
@@ -4243,16 +4266,18 @@ func (s *Server) handleObserverNeighbors(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	neighbors, reportedAt, err := s.db.GetObserverNeighbors(id)
+	stored, reportedAt, total, err := s.db.GetObserverNeighbors(id)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	// A hidden neighbour (#1023 M3) is left out, like a blacklisted observer.
-	neighbors = visibleOf(s.hiddenIdentities(), neighbors, hidesObserverNeighbor)
-	writeJSON(w, map[string]interface{}{
-		"neighbors":  neighbors,
-		"reportedAt": reportedAt,
+	// A hidden neighbour (#1023 M3) is left out, like a blacklisted
+	// observer, and is not part of the served total (#633).
+	neighbors := visibleOf(s.hiddenIdentities(), stored, hidesObserverNeighbor)
+	writeJSON(w, ObserverNeighborsResp{
+		Neighbors:      neighbors,
+		ReportedAt:     reportedAt,
+		TotalNeighbors: servedNeighborsTotal(total, len(neighbors), len(stored)-len(neighbors)),
 	})
 }
 
@@ -4317,10 +4342,17 @@ func (s *Server) handleObserverNeighborMetrics(w http.ResponseWriter, r *http.Re
 
 	// A hidden neighbour's link history answers exactly like a link never
 	// reported (#1023 M3), so the answer does not tell that it is hidden:
-	// its row is left out of the neighbour lists above.
+	// its row is left out of the neighbour lists above. The test is the
+	// lists' own, name-aware one (#633): by key alone, a node renamed to a
+	// hidden prefix was still served here until the hidden snapshot's
+	// next rebuild.
+	name, err := s.db.nodeNameByPubkey(pubkey)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
 	metrics := []NeighborMetricPoint{}
-	if !s.hiddenIdentities().hidesKey(pubkey) {
-		var err error
+	if !s.hiddenIdentities().hidesIdentity(pubkey, name) {
 		if metrics, err = s.db.GetObserverNeighborMetrics(id, pubkey, since, until); err != nil {
 			writeError(w, 500, err.Error())
 			return
