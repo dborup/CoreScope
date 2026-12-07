@@ -125,6 +125,23 @@ t('ariaLabel: singular, none, and capped', () => {
   assert.strictEqual(U.ariaLabel(off), 'Score 30 %, capped while offline, 2 deductions');
 });
 
+// A neighbour report 30 h old sits between the old 24 h and the new 48 h
+// default, so it tells them apart (#1205 review r4 N2): free under 48 h,
+// −10 under 24 h. The 60 h fixtures above are stale under both.
+const quiet = { id: 'AA05', name: 'Quiet', last_seen: ago(MIN), last_packet_at: ago(MIN), hasPosition: true, last_neighbors_report_at: ago(30 * HOUR) };
+
+t('a neighbour report 30 h old costs nothing under the 48 h default, 10 under 24 h', () => {
+  assert.strictEqual(S.DEFAULTS.neighborsStaleHours, 48);
+  const def = S.compute(quiet, deps());
+  assert.strictEqual(def.score, 100);
+  assert.strictEqual(U.ariaLabel(def), 'Score 100 %, no deductions');
+  assert.ok(U.cellHtml(def).includes('>100 %<'));
+  const old = S.compute(quiet, deps({ config: { neighborsStaleHours: 24 } }));
+  assert.strictEqual(old.score, 90);
+  assert.strictEqual(U.ariaLabel(old), 'Score 90 %, 1 deduction');
+  assert.deepStrictEqual([...S.deductions(old)].map(d => U.deductionText(d)), ['Neighbour reports stopped −10']);
+});
+
 t('cellHtml: no result is a muted dash with no action', () => {
   const html = U.cellHtml(null);
   assert.ok(html.includes('—') && !html.includes('data-action'), html);

@@ -11,7 +11,8 @@
  *   PERFECT 100 · STALE 65 (Stale −15, no position −20) · LAG 60 (packets
  *   lag −10, naive + 4000 s offset −20, neighbour reports stopped −10) ·
  *   NEVER 50 (no position −20, never a packet −20, 400 s offset −10) ·
- *   OFFLINE 30 (Offline −30, capped).
+ *   OFFLINE 30 (Offline −30, capped) · QUIET 100 (a neighbour report 30 h
+ *   old is inside the 48 h default; under 24 h it would cost 10).
  *
  *   1. 1280x800, light and dark: the Score column right after Status; every
  *      seeded score, band and accessible name; every row's sort value
@@ -50,6 +51,7 @@ const STALE = '1183d20000000000000000000000000000000000000000000000000000000002'
 const LAG = '1183d30000000000000000000000000000000000000000000000000000000003';
 const NEVER = '1183d40000000000000000000000000000000000000000000000000000000004';
 const OFFLINE = '1183d50000000000000000000000000000000000000000000000000000000005';
+const QUIET = '1183d60000000000000000000000000000000000000000000000000000000006';
 const SEED = 'test-fixtures/seed-1183-observer-score.sql';
 const SKEW = [
   { observerID: LAG, offsetSec: 4000, samples: 6 },
@@ -61,6 +63,7 @@ const WANT = {
   [LAG]: { score: 60, band: 'warn', label: 'Score 60 %, 3 deductions', deds: [['Naive timestamps, Clock off by 67 min −20', 'clock'], ['Packets lag the status −10', 'packets'], ['Neighbour reports stopped −10', 'neighbors']] },
   [NEVER]: { score: 50, band: 'bad', label: 'Score 50 %, 3 deductions', deds: [['Position missing −20', 'position'], ['No packet ever −20', 'packets'], ['Clock off by 7 min −10', 'clock-offset']] },
   [OFFLINE]: { score: 30, band: 'bad', label: 'Score 30 %, capped while offline, 1 deduction', deds: [['Offline −30', 'reporting']] },
+  [QUIET]: { score: 100, band: 'good', label: 'Score 100 %, no deductions', deds: [] },
 };
 const BD = 'dialog[data-testid="obs-score-breakdown"]';
 const ANY_DLG = 'dialog.obs-pos-help';
@@ -442,6 +445,7 @@ async function main() {
       for (const id of Object.keys(WANT)) assert.ok(ids.has(id), id);
       const cfg = await (await fetch(srv.base + '/api/config/client')).json();
       assert.deepEqual(cfg.observerScore.weights, { reporting: 30, position: 20, packets: 20, clock: 20, neighbors: 10 });
+      assert.equal(cfg.observerScore.neighborsStaleHours, 48, 'the neighbour default (#1205 review r4 N2)');
     });
     for (const theme of ['light', 'dark']) {
       await step('1280x800 ' + theme + ': the column, scores, bands, breakdown, help topics, keyboard', async () => {

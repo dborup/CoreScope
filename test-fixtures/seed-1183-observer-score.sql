@@ -12,10 +12,14 @@
 --   1183d4...: Online, no position (-20), never a packet (-20), a 400 s
 --              offset (warning, -10) -> 50. Its name carries markup.
 --   1183d5...: Offline (3 days), GPS -> 70, capped at 30.
+--   1183d6...: as 1183d1, but its last neighbour report is 30 h old: inside
+--              the 48 h default, so it costs nothing -> 100 (under the old
+--              24 h default it would be 90).
 INSERT INTO nodes (public_key, name, role, lat, lon, first_seen, last_seen, advert_count) VALUES
  ('1183d10000000000000000000000000000000000000000000000000000000001', 'E2E 1183 Perfect node', 'repeater', 55.6761, 12.5683, datetime('now', '-1 day'), datetime('now'), 1),
  ('1183d30000000000000000000000000000000000000000000000000000000003', 'E2E 1183 Lag node', 'repeater', 55.40, 10.38, datetime('now', '-1 day'), datetime('now'), 1),
- ('1183d50000000000000000000000000000000000000000000000000000000005', 'E2E 1183 Offline node', 'repeater', 57.05, 9.92, datetime('now', '-4 days'), datetime('now', '-3 days'), 1);
+ ('1183d50000000000000000000000000000000000000000000000000000000005', 'E2E 1183 Offline node', 'repeater', 57.05, 9.92, datetime('now', '-4 days'), datetime('now', '-3 days'), 1),
+ ('1183d60000000000000000000000000000000000000000000000000000000006', 'E2E 1183 Quiet node', 'repeater', 56.15, 10.20, datetime('now', '-1 day'), datetime('now'), 1);
 
 INSERT INTO observers (id, name, iata, first_seen, last_seen, packet_count, last_packet_at, clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at, last_neighbors_report_at) VALUES
  ('1183d10000000000000000000000000000000000000000000000000000000001', 'E2E 1183 Perfect', 'CPH', datetime('now', '-1 day'),
@@ -27,4 +31,6 @@ INSERT INTO observers (id, name, iata, first_seen, last_seen, packet_count, last
  ('1183d40000000000000000000000000000000000000000000000000000000004', 'E2E 1183 Never <img src=x onerror="window.__xss1183=1">', NULL, datetime('now', '-1 day'),
    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 0, NULL, NULL, 0, NULL, NULL),
  ('1183d50000000000000000000000000000000000000000000000000000000005', 'E2E 1183 Offline', 'CPH', datetime('now', '-4 days'),
-   strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days'), 3, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days'), NULL, 0, NULL, NULL);
+   strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days'), 3, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-3 days'), NULL, 0, NULL, NULL),
+ ('1183d60000000000000000000000000000000000000000000000000000000006', 'E2E 1183 Quiet', 'CPH', datetime('now', '-1 day'),
+   strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 6, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), NULL, 0, NULL, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 hours'));
