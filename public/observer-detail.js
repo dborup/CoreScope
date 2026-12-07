@@ -393,33 +393,43 @@ window.ObserverDetailNaiveBanner = {
   // expanded chart (openNeighborSnrModal) doesn't need a second fetch.
   const _neighborMetricsCache = {};
 
-  // Fetched per-row, after the Direct Neighbors table is in the DOM --
-  // mirrors the RF Health grid's loadRFSparkline pattern (async, non-fatal
-  // on failure, since the sparkline is a nice-to-have, not core content).
+  // One row's SNR-trend cell from its points (oldest first).
+  function renderNeighborSpark(container, n, metrics) {
+    _neighborMetricsCache[n.pubkey] = { metrics: metrics, label: n.name || n.pubkey };
+    const values = metrics.map(function(m) { return m.snr; }).filter(function(v) { return v != null; });
+    const clickable = values.length > 0 ? ' class="nb-spark-clickable" data-nb-pubkey="' + escapeHtml(n.pubkey) + '" style="cursor:pointer" title="Click for a larger chart"' : '';
+    if (values.length > 1) {
+      const latest = values[values.length - 1];
+      container.outerHTML = '<span' + clickable + '>' + neighborSnrSparkline(values, 80, 20) + ' <span class="text-muted" style="font-size:10px">' + latest.toFixed(1) + ' dB</span></span>';
+    } else if (values.length === 1) {
+      container.outerHTML = '<span' + clickable + '><span class="text-muted" style="font-size:10px">' + values[0].toFixed(1) + ' dB</span></span>';
+    } else {
+      container.outerHTML = '<span class="text-muted" style="font-size:10px">no data</span>';
+    }
+  }
+
+  // #633 M3: every row's series in ONE request (it was one per row), after
+  // the Direct Neighbors table is in the DOM. Async and non-fatal on
+  // failure: the sparkline is a nice-to-have, not core content. A row the
+  // response has no series for shows "no data".
   async function loadNeighborSnrSparklines(observerId, neighborsData) {
     const neighbors = (neighborsData && Array.isArray(neighborsData.neighbors)) ? neighborsData.neighbors : [];
-    for (const n of neighbors) {
-      if (!n.pubkey) continue;
-      const container = document.getElementById('nb-spark-' + n.pubkey);
-      if (!container) continue;
-      try {
-        const data = await api('/observers/' + encodeURIComponent(observerId) + '/neighbors/' + encodeURIComponent(n.pubkey) + '/metrics');
-        const metrics = data.metrics || [];
-        _neighborMetricsCache[n.pubkey] = { metrics: metrics, label: n.name || n.pubkey };
-        const values = metrics.map(function(m) { return m.snr; }).filter(function(v) { return v != null; });
-        const clickable = values.length > 0 ? ' class="nb-spark-clickable" data-nb-pubkey="' + escapeHtml(n.pubkey) + '" style="cursor:pointer" title="Click for a larger chart"' : '';
-        if (values.length > 1) {
-          const latest = values[values.length - 1];
-          container.outerHTML = '<span' + clickable + '>' + neighborSnrSparkline(values, 80, 20) + ' <span class="text-muted" style="font-size:10px">' + latest.toFixed(1) + ' dB</span></span>';
-        } else if (values.length === 1) {
-          container.outerHTML = '<span' + clickable + '><span class="text-muted" style="font-size:10px">' + values[0].toFixed(1) + ' dB</span></span>';
-        } else {
-          container.outerHTML = '<span class="text-muted" style="font-size:10px">no data</span>';
-        }
-      } catch (e) {
-        if (container) container.outerHTML = '<span class="text-muted" style="font-size:10px">—</span>';
-      }
+    const rows = [];
+    neighbors.forEach(function(n) {
+      const container = n.pubkey ? document.getElementById('nb-spark-' + n.pubkey) : null;
+      if (container) rows.push({ n: n, container: container });
+    });
+    if (!rows.length) return;
+    let byKey;
+    try {
+      const data = await api('/observers/' + encodeURIComponent(observerId) + '/neighbors/metrics');
+      byKey = new Map();
+      ((data && data.series) || []).forEach(function(s) { if (s && s.pubkey) byKey.set(s.pubkey, s.points || []); });
+    } catch (e) {
+      rows.forEach(function(r) { r.container.outerHTML = '<span class="text-muted" style="font-size:10px">—</span>'; });
+      return;
     }
+    rows.forEach(function(r) { renderNeighborSpark(r.container, r.n, byKey.get(r.n.pubkey) || []); });
   }
   window.loadNeighborSnrSparklines = loadNeighborSnrSparklines;
 

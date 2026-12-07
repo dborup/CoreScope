@@ -22,6 +22,8 @@
  *    order/values, the heading summary, ?section=neighbors scroll + focus.
  * 3. Privacy (DOM): the hidden neighbour's name, key prefix and SNR appear
  *    nowhere, and the table holds exactly the served rows.
+ * 4. #633 M3: the SNR-trend column comes from exactly one bulk
+ *    /neighbors/metrics request per page view, never one per row.
  *
  * SCREENSHOT_DIR=<dir> also writes screenshots at both sizes in both themes.
  *
@@ -81,6 +83,7 @@ function patchRow(o) {
 }
 
 async function mockObserverApi(page) {
+  page.__633requests = { bulk: 0, perLink: 0 };
   await page.route((url) => url.pathname.startsWith('/api/observers'), async (route) => {
     const p = new URL(route.request().url()).pathname;
     if (p === '/api/observers') {
@@ -94,14 +97,23 @@ async function mockObserverApi(page) {
       return route.fulfill({ response: res, json: patchRow(await res.json()) });
     }
     if (p === '/api/observers/' + A + '/neighbors') return route.fulfill({ json: NEIGHBORS_A });
+    // #633 M3: the page's one bulk request for every row's SNR trend.
+    if (/^\/api\/observers\/[^/]+\/neighbors\/metrics$/.test(p)) {
+      page.__633requests.bulk++;
+      return route.fulfill({ json: { series: NEIGHBORS_A.neighbors.map((n) => ({ pubkey: n.pubkey, points: seriesOf(n) })) } });
+    }
     const m = p.match(/^\/api\/observers\/[^/]+\/neighbors\/([^/]+)\/metrics$/);
     if (m) {
-      const snr = (NEIGHBORS_A.neighbors.find((n) => n.pubkey === m[1]) || {}).snr;
-      const v = snr == null ? 1 : snr;
-      return route.fulfill({ json: { metrics: [{ timestamp: T30H, snr: v - 1, heardSecsAgo: 90 }, { timestamp: T3H, snr: v, heardSecsAgo: 42 }] } });
+      page.__633requests.perLink++;
+      return route.fulfill({ json: { metrics: seriesOf(NEIGHBORS_A.neighbors.find((n) => n.pubkey === m[1]) || {}) } });
     }
     return route.continue();
   });
+}
+
+function seriesOf(n) {
+  const v = n.snr == null ? 1 : n.snr;
+  return [{ timestamp: T30H, snr: v - 1, heardSecsAgo: 90 }, { timestamp: T3H, snr: v, heardSecsAgo: 42 }];
 }
 
 async function newPage(browser, opts) {
@@ -288,6 +300,14 @@ async function headingInView(page, vh) {
       assert(rows[1].scope === 'no reply', 'timeout text: ' + rows[1].scope);
       const summary = await page.textContent('#obsNeighborsSummary');
       assert(summary === '3 of 34 listed · report 3h ago', 'heading summary: ' + JSON.stringify(summary));
+      // #633 M3: every SNR-trend cell filled from ONE bulk request, none
+      // per row (it was 1 + N requests before).
+      await page.waitForFunction(() => document.querySelectorAll('#obsNeighborsTable .obs-dn-spark').length === 0, null, { timeout: 8000 });
+      const sparks = await page.$$eval('#obsNeighborsTable tbody tr', (trs) => trs.map((tr) => !!tr.cells[5].querySelector('svg')));
+      assert(sparks.every(Boolean), 'every row has a sparkline: ' + JSON.stringify(sparks));
+      await page.waitForTimeout(500);
+      assert(page.__633requests.bulk === 1 && page.__633requests.perLink === 0,
+        'expected exactly one bulk /neighbors/metrics request and no per-link ones: ' + JSON.stringify(page.__633requests));
       await assertNoHiddenTrace(page);
       await page.waitForTimeout(600);
       await shot(page, '633-1280-detail-' + scheme);
