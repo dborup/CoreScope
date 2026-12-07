@@ -159,7 +159,8 @@ window.ObserverDetailNaiveBanner = {
       const obsP = api('/observers/' + encodeURIComponent(loadId));
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
       const skewP = api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; });
-      const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return { neighbors: [], reportedAt: '' }; });
+      // null: no answer, which is no evidence of an empty report (#633 M2).
+      const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
       analyticsP.catch(function() {});
       const obs = await obsP;
@@ -181,9 +182,9 @@ window.ObserverDetailNaiveBanner = {
       neighborsP.then(function(neighborsData) {
         if (generation !== detailGeneration) return;
         var region = document.getElementById('obsNeighborsRegion');
-        if (region) region.innerHTML = renderDirectNeighbors(neighborsData);
+        if (region) region.innerHTML = renderDirectNeighbors(neighborsData, obs);
         var summary = document.getElementById('obsNeighborsSummary');
-        if (summary) summary.textContent = directNeighborsHeading(neighborsData);
+        if (summary) summary.textContent = directNeighborsHeading(neighborsData, obs);
         var nbTable = document.getElementById('obsNeighborsTable');
         if (nbTable && window.TableResponsive) window.TableResponsive.register(nbTable);
         loadNeighborSnrSparklines(loadId, neighborsData);
@@ -254,6 +255,11 @@ window.ObserverDetailNaiveBanner = {
     }
   }
 
+  // "As of 3h ago" under the Direct Neighbors table or note.
+  function directNeighborsAsOf(reportedAt) {
+    return reportedAt ? '<div class="text-muted obs-dn-asof">As of ' + timeAgo(reportedAt) + '</div>' : '';
+  }
+
   // #1865 follow-up (cwichura, PR #1867): renders the observer's own
   // firmware-reported zero-hop neighbor set -- ground truth, distinct from
   // the packet-path-inferred neighbor graph elsewhere in the app. Absence
@@ -262,11 +268,16 @@ window.ObserverDetailNaiveBanner = {
   // #633 M2: SNR and Last heard come from the report itself (the server's
   // metrics row at reported_at); rows are sorted by SNR, strongest first.
   // Hidden neighbours are never in the response (#633 M1), and nothing here
-  // adds a row or a number for them.
-  function renderDirectNeighbors(neighborsData) {
+  // adds a row or a number for them. observer (the /api/observers/{id} row)
+  // dates a report that lists no neighbour (#1212 review F4).
+  function renderDirectNeighbors(neighborsData, observer) {
     const NR = window.ObserverNeighborReport;
     const neighbors = (neighborsData && Array.isArray(neighborsData.neighbors)) ? NR.sortBySnr(neighborsData.neighbors) : [];
     if (neighbors.length === 0) {
+      const report = NR.pageSummary(neighborsData, observer);
+      if (report.reported) {
+        return '<div class="text-muted obs-dn-note">The latest report lists no neighbors.</div>' + directNeighborsAsOf(report.at);
+      }
       return '<div class="text-muted obs-dn-note" title="/neighbors reports are opt-in firmware and unavailable on non-PSRAM hardware">No direct-neighbor data reported yet.</div>';
     }
     const reportedAt = neighborsData.reportedAt || '';
@@ -304,19 +315,17 @@ window.ObserverDetailNaiveBanner = {
         : '<span class="text-muted">—</span>';
       return '<tr><td>' + nameCell + '</td><td data-testid="obs-dn-snr">' + snrValueCell + '</td><td data-testid="obs-dn-heard">' + heardCell + '</td><td class="col-scope-list">' + scopeCell + '</td><td>' + evidenceCell + '</td><td>' + snrCell + '</td></tr>';
     }).join('');
-    const asOf = reportedAt
-      ? '<div class="text-muted obs-dn-asof">As of ' + timeAgo(reportedAt) + '</div>'
-      : '';
     // data-priority (TableResponsive breakpoints): 5 hides at <= 768 px, so
-    // only the SNR trend goes behind "+N hidden" on phones.
+    // Packet Evidence and the SNR trend go behind "+N hidden" on phones, and
+    // the other four fit the card at 360 px (#1212 review F3).
     return '<div class="table-fluid-wrap"><table class="data-table obs-dn-table" id="obsNeighborsTable"><thead><tr>' +
       '<th scope="col" data-priority="1">Neighbor</th>' +
       '<th scope="col" data-priority="1" title="Latest SNR, from the observer\'s last /neighbors report">SNR</th>' +
       '<th scope="col" data-priority="1" title="When the observer last heard this neighbor: the report time minus its heard_secs_ago">Last heard</th>' +
       '<th scope="col" data-priority="1">Configured Scope</th>' +
-      '<th scope="col" data-priority="1" title="Cross-referenced against the packet-derived neighbor graph">Packet Evidence</th>' +
+      '<th scope="col" data-priority="5" title="Cross-referenced against the packet-derived neighbor graph">Packet Evidence</th>' +
       '<th scope="col" data-priority="5" title="SNR trend from this observer\'s /neighbors reports, most recent 30 days">SNR Trend</th>' +
-      '</tr></thead><tbody>' + rows + '</tbody></table></div>' + asOf;
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' + directNeighborsAsOf(reportedAt);
   }
   window.renderDirectNeighbors = renderDirectNeighbors;
 
@@ -324,13 +333,9 @@ window.ObserverDetailNaiveBanner = {
   // 3h ago" or "12 of 34 listed · report 3h ago". The count is the rows the
   // server sent (hidden ones are never among them); the total is the
   // server's, which already leaves the hidden out.
-  function directNeighborsHeading(neighborsData) {
-    const d = neighborsData || {};
-    return window.ObserverNeighborReport.headingText(window.ObserverNeighborReport.neighborsSummary({
-      last_neighbors_report_at: d.reportedAt,
-      neighbors_count: Array.isArray(d.neighbors) ? d.neighbors.length : null,
-      neighbors_total: d.totalNeighbors,
-    }), timeAgo);
+  function directNeighborsHeading(neighborsData, observer) {
+    const NR = window.ObserverNeighborReport;
+    return NR.headingText(NR.pageSummary(neighborsData, observer), timeAgo);
   }
   window.directNeighborsHeading = directNeighborsHeading;
 

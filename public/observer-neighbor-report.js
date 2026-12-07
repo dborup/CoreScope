@@ -49,6 +49,22 @@ window.ObserverNeighborReport = (function () {
     };
   }
 
+  // The observer page's summary of the latest report, from its /neighbors
+  // answer: the rows it lists and its totalNeighbors. A report with no
+  // visible neighbour leaves /neighbors no row to date it by (reportedAt
+  // ""), so the observer row's report time dates it, and the page says
+  // "0 of 5 listed" as the list and the slide-over do (#1212 review F4).
+  // No answer (the request failed) is no report.
+  function pageSummary(neighborsData, observer) {
+    if (!neighborsData) return neighborsSummary(null);
+    var listed = Array.isArray(neighborsData.neighbors) ? neighborsData.neighbors.length : 0;
+    return neighborsSummary({
+      last_neighbors_report_at: neighborsData.reportedAt || (observer && observer.last_neighbors_report_at),
+      neighbors_count: listed,
+      neighbors_total: neighborsData.totalNeighbors,
+    });
+  }
+
   // The list cell's text "3h ago · 12" (the total is in its title), the
   // slide-over's long form "3h ago · 12 of 34 listed", or "3h ago" when the
   // server sent no count.
@@ -120,7 +136,6 @@ window.ObserverNeighborReport = (function () {
   }
 
   // The list column's sort value: "<report ms>:<count>", or "" for never.
-  // compareReport sorts by time, ties by count, an unknown part last.
   function sortValue(s) {
     if (!s || !s.reported) return '';
     var ms = Date.parse(s.at);
@@ -128,30 +143,27 @@ window.ObserverNeighborReport = (function () {
     return ms + ':' + (s.count != null ? s.count : '');
   }
 
+  // By time, ties by count. TableSort multiplies the result by the
+  // direction, so an unknown part must be a plain lowest value, not "always
+  // last": a never-reporting observer is 0, as the numeric column sorted it
+  // before (Number('') = 0), and an unknown count is below 0.
   function parseSortValue(v) {
     var parts = String(v == null ? '' : v).split(':');
-    var ms = parts[0] === '' ? NaN : Number(parts[0]);
+    var ms = Number(parts[0]);
     var c = parts.length > 1 && parts[1] !== '' ? Number(parts[1]) : NaN;
-    return { ms: ms, c: c };
-  }
-
-  function cmpNum(a, b) {
-    var an = isNaN(a), bn = isNaN(b);
-    if (an && bn) return 0;
-    if (an) return 1;
-    if (bn) return -1;
-    return a - b;
+    return { ms: isFinite(ms) ? ms : 0, c: isFinite(c) ? c : -1 };
   }
 
   function compareReport(a, b) {
     var pa = parseSortValue(a), pb = parseSortValue(b);
-    return cmpNum(pa.ms, pb.ms) || cmpNum(pa.c, pb.c);
+    return pa.ms - pb.ms || pa.c - pb.c;
   }
 
   return {
     HEARD_UNKNOWN_TITLE: HEARD_UNKNOWN_TITLE,
     countText: countText,
     neighborsSummary: neighborsSummary,
+    pageSummary: pageSummary,
     reportText: reportText,
     reportTitle: reportTitle,
     headingText: headingText,
