@@ -55,6 +55,7 @@ func setupTestDB(t testing.TB) *DB {
 			inactive INTEGER DEFAULT 0,
 			last_packet_at TEXT DEFAULT NULL,
 			last_neighbors_report_at TEXT DEFAULT NULL,
+			last_neighbors_total INTEGER DEFAULT NULL,
 			clock_skew_seconds INTEGER DEFAULT NULL,
 			clock_skew_count_24h INTEGER DEFAULT 0,
 			clock_last_naive_at TEXT DEFAULT NULL
@@ -111,6 +112,8 @@ func setupTestDB(t testing.TB) *DB {
 			reported_at TEXT,
 			PRIMARY KEY (observer_id, neighbor_pubkey)
 		);
+		-- dbschema.ObserverNeighborsPubkeyIndex (#633), as the ingestor creates it.
+		CREATE INDEX idx_observer_neighbors_neighbor ON observer_neighbors(neighbor_pubkey);
 
 		CREATE TABLE neighbor_edges (
 			node_a TEXT NOT NULL,
@@ -171,6 +174,7 @@ func setupTestDB(t testing.TB) *DB {
 	db.isV3Flag.forceTrue()
 	db.hasResolvedPathFlag.forceTrue()
 	db.hasObserverMetricsFlag.forceTrue() // the fixture schema above creates observer_metrics
+	db.hasNeighborsTotalFlag.forceTrue()  // observers.last_neighbors_total is in the schema above
 	return db
 }
 

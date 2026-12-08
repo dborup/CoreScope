@@ -1837,6 +1837,13 @@ type ObserverNeighbor struct {
 	// smarter" -- this surfaces the mismatch; it does not yet feed the
 	// disambiguator's own scoring, which would be a separate, larger change).
 	SeenViaPackets bool `json:"seenViaPackets"`
+	// SNR and HeardSecsAgo are this neighbour's readings in the snapshot's
+	// own report (#633): the observer_neighbor_metrics row whose timestamp
+	// is the snapshot's reported_at, a primary-key lookup. Both are null
+	// when that report carried no SNR (no metrics row); heardSecsAgo is
+	// also null when the firmware did not know it (it never sends 0).
+	SNR          *float64 `json:"snr"`
+	HeardSecsAgo *int     `json:"heardSecsAgo"`
 }
 
 // packetGraphNeighbors returns the set of lowercase pubkeys that
@@ -1869,33 +1876,67 @@ func (db *DB) packetGraphNeighbors(pubkey string) (map[string]bool, error) {
 // the shared report timestamp all rows carry (from observer_neighbors.
 // reported_at, which the ingestor sets identically for every row in a
 // single replace). Each entry is cross-referenced against the
-// packet-derived neighbor_edges graph via SeenViaPackets.
-func (db *DB) GetObserverNeighbors(observerID string) ([]ObserverNeighbor, string, error) {
+// packet-derived neighbor_edges graph via SeenViaPackets, and carries its
+// SNR and heard time from the same report (#633). total is the report's
+// own total_neighbors as the ingestor stored it (#633 M0), nil when not
+// stored or believed, or while the column does not exist yet (a
+// self-healing optional column); the caller decides what of it may be
+// served.
+func (db *DB) GetObserverNeighbors(observerID string) (neighbors []ObserverNeighbor, reportedAt string, total *int, err error) {
 	packetNeighbors, err := db.packetGraphNeighbors(strings.ToLower(observerID))
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
+	if db.hasNeighborsTotal() {
+		var storedTotal sql.NullInt64
+		if err := db.conn.QueryRow(`SELECT last_neighbors_total FROM observers WHERE id = ?`, observerID).Scan(&storedTotal); err != nil && err != sql.ErrNoRows {
+			return nil, "", nil, err
+		}
+		if storedTotal.Valid {
+			v := int(storedTotal.Int64)
+			total = &v
+		}
+	}
+
+	// The metrics row of the snapshot's own report: the ingestor writes
+	// both with the same normalised report time, so this is a primary-key
+	// lookup. A newer row (an out-of-order report whose snapshot lost) is
+	// never picked.
 	rows, err := db.conn.Query(`
-		SELECT on2.neighbor_pubkey, on2.scopes, on2.status, on2.reported_at, n.name, n.role
+		SELECT on2.neighbor_pubkey, on2.scopes, on2.status, on2.reported_at, n.name, n.role,
+		       m.snr, m.heard_secs_ago
 		FROM observer_neighbors on2
 		LEFT JOIN nodes n ON n.public_key = on2.neighbor_pubkey
+		LEFT JOIN observer_neighbor_metrics m
+		       ON m.observer_id = on2.observer_id
+		      AND m.neighbor_pubkey = on2.neighbor_pubkey
+		      AND m.timestamp = on2.reported_at
 		WHERE on2.observer_id = ?
 		ORDER BY on2.neighbor_pubkey`, observerID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer rows.Close()
 
 	result := []ObserverNeighbor{}
-	var reportedAt string
 	for rows.Next() {
 		var n ObserverNeighbor
 		var scopes, reportedAtCol, name, role sql.NullString
-		if err := rows.Scan(&n.Pubkey, &scopes, &n.Status, &reportedAtCol, &name, &role); err != nil {
-			return nil, "", err
+		var snr sql.NullFloat64
+		var heard sql.NullInt64
+		if err := rows.Scan(&n.Pubkey, &scopes, &n.Status, &reportedAtCol, &name, &role, &snr, &heard); err != nil {
+			return nil, "", nil, err
 		}
 		n.SeenViaPackets = packetNeighbors[n.Pubkey]
+		if snr.Valid {
+			v := snr.Float64
+			n.SNR = &v
+		}
+		if heard.Valid {
+			v := int(heard.Int64)
+			n.HeardSecsAgo = &v
+		}
 		if scopes.Valid && scopes.String != "" {
 			s := scopes.String
 			n.Scopes = &s
@@ -1913,7 +1954,77 @@ func (db *DB) GetObserverNeighbors(observerID string) ([]ObserverNeighbor, strin
 		}
 		result = append(result, n)
 	}
-	return result, reportedAt, rows.Err()
+	return result, reportedAt, total, rows.Err()
+}
+
+// ObserverNeighborTally is one observer's latest /neighbors snapshot as
+// /api/observers counts it (#633): its stored rows split into those whose
+// neighbour key is in the caller's hidden set and the rest, and the
+// report's stored total_neighbors (nil when none).
+type ObserverNeighborTally struct {
+	Visible, Hidden int
+	Total           *int
+}
+
+// TallyObserverNeighbors counts every observer's snapshot rows in SQL: all
+// rows per observer, then the rows whose neighbour key is in hidden (lower
+// case), so no row is read into Go; the hidden keys are looked up through
+// the ingestor's index on neighbor_pubkey. Observers with a stored total
+// but no rows are included. Totals are read only once the
+// last_neighbors_total column exists. One small struct per observer.
+func (db *DB) TallyObserverNeighbors(hidden map[string]struct{}) (map[string]ObserverNeighborTally, error) {
+	out := map[string]ObserverNeighborTally{}
+	count := func(query string, args []interface{}, add func(t *ObserverNeighborTally, n int)) error {
+		rows, err := db.conn.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var n int
+			if err := rows.Scan(&id, &n); err != nil {
+				return err
+			}
+			t := out[id]
+			add(&t, n)
+			out[id] = t
+		}
+		return rows.Err()
+	}
+	if err := count(`SELECT observer_id, COUNT(*) FROM observer_neighbors GROUP BY observer_id`, nil,
+		func(t *ObserverNeighborTally, n int) { t.Visible += n }); err != nil {
+		return nil, err
+	}
+	keys := make([]interface{}, 0, len(hidden))
+	for k := range hidden {
+		keys = append(keys, k)
+	}
+	const chunk = 500 // under SQLite's parameter limit
+	for i := 0; i < len(keys); i += chunk {
+		part := keys[i:min(i+chunk, len(keys))]
+		q := `SELECT observer_id, COUNT(*) FROM observer_neighbors WHERE neighbor_pubkey IN (?` +
+			strings.Repeat(",?", len(part)-1) + `) GROUP BY observer_id`
+		if err := count(q, part, func(t *ObserverNeighborTally, n int) { t.Visible -= n; t.Hidden += n }); err != nil {
+			return nil, err
+		}
+	}
+	if !db.hasNeighborsTotal() {
+		return out, nil
+	}
+	return out, count(`SELECT id, last_neighbors_total FROM observers WHERE last_neighbors_total IS NOT NULL`, nil,
+		func(t *ObserverNeighborTally, n int) { v := n; t.Total = &v })
+}
+
+// nodeNameByPubkey is the current nodes name of pubkey, "" when it has no
+// nodes row; an error only when the lookup itself fails.
+func (db *DB) nodeNameByPubkey(pubkey string) (string, error) {
+	var name sql.NullString
+	err := db.conn.QueryRow(`SELECT name FROM nodes WHERE public_key = ?`, pubkey).Scan(&name)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return name.String, err
 }
 
 // AllObserverNeighborsEntry is one row of the network-wide "every

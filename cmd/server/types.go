@@ -1563,10 +1563,17 @@ type ObserverResp struct {
 	// MQTT report. nil means never reported -- opt-in firmware feature,
 	// unavailable on non-PSRAM hardware, NOT a fault (cwichura on PR #1867).
 	LastNeighborsReportAt interface{} `json:"last_neighbors_report_at"`
-	PacketsLastHour       int         `json:"packetsLastHour"`
-	Lat                   interface{} `json:"lat"`
-	Lon                   interface{} `json:"lon"`
-	NodeRole              interface{} `json:"nodeRole"`
+	// #633: how many neighbours the latest /neighbors snapshot lists,
+	// hidden identities (#1023) not counted; absent when the observer never
+	// reported. NeighborsTotal is the report's own total_neighbors minus the
+	// hidden stored entries, present only when above NeighborsCount (the
+	// firmware lists at most 20 of its neighbours).
+	NeighborsCount  *int        `json:"neighbors_count,omitempty"`
+	NeighborsTotal  *int        `json:"neighbors_total,omitempty"`
+	PacketsLastHour int         `json:"packetsLastHour"`
+	Lat             interface{} `json:"lat"`
+	Lon             interface{} `json:"lon"`
+	NodeRole        interface{} `json:"nodeRole"`
 	// #1182: the observer's own node row holds a real position
 	// (observerHasRealPosition: not 0,0, NaN or out of range). Set on the
 	// list and the detail; the detail still sends no lat/lon.
@@ -1600,6 +1607,31 @@ type ObserverResp struct {
 	// #1197: what the placement rests on, on the detail only.
 	ApproxNeighbors []ObserverApproxNeighbor `json:"approxNeighbors,omitempty"`
 	ApproxSpreadKm  *float64                 `json:"approxSpreadKm,omitempty"`
+}
+
+// ObserverNeighborsResp is GET /api/observers/{id}/neighbors (#633): the
+// visible rows of the observer's latest /neighbors snapshot, the report
+// time ("" when never reported) and, only when above len(Neighbors), the
+// report's total_neighbors minus the hidden stored entries.
+type ObserverNeighborsResp struct {
+	Neighbors      []ObserverNeighbor `json:"neighbors"`
+	ReportedAt     string             `json:"reportedAt"`
+	TotalNeighbors *int               `json:"totalNeighbors,omitempty"`
+}
+
+// servedNeighborsTotal is the total an observer's neighbour lists may
+// serve (#633): the stored report total minus the hidden stored entries,
+// nil unless it is above the visible count. A hidden neighbour beyond the
+// firmware's 20-entry list is part of the observer's own number and names
+// nobody; one in the list is subtracted, so the total does not reveal it.
+func servedNeighborsTotal(total *int, visible, hidden int) *int {
+	if total == nil {
+		return nil
+	}
+	if t := *total - hidden; t > visible {
+		return &t
+	}
+	return nil
 }
 
 type ObserverListResponse struct {
