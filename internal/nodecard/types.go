@@ -2,6 +2,7 @@ package nodecard
 
 import (
 	"errors"
+	"image"
 	"time"
 )
 
@@ -56,6 +57,13 @@ type NodeCardInput struct {
 	// intervals (advertIntervals.flood / .zero_hop); nil when there is
 	// no estimate.
 	FloodInterval, ZeroHopInterval *AdvertInterval
+	// Photo is the node's station photo (#1146 M2): the cover photo the
+	// server's /station names (shownPhotos: approved, details in force,
+	// not stale; the newest approved), decoded from its thumbnail, at most
+	// PhotoMaxPx on either side. nil draws the card exactly as without
+	// the field. A photo is not a map: it carries no coordinate, and the
+	// renderer only centre-crops it, never scales or reads its metadata.
+	Photo image.Image
 	// AsOf is the moment the values were read. Required: the footer says
 	// "as of" it, and LastHeard is drawn relative to it, never to the
 	// wall clock, so the same input always gives the same card.
