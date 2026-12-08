@@ -1600,6 +1600,9 @@ type ObserverResp struct {
 	ApproxNeighborCount int            `json:"approxNeighborCount,omitempty"`
 	ApproxLat           *float64       `json:"approxLat,omitempty"`
 	ApproxLon           *float64       `json:"approxLon,omitempty"`
+	// #1197: what the placement rests on, on the detail only.
+	ApproxNeighbors []ObserverApproxNeighbor `json:"approxNeighbors,omitempty"`
+	ApproxSpreadKm  *float64                 `json:"approxSpreadKm,omitempty"`
 }
 
 // ObserverNeighborsResp is GET /api/observers/{id}/neighbors (#633): the
@@ -1802,6 +1805,12 @@ type ClientConfigResponse struct {
 	// renames it into hiding instead of showing that advert's name and
 	// position (#1023 M4). Always present; [] when hiding by name is off.
 	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
+
+	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
+	// on) and an embedded asset that loads (Server.dagiIndex). Home's
+	// "Find your area" (#1039) hides on false without fetching the 29 KB
+	// /api/config/dagi.
+	Dagi bool `json:"dagi"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

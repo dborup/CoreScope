@@ -13,8 +13,9 @@
  *
  * Per run (375x560 touch in light and dark, 1280x800 mouse in light and
  * dark), each with its own companion:
- *   1. a session from a real M1b signed sign-in (the companion's ed25519
- *      signature), then #/account shows "Login methods" with the on-air code
+ *   1. a session from a real companion-signature sign-in (#1170 M2: the
+ *      account is seeded, then the companion's ed25519 signature over the
+ *      challenge signs in, tests/e2e-account-signin.js), then #/account shows "Login methods" with the on-air code
  *      of the companion and the empty M2 slot;
  *   2. add a passkey by name from the account page: the ingestor stores it,
  *      the list shows it with its name, and GET /api/account lists it;

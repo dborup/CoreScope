@@ -392,6 +392,22 @@ async function phone(page, base, api, theme) {
   await shot(page, 'map-phone-' + theme);
 }
 
+// Sideways scroll of the page, read once the layout has settled. When the
+// Analytics page renders, the Wardriving Sessions table
+// (#wardrivingSessions > table, 559 px, 8 columns) lays out at full width for
+// ONE frame (about 7-13 ms), which makes the page 196 px wider than the phone
+// before it is narrowed again. The tab strip is not the cause: it is already a
+// clipped overflow-x scroller on that frame. A read straight after
+// waitForSelector can land on that frame, so it is a coin flip. Wait (up to
+// 3 s) for the overflow to reach 0, then re-read after two animation frames. A
+// page that really overflows never reaches 0, so the last reading is returned
+// and the caller's assertion still fails.
+async function settledOverflow(page) {
+  await page.waitForFunction(() => document.documentElement.scrollWidth - document.documentElement.clientWidth <= 0, null, { timeout: 3000, polling: 'raf' }).catch(() => {});
+  return page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() =>
+    res(document.documentElement.scrollWidth - document.documentElement.clientWidth)))));
+}
+
 // #1122 M3: Analytics → Wardriving, Coverage by Observer.
 async function wardriving(page, base, theme, phoneView) {
   await page.goto(base + '/#/analytics?tab=wardriving');
@@ -437,7 +453,6 @@ async function wardriving(page, base, theme, phoneView) {
       shown: r.width > 0 && r.height > 0, below: r.top >= chip.bottom - 1, color: getComputedStyle(n).color, muted,
       fits: r.right <= cell.getBoundingClientRect().right + 0.5 && n.scrollWidth <= n.clientWidth,
       targets: cell.querySelectorAll('a, button, input, [tabindex]').length,
-      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   }, 'E2E 1122 Airport');
   assert.ok(note, 'no touch note in the BLL Location cell');
@@ -448,7 +463,8 @@ async function wardriving(page, base, theme, phoneView) {
     assert.ok(note.display === 'block' && note.shown && note.below, 'touch note not visible under the chip: ' + JSON.stringify(note));
     assert.ok(note.fits, 'touch note clipped by its cell: ' + JSON.stringify(note));
     assert.equal(note.color, note.muted, 'touch note is not --text-muted');
-    assert.ok(note.overflow <= 0, 'sideways scroll on the phone: ' + note.overflow);
+    const overflow = await settledOverflow(page);
+    assert.ok(overflow <= 0, 'sideways scroll on the phone: ' + overflow);
   } else {
     assert.equal(note.display, 'none', 'touch note shown with a mouse');
   }

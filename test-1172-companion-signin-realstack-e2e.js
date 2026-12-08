@@ -15,7 +15,9 @@
  *      server's own challenge ("CoreScope-login-v1\nlocalhost:<port>\n…"),
  *      the page shows "Signed in as <name> (<8 hex>…)", "This is me" opens
  *      the account page, GET /api/account is 200, and the accounts table
- *      did not change (sign-in writes nothing);
+ *      did not change (the server writes nothing); the ingestor applies the
+ *      one signin-touch, and the companion's own row on #/account then says
+ *      "Last sign-in", not "Not used to sign in yet" (#1170 R3);
  *   2. a companion that is heard but on no account: the not-accepted text
  *      ("Prove it once with the code in the name") and no session;
  *   3. no uncaught page errors.
@@ -169,6 +171,16 @@ async function main() {
       await page.waitForSelector('[data-testid="account-signed-in"]');
       assert.strictEqual(await getAccount(page), 200, 'GET /api/account after the sign-in');
       assert.strictEqual(counts(), countsBefore, 'the sign-in wrote no account rows');
+      // #1170 R3: seedAccount leaves the companion's own last sign-in unset,
+      // as for a companion added without signing in. The one signin-touch
+      // names it, the ingestor moves it, and its row says so.
+      await waitFor('the companion\'s sign-in touch applied', () =>
+        sql(`SELECT COALESCE(last_login_at, 0) FROM account_identities WHERE pubkey = '${owner.pk}'`) !== '0', 30000);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const row = page.locator('[data-testid="account-companion"]').first();
+      await row.waitFor();
+      const text = await row.textContent();
+      assert.ok(text.includes('Last sign-in') && !text.includes('Not used to sign in yet'), 'the companion row: ' + text);
       await ctx.close();
     });
 

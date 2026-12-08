@@ -154,11 +154,11 @@ func (m *dagiMembership) refreshLocked(nodes []nodeInfo, fp uint64) dagiRefreshS
 			st.Located++
 		}
 		next.nodes[n.PublicKey] = p
-		for l, fi := range p.at {
-			if fi < 0 || (DagiLayer(l) == DagiPostnummer && p.at[DagiKommune] < 0) {
+		for l := range p.at {
+			key, ok := m.idx.memberKey(p.at, DagiLayer(l))
+			if !ok {
 				continue
 			}
-			key := m.idx.layers[l].features[fi].key
 			set := next.members[l][key]
 			if set == nil {
 				set = make(map[string]struct{})
@@ -171,6 +171,37 @@ func (m *dagiMembership) refreshLocked(nodes []nodeInfo, fp uint64) dagiRefreshS
 	m.refreshed, m.lastPrint = true, fp
 	m.done.Store(true)
 	return st
+}
+
+// memberKey is the filter key of layer l a node located at at is a member
+// under: none outside the layer, and no postnummer outside every kommune.
+// The one rule the members sets are built by.
+func (idx *dagiIndex) memberKey(at [dagiLayerCount]int32, l DagiLayer) (string, bool) {
+	fi := at[l]
+	if fi < 0 || (l == DagiPostnummer && at[DagiKommune] < 0) {
+		return "", false
+	}
+	return idx.layers[l].features[fi].key, true
+}
+
+// positionMatches reports whether a node at lat/lon, which the snapshot
+// does not hold (#1042 M2: an inactive_nodes row), matches every layer of
+// sel by the rule the members sets are built by; never without a usable
+// position.
+func (idx *dagiIndex) positionMatches(lat, lon float64, sel dagiSelection) bool {
+	if !isValidNodePosition(lat, lon) {
+		return false
+	}
+	at := idx.locate(lat, lon)
+	for l, want := range sel {
+		if want == "" {
+			continue
+		}
+		if key, ok := idx.memberKey(at, DagiLayer(l)); !ok || key != want {
+			return false
+		}
+	}
+	return true
 }
 
 // Snapshot is the current published state. Read it once per request.

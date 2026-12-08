@@ -173,7 +173,8 @@ func setupTestDB(t testing.TB) *DB {
 	db := &DB{conn: conn}
 	db.isV3Flag.forceTrue()
 	db.hasResolvedPathFlag.forceTrue()
-	db.hasNeighborsTotalFlag.forceTrue() // observers.last_neighbors_total is in the schema above
+	db.hasObserverMetricsFlag.forceTrue() // the fixture schema above creates observer_metrics
+	db.hasNeighborsTotalFlag.forceTrue()  // observers.last_neighbors_total is in the schema above
 	return db
 }
 
@@ -2577,6 +2578,7 @@ func TestHealSchemaFlagsStopsOnceAllTrue(t *testing.T) {
 	db.hasRouteMaskFlag.forceTrue()
 	db.hasClientDeclaredRegionsFlag.forceTrue()
 	db.hasProposalApprovedByFlag.forceTrue()
+	db.hasObserverMetricsFlag.forceTrue()
 	db.hasNeighborsTotalFlag.forceTrue()
 	db.schemaHealerStop = make(chan struct{})
 

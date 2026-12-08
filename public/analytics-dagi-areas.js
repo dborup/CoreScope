@@ -1358,6 +1358,10 @@
     mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
+    // #1039 M1: Home's Find your area checks the gap links and shows the
+    // population credit the same way.
+    safeLink: safeLink,
+    popCredit: popCredit,
     _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
