@@ -52,6 +52,7 @@
     "AccountIdentities": "readonly",
     "AccountPasskeys": "readonly",
     "ObserverAirtime": "readonly",
+    "ObserverNeighborReport": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",
     "PAYLOAD_COLORS": "readonly",

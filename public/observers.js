@@ -380,12 +380,16 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   // firmware and unavailable on non-PSRAM hardware, so absence is common
   // and NOT a fault — never render a warning icon or red styling here,
   // just a neutral dash with an explanatory title.
+  // #633 M2: "3h ago · 12" — the visible neighbours of the latest report
+  // (the server never counts a hidden one); the total is in the title. Still
+  // neutral: no stale colour, no warning, whatever the age.
   function neighborsReportBadge(o) {
     const icon = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-share-network"></use></svg>';
-    if (!o.last_neighbors_report_at) {
+    const s = window.ObserverNeighborReport.neighborsSummary(o);
+    if (!s.reported) {
       return '<span class="text-muted" title="This observer has never sent a /neighbors report — the feature is opt-in firmware and unavailable on non-PSRAM hardware, so this is expected for many observers.">—</span>';
     }
-    return `<span title="Last /neighbors report ${timeAgo(o.last_neighbors_report_at)}">${icon} ${timeAgo(o.last_neighbors_report_at)}</span>`;
+    return '<span title="' + escapeHtml(window.ObserverNeighborReport.reportTitle(s, timeAgo)) + '">' + icon + ' ' + escapeHtml(window.ObserverNeighborReport.reportText(s, timeAgo, false)) + '</span>';
   }
   window.neighborsReportBadge = neighborsReportBadge;
 
@@ -486,7 +490,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           const _healthRank = h.cls === 'health-green' ? 2 : (h.cls === 'health-yellow' ? 1 : 0);
           const _packetCount = (o.packet_count != null) ? o.packet_count : '';
           const _packetsHour = (o.packetsLastHour != null) ? o.packetsLastHour : '';
-          const _neighborsReportMs = o.last_neighbors_report_at ? new Date(o.last_neighbors_report_at).getTime() : '';
+          // #633 M2: "<report ms>:<count>", sorted by compareReport (time, ties by count).
+          const _neighborsReportSort = window.ObserverNeighborReport.sortValue(window.ObserverNeighborReport.neighborsSummary(o));
           return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}">
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
             <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
@@ -508,7 +513,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
             <td data-value="${_uptimeMs}">${uptimeStr(o.first_seen)}</td>
             <td data-testid="obs-cell-firmware" data-value="${escapeHtml(String(o.firmware || ''))}" class="mono"${o.firmware ? ` title="${escapeHtml(String(o.firmware))}"` : ''}>${o.firmware ? escapeHtml(truncateBuildSuffix(String(o.firmware))) : '<span class="text-muted">—</span>'}</td>
             <td data-testid="obs-cell-client-version" data-value="${escapeHtml(String(o.client_version || ''))}" class="mono"${o.client_version ? ` title="${escapeHtml(String(o.client_version))}"` : ''}>${o.client_version ? escapeHtml(String(o.client_version)) : '<span class="text-muted">—</span>'}</td>
-            <td data-testid="obs-cell-neighbors-report" data-value="${_neighborsReportMs}">${neighborsReportBadge(o)}</td>
+            <td data-testid="obs-cell-neighbors-report" data-value="${_neighborsReportSort}">${neighborsReportBadge(o)}</td>
             <td class="col-compare-select" onclick="event.stopPropagation()" style="text-align:center">
               <input type="checkbox" data-compare-select value="${escapeHtml(o.id)}"
                      aria-label="Select ${escapeHtml(o.name || o.id)} for comparison"
@@ -548,7 +553,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       _obsSortCtl = TableSort.init(obsTbl, {
         defaultColumn: 'last_seen',
         defaultDirection: 'desc',
-        storageKey: 'meshcore-observers-sort'
+        storageKey: 'meshcore-observers-sort',
+        comparators: { neighbors_report: window.ObserverNeighborReport.compareReport }
       });
     } else if (obsTbl && !window.TableSort) {
       // #1641 r1 finding #14: surface bundler/loading regressions instead of
@@ -639,6 +645,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         '<dt>Region</dt><dd>' + (o.iata ? '<span class="badge-region">' + escapeHtml(o.iata) + '</span>' : '—') + '</dd>' +
         '<dt>Last status</dt><dd>' + timeAgo(o.last_seen) + '</dd>' +
         '<dt>Last packet</dt><dd>' + (o.last_packet_at ? timeAgo(o.last_packet_at) : '—') + '</dd>' +
+        // #633 M2: the list's Neighbors column is behind "+N hidden" on phones.
+        '<dt>Neighbors</dt><dd data-testid="obs-slide-neighbors">' + slideOverNeighbors(o) + '</dd>' +
         '<dt>Total packets</dt><dd>' + (o.packet_count || 0).toLocaleString() + '</dd>' +
         '<dt>Packets/hr</dt><dd>' + pkts + '</dd>' +
         '<dt>Clock offset</dt><dd>' + skewLine + '</dd>' +
@@ -652,6 +660,15 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     var full = content.querySelector('a.btn-primary');
     if (full) full.addEventListener('click', function () { window.SlideOver.close(); });
   }
+
+  // #633 M2: the slide-over's Neighbors row, "3h ago · 12 of 34 listed"
+  // (touch has no title, so the total is spelled out here), or a neutral dash.
+  function slideOverNeighbors(o) {
+    const s = window.ObserverNeighborReport.neighborsSummary(o);
+    if (!s.reported) return '<span class="text-muted">—</span>';
+    return escapeHtml(window.ObserverNeighborReport.reportText(s, timeAgo, true));
+  }
+  window.observerSlideOverNeighbors = slideOverNeighbors;
 
   // #1182: the Position row (GPS / ≈ chip / None) after Region, as DOM. An
   // estimate is spelled out for touch (no hover title there), as #1122 did.

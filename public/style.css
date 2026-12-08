@@ -1736,6 +1736,22 @@ img.brand-logo {
  * rule (max-width + text-overflow) would paint an overflowing button as "…". */
 .data-table td.obs-nb-scope-actions { max-width: none; overflow: visible; white-space: nowrap; }
 
+/* #633 M2: the observer page's Direct Neighbors section (was inline style=).
+ * Existing variables only; the heading is the ?section=neighbors target. */
+/* Below the 52 px sticky .top-nav when scrolled to; a focus target only
+ * (tabindex=-1, never reached by Tab), so no focus ring. */
+.obs-dn-heading { margin: 0 0 6px; scroll-margin-top: 64px; }
+.obs-dn-heading:focus { outline: none; }
+.obs-dn-summary { font-size: 12px; font-weight: normal; margin-left: 6px; }
+.obs-dn-note { font-size: 12px; }
+.obs-dn-asof { font-size: 11px; margin-top: 6px; }
+.obs-dn-spark { font-size: 10px; }
+/* A 24 px tap target for the neighbor link, still ellipsized in its cell. */
+.obs-dn-table a.obs-dn-link {
+  display: inline-block; min-height: 24px; line-height: 24px; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+
 /* Observer Neighbors scope review: give both decision buttons a real table
  * column on phones, then let the existing fluid wrapper scroll it. Without
  * a min-width, .data-table's max-width:0 cells ellipsize the buttons while

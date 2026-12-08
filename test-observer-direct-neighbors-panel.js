@@ -53,6 +53,8 @@ function makeCtx() {
   })[c]);
   ctx.Chart = function () { return { destroy() {} }; };
   vm.createContext(ctx);
+  // #633 M2: renderDirectNeighbors sorts and formats through the shared helper.
+  vm.runInContext(fs.readFileSync('public/observer-neighbor-report.js', 'utf8'), ctx);
   return ctx;
 }
 

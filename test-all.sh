@@ -300,6 +300,7 @@ run test-area-nodes-map.js
 run test-ping-scores.js
 run test-observer-neighbors-report-badge.js
 run test-observer-direct-neighbors-panel.js
+run test-issue-633-observer-neighbors-ui.js
 run test-analytics-areas-tab.js
 run test-observer-neighbors-tool.js
 run test-new-nodes-tool.js
