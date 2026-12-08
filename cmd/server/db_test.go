@@ -170,6 +170,7 @@ func setupTestDB(t testing.TB) *DB {
 	db := &DB{conn: conn}
 	db.isV3Flag.forceTrue()
 	db.hasResolvedPathFlag.forceTrue()
+	db.hasObserverMetricsFlag.forceTrue() // the fixture schema above creates observer_metrics
 	return db
 }
 
@@ -2573,6 +2574,7 @@ func TestHealSchemaFlagsStopsOnceAllTrue(t *testing.T) {
 	db.hasRouteMaskFlag.forceTrue()
 	db.hasClientDeclaredRegionsFlag.forceTrue()
 	db.hasProposalApprovedByFlag.forceTrue()
+	db.hasObserverMetricsFlag.forceTrue()
 	db.schemaHealerStop = make(chan struct{})
 
 	done := make(chan struct{})
