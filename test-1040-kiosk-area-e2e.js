@@ -156,6 +156,15 @@ function countMapObservers() {
   };
 }
 const mapObservers = (page) => page.evaluate(() => window.__mapObservers());
+// After leaving the kiosk: exactly the viewer's own map observer (#1160).
+// 0 means #1160's observer is gone; more than 1 means the kiosk map's own
+// was never disconnected (#1211 review H2).
+async function assertOneMapObserverAfterKiosk(page) {
+  const n = await mapObservers(page);
+  assert(n !== 0, '#1160\'s map observer is missing (0 connected after leaving kiosk)');
+  assert(n <= 1, 'the kiosk map\'s observer was left connected (' + n + ' connected after leaving kiosk)');
+  assert.equal(n, 1);
+}
 
 // After a size change: the map at its final size, a refit after `after`,
 // none pending and no animation running. Then the screen keeps this view.
@@ -254,7 +263,7 @@ async function main() {
       assert.equal(q.kommune, '0860', 'not the viewer\'s own choice: ' + JSON.stringify(q));
       assert.equal(await page.evaluate(() => window.DagiFilter.getSelected().code), '0860');
       assert.equal(await page.evaluate(() => window.LiveKiosk.liveCount()), 0);
-      assert.equal(await mapObservers(page), 1, 'the kiosk map\'s observer was left connected');
+      await assertOneMapObserverAfterKiosk(page);
       const now = await readStorage(page);
       assert.equal(now['meshcore-dagi-filter'], SAVED);
       assert.equal(now['meshcore-theme'], SEEDED['meshcore-theme']);
@@ -347,7 +356,7 @@ async function main() {
       await p.keyboard.press('Escape');
       await p.waitForFunction(() => !document.body.classList.contains('kiosk') && !window._liveKiosk() &&
         window._liveGetMap && window._liveGetMap() && location.hash === '#/live', null, { timeout: 20000 });
-      assert.equal(await mapObservers(p), 1, 'the kiosk map\'s observer was left connected');
+      await assertOneMapObserverAfterKiosk(p);
       await p.goBack();
       await p.waitForFunction((h) => location.hash === h, link, { timeout: 10000 });
       await waitAreaKiosk(p);

@@ -346,14 +346,15 @@
 
   /** Check the selection against the loaded config. Unknown: dropped from
    *  the selection, the storage and the URL; nothing was sent with it, so
-   *  nobody is told. */
-  function validate() {
+   *  nobody is told. keep (optional): syncFromUrl's page-owned param,
+   *  which the URL rewrite leaves as written (#1211 H1). */
+  function validate(keep) {
     if (!_sel || !_config) { _valid = false; return; }
     if (findEntry(_sel)) { _valid = true; return; }
     _sel = null;
     _valid = false;
     saveToStorage();
-    putInUrl();
+    putInUrl(keep);
   }
 
   /** The config, fetched once per page session. A failed request leaves
@@ -418,7 +419,7 @@
       if (!stored) saveToStorage();
     }
     if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) putInUrl(keep);
-    if (_config) validate();
+    if (_config) validate(keep);
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();
     notify();
