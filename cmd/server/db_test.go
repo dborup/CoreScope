@@ -2575,6 +2575,7 @@ func TestHealSchemaFlagsStopsOnceAllTrue(t *testing.T) {
 	db.hasClientDeclaredRegionsFlag.forceTrue()
 	db.hasProposalApprovedByFlag.forceTrue()
 	db.hasObserverMetricsFlag.forceTrue()
+	db.hasNeighborsTotalFlag.forceTrue()
 	db.schemaHealerStop = make(chan struct{})
 
 	done := make(chan struct{})

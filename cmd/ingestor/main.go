@@ -1980,6 +1980,9 @@ func handleNeighborsReport(store *Store, tag string, observerID string, msg map[
 	// per the observer's own firmware neighbor table -- collected below for
 	// the #1865 follow-up "Direct Neighbors" panel regardless of status.
 	neighbors, _ := msg["neighbors"].([]interface{})
+	// #633 M0: the firmware's own neighbour count, judged against the list
+	// length that ARRIVED, before the #337 cap below shortens it.
+	total := reportNeighborsTotal(msg["total_neighbors"], len(neighbors))
 	// #337: cap the array before allocating or iterating. The firmware's own
 	// report is 10 KB-capped and already truncates by ordering, so dropping
 	// the tail is the same shortening a legitimately oversized report
@@ -2060,7 +2063,7 @@ func handleNeighborsReport(store *Store, tag string, observerID string, msg map[
 			entries = append(entries, ObserverNeighborEntry{Pubkey: pubkey, Status: status, SNR: snr, HeardSecsAgo: heardSecsAgo})
 		}
 	}
-	if err := store.ReplaceObserverNeighbors(observerID, entries, reportedAt); err != nil {
+	if err := store.ReplaceObserverNeighbors(observerID, entries, reportedAt, total); err != nil {
 		log.Printf("MQTT [%s] neighbors replace error for observer %.8s: %v", tag, observerID, err)
 	}
 	if err := store.RecordObserverNeighborMetrics(observerID, entries, reportedAt); err != nil {
