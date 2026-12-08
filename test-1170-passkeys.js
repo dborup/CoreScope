@@ -29,9 +29,11 @@ function test(name, fn) {
   catch (e) { failed++; console.error('  ✗ ' + name + ': ' + (e && e.stack || e)); }
 }
 
-const ctx = { console, Date, JSON, Math };
+const ctx = { console, Date, JSON, Math, encodeURIComponent, isFinite };
 ctx.window = ctx;
 vm.createContext(ctx);
+// account.js first, as on the page: the modules share its dateText (#1170 I2).
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8'), ctx, { filename: 'account.js' });
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'account-passkeys.js'), 'utf8'), ctx, { filename: 'account-passkeys.js' });
 const P = ctx.AccountPasskeys;
 const arr = (u8) => Array.from(u8);

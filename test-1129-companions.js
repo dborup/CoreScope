@@ -34,7 +34,8 @@ function test(name, fn) {
 const ctx = { console, Date, JSON, Math, encodeURIComponent, decodeURIComponent, isFinite, location: { hash: '' } };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['account-identities.js', 'account-owners-admin.js']) {
+// account.js first, as on the page: the modules share its dateText (#1170 I2).
+for (const f of ['account.js', 'account-identities.js', 'account-owners-admin.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
 }
 const I = ctx.AccountIdentities;

@@ -119,7 +119,26 @@ func (db *DB) observationFingerprintsBulk(txIDs []int64) (map[int64]observationF
 // single 499-target chunk can produce up to 499*20 = 9980 distinct
 // candidate pubkeys, far past the 499-bind-parameter budget for one query.
 func (db *DB) nearestPositionedNeighborsBulk(pubkeys []string, maxEdgeKm float64) (map[string]neighborEstimate, error) {
-	result := make(map[string]neighborEstimate, len(pubkeys))
+	ests, err := db.nearestPositionedEstimatesBulk(pubkeys, maxEdgeKm)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]neighborEstimate, len(ests))
+	for pk, e := range ests {
+		result[pk] = neighborEstimate{
+			Name: e.firstName(), Lat: e.Lat, Lon: e.Lon,
+			ContributorCount: len(e.Contributors), SpreadKm: e.SpreadKm,
+		}
+	}
+	return result, nil
+}
+
+// nearestPositionedEstimatesBulk is nearestPositionedNeighborsBulk with the
+// whole estimate, contributors included (#1197): the candidates come from
+// the bulk queries, the estimate from estimateFromCandidates, the one
+// estimator positionEstimateFor also feeds. No hidden filter, as before.
+func (db *DB) nearestPositionedEstimatesBulk(pubkeys []string, maxEdgeKm float64) (map[string]positionEstimate, error) {
+	result := make(map[string]positionEstimate, len(pubkeys))
 	if len(pubkeys) == 0 {
 		return result, nil
 	}
@@ -152,7 +171,7 @@ func (db *DB) nearestPositionedNeighborsBulk(pubkeys []string, maxEdgeKm float64
 
 // nearestPositionedNeighborsChunk resolves one chunk (<=499 targets) of
 // nearestPositionedNeighborsBulk, writing results directly into result.
-func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float64, result map[string]neighborEstimate) error {
+func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float64, result map[string]positionEstimate) error {
 	placeholders := make([]byte, 0, len(targets)*4)
 	args := make([]interface{}, len(targets))
 	for i, pk := range targets {
@@ -178,11 +197,7 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 		)
 		SELECT target, neighbor, count FROM ranked WHERE rn <= 20 ORDER BY target, rn`
 
-	type candidate struct {
-		pubkey string
-		weight float64
-	}
-	candidatesByTarget := make(map[string][]candidate, len(targets))
+	candidatesByTarget := make(map[string][]estimateEdge, len(targets))
 
 	rows, err := db.conn.Query(query, args...)
 	if err != nil {
@@ -191,12 +206,12 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 	scanErr := func() error {
 		defer rows.Close()
 		for rows.Next() {
-			var target, neighbor string
-			var count float64
-			if err := rows.Scan(&target, &neighbor, &count); err != nil {
+			var target string
+			var e estimateEdge
+			if err := rows.Scan(&target, &e.neighbor, &e.count); err != nil {
 				return fmt.Errorf("neighbor estimate bulk scan: %w", err)
 			}
-			candidatesByTarget[target] = append(candidatesByTarget[target], candidate{pubkey: neighbor, weight: count})
+			candidatesByTarget[target] = append(candidatesByTarget[target], e)
 		}
 		return rows.Err()
 	}()
@@ -210,7 +225,7 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 	candidatePubkeySet := make(map[string]bool)
 	for _, cs := range candidatesByTarget {
 		for _, c := range cs {
-			candidatePubkeySet[c.pubkey] = true
+			candidatePubkeySet[c.neighbor] = true
 		}
 	}
 	candidatePubkeys := make([]string, 0, len(candidatePubkeySet))
@@ -218,17 +233,13 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 		candidatePubkeys = append(candidatePubkeys, pk)
 	}
 
-	type posInfo struct {
-		name     string
-		lat, lon float64
-	}
 	// candidatePubkeys came from a map (candidatePubkeySet), so it's already
 	// deduped -- but it can hold up to len(targets)*20 entries, which for a
 	// full 499-target chunk is up to 9980, far past one query's
 	// packetPathNodeLookupChunkSize budget. Its own independent chunk loop
 	// keeps each query's bind-parameter count within budget regardless of
 	// how many targets this chunk covered.
-	posByPK := make(map[string]posInfo, len(candidatePubkeys))
+	posByPK := make(map[string]estimatePos, len(candidatePubkeys))
 	for i := 0; i < len(candidatePubkeys); i += packetPathNodeLookupChunkSize {
 		end := i + packetPathNodeLookupChunkSize
 		if end > len(candidatePubkeys) {
@@ -258,7 +269,7 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 				if err := nodeRows.Scan(&pk, &name, &lat, &lon); err != nil {
 					return fmt.Errorf("neighbor estimate bulk node scan: %w", err)
 				}
-				posByPK[pk] = posInfo{name: name.String, lat: lat, lon: lon}
+				posByPK[pk] = estimatePos{name: name.String, lat: lat, lon: lon}
 			}
 			return nodeRows.Err()
 		}()
@@ -267,64 +278,11 @@ func (db *DB) nearestPositionedNeighborsChunk(targets []string, maxEdgeKm float6
 		}
 	}
 
-	type weighted struct {
-		posInfo
-		weight float64
-	}
-	for target, candidates := range candidatesByTarget {
-		var contributors []weighted
-		for _, c := range candidates {
-			p, found := posByPK[c.pubkey]
-			if !found {
-				continue
-			}
-			w := c.weight
-			if w <= 0 {
-				w = 1
-			}
-			contributors = append(contributors, weighted{posInfo: p, weight: w})
-		}
-		if len(contributors) == 0 {
-			continue
-		}
-
-		// candidates is count-DESC ordered (via the ORDER BY target, rn
-		// clause above, mirroring rn's PARTITION BY target ORDER BY count
-		// DESC), so the first resolved contributor is the strongest --
-		// both the geo-sanity anchor below and the returned name.
-		if maxEdgeKm > 0 && len(contributors) > 1 {
-			anchor := contributors[0]
-			filtered := contributors[:1:1] // anchor always survives (distance to itself is 0)
-			for _, c := range contributors[1:] {
-				if haversineKm(anchor.lat, anchor.lon, c.lat, c.lon) <= maxEdgeKm {
-					filtered = append(filtered, c)
-				}
-			}
-			contributors = filtered
-		}
-
-		var sumLat, sumLon, sumWeight float64
-		var strongestName string
-		for _, c := range contributors {
-			sumLat += c.lat * c.weight
-			sumLon += c.lon * c.weight
-			sumWeight += c.weight
-			if strongestName == "" {
-				strongestName = c.name
-			}
-		}
-		var spread float64
-		for i := 0; i < len(contributors); i++ {
-			for j := i + 1; j < len(contributors); j++ {
-				d := haversineKm(contributors[i].lat, contributors[i].lon, contributors[j].lat, contributors[j].lon)
-				if d > spread {
-					spread = d
-				}
-			}
-		}
-		result[target] = neighborEstimate{
-			Name: strongestName, Lat: sumLat / sumWeight, Lon: sumLon / sumWeight,
-			ContributorCount: len(contributors), SpreadKm: spread,
+	// Each target's edges are count-DESC, neighbour-ASC ordered (the ORDER
+	// BY target, rn clause above), as positionEstimateFor's are.
+	for target, edges := range candidatesByTarget {
+		if est, ok := estimateFromCandidates(estimateCandidates(edges, posByPK, nil), maxEdgeKm); ok {
+			result[target] = est
 		}
 	}
 	return nil

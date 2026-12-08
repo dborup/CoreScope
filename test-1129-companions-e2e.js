@@ -138,6 +138,8 @@ function accountBody(rec) {
       if (st) {
         const n = rec.polls[st[1]] = (rec.polls[st[1]] || 0) + 1;
         if (n < 2) return json(r, 200, { status: 'queued' });
+        // PR#1190 N1: the queue refuses an add by signature after the proof.
+        if (st[1] === ADD_REQ && o.addRefused) return json(r, 200, { status: 'refused', refusal: 'taken', error: 'this companion already has its own account' });
         if (st[1] === ADD_REQ) {
           if (!rec.ids.some((i) => i.id === IID('c'))) rec.ids.push({ id: IID('c'), prefix: POCKET.pubHex.slice(0, 8), name: 'Anna Pocket', addedAt: Date.now() });
           return json(r, 200, { status: 'added' });
@@ -404,6 +406,109 @@ function accountBody(rec) {
     await noKeysAnywhere(page);
     await ctx.close();
   });
+
+  // #1170 F1 for adding by signature (PR#1190 master merge): the add
+  // buttons are disabled while the companion signs, which drops keyboard
+  // focus to <body>; a refusal puts it on the add status line.
+  await step('1280x800 keyboard: a refused add by signature puts focus on its outcome line, never on body', async () => {
+    const { ctx } = await newCtx('light', { viewport: 'desktop', bluetooth: false, challengeHost: 'evil.example' });
+    const page = await ctx.newPage();
+    await open(page);
+    await page.click('[data-testid="account-add-companion"]');
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await page.focus('[data-testid="account-add-usb"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /another address/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    await page.waitForTimeout(100);
+    const f = await page.evaluate(() => {
+      const a = document.activeElement;
+      return { tag: a ? a.tagName : '', testid: a && a.getAttribute ? a.getAttribute('data-testid') : '' };
+    });
+    assert(f.testid === 'account-add-status', 'focus is on ' + JSON.stringify(f));
+    await ctx.close();
+  });
+
+  // PR#1190 N1: a refusal that comes back from the queue (queued, then
+  // refused/taken) lands focus on the add status line. By signature the add
+  // buttons are still disabled; by code, poll() swaps Cancel for Close.
+  async function focusInfo(page) {
+    return page.evaluate(() => {
+      const a = document.activeElement;
+      const r = a && a.getBoundingClientRect ? a.getBoundingClientRect() : null;
+      return { tag: a ? a.tagName : '', testid: a && a.getAttribute ? a.getAttribute('data-testid') : '',
+        inView: !!r && r.bottom > 0 && r.top < innerHeight && r.width > 0 };
+    });
+  }
+  async function refusedFocus(page) {
+    await page.waitForFunction(() => /already has its own account/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 30000 });
+    await page.waitForSelector('[data-testid="account-add-close"]');
+    await page.waitForTimeout(100);
+    const f = await focusInfo(page);
+    assert(f.testid === 'account-add-status', 'focus is on ' + JSON.stringify(f));
+    await page.locator('[data-testid="account-add-status"]').scrollIntoViewIfNeeded();
+    assert((await focusInfo(page)).inView, 'the focused status line can be shown');
+    await noSideScroll(page);
+  }
+  for (const theme of ['light', 'dark']) {
+    for (const vp of ['phone', 'desktop']) {
+      const label = vp === 'phone' ? '375x560 touch' : '1280x800 keyboard';
+      await step(`${label} ${theme}: an add by signature the queue refuses (taken) puts focus on its outcome line`, async () => {
+        const { ctx, rec } = await newCtx(theme, { viewport: vp, bluetooth: false, addRefused: true });
+        const page = await ctx.newPage();
+        await open(page);
+        if (vp === 'phone') {
+          await tap(page, '[data-testid="account-add-companion"]', true);
+          await page.waitForSelector('[data-testid="account-add-usb"]');
+          await tap(page, '[data-testid="account-add-usb"]', true);
+        } else {
+          await page.click('[data-testid="account-add-companion"]');
+          await page.waitForSelector('[data-testid="account-add-usb"]');
+          await page.waitForTimeout(400); // the route's own focus on the page H1 settles first
+          await page.focus('[data-testid="account-add-usb"]');
+          await page.keyboard.press('Enter');
+        }
+        await refusedFocus(page);
+        assert(rec.signed.length === 1 && rec.polls[ADD_REQ] >= 2, 'queued, then refused: ' + JSON.stringify(rec.polls));
+        assert((await page.locator('[data-testid="account-companion"]').count()) === 2, 'nothing was added');
+        await shot(page, `1190-n1-sig-refused-${vp}-${theme}`, '[data-testid="account-add-status"]');
+        if (vp === 'desktop') {
+          await page.keyboard.press('Tab');
+          const next = await focusInfo(page);
+          assert(next.tag !== 'BODY', 'Tab moves on from the status line: ' + JSON.stringify(next));
+        }
+        await ctx.close();
+      });
+      await step(`${label} ${theme}: an add by code the queue refuses (taken) puts focus on its outcome line`, async () => {
+        const { ctx } = await newCtx(theme, { viewport: vp, serial: false, bluetooth: false });
+        const page = await ctx.newPage();
+        await open(page);
+        if (vp === 'phone') {
+          await tap(page, '[data-testid="account-add-companion"]', true);
+          await tap(page, '[data-testid="account-add-search"]', true);
+          await page.keyboard.type(TAKEN);
+          await page.waitForSelector('[data-testid="account-add-flow"] .acct-pick');
+          await tap(page, '[data-testid="account-add-flow"] .acct-pick', true);
+          await page.waitForSelector('[data-testid="account-add-code"]');
+        } else {
+          await page.click('[data-testid="account-add-companion"]');
+          await page.waitForSelector('[data-testid="account-add-search"]');
+          await page.waitForTimeout(400);
+          await page.focus('[data-testid="account-add-search"]');
+          await page.keyboard.type(TAKEN);
+          await page.waitForSelector('[data-testid="account-add-flow"] .acct-pick');
+          await page.focus('[data-testid="account-add-flow"] .acct-pick');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('[data-testid="account-add-code"]');
+          // While the advert is awaited the owner tabs to Cancel; the refusal
+          // replaces it with Close.
+          await page.focus('[data-testid="account-add-cancel"]');
+        }
+        await refusedFocus(page);
+        await shot(page, `1190-n1-code-refused-${vp}-${theme}`, '[data-testid="account-add-status"]');
+        await ctx.close();
+      });
+    }
+  }
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed\n`);

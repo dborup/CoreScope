@@ -8276,6 +8276,8 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-n { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .own-an-nodes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .own-an-node { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+/* #1188: the display above beats the hidden attribute of the nodes past the cap. */
+.own-an-node[hidden] { display: none; }
 .own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
 .own-an-node-role { color: var(--text-muted); font-size: 12px; }
 .own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
@@ -8315,7 +8317,46 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
-.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
+/* #1188 summary meters, bar rows, the owner list's cap and footer. */
+.own-an-summary .own-an-cards { margin: 0; }
+.own-an-meter { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 6px; }
+.own-an-meter-fill { display: block; height: 100%; background: var(--status-green-text); }
+.own-an-bars { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.own-an-bar { min-width: 0; }
+.own-an-bar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+.own-an-bar-label { overflow-wrap: anywhere; min-width: 0; }
+.own-an-bar-text { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
+.own-an-more-nodes { margin-top: 6px; min-height: 44px; }
+.own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
+.own-an-add { display: inline-block; min-height: 24px; }
+/* #1188 M3 coverage: the total meter, the area bars, the table's sort
+   buttons and the "without an owner" checkbox. */
+.own-an-cov-total { margin-top: 4px; font-size: 14px; }
+.own-an-cov-total .own-an-meter { height: 10px; border-radius: 5px; }
+.own-an-cov-parts { margin-top: 4px; }
+.own-an-areas-head { margin-top: 20px; }
+.own-an-more-areas { min-height: 44px; }
+.own-an-th-btn { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
+.own-an-areas-table thead th:nth-child(n+2) .own-an-th-btn { justify-content: flex-end; }
+.own-an-areas-table th[aria-sort] .own-an-th-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.own-an-th-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
+@media (max-width: 480px) {
+  .own-an-th-btn, .own-an-check { min-height: 44px; }
+  /* #1192 F4: the area links in the bars and "Areas on the map" are the
+     way into an area on a phone; give each a 44 px tap area, same text. */
+  a.own-an-bar-label, a.own-an-map-link { display: inline-flex; align-items: center; min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+}
+/* #1188 folded sections: the summary holds the heading and a one-line hint
+   that says what is inside, so a closed section still says something. */
+.own-an-foldsec { padding-top: 4px; padding-bottom: 4px; }
+.own-an-fold-sum { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; box-sizing: border-box; }
+.own-an-fold-sum .own-an-title { display: inline; margin: 0; }
+.own-an-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-fold-hint { display: block; color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+.own-an-fold-body { padding-bottom: 12px; }
+.own-an-fold-body[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).

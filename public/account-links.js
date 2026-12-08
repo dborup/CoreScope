@@ -146,9 +146,8 @@
     return list.length + ' co-owner' + (list.length === 1 ? '' : 's') + ' (' + parts.join(', ') + ')';
   }
 
-  function fmtDate(ms) {
-    try { return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return ''; }
-  }
+  // The account pages' one date format (account.js, #1170 I2).
+  function fmtDate(ms) { return root.Account.dateText(ms); }
 
   // noticeText is a notice in the owner's words. Other owners are never
   // named.
