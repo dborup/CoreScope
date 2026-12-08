@@ -498,7 +498,9 @@ func routeDescriptions() map[string]routeMeta {
 		"POST /api/admin/link-objections/{id}/decide":   {Summary: "Decide an objection", Description: "Body {decision: upheld|dismissed}. Upheld removes the objected owner (as remove does); dismissed keeps them. The objector is told. Returns 202 {requestId}; 404 unless the objection is open.", Tag: "admin", Auth: true},
 
 		// Observers
-		"GET /api/observers":                                 {Summary: "List observers", Description: "Returns all known packet observers/gateways. An observer with no position of its own and no IATA fix may carry an approximate postnummer placement (#1122): see the Observer schema.", Tag: "observers", Response: schemaRef("ObserverListResponse")},
+		"GET /api/observers": {Summary: "List observers", Description: "Returns all known packet observers/gateways. An observer with no position of its own and no IATA fix may carry an approximate postnummer placement (#1122): see the Observer schema.", Tag: "observers", Response: schemaRef("ObserverListResponse")},
+		"GET /api/observers/approx-neighbors": {Summary: "The neighbours approximate observer placements rest on (#1197)", Description: "For up to 50 observers (ids, comma separated, any case; duplicates and empties ignored, ids past the 50th ignored), the positioned neighbours their approximate postnummer placement (#1122) was estimated from, strongest first, at most limit of them (1-20, default 20). Built at the placement rebuild (every neighbour-graph rebuild, 5 minutes by default) from the same contributors the estimate used: hidden neighbours and those beyond 30 km of the strongest are already left out. An id that is unknown, hidden, blacklisted or not placed is simply absent: those cases give the same body. Hidden rules are checked again at serve time (stored and current names); if any neighbour of an observer is hidden now, that observer is absent until the next rebuild. weightPct is over the full list (it sums to 100 over all neighbourCount neighbours, not over the limited ones). distanceKm is measured from the marker shown (approxLat/approxLon, the postnummer's label point), never from the raw estimate, which is not served anywhere. Nothing when estimatedPositions.observers is off. GET /api/observers carries none of this; GET /api/observers/{id} carries the full list as approxNeighbors.", Tag: "observers", Response: schemaRef("ObserverApproxNeighborsResponse"),
+			QueryParams: []paramMeta{{Name: "ids", Description: "Observer ids, comma separated, at most 50 used", Type: "string"}, {Name: "limit", Description: "Neighbours per observer, 1-20 (default 20; out of range is clamped)", Type: "integer"}}},
 		"GET /api/observers/{id}":                            {Summary: "Get observer detail", Description: "One observer, with the same approximate postnummer placement fields as GET /api/observers (#1122). Its lat/lon are always null (see ObserverDetail).", Tag: "observers", Response: schemaRef("ObserverDetail")},
 		"GET /api/observers/{id}/metrics":                    {Summary: "Get observer metrics", Description: "Packet rates, uptime, and performance metrics.", Tag: "observers"},
 		"GET /api/observers/{id}/analytics":                  {Summary: "Get observer analytics", Tag: "observers"},
@@ -1364,6 +1366,24 @@ func componentSchemas() map[string]interface{} {
 		}},
 		"Observer":       &openAPISchema{Type: "object", Description: "A packet observer/gateway, as GET /api/observers lists it. Only the position fields are spelled out here; the row carries more (packet counts, firmware, clock and relay fields).", Properties: observerSchemaProperties(true)},
 		"ObserverDetail": &openAPISchema{Type: "object", Description: "One packet observer/gateway, as GET /api/observers/{id} returns it. Unlike the list, its lat/lon are always null (the observer's own node position is not looked up); the approximate placement fields are the same. Only the position fields are spelled out here.", Properties: observerSchemaProperties(false)},
+		"ObserverApproxNeighborsResponse": &openAPISchema{Type: "object", Description: "GET /api/observers/approx-neighbors (#1197).", Properties: map[string]*openAPISchema{
+			"observers": {Type: "array", Items: openAPIRef("ObserverApproxNeighborSet"), Description: "One entry per requested id that is placed and served, in request order. Never null."},
+		}},
+		"ObserverApproxNeighborSet": &openAPISchema{Type: "object", Description: "The neighbours one approximate observer placement rests on (#1197).", Properties: map[string]*openAPISchema{
+			"id":            {Type: "string", Description: "The observer id, lowercase."},
+			"spreadKm":      {Type: "number", Description: "Widest distance (km, 0.1) between two of all the neighbours; 0 with one."},
+			"neighborCount": {Type: "integer", Description: "How many neighbours the estimate rests on (the full list, as approxNeighborCount)."},
+			"neighbors":     {Type: "array", Items: openAPIRef("ObserverApproxNeighbor"), Description: "The strongest limit neighbours, strongest first."},
+		}},
+		"ObserverApproxNeighbor": &openAPISchema{Type: "object", Description: "One neighbour an approximate observer placement rests on (#1197). Its position and count are public (GET /api/nodes/{pubkey}/neighbors).", Properties: map[string]*openAPISchema{
+			"pubkey":     {Type: "string", Description: "The neighbour's public key."},
+			"name":       {Type: "string", Description: "The neighbour's node name at the rebuild."},
+			"count":      {Type: "integer", Description: "Packets heard between the observer and this neighbour (the neighbour-graph edge count), its weight in the estimate."},
+			"weightPct":  {Type: "integer", Description: "Its share of the estimate's weight in whole per cent (largest remainder, so the full list sums to 100)."},
+			"distanceKm": {Type: "number", Description: "Distance (km, 0.1) from the marker shown (approxLat/approxLon, the postnummer's label point), not from the raw estimate."},
+			"lat":        {Type: "number", Description: "The neighbour's own public position."},
+			"lon":        {Type: "number", Description: "Paired with lat."},
+		}},
 		"ObserverPostnummer": &openAPISchema{Type: "object", Description: "The postnummer an observer is approximately placed in (#1122). A block-sized street postcode is reported as its group (e.g. 1050 København K). Present only with positionSource.", Properties: map[string]*openAPISchema{
 			"code": {Type: "string", Description: "Postnummer, e.g. \"8000\"."},
 			"name": {Type: "string", Description: "Postnummer name (town), e.g. \"Aarhus C\"."},
@@ -1962,6 +1982,9 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 	} else {
 		p["lat"] = &openAPISchema{Type: "number", Nullable: true, Description: "Always null here: the detail never returns a position, neither the observer's own nor the approximate placement. GET /api/observers carries the own position."}
 		p["lon"] = &openAPISchema{Type: "number", Nullable: true, Description: "Always null here, as lat."}
+		// #1197: the detail only, never the list.
+		p["approxNeighbors"] = &openAPISchema{Type: "array", Items: openAPIRef("ObserverApproxNeighbor"), Description: "Present only with positionSource: every neighbour the placement rests on, strongest first (#1197; as GET /api/observers/approx-neighbors). Absent, with approxNeighborCount still set, when a neighbour has become hidden since the last rebuild: the whole list is withheld until the next one. Not on GET /api/observers."}
+		p["approxSpreadKm"] = &openAPISchema{Type: "number", Description: "Present with approxNeighbors: the widest distance (km, 0.1) between two of the neighbours, 0 with one."}
 	}
 	return p
 }
