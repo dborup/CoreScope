@@ -62,8 +62,12 @@ func dagiParamMetas(what string) []paramMeta {
 func routeDescriptions() map[string]routeMeta {
 	return map[string]routeMeta{
 		// Config
-		"GET /api/analytics/propagation": {Summary: "Long hops and tropospheric openings (#1111)", Description: "Long adjacent hops (>= rules.longHopKm, at most rules.maxKm) of flood packets, classified at ingest from every observation in the packet store: adjacent path hops and last hop -> observer only (no gap bridging), hop prefixes of at least 2 bytes, each end the only known key with that prefix among all nodes of any role, observers, blacklisted and hidden identities, and a positioned repeater or room. Edges are undirected (from has the smaller key). buckets are the UTC hours of the window, oldest first: uniquePackets counts transmissions with at least one long hop (by first_seen; hidden identities' too, as every count does), edges the distinct long edges heard that hour, persistentEdges how many of them are persistent now, maxKm the longest of those edges; edges and maxKm leave out hidden identities' edges. An edge seen on >= rules.persistentMinDays of the last rules.persistentWindowDays UTC days is persistent (likely a wrong position, a collision or a mobile node): listed in persistentEdges, never in topEdges. An edge is suspect when an endpoint (not the observer end) had no adjacent neighbour under rules.suspectNeighbourKm in at least rules.suspectShare of at least rules.suspectMinHours of its hours in that period; suspect edges stay in topEdges and are also listed in suspectEdges. Lists hold edges last seen in the window, most packets first, at most 50 each. medianSnr is the median SNR (1 dB) of last hop -> observer receptions only and null without one; snrSamples is their count. Do not rank by it. Edges with a hidden identity (#1023) at either end are never listed, only counted in withheldEdges. The regular distance analytics keep their 300 km cut. The edge map holds at most rules.edgeCap edges (least recently seen dropped first, counted in evictedEdges). Served from memory, no database query.", Tag: "analytics", Response: schemaRef("PropagationResponse"),
-			QueryParams: []paramMeta{{Name: "hours", Description: "Window in UTC hours ending now (default 168, clamped to 1..336)", Type: "integer"}}},
+		"GET /api/analytics/propagation": {Summary: "Long hops and tropospheric openings (#1111)", Description: "Long adjacent hops (>= rules.longHopKm, at most rules.maxKm) of flood packets, classified at ingest from every observation in the packet store: adjacent path hops and last hop -> observer only (no gap bridging), hop prefixes of at least 2 bytes, each end the only known key with that prefix among all nodes of any role, observers, blacklisted and hidden identities, and a positioned repeater or room. Edges are undirected (from has the smaller key). buckets are the UTC hours of the window, oldest first: uniquePackets counts transmissions with at least one long hop (by first_seen; hidden identities' too, as every count does), edges the distinct long edges heard that hour, persistentEdges how many of them are persistent now, maxKm the longest of those edges; edges and maxKm leave out hidden identities' edges. An edge seen on >= rules.persistentMinDays of the last rules.persistentWindowDays UTC days is persistent (likely a wrong position, a collision or a mobile node): listed in persistentEdges, never in topEdges. An edge is suspect when an endpoint (not the observer end) had no adjacent neighbour under rules.suspectNeighbourKm in at least rules.suspectShare of at least rules.suspectMinHours of its hours in that period; suspect edges stay in topEdges and are also listed in suspectEdges. Lists hold edges heard in the window, most packets first, at most 50 each. medianSnr is the median SNR (1 dB) of last hop -> observer receptions only and null without one; snrSamples is their count. Do not rank by it. Edges with a hidden identity (#1023) at either end are never listed, only counted in withheldEdges. The regular distance analytics keep their 300 km cut. The edge map holds at most rules.edgeCap edges (least recently seen dropped first, counted in evictedEdges). Per hour, hubEdges (Yh) counts that hour's edges that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes (a node needs degree >= 2 to count; equal degrees go to the smaller key), so one mobile or misplaced node's star cannot lift an hour; an hour is lifted when uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges. openings are the runs of lifted hours, merging runs separated by at most rules.openingGapHours unlifted hours, clipped to the window; their start/end can be sent back as from/to. Instead of hours, from and to (whole UTC hours, RFC3339, inclusive) select a range within the last 336 hours; the lists then hold only edges with an hour in the range, while persistent and suspect are still judged over the 14 days ending now. indexFrom is the oldest hour the index holds data for (null before any): after a restart, or when the store keeps less than 14 days, persistence cannot yet reach rules.persistentMinDays. Served from memory, no database query.", Tag: "analytics", Response: schemaRef("PropagationResponse"),
+			QueryParams: []paramMeta{
+				{Name: "hours", Description: "Window in UTC hours ending now (default 168, clamped to 1..336). Not together with from/to (400).", Type: "integer"},
+				{Name: "from", Description: "First UTC hour of a range, RFC3339 whole hour (e.g. 2026-12-04T09:00:00Z), within the last 336 hours. Requires to; 400 otherwise.", Type: "string"},
+				{Name: "to", Description: "Last UTC hour of the range, inclusive, RFC3339 whole hour, not before from and not in the future. Requires from; 400 otherwise.", Type: "string"},
+			}},
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
 		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "Includes estimatedPositions: {enabled: boolean, observers: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. observers is the switch for the #1122 postnummer placement of observers without a position alone (GET /api/observers positionSource \"postnummer\" and the wardriving observer coverage): the config key estimatedPositions.observers when set, otherwise the same value as enabled, so {enabled: false, observers: true} places observers and estimates nothing else. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound. dagi (#1039) is whether the DAGI endpoints answer: dagi.enabled (missing: on) and an embedded DAGI asset that loads; Home hides its Find your area block when it is false.", Tag: "config"},
 		"GET /api/config/regions":        {Summary: "Get configured regions", Tag: "config"},
@@ -714,6 +718,10 @@ func propagationSchemas() map[string]*openAPISchema {
 				"suspectMinHours":      count("Hours an edge needs before it can be suspect."),
 				"suspectShare":         num("Share of an edge's hours with an isolated endpoint that makes it suspect."),
 				"edgeCap":              count("Edges kept in memory."),
+				"liftedMinPackets":     count("An hour is lifted at uniquePackets >= this (X)."),
+				"liftedMinHubEdges":    count("... and hubEdges >= this (Yh)."),
+				"hubDrop":              count("Highest-degree nodes (degree >= 2) whose edges hubEdges leaves out."),
+				"openingGapHours":      count("Runs of lifted hours separated by at most this many unlifted hours form one opening."),
 			},
 		},
 		"PropagationHour": {
@@ -724,6 +732,21 @@ func propagationSchemas() map[string]*openAPISchema {
 				"edges":           count("Distinct long edges heard this hour, without hidden identities' edges."),
 				"persistentEdges": count("Of edges, those persistent now."),
 				"maxKm":           num("Longest of those edges, 0.1 km; 0 without one."),
+				"hubEdges":        count("Yh: edges of the hour that are neither persistent nor hidden, after dropping every edge that touches one of the hour's rules.hubDrop highest-degree nodes."),
+				"lifted":          {Type: "boolean", Description: "uniquePackets >= rules.liftedMinPackets and hubEdges >= rules.liftedMinHubEdges."},
+			},
+		},
+		"PropagationOpening": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"start":         {Type: "string", Description: "RFC3339 first lifted hour (clipped to the window)."},
+				"end":           {Type: "string", Description: "RFC3339 last lifted hour, inclusive (clipped to the window)."},
+				"hours":         count("Hours from start to end, merged gaps included."),
+				"peakHour":      {Type: "string", Description: "RFC3339 hour with the most hubEdges (then the most uniquePackets, then the earliest). The search covers every hour of an opening, so a gap hour inside it (not itself lifted) can be the peak."},
+				"peakPackets":   count("uniquePackets of the peak hour."),
+				"peakHubEdges":  count("hubEdges of the peak hour."),
+				"distinctEdges": count("Distinct non-persistent edges without a hidden identity heard from start to end."),
+				"maxKm":         num("Longest of those edges, 0.1 km."),
 			},
 		},
 		"PropagationEndpoint": {
@@ -759,12 +782,16 @@ func propagationSchemas() map[string]*openAPISchema {
 			Type: "object",
 			Properties: map[string]*openAPISchema{
 				"hours":           count("The window actually served."),
+				"from":            {Type: "string", Description: "RFC3339 first hour of the window."},
+				"to":              {Type: "string", Description: "RFC3339 last hour of the window, inclusive."},
+				"indexFrom":       {Type: "string", Nullable: true, Description: "RFC3339 oldest hour the index holds data for (at most 384 hours back); null before any transmission was classified."},
 				"generatedAt":     {Type: "string"},
 				"rules":           openAPIRef("PropagationRules"),
 				"buckets":         {Type: "array", Items: openAPIRef("PropagationHour"), Description: "One per hour of the window, oldest first."},
-				"topEdges":        edges("Non-persistent edges last seen in the window, most packets first, at most 50."),
-				"persistentEdges": edges("Persistent edges last seen in the window, at most 50."),
-				"suspectEdges":    edges("Suspect edges last seen in the window (also in topEdges or persistentEdges), at most 50."),
+				"openings":        {Type: "array", Items: openAPIRef("PropagationOpening"), Description: "Opening periods in the window, oldest first."},
+				"topEdges":        edges("Non-persistent edges heard in the window, most packets first, at most 50."),
+				"persistentEdges": edges("Persistent edges heard in the window, at most 50."),
+				"suspectEdges":    edges("Suspect edges heard in the window (also in topEdges or persistentEdges), at most 50."),
 				"withheldEdges":   count("Edges in the window not listed: a hidden identity at an end, or a key no longer in the node list."),
 				"trackedEdges":    count("Edges in the edge map."),
 				"evictedEdges":    count("Edges dropped by the edge cap since startup."),
