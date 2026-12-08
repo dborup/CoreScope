@@ -170,6 +170,7 @@ run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
 run test-1188-owners-layout.js
 run test-packet-detail-channel-xss.js
