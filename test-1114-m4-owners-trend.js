@@ -9,7 +9,8 @@
  *      malformed or impossible days dropped, sorted by day, one point per
  *      day (a snapshot wins), coverage as a percent;
  *   2. trendSeries: a missing day or a null value breaks the line;
- *   3. chartModel: min/max, one point, all-equal values, no points;
+ *   3. chartModel: y from 0 to a nice top (#1188), one point, all-equal
+ *      values, no points;
  *   4. admin keys only with opts.admin; the public section never carries
  *      the admin labels, the admin one does;
  *   5. the note on rebuilt vs snapshot days; the request path and TTL;
@@ -147,10 +148,10 @@ test('trendSeries: consecutive days across a month end stay one line', () => {
 
 // ── 3. chartModel ────────────────────────────────────────────────────────
 const seg = (t0, vals) => vals.map((v, i) => ({ t: t0 + i, day: 'd' + (t0 + i), v }));
-test('chartModel: x from the first to the last day, y from min (bottom) to max (top)', () => {
+test('chartModel: x from the first to the last day, y from 0 (bottom) to the nice top of the max (#1188)', () => {
   const m = AO.chartModel([[seg(10, [2, 6])], [seg(12, [4])]], 300, 100);
-  eq([m.yMin, m.yMax, m.xFirst, m.xLast, m.empty], [2, 6, 'd10', 'd12', false]);
-  eq(plain(m.paths), [['M0 100 L150 0'], ['M300 50 h0']]);
+  eq([m.yMin, m.yMax, m.xFirst, m.xLast, m.empty], [0, 10, 'd10', 'd12', false]);
+  eq(plain(m.paths), [['M0 80 L150 40'], ['M300 60 h0']]);
 });
 
 test('chartModel: gaps are separate paths', () => {
@@ -161,10 +162,10 @@ test('chartModel: gaps are separate paths', () => {
 
 test('chartModel: one point sits in the middle; all-equal values get a range', () => {
   const one = AO.chartModel([[seg(5, [7])]], 300, 100);
-  eq([one.yMin, one.yMax, one.xFirst, one.xLast], [7, 7, 'd5', 'd5']);
-  eq(plain(one.paths), [['M150 50 h0']]);
+  eq([one.yMin, one.yMax, one.xFirst, one.xLast], [0, 10, 'd5', 'd5']);
+  eq(plain(one.paths), [['M150 30 h0']]);
   const flat = AO.chartModel([[seg(0, [3, 3, 3])]], 300, 100);
-  eq(plain(flat.paths), [['M0 50 L150 50 L300 50']]);
+  eq(plain(flat.paths), [['M0 25 L150 25 L300 25']], '3 of a top of 4');
   const zero = AO.chartModel([[seg(0, [0, 0])]], 300, 100);
   eq(plain(zero.paths), [['M0 100 L300 100']], 'all zero stays on the floor, no negative range');
   assert.ok(plain(zero.paths)[0][0].indexOf('NaN') < 0);
@@ -204,7 +205,7 @@ test('trendCharts: the accessible name gives each series its first and last valu
   const c = AO.trendCharts(AO.trendView(RESP), 300, 100);
   assert.strictEqual(c[0].ariaLabel, 'Links by proof. Verified links 1 on 2026-12-01, 2 on 2026-12-03; Self-reported links 2 on 2026-12-01, 2 on 2026-12-03; Owners 2 on 2026-12-01, 2 on 2026-12-03.');
   assert.strictEqual(c[1].ariaLabel, 'Coverage. Active repeaters and room servers with an owner 33.3% on 2026-12-03, 33.3% on 2026-12-03.');
-  eq([c[1].yMinText, c[1].yMaxText], ['33.3%', '33.3%']);
+  eq([c[1].yMinText, c[1].yMaxText], ['0%', '40%'], 'the drawn range, from 0 (#1188)');
   assert.ok(/Station edits by owners 2 on 2026-12-01, 0 on 2026-12-03/.test(c[2].ariaLabel), c[2].ariaLabel);
   const empty = AO.trendCharts(AO.trendView({ points: [pt('2026-12-01', 'reconstructed')] }), 300, 100);
   assert.strictEqual(empty[1].empty, 'Coverage history starts with the first daily snapshot.');
@@ -213,19 +214,20 @@ test('trendCharts: the accessible name gives each series its first and last valu
 
 // trendSection with the fake document: every text and attribute.
 function dump(el) { return el.all().map((e) => (e._text || '') + ' ' + Object.values(e.attrs).join(' ') + ' ' + Object.values(e.dataset).join(' ')).join('\n'); }
+// RESP has 3 days: minDays 1 draws every chart (the gate is in test-1188).
 test('trendSection: the public section never shows the admin labels; the admin one does', () => {
-  const pub = AO.trendSection(RESP);
+  const pub = AO.trendSection(RESP, { minDays: 1 });
   assert.strictEqual(pub.dataset.sec, 'trends');
   assert.ok(!ADMIN_LABELS.test(dump(pub)), 'admin label on the public tab');
   assert.strictEqual(pub.all().filter((e) => e.tagName === 'figure').length, 3);
-  const adm = AO.trendSection(RESP, { admin: true });
+  const adm = AO.trendSection(RESP, { admin: true, minDays: 1 });
   const txt = dump(adm);
   assert.ok(/Accounts/.test(txt) && /Open objections/.test(txt) && /Pending photos/.test(txt), 'the admin chart');
   assert.strictEqual(adm.all().filter((e) => e.tagName === 'figure').length, 4);
 });
 
 test('trendSection: each drawn chart is an img with a name, a legend and its axis labels', () => {
-  const s = AO.trendSection(RESP);
+  const s = AO.trendSection(RESP, { minDays: 1 });
   const svgs = s.all().filter((e) => e.tagName === 'svg' && e.attrs.role === 'img');
   eq(svgs.map((e) => e.attrs['aria-label'].split('.')[0]), ['Links by proof', 'Coverage', 'Station edits per day']);
   assert.ok(svgs.every((e) => e.ns === 'http://www.w3.org/2000/svg' && /^0 0 \d+ \d+$/.test(e.attrs.viewBox)), 'viewBox');

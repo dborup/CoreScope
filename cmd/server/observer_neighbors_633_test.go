@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/mux"
 )
 
 // #633 M1: the neighbour count on /api/observers, the latest SNR and heard
@@ -291,7 +293,7 @@ func nb633HiddenFixtureNoAdvert(t *testing.T) *hidFixture {
 	})
 }
 
-// #633 plan fix #4: the per-link metrics endpoint applied hidesKey only,
+// #633 endpoint fix 4: the per-link metrics endpoint applied hidesKey only,
 // which knows a hidden-prefix name through the snapshot alone. Renamed to
 // a hidden name and not yet rebuilt, the neighbour was already left out of
 // /neighbors (name-aware) while its SNR history was still served here.
@@ -377,4 +379,158 @@ func TestObserverNeighbors633_CountFailsClosed(t *testing.T) {
 	if len(resp.Observers) == 0 {
 		t.Error("no observers listed")
 	}
+}
+
+// #1209 review F3: the count's key set reads hidden names live, so it is a
+// superset of the snapshot's during the snapshot's rebuild lag. Renamed to
+// a hidden name with no rebuild and a cold list cache, the neighbour is
+// already out of the count, as it is out of /neighbors (name-aware).
+func TestObserverNeighbors633_CountLiveNameBeforeRebuild(t *testing.T) {
+	g := nb633HiddenFixtureNoAdvert(t)
+	if _, err := g.srv.db.conn.Exec(`UPDATE nodes SET name = '🚫HideMe' WHERE public_key = ?`, hidPK); err != nil {
+		t.Fatal(err)
+	}
+	var nb nb633Neighbors // no rebuild, cold cache
+	nb633Get(t, g.router, "/api/observers/obs1/neighbors", &nb)
+	n, _ := nb633Count(nb633Observer(t, g.router, "obs1"), "neighbors_count")
+	if n != len(nb.Neighbors) || n != 2 {
+		t.Errorf("neighbors_count = %d, /neighbors lists %d; want 2 and 2", n, len(nb.Neighbors))
+	}
+}
+
+// #1209 review F4: the SNR join is scoped to the snapshot's own observer.
+// Two observers reporting the same neighbour in the same second each get
+// their own reading, once.
+func TestObserverNeighbors633_SNRScopedToObserver(t *testing.T) {
+	s, r := setupTestServer(t)
+	at := "2026-12-06T09:00:00Z"
+	nb633Report(t, s.db, "obs1", at, -1, visPK)
+	nb633Report(t, s.db, "obs2", at, -1, visPK)
+	nb633Metric(t, s.db, "obs1", visPK, at, 7.5, 42)
+	nb633Metric(t, s.db, "obs2", visPK, at, -2.5, 10)
+	for obs, want := range map[string]float64{"obs1": 7.5, "obs2": -2.5} {
+		var nb nb633Neighbors
+		nb633Get(t, r, "/api/observers/"+obs+"/neighbors", &nb)
+		if len(nb.Neighbors) != 1 || nb.Neighbors[0].SNR == nil || *nb.Neighbors[0].SNR != want {
+			t.Errorf("%s /neighbors = %+v, want one row with snr %v", obs, nb.Neighbors, want)
+		}
+	}
+}
+
+// #1209 review F2: the list cache keys on the hidden keys' epoch, not the
+// snapshot's. A hidden identity sending another ADVERT grows the
+// snapshot's transmission set (its epoch moves) but not its keys, and the
+// neighbour counts depend on the keys only: no refill.
+func TestObserverNeighbors633_HiddenAdvertKeepsListCache(t *testing.T) {
+	f := nb633HiddenFixture(t, "blacklist")
+	if n, _ := nb633Count(nb633Observer(t, f.router, "obs1"), "neighbors_count"); n != 2 {
+		t.Fatalf("before: neighbors_count = %d, want 2", n)
+	}
+	before := f.store.hiddenSnap.Load()
+
+	last := f.store.MaxTransmissionID()
+	insertHidTx(t, f.srv.db, "a633000000000f02", PayloadADVERT, hidAdvertJSON("HideMe"), time.Now())
+	f.store.IngestNewFromDB(last, 100)
+	f.store.refreshHiddenIdentities() // the poll's refresh, before its broadcast
+	after := f.store.hiddenSnap.Load()
+	if after.epoch == before.epoch || after.tx.n != before.tx.n+1 {
+		t.Fatalf("setup: the new advert did not grow the snapshot (epoch %d → %d, tx %d → %d)", before.epoch, after.epoch, before.tx.n, after.tx.n)
+	}
+	if after.keyEpoch != before.keyEpoch {
+		t.Fatalf("key epoch moved %d → %d without a key change", before.keyEpoch, after.keyEpoch)
+	}
+
+	if n, _ := nb633Count(nb633Observer(t, f.router, "obs1"), "neighbors_count"); n != 2 {
+		t.Errorf("after: neighbors_count = %d, want 2", n)
+	}
+	if fills := f.srv.observersCacheV2.fillCount.Load(); fills != 1 {
+		t.Errorf("cache fills = %d, want 1: a hidden identity's advert forced a refill", fills)
+	}
+}
+
+// #1208 review N1, on the server's reads: observers.last_neighbors_total is
+// a self-healing optional column. Without it the list and /neighbors serve
+// counts and rows but no total (no 500). Once the ingestor adds it, nothing
+// is read before the healer latches the flag; after that, /neighbors serves
+// the total at once and the list on its next fill.
+func TestObserverNeighbors633_TotalOptionalColumn(t *testing.T) {
+	base := setupTestDB(t)
+	seedTestData(t, base)
+	mustExecDB(t, base, `ALTER TABLE observers DROP COLUMN last_neighbors_total`)
+	at := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	for _, k := range []string{visPK, nb633VisA} {
+		mustExecDB(t, base, `INSERT INTO observer_neighbors (observer_id, neighbor_pubkey, scopes, status, reported_at) VALUES ('obs1', '`+k+`', '', 'responded', '`+at+`')`)
+	}
+	mustExecDB(t, base, `UPDATE observers SET last_neighbors_report_at = '`+at+`' WHERE id = 'obs1'`)
+
+	// A server that probed before the column existed.
+	db := &DB{conn: base.conn}
+	db.isV3Flag.forceTrue()
+	db.hasResolvedPathFlag.forceTrue()
+	db.detectSchema()
+	if db.hasNeighborsTotal() {
+		t.Fatal("setup: flag latched without the column")
+	}
+	cfg := &Config{Port: 3000}
+	srv := NewServer(db, cfg, NewHub())
+	store := NewPacketStore(db, nil)
+	store.config = cfg
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if !store.WaitIndexesReady(5 * time.Second) {
+		t.Fatal("indexes not ready")
+	}
+	srv.store = store
+	r := mux.NewRouter()
+	srv.RegisterRoutes(r)
+
+	check := func(stage string, wantTotal int) {
+		t.Helper()
+		o := nb633Observer(t, r, "obs1")
+		if n, ok := nb633Count(o, "neighbors_count"); !ok || n != 2 {
+			t.Errorf("%s: neighbors_count = %d (present %v), want 2", stage, n, ok)
+		}
+		n, ok := nb633Count(o, "neighbors_total")
+		if (wantTotal == 0) == ok || (ok && n != wantTotal) {
+			t.Errorf("%s: list neighbors_total = %d (present %v), want %d (0 = absent)", stage, n, ok, wantTotal)
+		}
+		var nb nb633Neighbors
+		nb633Get(t, r, "/api/observers/obs1/neighbors", &nb)
+		if len(nb.Neighbors) != 2 {
+			t.Errorf("%s: /neighbors lists %d, want 2", stage, len(nb.Neighbors))
+		}
+		if (wantTotal == 0) != (nb.TotalNeighbors == nil) || (nb.TotalNeighbors != nil && *nb.TotalNeighbors != wantTotal) {
+			t.Errorf("%s: totalNeighbors = %v, want %d (0 = absent)", stage, nb.TotalNeighbors, wantTotal)
+		}
+	}
+	expireListCache := func() {
+		e, ok := srv.loadObserversCache()
+		if !ok {
+			t.Fatal("no list cache entry")
+		}
+		old := *e
+		old.at = old.at.Add(-time.Hour)
+		srv.observersCacheV2.ptr.Store(&old)
+	}
+
+	check("no column", 0)
+
+	// The ingestor's Apply adds the column and a report stores a total.
+	mustExecDB(t, base, `ALTER TABLE observers ADD COLUMN last_neighbors_total INTEGER`)
+	mustExecDB(t, base, `UPDATE observers SET last_neighbors_total = 34 WHERE id = 'obs1'`)
+	expireListCache()
+	check("column added, flag not latched yet", 0)
+
+	db.detectSchema() // one healer tick
+	if !db.hasNeighborsTotal() {
+		t.Fatal("detectSchema did not latch the column")
+	}
+	var nb nb633Neighbors
+	nb633Get(t, r, "/api/observers/obs1/neighbors", &nb)
+	if nb.TotalNeighbors == nil || *nb.TotalNeighbors != 34 {
+		t.Errorf("/neighbors right after the latch: totalNeighbors = %v, want 34", nb.TotalNeighbors)
+	}
+	expireListCache() // the list's next fill (30 s TTL)
+	check("flag latched", 34)
 }

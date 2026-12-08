@@ -90,6 +90,7 @@ const ROUTES = [
   '/analytics?tab=hardware', // #1017 M7
   '/analytics?tab=power',    // #1017 M7
   '/analytics?tab=owners',   // #1114 M2 (accounts off on the CI server: the note)
+  '/analytics?tab=propagation', // #1111 M2b (no long links on the CI fixture: the empty state)
   '/audio-lab',
   '/reach-rank',                    // Reach leaderboard (reach-rank.js)
 ];
@@ -108,7 +109,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
   'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
-  'advert-intervals', 'hardware', 'power', 'owners',
+  'advert-intervals', 'hardware', 'power', 'owners', 'propagation',
 ];
 
 const THEMES = ['dark', 'light'];
@@ -457,6 +458,16 @@ async function main() {
       for (const theme of THEMES) {
         // One context per (viewport, theme) — keeps init-script localStorage stable.
         const context = await browser.newContext({ viewport: { width: vp.w, height: vp.h } });
+        // Host independence: the server reads /tmp/corescope-ingestor-stats.json
+        // for /api/mqtt/status. A stale file left by an earlier local ingestor run
+        // renders an MQTT source card (a `connected` label at 2.27:1) that a clean
+        // CI runner never has. Serve the empty response the server gives when the
+        // file is absent, so the audited DOM is the same everywhere.
+        await context.route('**/api/mqtt/status', (route) => route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ sources: [], sampleAt: '' }),
+        }));
         await context.addInitScript((t) => {
           try {
             localStorage.setItem('meshcore-theme', t);

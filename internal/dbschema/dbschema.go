@@ -114,6 +114,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureObserverNeighborsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbors: %w", err)
 	}
+	if err := ensureObserverNeighborsPubkeyIndex(rw, logf); err != nil {
+		return fmt.Errorf("ensure %s: %w", ObserverNeighborsPubkeyIndex, err)
+	}
 	if err := ensureObserverNeighborMetricsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbor_metrics: %w", err)
 	}
@@ -425,11 +428,10 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 	// firmware feature). Owned by ingestor — TouchObserverNeighborsReport
 	// is the only writer.
 	mustCol("observers", "last_neighbors_report_at")
-	// #633 M0: the firmware's own total_neighbors from the latest report
-	// (the list itself is capped at 20 entries). NULL = unknown or not
-	// believed. Owned by ingestor — ReplaceObserverNeighbors is the only
-	// writer.
-	mustCol("observers", "last_neighbors_total")
+	// #633 M0: observers.last_neighbors_total is NOT asserted. The server
+	// detects it through a self-healing schema flag and leaves the
+	// neighbour total out until the ingestor has added it, so a server
+	// that starts first does not exit (#1208 review N1).
 	mustTable("observer_neighbors")
 	mustTable("observer_neighbor_metrics")
 	// #898: the claims table itself stays optional (a server treats a
@@ -726,7 +728,8 @@ func ensureLastNeighborsReportAtColumn(rw *sql.DB, logf Logger) error {
 
 // ensureLastNeighborsTotalColumn adds observers.last_neighbors_total (#633
 // M0). Nullable with no default: NULL means the observer never sent a
-// believable total, which the UI must not render as 0.
+// believable total, which the UI must not render as 0. Optional for the
+// server, which detects it through a self-healing schema flag.
 func ensureLastNeighborsTotalColumn(rw *sql.DB, logf Logger) error {
 	has, err := TableHasColumn(rw, "observers", "last_neighbors_total")
 	if err != nil {
@@ -1351,6 +1354,30 @@ func ensureObserverNeighborsTable(rw *sql.DB, logf Logger) error {
 	return nil
 }
 
+// ObserverNeighborsPubkeyIndex lets the server count the snapshot rows of
+// hidden neighbour keys (#633) without scanning observer_neighbors: its
+// primary key starts with observer_id.
+const ObserverNeighborsPubkeyIndex = "idx_observer_neighbors_neighbor"
+
+// ensureObserverNeighborsPubkeyIndex adds ObserverNeighborsPubkeyIndex on
+// every Apply, outside observer_neighbors_v1, so databases that already
+// recorded that migration get it too. The table is a current-only snapshot
+// (at most 256 rows per observer), so the build is cheap.
+func ensureObserverNeighborsPubkeyIndex(rw *sql.DB, logf Logger) error {
+	var n int
+	if err := rw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, ObserverNeighborsPubkeyIndex).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS ` + ObserverNeighborsPubkeyIndex + ` ON observer_neighbors(neighbor_pubkey)`); err != nil {
+		return err
+	}
+	logf("[dbschema] created %s on observer_neighbors(neighbor_pubkey)", ObserverNeighborsPubkeyIndex)
+	return nil
+}
+
 // ensureObserverNeighborMetricsTable creates observer_neighbor_metrics: an
 // APPEND-ONLY SNR/heard_secs_ago history per observer<->neighbor pair,
 // unlike observer_neighbors' current-only snapshot. Every report is valid
@@ -1601,12 +1628,14 @@ var AccountTables = []string{"accounts", "account_identities", "account_proofs",
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
 // own (the #1018 identity_pubkey column is retired, migrateAccountIdentities).
+// #1186 adds show_name_public (AccountNamePublicColumnDDL).
 const accountsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		account_id TEXT PRIMARY KEY CHECK(length(account_id) = 32),
 		display_name TEXT NULL CHECK(display_name IS NULL OR length(display_name) BETWEEN 1 AND 32),
 		session_gen INTEGER NOT NULL DEFAULT 1 CHECK(session_gen >= 1),
 		created_at INTEGER NOT NULL,
-		last_login_at INTEGER NOT NULL
+		last_login_at INTEGER NOT NULL,
+		` + AccountNamePublicColumnDDL + `
 	)`
 
 // accountProofsTableDDL is account_proofs as of #1129, %s its name. One row
@@ -1798,7 +1827,20 @@ func EnsureAccounts(rw *sql.DB) error {
 	if _, err = rw.Exec(accountProofsIndexes[2]); err != nil {
 		return err
 	}
-	return migrateAccountIdentities(rw)
+	if err := migrateAccountIdentities(rw); err != nil {
+		return err
+	}
+	// #1186: the display-name opt-in, after the #1129 rebuild (which makes
+	// the table with it). Every existing account starts opted out.
+	if has, err = TableHasColumn(rw, "accounts", "show_name_public"); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE accounts ADD COLUMN ` + AccountNamePublicColumnDDL); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateAccountIdentities is the #1129 migration of a #1018 database: every
@@ -1925,6 +1967,10 @@ func EnsureOwnerSnapshots(rw *sql.DB) error {
 // LinkConsentColumnDDL is account_node_links.show_public_consent as
 // EnsureAccounts adds it to an older table (#1114).
 const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
+
+// AccountNamePublicColumnDDL is accounts.show_name_public (#1186): the
+// account-wide opt-in to show the display name on the public owner list.
+const AccountNamePublicColumnDDL = `show_name_public INTEGER NOT NULL DEFAULT 0 CHECK(show_name_public IN (0, 1))`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the

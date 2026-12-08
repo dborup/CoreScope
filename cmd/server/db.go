@@ -92,6 +92,8 @@ type DB struct {
 	hasRouteMaskFlag               schemaFlag    // transmissions.route_mask (#89) -- read via hasRouteMask()
 	hasClientDeclaredRegionsFlag   schemaFlag    // client_declared_regions table (#126) -- read via hasClientDeclaredRegions()
 	hasProposalApprovedByFlag      schemaFlag    // channel_proposals.approved_by (#616) -- read via hasProposalApprovedBy()
+	hasObserverMetricsFlag         schemaFlag    // observer_metrics table (#1196) -- read via hasObserverMetrics()
+	hasNeighborsTotalFlag          schemaFlag    // observers.last_neighbors_total (#633) -- read via hasNeighborsTotal()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -210,6 +212,18 @@ func (db *DB) hasClientDeclaredRegions() bool { return db.hasClientDeclaredRegio
 // channel_proposals.approved_by (#616). Same contract as the other flags.
 func (db *DB) hasProposalApprovedBy() bool { return db.hasProposalApprovedByFlag.get() }
 
+// hasObserverMetrics reports whether the ingestor has created observer_metrics
+// (#1196). The server's startup schema gate does not require the table, so a
+// server may run against a database the ingestor has not migrated yet. Same
+// contract as the other flags: a pure atomic read, latched by detectSchema.
+func (db *DB) hasObserverMetrics() bool { return db.hasObserverMetricsFlag.get() }
+
+// hasNeighborsTotal reports whether the ingestor has added
+// observers.last_neighbors_total (#633 M0). Same contract as the other
+// flags: until it latches, the neighbour total is left out, and the server
+// starts without the column instead of failing AssertReady.
+func (db *DB) hasNeighborsTotal() bool { return db.hasNeighborsTotalFlag.get() }
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -272,7 +286,8 @@ func (db *DB) healSchemaFlags() {
 		&db.isV3Flag, &db.hasResolvedPathFlag, &db.hasObsRawHexFlag, &db.hasScopeNameFlag,
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
-		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag,
+		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
+		&db.hasNeighborsTotalFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -321,20 +336,38 @@ func (db *DB) detectSchema() {
 		}
 	}
 	// Probed first and closed at once: the PRAGMA passes below can return
-	// early, and these are independent of them. One query for both, so the
-	// healer's tick costs no extra round trip for channel_proposals.approved_by
-	// (#616; added by the ingestor, absent together with the whole table on an
-	// older database — a missing table is an empty pragma_table_info, not an
-	// error).
-	var declaredTables, approvedByCols int
+	// early, and these are independent of them. One query and one Scan
+	// destination for all four probes, so the healer's tick costs no extra
+	// round trip or allocation for any of them
+	// (TestDetectSchemaApprovedByAddsNoQueryToHealerTick):
+	// client_declared_regions (#126), channel_proposals.approved_by (#616;
+	// added by the ingestor, absent together with the whole table on an older
+	// database — a missing table is an empty pragma_table_info, not an
+	// error), the observer_metrics table (#1196) and
+	// observers.last_neighbors_total (#633).
+	const (
+		probeDeclaredRegions = 1 << iota
+		probeApprovedBy
+		probeObserverMetrics
+		probeNeighborsTotal
+	)
+	var found int
 	if db.conn.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions'),
-		(SELECT COUNT(*) FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by')`).Scan(&declaredTables, &approvedByCols) == nil {
-		if declaredTables > 0 {
+		  EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions')
+		+ EXISTS(SELECT 1 FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by') * 2
+		+ EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observer_metrics') * 4
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'last_neighbors_total') * 8`).Scan(&found) == nil {
+		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
-		if approvedByCols > 0 {
+		if found&probeApprovedBy != 0 {
 			db.hasProposalApprovedByFlag.forceTrue()
+		}
+		if found&probeObserverMetrics != 0 {
+			db.hasObserverMetricsFlag.forceTrue()
+		}
+		if found&probeNeighborsTotal != 0 {
+			db.hasNeighborsTotalFlag.forceTrue()
 		}
 	}
 
@@ -1846,20 +1879,24 @@ func (db *DB) packetGraphNeighbors(pubkey string) (map[string]bool, error) {
 // packet-derived neighbor_edges graph via SeenViaPackets, and carries its
 // SNR and heard time from the same report (#633). total is the report's
 // own total_neighbors as the ingestor stored it (#633 M0), nil when not
-// stored or believed; the caller decides what of it may be served.
+// stored or believed, or while the column does not exist yet (a
+// self-healing optional column); the caller decides what of it may be
+// served.
 func (db *DB) GetObserverNeighbors(observerID string) (neighbors []ObserverNeighbor, reportedAt string, total *int, err error) {
 	packetNeighbors, err := db.packetGraphNeighbors(strings.ToLower(observerID))
 	if err != nil {
 		return nil, "", nil, err
 	}
 
-	var storedTotal sql.NullInt64
-	if err := db.conn.QueryRow(`SELECT last_neighbors_total FROM observers WHERE id = ?`, observerID).Scan(&storedTotal); err != nil && err != sql.ErrNoRows {
-		return nil, "", nil, err
-	}
-	if storedTotal.Valid {
-		v := int(storedTotal.Int64)
-		total = &v
+	if db.hasNeighborsTotal() {
+		var storedTotal sql.NullInt64
+		if err := db.conn.QueryRow(`SELECT last_neighbors_total FROM observers WHERE id = ?`, observerID).Scan(&storedTotal); err != nil && err != sql.ErrNoRows {
+			return nil, "", nil, err
+		}
+		if storedTotal.Valid {
+			v := int(storedTotal.Int64)
+			total = &v
+		}
 	}
 
 	// The metrics row of the snapshot's own report: the ingestor writes
@@ -1931,8 +1968,10 @@ type ObserverNeighborTally struct {
 
 // TallyObserverNeighbors counts every observer's snapshot rows in SQL: all
 // rows per observer, then the rows whose neighbour key is in hidden (lower
-// case), so no row is read into Go. Observers with a stored total but no
-// rows are included. One small struct per observer.
+// case), so no row is read into Go; the hidden keys are looked up through
+// the ingestor's index on neighbor_pubkey. Observers with a stored total
+// but no rows are included. Totals are read only once the
+// last_neighbors_total column exists. One small struct per observer.
 func (db *DB) TallyObserverNeighbors(hidden map[string]struct{}) (map[string]ObserverNeighborTally, error) {
 	out := map[string]ObserverNeighborTally{}
 	count := func(query string, args []interface{}, add func(t *ObserverNeighborTally, n int)) error {
@@ -1969,6 +2008,9 @@ func (db *DB) TallyObserverNeighbors(hidden map[string]struct{}) (map[string]Obs
 		if err := count(q, part, func(t *ObserverNeighborTally, n int) { t.Visible -= n; t.Hidden += n }); err != nil {
 			return nil, err
 		}
+	}
+	if !db.hasNeighborsTotal() {
+		return out, nil
 	}
 	return out, count(`SELECT id, last_neighbors_total FROM observers WHERE last_neighbors_total IS NOT NULL`, nil,
 		func(t *ObserverNeighborTally, n int) { v := n; t.Total = &v })
@@ -3251,10 +3293,100 @@ func (db *DB) nearestPositionedNeighbor(pubkey string, maxEdgeKm float64) (name 
 // neighbours for which hidden(lowercase pubkey, stored name) is true dropped
 // before the anchor and centroid are chosen, so a hidden identity's position
 // never shapes a visible node's estimate (#1005). A nil hidden keeps all.
+// It is the tuple form of positionEstimateFor, which the observer placement
+// reads for its contributors (#1197).
 func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64, hidden func(pubkey, name string) bool) (name string, lat, lon float64, contributorCount int, spreadKm float64, ok bool) {
+	est, ok := db.positionEstimateFor(pubkey, maxEdgeKm, hidden)
+	if !ok {
+		return "", 0, 0, 0, 0, false
+	}
+	return est.firstName(), est.Lat, est.Lon, len(est.Contributors), est.SpreadKm, true
+}
+
+// estimateContributor is one positioned neighbour of a position estimate
+// (#1197): its key and stored name as the nodes row has them, its own
+// public position and the neighbour_edges count that weights it.
+type estimateContributor struct {
+	Pubkey, Name string
+	Lat, Lon     float64
+	Count        int
+}
+
+// positionEstimate is a neighbour-centroid estimate: the weighted mean, the
+// widest distance between two contributors, and the contributors that made
+// it, strongest (highest count) first. Internal only: the node APIs serve
+// the tuple (neighborEstimate), the observer placement only what #1197
+// allows (never Lat/Lon, the raw estimate).
+type positionEstimate struct {
+	Lat, Lon, SpreadKm float64
+	Contributors       []estimateContributor
+}
+
+// firstName is the name of the strongest contributor that has one, "" when
+// none has: the name the tuple wrappers (nearestVisiblePositionedNeighbor,
+// nearestPositionedNeighborsBulk) have always returned, so an unnamed
+// strongest neighbour does not blank it (#1201 review N1).
+func (e positionEstimate) firstName() string {
+	for _, c := range e.Contributors {
+		if c.Name != "" {
+			return c.Name
+		}
+	}
+	return ""
+}
+
+// estimateWeight is a contributor's weight: its edge count, at least 1.
+func estimateWeight(count int) float64 {
+	if count <= 0 {
+		return 1
+	}
+	return float64(count)
+}
+
+// estimateFromCandidates is the one estimator both the single and the bulk
+// query feed (#1197): cands are the positioned, visible neighbours in
+// count DESC, neighbour ASC order. The strongest is the geo-sanity anchor
+// (always kept); one beyond maxEdgeKm of it is dropped (maxEdgeKm <= 0
+// keeps all); the rest give the count-weighted mean and the spread. ok is
+// false without candidates. cands is not modified.
+func estimateFromCandidates(cands []estimateContributor, maxEdgeKm float64) (positionEstimate, bool) {
+	if len(cands) == 0 {
+		return positionEstimate{}, false
+	}
+	contributors := make([]estimateContributor, 0, len(cands))
+	anchor := cands[0]
+	for i, c := range cands {
+		if i > 0 && maxEdgeKm > 0 && haversineKm(anchor.Lat, anchor.Lon, c.Lat, c.Lon) > maxEdgeKm {
+			continue
+		}
+		contributors = append(contributors, c)
+	}
+	var sumLat, sumLon, sumWeight float64
+	for _, c := range contributors {
+		w := estimateWeight(c.Count)
+		sumLat += c.Lat * w
+		sumLon += c.Lon * w
+		sumWeight += w
+	}
+	var spread float64
+	for i := 0; i < len(contributors); i++ {
+		for j := i + 1; j < len(contributors); j++ {
+			if d := haversineKm(contributors[i].Lat, contributors[i].Lon, contributors[j].Lat, contributors[j].Lon); d > spread {
+				spread = d
+			}
+		}
+	}
+	return positionEstimate{Lat: sumLat / sumWeight, Lon: sumLon / sumWeight, SpreadKm: spread, Contributors: contributors}, true
+}
+
+// positionEstimateFor is the estimate for one pubkey: its top 20 edges by
+// count (neighbour ASC on a tie), the positioned ones, without those
+// hidden(lowercase pubkey, stored name) hides, through
+// estimateFromCandidates. ok is false without a positioned neighbour.
+func (db *DB) positionEstimateFor(pubkey string, maxEdgeKm float64, hidden func(pubkey, name string) bool) (positionEstimate, bool) {
 	pk := strings.ToLower(strings.TrimSpace(pubkey))
 	if pk == "" {
-		return "", 0, 0, 0, 0, false
+		return positionEstimate{}, false
 	}
 	// Secondary sort `neighbor ASC` is a deterministic tie-break for
 	// candidates with exactly equal count -- previously undefined (whichever
@@ -3270,39 +3402,30 @@ func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64,
 		ORDER BY count DESC, neighbor ASC
 		LIMIT 20`, pk, pk, pk)
 	if err != nil {
-		return "", 0, 0, 0, 0, false
+		return positionEstimate{}, false
 	}
-	type candidate struct {
-		pubkey string
-		weight float64
-	}
-	var candidates []candidate
+	var edges []estimateEdge
 	for rows.Next() {
-		var neighborPK string
-		var count float64
-		if rows.Scan(&neighborPK, &count) == nil {
-			candidates = append(candidates, candidate{pubkey: neighborPK, weight: count})
+		var e estimateEdge
+		if rows.Scan(&e.neighbor, &e.count) == nil {
+			edges = append(edges, e)
 		}
 	}
 	rows.Close()
-	if len(candidates) == 0 {
-		return "", 0, 0, 0, 0, false
+	if len(edges) == 0 {
+		return positionEstimate{}, false
 	}
 
-	placeholders := make([]byte, 0, len(candidates)*2)
-	args := make([]interface{}, len(candidates))
-	for i, c := range candidates {
+	placeholders := make([]byte, 0, len(edges)*2)
+	args := make([]interface{}, len(edges))
+	for i, e := range edges {
 		if i > 0 {
 			placeholders = append(placeholders, ',')
 		}
 		placeholders = append(placeholders, '?')
-		args[i] = c.pubkey
+		args[i] = e.neighbor
 	}
-	type posInfo struct {
-		name     string
-		lat, lon float64
-	}
-	posByPK := make(map[string]posInfo, len(candidates))
+	posByPK := make(map[string]estimatePos, len(edges))
 	nodeRows, err := db.conn.Query(
 		"SELECT public_key, name, lat, lon FROM nodes WHERE public_key IN ("+string(placeholders)+") AND lat IS NOT NULL AND lon IS NOT NULL AND lat != 0 AND lon != 0", args...)
 	if err == nil {
@@ -3311,66 +3434,38 @@ func (db *DB) nearestVisiblePositionedNeighbor(pubkey string, maxEdgeKm float64,
 			var candName sql.NullString
 			var candLat, candLon float64
 			if nodeRows.Scan(&candPK, &candName, &candLat, &candLon) == nil {
-				posByPK[candPK] = posInfo{name: candName.String, lat: candLat, lon: candLon}
+				posByPK[candPK] = estimatePos{name: candName.String, lat: candLat, lon: candLon}
 			}
 		}
 		nodeRows.Close()
 	}
+	return estimateFromCandidates(estimateCandidates(edges, posByPK, hidden), maxEdgeKm)
+}
 
-	// candidates is count-DESC ordered, so the first resolved contributor
-	// is the strongest (most-observed) -- both the geo-sanity anchor
-	// below and, for the returned name, the presumed most trustworthy.
-	type weighted struct {
-		posInfo
-		weight float64
-	}
-	var contributors []weighted
-	for _, c := range candidates {
-		p, found := posByPK[c.pubkey]
-		if !found || (hidden != nil && hidden(strings.ToLower(c.pubkey), p.name)) {
+// estimateEdge is one ranked neighbour_edges row of an estimate query.
+type estimateEdge struct {
+	neighbor string
+	count    int
+}
+
+// estimatePos is a candidate neighbour's nodes row.
+type estimatePos struct {
+	name     string
+	lat, lon float64
+}
+
+// estimateCandidates keeps, in edge order, the edges whose neighbour has a
+// position and is not hidden: the input of estimateFromCandidates.
+func estimateCandidates(edges []estimateEdge, posByPK map[string]estimatePos, hidden func(pubkey, name string) bool) []estimateContributor {
+	var out []estimateContributor
+	for _, e := range edges {
+		p, found := posByPK[e.neighbor]
+		if !found || (hidden != nil && hidden(strings.ToLower(e.neighbor), p.name)) {
 			continue
 		}
-		w := c.weight
-		if w <= 0 {
-			w = 1
-		}
-		contributors = append(contributors, weighted{posInfo: p, weight: w})
+		out = append(out, estimateContributor{Pubkey: e.neighbor, Name: p.name, Lat: p.lat, Lon: p.lon, Count: e.count})
 	}
-	if len(contributors) == 0 {
-		return "", 0, 0, 0, 0, false
-	}
-
-	if maxEdgeKm > 0 && len(contributors) > 1 {
-		anchor := contributors[0]
-		filtered := contributors[:1:1] // anchor always survives (distance to itself is 0)
-		for _, c := range contributors[1:] {
-			if haversineKm(anchor.lat, anchor.lon, c.lat, c.lon) <= maxEdgeKm {
-				filtered = append(filtered, c)
-			}
-		}
-		contributors = filtered
-	}
-
-	var sumLat, sumLon, sumWeight float64
-	var strongestName string
-	for _, c := range contributors {
-		sumLat += c.lat * c.weight
-		sumLon += c.lon * c.weight
-		sumWeight += c.weight
-		if strongestName == "" {
-			strongestName = c.name
-		}
-	}
-	var spread float64
-	for i := 0; i < len(contributors); i++ {
-		for j := i + 1; j < len(contributors); j++ {
-			d := haversineKm(contributors[i].lat, contributors[i].lon, contributors[j].lat, contributors[j].lon)
-			if d > spread {
-				spread = d
-			}
-		}
-	}
-	return strongestName, sumLat / sumWeight, sumLon / sumWeight, len(contributors), spread, true
+	return out
 }
 
 // channelHashIndex is the ingestor's partial index
@@ -5188,6 +5283,11 @@ type rawMetricsSample struct {
 // resolution: "5m" (raw), "1h", "1d"
 // sampleIntervalSec: expected interval between samples (default 300)
 func (db *DB) GetObserverMetrics(observerID, since, until, resolution string, sampleIntervalSec int) ([]MetricsSample, []string, error) {
+	// The ingestor creates observer_metrics; a database it has not migrated yet
+	// answers the normal empty shape (#1196).
+	if !db.hasObserverMetrics() {
+		return nil, nil, nil
+	}
 	if sampleIntervalSec <= 0 {
 		sampleIntervalSec = 300
 	}
@@ -5405,6 +5505,11 @@ type MetricsSummaryRow struct {
 // Also returns sparkline data (noise_floor time series) per observer, and the
 // TX/RX airtime share over the hour before now.
 func (db *DB) GetMetricsSummary(since string, now time.Time) ([]MetricsSummaryRow, error) {
+	// The ingestor creates observer_metrics; before it has, there are no
+	// metrics yet, not an error (#1196).
+	if !db.hasObserverMetrics() {
+		return nil, nil
+	}
 	query := `
 		WITH ranked AS (
 			SELECT observer_id, noise_floor, battery_mv,

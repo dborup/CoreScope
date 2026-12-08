@@ -12,14 +12,16 @@
  * here the mocked answer leaves a hidden neighbour out, and the page must
  * not invent a row, a count or any trace of it.
  *
- * 1. 375x560 touch phone, cold start, real taps: More -> Observers -> row ->
- *    slide-over "Neighbors <age> · 3 of 34 listed" -> Open full detail ->
- *    SNR and Last heard shown, SNR trend behind "+N hidden", no page-wide
- *    horizontal scroll, neighbor links >= 24 px tall; ?section=neighbors
- *    brings the heading into view.
- * 2. 1280x800: the list cell "<age> · 3", the sort (time, ties by count,
- *    both directions), a never-reporting observer's neutral dash, the table
- *    order/values, the heading summary, ?section=neighbors scroll + focus.
+ * 1. 375x560 touch phone, cold start, real taps on uncovered targets:
+ *    More -> Observers -> row -> slide-over "Neighbors <age> · 3 of 34
+ *    listed" -> Open full detail -> SNR and Last heard shown, Packet
+ *    Evidence and SNR trend behind "+2 hidden", the table fits its card at
+ *    375x560 and 360x640, no page-wide horizontal scroll, neighbor links
+ *    >= 24 px tall; ?section=neighbors brings the heading into view.
+ * 2. 1280x800: the list cell "<age> · 3", the sort (time, ties by count;
+ *    never-reporting lowest in both directions), a never-reporting
+ *    observer's neutral dash, the table order/values, the heading summary,
+ *    ?section=neighbors scroll + focus.
  * 3. Privacy (DOM): the hidden neighbour's name, key prefix and SNR appear
  *    nowhere, and the table holds exactly the served rows.
  * 4. #633 M3: the SNR-trend column comes from exactly one bulk
@@ -153,6 +155,31 @@ async function assertNoHiddenTrace(page) {
   assert(r.rows === NEIGHBORS_A.neighbors.length, 'expected exactly ' + NEIGHBORS_A.neighbors.length + ' rows, got ' + r.rows);
 }
 
+// The Direct Neighbors table fits its card on a phone: its wrap does not
+// scroll sideways (a page-wide scrollWidth check cannot see that), Neighbor,
+// SNR, Last heard and Configured Scope are shown, Packet Evidence and the SNR
+// trend are behind the pill, and the pill is inside the card.
+async function assertTableFitsCard(page, size) {
+  const r = await page.evaluate(() => {
+    const t = document.getElementById('obsNeighborsTable');
+    const wrap = t.closest('.table-fluid-wrap');
+    const card = t.closest('.node-full-card').getBoundingClientRect();
+    const pill = t.querySelector('.col-hidden-pill');
+    const p = pill ? pill.getBoundingClientRect() : null;
+    const shown = Array.from(t.querySelectorAll('thead th'))
+      .filter((th) => getComputedStyle(th).display !== 'none')
+      .map((th) => th.firstChild.textContent.trim());
+    return {
+      scrollW: wrap.scrollWidth, clientW: wrap.clientWidth, shown,
+      pill: pill ? pill.textContent : null,
+      pillInCard: !!p && p.left >= card.left && p.right <= card.right,
+    };
+  });
+  assert(r.scrollW <= r.clientW, size + ': the table is wider than its card: ' + JSON.stringify(r));
+  assert(r.shown.join('|') === 'Neighbor|SNR|Last heard|Configured Scope', size + ': shown columns: ' + JSON.stringify(r));
+  assert(r.pill === '+2 hidden' && r.pillInCard, size + ': the "+2 hidden" pill must be inside the card: ' + JSON.stringify(r));
+}
+
 // The deep link focuses the heading, and once the smooth scroll has settled
 // the heading is in view and not under the sticky top nav (wide screens).
 // Checked after settling: mid-scroll the heading passes through the band.
@@ -188,13 +215,34 @@ async function headingInView(page, vh) {
       const page = await newPage(browser, Object.assign({ colorScheme: scheme }, phoneOpts));
       await setTheme(page, scheme);
       await page.goto(BASE + '/?r=' + Date.now(), { waitUntil: 'domcontentloaded' });
+      // A real tap on what a reader would tap. The target is centred first:
+      // scrollIntoViewIfNeeded leaves a row that is "in view" under the
+      // fixed bottom nav, and the tap then lands on a nav tab (#1212 review
+      // F1). elementFromPoint proves nothing covers the tap point. The home
+      // chooser re-renders itself on the load-time theme-refresh, so a
+      // target that was replaced under us is looked up again.
       const tap = async (sel) => {
-        const el = await page.waitForSelector(sel, { state: 'visible', timeout: 15000 });
-        await el.scrollIntoViewIfNeeded();
-        const b = await el.boundingBox();
-        assert(b && b.x >= 0 && b.x + b.width <= 375 + 1 && b.y >= 0 && b.y + b.height <= 560 + 1, sel + ' off screen ' + JSON.stringify(b));
-        await page.touchscreen.tap(b.x + Math.min(b.width / 2, 60), b.y + b.height / 2);
-        return b;
+        const el = page.locator(sel).first();
+        let r;
+        for (let i = 0; ; i++) {
+          await el.waitFor({ state: 'visible', timeout: 15000 });
+          r = await el.evaluate((e) => {
+            e.scrollIntoView({ block: 'center', inline: 'nearest' });
+            const q = e.getBoundingClientRect();
+            const x = q.left + Math.min(q.width / 2, 60), y = q.top + q.height / 2;
+            const t = document.elementFromPoint(x, y);
+            return {
+              replaced: !e.isConnected || !q.width, x, y, left: q.left, top: q.top, right: q.right, bottom: q.bottom,
+              hit: t === e || e.contains(t) ? '' : (t ? t.tagName + '.' + String(t.className) : 'nothing'),
+            };
+          });
+          if (!r.replaced) break;
+          assert(i < 10, sel + ' keeps being replaced');
+          await page.waitForTimeout(100);
+        }
+        assert(r.left >= 0 && r.right <= 375 + 1 && r.top >= 0 && r.bottom <= 560 + 1, sel + ' off screen ' + JSON.stringify(r));
+        assert(!r.hit, sel + ' is covered at the tap point by ' + r.hit);
+        await page.touchscreen.tap(r.x, r.y);
       };
       if (await page.locator('#chooseExp').isVisible().catch(() => false)) await tap('#chooseExp');
       await tap('[data-bottom-nav-tab="more"]');
@@ -227,6 +275,14 @@ async function headingInView(page, vh) {
       assert(r.snr && r.heard, 'SNR and Last heard must be visible on a phone: ' + JSON.stringify(r));
       assert(!r.trend && r.pill, 'SNR trend must be behind "+N hidden": ' + JSON.stringify(r));
       assert(r.scrollW <= 375, 'page scrolls sideways: scrollWidth ' + r.scrollW);
+      // #1212 review F3: the table fits its card (no clipped column, no
+      // side-scroll inside the card) and the pill is inside the card.
+      await assertTableFitsCard(page, '375x560');
+      await page.setViewportSize({ width: 360, height: 640 });
+      await page.waitForTimeout(400); // TableResponsive re-applies on resize
+      await assertTableFitsCard(page, '360x640');
+      await page.setViewportSize({ width: 375, height: 560 });
+      await page.waitForTimeout(400);
       assert(r.links.length === 3 && r.links.every((h) => h >= 24), 'neighbour links must be >= 24 px tall: ' + JSON.stringify(r.links));
       assert(r.summary === '3 of 34 listed · report 3h ago', 'heading summary: ' + JSON.stringify(r.summary));
       await assertNoHiddenTrace(page);
@@ -268,15 +324,21 @@ async function headingInView(page, vh) {
       }
       await shot(page, '633-1280-list-' + scheme);
 
-      const order = () => page.$$eval('#obsTable tbody tr', (rows, ids) => rows.map((tr) => tr.getAttribute('data-observer-id')).filter((id) => ids.includes(id)), [A, B, C]);
+      // #1212 review F2: sorting by time is unchanged and ties break by
+      // count. A never-reporting observer sorts lowest, as it did before
+      // (Number('') = 0): the first click (desc) puts the newest report on
+      // top and the never-reporting rows at the bottom; asc reverses it.
+      const order = () => page.$$eval('#obsTable tbody tr', (rows) => rows.map((tr) => tr.getAttribute('data-observer-id')));
       const th = '#obsTable th[data-sort-key="neighbors_report"]';
       await page.click(th);
-      const first = await order();
+      const desc = { dir: await page.getAttribute(th, 'aria-sort'), ids: await order() };
       await page.click(th);
-      const second = await order();
-      const desc = [C, A, B].join(','), asc = [B, A, C].join(',');
-      assert([first.join(','), second.join(',')].sort().join('|') === [asc, desc].sort().join('|'),
-        'sort by report time, ties by count, both directions: ' + JSON.stringify({ first, second }));
+      const asc = { dir: await page.getAttribute(th, 'aria-sort'), ids: await order() };
+      const brief = (o) => ({ dir: o.dir, ids: o.ids.map((id) => ({ [A]: 'A', [B]: 'B', [C]: 'C' })[id] || '-') });
+      assert(desc.dir === 'descending' && desc.ids.slice(0, 3).join(',') === [C, A, B].join(','),
+        'first click: newest report on top, ties by count, never-reporting below: ' + JSON.stringify(brief(desc)));
+      assert(asc.dir === 'ascending' && asc.ids.slice(-3).join(',') === [B, A, C].join(','),
+        'second click: never-reporting on top, newest report last: ' + JSON.stringify(brief(asc)));
       await page.context().close();
     });
 

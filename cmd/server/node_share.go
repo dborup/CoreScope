@@ -36,12 +36,25 @@ package main
 //     miss is charged to the per-IP limiter and drawn in the render slots
 //     of the terrain card when that card exists (shared budget), else in
 //     an equivalent pair of its own.
+//   - The station photo (#1146 M2): the card draws the cover photo the
+//     node's /station names (shownPhotos: photos and station details on,
+//     approved and in force, not stale; the newest approved), so the card
+//     never shows a photo /station does not list. A hidden node is refused
+//     before any photo lookup. v hashes the photo's id, so a rejected or
+//     replaced photo is never served from the cache. The thumbnail is read
+//     and decoded only on a miss, in the render slot; a photo that cannot
+//     be read is drawn without and that card is not cached.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -51,6 +64,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/mux"
+	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
 	"github.com/meshcore-analyzer/dhm"
 	"github.com/meshcore-analyzer/nodecard"
 )
@@ -58,14 +72,24 @@ import (
 const (
 	// nodeCardRendererVersion is part of every v: bump it when the node
 	// card draws differently, so no crawler keeps a stale card.
-	nodeCardRendererVersion = "811m3.1"
+	nodeCardRendererVersion = "1146m2.1"
 	// nodeCardCacheEntries bounds the node card cache (#811 plan: about
-	// 64); the byte bound is cardBytesPerEntry per entry, like the terrain
-	// card's.
+	// 64).
 	nodeCardCacheEntries = 64
+	// nodeCardBytesPerEntry is the byte bound per cached card: the largest
+	// card nodecard draws (nodecard.MaxCardBytes). A station photo panel
+	// is photographic and PNG-compresses poorly: on real thumbnails a
+	// photo card measured 157–437 KB (median 282 KB), against 58–83 KB
+	// without one, which fit the terrain card's 128 KiB (cardBytesPerEntry)
+	// (#1146 M2). The cache is at most 64 × 512 KiB = 32 MiB.
+	nodeCardBytesPerEntry = nodecard.MaxCardBytes
 	// nodeCardCacheTTL is short: a node's stats move, a terrain does not.
 	nodeCardCacheTTL     = 10 * time.Minute
 	nodeCardCacheControl = "public, max-age=600"
+	// nodeCardDegradedCacheControl is for a card drawn without a photo it
+	// should have shown (#1146 M2): the terrain card's short degraded
+	// lifetime, so a crawler or unfurl does not keep it for the photo's URL.
+	nodeCardDegradedCacheControl = cardCacheDegraded
 )
 
 // nodeCards is the node card's state, built once by initNodeCards.
@@ -82,6 +106,11 @@ type nodeCards struct {
 	limiter *ipRateLimiter
 	render  func(nodecard.NodeCardInput, nodecard.Options) ([]byte, error)
 	now     func() time.Time
+	// readPhoto reads a station photo's thumbnail file (#1146 M2): a
+	// read-only file read, no DB. A test swaps it to count reads.
+	readPhoto func(id string) ([]byte, error)
+	// photoLog makes an unreadable photo log once, not once per request.
+	photoLog sync.Once
 
 	index nodeKeyIndex
 }
@@ -109,11 +138,12 @@ func (s *Server) initNodeCards() {
 		set = resolveTerrainSettings(s.cfg.DHM.Profile, log.Printf)
 	}
 	c := &nodeCards{
-		look:   set.card,
-		names:  set.card.names,
-		cache:  dhm.NewCache[nodeCardKey](nodeCardCacheEntries, nodeCardCacheEntries*cardBytesPerEntry, nodeCardCacheTTL),
-		render: nodecard.Render,
-		now:    time.Now,
+		look:      set.card,
+		names:     set.card.names,
+		cache:     dhm.NewCache[nodeCardKey](nodeCardCacheEntries, nodeCardCacheEntries*nodeCardBytesPerEntry, nodeCardCacheTTL),
+		render:    nodecard.Render,
+		now:       time.Now,
+		readPhoto: s.readStationThumb,
 	}
 	if p := s.terrain; p != nil && p.card != nil {
 		c.limiter, c.admit = p.limiter, p.card.admit
@@ -187,6 +217,10 @@ type nodeShare struct {
 	in nodecard.NodeCardInput
 	// carded is false for a role without a card (a companion).
 	carded bool
+	// photoID is the cover photo the card draws (#1146 M2), "" for none.
+	// in.Photo stays nil until the card is drawn: the thumbnail is read
+	// on a cache miss only.
+	photoID string
 }
 
 // resolveNodeShare looks a lower-case 64-hex key up. found is false for a
@@ -234,7 +268,73 @@ func (s *Server) resolveNodeShare(ctx context.Context, c *nodeCards, pk string) 
 		in.Neighbors = &k
 	}
 	s.addNodePageFields(&in, n)
-	return nodeShare{in: in, carded: true}, true
+	ns := nodeShare{in: in, carded: true}
+	// The node's position from the same snapshot, as /station resolves it;
+	// an unpositioned node has no station and so no photo.
+	if n.HasGPS && isValidNodePosition(n.Lat, n.Lon) {
+		if cover := s.antennaClaims().shownPhotos(ctx, pk, dhm.LatLon{Lat: n.Lat, Lon: n.Lon}).cover; cover != nil {
+			ns.photoID = cover.ID
+		}
+	}
+	return ns, true
+}
+
+// readStationThumb reads photo id's thumbnail file, at most
+// MaxPhotoStoredBytes: a read-only file read (#1283), no DB.
+func (s *Server) readStationThumb(id string) ([]byte, error) {
+	f, _, err := s.antennaClaims().photos.openStoredPhoto(id, antennaclaim.PhotoThumbName)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, antennaclaim.MaxPhotoStoredBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > antennaclaim.MaxPhotoStoredBytes {
+		return nil, errCardPhoto
+	}
+	return b, nil
+}
+
+var errCardPhoto = errors.New("station photo is not a thumbnail the card draws")
+
+// photo decodes photo id's thumbnail for the card: a JPEG of at most
+// nodecard.PhotoMaxPx a side, checked from its header before the pixels
+// are decoded.
+func (c *nodeCards) photo(id string) (image.Image, error) {
+	b, err := c.readPhoto(id)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > nodecard.PhotoMaxPx || cfg.Height > nodecard.PhotoMaxPx {
+		return nil, errCardPhoto
+	}
+	return jpeg.Decode(bytes.NewReader(b))
+}
+
+// draw renders ns's card. cacheable is false when its photo could not be
+// used: the card is drawn without it and must not be cached, so the next
+// request tries again.
+func (c *nodeCards) draw(ns nodeShare) (out []byte, cacheable bool, err error) {
+	in := ns.in
+	cacheable = true
+	if ns.photoID != "" {
+		p, perr := c.photo(ns.photoID)
+		if perr != nil {
+			cacheable = false
+			c.photoLog.Do(func() {
+				log.Printf("[share] node card: a station photo could not be read; drawn without it, not cached (logged once)")
+			})
+		}
+		in.Photo = p
+	}
+	out, err = c.render(in, c.options())
+	return out, cacheable, err
 }
 
 // addNodePageFields adds the #857 fields, each from the source the node
@@ -364,11 +464,12 @@ func clauses(in nodecard.NodeCardInput) []string {
 // version is v: a short hash of everything the card shows except the
 // absolute times (the as-of footer and last heard's UTC detail), which
 // follow the relative wording. It changes exactly when a displayed value,
-// the palette, the options or the renderer change.
-func (c *nodeCards) version(in nodecard.NodeCardInput) string {
+// the palette, the options, the renderer or the station photo (photoID,
+// "" for none; #1146 M2) change.
+func (c *nodeCards) version(in nodecard.NodeCardInput, photoID string) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%t|%q\n", nodeCardRendererVersion, c.palFP, c.names, c.site)
-	fmt.Fprintf(h, "%s|%q|%s|%q\n", in.PubKey, in.Name, in.Role, in.Area)
+	fmt.Fprintf(h, "%s|%q|%s|%q|%q\n", in.PubKey, in.Name, in.Role, in.Area, photoID)
 	for _, cl := range nodecard.Clauses(in) {
 		// An absolute-time detail follows the value's wording (#857: v is
 		// bucketed by "3h ago" / "412d ago"); every other detail ("confirmed",
@@ -390,7 +491,8 @@ func nodeCardPath(pk, v string) string {
 }
 
 // page is the preview of a carded node.
-func (c *nodeCards) page(in nodecard.NodeCardInput) ogPage {
+func (c *nodeCards) page(ns nodeShare) ogPage {
+	in := ns.in
 	title := c.title(in)
 	cl := clauses(in)
 	desc := nodecard.RoleLabel(in.Role)
@@ -405,7 +507,7 @@ func (c *nodeCards) page(in nodecard.NodeCardInput) ogPage {
 		Title:       title,
 		Description: desc,
 		Path:        sharePath + "?node=" + in.PubKey,
-		Image:       nodeCardPath(in.PubKey, c.version(in)),
+		Image:       nodeCardPath(in.PubKey, c.version(in, ns.photoID)),
 		ImageAlt:    alt,
 	}
 }
@@ -464,7 +566,7 @@ func (s *Server) handleShareNode(doc *indexDoc, w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	w.Write(doc.og.renderProfile(doc.profile, r, c.page(ns.in)))
+	w.Write(doc.og.renderProfile(doc.profile, r, c.page(ns)))
 }
 
 // handleNodeCard is GET /api/nodes/{pubkey}/card.png.
@@ -485,7 +587,7 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		refuseCard(w, http.StatusNotFound, "not found")
 		return
 	}
-	key := nodeCardKey{PubKey: pk, V: c.version(ns.in)}
+	key := nodeCardKey{PubKey: pk, V: c.version(ns.in, ns.photoID)}
 	if b, ok := c.cache.Get(key, c.now()); ok {
 		writeCardAs(w, b, "hit", nodeCardCacheControl)
 		return
@@ -496,15 +598,21 @@ func (s *Server) handleNodeCard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _, err := c.flight.DoAdmitted(r.Context(), key.String(), 0, c.admit, func(context.Context) ([]byte, error) {
-		out, err := c.render(ns.in, c.options())
-		if err == nil {
+		out, cacheable, err := c.draw(ns)
+		if err == nil && cacheable {
 			c.cache.Put(key, out, c.now())
 		}
 		return out, err
 	})
 	switch {
 	case err == nil:
-		writeCardAs(w, b, "miss", nodeCardCacheControl)
+		// A card with a photo that was not cached lost the photo (draw): it
+		// is served as degraded, for the leader and any shared waiter alike.
+		if _, cached := c.cache.Get(key, c.now()); ns.photoID != "" && !cached {
+			writeCardAs(w, b, "degraded", nodeCardDegradedCacheControl)
+		} else {
+			writeCardAs(w, b, "miss", nodeCardCacheControl)
+		}
 	case r.Context().Err() != nil:
 	case isTerrainBusy(err):
 		c.limiter.refund(r)

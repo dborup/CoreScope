@@ -9,7 +9,9 @@
 // visibility rule, caching and HTTP are the caller's (cmd/server, M3).
 //
 // The card has no map, no packet content and no coordinates, and the input
-// type has no field that could carry them (#811 plan, Q3).
+// type has no field that could carry them (#811 plan, Q3). It may carry the
+// node's approved station photo (#1146 M2), drawn in a panel right of the
+// tiles; a photo is not a map and carries no coordinate.
 package nodecard
 
 import (
@@ -81,7 +83,34 @@ const (
 	midDetailDrop   = 78
 	maxScopesInText = 3 // transported scopes named in the clause text
 	scopeSep        = ", "
+
+	// The station photo (#1146 M2, owner decision 1): a photoPx square
+	// panel on the right, between the header and footer rules, framed in
+	// Border. The tiles keep the left photoGridCols tiles of today's
+	// width, so their text sizes are unchanged, and at most maxPhotoTiles
+	// clauses are drawn, in the #857 priority order.
+	photoPx        = 360
+	photoFrame     = 1
+	photoGridCols  = 2
+	maxPhotoTiles  = 3 * photoGridCols
+	maxWidePhoto   = 2 * photoGridCols
+	photoPanelLeft = Width - safeMargin - photoPx
+	photoPanelTop  = 160
+	// PhotoMaxPx is the largest photo side the card accepts: the station
+	// photo thumbnail's bound (antennaclaim.PhotoThumbMaxPx). The renderer
+	// only crops, so a larger image costs nothing but its decode; the
+	// server refuses one before decoding.
+	PhotoMaxPx = 480
+	// MaxCardBytes bounds the PNG Render returns, for the server's cache
+	// budget. A photo panel is photographic and PNG-compresses poorly: on
+	// real 480 px station thumbnails the card measured 157–437 KB (median
+	// 282 KB), a full-entropy panel 453 KB (#1146 M2); without a photo a
+	// card stays under 96 KiB (#857). TestPhoto1146_WorstCaseSize pins it.
+	MaxCardBytes = 512 << 10
 )
+
+// photoPanel is where the photo is drawn: x 816–1176, y 160–520.
+var photoPanel = image.Rect(photoPanelLeft, photoPanelTop, photoPanelLeft+photoPx, photoPanelTop+photoPx)
 
 // warnPct is the duty-cycle limit seen airtime is flagged at: the default
 // of ObserverAirtime.isOver (public/observer-airtime.js), which is what
@@ -173,7 +202,12 @@ func render(in NodeCardInput, opt Options) (*image.RGBA, []textRun, error) {
 	draw.Draw(img, img.Rect, image.NewUniform(cardkit.Opaque(pal.Background)), image.Point{}, draw.Src)
 	r := &renderer{cv: cardkit.Canvas{Img: img}, fs: fs, pal: pal}
 	r.header(in, opt)
-	r.tiles(tiles(in))
+	if ts := tiles(in); in.Photo != nil {
+		r.photo(in.Photo)
+		r.tilesIn(ts[:min(len(ts), maxPhotoTiles)], gridForPhoto)
+	} else {
+		r.tilesIn(ts, gridFor)
+	}
 	r.footer(in, opt)
 	return img, r.runs, nil
 }
@@ -498,6 +532,45 @@ var (
 	denseGrid = grid{denseCols, denseTileW, denseTop, denseRowH, denseLabelSize, denseValueSize, denseMinValue, denseDetailSize, denseValueDrop, denseDetailDrop}
 )
 
+// The photo grids (#1146 M2): two columns of today's tile width, the wide
+// grid's text sizes; up to four clauses on its two rows, more on three rows
+// of the dense grid's height.
+var (
+	photoWideGrid  = grid{photoGridCols, tileW, tileTop, tileRowH, labelSize, valueSize, minValueSize, detailSize, valueDrop, detailDrop}
+	photoDenseGrid = grid{photoGridCols, tileW, denseTop, denseRowH, labelSize, valueSize, minValueSize, detailSize, valueDrop, detailDrop}
+)
+
+// gridForPhoto picks the layout for n clauses beside the photo; the caller
+// has already clipped n to maxPhotoTiles.
+func gridForPhoto(n int) grid {
+	if n <= maxWidePhoto {
+		return photoWideGrid
+	}
+	return photoDenseGrid
+}
+
+// photo draws p in photoPanel: its centre, 1:1, cropped to the panel on
+// any side longer than photoPx; on a shorter side it is centred on
+// Surface. Never scaled, so no float maths and the same pixels on every
+// architecture. Then the Border frame, inside the panel.
+func (r *renderer) photo(p image.Image) {
+	b := p.Bounds()
+	dw, dh := min(b.Dx(), photoPx), min(b.Dy(), photoPx)
+	r.cv.FillRect(photoPanel, cardkit.Opaque(r.pal.Surface))
+	dst := image.Rect(0, 0, dw, dh).Add(photoPanel.Min).Add(image.Pt((photoPx-dw)/2, (photoPx-dh)/2))
+	sp := b.Min.Add(image.Pt((b.Dx()-dw)/2, (b.Dy()-dh)/2))
+	draw.Draw(r.cv.Img, dst, p, sp, draw.Over)
+	border := image.NewUniform(cardkit.Opaque(r.pal.Border))
+	for _, e := range []image.Rectangle{
+		image.Rect(photoPanel.Min.X, photoPanel.Min.Y, photoPanel.Max.X, photoPanel.Min.Y+photoFrame),
+		image.Rect(photoPanel.Min.X, photoPanel.Max.Y-photoFrame, photoPanel.Max.X, photoPanel.Max.Y),
+		image.Rect(photoPanel.Min.X, photoPanel.Min.Y, photoPanel.Min.X+photoFrame, photoPanel.Max.Y),
+		image.Rect(photoPanel.Max.X-photoFrame, photoPanel.Min.Y, photoPanel.Max.X, photoPanel.Max.Y),
+	} {
+		draw.Draw(r.cv.Img, e, border, image.Point{}, draw.Src)
+	}
+}
+
 // gridFor picks the layout for n clauses: the M2 grid up to six, four
 // columns on the same two rows up to eight, the dense 4×3 grid beyond.
 func gridFor(n int) grid {
@@ -510,8 +583,8 @@ func gridFor(n int) grid {
 	return denseGrid
 }
 
-func (r *renderer) tiles(ts []tile) {
-	g := gridFor(len(ts))
+func (r *renderer) tilesIn(ts []tile, gridOf func(int) grid) {
+	g := gridOf(len(ts))
 	for i, t := range ts {
 		if i >= maxTiles {
 			break // twelve clauses at most; tiles() never makes more

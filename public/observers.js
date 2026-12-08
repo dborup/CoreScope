@@ -84,7 +84,10 @@ window.ObserversSummary = (function () {
   // timestamp (or null/0 for "unknown" — first render before any successful
   // fetch). When fetchedAt is older than 60s, the timestamp gets the
   // obs-updated-stale class so operators see the data is going stale.
-  function renderHeader(counts, fetchedAt) {
+  // #1182: `position` is optional, {none, filter}: the count of observers
+  // without a position, as a link to #/observers?position=none, and a Clear
+  // chip while a ?position= filter is on.
+  function renderHeader(counts, fetchedAt, position) {
     var c = counts || { online: 0, stale: 0, offline: 0, total: 0 };
     var updatedHtml = '';
     if (fetchedAt) {
@@ -103,8 +106,26 @@ window.ObserversSummary = (function () {
       +   '<span class="obs-stat"><span class="health-dot health-yellow"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-triangle"></use></svg></span> ' + c.stale + ' Stale</span>'
       +   '<span class="obs-stat"><span class="health-dot health-red"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg></span> ' + c.offline + ' Offline</span>'
       +   '<span class="obs-stat"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-broadcast"></use></svg> ' + c.total + ' Total</span>'
+      +   positionHtml(position)
       +   updatedHtml
       + '</div>';
+  }
+
+  var POSITION_LABEL = { none: 'None', gps: 'GPS', approx: 'Estimated' };
+  function positionHtml(position) {
+    if (!position) return '';
+    var none = Math.max(0, Math.floor(Number(position.none) || 0));
+    var html = '<a class="obs-stat obs-position-stat" href="#/observers?position=none" data-action="obs-position-filter"'
+      + ' data-testid="obs-position-stat" title="Show the observers without a position">'
+      + '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-warning"></use></svg> '
+      + none + ' without position</a>';
+    var f = position.filter;
+    if (POSITION_LABEL.hasOwnProperty(f)) {
+      html += '<button type="button" class="obs-position-chip" data-action="obs-position-clear" data-testid="obs-position-clear"'
+        + ' aria-label="Position: ' + POSITION_LABEL[f] + ' — clear the filter">Position: ' + POSITION_LABEL[f]
+        + ' <svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg> Clear</button>';
+    }
+    return html;
   }
 
   return { computeCounts: computeCounts, renderHeader: renderHeader };
@@ -148,6 +169,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let regionChangeHandler = null;
   let _obsSortCtl = null; // #1641 r1 finding #6: tracked TableSort controller for destroy-before-reinit
   let _mqttPanelTeardown = null; // #1043: teardown fn for the MQTT status panel timer
+  let positionFilter = null; // #1182: 'gps' | 'approx' | 'none' | null, from #/observers?position=
 
   function init(app) {
     app.innerHTML = `
@@ -173,6 +195,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         <div id="obsContent"><div class="text-center text-muted" style="padding:40px">Loading…</div></div>
       </div>`;
     RegionFilter.init(document.getElementById('obsRegionFilter'));
+    // #1182: the deep link. A hashchange re-inits the page, so this also
+    // covers a link followed while the page is open.
+    positionFilter = window.ObserverPosition ? window.ObserverPosition.parsePositionFilter(location.hash) : null;
     // #1043: mount the MQTT source status panel above the observers
     // table. Self-refreshes every 10s; tear down in destroy() so the
     // SPA route change doesn't leak the timer.
@@ -194,6 +219,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     pageEl.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
       if (btn && btn.dataset.action === 'obs-refresh') loadObservers({ bust: true });
+      if (btn && (btn.dataset.action === 'obs-position-filter' || btn.dataset.action === 'obs-position-clear')) {
+        e.preventDefault();
+        setPositionFilter(btn.dataset.action === 'obs-position-filter' ? 'none' : null);
+        return;
+      }
       if (btn && btn.dataset.action === 'compare-observers') {
         location.hash = '#/compare';
         return;
@@ -267,6 +297,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
     _mqttPanelTeardown = null;
     observers = [];
+    positionFilter = null;
     obsSkewMap = {};
     obsAirtimeMap = {};
     obsRxAirtimeMap = {};
@@ -309,9 +340,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
 
   // NOTE: Comparing server timestamps to Date.now() can skew if client/server
   // clocks differ. We add ±30s tolerance to thresholds to reduce false positives.
-  function healthStatus(lastSeen) {
+  // `now` (ms) is optional and defaults to Date.now(), so a caller scoring many
+  // rows in one pass (ObserverScore, #1183) can use one timestamp for all.
+  function healthStatus(lastSeen, now) {
     if (!lastSeen) return { cls: 'health-red', label: 'Unknown' };
-    const ago = Date.now() - new Date(lastSeen).getTime();
+    const ago = (now != null && isFinite(Number(now)) ? Number(now) : Date.now()) - new Date(lastSeen).getTime();
     const tolerance = 30000; // 30s tolerance for clock skew
     // Issue #1552 — thresholds are operator-configurable via config.json
     // healthThresholds.observerOnlineMinutes / observerStaleMinutes, surfaced
@@ -400,14 +433,21 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     );
     for (var _i = 0; _i < _prevBoxes.length; _i++) _prevSelected.add(_prevBoxes[_i].value);
 
-    // Apply region filter
+    // The region filter, then the #1182 ?position= filter through the shared
+    // ObserverPosition.positionPass: its counts are over the region's
+    // observers, so "N without position" does not drop to 0 while another
+    // position filter is on. O(n) each.
     const selectedRegions = RegionFilter.getSelected();
-    const filtered = selectedRegions
-      ? observers.filter(o => o.iata && selectedRegions.includes(o.iata))
-      : observers;
+    const P = window.ObserverPosition;
+    const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
+    const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
+    const filtered = pass.rows;
+    const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
 
     if (filtered.length === 0) {
-      el.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observers found.</div>';
+      el.innerHTML = (positionFilter && positionSummary
+        ? window.ObserversSummary.renderHeader(window.ObserversSummary.computeCounts(filtered), _fetchedAt, positionSummary)
+        : '') + '<div class="text-center text-muted" style="padding:40px">No observers found.</div>';
       return;
     }
 
@@ -416,14 +456,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // #1562 — Aggregate counts + "Last updated" freshness label come from the
     // pure ObserversSummary helper (unit-tested in test-issue-1562-*).
     const summaryCounts = window.ObserversSummary.computeCounts(filtered);
-    const summaryHtml = window.ObserversSummary.renderHeader(summaryCounts, _fetchedAt);
+    const summaryHtml = window.ObserversSummary.renderHeader(summaryCounts, _fetchedAt, positionSummary);
 
     el.innerHTML = `
       ${summaryHtml}
       <div class="obs-table-scroll table-fluid-wrap"><table class="data-table obs-table" id="obsTable">
         <caption class="sr-only">Observer status and statistics</caption>
         <thead><tr>
-          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="1" data-sort-key="name">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
+          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="1" data-sort-key="name">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
           <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th>
           <th scope="col" data-priority="1" class="col-compare-select" style="width:32px"><span class="sr-only">Select for compare</span></th>
         </tr></thead>
@@ -456,9 +496,10 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
             <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
             <td data-value="${escapeHtml(o.iata || '')}">${o.iata ? `<span class="badge-region">${escapeHtml(o.iata)}</span>` : '—'}</td>
+            <td data-testid="obs-cell-position" data-value="${P ? P.positionRank(o) : 0}"></td>
             <td data-value="${_lastSeenMs}">${timeAgo(o.last_seen)}</td>
             <td data-testid="obs-cell-last-packet" data-value="${_lastPktMs}">${o.last_packet_at ? timeAgo(o.last_packet_at) : '<span class="text-muted">—</span>'}</td>
-            <td data-value="${_healthRank}">${packetBadge(o)}</td>
+            <td data-testid="obs-cell-packet-health" data-value="${_healthRank}">${packetBadge(o)}</td>
             <td data-testid="obs-cell-packet-count" data-value="${_packetCount}">${(o.packet_count || 0).toLocaleString()}</td>
             <td data-value="${_packetsHour}">${sparkBar(o.packetsLastHour || 0, maxPktsHr)}</td>
             <td data-testid="obs-cell-airtime" data-value="${obsAirtimeMap[o.id] != null ? obsAirtimeMap[o.id] : ''}">${window.ObserverAirtime.badge(obsAirtimeMap[o.id], obsAirtimeWarnPct)}</td>
@@ -481,9 +522,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           </tr>`;
         }).join('')}</tbody>
       </table></div>`;
-    makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     const obsTbl = document.getElementById('obsTable');
-    decorateApproxRows(obsTbl, filtered);
+    // #1182 review F1: fill the Position cells before makeColumnsResizable,
+    // which measures the columns (a forced layout): filled after it, the
+    // whole table is laid out a second time, and the Position column is
+    // measured empty.
+    fillPositionCells(obsTbl, filtered);
+    makeColumnsResizable('#obsTable', 'meshcore-obs-col-widths');
     // #1644 — restore previously-checked compare-select boxes.
     if (obsTbl && _prevSelected.size > 0) {
       var _tbody = obsTbl.querySelector('tbody');
@@ -519,23 +564,28 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   }
 
 
-  // #1122: an observer with no position of its own gets the "≈ <code> <town>"
-  // chip from the server's postnummer placement in its Name cell, built as
-  // DOM (observer-approx.js). One pass over the rows, one Map lookup each.
-  function decorateApproxRows(tbl, list) {
-    var A = window.ObserverApprox;
-    if (!tbl || !A) return;
-    var byId = new Map();
-    for (var i = 0; i < list.length; i++) if (A.isApprox(list[i])) byId.set(String(list[i].id), list[i]);
-    if (!byId.size) return;
-    var rows = tbl.querySelectorAll('tbody tr[data-observer-id]');
-    for (var r = 0; r < rows.length; r++) {
-      var o = byId.get(rows[r].getAttribute('data-observer-id'));
-      var cell = o && rows[r].querySelector('[data-testid="obs-cell-name"]');
-      if (!cell) continue;
-      cell.appendChild(document.createTextNode(' '));
-      cell.appendChild(A.badge(o, document));
+  // #1182: the Position cell (GPS / the #1122 "≈ <code> <town>" chip /
+  // None), built as DOM by observer-approx.js straight into the <td> (its
+  // lean form: no wrapper, no icons; review F1). The rows are in `list`
+  // order, so one pass, no lookup.
+  function fillPositionCells(tbl, list) {
+    var P = window.ObserverPosition;
+    if (!tbl || !P) return;
+    var cells = tbl.querySelectorAll('tbody [data-testid="obs-cell-position"]');
+    for (var i = 0; i < cells.length && i < list.length; i++) P.positionCell(list[i], document, cells[i]);
+  }
+
+  // #1182: set or clear the ?position= filter without a history entry (and
+  // without the hashchange re-init), then re-render.
+  function setPositionFilter(state) {
+    var P = window.ObserverPosition;
+    if (!P) return;
+    positionFilter = state || null;
+    var next = P.withPositionFilter(location.hash || '#/observers', positionFilter);
+    if (next !== location.hash) {
+      try { history.replaceState(history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
     }
+    render();
   }
 
   registerPage('observers', { init, destroy });
@@ -603,7 +653,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         '<dt>Uptime</dt><dd>' + uptimeStr(o.first_seen) + '</dd>' +
       '</dl>' +
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
-    appendApproxDetail(content.querySelector('dl'), o);
+    appendPositionDetail(content.querySelector('dl'), o);
     // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
     // cleanup only closes on a first-segment change, so close it here or it
     // stays over the full page.
@@ -620,21 +670,23 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   }
   window.observerSlideOverNeighbors = slideOverNeighbors;
 
-  // #1122: the placement spelled out for touch (no hover title there):
-  // "≈ <code> <town>" and "estimated from N neighbours", as DOM.
-  function appendApproxDetail(dl, o) {
-    var A = window.ObserverApprox;
-    if (!dl || !A || !A.isApprox(o)) return;
+  // #1182: the Position row (GPS / ≈ chip / None) after Region, as DOM. An
+  // estimate is spelled out for touch (no hover title there), as #1122 did.
+  function appendPositionDetail(dl, o) {
+    var P = window.ObserverPosition;
+    if (!dl || !P) return;
     var dt = document.createElement('dt');
-    dt.textContent = 'Location';
+    dt.textContent = 'Position';
     var dd = document.createElement('dd');
-    dd.setAttribute('data-testid', 'obs-approx-location');
-    dd.appendChild(A.badge(o, document));
-    var note = document.createElement('div');
-    note.className = 'text-muted obs-approx-note';
-    note.textContent = A.estimateNote(o);
-    dd.appendChild(note);
-    dl.insertBefore(dd, dl.children[2] || null);
+    dd.setAttribute('data-testid', 'obs-position-detail');
+    dd.appendChild(P.positionCell(o, document));
+    if (P.positionState(o) === 'approx') {
+      var note = document.createElement('div');
+      note.className = 'text-muted obs-approx-note';
+      note.textContent = P.estimateNote(o);
+      dd.appendChild(note);
+    }
+    dl.insertBefore(dd, dl.children[4] || null);
     dl.insertBefore(dt, dd);
   }
 })();

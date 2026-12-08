@@ -328,7 +328,7 @@ func TestOwnerAnalytics1114_RowOrder(t *testing.T) {
 		{row("", "a9"), anonA, OwnerSortNodes, false},
 	}
 	for i, c := range cases {
-		if got := ownerRowLess(c.a, c.b, c.by); got != c.less {
+		if got := ownerRowLess(c.a, c.b, strings.ToLower(c.a.Name), strings.ToLower(c.b.Name), c.by); got != c.less {
 			t.Errorf("case %d: less(%q, %q, %s) = %v", i, c.a.Name, c.b.Name, c.by, got)
 		}
 	}
@@ -695,11 +695,11 @@ func TestOwnerAnalytics1114_OldLabelOptInsAreNotListed(t *testing.T) {
 	}
 }
 
-// Owner decision N2 and review N3: the name comes from the newest served
-// claim the owner saved through a link on a node they opted in to show.
-// A newer claim on a node they did not opt in to show never names them;
-// when the newest claim on a shown node has no contact text, the owner is
-// anonymous, even with an older text on another of their nodes.
+// Owner decision N2 and review N3: the name comes from the served claims
+// the owner saved through a link on nodes they opted in to show. A newer
+// claim on a node they did not opt in to show never names them. #1186
+// (owner decision of 2026-12-05): a newest claim without contact text no
+// longer makes them anonymous; the newest one with a contact names them.
 func TestOwnerAnalytics1114_NameOnlyFromShownNodesNewestClaim(t *testing.T) {
 	o := ownersFixture1114(t)
 	// A's newest claim on HvSande, which A does not show: A stays Alpha2.
@@ -709,16 +709,13 @@ func TestOwnerAnalytics1114_NameOnlyFromShownNodesNewestClaim(t *testing.T) {
 	if got.Owners.Rows[0].Name != "Alpha2" || strings.Contains(body, "Unshown") {
 		t.Fatalf("A is named from a node A does not show: %q", got.Owners.Rows[0].Name)
 	}
-	// A's newest claim on the shown AarC has no contact text: anonymous,
-	// although KbhK still has Alpha2.
+	// A's newest claim on the shown AarC has no contact text: KbhK's
+	// older Alpha2 still names A (#1186).
 	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000001'`)
 	o.claim("b000000000000032", n1002AarC, 1, time.Second, func(r *claimRow898) { r.antennaType = "omni" })
-	got, body = o.owners("")
-	if r := got.Owners.Rows[0]; !r.Anonymous || r.Name != "" || r.NodeCount != 2 || got.Owners.Named != 0 {
+	got, _ = o.owners("")
+	if r := got.Owners.Rows[0]; r.Anonymous || r.Name != "Alpha2" || r.NodeCount != 2 || got.Owners.Named != 1 {
 		t.Fatalf("A's newest claim has no contact, A is %+v", got.Owners)
-	}
-	if strings.Contains(body, "Alpha2") {
-		t.Fatal("the older contact text still names A")
 	}
 	// A saves a contact again on KbhK, newer still: named by it.
 	mustExec(t, o.srv.db, `UPDATE node_antenna_claims SET details_in_force = 0 WHERE request_id = 'b000000000000002'`)

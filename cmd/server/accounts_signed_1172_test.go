@@ -224,11 +224,15 @@ func TestAccounts1172_PublicHostDefaultPort(t *testing.T) {
 // F3: a companion signature sign-in keeps the account's last sign-in fresh
 // through the shared touchLastSignIn (as the passkey sign-in does): one
 // signin-touch for the account and its session generation, at most once a
-// day, none when the account row already shows a sign-in within the day.
+// day, none when the account row (and, since #1170 R3, the companion's row)
+// already shows a sign-in within the day.
 func TestAccounts1172_SignatureSignInTouchesLastSignIn(t *testing.T) {
 	e, pk, priv := newM2Env(t, nil)
 	setLast := func(ago time.Duration) {
 		if _, err := e.srv.db.conn.Exec(`UPDATE accounts SET last_login_at = ? WHERE account_id = ?`, e.now.Add(-ago).UnixMilli(), accAID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.srv.db.conn.Exec(`UPDATE account_identities SET last_login_at = ? WHERE account_id = ?`, e.now.Add(-ago).UnixMilli(), accAID); err != nil {
 			t.Fatal(err)
 		}
 	}

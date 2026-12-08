@@ -12,12 +12,17 @@
  *                     Leaflet's default.
  *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
  *                     control renders as HTML.
+ *   fitTo(bounds)     optional (#1040 M1): does the fit in place of the
+ *                     map's own fitBounds with 24 px padding (Live's kiosk
+ *                     fits with its safe-area inset and refits on resize).
  *
  * The instance:
  *   show(query, {fit})  draws query's area, replacing any other outline at
  *                       once. fit: zoom to it (a user's pick only, never a
  *                       cold link, #740 owner decision 7). Only the latest
- *                       call draws or fits.
+ *                       area draws or fits; a call for the area still
+ *                       loading joins that load, and a fit asked by either
+ *                       call is kept.
  *   clear()             removes the outline; an answer still in flight is
  *                       dropped.
  *   query()             the area drawn or loading, '' for none.
@@ -46,6 +51,7 @@
     var cache = new Map(); // query → decoded area, oldest first
     var layer = null;
     var current = '';
+    var pending = null; // the load of current in flight: {fit, done}
     var generation = 0;
     var visible = true;
 
@@ -83,24 +89,41 @@
 
     function show(query, o) {
       var fit = !!(o && o.fit);
-      var gen = ++generation;
       if (query === current && layer) {
-        if (fit) fitTo(cache.get(query));
+        generation++;
+        if (fit) fitArea(cache.get(query));
         return Promise.resolve();
       }
+      // The same area still loading: join that load and keep its fit. A
+      // redraw of the slot meanwhile (Live's Area outline init, #1040
+      // review F1) would otherwise drop a pick's or a kiosk's fit.
+      if (query === current && pending) {
+        pending.fit = pending.fit || fit;
+        return pending.done;
+      }
+      var gen = ++generation;
+      var p = { fit: fit, done: null };
       remove();
       current = query;
-      return load(query).then(function (area) {
-        if (gen !== generation || !area.rings.length) return;
+      pending = p;
+      p.done = load(query).then(function (area) {
+        if (gen !== generation) return;
+        pending = null;
+        if (!area.rings.length) return;
         draw(area);
-        if (fit) fitTo(area);
+        if (p.fit) fitArea(area);
       }, function () {
-        if (gen === generation) current = ''; // not cached: the next show() asks again
+        if (gen !== generation) return;
+        pending = null;
+        current = ''; // not cached: the next show() asks again
       });
+      return p.done;
     }
 
-    function fitTo(area) {
-      if (area && area.bounds) map.fitBounds(area.bounds, { padding: [24, 24] });
+    function fitArea(area) {
+      if (!area || !area.bounds) return;
+      if (opts.fitTo) opts.fitTo(area.bounds);
+      else map.fitBounds(area.bounds, { padding: [24, 24] });
     }
 
     function clear() {

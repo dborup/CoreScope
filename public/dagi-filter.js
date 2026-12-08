@@ -42,6 +42,11 @@
   var _listeners = [];
   var _container = null;
   var _ui = null;        // the rendered control (see render())
+  // #1040 M1 (owner decision 3): a kiosk hash (kiosk=1) takes its area from
+  // the link only. While on, the selection is the link's (none without a
+  // DAGI param), nothing is saved, and leaving kiosk puts the saved choice
+  // back.
+  var _linkOnly = false;
 
   /* ---------- pure helpers ---------- */
 
@@ -236,6 +241,7 @@
   }
 
   function saveToStorage() {
+    if (_linkOnly) return; // #1040 M1: a kiosk saves nothing
     try {
       if (_sel) localStorage.setItem(LS_KEY, JSON.stringify(_sel));
       else localStorage.removeItem(LS_KEY);
@@ -258,20 +264,23 @@
     try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; }
   }
 
-  /** The DAGI params in a hash: {present, sel}. `present` is true when any
-   *  DAGI param is there (even empty); `sel` is the most specific one with
-   *  a value (the first of a repeated param), or null. */
+  /** The DAGI params in a hash: {present, sel, pairs, kiosk}. `present` is
+   *  true when any DAGI param is there (even empty); `sel` is the most
+   *  specific one with a value (the first of a repeated param), or null;
+   *  `pairs` are the DAGI pairs as written; `kiosk` is kiosk=1. */
   function parseUrl(hash) {
     var h = String(hash || '');
     var q = h.indexOf('?');
     var found = {};
-    var present = false;
+    var present = false, pairs = [], kiosk = false;
     if (q >= 0) {
       h.slice(q + 1).split('&').forEach(function (pair) {
         var eq = pair.indexOf('=');
         var k = decodeParam(eq < 0 ? pair : pair.slice(0, eq));
+        if (k === 'kiosk') { kiosk = kiosk || (eq >= 0 && pair.slice(eq + 1) === '1'); return; }
         if (PARAMS.indexOf(k) < 0) return;
         present = true;
+        pairs.push(pair);
         var v = eq < 0 ? '' : decodeParam(pair.slice(eq + 1)).trim();
         if (v && !(k in found)) found[k] = v;
       });
@@ -282,7 +291,7 @@
       sel = { param: p, code: found[p] };
       return true;
     });
-    return { present: present, sel: sel };
+    return { present: present, sel: sel, pairs: pairs, kiosk: kiosk };
   }
 
   /** Put the selection in the current hash with replaceState: its param
@@ -310,16 +319,42 @@
     writeUrl();
   }
 
+  /** writeUrl() for a link as written: the DAGI pairs leave the current
+   *  hash and the selection, if any, takes its own param's place (else the
+   *  first DAGI pair's), with replaceState. Every other pair stays as
+   *  written, so tour=, tour=A,B and region= are kept (#1040 review F3),
+   *  which a rebuild through URLState would not do. keep (optional) is a
+   *  page-owned param (syncFromUrl's) that stays as written too. */
+  function putInUrl(keep) {
+    if (!window.location || !window.history) return;
+    var hash = String(window.location.hash || '');
+    var q = hash.indexOf('?');
+    if (hash.indexOf('#/') !== 0 || q < 0) return;
+    var rest = [], at = -1, first = -1;
+    hash.slice(q + 1).split('&').forEach(function (p) {
+      var eq = p.indexOf('=');
+      var k = decodeParam(eq < 0 ? p : p.slice(0, eq));
+      if (PARAMS.indexOf(k) < 0 || k === keep) { rest.push(p); return; }
+      if (first < 0) first = rest.length;
+      if (_sel && at < 0 && k === _sel.param) at = rest.length;
+    });
+    if (_sel) rest.splice(at >= 0 ? at : Math.max(0, first), 0, hashParam());
+    var next = hash.slice(0, q) + (rest.length ? '?' + rest.join('&') : '');
+    if (next === hash) return;
+    try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+  }
+
   /** Check the selection against the loaded config. Unknown: dropped from
    *  the selection, the storage and the URL; nothing was sent with it, so
-   *  nobody is told. */
-  function validate() {
+   *  nobody is told. keep (optional): syncFromUrl's page-owned param,
+   *  which the URL rewrite leaves as written (#1211 H1). */
+  function validate(keep) {
     if (!_sel || !_config) { _valid = false; return; }
     if (findEntry(_sel)) { _valid = true; return; }
     _sel = null;
     _valid = false;
     saveToStorage();
-    writeUrl();
+    putInUrl(keep);
   }
 
   /** The config, fetched once per page session. A failed request leaves
@@ -351,18 +386,40 @@
   /** #531-style: a link's DAGI param is the selection, saved like a pick.
    *  The router calls this before the new page's init(). Several params:
    *  the most specific wins and the rest leave the URL. No DAGI param keeps
-   *  the saved choice. Returns whether the selection changed. */
-  function syncFromUrl(hash) {
-    var u = parseUrl(hash);
-    if (!u.present || !u.sel) return false;
-    var before = _sel;
-    if (!sameSel(_sel, u.sel)) {
-      _sel = u.sel;
-      _valid = false;
-      saveToStorage();
+   *  the saved choice. keep (optional) names a param the page owns (Home's
+   *  ?postnr=, #1039 M1): it is neither applied nor saved, and stays in the
+   *  URL. Returns whether the selection changed.
+   *  #1040 M1: a kiosk hash (kiosk=1) is the selection as it stands, its
+   *  area or none, and is never saved; the first hash without kiosk=1 puts
+   *  the saved choice back. A hash that already states the selection alone
+   *  is not rewritten; any other has its DAGI pairs replaced in place, so
+   *  tour=, tour=A,B and every= stay as written. */
+  function syncFromUrl(hash, keep) {
+    var src = hash;
+    if (keep && window.URLState) {
+      var drop = {};
+      drop[keep] = '';
+      src = window.URLState.updateHashParams(drop, String(hash || ''));
     }
-    writeUrl();
-    if (_config) validate();
+    var u = parseUrl(src);
+    var next = u.sel;
+    var stored = false; // next came from the storage: nothing to save
+    if (u.kiosk) {
+      _linkOnly = true;
+    } else if (_linkOnly) {
+      _linkOnly = false;
+      if (!next) { next = loadFromStorage(); stored = true; }
+    } else if (!next) {
+      return false;
+    }
+    var before = _sel;
+    if (!sameSel(_sel, next)) {
+      _sel = next;
+      _valid = false;
+      if (!stored) saveToStorage();
+    }
+    if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) putInUrl(keep);
+    if (_config) validate(keep);
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();
     notify();
@@ -409,6 +466,17 @@
   function selectedEntry() {
     var e = findEntry(_sel);
     return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer) } : null;
+  }
+
+  /** #1039 M1: the entry any {param, code} names (selectedEntry's shape
+   *  plus `codes`, a street-postcode group's members or null), for a page
+   *  that looks an area up without selecting it (Home's Find your area).
+   *  A member gives its group. null before the config or for an unknown
+   *  code; the selection, the storage and the URL are never touched. */
+  function entryFor(sel) {
+    var e = findEntry(cleanSel(sel));
+    return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer),
+      codes: e.codes ? e.codes.slice() : null } : null;
   }
 
   /** The credit line (the DAGI credit, Licence and Terms) as a new element
@@ -621,31 +689,39 @@
   function shareSelection() {
     var AS = window.AreaShare;
     if (!_valid || !_sel || !AS || !_ui || _ui.noShare) return;
-    var link = AS.copyURL(_sel);
+    var ui = _ui;
+    shareOrCopy(AS.copyURL(_sel), triggerLabel(), function () { copied(ui); });
+  }
+
+  /** Share `link` (#1030 M3's rule, shared with Home's Find your area,
+   *  #1039 M1): a touch device with navigator.share opens the share sheet
+   *  (a cancel does nothing, any other failure copies); everything else
+   *  copies, and onCopied runs once the copy succeeded. */
+  function shareOrCopy(link, title, onCopied) {
     var nav = window.navigator;
+    var copy = function () {
+      if (typeof window.copyToClipboard === 'function') window.copyToClipboard(link, onCopied || function () {});
+    };
     if (isTouch() && nav && typeof nav.share === 'function') {
       var p;
-      try { p = nav.share({ title: triggerLabel(), url: link }); } catch (err) { copyLink(link); return; }
+      try { p = nav.share({ title: title, url: link }); } catch (err) { copy(); return; }
       Promise.resolve(p).then(null, function (err) {
-        if (!(err && err.name === 'AbortError')) copyLink(link);
+        if (!(err && err.name === 'AbortError')) copy();
       });
       return;
     }
-    copyLink(link);
+    copy();
   }
 
-  function copyLink(link) {
-    var ui = _ui;
-    if (typeof window.copyToClipboard !== 'function') return;
-    window.copyToClipboard(link, function () {
-      if (!ui || _ui !== ui) return;
-      shareFeedback(ui, checkIcon(), 'Link copied');
-      clearTimeout(ui.shareTimer);
-      ui.shareTimer = setTimeout(function () {
-        ui.shareTimer = null;
-        shareFeedback(ui, shareIcon(), '');
-      }, SHARE_FEEDBACK_MS);
-    });
+  /** The Share button's check and a polite "Link copied" for a moment. */
+  function copied(ui) {
+    if (!ui || _ui !== ui) return;
+    shareFeedback(ui, checkIcon(), 'Link copied');
+    clearTimeout(ui.shareTimer);
+    ui.shareTimer = setTimeout(function () {
+      ui.shareTimer = null;
+      shareFeedback(ui, shareIcon(), '');
+    }, SHARE_FEEDBACK_MS);
   }
 
   function shareFeedback(ui, svg, said) {
@@ -1030,6 +1106,7 @@
   }
 
   window.DagiFilter = {
+    PARAMS: PARAMS.slice(), // most specific first (live-kiosk.js AREA_PARAMS)
     init: initFilter,
     release: release,
     ready: ready,
@@ -1043,6 +1120,8 @@
     triggerLabel: triggerLabel,
     enabled: enabled,
     selectedEntry: selectedEntry,
+    entryFor: entryFor,
+    shareOrCopy: shareOrCopy,
     creditElement: creditElement,
     hiddenNotice: hiddenNotice,
     hiddenShort: hiddenShort,

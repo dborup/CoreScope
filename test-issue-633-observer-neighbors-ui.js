@@ -137,15 +137,38 @@ test('sortBySnr: strongest first, null last, ties keep server order, input untou
   assert.strictEqual(list[0].pubkey, 'a', 'must not sort the caller\'s array');
 });
 
-test('compareReport: by time, ties by count, never-reported last', () => {
+// TableSort's sortDOM multiplies the comparator by the direction (asc 1,
+// desc -1); a numeric column's first click is desc.
+const sortDir = (vals, dir) => vals.slice().sort((a, b) => dir * R.compareReport(a, b));
+
+test('compareReport: by time, ties by count', () => {
   const sv = (at, c) => R.sortValue(R.neighborsSummary({ last_neighbors_report_at: at, neighbors_count: c }));
   const older = sv('2026-12-06T06:00:00Z', 50);
   const few = sv(AT, 3);
   const many = sv(AT, 12);
+  assert.deepStrictEqual(sortDir([many, older, few], 1), [older, few, many]);
+  assert.deepStrictEqual(sortDir([few, older, many], -1), [many, few, older]);
+});
+
+// #1212 review F2: the column sorted a never-reporting observer as 0 before
+// (data-type="numeric", Number('') = 0), the lowest value in both directions.
+test('compareReport: never-reported sorts lowest in both directions, as before', () => {
+  const sv = (at, c) => R.sortValue(R.neighborsSummary({ last_neighbors_report_at: at, neighbors_count: c }));
+  const older = sv('2026-12-06T06:00:00Z', 50);
+  const newest = sv(AT, 3);
+  const noCount = sv('2026-12-05T06:00:00Z');
   const never = R.sortValue(R.neighborsSummary({}));
   assert.strictEqual(never, '');
-  const sorted = [never, many, older, few].sort(R.compareReport);
-  assert.deepStrictEqual(sorted, [older, few, many, never]);
+  const vals = [never, newest, never, noCount, older];
+  assert.deepStrictEqual(sortDir(vals, -1), [newest, older, noCount, never, never], 'desc (first click): newest report on top');
+  assert.deepStrictEqual(sortDir(vals, 1), [never, never, noCount, older, newest], 'asc: never-reporting first');
+});
+
+test('compareReport: an unknown count ties below a known one, in both directions', () => {
+  const sv = (c) => R.sortValue(R.neighborsSummary({ last_neighbors_report_at: AT, neighbors_count: c }));
+  const none = sv(undefined), zero = sv(0), some = sv(4);
+  assert.deepStrictEqual(sortDir([zero, some, none], -1), [some, zero, none]);
+  assert.deepStrictEqual(sortDir([zero, some, none], 1), [none, zero, some]);
 });
 
 console.log('\n=== #633 M2 — observer list cell (observers.js) ===');
@@ -248,6 +271,20 @@ test('the SNR-trend column has the lowest priority (behind "+N hidden" on phones
   assert.ok(prio(trend) > 1);
 });
 
+// #1212 review F3: with five columns the table is 356 px in a 317 px card
+// at 375 px; Packet Evidence goes behind "+N hidden" with the SNR trend.
+test('on phones (priority 5, <= 768 px) Packet Evidence hides too; Neighbor, SNR, Last heard and Scope stay', () => {
+  const ths = ctx.window.renderDirectNeighbors(DATA).match(/<th[^>]*>[^<]*/g);
+  const prio = (re) => {
+    const th = ths.find((t) => re.test(t));
+    assert.ok(th, 'header ' + re);
+    return Number((th.match(/data-priority="(\d+)"/) || [])[1] || 1);
+  };
+  assert.strictEqual(prio(/Packet Evidence/), 5);
+  assert.strictEqual(prio(/SNR Trend/), 5);
+  [/>Neighbor$/, />SNR$/, />Last heard$/, />Configured Scope$/].forEach((re) => assert.strictEqual(prio(re), 1, String(re)));
+});
+
 test('XSS: name, scopes and status payloads are escaped or never rendered', () => {
   const P = '<img src=x onerror=alert(1)>';
   const html = ctx.window.renderDirectNeighbors({
@@ -268,6 +305,39 @@ test('the heading summary: "3 of 33 listed · report <age>"', () => {
   assert.strictEqual(ctx.window.directNeighborsHeading({ reportedAt: AT, neighbors: DATA.neighbors.slice(0, 2) }),
     '2 neighbors · report TIME_AGO(' + AT + ')');
   assert.strictEqual(ctx.window.directNeighborsHeading({ neighbors: [], reportedAt: '' }), '');
+});
+
+// #1212 review F4: a report with no visible neighbour. /neighbors then has
+// no row to date the report by (reportedAt ""), but the observer row has
+// the time, so the page says what the list and the slide-over say.
+const D_ROW = { id: 'D', last_neighbors_report_at: AT, neighbors_count: 0, neighbors_total: 5 };
+const D_NEIGHBORS = { neighbors: [], reportedAt: '', totalNeighbors: 5 };
+
+test('a report with 0 visible neighbors reads "0 of 5" in the list, the slide-over and the observer page', () => {
+  const ago = 'TIME_AGO(' + AT + ')';
+  assert.ok(ctx.window.neighborsReportBadge(D_ROW).includes(ago + ' · 0<'), 'list cell');
+  assert.ok(ctx.window.neighborsReportBadge(D_ROW).includes('0 neighbors listed of 5 reported'), 'list title');
+  assert.strictEqual(ctx.window.observerSlideOverNeighbors(D_ROW), ago + ' · 0 of 5 listed');
+  assert.strictEqual(ctx.window.directNeighborsHeading(D_NEIGHBORS, D_ROW), '0 of 5 listed · report ' + ago);
+  const html = ctx.window.renderDirectNeighbors(D_NEIGHBORS, D_ROW);
+  assert.ok(!/reported yet/.test(html), 'the page must not say "not reported yet" for a report: ' + html);
+  assert.ok(/The latest report lists no neighbors/.test(html), html);
+  assert.ok(html.includes('As of ' + ago), 'the report time under the note');
+  assert.ok(!/<table/.test(html), 'no empty table');
+});
+
+test('a report with 0 neighbors and no total reads "0 neighbors" on the page', () => {
+  const row = { last_neighbors_report_at: AT, neighbors_count: 0 };
+  assert.strictEqual(ctx.window.directNeighborsHeading({ neighbors: [], reportedAt: '' }, row), '0 neighbors · report TIME_AGO(' + AT + ')');
+});
+
+test('never reported, or the /neighbors request failed: no summary, the "not reported yet" note', () => {
+  const never = { id: 'N', last_neighbors_report_at: null };
+  assert.strictEqual(ctx.window.directNeighborsHeading({ neighbors: [], reportedAt: '' }, never), '');
+  assert.ok(/reported yet/.test(ctx.window.renderDirectNeighbors({ neighbors: [], reportedAt: '' }, never)));
+  // A failed request is no evidence of an empty report.
+  assert.strictEqual(ctx.window.directNeighborsHeading(null, D_ROW), '');
+  assert.ok(/reported yet/.test(ctx.window.renderDirectNeighbors(null, D_ROW)));
 });
 
 console.log('\n=== #633 M2 — deep link #/observers/{id}?section=neighbors ===');
