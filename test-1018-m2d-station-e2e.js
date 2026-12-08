@@ -9,9 +9,9 @@
  * position. For each viewport (375x560 light with real taps; 1280x900 dark
  * with the mouse), one owner:
  *
- *   1. signs in with a signed challenge (#1018 M1b, done through the API in
- *      the page: the sign-in UI has its own suite) and has the repeater in
- *      My nodes;
+ *   1. signs in with a signed challenge (#1170 M2: the account is seeded and
+ *      the sign-in done through the API, tests/e2e-account-signin.js; the
+ *      sign-in UI has its own suite) and has the repeater in My nodes;
  *   2. links it on the Account page with the one-click admin login (#1018
  *      M2b) through the fake companion of tests/fake-companion.js: the real
  *      server queues it and the real ingestor links it self-reported;

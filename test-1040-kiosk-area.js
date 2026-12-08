@@ -591,7 +591,7 @@ function liveKiosk(o) {
     getContainer: () => container, invalidateSize() { this.invalidations++; }, on() {}, off() {} };
   const ctx = {
     console, Promise, Object, JSON, URLSearchParams,
-    kioskOn: true, kiosk: null, liveGeneration: 1, map, kioskArea: o.kioskArea || null, kioskMapRO: null,
+    kioskOn: true, kiosk: null, liveGeneration: 1, map, kioskArea: o.kioskArea || null,
     LiveKiosk: Object.assign({}, K, { create: (deps) => {
       const c = { deps, shown: [], showArea(a) { this.shown.push(JSON.parse(JSON.stringify(a))); } };
       created.push(c);
@@ -640,16 +640,11 @@ test('the controller\'s fly() fits with the kiosk inset and maxZoom 12, animated
   assert.deepStrictEqual(t.map.flies, [{ b: AARHUS, op: { padding: [108, 108], maxZoom: 12, duration: 2.5 } }]);
 });
 
-test('an area kiosk observes the map\'s container; releaseKioskArea disconnects it and forgets the area', async () => {
+test('initKiosk adds no map observer of its own (#1160\'s observeMapContainer refits); releaseKioskArea forgets the area', async () => {
   const t = liveKiosk({ kioskArea: { label: 'Aarhus', bounds: AARHUS } });
   await t.ctx.initKiosk(1);
-  assert.strictEqual(t.observers.length, 1);
-  assert.deepStrictEqual(t.observers[0].targets, [t.container]);
-  t.observers[0].fn();
-  assert.strictEqual(t.map.invalidations, 1, 'the observer tells Leaflet the new size');
+  assert.strictEqual(t.observers.length, 0, 'a second observer on the map\'s container');
   t.ctx.releaseKioskArea();
-  assert.strictEqual(t.observers[0].off, true, 'the observer is left connected');
-  assert.strictEqual(t.ctx.kioskMapRO, null);
   assert.strictEqual(t.ctx.kioskArea, null);
   t.ctx.releaseKioskArea();
 });

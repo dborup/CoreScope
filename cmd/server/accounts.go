@@ -164,6 +164,7 @@ type AccountLimits struct {
 // with; Identities (#1129) every companion of the account.
 type AccountResponse struct {
 	DisplayName    string            `json:"displayName,omitempty"`
+	ShowNamePublic bool              `json:"showNamePublic"`
 	IdentityPrefix string            `json:"identityPrefix"`
 	IdentityName   string            `json:"identityName,omitempty"`
 	Identities     []AccountIdentity `json:"identities"`
@@ -188,9 +189,12 @@ type AccountMyNodesRequest struct {
 	PubKey string           `json:"pubkey,omitempty"`
 }
 
-// AccountProfileRequest is POST /api/account/profile; "" clears the name.
+// AccountProfileRequest is POST /api/account/profile; "" clears the name
+// (and the opt-in). ShowNamePublic (#1186) is the opt-in to show the name
+// on the public owner list; absent keeps it.
 type AccountProfileRequest struct {
-	DisplayName string `json:"displayName"`
+	DisplayName    string `json:"displayName"`
+	ShowNamePublic *bool  `json:"showNamePublic,omitempty"`
 }
 
 // AccountAcceptedResponse is the 202 body of a queued account write.
@@ -265,7 +269,8 @@ type accountService struct {
 	// highest counter, bounded by passkeyUseCap. Both under claimMu.
 	passkeyChallenges map[string]passkeyChallenge
 	passkeyUse        map[string]passkeyUseEntry
-	// signInTouched is when each account's sign-in touch was last queued
+	// signInTouched is when each account's (or, for a companion signature
+	// sign-in, each "account/companion") sign-in touch was last queued
 	// (touchLastSignIn), bounded by signInTouchCap; under claimMu.
 	signInTouched map[string]int64
 
@@ -371,6 +376,13 @@ func queryLinks(ctx context.Context, db *sql.DB, q string, args ...interface{}) 
 		return db.QueryContext(ctx, strings.ReplaceAll(q, linkConsentCol, "0"), args...)
 	}
 	return rows, err
+}
+
+// isMissingNamePublicColumn reports an accounts table from an ingestor
+// older than #1186: no show_name_public column yet (the ingestor adds it at
+// start-up). Its reads count as not opted in.
+func isMissingNamePublicColumn(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such column: show_name_public")
 }
 
 func isMissingAccountTable(err error) bool {
@@ -947,7 +959,8 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 
 // readAccount is two indexed reads: the account's companions (#1129, at most
 // maxIdentities rows) with their names, and the account's list (at most
-// maxMyNodes rows, by primary key) joined to the nodes it names. Hidden
+// maxMyNodes rows, by primary key) joined to the nodes it names; then the
+// passkeys, the display-name opt-in (#1186) and the links. Hidden
 // nodes (#743) are left out of the list, never written; one batched name
 // lookup for the whole list.
 func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountResponse, error) {
@@ -1003,7 +1016,22 @@ func (s *Server) readAccount(ctx context.Context, sess accountSession) (AccountR
 	if err := s.readAccountPasskeys(ctx, sess.claims.AccountID, &resp); err != nil {
 		return resp, err
 	}
+	if resp.ShowNamePublic, err = readShowNamePublic(ctx, a.db, sess.claims.AccountID); err != nil {
+		return resp, err
+	}
 	return resp, s.readLinks(ctx, sess, &resp)
+}
+
+// readShowNamePublic is the account's opt-in to show its display name on
+// the public owner list (#1186): one read by primary key. A table from an
+// ingestor older than #1186 has none: not opted in.
+func readShowNamePublic(ctx context.Context, db *sql.DB, accountID string) (bool, error) {
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT show_name_public = 1 FROM accounts WHERE account_id = ?`, accountID).Scan(&on)
+	if isMissingNamePublicColumn(err) {
+		return false, nil
+	}
+	return on, err
 }
 
 // accountWrite is the shared front of every account write: the gate, the
@@ -1162,6 +1190,8 @@ func (s *Server) handleAccountMyNodes(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/account/profile
 func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
+	a := s.accountsSvc()
+	renames := false
 	s.accountWrite(w, r, true, false, func(cmd *account.Command) bool {
 		var body AccountProfileRequest
 		if err := decodeSingleJSONObject(http.MaxBytesReader(w, r.Body, maxAccountBodyBytes), &body); err != nil {
@@ -1173,9 +1203,65 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "the display name must be 1-32 printable characters")
 			return false
 		}
-		cmd.Op, cmd.DisplayName = account.OpProfileSet, &name
+		if body.ShowNamePublic != nil && *body.ShowNamePublic && name == "" {
+			writeError(w, http.StatusBadRequest, "set a display name to show it on the owner list")
+			return false
+		}
+		cmd.Op, cmd.DisplayName, cmd.ShowNamePublic = account.OpProfileSet, &name, body.ShowNamePublic
+		// Only a write that changes the public name drops the owner
+		// snapshots once it is applied (review PR#1193 #2): a rename by an
+		// account that did not opt in leaves the list, badges and counts.
+		// A failed read counts as a change.
+		renames = true
+		if a.db != nil {
+			if now, err := readPublicName(r.Context(), a.db, cmd.AccountID); err == nil {
+				renames = publicNameAfter(now, name, body.ShowNamePublic) != now
+			}
+		}
 		return true
-	}, nil)
+	}, func(cmd account.Command) interface{} {
+		if renames {
+			a.rememberOwnerEdit(cmd.RequestID)
+		}
+		return AccountAcceptedResponse{RequestID: cmd.RequestID}
+	})
+}
+
+// readPublicName is the name the account shows on the public owner list
+// now (#1186): its trimmed display name when it opted in, else "". One
+// read by primary key; a table without the column shows none.
+func readPublicName(ctx context.Context, db *sql.DB, accountID string) (string, error) {
+	var name sql.NullString
+	var on bool
+	err := db.QueryRowContext(ctx, `SELECT display_name, show_name_public = 1 FROM accounts WHERE account_id = ?`, accountID).Scan(&name, &on)
+	if isMissingNamePublicColumn(err) || err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil || !on {
+		return "", err
+	}
+	return strings.TrimSpace(name.String), nil
+}
+
+// publicNameAfter is the public name a profile write of name (trimmed) and
+// flag leaves, given the public name now: the new name when the write opts
+// in, or keeps an opt-in (flag absent) the account has; "" otherwise, as the
+// ingestor applies it (an empty name turns the opt-in off).
+//
+// The read before the write can miss a write still queued ahead of it. The
+// only case that skips a drop is a rename queued behind a pending opt-in:
+// the opt-in's own done drops the list, and the newer name follows within
+// the snapshots' expiry. A queued opt-out is not missed: the rename then
+// reads the account as opted in and drops the list too.
+func publicNameAfter(now, name string, flag *bool) string {
+	show := now != ""
+	if flag != nil {
+		show = *flag
+	}
+	if !show || name == "" {
+		return ""
+	}
+	return name
 }
 
 // POST /api/account/sign-out-all: every session of the account ends once

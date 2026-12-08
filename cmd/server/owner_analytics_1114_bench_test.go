@@ -2,7 +2,8 @@ package main
 
 // #1114 M1 perf proof: the owners pass at realistic sizes (2k nodes, 10k
 // links: 5 owners on every node, 5k approved claims: 2k in force, 3k older
-// edits in the activity window) and a cached serve.
+// edits in the activity window; #1186: half the 4k accounts show their
+// display name) and a cached serve.
 //
 //	go test -run '^$' -bench 'OwnerAnalytics1114' -benchmem .
 
@@ -12,6 +13,7 @@ import (
 	"math/rand"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,7 +66,10 @@ func newOwnersBench1114(tb testing.TB) (*Server, *mux.Router) {
 	}
 	const accounts = 4000
 	for a := 0; a < accounts; a++ {
-		exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, fmt.Sprintf("%032x", a))
+		// #1186: half the owners on the list (the odd accounts, see
+		// acctOf) opted in to show their display name.
+		exec(`INSERT INTO accounts (account_id, display_name, show_name_public, created_at, last_login_at) VALUES (?, ?, ?, 1, 1)`,
+			fmt.Sprintf("%032x", a), fmt.Sprintf("Account %d", a), a%4 == 1)
 		exec(`INSERT INTO account_identities (identity_id, account_id, pubkey, added_at) VALUES (?, ?, ?, 1)`,
 			fmt.Sprintf("%032x", 0xd000000+a), fmt.Sprintf("%032x", a), fmt.Sprintf("%064x", 0xc000000+a))
 	}
@@ -74,9 +79,11 @@ func newOwnersBench1114(tb testing.TB) (*Server, *mux.Router) {
 		if i%3 == 0 {
 			tier, method, hash = "self_reported", "admin_login", nil
 		}
-		exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, show_public)
-			VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`, fmt.Sprintf("%032x", 0x5000000+i), fmt.Sprintf("%032x", acctOf(i)),
-			fmt.Sprintf("%064x", 0xb000000+i/5), tier, method, hash, now.Add(-time.Duration(rng.Intn(60*24))*time.Hour).UnixMilli(), i%2)
+		// Every other link opted in to the owner list, under its label
+		// (#1186: before, none was, so the list was empty).
+		exec(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, show_public,
+			show_public_consent) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`, fmt.Sprintf("%032x", 0x5000000+i), fmt.Sprintf("%032x", acctOf(i)),
+			fmt.Sprintf("%064x", 0xb000000+i/5), tier, method, hash, now.Add(-time.Duration(rng.Intn(60*24))*time.Hour).UnixMilli(), i%2, i%2)
 	}
 	for i := 0; i < bench1114Claims; i++ {
 		n := i % bench1114Nodes
@@ -132,6 +139,15 @@ func TestOwnerAnalytics1114_PassAtRealisticSizes(t *testing.T) {
 	if p.base.Totals.Links != bench1114Links || p.base.Totals.LinkedNodes != bench1114Nodes || p.base.OwnersPerNode.ThreeToFive != bench1114Nodes ||
 		p.base.Totals.Owners != 4000 || len(p.base.Coverage.Layers) != 3 || p.base.Completeness.OwnedNodes != bench1114Nodes {
 		t.Fatalf("fixture %+v %+v %+v", p.base.Totals, p.base.OwnersPerNode, p.base.Completeness)
+	}
+	shown := 0
+	for _, r := range p.byNode {
+		if strings.HasPrefix(r.Name, "Account ") {
+			shown++
+		}
+	}
+	if shown == 0 || shown == len(p.byNode) {
+		t.Fatalf("fixture: %d of %d owners by display name, want some", shown, len(p.byNode))
 	}
 	// The best of a few cold passes. The pass is mostly SQLite (modernc,
 	// pure Go), which -race instruments: measured ≈ 46 ms plain and

@@ -139,7 +139,9 @@ async function waitFitted(page) {
 }
 
 // Counts the ResizeObservers watching a Leaflet map's container that are
-// still connected (live.js kioskMapRO, area kiosk only).
+// still connected: live.js observeMapContainer (#1160), one per mounted
+// map. The kiosk adds none of its own, and a remount or leaving the kiosk
+// leaves none behind.
 function countMapObservers() {
   const RO = window.ResizeObserver;
   if (!RO) return;
@@ -252,7 +254,7 @@ async function main() {
       assert.equal(q.kommune, '0860', 'not the viewer\'s own choice: ' + JSON.stringify(q));
       assert.equal(await page.evaluate(() => window.DagiFilter.getSelected().code), '0860');
       assert.equal(await page.evaluate(() => window.LiveKiosk.liveCount()), 0);
-      assert.equal(await mapObservers(page), 0, 'the map observer was left connected');
+      assert.equal(await mapObservers(page), 1, 'the kiosk map\'s observer was left connected');
       const now = await readStorage(page);
       assert.equal(now['meshcore-dagi-filter'], SAVED);
       assert.equal(now['meshcore-theme'], SEEDED['meshcore-theme']);
@@ -345,7 +347,7 @@ async function main() {
       await p.keyboard.press('Escape');
       await p.waitForFunction(() => !document.body.classList.contains('kiosk') && !window._liveKiosk() &&
         window._liveGetMap && window._liveGetMap() && location.hash === '#/live', null, { timeout: 20000 });
-      assert.equal(await mapObservers(p), 0);
+      assert.equal(await mapObservers(p), 1, 'the kiosk map\'s observer was left connected');
       await p.goBack();
       await p.waitForFunction((h) => location.hash === h, link, { timeout: 10000 });
       await waitAreaKiosk(p);

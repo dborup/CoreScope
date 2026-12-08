@@ -340,6 +340,7 @@ func BenchmarkPropagation_1111_RequestLockHold(b *testing.B) {
 	}{
 		{"sparse", func() *PacketStore { s, _ := propBenchFullIndex(propTestNow); return s }},
 		{"dense", func() *PacketStore { return propBenchDenseIndex(propTestNow) }},
+		{"opening", func() *PacketStore { return propBenchOpeningIndex(propTestNow) }}, // #1111 M2a
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			s := tc.store()
