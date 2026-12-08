@@ -287,12 +287,12 @@
 
   /** Put the selection in the current hash with replaceState: its param
    *  set, every other DAGI param removed, other params kept. */
-  function writeUrl() {
+  function writeUrl(keep) {
     if (!window.URLState || !window.location || !window.history) return;
     var hash = String(window.location.hash || '');
     if (hash.indexOf('#/') !== 0) return;
     var upd = {};
-    PARAMS.forEach(function (p) { upd[p] = ''; });
+    PARAMS.forEach(function (p) { if (p !== keep) upd[p] = ''; });
     if (_sel) upd[_sel.param] = _sel.code;
     var next = window.URLState.updateHashParams(upd, hash);
     if (next === hash) return;
@@ -351,9 +351,17 @@
   /** #531-style: a link's DAGI param is the selection, saved like a pick.
    *  The router calls this before the new page's init(). Several params:
    *  the most specific wins and the rest leave the URL. No DAGI param keeps
-   *  the saved choice. Returns whether the selection changed. */
-  function syncFromUrl(hash) {
-    var u = parseUrl(hash);
+   *  the saved choice. keep (optional) names a param the page owns (Home's
+   *  ?postnr=, #1039 M1): it is neither applied nor saved, and stays in the
+   *  URL. Returns whether the selection changed. */
+  function syncFromUrl(hash, keep) {
+    var src = hash;
+    if (keep && window.URLState) {
+      var drop = {};
+      drop[keep] = '';
+      src = window.URLState.updateHashParams(drop, String(hash || ''));
+    }
+    var u = parseUrl(src);
     if (!u.present || !u.sel) return false;
     var before = _sel;
     if (!sameSel(_sel, u.sel)) {
@@ -361,7 +369,7 @@
       _valid = false;
       saveToStorage();
     }
-    writeUrl();
+    writeUrl(keep);
     if (_config) validate();
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();
@@ -409,6 +417,17 @@
   function selectedEntry() {
     var e = findEntry(_sel);
     return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer) } : null;
+  }
+
+  /** #1039 M1: the entry any {param, code} names (selectedEntry's shape
+   *  plus `codes`, a street-postcode group's members or null), for a page
+   *  that looks an area up without selecting it (Home's Find your area).
+   *  A member gives its group. null before the config or for an unknown
+   *  code; the selection, the storage and the URL are never touched. */
+  function entryFor(sel) {
+    var e = findEntry(cleanSel(sel));
+    return e ? { layer: e.layer, param: e.param, code: e.code, name: e.name, label: e.label, title: layerTitle(e.layer),
+      codes: e.codes ? e.codes.slice() : null } : null;
   }
 
   /** The credit line (the DAGI credit, Licence and Terms) as a new element
@@ -621,31 +640,39 @@
   function shareSelection() {
     var AS = window.AreaShare;
     if (!_valid || !_sel || !AS || !_ui || _ui.noShare) return;
-    var link = AS.copyURL(_sel);
+    var ui = _ui;
+    shareOrCopy(AS.copyURL(_sel), triggerLabel(), function () { copied(ui); });
+  }
+
+  /** Share `link` (#1030 M3's rule, shared with Home's Find your area,
+   *  #1039 M1): a touch device with navigator.share opens the share sheet
+   *  (a cancel does nothing, any other failure copies); everything else
+   *  copies, and onCopied runs once the copy succeeded. */
+  function shareOrCopy(link, title, onCopied) {
     var nav = window.navigator;
+    var copy = function () {
+      if (typeof window.copyToClipboard === 'function') window.copyToClipboard(link, onCopied || function () {});
+    };
     if (isTouch() && nav && typeof nav.share === 'function') {
       var p;
-      try { p = nav.share({ title: triggerLabel(), url: link }); } catch (err) { copyLink(link); return; }
+      try { p = nav.share({ title: title, url: link }); } catch (err) { copy(); return; }
       Promise.resolve(p).then(null, function (err) {
-        if (!(err && err.name === 'AbortError')) copyLink(link);
+        if (!(err && err.name === 'AbortError')) copy();
       });
       return;
     }
-    copyLink(link);
+    copy();
   }
 
-  function copyLink(link) {
-    var ui = _ui;
-    if (typeof window.copyToClipboard !== 'function') return;
-    window.copyToClipboard(link, function () {
-      if (!ui || _ui !== ui) return;
-      shareFeedback(ui, checkIcon(), 'Link copied');
-      clearTimeout(ui.shareTimer);
-      ui.shareTimer = setTimeout(function () {
-        ui.shareTimer = null;
-        shareFeedback(ui, shareIcon(), '');
-      }, SHARE_FEEDBACK_MS);
-    });
+  /** The Share button's check and a polite "Link copied" for a moment. */
+  function copied(ui) {
+    if (!ui || _ui !== ui) return;
+    shareFeedback(ui, checkIcon(), 'Link copied');
+    clearTimeout(ui.shareTimer);
+    ui.shareTimer = setTimeout(function () {
+      ui.shareTimer = null;
+      shareFeedback(ui, shareIcon(), '');
+    }, SHARE_FEEDBACK_MS);
   }
 
   function shareFeedback(ui, svg, said) {
@@ -1043,6 +1070,8 @@
     triggerLabel: triggerLabel,
     enabled: enabled,
     selectedEntry: selectedEntry,
+    entryFor: entryFor,
+    shareOrCopy: shareOrCopy,
     creditElement: creditElement,
     hiddenNotice: hiddenNotice,
     hiddenShort: hiddenShort,
