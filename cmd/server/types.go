@@ -1778,6 +1778,10 @@ type ClientConfigResponse struct {
 	// position (#1023 M4). Always present; [] when hiding by name is off.
 	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
 
+	// ObserverScore is the #1183 observer score's weights and thresholds
+	// (observer_score_config.go). Always present: the defaults when
+	// config.json has no usable observerScore section.
+	ObserverScore ObserverScoreConfig `json:"observerScore"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
