@@ -353,6 +353,7 @@ func applySchema(db *sql.DB) error {
 			inactive INTEGER DEFAULT 0,
 			last_packet_at TEXT DEFAULT NULL,
 			last_neighbors_report_at TEXT DEFAULT NULL,
+			last_neighbors_total INTEGER DEFAULT NULL,
 			clock_skew_seconds INTEGER DEFAULT NULL,
 			clock_skew_count_24h INTEGER DEFAULT 0,
 			clock_last_naive_at TEXT DEFAULT NULL,
@@ -2579,7 +2580,14 @@ type ObserverNeighborEntry struct {
 // guard. If the given reportedAt doesn't match what's now stored there, a
 // newer report already won the MAX race and this one is stale -- skip the
 // replace so an older, out-of-order report can't clobber a newer snapshot.
-func (s *Store) ReplaceObserverNeighbors(observerID string, neighbors []ObserverNeighborEntry, reportedAt string) error {
+//
+// #633 M0: total is the report's believed total_neighbors (nil = absent or
+// not believed). It is part of the same snapshot, so it is written in the
+// same transaction and under the same guard: an out-of-order or undated
+// report leaves the stored total alone, and every accepted report overwrites
+// it, with NULL when this report carried no believable total. It is
+// re-checked here against the entries handed in, like the #337 bounds.
+func (s *Store) ReplaceObserverNeighbors(observerID string, neighbors []ObserverNeighborEntry, reportedAt string, total *int) error {
 	if observerID == "" {
 		return nil
 	}
@@ -2628,6 +2636,13 @@ func (s *Store) ReplaceObserverNeighbors(observerID string, neighbors []Observer
 		if _, err := stmt.Exec(observerID, pubkey, scopes, status, reportedAt); err != nil {
 			return err
 		}
+	}
+	var storedTotal interface{}
+	if total != nil && neighborsTotalBelievable(*total, len(neighbors)) {
+		storedTotal = *total
+	}
+	if _, err := tx.Exec(`UPDATE observers SET last_neighbors_total = ? WHERE id = ?`, storedTotal, observerID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

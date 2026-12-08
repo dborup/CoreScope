@@ -1639,7 +1639,10 @@ function navigate() {
   // anything. After destroy(), so the old page's listeners are gone.
   if (window.RegionFilter) RegionFilter.syncFromUrl(location.hash);
   // #740 M3a: the same for a link's DAGI param (?kommune=, ?postnr=, …).
-  if (window.DagiFilter) DagiFilter.syncFromUrl(location.hash);
+  // #1039 M1: not for Home's ?postnr=, which is its own "Find your area"
+  // lookup: it never sets (or saves) the site-wide filter. Home's other
+  // DAGI params (?kommune=, …) still do.
+  if (window.DagiFilter) DagiFilter.syncFromUrl(location.hash, basePage === 'home' ? 'postnr' : undefined);
 
   // #1572 — defensive: ensure body.live-fullscreen is cleared whenever
   // we navigate to a non-live route. Live page's destroy() also clears

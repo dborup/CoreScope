@@ -392,7 +392,10 @@ test('the card adds no API request of its own', () => {
   const calls = homeJs.match(/\bapi\(/g) || [];
   // #1076 F5 adds the sixth: one health request with the advertIntervals
   // opt-in after "+ Add to My Mesh" in an open panel (a user action, once).
-  assert.strictEqual(calls.length, 6, 'exactly the pre-#304 call sites: node search, observers, card health, stats, panel health, plus #1076 panel claim');
+  // #1039 M1 adds the seventh, not the card's: Find your area's one
+  // dagi-area lookup per postnummer the user asks for.
+  assert.strictEqual(calls.length, 7, 'exactly the pre-#304 call sites: node search, observers, card health, stats, panel health, plus #1076 panel claim and #1039 Find your area');
+  assert.strictEqual((homeJs.match(/\bapi\(HomeArea\.requestPath\(/g) || []).length, 1, 'the #1039 call site is the area lookup');
   assert.ok(!/api\([^)]*activity|api\([^)]*previous/.test(homeJs), 'no separate activity request');
 });
 

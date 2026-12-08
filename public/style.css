@@ -233,6 +233,15 @@
   --power-daylight-only: #c2410c;
   --power-goes-down: #b91c1c;
   --power-unknown: var(--border);
+  /* #1111 M2b — the Analytics Propagation tab: lifted hours and opening
+     bands, and the map's long links (normal, suspect, persistent, selected).
+     Read through CSS classes in public/analytics-propagation.js. Dark
+     values live in BOTH dark blocks. */
+  --prop-lifted: #c2410c;
+  --prop-edge: #1d4ed8;
+  --prop-edge-suspect: #a16207;
+  --prop-edge-persistent: #64748b;
+  --prop-edge-selected: #db2777;
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -641,6 +650,12 @@
     --power-battery-only: #facc15;
     --power-daylight-only: #fb923c;
     --power-goes-down: #f87171;
+    /* #1111 M2b — the Propagation tab on dark surfaces. */
+    --prop-lifted: #fb923c;
+    --prop-edge: #60a5fa;
+    --prop-edge-suspect: #facc15;
+    --prop-edge-persistent: #94a3b8;
+    --prop-edge-selected: #f472b6;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -769,6 +784,12 @@
   --power-battery-only: #facc15;
   --power-daylight-only: #fb923c;
   --power-goes-down: #f87171;
+  /* #1111 M2b — the Propagation tab on dark surfaces (mirror of the @media block). */
+  --prop-lifted: #fb923c;
+  --prop-edge: #60a5fa;
+  --prop-edge-suspect: #facc15;
+  --prop-edge-persistent: #94a3b8;
+  --prop-edge-selected: #f472b6;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -8282,6 +8303,8 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-n { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .own-an-nodes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .own-an-node { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+/* #1188: the display above beats the hidden attribute of the nodes past the cap. */
+.own-an-node[hidden] { display: none; }
 .own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
 .own-an-node-role { color: var(--text-muted); font-size: 12px; }
 .own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
@@ -8321,7 +8344,46 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
-.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
+/* #1188 summary meters, bar rows, the owner list's cap and footer. */
+.own-an-summary .own-an-cards { margin: 0; }
+.own-an-meter { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 6px; }
+.own-an-meter-fill { display: block; height: 100%; background: var(--status-green-text); }
+.own-an-bars { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.own-an-bar { min-width: 0; }
+.own-an-bar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+.own-an-bar-label { overflow-wrap: anywhere; min-width: 0; }
+.own-an-bar-text { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
+.own-an-more-nodes { margin-top: 6px; min-height: 44px; }
+.own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
+.own-an-add { display: inline-block; min-height: 24px; }
+/* #1188 M3 coverage: the total meter, the area bars, the table's sort
+   buttons and the "without an owner" checkbox. */
+.own-an-cov-total { margin-top: 4px; font-size: 14px; }
+.own-an-cov-total .own-an-meter { height: 10px; border-radius: 5px; }
+.own-an-cov-parts { margin-top: 4px; }
+.own-an-areas-head { margin-top: 20px; }
+.own-an-more-areas { min-height: 44px; }
+.own-an-th-btn { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
+.own-an-areas-table thead th:nth-child(n+2) .own-an-th-btn { justify-content: flex-end; }
+.own-an-areas-table th[aria-sort] .own-an-th-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.own-an-th-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
+@media (max-width: 480px) {
+  .own-an-th-btn, .own-an-check { min-height: 44px; }
+  /* #1192 F4: the area links in the bars and "Areas on the map" are the
+     way into an area on a phone; give each a 44 px tap area, same text. */
+  a.own-an-bar-label, a.own-an-map-link { display: inline-flex; align-items: center; min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+}
+/* #1188 folded sections: the summary holds the heading and a one-line hint
+   that says what is inside, so a closed section still says something. */
+.own-an-foldsec { padding-top: 4px; padding-bottom: 4px; }
+.own-an-fold-sum { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; box-sizing: border-box; }
+.own-an-fold-sum .own-an-title { display: inline; margin: 0; }
+.own-an-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-fold-hint { display: block; color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+.own-an-fold-body { padding-bottom: 12px; }
+.own-an-fold-body[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).
@@ -8574,3 +8636,65 @@ p.scope-check-note { margin: 6px 0 0; }
   color: var(--text-muted); font-size: 13px;
 }
 .owner-upgrade-hint .ph-icon { color: var(--owner-self); }
+
+/* ── #1111 M2b — Analytics Propagation tab (public/analytics-propagation.js) ──
+   Colours are the --prop-* tokens above; nothing here hard-codes one. */
+.prop-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.prop-an-intro, .prop-an-scope-notice, .prop-an-note, .prop-an-empty, .prop-an-legend, .prop-an-caveat { color: var(--text-muted); font-size: 13px; margin: 0; }
+.prop-an-scope-notice { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px; }
+.prop-an-status { margin: 0; font-size: 15px; font-weight: 600; }
+.prop-an-caveat[hidden], .prop-an-selected[hidden], .prop-an-map[hidden], .prop-an-map-toggle[hidden] { display: none; }
+.prop-an-section { min-width: 0; }
+.prop-an-h { margin: 0 0 6px; font-size: 15px; }
+.prop-an-win, .prop-an-list-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.prop-an-win-btn, .prop-an-list-btn, .prop-an-map-toggle, .prop-an-show, .prop-an-clear, .prop-an-retry {
+  min-height: 44px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.prop-an-win-btn.active, .prop-an-list-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
+.prop-an-timeline { width: 100%; min-width: 0; }
+.prop-an-svg { display: block; width: 100%; height: 120px; cursor: pointer; touch-action: pan-y; }
+.prop-an-bar { fill: var(--text-muted); fill-opacity: 0.45; }
+.prop-an-bar-lifted { fill: var(--prop-lifted); fill-opacity: 1; }
+.prop-an-band { fill: var(--prop-lifted); fill-opacity: 0.14; }
+.prop-an-band-selected { fill-opacity: 0.32; }
+.prop-an-threshold { stroke: var(--prop-lifted); stroke-width: 1; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+.prop-an-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.prop-an-legend { margin-top: 4px; }
+.prop-an-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.prop-an-card { display: flex; flex-direction: column; gap: 2px; text-align: left; min-height: 44px; padding: 10px; border: 1px solid var(--border);
+  border-left: 4px solid var(--prop-lifted); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; min-width: 0; }
+.prop-an-card.selected { background: var(--selected-bg); }
+.prop-an-card-when { font-weight: 600; }
+.prop-an-card-dur, .prop-an-card-peak, .prop-an-card-links { color: var(--text-muted); }
+.prop-an-selected { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.prop-an-error { color: var(--status-red); }
+.prop-an-map { height: 420px; border: 1px solid var(--border); border-radius: 6px; }
+.prop-an-map-toggle { margin-bottom: 8px; }
+.leaflet-interactive.prop-an-edge { stroke: var(--prop-edge); stroke-opacity: 0.85; stroke-linecap: round; }
+.leaflet-interactive.prop-an-edge-suspect { stroke: var(--prop-edge-suspect); stroke-dasharray: 1 8; }
+.leaflet-interactive.prop-an-edge-persistent { stroke: var(--prop-edge-persistent); stroke-dasharray: 10 8; stroke-opacity: 0.6; }
+.leaflet-interactive.prop-an-edge-selected { stroke: var(--prop-edge-selected); stroke-opacity: 1; }
+.prop-an-end-dot { stroke: var(--prop-edge); fill: var(--card-bg); fill-opacity: 1; }
+.prop-an-noise { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.prop-an-noise-input { width: 20px; height: 20px; }
+.prop-an-totals-note { margin: 4px 0 8px; }
+.prop-an-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.prop-an-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.prop-an-row.selected { border-color: var(--prop-edge-selected); background: var(--selected-bg); }
+.prop-an-row-names { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.prop-an-row-meta { grid-column: 1; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.prop-an-show { grid-column: 2; grid-row: 1 / span 2; }
+.prop-an-end { display: inline-flex; align-items: center; min-height: 44px; }
+.prop-an-badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid currentColor; }
+.prop-an-badge-suspect { color: var(--prop-edge-suspect); }
+.prop-an-badge-persistent { color: var(--prop-edge-persistent); }
+.prop-an-how { font-size: 13px; }
+.prop-an-how-sum { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.prop-an-how-body p, .prop-an-how-rules { margin: 6px 0; }
+.prop-an-tip-names { font-weight: 600; }
+@media (max-width: 640px) {
+  .prop-an-map { height: 260px; }
+  .prop-an-row { grid-template-columns: 1fr; }
+  .prop-an-show { grid-column: 1; grid-row: auto; justify-self: start; }
+}
+/* end #1111 M2b */
