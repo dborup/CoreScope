@@ -435,6 +435,11 @@ type Config struct {
 	// when absent or off.
 	RecommendedAdverts *RecommendedAdvertsConfig `json:"-"`
 
+	// ObserverScore is the #1183 observerScore section
+	// (observer_score_config.go), read by canonical keys at load. nil when
+	// absent: the defaults apply.
+	ObserverScore *ObserverScoreConfig `json:"-"`
+
 	// ClientRegions gates GET /api/nodes/{pubkey}/declared-regions (#126). The
 	// same config.json entry gates the ingestor's write path; absent ⇒ off.
 	ClientRegions *ClientRegionsConfig `json:"clientRegions,omitempty"`
@@ -1300,6 +1305,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	c.applyTimestampKeys(keys)
 	c.Kiosk = readKioskConfig(keys, c.logf)
 	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
+	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	if c.Compression != nil {
 		c.Compression.GZip = keys.On("compression", "gzip")
 		c.Compression.Websocket = keys.On("compression", "websocket")

@@ -55,6 +55,11 @@ type hiddenIdentitySnapshot struct {
 	// epoch changes whenever pk or tx changes; caches keyed by it (the
 	// grouped list) drop results computed under an older set.
 	epoch uint64
+	// keyEpoch changes only when pk changes. A cache whose results depend
+	// on the hidden keys alone (the observer list's neighbour counts,
+	// #633) keys on it, so a hidden identity's new ADVERT or ANON_REQ,
+	// which only grows tx, does not force a refill.
+	keyEpoch uint64
 }
 
 // hidingConfigured reports whether cfg can hide any identity at all.
@@ -202,15 +207,19 @@ func (s *PacketStore) rebuildHiddenLocked() {
 }
 
 // publishHiddenLocked swaps snap in, giving it a new epoch when its sets
-// differ from the previous snapshot's. compare is false when the caller
-// knows they do not (a refresh that only advanced maxTxID).
+// differ from the previous snapshot's, and a new keyEpoch when its keys
+// do. compare is false when the caller knows neither set changed (a
+// refresh that only advanced maxTxID).
 func (s *PacketStore) publishHiddenLocked(snap *hiddenIdentitySnapshot, compare bool) {
 	prev := s.hiddenSnap.Load()
-	snap.epoch = s.hiddenEpoch
-	if prev == nil || (compare && !(sameKeys(prev.pk, snap.pk) && prev.tx.equal(snap.tx))) {
+	keysMoved := prev == nil || (compare && !sameKeys(prev.pk, snap.pk))
+	if keysMoved || (compare && !prev.tx.equal(snap.tx)) {
 		s.hiddenEpoch++
-		snap.epoch = s.hiddenEpoch
 	}
+	if keysMoved {
+		s.hiddenKeyEpoch++
+	}
+	snap.epoch, snap.keyEpoch = s.hiddenEpoch, s.hiddenKeyEpoch
 	s.hiddenSnap.Store(snap)
 }
 
@@ -593,15 +602,16 @@ func hiddenKeysJSON(keys []string) string {
 	return string(b)
 }
 
-// hiddenSetEpoch is the epoch of the store's hidden-identity snapshot, 0
-// without a store or before the first snapshot. Caches whose results leave
-// hidden identities out record it and are not served under another one.
-func (s *Server) hiddenSetEpoch() uint64 {
+// hiddenKeyEpoch is the key epoch of the store's hidden-identity snapshot,
+// 0 without a store or before the first snapshot. Caches whose results
+// leave hidden keys out record it and are not served under another one.
+// It does not move when a hidden identity only sends another packet.
+func (s *Server) hiddenKeyEpoch() uint64 {
 	if s.store == nil {
 		return 0
 	}
 	if snap := s.store.hiddenSnap.Load(); snap != nil {
-		return snap.epoch
+		return snap.keyEpoch
 	}
 	return 0
 }

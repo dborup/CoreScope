@@ -54,6 +54,8 @@ type observerPostnummerPlacement struct {
 	area          DagiArea
 	lat, lon      float64 // the code's label point
 	neighborCount int
+	spreadKm      float64
+	neighbors     []placementNeighbor
 }
 
 // observerPostnummerSnapshot is every placement of one rebuild, by
@@ -124,20 +126,21 @@ func (s *Server) computeObserverPostnummer() (*observerPostnummerSnapshot, error
 	if err != nil {
 		return nil, err
 	}
+	intern := map[string]string{} // #1197: many observers share neighbours
 	for _, o := range candidates {
 		id := strings.ToLower(o.ID)
 		if hiddenObs[id] {
 			continue
 		}
-		_, lat, lon, n, _, ok := s.db.nearestVisiblePositionedNeighbor(id, EstimateMaxEdgeKm, hiddenNeighbour)
+		est, ok := s.db.positionEstimateFor(id, EstimateMaxEdgeKm, hiddenNeighbour)
 		if !ok {
 			continue
 		}
-		area, plat, plon, ok := idx.postnummerPlacement(lat, lon, observerPostnummerCapKm)
+		area, plat, plon, ok := idx.postnummerPlacement(est.Lat, est.Lon, observerPostnummerCapKm)
 		if !ok {
 			continue
 		}
-		snap.byID[id] = observerPostnummerPlacement{area: area, lat: plat, lon: plon, neighborCount: n}
+		snap.byID[id] = newObserverPlacement(area, plat, plon, est, intern)
 	}
 	return snap, nil
 }
@@ -159,6 +162,12 @@ func (s *Server) hiddenObserverIDs(ctx context.Context, obs []*Observer) (map[st
 	if err != nil {
 		return nil, err
 	}
+	return observersHiddenBy(s.cfg, obs, names), nil
+}
+
+// observersHiddenBy is hiddenObserverIDs over names already read
+// (hiddenIdentityNames over at least obs' ids).
+func observersHiddenBy(cfg *Config, obs []*Observer, names map[string][]string) map[string]bool {
 	var out map[string]bool
 	for _, o := range obs {
 		id := strings.ToLower(o.ID)
@@ -166,14 +175,14 @@ func (s *Server) hiddenObserverIDs(ctx context.Context, obs []*Observer) (map[st
 		if o.Name != nil {
 			known = append(known, *o.Name)
 		}
-		if identityHidden(s.cfg, id, known...) {
+		if identityHidden(cfg, id, known...) {
 			if out == nil {
 				out = make(map[string]bool)
 			}
 			out[id] = true
 		}
 	}
-	return out, nil
+	return out
 }
 
 // observerPostnummerFor returns the placements to serve for obs, by
@@ -182,8 +191,17 @@ func (s *Server) hiddenObserverIDs(ctx context.Context, obs []*Observer) (map[st
 // has no real position now (hasReal, asked only for a placed observer so a caller can make it a query) and its own identity is
 // not hidden now (hiddenObserverIDs, over the placed ones only, so a rename
 // into a hidden prefix since the rebuild is caught). A failed visibility
-// lookup serves no placement (fail closed).
+// lookup serves no placement (fail closed). The placements carry no
+// neighbour list (#1197): only observerPostnummerWithNeighbours serves one.
 func (s *Server) observerPostnummerFor(ctx context.Context, obs []*Observer, hasReal func(o *Observer) bool) map[string]observerPostnummerPlacement {
+	return s.observerPlacementsFor(ctx, obs, hasReal, false)
+}
+
+// observerPlacementsFor is observerPostnummerFor; withNeighbours keeps each
+// placement's neighbour list when none of the neighbours is hidden now,
+// checked with the observers in the same bulk name query, and withholds
+// the whole list (nil) otherwise (#1197). Without it every list is nil.
+func (s *Server) observerPlacementsFor(ctx context.Context, obs []*Observer, hasReal func(o *Observer) bool, withNeighbours bool) map[string]observerPostnummerPlacement {
 	if !s.observerPlacementEnabled() {
 		return nil
 	}
@@ -200,16 +218,32 @@ func (s *Server) observerPostnummerFor(ctx context.Context, obs []*Observer, has
 	if len(placed) == 0 {
 		return nil
 	}
-	hidden, err := s.hiddenObserverIDs(ctx, placed)
+	keys := make([]string, 0, len(placed))
+	for _, o := range placed {
+		keys = append(keys, o.ID)
+		if withNeighbours {
+			for _, n := range snap.byID[strings.ToLower(o.ID)].neighbors {
+				keys = append(keys, n.pubkey)
+			}
+		}
+	}
+	names, err := s.hiddenIdentityNames(ctx, keys)
 	if err != nil {
 		log.Printf("[observer-postnummer] visibility: %v", err)
 		return nil
 	}
+	hidden := observersHiddenBy(s.cfg, placed, names)
 	out := make(map[string]observerPostnummerPlacement, len(placed))
 	for _, o := range placed {
-		if id := strings.ToLower(o.ID); !hidden[id] {
-			out[id] = snap.byID[id]
+		id := strings.ToLower(o.ID)
+		if hidden[id] {
+			continue
 		}
+		p := snap.byID[id]
+		if !withNeighbours || !approxNeighboursVisible(s.cfg, p.neighbors, names) {
+			p.neighbors = nil
+		}
+		out[id] = p
 	}
 	return out
 }
@@ -225,6 +259,13 @@ func applyObserverPostnummer(resp *ObserverResp, o *Observer, placements map[str
 	resp.ApproxPostnummer = &area
 	resp.ApproxNeighborCount = p.neighborCount
 	resp.ApproxLat, resp.ApproxLon = &lat, &lon
+	// #1197: only observerPostnummerWithNeighbours (the detail) keeps the
+	// list; a withheld one leaves the count only, as before.
+	if p.neighbors != nil {
+		spread := round(p.spreadKm, 1)
+		resp.ApproxNeighbors = approxNeighborsOf(p, approxNeighborMaxLimit)
+		resp.ApproxSpreadKm = &spread
+	}
 }
 
 // applyWardrivingPostnummer places the wardriving observer rows that have no

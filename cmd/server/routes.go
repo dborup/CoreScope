@@ -631,6 +631,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// a static /api/observers/neighbors registered after {id} would be
 	// swallowed by it (id="neighbors") instead of reaching this handler.
 	r.HandleFunc("/api/observers/neighbors", s.handleAllObserverNeighbors).Methods("GET")
+	// #1197: static, so also before /api/observers/{id}.
+	r.HandleFunc("/api/observers/approx-neighbors", s.handleObserverApproxNeighbors).Methods("GET")
 	r.HandleFunc("/api/analytics/new-nodes", s.handleNewNodes).Methods("GET")
 	r.HandleFunc("/api/moments", s.handleMoments).Methods("GET")
 	r.HandleFunc("/api/analytics/node-changes", s.handleNodeChanges).Methods("GET")
@@ -820,6 +822,8 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
+		ObserverScore:       s.cfg.observerScoreClientConfig(),
+		Dagi:                s.dagiIndex() != nil,
 	})
 }
 
@@ -4058,13 +4062,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// the 1.9M-row observations table. #1122: an entry is only served
 	// under the visibility generation it was built under, so a blacklist
 	// or hidden-prefix change is served on the next request (O(1) check).
-	// #633: so is a change of the hidden-identity set (its epoch), which
-	// the neighbour counts depend on.
+	// #633: so is a change of the hidden keys (the snapshot's key epoch),
+	// which the neighbour counts depend on.
 	isDefault := r.URL.RawQuery == ""
 	gen := currentVisibilityGen(s.cfg)
-	epoch := s.hiddenSetEpoch()
+	epoch := s.hiddenKeyEpoch()
 	fresh := func(e *observersCacheEntry) bool {
-		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenEpoch == epoch
+		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
 	}
 	if isDefault {
 		if e, ok := s.loadObserversCache(); ok && fresh(e) {
@@ -4083,13 +4087,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			}
 			// Read before the build: a change racing it leaves an
 			// entry the next request already rejects.
-			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenSetEpoch()
+			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenKeyEpoch()
 			resp, herr := s.buildObserversDefaultResponse()
 			if herr != nil {
 				return nil, herr
 			}
 			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenEpoch: buildEpoch}
+			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
 			s.observersCacheV2.ptr.Store(entry)
 			return entry, nil
 		})
@@ -4097,9 +4101,9 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		// A flight started under an older generation or hidden epoch is
-		// not served to this request: it falls through to an uncached build.
-		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenEpoch == epoch {
+		// A flight started under an older generation or key epoch is not
+		// served to this request: it falls through to an uncached build.
+		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
 			writeJSON(w, entry.resp)
 			return
@@ -4155,10 +4159,11 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 	for i := range observers {
 		observerPtrs[i] = &observers[i]
 	}
-	placements := s.observerPostnummerFor(context.Background(), observerPtrs, func(o *Observer) bool {
+	hasReal := func(o *Observer) bool {
 		loc := nodeLocations[strings.ToLower(o.ID)]
 		return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
-	})
+	}
+	placements := s.observerPostnummerFor(context.Background(), observerPtrs, hasReal)
 
 	result := make([]ObserverResp, 0, len(observers))
 	nowTime := time.Now().UTC()
@@ -4187,8 +4192,9 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			LastNeighborsReportAt: o.LastNeighborsReportAt,
 			PacketsLastHour:       plh,
 			Lat:                   lat, Lon: lon, NodeRole: nodeRole,
-			CanRelay: o.CanRelay,
-			Hardware: observerHardware(o.Model),
+			HasPosition: hasReal(o),
+			CanRelay:    o.CanRelay,
+			Hardware:    observerHardware(o.Model),
 		}
 		if t, ok := tallies[o.ID]; tallies != nil && (ok || o.LastNeighborsReportAt != nil) {
 			n := t.Visible
@@ -4228,6 +4234,11 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 		plh = c
 	}
 
+	// One location lookup serves hasPosition (#1182) and the placement
+	// check; the detail still returns no lat/lon.
+	loc := s.db.GetNodeLocationsByKeys([]string{obs.ID})[strings.ToLower(obs.ID)]
+	hasPosition := loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+
 	writeJSON(w, func() ObserverResp {
 		resp := ObserverResp{
 			ID: obs.ID, Name: obs.Name, IATA: obs.IATA,
@@ -4240,13 +4251,13 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			LastPacketAt:          obs.LastPacketAt,
 			LastNeighborsReportAt: obs.LastNeighborsReportAt,
 			PacketsLastHour:       plh,
+			HasPosition:           hasPosition,
 			CanRelay:              obs.CanRelay,
 			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
-		applyObserverPostnummer(&resp, obs, s.observerPostnummerFor(r.Context(), []*Observer{obs}, func(o *Observer) bool {
-			loc := s.db.GetNodeLocationsByKeys([]string{o.ID})[strings.ToLower(o.ID)]
-			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		applyObserverPostnummer(&resp, obs, s.observerPostnummerWithNeighbours(r.Context(), []*Observer{obs}, func(*Observer) bool {
+			return hasPosition
 		}))
 		return resp
 	}())

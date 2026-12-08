@@ -137,6 +137,7 @@ run test-883-m3-kiosk.js
 run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
+run test-1040-kiosk-area.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -164,11 +165,16 @@ run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1129-companions.js
 run test-1170-passkeys.js
+run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
+run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1111-propagation-tab.js
+run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
+run test-1188-owners-layout.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -333,6 +339,7 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-1039-home-area.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-dagi-choropleth.js
@@ -352,6 +359,8 @@ run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1182-observer-position.js
+run test-issue-1183-observer-score.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js

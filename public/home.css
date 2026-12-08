@@ -618,7 +618,10 @@
 
 /* Responsive */
 @media (max-width: 640px) {
-  .my-nodes-grid { grid-template-columns: 1fr; padding: 0 12px 16px; }
+  /* minmax(0, 1fr), not 1fr: a 1fr track is at least the card's min-content
+     width (405 px with the Status evidence rows, #1182), so an observer card
+     pushed the page to 420 px at 375 px. The rows wrap inside the card. */
+  .my-nodes-grid { grid-template-columns: minmax(0, 1fr); padding: 0 12px 16px; }
   .mnc-remove { opacity: 1; }
   /* #262 — one column on a phone: the nowrap traffic label would otherwise
      squeeze the status rows below their own text width. */
@@ -631,5 +634,148 @@
   .mnc-actions .mnc-btn[data-action="node"]::before {
     content: ""; position: absolute; left: 0; right: 0; top: 50%;
     height: 44px; transform: translateY(-50%);
+  }
+}
+
+/* === Find your area (#1039 M1) ===
+   Theme variables only (no new colours, so nothing new in the customizer).
+   Phone: the input and Find share one row, the numbers are two columns and
+   the onward links a wrapping row of 44 px chips. */
+.home-area {
+  max-width: 720px;
+  margin: 20px auto 0;
+  padding: 0 20px;
+  box-sizing: border-box;
+}
+.home-area-heading {
+  font: 700 1.15rem var(--font);
+  color: var(--text);
+  margin: 0 0 10px;
+}
+.home-area-form { margin: 0; }
+.home-area-label {
+  display: block;
+  font-size: .85rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.home-area-row {
+  display: flex;
+  gap: 8px;
+  max-width: 360px;
+}
+.home-area-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--tap-target-min, 44px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font: 1rem var(--font);
+  letter-spacing: .08em;
+  box-sizing: border-box;
+}
+.home-area-input::placeholder { color: var(--text-muted); letter-spacing: normal; }
+.home-area-input[aria-invalid="true"] { border-color: var(--status-red); }
+.home-area-find {
+  flex: 0 0 auto;
+  min-height: var(--tap-target-min, 44px);
+  min-width: 72px;
+  padding: 8px 18px;
+  border: 1px solid var(--accent-strong);
+  border-radius: 8px;
+  background: var(--accent-strong);
+  color: var(--text-on-accent);
+  font: 600 1rem var(--font);
+  cursor: pointer;
+}
+.home-area-hint {
+  min-height: 1.3em;
+  margin: 6px 0 0;
+  font-size: .85rem;
+  color: var(--text-muted);
+}
+.home-area-hint.home-area-error { color: var(--status-red); }
+.home-area-card {
+  margin-top: 12px;
+  padding: 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  scroll-margin-top: 72px;
+}
+.home-area-title {
+  font: 700 1.2rem var(--font);
+  color: var(--text);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.home-area-meta { margin: 4px 0 0; font-size: .85rem; color: var(--text-muted); }
+.home-area-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 0;
+}
+.home-area-stat {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+.home-area-stat dt { font-size: .78rem; color: var(--text-muted); }
+.home-area-stat dd { margin: 2px 0 0; font: 700 1.15rem var(--font); color: var(--text); }
+.home-area-nearest { margin: 12px 0 0; color: var(--text); }
+.home-area-repeaters h4 { margin: 14px 0 6px; font-size: .9rem; color: var(--text); }
+.home-area-repeaters ol { margin: 0; padding-left: 20px; }
+.home-area-repeaters li { margin: 2px 0; overflow-wrap: anywhere; }
+.home-area-repeater { color: var(--link-color); }
+.home-area-relayed { margin-left: 6px; font-size: .8rem; color: var(--text-muted); }
+.home-area-gaps { margin: 12px 0 0; padding-left: 20px; color: var(--text); }
+.home-area-gaps li { margin: 2px 0; }
+.home-area-gap-link { color: var(--link-color); }
+.home-area-unpositioned { margin: 8px 0 0; font-size: .8rem; color: var(--text-muted); }
+.home-area-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.home-area-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--tap-target-min, 44px);
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: .9rem var(--font);
+  text-decoration: none;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.home-area-chip:hover { background: var(--row-hover); }
+.home-area-share-status { display: block; min-height: 1.2em; margin-top: 4px; font-size: .8rem; color: var(--text-muted); }
+.home-area-card .dagi-credit,
+.home-area-card .analytics-dagi-pop-credit { margin: 10px 0 0; font-size: .75rem; color: var(--text-muted); }
+/* Above the chooser (a shared #/home?postnr= link on a cold start). */
+.home-area-slot:has(+ .home-chooser) .home-area { margin-top: 16px; }
+.home-area-slot:has(.home-area) + .home-chooser { margin-top: 32px; }
+
+@media (max-width: 640px) {
+  .home-area { padding: 0 16px; }
+  .home-area-row { max-width: none; }
+  .home-area-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* The gap call to action ("Set up an observer") is a 44 px tap target. */
+  .home-area-gap-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--tap-target-min, 44px);
+    box-sizing: border-box;
   }
 }

@@ -158,8 +158,10 @@
   }
 
   // The opt-in routes (rx-coverage, privacy) are only known once
-  // /api/config/client resolves, which is AFTER init() builds the sheet.
-  // Refresh rather than relying on the user opening the sheet late enough.
+  // /api/config/client resolves, which can be after the first More tap has
+  // built the sheet. Refresh rather than relying on the user opening the
+  // sheet late enough. (A late refresh into an OPEN sheet can still grow it;
+  // that needs a config answer slower than the user's first More tap.)
   function refreshSheetRoutes() {
     var sheet = document.getElementById(SHEET_ID);
     if (sheet) renderSheetRoutes(sheet);
@@ -326,6 +328,13 @@
     } else {
       document.body.appendChild(sheet);
     }
+    // #911: synchronous, before openSheet() shows the sheet. Listeners that
+    // add items (mobile-page-actions.js) do it now, so the sheet is complete
+    // in its first frame: a later insert grows this bottom-anchored sheet
+    // upward and moves every item one row under the finger.
+    try {
+      document.dispatchEvent(new CustomEvent('bottom-nav-sheet-built', { detail: { sheet: sheet } }));
+    } catch (_e) { /* no CustomEvent constructor: the sheet still opens, without the extra items */ }
     return sheet;
   }
 

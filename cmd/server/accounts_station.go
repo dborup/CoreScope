@@ -196,6 +196,8 @@ func (s *Server) handleAccountStation(w http.ResponseWriter, r *http.Request) {
 // list or change the node page's owner count (#1114 M2 review F1): a
 // visibility change, a leave, an account deletion, an administrator's
 // removal or an upheld objection. Withdrawn consent must show at once.
+// A profile change (#1186) is remembered by its handler only when it
+// changes the public name (publicNameAfter).
 func ownerListOp(op string) bool {
 	switch op {
 	case account.OpLinkVisibility, account.OpLeave, account.OpDelete, account.OpAdminLinkRemove, account.OpAdminObjectionDecide:

@@ -28,8 +28,9 @@
  *      outline; Area AND DAGI (København) passes nobody, the Area outline
  *      keeps the slot; clearing Area hands the slot to the DAGI outline.
  *   4. The hash: with follow= a pick writes kommune= and a clear removes it,
- *      follow= kept; in kiosk mode a saved choice is written next to
- *      kiosk=1, and a clear and a pick keep kiosk=1.
+ *      follow= kept; in kiosk mode (#1040 M1, owner decision 3) a saved
+ *      choice is neither written next to kiosk=1 nor applied, and a pick
+ *      keeps kiosk=1 and is not saved.
  *   5. Leaving Live: no DAGI control is left and a later DAGI change makes
  *      Live ask for nothing (offChange, release).
  *   6. Review F1: the first member request fails (HTTP 500): the notice says
@@ -355,7 +356,7 @@ async function main() {
       await c.close();
     });
 
-    await step('kiosk: a saved choice is written next to kiosk=1; a clear and a pick keep kiosk=1', async () => {
+    await step('kiosk (#1040 M1): a saved choice is not written next to kiosk=1 nor applied; a pick keeps kiosk=1 and is not saved', async () => {
       const c = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       await c.addInitScript(() => {
         if (!sessionStorage.getItem('e2e-1055-seeded')) {
@@ -367,13 +368,11 @@ async function main() {
       const r = tracker(p);
       await p.goto(BASE + '/#/live?kiosk=1');
       await liveReady(p);
+      await p.waitForSelector('#liveDagiFilter .dagi-trigger', { state: 'attached' });
       let q = await hashParams(p);
       assert.equal(q.kiosk, '1');
-      assert.equal(q.kommune, '0751', 'the saved choice is not in the link: ' + JSON.stringify(q));
-      assert.equal(r.members.length, 1);
-      await p.evaluate(() => document.querySelector('#liveDagiFilter .dagi-clear').click());
-      await p.waitForFunction(() => !/kommune=/.test(location.hash));
-      assert.equal((await hashParams(p)).kiosk, '1');
+      assert(!('kommune' in q), 'the saved choice was written into a kiosk link: ' + JSON.stringify(q));
+      assert.equal(r.members.length, 0, 'the saved choice filters a kiosk');
       await p.evaluate(() => document.querySelector('#liveDagiFilter .dagi-trigger').click());
       await p.evaluate(() => {
         const s = document.querySelector('#liveDagiFilter .dagi-search');
@@ -386,6 +385,8 @@ async function main() {
       q = await hashParams(p);
       assert.equal(q.kiosk, '1');
       assert.equal(p.url().includes('kiosk=1'), true);
+      assert.equal(await p.evaluate(() => localStorage.getItem('meshcore-dagi-filter')),
+        JSON.stringify({ param: 'kommune', code: '0751' }), 'a kiosk pick was saved');
       await c.close();
     });
 

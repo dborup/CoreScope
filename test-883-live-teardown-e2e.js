@@ -286,6 +286,13 @@ function advert(hash) {
         // Let the last destroyed page's short timeouts (Leaflet's, on the
         // installed clock) fire, or they keep it reachable for the snapshot.
         assert(!(await h.run(2000)), 'settle');
+        // Two passes: since #1160 the map also refits once the mount's
+        // resize timer runs on this clock, and the garbage that leaves (18
+        // nodes, 72 listeners, either snapshot) sometimes outlived one
+        // pass. A heap snapshot showed no detached node between the two;
+        // a real leak is reachable and survives any number of passes.
+        await cdp.send('HeapProfiler.collectGarbage');
+        await h.page.waitForTimeout(200);
         await cdp.send('HeapProfiler.collectGarbage');
         const m = await cdp.send('Performance.getMetrics');
         const g = (n) => m.metrics.find((x) => x.name === n).value;

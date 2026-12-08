@@ -49,7 +49,7 @@ const (
 	OpMyNodesSet   = "my-nodes-set"   // replace the list (the localStorage migration)
 	OpMyNodeAdd    = "my-node-add"    // add one node
 	OpMyNodeRemove = "my-node-remove" // remove one node
-	OpProfileSet   = "profile-set"    // set or clear the display name
+	OpProfileSet   = "profile-set"    // set or clear the display name, and its public opt-in (#1186)
 	OpSignOutAll   = "sign-out-all"   // end every session: session_gen + 1
 	OpDelete       = "delete"         // delete the account and its list
 	OpRedeem       = "redeem"         // mark a proven sign-in as redeemed (ProofID)
@@ -195,6 +195,9 @@ type Command struct {
 	ProofID     string   `json:"proofId,omitempty"`
 	Nodes       []MyNode `json:"nodes,omitempty"`
 	DisplayName *string  `json:"displayName,omitempty"`
+	// ShowNamePublic (#1186, OpProfileSet): the account-wide opt-in to show
+	// the display name on the public owner list; nil keeps it as it is.
+	ShowNamePublic *bool `json:"showNamePublic,omitempty"`
 	// M2a node links.
 	PubKeys     []string `json:"pubkeys,omitempty"`     // OpLink
 	LinkID      string   `json:"linkId,omitempty"`      // OpObject, OpAdminLinkRemove
@@ -255,6 +258,7 @@ const (
 	fPasskey
 	fCredentialID
 	fSignCount
+	fShowNamePublic
 )
 
 func (c Command) fields() cmdField {
@@ -289,6 +293,7 @@ func (c Command) fields() cmdField {
 	set(c.Passkey != nil, fPasskey)
 	set(c.CredentialID != "", fCredentialID)
 	set(c.SignCount != nil, fSignCount)
+	set(c.ShowNamePublic != nil, fShowNamePublic)
 	return f
 }
 
@@ -299,7 +304,7 @@ var opFields = map[string]cmdField{
 	OpMyNodesSet:           fNodes,
 	OpMyNodeAdd:            fNodes,
 	OpMyNodeRemove:         fPubKey,
-	OpProfileSet:           fDisplayName,
+	OpProfileSet:           fDisplayName | fShowNamePublic,
 	OpSignOutAll:           0,
 	OpDelete:               0,
 	OpRedeem:               fProofID,
@@ -320,7 +325,7 @@ var opFields = map[string]cmdField{
 	OpPasskeyAdd:           fPasskey,
 	OpPasskeyRemove:        fCredentialID,
 	OpPasskeyUsed:          fCredentialID | fSignCount,
-	OpSignInTouch:          0,
+	OpSignInTouch:          fIdentityID,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -349,7 +354,9 @@ func (c Command) Validate() error {
 	case OpMyNodeRemove, OpLeave:
 		ok = antennaclaim.ValidPubKey(c.PubKey)
 	case OpProfileSet:
-		ok = c.DisplayName != nil && (*c.DisplayName == "" || ValidDisplayName(*c.DisplayName))
+		// #1186: opting in to show the name needs a name.
+		ok = c.DisplayName != nil && (*c.DisplayName == "" || ValidDisplayName(*c.DisplayName)) &&
+			!(c.ShowNamePublic != nil && *c.ShowNamePublic && *c.DisplayName == "")
 	case OpRedeem:
 		ok = validRequestID(c.ProofID)
 	case OpLink:
@@ -376,6 +383,8 @@ func (c Command) Validate() error {
 		ok = ValidCredentialID(c.CredentialID)
 	case OpPasskeyUsed:
 		ok = ValidCredentialID(c.CredentialID) && c.SignCount != nil && validSignCount(*c.SignCount)
+	case OpSignInTouch:
+		ok = c.IdentityID == "" || ValidIdentityID(c.IdentityID)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
