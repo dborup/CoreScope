@@ -193,9 +193,8 @@
     return s.length >= 1 && s.length <= NAME_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
   }
 
-  function dateText(ms) {
-    try { return new Date(ms).toLocaleDateString(); } catch (e) { return ''; }
-  }
+  // The account pages' one date format (account.js, #1170 I2).
+  function dateText(ms) { return root.Account.dateText(ms); }
   function addedText(ms) {
     return ms > 0 ? 'Added ' + dateText(ms) : '';
   }
@@ -261,7 +260,7 @@
   // render fills host with "Login methods". deps (account.js):
   //   account, call, flash, supported, defaultName, title(identity),
   //   create(options) → navigator.credentials.create, waitApplied(id, onDone),
-  //   refresh(flash), confirmRemove(passkey).
+  //   refresh(flash), confirmRemove(passkey, opener).
   function render(host, deps) {
     host.textContent = '';
     var acc = deps.account || {};
@@ -335,7 +334,7 @@
     li.appendChild(el('p', 'acct-muted acct-pk-meta', meta, { title: 'Last used is updated at most once a day.' }));
     var actions = el('div', 'acct-actions');
     var rm = el('button', 'btn btn-secondary acct-btn-danger', 'Remove', { type: 'button', 'data-testid': 'account-passkey-remove', 'aria-label': 'Remove passkey ' + name });
-    rm.addEventListener('click', function () { deps.confirmRemove(k); });
+    rm.addEventListener('click', function () { deps.confirmRemove(k, rm); });
     actions.appendChild(rm);
     li.appendChild(actions);
     return li;

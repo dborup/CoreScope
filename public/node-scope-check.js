@@ -214,10 +214,10 @@
   }
 
   /** mount fills el (the hidden #node-scope-check card) for node n. It
-   *  stays hidden for anything not applicable or on any error. opts.scroll
-   *  scrolls to it once filled (the ?section= deep link). Returns a promise. */
-  function mount(box, n, opts) {
-    opts = opts || {};
+   *  stays hidden for anything not applicable or on any error. The
+   *  ?section= deep link is the node page's own scroll (deep-link-scroll.js,
+   *  #1106), not this module's. Returns a promise. */
+  function mount(box, n) {
     if (!box || !applies(n) || typeof fetch !== 'function') return Promise.resolve(false);
     var pk = n.public_key;
     box.setAttribute('data-pubkey', pk);
@@ -232,7 +232,6 @@
         box.textContent = '';
         box.appendChild(content);
         box.hidden = false;
-        if (opts.scroll && typeof box.scrollIntoView === 'function') box.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return true;
       })
       .catch(function () { return false; });

@@ -12,7 +12,10 @@ import (
 // theme.json carries in its own nodeColors section.
 type Palette struct {
 	Background, Text, TextMuted, Border, StatusRed color.NRGBA
-	Repeater, Room, Sensor                         color.NRGBA
+	// Surface (surface1, the customizer's --surface-1) is what a station
+	// photo smaller than its panel is centred on (#1146 M2).
+	Surface                color.NRGBA
+	Repeater, Room, Sensor color.NRGBA
 }
 
 // baseFields maps each theme/themeDark key to its field, in a fixed order.
@@ -20,6 +23,7 @@ func baseFields(p *Palette) []cardkit.ColorField {
 	return []cardkit.ColorField{
 		{Key: "background", C: &p.Background}, {Key: "text", C: &p.Text}, {Key: "textMuted", C: &p.TextMuted},
 		{Key: "border", C: &p.Border}, {Key: "statusRed", C: &p.StatusRed},
+		{Key: "surface1", C: &p.Surface},
 	}
 }
 
@@ -42,6 +46,7 @@ func DefaultPalette(dark bool) Palette {
 		{"textMuted", "#5b6370", "#a8b8cc"},
 		{"border", "#e2e5ea", "#334155"},
 		{"statusRed", "#ef4444", "#ef4444"},
+		{"surface1", "#ffffff", "#1a1a2e"},
 	}
 	roles := []string{"#D55E00", "#009E73", "#F0E442"}
 	var p Palette

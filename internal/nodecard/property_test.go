@@ -107,6 +107,9 @@ func TestLongNameTruncated(t *testing.T) {
 func TestCardSizeBound(t *testing.T) {
 	largest, largestDense := 0, 0
 	for _, c := range goldenCases() {
+		if c.in.Photo != nil {
+			continue // TestPhoto1146_WorstCaseSize bounds a photo card
+		}
 		dense := len(tiles(c.in)) > 2*tileCols
 		bound := maxCardBytes
 		if dense {
@@ -147,29 +150,68 @@ func TestRenderWithinBudget(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing is meaningless under -race")
 	}
-	var times []time.Duration
-	for _, c := range goldenCases() {
-		best := time.Duration(math.MaxInt64)
+	best := func(c goldenCase) time.Duration {
+		b := time.Duration(math.MaxInt64)
 		for i := 0; i < 7; i++ {
 			start := time.Now()
 			if _, err := Render(c.in, Options{Site: "mesh.example"}); err != nil {
 				t.Fatal(err)
 			}
-			if d := time.Since(start); d < best {
-				best = d
+			if d := time.Since(start); d < b {
+				b = d
 			}
 		}
-		times = append(times, best)
+		return b
+	}
+	// The photo-less cards keep the absolute budget. A photo card (#1146 M2)
+	// is measured against its own baseline instead: the slowest photo-less
+	// card of this run, times photoCostRatio. A slow runner slows both
+	// alike, so the ratio does not move with the machine, while a photo path
+	// that costs several times a plain card still fails.
+	var times, photoTimes []time.Duration
+	var photoCases []goldenCase
+	for _, c := range goldenCases() {
+		if c.in.Photo != nil {
+			photoCases = append(photoCases, c)
+			continue
+		}
+		b := best(c)
+		times = append(times, b)
 		switch {
-		case best > budgetLimit:
-			t.Errorf("%s: %v per card, limit %v (target %v)", c.name, best, budgetLimit, budgetTarget)
-		case best > budgetTarget:
-			t.Logf("%s: %v per card, over the %v target (limit %v)", c.name, best, budgetTarget, budgetLimit)
+		case b > budgetLimit:
+			t.Errorf("%s: %v per card, limit %v (target %v)", c.name, b, budgetLimit, budgetTarget)
+		case b > budgetTarget:
+			t.Logf("%s: %v per card, over the %v target (limit %v)", c.name, b, budgetTarget, budgetLimit)
 		}
 	}
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-	t.Logf("per card: fastest %v, slowest %v (target %v, limit %v)", times[0], times[len(times)-1], budgetTarget, budgetLimit)
+	base := times[len(times)-1]
+	for _, c := range photoCases {
+		b := best(c)
+		photoTimes = append(photoTimes, b)
+		t.Logf("%s: %v per card, %.2fx the slowest photo-less card %v", c.name, b, float64(b)/float64(base), base)
+		if limit := time.Duration(float64(base) * photoCostRatio); b > limit {
+			t.Errorf("%s: %v per card, over %.1fx the slowest photo-less card (%v, limit %v)", c.name, b, photoCostRatio, base, limit)
+		}
+	}
+	t.Logf("per card: fastest %v, slowest %v (target %v, limit %v); photo cards slowest %v", times[0], base, budgetTarget, budgetLimit, slowest(photoTimes))
 }
+
+func slowest(ds []time.Duration) time.Duration {
+	var m time.Duration
+	for _, d := range ds {
+		if d > m {
+			m = d
+		}
+	}
+	return m
+}
+
+// photoCostRatio bounds a photo card against the slowest photo-less card of
+// the same run. Measured: 1.4x on a 4-CPU VM, 2.3x on the author's M2 Pro
+// (Draw, which also decodes the thumbnail); 3x leaves room for a noisy
+// runner while a photo path several times a plain card still fails.
+const photoCostRatio = 3.0
 
 const (
 	budgetTarget = 15 * time.Millisecond

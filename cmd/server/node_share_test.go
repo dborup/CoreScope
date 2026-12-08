@@ -371,7 +371,7 @@ func TestNodeShare_Tags(t *testing.T) {
 		t.Errorf("robots %q", got)
 	}
 	in := e.input(t, nsRepeater)
-	wantImg := "http://example.test/api/nodes/" + nsRepeater + "/card.png?v=" + e.c.version(in)
+	wantImg := "http://example.test/api/nodes/" + nsRepeater + "/card.png?v=" + e.c.version(in, "")
 	if got := mustMeta(t, body, "og:image"); got != wantImg {
 		t.Errorf("og:image %q, want %q", got, wantImg)
 	}
@@ -495,14 +495,14 @@ func TestNodeShare_XSSNamesAreInert(t *testing.T) {
 func TestNodeShare_VersionFollowsTheDisplayedValues(t *testing.T) {
 	e := newNodeShareEnv(t, true, nil)
 	e.setRelay(map[string]RepeaterRelayInfo{nsRepeater: {RelayCount24h: 10, RelayCount1h: 1}})
-	base := e.c.version(e.input(t, nsRepeater))
-	if again := e.c.version(e.input(t, nsRepeater)); again != base {
+	base := e.c.version(e.input(t, nsRepeater), "")
+	if again := e.c.version(e.input(t, nsRepeater), ""); again != base {
 		t.Fatal("v is not stable for unchanged input")
 	}
 	// Last heard is bucketed by its wording: 3h10m and 3h50m both say
 	// "3h ago", though the absolute times on the card differ.
 	e.now = nsNow.Add(40 * time.Minute)
-	if v := e.c.version(e.input(t, nsRepeater)); v != base {
+	if v := e.c.version(e.input(t, nsRepeater), ""); v != base {
 		t.Error("v changed within one wording bucket")
 	}
 	e.now = nsNow
@@ -514,11 +514,11 @@ func TestNodeShare_VersionFollowsTheDisplayedValues(t *testing.T) {
 	e.srv.store.InvalidateNodeCache()
 	if in := e.input(t, nsRepeater); !in.LastHeard.Equal(nsNow.Add(-3*time.Hour - 40*time.Minute)) {
 		t.Fatalf("last heard %v", in.LastHeard)
-	} else if v := e.c.version(in); v != base {
+	} else if v := e.c.version(in, ""); v != base {
 		t.Error("v changed with the absolute last-heard time inside one wording bucket")
 	}
 	e.now = nsNow.Add(25 * time.Minute) // 4h05m: "4h ago"
-	if v := e.c.version(e.input(t, nsRepeater)); v == base {
+	if v := e.c.version(e.input(t, nsRepeater), ""); v == base {
 		t.Error("v did not change with the wording")
 	}
 	e.now = nsNow
@@ -537,7 +537,7 @@ func TestNodeShare_VersionFollowsTheDisplayedValues(t *testing.T) {
 	prev := base
 	for _, what := range []string{"relay count", "neighbours", "name", "area"} {
 		changes[what]()
-		v := e.c.version(e.input(t, nsRepeater))
+		v := e.c.version(e.input(t, nsRepeater), "")
 		if v == prev {
 			t.Errorf("v unchanged after the %s changed", what)
 		}
@@ -839,7 +839,7 @@ func TestNodeShare_RelayZeroWhenMissingFromSnapshot(t *testing.T) {
 		if strings.Contains(before, "Relayed") || strings.Contains(before, "airtime") {
 			t.Errorf("%s: no snapshot, og:description %q", pk[:8], before)
 		}
-		vNone := e.c.version(in)
+		vNone := e.c.version(in, "")
 
 		// Published, holding another key only (an empty map behaves alike).
 		for _, snap := range []map[string]RepeaterRelayInfo{
@@ -858,7 +858,7 @@ func TestNodeShare_RelayZeroWhenMissingFromSnapshot(t *testing.T) {
 			if !strings.Contains(desc, want) {
 				t.Errorf("%s: og:description %q lacks %q", pk[:8], desc, want)
 			}
-			if e.c.version(in) == vNone {
+			if e.c.version(in, "") == vNone {
 				t.Errorf("%s: card version unchanged by the relay lines", pk[:8])
 			}
 			if w := e.get("/api/nodes/" + pk + "/card.png"); w.Code != 200 {

@@ -45,7 +45,8 @@ const K = (c) => c.repeat(64);
 
 console.log('\n=== #1018 M2a node links (account-links.js, account-owners-admin.js) ===\n');
 
-const ctx = load(['account-links.js', 'account-owners-admin.js']);
+// account.js first, as on the page: the modules share its dateText (#1170 I2).
+const ctx = load(['account.js', 'account-links.js', 'account-owners-admin.js']);
 const L = ctx.AccountLinks;
 const A = ctx.AccountOwnersAdmin;
 
