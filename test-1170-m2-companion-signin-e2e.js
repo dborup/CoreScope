@@ -469,6 +469,42 @@ const pathOf = (u) => new URL(u).pathname;
     await ctx.close();
   });
 
+  // #1170 F1 for the M2 sign-in (PR#1190 master merge): the buttons are
+  // disabled while the companion signs, which drops keyboard focus to
+  // <body>. Afterwards focus lands on the outcome: the "Signed in"
+  // heading, the refusal line, or (a closed picker says nothing) back on
+  // the button that was pressed, which stays in the Tab order.
+  await step('1280x800 keyboard: after Enter on a sign-in button focus lands on the outcome, never on body', async () => {
+    const focused = (page) => page.evaluate(() => {
+      const a = document.activeElement;
+      return { tag: a ? a.tagName : '', id: a ? a.id : '', testid: a && a.getAttribute ? a.getAttribute('data-testid') : '', tabindex: a && a.getAttribute ? a.getAttribute('tabindex') : null,
+        text: a ? String(a.textContent || '').slice(0, 80) : '' };
+    });
+    const cases = [
+      { name: 'signed in', o: {}, until: '[data-testid="account-confirm"]', want: (f) => f.tag === 'H1' && /Signed in/.test(f.text) },
+      { name: 'refused (401)', o: { key: NOT_LINKED }, until: null, text: /not accepted/, want: (f) => f.testid === 'account-device-status' && /not accepted/.test(f.text) },
+      { name: 'closed picker', o: { pickerErrors: ['cancel'] }, until: null, text: null, want: (f) => f.testid === 'account-sign-usb' && f.tabindex === null },
+    ];
+    for (const c of cases) {
+      const { ctx } = await newCtx('light', Object.assign({ viewport: 'desktop' }, c.o));
+      const page = await ctx.newPage();
+      await openSignIn(page);
+      await page.focus('[data-testid="account-sign-usb"]');
+      await page.keyboard.press('Enter');
+      if (c.until) await page.waitForSelector(c.until, { timeout: 20000 });
+      else {
+        await page.waitForFunction(() => window.__rec && window.__rec.mode, null, { timeout: 10000 });
+        await buttonsUsable(page);
+        if (c.text) await page.waitForFunction((re) => new RegExp(re).test((document.querySelector('[data-testid="account-device-status"]') || {}).textContent || ''), c.text.source, { timeout: 10000 });
+      }
+      await page.waitForTimeout(100);
+      const f = await focused(page);
+      assert(f.tag !== 'BODY', c.name + ': focus fell to <body>');
+      assert(c.want(f), c.name + ': focus is on ' + JSON.stringify(f));
+      await ctx.close();
+    }
+  });
+
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

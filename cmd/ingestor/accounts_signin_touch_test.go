@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -99,5 +100,80 @@ func TestSignInTouch1170_NeverCreatesOrRevives(t *testing.T) {
 	}
 	if res := r.touch(aid, 1); res.Status != account.RequestError || r.count(`SELECT COUNT(*) FROM accounts`) != 0 {
 		t.Errorf("a deleted account: %+v", res)
+	}
+}
+
+func (r *accountRig) touchCompanion(aid, iid string, gen int64) account.Result {
+	r.t.Helper()
+	id := nextID()
+	r.send(account.Command{RequestID: id, Op: account.OpSignInTouch, AccountID: aid, Gen: gen, IdentityID: iid})
+	return r.res(id)
+}
+
+// identityLastLogin is account_identities.last_login_at of iid, 0 for NULL.
+func (r *accountRig) identityLastLogin(iid string) int64 {
+	r.t.Helper()
+	return int64(r.count(`SELECT COALESCE(last_login_at, 0) FROM account_identities WHERE identity_id = ?`, iid))
+}
+
+// #1170 R3: a touch that names a companion (a companion signature sign-in)
+// also moves that companion's own last sign-in, the "Last sign-in" line of
+// its row on #/account. Never backwards, never another account's companion,
+// never a blacklisted one.
+func TestSignInTouch1170_TouchesTheCompanion(t *testing.T) {
+	r := newAccountRig(t, nil)
+	aid := r.signIn(loginA)
+	var iid string
+	if err := r.store.db.QueryRow(`SELECT identity_id FROM account_identities WHERE account_id = ?`, aid).Scan(&iid); err != nil {
+		t.Fatal(err)
+	}
+	// A companion added by its signature has never signed in itself.
+	if _, err := r.store.db.Exec(`UPDATE account_identities SET last_login_at = NULL WHERE identity_id = ?`, iid); err != nil {
+		t.Fatal(err)
+	}
+	r.clock = r.clock.Add(48 * time.Hour)
+	if res := r.touchCompanion(aid, iid, 1); res.Status != account.RequestDone {
+		t.Fatalf("touch: %+v", res)
+	}
+	now := r.clock.UnixMilli()
+	if got := r.identityLastLogin(iid); got != now {
+		t.Fatalf("companion's last sign-in %d, want %d", got, now)
+	}
+	if got := r.lastLogin(aid); got != now {
+		t.Errorf("account's last sign-in %d, want %d", got, now)
+	}
+	// A late, older touch never moves it back.
+	r.clock = r.clock.Add(-time.Hour)
+	if res := r.touchCompanion(aid, iid, 1); res.Status != account.RequestDone || r.identityLastLogin(iid) != now {
+		t.Errorf("an older touch moved the companion back: %+v %d", res, r.identityLastLogin(iid))
+	}
+	r.clock = r.clock.Add(time.Hour)
+
+	// Another account's companion is never touched through this account.
+	otherAID, otherIID := strings.Repeat("0c", 16), strings.Repeat("0d", 16)
+	if _, err := r.store.db.Exec(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES (?, 1, 1)`, otherAID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_identities (identity_id, account_id, pubkey, added_at) VALUES (?, ?, ?, 1)`, otherIID, otherAID, strings.Repeat("c3", 32)); err != nil {
+		t.Fatal(err)
+	}
+	r.clock = r.clock.Add(48 * time.Hour)
+	if res := r.touchCompanion(aid, otherIID, 1); res.Status != account.RequestDone || r.identityLastLogin(otherIID) != 0 || r.lastLogin(otherAID) != 1 {
+		t.Errorf("another account's companion: %+v, its last sign-in %d", res, r.identityLastLogin(otherIID))
+	}
+
+	// A companion blacklisted since its sign-in is not touched, even when
+	// the account has another, usable companion (whose touch the account
+	// still gets).
+	if _, err := r.store.db.Exec(`UPDATE account_identities SET last_login_at = NULL WHERE identity_id = ?`, iid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.db.Exec(`INSERT INTO account_identities (identity_id, account_id, pubkey, added_at) VALUES (?, ?, ?, 1)`, strings.Repeat("0e", 16), aid, strings.Repeat("c4", 32)); err != nil {
+		t.Fatal(err)
+	}
+	r.acc.blacklisted = func(pk string) bool { return pk == r.pk }
+	r.clock = r.clock.Add(48 * time.Hour)
+	if res := r.touchCompanion(aid, iid, 1); res.Status != account.RequestDone || r.identityLastLogin(iid) != 0 || r.lastLogin(aid) != r.clock.UnixMilli() {
+		t.Errorf("a blacklisted companion: %+v, its last sign-in %d, the account's %d", res, r.identityLastLogin(iid), r.lastLogin(aid))
 	}
 }

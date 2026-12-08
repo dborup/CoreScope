@@ -269,7 +269,8 @@ type accountService struct {
 	// highest counter, bounded by passkeyUseCap. Both under claimMu.
 	passkeyChallenges map[string]passkeyChallenge
 	passkeyUse        map[string]passkeyUseEntry
-	// signInTouched is when each account's sign-in touch was last queued
+	// signInTouched is when each account's (or, for a companion signature
+	// sign-in, each "account/companion") sign-in touch was last queued
 	// (touchLastSignIn), bounded by signInTouchCap; under claimMu.
 	signInTouched map[string]int64
 

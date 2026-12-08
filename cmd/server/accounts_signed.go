@@ -14,8 +14,12 @@ package main
 //
 // Owner decision (2026-12-05): only a companion that is already on an
 // account (proven once by the code in its name, heard on air) and not
-// blacklisted may sign in this way. A signature never creates an account:
-// nothing is queued and nothing is written (#1283). The per-request
+// blacklisted may sign in this way. A signature never creates an account,
+// and the server writes nothing (#1283): the only command it queues is a
+// signin-touch after a successful sign-in, at most once per companion per
+// day (touchLastSignIn): it moves the account's last sign-in, so an account
+// used only this way is not deleted as inactive, and the companion's own
+// (#1170 R3). A refusal queues nothing. The per-request
 // revocation read of the session check (session_gen, the companion still on
 // the account, not blacklisted) applies to this session as to any other.
 //
@@ -267,7 +271,7 @@ func (s *Server) knownCompanion(w http.ResponseWriter, r *http.Request, pk strin
 
 // signedCompanionSQL finds the account a companion is on: one read by
 // account_identities' UNIQUE pubkey index, the account by primary key.
-const signedCompanionSQL = `SELECT i.identity_id, a.account_id, a.session_gen, a.last_login_at, n.name
+const signedCompanionSQL = `SELECT i.identity_id, i.last_login_at, a.account_id, a.session_gen, a.last_login_at, n.name
 	FROM account_identities i JOIN accounts a ON a.account_id = i.account_id
 	LEFT JOIN nodes n ON n.public_key = i.pubkey
 	WHERE i.pubkey = ?`
@@ -304,8 +308,9 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 	}
 	var iid, aid string
 	var gen, lastLogin int64
+	var idLastLogin sql.NullInt64
 	var name sql.NullString
-	err := a.db.QueryRowContext(r.Context(), signedCompanionSQL, pk).Scan(&iid, &aid, &gen, &lastLogin, &name)
+	err := a.db.QueryRowContext(r.Context(), signedCompanionSQL, pk).Scan(&iid, &idLastLogin, &aid, &gen, &lastLogin, &name)
 	if isMissingIdentitiesTable(err) {
 		setRetryAfter(w, time.Minute)
 		writeError(w, http.StatusServiceUnavailable, "accounts are being upgraded, please try again in a minute")
@@ -331,8 +336,9 @@ func (s *Server) handleAccountSignedLogin(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// The sign-in wrote nothing else, so keep the account's last sign-in
-	// fresh like the passkey sign-in does (#1172 F3).
-	a.touchLastSignIn(aid, gen, lastLogin, nowMs)
+	// fresh like the passkey sign-in does (#1172 F3), and this companion's
+	// own, which #/account shows (#1170 R3).
+	a.touchLastSignIn(signInTouch{aid: aid, gen: gen, accountLast: lastLogin, iid: iid, identityLast: idLastLogin.Int64}, nowMs)
 	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: pk[:identityPrefixLen], IdentityName: name.String, ExpiresAt: claims.ExpiresAt})
 }

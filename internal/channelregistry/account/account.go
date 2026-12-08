@@ -325,7 +325,7 @@ var opFields = map[string]cmdField{
 	OpPasskeyAdd:           fPasskey,
 	OpPasskeyRemove:        fCredentialID,
 	OpPasskeyUsed:          fCredentialID | fSignCount,
-	OpSignInTouch:          0,
+	OpSignInTouch:          fIdentityID,
 }
 
 // Validate checks c against the shared rules. The ingestor runs it again on
@@ -383,6 +383,8 @@ func (c Command) Validate() error {
 		ok = ValidCredentialID(c.CredentialID)
 	case OpPasskeyUsed:
 		ok = ValidCredentialID(c.CredentialID) && c.SignCount != nil && validSignCount(*c.SignCount)
+	case OpSignInTouch:
+		ok = c.IdentityID == "" || ValidIdentityID(c.IdentityID)
 	case OpNoticesRead:
 		ok = ValidAccountID(c.NoticeID)
 	case OpObject:
