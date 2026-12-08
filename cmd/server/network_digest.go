@@ -6,6 +6,7 @@ package main
 
 import (
 	"net/http"
+	"net/url"
 	"sort"
 	"time"
 )
@@ -53,6 +54,28 @@ type NetworkDigest struct {
 	// corresponding counts above are a floor, not an exact total.
 	NewNodesCapped bool `json:"newNodesCapped,omitempty"`
 	ChangesCapped  bool `json:"changesCapped,omitempty"`
+	// Scope is the DAGI area the digest is narrowed to (#1042); absent
+	// without a DAGI param.
+	Scope *DigestScope `json:"scope,omitempty"`
+	// Unpositioned is how many visible nodes have no usable position and so
+	// appear in no area (as DagiFilterInfo.UnpositionedHidden); present
+	// only with a Scope.
+	Unpositioned *int `json:"unpositioned,omitempty"`
+	// The regional sections (#1042 M2, network_digest_sections.go), for the
+	// scope or nationally; absent without a packet store, and
+	// BusiestRepeaters also with DAGI off. origin does not narrow them.
+	GoneQuiet        *DigestGoneQuiet        `json:"goneQuiet,omitempty"`
+	MissingObservers *DigestMissingObservers `json:"missingObservers,omitempty"`
+	BusiestRepeaters *DigestBusiest          `json:"busiestRepeaters,omitempty"`
+}
+
+// DigestScope names the DAGI area of a scoped digest.
+type DigestScope struct {
+	// Param is the query param: kommune, landsdel, dkregion or postnr.
+	Param string `json:"param"`
+	// Code is the area's filter code: a street postcode gives its group's.
+	Code string `json:"code"`
+	Name string `json:"name"`
 }
 
 // matchesOrigin reports whether a domestic/foreign flag satisfies the
@@ -68,6 +91,12 @@ func matchesOrigin(foreign bool, origin string) bool {
 	default:
 		return true
 	}
+}
+
+// inDigestScope reports whether pk is in the digest's scope: every key
+// without one (members nil).
+func inDigestScope(members map[string]bool, pk string) bool {
+	return members == nil || members[pk]
 }
 
 // computeNetworkDigest summarizes New Nodes and Node Changes activity
@@ -91,7 +120,13 @@ func matchesOrigin(foreign bool, origin string) bool {
 // didn't see" -- hidden rows dropped from the list don't change that
 // (#1009). ChangesCapped is still based on computeNodeChanges' filtered
 // list.
-func (s *Server) computeNetworkDigest(since time.Time, origin string) (*NetworkDigest, error) {
+//
+// members narrows every count, and areaBreakdown, to the nodes whose key is
+// in it (#1042: a DAGI area's member set); nil applies no narrowing, and an
+// empty set filters everything out. The capped flags are not narrowed:
+// the fetch cap is network-wide, so a scoped count can be a floor even when
+// the area itself had little activity.
+func (s *Server) computeNetworkDigest(since time.Time, origin string, members map[string]bool) (*NetworkDigest, error) {
 	digest := &NetworkDigest{Since: since.UTC().Format(time.RFC3339)}
 
 	newNodes, scanned, oldestScanned, err := s.fetchNewNodes(newNodesSQLFetchCap)
@@ -100,7 +135,7 @@ func (s *Server) computeNetworkDigest(since time.Time, origin string) (*NetworkD
 	}
 	areaNodes := map[string][]AreaNodeRef{}
 	for _, n := range newNodes {
-		if !matchesOrigin(n.Foreign, origin) {
+		if !matchesOrigin(n.Foreign, origin) || !inDigestScope(members, n.PublicKey) {
 			continue
 		}
 		t, perr := time.Parse(time.RFC3339, n.FirstSeen)
@@ -151,7 +186,7 @@ func (s *Server) computeNetworkDigest(since time.Time, origin string) (*NetworkD
 	// foreign_advert (c.Foreign) via its own bulk lookup, so no separate
 	// query is needed here.
 	for _, c := range changes {
-		if !matchesOrigin(c.Foreign, origin) {
+		if !matchesOrigin(c.Foreign, origin) || !inDigestScope(members, c.PublicKey) {
 			continue
 		}
 		t, perr := time.Parse(time.RFC3339, c.DetectedAt)
@@ -202,13 +237,93 @@ func (s *Server) handleNetworkDigest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid origin: "+origin)
 		return
 	}
-	since := time.Now().UTC().Add(-dur)
-	digest, err := s.computeNetworkDigest(since, origin)
+	sc, ok := s.networkDigestScope(w, r.URL.Query())
+	if !ok {
+		return
+	}
+	var members map[string]bool
+	if sc != nil {
+		members = sc.members
+	}
+	now := time.Now().UTC()
+	since := now.Add(-dur)
+	digest, err := s.computeNetworkDigest(since, origin, members)
+	if err == nil {
+		err = s.addDigestSections(r.Context(), digest, now, since, sc)
+	}
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
 	digest.Window = window
 	digest.Origin = origin
+	if sc != nil {
+		digest.Scope, digest.Unpositioned = sc.scope, &sc.unpositioned
+	}
 	writeJSON(w, digest)
+}
+
+// digestScopeReq is a scoped digest request's area.
+type digestScopeReq struct {
+	scope        *DigestScope
+	layer        DagiLayer
+	sel          dagiSelection
+	snap         *dagiMembershipSnapshot
+	members      map[string]bool
+	unpositioned int
+}
+
+// networkDigestScope reads a digest request's DAGI param (#1042): at most
+// one, a known code, and DAGI on, else it writes the 400 and returns false,
+// as the other analytics endpoints do. Without a DAGI param it returns nil
+// and touches neither the index nor the store. With one it returns the
+// area, its member set (from the membership
+// snapshot the Nodes filter reads, as fresh as the node snapshot: a node
+// counts in the area its current position is in) and the visible nodes
+// without a usable position, which are in no area. A node that is no
+// longer in the nodes table (moved to inactive_nodes) is in no area
+// either, so its changes count nationally only: the scopes need not add
+// up to the national total. (M2's gone-quiet section places such a node by
+// its inactive_nodes position; the counts above stay as they are.)
+func (s *Server) networkDigestScope(w http.ResponseWriter, q url.Values) (*digestScopeReq, bool) {
+	d := s.dagiRequest(q)
+	if !d.asked {
+		return nil, true
+	}
+	// DAGI off first: its parser then reports every code as unknown.
+	if s.dagiIndex() == nil {
+		writeError(w, http.StatusBadRequest, "DAGI is off")
+		return nil, false
+	}
+	if d.unknown != "" {
+		writeError(w, http.StatusBadRequest, "unknown "+d.unknown)
+		return nil, false
+	}
+	layer, n := DagiLayer(-1), 0
+	for l, key := range d.sel {
+		if key != "" {
+			layer, n = DagiLayer(l), n+1
+		}
+	}
+	if n != 1 {
+		writeError(w, http.StatusBadRequest, "one DAGI area param at most")
+		return nil, false
+	}
+	if s.store == nil {
+		writeError(w, http.StatusBadRequest, "no packet store, so no area membership")
+		return nil, false
+	}
+	snap := s.store.dagiSnapshot()
+	if snap == nil || snap.idx == nil {
+		writeError(w, http.StatusBadRequest, "DAGI is off")
+		return nil, false
+	}
+	key := d.sel[layer]
+	scope := &DigestScope{Param: dagiParams[layer], Code: key}
+	table := dagiAreaSlotsFor(snap.idx)
+	if si, ok := table.slotOf[layer][key]; ok {
+		scope.Name = table.slots[si].name
+	}
+	return &digestScopeReq{scope: scope, layer: layer, sel: d.sel, snap: snap,
+		members: snap.matching(d.sel), unpositioned: snap.unpositionedVisible(s.cfg)}, true
 }

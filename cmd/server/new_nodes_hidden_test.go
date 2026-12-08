@@ -102,7 +102,7 @@ func TestComputeNetworkDigest_HiddenPrefixNotCounted(t *testing.T) {
 	insertNewNodeRow(t, srv, "digesthidden00001", "🚫 Private", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 	insertNewNodeRow(t, srv, "digestvisible0001", "Public", "repeater", f64(56.0), f64(10.0), now.Add(-2*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestComputeNetworkDigest_BlacklistedNotCounted(t *testing.T) {
 	if keys := newNodeKeys(entries); keys["digestblack00001"] || !keys["digestwhite00001"] {
 		t.Errorf("want only the non-blacklisted node, got %+v", entries)
 	}
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestComputeNetworkDigest_CappedFlagWithHiddenRow(t *testing.T) {
 		insertNewNodeRow(t, srv, fmt.Sprintf("probecap%010d01", i), "Cap", "repeater", nil, nil, now.Add(-time.Duration(i+1)*time.Minute).Format(time.RFC3339))
 	}
 
-	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

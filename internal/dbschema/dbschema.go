@@ -1575,12 +1575,14 @@ var AccountTables = []string{"accounts", "account_identities", "account_proofs",
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
 // own (the #1018 identity_pubkey column is retired, migrateAccountIdentities).
+// #1186 adds show_name_public (AccountNamePublicColumnDDL).
 const accountsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		account_id TEXT PRIMARY KEY CHECK(length(account_id) = 32),
 		display_name TEXT NULL CHECK(display_name IS NULL OR length(display_name) BETWEEN 1 AND 32),
 		session_gen INTEGER NOT NULL DEFAULT 1 CHECK(session_gen >= 1),
 		created_at INTEGER NOT NULL,
-		last_login_at INTEGER NOT NULL
+		last_login_at INTEGER NOT NULL,
+		` + AccountNamePublicColumnDDL + `
 	)`
 
 // accountProofsTableDDL is account_proofs as of #1129, %s its name. One row
@@ -1772,7 +1774,20 @@ func EnsureAccounts(rw *sql.DB) error {
 	if _, err = rw.Exec(accountProofsIndexes[2]); err != nil {
 		return err
 	}
-	return migrateAccountIdentities(rw)
+	if err := migrateAccountIdentities(rw); err != nil {
+		return err
+	}
+	// #1186: the display-name opt-in, after the #1129 rebuild (which makes
+	// the table with it). Every existing account starts opted out.
+	if has, err = TableHasColumn(rw, "accounts", "show_name_public"); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE accounts ADD COLUMN ` + AccountNamePublicColumnDDL); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateAccountIdentities is the #1129 migration of a #1018 database: every
@@ -1899,6 +1914,10 @@ func EnsureOwnerSnapshots(rw *sql.DB) error {
 // LinkConsentColumnDDL is account_node_links.show_public_consent as
 // EnsureAccounts adds it to an older table (#1114).
 const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
+
+// AccountNamePublicColumnDDL is accounts.show_name_public (#1186): the
+// account-wide opt-in to show the display name on the public owner list.
+const AccountNamePublicColumnDDL = `show_name_public INTEGER NOT NULL DEFAULT 0 CHECK(show_name_public IN (0, 1))`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the

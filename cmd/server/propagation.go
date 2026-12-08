@@ -44,6 +44,12 @@ import (
 // is released (propBuild): the per-edge hour walk, the isolation tests, the
 // hidden check, the endpoint lookups, sorting and JSON.
 //
+// M2a adds, all in propBuild after the lock: the per-hour hub-collapsed
+// edge count (hubEdges, lifted), openings[] (runs of lifted hours, gaps of
+// at most propOpeningGapHours merged), a from/to range instead of hours,
+// and indexFrom (the one ingest-side addition: a min-hour compare per
+// classified transmission). O(edge-hours in the window).
+//
 // Memory with every cap filled (5,000 edges with SNR histograms, 5,000
 // short-neighbour rows, 2,048 per-tx marks) is about 2.6 MiB, plus about
 // 0.36 MiB for the resolver at 1,695 nodes (BenchmarkPropagation_1111_
@@ -83,6 +89,10 @@ const (
 	propLiftedMinPackets    = 10 // X
 	propLiftedMinHubEdges   = 5  // Yh, after the hub collapse
 	propLiftedHubDrop       = 2  // edges touching the top-2 degree nodes are dropped
+
+	// Opening periods (#1111 M2a): runs of lifted hours, with gaps of at
+	// most this many unlifted hours merged.
+	propOpeningGapHours = 2
 )
 
 // propHourBits is a 384-hour presence ring: bit h%384 is hour h, valid for
@@ -152,6 +162,33 @@ func (b *propHourBits) each(from, to int32, fn func(h int32)) {
 	}
 }
 
+// anyIn reports whether a set hour lies in [from, to], a word at a time.
+func (b *propHourBits) anyIn(from, to int32) bool {
+	if b.last == 0 {
+		return false
+	}
+	if to > b.last {
+		to = b.last
+	}
+	if lo := b.last - propRingHours + 1; from < lo {
+		from = lo
+	}
+	for h := from; h <= to; {
+		i := uint32(h) % propRingHours // propRingHours is a multiple of 64: a word never wraps
+		w := b.w[i/64] >> (i % 64)
+		n := int32(64 - i%64)
+		if rem := to - h + 1; rem < n {
+			w &= 1<<uint(rem) - 1
+			n = rem
+		}
+		if w != 0 {
+			return true
+		}
+		h += n
+	}
+	return false
+}
+
 // propNodeKey is a public key's 32 raw bytes: a map key without a pointer
 // (nothing for the GC to scan) that keeps no node-snapshot string alive.
 type propNodeKey [32]byte
@@ -187,6 +224,7 @@ type propagationIndex struct {
 	resBuf  []int32                       // scratch: resolved hops of one path
 	txEdges []propEdgeKey                 // scratch (bulk)
 	evicted uint64                        // edges dropped by the LRU cap
+	minHour int32                         // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
 }
 
 func newPropagationIndex() *propagationIndex {
@@ -761,6 +799,13 @@ func (ix *propagationIndex) remember(txID int, edges []propEdgeKey) {
 	ix.marks[txID] = edges
 }
 
+// seen records that the index holds data from hour on (indexFrom).
+func (ix *propagationIndex) seen(hour int32) {
+	if ix.minHour == 0 || hour < ix.minHour {
+		ix.minHour = hour
+	}
+}
+
 func propTxTime(tx *StoreTx) (hour int32, ts int64, ok bool) {
 	ts, ok = propParseUnix(tx.FirstSeen)
 	if !ok || ts <= 0 {
@@ -775,6 +820,7 @@ func (ix *propagationIndex) addTx(r *propResolver, tx *StoreTx) {
 	if !ok {
 		return
 	}
+	ix.seen(hour)
 	edges := ix.txEdges[:0]
 	for _, o := range tx.Observations {
 		ix.pairs = ix.classifyObs(r, tx, o, ix.pairs[:0])
@@ -800,6 +846,7 @@ func (ix *propagationIndex) addObs(r *propResolver, tx *StoreTx, o *StoreObs, pe
 	if !ok {
 		return
 	}
+	ix.seen(hour)
 	ix.pairs = ix.classifyObs(r, tx, o, ix.pairs[:0])
 	if len(ix.pairs) == 0 {
 		return
@@ -903,16 +950,20 @@ func (ix *propagationIndex) addObsBatch(r *propResolver, added []propObsRef) {
 
 // PropagationResponse is GET /api/analytics/propagation (#1111 M1).
 type PropagationResponse struct {
-	Hours           int               `json:"hours"`
-	GeneratedAt     string            `json:"generatedAt"`
-	Rules           PropagationRules  `json:"rules"`
-	Buckets         []PropagationHour `json:"buckets"`
-	TopEdges        []PropagationEdge `json:"topEdges"`
-	PersistentEdges []PropagationEdge `json:"persistentEdges"`
-	SuspectEdges    []PropagationEdge `json:"suspectEdges"`
-	WithheldEdges   int               `json:"withheldEdges"`
-	TrackedEdges    int               `json:"trackedEdges"`
-	EvictedEdges    uint64            `json:"evictedEdges"`
+	Hours           int                  `json:"hours"`
+	From            string               `json:"from"`
+	To              string               `json:"to"`
+	IndexFrom       *string              `json:"indexFrom"`
+	GeneratedAt     string               `json:"generatedAt"`
+	Rules           PropagationRules     `json:"rules"`
+	Buckets         []PropagationHour    `json:"buckets"`
+	Openings        []PropagationOpening `json:"openings"`
+	TopEdges        []PropagationEdge    `json:"topEdges"`
+	PersistentEdges []PropagationEdge    `json:"persistentEdges"`
+	SuspectEdges    []PropagationEdge    `json:"suspectEdges"`
+	WithheldEdges   int                  `json:"withheldEdges"`
+	TrackedEdges    int                  `json:"trackedEdges"`
+	EvictedEdges    uint64               `json:"evictedEdges"`
 }
 
 // PropagationRules echoes the classifier's fixed settings.
@@ -926,6 +977,10 @@ type PropagationRules struct {
 	SuspectMinHours      int     `json:"suspectMinHours"`
 	SuspectShare         float64 `json:"suspectShare"`
 	EdgeCap              int     `json:"edgeCap"`
+	LiftedMinPackets     int     `json:"liftedMinPackets"`
+	LiftedMinHubEdges    int     `json:"liftedMinHubEdges"`
+	HubDrop              int     `json:"hubDrop"`
+	OpeningGapHours      int     `json:"openingGapHours"`
 }
 
 // PropagationHour is one UTC hour of the window.
@@ -935,6 +990,23 @@ type PropagationHour struct {
 	Edges           int     `json:"edges"`
 	PersistentEdges int     `json:"persistentEdges"`
 	MaxKm           float64 `json:"maxKm"`
+	HubEdges        int     `json:"hubEdges"`
+	Lifted          bool    `json:"lifted"`
+}
+
+// PropagationOpening is one opening period (#1111 M2a): a run of lifted
+// hours, gaps of at most propOpeningGapHours merged. start and end are the
+// first and last lifted hour (inclusive, RFC3339 hour starts), so they can
+// be passed back as from/to.
+type PropagationOpening struct {
+	Start         string  `json:"start"`
+	End           string  `json:"end"`
+	Hours         int     `json:"hours"`
+	PeakHour      string  `json:"peakHour"`
+	PeakPackets   int     `json:"peakPackets"`
+	PeakHubEdges  int     `json:"peakHubEdges"`
+	DistinctEdges int     `json:"distinctEdges"`
+	MaxKm         float64 `json:"maxKm"`
 }
 
 // PropagationEndpoint is one end of a long edge.
@@ -969,8 +1041,10 @@ func propRules() PropagationRules {
 		LongHopKm: propLongHopKm, MaxKm: propMaxKm, MinPrefixBytes: 2,
 		PersistentMinDays: propPersistMinDays, PersistentWindowDays: propPersistWindowDays,
 		SuspectNeighbourKm: propShortNbrKm, SuspectMinHours: propSuspectMinHours,
-		SuspectShare: float64(propSuspectShareNum) / float64(propSuspectShareDen),
-		EdgeCap:      propEdgeCap,
+		SuspectShare:     float64(propSuspectShareNum) / float64(propSuspectShareDen),
+		EdgeCap:          propEdgeCap,
+		LiftedMinPackets: propLiftedMinPackets, LiftedMinHubEdges: propLiftedMinHubEdges,
+		HubDrop: propLiftedHubDrop, OpeningGapHours: propOpeningGapHours,
 	}
 }
 
@@ -1014,12 +1088,15 @@ type propSnapshot struct {
 	edges   []propSnapEdge
 	tracked int
 	evicted uint64
+	minHour int32
 }
 
-// propWindow is the hour range of one request.
+// propWindow is the hour range of one request: buckets and lists cover
+// [fromHour, toHour]; persistence and the suspect rule are always judged
+// over the 14 days ending at nowHour.
 type propWindow struct {
-	fromHour, nowHour, persistFrom int32
-	fromUnix                       int64
+	fromHour, toHour, nowHour, persistFrom int32
+	fromUnix                               int64
 }
 
 func (e *propEdge) median() (float64, bool) {
@@ -1051,7 +1128,7 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	snap.r, snap.ring, snap.tracked, snap.evicted = ix.r, ix.ring, len(ix.edges), ix.evicted
+	snap.r, snap.ring, snap.tracked, snap.evicted, snap.minHour = ix.r, ix.ring, len(ix.edges), ix.evicted, ix.minHour
 	for k, e := range ix.edges {
 		if e.last < fromUnix {
 			continue
@@ -1083,19 +1160,31 @@ func (v *propSnapEdge) isolated(h int32) bool {
 // propNewResponse is the empty response and the hour window of a request
 // for the last hours UTC hours (clamped to 1..propMaxHours) at now.
 func propNewResponse(hours int, now time.Time) (PropagationResponse, propWindow) {
-	hours = propClampHours(hours)
+	nowHour := int32(now.Unix() / 3600)
+	return propNewRangeResponse(nowHour-int32(propClampHours(hours))+1, nowHour, now)
+}
+
+// propNewRangeResponse is the empty response and window for the UTC hours
+// [fromHour, toHour] (validated by the caller: propParseRange).
+func propNewRangeResponse(fromHour, toHour int32, now time.Time) (PropagationResponse, propWindow) {
 	now = now.UTC()
 	var w propWindow
 	w.nowHour = int32(now.Unix() / 3600)
-	w.fromHour = w.nowHour - int32(hours) + 1
+	w.fromHour, w.toHour = fromHour, toHour
 	w.fromUnix = int64(w.fromHour) * 3600
-	w.persistFrom = (w.nowHour/24 - propPersistWindowDays + 1) * 24 // independent of hours
+	w.persistFrom = (w.nowHour/24 - propPersistWindowDays + 1) * 24 // independent of the window
+	hours := int(toHour - fromHour + 1)
 	resp := PropagationResponse{
-		Hours: hours, GeneratedAt: now.Format(time.RFC3339), Rules: propRules(),
-		Buckets:  make([]PropagationHour, hours),
+		Hours: hours, From: propHourString(fromHour), To: propHourString(toHour),
+		GeneratedAt: now.Format(time.RFC3339), Rules: propRules(),
+		Buckets: make([]PropagationHour, hours), Openings: []PropagationOpening{},
 		TopEdges: []PropagationEdge{}, PersistentEdges: []PropagationEdge{}, SuspectEdges: []PropagationEdge{},
 	}
 	return resp, w
+}
+
+func propHourString(h int32) string {
+	return time.Unix(int64(h)*3600, 0).UTC().Format(time.RFC3339)
 }
 
 // GetPropagation answers GET /api/analytics/propagation for the last hours
@@ -1103,6 +1192,18 @@ func propNewResponse(hours int, now time.Time) (PropagationResponse, propWindow)
 // read lock (no s.mu, no SQL) and builds the response after releasing it.
 func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 	resp, w := propNewResponse(hours, s.propNow())
+	return s.propServe(resp, w)
+}
+
+// GetPropagationRange answers a from/to request: the UTC hours [fromHour,
+// toHour], validated by propParseRange (#1111 M2a). The lists hold only
+// edges with an hour in the range.
+func (s *PacketStore) GetPropagationRange(fromHour, toHour int32) PropagationResponse {
+	resp, w := propNewRangeResponse(fromHour, toHour, s.propNow())
+	return s.propServe(resp, w)
+}
+
+func (s *PacketStore) propServe(resp PropagationResponse, w propWindow) PropagationResponse {
 	if s.prop == nil {
 		propFillHours(resp.Buckets, w.fromHour)
 		return resp
@@ -1116,6 +1217,8 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 // propEdgeView is one listed candidate of a request.
 type propEdgeView struct {
 	e                   *propSnapEdge
+	ia, ib              int32   // resolver node indices of k.a, k.b
+	km                  float64 // 0.1 km
 	days, hours, isol   int
 	persistent, suspect bool
 }
@@ -1126,9 +1229,17 @@ type propEdgeView struct {
 func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPredicate, w propWindow) {
 	resp.TrackedEdges = snap.tracked
 	resp.EvictedEdges = snap.evicted
+	if snap.minHour != 0 {
+		h := snap.minHour
+		if lo := w.nowHour - propRingHours + 1; h < lo {
+			h = lo
+		}
+		v := propHourString(h)
+		resp.IndexFrom = &v
+	}
 	for i := range snap.ring {
 		b := &snap.ring[i]
-		if b.hour >= w.fromHour && b.hour <= w.nowHour && b.hour != 0 {
+		if b.hour >= w.fromHour && b.hour <= w.toHour && b.hour != 0 {
 			resp.Buckets[b.hour-w.fromHour].UniquePackets = int(b.packets)
 		}
 	}
@@ -1136,11 +1247,17 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 	views := make([]propEdgeView, 0, 64)
 	for i := range snap.edges {
 		e := &snap.edges[i]
-		// Hidden identities (#1023) are left out of every list and of the
-		// hourly edges / maxKm; uniquePackets still counts their packets.
-		from, okA := propEndpoint(r, e.k.a, false)
-		to, okB := propEndpoint(r, e.k.b, false)
-		if !okA || !okB || hidden.hidesIdentity(from.PublicKey, from.Name) || hidden.hidesIdentity(to.PublicKey, to.Name) {
+		// Only edges with an hour in the window (a from/to range can end
+		// before an edge's lastSeen, #1111 M2a).
+		if !e.hours.anyIn(w.fromHour, w.toHour) {
+			continue
+		}
+		// Hidden identities (#1023) are left out of every list, of the
+		// hourly edges / maxKm / hubEdges and of openings; uniquePackets
+		// still counts their packets.
+		ia, okA := propNodeIndex(r, e.k.a)
+		ib, okB := propNodeIndex(r, e.k.b)
+		if !okA || !okB || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
 			resp.WithheldEdges++
 			continue
 		}
@@ -1159,7 +1276,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 		})
 		persistent := days >= propPersistMinDays
 		km := math.Round(float64(e.km)*10) / 10
-		e.hours.each(w.fromHour, w.nowHour, func(h int32) {
+		e.hours.each(w.fromHour, w.toHour, func(h int32) {
 			hb := &resp.Buckets[h-w.fromHour]
 			hb.Edges++
 			if persistent {
@@ -1169,10 +1286,13 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 				hb.MaxKm = km
 			}
 		})
-		views = append(views, propEdgeView{e: e, days: days, hours: hoursN, isol: isol, persistent: persistent,
+		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: isol, persistent: persistent,
 			suspect: hoursN >= propSuspectMinHours && isol*propSuspectShareDen >= hoursN*propSuspectShareNum})
 	}
 	propFillHours(resp.Buckets, w.fromHour)
+	byHour := propHourEdges(resp.Buckets, views, w)
+	propHubCollapse(resp.Buckets, byHour, r)
+	resp.Openings = propOpenings(resp.Buckets, views, byHour)
 
 	sort.Slice(views, func(i, j int) bool {
 		a, b := views[i].e, views[j].e
@@ -1196,10 +1316,9 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 			continue
 		}
 		e := v.e
-		from, _ := propEndpoint(r, e.k.a, e.obsSide&1 != 0)
-		to, _ := propEndpoint(r, e.k.b, e.obsSide&2 != 0)
 		out := PropagationEdge{
-			From: from, To: to, Km: math.Round(float64(e.km)*10) / 10, Packets: int(e.packets),
+			From: propEndpointAt(r, v.ia, e.obsSide&1 != 0), To: propEndpointAt(r, v.ib, e.obsSide&2 != 0),
+			Km: v.km, Packets: int(e.packets),
 			FirstSeen: time.Unix(e.first, 0).UTC().Format(time.RFC3339), LastSeen: time.Unix(e.last, 0).UTC().Format(time.RFC3339),
 			SnrSamples: int(e.snrN), DaysSeen: v.days, HoursSeen: v.hours, IsolatedHours: v.isol,
 			Persistent: v.persistent, Suspect: v.suspect,
@@ -1226,24 +1345,247 @@ func propFillHours(b []PropagationHour, fromHour int32) {
 	}
 }
 
-// propEndpoint describes a node of the resolver snapshot; ok=false when the
+// propNodeIndex is k's node in the resolver snapshot; ok=false when the
 // key is no longer in it (the edge is then withheld: nothing to show).
-func propEndpoint(r *propResolver, k propNodeKey, observer bool) (PropagationEndpoint, bool) {
+func propNodeIndex(r *propResolver, k propNodeKey) (int32, bool) {
 	if r == nil {
-		return PropagationEndpoint{}, false
+		return 0, false
 	}
 	idx, ok := r.byRaw[k]
-	if !ok {
-		return PropagationEndpoint{}, false
-	}
-	n := &r.nodes[idx]
-	return PropagationEndpoint{PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}, true
+	return idx, ok
 }
 
-// handleAnalyticsPropagation serves GET /api/analytics/propagation?hours=N.
+// propEndpointAt describes node idx of the resolver snapshot.
+func propEndpointAt(r *propResolver, idx int32, observer bool) PropagationEndpoint {
+	n := &r.nodes[idx]
+	return PropagationEndpoint{PublicKey: r.pks[idx], Name: n.Name, Role: n.Role, Lat: n.Lat, Lon: n.Lon, Observer: observer}
+}
+
+// ---- hub collapse and openings (#1111 M2a) ----
+//
+// These run in propBuild, after prop.mu is released, on the views it
+// already built: only non-persistent edges without a hidden identity, so
+// neither kind can lift an hour or appear in an opening.
+
+// propHourList is the non-persistent listed edges of each window hour, as
+// view indices: hour i holds idx[start[i]:start[i+1]]. idx is one
+// allocation of 4 bytes per edge-hour in the window; the counts come from
+// the buckets. ends[view] are the edge's node indices: 8 bytes per view, so
+// the hub collapse's lookups stay in cache.
+type propHourList struct {
+	start []int32
+	idx   []int32
+	ends  [][2]int32
+}
+
+func (l *propHourList) at(i int) []int32 { return l.idx[l.start[i]:l.start[i+1]] }
+
+func propHourEdges(buckets []PropagationHour, views []propEdgeView, w propWindow) propHourList {
+	l := propHourList{start: make([]int32, len(buckets)+1)}
+	for i := range buckets {
+		l.start[i+1] = l.start[i] + int32(buckets[i].Edges-buckets[i].PersistentEdges)
+	}
+	l.idx = make([]int32, l.start[len(buckets)])
+	l.ends = make([][2]int32, len(views))
+	fill := make([]int32, len(buckets))
+	copy(fill, l.start)
+	for vi := range views {
+		v := &views[vi]
+		l.ends[vi] = [2]int32{v.ia, v.ib}
+		if v.persistent {
+			continue
+		}
+		x := int32(vi)
+		v.e.hours.each(w.fromHour, w.toHour, func(h int32) {
+			i := h - w.fromHour
+			l.idx[fill[i]] = x
+			fill[i]++
+		})
+	}
+	return l
+}
+
+// propHubCollapse sets hubEdges and lifted per hour (owner decision 2):
+// Yh is the hour's edges left after dropping every edge that touches one
+// of its propLiftedHubDrop highest-degree nodes. Only a node with degree
+// >= 2 is a hub (five unrelated edges are Yh 5); equal degrees go to the
+// smaller key. O(edge-hours in the window).
+func propHubCollapse(buckets []PropagationHour, l propHourList, r *propResolver) {
+	if r == nil {
+		return
+	}
+	deg := make([]int32, len(r.nodes))
+	better := func(a, b int32) bool { // a ranks above b
+		if deg[a] != deg[b] {
+			return deg[a] > deg[b]
+		}
+		return string(r.raw[a][:]) < string(r.raw[b][:])
+	}
+	var hubs [propLiftedHubDrop]int32
+	nHubs := 0
+	// bump counts one more edge at n and keeps hubs the top nodes of
+	// degree >= 2. Degrees only grow within an hour, so only n can enter
+	// the top or move up in it.
+	bump := func(n int32) {
+		deg[n]++
+		if deg[n] < 2 {
+			return
+		}
+		j := -1
+		for k := 0; k < nHubs; k++ {
+			if hubs[k] == n {
+				j = k
+				break
+			}
+		}
+		if j < 0 {
+			if nHubs < len(hubs) {
+				j = nHubs
+				nHubs++
+			} else if better(n, hubs[nHubs-1]) {
+				j = nHubs - 1
+			} else {
+				return
+			}
+		}
+		for ; j > 0 && better(n, hubs[j-1]); j-- {
+			hubs[j] = hubs[j-1]
+		}
+		hubs[j] = n
+	}
+	for i := range buckets {
+		es := l.at(i)
+		hubEdges := 0
+		if len(es) > 0 {
+			nHubs = 0
+			for _, vi := range es {
+				e := &l.ends[vi]
+				bump(e[0])
+				bump(e[1])
+			}
+			for _, vi := range es {
+				e := &l.ends[vi]
+				hub := false
+				for _, h := range hubs[:nHubs] {
+					if h == e[0] || h == e[1] {
+						hub = true
+						break
+					}
+				}
+				if !hub {
+					hubEdges++
+				}
+			}
+			for _, vi := range es {
+				e := &l.ends[vi]
+				deg[e[0]], deg[e[1]] = 0, 0
+			}
+		}
+		buckets[i].HubEdges = hubEdges
+		buckets[i].Lifted = buckets[i].UniquePackets >= propLiftedMinPackets && hubEdges >= propLiftedMinHubEdges
+	}
+}
+
+// propOpenings returns the runs of lifted hours in the window, merging runs
+// separated by at most propOpeningGapHours unlifted hours. An opening that
+// runs past either end of the window is clipped to it. The peak hour has
+// the most hubEdges (then the most packets, then the earliest);
+// distinctEdges and maxKm cover its non-persistent, non-hidden edges.
+func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourList) []PropagationOpening {
+	out := []PropagationOpening{}
+	var stamp []int32 // view -> 1 + index of the last opening that counted it
+	for i := 0; i < len(buckets); i++ {
+		if !buckets[i].Lifted {
+			continue
+		}
+		start, end := i, i
+		for j := i + 1; j < len(buckets) && j-end-1 <= propOpeningGapHours; j++ {
+			if buckets[j].Lifted {
+				end = j
+			}
+		}
+		if stamp == nil {
+			stamp = make([]int32, len(views))
+		}
+		o := PropagationOpening{Start: buckets[start].Hour, End: buckets[end].Hour, Hours: end - start + 1}
+		peak := -1
+		mark := int32(len(out) + 1)
+		for h := start; h <= end; h++ {
+			b := &buckets[h]
+			if peak < 0 || b.HubEdges > buckets[peak].HubEdges ||
+				(b.HubEdges == buckets[peak].HubEdges && b.UniquePackets > buckets[peak].UniquePackets) {
+				peak = h
+			}
+			for _, vi := range l.at(h) {
+				if stamp[vi] == mark {
+					continue
+				}
+				stamp[vi] = mark
+				o.DistinctEdges++
+				if km := views[vi].km; km > o.MaxKm {
+					o.MaxKm = km
+				}
+			}
+		}
+		o.PeakHour, o.PeakPackets, o.PeakHubEdges = buckets[peak].Hour, buckets[peak].UniquePackets, buckets[peak].HubEdges
+		out = append(out, o)
+		i = end
+	}
+	return out
+}
+
+// propParseRange validates a from/to request (#1111 M2a): RFC3339 whole
+// UTC hours, inclusive, to >= from, both within the last propMaxHours
+// hours at now. It returns the hours since the epoch or an error message.
+func propParseRange(fromS, toS string, now time.Time) (fromHour, toHour int32, errMsg string) {
+	if fromS == "" || toS == "" {
+		return 0, 0, "from and to must be given together"
+	}
+	parse := func(v string) (int32, bool) {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil || t.Nanosecond() != 0 || t.Unix()%3600 != 0 {
+			return 0, false
+		}
+		if _, off := t.Zone(); off != 0 || !strings.HasSuffix(v, "Z") {
+			return 0, false // only UTC ("Z"), as the response echoes
+		}
+		return int32(t.Unix() / 3600), true
+	}
+	fromHour, ok1 := parse(fromS)
+	toHour, ok2 := parse(toS)
+	if !ok1 || !ok2 {
+		return 0, 0, "from and to must be whole UTC hours in RFC3339 with the Z suffix, e.g. 2026-12-04T09:00:00Z"
+	}
+	nowHour := int32(now.Unix() / 3600)
+	if toHour < fromHour || fromHour < nowHour-propMaxHours+1 || toHour > nowHour {
+		return 0, 0, "from..to must lie within the last " + strconv.Itoa(propMaxHours) + " hours, with to >= from"
+	}
+	return fromHour, toHour, ""
+}
+
+// handleAnalyticsPropagation serves GET /api/analytics/propagation?hours=N
+// or ?from=&to= (whole UTC hours, #1111 M2a).
 func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Request) {
+	store := s.store
+	if store == nil {
+		store = &PacketStore{}
+	}
+	q := r.URL.Query()
+	if q.Has("from") || q.Has("to") {
+		if q.Has("hours") {
+			writeError(w, http.StatusBadRequest, "use either hours or from/to")
+			return
+		}
+		from, to, msg := propParseRange(q.Get("from"), q.Get("to"), store.propNow())
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		writeJSON(w, store.GetPropagationRange(from, to))
+		return
+	}
 	hours := propDefaultHours
-	if v := r.URL.Query().Get("hours"); v != "" {
+	if v := q.Get("hours"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "hours must be an integer")
@@ -1251,9 +1593,5 @@ func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Reque
 		}
 		hours = n
 	}
-	if s.store == nil {
-		writeJSON(w, (&PacketStore{}).GetPropagation(hours))
-		return
-	}
-	writeJSON(w, s.store.GetPropagation(hours))
+	writeJSON(w, store.GetPropagation(hours))
 }

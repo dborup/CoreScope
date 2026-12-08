@@ -721,7 +721,7 @@ func (s *Server) handlePasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	if due {
 		a.queuePasskeyUse(aid, who.gen, row.id, count, nowMs)
 	}
-	a.touchLastSignIn(aid, who.gen, who.lastLogin, nowMs)
+	a.touchLastSignIn(signInTouch{aid: aid, gen: who.gen, accountLast: who.lastLogin}, nowMs)
 	setSessionCookie(w, tok, claims.ExpiresAt, nowMs)
 	writeJSON(w, AccountSessionResponse{IdentityPrefix: who.pubkey[:identityPrefixLen], IdentityName: who.name, ExpiresAt: claims.ExpiresAt})
 }
