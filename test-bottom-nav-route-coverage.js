@@ -67,4 +67,33 @@ t('guard detects regions removed from MORE_ROUTES', function () {
   assert.deepStrictEqual(unreachable(html, mutated), ['regions']);
 });
 
+// #911: the sheet must be complete in its first frame. getOrBuildSheet()
+// fires 'bottom-nav-sheet-built' synchronously after inserting the sheet and
+// before returning it, and openSheet() unhides it only after that call, so
+// listeners (mobile-page-actions.js mirrors) add items before it is shown.
+function fnBody(src, name) {
+  const m = new RegExp('\\n  function ' + name + '\\(\\) \\{([\\s\\S]*?)\\n  \\}\\n').exec(src);
+  if (!m) throw new Error('could not find ' + name + ' in bottom-nav.js');
+  return m[1];
+}
+function sheetBuiltBeforeShown(src) {
+  const build = fnBody(src, 'getOrBuildSheet');
+  const inserted = build.indexOf('insertBefore(sheet, nav)');
+  const fired = build.indexOf("dispatchEvent(new CustomEvent('bottom-nav-sheet-built'");
+  const returned = build.lastIndexOf('return sheet;');
+  const open = fnBody(src, 'openSheet');
+  return inserted >= 0 && fired > inserted && returned > fired &&
+    open.indexOf('getOrBuildSheet()') >= 0 && open.indexOf('getOrBuildSheet()') < open.indexOf('sheet.hidden = false');
+}
+
+t('getOrBuildSheet fires bottom-nav-sheet-built before openSheet shows it (#911)', function () {
+  assert.ok(sheetBuiltBeforeShown(js));
+});
+
+t('guard detects the bottom-nav-sheet-built dispatch removed (#911)', function () {
+  const mutated = js.replace(/document\.dispatchEvent\(new CustomEvent\('bottom-nav-sheet-built'/, 'void (0');
+  assert.notStrictEqual(mutated, js);
+  assert.ok(!sheetBuiltBeforeShown(mutated));
+});
+
 console.log(n + ' passed');

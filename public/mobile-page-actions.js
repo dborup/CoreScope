@@ -83,22 +83,6 @@
   window.addEventListener('hashchange', syncForRoute);
   window.addEventListener('resize', syncForRoute);
 
-  /* #1471 followup: also re-attempt sheet injection on More-button click,
-   * in case the page sat idle past the 5s retry window. The bottom-nav.js
-   * sheet is built lazily on first More-click, and addMissingMoreSheetItems
-   * may have given up before then. Catch-all delegate listener handles this
-   * AND survives any bottom-nav.js rebuild path. */
-  document.addEventListener('click', function (e) {
-    var t = e.target;
-    if (!t) return;
-    // Trigger whether operator clicked More button or any descendant
-    var moreBtn = t.closest && t.closest('[data-bottom-nav-more], button');
-    if (moreBtn && /more/i.test(moreBtn.textContent || '')) {
-      setTimeout(addMissingMoreSheetItems, 50);
-      setTimeout(addMissingMoreSheetItems, 250);  // belt-and-suspenders for slow builds
-    }
-  }, true);
-
   /* #1461 #7: on mobile, packets-list group-header expand is a UX dead-end
    * (we hid the chevron so there's no way to collapse). Intercept those
    * clicks and force them to the single-select code path instead — the
@@ -146,16 +130,11 @@
    * into the bottom-nav More sheet. bottom-nav.js only wired Dark mode;
    * the others have no mobile surface today. Insert above the existing
    * dark-mode separator so the new items group with the other route items. */
-  function addMissingMoreSheetItems(retryCount) {
-    retryCount = retryCount || 0;
+  function addMissingMoreSheetItems() {
+    // No sheet yet: bottom-nav.js builds it on the first More tap and then
+    // fires 'bottom-nav-sheet-built' (listener below), so nothing polls.
     const sheet = document.querySelector('[data-bottom-nav-sheet]');
-    if (!sheet) {
-      // Bounded retry — bottom-nav.js builds the sheet asynchronously, but
-      // give up after ~5s so we don't poll forever on pages that don't have
-      // bottom-nav (e.g. embedded views, headless tests).
-      if (retryCount < 10) setTimeout(() => addMissingMoreSheetItems(retryCount + 1), 500);
-      return;
-    }
+    if (!sheet) return;
     if (sheet.querySelector('[data-mpa-mirror]')) return;  // already injected
 
     const mirrors = [
@@ -206,17 +185,18 @@
       else sheet.appendChild(btn);
     });
   }
-  // Also re-run when sheet is opened (bottom-nav rebuilds it on open)
-  document.addEventListener('click', function (e) {
-    const target = e.target.closest && e.target.closest('[data-bottom-nav-more]');
-    if (target) setTimeout(addMissingMoreSheetItems, 50);
-  }, true);
+  // #911: add the mirrors in the same task the sheet is built, before the
+  // More tap's handler shows it. The former 50 ms / 250 ms timers after the
+  // More click inserted them into the already-shown sheet; the sheet grew a
+  // row upward and a tap meant for Nodes landed on Observers. bottom-nav.js
+  // never removes or rebuilds the sheet, so no timer path is needed.
+  document.addEventListener('bottom-nav-sheet-built', function () { addMissingMoreSheetItems(); });
 
   // Run after page-header is rendered (packets.js builds it async); retry briefly
   let tries = 0;
   function init() {
     syncForRoute();
-    addMissingMoreSheetItems();
+    addMissingMoreSheetItems();  // only if the sheet was built before this script ran
     if (tries++ < 20 && /^#\/packets/.test(location.hash) && !document.getElementById('pktPauseBtn')) {
       setTimeout(init, 250);
     }
