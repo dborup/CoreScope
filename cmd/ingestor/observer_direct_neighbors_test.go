@@ -30,7 +30,7 @@ func TestReplaceObserverNeighbors_Basic(t *testing.T) {
 		{Pubkey: "aaaa000000000000000000000000000000000000000000000000000000000001", Scopes: "#dk", Status: "responded"},
 		{Pubkey: "bbbb000000000000000000000000000000000000000000000000000000000002", Status: "timeout"},
 	}
-	if err := store.ReplaceObserverNeighbors("obs-nb-1", entries, "2026-07-26T12:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-nb-1", entries, "2026-07-26T12:00:00Z", nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := countObserverNeighbors(t, store, "obs-nb-1"); n != 2 {
@@ -55,7 +55,7 @@ func TestReplaceObserverNeighbors_ShrinkingSetDropsStaleRows(t *testing.T) {
 		{Pubkey: "cccc000000000000000000000000000000000000000000000000000000000003", Status: "responded"},
 		{Pubkey: "dddd000000000000000000000000000000000000000000000000000000000004", Status: "responded"},
 	}
-	if err := store.ReplaceObserverNeighbors("obs-nb-2", first, "2026-07-26T12:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-nb-2", first, "2026-07-26T12:00:00Z", nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := countObserverNeighbors(t, store, "obs-nb-2"); n != 2 {
@@ -66,7 +66,7 @@ func TestReplaceObserverNeighbors_ShrinkingSetDropsStaleRows(t *testing.T) {
 	second := []ObserverNeighborEntry{
 		{Pubkey: "cccc000000000000000000000000000000000000000000000000000000000003", Status: "responded"},
 	}
-	if err := store.ReplaceObserverNeighbors("obs-nb-2", second, "2026-07-26T13:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-nb-2", second, "2026-07-26T13:00:00Z", nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := countObserverNeighbors(t, store, "obs-nb-2"); n != 1 {
@@ -87,7 +87,7 @@ func TestReplaceObserverNeighbors_OutOfOrderReportIsIgnored(t *testing.T) {
 	if err := store.TouchObserverNeighborsReport("obs-nb-3", "2026-07-26T14:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplaceObserverNeighbors("obs-nb-3", newer, "2026-07-26T14:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-nb-3", newer, "2026-07-26T14:00:00Z", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +100,7 @@ func TestReplaceObserverNeighbors_OutOfOrderReportIsIgnored(t *testing.T) {
 	if err := store.TouchObserverNeighborsReport("obs-nb-3", "2026-07-26T10:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.ReplaceObserverNeighbors("obs-nb-3", older, "2026-07-26T10:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-nb-3", older, "2026-07-26T10:00:00Z", nil); err != nil {
 		t.Fatal(err)
 	}
 

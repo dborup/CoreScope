@@ -939,6 +939,8 @@
       if (cfg.roles.sort) window.ROLE_SORT = cfg.roles.sort;
     }
     if (cfg.healthThresholds) Object.assign(HEALTH_THRESHOLDS, cfg.healthThresholds);
+    // #1183: the observer score's weights and thresholds (public/observer-score.js).
+    window.OBSERVER_SCORE_CONFIG = cfg.observerScore || null;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
