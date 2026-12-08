@@ -1574,6 +1574,10 @@ type ObserverResp struct {
 	Lat             interface{} `json:"lat"`
 	Lon             interface{} `json:"lon"`
 	NodeRole        interface{} `json:"nodeRole"`
+	// #1182: the observer's own node row holds a real position
+	// (observerHasRealPosition: not 0,0, NaN or out of range). Set on the
+	// list and the detail; the detail still sends no lat/lon.
+	HasPosition bool `json:"hasPosition"`
 	// Issue #1478: surface naive-clock observers to the UI.
 	// `clock_naive` is derived from clock_last_naive_at being within the
 	// last 24h; once decayed, all three skew fields read as zero/null so the
@@ -1806,6 +1810,10 @@ type ClientConfigResponse struct {
 	// position (#1023 M4). Always present; [] when hiding by name is off.
 	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
 
+	// ObserverScore is the #1183 observer score's weights and thresholds
+	// (observer_score_config.go). Always present: the defaults when
+	// config.json has no usable observerScore section.
+	ObserverScore ObserverScoreConfig `json:"observerScore"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB

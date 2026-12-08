@@ -137,6 +137,7 @@ run test-883-m3-kiosk.js
 run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
+run test-1040-kiosk-area.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -170,6 +171,7 @@ run test-1018-m2b-oneclick.js
 run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1111-propagation-tab.js
 run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
 run test-1188-owners-layout.js
@@ -356,6 +358,8 @@ run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1182-observer-position.js
+run test-issue-1183-observer-score.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js

@@ -90,6 +90,7 @@ const ROUTES = [
   '/analytics?tab=hardware', // #1017 M7
   '/analytics?tab=power',    // #1017 M7
   '/analytics?tab=owners',   // #1114 M2 (accounts off on the CI server: the note)
+  '/analytics?tab=propagation', // #1111 M2b (no long links on the CI fixture: the empty state)
   '/audio-lab',
   '/reach-rank',                    // Reach leaderboard (reach-rank.js)
 ];
@@ -108,7 +109,7 @@ const REGISTERED_ANALYTICS_TABS = [
   'subpaths', 'nodes', 'distance', 'neighbor-graph', 'rf-health',
   'clock-health', 'roles', 'prefix-tool', 'scopes', 'my-repeaters',
   'repeater-metrics', 'foreign-traffic', 'wardriving', 'areas', 'dagi-areas',
-  'advert-intervals', 'hardware', 'power', 'owners',
+  'advert-intervals', 'hardware', 'power', 'owners', 'propagation',
 ];
 
 const THEMES = ['dark', 'light'];

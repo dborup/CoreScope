@@ -47,8 +47,8 @@ test('kiosk: only the exact value 1 turns it on', () => {
 
 test('defaults: no tour, every 60 s, the dark theme (#883 M2)', () => {
   // #968 M1: and every tile, and the 6 h remount (no operator preset).
-  eq(P('kiosk=1'), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H });
-  eq(K.parseKioskParams(null), { kiosk: false, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H });
+  eq(P('kiosk=1'), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null });
+  eq(K.parseKioskParams(null), { kiosk: false, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null });
 });
 
 test('every: parseInt, NaN or empty is 60, clamped to [15, 3600], fractions floored', () => {
@@ -77,7 +77,7 @@ test('tour: at most 12 steps', () => {
 });
 
 test('tour and every are parsed even without kiosk (the caller decides)', () => {
-  eq(P('tour=a,b&every=30'), { kiosk: false, tour: ['a', 'b'], every: 30, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H });
+  eq(P('tour=a,b&every=30'), { kiosk: false, tour: ['a', 'b'], every: 30, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null });
 });
 
 console.log('\n=== #883 live-kiosk: areaBounds ===');
@@ -191,7 +191,7 @@ const PRESET = { tour: ['AAA', 'bbb'], everySeconds: 45, theme: 'light', tiles: 
 const PP = (s, preset) => K.parseKioskParams(new URLSearchParams(s), preset);
 
 test('a bare kiosk=1 link takes the preset: tour, every, theme, tiles and the remount interval', () => {
-  eq(PP('kiosk=1', PRESET), { kiosk: true, tour: ['AAA', 'bbb'], every: 45, theme: 'light', tiles: ['rate', 'records'], remountMs: 12 * H });
+  eq(PP('kiosk=1', PRESET), { kiosk: true, tour: ['AAA', 'bbb'], every: 45, theme: 'light', tiles: ['rate', 'records'], remountMs: 12 * H, area: null });
 });
 
 test('the link wins per key: its own tour=, every= and theme= beat the preset', () => {
@@ -227,13 +227,13 @@ test('the preset never turns kiosk on: kiosk=1 is URL-only', () => {
 
 test('out-of-range or malformed preset values fall back to the built-in default', () => {
   const bad = { tour: 'AAA,bbb', everySeconds: 14, theme: 'Light', tiles: ['x'], remountHours: 25 };
-  eq(PP('kiosk=1', bad), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H });
+  eq(PP('kiosk=1', bad), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null });
   const bad2 = { tour: [7, ' ', null], everySeconds: 3601, theme: 5, tiles: 'rate', remountHours: 0.5 };
-  eq(PP('kiosk=1', bad2), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H });
+  eq(PP('kiosk=1', bad2), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null });
   assert.strictEqual(PP('kiosk=1', { everySeconds: 30.5 }).every, 60, 'a fraction');
   assert.strictEqual(PP('kiosk=1', { everySeconds: '30' }).every, 60, 'a string');
   for (const p of [null, undefined, 5, 'x', []]) {
-    eq(PP('kiosk=1', p), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H }, JSON.stringify(p));
+    eq(PP('kiosk=1', p), { kiosk: true, tour: [], every: 60, theme: 'dark', tiles: ALL_TILES, remountMs: 6 * H, area: null }, JSON.stringify(p));
   }
 });
 

@@ -45,6 +45,10 @@
   var STATUS_ROW_LABEL = 'Status';
   var LAST_REPORT_ROW_LABEL = 'Last packet reported';
   var STATUS_REPORTED_PREFIX = ' · reported ';
+  // #1182: the observer's own position (observer-approx.js positionState).
+  var POSITION_ROW_LABEL = 'Position';
+  var POSITION_TIP = 'Where the map puts this observer: GPS is the position in its own adverts, ≈ is an estimate ' +
+    'from its neighbours, None means it is not on the map. Tap None or ≈ for how to set it.';
   var UNKNOWN_VALUE = '—';
   var UNAVAILABLE_NOTICE = 'Observer status unavailable: the observer list could not be loaded, ' +
     'so observer identity, status and reported traffic are not shown on these cards.';
@@ -170,6 +174,8 @@
     STATUS_ROW_LABEL: STATUS_ROW_LABEL,
     LAST_REPORT_ROW_LABEL: LAST_REPORT_ROW_LABEL,
     STATUS_REPORTED_PREFIX: STATUS_REPORTED_PREFIX,
+    POSITION_ROW_LABEL: POSITION_ROW_LABEL,
+    POSITION_TIP: POSITION_TIP,
     UNKNOWN_VALUE: UNKNOWN_VALUE,
     UNAVAILABLE_NOTICE: UNAVAILABLE_NOTICE,
     STATUS_TIP: STATUS_TIP,

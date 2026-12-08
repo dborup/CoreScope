@@ -242,20 +242,27 @@ function buildMobileDOM(ctx, opts) {
     ctx._registerElement(realPause);
   }
 
-  if (opts.bottomNav !== false) {
+  // bottom-nav.js builds the More sheet lazily, on the first More tap, and
+  // then fires 'bottom-nav-sheet-built' synchronously. opts.sheetLater keeps
+  // the sheet out of the page until the returned buildSheet() is called.
+  function buildSheet() {
     const sheet = makeElement('div');
     sheet.setAttribute('data-bottom-nav-sheet', '');
+    const sep = makeElement('div');
+    sep.setAttribute('class', 'bottom-nav-sheet-sep');
+    sheet.appendChild(sep);
     body.appendChild(sheet);
-
+    ctx.document.dispatchEvent({ type: 'bottom-nav-sheet-built', detail: { sheet } });
+    return sheet;
+  }
+  if (opts.bottomNav !== false) {
     ['favToggle', 'searchToggle', 'customizeToggle'].forEach(id => {
       const btn = makeElement('button');
       btn.id = id;
       body.appendChild(btn);
       ctx._registerElement(btn);
     });
-    const sep = makeElement('div');
-    sep.setAttribute('class', 'bottom-nav-sheet-sep');
-    sheet.appendChild(sep);
+    if (!opts.sheetLater) buildSheet();
   }
 
   const detailSheet = makeElement('div');
@@ -264,7 +271,7 @@ function buildMobileDOM(ctx, opts) {
   body.appendChild(detailSheet);
   ctx._registerElement(detailSheet);
 
-  return { nav, realFilter, realPause };
+  return { nav, realFilter, realPause, buildSheet };
 }
 
 console.log('── #1461 mobile-page-actions behavioral tests ──');
@@ -318,6 +325,31 @@ test('mobile: idempotent — re-init does not duplicate More-sheet mirrors', () 
   const sheet = ctx.document.querySelector('[data-bottom-nav-sheet]');
   const mirrors = sheet.querySelectorAll('[data-mpa-mirror]');
   assert.strictEqual(mirrors.length, 3, 'still 3 mirrors after re-init — got ' + mirrors.length);
+});
+
+// #911: the sheet is built on the first More tap. The mirrors must be in it
+// before that tap's handler shows it: a late insert grows the bottom-anchored
+// sheet upward and moves every route one row under the finger.
+test('mobile: the More sheet gets its mirrors in the same task it is built (#911)', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/home' });
+  const runTimers = captureTimers(ctx);
+  const { buildSheet } = buildMobileDOM(ctx, { sheetLater: true });
+  loadMPA(ctx);
+  const sheet = buildSheet();
+  const ids = sheet.querySelectorAll('[data-mpa-mirror]').map(m => m.getAttribute('data-mpa-mirror'));
+  assert.deepStrictEqual(ids, ['favToggle', 'searchToggle', 'customizeToggle'],
+    'mirrors added synchronously on bottom-nav-sheet-built, no timer run — got ' + JSON.stringify(ids));
+  assert.strictEqual(sheet.children[sheet.children.length - 1].getAttribute('class'), 'bottom-nav-sheet-sep', 'mirrors sit before the separator');
+  runTimers();
+  assert.strictEqual(sheet.querySelectorAll('[data-mpa-mirror]').length, 3, 'still 3 mirrors after pending timers');
+});
+
+test('mobile: nothing polls for a More sheet that is not built yet (#911)', () => {
+  const ctx = makeSandbox({ innerWidth: 390, hash: '#/home' });
+  const runTimers = captureTimers(ctx);
+  buildMobileDOM(ctx, { sheetLater: true });
+  loadMPA(ctx);
+  assert.strictEqual(runTimers(), 0, 'no retry timer while the sheet is not built');
 });
 
 test('desktop viewport (innerWidth=1280): slot stays empty', () => {

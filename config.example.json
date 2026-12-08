@@ -544,6 +544,19 @@
     "_comment": "How long (hours) before nodes show as degraded/silent. 'infra' = repeaters & rooms, 'node' = companions & others. relayActiveHours: a repeater is shown as 'actively relaying' if its pubkey appeared as a path hop in a non-advert packet within this window (issue #662).",
     "_comment_observerThresholds": "Observer health classification. Online: last_seen < observerOnlineMinutes ago. Stale: between Online and observerStaleMinutes. Offline: beyond observerStaleMinutes. Defaults 60 / 1440 (1h / 24h) match the node thresholds for consistency and eliminate flap on low-traffic / CDN-fronted instances (#1552). Operators who want the old aggressive 10-min Online threshold can set observerOnlineMinutes: 10."
   },
+  "observerScore": {
+    "weights": {
+      "reporting": 30,
+      "position": 20,
+      "packets": 20,
+      "clock": 20,
+      "neighbors": 10
+    },
+    "packetGapMinutes": 60,
+    "neighborsStaleHours": 48,
+    "offlineCap": 30,
+    "_comment": "#1183: the observer score, 100 minus what each component costs; the values shown are the defaults. weights are the most points each component can cost and must add up to 100: reporting (Stale costs half, Offline or no status all; the observer thresholds in healthThresholds decide), position (a postnummer estimate costs half, none all), packets (a last packet more than packetGapMinutes older than the last status costs half, status but never a packet all; not scored while Offline), clock (naive timestamps half, an offset vs. the mesh of 5 min or more half, 1 h or more all; at most the weight) and neighbors (a /neighbors report sent before but not within neighborsStaleHours costs all; never sent costs nothing, the feature is opt-in). offlineCap is the highest score an Offline observer shows (0-100). Every value is a whole number, packetGapMinutes and neighborsStaleHours at least 1. Anything unusable logs one warning and the whole section uses the defaults. Sent to the browser as observerScore of /api/config/client. Requires a server restart."
+  },
   "defaultRegion": "SJC",
   "mapDefaults": {
     "center": [
