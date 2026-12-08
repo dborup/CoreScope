@@ -94,6 +94,10 @@
     powerIndependent: '--power-independent', powerRidesThrough: '--power-rides-through',
     powerBatteryOnly: '--power-battery-only', powerDaylightOnly: '--power-daylight-only',
     powerGoesDown: '--power-goes-down', powerUnknown: '--power-unknown',
+    // #1111 M2b — the Analytics Propagation tab: lifted hours / opening
+    // bands and the map's long links (public/analytics-propagation.js).
+    propLifted: '--prop-lifted', propEdge: '--prop-edge', propEdgeSuspect: '--prop-edge-suspect',
+    propEdgePersistent: '--prop-edge-persistent', propEdgeSelected: '--prop-edge-selected',
     // #882 M2 — the Live "Color by scope" palette: 12 slots, then no scope,
     // unknown scope and the overflow colour (public/live-scope-color.js).
     scope1: '--scope-1', scope2: '--scope-2', scope3: '--scope-3', scope4: '--scope-4',
@@ -164,6 +168,8 @@
   // #1017 M7 — likewise outside preset detection: no preset defines them.
   var STATION_AN_COLOR_KEYS = ['hwEsp', 'hwNrf', 'hwOther', 'hwUnknown', 'powerIndependent', 'powerRidesThrough',
     'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
+  // #1111 M2b — likewise outside preset detection: no preset defines them.
+  var PROP_COLOR_KEYS = ['propLifted', 'propEdge', 'propEdgeSuspect', 'propEdgePersistent', 'propEdgeSelected'];
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -176,7 +182,7 @@
       OWNER_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
-      STATION_AN_COLOR_KEYS.indexOf(k) === -1;
+      STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -472,6 +478,8 @@
     hwEsp: 'ESP32', hwNrf: 'nRF52', hwOther: 'Other Chip', hwUnknown: 'Hardware Not Given',
     powerIndependent: 'Independent', powerRidesThrough: 'Rides Through', powerBatteryOnly: 'Battery Only',
     powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
+    propLifted: 'Lifted Hours', propEdge: 'Long Link', propEdgeSuspect: 'Suspect Link',
+    propEdgePersistent: 'Persistent Link', propEdgeSelected: 'Selected Link',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -539,6 +547,11 @@
     powerDaylightOnly: 'Analytics, Power cut: solar without a battery',
     powerGoesDown: 'Analytics, Power cut: mains only',
     powerUnknown: 'Analytics, Power cut: no power sources given',
+    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards',
+    propEdge: 'Analytics, Propagation map: a long link (also the link ends)',
+    propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
+    propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
+    propEdgeSelected: 'Analytics, Propagation map: the selected link and its row',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -2505,6 +2518,11 @@
       var sak = STATION_AN_COLOR_KEYS[sai];
       stationAnRows += _renderColorRow(sak, section, current[sak] || _cssVarValue(sak), serverCurrent[sak]);
     }
+    var propRows = '';
+    for (var pci = 0; pci < PROP_COLOR_KEYS.length; pci++) {
+      var pck = PROP_COLOR_KEYS[pci];
+      propRows += _renderColorRow(pck, section, current[pck] || _cssVarValue(pck), serverCurrent[pck]);
+    }
     var choroRows = '';
     for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
       var dck = DAGI_CHORO_COLOR_KEYS[dci];
@@ -2533,6 +2551,7 @@
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
+      '<details class="cust-prop-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics propagation (' + PROP_COLOR_KEYS.length + ' options)</summary>' + propRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
       '<details class="cust-fonts" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Fonts</summary>' + fontRows + '</details>' +
     '</div>';
@@ -5212,6 +5231,7 @@
     FOLLOW_COLOR_KEYS: FOLLOW_COLOR_KEYS,
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
+    PROP_COLOR_KEYS: PROP_COLOR_KEYS,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,
