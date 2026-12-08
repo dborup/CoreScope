@@ -90,6 +90,11 @@ function makeLoaderCtx(apiImpl, elementsById) {
 function mockElement() {
   return { _outerHTML: '', set outerHTML(v) { this._outerHTML = v; }, get outerHTML() { return this._outerHTML; } };
 }
+// #633 M3: the bulk /observers/{id}/neighbors/metrics response with one
+// neighbour's series.
+function bulkOf(pubkey, points) {
+  return { series: [{ pubkey: pubkey, points: points }] };
+}
 
 console.log('\n=== #1865 follow-up — Observer detail "Direct Neighbors" panel ===');
 
@@ -205,7 +210,7 @@ console.log('\n=== #1865 follow-up — SNR sparkline async loader ===');
 test('loads and injects a sparkline + latest value on success', async () => {
   const el = mockElement();
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [{ timestamp: 't1', snr: 5 }, { timestamp: 't2', snr: 8 }] }),
+    () => Promise.resolve(bulkOf('abc123', [{ timestamp: 't1', snr: 5 }, { timestamp: 't2', snr: 8 }])),
     { 'nb-spark-abc123': el }
   );
   vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
@@ -217,7 +222,7 @@ test('loads and injects a sparkline + latest value on success', async () => {
 test('shows a single value (no sparkline) when only one data point exists', async () => {
   const el = mockElement();
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [{ timestamp: 't1', snr: 4.5 }] }),
+    () => Promise.resolve(bulkOf('abc123', [{ timestamp: 't1', snr: 4.5 }])),
     { 'nb-spark-abc123': el }
   );
   vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
@@ -229,7 +234,7 @@ test('shows a single value (no sparkline) when only one data point exists', asyn
 test('shows a neutral "no data" state, not an error, when metrics is empty', async () => {
   const el = mockElement();
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [] }),
+    () => Promise.resolve(bulkOf('abc123', [])),
     { 'nb-spark-abc123': el }
   );
   vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
@@ -251,7 +256,7 @@ test('a failed fetch degrades to a neutral dash, not a thrown error', async () =
 test('a sparkline with data is marked clickable (data-nb-pubkey), for the expand-to-modal feature', async () => {
   const el = mockElement();
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [{ timestamp: 't1', snr: 5 }, { timestamp: 't2', snr: 8 }] }),
+    () => Promise.resolve(bulkOf('abc123', [{ timestamp: 't1', snr: 5 }, { timestamp: 't2', snr: 8 }])),
     { 'nb-spark-abc123': el }
   );
   vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
@@ -262,12 +267,59 @@ test('a sparkline with data is marked clickable (data-nb-pubkey), for the expand
 test('the "no data" state is not marked clickable (nothing to expand)', async () => {
   const el = mockElement();
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [] }),
+    () => Promise.resolve(bulkOf('abc123', [])),
     { 'nb-spark-abc123': el }
   );
   vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
   await apiCtx.window.loadNeighborSnrSparklines('obs1', { neighbors: [{ pubkey: 'abc123' }] });
   assert.ok(!el.outerHTML.includes('data-nb-pubkey'));
+});
+
+console.log('\n=== #633 M3 — one bulk sparkline request, not one per neighbour ===');
+
+test('three neighbours: exactly one request, to the bulk endpoint, and each row gets its own series', async () => {
+  const calls = [];
+  const els = { 'nb-spark-aa': mockElement(), 'nb-spark-bb': mockElement(), 'nb-spark-cc': mockElement() };
+  const apiCtx = makeLoaderCtx((path) => {
+    calls.push(path);
+    return Promise.resolve({ series: [
+      { pubkey: 'aa', points: [{ timestamp: 't1', snr: 1 }, { timestamp: 't2', snr: 2 }] },
+      { pubkey: 'bb', points: [{ timestamp: 't1', snr: -7.5 }] },
+      { pubkey: 'cc', points: [] },
+    ] });
+  }, els);
+  vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
+  await apiCtx.window.loadNeighborSnrSparklines('obs/1', { neighbors: [{ pubkey: 'aa' }, { pubkey: 'bb' }, { pubkey: 'cc' }] });
+  assert.deepStrictEqual(calls, ['/observers/obs%2F1/neighbors/metrics'], 'one bulk request, got ' + JSON.stringify(calls));
+  assert.ok(els['nb-spark-aa'].outerHTML.includes('<svg') && els['nb-spark-aa'].outerHTML.includes('2.0 dB'), 'aa: sparkline + latest');
+  assert.ok(els['nb-spark-bb'].outerHTML.includes('-7.5 dB') && !els['nb-spark-bb'].outerHTML.includes('<svg'), 'bb: single value');
+  assert.ok(/no data/.test(els['nb-spark-cc'].outerHTML), 'cc: no data');
+});
+
+test('a neighbour missing from the bulk response shows "no data", not another row\'s series', async () => {
+  const els = { 'nb-spark-aa': mockElement(), 'nb-spark-zz': mockElement() };
+  const apiCtx = makeLoaderCtx(() => Promise.resolve(bulkOf('aa', [{ timestamp: 't1', snr: 3 }, { timestamp: 't2', snr: 4 }])), els);
+  vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
+  await apiCtx.window.loadNeighborSnrSparklines('obs1', { neighbors: [{ pubkey: 'aa' }, { pubkey: 'zz' }] });
+  assert.ok(/no data/.test(els['nb-spark-zz'].outerHTML));
+  assert.ok(!els['nb-spark-zz'].outerHTML.includes('data-nb-pubkey'));
+});
+
+test('no neighbours (or no placeholders in the DOM): no request at all', async () => {
+  let n = 0;
+  const apiCtx = makeLoaderCtx(() => { n++; return Promise.resolve({ series: [] }); }, {});
+  vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
+  await apiCtx.window.loadNeighborSnrSparklines('obs1', { neighbors: [] });
+  await apiCtx.window.loadNeighborSnrSparklines('obs1', { neighbors: [{ pubkey: 'not-in-dom' }] });
+  assert.strictEqual(n, 0);
+});
+
+test('a failed bulk fetch degrades every row to a neutral dash', async () => {
+  const els = { 'nb-spark-aa': mockElement(), 'nb-spark-bb': mockElement() };
+  const apiCtx = makeLoaderCtx(() => Promise.reject(new Error('boom')), els);
+  vm.runInContext(fs.readFileSync('public/observer-detail.js', 'utf8'), apiCtx);
+  await apiCtx.window.loadNeighborSnrSparklines('obs1', { neighbors: [{ pubkey: 'aa' }, { pubkey: 'bb' }] });
+  assert.ok(els['nb-spark-aa'].outerHTML.includes('—') && els['nb-spark-bb'].outerHTML.includes('—'));
 });
 
 console.log('\n=== #1865 follow-up — SNR history expand-to-modal ===');
@@ -298,10 +350,10 @@ function fakeModalDom() {
 test('clicking a cached sparkline opens a modal with a dual-axis SNR/heard-secs-ago chart', async () => {
   let lastChartConfig = null;
   const apiCtx = makeLoaderCtx(
-    () => Promise.resolve({ metrics: [
+    () => Promise.resolve(bulkOf('abc123', [
       { timestamp: '2026-07-26T10:00:00Z', snr: 5, heardSecsAgo: 60 },
       { timestamp: '2026-07-26T11:00:00Z', snr: 8, heardSecsAgo: 90 },
-    ] }),
+    ])),
     { 'nb-spark-abc123': mockElement() }
   );
   apiCtx.document = fakeModalDom();
@@ -337,7 +389,7 @@ test('clicking a cached sparkline opens a modal with a dual-axis SNR/heard-secs-
 
 test('openNeighborSnrModal is a no-op for a pubkey with no cached data', () => {
   let chartCalled = false;
-  const apiCtx = makeLoaderCtx(() => Promise.resolve({ metrics: [] }), {});
+  const apiCtx = makeLoaderCtx(() => Promise.resolve(bulkOf('abc123', [])), {});
   apiCtx.document = fakeModalDom();
   apiCtx.Chart = function() { chartCalled = true; return { destroy() {} }; };
   vm.createContext(apiCtx);

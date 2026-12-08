@@ -625,6 +625,10 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
+	// #633 M3: every visible neighbour's SNR history in one request. A
+	// static path, registered before {pubkey} so it can never be read as
+	// a neighbour key.
+	r.HandleFunc("/api/observers/{id}/neighbors/metrics", s.handleObserverNeighborSeries).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors/{pubkey}/metrics", s.handleObserverNeighborMetrics).Methods("GET")
 	// Must be registered before /api/observers/{id} below -- both are
 	// 3-segment patterns and gorilla/mux matches registration order, so
