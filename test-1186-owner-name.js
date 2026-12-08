@@ -82,8 +82,10 @@ test('the form: checkbox with its explanation, disabled without a name, one send
   assert.ok(!src.includes('Optional, not shown publicly'), 'the old placeholder says the name is never public');
   assert.ok(/\(acc\.displayName \? '' : ' disabled'\)/.test(src), 'the box is not disabled without a saved name');
   assert.ok(/nameInput\.addEventListener\('input', nameChanged\)/.test(src), 'typing does not update the box');
-  assert.ok(/namePublic\.addEventListener\('change', saveProfile\)/.test(src), 'a tick does not save');
-  const save = src.slice(src.indexOf('function saveProfile()'), src.indexOf("nameInput.addEventListener('input'"));
+  assert.ok(/namePublic\.addEventListener\('change', function \(\) \{ saveProfile\(namePublic\); \}\)/.test(src), 'a tick does not save with the box as its opener');
+  const save = src.slice(src.indexOf('function saveProfile(opener)'), src.indexOf("nameInput.addEventListener('input'"));
+  assert.ok(save.length > 0 && /landFocus\(el, revert \|\| opener\.disabled \? el\.querySelector\('#acctStatus'\) : opener\)/.test(save),
+    'a settled save does not give focus back to its opener, or to the status line when it went back (#1190)');
   assert.ok(/call\('POST', '\/account\/profile', body\)/.test(save) && /waitApplied\(res && res\.requestId/.test(save),
     'the save does not wait for the applied write (the read that drops the owner list)');
   assert.strictEqual((src.match(/'\/account\/profile'/g) || []).length, 1, 'more than one profile sender');

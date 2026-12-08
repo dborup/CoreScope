@@ -26,7 +26,10 @@
  *   6. a failed save puts the box back (an HTTP 500 on the POST, and the
  *      ingestor's status "error", whose reason is shown); a write the poll
  *      cannot confirm keeps the tick and says it may still be saved
- *      (review PR#1193 #1, #6).
+ *      (review PR#1193 #1, #6);
+ *   7. a save started with Space on the focused box gives focus back to
+ *      the box once saved, and puts it on the status line when the save
+ *      failed and the box went back (#1190 rule; PR#1193 focus fix).
  *
  * Usage:
  *   BASE_URL=http://localhost:13700 node test-1186-owner-name-e2e.js
@@ -274,6 +277,61 @@ function owners(st) {
       assert(await page.$eval('#acctStatus', (e) => e.getAttribute('data-kind')) === 'warn', 'not a warning');
       await shot(page, '1186-account-unconfirmed-' + v.tag + '-' + v.theme);
       assert(st.posts.length === 3 && st.posts.every((b) => b.showNamePublic === true), 'bodies ' + JSON.stringify(st.posts));
+      assert(errors.length === 0, errors.join('; '));
+      await ctx.close();
+    });
+  }
+
+  // The save disables the box, the name and Save, which drops focus to
+  // <body>; once it settles focus goes back to the box that started it, or
+  // onto the status line when the save failed and the box went back
+  // (#1190 rule, as account-identities.js; review PR#1193 focus).
+  for (const v of [{ tag: '375x560', viewport: { width: 375, height: 560 }, touch: true, theme: 'light' },
+    { tag: '1280x800', viewport: { width: 1280, height: 800 }, touch: false, theme: 'dark' }]) {
+    await step(v.tag + ' ' + v.theme + ': Space on the box keeps focus on it when saved, on the status line when it fails', async () => {
+      const st = { applied: { displayName: 'Anna', showNamePublic: false }, contact: 'Borup', posts: [], queued: {} };
+      const ctx = await newCtx(v, st);
+      const page = await ctx.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await openAccount(page);
+      await page.$eval('.acct-profile', (e) => e.scrollIntoView({ block: 'center' }));
+      // spaceAndSettle ticks or unticks the focused box with Space and
+      // returns where focus is at the moment the save settled (in the
+      // same task as the status change), plus the status text.
+      const spaceAndSettle = async () => {
+        await page.focus(BOX);
+        assert(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'acctNamePublic', 'the box did not take focus');
+        await page.keyboard.press('Space');
+        await page.waitForFunction(() => /Saving/.test(document.querySelector('#acctStatus').textContent), null, { timeout: 5000 });
+        const h = await page.waitForFunction(() => {
+          const s = document.querySelector('#acctStatus');
+          if (document.querySelector('#acctName').disabled || /Saving/.test(s.textContent)) return null;
+          const a = document.activeElement;
+          return { focus: a === document.body ? 'body' : (a && (a.id || a.tagName)) || 'none', status: s.textContent };
+        }, null, { timeout: 20000 });
+        return h.jsonValue();
+      };
+
+      let r = await spaceAndSettle();
+      assert(/^Saved\./.test(r.status), 'tick status: ' + r.status);
+      assert(r.focus === 'acctNamePublic', 'after "Saved." focus is on ' + r.focus + ', not the box');
+      assert(await page.isChecked(BOX), 'Space did not tick the box');
+
+      st.failPost = 500;
+      r = await spaceAndSettle();
+      assert(r.status === 'Could not save the name.', '500 status: ' + r.status);
+      assert(r.focus === 'acctStatus', 'after a 500 focus is on ' + r.focus + ', not the status line');
+      assert(await page.isChecked(BOX), 'the 500 did not put the box back');
+
+      st.failPost = 0;
+      st.result = 'error';
+      r = await spaceAndSettle();
+      assert(r.status === 'Could not save the name: account not found.', 'refused status: ' + r.status);
+      assert(r.focus === 'acctStatus', 'after a refusal focus is on ' + r.focus + ', not the status line');
+      assert(await page.isChecked(BOX), 'the refusal did not put the box back');
+      await shot(page, '1186-account-focus-refused-' + v.tag + '-' + v.theme);
+      assert(st.posts.length === 3 && st.posts[0].showNamePublic === true && st.posts[1].showNamePublic === false, 'bodies ' + JSON.stringify(st.posts));
       assert(errors.length === 0, errors.join('; '));
       await ctx.close();
     });

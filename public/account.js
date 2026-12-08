@@ -1186,7 +1186,10 @@
       namePublic.disabled = empty;
       if (empty) namePublic.checked = false;
     }
-    function saveProfile() {
+    // opener is the control that started the save: disabling it dropped
+    // focus to <body>, so settle gives it back, or puts it on the status
+    // line when the save failed and the box went back (#1190).
+    function saveProfile(opener) {
       var v = view;
       var body = profileBody(nameInput.value, namePublic.checked);
       var was = { show: !!state.account.showNamePublic };
@@ -1194,6 +1197,7 @@
         profileSave.disabled = nameInput.disabled = false;
         if (revert) namePublic.checked = was.show;
         nameChanged();
+        if (v.alive) landFocus(el, revert || opener.disabled ? el.querySelector('#acctStatus') : opener);
       }
       profileSave.disabled = nameInput.disabled = namePublic.disabled = true;
       showStatus({ text: 'Saving…', kind: 'info' });
@@ -1215,10 +1219,11 @@
       });
     }
     nameInput.addEventListener('input', nameChanged);
-    namePublic.addEventListener('change', saveProfile);
+    namePublic.addEventListener('change', function () { saveProfile(namePublic); });
     profile.addEventListener('submit', function (e) {
       e.preventDefault();
-      saveProfile();
+      var a = root.document.activeElement;
+      saveProfile(a && a !== profile && profile.contains(a) ? a : profileSave);
     });
     el.querySelector('.acct-signout').addEventListener('click', function () {
       call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
