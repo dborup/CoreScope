@@ -28,9 +28,10 @@
  *      slide-over has a Score row after Status with the breakdown; a
  *      deduction (≥ 44 px) opens its help as a bottom sheet inside the
  *      screen; Escape closes the help only; no sideways scroll.
- *   4. 375x560 and 360x640 with touch: with the column revealed every
- *      Score cell is at least 24 px high (WCAG 2.5.8; 22 px before the
- *      PR#1205 owner decision) and a real tap opens its breakdown.
+ *   4. 375x560 light and 360x640 dark with touch, the column revealed:
+ *      every Score cell is hit 11.5 px above and below its centre (a 24 px
+ *      band, WCAG 2.5.8), and a real tap 11.5 px below the centre opens
+ *      the breakdown.
  *   5. axe (the CI ruleset) on the breakdown and a help topic, both sizes
  *      and themes.
  *
@@ -410,21 +411,41 @@ async function phone(page, base, theme) {
 }
 
 // WCAG 2.5.8 (owner decision on PR#1205): with the column revealed on a
-// phone, every Score cell is at least 24 px high to tap (22 px before), and
-// a real tap on one opens its breakdown.
+// phone, every Score cell can be hit anywhere in a band at least 24 px high,
+// centred on it, while the visible box keeps its natural height (21-22 px,
+// depending on the font). The hit area is the span's ::after layer.
+//   - Hit probes: elementFromPoint 11.5 px above and below each cell's
+//     centre lands on that cell (its box alone does not reach there).
+//   - A real tap 11.5 px below the Lag cell's centre opens its breakdown.
+const HIT_REACH = 11.5;
+
 async function phoneTapTarget(page, base) {
   await page.goto(base + '/#/observers');
   await tableReady(page);
   await reveal(page);
-  const boxes = await page.$$eval('#obsTable tbody [data-testid="obs-cell-score"] .obs-score', ss => ss.map(s => {
-    const r = s.getBoundingClientRect();
-    return { id: s.closest('tr').getAttribute('data-observer-id'), w: r.width, h: r.height };
-  }));
-  assert.ok(boxes.length >= Object.keys(WANT).length, 'score cells: ' + boxes.length);
-  for (const b of boxes) assert.ok(b.h >= 24 && b.w >= 24, 'Score tap target under 24 px: ' + JSON.stringify(b));
+  // A temporary margin under the table lets even the last row scroll to
+  // mid-screen, clear of the fixed bottom nav; it is removed afterwards.
+  const hits = await page.$$eval('#obsTable tbody [data-testid="obs-cell-score"] .obs-score', (ss, reach) => {
+    const tbl = document.getElementById('obsTable');
+    tbl.style.marginBottom = '100vh';
+    try {
+      return ss.map(s => {
+        s.scrollIntoView({ block: 'center' });
+        const r = s.getBoundingClientRect();
+        const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        const on = y => { const t = document.elementFromPoint(cx, y); return !!(t && t.closest('.obs-score') === s); };
+        return { id: s.closest('tr').getAttribute('data-observer-id'), w: r.width, h: r.height, centre: on(cy), up: on(cy - reach), down: on(cy + reach) };
+      });
+    } finally { tbl.style.marginBottom = ''; }
+  }, HIT_REACH);
+  assert.ok(hits.length >= Object.keys(WANT).length, 'score cells: ' + hits.length);
+  for (const b of hits) assert.ok(b.centre && b.up && b.down && b.w >= 24, 'Score tap target under 24 px: ' + JSON.stringify(b));
+  // A real finger tap outside the visible box, inside the 24 px band.
   await page.$eval(scoreSel(LAG), s => s.scrollIntoView({ block: 'center' }));
   await page.waitForTimeout(300);
-  await tapWhenSettled(page, scoreSel(LAG), { minHeight: 24 });
+  const box = await page.$eval(scoreSel(LAG), s => { const r = s.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, h: r.height }; });
+  assert.ok(box.h / 2 < HIT_REACH, 'the probe must lie outside the visible box: ' + JSON.stringify(box));
+  await page.touchscreen.tap(box.x, box.y + HIT_REACH);
   await dialogOpen(page, BD);
   assert.deepEqual(await breakdownOf(page), WANT[LAG].deds);
   assert.deepEqual(page._errors, []);
@@ -491,9 +512,9 @@ async function main() {
         finally { await page.context().close(); }
       });
     }
-    for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
-      await step(vp.width + 'x' + vp.height + ' touch: the revealed Score cell is at least 24 px high and a tap opens it', async () => {
-        const page = await newPage(browser, 'light', vp, true);
+    for (const vp of [{ width: 375, height: 560, theme: 'light' }, { width: 360, height: 640, theme: 'dark' }]) {
+      await step(vp.width + 'x' + vp.height + ' touch ' + vp.theme + ': a 24 px hit band on every Score cell, a tap at its edge opens it', async () => {
+        const page = await newPage(browser, vp.theme, { width: vp.width, height: vp.height }, true);
         try { await phoneTapTarget(page, srv.base); }
         finally { await page.context().close(); }
       });

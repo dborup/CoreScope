@@ -8570,16 +8570,20 @@ p.scope-check-note { margin: 6px 0 0; }
  * No per-row SVG or <button> (the render cost #1199 had to remove). */
 .obs-table td[data-testid="obs-cell-score"] { max-width: none; overflow: visible; white-space: nowrap; }
 .obs-score {
-  display: inline-block; min-width: 3.6em; border-radius: 3px; cursor: pointer;
-  /* WCAG 2.5.8: at least 24 px high to tap (22 px with 1px/6px padding on
-   * a phone). One more pixel of padding top and bottom, taken back by the
-   * negative margins, so the margin box, the line box and the row height
-   * stay as they were with any font. */
-  padding: 2px 2px 7px; margin: -1px 0; min-height: 24px;
+  display: inline-block; min-width: 3.6em; padding: 1px 2px 6px; border-radius: 3px; cursor: pointer;
+  position: relative; /* anchors the ::after hit area */
   font-variant-numeric: tabular-nums; color: var(--text);
   background:
     linear-gradient(var(--obs-score-band), var(--obs-score-band)) 0 100% / var(--obs-score-pct, 0%) 3px no-repeat,
     linear-gradient(var(--border), var(--border)) 0 100% / 100% 3px no-repeat;
+}
+/* WCAG 2.5.8: a tap target at least 24 px high. The box itself stays as it
+ * is (21-22 px, depending on the font), so no row changes height; this
+ * absolutely positioned layer is part of the span for hit-testing and is
+ * centred on it, at least 24 px high. It takes no space in the layout. */
+.obs-score::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  height: max(100%, 24px); transform: translateY(-50%);
 }
 .obs-score:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .obs-score-good { --obs-score-band: var(--obs-score-good); }
