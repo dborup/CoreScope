@@ -28,7 +28,10 @@
  *      slide-over has a Score row after Status with the breakdown; a
  *      deduction (≥ 44 px) opens its help as a bottom sheet inside the
  *      screen; Escape closes the help only; no sideways scroll.
- *   4. axe (the CI ruleset) on the breakdown and a help topic, both sizes
+ *   4. 375x560 and 360x640 with touch: with the column revealed every
+ *      Score cell is at least 24 px high (WCAG 2.5.8; 22 px before the
+ *      PR#1205 owner decision) and a real tap opens its breakdown.
+ *   5. axe (the CI ruleset) on the breakdown and a help topic, both sizes
  *      and themes.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
@@ -406,6 +409,27 @@ async function phone(page, base, theme) {
   assert.deepEqual(page._errors, []);
 }
 
+// WCAG 2.5.8 (owner decision on PR#1205): with the column revealed on a
+// phone, every Score cell is at least 24 px high to tap (22 px before), and
+// a real tap on one opens its breakdown.
+async function phoneTapTarget(page, base) {
+  await page.goto(base + '/#/observers');
+  await tableReady(page);
+  await reveal(page);
+  const boxes = await page.$$eval('#obsTable tbody [data-testid="obs-cell-score"] .obs-score', ss => ss.map(s => {
+    const r = s.getBoundingClientRect();
+    return { id: s.closest('tr').getAttribute('data-observer-id'), w: r.width, h: r.height };
+  }));
+  assert.ok(boxes.length >= Object.keys(WANT).length, 'score cells: ' + boxes.length);
+  for (const b of boxes) assert.ok(b.h >= 24 && b.w >= 24, 'Score tap target under 24 px: ' + JSON.stringify(b));
+  await page.$eval(scoreSel(LAG), s => s.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(300);
+  await tapWhenSettled(page, scoreSel(LAG), { minHeight: 24 });
+  await dialogOpen(page, BD);
+  assert.deepEqual(await breakdownOf(page), WANT[LAG].deds);
+  assert.deepEqual(page._errors, []);
+}
+
 async function axe(browser, base, theme, phoneView) {
   const { AxeBuilder } = require('@axe-core/playwright');
   const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
@@ -464,6 +488,13 @@ async function main() {
       await step('375x560 touch ' + theme + ': the slide-over Score row and a bottom-sheet help topic', async () => {
         const page = await newPage(browser, theme, { width: 375, height: 560 }, true);
         try { await phone(page, srv.base, theme); }
+        finally { await page.context().close(); }
+      });
+    }
+    for (const vp of [{ width: 375, height: 560 }, { width: 360, height: 640 }]) {
+      await step(vp.width + 'x' + vp.height + ' touch: the revealed Score cell is at least 24 px high and a tap opens it', async () => {
+        const page = await newPage(browser, 'light', vp, true);
+        try { await phoneTapTarget(page, srv.base); }
         finally { await page.context().close(); }
       });
     }

@@ -8552,7 +8552,12 @@ p.scope-check-note { margin: 6px 0 0; }
  * No per-row SVG or <button> (the render cost #1199 had to remove). */
 .obs-table td[data-testid="obs-cell-score"] { max-width: none; overflow: visible; white-space: nowrap; }
 .obs-score {
-  display: inline-block; min-width: 3.6em; padding: 1px 2px 6px; border-radius: 3px; cursor: pointer;
+  display: inline-block; min-width: 3.6em; border-radius: 3px; cursor: pointer;
+  /* WCAG 2.5.8: at least 24 px high to tap (22 px with 1px/6px padding on
+   * a phone). One more pixel of padding top and bottom, taken back by the
+   * negative margins, so the margin box, the line box and the row height
+   * stay as they were with any font. */
+  padding: 2px 2px 7px; margin: -1px 0; min-height: 24px;
   font-variant-numeric: tabular-nums; color: var(--text);
   background:
     linear-gradient(var(--obs-score-band), var(--obs-score-band)) 0 100% / var(--obs-score-pct, 0%) 3px no-repeat,
