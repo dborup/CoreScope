@@ -30,8 +30,9 @@
  *      screen; Escape closes the help only; no sideways scroll.
  *   4. 375x560 light and 360x640 dark with touch, the column revealed:
  *      every Score cell is hit 11.5 px above and below its centre (a 24 px
- *      band, WCAG 2.5.8), and a real tap 11.5 px below the centre opens
- *      the breakdown.
+ *      band, WCAG 2.5.8), the rows are as high as with the plain box (the
+ *      band takes no space), and a real tap 11.5 px below the centre
+ *      opens the breakdown.
  *   5. axe (the CI ruleset) on the breakdown and a help topic, both sizes
  *      and themes.
  *
@@ -416,15 +417,22 @@ async function phone(page, base, theme) {
 // depending on the font). The hit area is the span's ::after layer.
 //   - Hit probes: elementFromPoint 11.5 px above and below each cell's
 //     centre lands on that cell (its box alone does not reach there).
+//   - Row pin (review F2): every row is as high as it is with the plain
+//     pre-PR#1205 box (padding 1px 2px 6px, no margin, no min-height, no
+//     hit layer) injected, so any change to the box that moves the rows
+//     fails, whatever the font.
 //   - A real tap 11.5 px below the Lag cell's centre opens its breakdown.
 const HIT_REACH = 11.5;
+const PLAIN_SCORE_BOX = '#obsTable .obs-score { padding: 1px 2px 6px !important; margin: 0 !important; min-height: 0 !important; height: auto !important; position: static !important; }'
+  + ' #obsTable .obs-score::after { content: none !important; }';
 
 async function phoneTapTarget(page, base) {
   await page.goto(base + '/#/observers');
   await tableReady(page);
   await reveal(page);
   // A temporary margin under the table lets even the last row scroll to
-  // mid-screen, clear of the fixed bottom nav; it is removed afterwards.
+  // mid-screen, clear of the fixed bottom nav; it is removed before the
+  // row heights are read.
   const hits = await page.$$eval('#obsTable tbody [data-testid="obs-cell-score"] .obs-score', (ss, reach) => {
     const tbl = document.getElementById('obsTable');
     tbl.style.marginBottom = '100vh';
@@ -440,6 +448,19 @@ async function phoneTapTarget(page, base) {
   }, HIT_REACH);
   assert.ok(hits.length >= Object.keys(WANT).length, 'score cells: ' + hits.length);
   for (const b of hits) assert.ok(b.centre && b.up && b.down && b.w >= 24, 'Score tap target under 24 px: ' + JSON.stringify(b));
+  // F2: the hit area takes no space. Rows with the rule as shipped must
+  // equal rows with the plain box.
+  const rowHeights = () => page.$$eval('#obsTable tbody tr[data-observer-id]', trs => trs.map(tr => tr.getBoundingClientRect().height));
+  const shipped = await rowHeights();
+  const plain = await page.evaluate(async (css) => {
+    const st = document.createElement('style');
+    st.textContent = css;
+    document.head.appendChild(st);
+    const hs = Array.from(document.querySelectorAll('#obsTable tbody tr[data-observer-id]'), tr => tr.getBoundingClientRect().height);
+    st.remove();
+    return hs;
+  }, PLAIN_SCORE_BOX);
+  assert.deepEqual(shipped, plain, 'row heights with the Score column revealed differ from the plain box');
   // A real finger tap outside the visible box, inside the 24 px band.
   await page.$eval(scoreSel(LAG), s => s.scrollIntoView({ block: 'center' }));
   await page.waitForTimeout(300);
@@ -513,7 +534,7 @@ async function main() {
       });
     }
     for (const vp of [{ width: 375, height: 560, theme: 'light' }, { width: 360, height: 640, theme: 'dark' }]) {
-      await step(vp.width + 'x' + vp.height + ' touch ' + vp.theme + ': a 24 px hit band on every Score cell, a tap at its edge opens it', async () => {
+      await step(vp.width + 'x' + vp.height + ' touch ' + vp.theme + ': a 24 px hit band on every Score cell, rows unchanged, a tap at its edge opens it', async () => {
         const page = await newPage(browser, vp.theme, { width: vp.width, height: vp.height }, true);
         try { await phoneTapTarget(page, srv.base); }
         finally { await page.context().close(); }
