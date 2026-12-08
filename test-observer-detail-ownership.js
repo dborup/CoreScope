@@ -40,6 +40,7 @@ function harness() {
     HEALTH_THRESHOLDS: {}, escapeHtml: s => String(s), timeAgo: () => 'now',
     formatSkew: s => s + ' seconds', renderSkewBadge: () => '', observerSkewSeverity: () => 'ok',
     registerPage: (name, mod) => { page = mod; },
+    location: { hash: '' }, // #633 M2: the ?section= deep link reads it
     api(url, options) {
       if (url === '/observers') return Promise.resolve({ observers: [] });
       if (url.includes('/neighbors') || url.includes('/metrics/summary')) return Promise.resolve({ neighbors: [] });
@@ -48,6 +49,8 @@ function harness() {
       return new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
     },
   });
+  // #633 M2: the Direct Neighbors table formats through the shared helper.
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-neighbor-report.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-detail.js'), 'utf8'), context);
   function visit(id) {
     page.destroy();

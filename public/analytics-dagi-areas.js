@@ -423,12 +423,24 @@
     return box;
   }
 
+  /** #1042 M3: the area's 7-day Network Digest (Tools), by the filter's
+   *  param and code (a street-postcode group's key), so the digest opens
+   *  on the same area; null without an entry. */
+  function digestLink(doc, entry) {
+    if (!entry || !entry.param || entry.code == null) return null;
+    var a = make(doc, 'a', 'analytics-dagi-digest-link', 'Digest for this area →');
+    a.href = '#/tools/network-digest?window=7d&' + encodeURIComponent(entry.param) + '=' + encodeURIComponent(String(entry.code));
+    return a;
+  }
+
   function buildOverview(doc, entry, resp) {
     var card = make(doc, 'section', 'analytics-dagi-card');
     card.setAttribute('aria-label', 'Area overview');
     var head = make(doc, 'div', 'analytics-dagi-head');
     head.appendChild(make(doc, 'h3', 'analytics-dagi-title', (entry && entry.label) || (resp.row && resp.row.name) || ''));
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
+    var digest = digestLink(doc, entry);
+    if (digest) head.appendChild(digest);
     card.appendChild(head);
     card.appendChild(buildCards(doc, resp));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');

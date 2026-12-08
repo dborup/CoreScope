@@ -1742,6 +1742,22 @@ img.brand-logo {
  * rule (max-width + text-overflow) would paint an overflowing button as "…". */
 .data-table td.obs-nb-scope-actions { max-width: none; overflow: visible; white-space: nowrap; }
 
+/* #633 M2: the observer page's Direct Neighbors section (was inline style=).
+ * Existing variables only; the heading is the ?section=neighbors target. */
+/* Below the 52 px sticky .top-nav when scrolled to; a focus target only
+ * (tabindex=-1, never reached by Tab), so no focus ring. */
+.obs-dn-heading { margin: 0 0 6px; scroll-margin-top: 64px; }
+.obs-dn-heading:focus { outline: none; }
+.obs-dn-summary { font-size: 12px; font-weight: normal; margin-left: 6px; }
+.obs-dn-note { font-size: 12px; }
+.obs-dn-asof { font-size: 11px; margin-top: 6px; }
+.obs-dn-spark { font-size: 10px; }
+/* A 24 px tap target for the neighbor link, still ellipsized in its cell. */
+.obs-dn-table a.obs-dn-link {
+  display: inline-block; min-height: 24px; line-height: 24px; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+
 /* Observer Neighbors scope review: give both decision buttons a real table
  * column on phones, then let the existing fluid wrapper scroll it. Without
  * a min-width, .data-table's max-width:0 cells ellipsize the buttons while
@@ -8087,6 +8103,8 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-head { margin-bottom: 12px; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
+/* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
+.analytics-dagi-digest-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
@@ -8703,3 +8721,34 @@ p.scope-check-note { margin: 6px 0 0; }
   .prop-an-show { grid-column: 1; grid-row: auto; justify-self: start; }
 }
 /* end #1111 M2b */
+
+/* #1042 M3 — Tools › Network Digest: the area filter in the filter row, the
+   scope line and the regional sections (gone quiet, missing observers,
+   busiest repeaters). Lists read as 44 px tap rows, like the Areas tab's. */
+/* #1216 N1: on a phone the last row clears the bottom nav (0px on desktop),
+ * as .analytics-page and .compare-page do. */
+.network-digest-page { padding-bottom: calc(24px + var(--bottom-nav-reserve, 0px)); }
+.network-digest-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin: 12px 0 16px; }
+.network-digest-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.network-digest-scope:empty { display: none; }
+.network-digest-scope { margin: 0 0 8px; }
+.network-digest-scope-name { font-size: 16px; font-weight: var(--fw-medium); color: var(--text); overflow-wrap: anywhere; }
+.network-digest-scope-note { font-size: 12px; margin-top: 2px; }
+.network-digest-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+.network-digest-sections > .network-digest-origin-note { grid-column: 1 / -1; margin: 0; }
+.network-digest-section-list { display: contents; }
+.network-digest-section { margin: 0; min-width: 0; }
+.network-digest-section-title { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 16px; color: var(--text); }
+.network-digest-section-note { margin: 0 0 8px; font-size: 12px; }
+.network-digest-empty { margin: 8px 0; font-size: 13px; }
+.network-digest-foot { margin: 8px 0 0; font-size: 12px; }
+.network-digest-list { margin: 0; padding: 0; list-style: none; }
+.network-digest-list li { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; border-bottom: 1px solid var(--border); }
+.network-digest-name { flex: 1 1 10em; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.network-digest-meta { flex: 1 1 100%; margin: -8px 0 8px; font-size: 12px; color: var(--text-muted); }
+.network-digest-rank { min-width: 1.5em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.network-digest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.network-digest-gap-link { color: var(--link-color); display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 600px) {
+  .network-digest-sections { grid-template-columns: minmax(0, 1fr); }
+}
