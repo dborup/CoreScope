@@ -38,9 +38,8 @@
     return (id && (id.label || id.name)) || 'Companion';
   }
 
-  function dateText(ms) {
-    try { return new Date(ms).toLocaleDateString(); } catch (e) { return ''; }
-  }
+  // The account pages' one date format (account.js, #1170 I2).
+  function dateText(ms) { return root.Account.dateText(ms); }
 
   // lastSignInText is the line under a companion.
   function lastSignInText(id) {
@@ -145,7 +144,7 @@
 
   // render fills host with the section. deps (from account.js):
   //   account, call, poll(id, onUpdate), stopPoll(), waitApplied(id, onDone),
-  //   refresh(flash), confirmRemove(identity), signWithCompanion(kind, challengePath, signedPath, status),
+  //   refresh(flash), confirmRemove(identity, opener), signWithCompanion(kind, challengePath, signedPath, status),
   //   searchCompanions(input, results, onPick), flash, signatureAdd (the
   //   site offers adding by signature: config signatureAdd).
   function render(host, deps) {
@@ -194,7 +193,7 @@
     if (count > 1) {
       var rm = button('btn-secondary acct-btn-danger', 'Remove', 'account-companion-remove');
       rm.setAttribute('aria-label', 'Remove ' + title(id));
-      rm.addEventListener('click', function () { deps.confirmRemove(id); });
+      rm.addEventListener('click', function () { deps.confirmRemove(id, rm); });
       actions.appendChild(rm);
     }
     li.appendChild(actions);
@@ -267,7 +266,7 @@
       btns.forEach(function (b, i) {
         row.appendChild(b);
         var kind = b.getAttribute('data-testid') === 'account-add-usb' ? 'serial' : 'bluetooth';
-        b.addEventListener('click', function () { viaDevice(kind, btns, status, add, deps); });
+        b.addEventListener('click', function () { viaDevice(kind, btns, status, add, deps, b); });
       });
       box.appendChild(row);
       box.appendChild(status);
@@ -296,7 +295,8 @@
     deps.searchCompanions(input, results, function (pubkey) { startCode(pubkey, status, add, deps); });
   }
 
-  function viaDevice(kind, btns, status, add, deps) {
+  // opener is the button pressed: a closed picker gives focus back to it.
+  function viaDevice(kind, btns, status, add, deps, opener) {
     function busy(on) { btns.forEach(function (b) { b.disabled = on; }); }
     busy(true);
     deps.signWithCompanion(kind, '/account/identities/add/challenge', '/account/identities/add/signed', function (text) {
@@ -310,6 +310,8 @@
       var text = bad ? bad : st === 401 && /signature/.test(String(e.message)) ? 'The companion’s signature was not accepted. Try again.'
         : st ? issueError(e) : (root.CompanionLink ? root.CompanionLink.errorText(e, kind) : 'The connection to the companion failed.');
       setLine(status, { text: text || '', kind: text ? 'error' : 'info' });
+      // The disabled buttons dropped focus (#1170 F1): onto the outcome.
+      if (root.Account && root.Account.landFocus) root.Account.landFocus(add, text ? status : opener);
     });
   }
 
@@ -386,6 +388,9 @@
         status.parentNode.appendChild(row);
       }
       again.addEventListener('click', function () { deps.refresh(null); });
+      // A refusal after the queue (by signature: the add buttons are still
+      // disabled; by code: Cancel just went) drops focus: onto the outcome.
+      if (root.Account && root.Account.landFocus) root.Account.landFocus(add, status);
     });
   }
 

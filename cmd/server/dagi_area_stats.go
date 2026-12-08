@@ -31,6 +31,9 @@ package main
 // hidden-prefix generations; a request that sees a change waits for a new
 // pass first, so a newly hidden identity is never served from a stale one.
 //
+// #1042 M2 adds the national top 5 for the Network Digest: the same relay
+// counts over every visible repeater, the ones in no area too.
+//
 // Memory is fixed by the asset: one row per slot (two 24-int32 hour series
 // and at most five repeaters). The transient maps of a pass are bounded by
 // the node count.
@@ -162,14 +165,17 @@ type dagiAreaCounts struct {
 
 // dagiAreaStats is one published pass; never changed after.
 type dagiAreaStats struct {
-	idx           *dagiIndex
-	table         *dagiAreaSlots
-	rows          []dagiAreaCounts // by slot
-	generatedAt   time.Time
-	windowFrom    time.Time // max(now-24h, oldest loaded)
-	windowTo      time.Time
-	partial       bool
-	totals        DagiAreaTotals
+	idx         *dagiIndex
+	table       *dagiAreaSlots
+	rows        []dagiAreaCounts // by slot
+	generatedAt time.Time
+	windowFrom  time.Time // max(now-24h, oldest loaded)
+	windowTo    time.Time
+	partial     bool
+	totals      DagiAreaTotals
+	// busiest is the national top 5 (#1042 M2): every visible repeater,
+	// the ones in no area too.
+	busiest       []DagiAreaRepeater
 	blacklistGen  uint64
 	prefixGen     uint64
 	lockHeld      time.Duration // the transmission pass under s.mu.RLock
@@ -328,6 +334,7 @@ type dagiAreaBuilder struct {
 	seenObs  map[*dagiAreaNode]bool
 	from     time.Time // now - 24 h: hour 0 starts here
 	totals   DagiAreaTotals
+	busiest  []DagiAreaRepeater // national (#1042 M2)
 
 	listed map[*dagiAreaNode]bool  // #1030 M2: visible listed observers
 	snap   *dagiMembershipSnapshot // #1034: candidate positions
@@ -469,6 +476,18 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 			b.relayBy[resolvedPubkeyHash(pk)] = an
 		}
 	}
+	// #1042 M2: the national busiest list counts the visible relays in no
+	// area too (no position, abroad, at sea); their slots are all -1, so no
+	// area counts them.
+	for pk, n := range byPK {
+		if b.nodes[pk] != nil || identityHidden(in.cfg, pk, n.Name) {
+			continue
+		}
+		if b.relayBy == nil {
+			b.relayBy = make(map[uint64]*dagiAreaNode, len(byPK))
+		}
+		b.relayBy[resolvedPubkeyHash(pk)] = &dagiAreaNode{n: n, slots: [dagiLayerCount]int32{-1, -1, -1, -1}}
+	}
 	var returning map[string]bool
 	if len(candidates) > 0 && in.returning != nil {
 		returning = in.returning(candidates)
@@ -606,24 +625,30 @@ func (b *dagiAreaBuilder) finish() []dagiAreaCounts {
 			continue
 		}
 		r := DagiAreaRepeater{PublicKey: an.n.PublicKey, Name: an.n.Name, Relayed: n}
+		b.busiest = addBusiest(b.busiest, r)
 		for _, si := range an.slots {
-			if si < 0 {
-				continue
-			}
-			c := &b.rows[si]
-			if len(c.busiest) == dagiAreaTopRepeaters && !dagiRepeaterLess(r, c.busiest[dagiAreaTopRepeaters-1]) {
-				continue
-			}
-			i := sort.Search(len(c.busiest), func(i int) bool { return dagiRepeaterLess(r, c.busiest[i]) })
-			c.busiest = append(c.busiest, DagiAreaRepeater{})
-			copy(c.busiest[i+1:], c.busiest[i:])
-			c.busiest[i] = r
-			if len(c.busiest) > dagiAreaTopRepeaters {
-				c.busiest = c.busiest[:dagiAreaTopRepeaters]
+			if si >= 0 {
+				b.rows[si].busiest = addBusiest(b.rows[si].busiest, r)
 			}
 		}
 	}
 	return b.rows
+}
+
+// addBusiest puts r into a top-dagiAreaTopRepeaters list in
+// dagiRepeaterLess order, dropping the last one past the limit.
+func addBusiest(list []DagiAreaRepeater, r DagiAreaRepeater) []DagiAreaRepeater {
+	if len(list) == dagiAreaTopRepeaters && !dagiRepeaterLess(r, list[dagiAreaTopRepeaters-1]) {
+		return list
+	}
+	i := sort.Search(len(list), func(i int) bool { return dagiRepeaterLess(r, list[i]) })
+	list = append(list, DagiAreaRepeater{})
+	copy(list[i+1:], list[i:])
+	list[i] = r
+	if len(list) > dagiAreaTopRepeaters {
+		list = list[:dagiAreaTopRepeaters]
+	}
+	return list
 }
 
 // inactiveNodeKeys is which of keys have an inactive_nodes row: one bulk
@@ -632,8 +657,7 @@ func (db *DB) inactiveNodeKeys(keys []string) (map[string]bool, error) {
 	if db == nil || db.conn == nil || len(keys) == 0 {
 		return nil, nil
 	}
-	var n int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n); err != nil || n == 0 {
+	if ok, err := db.hasInactiveNodes(); !ok {
 		return nil, err
 	}
 	arg, err := json.Marshal(keys)
@@ -654,6 +678,14 @@ func (db *DB) inactiveNodeKeys(keys []string) (map[string]bool, error) {
 		out[pk] = true
 	}
 	return out, rows.Err()
+}
+
+// hasInactiveNodes reports whether the schema has the inactive_nodes table
+// (the ingestor creates it; a test schema may not).
+func (db *DB) hasInactiveNodes() (bool, error) {
+	var n int
+	err := db.conn.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inactive_nodes'`).Scan(&n)
+	return err == nil && n > 0, err
 }
 
 // computeDagiAreaStats is one pass over every area; nil when DAGI is off.
@@ -702,7 +734,7 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	s.mu.RUnlock()
 	st.lockHeld = time.Since(t0)
 	st.rows = b.finish()
-	st.totals = b.totals
+	st.totals, st.busiest = b.totals, b.busiest
 	t1 := time.Now()
 	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock
 	st.gapDistance = time.Since(t1)

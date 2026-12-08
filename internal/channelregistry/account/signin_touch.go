@@ -20,11 +20,18 @@ package account
 // The ingestor applies it idempotently (last_login_at never goes back), only
 // to an account that exists at the command's session generation and has at
 // least one companion that is not blacklisted. It never creates an account.
+//
+// A companion signature sign-in also names the companion (IdentityID,
+// #1170 R3), and the ingestor then moves that companion's own
+// account_identities.last_login_at too, the "Last sign-in" line of its row
+// on #/account, with the same never-backwards rule; only a companion of
+// that account that is not blacklisted. The server queues such a touch once
+// per companion per SignInTouchInterval. A passkey names no companion.
 
 import "time"
 
 // OpSignInTouch records a sign-in that wrote nothing else. No fields beyond
-// AccountID and Gen.
+// AccountID, Gen and, for a companion signature sign-in, IdentityID.
 const OpSignInTouch = "signin-touch"
 
 // SignInTouchInterval is how seldom one account's sign-in is written.

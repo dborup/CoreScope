@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,8 +42,8 @@ func TestSignInTouch1170_OncePerDay(t *testing.T) {
 	if len(touches) != 1 {
 		t.Fatalf("%d sign-in touches after 50 sign-ins in a day, want 1", len(touches))
 	}
-	if c := touches[0]; c.AccountID != accAID || c.Gen != 1 || c.Validate() != nil {
-		t.Errorf("touch %+v", c)
+	if c := touches[0]; c.AccountID != accAID || c.Gen != 1 || c.IdentityID != "" || c.Validate() != nil {
+		t.Errorf("touch %+v (a passkey is no companion: it names none)", c)
 	}
 	// The ingestor has not applied it yet (the row still says 30 days ago):
 	// the in-memory guard alone holds the second one back.
@@ -116,12 +117,66 @@ func TestSignInTouch1170_GuardBounded(t *testing.T) {
 	for i := 0; i < signInTouchCap; i++ {
 		a.signInTouched[aid(i)] = nowMs
 	}
-	a.touchLastSignIn(accAID, 1, 0, nowMs)
+	a.touchLastSignIn(signInTouch{aid: accAID, gen: 1}, nowMs)
 	if n := len(a.signInTouched); n != signInTouchCap || len(e.queuedOps(account.OpSignInTouch)) != 0 {
 		t.Errorf("past the cap: %d entries, %d queued", n, len(e.queuedOps(account.OpSignInTouch)))
 	}
-	a.touchLastSignIn(accAID, 1, 0, nowMs+account.SignInTouchInterval.Milliseconds())
+	a.touchLastSignIn(signInTouch{aid: accAID, gen: 1}, nowMs+account.SignInTouchInterval.Milliseconds())
 	if n := len(a.signInTouched); n != 1 || len(e.queuedOps(account.OpSignInTouch)) != 1 {
 		t.Errorf("a day later: %d entries, %d queued; want the expired ones dropped and one touch", n, len(e.queuedOps(account.OpSignInTouch)))
+	}
+}
+
+// #1170 R3: a companion signature sign-in also names the companion in the
+// touch, so the ingestor moves that companion's own last sign-in (its
+// "Last sign-in" line on #/account) and not only the account's. Once per
+// companion per day, with the same rule as the account: nothing when the
+// rows read at sign-in already show a sign-in within the day.
+func TestSignInTouch1170_SignatureTouchesTheCompanion(t *testing.T) {
+	e, pk, priv := newM2Env(t, nil) // account and companion signed in 1 h ago
+	// A companion added by its signature has never signed in itself.
+	if _, err := e.srv.db.conn.Exec(`UPDATE account_identities SET last_login_at = NULL WHERE account_id = ?`, accAID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		e.m2SignIn(pk, priv)
+		e.now = e.now.Add(10 * time.Minute)
+	}
+	touches := e.queuedOps(account.OpSignInTouch)
+	if len(touches) != 1 {
+		t.Fatalf("%d sign-in touches after 3 signature sign-ins, want 1", len(touches))
+	}
+	if c := touches[0]; c.AccountID != accAID || c.Gen != 1 || c.IdentityID != identityIDOf(accAID) || c.Validate() != nil {
+		t.Fatalf("touch %+v, want one naming companion %s", c, identityIDOf(accAID))
+	}
+
+	// A second companion of the account, the same day: its own touch.
+	pkB, privB := m2Key(6)
+	iidB := strings.Repeat("1e", 16)
+	e.addCompanion1129(accAID, iidB, pkB, "Anna pocket", e.now.UnixMilli())
+	e.m2SignIn(pkB, privB)
+	e.m2SignIn(pkB, privB)
+	ids := map[string]int{}
+	for _, c := range e.queuedOps(account.OpSignInTouch) {
+		ids[c.IdentityID]++
+	}
+	if len(ids) != 2 || ids[identityIDOf(accAID)] != 1 || ids[iidB] != 1 {
+		t.Fatalf("touches by companion %v, want one each", ids)
+	}
+
+	// Once the ingestor applied them, the rows show today's sign-in:
+	// nothing more is queued, also after a restart emptied the guard.
+	e.drain()
+	e.now = e.now.Add(account.SignInTouchInterval / 2)
+	if _, err := e.srv.db.conn.Exec(`UPDATE account_identities SET last_login_at = ? WHERE account_id = ?`, e.now.Add(-time.Hour).UnixMilli(), accAID); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.claimMu.Lock()
+	e.svc.signInTouched = nil // as after a restart
+	e.svc.claimMu.Unlock()
+	e.m2SignIn(pk, priv)
+	e.m2SignIn(pkB, privB)
+	if n := len(e.queuedOps(account.OpSignInTouch)); n != 0 {
+		t.Errorf("%d touches with both rows signed in within the day", n)
 	}
 }

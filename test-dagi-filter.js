@@ -240,6 +240,23 @@ test('a link param wins over the saved choice and is saved like a pick', async (
   same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
 });
 
+test('#1039 nit 3: keep names a param the page owns: the rest is applied and saved, the kept one stays in the URL', async () => {
+  const s = load({ hash: '#/home?postnr=8000&kommune=0751' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), true);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  assert(/postnr=8000/.test(s.location.hash), 'postnr stays in the hash: ' + s.location.hash);
+  assert(/kommune=0751/.test(s.location.hash), 'kommune stays in the hash: ' + s.location.hash);
+});
+
+test('#1039 nit 3: a link with only the kept param sets and saves nothing', async () => {
+  const s = load({ hash: '#/home?postnr=8000' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), false);
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.storage['meshcore-dagi-filter'], undefined);
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000');
+});
+
 test('no DAGI param in the link keeps the saved choice', async () => {
   const s = load({ stored: { param: 'dkregion', code: '1082' } });
   assert.strictEqual(s.DF.syncFromUrl('#/nodes?tab=repeater&region=AAR'), false);
@@ -1088,7 +1105,7 @@ test('perf: parsing and normalising 720 areas, and one search over them, each un
 test('app.js: the router syncs DAGI links right after the region links, before init()', () => {
   const src = fs.readFileSync('public/app.js', 'utf8');
   const region = src.indexOf('RegionFilter.syncFromUrl(location.hash)');
-  const dagi = src.indexOf('DagiFilter.syncFromUrl(location.hash)');
+  const dagi = src.indexOf('DagiFilter.syncFromUrl(location.hash, ');
   const init = src.indexOf('pages[basePage].init(app, routeParam)');
   assert.ok(region > 0 && dagi > region && dagi < init, `region ${region}, dagi ${dagi}, init ${init}`);
 });
@@ -1293,6 +1310,43 @@ test('Share: a failed copy shows no check', async () => {
   assert.strictEqual(s.copied.length, 1);
   assert.strictEqual(iconOf(one(c, 'dagi-share')), SHARE_ICON);
   assert.strictEqual(one(c, 'dagi-share-status').textContent, '');
+});
+
+/* ---------- #1039 M1: entryFor and shareOrCopy, for Home's Find your area ---------- */
+
+test('#1039 entryFor: any code to its entry without touching the selection; a member gives its group', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' } });
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '8000' }), null, 'null before the config');
+  await s.DF.enabled();
+  same(s.DF.entryFor({ param: 'postnr', code: '8000' }),
+    { layer: 'postnummer', param: 'postnr', code: '8000', name: 'Aarhus C', label: '8000 Aarhus C', title: 'Postnr', codes: null });
+  const g = s.DF.entryFor({ param: 'postnr', code: '1200' });
+  assert.strictEqual(g.code, '1050', 'a street-postcode member gives its group key');
+  assert.ok(g.label.startsWith('1050–') && g.label.endsWith(' København K'), g.label);
+  assert.ok(Array.isArray(g.codes) && g.codes.includes('1200'));
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '9999' }), null);
+  assert.strictEqual(s.DF.entryFor({ param: 'nope', code: '8000' }), null);
+  assert.strictEqual(s.DF.entryFor(null), null);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' }, 'the selection is untouched');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' }, 'the storage is untouched');
+  same(s.replaced, [], 'the URL is untouched');
+});
+
+test('#1039 shareOrCopy: copies with a callback on desktop; touch with navigator.share opens the sheet', async () => {
+  const s = load();
+  let ok = 0;
+  s.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  same(s.copied, ['https://mesh.example/p?postnr=8000']);
+  assert.strictEqual(ok, 1);
+  const t = load({ touch: true, share: () => Promise.resolve() });
+  t.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  await flush();
+  same(t.shared, [{ title: '8000 Aarhus C', url: 'https://mesh.example/p?postnr=8000' }]);
+  same(t.copied, []);
+  const f = load({ touch: true, share: () => Promise.reject(new Error('no')) });
+  f.DF.shareOrCopy('https://mesh.example/p?postnr=8000', 'x', null);
+  await flush();
+  same(f.copied, ['https://mesh.example/p?postnr=8000'], 'a failed sheet copies');
 });
 
 /* ---------- run ---------- */

@@ -69,7 +69,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Name: "to", Description: "Last UTC hour of the range, inclusive, RFC3339 whole hour, not before from and not in the future. Requires from; 400 otherwise.", Type: "string"},
 			}},
 		"GET /api/config/cache":          {Summary: "Get cache configuration", Tag: "config"},
-		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "Includes estimatedPositions: {enabled: boolean, observers: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. observers is the switch for the #1122 postnummer placement of observers without a position alone (GET /api/observers positionSource \"postnummer\" and the wardriving observer coverage): the config key estimatedPositions.observers when set, otherwise the same value as enabled, so {enabled: false, observers: true} places observers and estimates nothing else. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound.", Tag: "config"},
+		"GET /api/config/client":         {Summary: "Client-visible operator configuration", Description: "Includes estimatedPositions: {enabled: boolean, observers: boolean}, the effective server-startup policy for neighbor-derived position estimates. Missing server configuration defaults to enabled; explicit false suppresses these estimates in node detail, live and archived paths, and estimate-dependent analytics. observers is the switch for the #1122 postnummer placement of observers without a position alone (GET /api/observers positionSource \"postnummer\" and the wardriving observer coverage): the config key estimatedPositions.observers when set, otherwise the same value as enabled, so {enabled: false, observers: true} places observers and estimates nothing else. Reported GPS and independent IATA/name-match observer positioning are unchanged. Restart the server to change the policy. nodes (omitted unless nodes.recommendedAdverts.enabled) is {recommendedAdverts: {enabled, zeroHopIntervalMinutes, floodIntervalHours, floodIntervalMinHours, floodIntervalMaxHours, minObservations, tolerancePercent, sourceName, sourceUrl}}, the resolved recommended advert settings (#1076): floodIntervalMinHours-floodIntervalMaxHours is the recommended flood.advert.interval range in whole hours (#1130; min = max = floodIntervalHours in the single-value form, both 0 when flood adverts are recommended off) and floodIntervalHours its lower bound. dagi (#1039) is whether the DAGI endpoints answer: dagi.enabled (missing: on) and an embedded DAGI asset that loads; Home hides its Find your area block when it is false.", Tag: "config"},
 		"GET /api/config/regions":        {Summary: "Get configured regions", Tag: "config"},
 		"GET /api/config/regions/groups": {Summary: "Get configured region quick-pick groups", Tag: "config"},
 
@@ -174,7 +174,7 @@ func routeDescriptions() map[string]routeMeta {
 				{Status: "429", Description: "Per-client budget of cards not in the cache exceeded (map.dhm.profile.rateLimitPerMin). Retry-After gives the seconds to wait."},
 				{Status: "503", Description: "map.dhm.profile.maxInFlight uncached profiles are already being fetched, or the server is drawing as many cards as it draws at once; nothing was done, and neither the per-client charge nor the share budget is spent. Retry-After gives the seconds to wait."},
 			}},
-		"GET /api/nodes/{pubkey}/card.png": {Summary: "Share card of a node (1200x630 PNG, the og:image of /p?node=)", Description: "The link-preview card of a repeater, room or sensor (#811): name and role, the configured area the node is in when it is in one, when it was last heard, for repeaters and rooms the relays in the last 24 h and 1 h and the seen airtime (a lower bound), the neighbour count, an as-of time and the site name. No position, map or packet content. An absent value drops its clause. The key is exactly 64 hex characters (no short prefixes). Hidden nodes (node or observer blacklist, hidden name prefixes), unknown and inactive nodes and companions are the same 404. The only query key is v, a cache-bust of at most 64 bytes that is accepted and ignored. Values come from the in-memory node, relay and neighbour snapshots, never from a per-request scan. Cards are cached (64 entries, 10 min) by the values they show; a cached card is not charged. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots of the terrain share card. Cache-Control public, max-age=600. X-CoreScope-Card says hit, miss or refused. The card's theme and names setting are map.dhm.profile.card's. 404 unless share.nodes.enabled. (#811)", Tag: "nodes",
+		"GET /api/nodes/{pubkey}/card.png": {Summary: "Share card of a node (1200x630 PNG, the og:image of /p?node=)", Description: "The link-preview card of a repeater, room or sensor (#811): name and role, the configured area the node is in when it is in one, when it was last heard, for repeaters and rooms the relays in the last 24 h and 1 h and the seen airtime (a lower bound), the neighbour count, an as-of time and the site name. With the node's station photo (#1146 M2), the card draws it in a 360 px panel right of the clauses (a 1:1 centre crop of the thumbnail) and at most six clauses: the photo is the cover /api/nodes/{pubkey}/station names (coverPhotoId, the newest approved photo), so the card never shows a photo /station does not list, and it follows antennaClaims.photos and the station details switch. No position, map or packet content. An absent value drops its clause. The key is exactly 64 hex characters (no short prefixes). Hidden nodes (node or observer blacklist, hidden name prefixes), unknown and inactive nodes and companions are the same 404. The only query key is v, a cache-bust of at most 64 bytes that is accepted and ignored. Values come from the in-memory node, relay and neighbour snapshots, never from a per-request scan. Cards are cached (64 entries, 10 min) by the values they show and the photo's id; a cached card is not charged. A card whose photo cannot be read is drawn without it, not cached, and served as degraded with Cache-Control public, max-age=60, so a crawler does not keep it for the photo's URL. A card not in the cache is charged to the per-client budget map.dhm.profile.rateLimitPerMin and drawn in the render slots of the terrain share card. Cache-Control public, max-age=600. X-CoreScope-Card says hit, miss, degraded or refused. The card's theme and names setting are map.dhm.profile.card's. 404 unless share.nodes.enabled. (#811, #1146)", Tag: "nodes",
 			QueryParams: []paramMeta{
 				{Name: "v", Description: "preview cache-bust, at most 64 bytes; ignored", Type: "string"},
 			},
@@ -448,15 +448,15 @@ func routeDescriptions() map[string]routeMeta {
 		"POST /api/account/login": {Summary: "Start a sign-in with a companion", Description: "Body {pubkey}, at most 1 KiB. Same-origin JSON only: an Origin naming this site is required and a cross-site Sec-Fetch-Site is refused (403). Only a known companion (an ADV_TYPE_CHAT advert) may sign in; an unknown node, any other role and a blacklisted key all answer the same 404, while a name hidden only by a hidden-name prefix may sign in. Returns 202 {requestId, code, redeemSecret, expiresAt, nameBudgetBytes, suggestedName}: put the 6-character code in the companion's name as a whole space-separated word within the first nameBudgetBytes bytes (31 without a shared position, 23 with one) and send a flood advert. The code is single-use, bound to that key and expires after accounts.loginCodeMinutes (15). Keep redeemSecret: only its holder can turn the proven sign-in into a session (POST /api/account/session). Bounded by a global accounts.loginsPerHour window (429) and accounts.loginsPerMinutePerIP behind webSocket.trustedProxies; 503 while the queue is full or the session key does not exist yet; 403 while sign-in is closed.", Tag: "account"},
 		"POST /api/account/login/challenge": {Summary: "Get a challenge for the companion to sign (Bluetooth/USB sign-in, #1170 M2)", Description: "No body (any is ignored); same-origin only (an Origin naming this site, else 403). 404 unless accounts.companionSignIn.enabled (off by default), accounts are open and branding.publicBaseUrl is a valid URL. Returns 200 {challengeId, challenge, expiresAt}: challenge is ASCII text, one field per line: the fixed prefix CoreScope-login-v1, the host of branding.publicBaseUrl (never a request header), a 128-bit random nonce (the challengeId, 32 lower-case hex) and the expiry (Unix ms, 2 minutes). Have the companion sign its bytes (CMD_SIGN_START, CMD_SIGN_DATA, CMD_SIGN_FINISH; companion firmware v1.4.0 or newer) and send it to POST /api/account/login/signed before expiresAt. It can never be an advert's signed bytes, which start with the signer's 32-byte key. The challenge lives in the server's memory only, is single use and is forgotten on a restart. Charged to the same accounts.loginsPerHour and accounts.loginsPerMinutePerIP windows as a code (429); 503 while the session key does not exist yet or accounts.maxPendingLogins challenges are live.", Tag: "account", Response: schemaRef("AccountChallengeResponse"),
 			Errors: []routeError{{Status: "403", Description: "Cross-site request."}, {Status: "429", Description: "Sign-in rate limit."}, {Status: "503", Description: "No session key yet, or the challenge table is full."}}},
-		"POST /api/account/login/signed": {Summary: "Sign in with the companion's signature (#1170 M2)", Description: "Body AccountSignedLoginRequest {challengeId, pubkey, signature}, at most 1 KiB, Content-Type: application/json: the companion's key as its SELF_INFO reports it and the 128 lower-case hex characters of its ed25519 signature over the challenge's bytes. 404 unless accounts.companionSignIn.enabled and a valid branding.publicBaseUrl. The challenge is used up by this request whatever its outcome. Only a companion already on an account (proven once by the code in its name) and not blacklisted signs in: the server checks the challenge (issued, unexpired, unused, for this host), the signature, then the account, and sets the same session cookie as a code sign-in, naming that companion. Returns 200 AccountSessionResponse {identityPrefix, identityName, expiresAt}. Nothing is queued or written; a signature never creates an account. Every refusal (an unknown, expired, used or other-host challenge, a malformed or wrong signature, a key on no account, a blacklisted key) is the same 401.", Tag: "account", Response: schemaRef("AccountSessionResponse"),
+		"POST /api/account/login/signed": {Summary: "Sign in with the companion's signature (#1170 M2)", Description: "Body AccountSignedLoginRequest {challengeId, pubkey, signature}, at most 1 KiB, Content-Type: application/json: the companion's key as its SELF_INFO reports it and the 128 lower-case hex characters of its ed25519 signature over the challenge's bytes. 404 unless accounts.companionSignIn.enabled and a valid branding.publicBaseUrl. The challenge is used up by this request whatever its outcome. Only a companion already on an account (proven once by the code in its name) and not blacklisted signs in: the server checks the challenge (issued, unexpired, unused, for this host), the signature, then the account, and sets the same session cookie as a code sign-in, naming that companion. Returns 200 AccountSessionResponse {identityPrefix, identityName, expiresAt}. The server writes nothing; at most once per companion per day it queues a signin-touch to the ingestor, which moves the account's last sign-in (accounts.inactiveMonths) and the companion's own (identities[].lastLoginAt of GET /api/account). A refusal queues nothing, and a signature never creates an account. Every refusal (an unknown, expired, used or other-host challenge, a malformed or wrong signature, a key on no account, a blacklisted key) is the same 401.", Tag: "account", Response: schemaRef("AccountSessionResponse"),
 			Errors: []routeError{{Status: "401", Description: "The one refusal: not signed in."}, {Status: "403", Description: "Cross-site request."}, {Status: "503", Description: "No session key yet, or accounts are being upgraded."}}},
 		"GET /api/account/login/{requestId}": {Summary: "Status of a sign-in", Description: "Returns {status: queued|pending|proven|expired|error, expiresAt, error}. The request id is the capability; the code, the account and the key are never returned.", Tag: "account"},
 		"POST /api/account/session":          {Summary: "Redeem a proven sign-in", Description: "Body {requestId, redeemSecret}. Once only, within 10 minutes of the proof and only while no sign-out-everywhere has happened since the proof, sets the session cookie __Host-mv_session (HttpOnly, Secure, SameSite=Strict, Path=/) and returns {identityPrefix, identityName, expiresAt}: the first 8 hex characters of the companion key and its name, for the 'This is me' step. The session lasts accounts.sessionDays (30), is renewed on use once a day old, and never lasts past accounts.sessionMaxDays (90) after the proof. 401 for anything else. Same-origin JSON only (403).", Tag: "account"},
 		"DELETE /api/account/session":        {Summary: "Sign out in this browser", Description: "Clears the session cookie (204). A copy of the token stays valid until it expires; POST /api/account/sign-out-all ends them all. Same-origin only (403).", Tag: "account"},
-		"GET /api/account":                   {Summary: "The signed-in account", Description: "Returns {displayName, identityPrefix, identityName (the companion this session signed in with), identities: [{id, prefix, label, name, addedAt, lastLoginAt, current}] (#1129: every companion of the account, the key's first 8 hex characters only), signedInAt, myNodes: [{pubkey, name, role, addedAt}], limits: {maxMyNodes, maxOwnersPerNode, maxNodesPerCode, maxLinkedNodes, objectionDays, maxIdentities}, links: [{pubkey, name, role, linkId, tier, method, linkedAt, showPublic, showPublicConsent (the label of the opt-in: 0 \"N verified owners\", also every opt-in before #1114; 1 the public owner list), objectionOpen, coOwners: [{label, linkId, tier, linkedAt, canObject, myObjection}]}], notices: [{id, kind, pubkey, nodeName, tier, outcome, createdAt, read}], unreadNotices} for the session's own account (#1018 M2a: other owners are named only Co-owner A, B…); 401 without a valid session (and the cookie is cleared). The full companion key is never returned. Hidden nodes are left out of myNodes. With passkeys on (#1170) it also has passkeys: [{id, name, createdAt, lastUsedAt}] and limits.maxPasskeys (10); lastUsedAt is written at most once a day.", Tag: "account"},
+		"GET /api/account":                   {Summary: "The signed-in account", Description: "Returns {displayName, showNamePublic (#1186: the display name is shown on the public owner list), identityPrefix, identityName (the companion this session signed in with), identities: [{id, prefix, label, name, addedAt, lastLoginAt, current}] (#1129: every companion of the account, the key's first 8 hex characters only), signedInAt, myNodes: [{pubkey, name, role, addedAt}], limits: {maxMyNodes, maxOwnersPerNode, maxNodesPerCode, maxLinkedNodes, objectionDays, maxIdentities}, links: [{pubkey, name, role, linkId, tier, method, linkedAt, showPublic, showPublicConsent (the label of the opt-in: 0 \"N verified owners\", also every opt-in before #1114; 1 the public owner list), objectionOpen, coOwners: [{label, linkId, tier, linkedAt, canObject, myObjection}]}], notices: [{id, kind, pubkey, nodeName, tier, outcome, createdAt, read}], unreadNotices} for the session's own account (#1018 M2a: other owners are named only Co-owner A, B…); 401 without a valid session (and the cookie is cleared). The full companion key is never returned. Hidden nodes are left out of myNodes. With passkeys on (#1170) it also has passkeys: [{id, name, createdAt, lastUsedAt}] and limits.maxPasskeys (10); lastUsedAt is written at most once a day.", Tag: "account"},
 		"DELETE /api/account":                {Summary: "Delete the account", Description: "Queues the deletion of the account and its My nodes list; every session ends once the ingestor applies it (about 2 s) and this browser's cookie is cleared at once. Returns 202 {requestId}; GET /api/account/requests/{requestId} reports done or error. Never counted against the write windows; a repeat while the first is still queued returns the same requestId. Same-origin only (403); 401 without a session.", Tag: "account"},
 		"POST /api/account/my-nodes":         {Summary: "Change the synced My nodes list", Description: "Body {op: set|add|remove, nodes: [{pubkey, name, addedAt}], pubkey}: set replaces the list (at most accounts.maxMyNodes, 200), add adds nodes[0], remove removes pubkey. Returns 202 {requestId}; GET /api/account/requests/{requestId} reports done or error. A command queued before a sign-out-everywhere or a delete is refused. Bounded by a global accounts.writesPerHour window and a per-account accounts.writesPerHourPerAccount window (429). Same-origin JSON only (403); 401 without a session.", Tag: "account"},
-		"POST /api/account/profile":          {Summary: "Set the account's display name", Description: "Body {displayName}: 1-32 printable characters, or empty to clear it. Not shown publicly in M1. Returns 202 {requestId}. Same-origin JSON only (403); 401 without a session.", Tag: "account"},
+		"POST /api/account/profile":          {Summary: "Set the account's display name", Description: "Body {displayName, showNamePublic}: displayName 1-32 printable characters, or empty to clear it. showNamePublic (#1186, optional, off by default) shows the display name on the public owner list (GET /api/analytics/owners) in place of the node contact; it needs a display name (400 otherwise), absent keeps it, and clearing the name turns it off. Otherwise the display name is not shown publicly. Returns 202 {requestId}; once GET /api/account/requests/{requestId} reads done, the owner list is rebuilt. Same-origin JSON only (403); 401 without a session.", Tag: "account"},
 		"POST /api/account/sign-out-all":     {Summary: "Sign out everywhere", Description: "Queues a new session generation: every session of the account ends once the ingestor applies it (about 2 s); this browser's cookie is cleared at once. Returns 202 {requestId}; GET /api/account/requests/{requestId} reports done or error. Never counted against the write windows; a repeat while the first is still queued returns the same requestId. Same-origin only (403); 401 without a session.", Tag: "account"},
 		// Several companions per account (#1129)
 		"POST /api/account/identities":                     {Summary: "Get a code to add another companion", Description: "Body {pubkey}, at most 1 KiB; a session is required (401). Like POST /api/account/login, but bound to the signed-in account: returns 202 {requestId, code, expiresAt, nameBudgetBytes, suggestedName}; put the code in that companion's name and send a flood advert from it. Its next new, signature-valid companion advert with the code adds it. An unknown node, any other role and a blacklisted key answer the same 404; 409 when the companion is on this account already or the account has accounts.maxIdentities (5) companions. Whether the key has its own account is decided only after the proof: then the add is refused (refusal taken), never merged. Charged to the account write windows (429). Same-origin JSON only (403).", Tag: "account"},
@@ -502,7 +502,9 @@ func routeDescriptions() map[string]routeMeta {
 		"POST /api/admin/link-objections/{id}/decide":   {Summary: "Decide an objection", Description: "Body {decision: upheld|dismissed}. Upheld removes the objected owner (as remove does); dismissed keeps them. The objector is told. Returns 202 {requestId}; 404 unless the objection is open.", Tag: "admin", Auth: true},
 
 		// Observers
-		"GET /api/observers":                                 {Summary: "List observers", Description: "Returns all known packet observers/gateways. An observer with no position of its own and no IATA fix may carry an approximate postnummer placement (#1122): see the Observer schema.", Tag: "observers", Response: schemaRef("ObserverListResponse")},
+		"GET /api/observers": {Summary: "List observers", Description: "Returns all known packet observers/gateways. An observer with no position of its own and no IATA fix may carry an approximate postnummer placement (#1122): see the Observer schema.", Tag: "observers", Response: schemaRef("ObserverListResponse")},
+		"GET /api/observers/approx-neighbors": {Summary: "The neighbours approximate observer placements rest on (#1197)", Description: "For up to 50 observers (ids, comma separated, any case; duplicates and empties ignored, ids past the 50th ignored), the positioned neighbours their approximate postnummer placement (#1122) was estimated from, strongest first, at most limit of them (1-20, default 20). Built at the placement rebuild (every neighbour-graph rebuild, 5 minutes by default) from the same contributors the estimate used: hidden neighbours and those beyond 30 km of the strongest are already left out. An id that is unknown, hidden, blacklisted or not placed is simply absent: those cases give the same body. Hidden rules are checked again at serve time (stored and current names); if any neighbour of an observer is hidden now, that observer is absent until the next rebuild. weightPct is over the full list (it sums to 100 over all neighbourCount neighbours, not over the limited ones). distanceKm is measured from the marker shown (approxLat/approxLon, the postnummer's label point), never from the raw estimate, which is not served anywhere. Nothing when estimatedPositions.observers is off. GET /api/observers carries none of this; GET /api/observers/{id} carries the full list as approxNeighbors.", Tag: "observers", Response: schemaRef("ObserverApproxNeighborsResponse"),
+			QueryParams: []paramMeta{{Name: "ids", Description: "Observer ids, comma separated, at most 50 used", Type: "string"}, {Name: "limit", Description: "Neighbours per observer, 1-20 (default 20; out of range is clamped)", Type: "integer"}}},
 		"GET /api/observers/{id}":                            {Summary: "Get observer detail", Description: "One observer, with the same approximate postnummer placement fields as GET /api/observers (#1122). Its lat/lon are always null (see ObserverDetail).", Tag: "observers", Response: schemaRef("ObserverDetail")},
 		"GET /api/observers/{id}/metrics":                    {Summary: "Get observer metrics", Description: "Packet rates, uptime, and performance metrics.", Tag: "observers"},
 		"GET /api/observers/{id}/analytics":                  {Summary: "Get observer analytics", Tag: "observers"},
@@ -520,11 +522,11 @@ func routeDescriptions() map[string]routeMeta {
 		"GET /api/analytics/node-changes": {Summary: "Recent node role/name/position changes and pruned-node returns", Description: "Tools > Node Changes, a durable audit log written by cmd/ingestor's UpsertNode as ADVERTs arrive (not a periodic snapshot diff, so nothing is missed between polls). changeType is \"role\", \"name\", \"position\" (>=1km move; GPS jitter under that is not logged), or \"resurrected\" (pubkey previously pruned to inactive_nodes for inactivity, now advertising again -- oldValue is its last_seen there before it returned). A field is only compared when both the old and new ADVERT values are present, since adverts routinely omit name/location. Each entry also carries the node's CURRENT role and foreign_advert (resolved live, not a historical snapshot) for the Tools page's role and All/Domestic/Foreign filters. Newest first. Hidden identities are excluded with the node list's rule (#1015): node-blacklisted and observer-blacklisted keys, and nodes whose current name starts with a hidden-name prefix; a name change whose old or new value is a hidden name is also left out. Empty list (not an error) when nothing has been logged yet.", Tag: "nodes",
 			QueryParams: []paramMeta{{Name: "limit", Description: "Max entries to return (default 50)", Type: "integer"}},
 			Response:    schemaRef("NodeChangesResponse")},
-		"GET /api/analytics/network-digest": {Summary: "Rolling-window summary of New Nodes + Node Changes activity", Description: "Tools > Network Digest. \"What happened lately\" at a glance: new-node count, role/name changes, position moves, resurrections, and a ranked breakdown of new-node activity by area, all within the requested window (default 7d). Built on top of /api/analytics/new-nodes and /api/analytics/node-changes -- exact up to 500 rows fetched from each (see newNodesCapped/changesCapped on the response). areaBreakdown counts each new node toward its single most specific configured area (smallest bounding box on overlap), not every area its position happens to fall in -- an umbrella area covering a whole country/continent would otherwise \"win\" on virtually every window regardless of where the activity actually concentrated.", Tag: "nodes",
-			QueryParams: []paramMeta{
+		"GET /api/analytics/network-digest": {Summary: "Rolling-window summary of New Nodes + Node Changes activity", Description: "Tools > Network Digest. \"What happened lately\" at a glance: new-node count, role/name changes, position moves, resurrections, and a ranked breakdown of new-node activity by area, all within the requested window (default 7d). Built on top of /api/analytics/new-nodes and /api/analytics/node-changes -- exact up to 500 rows fetched from each (see newNodesCapped/changesCapped on the response). areaBreakdown counts each new node toward its single most specific configured area (smallest bounding box on overlap), not every area its position happens to fall in -- an umbrella area covering a whole country/continent would otherwise \"win\" on virtually every window regardless of where the activity actually concentrated. #1042 M2 adds three sections, for the DAGI scope or nationally, which origin does not narrow: goneQuiet (repeaters and rooms listed, companions and sensors counted; nodes moved to inactive_nodes included), missingObservers (listed observers gone Offline inside the window) and busiestRepeaters (the last 24 h, from the Areas (DAGI) pass).", Tag: "nodes",
+			QueryParams: append([]paramMeta{
 				{Name: "window", Description: "Time window, e.g. \"24h\", \"7d\", \"30d\" (default 7d)", Type: "string"},
 				{Name: "origin", Description: "\"all\" (default), \"domestic\", or \"foreign\" -- same nodes.foreign_advert flag as Tools > New Nodes' toggle. Narrows every count (and areaBreakdown) to nodes/changes matching that origin; node_changes rows are matched via the node's current foreign_advert, since the audit log doesn't store its own snapshot of it.", Type: "string"},
-			},
+			}, dagiParamMetas("Narrows every count (and areaBreakdown) to the nodes whose current position is in that area, ANDed with origin; nodes without a position are in no area (counted in unpositioned), and so are nodes no longer in the node list, whose changes count nationally only. At most one DAGI param; an unknown code, more than one param, or any code while DAGI is off (the message says so) or without a packet store: 400. The response then carries scope and unpositioned.")...),
 			Response: schemaRef("NetworkDigest")},
 
 		// Misc
@@ -553,7 +555,7 @@ func routeDescriptions() map[string]routeMeta {
 			Response: schemaRef("AreaAnalyticsResponse")},
 		"GET /api/analytics/stations":     {Summary: "Station hardware breakdown and the power-cut view", Description: "#1017 M7, the Analytics Hardware and Power cut tabs. hardware.claims and hardware.observers are kept apart: claims counts the approved station claims by their hardware key (GET /api/hardware), observers the observers by the model they report. Each has total, byRole [{role, esp, nrf, other, unknown, total}] (unknown: no hardware given, or a model the catalogue does not match) and devices [{key, name, group, count}], most first. power has totals and byRole per class (independent: solar and battery; ridesThrough: mains and battery; batteryOnly; daylightOnly: solar without a battery; goesDown: mains only; unknown: no power sources given), total, and stations [{pubkey, name, role, class, batteryWh?, solarW?}] best class first, at most 1000 (truncated). Classes only: no runtime estimate. A claim counts only when GET /api/nodes/{pubkey}/station would serve it (station details on, approved, in force, a known positioned node that is not hidden, not stale); hidden and blacklisted observers are left out. Free-text models and contacts are never returned. Cached for 30 s and rebuilt early when the blacklist or hidden prefixes change.", Tag: "analytics"},
 		"GET /api/analytics/owners/trend": {Summary: "Owner trends: links, owners, coverage and station edits per day", Description: "#1114 M4, the Trends section of the Analytics Owners tab. {enabled, reconstructDays (180), maxDays (730), points: [{day (UTC YYYY-MM-DD), source (snapshot|reconstructed), links, verifiedLinks, selfReportedLinks, manualLinks, adminLoginLinks, owners, linkedNodes, publicOwners, publicLinks, linkEdits, advertEdits, coverage: {activeRepeaters, ownedActiveRepeaters, activeRooms, ownedActiveRooms, verifiedActive, ownedNotActive}}], generatedAt}, oldest first, one point a day. A day with a daily snapshot (written once a day by the ingestor, kept for retention.ownerSnapshotDays, default 730 days) is that snapshot; a day of the last 180 without one is rebuilt from the link rows on the nodes visible now, with publicOwners, publicLinks and coverage null, and the station edits null before the last 30 days. Link numbers are the active links on visible nodes at the end of the day; an upgrade is one link. Aggregates only: no account, name or node. With accounts off: enabled false and no points. Part of the cached owner analytics pass (30 s): one bounded SELECT on the snapshot table's key.", Tag: "analytics"},
-		"GET /api/analytics/owners": {Summary: "Owners and claimed nodes: totals, coverage, station data completeness and the public owner list", Description: "#1114 M1, the Analytics Owners tab. {enabled, totals: {owners, linkedNodes, links, publicOwners, publicLinks}, tiers: {verifiedLinks, selfReportedLinks, nodesWithVerified, nodesSelfReportedOnly}, methods: [{method, links}] (manual, the code in the name, and admin_login: both always, 0 included; the stored method values, as GET /api/account/links serves them), ownersPerNode: {one, two, threeToFive}, coverage: {overall, layers: [{layer, param, rows: [{code, name, ...}]}]}, completeness: {ownedNodes, withStation, hardware, antenna, height, txPower, power, directionalAntennas, direction, nodesWithPhotos, approvedPhotos, unownedWithStation}, activity: {last7d, last30d: {newLinks, linkEdits, advertEdits}}, owners: {total, named, anonymous, sort, offset, limit, rows: [{name, anonymous, nodeCount, nodes: [{pubkey, name, role, tier}]}]}, generatedAt}. Every count is over active links on visible nodes, opted in or not. The owner list has only the links whose owner opted in under the owner-list label (POST /api/account/links/{pubkey}/visibility with consent 1; an opt-in under the old \"N verified owners\" label does not count): one row per owner with such a node, its nodes those links (by name, then key); publicOwners and publicLinks count them. An owner's name is the public contact of the newest station claim the owner saved through a link on a node in their row, when GET /api/nodes/{pubkey}/station serves it; when that claim has no public contact, or there is none, the row is anonymous (name empty). activity counts the approved station edits made in each window (by edit time; an edit since replaced by a newer one still counts), split by link and advert edits. Account names, companion keys and account ids are never returned. Coverage counts the active repeaters and rooms (the Areas (DAGI) tab's rule) and how many have an owner (verifiedActive: a verified one), overall and per DAGI kommune, landsdel and region (every area, by code; layers is empty when DAGI is off). ownedNotActive is the owned repeaters and rooms that are degraded or silent. Completeness counts the owned repeaters and rooms by what the station endpoint serves; direction counts only yagi and panel antennas. A link proven again (an upgrade) is not a new link. Hidden identities (node and observer blacklist, hidden-name prefixes on stored, inactive and observer names) and unknown nodes are left out of every count and row. With accounts off: enabled false and every count 0. One cached pass every 30 s, rebuilt early when the blacklist or hidden prefixes change or the station snapshots are invalidated: an applied station edit, visibility change, leave, account deletion, administrator removal or objection decision invalidates them when its done is read (GET /api/account/requests/{requestId}), so a withdrawn opt-in leaves the list at once; a request only picks its page.", Tag: "analytics",
+		"GET /api/analytics/owners": {Summary: "Owners and claimed nodes: totals, coverage, station data completeness and the public owner list", Description: "#1114 M1, the Analytics Owners tab. {enabled, totals: {owners, linkedNodes, links, publicOwners, publicLinks}, tiers: {verifiedLinks, selfReportedLinks, nodesWithVerified, nodesSelfReportedOnly}, methods: [{method, links}] (manual, the code in the name, and admin_login: both always, 0 included; the stored method values, as GET /api/account/links serves them), ownersPerNode: {one, two, threeToFive}, coverage: {overall, layers: [{layer, param, rows: [{code, name, ...}]}]}, completeness: {ownedNodes, withStation, hardware, antenna, height, txPower, power, directionalAntennas, direction, nodesWithPhotos, approvedPhotos, unownedWithStation}, activity: {last7d, last30d: {newLinks, linkEdits, advertEdits}}, owners: {total, named, anonymous, sort, offset, limit, rows: [{name, anonymous, nodeCount, nodes: [{pubkey, name, role, tier}]}]}, generatedAt}. Every count is over active links on visible nodes, opted in or not. The owner list has only the links whose owner opted in under the owner-list label (POST /api/account/links/{pubkey}/visibility with consent 1; an opt-in under the old \"N verified owners\" label does not count): one row per owner with such a node, its nodes those links (by name, then key); publicOwners and publicLinks count them. An owner's name (#1186) is the account's display name when the owner opted in to show it (POST /api/account/profile showNamePublic) and it is not empty; otherwise the public contact of the newest station claim with a non-empty public contact that the owner saved through a link on a node in their row, when GET /api/nodes/{pubkey}/station serves it; otherwise the row is anonymous (name empty). Turning the opt-in off removes the name once the write is applied. activity counts the approved station edits made in each window (by edit time; an edit since replaced by a newer one still counts), split by link and advert edits. The display names of owners who did not opt in, companion keys and account ids are never returned. Coverage counts the active repeaters and rooms (the Areas (DAGI) tab's rule) and how many have an owner (verifiedActive: a verified one), overall and per DAGI kommune, landsdel and region (every area, by code; layers is empty when DAGI is off). ownedNotActive is the owned repeaters and rooms that are degraded or silent. Completeness counts the owned repeaters and rooms by what the station endpoint serves; direction counts only yagi and panel antennas. A link proven again (an upgrade) is not a new link. Hidden identities (node and observer blacklist, hidden-name prefixes on stored, inactive and observer names) and unknown nodes are left out of every count and row. With accounts off: enabled false and every count 0. One cached pass every 30 s, rebuilt early when the blacklist or hidden prefixes change or the station snapshots are invalidated: an applied station edit, visibility change, leave, account deletion, administrator removal or objection decision invalidates them when its done is read (GET /api/account/requests/{requestId}), so a withdrawn opt-in leaves the list at once; a request only picks its page.", Tag: "analytics",
 			QueryParams: []paramMeta{
 				{Name: "sort", Description: "The owner list's order: nodes (most nodes first, then named before anonymous, then by name) or name (named owners by name, anonymous ones last). Any other value is nodes.", Type: "string", Enum: []string{"nodes", "name"}},
 				{Name: "offset", Description: "The first owner of the page (0-based). Negative or invalid: 0. Past the end: no rows.", Type: "integer"},
@@ -689,6 +691,128 @@ func momentSchemas() map[string]*openAPISchema {
 		"MomentsResponse": {
 			Type:       "object",
 			Properties: map[string]*openAPISchema{"moments": {Type: "array", Items: openAPIRef("Moment"), Description: "Newest first."}},
+		},
+	}
+}
+
+// networkDigestSchemas documents GET /api/analytics/network-digest (moved
+// from untyped map literals in #1042, which added the DAGI scope).
+func networkDigestSchemas() map[string]*openAPISchema {
+	zero := 0
+	str := func(desc string) *openAPISchema { return &openAPISchema{Type: "string", Description: desc} }
+	count := func(desc string) *openAPISchema {
+		return &openAPISchema{Type: "integer", Minimum: &zero, Description: desc}
+	}
+	flag := func(desc string) *openAPISchema { return &openAPISchema{Type: "boolean", Description: desc} }
+	return map[string]*openAPISchema{
+		"AreaGrowth": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"label": str("The area's display label."),
+				"count": {Type: "integer", Description: "New nodes in this area within the digest window."},
+				"nodes": {Type: "array", Items: openAPIRef("AreaNodeRef"), Description: "Every new node counted toward this area, newest first."},
+			},
+		},
+		"AreaNodeRef": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"publicKey": str("The node's public key."),
+				"name":      str("Display name, when known."),
+				"firstSeen": str("RFC3339 timestamp the node was first seen."),
+			},
+		},
+		"DigestScope": {
+			Type:        "object",
+			Description: "The DAGI area a scoped digest is narrowed to (#1042).",
+			Properties: map[string]*openAPISchema{
+				"param": {Type: "string", Enum: dagiParams[:], Description: "The query param the area was asked by."},
+				"code":  str("The area's filter code; a street postcode gives its group's code."),
+				"name":  str("The area's name, as GET /api/config/dagi lists it."),
+			},
+		},
+		"NetworkDigest": {
+			Type:        "object",
+			Description: "Rolling-window summary of New Nodes + Node Changes activity (Tools > Network Digest).",
+			Properties: map[string]*openAPISchema{
+				"window":           str("The requested window, e.g. \"7d\"."),
+				"origin":           str("The requested origin filter: \"all\", \"domestic\", or \"foreign\"."),
+				"since":            str("RFC3339 timestamp the window starts at."),
+				"newNodes":         {Type: "integer", Description: "Nodes first seen within the window (same exclusions as /api/analytics/new-nodes)."},
+				"roleChanges":      {Type: "integer"},
+				"nameChanges":      {Type: "integer"},
+				"positionMoves":    {Type: "integer"},
+				"resurrections":    {Type: "integer"},
+				"areaBreakdown":    {Type: "array", Items: openAPIRef("AreaGrowth"), Description: "Every configured area with at least one new node in the window, most active first (ties alphabetical). Omitted when no new node in the window has a known area."},
+				"newNodesCapped":   flag("True when the underlying fetch hit its row cap (500) and the oldest fetched row is still inside the window -- newNodes is then a floor, not an exact total. The cap is network-wide, so under a scope this can be true even when the area itself was quiet. Omitted (false) otherwise."),
+				"changesCapped":    flag("Same as newNodesCapped, for roleChanges/nameChanges/positionMoves/resurrections. Omitted (false) otherwise."),
+				"scope":            openAPIRef("DigestScope"),
+				"unpositioned":     count("With a scope only: the visible nodes without a usable position, which are in no area (as dagi.unpositionedHidden on /api/nodes)."),
+				"goneQuiet":        openAPIRef("DigestGoneQuiet"),
+				"missingObservers": openAPIRef("DigestMissingObservers"),
+				"busiestRepeaters": openAPIRef("DigestBusiest"),
+			},
+		},
+		"DigestQuietNode": {
+			Type:        "object",
+			Description: "A repeater or room that went silent in the window (#1042 M2).",
+			Properties: map[string]*openAPISchema{
+				"publicKey":   str("The node's public key."),
+				"name":        str("Display name; omitted when unknown."),
+				"role":        str("\"repeater\", \"room\" or \"room_server\"."),
+				"lastSeen":    str("RFC3339 last_seen."),
+				"silentSince": str("RFC3339: lastSeen plus the role's silent threshold (healthThresholds.infraSilentHours), when it crossed into silent."),
+				"inactive":    flag("True when the node is no longer in the node list (moved to inactive_nodes); its area is its last advertised position. Omitted (false) otherwise."),
+			},
+		},
+		"DigestGoneQuiet": {
+			Type:        "object",
+			Description: "Nodes whose health crossed into silent inside the window and that are still silent (observer credit counts as active, as on the Nodes page). Repeaters and rooms are listed; companions and sensors only counted; other roles neither. Includes nodes moved to inactive_nodes. Hidden identities are in no list and no count.",
+			Properties: map[string]*openAPISchema{
+				"nodes":          {Type: "array", Items: openAPIRef("DigestQuietNode"), Description: "Repeaters and rooms, newest silentSince first, at most 20."},
+				"repeaters":      count("Repeaters that went quiet, listed or not."),
+				"rooms":          count("Rooms that went quiet, listed or not."),
+				"companions":     count("Companions that went quiet (not listed)."),
+				"sensors":        count("Sensors that went quiet (not listed)."),
+				"capped":         flag("True when more repeaters and rooms went quiet than nodes lists. Omitted (false) otherwise."),
+				"inactiveCapped": flag("True when the inactive_nodes read hit its cap (500 rows): the counts can then be a floor. Omitted (false) otherwise."),
+			},
+		},
+		"DigestMissingObserver": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"id":           str("The observer's key, lower case."),
+				"name":         str("The observer's name; omitted when unknown."),
+				"lastSeen":     str("RFC3339 time of its last report."),
+				"missingSince": str("RFC3339: lastSeen plus healthThresholds.observerStaleMinutes and 30 s, when the Observers page shows it Offline."),
+			},
+		},
+		"DigestMissingObservers": {
+			Type:        "object",
+			Description: "Listed observers whose last report crossed into Offline inside the window, placed by their node's position. Blacklisted observers and hidden identities (node blacklist, hidden name prefix on the node or the observer name) are left out.",
+			Properties: map[string]*openAPISchema{
+				"observers":     {Type: "array", Items: openAPIRef("DigestMissingObserver"), Description: "Newest missingSince first, at most 20."},
+				"count":         count("Observers that went offline inside the window, listed or not."),
+				"missingBefore": count("Listed observers already offline when the window started."),
+				"gapList":       str("Hash route of the Areas (DAGI) gap list for missing observers, with the scope's DAGI param in a scoped digest (the tab opens on that area); omitted with DAGI off."),
+			},
+		},
+		"DagiAreaRepeater": {
+			Type: "object",
+			Properties: map[string]*openAPISchema{
+				"publicKey": str("The repeater's public key."),
+				"name":      str("Display name."),
+				"relayed":   count("Distinct transmissions it relayed in the window."),
+			},
+		},
+		"DigestBusiest": {
+			Type:        "object",
+			Description: "The busiest repeaters of the last 24 hours (not the digest window), from the Areas (DAGI) background pass: the scope's top 5 is /api/analytics/dagi-area's busiestRepeaters for the same code; nationally, every visible repeater, the ones in no area too. Absent with DAGI off.",
+			Properties: map[string]*openAPISchema{
+				"windowFrom":    str("RFC3339 start of the pass's window."),
+				"windowTo":      str("RFC3339 end of the pass's window."),
+				"partialWindow": flag("True when the store holds less than the 24 h."),
+				"repeaters":     {Type: "array", Items: openAPIRef("DagiAreaRepeater"), Description: "Most relayed first, at most 5."},
+			},
 		},
 	}
 }
@@ -1391,6 +1515,24 @@ func componentSchemas() map[string]interface{} {
 		}},
 		"Observer":       &openAPISchema{Type: "object", Description: "A packet observer/gateway, as GET /api/observers lists it. Only the position fields are spelled out here; the row carries more (packet counts, firmware, clock and relay fields).", Properties: observerSchemaProperties(true)},
 		"ObserverDetail": &openAPISchema{Type: "object", Description: "One packet observer/gateway, as GET /api/observers/{id} returns it. Unlike the list, its lat/lon are always null (the observer's own node position is not looked up); the approximate placement fields are the same. Only the position fields are spelled out here.", Properties: observerSchemaProperties(false)},
+		"ObserverApproxNeighborsResponse": &openAPISchema{Type: "object", Description: "GET /api/observers/approx-neighbors (#1197).", Properties: map[string]*openAPISchema{
+			"observers": {Type: "array", Items: openAPIRef("ObserverApproxNeighborSet"), Description: "One entry per requested id that is placed and served, in request order. Never null."},
+		}},
+		"ObserverApproxNeighborSet": &openAPISchema{Type: "object", Description: "The neighbours one approximate observer placement rests on (#1197).", Properties: map[string]*openAPISchema{
+			"id":            {Type: "string", Description: "The observer id, lowercase."},
+			"spreadKm":      {Type: "number", Description: "Widest distance (km, 0.1) between two of all the neighbours; 0 with one."},
+			"neighborCount": {Type: "integer", Description: "How many neighbours the estimate rests on (the full list, as approxNeighborCount)."},
+			"neighbors":     {Type: "array", Items: openAPIRef("ObserverApproxNeighbor"), Description: "The strongest limit neighbours, strongest first."},
+		}},
+		"ObserverApproxNeighbor": &openAPISchema{Type: "object", Description: "One neighbour an approximate observer placement rests on (#1197). Its position and count are public (GET /api/nodes/{pubkey}/neighbors).", Properties: map[string]*openAPISchema{
+			"pubkey":     {Type: "string", Description: "The neighbour's public key."},
+			"name":       {Type: "string", Description: "The neighbour's node name at the rebuild."},
+			"count":      {Type: "integer", Description: "Packets heard between the observer and this neighbour (the neighbour-graph edge count), its weight in the estimate."},
+			"weightPct":  {Type: "integer", Description: "Its share of the estimate's weight in whole per cent (largest remainder, so the full list sums to 100)."},
+			"distanceKm": {Type: "number", Description: "Distance (km, 0.1) from the marker shown (approxLat/approxLon, the postnummer's label point), not from the raw estimate."},
+			"lat":        {Type: "number", Description: "The neighbour's own public position."},
+			"lon":        {Type: "number", Description: "Paired with lat."},
+		}},
 		"ObserverPostnummer": &openAPISchema{Type: "object", Description: "The postnummer an observer is approximately placed in (#1122). A block-sized street postcode is reported as its group (e.g. 1050 København K). Present only with positionSource.", Properties: map[string]*openAPISchema{
 			"code": {Type: "string", Description: "Postnummer, e.g. \"8000\"."},
 			"name": {Type: "string", Description: "Postnummer name (town), e.g. \"Aarhus C\"."},
@@ -1621,39 +1763,6 @@ func componentSchemas() map[string]interface{} {
 				"nodeChanges": map[string]interface{}{"type": "array", "items": schemaRef("NodeChangeEntry")},
 			},
 		},
-		"AreaGrowth": map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"label": str("The area's display label."),
-				"count": map[string]interface{}{"type": "integer", "description": "New nodes in this area within the digest window."},
-				"nodes": map[string]interface{}{"type": "array", "items": schemaRef("AreaNodeRef"), "description": "Every new node counted toward this area, newest first."},
-			},
-		},
-		"AreaNodeRef": map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"publicKey": str("The node's public key."),
-				"name":      str("Display name, when known."),
-				"firstSeen": str("RFC3339 timestamp the node was first seen."),
-			},
-		},
-		"NetworkDigest": map[string]interface{}{
-			"type":        "object",
-			"description": "Rolling-window summary of New Nodes + Node Changes activity (Tools > Network Digest).",
-			"properties": map[string]interface{}{
-				"window":         str("The requested window, e.g. \"7d\"."),
-				"origin":         str("The requested origin filter: \"all\", \"domestic\", or \"foreign\"."),
-				"since":          str("RFC3339 timestamp the window starts at."),
-				"newNodes":       map[string]interface{}{"type": "integer", "description": "Nodes first seen within the window (same exclusions as /api/analytics/new-nodes)."},
-				"roleChanges":    map[string]interface{}{"type": "integer"},
-				"nameChanges":    map[string]interface{}{"type": "integer"},
-				"positionMoves":  map[string]interface{}{"type": "integer"},
-				"resurrections":  map[string]interface{}{"type": "integer"},
-				"areaBreakdown":  map[string]interface{}{"type": "array", "items": schemaRef("AreaGrowth"), "description": "Every configured area with at least one new node in the window, most active first (ties alphabetical). Omitted when no new node in the window has a known area."},
-				"newNodesCapped": map[string]interface{}{"type": "boolean", "description": "True when the underlying fetch hit its row cap (500) and the oldest fetched row is still inside the window -- newNodes is then a floor, not an exact total. Omitted (false) otherwise."},
-				"changesCapped":  map[string]interface{}{"type": "boolean", "description": "Same as newNodesCapped, for roleChanges/nameChanges/positionMoves/resurrections. Omitted (false) otherwise."},
-			},
-		},
 	}
 	schemas["ApiError"] = &openAPISchema{
 		Type:        "object",
@@ -1673,6 +1782,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range momentSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range networkDigestSchemas() {
 		schemas[name] = schema
 	}
 	for name, schema := range propagationSchemas() {
@@ -1989,6 +2101,9 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 	} else {
 		p["lat"] = &openAPISchema{Type: "number", Nullable: true, Description: "Always null here: the detail never returns a position, neither the observer's own nor the approximate placement. GET /api/observers carries the own position."}
 		p["lon"] = &openAPISchema{Type: "number", Nullable: true, Description: "Always null here, as lat."}
+		// #1197: the detail only, never the list.
+		p["approxNeighbors"] = &openAPISchema{Type: "array", Items: openAPIRef("ObserverApproxNeighbor"), Description: "Present only with positionSource: every neighbour the placement rests on, strongest first (#1197; as GET /api/observers/approx-neighbors). Absent, with approxNeighborCount still set, when a neighbour has become hidden since the last rebuild: the whole list is withheld until the next one. Not on GET /api/observers."}
+		p["approxSpreadKm"] = &openAPISchema{Type: "number", Description: "Present with approxNeighbors: the widest distance (km, 0.1) between two of the neighbours, 0 with one."}
 	}
 	return p
 }
