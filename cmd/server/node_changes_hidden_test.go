@@ -186,7 +186,7 @@ func TestComputeNetworkDigest_HiddenPrefixChangesNotCounted(t *testing.T) {
 	insertNodeChangeRow(t, srv, "dgchghidden000001", "resurrected", "2026-01-01T00:00:00Z", "", at(2))
 	insertNodeChangeRow(t, srv, "dgchgvisible00001", "role", "companion", "repeater", at(1))
 
-	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestComputeNetworkDigest_ChangesCappedFlagWithHiddenRow(t *testing.T) {
 	}
 	insertNodeChangeRow(t, srv, "dgcaphidden000001", "role", "companion", "repeater", now.Format(time.RFC3339))
 
-	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestComputeNetworkDigest_ChangesNotCappedWhenOldestScannedRowIsHidden(t *te
 		insertNodeChangeRow(t, srv, fmt.Sprintf("dgold%013d01", i), "role", "companion", "repeater", now.Add(-time.Duration(i)*time.Minute).Format(time.RFC3339))
 	}
 
-	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestNodeChanges_BlacklistedAndVisibleStillWork(t *testing.T) {
 			t.Errorf("visible row must keep its resolved name and role, got %+v", e)
 		}
 	}
-	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	d, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
