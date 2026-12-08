@@ -140,7 +140,8 @@ func TestAccounts1170M2_GoodSignatureMintsSession(t *testing.T) {
 	if acc.Code != http.StatusOK || !strings.Contains(acc.Body.String(), `"identityPrefix":"`+pk[:8]+`"`) {
 		t.Fatalf("account: %d %s", acc.Code, acc.Body)
 	}
-	// Nothing was queued or written (#1283).
+	// The server wrote nothing (#1283), and the account's sign-in an hour
+	// ago means no signin-touch was due either.
 	if after := e.writes(); after != before {
 		t.Fatalf("a signature sign-in wrote: %s → %s", before, after)
 	}
@@ -153,7 +154,9 @@ func TestAccounts1170M2_GoodSignatureMintsSession(t *testing.T) {
 }
 
 // Every refusal is one identical answer: nobody learns whether a key is on
-// an account, nor which check failed.
+// an account, nor which check failed. And a refusal never touches the
+// last sign-in (#1170 R2): every account starts with a sign-in 30 days old,
+// so a touch would be queued if a refusal reached touchLastSignIn.
 func TestAccounts1170M2_RefusalsAreIdentical(t *testing.T) {
 	unknown, unknownPriv := m2Key(4)
 	blacklisted, blPriv := m2Key(5)
@@ -167,6 +170,14 @@ func TestAccounts1170M2_RefusalsAreIdentical(t *testing.T) {
 		},
 		"blacklisted key": func(e *acc1018Env, _ string, _ ed25519.PrivateKey) *httptest.ResponseRecorder {
 			seedAccount1129(e.t, e.srv.db.conn, strings.Repeat("7b", 16), blacklisted, nil, 1)
+			e.srv.cfg.SetNodeBlacklist([]string{blacklisted})
+			c := e.challenge()
+			return e.signed(c.ChallengeID, blacklisted, m2Sign(blPriv, c.Challenge))
+		},
+		// A blacklisted second companion of an account that still has a
+		// usable one: the ingestor would apply a touch for this account.
+		"blacklisted second companion": func(e *acc1018Env, _ string, _ ed25519.PrivateKey) *httptest.ResponseRecorder {
+			e.addCompanion1129(accAID, strings.Repeat("1e", 16), blacklisted, "Anna spare", 1)
 			e.srv.cfg.SetNodeBlacklist([]string{blacklisted})
 			c := e.challenge()
 			return e.signed(c.ChallengeID, blacklisted, m2Sign(blPriv, c.Challenge))
@@ -218,6 +229,13 @@ func TestAccounts1170M2_RefusalsAreIdentical(t *testing.T) {
 		},
 	} {
 		e, pk, priv := newM2Env(t, nil)
+		old := e.now.Add(-30 * 24 * time.Hour).UnixMilli()
+		if _, err := e.srv.db.conn.Exec(`UPDATE accounts SET last_login_at = ?`, old); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.srv.db.conn.Exec(`UPDATE account_identities SET last_login_at = ?`, old); err != nil {
+			t.Fatal(err)
+		}
 		before := e.writes()
 		w := tc(e, pk, priv)
 		if w.Code != http.StatusUnauthorized || sessionCookie(w) != nil {
@@ -232,7 +250,16 @@ func TestAccounts1170M2_RefusalsAreIdentical(t *testing.T) {
 		if !strings.Contains(w.Body.String(), "prove it once with the code in the name") {
 			t.Errorf("%s: the answer must point to the code in the name: %s", name, w.Body)
 		}
-		if name != "reused" && name != "blacklisted key" { // those two seed rows themselves
+		// Only "reused" signed in once before its refusal, and that success
+		// queued the one touch of the day.
+		wantTouches := 0
+		if name == "reused" {
+			wantTouches = 1
+		}
+		if n := len(e.queuedOps(account.OpSignInTouch)); n != wantTouches {
+			t.Errorf("%s: %d sign-in touches queued, want %d", name, n, wantTouches)
+		}
+		if name != "reused" && !strings.HasPrefix(name, "blacklisted") { // those seed rows or sign in themselves
 			if after := e.writes(); after != before {
 				t.Errorf("%s: wrote %s → %s", name, before, after)
 			}

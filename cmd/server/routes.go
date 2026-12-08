@@ -631,6 +631,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// a static /api/observers/neighbors registered after {id} would be
 	// swallowed by it (id="neighbors") instead of reaching this handler.
 	r.HandleFunc("/api/observers/neighbors", s.handleAllObserverNeighbors).Methods("GET")
+	// #1197: static, so also before /api/observers/{id}.
+	r.HandleFunc("/api/observers/approx-neighbors", s.handleObserverApproxNeighbors).Methods("GET")
 	r.HandleFunc("/api/analytics/new-nodes", s.handleNewNodes).Methods("GET")
 	r.HandleFunc("/api/moments", s.handleMoments).Methods("GET")
 	r.HandleFunc("/api/analytics/node-changes", s.handleNodeChanges).Methods("GET")
@@ -820,6 +822,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
+		Dagi:                s.dagiIndex() != nil,
 	})
 }
 
@@ -4221,7 +4224,7 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			Hardware:              observerHardware(obs.Model),
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
-		applyObserverPostnummer(&resp, obs, s.observerPostnummerFor(r.Context(), []*Observer{obs}, func(o *Observer) bool {
+		applyObserverPostnummer(&resp, obs, s.observerPostnummerWithNeighbours(r.Context(), []*Observer{obs}, func(o *Observer) bool {
 			loc := s.db.GetNodeLocationsByKeys([]string{o.ID})[strings.ToLower(o.ID)]
 			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
 		}))

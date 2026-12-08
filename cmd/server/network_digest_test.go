@@ -19,7 +19,7 @@ func TestComputeNetworkDigest_CountsNewNodesWithinWindow(t *testing.T) {
 	insertNewNodeRow(t, srv, "digestnew0000001", "InWindow", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 	insertNewNodeRow(t, srv, "digestold0000001", "OutOfWindow", "repeater", f64(56.0), f64(10.0), now.Add(-10*24*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestComputeNetworkDigest_CountsChangeTypesWithinWindow(t *testing.T) {
 	// Outside the window -- must not be counted.
 	insertNodeChangeRow(t, srv, "digestoldrole00001", "role", "sensor", "repeater", outOfWindow)
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestComputeNetworkDigest_AreaBreakdownRanked(t *testing.T) {
 	insertNewNodeRow(t, srv, "topareaa0000002", "A2", "repeater", f64(56.0), f64(10.0), now.Add(-2*time.Hour).Format(time.RFC3339))
 	insertNewNodeRow(t, srv, "topareab0000001", "B1", "repeater", f64(10.1), f64(50.1), now.Add(-3*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestComputeNetworkDigest_AreaBreakdownIncludesNodeRefs(t *testing.T) {
 	insertNewNodeRow(t, srv, "arearef0000000001", "Older", "repeater", f64(56.0), f64(10.0), now.Add(-2*time.Hour).Format(time.RFC3339))
 	insertNewNodeRow(t, srv, "arearef0000000002", "Newer", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestComputeNetworkDigest_AreaBreakdownNilWhenNoAreasConfigured(t *testing.T
 	now := time.Now().UTC()
 	insertNewNodeRow(t, srv, "noareasnode000001", "NoArea", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestComputeNetworkDigest_NewNodesCappedFlag(t *testing.T) {
 		insertNewNodeRow(t, srv, pubkey, "Cap", "repeater", f64(56.0), f64(10.0), now.Add(-time.Duration(i)*time.Minute).Format(time.RFC3339))
 	}
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestComputeNetworkDigest_NewNodesNotCappedWhenUnderLimit(t *testing.T) {
 	now := time.Now().UTC()
 	insertNewNodeRow(t, srv, "notcapped0000001", "Solo", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestComputeNetworkDigest_ChangesCappedFlag(t *testing.T) {
 		insertNodeChangeRow(t, srv, pubkey, "role", "companion", "repeater", now.Add(-time.Duration(i)*time.Minute).Format(time.RFC3339))
 	}
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestComputeNetworkDigest_AreaBreakdownPrefersMostSpecific(t *testing.T) {
 	now := time.Now().UTC()
 	insertNewNodeRow(t, srv, "specific0000001", "S1", "repeater", f64(56.0), f64(10.0), now.Add(-1*time.Hour).Format(time.RFC3339))
 
-	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all")
+	digest, err := srv.computeNetworkDigest(now.Add(-7*24*time.Hour), "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest: %v", err)
 	}
@@ -293,7 +293,7 @@ func TestComputeNetworkDigest_OriginFilterNewNodes(t *testing.T) {
 	}
 
 	since := now.Add(-7 * 24 * time.Hour)
-	all, err := srv.computeNetworkDigest(since, "all")
+	all, err := srv.computeNetworkDigest(since, "all", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest(all): %v", err)
 	}
@@ -301,7 +301,7 @@ func TestComputeNetworkDigest_OriginFilterNewNodes(t *testing.T) {
 		t.Errorf("all.NewNodes = %d, want 2", all.NewNodes)
 	}
 
-	domestic, err := srv.computeNetworkDigest(since, "domestic")
+	domestic, err := srv.computeNetworkDigest(since, "domestic", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest(domestic): %v", err)
 	}
@@ -309,7 +309,7 @@ func TestComputeNetworkDigest_OriginFilterNewNodes(t *testing.T) {
 		t.Errorf("domestic.NewNodes = %d, want 1", domestic.NewNodes)
 	}
 
-	foreign, err := srv.computeNetworkDigest(since, "foreign")
+	foreign, err := srv.computeNetworkDigest(since, "foreign", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest(foreign): %v", err)
 	}
@@ -338,7 +338,7 @@ func TestComputeNetworkDigest_OriginFilterNodeChanges(t *testing.T) {
 	insertNodeChangeRow(t, srv, "foreignchg00000001", "role", "companion", "repeater", inWindow)
 
 	since := now.Add(-7 * 24 * time.Hour)
-	domestic, err := srv.computeNetworkDigest(since, "domestic")
+	domestic, err := srv.computeNetworkDigest(since, "domestic", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest(domestic): %v", err)
 	}
@@ -346,7 +346,7 @@ func TestComputeNetworkDigest_OriginFilterNodeChanges(t *testing.T) {
 		t.Errorf("domestic.RoleChanges = %d, want 1", domestic.RoleChanges)
 	}
 
-	foreign, err := srv.computeNetworkDigest(since, "foreign")
+	foreign, err := srv.computeNetworkDigest(since, "foreign", nil)
 	if err != nil {
 		t.Fatalf("computeNetworkDigest(foreign): %v", err)
 	}
