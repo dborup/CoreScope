@@ -249,6 +249,28 @@ test('#1039 nit 3: keep names a param the page owns: the rest is applied and sav
   assert(/kommune=0751/.test(s.location.hash), 'kommune stays in the hash: ' + s.location.hash);
 });
 
+test('#1039 keep + #1040 putInUrl: a rewritten link keeps the page\'s own param where it was written', async () => {
+  // Two DAGI params besides postnr, so the link is rewritten (not "alone").
+  const s = load({ hash: '#/home?postnr=8000&landsdel=1081&kommune=0751&tab=x' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), true);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000&kommune=0751&tab=x');
+});
+
+test('#1211 H1: leaving kiosk onto a kept-param link keeps that param when the restored choice is unknown', async () => {
+  // A stale saved choice, never checked: the config loads while a kiosk
+  // link shows its own area. Home's link then restores it, validate()
+  // drops it, and the URL rewrite must leave postnr= for Home's init().
+  const s = load({ stored: { param: 'kommune', code: '9999' }, hash: '#/live?kiosk=1&kommune=0751' });
+  s.DF.syncFromUrl(s.location.hash);
+  await s.DF.enabled();
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  s.location.hash = '#/home?postnr=8000';
+  s.DF.syncFromUrl(s.location.hash, 'postnr');
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000');
+});
+
 test('#1039 nit 3: a link with only the kept param sets and saves nothing', async () => {
   const s = load({ hash: '#/home?postnr=8000' });
   assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), false);
