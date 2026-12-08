@@ -79,7 +79,7 @@ async function render(page, { observersFail = false, holdObservers = false } = {
   // observers.js is loaded for real so the card's status uses the observers
   // page's own classifier (window.observerHealthStatus, #1552/#1563) rather
   // than a threshold invented for the home page.
-  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js']) {
+  for (const file of ['app.js', 'roles.js', 'my-nodes.js', 'heard-by.js', 'my-mesh-observers.js', 'my-mesh-activity.js', 'recommended-adverts.js', 'observers.js', 'observer-approx.js']) {
     await page.addScriptTag({ path: path.join(ROOT, file) });
   }
   await page.evaluate((data) => {
@@ -222,10 +222,15 @@ async function render(page, { observersFail = false, holdObservers = false } = {
       // margin), the "Node activity" heading (~14px) and one extra button in
       // the actions row (~28px). The cap leaves room for rendering variance
       // but not for a third status row or a second panel.
-      assert.ok(obsH - plainH <= 170, `the observer chrome adds ${obsH - plainH}px at ${width}px`);
-      assert.equal(await obsCard.locator('.mnc-observer-row').count(), 2, 'the panel stays at two status rows');
+      // #1182 adds the Position row: 27 px at 390px with its 24 px None
+      // button (measured 154.7 -> 181.7), so the cap moves 170 -> 200.
+      assert.ok(obsH - plainH <= 200, `the observer chrome adds ${obsH - plainH}px at ${width}px`);
+      // #1182 (owner-approved plan) adds the third row, Position; no more.
+      assert.equal(await obsCard.locator('.mnc-observer-row').count(), 3, 'the panel stays at three status rows (#1182 Position)');
       const panelH = await obsCard.locator('.mnc-observer-panel').evaluate(el => el.getBoundingClientRect().height);
-      assert.ok(panelH <= 115, `observer panel too tall at ${width}px: ${panelH}`);
+      // #1182: the Position row makes the stacked panel 125.7 px at 390px
+      // (about 101 px before), so the cap moves 115 -> 140.
+      assert.ok(panelH <= 140, `observer panel too tall at ${width}px: ${panelH}`);
       // Desktop puts the status rows and the traffic metric side by side.
       assert.equal(await obsCard.locator('.mnc-observer-panel').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length), width < 500 ? 1 : 2);
 

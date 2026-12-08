@@ -1567,6 +1567,10 @@ type ObserverResp struct {
 	Lat                   interface{} `json:"lat"`
 	Lon                   interface{} `json:"lon"`
 	NodeRole              interface{} `json:"nodeRole"`
+	// #1182: the observer's own node row holds a real position
+	// (observerHasRealPosition: not 0,0, NaN or out of range). Set on the
+	// list and the detail; the detail still sends no lat/lon.
+	HasPosition bool `json:"hasPosition"`
 	// Issue #1478: surface naive-clock observers to the UI.
 	// `clock_naive` is derived from clock_last_naive_at being within the
 	// last 24h; once decayed, all three skew fields read as zero/null so the
