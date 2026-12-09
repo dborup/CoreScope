@@ -9,6 +9,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ const (
 	n1230New7d   = 102 // companion, Aarhus, first seen exactly 7 days ago: new
 	n1230Old7d   = 103 // companion, Aarhus, first seen 7 days and 1 s ago: not new
 	n1230Other   = 104 // role "gateway", Aarhus: other roles
+	n1230RoomSrv = 105 // role "room_server", Aarhus: a room (#1231 review F5)
 	n1230Bulk    = 200 // 200..: extra Aarhus companions for the cap test
 	n1230BulkMax = 40
 )
@@ -35,6 +37,7 @@ func seed1230(bulk int) func(t *testing.T, db *DB, now time.Time) {
 		add(n1230New7d, "Aarhus new edge", "companion", time.Minute, dagiAreaNewAge)
 		add(n1230Old7d, "Aarhus old edge", "companion", time.Minute, dagiAreaNewAge+time.Second)
 		add(n1230Other, "Aarhus gateway", "gateway", time.Minute, 400*24*time.Hour)
+		add(n1230RoomSrv, "Aarhus room server", "room_server", time.Minute, 400*24*time.Hour)
 		for i := 0; i < bulk; i++ {
 			add(n1230Bulk+i, fmt.Sprintf("Aarhus bulk %02d", i), "companion", time.Minute, 400*24*time.Hour)
 		}
@@ -180,11 +183,38 @@ func TestDagiAreaNodesQuietState1230(t *testing.T) {
 			t.Errorf("nodes row %s has state %q", r.Name, r.State)
 		}
 	}
-	// Rows carry the node's last heard and role.
+	// Rows carry the node's last seen (nodes.last_seen, #1231 review F6)
+	// and role.
 	for _, r := range got.Rows {
-		if r.PublicKey == pk1002(n1002AarStale) && (r.Role != "repeater" || r.LastHeard != w.now.Add(-30*time.Hour).Format(time.RFC3339)) {
+		if r.PublicKey == pk1002(n1002AarStale) && (r.Role != "repeater" || r.LastSeen != w.now.Add(-30*time.Hour).Format(time.RFC3339)) {
 			t.Errorf("stale row %+v", r)
 		}
+	}
+}
+
+// #1231 review F5: the shared room predicate counts role "room_server" as
+// a room, on the card and in the list, and never as another role. The
+// parity test cannot see a change to a shared predicate, so this pins it.
+func TestDagiAreaNodesRoomServer1230(t *testing.T) {
+	w := newWorld1002(t, cfg1230(), seed1230(0))
+	row := w.overview("kommune=0751").Row
+	in := func(kind string) bool {
+		got := w.areaNodes("layer=kommune&key=0751&kind=" + kind)
+		if got.Total != kindCount1230(row, kind) {
+			t.Errorf("%s: list %d, card %d", kind, got.Total, kindCount1230(row, kind))
+		}
+		for _, r := range got.Rows {
+			if r.PublicKey == pk1002(n1230RoomSrv) {
+				return true
+			}
+		}
+		return false
+	}
+	if !in("rooms") || in("other") {
+		t.Errorf("room_server: in rooms %v, in other %v; want true, false", in("rooms"), in("other"))
+	}
+	if row.Rooms < 2 {
+		t.Errorf("Aarhus rooms %d: want the room and the room server", row.Rooms)
 	}
 }
 
@@ -336,6 +366,23 @@ func TestDagiAreaNodesShape1230(t *testing.T) {
 			t.Errorf("missing %q in %v", k, raw)
 		}
 	}
+	// #1231 review F6: a row's time is lastSeen (nodes.last_seen), not a
+	// heard time the pass does not have.
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(raw["rows"], &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("rows %s: %v", raw["rows"], err)
+	}
+	if _, ok := rows[0]["lastSeen"]; !ok {
+		t.Errorf("row without lastSeen: %v", rows[0])
+	}
+	if _, ok := rows[0]["lastHeard"]; ok {
+		t.Errorf("row still has lastHeard: %v", rows[0])
+	}
+	for _, k := range []string{"stale", "card"} {
+		if _, ok := raw[k]; ok {
+			t.Errorf("%q without a generatedAt: %v", k, raw)
+		}
+	}
 	var empty DagiAreaNodesResponse
 	dagiGetJSON(t, w.router, "/api/analytics/dagi-area/nodes?layer=kommune&key=0860&kind=nodes", &empty)
 	if empty.Rows == nil || len(empty.Rows) != 0 || empty.Total != 0 {
@@ -361,7 +408,7 @@ func TestDagiAreaNodesPerf1230(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		t0 := time.Now()
 		for k := range dagiAreaKinds {
-			if _, ok := st.areaNodes(bigL, bigKey, k); !ok {
+			if _, ok := st.areaNodes(bigL, bigKey, k, ""); !ok {
 				t.Fatal("no slot")
 			}
 		}
@@ -370,7 +417,114 @@ func TestDagiAreaNodesPerf1230(t *testing.T) {
 		}
 	}
 	t.Logf("#1230 every kind of %s %s (%d nodes): %v", bigL, bigKey, most, best)
-	if best > 20*time.Millisecond {
-		t.Errorf("every kind of the largest area took %v, budget 20ms", best)
+	budget := 20 * time.Millisecond
+	if raceBuild {
+		budget *= 12 // as TestDagiAreaStatsWithinBudget
+	}
+	if best > budget {
+		t.Errorf("every kind of the largest area took %v, budget %v", best, budget)
+	}
+}
+
+// #1231 review F1: an observer's name changes within the window. The list
+// shows no hidden observer name: an observation attributes only when its
+// own name is visible (checked per observation, not cached from the first
+// one), the row's name is the latest attributing observation's, and an
+// observer whose current name in the observers table is hidden attributes
+// nothing, as /api/observers hides it. The card count follows.
+func TestDagiAreaNodesObserverRenamed1230(t *testing.T) {
+	seed := func(t *testing.T, db *DB, now time.Time) {
+		seed1230(0)(t, db, now)
+		mustExec(t, db, `INSERT INTO observers (id, name, iata, last_seen, first_seen) VALUES (?, 'zzHidden current', 'CPH', ?, '2026-01-01T00:00:00Z')`,
+			strings.ToUpper(pk1002(n1002FrbC)), now.Add(-time.Minute).Format(time.RFC3339))
+	}
+	w := newWorld1002(t, cfg1230(), seed)
+	// Aarhus N: visible, then renamed to a hidden name.
+	w.addTx(2*time.Hour, 0, []obs1002{{node: n1002AarN, name: "AAR visible name"}})
+	w.addTx(10*time.Minute, 0, []obs1002{{node: n1002AarN, name: "zzHidden renamed"}})
+	// Aarhus C: hidden, then renamed to a visible name.
+	w.addTx(3*time.Hour, 0, []obs1002{{node: n1002AarC, name: "zzHidden before"}})
+	w.addTx(time.Hour, 0, []obs1002{{node: n1002AarC, name: "AAR C visible"}})
+	// Frederiksberg C: visible observation names, hidden current name.
+	w.addTx(20*time.Minute, 0, []obs1002{{node: n1002FrbC, name: "FRB visible name"}})
+
+	aar := w.areaNodes("layer=kommune&key=0751&kind=observers")
+	rows := map[string]DagiAreaNodeRow{}
+	for _, r := range aar.Rows {
+		if strings.HasPrefix(r.ObserverName, "zzHidden") {
+			t.Errorf("Aarhus lists a hidden observer name: %+v", r)
+		}
+		rows[r.PublicKey] = r
+	}
+	if r, ok := rows[pk1002(n1002AarN)]; !ok || r.ObserverName != "AAR visible name" || r.LastObservation != w.now.Add(-2*time.Hour).Format(time.RFC3339) {
+		t.Errorf("Aarhus N %+v (listed %v): want its visible name and the 2 h observation", r, ok)
+	}
+	if r, ok := rows[pk1002(n1002AarC)]; !ok || r.ObserverName != "AAR C visible" || r.LastObservation != w.now.Add(-time.Hour).Format(time.RFC3339) {
+		t.Errorf("Aarhus C %+v (listed %v): want its visible name and the 1 h observation", r, ok)
+	}
+	if ov := w.overview("kommune=0751"); ov.Row.Observers != len(aar.Rows) || aar.Total != len(aar.Rows) {
+		t.Errorf("Aarhus observers: card %d, list %d (total %d)", ov.Row.Observers, len(aar.Rows), aar.Total)
+	}
+	frb := w.areaNodes("layer=kommune&key=0147&kind=observers")
+	if len(frb.Rows) != 0 || frb.Total != 0 {
+		t.Errorf("Frederiksberg C's current observer name is hidden; listed %+v", frb.Rows)
+	}
+	if ov := w.overview("kommune=0147"); ov.Row.Observers != 0 {
+		t.Errorf("Frederiksberg observers card %d, want 0", ov.Row.Observers)
+	}
+}
+
+// #1231 review F3: the client sends the generatedAt of the card it shows.
+// When the published pass is another one, the list says so (stale) and
+// carries the area's card from the list's own pass, so the client redraws
+// the counts with the list and a card number never disagrees with its
+// list. Same pass, or no generatedAt: no stale and no card.
+func TestDagiAreaNodesStalePass1230(t *testing.T) {
+	w := newWorld1002(t, cfg1230(), seed1230(0))
+	var tick atomic.Int64
+	w.store.dagiAreaNow = func() time.Time { return w.now.Add(time.Duration(tick.Add(1)) * time.Second) }
+	stop := w.store.StartAnalyticsRecomputers(time.Hour)
+	defer stop()
+	a := w.overview("kommune=0751")
+	if a.Row.Observers != 0 {
+		t.Fatalf("Aarhus observers %d before any traffic", a.Row.Observers)
+	}
+	same := w.areaNodes("layer=kommune&key=0751&kind=observers&generatedAt=" + a.GeneratedAt)
+	if same.Stale || same.Card != nil || same.GeneratedAt != a.GeneratedAt || same.Total != 0 {
+		t.Errorf("same pass: stale %v, card %v, pass %s (card's %s), total %d", same.Stale, same.Card, same.GeneratedAt, a.GeneratedAt, same.Total)
+	}
+	// A new pass with an Aarhus observer in it.
+	w.addTx(5*time.Minute, 0, []obs1002{obsNamed(n1002AarN)})
+	w.store.recomputer(&w.store.recompDagiAreas).RecomputeNow()
+	got := w.areaNodes("layer=kommune&key=0751&kind=observers&generatedAt=" + a.GeneratedAt)
+	if got.GeneratedAt == a.GeneratedAt {
+		t.Fatalf("no new pass: %s", got.GeneratedAt)
+	}
+	if !got.Stale || got.Card == nil {
+		t.Fatalf("a list from another pass than the card: stale %v, card %v", got.Stale, got.Card)
+	}
+	b := w.overview("kommune=0751")
+	if b.GeneratedAt != got.GeneratedAt {
+		t.Fatalf("overview pass %s, list pass %s", b.GeneratedAt, got.GeneratedAt)
+	}
+	if got.Card.Row.Observers != got.Total || got.Total != 1 || !reflect.DeepEqual(got.Card.Row, b.Row) || got.Card.CoveredHours != b.CoveredHours {
+		t.Errorf("stale card %+v (covered %v), list total %d; want the list's own pass %+v (covered %v)", got.Card.Row, got.Card.CoveredHours, got.Total, b.Row, b.CoveredHours)
+	}
+	for _, kind := range kinds1230 {
+		l := w.areaNodes("layer=kommune&key=0751&kind=" + kind + "&generatedAt=" + a.GeneratedAt)
+		if !l.Stale || l.Card == nil || l.Total != kindCount1230(l.Card.Row, kind) {
+			t.Errorf("%s: stale %v, total %d, card %+v", kind, l.Stale, l.Total, l.Card)
+		}
+	}
+	if cur := w.areaNodes("layer=kommune&key=0751&kind=observers&generatedAt=" + b.GeneratedAt); cur.Stale || cur.Card != nil {
+		t.Errorf("the current pass: stale %v, card %v", cur.Stale, cur.Card)
+	}
+	if none := w.areaNodes("layer=kommune&key=0751&kind=observers"); none.Stale || none.Card != nil {
+		t.Errorf("no generatedAt: stale %v, card %v", none.Stale, none.Card)
+	}
+	// Any other value is another pass, and it is never echoed.
+	rec := w.get("/api/analytics/dagi-area/nodes?layer=kommune&key=0751&kind=nodes&generatedAt=zz%3Cb%3Eevil1231")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "evil1231") || !strings.Contains(rec.Body.String(), `"stale":true`) {
+		t.Errorf("a bad generatedAt: %d %s", rec.Code, rec.Body.String())
 	}
 }

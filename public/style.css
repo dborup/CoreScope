@@ -8134,7 +8134,7 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-list-row { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
 .analytics-dagi-list-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
 .analytics-dagi-list-detail { font-size: 13px; color: var(--text-muted); text-align: right; }
-.analytics-dagi-list-more { font-size: 13px; margin: 6px 0 0; }
+.analytics-dagi-list-more, .analytics-dagi-list-updated { font-size: 13px; margin: 6px 0 0; }
 .analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
 .analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
 /* #1002 M2 — the comparison across areas: a sortable table on a desktop; on

@@ -331,10 +331,11 @@ type dagiAreaBuilder struct {
 	cfg      *Config
 	table    *dagiAreaSlots
 	rows     []dagiAreaCounts
-	nodes    map[string]*dagiAreaNode // visible nodes in at least one area, by pubkey (lower case)
-	relayBy  map[uint64]*dagiAreaNode // resolvedPubkeyHash → node, identityHidden ones left out
-	observer map[string]*dagiAreaNode // raw observer ID → its node; nil entry: attributes nothing
-	heardAt  []int32                  // per slot: the last tx (seq) that counted, for the per-tx dedupe
+	nodes    map[string]*dagiAreaNode   // visible nodes in at least one area, by pubkey (lower case)
+	relayBy  map[uint64]*dagiAreaNode   // resolvedPubkeyHash → node, identityHidden ones left out
+	observer map[string]dagiObserverVis // raw observer ID → its node, for the observer name it was checked with
+	roster   map[string]string          // the listed observers' current names (observers table), by lower-case key
+	heardAt  []int32                    // per slot: the last tx (seq) that counted, for the per-tx dedupe
 	relayAt  []int32
 	seq      int32
 	relays   map[*dagiAreaNode]int
@@ -366,7 +367,7 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 	t := dagiAreaSlotsFor(in.idx)
 	b := &dagiAreaBuilder{
 		cfg: in.cfg, table: t, rows: make([]dagiAreaCounts, len(t.slots)),
-		nodes: map[string]*dagiAreaNode{}, observer: map[string]*dagiAreaNode{},
+		nodes: map[string]*dagiAreaNode{}, observer: map[string]dagiObserverVis{}, roster: in.roster,
 		heardAt: make([]int32, len(t.slots)), relayAt: make([]int32, len(t.slots)),
 		relays: map[*dagiAreaNode]int{}, seenObs: map[*dagiAreaNode]bool{}, listed: map[*dagiAreaNode]bool{},
 		from: in.now.Add(-dagiAreaWindow), snap: in.snap,
@@ -475,19 +476,30 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 	return b
 }
 
+// dagiObserverVis is observerNode's answer for one raw observer ID and the
+// observer name it was checked with; an is nil when it attributes nothing.
+type dagiObserverVis struct {
+	an   *dagiAreaNode
+	name string
+}
+
 // observerNode is the node an observation's observer ID attributes to, nil
 // when it attributes nothing: no visible node with a position, or a hidden
-// identity (observer blacklist, the node's or the observer's name).
+// identity (observer blacklist, the node's name, this observation's
+// observer name, or the observer's current name in the observers table).
+// #1231 review F1: visibility is checked per observation name, never cached
+// from an earlier observation, so the name a list shows (addTx: the latest
+// attributing observation's) is always one that was checked.
 func (b *dagiAreaBuilder) observerNode(o *StoreObs) *dagiAreaNode {
-	if an, ok := b.observer[o.ObserverID]; ok {
-		return an
+	if v, ok := b.observer[o.ObserverID]; ok && v.name == o.ObserverName {
+		return v.an
 	}
 	id := strings.ToLower(o.ObserverID)
 	an := b.nodes[id]
-	if an != nil && identityHidden(b.cfg, id, an.n.Name, o.ObserverName) {
+	if an != nil && identityHidden(b.cfg, id, an.n.Name, o.ObserverName, b.roster[id]) {
 		an = nil
 	}
-	b.observer[o.ObserverID] = an
+	b.observer[o.ObserverID] = dagiObserverVis{an: an, name: o.ObserverName}
 	return an
 }
 

@@ -91,6 +91,7 @@
   var LIST_API = '/api/analytics/dagi-area/nodes';
   var LIST_FAILED = 'Could not load the list. Try again in a moment.';
   var LIST_BACK = 'Back to busiest repeaters';
+  var LIST_UPDATED = 'The numbers above were updated to the latest pass.';
   /** #1230: the count cards (statCards' keys) and their list's heading;
    *  the key is also the server's kind and the card= value. */
   var LIST_TITLES = {
@@ -391,9 +392,19 @@
   }
 
   /** The card grid; a count card is a button (#1230), put in
-   *  parts.buttons by its kind when `parts` is given. */
+   *  parts.buttons by its kind and the grid in parts.grid when `parts` is
+   *  given. */
   function buildCards(doc, resp, parts) {
     var grid = make(doc, 'div', 'stats-grid analytics-dagi-stats');
+    if (parts) parts.grid = grid;
+    fillCards(doc, grid, resp, parts);
+    return grid;
+  }
+
+  /** (Re)draws the cards of resp into `grid` (#1231 review F3: a list from
+   *  a newer pass redraws them in place). */
+  function fillCards(doc, grid, resp, parts) {
+    grid.textContent = '';
     statCards(resp).forEach(function (c) {
       var kind = cardKind(c[0]);
       var card = make(doc, kind ? 'button' : 'div', kind ? 'stat-card analytics-dagi-stat-button' : 'stat-card');
@@ -409,7 +420,6 @@
       if (c[3]) card.appendChild(make(doc, 'div', 'stat-detail', c[3]));
       grid.appendChild(card);
     });
-    return grid;
   }
 
   function buildSpark(doc, label, values, kind) {
@@ -484,8 +494,10 @@
     var parts = [];
     if (kind === 'quiet' && r.state) parts.push(String(r.state));
     else if (kind !== 'observers' && r.role) parts.push(String(r.role).replace(/_/g, ' '));
-    var ago = agoText(kind === 'observers' ? r.lastObservation : r.lastHeard, refIso);
-    if (ago) parts.push((kind === 'observers' ? 'observed ' : 'heard ') + ago + ' ago');
+    // #1231 review F6: lastSeen is nodes.last_seen (the pass has no other
+    // heard time), so it says "last seen".
+    var ago = agoText(kind === 'observers' ? r.lastObservation : r.lastSeen, refIso);
+    if (ago) parts.push((kind === 'observers' ? 'observed ' : 'last seen ') + ago + ' ago');
     li.appendChild(make(doc, 'span', 'analytics-dagi-list-detail', parts.join(' · ')));
     return li;
   }
@@ -503,12 +515,24 @@
     return box;
   }
 
+  /** #1231 review F4: brings an opened list into view (on a phone it sits
+   *  below the sparklines), by the least scroll. */
+  function revealList(node) {
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+  }
+
   /** #1230: the card lists of one drawn overview. o: doc, fetch, resp,
-   *  areaName, parts ({buttons, panel}), getHash, setHash, urlState. The
-   *  panel holds the busiest box or the open list. */
+   *  areaName, parts ({buttons, panel, grid}), getHash, setHash, urlState,
+   *  onPass (a newer pass's generatedAt, optional). The panel holds the
+   *  busiest box or the open list.
+   *  #1231 review F3: a list request carries the card's generatedAt; a
+   *  stale answer (another pass) brings that pass's card, and the count
+   *  cards are redrawn from it with the list, so a card number and its
+   *  list are always from one pass. */
   function makeCardLists(o) {
     var doc = o.doc, panel = o.parts.panel, busiest = panel.firstChild;
     var buttons = o.parts.buttons;
+    var cardResp = o.resp; // what the cards show now
     var lists = { kind: '', token: 0, abort: null };
     function mark() {
       Object.keys(buttons).forEach(function (k) {
@@ -538,7 +562,23 @@
       if (write) writeHash();
     };
     function back() { lists.close(true); }
-    lists.open = function (kind, write) {
+    /** Redraws the count cards from a stale answer's card (its pass). */
+    function refreshCards(data) {
+      var c = data.card;
+      var focused = doc.activeElement && doc.activeElement === buttons[lists.kind];
+      cardResp = Object.assign({}, cardResp, { row: c.row, coveredHours: c.coveredHours, generatedAt: data.generatedAt });
+      buttons = {};
+      fillCards(doc, o.parts.grid, cardResp, { buttons: buttons });
+      bind();
+      mark();
+      if (focused && buttons[lists.kind]) {
+        try { buttons[lists.kind].focus({ preventScroll: true }); } catch (e) { /* old browser */ }
+      }
+      if (o.onPass) o.onPass(data.generatedAt);
+    }
+    /** Opens kind's list; `write` puts card= in the hash, `scroll` brings
+     *  the list into view (a tap, or the first load of a card= link). */
+    lists.open = function (kind, write, scroll) {
       cancel();
       lists.kind = kind;
       mark();
@@ -547,17 +587,20 @@
       var box = listBox(doc, title, back);
       box.appendChild(make(doc, 'p', 'text-muted', 'Loading…'));
       put(box);
+      if (scroll) revealList(box);
       var my = lists.token;
       var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       lists.abort = ctrl;
-      var row = o.resp.row || {};
-      var url = LIST_API + '?layer=' + encodeURIComponent(String(o.resp.layer || '')) + '&key=' + encodeURIComponent(String(row.code || '')) +
-        '&kind=' + encodeURIComponent(kind);
+      var row = cardResp.row || {};
+      var url = LIST_API + '?layer=' + encodeURIComponent(String(cardResp.layer || '')) + '&key=' + encodeURIComponent(String(row.code || '')) +
+        '&kind=' + encodeURIComponent(kind) + '&generatedAt=' + encodeURIComponent(String(cardResp.generatedAt || ''));
       return o.fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
         .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
         .then(function (data) {
           if (my !== lists.token) return;
           lists.abort = null;
+          var updated = !!(data.stale && data.card && data.card.row);
+          if (updated) refreshCards(data);
           var rows = Array.isArray(data.rows) ? data.rows : [];
           var total = Number(data.total) || 0;
           var full = listBox(doc, title + ' (' + fmtInt(total) + ')', back);
@@ -568,23 +611,29 @@
             full.appendChild(ol);
           }
           if (data.truncated) full.appendChild(make(doc, 'p', 'text-muted analytics-dagi-list-more', 'Showing the first ' + fmtInt(rows.length) + ' of ' + fmtInt(total) + ', by name.'));
+          if (updated) full.appendChild(make(doc, 'p', 'text-muted analytics-dagi-list-updated', LIST_UPDATED));
           put(full);
+          if (scroll) revealList(full);
         }, function () {
           if (my !== lists.token) return;
           lists.abort = null;
           var failed = listBox(doc, title, back);
           failed.appendChild(make(doc, 'p', 'text-muted analytics-dagi-error', LIST_FAILED));
           put(failed);
+          if (scroll) revealList(failed);
         });
     };
     lists.toggle = function (kind) {
       if (kind === lists.kind) lists.close(true);
-      else lists.open(kind, true);
+      else lists.open(kind, true, true);
     };
     lists.stop = cancel;
-    Object.keys(buttons).forEach(function (k) {
-      buttons[k].addEventListener('click', function () { lists.toggle(k); });
-    });
+    function bind() {
+      Object.keys(buttons).forEach(function (k) {
+        buttons[k].addEventListener('click', function () { lists.toggle(k); });
+      });
+    }
+    bind();
     return lists;
   }
 
@@ -1488,7 +1537,7 @@
             if (!current()) return;
             if (_abort === ctrl) _abort = null;
             var frag = make(doc, 'div', 'analytics-dagi-result');
-            var parts = { buttons: {}, panel: null };
+            var parts = { buttons: {}, panel: null, grid: null };
             var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
             show(frag);
@@ -1498,15 +1547,20 @@
             var getHash = deps.getHash || locationHash;
             var urlState = deps.urlState || window.URLState;
             view.lists = makeCardLists({ doc: doc, fetch: fetchFn, resp: resp, areaName: entry.label || (resp.row && resp.row.name) || '',
-              parts: parts, getHash: getHash, setHash: setHash, urlState: urlState });
+              parts: parts, getHash: getHash, setHash: setHash, urlState: urlState,
+              onPass: function (at) { if (view === _view && view.cmp) view.cmp.refresh(at); } });
             var want = parseCard(getHash());
-            if (want && parts.buttons[want]) view.lists.open(want, false);
+            // #1231 review F4: the first overview of a card= link scrolls
+            // its list into view; a later area pick keeps the page where
+            // the pick left it (reveal, #1071 N2).
+            if (want && parts.buttons[want]) view.lists.open(want, false, !view.drawn && !view.reveal);
             else if (hashQuery(getHash()).has('card')) {
               var cleaned = urlState.updateHashParams(cardParams(''), getHash());
               if (cleaned !== getHash()) setHash(cleaned);
             }
             view.hold = false; // the overview is in: the table stays where it is now
             view.card = card;
+            view.drawn = true;
             setNotices(resp);
             if (view.reveal) {
               view.reveal = false;

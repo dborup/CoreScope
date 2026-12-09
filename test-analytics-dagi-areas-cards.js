@@ -34,12 +34,12 @@ function list(kind, rows, over) {
 }
 
 const QUIET = [
-  { publicKey: 'aa'.repeat(32), name: 'Aarhus quiet', role: 'companion', lastHeard: '2026-09-01T10:00:00Z', state: 'silent' },
-  { publicKey: 'bb'.repeat(32), name: 'Aarhus stale', role: 'repeater', lastHeard: '2026-12-08T04:00:00Z', state: 'degraded' },
+  { publicKey: 'aa'.repeat(32), name: 'Aarhus quiet', role: 'companion', lastSeen: '2026-09-01T10:00:00Z', state: 'silent' },
+  { publicKey: 'bb'.repeat(32), name: 'Aarhus stale', role: 'repeater', lastSeen: '2026-12-08T04:00:00Z', state: 'degraded' },
 ];
 const OBSERVERS = [
-  { publicKey: 'cc'.repeat(32), name: 'Aarhus C', role: 'repeater', lastHeard: '2026-12-09T09:59:00Z', observerId: 'CC'.repeat(32), observerName: 'AAR obs', lastObservation: '2026-12-09T09:50:00Z' },
-  { publicKey: 'dd'.repeat(32), name: '<img src=x onerror=alert(1)>', role: 'repeater', lastHeard: '2026-12-09T09:59:00Z', observerId: 'DD'.repeat(32), observerName: '', lastObservation: '2026-12-09T09:00:00Z' },
+  { publicKey: 'cc'.repeat(32), name: 'Aarhus C', role: 'repeater', lastSeen: '2026-12-09T09:59:00Z', observerId: 'CC'.repeat(32), observerName: 'AAR obs', lastObservation: '2026-12-09T09:50:00Z' },
+  { publicKey: 'dd'.repeat(32), name: '<img src=x onerror=alert(1)>', role: 'repeater', lastSeen: '2026-12-09T09:59:00Z', observerId: 'DD'.repeat(32), observerName: '', lastObservation: '2026-12-09T09:00:00Z' },
 ];
 
 // A world: the module, a container, a fake DagiFilter, a hash and a fetch
@@ -65,6 +65,7 @@ function world(opts) {
     calls.push(url);
     if (/\/dagi-area\?/.test(url)) return ok(overview(opts.overview));
     const kind = /[?&]kind=([^&]+)/.exec(url)[1];
+    if (typeof answers[kind] === 'function') return ok(answers[kind](url));
     if (opts.hold) return new Promise((resolve) => held.push(() => resolve({ ok: true, status: 200, json: () => Promise.resolve(answers[kind]) })));
     if (opts.fail) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
     return ok(answers[kind]);
@@ -133,7 +134,7 @@ test('a click lists the nodes in place of the busiest repeaters; one request; ca
   await settle();
   w.card('quiet').click();
   await settle();
-  assert.deepStrictEqual(w.listCalls(), ['/api/analytics/dagi-area/nodes?layer=kommune&key=0751&kind=quiet']);
+  assert.deepStrictEqual(w.listCalls(), ['/api/analytics/dagi-area/nodes?layer=kommune&key=0751&kind=quiet&generatedAt=2026-12-09T10%3A00%3A00Z']);
   assert.strictEqual(w.find('analytics-dagi-busiest').length, 0, 'the busiest box is replaced');
   const box = w.find('analytics-dagi-list')[0];
   assert.strictEqual(box.find('analytics-dagi-list-title')[0].textContent, 'Quiet nodes: Aarhus (2)');
@@ -145,6 +146,10 @@ test('a click lists the nodes in place of the busiest repeaters; one request; ca
   assert.strictEqual(links[0].href, '#/nodes/' + 'aa'.repeat(32));
   assert.ok(box.find('analytics-dagi-list-detail')[0].textContent.indexOf('silent') >= 0);
   assert.ok(box.find('analytics-dagi-list-detail')[1].textContent.indexOf('degraded') >= 0);
+  // #1231 review F6: the row's time is nodes.last_seen, shown as such.
+  assert.ok(/last seen .+ ago/.test(box.find('analytics-dagi-list-detail')[1].textContent), box.find('analytics-dagi-list-detail')[1].textContent);
+  assert.ok(box.find('analytics-dagi-list-detail')[1].textContent.indexOf('heard') < 0);
+  assert.strictEqual(w.find('analytics-dagi-list-updated').length, 0, 'the same pass: the cards stay');
   assert.strictEqual(w.card('quiet').getAttribute('aria-pressed'), 'true');
   assert.ok(w.card('quiet').classList.contains('selected'));
   assert.strictEqual(w.card('nodes').getAttribute('aria-pressed'), 'false');
@@ -199,7 +204,7 @@ test('a deep link with card= restores the list after the overview', async () => 
   const w = world({ hash: '#/analytics?tab=dagi-areas&kommune=0751&card=new' });
   await w.render();
   await settle();
-  assert.deepStrictEqual(w.listCalls(), ['/api/analytics/dagi-area/nodes?layer=kommune&key=0751&kind=new']);
+  assert.deepStrictEqual(w.listCalls(), ['/api/analytics/dagi-area/nodes?layer=kommune&key=0751&kind=new&generatedAt=2026-12-09T10%3A00%3A00Z']);
   assert.strictEqual(w.card('new').getAttribute('aria-pressed'), 'true');
   assert.strictEqual(w.find('analytics-dagi-list-title')[0].textContent, 'New nodes (7 days): Aarhus (1)');
 });
@@ -216,7 +221,7 @@ test('a deep link to a card the area does not show (other roles, 0) or an unknow
 });
 
 test('a truncated list says so; a failed one says so and keeps the back button', async () => {
-  const many = Array.from({ length: 3 }, (_, i) => ({ publicKey: String(i).repeat(64), name: 'N' + i, role: 'companion', lastHeard: '2026-12-09T09:00:00Z' }));
+  const many = Array.from({ length: 3 }, (_, i) => ({ publicKey: String(i).repeat(64), name: 'N' + i, role: 'companion', lastSeen: '2026-12-09T09:00:00Z' }));
   const w = world({ answers: { nodes: list('nodes', many, { total: 812, truncated: true, limit: 3 }) } });
   await w.render();
   await settle();
@@ -231,6 +236,75 @@ test('a truncated list says so; a failed one says so and keeps the back button',
   await settle();
   assert.ok(f.find('analytics-dagi-list')[0].textContent.indexOf('Could not load') >= 0);
   assert.strictEqual(f.find('analytics-dagi-list-back').length, 1);
+});
+
+// #1231 review F3: the card's pass goes with the request; an answer from
+// another pass redraws the count cards from that pass's card with the
+// list, so the number on the card is the list's length.
+test('a list from a newer pass redraws the cards with it; the next request carries the new pass', async () => {
+  const NEW_AT = '2026-12-09T10:05:00Z';
+  const three = QUIET.concat([{ publicKey: 'ee'.repeat(32), name: 'Aarhus newly quiet', role: 'companion', lastSeen: '2026-12-09T01:00:00Z', state: 'degraded' }]);
+  const newRow = Object.assign({}, overview().row, { active: 5, degraded: 2, silent: 1, observers: 3, otherRoles: 1 });
+  const w = world({ answers: {
+    quiet: (url) => (url.indexOf('generatedAt=2026-12-09T10%3A00%3A00Z') > 0
+      ? list('quiet', three, { generatedAt: NEW_AT, stale: true, card: { row: newRow, coveredHours: 24 } })
+      : list('quiet', three, { generatedAt: NEW_AT })),
+    observers: list('observers', OBSERVERS.concat([OBSERVERS[0]]), { generatedAt: NEW_AT }),
+  } });
+  await w.render();
+  await settle();
+  assert.strictEqual(w.card('quiet').find('stat-value')[0].textContent, '2');
+  assert.strictEqual(w.card('other'), undefined, 'no other roles in the first pass');
+  w.card('quiet').click();
+  await settle();
+  const box = w.find('analytics-dagi-list')[0];
+  assert.strictEqual(box.find('analytics-dagi-list-title')[0].textContent, 'Quiet nodes: Aarhus (3)');
+  assert.strictEqual(box.find('analytics-dagi-list-row').length, 3);
+  assert.strictEqual(w.card('quiet').find('stat-value')[0].textContent, '3', 'the card is redrawn from the list\'s pass');
+  assert.strictEqual(w.card('quiet').find('stat-detail')[0].textContent, '2 degraded · 1 silent');
+  assert.strictEqual(w.card('active').find('stat-value')[0].textContent, '5');
+  assert.strictEqual(w.card('observers').find('stat-value')[0].textContent, '3');
+  assert.strictEqual(w.card('other').tagName, 'BUTTON', 'a card the new pass shows is a list button too');
+  assert.strictEqual(w.card('quiet').getAttribute('aria-pressed'), 'true', 'the redrawn card stays selected');
+  assert.ok(w.card('quiet').classList.contains('selected'));
+  assert.strictEqual(w.find('analytics-dagi-list-updated').length, 1, 'the list says the numbers changed');
+  // The redrawn buttons work, and the next request carries the new pass.
+  w.card('observers').click();
+  await settle();
+  assert.ok(w.listCalls()[1].indexOf('kind=observers&generatedAt=2026-12-09T10%3A05%3A00Z') > 0, w.listCalls()[1]);
+  assert.strictEqual(w.find('analytics-dagi-list-row').length, 3);
+  assert.strictEqual(Number(w.card('observers').find('stat-value')[0].textContent), 3, 'card and list agree');
+  assert.strictEqual(w.find('analytics-dagi-list-updated').length, 0, 'same pass: no note');
+  w.card('observers').click();
+  await settle();
+  assert.strictEqual(w.find('analytics-dagi-busiest').length, 1, 'a redrawn card still closes its list');
+});
+
+// #1231 review F4: on a phone the list sits below the sparklines; a tap
+// and the first load of a card= link bring it into view, by the least
+// scroll. An area pick that keeps card= does not move the page.
+test('a tap and a card= link scroll the list into view; a later area pick does not', async () => {
+  const scrolls = (w) => w.find('analytics-dagi-list').reduce((n, b) => n.concat(b.scrolls || []), []);
+  const w = world();
+  await w.render();
+  await settle();
+  w.card('quiet').click();
+  await settle();
+  const s1 = scrolls(w);
+  assert.ok(s1.length >= 1, 'the tapped list scrolls into view');
+  s1.forEach((s) => assert.deepStrictEqual(JSON.parse(JSON.stringify(s.opts)), { block: 'nearest' }));
+  const d = world({ hash: '#/analytics?tab=dagi-areas&kommune=0751&card=quiet' });
+  await d.render();
+  await settle();
+  assert.ok(scrolls(d).length >= 1, 'the card= link scrolls on its first load');
+  scrolls(d).forEach((s) => assert.deepStrictEqual(JSON.parse(JSON.stringify(s.opts)), { block: 'nearest' }));
+  await d.render(); // a pick into the same container keeps card=
+  await settle();
+  assert.strictEqual(d.find('analytics-dagi-list').length, 1, 'the list is open again');
+  assert.strictEqual(scrolls(d).length, 0, 'a later pick does not scroll');
+  d.find('analytics-dagi-list-back')[0].click();
+  await settle();
+  assert.strictEqual((d.find('analytics-dagi-busiest')[0].scrolls || []).length, 0, 'closing does not scroll');
 });
 
 test('an answer that arrives after the list was closed is dropped', async () => {

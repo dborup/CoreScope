@@ -19,15 +19,22 @@
  *      number (and > 0); the card is aria-pressed; card= is in the hash; no
  *      sideways scroll; the back button brings the busiest repeaters back
  *      and removes card=; a second tap on the same card closes the list.
- *   2. The deep link #/...&card=observers reloaded restores the list.
- *   3. A row link opens the node (#/nodes/<key>) and an observer row the
+ *   2. The deep link #/...&card=observers reloaded restores the list, and
+ *      the list is on screen (#1231 review F4; after a tap too).
+ *   3. A row link opens the node: the URL is #/nodes/<key> and the node
+ *      page's heading is the row's name; an observer row links to the
  *      observer (#/observers/<id>).
  *   4. Hidden nodes and observers are in no list and no card count.
- *   5. Desktop 1280x800, light and dark: the same for Aarhus and for its
- *      landsdel (the landsdel row with Aarhus's nodes, read from
+ *   5. Phone and desktop 1280x800, light and dark: the same for Aarhus and
+ *      for its landsdel (the landsdel row with Aarhus's nodes, read from
  *      /api/analytics/dagi-areas, never hardcoded).
  *   6. A list never needs a second request: one per click.
- *   7. No console errors.
+ *   7. Phone, cold start on Home (#1231 review F7), real taps: More,
+ *      Analytics, Areas (DAGI), the Aarhus row, then Quiet: the list
+ *      matches the card and is on screen.
+ *   8. No console errors. One is known and allowed: the node page asks
+ *      /api/nodes/<key>/clock-skew, which is 404 for a seeded node with no
+ *      clock data (#1231 review F2); only that URL, for a seeded key.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -54,6 +61,9 @@ const BLACK_PK = 'e1230d02000000000000000000000000000000000000000000000000000000
 const OBSERVER_PK = 'e1230a0100000000000000000000000000000000000000000000000000000001';
 const CONFIG = { hiddenNamePrefixes: ['🚫'], nodeBlacklist: [BLACK_PK] };
 const TITLES = { quiet: 'Quiet nodes', new: 'New nodes (7 days)', observers: 'Observers', nodes: 'Nodes' };
+// #1231 review F2: the node page's clock-skew request is 404 for a seeded
+// node (no clock data); Chromium logs it as a console error. Only this.
+const KNOWN_404 = /\/api\/nodes\/e1230[0-9a-f]{59}\/clock-skew(\?|$)/;
 
 let passed = 0;
 async function step(name, fn) {
@@ -93,7 +103,39 @@ async function checkList(page, phone, kind, area, lists) {
   assert.equal(lists.length, before + 1, `${kind}: one request per click`);
   const u = new URL(lists[lists.length - 1]);
   assert.equal(u.searchParams.get('kind'), kind);
+  await listInView(page, `${kind} after a ${phone ? 'tap' : 'click'}`);
   return page.locator('.analytics-dagi-list-name').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+}
+
+// #1231 review F4: the list's heading is on screen and not under a bar.
+async function listInView(page, what) {
+  const ok = await page.waitForFunction(() => {
+    const h = document.querySelector('.analytics-dagi-list-title');
+    if (!h) return false;
+    const r = h.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > innerHeight) return false;
+    const hit = document.elementFromPoint(r.left + Math.min(20, r.width / 2), r.top + r.height / 2);
+    return !!hit && h.contains(hit);
+  }, null, { timeout: 5000 }).then(() => true, () => false);
+  if (!ok) {
+    const at = await page.evaluate(() => {
+      const h = document.querySelector('.analytics-dagi-list-title');
+      return { top: h && h.getBoundingClientRect().top, innerHeight, scrollY };
+    });
+    assert.fail(`${what}: the list is not on screen ${JSON.stringify(at)}`);
+  }
+}
+
+// Console errors, but the known clock-skew 404 (KNOWN_404).
+function watchErrors(page) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => {
+    if (m.type() !== 'error' || /favicon|ERR_ABORTED|net::/.test(m.text())) return;
+    if (/status of 404/.test(m.text()) && KNOWN_404.test((m.location() || {}).url || '')) return;
+    errors.push(m.text() + ' @ ' + ((m.location() || {}).url || ''));
+  });
+  return errors;
 }
 
 async function noSideways(page) {
@@ -107,9 +149,7 @@ async function run(browser, base, opts) {
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, baseURL: base, colorScheme: theme });
   await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (e) { /* none */ } }, theme);
   const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => { if (m.type() === 'error' && !/favicon|ERR_ABORTED|net::/.test(m.text())) errors.push(m.text()); });
+  const errors = watchErrors(page);
   const lists = [];
   page.on('request', (r) => { if (/\/api\/analytics\/dagi-area\/nodes\?/.test(r.url())) lists.push(r.url()); });
   const label = `${phone ? '375x560' : '1280x800'} ${theme} ${area}`;
@@ -162,6 +202,7 @@ async function run(browser, base, opts) {
     await page.waitForSelector('.analytics-dagi-list-rows', { timeout: 20000 });
     const want = await cardValue(page, 'observers');
     assert.equal(await page.locator('.analytics-dagi-list-row').count(), want);
+    await listInView(page, 'card=observers after a reload');
     assert.equal(await page.locator('.analytics-dagi-card [data-stat="observers"]').getAttribute('aria-pressed'), 'true');
     const obsHref = await page.locator('.analytics-dagi-list-name').first().getAttribute('href');
     assert.equal(obsHref, '#/observers/' + OBSERVER_PK.toUpperCase(), 'an observer row opens the observer');
@@ -175,11 +216,46 @@ async function run(browser, base, opts) {
     });
     const link0 = page.locator('.analytics-dagi-list-name').first();
     const href = await link0.getAttribute('href');
-    await open(page, phone, '.analytics-dagi-list-row:first-child .analytics-dagi-list-name');
-    await page.waitForFunction((h) => location.hash.indexOf(h) === 0, href);
+    const name = await link0.textContent();
     assert.match(href, /^#\/nodes\/e1230a0/);
+    await open(page, phone, '.analytics-dagi-list-row:first-child .analytics-dagi-list-name');
+    // The navigation itself: the URL and the node page's heading.
+    await page.waitForFunction((h) => location.hash === h, href);
+    await page.waitForFunction((n) => {
+      const t = document.querySelector('.node-full-title');
+      return t && t.textContent.trim() === n;
+    }, name.trim(), { timeout: 20000 });
   });
 
+  assert.deepEqual(errors, [], 'console errors');
+  await ctx.close();
+}
+
+// #1231 review F7: a phone from a cold start on Home, real taps only.
+async function coldPath(browser, base, theme) {
+  const label = `375x560 ${theme} cold start from Home`;
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, baseURL: base, colorScheme: theme });
+  await ctx.addInitScript((t) => { try { localStorage.setItem('meshcore-theme', t); } catch (e) { /* none */ } }, theme);
+  const page = await ctx.newPage();
+  const errors = watchErrors(page);
+  const lists = [];
+  page.on('request', (r) => { if (/\/api\/analytics\/dagi-area\/nodes\?/.test(r.url())) lists.push(r.url()); });
+  await step(`${label}: More, Analytics, Areas (DAGI), Aarhus, then Quiet`, async () => {
+    await page.goto('/');
+    await tapWhenSettled(page, '[data-bottom-nav-tab="more"]');
+    await tapWhenSettled(page, '[data-bottom-nav-more-route="analytics"]');
+    await page.waitForFunction(() => location.hash.indexOf('#/analytics') === 0);
+    await page.waitForSelector('.tab-btn[data-tab="dagi-areas"]:not([hidden])', { state: 'attached', timeout: 20000 });
+    await tapWhenSettled(page, '.tab-btn[data-tab="dagi-areas"]', { minHeight: 24 });
+    await page.waitForSelector('.analytics-dagi-row[data-code="0751"]', { state: 'attached', timeout: 20000 });
+    await page.locator('.analytics-dagi-row[data-code="0751"]').scrollIntoViewIfNeeded();
+    await tapWhenSettled(page, '.analytics-dagi-row[data-code="0751"] .analytics-dagi-pick');
+    await page.waitForSelector('.analytics-dagi-card [data-stat="quiet"]', { timeout: 20000 });
+    assert.ok(await cardValue(page, 'quiet') > 0, 'Quiet is 0: the parity check would be vacuous');
+    await checkList(page, true, 'quiet', 'Aarhus', lists);
+    await noSideways(page);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `1230-phone-${theme}-cold-quiet.png`), fullPage: false });
+  });
   assert.deepEqual(errors, [], 'console errors');
   await ctx.close();
 }
@@ -199,7 +275,9 @@ async function run(browser, base, opts) {
     const kommune = { link: 'kommune=0751', area: 'Aarhus', layer: 'kommune', key: '0751', kinds: ['quiet', 'new', 'observers'] };
     const landsdel = { link: 'landsdel=' + encodeURIComponent(aarhusLd.code), area: aarhusLd.name, layer: 'landsdel', key: aarhusLd.code, kinds: ['quiet', 'new', 'observers'] };
     for (const theme of ['light', 'dark']) {
+      await coldPath(browser, server.base, theme);
       await run(browser, server.base, Object.assign({ phone: true, theme }, kommune));
+      await run(browser, server.base, Object.assign({ phone: true, theme }, landsdel));
       await run(browser, server.base, Object.assign({ phone: false, theme }, kommune));
       await run(browser, server.base, Object.assign({ phone: false, theme }, landsdel));
     }

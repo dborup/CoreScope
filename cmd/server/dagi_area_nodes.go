@@ -172,9 +172,11 @@ type DagiAreaNodeRow struct {
 	PublicKey string `json:"publicKey"`
 	Name      string `json:"name"`
 	Role      string `json:"role"`
-	// LastHeard is the node's last seen as the pass read it (RFC 3339; the
-	// time its health is from); absent when unknown.
-	LastHeard string `json:"lastHeard,omitempty"`
+	// LastSeen is nodes.last_seen as the pass read it (RFC 3339; the time
+	// its health is from, and what /api/nodes reports as last_heard and
+	// last_seen); absent when unknown. #1231 review F6: the pass has no
+	// other heard time, so it is named and shown as last seen.
+	LastSeen string `json:"lastSeen,omitempty"`
 	// State is "degraded" or "silent" on the quiet list only.
 	State string `json:"state,omitempty"`
 	// The observers list: the observer ID of the node's latest observation
@@ -199,11 +201,26 @@ type DagiAreaNodesResponse struct {
 	Truncated bool              `json:"truncated"`
 	Limit     int               `json:"limit"`
 	Rows      []DagiAreaNodeRow `json:"rows"`
+	// #1231 review F3: Stale is true when the request's generatedAt (the
+	// pass of the card the client shows) is not this list's pass; Card is
+	// then the area's card from this list's pass, so the client redraws
+	// the counts with the list. Both absent otherwise.
+	Stale bool              `json:"stale,omitempty"`
+	Card  *DagiAreaListCard `json:"card,omitempty"`
+}
+
+// DagiAreaListCard is what the client draws the area's count cards from:
+// /api/analytics/dagi-area's row and coveredHours, from the list's pass.
+type DagiAreaListCard struct {
+	Row          DagiAreaRow `json:"row"`
+	CoveredHours float64     `json:"coveredHours"`
 }
 
 // areaNodes is kind k's list for the area key of layer l; ok false when the
-// key is no slot.
-func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int) (DagiAreaNodesResponse, bool) {
+// key is no slot. cardAt is the generatedAt of the client's card ("": not
+// sent): another pass than this one makes the list stale, with this pass's
+// card.
+func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int, cardAt string) (DagiAreaNodesResponse, bool) {
 	si, ok := st.table.slotOf[l][key]
 	if !ok {
 		return DagiAreaNodesResponse{}, false
@@ -225,7 +242,7 @@ func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int) (DagiAreaNode
 		}
 		r := DagiAreaNodeRow{PublicKey: m.pk, Name: m.name, Role: m.role}
 		if !m.lastSeen.IsZero() {
-			r.LastHeard = m.lastSeen.UTC().Format(time.RFC3339)
+			r.LastSeen = m.lastSeen.UTC().Format(time.RFC3339)
 		}
 		if k == dagiKindQuiet {
 			r.State = dagiQuietState(m)
@@ -235,11 +252,16 @@ func (st *dagiAreaStats) areaNodes(l DagiLayer, key string, k int) (DagiAreaNode
 		}
 		resp.Rows = append(resp.Rows, r)
 	}
+	if cardAt != "" && cardAt != resp.GeneratedAt {
+		resp.Stale = true
+		resp.Card = &DagiAreaListCard{Row: st.row(si), CoveredHours: st.windowTo.Sub(st.windowFrom).Hours()}
+	}
 	return resp, true
 }
 
 // handleAnalyticsDagiAreaNodes serves GET /api/analytics/dagi-area/nodes?
-// layer=<kommune|landsdel|region|postnummer>&key=<code>&kind=<kind>. The key
+// layer=<kommune|landsdel|region|postnummer>&key=<code>&kind=<kind>
+// [&generatedAt=<the card's pass>]. The key
 // is any code of the layer (a street postcode is its group's area), checked
 // against the index as /api/analytics/dagi-area checks its params. An
 // unknown layer, key or kind is 400 and never echoed.
@@ -271,7 +293,7 @@ func (s *Server) handleAnalyticsDagiAreaNodes(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "DAGI is off")
 		return
 	}
-	resp, ok := st.areaNodes(l, key, k)
+	resp, ok := st.areaNodes(l, key, k, q.Get("generatedAt"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "unknown key")
 		return
