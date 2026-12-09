@@ -267,9 +267,18 @@
   // withPositionFilter(hash, state) -> the hash with ?position= set to a
   // known state, or removed; the other params are kept in their order.
   function withPositionFilter(hash, state) {
+    return withHashParams(hash, { position: Object.prototype.hasOwnProperty.call(POSITION_STATES, String(state)) ? state : null });
+  }
+
+  // withHashParams(hash, {name: value|null}) -> the hash with each param set
+  // (or removed for null); the other params are kept in their order. Shared
+  // with #1183's ?sort= deep link.
+  function withHashParams(hash, set) {
     var h = hashParams(hash);
-    if (Object.prototype.hasOwnProperty.call(POSITION_STATES, String(state))) h.params.set('position', state);
-    else h.params.delete('position');
+    for (var k in set) {
+      if (!Object.prototype.hasOwnProperty.call(set, k)) continue;
+      if (set[k] == null) h.params.delete(k); else h.params.set(k, set[k]);
+    }
     var qs = h.params.toString();
     return h.base + (qs ? '?' + qs : '');
   }
@@ -442,22 +451,34 @@
 
   var _openDialog = null;
 
-  // openPositionHelp(anchor, o) shows the help as a modal <dialog>: a small
-  // dialog on desktop, a bottom sheet on a phone (CSS). Escape, the close
-  // button and a backdrop click close it; focus returns to the button that
-  // opened it (or its re-rendered twin after a list refresh).
-  function openPositionHelp(anchor, o) {
+  // openSheet(anchor, {title, body, testid, topic, refind}) shows a modal
+  // <dialog>: a small dialog on desktop, a bottom sheet on a phone (CSS).
+  // Escape, the close button and a backdrop click close it; focus returns
+  // to `anchor`, or to refind() when a list refresh replaced it. One sheet
+  // at a time: opening another closes this one. Shared by the Position help
+  // (#1182) and #1183's score breakdown and help topics.
+  function openSheet(anchor, opts) {
     var d = document;
-    if (_openDialog) _openDialog.close();
+    // Detach the replaced sheet now: the browser fires its `close` event as
+    // a queued task, so removal in that handler alone leaves it in the DOM
+    // for a moment. Its late handler is then a no-op (_openDialog is the
+    // new sheet, so it neither clears it nor moves the focus).
+    if (_openDialog) {
+      var prev = _openDialog;
+      prev.close();
+      if (prev.parentNode) prev.parentNode.removeChild(prev);
+    }
     var dlg = d.createElement('dialog');
     dlg.className = 'obs-pos-help';
-    dlg.setAttribute('data-testid', 'obs-position-help');
-    dlg.setAttribute('aria-labelledby', 'obsPosHelpTitle');
+    dlg.setAttribute('data-testid', opts.testid || 'obs-help');
+    if (opts.topic) dlg.setAttribute('data-topic', opts.topic);
+    var titleId = 'obsHelpTitle' + (++_sheetSeq);
+    dlg.setAttribute('aria-labelledby', titleId);
     var head = d.createElement('div');
     head.className = 'obs-pos-help-head';
     var h = d.createElement('h3');
-    h.id = 'obsPosHelpTitle';
-    h.textContent = positionState(o) === 'approx' ? 'Set a real position' : 'How to set your observer’s position';
+    h.id = titleId;
+    h.textContent = opts.title;
     var close = d.createElement('button');
     close.type = 'button';
     close.className = 'obs-pos-help-close';
@@ -467,8 +488,7 @@
     head.appendChild(h);
     head.appendChild(close);
     dlg.appendChild(head);
-    dlg.appendChild(helpContent(o, d));
-    var id = String((o && o.id) || '');
+    dlg.appendChild(opts.body);
     function onHash() { dlg.close(); }
     dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
     // Escape closes this dialog only: stop it here (no preventDefault, so
@@ -479,8 +499,10 @@
       window.removeEventListener('hashchange', onHash);
       if (_openDialog === dlg) _openDialog = null;
       if (dlg.parentNode) dlg.parentNode.removeChild(dlg);
+      // Another sheet opened from this one takes the focus itself.
+      if (_openDialog) return;
       var back = anchor && anchor.isConnected ? anchor : null;
-      if (!back && id && window.CSS && CSS.escape) back = d.querySelector('.obs-position-help-btn[data-observer-id="' + CSS.escape(id) + '"]');
+      if (!back && typeof opts.refind === 'function') back = opts.refind();
       if (back) back.focus();
     });
     window.addEventListener('hashchange', onHash);
@@ -490,12 +512,29 @@
     close.focus();
     return dlg;
   }
+  var _sheetSeq = 0;
+
+  // openPositionHelp(anchor, o) shows the Position help in the sheet; focus
+  // returns to the button that opened it (or its re-rendered twin after a
+  // list refresh).
+  function openPositionHelp(anchor, o) {
+    var id = String((o && o.id) || '');
+    return openSheet(anchor, {
+      title: positionState(o) === 'approx' ? 'Set a real position' : 'How to set your observer’s position',
+      body: helpContent(o, document),
+      testid: 'obs-position-help',
+      topic: 'position',
+      refind: function () {
+        return id && window.CSS && CSS.escape ? document.querySelector('.obs-position-help-btn[data-observer-id="' + CSS.escape(id) + '"]') : null;
+      },
+    });
+  }
 
   var api = {
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
-    parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter,
-    positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp,
+    parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter, withHashParams: withHashParams,
+    positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
     guideUrl: guideUrl, GUIDE_PATH: GUIDE_PATH, NONE_LABEL: NONE_LABEL,
     _open: openPositionHelp, _onHelpEvent: onHelpEvent,
   };

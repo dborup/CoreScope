@@ -247,6 +247,44 @@ The uploader's IATA code (for example `CPH`) is a region, not a position. It nev
 
 Sources: MeshCore `docs/cli_commands.md` ("View or change this node's latitude/longitude", "Send a flood advert", "View or change the GPS advert policy"), `docs/faq.md` (config.meshcore.io, the 12-hour advert), `src/helpers/CommonCLI.cpp` (`set advert.loc`, available on every repeater and room server build) and `src/helpers/CompanionNodePrefs.h` (`advert_loc_policy = 0`, no location in a companion's adverts), checked at MeshCore commit `a292187`.
 
+## Observer score
+
+The **Observers** page has a **Score** column: 100 % means the observer is set up well. Click or tap a score for its breakdown. Each item that cost points opens its own help. `#/observers?sort=score&dir=asc` lists the lowest scores first.
+
+At the default weights:
+
+| Item | Points | What costs points |
+|---|---|---|
+| Reporting | 30 | Stale costs half; Offline or no status costs all of it |
+| Position | 20 | An estimated position costs half; none costs all of it ([how to set it](#set-your-observers-position)) |
+| Packets | 20 | Packets stopped more than 60 minutes before the last status costs half; never a packet costs all of it. Not scored while offline |
+| Clock | 20 | Timestamps without a time zone cost half; a clock 5 minutes off costs half, 1 hour off all of it (at most 20) |
+| Neighbour reports | 10 | Reports that used to arrive but stopped for 48 hours. An observer that never sent one loses nothing |
+
+An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`).
+
+### Score: reporting
+
+An observer is Online, Stale or Offline by when CoreScope last heard from it: a status message or a packet. Check that the uploader is running (for example `systemctl status mctomqtt` on a Linux host, or `get mqtt.status` on the observer firmware). Check the broker address and login, and the network. Status goes to `meshcore/<IATA>/<public key>/status`. If the operator limits observers to some regions, the IATA code must be one of them.
+
+### Score: packets
+
+Status arrives, but packets do not. On the observer firmware, `get mqtt.rx` must be on and the broker's filter must not be `none`. With meshcoretomqtt, the radio needs a firmware build with packet logging (`MESH_PACKET_LOGGING=1`); without it only status is sent. With meshcore-packet-capture, check the link to the companion radio. Check the IATA code too: a per-source region filter drops packets but keeps status (the operator's global observer-region limit drops both).
+
+### Score: naive timestamps
+
+The observer sends timestamps with no time zone, and they were more than 15 minutes off. Update the uploader (current meshcoretomqtt and meshcore-packet-capture send UTC with a time zone, and so does the observer firmware), or set the host's clock to UTC. The warning clears 24 hours after the last off timestamp.
+
+### Score: clock offset
+
+The observer's receive times differ from other observers' for the same packets by 5 minutes or more. The time comes from the uploader's host, or the observer firmware's own clock, not the radio. On a Linux host, turn on time sync (NTP) and check it with `timedatectl`. On the observer firmware, check `get mqtt.ntp.diag` and set a time server with `set mqtt.ntp <host>` if needed.
+
+### Score: neighbour reports
+
+The observer used to send neighbour reports but stopped. On the observer firmware, `get mqtt.neighbors` must be on for a CoreScope broker (`set mqtt.neighbors on`), and `get mqtt.status` shows when the next report is due. Check the clock too: a report more than 15 minutes ahead, or with no time zone in its timestamp, is not counted, and a clock running behind makes reports look old.
+
+Sources: CoreScope's ingestor (`cmd/ingestor/main.go`, `db.go`), the observer firmware's `MQTT_IMPLEMENTATION.md` (agessaman/MeshCore, `release/observer-1.19.0`), meshcoretomqtt's README and `bridge/message_parser.py`, and meshcore-packet-capture's `config.toml.example`.
+
 ## Who sees what
 
 | What | Public (everyone) | Owners of the node | Administrator |

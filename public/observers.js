@@ -170,6 +170,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let _obsSortCtl = null; // #1641 r1 finding #6: tracked TableSort controller for destroy-before-reinit
   let _mqttPanelTeardown = null; // #1043: teardown fn for the MQTT status panel timer
   let positionFilter = null; // #1182: 'gps' | 'approx' | 'none' | null, from #/observers?position=
+  let scoreMap = new Map(); // #1183: observer id → ObserverScore result, rebuilt once per load
+  let sortLink = null; // #1183: {column, direction} from #/observers?sort=&dir=, or the last header click
 
   function init(app) {
     app.innerHTML = `
@@ -198,6 +200,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // #1182: the deep link. A hashchange re-inits the page, so this also
     // covers a link followed while the page is open.
     positionFilter = window.ObserverPosition ? window.ObserverPosition.parsePositionFilter(location.hash) : null;
+    // #1183: ?sort=<key>&dir=asc|desc wins over the stored sort for this load.
+    sortLink = window.ObserverScoreUI ? window.ObserverScoreUI.parseSortLink(location.hash) : null;
     // #1043: mount the MQTT source status panel above the observers
     // table. Self-refreshes every 10s; tear down in destroy() so the
     // SPA route change doesn't leak the timer.
@@ -218,6 +222,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // Event delegation for data-action buttons
     pageEl.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
+      // #1183: the Score cell opens its breakdown; the row does not navigate.
+      if (btn && btn.dataset.action === 'obs-score') {
+        e.preventDefault();
+        e.stopPropagation();
+        openScoreBreakdown(btn);
+        return;
+      }
       if (btn && btn.dataset.action === 'obs-refresh') loadObservers({ bust: true });
       if (btn && (btn.dataset.action === 'obs-position-filter' || btn.dataset.action === 'obs-position-clear')) {
         e.preventDefault();
@@ -264,6 +275,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         loadObservers({ bust: true });
         return;
       }
+      var scoreEl = e.target.closest('[data-action="obs-score"]');
+      if (scoreEl && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopPropagation();
+        openScoreBreakdown(scoreEl);
+        return;
+      }
       var row = e.target.closest('tr[data-action="navigate"]');
       if (!row) return;
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -298,6 +316,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     _mqttPanelTeardown = null;
     observers = [];
     positionFilter = null;
+    scoreMap = new Map();
+    sortLink = null;
     obsSkewMap = {};
     obsAirtimeMap = {};
     obsRxAirtimeMap = {};
@@ -330,6 +350,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       (Array.isArray(skewData) ? skewData : []).forEach(function(s) {
         if (s && s.observerID) obsSkewMap[s.observerID] = s;
       });
+      // #1183: score every observer once per load (one `now`, one config);
+      // render, sort and the breakdown read this map.
+      scoreMap = window.ObserverScore
+        ? window.ObserverScore.computeAll(observers, { calibrations: Array.isArray(skewData) ? skewData : [] })
+        : new Map();
       render();
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
@@ -463,7 +488,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       <div class="obs-table-scroll table-fluid-wrap"><table class="data-table obs-table" id="obsTable">
         <caption class="sr-only">Observer status and statistics</caption>
         <thead><tr>
-          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="1" data-sort-key="name">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
+          <th scope="col" data-priority="1" data-sort-key="status" data-type="numeric">Status</th><th scope="col" data-priority="2" data-sort-key="score" data-type="numeric" title="Observer score: 100 % means the setup is complete. Click a score for what to fix.">Score</th><th scope="col" data-priority="1" data-sort-key="name">Name</th><th scope="col" data-priority="3" data-sort-key="region">Region</th><th scope="col" data-priority="3" data-sort-key="position" data-type="numeric" title="GPS: the observer's own position. ≈: estimated from its neighbours. None: no position.">Position</th><th scope="col" data-priority="2" data-sort-key="last_seen" data-type="numeric">Last Status</th><th scope="col" data-priority="2" data-sort-key="last_packet_at" data-type="numeric">Last Packet</th>
           <th scope="col" data-priority="3" data-sort-key="packet_health" data-type="numeric">Packet Health</th><th scope="col" data-priority="4" data-sort-key="packet_count" data-type="numeric">Total Packets</th><th scope="col" data-priority="3" data-sort-key="packets_hour" data-type="numeric">Packets/Hour</th><th scope="col" data-priority="3" data-sort-key="airtime_1h" data-type="numeric" title="${window.ObserverAirtime.TX_TITLE}">TX 1h</th><th scope="col" data-priority="3" data-sort-key="rx_airtime_1h" data-type="numeric" title="${window.ObserverAirtime.RX_TITLE}">RX 1h</th><th scope="col" data-priority="4" data-sort-key="clock_offset" data-type="numeric">Clock Offset</th><th scope="col" data-priority="4" data-sort-key="uptime" data-type="numeric">Uptime</th><th scope="col" data-priority="4" data-sort-key="firmware">Firmware</th><th scope="col" data-priority="4" data-sort-key="client_version">Client</th><th scope="col" data-priority="4" data-sort-key="neighbors_report" data-type="numeric" title="Whether this observer sends /neighbors reports (opt-in firmware feature)">Neighbors</th>
           <th scope="col" data-priority="1" class="col-compare-select" style="width:32px"><span class="sr-only">Select for compare</span></th>
         </tr></thead>
@@ -492,8 +517,10 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           const _packetsHour = (o.packetsLastHour != null) ? o.packetsLastHour : '';
           // #633 M2: "<report ms>:<count>", sorted by compareReport (time, ties by count).
           const _neighborsReportSort = window.ObserverNeighborReport.sortValue(window.ObserverNeighborReport.neighborsSummary(o));
+          const _score = scoreMap.get(o.id);
           return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}">
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
+            <td data-testid="obs-cell-score" data-value="${_score ? _score.score : ''}">${_scoreCell(_score)}</td>
             <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
             <td data-value="${escapeHtml(o.iata || '')}">${o.iata ? `<span class="badge-region">${escapeHtml(o.iata)}</span>` : '—'}</td>
             <td data-testid="obs-cell-position" data-value="${P ? P.positionRank(o) : 0}"></td>
@@ -550,11 +577,20 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       if (_obsSortCtl && typeof _obsSortCtl.destroy === 'function') {
         try { _obsSortCtl.destroy(); } catch (_) { /* ignore */ }
       }
+      // #1183: a ?sort= deep link (or the last header click) wins over the
+      // stored sort; a key this table does not have is ignored. A header
+      // click writes ?sort=&dir= with replaceState (no history entry).
+      var linkTh = sortLink && obsTbl.querySelector('thead th[data-sort-key="' + sortLink.column + '"]');
+      if (sortLink && !linkTh) sortLink = null;
+      var linkDir = sortLink && (sortLink.direction || (linkTh.getAttribute('data-type') === 'numeric' ? 'desc' : 'asc'));
       _obsSortCtl = TableSort.init(obsTbl, {
         defaultColumn: 'last_seen',
         defaultDirection: 'desc',
         storageKey: 'meshcore-observers-sort',
-        comparators: { neighbors_report: window.ObserverNeighborReport.compareReport }
+        comparators: { neighbors_report: window.ObserverNeighborReport.compareReport },
+        initialColumn: sortLink ? sortLink.column : null,
+        initialDirection: linkDir || null,
+        onSort: onHeaderSort
       });
     } else if (obsTbl && !window.TableSort) {
       // #1641 r1 finding #14: surface bundler/loading regressions instead of
@@ -563,6 +599,41 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }
   }
 
+
+  // #1183: the Score cell's HTML (numbers and fixed words only).
+  function _scoreCell(result) {
+    return window.ObserverScoreUI ? window.ObserverScoreUI.cellHtml(result) : '<span class="text-muted">—</span>';
+  }
+
+  function onHeaderSort(column, direction) {
+    sortLink = { column: column, direction: direction };
+    var U = window.ObserverScoreUI;
+    if (!U) return;
+    var next = U.withSortLink(location.hash || '#/observers', column, direction);
+    if (next !== location.hash) {
+      try { history.replaceState(history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+    }
+  }
+
+  function scoreTarget(id) {
+    return function () {
+      return window.CSS && CSS.escape
+        ? document.querySelector('#obsTable tbody tr[data-observer-id="' + CSS.escape(id) + '"] [data-action="obs-score"]')
+        : null;
+    };
+  }
+
+  // #1183: the breakdown of one row's score, built only now.
+  function openScoreBreakdown(el) {
+    var U = window.ObserverScoreUI;
+    var tr = el.closest('tr[data-observer-id]');
+    var id = tr && tr.getAttribute('data-observer-id');
+    if (!U || id == null) return;
+    var o = observers.find(function (x) { return String(x.id) === id; });
+    var result = scoreMap.get(o ? o.id : id);
+    if (!o || !result) return;
+    U.openBreakdown(el, o, result, scoreTarget(id));
+  }
 
   // #1182: the Position cell (GPS / the #1122 "≈ <code> <town>" chip /
   // None), built as DOM by observer-approx.js straight into the <td> (its
@@ -654,11 +725,30 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       '</dl>' +
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
     appendPositionDetail(content.querySelector('dl'), o);
+    appendScoreDetail(content.querySelector('dl'), o);
     // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
     // cleanup only closes on a first-segment change, so close it here or it
     // stays over the full page.
     var full = content.querySelector('a.btn-primary');
     if (full) full.addEventListener('click', function () { window.SlideOver.close(); });
+  }
+
+  // #1183: the Score row right after Status, with the full breakdown (no
+  // sheet needed on a phone); each deduction opens its help over the
+  // slide-over, and focus comes back to that button.
+  function appendScoreDetail(dl, o) {
+    var U = window.ObserverScoreUI;
+    var result = scoreMap.get(o.id);
+    if (!dl || !U || !result) return;
+    var dt = document.createElement('dt');
+    dt.textContent = 'Score';
+    var dd = document.createElement('dd');
+    dd.setAttribute('data-testid', 'obs-score-detail');
+    dd.appendChild(U.breakdownContent(result, o, document, {
+      onHelp: function (topic, btn) { U.openHelp(btn, topic, o); },
+    }));
+    dl.insertBefore(dd, dl.children[2] || null);
+    dl.insertBefore(dt, dd);
   }
 
   // #633 M2: the slide-over's Neighbors row, "3h ago · 12 of 34 listed"
