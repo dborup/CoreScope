@@ -130,6 +130,22 @@
     return possible && opts.includePossible ? 'possible' : null;
   }
 
+  // The answer of an unscoped name search (/api/nodes/search, capped at
+  // `cap` rows after hidden nodes are dropped): the keys holding exactly
+  // `name`, and whether the answer may be incomplete. A full page (cap rows,
+  // namesakes or not, since the LIKE match also returns longer names) may
+  // hide one more namesake, so the name is then "unsure".
+  function namesakesFromSearch(nodes, name, cap) {
+    var list = Array.isArray(nodes) ? nodes : [];
+    var nm = cleanName(name);
+    var keys = [];
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      if (n && isPubkey(n.public_key) && nm && cleanName(n.name) === nm) keys.push(n.public_key.toLowerCase());
+    }
+    return { keys: keys, unsure: !(cap > 0) || list.length >= cap };
+  }
+
   var RANK = { exact: 3, name: 2, possible: 1 };
 
   // The strongest match over the observations of one hash group.
@@ -152,6 +168,7 @@
     isPubkey: isPubkey,
     nodeHash: nodeHash,
     createNameIndex: createNameIndex,
+    namesakesFromSearch: namesakesFromSearch,
     packetInvolvesOwnNode: packetInvolvesOwnNode,
     groupInvolvesOwnNode: groupInvolvesOwnNode
   };

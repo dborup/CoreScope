@@ -18,9 +18,16 @@
  *     the hash holds mine=<pubkey>&possible=1; a reload restores it all; the
  *     filter is ANDed with the node filter; search picks another node by
  *     keyboard; × clears the filter and the hash;
+ *   - 1024x500: with nothing picked, the collapsed field ends the row of
+ *     the region filter and "Denmark: All" instead of adding one (#670);
+ *   - a "maybe" match draws its route dashed (live-path-uncertain, 4 6), an
+ *     exact one solid;
+ *   - a replayed advert (Packets-page replay) under my name is not learned:
+ *     my channel messages stay a sure name match; a live one is learned
+ *     although "Multibyte only" drops it;
  *   - phone 375x560, dark, touch, real taps from a cold start (Home → Live →
- *     gear): pick, toggle, the explanation on screen, no sideways scroll,
- *     theme colours on the marker.
+ *     gear): pick, toggle, the explanation on screen (the pick reveals it
+ *     in the capped panel), no sideways scroll, theme colours on the marker.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1232-live-my-packets-e2e.js
  */
@@ -284,6 +291,111 @@ async function newPage(opts, theme, myMesh) {
     await page.context().close();
   });
 
+  await test('1024x500 light: with nothing picked the collapsed field ends the region and "Denmark: All" row', async () => {
+    const page = await newPage({ viewport: { width: 1024, height: 500 } }, 'light', myMesh);
+    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    await openControls(page);
+    await page.waitForSelector('#liveDagiFilter .dagi-trigger', { state: 'visible', timeout: 15000 });
+    const geo = await page.evaluate(() => {
+      const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom), l: Math.round(b.left), r: Math.round(b.right) }; };
+      return { mine: r('liveMineWrap'), dagi: r('liveDagiFilter'), region: r('liveRegionFilter'), sw: document.scrollingElement.scrollWidth, iw: innerWidth,
+        placeholder: document.getElementById('liveMineInput').placeholder };
+    });
+    assert(geo.placeholder === 'My packets…', 'the collapsed field names itself: ' + geo.placeholder);
+    const mid = (x) => (x.t + x.b) / 2;
+    assert(Math.abs(mid(geo.dagi) - mid(geo.mine)) < 12 && Math.abs(mid(geo.region) - mid(geo.mine)) < 12,
+      '"Denmark: All" and the region filter share the My packets row ' + JSON.stringify(geo));
+    assert(geo.sw <= geo.iw, 'no sideways scroll ' + JSON.stringify(geo));
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  await test('a "maybe" (1-byte) match draws its route dashed, an exact one solid', async () => {
+    const page = await newPage({ viewport: { width: 1280, height: 800 } }, 'light', myMesh);
+    await page.goto(BASE + '/#/live?mine=' + me.key + '&possible=1', { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    await namesakesChecked(page);
+    await page.waitForFunction(() => window._liveTestSeams.getAnimCount() === 0, null, { timeout: 30000 });
+    // Record the fading core lines Live draws (as the #912 suite does).
+    const hops = await page.evaluate(() => {
+      window.__e2e1232Polys = [];
+      const orig = L.polyline;
+      L.polyline = function (latlngs, options) {
+        const p = orig.apply(this, arguments);
+        window.__e2e1232Polys.push({ className: (options && options.className) || '', dashArray: (options && options.dashArray) || null,
+          opacity: options && options.opacity, weight: options && options.weight, n: (latlngs || []).length });
+        return p;
+      };
+      // Two fixture nodes with distinct positions: a multi-byte hop route.
+      const nd = window._liveNodeData();
+      const out = [];
+      for (const k of Object.keys(nd).sort()) {
+        const n = nd[k];
+        if (!n.lat || !n.lon || out.some((o) => Math.abs(o.lat - n.lat) < 0.01 && Math.abs(o.lon - n.lon) < 0.01)) continue;
+        out.push({ key: k, lat: n.lat, lon: n.lon });
+        if (out.length === 2) break;
+      }
+      return out;
+    });
+    assert(hops.length === 2, 'fixture needs two nodes with GPS');
+    const H = me.key.slice(0, 2);
+    const X = H === '5c' ? '6d' : '5c';
+    const draw = (tag, type, payload) => page.evaluate(async ({ f, hops }) => {
+      window.__e2e1232Polys.length = 0;
+      f.path_json = JSON.stringify(hops.map((h) => h.key.slice(0, 6).toUpperCase()));
+      f.resolved_path = JSON.stringify(hops.map((h) => h.key));
+      f.decoded.path = { hops: hops.map((h) => h.key.slice(0, 6).toUpperCase()) };
+      window._liveWSHandler()({ type: 'packet', data: f });
+      const t0 = Date.now();
+      await new Promise((r) => setTimeout(r, 100));
+      while (window._liveTestSeams.getAnimCount() > 0) {
+        if (Date.now() - t0 > 60000) throw new Error('animation did not finish');
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // The core line of each segment: not its glow (weight 6), not the
+      // invisible clickable route (opacity 0).
+      return window.__e2e1232Polys.filter((p) => p.n === 2 && p.opacity > 0 && p.weight <= 2);
+    }, { f: frame(tag, type, payload), hops });
+    const dashed = (p) => /\blive-path-uncertain\b/.test(p.className) && p.dashArray === '4 6';
+    const maybe = await draw('route-maybe', 'TXT_MSG', { destHash: X, srcHash: H });
+    assert(maybe.length >= 1 && maybe.every(dashed), 'the maybe route is dashed: ' + JSON.stringify(maybe));
+    const exact = await draw('route-exact', 'ANON_REQ', { destHash: X, srcPubKey: me.key });
+    assert(exact.length >= 1 && !exact.some(dashed), 'the exact route is solid: ' + JSON.stringify(exact));
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  await test('a replayed advert under my name does not make my name ambiguous (replay guard)', async () => {
+    const page = await newPage({ viewport: { width: 1280, height: 800 } }, 'light', myMesh);
+    // A Packets-page replay handed to Live: an advert from another key under
+    // my name. It may carry an old name, so the name index must not learn it.
+    const twin = frame('replay-twin', 'ADVERT', { pubKey: me.key.slice(0, 2) + 'f1232' + 'a'.repeat(57), name: me.name });
+    await page.context().addInitScript((t) => {
+      try { if (!sessionStorage.getItem('e2e-1232-replay')) { sessionStorage.setItem('e2e-1232-replay', '1'); sessionStorage.setItem('replay-packet', JSON.stringify([t])); } } catch (_) {}
+    }, twin);
+    await page.goto(BASE + '/#/live?mine=' + me.key, { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    await namesakesChecked(page);
+    // The replay runs 1.5 s after init and mutes live traffic for 12 s.
+    await page.waitForFunction(() => !sessionStorage.getItem('replay-packet'), null, { timeout: 10000 });
+    await page.waitForTimeout(13500);
+    const got = await seed(page, [frame('chan-me-after-replay', 'CHAN', { sender: me.name, text: me.name + ': hi' }, { header: 'GRP_TXT' })]);
+    sameReport(got, { 'chan-me-after-replay': 'shown' }, 'after a replayed namesake advert');
+
+    // A live advert is learned before any filter drops it, "Multibyte only"
+    // included (a 0-hop advert is not multi-byte, so that filter drops it).
+    await openControls(page);
+    await page.check('#liveMultibyteToggle');
+    sameReport(await seed(page, [frame('live-twin-mb', 'ADVERT', { pubKey: me.key.slice(0, 2) + 'f1233' + 'b'.repeat(57), name: me.name })]),
+      { 'live-twin-mb': 'hidden' }, 'Multibyte only drops the 0-hop advert');
+    await page.uncheck('#liveMultibyteToggle');
+    sameReport(await seed(page, [frame('chan-me-after-mb', 'CHAN', { sender: me.name, text: me.name + ': hi' }, { header: 'GRP_TXT' })]),
+      { 'chan-me-after-mb': 'hidden' }, 'my name is ambiguous after the dropped live advert (possible off: not shown)');
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
   await test('phone 375x560 dark, touch, cold start: Home → Live → gear → pick → toggle; note on screen, no sideways scroll', async () => {
     const page = await newPage({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'dark', myMesh);
     // Home re-renders while it loads, so a handle can go stale: retry.
@@ -310,6 +422,18 @@ async function newPage(opts, theme, myMesh) {
     await tapSel('#liveMineDropdown .live-node-filter-option[data-key="' + me.key + '"]');
     let hp = await hashParams(page);
     assert(hp.mine === me.key, 'picked by tap ' + JSON.stringify(hp));
+    // The pick reveals the option row and its note in the capped panel
+    // (they come below every control, under the fold at 560px): the note's
+    // last line is the topmost element there, with no scroll by the test.
+    await page.waitForFunction(() => {
+      const n = document.getElementById('liveMineNote').getBoundingClientRect();
+      const el = document.elementFromPoint(n.left + 10, n.bottom - 4);
+      return !!el && el.id === 'liveMineNote';
+    }, null, { timeout: 5000 }).catch(async () => {
+      throw new Error('note not on screen after the pick ' + JSON.stringify(await page.evaluate(() => {
+        const n = document.getElementById('liveMineNote').getBoundingClientRect(); return { t: n.top, b: n.bottom, vh: innerHeight };
+      })));
+    });
     await namesakesChecked(page);
     const cb = await tapSel('#liveMinePossibleToggle');
     assert(cb, 'toggle tapped');

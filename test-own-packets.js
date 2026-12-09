@@ -277,6 +277,39 @@ test('index tolerates bad rows and is bounded by the node list', () => {
   assert.strictEqual(nm.nameOf(ME), '');
 });
 
+console.log('\n=== own-packets: namesake search answer (the 10-row rule) ===');
+{
+  const k = (i) => i.toString(16).padStart(64, '0');
+  const rows = (n, name) => Array.from({ length: n }, (_, i) => ({ public_key: k(i + 1), name: name }));
+  test('fewer rows than the cap: complete, the exact namesakes only', () => {
+    const r = O.namesakesFromSearch([{ public_key: ME, name: 'Mia Pocket' }, { public_key: STRANGER.toUpperCase(), name: ' Mia Pocket ' },
+      { public_key: k(9), name: 'Mia Pocket 2' }], 'Mia Pocket', 10);
+    assert.strictEqual(JSON.stringify(r.keys), JSON.stringify([ME, STRANGER.toLowerCase()]));
+    assert.strictEqual(r.unsure, false);
+  });
+  test('9 rows: complete', () => assert.strictEqual(O.namesakesFromSearch(rows(9, 'X'), 'X', 10).unsure, false));
+  test('exactly 10 rows: unsure, an 11th may be cut off', () => {
+    const r = O.namesakesFromSearch(rows(10, 'X'), 'X', 10);
+    assert.strictEqual(r.unsure, true);
+    assert.strictEqual(r.keys.length, 10);
+  });
+  test('10 rows of longer names (LIKE match): still unsure, a namesake may be the 11th', () =>
+    assert.strictEqual(O.namesakesFromSearch(rows(10, 'X longer'), 'X', 10).unsure, true));
+  test('no rows: complete and empty; no cap: unsure', () => {
+    assert.strictEqual(O.namesakesFromSearch(null, 'X', 10).unsure, false);
+    assert.strictEqual(O.namesakesFromSearch([], 'X', 0).unsure, true);
+  });
+  test('rows without a full key are skipped', () =>
+    assert.strictEqual(O.namesakesFromSearch([{ public_key: 'ab', name: 'X' }, { name: 'X' }, null], 'X', 10).keys.length, 0));
+  test('live.js decides unsure with this helper and the 10-row cap', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'public/live.js'), 'utf8');
+    assert(/const NAME_SEARCH_LIMIT = 10;/.test(src));
+    assert(/OwnPackets\.namesakesFromSearch\(d\.nodes, name, NAME_SEARCH_LIMIT\)/.test(src));
+    const go = fs.readFileSync(path.join(__dirname, 'cmd/server/routes.go'), 'utf8');
+    assert(/s\.db\.SearchNodes\(strings\.TrimSpace\(q\), 10, keep\)/.test(go), 'the server cap must match NAME_SEARCH_LIMIT');
+  });
+}
+
 console.log('\n=== own-packets: cost ===');
 test('30K mixed packets against a 2K-node index in under 300 ms (Live checks at most its 2K buffer)', () => {
   const nodes = [];

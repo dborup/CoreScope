@@ -1752,9 +1752,16 @@ input.live-node-filter-input:focus {
 }
 
 /* #1232 "My packets": the node picker reuses the node-filter input and list;
-   it sits in the node-filter row, and its option row shows after a pick. */
+   it comes after every existing control (none moves), and its option row
+   shows after a pick. */
 .live-toggles .live-mine-hitarea { gap: 6px; }
 .live-mine-label { color: var(--text); white-space: nowrap; }
+/* Collapsed until used: with no node picked it is one narrow field whose
+   placeholder names it, so it ends the region/DAGI row (at 1024x500 too)
+   instead of adding one. The label shows once a node is picked, when
+   the field holds the node's name. */
+.live-mine-wrap:not(.is-active) .live-mine-label { display: none; }
+.live-mine-wrap:not(.is-active) input.live-mine-input { width: 104px; min-width: 104px; }
 .live-mine-wrap.is-active input.live-mine-input { border-color: var(--accent); }
 .live-mine-note { white-space: normal; color: var(--text-muted); }
 .live-mine-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }

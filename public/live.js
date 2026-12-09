@@ -1123,6 +1123,8 @@
   var CTRL_GUTTER_MIN = 12;
   var _controlsFitCleanup = null;
   var _controlsRevealScope = null;
+  var _controlsRevealMine = null;
+  var SCOPE_REVEAL = ['#liveAreaRule', '#liveScopeNotice .live-scope-notice-head'];
   var _controlsRefit = null;
 
   // The scrollTop that shows [top, bottom] (viewport px) in a scroll box
@@ -1145,6 +1147,7 @@
     function creditEl() { return page.querySelector('#liveMap .leaflet-control-attribution'); }
     var raf = 0;
     var revealArmed = false;
+    var revealSelectors = null; // what an armed reveal shows (revealScope)
     function fit() {
       raf = 0;
       if (!root.classList.contains('is-expanded') || !body.getClientRects().length) {
@@ -1191,7 +1194,7 @@
     // the user takes over the panel or it fits with them in (fit).
     function revealScope() {
       var top = Infinity, bottom = -Infinity;
-      ['#liveAreaRule', '#liveScopeNotice .live-scope-notice-head'].forEach(function(s) {
+      (revealSelectors || SCOPE_REVEAL).forEach(function(s) {
         var el = body.querySelector(s);
         if (!el || !el.getClientRects().length) return;
         var r = el.getBoundingClientRect();
@@ -1202,7 +1205,10 @@
       var boxTop = body.getBoundingClientRect().top + body.clientTop;
       body.scrollTop = scrollTopToShow(body.scrollTop, boxTop, boxTop + body.clientHeight, top, bottom);
     }
-    _controlsRevealScope = function() { revealArmed = true; schedule(); };
+    _controlsRevealScope = function() { revealSelectors = SCOPE_REVEAL; revealArmed = true; schedule(); };
+    // #1232: the same for the "My packets" option row and its note, which a
+    // pick adds below every control (under a phone panel's fold).
+    _controlsRevealMine = function() { revealSelectors = ['#liveMinePossible']; revealArmed = true; schedule(); };
     _controlsRefit = schedule;
     function disarmReveal() { revealArmed = false; }
     var USER_EVENTS = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
@@ -1251,6 +1257,7 @@
       USER_EVENTS.forEach(function(t) { body.removeEventListener(t, disarmReveal, { capture: true, passive: true }); });
       root.classList.remove('is-capped');
       _controlsRevealScope = null;
+      _controlsRevealMine = null;
       _controlsRefit = null;
     };
   }
@@ -2217,7 +2224,12 @@
       hideList();
       input.blur();
       setMine(opt.dataset.key, opt.dataset.name);
+      revealMineOption();
     }
+    // The option row shows after a pick, below every other control: on a
+    // phone that is under the panel's fold, so the capped panel scrolls just
+    // enough to show it and its note (nothing moves when it fits).
+    function revealMineOption() { if (_controlsRevealMine) _controlsRevealMine(); }
 
     // groups: [{ title, nodes: [{ public_key, name }] }]; DOM only, no HTML.
     function showList(groups, emptyText) {
@@ -2308,7 +2320,7 @@
         e.preventDefault();
         const q = input.value.trim();
         if (activeIdx >= 0 && opts[activeIdx]) pick(opts[activeIdx]);
-        else if (O.isPubkey(q)) { hideList(); input.blur(); setMine(q.toLowerCase(), ''); }
+        else if (O.isPubkey(q)) { hideList(); input.blur(); setMine(q.toLowerCase(), ''); revealMineOption(); }
         else if (opts.length === 1) pick(opts[0]);
         return;
       }
@@ -2420,9 +2432,10 @@
   // The loaded node list is scoped (area, region, DAGI, a VCR time), and a
   // channel message is not, so the name index alone cannot prove a name
   // unique. One unscoped /api/nodes/search per name adds every namesake.
-  // The search is a LIKE match capped at 10 rows (cmd/server/db.go
-  // SearchNodes): a full page may hide one, so the name stays "unsure"
-  // (matches are only possible). Unsure, too, until the answer is in.
+  // The search is a LIKE match capped at 10 rows after the blacklist and
+  // hidden names are dropped (routes.go handleNodeSearch): a full page may
+  // hide one, so the name stays "unsure" (matches are only possible), see
+  // OwnPackets.namesakesFromSearch. Unsure, too, until the answer is in.
   const NAME_SEARCH_LIMIT = 10;
   let mineNamesakes = null; // { name, keys, unsure, pending }
   function applyNamesakes() {
@@ -2439,10 +2452,9 @@
     const generation = liveGeneration;
     fetch('/api/nodes/search?q=' + encodeURIComponent(name)).then((r) => r.ok ? r.json() : null).then((d) => {
       if (generation !== liveGeneration || mineNamesakes !== entry || !d) return;
-      const found = Array.isArray(d.nodes) ? d.nodes : [];
-      entry.keys = found.filter((n) => n && n.public_key && String(n.name || '').trim() === name)
-        .map((n) => String(n.public_key).toLowerCase());
-      entry.unsure = found.length >= NAME_SEARCH_LIMIT;
+      const ans = OwnPackets.namesakesFromSearch(d.nodes, name, NAME_SEARCH_LIMIT);
+      entry.keys = ans.keys;
+      entry.unsure = ans.unsure;
       entry.pending = false;
       applyNamesakes();
       rebuildFeedList();
@@ -2793,16 +2805,6 @@
               <!-- #998: in the node-filter row, whose 48px hit area already
                    sets its height, so the 44px button adds no row (#670). -->
               <button type="button" id="liveTvModeBtn" class="vcr-btn live-tv-btn" aria-haspopup="dialog">TV mode</button>
-              <!-- #1232: "My packets" shares this row too, so it adds no row
-                   while nothing is picked (#670: the 1024x500 panel fits). -->
-              <div class="live-node-filter-wrap live-mine-wrap" id="liveMineWrap">
-                <label class="live-node-filter-hitarea live-mine-hitarea"><span class="live-mine-label">My packets</span>
-                  <input type="text" id="liveMineInput" class="live-node-filter-input live-mine-input" placeholder="Pick your node…" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="liveMineDropdown" aria-autocomplete="list" aria-activedescendant="" aria-describedby="liveMineDesc">
-                </label>
-                <div id="liveMineDropdown" class="live-node-filter-dropdown hidden" role="listbox" aria-label="Your node"></div>
-                <button type="button" id="liveMineClear" class="vcr-btn live-mine-clear" title="Show every packet again" aria-label="Clear My packets" hidden>×</button>
-              </div>
-              <span id="liveMineDesc" class="sr-only">Show only the packets your own node sent or received. Pick it from My Mesh or search by name.</span>
             </div>
             <div id="liveRegionFilter" class="region-filter-container live-region-filter-container" aria-label="Filter live packets by IATA region"></div>
             <div id="liveAreaFilter" class="live-area-filter-container"></div>
@@ -2814,6 +2816,21 @@
                 <button type="button" role="radio" data-rule="from" aria-checked="true" tabindex="0" aria-label="From the area" title="Only adverts sent by a node in the area">From<span class="live-area-rule-more"> the area</span></button>
                 <button type="button" role="radio" data-rule="touches" aria-checked="false" tabindex="-1" aria-label="Touches the area" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches<span class="live-area-rule-more"> the area</span></button>
               </div>
+            </div>
+            <!-- #1232: "My packets", after the region and DAGI controls so none
+                 of them moves (#670/#671; #1055: the DAGI popover still hangs
+                 over the feed). Collapsed to one narrow field while nothing
+                 is picked, it ends their row (1024x500 included) instead of
+                 adding one. Its option row comes after the scope toggles. -->
+            <div class="live-toggles live-mine-row">
+              <div class="live-node-filter-wrap live-mine-wrap" id="liveMineWrap">
+                <label class="live-node-filter-hitarea live-mine-hitarea"><span class="live-mine-label">My packets</span>
+                  <input type="text" id="liveMineInput" class="live-node-filter-input live-mine-input" placeholder="My packets…" aria-label="My packets" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="liveMineDropdown" aria-autocomplete="list" aria-activedescendant="" aria-describedby="liveMineDesc">
+                </label>
+                <div id="liveMineDropdown" class="live-node-filter-dropdown hidden" role="listbox" aria-label="Your node"></div>
+                <button type="button" id="liveMineClear" class="vcr-btn live-mine-clear" title="Show every packet again" aria-label="Clear My packets" hidden>×</button>
+              </div>
+              <span id="liveMineDesc" class="sr-only">Show only the packets your own node sent or received. Pick it from My Mesh or search by name.</span>
             </div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
@@ -2833,17 +2850,16 @@
               <label title="Show only scoped packets"><input type="checkbox" id="liveScopedOnlyToggle" aria-describedby="scopedOnlyDesc"> Scoped only</label>
               <span id="scopedOnlyDesc" class="sr-only">Show only scoped packets (transport routes, including an unknown scope); hide plain flood and direct packets</span>
             </div>
+            <!-- #1232: the "My packets" option, shown once a node is picked. -->
+            <div class="live-toggles live-mine-possible" id="liveMinePossible" hidden>
+              <label><input type="checkbox" id="liveMinePossibleToggle" aria-describedby="liveMineNote"> Include possible direct messages</label>
+              <span id="liveMineNote" class="live-mine-note">Direct messages carry only the first byte of each key, which about 1 in 256 nodes share, so those matches are marked “maybe”.</span>
+            </div>
             <!-- #882: phones hide the legend panel (#875), so the SCOPES list is
                  mirrored here; CSS shows it only where the legend is hidden. -->
             <div id="scopeLegendMenu" class="live-scope-legend live-scope-legend--menu" hidden>
               <h3 class="legend-title">SCOPES (last 15 min)</h3>
               <ul class="legend-list" id="scopeLegendMenuList"></ul>
-            </div>
-            <!-- #1232: the "My packets" option, after every existing control so
-                 none of them moves (#670/#671); shown once a node is picked. -->
-            <div class="live-toggles live-mine-possible" id="liveMinePossible" hidden>
-              <label><input type="checkbox" id="liveMinePossibleToggle" aria-describedby="liveMineNote"> Include possible direct messages</label>
-              <span id="liveMineNote" class="live-mine-note">Direct messages carry only the first byte of each key, which about 1 in 256 nodes share, so those matches are marked “maybe”.</span>
             </div>
             <div class="audio-controls hidden" id="audioControls">
               <label class="audio-slider-label">Voice <select id="audioVoiceSelect" class="audio-voice-select"></select></label>
@@ -4808,8 +4824,9 @@
     const sorted = newestFeedGroups(VCR.buffer, 25, function (group) {
       if (multibyteOnly && !groupIsMultibyte(group.packets)) return false;
       if (isScopedHidden(group.latestPkt)) return false;
-      // #1232: "My packets", per group.
-      if (mineNode && !mineMatchFor(group.packets)) return false;
+      // #1232: "My packets", per group; kept for the row's "maybe" marker.
+      group.mineMatch = mineMatchFor(group.packets);
+      if (mineNode && !group.mineMatch) return false;
       // #1055 M2: a rebuild (theme refresh, a feed toggle) must not bring
       // back what the Area/DAGI member sets drop, nor show a packet before
       // the sets have loaded. O(1) per group.
@@ -4865,7 +4882,7 @@
         <span class="feed-time" data-ts="${group.latestTs || Date.now()}">${formatLiveTimestampHtml(group.latestTs || Date.now())}</span>
       `;
       if (_ccChan1) item._ccChannel = _ccChan1; // channel color picker (#674)
-      markMineMaybe(item, mineMatchFor(group.packets));
+      markMineMaybe(item, group.mineMatch);
       item.addEventListener('click', () => showFeedCard(item, pkt, color));
       feedContent.appendChild(item);
 
@@ -5521,6 +5538,11 @@
   // Takes an array of observations (same hash) and renders the complete path tree.
   function renderPacketTree(packets, isReplay) {
     if (!packets || !packets.length) return;
+    // #1232: every live advert's name, before any filter (Multibyte only
+    // included) drops it, so the "My packets" index learns of a namesake or
+    // a rename. Not from a replay (a feed card's Replay, a Packets-page
+    // replay, VCR playback), whose adverts can carry an old name.
+    if (!isReplay && VCR.mode === 'LIVE') noteAdvertNames(packets);
     // "Multibyte only" filter: drop single-byte / unresolvable packets from the
     // entire live view (feed, map, rain, counter — live AND replay). Placed
     // above the counter so livePktCount reflects multibyte-only traffic.
@@ -5540,11 +5562,6 @@
       pktTimestamps.push(Date.now());
       const _el = document.getElementById('livePktCount'); if (_el) _el.textContent = packetCount;
     }
-
-    // --- #1232: every live advert's name, before any filter drops it, so
-    // the "My packets" index learns of a namesake or a rename. Not from a
-    // replay, whose adverts can carry an old name.
-    if (!isReplay && VCR.mode === 'LIVE') noteAdvertNames(packets);
 
     // --- Favorites filter ---
     if (showOnlyFavorites && !packets.some(function(p) { return packetInvolvesFavorite(p); })) return;
