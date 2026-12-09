@@ -17,7 +17,8 @@
  * Asserts, in light and dark:
  *   1. 1280x800, cold #/map?landsdel=218544: the drawn observer markers are
  *      exactly Holstebro, Viborg east and Struer; Randers, Aarhus, the
- *      approximate one and every fixture observer are absent. The legend's
+ *      approximate one and every fixture observer are absent (the unscoped
+ *      /api/observers lists positioned fixture observers). The legend's
  *      observer count equals the drawn count. Exactly one /api/observers
  *      request, carrying landsdel=218544, and the same /api/* requests as a
  *      cold #/map without a filter.
@@ -173,11 +174,22 @@ async function legendAfterOpen(page, touch) {
       await step(`1280x800 ${theme}: cold #/map?landsdel=${VEST} draws only its observers; clear brings all back`, async () => {
         // The unfiltered cold start, for the request comparison and the full set.
         const plain = await newPage(browser, BASE, theme, desk);
+        const plainObs = plain.waitForResponse(r => new URL(r.url()).pathname === '/api/observers');
         await plain.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
         await loaded(plain);
         const all = await drawn(plain);
         assert.deepEqual(seedOnly(all.real), ALL_SEED_POSITIONED, 'unfiltered seed markers');
-        assert(all.real.length > ALL_SEED_POSITIONED.length, 'no fixture observer drawn unfiltered');
+        // The unscoped list the map got holds positioned fixture observers
+        // besides the seed's, so the filtered set below must have dropped
+        // them. Asserted on the response, not on observer-only markers: an
+        // observer whose own node is inside the Map's 30-day window is drawn
+        // as a node marker, and that depends on the fixture's age (CI
+        // freshens it).
+        const plainResp = await plainObs;
+        assert.equal(scopeOf(new URL(plainResp.url())), '', 'the unfiltered map asked for a scoped list');
+        const others = (await plainResp.json()).observers
+          .filter(o => o.hasPosition && String(o.name || '').indexOf('E2E 1217 ') !== 0);
+        assert(others.length > 0, 'the unscoped /api/observers lists no positioned fixture observer');
         assert.deepEqual(all.approx, [N('Approx')], 'unfiltered approximate markers');
         const plainPaths = plain._api.map(u => u.pathname).sort();
         await plain.context().close();
