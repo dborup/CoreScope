@@ -184,6 +184,11 @@ type dagiAreaStats struct {
 	// missing kind) distances it measured.
 	gapDistance  time.Duration
 	distanceRows int
+	// #1230: the visible nodes in at least one area, by name then key, and
+	// each slot's members (indexes into members, in that order): what a
+	// card's list reads, so it lists what the counts counted.
+	members []dagiAreaMember
+	bySlot  [][]int32
 }
 
 // DagiAreaTotals is national, from the same pass: visible nodes only.
@@ -312,10 +317,12 @@ type DagiAreaOverviewResponse struct {
 }
 
 // dagiAreaNode is one visible node of a pass and its slot per layer (-1:
-// none).
+// none). m is what the card kinds read (#1230): filled by the node pass,
+// and observed and the last observation by the transmissions.
 type dagiAreaNode struct {
 	n     *nodeInfo
 	slots [dagiLayerCount]int32
+	m     dagiAreaMember
 }
 
 // dagiAreaBuilder is one pass: newDagiAreaBuilder does the node pass, addTx
@@ -424,49 +431,19 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 	newSince := in.now.Add(-dagiAreaNewAge)
 	for pk, an := range b.nodes {
 		role := normalizeRole(an.n.Role)
-		health := classifyNodeHealthAt(role, pk, an.n.LastSeen.UnixMilli(), !an.n.LastSeen.IsZero(), nowMs, th, in.obs)
+		an.m = dagiAreaMember{pk: an.n.PublicKey, name: an.n.Name, role: role, lastSeen: an.n.LastSeen, slots: an.slots,
+			health: classifyNodeHealthAt(role, pk, an.n.LastSeen.UnixMilli(), !an.n.LastSeen.IsZero(), nowMs, th, in.obs)}
 		if name, ok := in.roster[pk]; ok && !identityHidden(in.cfg, pk, an.n.Name, name) {
 			b.listed[an] = true
 		}
-		for _, si := range an.slots {
-			if si < 0 {
-				continue
-			}
-			c := &b.rows[si]
-			c.nodes++
-			up := 0
-			if health == "active" {
-				up = 1
-			}
-			switch role {
-			case "repeater":
-				c.repeaters++
-				c.activeRepeaters += up
-				if an.n.LastSeen.After(c.repeaterLastSeen) {
-					c.repeaterLastSeen = an.n.LastSeen
+		if dagiIsRepeater(&an.m) {
+			for _, si := range an.slots {
+				if si >= 0 && an.n.LastSeen.After(b.rows[si].repeaterLastSeen) {
+					b.rows[si].repeaterLastSeen = an.n.LastSeen
 				}
-			case "room", "room_server":
-				c.rooms++
-				c.activeRooms += up
-			case "companion":
-				c.companions++
-				c.activeCompanions += up
-			case "sensor":
-				c.sensors++
-				c.activeSensors += up
-			default:
-				c.otherRoles++
-			}
-			switch health {
-			case "active":
-				c.active++
-			case "degraded":
-				c.degraded++
-			default:
-				c.silent++
 			}
 		}
-		if fs := parseNodeTimestamp(an.n.FirstSeen); !fs.IsZero() && !fs.Before(newSince) {
+		if dagiFirstSeenNew(parseNodeTimestamp(an.n.FirstSeen), newSince) {
 			candidates = append(candidates, pk)
 		}
 		if !identityHidden(in.cfg, pk, an.n.Name) {
@@ -493,14 +470,7 @@ func newDagiAreaBuilder(in dagiAreaInput) *dagiAreaBuilder {
 		returning = in.returning(candidates)
 	}
 	for _, pk := range candidates {
-		if returning[pk] {
-			continue
-		}
-		for _, si := range b.nodes[pk].slots {
-			if si >= 0 {
-				b.rows[si].new7d++
-			}
-		}
+		b.nodes[pk].m.new7d = !returning[pk]
 	}
 	return b
 }
@@ -553,6 +523,9 @@ func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
 			continue
 		}
 		b.seenObs[an] = true
+		if !ts.Before(an.m.lastObs) {
+			an.m.lastObs, an.m.obsID, an.m.obsName = ts, o.ObserverID, o.ObserverName
+		}
 		for _, si := range an.slots {
 			if si < 0 || b.heardAt[si] == b.seq {
 				continue
@@ -601,22 +574,38 @@ func dagiRepeaterLess(a, b DagiAreaRepeater) bool {
 	return a.PublicKey < b.PublicKey
 }
 
-func (b *dagiAreaBuilder) finish() []dagiAreaCounts {
+// finish counts every card kind per area (#1230: through dagiAreaKinds,
+// the predicates the lists use), returns the rows, and the members and
+// bySlot the lists read.
+func (b *dagiAreaBuilder) finish() ([]dagiAreaCounts, []dagiAreaMember, [][]int32) {
 	for an := range b.seenObs {
-		for _, si := range an.slots {
-			if si >= 0 {
-				b.rows[si].observers++
-				b.rows[si].observersTotal++
-			}
-		}
+		an.m.observed = true
 	}
+	members := make([]dagiAreaMember, 0, len(b.nodes))
 	for an := range b.listed {
 		if b.seenObs[an] {
 			continue
 		}
 		for _, si := range an.slots {
 			if si >= 0 {
-				b.rows[si].observersTotal++
+				b.rows[si].observersTotal++ // listed with no observation in the window
+			}
+		}
+	}
+	for _, an := range b.nodes {
+		members = append(members, an.m)
+		for _, si := range an.slots {
+			if si >= 0 {
+				b.rows[si].addMember(&an.m)
+			}
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return dagiMemberLess(&members[i], &members[j]) })
+	bySlot := make([][]int32, len(b.rows))
+	for i := range members {
+		for _, si := range members[i].slots {
+			if si >= 0 {
+				bySlot[si] = append(bySlot[si], int32(i))
 			}
 		}
 	}
@@ -632,7 +621,7 @@ func (b *dagiAreaBuilder) finish() []dagiAreaCounts {
 			}
 		}
 	}
-	return b.rows
+	return b.rows, members, bySlot
 }
 
 // addBusiest puts r into a top-dagiAreaTopRepeaters list in
@@ -733,7 +722,7 @@ func (s *PacketStore) computeDagiAreaStats(now time.Time) *dagiAreaStats {
 	st.transmissions = len(s.packets) - i
 	s.mu.RUnlock()
 	st.lockHeld = time.Since(t0)
-	st.rows = b.finish()
+	st.rows, st.members, st.bySlot = b.finish()
 	st.totals, st.busiest = b.totals, b.busiest
 	t1 := time.Now()
 	st.distanceRows = b.gapDistances(st.table.geom, m.idx.quantum) // #1034, outside the lock
