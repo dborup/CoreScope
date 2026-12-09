@@ -4,19 +4,21 @@
  * server through the #1055 harness (tests/e2e-1055-live.js), over a migrated
  * copy of the fixture seeded with test-fixtures/seed-1221-gps-postnummer.sql
  * (a GPS observer in 8200 Aarhus N, one in 2665 Vallensbæk Strand, the
- * longest code and town, one in Berlin, one #1122 estimate).
+ * longest code and town, one in Berlin, one in Flensburg (within 10 km of
+ * 6340 Kruså, #1224 F1), one #1122 estimate).
  *
  * Every expected text is read from /api/observers itself, so the fixture's
  * own observers are checked too and nothing depends on the fixture's age.
  *
  *   1. API: postnummer {code, name} on the list and the detail for the
- *      Aarhus N observer; none for Berlin (beyond the cap) or the estimate,
+ *      Aarhus N observer; none for Berlin or Flensburg (outside Denmark,
+ *      not in ?postnr=6340) or the estimate,
  *      which keeps approxPostnummer only.
  *   2. 1280x800, light and dark: every row's Position cell matches the API
  *      (GPS with or without its town, the unchanged ≈ chip, None); the GPS
  *      cell has no ≈, no chip and no button and is not cut; a click on the
  *      row opens the detail page, whose Position card reads the same;
- *      Berlin's card reads "GPS".
+ *      Berlin's card reads "GPS"; Flensburg's cell reads "GPS".
  *   3. 375x560 with touch, light and dark, from a cold start: a real tap on
  *      the row opens the slide-over with "GPS · 8200 Aarhus N" (and the
  *      longest town, inside the screen); the estimate row's slide-over is
@@ -42,6 +44,7 @@ const GPS_IN = '1221c10000000000000000000000000000000000000000000000000000000001
 const GPS_OUT = '1221c20000000000000000000000000000000000000000000000000000000002';
 const APPROX = '1221c30000000000000000000000000000000000000000000000000000000003';
 const LONGEST = '1221c40000000000000000000000000000000000000000000000000000000004'; // 2665 Vallensbæk Strand
+const FLENSBURG = '1221c50000000000000000000000000000000000000000000000000000000005'; // within 10 km of 6340 Kruså
 const LONGEST_TEXT = 'GPS · 2665 Vallensbæk Strand';
 const SEED = 'test-fixtures/seed-1221-gps-postnummer.sql';
 
@@ -150,6 +153,7 @@ async function desktop(page, base, api, theme) {
   assert.equal(gpsIn.text, 'GPS · 8200 Aarhus N');
   assert.ok(!gpsIn.cut, 'the GPS cell is cut by its column');
   assert.equal(cells.find(c => c.id === GPS_OUT).text, 'GPS');
+  assert.equal(cells.find(c => c.id === FLENSBURG).text, 'GPS', 'Flensburg reads a Danish town');
   const est = cells.find(c => c.id === APPROX);
   assert.ok(est.chip && est.button && est.text.startsWith('≈ 8000 Aarhus C'), 'the estimate cell changed: ' + JSON.stringify(est));
   await shot(page, 'table-' + theme);
@@ -224,12 +228,14 @@ async function main() {
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
     const api = await observersOnce(srv.base);
-    await step('API: postnummer for the GPS observer inside Denmark, list and detail; none beyond the cap or for the estimate', async () => {
+    await step('API: postnummer for the GPS observer inside Denmark, list and detail; none outside Denmark (Berlin, Flensburg) or for the estimate', async () => {
       const by = new Map(api.map(o => [o.id, o]));
       assert.deepEqual(by.get(GPS_IN).postnummer, { code: '8200', name: 'Aarhus N' });
       assert.equal(by.get(GPS_IN).hasPosition, true);
       assert.equal(by.get(GPS_OUT).hasPosition, true);
       assert.ok(!('postnummer' in by.get(GPS_OUT)), 'Berlin has a postnummer');
+      assert.equal(by.get(FLENSBURG).hasPosition, true);
+      assert.ok(!('postnummer' in by.get(FLENSBURG)), 'Flensburg has a postnummer: ' + JSON.stringify(by.get(FLENSBURG).postnummer));
       assert.ok(!('postnummer' in by.get(APPROX)), 'the estimate has the GPS field');
       assert.deepEqual(by.get(APPROX).approxPostnummer, { code: '8000', name: 'Aarhus C' });
       assert.deepEqual(by.get(LONGEST).postnummer, { code: '2665', name: 'Vallensbæk Strand' });
@@ -239,10 +245,13 @@ async function main() {
       const d = await (await fetch(srv.base + '/api/observers/' + GPS_IN)).json();
       assert.deepEqual(d.postnummer, { code: '8200', name: 'Aarhus N' });
       assert.equal(d.lat, null, 'the detail sends no lat');
-      for (const id of [GPS_OUT, APPROX]) {
+      for (const id of [GPS_OUT, FLENSBURG, APPROX]) {
         const o = await (await fetch(srv.base + '/api/observers/' + id)).json();
         assert.ok(!('postnummer' in o), id + ': detail has a postnummer');
       }
+      // #1224 F1: the field is ?postnr= membership, so Flensburg is in neither.
+      const krusaa = (await (await fetch(srv.base + '/api/observers?postnr=6340')).json()).observers;
+      assert.ok(!krusaa.some(o => o.id === FLENSBURG), 'Flensburg in ?postnr=6340');
       // #1217: the scoped list is the same entry, field included.
       const scoped = (await (await fetch(srv.base + '/api/observers?postnr=8200')).json()).observers;
       assert.ok(scoped.some(o => o.id === GPS_IN && o.postnummer && o.postnummer.code === '8200'), 'not in ?postnr=8200');

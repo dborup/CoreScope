@@ -89,10 +89,14 @@ func gp1221AssertNone(t *testing.T, where string, r gp1221Row) {
 	}
 }
 
-// The layer's own answer for a WGS84 position, under the #1122 cap.
+// The layer's own answer for a WGS84 position: the code it is in (no snap).
 func gp1221Want(t *testing.T, lat, lon float64) (DagiArea, bool) {
 	t.Helper()
-	area, _, _, ok := dagiTestIndex(t).postnummerPlacement(lat, lon, observerPostnummerCapKm)
+	idx := dagiTestIndex(t)
+	if idx.layers[DagiPostnummer].find(lon/idx.quantum, lat/idx.quantum) < 0 {
+		return DagiArea{}, false
+	}
+	area, _, _, ok := idx.postnummerPlacement(lat, lon, 0)
 	return area, ok
 }
 
@@ -137,8 +141,23 @@ func TestObserverGPSPostnummerList(t *testing.T) {
 const (
 	gp1221North  = "c1221000000000000000000000000000000000000000000000000000000000c1" // North Sea, ~110 km off Jutland
 	gp1221Berlin = "c1221000000000000000000000000000000000000000000000000000000000c2"
-	gp1221Bay    = "c1221000000000000000000000000000000000000000000000000000000000c3" // Aarhus Bugt, within the cap
+	gp1221Bay    = "c1221000000000000000000000000000000000000000000000000000000000c3" // Aarhus Bugt, ~5 km off the coast
 	gp1221Zero   = "c1221000000000000000000000000000000000000000000000000000000000c4" // 0/0 sentinel
+	gp1221Flens  = "c1221000000000000000000000000000000000000000000000000000000000c5" // Flensburg (DE), < 10 km from 6340 Kruså
+	gp1221Hbg    = "c1221000000000000000000000000000000000000000000000000000000000c6" // Helsingborg (SE), < 10 km from 3000 Helsingør
+	gp1221Malmo  = "c1221000000000000000000000000000000000000000000000000000000000c7" // Malmö (SE)
+	gp1221Pier   = "c1221000000000000000000000000000000000000000000000000000000000c8" // Aarhus harbour, just off 8000
+	gp1221Inside = "c1221000000000000000000000000000000000000000000000000000000000c9" // Aarhus C, inside 8000
+)
+
+// The #1224 F1 positions: lat, lon.
+var (
+	gp1221FlensAt  = [2]float64{54.7833, 9.4333}
+	gp1221HbgAt    = [2]float64{56.0465, 12.6945}
+	gp1221MalmoAt  = [2]float64{55.605, 13.004}
+	gp1221PierAt   = [2]float64{56.1530, 10.2206}
+	gp1221InsideAt = [2]float64{56.1572, 10.2107}
+	gp1221BayAt    = [2]float64{56.15, 10.30}
 )
 
 // gp1221AddGPS adds an observer with its own node at lat/lon.
@@ -149,29 +168,90 @@ func gp1221AddGPS(t testing.TB, db *DB, id, name string, lat, lon float64) {
 	op1122Exec(t, db, "INSERT INTO nodes (public_key, name, role, last_seen, lat, lon) VALUES (?, ?, 'repeater', ?, ?, ?)", id, name, now, lat, lon)
 }
 
-// Outside every postnummer and beyond the cap (outside Denmark): no field.
-// Within the cap (a GPS position in the bay) it is the nearest code, as for
-// a #1122 estimate.
+// The rule itself, on the embedded asset (#1224 F1): inside a postnummer
+// its code; outside every one, the nearest only within 250 m of Danish land
+// (a pier); never a Danish code for a foreign position or one out at sea,
+// although Flensburg and Helsingborg lie within the #1122 10 km cap.
+func TestObserverGPSPostnummerRule(t *testing.T) {
+	idx := dagiTestIndex(t)
+	inPostnummer := func(p [2]float64) bool {
+		return idx.layers[DagiPostnummer].find(p[1]/idx.quantum, p[0]/idx.quantum) >= 0
+	}
+	for _, c := range []struct {
+		name string
+		at   [2]float64
+	}{{"Flensburg", gp1221FlensAt}, {"Helsingborg", gp1221HbgAt}, {"Malmö", gp1221MalmoAt}, {"Aarhus Bugt", gp1221BayAt}} {
+		if inPostnummer(c.at) {
+			t.Fatalf("%s is inside a postnummer; the case needs one outside", c.name)
+		}
+		if area, ok := idx.gpsPostnummer(c.at[0], c.at[1]); ok {
+			t.Errorf("%s: gpsPostnummer = %+v, want none", c.name, area)
+		}
+	}
+	// Precondition: Flensburg and Helsingborg are the bug, a snap under the
+	// #1122 cap (so the 10 km rule, as a mutant, is caught here).
+	for _, c := range []struct {
+		name, code string
+		at         [2]float64
+	}{{"Flensburg", "6340", gp1221FlensAt}, {"Helsingborg", "3000", gp1221HbgAt}} {
+		if area, _, _, ok := idx.postnummerPlacement(c.at[0], c.at[1], observerPostnummerCapKm); !ok || area.Code != c.code {
+			t.Fatalf("%s under the 10 km cap: %+v %v, want %s", c.name, area, ok, c.code)
+		}
+	}
+
+	if !inPostnummer(gp1221InsideAt) {
+		t.Fatalf("Aarhus C point not inside a postnummer")
+	}
+	if area, ok := idx.gpsPostnummer(gp1221InsideAt[0], gp1221InsideAt[1]); !ok || area.Code != "8000" || area.Name != "Aarhus C" {
+		t.Errorf("Aarhus C: %+v %v, want 8000 Aarhus C", area, ok)
+	}
+
+	// The pier: outside every postnummer and every region, within 250 m of
+	// the coast, so the nearest code.
+	px, py := gp1221PierAt[1]/idx.quantum, gp1221PierAt[0]/idx.quantum
+	if inPostnummer(gp1221PierAt) || idx.layers[DagiRegion].find(px, py) >= 0 {
+		t.Fatalf("the pier point is on land; the coast case needs one just off it")
+	}
+	if idx.layers[DagiRegion].nearest(gp1221PierAt[0], gp1221PierAt[1], px, py, 0.1, idx.quantum) < 0 {
+		t.Fatalf("the pier point is over 100 m off the coast; the case needs one just off it")
+	}
+	if area, ok := idx.gpsPostnummer(gp1221PierAt[0], gp1221PierAt[1]); !ok || area.Code != "8000" {
+		t.Errorf("pier: %+v %v, want 8000", area, ok)
+	}
+
+	for _, p := range [][2]float64{{0, 0}, {91, 10}} {
+		if area, ok := idx.gpsPostnummer(p[0], p[1]); ok {
+			t.Errorf("%v: %+v, want none", p, area)
+		}
+	}
+}
+
+// Through the API: the foreign and offshore positions get no field (the
+// cell stays "GPS"), the Danish ones theirs, on the list and the detail.
 func TestObserverGPSPostnummerCap(t *testing.T) {
 	srv, router := op1122Server(t, &Config{Port: 3000})
 	gp1221AddGPS(t, srv.db, gp1221North, "North Sea", 56.0, 7.0)
 	gp1221AddGPS(t, srv.db, gp1221Berlin, "Berlin", 52.52, 13.405)
-	gp1221AddGPS(t, srv.db, gp1221Bay, "Bay", 56.15, 10.30)
+	gp1221AddGPS(t, srv.db, gp1221Bay, "Bay", gp1221BayAt[0], gp1221BayAt[1])
 	gp1221AddGPS(t, srv.db, gp1221Zero, "Zero", 0, 0)
-	if idx := dagiTestIndex(t); idx.layers[DagiPostnummer].find(10.30/idx.quantum, 56.15/idx.quantum) >= 0 {
-		t.Fatalf("the bay position is inside a postnummer; the cap case needs one outside")
-	}
+	gp1221AddGPS(t, srv.db, gp1221Flens, "Flensburg", gp1221FlensAt[0], gp1221FlensAt[1])
+	gp1221AddGPS(t, srv.db, gp1221Hbg, "Helsingborg", gp1221HbgAt[0], gp1221HbgAt[1])
+	gp1221AddGPS(t, srv.db, gp1221Malmo, "Malmo", gp1221MalmoAt[0], gp1221MalmoAt[1])
+	gp1221AddGPS(t, srv.db, gp1221Pier, "Pier", gp1221PierAt[0], gp1221PierAt[1])
+	gp1221AddGPS(t, srv.db, gp1221Inside, "Inside", gp1221InsideAt[0], gp1221InsideAt[1])
 	srv.recomputeObserverPostnummer()
+	none := []string{gp1221North, gp1221Berlin, gp1221Bay, gp1221Flens, gp1221Hbg, gp1221Malmo}
 	for _, path := range []string{"/api/observers", "/api/observers?bypass=1"} {
 		rows := gp1221List(t, router, path)
-		for _, id := range []string{gp1221North, gp1221Berlin} {
+		for _, id := range none {
 			if !rows[id].HasPosition {
 				t.Fatalf("%s: %s has no position", path, id)
 			}
 			gp1221AssertNone(t, path, rows[id])
 		}
 		gp1221AssertNone(t, path, rows[gp1221Zero])
-		gp1221AssertArea(t, path, rows[gp1221Bay], "8000", "Aarhus C")
+		gp1221AssertArea(t, path, rows[gp1221Pier], "8000", "Aarhus C")
+		gp1221AssertArea(t, path, rows[gp1221Inside], "8000", "Aarhus C")
 		// op1122Real (Copenhagen, own node) is a GPS observer too.
 		want, _ := gp1221Want(t, 55.6761, 12.5683)
 		gp1221AssertArea(t, path, rows[op1122Real], want.Code, want.Name)
@@ -183,8 +263,11 @@ func TestObserverGPSPostnummerCap(t *testing.T) {
 			gp1221AssertNone(t, path, rows[id])
 		}
 	}
-	gp1221AssertNone(t, "detail", gp1221Detail(t, router, gp1221North))
-	gp1221AssertArea(t, "detail", gp1221Detail(t, router, gp1221Bay), "8000", "Aarhus C")
+	for _, id := range none {
+		gp1221AssertNone(t, "detail", gp1221Detail(t, router, id))
+	}
+	gp1221AssertArea(t, "detail", gp1221Detail(t, router, gp1221Pier), "8000", "Aarhus C")
+	gp1221AssertArea(t, "detail", gp1221Detail(t, router, gp1221Inside), "8000", "Aarhus C")
 }
 
 // A hidden observer (its key blacklisted as a node, or an observer or node
