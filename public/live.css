@@ -1751,6 +1751,36 @@ input.live-node-filter-input:focus {
   color: var(--text);
 }
 
+/* #1232 "My packets": the node picker reuses the node-filter input and list;
+   it sits in the node-filter row, and its option row shows after a pick. */
+.live-toggles .live-mine-hitarea { gap: 6px; }
+.live-mine-label { color: var(--text); white-space: nowrap; }
+.live-mine-wrap.is-active input.live-mine-input { border-color: var(--accent); }
+.live-mine-note { white-space: normal; color: var(--text-muted); }
+.live-mine-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+.live-mine-opt-key { color: var(--text-muted); font-size: 0.8em; margin-left: 6px; }
+.live-mine-wrap .live-node-filter-dropdown { min-width: 260px; max-width: calc(100vw - 32px); }
+@media (pointer: coarse) {
+  .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
+}
+.live-mine-maybe {
+  display: inline-block;
+  flex: none;
+  border: 1px dashed var(--text-muted);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+  margin-left: 4px;
+}
+/* The rows above set display, which would beat the hidden attribute. */
+.live-mine-wrap[hidden], .live-mine-wrap [hidden], .live-mine-possible[hidden], #liveMineLegend[hidden] { display: none; }
+@media (max-width: 640px) {
+  /* A phone's .live-toggles is one sideways-scrolling line; this one wraps. */
+  .live-toggles.live-mine-possible { flex-wrap: wrap; overflow-x: visible; }
+}
+
 .vcr-live-btn {
   /* #1668-M4 r1: --status-red (#ef4444) vs #fff = 3.76:1 — fails AA. Carve-out to red-700
      (#b91c1c, 6.47:1 vs #fff) on this single surface to avoid touching --status-red token
