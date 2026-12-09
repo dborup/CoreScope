@@ -8095,10 +8095,29 @@ console.log('\n=== roles.js safeCollator / analytics.js POSIX locale (#1219) ===
     }
   });
 
+  // A non-default tag: if the repair dropped the tag instead, the collator
+  // would resolve to the default locale (en-US here and on CI) and sort Å first.
+  function assertDanish1219(c, input) {
+    assert.match(c.resolvedOptions().locale, /^da(-DK)?$/, JSON.stringify(input));
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER, JSON.stringify(input));
+  }
+
   test('safeCollator strips the @posix suffix instead of dropping the tag', () => {
-    const c = rolesCtx1219().window.safeCollator(['en-US@posix'], { sensitivity: 'base' });
-    assert.strictEqual(c.resolvedOptions().locale, 'en-US');
+    const c = rolesCtx1219().window.safeCollator(['da-DK@posix'], { sensitivity: 'base' });
+    assertDanish1219(c, ['da-DK@posix']);
     assert.strictEqual(c.resolvedOptions().sensitivity, 'base');
+  });
+
+  test('safeCollator repairs a POSIX "_" separator (da_DK → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da_DK'], {}), ['da_DK']);
+  });
+
+  test('safeCollator strips a POSIX ".charset" suffix (da-DK.UTF-8 → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da-DK.UTF-8'], {}), ['da-DK.UTF-8']);
+  });
+
+  test('safeCollator repairs a full POSIX locale (da_DK.UTF-8 → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da_DK.UTF-8'], {}), ['da_DK.UTF-8']);
   });
 
   test('safeCollator keeps a valid list unchanged (same locale and order as Intl.Collator)', () => {
