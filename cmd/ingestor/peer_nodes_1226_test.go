@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -59,6 +60,7 @@ type fakePeer struct {
 	rawPage  []byte // when set, page one answers with exactly these bytes
 	skip     int    // nextOffset jumps this many rows past the page (a post-filter)
 	offsets  []int  // ?offset= of every request
+	queries  []url.Values
 	requests atomic.Int64
 	uas      []string
 	srv      *httptest.Server
@@ -76,6 +78,7 @@ func (p *fakePeer) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.uas = append(p.uas, r.UserAgent())
+	p.queries = append(p.queries, r.URL.Query())
 	if r.URL.Path != "/api/nodes" {
 		http.NotFound(w, r)
 		return
@@ -296,6 +299,7 @@ func TestPeerNodesPagingFollowedToEnd1226(t *testing.T) {
 					t.Fatalf("User-Agent %q does not name CoreScope and the repo", ua)
 				}
 			}
+			assertEveryQuery(t, p, "geoFilter", "0")
 		})
 	}
 }
@@ -471,17 +475,18 @@ func TestPeerNodesMinIntervalAcrossRestart1226(t *testing.T) {
 	if first == 0 {
 		t.Fatal("first run made no request")
 	}
-	for _, after := range []time.Duration{time.Minute, time.Hour, 23 * time.Hour} {
+	for _, after := range []time.Duration{time.Minute, time.Hour, 23 * time.Hour, peerFetchInterval - time.Second} {
 		c := &testClock{t: t0.Add(after)}
 		res := newTestFetcher(store, c, &logBuf{}).RunDue(context.Background(), sources) // a restarted process
 		if p.requests.Load() != first {
 			t.Fatalf("restart %v after the fetch re-fetched (%+v)", after, res)
 		}
 	}
-	c := &testClock{t: t0.Add(24*time.Hour + time.Minute)}
+	// Exactly one interval later the source is due: the guard is "< 24 h".
+	c := &testClock{t: t0.Add(peerFetchInterval)}
 	newTestFetcher(store, c, &logBuf{}).RunDue(context.Background(), sources)
 	if p.requests.Load() == first {
-		t.Fatal("no fetch once the interval had passed")
+		t.Fatal("no fetch exactly one interval after the last one")
 	}
 }
 
@@ -648,7 +653,11 @@ func TestPeerNodesReplaceIsAtomic1226(t *testing.T) {
 	}
 	defer ro.Close()
 	stop := make(chan struct{})
+	// noBadRead can never be a row count, so a half-written set of 0 rows
+	// (delete committed, insert not yet) is reported like any other.
+	const noBadRead = -1
 	var bad atomic.Int64
+	bad.Store(noBadRead)
 	var reads atomic.Int64
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -684,7 +693,7 @@ func TestPeerNodesReplaceIsAtomic1226(t *testing.T) {
 	if reads.Load() == 0 {
 		t.Fatal("reader never read")
 	}
-	if n := bad.Load(); n != 0 {
+	if n := bad.Load(); n != noBadRead {
 		t.Fatalf("reader saw a half-written set of %d rows", n)
 	}
 }

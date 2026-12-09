@@ -22,7 +22,9 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -108,6 +110,7 @@ const (
 	peerCheckEvery      = 30 * time.Minute // how often due sources are checked
 	peerNodesUserAgent  = "CoreScope-ingestor/peer-node-fetch (+https://github.com/dborup/CoreScope)"
 	maxPeerNodeNameByte = 64
+	peerMaxRedirects    = 3 // redirects followed per request; the next one fails it
 )
 
 // peerFetchLimits are the per-run caps. Hitting one fails the run: nothing
@@ -168,11 +171,17 @@ type peerFetchResult struct {
 }
 
 type peerFetcherOptions struct {
+	// Client replaces the whole HTTP client, redirect policy included.
+	// Leave it nil to get the policy of checkRedirect.
 	Client *http.Client
-	Now    func() time.Time
-	Jitter func(max time.Duration) time.Duration
-	Limits peerFetchLimits
-	Logf   func(format string, args ...interface{})
+	// Transport is the default client's transport (nil: http.DefaultTransport).
+	Transport http.RoundTripper
+	// LookupIP resolves a redirect target's host (nil: the system resolver).
+	LookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
+	Now      func() time.Time
+	Jitter   func(max time.Duration) time.Duration
+	Limits   peerFetchLimits
+	Logf     func(format string, args ...interface{})
 }
 
 // peerNodeFetcher runs the sweeps. RunDue is called from one goroutine.
@@ -183,6 +192,7 @@ type peerNodeFetcher struct {
 	jitter func(max time.Duration) time.Duration
 	limits peerFetchLimits
 	logf   func(format string, args ...interface{})
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 
 	nextAttempt map[string]time.Time // in-process schedule per source
 	failing     map[string]bool      // in a failure streak (logged once)
@@ -191,21 +201,17 @@ type peerNodeFetcher struct {
 func newPeerNodeFetcher(store *Store, o peerFetcherOptions) *peerNodeFetcher {
 	f := &peerNodeFetcher{
 		store: store, client: o.Client, now: o.Now, jitter: o.Jitter, limits: o.Limits, logf: o.Logf,
+		lookup:      o.LookupIP,
 		nextAttempt: map[string]time.Time{},
 		failing:     map[string]bool{},
 	}
-	if f.client == nil {
-		f.client = &http.Client{
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 3 {
-					return errors.New("too many redirects")
-				}
-				if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-					return errors.New("redirect leaves https")
-				}
-				return nil
-			},
+	if f.lookup == nil {
+		f.lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
+	}
+	if f.client == nil {
+		f.client = &http.Client{Transport: o.Transport, CheckRedirect: f.checkRedirect}
 	}
 	if f.now == nil {
 		f.now = time.Now
@@ -225,6 +231,70 @@ func newPeerNodeFetcher(store *Store, o peerFetcherOptions) *peerNodeFetcher {
 		f.logf = log.Printf
 	}
 	return f
+}
+
+// checkRedirect keeps a request on the configured source. A redirect must
+// keep the scheme, host and port of the first request (the configured URL),
+// at most peerMaxRedirects are followed, and https never drops to http. A
+// redirect target that resolves to a loopback, link-local or private
+// address is refused, unless the configured host is itself such an address
+// literal or localhost (a peer on the LAN, or a test server).
+func (f *peerNodeFetcher) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > peerMaxRedirects {
+		return fmt.Errorf("too many redirects (more than %d)", peerMaxRedirects)
+	}
+	from, to := via[0].URL, req.URL
+	if from.Scheme == "https" && to.Scheme != "https" {
+		return errors.New("redirect leaves https")
+	}
+	if to.Scheme != from.Scheme {
+		return fmt.Errorf("redirect changes the scheme to %q", to.Scheme)
+	}
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) || urlPort(from) != urlPort(to) {
+		return fmt.Errorf("redirect leaves the configured host (to %s)", to.Host)
+	}
+	if internalHostLiteral(from.Hostname()) {
+		return nil
+	}
+	addrs, err := f.lookup(req.Context(), to.Hostname())
+	if err != nil {
+		return fmt.Errorf("redirect: resolving %s: %w", to.Hostname(), err)
+	}
+	for _, a := range addrs {
+		if internalAddr(a) {
+			return fmt.Errorf("redirect to an internal address (%s)", a)
+		}
+	}
+	return nil
+}
+
+// urlPort is u's port, or the scheme's default.
+func urlPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// internalAddr reports loopback, private, link-local and unspecified addresses.
+func internalAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() ||
+		a.IsLinkLocalMulticast() || a.IsUnspecified()
+}
+
+// internalHostLiteral reports whether host is localhost or an internal
+// address literal. A host name is not resolved here: only a configured URL
+// that names an internal address outright may redirect to one.
+func internalHostLiteral(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(host)
+	return err == nil && internalAddr(a)
 }
 
 // RunDue deletes the rows of sources no longer configured, then sweeps
@@ -407,6 +477,9 @@ func (f *peerNodeFetcher) fetchPage(ctx context.Context, base string, offset int
 	q.Set("limit", strconv.Itoa(f.limits.PageSize))
 	q.Set("offset", strconv.Itoa(offset))
 	q.Set("sortBy", "name")
+	// The whole public list: a peer's geo_filter hides the cross-border
+	// nodes that hop fallback is for (owner decision on #1226).
+	q.Set("geoFilter", "0")
 	rctx, cancel := context.WithTimeout(ctx, f.limits.RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodGet, base+"/api/nodes?"+q.Encode(), nil)
