@@ -8530,6 +8530,22 @@ p.scope-check-note { margin: 6px 0 0; }
   font: inherit; font-size: 12px; cursor: pointer;
 }
 .obs-position-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1197 M2: "Estimated from N neighbours" in the detail page's Position
+ * card. Open, the card takes the grid's full width so each row fits on two
+ * lines: the name, then packets · weight · distance. */
+.stat-card:has(> .obs-placement[open]) { grid-column: 1 / -1; }
+.obs-placement { margin-top: 4px; font-size: 12px; scroll-margin-top: 64px; /* as .obs-dn-heading: clear of the sticky top bar */ }
+.obs-placement-summary { cursor: pointer; color: var(--text-muted); overflow-wrap: anywhere; }
+.obs-placement-summary:focus-visible, .obs-placement:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-placement-list { margin: 6px 0 0; padding: 0; list-style: none; text-align: start; }
+.obs-placement-row { display: flex; flex-direction: column; padding: 4px 0; border-top: 1px solid var(--border); }
+.obs-placement-name { color: var(--link-color, var(--accent)); font-weight: 600; overflow-wrap: anywhere; align-self: flex-start; }
+.obs-placement-meta { color: var(--text-muted); }
+.obs-placement-note { margin: 6px 0 0; font-size: 11px; }
+@media (pointer: coarse) {
+  .obs-placement-summary { box-sizing: border-box; min-height: 44px; padding: 13px 0; }
+  .obs-placement-name { display: inline-flex; align-items: center; min-height: 44px; }
+}
 /* The help: a small modal dialog on desktop, a bottom sheet on a phone. */
 .obs-pos-help {
   width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto;

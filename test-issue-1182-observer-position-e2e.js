@@ -371,7 +371,9 @@ async function detailPage(page, base, theme, phoneView) {
     assert.ok(c.afterRegion, 'the Position card sits right after Region');
     assert.equal(c.n, 1);
     if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
-    if (state === 'approx') assert.ok(c.text.includes('≈ 8000 Aarhus C') && c.text.includes('Estimated from 2 neighbours (no GPS)'), c.text);
+    // #1197 M2: the neighbour list's summary ("Estimated from 2 neighbours ·
+    // spread X km") replaces the "(no GPS)" note on the detail page.
+    if (state === 'approx') assert.ok(c.text.includes('≈ 8000 Aarhus C') && c.text.includes('Estimated from 2 neighbours'), c.text);
     if (state === 'none') assert.ok(c.text.includes('None'), c.text);
     assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Position card: ' + c.text);
   }

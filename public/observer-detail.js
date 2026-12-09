@@ -352,6 +352,12 @@ window.ObserverDetailNaiveBanner = {
   }
   window.observerDetailSectionId = observerDetailSectionId;
 
+  // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
+  // from N neighbours" list and scrolls to it.
+  SECTION_IDS['obs-placement'] = 'obs-placement';
+  function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
+  window.observerPlacementOpen = observerPlacementOpen;
+
   // The ?section= scroll, once per arrival (deep-link-scroll.js): a reload
   // of the detail (the days selector) or a reader who already touched the
   // page does not scroll it back.
@@ -689,10 +695,17 @@ window.ObserverDetailNaiveBanner = {
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {
-      var note = document.createElement('div');
-      note.className = 'text-muted obs-approx-note';
-      note.textContent = P.estimateNote(obs);
-      card.appendChild(note);
+      // #1197 M2: the neighbours behind the estimate, from this response's
+      // approxNeighbors; a withheld list keeps the count only.
+      var list = P.placementList(obs, document, { open: observerPlacementOpen(location.hash) });
+      if (list) {
+        card.appendChild(list);
+      } else {
+        var note = document.createElement('div');
+        note.className = 'text-muted obs-approx-note';
+        note.textContent = P.estimateNote(obs);
+        card.appendChild(note);
+      }
     }
     var region = grid.querySelector('[data-obs-card="region"]');
     grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);
