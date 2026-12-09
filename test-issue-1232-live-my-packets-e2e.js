@@ -18,16 +18,26 @@
  *     the hash holds mine=<pubkey>&possible=1; a reload restores it all; the
  *     filter is ANDed with the node filter; search picks another node by
  *     keyboard; × clears the filter and the hash;
- *   - 1024x500: with nothing picked, the collapsed field ends the row of
- *     the region filter and "Denmark: All" instead of adding one (#670);
+ *   - layout at 1280x800 and 1024x500 (with and without 16 region groups,
+ *     the #670 guard): with nothing picked the collapsed field ends the
+ *     scope row, the panel is not capped, and no existing control moves
+ *     (at 1024x500 with the default config the two scope toggles sit up to
+ *     9px lower, as their row takes the field); the list is not covered
+ *     (with 16 groups it opens upward, clear of the VCR bar) and a click
+ *     on the option picks;
+ *   - the namesake search answer reaches the matcher: a namesake missing
+ *     from Live's node list, or a full (unsure) page, makes my channel
+ *     message "maybe";
  *   - a "maybe" match draws its route dashed (live-path-uncertain, 4 6), an
  *     exact one solid;
  *   - a replayed advert (Packets-page replay) under my name is not learned:
  *     my channel messages stay a sure name match; a live one is learned
  *     although "Multibyte only" drops it;
- *   - phone 375x560, dark, touch, real taps from a cold start (Home → Live →
- *     gear): pick, toggle, the explanation on screen (the pick reveals it
- *     in the capped panel), no sideways scroll, theme colours on the marker.
+ *   - phone 375x480, dark, touch, real taps from a cold start (Home → Live →
+ *     gear): no control moves, pick, toggle, the explanation on screen, no
+ *     sideways scroll, theme colours on the marker; and with My Mesh empty
+ *     a pasted key + Enter, where only the reveal brings the explanation
+ *     into the capped panel's view.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1232-live-my-packets-e2e.js
  */
@@ -152,6 +162,48 @@ const hashParams = (page) => page.evaluate(() => {
   const q = location.hash.split('?')[1] || '';
   const p = new URLSearchParams(q);
   return { mine: p.get('mine'), possible: p.get('possible'), node: p.get('node') };
+});
+
+// Region groups and areas as the #670 suite stubs them.
+async function routeRegionGroups(ctx, n) {
+  const G = Array.from({ length: n }, (_, i) => ({ name: 'Region group ' + (i + 1), codes: ['SJC'] }));
+  await ctx.route((u) => u.pathname === '/api/config/regions/groups', (r) =>
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify(G) }));
+  await ctx.route((u) => u.pathname === '/api/config/areas', (r) =>
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify([{ key: 'north', label: 'North' }, { key: 'south', label: 'South' }]) }));
+}
+// Every visible control in the open panel outside the "My packets" row,
+// where it is now and where it is with that row taken out (master's
+// layout), measured in one synchronous pass.
+const controlShift = (page) => page.evaluate(() => {
+  const body = document.getElementById('liveControlsBody');
+  const row = document.querySelector('.live-mine-row');
+  const snap = () => {
+    const m = new Map();
+    body.querySelectorAll('input, button, select, label, .region-quick-pick').forEach((el) => {
+      if (row.contains(el) || !el.getClientRects().length) return;
+      const r = el.getBoundingClientRect();
+      m.set(el, [Math.round(r.left), Math.round(r.top)]);
+    });
+    return m;
+  };
+  const shown = snap();
+  row.style.display = 'none';
+  const without = snap();
+  row.style.display = '';
+  const moved = [];
+  for (const [el, a] of shown) {
+    const b = without.get(el);
+    if (!b || a[0] !== b[0] || a[1] !== b[1]) {
+      moved.push({ el: el.id || (el.tagName + ':' + el.textContent.trim().slice(0, 20)), dx: b ? a[0] - b[0] : null, dy: b ? a[1] - b[1] : null,
+        scope: !!el.closest('.live-scope-toggles') });
+    }
+  }
+  const mid = (el) => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+  return { moved, mineMid: mid(document.getElementById('liveMineInput')), scopeMid: mid(document.getElementById('liveColorScopeToggle')),
+    capped: document.getElementById('liveControls').classList.contains('is-capped'),
+    placeholder: document.getElementById('liveMineInput').placeholder,
+    sw: document.scrollingElement.scrollWidth, iw: innerWidth };
 });
 
 let browser;
@@ -291,24 +343,82 @@ async function newPage(opts, theme, myMesh) {
     await page.context().close();
   });
 
-  await test('1024x500 light: with nothing picked the collapsed field ends the region and "Denmark: All" row', async () => {
-    const page = await newPage({ viewport: { width: 1024, height: 500 } }, 'light', myMesh);
-    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
-    await waitLiveReady(page);
-    await openControls(page);
-    await page.waitForSelector('#liveDagiFilter .dagi-trigger', { state: 'visible', timeout: 15000 });
-    const geo = await page.evaluate(() => {
-      const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return { t: Math.round(b.top), b: Math.round(b.bottom), l: Math.round(b.left), r: Math.round(b.right) }; };
-      return { mine: r('liveMineWrap'), dagi: r('liveDagiFilter'), region: r('liveRegionFilter'), sw: document.scrollingElement.scrollWidth, iw: innerWidth,
-        placeholder: document.getElementById('liveMineInput').placeholder };
-    });
-    assert(geo.placeholder === 'My packets…', 'the collapsed field names itself: ' + geo.placeholder);
-    const mid = (x) => (x.t + x.b) / 2;
-    assert(Math.abs(mid(geo.dagi) - mid(geo.mine)) < 12 && Math.abs(mid(geo.region) - mid(geo.mine)) < 12,
-      '"Denmark: All" and the region filter share the My packets row ' + JSON.stringify(geo));
-    assert(geo.sw <= geo.iw, 'no sideways scroll ' + JSON.stringify(geo));
-    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
-    await page.context().close();
+  // The field comes after every existing control. Each existing control's
+  // position with the row shown vs with it taken out (display: none) is
+  // the layout master has. Only at 1024x500 with the default config does
+  // the 13px scope row take the 30px field and grow, so its two toggles
+  // sit up to 9px lower there; nothing else moves anywhere.
+  const LAYOUTS = [
+    { w: 1280, h: 800, groups: 0, scopeDrop: 0 },
+    { w: 1024, h: 500, groups: 16, scopeDrop: 0 }, // the #670 "panel fits" guard
+    { w: 1024, h: 500, groups: 0, scopeDrop: 9 },
+  ];
+  await test('layout: with nothing picked the collapsed field ends the scope row, the panel fits, no existing control moves, and the list is not covered (1280x800, 1024x500 with and without 16 region groups)', async () => {
+    for (const L of LAYOUTS) {
+      const tag = L.w + 'x' + L.h + (L.groups ? ' ' + L.groups + ' groups' : '');
+      const page = await newPage({ viewport: { width: L.w, height: L.h } }, 'light', myMesh);
+      if (L.groups) await routeRegionGroups(page.context(), L.groups);
+      await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+      await waitLiveReady(page);
+      await openControls(page);
+      await page.waitForSelector('#liveDagiFilter .dagi-trigger', { state: 'visible', timeout: 15000 });
+      if (L.groups) await page.waitForFunction((n) => document.querySelectorAll('#liveControlsBody .region-quick-pick').length === n, L.groups, { timeout: 15000 });
+      await page.waitForTimeout(300);
+      const g = await controlShift(page);
+      assert(g.placeholder === 'My packets…', tag + ': the collapsed field names itself: ' + g.placeholder);
+      assert(Math.abs(g.mineMid - g.scopeMid) < 12, tag + ': the field shares the "Color by scope" row ' + JSON.stringify(g));
+      const bad = g.moved.filter((m) => !(L.scopeDrop && m.scope && m.dx === 0 && m.dy > 0 && m.dy <= L.scopeDrop));
+      assert(!bad.length, tag + ': existing controls moved ' + JSON.stringify(bad));
+      assert(!g.capped, tag + ': the panel fits (#670) ' + JSON.stringify(g));
+      assert(g.sw <= g.iw, tag + ': no sideways scroll ' + JSON.stringify(g));
+      // The list is not covered (at 1024x500 with 16 groups it would run
+      // under the VCR bar, so it opens upward) and a real click picks.
+      await page.click('#liveMineInput');
+      const sel = '#liveMineDropdown .live-node-filter-option[data-key="' + me.key + '"]';
+      await page.waitForSelector(sel, { state: 'visible', timeout: 5000 });
+      const hit = await page.evaluate((sel) => {
+        const o = document.querySelector(sel).getBoundingClientRect();
+        const t = document.elementFromPoint(o.left + o.width / 2, o.top + o.height / 2);
+        return { ok: !!t && !!t.closest(sel), top: t && (t.id || t.className), at: [o.left, o.top, o.bottom].map(Math.round) };
+      }, sel);
+      assert(hit.ok, tag + ': the My Mesh option is covered ' + JSON.stringify(hit));
+      await page.click(sel);
+      assert((await hashParams(page)).mine === me.key, tag + ': a click on the option picks');
+      assert(page.__errors.length === 0, tag + ': page errors: ' + page.__errors[0]);
+      await page.context().close();
+    }
+  });
+
+  // The namesake answer reaches the matcher (live.js lookupNamesakes): the
+  // unscoped search is stubbed so its namesakes are not in Live's node list.
+  await test('the namesake search decides my channel message: a namesake outside the node list makes it "maybe", and so does a full (unsure) page', async () => {
+    const twin = 'fe' + 'e1232' + '1'.repeat(57);
+    const cases = [
+      { tag: 'namesake', unsure: false, nodes: [{ public_key: me.key, name: me.name }, { public_key: twin, name: me.name }] },
+      { tag: 'full page', unsure: true, nodes: [{ public_key: me.key, name: me.name }].concat(
+        Array.from({ length: 9 }, (_, i) => ({ public_key: 'fd' + 'e1232' + String(i).repeat(57), name: me.name + ' ' + i }))) },
+    ];
+    for (const c of cases) {
+      const page = await newPage({ viewport: { width: 1280, height: 800 } }, 'light', myMesh);
+      let searches = 0;
+      await page.context().route((u) => u.pathname === '/api/nodes/search', (r) => {
+        if (new URL(r.request().url()).searchParams.get('q') !== me.name) return r.continue();
+        searches++;
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ nodes: c.nodes }) });
+      });
+      await page.goto(BASE + '/#/live?mine=' + me.key, { waitUntil: 'domcontentloaded' });
+      await waitLiveReady(page);
+      await namesakesChecked(page);
+      const chan = () => frame('chan-me', 'CHAN', { sender: me.name, text: me.name + ': hi', channel: 'public' }, { header: 'GRP_TXT' });
+      sameReport(await seed(page, [chan()]), { 'chan-me': 'hidden' }, c.tag + ', possible off');
+      await openControls(page);
+      await page.click('#liveMinePossibleToggle');
+      sameReport(await seed(page, [chan()]), { 'chan-me': 'maybe' }, c.tag + ', possible on');
+      const ms = await page.evaluate(() => window._liveGetMine());
+      assert(searches === 1 && ms.nameUnsure === c.unsure, c.tag + ': one search, unsure ' + c.unsure + ' ' + JSON.stringify({ searches, ms }));
+      assert(page.__errors.length === 0, c.tag + ': page errors: ' + page.__errors[0]);
+      await page.context().close();
+    }
   });
 
   await test('a "maybe" (1-byte) match draws its route dashed, an exact one solid', async () => {
@@ -396,8 +506,8 @@ async function newPage(opts, theme, myMesh) {
     await page.context().close();
   });
 
-  await test('phone 375x560 dark, touch, cold start: Home → Live → gear → pick → toggle; note on screen, no sideways scroll', async () => {
-    const page = await newPage({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'dark', myMesh);
+  await test('phone 375x480 dark, touch, cold start: Home → Live → gear → pick → toggle; no control moves, note on screen in the capped panel, no sideways scroll', async () => {
+    const page = await newPage({ viewport: { width: 375, height: 480 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'dark', myMesh);
     // Home re-renders while it loads, so a handle can go stale: retry.
     const tapSel = async (sel) => {
       let b = null;
@@ -417,14 +527,21 @@ async function newPage(opts, theme, myMesh) {
     await tapSel('.bottom-nav [data-route="live"]');
     await waitLiveReady(page);
     await tapSel('#liveControlsToggle');
+    // The row is last, so nothing moves on a phone either; at 480px the
+    // panel is capped, and the field is under the fold until scrolled to.
+    await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
+      .catch(() => { throw new Error('phone: the panel is not capped at 375x480'); });
+    const g = await controlShift(page);
+    assert(!g.moved.length, 'phone: existing controls moved ' + JSON.stringify(g.moved));
+    assert(g.capped, 'phone: the panel is capped at 375x480 ' + JSON.stringify(g));
     const inBox = await tapSel('#liveMineInput');
     assert(inBox.height >= 28, 'input height ' + JSON.stringify(inBox));
     await tapSel('#liveMineDropdown .live-node-filter-option[data-key="' + me.key + '"]');
     let hp = await hashParams(page);
     assert(hp.mine === me.key, 'picked by tap ' + JSON.stringify(hp));
-    // The pick reveals the option row and its note in the capped panel
-    // (they come below every control, under the fold at 560px): the note's
-    // last line is the topmost element there, with no scroll by the test.
+    // The option row and its note come below every control, under the
+    // fold at 480px; after the pick the note's last line is the topmost
+    // element there, with no scroll by the test.
     await page.waitForFunction(() => {
       const n = document.getElementById('liveMineNote').getBoundingClientRect();
       const el = document.elementFromPoint(n.left + 10, n.bottom - 4);
@@ -463,6 +580,42 @@ async function newPage(opts, theme, myMesh) {
       return { got: getComputedStyle(m).color, want };
     });
     assert(col.got === col.want, 'dark marker colour from --text-muted ' + JSON.stringify(col));
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  // A pick from the list needs no reveal: the open list scrolled the capped
+  // panel to its end, and closing it leaves the panel at its new end, the
+  // option row. With My Mesh empty the list is one short line, so after a
+  // pasted key + Enter only the reveal brings the note into view.
+  await test('phone 375x480, My Mesh empty: a pasted key + Enter reveals the note in the capped panel', async () => {
+    const page = await newPage({ viewport: { width: 375, height: 480 }, hasTouch: true, isMobile: true }, 'dark', []);
+    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    const tap = async (sel) => {
+      const b = await (await page.waitForSelector(sel, { state: 'visible', timeout: 10000 })).boundingBox();
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+    };
+    await tap('#liveControlsToggle');
+    await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
+      .catch(() => { throw new Error('the panel is not capped at 375x480'); });
+    // The field is the last row, at the bottom of the panel's box.
+    await tap('#liveMineInput');
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'liveMineInput');
+    await page.keyboard.insertText(me.key);
+    await page.keyboard.press('Enter');
+    assert((await hashParams(page)).mine === me.key, 'picked by key');
+    await page.waitForFunction(() => {
+      const n = document.getElementById('liveMineNote').getBoundingClientRect();
+      const el = document.elementFromPoint(n.left + 10, n.bottom - 4);
+      return !!el && el.id === 'liveMineNote';
+    }, null, { timeout: 5000 }).catch(async () => {
+      throw new Error('note not on screen after the pick ' + JSON.stringify(await page.evaluate(() => {
+        const n = document.getElementById('liveMineNote').getBoundingClientRect();
+        const b = document.getElementById('liveControlsBody');
+        return { t: n.top, b: n.bottom, box: b.getBoundingClientRect().bottom, st: b.scrollTop, sh: b.scrollHeight, ch: b.clientHeight };
+      })));
+    });
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });

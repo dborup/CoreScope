@@ -1755,10 +1755,16 @@ input.live-node-filter-input:focus {
    it comes after every existing control (none moves), and its option row
    shows after a pick. */
 .live-toggles .live-mine-hitarea { gap: 6px; }
+/* It ends the scope row on a wide screen. With a mouse its hit area is the
+   30px field, so a row of 30px controls keeps its height (#670: 1024x500
+   with 16 region groups must not cap); a touch screen keeps the 48px hit
+   area (#235). */
+@media (pointer: fine) { .live-toggles .live-mine-hitarea { min-height: 30px; } }
 .live-mine-label { color: var(--text); white-space: nowrap; }
 /* Collapsed until used: with no node picked it is one narrow field whose
-   placeholder names it, so it ends the region/DAGI row (at 1024x500 too)
-   instead of adding one. The label shows once a node is picked, when
+   placeholder names it, so it ends the scope row instead of adding one
+   (at 1024x500 that row grows to the field's 30px, and its two toggles
+   sit 9px lower). The label shows once a node is picked, when
    the field holds the node's name. */
 .live-mine-wrap:not(.is-active) .live-mine-label { display: none; }
 .live-mine-wrap:not(.is-active) input.live-mine-input { width: 104px; min-width: 104px; }
@@ -1767,6 +1773,7 @@ input.live-node-filter-input:focus {
 .live-mine-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
 .live-mine-opt-key { color: var(--text-muted); font-size: 0.8em; margin-left: 6px; }
 .live-mine-wrap .live-node-filter-dropdown { min-width: 260px; max-width: calc(100vw - 32px); }
+.live-mine-wrap .live-node-filter-dropdown.live-mine-up { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 2px; }
 @media (pointer: coarse) {
   .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
 }

@@ -49,6 +49,7 @@
     "Account": "readonly",
     "AccountLinks": "readonly",
     "OwnerBadge": "readonly",
+    "OwnPackets": "readonly",
     "AccountIdentities": "readonly",
     "AccountPasskeys": "readonly",
     "ObserverAirtime": "readonly",
