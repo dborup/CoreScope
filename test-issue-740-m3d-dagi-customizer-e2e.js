@@ -27,7 +27,12 @@
  *      says the filter is off in the customizer, its rows are plain and a
  *      tap picks nothing; turning the switch on and off with the tab open
  *      redraws the prompt live;
- *  10. no console errors.
+ *  10. no console errors;
+ *  11. phone, a fresh context with no saved choice (#1236 N1/N2): cold
+ *      Analytics › Areas, the switch off by taps redraws the prompt live
+ *      (the tab's own dagi-settings-changed listener, as no selection
+ *      change redraws it here), a tapped row keeps no hover tint and the
+ *      map's shapes show no pointer; on again, both come back.
  * Screenshots of the section (light and dark, both sizes) go to
  * DAGI_SHOTS_DIR when set.
  *
@@ -322,6 +327,94 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     }
 
     await step(`${size.name}: no console errors`, async () => {
+      assert(errors.length === 0, errors.join(' | '));
+    });
+    await ctx.close();
+  }
+
+  // #1236 N1/N2: a viewer with no saved choice (the default). Only the
+  // tab's dagi-settings-changed listener redraws it when the switch moves.
+  {
+    const vp = { width: 375, height: 560 };
+    const errors = [];
+    const ctx = await browser.newContext({ viewport: vp, hasTouch: true, isMobile: true });
+    await ctx.addInitScript(() => {
+      try {
+        if (!sessionStorage.getItem('m3d-seeded')) {
+          sessionStorage.setItem('m3d-seeded', '1');
+          localStorage.setItem('meshcore-theme', 'light');
+          ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+            .forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+        }
+      } catch (_) {}
+    });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('console', (m) => { if (m.type() === 'error' && !/tile|net::ERR|Failed to load resource/i.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', (e) => errors.push(String(e)));
+    async function setSwitch(want) {
+      await page.tap('[data-bottom-nav-tab="more"]');
+      await page.waitForSelector('[data-mpa-mirror="customizeToggle"]', { state: 'visible', timeout: 5000 });
+      await page.tap('[data-mpa-mirror="customizeToggle"]');
+      await page.waitForSelector('.cust-overlay:not(.hidden)', { timeout: 5000 });
+      await page.tap('.cust-tab[data-tab="display"]');
+      await page.waitForSelector('.cust-panel[data-panel="display"].active', { timeout: 4000 });
+      const label = 'label[for="cv2-dagi-showControl"]';
+      await page.locator(label).scrollIntoViewIfNeeded();
+      if ((await page.isChecked('[data-cv2-dagi="showControl"]')) !== want) await page.tap(label);
+      await page.waitForTimeout(WRITE_MS);
+      assert((await page.isChecked('[data-cv2-dagi="showControl"]')) === want, 'the switch did not follow the tap');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.cust-overlay:not(.hidden)', { state: 'detached', timeout: 3000 }).catch(() => {});
+      if (await page.$('.cust-overlay:not(.hidden)')) await page.evaluate(() => { const b = document.querySelector('.cust-close'); if (b) b.click(); });
+    }
+    const OFF_RE = /turned off in Customize › Display/;
+    const promptIs = (off) => page.waitForFunction((a) => {
+      const p = document.querySelector('.analytics-dagi-prompt');
+      return p && new RegExp(a[0]).test(p.textContent) === a[1];
+    }, [OFF_RE.source, off], { timeout: 3000 });
+    const plain = () => page.evaluate(() => !!document.querySelector('.analytics-dagi-areas.analytics-dagi-nopick'));
+    const rowBg = () => page.evaluate(() => getComputedStyle(document.querySelector('.analytics-dagi-row')).backgroundColor);
+    const shapeCursor = () => page.evaluate(() => {
+      const s = document.querySelector('.analytics-dagi-map-canvas path.leaflet-interactive');
+      return s ? getComputedStyle(s).cursor : 'none-drawn';
+    });
+    const hoverBg = () => page.evaluate(() => {
+      const d = document.createElement('div');
+      d.style.background = 'var(--row-hover)';
+      document.body.appendChild(d);
+      const c = getComputedStyle(d).backgroundColor;
+      d.remove();
+      return c;
+    });
+
+    await step('375x560 fresh context (no saved choice): Analytics › Areas follows the switch live; off leaves no row tint and no map pointer', async () => {
+      await page.goto(BASE + '/#/analytics?tab=dagi-areas', { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone);
+      await page.waitForSelector('.analytics-dagi-row', { state: 'visible' });
+      assert((await page.evaluate(() => localStorage.getItem('meshcore-dagi-filter'))) === null, 'not a fresh state: a saved choice');
+      await promptIs(false);
+      await page.tap('.analytics-dagi-map-toggle');
+      await page.waitForSelector('.analytics-dagi-map-canvas path.leaflet-interactive', { timeout: 10000 });
+      assert((await shapeCursor()) === 'pointer', 'on: shape cursor ' + await shapeCursor());
+      const tint = await hoverBg();
+      // Off, by taps, with the tab open: only the live listener redraws it.
+      await setSwitch(false);
+      await promptIs(true);
+      assert(await plain(), 'the rows still look pickable after the live toggle');
+      assert((await shapeCursor()) !== 'pointer', 'off: shape cursor ' + await shapeCursor());
+      const pick = page.locator('.analytics-dagi-row .analytics-dagi-pick').first();
+      await pick.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => location.hash);
+      await pick.tap();
+      await page.waitForTimeout(400);
+      assert((await page.evaluate(() => location.hash)) === before, 'a tap wrote the hash');
+      assert((await rowBg()) !== tint, 'off: the tapped row keeps the hover tint ' + tint);
+      // On again: the usual prompt, the pick affordances come back.
+      await setSwitch(true);
+      await promptIs(false);
+      assert(!(await plain()), 'still plain after on');
+      assert((await shapeCursor()) === 'pointer', 'on again: shape cursor ' + await shapeCursor());
       assert(errors.length === 0, errors.join(' | '));
     });
     await ctx.close();

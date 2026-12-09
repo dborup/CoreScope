@@ -75,6 +75,7 @@ function world(opts) {
   if (opts.labelFor) dagi.labelFor = opts.labelFor;
   if (opts.gapLinks) dagi.gapLinks = () => opts.gapLinks;
   w.dagi = dagi;
+  w.fetch = (url) => fetch(url);
   const fetch = (url) => {
     calls.push(url);
     const m = /dagi-areas\?layer=(\w+)/.exec(url);
@@ -419,6 +420,44 @@ test('#1236 F2: with the viewer\'s control off the prompt says so, the rows are 
   assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 0);
   w.tap('0751');
   assert.strictEqual(w.picks.length, 1);
+});
+
+test('#1236 N1: dagi-settings-changed redraws the open tab with no saved choice (prompt and plain rows follow the switch)', async () => {
+  const { Target } = require('./tests/fake-dom');
+  const win = new Target();
+  const w = world({ globals: { window: win } });
+  let shown = true;
+  w.dagi.controlShown = () => shown;
+  // The listener re-renders with no deps: it reads window's own.
+  win.DagiFilter = w.dagi;
+  win.fetch = w.fetch;
+  win.location = { hash: w.hash };
+  assert.strictEqual(win.count('dagi-settings-changed'), 1, 'one live-redraw listener');
+  await w.render();
+  await settle();
+  const prompt = () => w.box.find('analytics-dagi-prompt')[0].textContent;
+  assert.strictEqual(prompt(), w.mod._test.PROMPT);
+  assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 0);
+  // Off while the tab shows: no navigation, no render() call of the test's own.
+  shown = false;
+  win.fire('dagi-settings-changed');
+  await settle();
+  assert.strictEqual(prompt(), w.mod._test.PROMPT_NO_CONTROL, 'the prompt did not follow the switch off');
+  assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 1, 'the rows still look pickable');
+  w.tap('0751');
+  assert.deepStrictEqual(w.picks, [], 'a tap picked');
+  // On again: the usual prompt and pickable rows.
+  shown = true;
+  win.fire('dagi-settings-changed');
+  await settle();
+  assert.strictEqual(prompt(), w.mod._test.PROMPT, 'the prompt did not follow the switch on');
+  assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 0);
+  // Gone from the page: the event draws nothing.
+  w.mod.leave();
+  w.box.textContent = '';
+  win.fire('dagi-settings-changed');
+  await settle();
+  assert.strictEqual(w.box.find('analytics-dagi-areas').length, 0, 'drew into a tab that was left');
 });
 
 test('after a pick the tab re-renders: the overview loads, the table keeps its rows and marks the area', async () => {

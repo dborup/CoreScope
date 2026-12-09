@@ -8150,6 +8150,10 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-nopick .analytics-dagi-pick { color: var(--text); }
 .analytics-dagi-row:hover { background: var(--row-hover); }
 .analytics-dagi-row[aria-current="true"] { background: var(--selected-bg); }
+/* #1236 N2: off, a tap leaves no hover tint that reads like a pick, and the
+   choropleth's shapes (Leaflet's .leaflet-interactive) show no pointer. */
+.analytics-dagi-nopick .analytics-dagi-row:not([aria-current="true"]):hover { background: none; }
+.analytics-dagi-nopick .analytics-dagi-map-canvas .leaflet-interactive { cursor: default; }
 .analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
