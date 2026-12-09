@@ -3456,6 +3456,16 @@
   // ── #740 M3d Danish areas (DAGI) filter settings ──
   // Shown only where the server offers DAGI (MC_DAGI). A value back at its
   // default is a cleared override.
+  /** #740 M3d: stores a viewer's Danish area filter setting from its
+   *  checkbox. A value back at its default is a cleared override; an
+   *  invalid one (or no rule on the page) stores nothing. */
+  function _saveDagiSetting(key, v) {
+    var R = _dagiRule();
+    if (!R || !isValidDagiSetting(key, v)) return;
+    if (v === R.DEFAULTS[key]) clearOverride('dagi', key);
+    else setOverride('dagi', key, v);
+  }
+
   function _renderDagiSettings() {
     if (!_dagiRule() || window.MC_DAGI !== true) return '';
     var d = dagiSettings(_getEffective());
@@ -4445,12 +4455,7 @@
     // is a cleared override.
     container.querySelectorAll('[data-cv2-dagi]').forEach(function (inp) {
       var key = inp.dataset.cv2Dagi;
-      inp.addEventListener('change', function () {
-        var R = _dagiRule();
-        if (!R || !isValidDagiSetting(key, !!inp.checked)) return;
-        if (inp.checked === R.DEFAULTS[key]) clearOverride('dagi', key);
-        else setOverride('dagi', key, inp.checked);
-      });
+      inp.addEventListener('change', function () { _saveDagiSetting(key, !!inp.checked); });
     });
 
     // #881 M3 — Live Moments settings. A value back at the server default
@@ -5308,6 +5313,7 @@
     isValidDagiSetting: isValidDagiSetting,
     dagiSettings: dagiSettings,
     renderDagiSettings: _renderDagiSettings,
+    saveDagiSetting: _saveDagiSetting,
     // #737 — exposed for tests; see test-issue-737-customizer-skraafoto.js.
     // A getter: public/skraafoto.js loads after this file (index.html).
     get SKRAAFOTO_SETTING_KEYS() { var R = _skraafotoRule(); return R ? R.KEYS.slice() : []; },

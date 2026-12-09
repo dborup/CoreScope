@@ -160,7 +160,7 @@ The customizer's **Display** tab has a **Danish Areas** section (only where the 
 
 | Setting | Key (export) | Default | Off |
 |--|--|--|--|
-| Show the Danish area filter | `showControl` | on | The control is hidden on every page. A link's DAGI parameter (`kommune=`, `landsdel=`, `dkregion=`, `postnr=`) is stripped from the URL and ignored, so nothing is filtered. Your saved choice is kept and applies again when you turn the control back on. Home's own `?postnr=` (Find your area) is not a filter and stays. Analytics › Areas (DAGI) still lists the areas, but a row or map tap picks none. |
+| Show the Danish area filter | `showControl` | on | The control is hidden on every page. A link's DAGI parameter (`kommune=`, `landsdel=`, `dkregion=`, `postnr=`) is stripped from the URL and ignored, so nothing is filtered. Your saved choice is kept and applies again when you turn the control back on. Home's own `?postnr=` (Find your area) is not a filter and stays, also when you turn the control off while Home is open. Analytics › Areas (DAGI) still lists the areas, but says the filter is turned off in Customize › Display, and its area names are plain text: a row or map tap picks none. |
 | Show the note about nodes with no position | `showHiddenNotice` | on | The "N nodes have no position" line is left out on every page, and its count is not fetched. |
 
 In an export they are the `dagi` section, for example `"dagi": { "showControl": false }`. An import with any other value than `true` or `false` is refused, and an unknown key is ignored.

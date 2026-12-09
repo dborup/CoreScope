@@ -94,6 +94,7 @@
   }
 
   var _off = false;      // showControl is off: no control, no selection
+  var _keep;             // the page-owned param of the last syncFromUrl (Home's postnr)
 
   /* ---------- pure helpers ---------- */
 
@@ -445,6 +446,7 @@
    *  tour=, tour=A,B and every= stay as written. */
   function syncFromUrl(hash, keep) {
     var before = _sel;
+    _keep = keep; // the customizer's change event (gate) leaves it too (#1236 F1)
     gate(keep);
     var src = hash;
     if (keep && window.URLState) {
@@ -511,12 +513,17 @@
     if (_container && _config) render(_container, _opts);
   }
 
-  /** The customizer's change event: follow showControl at once. */
+  /** The customizer's change event: follow showControl at once. The
+   *  current page's own param (Home's ?postnr=) stays in the URL. */
   function onSettingsChanged() {
     var before = _sel;
-    gate();
+    gate(_keep);
     announce(before);
   }
+
+  /** #740 M3d: whether the viewer shows the control (showControl); off,
+   *  nothing can be picked. */
+  function controlShown() { return !_off; }
 
   function getSelected() { return _sel ? { param: _sel.param, code: _sel.code } : null; }
 
@@ -1231,6 +1238,7 @@
     normalize: normalize,
     compareNames: compareNames,
     select: select,
+    controlShown: controlShown,
     labelFor: labelFor,
     gapLinks: gapLinks,
     onChange: onChange,

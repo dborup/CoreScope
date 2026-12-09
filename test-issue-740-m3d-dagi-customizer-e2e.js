@@ -20,7 +20,14 @@
  *   6. "Show the note about nodes with no position" off: the link still
  *      filters but no notice is shown;
  *   7. an import with a non-boolean dagi value is refused;
- *   8. no console errors.
+ *   8. phone only (#1236 F1): a cold #/home, "I'm new", Find your area 8000
+ *      by taps, then the switch off: #/home?postnr=8000 and the card stay,
+ *      also after a reload;
+ *   9. phone only (#1236 F2): Analytics › Areas (DAGI) with the switch off
+ *      says the filter is off in the customizer, its rows are plain and a
+ *      tap picks nothing; turning the switch on and off with the tab open
+ *      redraws the prompt live;
+ *  10. no console errors.
  * Screenshots of the section (light and dark, both sizes) go to
  * DAGI_SHOTS_DIR when set.
  *
@@ -235,6 +242,73 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(r.bad.valid === false && /dagi\.showControl/.test(r.bad.errors.join(' ')), JSON.stringify(r.bad));
       assert(r.good.valid === true, JSON.stringify(r.good));
     });
+
+    if (size.phone) {
+      // #1236 F1: the switch turned off on Home keeps Home's own ?postnr=
+      // (Find your area), live and after a reload.
+      await step(`${size.name}: cold #/home, Find your area 8000, then the switch off: Home's postnr and its card stay`, async () => {
+        await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+        await ready();
+        await page.waitForSelector('#chooseNew', { state: 'visible' });
+        await page.tap('#chooseNew');
+        await page.waitForSelector('#homeAreaInput', { state: 'visible' });
+        await page.tap('#homeAreaInput');
+        await page.keyboard.type('8000');
+        await page.waitForFunction(() => (document.getElementById('homeAreaHint') || {}).textContent === '8000 Aarhus C');
+        await page.tap('.home-area-find');
+        const card = () => page.evaluate(() => {
+          const c = document.getElementById('homeAreaCard');
+          return c && c.getClientRects().length ? c.textContent : '';
+        });
+        await page.waitForFunction(() => { const c = document.getElementById('homeAreaCard'); return c && /8000 Aarhus C/.test(c.textContent); });
+        assert((await page.evaluate(() => location.hash)) === '#/home?postnr=8000', 'hash ' + await page.evaluate(() => location.hash));
+        await openDisplay();
+        await toggle('showControl', false);
+        assert((await page.evaluate(() => location.hash)) === '#/home?postnr=8000', 'the switch stripped Home\'s postnr: ' + await page.evaluate(() => location.hash));
+        await closeCustomizer();
+        assert(/8000 Aarhus C/.test(await card()), 'the card went: ' + JSON.stringify(await card()));
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await ready();
+        await page.waitForFunction(() => { const c = document.getElementById('homeAreaCard'); return c && /8000 Aarhus C/.test(c.textContent); });
+        assert((await page.evaluate(() => location.hash)) === '#/home?postnr=8000', 'hash after reload');
+      });
+
+      // #1236 F2: Analytics › Areas (DAGI) with the switch off says where the
+      // filter went, its rows pick nothing, and it follows the switch live.
+      await step(`${size.name}: Analytics › Areas with the switch off: says so, a row tap picks nothing; follows the switch live`, async () => {
+        const OFF_RE = /turned off in Customize › Display/;
+        const prompt = () => page.evaluate(() => { const p = document.querySelector('.analytics-dagi-prompt'); return p ? p.textContent : ''; });
+        const plain = () => page.evaluate(() => !!document.querySelector('.analytics-dagi-areas.analytics-dagi-nopick'));
+        await page.evaluate(() => { location.hash = '#/analytics?tab=dagi-areas'; });
+        await page.waitForSelector('.analytics-dagi-row', { state: 'visible' });
+        await page.waitForFunction((re) => { const p = document.querySelector('.analytics-dagi-prompt'); return p && new RegExp(re).test(p.textContent); }, OFF_RE.source);
+        assert(!/above/.test(await prompt()), 'prompt: ' + await prompt());
+        assert(await plain(), 'the rows still look pickable');
+        const cursor = await page.evaluate(() => getComputedStyle(document.querySelector('.analytics-dagi-row')).cursor);
+        assert(cursor !== 'pointer', 'row cursor ' + cursor);
+        const before = await page.evaluate(() => location.hash);
+        await page.locator('.analytics-dagi-row .analytics-dagi-pick').first().scrollIntoViewIfNeeded();
+        await page.tap('.analytics-dagi-row .analytics-dagi-pick');
+        await page.waitForTimeout(400);
+        assert((await page.evaluate(() => location.hash)) === before, 'a tap wrote the hash: ' + await page.evaluate(() => location.hash));
+        assert((await page.evaluate(() => window.DagiFilter.getSelected())) === null, 'a tap picked');
+        // On while the tab shows: the rows pick again (the saved choice is back).
+        await openDisplay();
+        await toggle('showControl', true);
+        await closeCustomizer();
+        await page.waitForFunction(() => !document.querySelector('.analytics-dagi-areas.analytics-dagi-nopick'), null, { timeout: 3000 });
+        assert(!OFF_RE.test(await prompt()), 'the off prompt stayed: ' + await prompt());
+        // Off again, live: the prompt follows without leaving the tab.
+        await openDisplay();
+        await toggle('showControl', false);
+        await closeCustomizer();
+        await page.waitForFunction((re) => { const p = document.querySelector('.analytics-dagi-prompt'); return p && new RegExp(re).test(p.textContent); }, OFF_RE.source, { timeout: 3000 });
+        assert(await plain(), 'not plain after the live toggle');
+        await openDisplay();
+        await toggle('showControl', true);
+        await closeCustomizer();
+      });
+    }
 
     if (SHOTS) {
       await step(`${size.name}: dark theme screenshot of the section`, async () => {

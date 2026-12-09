@@ -394,6 +394,33 @@ test('a row tap picks the area through DagiFilter and pins the layer in the URL'
   assert.strictEqual(w.picks.length, 2);
 });
 
+test('#1236 F2: with the viewer\'s control off the prompt says so, the rows are plain and a tap picks nothing', async () => {
+  const w = world();
+  let shown = false;
+  w.dagi.controlShown = () => shown;
+  await w.render();
+  await settle();
+  const prompt = w.box.find('analytics-dagi-prompt')[0];
+  assert.strictEqual(prompt.textContent, w.mod._test.PROMPT_NO_CONTROL);
+  assert.ok(/turned off in Customize › Display/.test(prompt.textContent), prompt.textContent);
+  assert.ok(!/above/.test(prompt.textContent), prompt.textContent);
+  assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 1, 'no plain-rows marker');
+  assert.ok(w.codes().length > 0, 'the list is gone');
+  const before = w.hash;
+  w.tap('0751');
+  w.tap('0147', 'analytics-dagi-pick');
+  assert.deepStrictEqual(w.picks, [], 'a tap picked');
+  assert.strictEqual(w.hash, before, 'a tap wrote the hash');
+  // On again: the usual prompt, rows pick.
+  shown = true;
+  await w.render();
+  await settle();
+  assert.strictEqual(w.box.find('analytics-dagi-prompt')[0].textContent, w.mod._test.PROMPT);
+  assert.strictEqual(w.box.find('analytics-dagi-nopick').length, 0);
+  w.tap('0751');
+  assert.strictEqual(w.picks.length, 1);
+});
+
 test('after a pick the tab re-renders: the overview loads, the table keeps its rows and marks the area', async () => {
   const w = world();
   await w.render();

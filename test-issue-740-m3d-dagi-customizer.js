@@ -394,6 +394,56 @@ test('showControl off: Home\'s own ?postnr= (Find your area) is left alone', () 
   assert.strictEqual(s.DF.getSelected(), null);
 });
 
+test('turning showControl off live on Home keeps Home\'s own ?postnr= (#1236 F1)', () => {
+  const s = load({ hash: '#/home?postnr=8000' });
+  s.DF.syncFromUrl(s.location.hash, 'postnr');
+  assert.strictEqual(s.DF.getSelected(), null, 'Home\'s postnr was applied');
+  s.set({ showControl: false });
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000', 'the toggle stripped Home\'s postnr');
+  s.set({});
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000', 'turning it on again touched Home\'s postnr');
+  // A DAGI link param on Home still goes; Home's own stays.
+  s.location.hash = '#/home?postnr=8000&kommune=0751';
+  s.DF.syncFromUrl(s.location.hash, 'postnr');
+  assert.deepStrictEqual(plain(s.DF.getSelected()), { param: 'kommune', code: '0751' });
+  s.set({ showControl: false });
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000');
+});
+
+test('the remembered page param is the current page\'s: off on Packets strips postnr= there (#1236 F1)', () => {
+  const s = load({ hash: '#/home?postnr=8000' });
+  s.DF.syncFromUrl(s.location.hash, 'postnr');
+  s.location.hash = '#/packets?postnr=8000';
+  s.DF.syncFromUrl(s.location.hash);
+  assert.deepStrictEqual(plain(s.DF.getSelected()), { param: 'postnr', code: '8000' });
+  s.set({ showControl: false });
+  assert.strictEqual(s.location.hash, '#/packets', 'Home\'s keep leaked to the next page');
+});
+
+test('controlShown() follows showControl', () => {
+  const s = load();
+  assert.strictEqual(s.DF.controlShown(), true);
+  s.set({ showControl: false });
+  assert.strictEqual(s.DF.controlShown(), false);
+  s.set({});
+  assert.strictEqual(s.DF.controlShown(), true);
+});
+
+test('the checkbox save: a value back at its default clears the override; an invalid one stores nothing (#1236 F5)', () => {
+  const c = load({ overrides: { dagi: { showControl: false, showHiddenNotice: false } } });
+  c.api.saveDagiSetting('showControl', true);
+  assert.deepStrictEqual(c.stored().dagi, { showHiddenNotice: false }, 'the default was stored as an override');
+  c.api.saveDagiSetting('showHiddenNotice', true);
+  assert.strictEqual(c.stored().dagi, undefined, 'the section was left behind');
+  c.api.saveDagiSetting('showControl', false);
+  assert.deepStrictEqual(c.stored().dagi, { showControl: false });
+  c.api.saveDagiSetting('showControl', 'false');
+  c.api.saveDagiSetting('layers', false);
+  assert.deepStrictEqual(c.stored().dagi, { showControl: false }, 'an invalid value was stored');
+  const src = fs.readFileSync(path.join(__dirname, 'public', 'customize-v2.js'), 'utf8');
+  assert(/data-cv2-dagi[\s\S]{0,200}_saveDagiSetting\(key, !!inp\.checked\)/.test(src), 'the checkbox does not save through _saveDagiSetting');
+});
+
 // ── 4. The filter: showHiddenNotice ─────────────────────────────────────────
 
 test('showHiddenNotice on (default): the notices and the count as before', async () => {

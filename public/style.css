@@ -8145,6 +8145,9 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 .analytics-dagi-table td[data-k="name"], .analytics-dagi-table td[data-k="gaps"] { text-align: left; white-space: normal; }
 .analytics-dagi-row { cursor: pointer; }
+/* #740 M3d (#1236 F2): the viewer's area filter is off, so a row picks nothing. */
+.analytics-dagi-nopick .analytics-dagi-row, .analytics-dagi-nopick .analytics-dagi-pick { cursor: default; }
+.analytics-dagi-nopick .analytics-dagi-pick { color: var(--text); }
 .analytics-dagi-row:hover { background: var(--row-hover); }
 .analytics-dagi-row[aria-current="true"] { background: var(--selected-bg); }
 .analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
