@@ -3867,6 +3867,21 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 /* .node-filter-option.node-filter-active — #1719 round-1 polish: bg/color
    consolidated into the .btn-active-accent rule. */
 
+/* #1232 "My packets" (own-packets-picker.js): the "maybe" marker of a
+   1-byte (possible) match, on Live's feed (and the Packets table). */
+.mine-maybe {
+  display: inline-block;
+  flex: none;
+  border: 1px dashed var(--text-muted);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
 /* Hide low-value columns on mobile */
 @media (max-width: 640px) {
   .col-region, .col-rpt, .col-size, .col-hashsize, .col-pubkey, .col-scope { display: none; }

@@ -578,7 +578,7 @@ function treeCtx(o) {
     document: { getElementById: () => null },
     isScopedHidden: () => false,
     // #1232 "My packets": off.
-    noteAdvertNames: () => {}, mineMatchFor: () => null, mineNode: null,
+    noteAdvertNames: () => {}, mineMatchFor: () => null, mineActive: () => false,
     observerIataMap: {},
     packetMatchesRegion: () => { calls.push('region'); return o.region; },
     passesLiveMemberFilters: (pk) => {

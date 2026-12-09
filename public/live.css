@@ -1770,17 +1770,8 @@ input.live-node-filter-input:focus {
 @media (pointer: coarse) {
   .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
 }
-.live-mine-maybe {
-  display: inline-block;
-  flex: none;
-  border: 1px dashed var(--text-muted);
-  border-radius: 4px;
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 14px;
-  padding: 0 4px;
-  margin-left: 4px;
-}
+/* The "maybe" marker itself is .mine-maybe in style.css (shared with the
+   Packets table); .live-mine-maybe is Live's hook for it. */
 /* The rows above set display, which would beat the hidden attribute. */
 .live-mine-wrap[hidden], .live-mine-wrap [hidden], .live-mine-possible[hidden], #liveMineLegend[hidden] { display: none; }
 @media (max-width: 640px) {

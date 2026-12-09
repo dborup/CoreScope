@@ -257,12 +257,9 @@
   let nodeFilterKeys = (localStorage.getItem('live-node-filter') || '').split(',').map(s => s.trim()).filter(Boolean);
   let nodeFilterTotal = 0;
   let nodeFilterShown = 0;
-  // #1232 "My packets": the chosen node ({ public_key, name }) or null,
-  // whether 1-byte direct-message matches count, and the known nodes' names
-  // (an OwnPackets name index, rebuilt per node-list update in loadNodes).
-  let mineNode = null;
-  let minePossible = false;
-  let mineNames = null;
+  // #1232 "My packets": the mounted OwnPacketsPicker (the chosen node, the
+  // possible-DM option and the name index, rebuilt per loadNodes), or null.
+  let minePicker = null;
   // Region filter (#1045): observer_id → IATA code, populated from /api/observers
   let observerIataMap = {};
   let regionFilterChangeHandler = null;
@@ -2168,323 +2165,83 @@
   }
 
   // #1232 — "My packets": only the packets your own node sends or receives,
-  // per OwnPackets.packetInvolvesOwnNode. The node is picked from My Mesh or
-  // found by search. #/live?mine=<pubkey>&possible=1 and localStorage hold
-  // the choice; a valid ?mine= wins and is saved, like ?heard=. ANDed with
-  // the other Live filters in renderPacketTree. Ignored in kiosk (#883),
-  // which shows the whole mesh. Wired before init's first await (#125).
+  // per OwnPackets.packetInvolvesOwnNode. The control is the shared
+  // OwnPacketsPicker (own-packets-picker.js, also on the Packets page).
+  // #/live?mine=<pubkey>&possible=1 and localStorage hold the choice; a
+  // valid ?mine= wins and is saved, like ?heard=. ANDed with the other Live
+  // filters in renderPacketTree. Ignored in kiosk (#883), which shows the
+  // whole mesh. Wired before init's first await (#125).
   function wireMineFilter() {
     const wrap = document.getElementById('liveMineWrap');
     if (!wrap || wrap.dataset.liveWired === '1') return;
     wrap.dataset.liveWired = '1';
-    const O = window.OwnPackets;
-    mineNode = null;
-    if (!O || kioskOn) { wrap.hidden = true; return; }
-    const input = document.getElementById('liveMineInput');
-    const dropdown = document.getElementById('liveMineDropdown');
-    const clearBtn = document.getElementById('liveMineClear');
-    const possibleCb = document.getElementById('liveMinePossibleToggle');
+    minePicker = null;
+    const P = window.OwnPacketsPicker;
+    if (!window.OwnPackets || !P || kioskOn) { wrap.hidden = true; return; }
     const generation = liveGeneration;
-    mineNameLookup = null;
-    mineNamesakes = null;
-
+    const storage = {
+      get: (k) => localStorage.getItem(k),
+      set: (k, v) => localStorage.setItem(k, v),
+      remove: (k) => localStorage.removeItem(k),
+    };
     const params = getHashParams ? getHashParams() : new URLSearchParams();
-    const fromHash = params.get(O.HASH_PARAM);
-    let key = null;
-    if (O.isPubkey(fromHash)) {
-      key = fromHash.toLowerCase();
-      minePossible = params.get(O.POSSIBLE_PARAM) === '1';
-      try { localStorage.setItem(O.POSSIBLE_STORAGE_KEY, minePossible); } catch (_) { /* quota */ }
-    } else {
-      try {
-        const saved = localStorage.getItem(O.STORAGE_KEY);
-        if (O.isPubkey(saved)) key = saved.toLowerCase();
-        minePossible = localStorage.getItem(O.POSSIBLE_STORAGE_KEY) === 'true';
-      } catch (_) { /* private mode */ }
-    }
-    if (key) setMine(key, '', { rebuild: false });
-    else updateMineUI();
-
-    let activeIdx = -1;
-    let searchSeq = 0;
-    const isCurrent = (seq) => generation === liveGeneration && seq === searchSeq &&
-      document.activeElement === input;
-
-    function hideList() {
-      searchSeq++;
-      dropdown.classList.add('hidden');
-      dropdown.textContent = '';
-      input.setAttribute('aria-expanded', 'false');
-      input.setAttribute('aria-activedescendant', '');
-      activeIdx = -1;
-    }
-
-    // Blur first: updateMineUI leaves a focused input's text alone.
-    function pick(opt) {
-      hideList();
-      input.blur();
-      setMine(opt.dataset.key, opt.dataset.name);
-      revealMineOption();
-    }
-    // The option row shows after a pick, below every other control: on a
-    // phone that is under the panel's fold, so the capped panel scrolls just
-    // enough to show it and its note (nothing moves when it fits).
-    function revealMineOption() { if (_controlsRevealMine) _controlsRevealMine(); }
-
-    // groups: [{ title, nodes: [{ public_key, name }] }]; DOM only, no HTML.
-    function showList(groups, emptyText) {
-      dropdown.textContent = '';
-      activeIdx = -1;
-      let n = 0;
-      for (const g of groups) {
-        if (!g.nodes.length) continue;
-        const head = document.createElement('div');
-        head.className = 'live-mine-group';
-        head.setAttribute('role', 'presentation');
-        head.textContent = g.title;
-        dropdown.appendChild(head);
-        for (const nd of g.nodes) {
-          const opt = document.createElement('div');
-          opt.className = 'live-node-filter-option';
-          opt.id = 'liveMineOpt-' + (n++);
-          opt.setAttribute('role', 'option');
-          opt.dataset.key = nd.public_key;
-          opt.dataset.name = nd.name || '';
-          opt.textContent = nd.name || nd.public_key.slice(0, 8);
-          const pk = document.createElement('span');
-          pk.className = 'live-mine-opt-key';
-          pk.textContent = nd.public_key.slice(0, 8);
-          opt.appendChild(pk);
-          // mousedown runs before the input's blur closes the list.
-          opt.addEventListener('mousedown', (ev) => { ev.preventDefault(); pick(opt); });
-          dropdown.appendChild(opt);
-        }
-      }
-      if (!n) {
-        const empty = document.createElement('div');
-        empty.className = 'live-mine-group';
-        empty.textContent = emptyText;
-        dropdown.appendChild(empty);
-      }
-      dropdown.classList.remove('hidden');
-      input.setAttribute('aria-expanded', 'true');
-      dropdown.dispatchEvent(new Event('live-menu-open', { bubbles: true }));
-    }
-
-    function myMeshMatching(q) {
-      let list = [];
-      try { list = window.MyNodes ? MyNodes.list() : []; } catch (_) { /* storage */ }
-      const lq = q.toLowerCase();
-      return list
-        .filter((e) => O.isPubkey(e.pubkey))
-        .map((e) => ({ public_key: e.pubkey.toLowerCase(), name: mineNameFor(e.pubkey) || e.name || '' }))
-        .filter((e) => !lq || e.name.toLowerCase().includes(lq) || e.public_key.startsWith(lq));
-    }
-
-    async function suggest(q) {
-      const seq = ++searchSeq;
-      const mine = myMeshMatching(q);
-      showList([{ title: 'My Mesh', nodes: mine }],
-        q ? 'Searching…' : 'My Mesh is empty: type a name to search');
-      if (!q) return;
-      let found = [];
-      try {
-        const resp = await fetch('/api/nodes/search?q=' + encodeURIComponent(q));
-        if (!isCurrent(seq)) return;
-        const data = resp.ok ? await resp.json() : null;
-        if (!isCurrent(seq)) return;
-        const have = new Set(mine.map((e) => e.public_key));
-        found = ((data && data.nodes) || [])
-          .filter((nd) => O.isPubkey(nd.public_key) && !have.has(nd.public_key.toLowerCase()))
-          .map((nd) => ({ public_key: nd.public_key.toLowerCase(), name: nd.name || '' }));
-      } catch (_) { if (!isCurrent(seq)) return; }
-      showList([{ title: 'My Mesh', nodes: mine }, { title: 'Search', nodes: found }], 'No matching node');
-    }
-
-    // Only while the input still has the focus: a blur or a pick inside the
-    // 200 ms must not reopen the list.
-    const debouncedSuggest = debounce(() => {
-      if (generation === liveGeneration && document.activeElement === input) suggest(input.value.trim());
-    }, 200);
-    input.addEventListener('focus', () => { input.select(); suggest(''); });
-    input.addEventListener('input', () => {
-      // The listed options belong to the old text: Enter must not pick them.
-      searchSeq++;
-      activeIdx = -1;
-      dropdown.querySelectorAll('.live-node-filter-option').forEach((o) => o.remove());
-      debouncedSuggest();
+    minePicker = P.mount({
+      els: {
+        wrap: wrap,
+        input: document.getElementById('liveMineInput'),
+        dropdown: document.getElementById('liveMineDropdown'),
+        clearBtn: document.getElementById('liveMineClear'),
+        possibleRow: document.getElementById('liveMinePossible'),
+        possibleCb: document.getElementById('liveMinePossibleToggle'),
+      },
+      classes: { option: 'live-node-filter-option', active: 'live-node-filter-active', group: 'live-mine-group', key: 'live-mine-opt-key' },
+      idPrefix: 'liveMineOpt-',
+      fetchJson: (url) => fetch(url).then((r) => r.ok ? r.json() : null),
+      myNodes: () => (window.MyNodes ? MyNodes.list() : []),
+      isAlive: () => generation === liveGeneration,
+      storage: storage,
+      initial: P.readChoice(params, storage),
+      onChange: () => { syncMineUI(); rebuildFeedList(); },
+      // The option row shows after a pick, below every other control: on a
+      // phone that is under the panel's fold, so the capped panel scrolls
+      // just enough to show it and its note (nothing moves when it fits).
+      onPicked: () => { if (_controlsRevealMine) _controlsRevealMine(); },
+      onOpen: () => document.getElementById('liveMineDropdown').dispatchEvent(new Event('live-menu-open', { bubbles: true })),
     });
-    input.addEventListener('keydown', (e) => {
-      const opts = dropdown.querySelectorAll('.live-node-filter-option');
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const q = input.value.trim();
-        if (activeIdx >= 0 && opts[activeIdx]) pick(opts[activeIdx]);
-        else if (O.isPubkey(q)) { hideList(); input.blur(); setMine(q.toLowerCase(), ''); revealMineOption(); }
-        else if (opts.length === 1) pick(opts[0]);
-        return;
-      }
-      if (e.key === 'Escape') { hideList(); input.blur(); return; }
-      if (!opts.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
-      e.preventDefault();
-      activeIdx = e.key === 'ArrowDown' ? Math.min(activeIdx + 1, opts.length - 1) : Math.max(activeIdx - 1, 0);
-      opts.forEach((o, i) => {
-        o.classList.toggle('live-node-filter-active', i === activeIdx);
-        o.setAttribute('aria-selected', i === activeIdx ? 'true' : 'false');
-      });
-      input.setAttribute('aria-activedescendant', opts[activeIdx].id);
-      opts[activeIdx].scrollIntoView({ block: 'nearest' });
-    });
-    input.addEventListener('blur', () => {
-      searchSeq++;
-      // Slight delay so a tap on an option registers first.
-      setTimeout(() => { if (generation === liveGeneration) { hideList(); updateMineUI(); } }, 150);
-    });
-    clearBtn.addEventListener('click', () => setMine(null));
-    possibleCb.addEventListener('change', () => {
-      minePossible = possibleCb.checked;
-      try { localStorage.setItem(O.POSSIBLE_STORAGE_KEY, minePossible); } catch (_) { /* quota */ }
-      syncMineHash();
-      updateMineUI();
-      rebuildFeedList();
-    });
+    syncMineUI();
   }
 
-  // The current name of `key`: the loaded node list, then My Mesh.
-  function mineNameFor(key) {
-    const k = String(key || '').toLowerCase();
-    const known = mineNames ? mineNames.nameOf(k) : '';
-    if (known) return known;
-    try {
-      const e = window.MyNodes && MyNodes.list().find((n) => String(n.pubkey).toLowerCase() === k);
-      return (e && e.name) || '';
-    } catch (_) { return ''; }
-  }
-
-  // key null clears. opts.rebuild false skips the feed rebuild (restore).
-  function setMine(key, name, opts) {
-    const O = window.OwnPackets;
-    mineNode = key && O && O.isPubkey(key)
-      ? { public_key: key.toLowerCase(), name: mineNameFor(key) || name || '' }
-      : null;
-    try {
-      if (mineNode) localStorage.setItem(O.STORAGE_KEY, mineNode.public_key);
-      else localStorage.removeItem(O.STORAGE_KEY);
-    } catch (_) { /* quota */ }
-    syncMineHash();
-    updateMineUI();
-    refreshMineName();
-    if (!(opts && opts.rebuild === false)) rebuildFeedList();
-  }
-
-  function syncMineHash() {
-    const O = window.OwnPackets;
-    if (!O) return;
-    setLiveHashParam(O.HASH_PARAM, mineNode ? mineNode.public_key : '');
-    setLiveHashParam(O.POSSIBLE_PARAM, mineNode && minePossible ? '1' : '');
-  }
-
-  function updateMineUI() {
-    const wrap = document.getElementById('liveMineWrap');
-    if (!wrap) return;
-    const on = !!mineNode;
-    wrap.classList.toggle('is-active', on);
-    const input = document.getElementById('liveMineInput');
-    if (input && document.activeElement !== input) {
-      input.value = on ? (mineNode.name || mineNode.public_key.slice(0, 8)) : '';
-    }
-    const clearBtn = document.getElementById('liveMineClear');
-    if (clearBtn) clearBtn.hidden = !on;
-    const opt = document.getElementById('liveMinePossible');
-    if (opt) opt.hidden = !on;
-    const cb = document.getElementById('liveMinePossibleToggle');
-    if (cb) cb.checked = minePossible;
+  // The hash and the legend line, after any change of the choice.
+  function syncMineUI() {
+    if (!minePicker) return;
+    for (const [name, value] of minePicker.hashParams()) setLiveHashParam(name, value);
     const legend = document.getElementById('liveMineLegend');
-    if (legend) legend.hidden = !(on && minePossible);
-  }
-
-  // After a node-list update or an advert: the picked node's name may have
-  // become known or changed. Without one in the list or My Mesh, one
-  // /api/nodes/<key> lookup (per pick, never per packet).
-  let mineNameLookup = null;
-  function refreshMineName() {
-    if (!mineNode) return;
-    const key = mineNode.public_key;
-    const name = mineNameFor(key);
-    if (name) {
-      if (name !== mineNode.name) { mineNode.name = name; updateMineUI(); }
-      lookupNamesakes(name);
-      return;
-    }
-    if (mineNode.name) { lookupNamesakes(mineNode.name); return; }
-    if (mineNameLookup === key) return;
-    mineNameLookup = key;
-    const generation = liveGeneration;
-    fetch('/api/nodes/' + encodeURIComponent(key)).then((r) => r.ok ? r.json() : null).then((d) => {
-      const nm = d && d.node && d.node.name;
-      if (generation !== liveGeneration || !mineNode || mineNode.public_key !== key || !nm) return;
-      mineNode.name = nm;
-      updateMineUI();
-      lookupNamesakes(nm);
-    }).catch(() => { /* stays nameless: exact and 1-byte matches still work */ });
-  }
-
-  // The loaded node list is scoped (area, region, DAGI, a VCR time), and a
-  // channel message is not, so the name index alone cannot prove a name
-  // unique. One unscoped /api/nodes/search per name adds every namesake.
-  // The search is a LIKE match capped at 10 rows after the blacklist and
-  // hidden names are dropped (routes.go handleNodeSearch): a full page may
-  // hide one, so the name stays "unsure" (matches are only possible), see
-  // OwnPackets.namesakesFromSearch. Unsure, too, until the answer is in.
-  const NAME_SEARCH_LIMIT = 10;
-  let mineNamesakes = null; // { name, keys, unsure, pending }
-  function applyNamesakes() {
-    const ns = mineNamesakes;
-    if (!mineNames || !ns) return;
-    for (const k of ns.keys) mineNames.add(k, ns.name);
-    mineNames.markUnsure(ns.name, ns.unsure);
-  }
-  function lookupNamesakes(name) {
-    if (!name || (mineNamesakes && mineNamesakes.name === name)) return;
-    const entry = { name: name, keys: [], unsure: true, pending: true };
-    mineNamesakes = entry;
-    applyNamesakes();
-    const generation = liveGeneration;
-    fetch('/api/nodes/search?q=' + encodeURIComponent(name)).then((r) => r.ok ? r.json() : null).then((d) => {
-      if (generation !== liveGeneration || mineNamesakes !== entry || !d) return;
-      const ans = OwnPackets.namesakesFromSearch(d.nodes, name, NAME_SEARCH_LIMIT);
-      entry.keys = ans.keys;
-      entry.unsure = ans.unsure;
-      entry.pending = false;
-      applyNamesakes();
-      rebuildFeedList();
-    }).catch(() => { /* stays unsure: the name matches only as possible */ });
+    if (legend) legend.hidden = !(minePicker.node() && minePicker.possible());
   }
 
   // O(observations); only the advert's own key and name.
   function noteAdvertNames(packets) {
-    if (!mineNames) return;
+    if (!minePicker) return;
     for (const pk of packets) {
       const d = pk && pk.decoded;
       const pl = d && d.payload;
       if (!pl || !d.header || d.header.payloadTypeName !== 'ADVERT' || !pl.pubKey || !pl.name) continue;
-      mineNames.add(pl.pubKey, pl.name);
-      if (mineNode && mineNode.public_key === String(pl.pubKey).toLowerCase()) refreshMineName();
+      minePicker.noteAdvert(pl.pubKey, pl.name);
     }
   }
 
   // The strongest "My packets" match of one hash group, or null.
   function mineMatchFor(packets) {
-    if (!mineNode || !window.OwnPackets) return null;
-    return OwnPackets.groupInvolvesOwnNode(packets, mineNode, { includePossible: minePossible, names: mineNames });
+    return minePicker ? minePicker.matchGroup(packets) : null;
   }
+  function mineActive() { return !!(minePicker && minePicker.node()); }
 
   // The "maybe" marker on a feed row for a 1-byte (possible) match.
   function markMineMaybe(item, match) {
     if (match !== 'possible' || !item) return;
     const tag = document.createElement('span');
-    tag.className = 'live-mine-maybe';
-    tag.title = 'Maybe yours: direct messages carry only the first byte of each key';
+    tag.className = 'live-mine-maybe ' + OwnPacketsPicker.MAYBE_CLASS;
+    tag.title = OwnPacketsPicker.MAYBE_TITLE;
     tag.textContent = 'maybe';
     const text = item.querySelector('.feed-text');
     item.insertBefore(tag, text);
@@ -2912,7 +2669,7 @@
             <li><span class="live-ring live-ring--repeater" aria-hidden="true"></span> Bright white ring — repeater</li>
             <li><span class="live-ring live-ring--other" aria-hidden="true"></span> Faded ring — companion / sensor / room</li>
             <li><span class="live-foreign-swatch" aria-hidden="true"></span> Red route — foreign-origin packet (darker = more hops)</li>
-            <li id="liveMineLegend" hidden><span class="live-mine-maybe" aria-hidden="true">maybe</span> Dashed — maybe yours: direct messages carry only 1 key byte</li>
+            <li id="liveMineLegend" hidden><span class="live-mine-maybe mine-maybe" aria-hidden="true">maybe</span> Dashed — maybe yours: direct messages carry only 1 key byte</li>
           </ul>
           </div>
           <div class="legend-scroll-rail" aria-hidden="true"><div class="legend-scroll-spacer"></div></div>
@@ -4565,7 +4322,7 @@
       // Initialize shared HopResolver with loaded nodes
       if (window.HopResolver) HopResolver.init(list);
       // #1232: "My packets" name uniqueness, once per node-list update.
-      if (window.OwnPackets) { mineNames = OwnPackets.createNameIndex(list); applyNamesakes(); refreshMineName(); }
+      if (minePicker) minePicker.setNodes(list);
       // Fetch affinity data for hop disambiguation, then every 60 s
       startAffinityRefresh();
     } catch (e) { console.error('Failed to load nodes:', e); }
@@ -4826,7 +4583,7 @@
       if (isScopedHidden(group.latestPkt)) return false;
       // #1232: "My packets", per group; kept for the row's "maybe" marker.
       group.mineMatch = mineMatchFor(group.packets);
-      if (mineNode && !group.mineMatch) return false;
+      if (mineActive() && !group.mineMatch) return false;
       // #1055 M2: a rebuild (theme refresh, a feed toggle) must not bring
       // back what the Area/DAGI member sets drop, nor show a packet before
       // the sets have loaded. O(1) per group.
@@ -5139,12 +4896,7 @@
   window._liveIsNodeFavorited = isNodeFavorited;
   window._livePacketInvolvesFilterNode = packetInvolvesFilterNode;
   window._liveGetNodeFilterKeys = function() { return nodeFilterKeys; };
-  window._liveGetMine = function() {
-    if (!mineNode) return null;
-    const ns = mineNamesakes && mineNamesakes.name === mineNode.name ? mineNamesakes : null;
-    return { public_key: mineNode.public_key, name: mineNode.name, possible: minePossible,
-      namesakesChecked: !!ns && !ns.pending, nameUnsure: !!ns && ns.unsure };
-  };
+  window._liveGetMine = function() { return minePicker ? minePicker.state() : null; };
   window._livePacketMatchesRegion = packetMatchesRegion;
   // #1055 M2 E2E: the member-set check and whether its sets have loaded.
   window._livePassesMemberFilters = passesLiveMemberFilters;
@@ -5579,7 +5331,7 @@
 
     // --- #1232 "My packets": O(observations) key/byte compares ---
     const mineMatch = mineMatchFor(packets);
-    if (mineNode && !mineMatch) return;
+    if (mineActive() && !mineMatch) return;
 
     // --- Region filter (#1045): drop packet if no observation matches selected IATA ---
     if (window.RegionFilter && typeof RegionFilter.getSelected === 'function') {

@@ -104,12 +104,19 @@
   // { public_key, name }. opts: { includePossible, names } where names is a
   // createNameIndex() result.
   function packetInvolvesOwnNode(pkt, node, opts) {
+    if (!pkt || !pkt.decoded) return null;
+    return payloadInvolvesOwnNode(pkt.decoded.payload, payloadType(pkt.decoded), node, opts);
+  }
+
+  // The same for a decoded payload and its firmware type name (TXT_MSG,
+  // ADVERT, CHAN, ...): the Packets page holds decoded_json, not a WS frame.
+  function payloadInvolvesOwnNode(payload, type, node, opts) {
     opts = opts || {};
     var key = ownKey(node);
-    if (!pkt || !pkt.decoded || !key) return null;
+    if (!key) return null;
     var hash = key.slice(0, 2);
-    var p = pkt.decoded.payload || {};
-    var type = payloadType(pkt.decoded);
+    var p = payload || {};
+    type = p.type || type || '';
     var possible = false;
 
     if (type === 'ADVERT') {
@@ -170,6 +177,7 @@
     createNameIndex: createNameIndex,
     namesakesFromSearch: namesakesFromSearch,
     packetInvolvesOwnNode: packetInvolvesOwnNode,
+    payloadInvolvesOwnNode: payloadInvolvesOwnNode,
     groupInvolvesOwnNode: groupInvolvesOwnNode
   };
   if (typeof window !== 'undefined') window.OwnPackets = api;
