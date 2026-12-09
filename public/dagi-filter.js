@@ -47,6 +47,53 @@
   // DAGI param), nothing is saved, and leaving kiosk puts the saved choice
   // back.
   var _linkOnly = false;
+  var _opts = null;      // init()'s opts, to draw the control again (#740 M3d)
+
+  /* ---------- #740 M3d: the viewer's settings ---------- */
+
+  /* The customizer's `dagi` section (public/customize-v2.js) and the one
+   * rule for it, shared by the customizer and this file:
+   *   - showControl: the control is shown. Off: no control, a link's DAGI
+   *     param is stripped and ignored, and nothing is filtered; the saved
+   *     choice is kept (not applied) and comes back when it is on again;
+   *   - showHiddenNotice: the notice that nodes with no position are left
+   *     out (hiddenNotice/hiddenShort, on every page). Off: '' and the count
+   *     is not asked for.
+   * Both on by default, so a viewer who never opens the customizer sees no
+   * change. There is no server-side default. */
+  var SETTING_KEYS = ['showControl', 'showHiddenNotice'];
+  var SETTING_DEFAULTS = { showControl: true, showHiddenNotice: true };
+
+  function validSetting(key, v) {
+    return SETTING_KEYS.indexOf(key) >= 0 && typeof v === 'boolean';
+  }
+
+  /** The viewer's section as it stands: the customizer's effective config
+   *  once it has booted, else its stored overrides. The router asks before
+   *  the customizer's init() (it waits for two config requests), and a cold
+   *  link must not be applied in that window; there is no server default,
+   *  so the stored overrides are the whole answer then. */
+  function storedSection() {
+    try {
+      var C = window._customizerV2;
+      if (C && !C.initDone && typeof C.readOverrides === 'function') return C.readOverrides().dagi;
+      return window.SITE_CONFIG && window.SITE_CONFIG.dagi;
+    } catch (e) { return null; }
+  }
+
+  /** The effective settings: `section` (default: the viewer's) over the
+   *  defaults, valid values only. */
+  function settings(section) {
+    var src = section === undefined ? storedSection() : section;
+    var out = {};
+    SETTING_KEYS.forEach(function (k) {
+      out[k] = src && typeof src === 'object' && Object.prototype.hasOwnProperty.call(src, k) &&
+        validSetting(k, src[k]) ? src[k] : SETTING_DEFAULTS[k];
+    });
+    return out;
+  }
+
+  var _off = false;      // showControl is off: no control, no selection
 
   /* ---------- pure helpers ---------- */
 
@@ -176,10 +223,11 @@
 
   /** The Nodes notice for `n` nodes with no position. The server counts the
    *  whole node list, not only what the page's other filters keep, so the
-   *  wording does not claim more (#740 owner decision). '' for none. */
+   *  wording does not claim more (#740 owner decision). '' for none, and
+   *  with the viewer's showHiddenNotice off (#740 M3d). */
   function hiddenNotice(n) {
     n = Number(n) || 0;
-    if (n <= 0) return '';
+    if (n <= 0 || !settings().showHiddenNotice) return '';
     return (n === 1 ? '1 node has' : n + ' nodes have') +
       ' no position, so no Danish-area filter can include ' + (n === 1 ? 'it' : 'them') +
       '. The count covers all nodes, before the other filters.';
@@ -187,10 +235,10 @@
 
   /** hiddenNotice's count in a few words, for a one-line notice (Live,
    *  #1055 owner report): short enough that the line, with the rule, fits
-   *  a 360 px phone. '' for none. */
+   *  a 360 px phone. '' for none, or with showHiddenNotice off. */
   function hiddenShort(n) {
     n = Number(n) || 0;
-    if (n <= 0) return '';
+    if (n <= 0 || !settings().showHiddenNotice) return '';
     return (n === 1 ? '1 node' : n + ' nodes') + ' not on map';
   }
 
@@ -248,7 +296,8 @@
     } catch (e) { /* storage blocked */ }
   }
 
-  _sel = loadFromStorage();
+  _off = !settings().showControl;
+  _sel = _off ? null : loadFromStorage();
 
   function sameSel(a, b) {
     if (!a || !b) return !a && !b;
@@ -395,6 +444,8 @@
    *  is not rewritten; any other has its DAGI pairs replaced in place, so
    *  tour=, tour=A,B and every= stay as written. */
   function syncFromUrl(hash, keep) {
+    var before = _sel;
+    gate(keep);
     var src = hash;
     if (keep && window.URLState) {
       var drop = {};
@@ -402,6 +453,13 @@
       src = window.URLState.updateHashParams(drop, String(hash || ''));
     }
     var u = parseUrl(src);
+    // #740 M3d: with the control off a link's DAGI params are stripped and
+    // ignored (owner decision 6); nothing is applied or saved.
+    if (_off) {
+      _linkOnly = u.kiosk;
+      if (u.present) putInUrl(keep);
+      return announce(before);
+    }
     var next = u.sel;
     var stored = false; // next came from the storage: nothing to save
     if (u.kiosk) {
@@ -410,9 +468,8 @@
       _linkOnly = false;
       if (!next) { next = loadFromStorage(); stored = true; }
     } else if (!next) {
-      return false;
+      return announce(before);
     }
-    var before = _sel;
     if (!sameSel(_sel, next)) {
       _sel = next;
       _valid = false;
@@ -420,10 +477,45 @@
     }
     if (u.sel && !(u.pairs.length === 1 && u.pairs[0] === hashParam())) putInUrl(keep);
     if (_config) validate(keep);
+    return announce(before);
+  }
+
+  /** After a change of the selection from `before`: the trigger redrawn and
+   *  the listeners told. Returns whether it changed. */
+  function announce(before) {
     if (sameSel(before, _sel)) return false;
     if (_ui) updateTrigger();
     notify();
     return true;
+  }
+
+  /** #740 M3d: follow showControl. Off: the selection is dropped (the saved
+   *  choice is kept), the control taken down and the DAGI params leave the
+   *  URL. On again: the saved choice (none in kiosk) is the selection,
+   *  checked as at load, and the control drawn where init() put it. The
+   *  caller announces the change. keep: syncFromUrl's. */
+  function gate(keep) {
+    var off = !settings().showControl;
+    if (off === _off) return;
+    _off = off;
+    _valid = false;
+    if (off) {
+      _sel = null;
+      if (_ui) teardown();
+      if (_container) { _container.textContent = ''; _container.style.display = 'none'; }
+      putInUrl(keep);
+      return;
+    }
+    _sel = _linkOnly ? null : loadFromStorage();
+    if (_config) validate(keep);
+    if (_container && _config) render(_container, _opts);
+  }
+
+  /** The customizer's change event: follow showControl at once. */
+  function onSettingsChanged() {
+    var before = _sel;
+    gate();
+    announce(before);
   }
 
   function getSelected() { return _sel ? { param: _sel.param, code: _sel.code } : null; }
@@ -510,7 +602,7 @@
    *  Returns whether the selection changed. */
   function select(sel) {
     var next = cleanSel(sel);
-    if (!next || !_config || !findEntry(next)) return false;
+    if (_off || !next || !_config || !findEntry(next)) return false;
     return applySelection(next);
   }
 
@@ -553,8 +645,10 @@
    *  page's own answers do not carry dagi.unpositionedHidden (Analytics).
    *  The count does not depend on the selection, so one request serves
    *  every tab and selection for a minute. A failed request answers 0 (no
-   *  notice) and is asked again on the next call. */
+   *  notice) and is asked again on the next call. With showHiddenNotice
+   *  off (#740 M3d) nothing is asked: 0. */
   function hiddenCount() {
+    if (!settings().showHiddenNotice) return Promise.resolve(0);
     var now = Date.now();
     if (_hidden && now - _hidden.at < HIDDEN_TTL_MS) return _hidden.p;
     var entry = { at: now, p: null };
@@ -626,7 +720,7 @@
   function render(container, opts) {
     if (_ui && _ui.container === container) teardown();
     container.textContent = '';
-    if (!_config || !_config.layers.length) {
+    if (_off || !_config || !_config.layers.length) {
       container.style.display = 'none';
       return;
     }
@@ -1099,14 +1193,20 @@
   function initFilter(container, opts) {
     if (_container && _container !== container) release(_container);
     _container = container;
+    _opts = opts || null;
     container.style.display = 'none';
     return load().then(function () {
       if (_container === container) render(container, opts);
     });
   }
 
+  // #740 M3d: a customizer change applies at once (customize-v2.js).
+  if (typeof window.addEventListener === 'function') window.addEventListener('dagi-settings-changed', onSettingsChanged);
+
   window.DagiFilter = {
     PARAMS: PARAMS.slice(), // most specific first (live-kiosk.js AREA_PARAMS)
+    // #740 M3d: the viewer's settings rule, shared with customize-v2.js.
+    SETTINGS: { KEYS: SETTING_KEYS.slice(), DEFAULTS: SETTING_DEFAULTS, valid: validSetting, resolve: settings },
     init: initFilter,
     release: release,
     ready: ready,

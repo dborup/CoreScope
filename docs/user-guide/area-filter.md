@@ -154,6 +154,17 @@ Hidden nodes (`nodeBlacklist`, `hiddenNamePrefixes`) are in no number and no lis
 
 The control sits on every Analytics tab. The tabs whose numbers come from the analytics endpoints that take `area` apply the selection; on the others a line under the filters says that it does not apply.
 
+### Your settings (customizer)
+
+The customizer's **Display** tab has a **Danish Areas** section (only where the server has DAGI on). Both settings are on by default, and both are your own: they are kept in your browser, in the export, and go with Reset All. There is no server setting for them.
+
+| Setting | Key (export) | Default | Off |
+|--|--|--|--|
+| Show the Danish area filter | `showControl` | on | The control is hidden on every page. A link's DAGI parameter (`kommune=`, `landsdel=`, `dkregion=`, `postnr=`) is stripped from the URL and ignored, so nothing is filtered. Your saved choice is kept and applies again when you turn the control back on. Home's own `?postnr=` (Find your area) is not a filter and stays. Analytics › Areas (DAGI) still lists the areas, but a row or map tap picks none. |
+| Show the note about nodes with no position | `showHiddenNotice` | on | The "N nodes have no position" line is left out on every page, and its count is not fetched. |
+
+In an export they are the `dagi` section, for example `"dagi": { "showControl": false }`. An import with any other value than `true` or `false` is refused, and an unknown key is ignored.
+
 ### Credit
 
 The boundaries and names are DAGI data: "Indeholder data fra Klimadatastyrelsen, DAGI, november 2026, CC BY 4.0 — data bearbejdet". The picker's footer shows this credit with links to the [licence](https://creativecommons.org/licenses/by/4.0/) and the [terms](https://dataforsyningen.dk/terms), and the Map's attribution shows it while an outline is drawn.

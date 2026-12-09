@@ -36,8 +36,8 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope'];
-  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
+  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
 
@@ -787,6 +787,34 @@
     return R.resolve(sec && typeof sec === 'object' ? sec : {});
   }
 
+  // ── #740 M3d — Danish areas (DAGI) filter settings ──
+  // Whether the filter control is shown (off: a link's DAGI param is
+  // stripped and ignored) and whether the "no position" notice is. The
+  // keys and defaults are the rule in public/dagi-filter.js
+  // (DagiFilter.SETTINGS), which the filter reads back, so the customizer
+  // stores exactly what it uses. That file loads after this one, hence the
+  // lazy lookup; without it no value is accepted.
+  var _lastDagi = null;
+
+  function _dagiRule() {
+    var R = window.DagiFilter && window.DagiFilter.SETTINGS;
+    return R && typeof R.resolve === 'function' && typeof R.valid === 'function' ? R : null;
+  }
+
+  function isValidDagiSetting(key, val) {
+    var R = _dagiRule();
+    return !!R && R.KEYS.indexOf(key) >= 0 && R.valid(key, val);
+  }
+
+  /** The effective DAGI filter settings (this section over the defaults),
+   *  or null without the rule. */
+  function dagiSettings(effectiveConfig) {
+    var R = _dagiRule();
+    if (!R) return null;
+    var sec = effectiveConfig && effectiveConfig.dagi;
+    return R.resolve(sec && typeof sec === 'object' ? sec : {});
+  }
+
   // ── #881 M3 — Live Moments viewer settings ──
   // On/off default, visible cards, dwell and one switch per kind. The keys,
   // defaults and bounds are the rule in public/live-moments.js
@@ -1271,6 +1299,16 @@
           else console.warn('[customizer-v2] Invalid ancient monuments setting rejected:', 'heritage.' + hk2, hIn[hk2]);
         }
         if (Object.keys(hOut).length) clean[key] = hOut;
+      } else if (key === 'dagi' && typeof delta[key] === 'object' && delta[key] !== null) {
+        // #740 M3d — the DAGI filter switches, each by the filter's rule.
+        var dIn = delta[key], dOut = {}, dRule = _dagiRule(), dKeys = dRule ? dRule.KEYS : [];
+        for (var dki = 0; dki < dKeys.length; dki++) {
+          var dk2 = dKeys[dki];
+          if (!_own(dIn, dk2) || dIn[dk2] == null) continue;
+          if (isValidDagiSetting(dk2, dIn[dk2])) dOut[dk2] = dIn[dk2];
+          else console.warn('[customizer-v2] Invalid Danish area filter setting rejected:', 'dagi.' + dk2, dIn[dk2]);
+        }
+        if (Object.keys(dOut).length) clean[key] = dOut;
       } else if (key === 'moments' && typeof delta[key] === 'object' && delta[key] !== null) {
         // #881 M3 — the Live Moments settings, each by the module's rule.
         var moIn = delta[key], moOut = {}, moRule = _momentsRule(), moKeys = moRule ? moRule.KEYS : [];
@@ -1651,6 +1689,15 @@
       } catch (_e) { /* no CustomEvent: the next map reads them anyway */ }
     }
     _lastHeritage = heritageNow;
+    /* #740 M3d — the DAGI filter shows or hides its control (and drops or
+     * restores the selection) on this event. */
+    var dagiNow = JSON.stringify(dagiSettings(effectiveConfig));
+    if (_lastDagi !== null && _lastDagi !== dagiNow) {
+      try {
+        window.dispatchEvent(new CustomEvent('dagi-settings-changed'));
+      } catch (_e) { /* no CustomEvent: the next page reads them anyway */ }
+    }
+    _lastDagi = dagiNow;
     /* #881 M3 — the Live page re-fits its Moments stack and, when the
      * on/off default moved, its checkbox. */
     var momentsNow = JSON.stringify(momentsSettings(effectiveConfig));
@@ -1937,6 +1984,19 @@
             var hlim = hrule && hrule.LIMITS[hsk];
             errors.push('Invalid ancient monuments setting: heritage.' + hsk + ' = "' + obj[key][hsk] + '" \u2014 must be ' +
               (!hrule ? 'unavailable without the monuments overlay' : hlim ? 'a whole number ' + hlim[0] + '-' + hlim[1] : 'true or false'));
+          }
+        }
+      }
+      // #740 M3d — dagi: two switches.
+      if (key === 'dagi' && typeof obj[key] === 'object' && obj[key] !== null) {
+        var drule = _dagiRule();
+        for (var dsk in obj[key]) {
+          if (!_own(obj[key], dsk)) continue;
+          if (drule && drule.KEYS.indexOf(dsk) === -1) {
+            console.warn('[customizer-v2] Unknown dagi key in import:', dsk);
+          } else if (!isValidDagiSetting(dsk, obj[key][dsk])) {
+            errors.push('Invalid Danish area filter setting: dagi.' + dsk + ' = "' + obj[key][dsk] + '" \u2014 must be ' +
+              (drule ? 'true or false' : 'unavailable without the Danish area filter'));
           }
         }
       }
@@ -2273,7 +2333,7 @@
       { id: 'theme', glyph: 'ph:palette', title: 'Theme', badge: _tabBadge(isDarkMode() ? 'themeDark' : 'theme') },
       { id: 'nodes', glyph: 'ph:target', title: 'Colors', badge: (function () { var n = _countOverrides('nodeColors') + _countOverrides('typeColors'); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'home', glyph: 'ph:house', title: 'Home', badge: _tabBadge('home') },
-      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
+      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'geofilter', glyph: 'ph:map-trifold', title: 'GeoFilter' },
       { id: 'export', glyph: 'ph:download-simple', title: 'Export' }
     ];
@@ -2821,6 +2881,7 @@
       _renderMastsSettings() +
       _renderDHMOverlaySettings() +
       _renderHeritageSettings() +
+      _renderDagiSettings() +
       _renderSkraafotoSettings() +
       _renderReachSettings() +
       _renderMomentsSettings() +
@@ -3390,6 +3451,25 @@
             '<span>Draw the line of sight from a Path profile' + _overrideDot('skraafoto', 'lineOfSight') + '</span></label>' +
             '<div class="cust-hint">Off: the photo shows only the point.</div></div>'
         : '');
+  }
+
+  // ── #740 M3d Danish areas (DAGI) filter settings ──
+  // Shown only where the server offers DAGI (MC_DAGI). A value back at its
+  // default is a cleared override.
+  function _renderDagiSettings() {
+    if (!_dagiRule() || window.MC_DAGI !== true) return '';
+    var d = dagiSettings(_getEffective());
+    var check = function (key, label, hint) {
+      var id = 'cv2-dagi-' + key;
+      return '<div class="cust-field"><label class="cust-check" for="' + id + '" style="display:flex;align-items:center;gap:8px;min-height:48px;cursor:pointer">' +
+        '<input type="checkbox" id="' + id + '" data-cv2-dagi="' + key + '"' + (d[key] ? ' checked' : '') + ' style="width:20px;height:20px">' +
+        '<span>' + label + _overrideDot('dagi', key) + '</span></label>' +
+        '<div class="cust-hint">' + hint + '</div></div>';
+    };
+    return '<p class="cust-section-title" style="font-size:14px;margin:16px 0 8px">Danish Areas</p>' +
+      '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">The Danish area filter (kommune, landsdel, region, postnummer) on Nodes, Packets, Map, Live and Analytics.</p>' +
+      check('showControl', 'Show the Danish area filter', 'Off: the control is hidden, and a link\u2019s area (kommune=, postnr=, \u2026) is removed and not applied. Your saved area comes back when you turn it on.') +
+      check('showHiddenNotice', 'Show the note about nodes with no position', 'The line that says how many nodes no area filter can include, because they have no position.');
   }
 
   /* One monuments input: the checkbox, or a whole number by the rule; an
@@ -4361,6 +4441,18 @@
       });
     });
 
+    // #740 M3d — Danish area filter settings. A value back at its default
+    // is a cleared override.
+    container.querySelectorAll('[data-cv2-dagi]').forEach(function (inp) {
+      var key = inp.dataset.cv2Dagi;
+      inp.addEventListener('change', function () {
+        var R = _dagiRule();
+        if (!R || !isValidDagiSetting(key, !!inp.checked)) return;
+        if (inp.checked === R.DEFAULTS[key]) clearOverride('dagi', key);
+        else setOverride('dagi', key, inp.checked);
+      });
+    });
+
     // #881 M3 — Live Moments settings. A value back at the server default
     // is a cleared override; a bad one is put back. A new on/off default
     // makes the viewer's saved Live choice forgotten, so it applies.
@@ -5210,6 +5302,12 @@
     isValidHeritageSetting: isValidHeritageSetting,
     heritageSettings: heritageSettings,
     renderHeritageSettings: _renderHeritageSettings,
+    // #740 M3d — exposed for tests; see test-issue-740-m3d-dagi-customizer.js.
+    // A getter: public/dagi-filter.js loads after this file (index.html).
+    get DAGI_SETTING_KEYS() { var R = _dagiRule(); return R ? R.KEYS.slice() : []; },
+    isValidDagiSetting: isValidDagiSetting,
+    dagiSettings: dagiSettings,
+    renderDagiSettings: _renderDagiSettings,
     // #737 — exposed for tests; see test-issue-737-customizer-skraafoto.js.
     // A getter: public/skraafoto.js loads after this file (index.html).
     get SKRAAFOTO_SETTING_KEYS() { var R = _skraafotoRule(); return R ? R.KEYS.slice() : []; },
