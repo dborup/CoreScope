@@ -151,7 +151,10 @@ async function desktop(page, base, api, theme) {
     const before = el => el && getComputedStyle(el, '::before').content;
     return { text: c.innerText.trim(), button: btn && btn.getAttribute('aria-label'), lean: c.classList.contains('obs-position-lean') && !c.querySelector('.obs-position'), icon: [before(c), before(btn)].some(v => v && v !== 'none'), svg: !!c.querySelector('svg'), w: c.scrollWidth <= c.clientWidth + 1 };
   }), [GPS, ZERO, APPROX]);
-  assert.equal(cells[0].text, 'GPS');
+  // #1221: a GPS observer in Denmark reads "GPS · <code> <town>".
+  const gpsApi = api.find(o => o.id === GPS);
+  assert.ok(gpsApi.postnummer && gpsApi.postnummer.code, 'the Copenhagen GPS observer has no postnummer: ' + JSON.stringify(gpsApi.postnummer));
+  assert.equal(cells[0].text, 'GPS · ' + gpsApi.postnummer.code + ' ' + gpsApi.postnummer.name);
   assert.equal(cells[0].button, null, 'GPS is not a button');
   assert.equal(cells[1].text, 'None');
   assert.equal(cells[1].button, 'No position — how to set it');

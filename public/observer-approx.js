@@ -336,14 +336,26 @@
     api._open(btn, _helpFor.get(btn));
   }
 
-  // positionCell(o, doc, host?) -> the Position content: "GPS", the ≈ chip
-  // (opens the help) or the None button (opens the help). Built as DOM.
+  // gpsLabel(o) -> "GPS · <code> <town>" when the record carries the
+  // postnummer of the observer's own position (#1221: o.postnummer, on the
+  // list and the detail), else "GPS". Plain text: no ≈ and no chip, so it
+  // never reads as an estimate.
+  function gpsLabel(o) {
+    var p = o && o.postnummer;
+    var area = p && typeof p === 'object' ? (String(p.code || '') + ' ' + String(p.name || '')).trim() : '';
+    return area ? 'GPS · ' + area : 'GPS';
+  }
+
+  // positionCell(o, doc, host?, opts?) -> the Position content: "GPS" (with
+  // its postnummer and town, gpsLabel; opts.gpsArea === false keeps plain
+  // "GPS"), the ≈ chip (opens the help) or the None button (opens the
+  // help). Built as DOM.
   // The GPS and warning icons are a CSS mask on a ::before (style.css), not
   // an <svg><use>. With `host` (an Observers table cell, one per row) the
   // content goes straight into host, with no wrapper and no icons
   // (.obs-position-lean): #1182 review F1 measured the per-row wrapper and
   // icons as the table's render regression. Returns the wrapper (or host).
-  function positionCell(o, doc, host) {
+  function positionCell(o, doc, host, opts) {
     var d = doc || document;
     var state = positionState(o);
     var wrap = host || d.createElement('span');
@@ -351,7 +363,7 @@
     wrap.setAttribute('data-position', state);
     if (state === 'gps') {
       wrap.setAttribute('title', 'Position from the observer’s own adverts');
-      wrap.textContent = 'GPS';
+      wrap.textContent = opts && opts.gpsArea === false ? 'GPS' : gpsLabel(o);
     } else if (state === 'approx') {
       var ab = helpButton(d, o, 'obs-position-approx-btn');
       ab.setAttribute('title', 'Estimated position — how to set a real one');
@@ -534,7 +546,7 @@
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
     parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter, withHashParams: withHashParams,
-    positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
+    positionCell: positionCell, gpsLabel: gpsLabel, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
     guideUrl: guideUrl, GUIDE_PATH: GUIDE_PATH, NONE_LABEL: NONE_LABEL,
     _open: openPositionHelp, _onHelpEvent: onHelpEvent,
   };
