@@ -679,6 +679,12 @@
     // explicitly instead of silently dropping the observer identity.
     const observerIndexPromise = loadObserverIndex();
     const observerRecords = new Map();
+    // #1183 M3: the observer scores for the Score rows. ONE bulk clock-skew
+    // request (the Observers list's cached call) for every observer card,
+    // started as soon as the index is in, in parallel with the health
+    // requests; none when no card is an observer.
+    const observerScoresPromise = observerIndexPromise.then(idx =>
+      MyMeshObservers.loadScores(api, myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey)).filter(Boolean)));
     // #1076: the recommended advert settings come with the client config;
     // read once per grid render, after it has landed (or failed).
     const recAdvertsCfgPromise = recommendedAdvertsConfig();
@@ -820,8 +826,10 @@
     const moreHtml = page.more
       ? `<div class="my-nodes-more"><button type="button" class="btn btn-secondary my-nodes-more-btn" id="myNodesMore" data-testid="my-nodes-more">Show more (${page.more} more)</button></div>`
       : '';
+    const observerScores = await observerScoresPromise;
     grid.innerHTML = observerNotice + cards.join('') + moreHtml;
     fillObserverPositions(grid, observerRecords);
+    fillObserverScores(grid, observerRecords, observerScores);
     keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
@@ -909,6 +917,7 @@
         <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
         <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
         <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
+        <div class="mnc-observer-row mnc-observer-score"><strong title="${escapeAttr(MyMeshObservers.SCORE_TIP)}">${escapeHtml(MyMeshObservers.SCORE_ROW_LABEL)}</strong> <span data-mnc-score-slot>${escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
       </div>
       <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
         <div class="mnc-val">${escapeHtml(traffic.value)}</div>
@@ -929,6 +938,41 @@
       const slot = card.querySelector('[data-mnc-position-slot]');
       const observer = slot && records.get(card.dataset.key);
       if (observer) slot.appendChild(P.positionCell(observer, document));
+    });
+  }
+
+  // #1183 M3: each observer card's Score row: the Observers list's cell
+  // (ObserverScoreUI.cellHtml: the number, the band and the bar, no
+  // observer text), and a click, tap, Enter or Space opens the same
+  // breakdown sheet. The handlers stop at the score, so the card does not
+  // open its health. One Map lookup per card; no score leaves the dash.
+  // The tip sits on the label, not the row: on a phone a tap inside a
+  // [title] that mentions "score" becomes a toast (mobile-page-actions.js,
+  // #1461) and would never reach the score.
+  function fillObserverScores(grid, records, scores) {
+    const U = window.ObserverScoreUI;
+    if (!U || !scores || !scores.size) return;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-score-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      const result = observer && scores.get(observer.id);
+      if (!result) return;
+      slot.innerHTML = U.cellHtml(result);
+      const el = slot.querySelector('[data-action="obs-score"]');
+      if (!el) return;
+      const key = card.dataset.key;
+      const refind = () => (window.CSS && CSS.escape
+        ? document.querySelector('.my-node-card[data-key="' + CSS.escape(key) + '"] [data-mnc-score-slot] [data-action="obs-score"]')
+        : null);
+      const open = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        U.openBreakdown(el, observer, result, refind);
+      };
+      el.addEventListener('click', open);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') open(e);
+      });
     });
   }
 

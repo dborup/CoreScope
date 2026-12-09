@@ -333,7 +333,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     try {
       const [data, skewData, airData] = await Promise.all([
         api('/observers', { ttl: CLIENT_TTL.observers, bust: bust }),
-        api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; }),
+        // #1183 M3: the shared clock-skew call (same request as the detail
+        // page and My Mesh), [] on failure.
+        window.ObserverScore.loadCalibrations(api),
         // #479 — rolling 1 h TX airtime; one bulk call, not per observer.
         api('/observers/metrics/summary?window=1h', { ttl: 30000 }).catch(function() { return {}; })
       ]);

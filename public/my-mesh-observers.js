@@ -24,7 +24,9 @@
  *
  * Performance: the caller fetches /api/observers ONCE per grid render and
  * builds one Map here (O(n) build, O(1) per card). There is no per-card
- * request and no nested scan of the observer list.
+ * request and no nested scan of the observer list. The score (#1183 M3)
+ * adds one bulk clock-skew request per grid render, shared with the
+ * Observers list through the client cache.
  */
 (function (root) {
   'use strict';
@@ -49,6 +51,11 @@
   var POSITION_ROW_LABEL = 'Position';
   var POSITION_TIP = 'Where the map puts this observer: GPS is the position in its own adverts, ≈ is an estimate ' +
     'from its neighbours, None means it is not on the map. Tap None or ≈ for how to set it.';
+  // #1183 M3: the observer score (observer-score.js), one row that opens
+  // the same breakdown as the Observers list.
+  var SCORE_ROW_LABEL = 'Score';
+  var SCORE_TIP = 'How well this observer is set up, from 0 to 100 %. Tap it for the breakdown: ' +
+    'each item that cost points opens how to fix it.';
   var UNKNOWN_VALUE = '—';
   var UNAVAILABLE_NOTICE = 'Observer status unavailable: the observer list could not be loaded, ' +
     'so observer identity, status and reported traffic are not shown on these cards.';
@@ -166,7 +173,27 @@
     return '#/observers/' + encodeURIComponent(id);
   }
 
+  // loadScores(apiFn, observers, deps?) -> Promise<Map(observer.id ->
+  // score result)>. #1183 M3: ONE bulk clock-skew request for all the
+  // cards (ObserverScore.loadCalibrations, the Observers list's cached
+  // call), never one per observer, and none when no card is an observer.
+  // A failed request leaves Clock n/a; the rest is still scored.
+  function loadScores(apiFn, observers, deps) {
+    var S = root && root.ObserverScore;
+    var list = Array.isArray(observers) ? observers.filter(Boolean) : [];
+    if (!S || !list.length) return Promise.resolve(new Map());
+    return S.loadCalibrations(apiFn).then(function (cals) {
+      var d = {};
+      for (var k in (deps || {})) d[k] = deps[k];
+      d.calibrations = cals;
+      return S.computeAll(list, d);
+    });
+  }
+
   root.MyMeshObservers = {
+    SCORE_ROW_LABEL: SCORE_ROW_LABEL,
+    SCORE_TIP: SCORE_TIP,
+    loadScores: loadScores,
     PRIMARY_BADGE: PRIMARY_BADGE,
     OBSERVER_SECTION_LABEL: OBSERVER_SECTION_LABEL,
     NODE_SECTION_LABEL: NODE_SECTION_LABEL,

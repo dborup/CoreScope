@@ -247,6 +247,9 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
       "})();\n";
     const lastClose = src.lastIndexOf('})();');
     const patched = src.slice(0, lastClose) + seam;
+    // #1183 M3: observers.js loads the clock skew through the shared
+    // ObserverScore.loadCalibrations, as the page does (index.html order).
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'observer-score.js'), 'utf8'), ctx2);
     vm.runInContext(patched, ctx2);
 
     const load1 = ctx2.window.__test_loadObservers();

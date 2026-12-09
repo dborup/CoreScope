@@ -158,7 +158,9 @@ window.ObserverDetailNaiveBanner = {
       // Analytics, clock skew and neighbors fill their own regions, in any order.
       const obsP = api('/observers/' + encodeURIComponent(loadId));
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
-      const skewP = api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; });
+      // #1183 M3: the shared clock-skew call (the list's cached request),
+      // [] on failure. It also feeds the Score card: no request of its own.
+      const skewP = window.ObserverScore.loadCalibrations(api);
       // null: no answer, which is no evidence of an empty report (#633 M2).
       const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
@@ -178,6 +180,7 @@ window.ObserverDetailNaiveBanner = {
         });
         var region = document.getElementById('obsClockRegion');
         if (region) region.innerHTML = renderClockSection(obsSkew);
+        fillScoreCard(obs, arr);
       });
       neighborsP.then(function(neighborsData) {
         if (generation !== detailGeneration) return;
@@ -339,10 +342,10 @@ window.ObserverDetailNaiveBanner = {
   }
   window.directNeighborsHeading = directNeighborsHeading;
 
-  // #633 M2: #/observers/{id}?section=<name> -> the id of the element to
-  // scroll to and focus, or null. Only known sections, so a crafted link
+  // #633 M2, #1183 M3 (score): #/observers/{id}?section=<name> -> the id of
+  // the element to scroll to and focus, or null. Only known sections, so a crafted link
   // cannot aim the scroll at an arbitrary element.
-  const SECTION_IDS = { neighbors: 'obsNeighborsHeading' };
+  const SECTION_IDS = { neighbors: 'obsNeighborsHeading', score: 'obsScoreHeading' };
   function observerDetailSectionId(hash) {
     const s = String(hash || '');
     const i = s.indexOf('?');
@@ -555,6 +558,7 @@ window.ObserverDetailNaiveBanner = {
 
     el.innerHTML = `
       ${window.ObserverDetailNaiveBanner.render(obs)}
+      <div id="obsScoreRegion"></div>
       <div class="obs-info-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px">
         <div class="stat-card">
           <div class="stat-label">Status</div>
@@ -663,6 +667,28 @@ window.ObserverDetailNaiveBanner = {
     // observer page for the error view.
     try { appendPositionCard(el, obs); }
     catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
+    try { fillScoreCard(obs, null); }
+    catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // #1183 M3: the Score card at the top of the page, with the same
+  // breakdown as the Observers list (ObserverScoreUI.scoreCard). It is
+  // scored from this observer's own response and the shared clock-skew
+  // answer the page already loads (calibrations: null while that is on its
+  // way, so the card says Loading… instead of a score that changes). Each
+  // deduction opens its help; focus returns to that button.
+  function fillScoreCard(obs, calibrations) {
+    var U = window.ObserverScoreUI, S = window.ObserverScore;
+    var region = document.getElementById('obsScoreRegion');
+    if (!U || !S || !region || !obs) return;
+    var result = calibrations ? S.computeAll([obs], { calibrations: calibrations }).get(obs.id) || null : null;
+    var card = U.scoreCard(result, obs, document, {
+      headingId: 'obsScoreHeading',
+      loading: !calibrations,
+      onHelp: function (topic, btn) { U.openHelp(btn, topic, obs); },
+    });
+    region.textContent = '';
+    region.appendChild(card);
   }
 
   // #1182: the Position card next to Region, for every observer: GPS, the

@@ -51,6 +51,9 @@ function harness() {
   });
   // #633 M2: the Direct Neighbors table formats through the shared helper.
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-neighbor-report.js'), 'utf8'), context);
+  // #1183 M3: the clock skew comes through ObserverScore.loadCalibrations,
+  // loaded before observer-detail.js as in index.html.
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-score.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-detail.js'), 'utf8'), context);
   function visit(id) {
     page.destroy();
