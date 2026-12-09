@@ -15,6 +15,12 @@
  *   1. Phone 375x560, touch, cold start (no saved level): #/home?postnr=8000
  *      shows the card above the experience chooser, which stays unanswered;
  *      the site-wide DAGI filter is not set or saved; one area request.
+ *   1b. Under My Mesh: at 1280x800 and 375x560, with and without My Mesh
+ *      nodes, the block is inside .home-hero, below #homeSearch and the
+ *      account line, above #myNodesGrid, centred on the search's column and
+ *      no wider, read left to right; the area field comes after the search
+ *      and before every node card in the tab order. Also checked after the
+ *      chooser's "I'm new" in 2.
  *   2. Phone, cold #/home, real taps: the chooser, "I'm new"; Home has made
  *      no DAGI request; a tap on the field loads the config; typing 8000
  *      and tapping Find makes exactly one dagi-area request (postnr=8000),
@@ -97,14 +103,15 @@ async function context(browser, base, viewport, opts) {
   const o = opts || {};
   const phone = viewport.width < 600;
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, baseURL: base });
-  await ctx.addInitScript(([level, theme]) => {
+  await ctx.addInitScript(([level, theme, myNodes]) => {
     try {
       if (level) localStorage.setItem('meshcore-user-level', level);
       if (theme) localStorage.setItem('meshcore-theme', theme);
+      if (myNodes) localStorage.setItem('meshcore-my-nodes', myNodes);
     } catch (_) { /* storage blocked */ }
     // A copy, not the OS share sheet, so the copied link can be read.
     try { Object.defineProperty(Navigator.prototype, 'share', { value: undefined, configurable: true }); } catch (_) { /* */ }
-  }, [o.level || '', o.theme || '']);
+  }, [o.level || '', o.theme || '', o.myNodes ? JSON.stringify(o.myNodes) : '']);
   return ctx;
 }
 
@@ -165,6 +172,40 @@ async function shot(page, name) {
   await page.locator('#homeArea').screenshot({ path: path.join(SHOTS, name + '.png') });
 }
 
+/**
+ * The block sits in the hero under My Mesh: inside .home-hero, below the
+ * search (and the account line), above the node cards, centred on the
+ * search's column and no wider; the area field comes after the search and
+ * before every card control in the tab order.
+ */
+async function underMyMesh(page, label) {
+  const r = await page.evaluate(() => {
+    const area = document.getElementById('homeArea');
+    const hero = document.querySelector('.home-hero');
+    const box = (e) => e.getBoundingClientRect();
+    const a = box(area), s = box(document.getElementById('homeSearch'));
+    const acc = box(document.getElementById('homeAccount'));
+    const wrap = box(document.querySelector('.home-search-wrap'));
+    const grid = document.getElementById('myNodesGrid');
+    const focusable = [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+      .filter(e => e.tabIndex >= 0 && !e.disabled && e.offsetParent !== null);
+    const at = (e) => focusable.indexOf(e);
+    const cardIdx = focusable.filter(e => grid.contains(e)).map(at);
+    return {
+      inHero: !!hero && hero.contains(area),
+      belowSearch: a.top >= s.bottom - 0.5 && a.top >= acc.bottom - 0.5,
+      aboveCards: a.bottom <= box(grid).top + 0.5 && a.bottom <= box(hero).bottom + 0.5,
+      centred: Math.abs((a.left + a.right) / 2 - (wrap.left + wrap.right) / 2) <= 1,
+      notWider: a.width <= wrap.width + 0.5,
+      textAlign: getComputedStyle(area).textAlign,
+      tab: at(document.getElementById('homeSearch')) < at(document.getElementById('homeAreaInput')) &&
+        cardIdx.every(i => i > at(document.getElementById('homeAreaInput'))),
+    };
+  });
+  assert.deepEqual(r, { inHero: true, belowSearch: true, aboveCards: true, centred: true, notWider: true, textAlign: 'left', tab: true },
+    label + ': the block sits under My Mesh ' + JSON.stringify(r));
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1039-'));
@@ -204,6 +245,26 @@ async function main() {
       await ctx.close();
     });
 
+    for (const [vp, label] of [[DESKTOP, 'desktop'], [PHONE, 'phone']]) {
+      for (const nodes of [true, false]) {
+        await step(label + (nodes ? ', My Mesh with nodes' : ', no My Mesh nodes') + ': the block sits in the hero under the search, above the cards', async () => {
+          const ctx = await context(browser, BASE, vp, {
+            level: 'new',
+            myNodes: nodes ? [{ pubkey: 'e1039a0100000000000000000000000000000000000000000000000000000001', name: 'DK1039 Aarhus C rep', addedAt: 1 }] : null,
+          });
+          const page = await ctx.newPage();
+          track(page);
+          await page.goto('/#/home?postnr=8000');
+          await waitCard(page, '8000 Aarhus C');
+          if (nodes) await page.waitForSelector('#myNodesGrid .my-node-card', { timeout: 15000 });
+          assert.equal((await page.locator('.home-hero h1').textContent()) === 'My Mesh', nodes, 'the My Mesh hero iff there are nodes');
+          await underMyMesh(page, label);
+          await noOverflow(page, vp.width);
+          await ctx.close();
+        });
+      }
+    }
+
     await step('phone, cold #/home with real taps: chooser, lookup, errors, group, share, map', async () => {
       const ctx = await context(browser, BASE, PHONE);
       const page = await ctx.newPage();
@@ -215,6 +276,7 @@ async function main() {
       await tapWhenSettled(page, '#chooseNew');
       await page.waitForSelector('#homeAreaInput');
       await settle(page, 300);
+      await underMyMesh(page, 'phone after the chooser');
       assert.deepEqual([t.area.length, t.config], [0, 0], 'Home made a DAGI request before the field was touched');
       assert.equal(await page.getAttribute('#homeAreaInput', 'inputmode'), 'numeric');
       assert.equal(await page.getAttribute('#homeAreaInput', 'autocomplete'), 'postal-code');
