@@ -2019,15 +2019,12 @@ func (s *Server) handleDecode(w http.ResponseWriter, r *http.Request) {
 // pagination-compensation loop (see below) can apply the exact same
 // predicate (keep) to every DB row it pulls.
 type nodeListPostFilters struct {
-	cfg           *Config
-	geoFilter     *GeoFilterConfig // resolved once via s.getGeoFilter() — cfgMu guards this field, see routes.go:53
-	applyGeo      bool
-	areaNodes     map[string]bool // nil = no area filter active
-	areaRequested bool            // true if ?area= was given but resolved to nothing
-	// dagiNodes/dagiRequested are the #740 DAGI filter: requested when a
-	// DAGI param was given; nil nodes (an unknown code) match nothing.
-	dagiNodes     map[string]bool
-	dagiRequested bool
+	cfg       *Config
+	geoFilter *GeoFilterConfig // resolved once via s.getGeoFilter() — cfgMu guards this field, see routes.go:53
+	applyGeo  bool
+	// scope is the area and #740 DAGI filter (#1217: shared with
+	// /api/observers).
+	scope nodeScope
 
 	// relayMap backs hasScope/hashRegions below — the bulk pubkey ->
 	// RepeaterRelayInfo map (see GetRepeaterRelayInfoMap), keyed by
@@ -2072,18 +2069,8 @@ func (f nodeListPostFilters) keep(node jsonObject) bool {
 	if name, _ := node["name"].(string); nodeListHidden(f.cfg, pk, name) {
 		return false
 	}
-	if f.areaRequested {
-		if f.areaNodes == nil {
-			return false // area given but couldn't be resolved — matches nothing
-		}
-		if !f.areaNodes[pk] {
-			return false
-		}
-	}
-	if f.dagiRequested {
-		if !f.dagiNodes[pk] { // nil (an unknown code) matches nothing, like an unknown area
-			return false
-		}
+	if !f.scope.passes(pk) {
+		return false
 	}
 	if f.hasScope != nil || len(f.hashRegions) > 0 {
 		info := f.relayInfoFor(pk)
@@ -2110,7 +2097,7 @@ func (f nodeListPostFilters) keep(node jsonObject) bool {
 // to skip the compensation loop entirely on the (common) unfiltered path.
 func (f nodeListPostFilters) active() bool {
 	return (f.geoFilter != nil && f.applyGeo) || len(f.cfg.NodeBlacklist) > 0 ||
-		len(f.cfg.HiddenNamePrefixes) > 0 || f.areaRequested || f.dagiRequested ||
+		len(f.cfg.HiddenNamePrefixes) > 0 || f.scope.active() ||
 		f.hasScope != nil || len(f.hashRegions) > 0
 }
 
@@ -2169,40 +2156,10 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		filters.relayMap = s.store.GetRepeaterRelayInfoMap(s.cfg.GetHealthThresholds().RelayActiveHours)
 	}
 
-	if area := q.Get("area"); area != "" {
-		filters.areaRequested = true
-		if s.store != nil {
-			filters.areaNodes = s.store.resolveAreaNodes(nodeScopeKey(area, dagiSelection{}))
-		} else if s.cfg != nil && s.cfg.Areas != nil {
-			if entry, ok := s.cfg.Areas[area]; ok {
-				if pks, err := s.db.GetNodePubkeysInArea(entry); err == nil {
-					filters.areaNodes = make(map[string]bool, len(pks))
-					for _, pk := range pks {
-						filters.areaNodes[pk] = true
-					}
-				}
-			}
-		}
-	}
-
-	// #740 M2: ?kommune= / ?landsdel= / ?dkregion= / ?postnr=, from one
-	// membership snapshot. Without a store there is no membership: the
-	// filter matches nothing, as an unresolvable area does.
-	var dagiInfo *DagiFilterInfo
-	if d := s.dagiRequest(q); d.asked {
-		filters.dagiRequested = true
-		dagiInfo = &DagiFilterInfo{}
-		var snap *dagiMembershipSnapshot
-		if s.store != nil {
-			snap = s.store.dagiSnapshot()
-		}
-		if snap != nil {
-			if d.unknown == "" {
-				filters.dagiNodes = snap.matching(d.sel)
-			}
-			dagiInfo.UnpositionedHidden = snap.unpositionedVisible(s.cfg)
-		}
-	}
+	// ?area= and the #740 DAGI params (?kommune= / ?landsdel= /
+	// ?dkregion= / ?postnr=), resolved by the helper /api/observers shares.
+	filters.scope = s.nodeListScope(q)
+	dagiInfo := filters.scope.dagiInfo
 
 	var nodes []map[string]interface{}
 	var counts map[string]int
@@ -4068,21 +4025,35 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// or hidden-prefix change is served on the next request (O(1) check).
 	// #633: so is a change of the hidden keys (the snapshot's key epoch),
 	// which the neighbour counts depend on.
-	isDefault := r.URL.RawQuery == ""
+	//
+	// #1217: a query of scope params only (area and the DAGI params, the
+	// ones /api/nodes takes) reads the same default entry and is served a
+	// filtered copy (filterObservers): no second cache entry, no rebuild,
+	// and the entry itself is never changed. Any other param keeps the
+	// uncached build.
+	q := r.URL.Query()
+	cacheable := observersScopeOnly(q)
+	scope := s.nodeListScope(q)
+	scoped := func(resp ObserverListResponse) ObserverListResponse {
+		if !scope.active() {
+			return resp
+		}
+		return filterObservers(resp, scope)
+	}
 	gen := currentVisibilityGen(s.cfg)
 	epoch := s.hiddenKeyEpoch()
 	fresh := func(e *observersCacheEntry) bool {
 		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
 	}
-	if isDefault {
+	if cacheable {
 		if e, ok := s.loadObserversCache(); ok && fresh(e) {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
-			writeJSON(w, e.resp)
+			writeJSON(w, scoped(e.resp))
 			return
 		}
 	}
 
-	if isDefault {
+	if cacheable {
 		v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
 			// Double-check inside the singleflight: another winner
 			// may have just stored a fresh entry.
@@ -4109,19 +4080,19 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 		// served to this request: it falls through to an uncached build.
 		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
-			writeJSON(w, entry.resp)
+			writeJSON(w, scoped(entry.resp))
 			return
 		}
 	}
 
-	// Non-default queries bypass the cache entirely (filters not yet wired),
-	// as does a default one whose flight was built under an older generation.
+	// Other params bypass the cache entirely, as does a default one whose
+	// flight was built under an older generation. The scope still applies.
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, resp)
+	writeJSON(w, scoped(resp))
 }
 
 // buildObserversDefaultResponse runs the underlying SQL pipeline for

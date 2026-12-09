@@ -1984,14 +1984,17 @@
         if (!current()) return stale();
       }
       const dqs = window.DagiFilter ? DagiFilter.queryString() : '';
+      // #1217: the node list and the observers take the same scope; the
+      // server keeps an observer when its own node is in it.
+      const scopeQs = aqs + dqs;
       // Paginate past the server's per-request node cap (listLimits.nodesMax)
       // so actively-relaying repeaters that last advertised hours ago still
       // appear instead of being truncated by the top-N window. See fetchAllNodes.
-      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${aqs}${dqs}`, { ttl: CLIENT_TTL.nodeList });
+      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${scopeQs}`, { ttl: CLIENT_TTL.nodeList });
       if (!current()) return stale();
 
-      // Load observers for jump buttons + map markers
-      const obsData = await api('/observers', { ttl: CLIENT_TTL.observers });
+      // Load observers for jump buttons + map markers (scoped, #1217)
+      const obsData = await api('/observers' + (scopeQs ? '?' + scopeQs.slice(1) : ''), { ttl: CLIENT_TTL.observers });
       if (!current()) return stale();
       nodes = data.nodes || [];
       observers = obsData.observers || [];
@@ -2777,6 +2780,8 @@
   // Expose for testing
   window._mapSelectRefNode = selectReferenceNode;
   window._mapGetNeighborPubkeys = function() { return neighborPubkeys ? Array.from(neighborPubkeys) : []; };
+  // #1217: the drawn markers' labels (a divIcon's alt never reaches the DOM).
+  window._mapDrawnMarkers = function() { return _currentMarkerData.map(function (m) { return { alt: m.alt, approx: !!m.approx }; }); };
 
   function buildPopup(node) {
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
