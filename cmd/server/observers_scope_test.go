@@ -223,6 +223,41 @@ func TestObserversScopeFilter(t *testing.T) {
 	}
 }
 
+// A scope param plus any other param takes the uncached build at the end of
+// handleObservers (no X-Cache-Age-Seconds): the scope still applies there,
+// with the same answer as the cached path.
+func TestObserversScopeUncachedPath(t *testing.T) {
+	_, router := server1217(t, t1217Config())
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		{"x=1", all1217()},
+		{"landsdel=" + ld1217Vest + "&x=1", sorted1217(ob1217Holstebro, ob1217Viborg, ob1217Upper)},
+		{"area=T1217&x=1", sorted1217(ob1217Holstebro)},
+		{"area=T1217&landsdel=" + ld1217Oest + "&x=1", []string{}},
+		{"kommune=9999&x=1", []string{}},
+	}
+	for _, c := range cases {
+		path := "/api/observers?" + c.q
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+		if h := w.Header().Get("X-Cache-Age-Seconds"); h != "" {
+			t.Fatalf("%s: served from the cache (X-Cache-Age-Seconds %q), not the uncached build", path, h)
+		}
+		var resp ObserverListResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if got := ids1217(resp); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.q, got, c.want)
+		}
+	}
+}
+
 // An observer id served upper-case is matched against the lower-case
 // member sets.
 func TestObserversScopeUpperCaseID(t *testing.T) {
