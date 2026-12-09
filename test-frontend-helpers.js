@@ -8054,6 +8054,78 @@ console.log('\n=== analytics.js: Wardriving observer table IATA badge ===');
   });
 }
 
+// ===== roles.js safeCollator + analytics.js: POSIX browser locale (#1219) =====
+console.log('\n=== roles.js safeCollator / analytics.js POSIX locale (#1219) ===');
+{
+  const DK = ['Å', 'Ø', 'Æ', 'Z'];
+  const DK_ORDER = ['Z', 'Æ', 'Ø', 'Å'];
+  function analyticsCtx1219(languages) {
+    const ctx = makeSandbox();
+    ctx.navigator = { languages: languages };
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    loadInCtx(ctx, 'public/analytics.js'); // must not throw
+    return ctx;
+  }
+  function sortedText(ctx, items) {
+    return Array.from(ctx.window._analyticsSortRows(items.map(v => ({ v })), r => r.v, 'text', 'asc'), r => r.v);
+  }
+  function rolesCtx1219() {
+    const ctx = makeSandbox();
+    loadInCtx(ctx, 'public/roles.js');
+    return ctx;
+  }
+  const defaultLocale = new Intl.Collator().resolvedOptions().locale;
+
+  test('analytics.js loads with navigator.languages = ["en-US@posix"] and still sorts', () => {
+    const ctx = analyticsCtx1219(['en-US@posix']);
+    assert.strictEqual(typeof ctx.window._analyticsSortRows, 'function');
+    assert.deepStrictEqual(sortedText(ctx, ['bravo', 'Alpha', 'charlie']), ['Alpha', 'bravo', 'charlie']);
+  });
+
+  test('analytics.js with a valid list ["da-DK","en"] keeps the Danish sort order', () => {
+    const ctx = analyticsCtx1219(['da-DK', 'en']);
+    assert.deepStrictEqual(sortedText(ctx, DK), DK_ORDER);
+  });
+
+  test('analytics.js loads with an empty or undefined language list', () => {
+    for (const langs of [[], undefined]) {
+      const ctx = analyticsCtx1219(langs);
+      assert.deepStrictEqual(sortedText(ctx, ['b', 'a']), ['a', 'b']);
+    }
+  });
+
+  test('safeCollator strips the @posix suffix instead of dropping the tag', () => {
+    const c = rolesCtx1219().window.safeCollator(['en-US@posix'], { sensitivity: 'base' });
+    assert.strictEqual(c.resolvedOptions().locale, 'en-US');
+    assert.strictEqual(c.resolvedOptions().sensitivity, 'base');
+  });
+
+  test('safeCollator keeps a valid list unchanged (same locale and order as Intl.Collator)', () => {
+    const c = rolesCtx1219().window.safeCollator(['da-DK', 'en'], { sensitivity: 'base' });
+    const ref = new Intl.Collator(['da-DK', 'en'], { sensitivity: 'base' });
+    assert.strictEqual(c.resolvedOptions().locale, ref.resolvedOptions().locale);
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+
+  test('safeCollator drops an unrecoverable tag but keeps the valid ones after it', () => {
+    const c = rolesCtx1219().window.safeCollator(['!!', 'da'], {});
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+
+  test('safeCollator falls back to the default locale for empty, undefined or all-invalid input', () => {
+    const safeCollator = rolesCtx1219().window.safeCollator;
+    for (const langs of [[], undefined, null, ['!!']]) {
+      assert.strictEqual(safeCollator(langs, {}).resolvedOptions().locale, defaultLocale, JSON.stringify(langs));
+    }
+  });
+
+  test('safeCollator accepts a single string tag', () => {
+    const c = rolesCtx1219().window.safeCollator('da-DK@posix', {});
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+}
+
 // ===== SUMMARY =====
 Promise.allSettled(pendingTests).then(() => {
   console.log(`\n${'═'.repeat(40)}`);
