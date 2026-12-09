@@ -1594,6 +1594,11 @@ type ObserverResp struct {
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
+	// #1221: the postnummer the observer's own GPS position (HasPosition)
+	// is in, or the nearest within 10 km of it; absent beyond that, for a
+	// hidden observer, with DAGI off, and for every observer without a
+	// position of its own (an estimate has ApproxPostnummer instead).
+	Postnummer *DagiArea `json:"postnummer,omitempty"`
 	// #1122: an observer with no position of its own and no IATA fix,
 	// placed at the postnummer its neighbours put it in. All five are
 	// absent otherwise. approxLat/approxLon is the code's label point, not
