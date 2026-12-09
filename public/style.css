@@ -3868,7 +3868,7 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
    consolidated into the .btn-active-accent rule. */
 
 /* #1232 "My packets" (own-packets-picker.js): the "maybe" marker of a
-   1-byte (possible) match, on Live's feed (and the Packets table). */
+   1-byte (possible) match, on Live's feed and in the Packets table. */
 .mine-maybe {
   display: inline-block;
   flex: none;
@@ -3880,6 +3880,34 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   padding: 0 4px;
   margin-left: 4px;
   vertical-align: middle;
+}
+/* The Packets toolbar control: the field, its × and, after a pick, the
+   option and its note. */
+.filter-bar .filter-group-mine { flex-wrap: wrap; }
+.mine-filter-wrap { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.mine-filter-wrap.is-active input.mine-filter-input { border-color: var(--accent); width: 170px; }
+.mine-filter-possible .filter-checkbox { user-select: none; }
+.col-details-clip > .mine-maybe:first-child { margin: 0 6px 0 0; }
+.mine-filter-wrap .node-filter-dropdown { min-width: 240px; max-width: calc(100vw - 32px); }
+.mine-filter-clear {
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg);
+  color: var(--text-muted); cursor: pointer; height: 34px; min-width: 34px; font-size: 16px; line-height: 1;
+}
+.mine-filter-clear:hover { color: var(--text); }
+.mine-filter-possible { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.mine-filter-note { color: var(--text-muted); font-size: 11px; max-width: 280px; white-space: normal; }
+.mine-filter-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+.mine-filter-key { color: var(--text-muted); font-size: 0.8em; margin-left: 6px; }
+/* The rules above set display, which would beat the hidden attribute. */
+.filter-bar .filter-group-mine [hidden] { display: none; }
+@media (pointer: coarse) {
+  .mine-filter-wrap .node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  .mine-filter-clear { min-width: 44px; height: 44px; }
+}
+@media (max-width: 640px) {
+  .filter-bar.filters-expanded .mine-filter-wrap { width: 100%; }
+  .filter-bar.filters-expanded .mine-filter-wrap input.mine-filter-input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .mine-filter-note { max-width: none; }
 }
 
 /* Hide low-value columns on mobile */

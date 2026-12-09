@@ -1,8 +1,9 @@
 /* test-own-packets-picker.js
  * #1232 M3 — unit tests for the shared "My packets" control
  * (public/own-packets-picker.js, window.OwnPacketsPicker), used by Live and
- * the Packets page. The real modules run in a vm sandbox with a small fake
- * DOM.
+ * the Packets page, and for its use on the Packets page (packets.js
+ * applyMineFilter, the row marker and the hash). The real modules run in vm
+ * sandboxes; the picker gets a small fake DOM.
  */
 'use strict';
 const fs = require('fs');
@@ -342,6 +343,125 @@ test('perf: 30,000 rows filter in < 150 ms with no request', () => {
   assert.strictEqual(out.length, 12000);
   assert.ok(ms < 150, ms + ' ms');
 });
+
+console.log('\n=== Packets page: applyMineFilter, the hash, the row marker ===');
+let fetchCalls = 0;
+function loadPacketsApi() {
+  const env = loadPicker();
+  const ctx = {
+    window: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, innerWidth: 1200, PacketFilter: null,
+      OwnPackets: env.O, OwnPacketsPicker: env.P },
+    document: {
+      readyState: 'complete',
+      createElement: () => ({ style: {}, appendChild() {}, setAttribute() {}, addEventListener() {},
+        querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {}, contains: () => false } }),
+      head: { appendChild() {} }, getElementById: () => null, addEventListener() {}, removeEventListener() {},
+      querySelectorAll: () => [], querySelector: () => null, body: { appendChild() {} },
+    },
+    console, Date, Infinity, Math, Array, Object, String, Number, JSON, RegExp, Error, TypeError, RangeError,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+    fetch: () => { fetchCalls++; return new Promise(() => {}); },
+    performance: { now: () => Date.now() },
+    localStorage: (() => { const s = {}; return { getItem: (k) => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: (k) => { delete s[k]; } }; })(),
+    location: { hash: '' }, history: { replaceState() {} }, CustomEvent: class CustomEvent {},
+    Map, Set, Promise, URLSearchParams,
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    requestAnimationFrame: () => 0, registerPage() {},
+  };
+  vm.createContext(ctx);
+  const load = (file) => {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  };
+  for (const f of ['payload-labels', 'roles', 'app', 'packet-helpers']) load(`public/${f}.js`);
+  vm.runInContext(`window.HopDisplay = { renderHop: function (h) { return h; }, _showFromBtn: function () {} };`, ctx);
+  load('public/packets.js');
+  return { api: ctx._packetsTestAPI, env };
+}
+const restRow = (id, payloadType, d) => ({ id, hash: 'h' + id, payload_type: payloadType, route_type: 1, observer_id: 'o1',
+  timestamp: '2026-01-01T00:00:00Z', first_seen: '2026-01-01T00:00:00Z', raw_hex: '15', decoded_json: JSON.stringify(d) });
+{
+  const { api, env } = loadPacketsApi();
+  const rows = () => [restRow(1, 4, advert(ME, 'Mia Pocket')), restRow(2, 2, dm('a1', '5c')), restRow(3, 2, dm('5c', '5c')), restRow(4, 3, { type: 'ACK' })];
+  test('no node picked: every row passes', () => {
+    api._setMinePicker(null);
+    assert.strictEqual(api.applyMineFilter(rows(), false).length, 4);
+  });
+  const m = mountPicker(env, { opts: { initial: { key: ME } } });
+  test('a picked node keeps its rows; possible only with the option', () => {
+    api._setMinePicker(m.picker);
+    const before = fetchCalls;
+    assert.strictEqual(api.applyMineFilter(rows(), false).map((r) => r.id).join(), '1');
+    m.picker.setPossible(true);
+    assert.strictEqual(api.applyMineFilter(rows(), false).map((r) => r.id).join(), '1,2');
+    assert.strictEqual(fetchCalls, before, 'no request per row');
+  });
+  test('a pinned hash bypasses it, like the other client filters', () => {
+    assert.strictEqual(api.applyMineFilter(rows(), true).length, 4);
+  });
+  test('a possible row\'s Details cell starts with the maybe marker; exact does not', () => {
+    const kept = api.applyMineFilter(rows(), false);
+    const flatPossible = api.buildFlatRowHtml(kept[1]);
+    const flatExact = api.buildFlatRowHtml(kept[0]);
+    assert.ok(/<td class="col-details"><span class="col-details-clip"><span class="mine-maybe"[^>]*>maybe<\/span>/.test(flatPossible), flatPossible);
+    assert.ok(!flatExact.includes('mine-maybe'));
+    const grp = Object.assign(kept[1], { count: 2, observation_count: 2, latest: kept[1].timestamp, _children: [] });
+    assert.ok(/<td class="col-details"><span class="col-details-clip"><span class="mine-maybe"/.test(api.buildGroupRowHtml(grp)));
+  });
+  test('once the filter is off, no row is marked', () => {
+    const kept = api.applyMineFilter(rows(), false);
+    api._setMinePicker(null);
+    api.applyMineFilter(rows(), false);
+    assert.ok(!api.buildFlatRowHtml(kept[1]).includes('mine-maybe'));
+  });
+  test('the hash: mine=<key> and possible=1', () => {
+    api._setFilter('mine', ME);
+    api._setFilter('minePossible', true);
+    const q = api.buildPacketsQuery(15, '', false);
+    assert.ok(q.includes('mine=' + ME + '&possible=1'), q);
+    api._setFilter('minePossible', false);
+    assert.ok(!api.buildPacketsQuery(15, '', false).includes('possible='));
+    api._setFilter('mine', undefined);
+    assert.ok(!api.buildPacketsQuery(15, '', false).includes('mine='));
+  });
+  test('the server query does not carry it (client-side only)', () => {
+    const p = api.buildPacketsParams({ filters: { mine: ME, minePossible: true }, windowMin: 15, limit: 100 });
+    assert.ok(!p.has('mine') && !p.has('possible'), p.toString());
+  });
+}
+
+console.log('\n=== Packets page source checks ===');
+{
+  const src = fs.readFileSync(path.join(__dirname, 'public/packets.js'), 'utf8');
+  const body = (name) => {
+    const i = src.indexOf('function ' + name + '(');
+    assert.ok(i >= 0, name);
+    return src.slice(i, src.indexOf('\n  }\n', i));
+  };
+  test('renderTableRows applies the filter after the packet filter language', () => {
+    const b = body('renderTableRows');
+    const pf = b.indexOf('filters._packetFilter');
+    const mine = b.indexOf('displayPackets = applyMineFilter(displayPackets, hashOnly);');
+    assert.ok(pf >= 0 && mine > pf, 'order');
+  });
+  test('init restores mine and possible from the link', () => {
+    const b = body('init');
+    assert.ok(/OwnPacketsPicker\.readChoice\(_initUrlParams, null\)/.test(b));
+    assert.ok(/filters\.mine = _mineChoice\.key/.test(b));
+    assert.ok(/filters\.minePossible = !!_mineChoice\.possible/.test(b));
+  });
+  test('the picker control is DOM-built: no innerHTML in own-packets-picker.js', () => {
+    const p = fs.readFileSync(path.join(__dirname, 'public/own-packets-picker.js'), 'utf8');
+    assert.ok(!/innerHTML|insertAdjacentHTML/.test(p));
+  });
+  test('index.html loads the picker after the matcher and before live.js and packets.js', () => {
+    const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
+    const at = (f) => html.indexOf('src="' + f + '?');
+    assert.ok(at('own-packets.js') > 0 && at('own-packets-picker.js') > at('own-packets.js'));
+    assert.ok(at('live.js') > at('own-packets-picker.js') && at('packets.js') > at('own-packets-picker.js'));
+  });
+}
 
 Promise.all(pending).then(() => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
