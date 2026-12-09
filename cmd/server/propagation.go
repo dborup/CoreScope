@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/binary"
 	"math"
+	"math/bits"
 	"net/http"
 	"sort"
 	"strconv"
@@ -35,7 +37,8 @@ import (
 // allocation) and prefixes are packed into a uint64 for the lookup. The
 // state is bounded: propEdgeCap edges with batch LRU by lastSeen, a ring of
 // propRingHours hourly buckets, at most propNodeCap short-neighbour node
-// rows and propTxMarkCap per-transmission dedup entries.
+// rows of at most propNbrCap named neighbours each, and propTxMarkCap
+// per-transmission dedup entries.
 //
 // GET /api/analytics/propagation copies that state under propagationIndex.mu
 // only (no s.mu, no SQL): the hour ring and a fixed-size value per edge last
@@ -44,6 +47,14 @@ import (
 // is released (propBuild): the per-edge hour walk, the isolation tests, the
 // hidden check, the endpoint lookups, sorting and JSON.
 //
+// #1225 M1 judges the suspect rule per node (propJudge, in propBuild after
+// the lock): a neighbour row names who the relay neighbours were, so a
+// neighbour that hears the same far cluster in the same hour (it travels
+// with the node) does not vouch, and isolated hours add up across all of a
+// node's long edges. The request copies the non-observer ends' rows into
+// buffers sized before the read lock; the judgement works on bit sets of
+// the 14 days, so its cost does not grow with the hours.
+//
 // M2a adds, all in propBuild after the lock: the per-hour hub-collapsed
 // edge count (hubEdges, lifted), openings[] (runs of lifted hours, gaps of
 // at most propOpeningGapHours merged), a from/to range instead of hours,
@@ -51,9 +62,9 @@ import (
 // classified transmission). O(edge-hours in the window).
 //
 // Memory with every cap filled (5,000 edges with SNR histograms, 5,000
-// short-neighbour rows, 2,048 per-tx marks) is about 2.6 MiB, plus about
-// 0.36 MiB for the resolver at 1,695 nodes (BenchmarkPropagation_1111_
-// MemoryAtCap, _ResolverMemory).
+// short-neighbour rows of 16 neighbours, 2,048 per-tx marks) is about
+// 10.0 MiB (8.1 MiB of it the rows), plus about 0.36 MiB for the resolver
+// at 1,695 nodes (BenchmarkPropagation_1111_MemoryAtCap, _ResolverMemory).
 
 const (
 	propLongHopKm      = 150.0
@@ -63,15 +74,18 @@ const (
 	propEdgeEvictBatch = propEdgeCap / 10
 	propRingHours      = 384  // 16 days: 14 persistent days plus the current one
 	propNodeCap        = 5000 // short-neighbour rows (~3x today's node count)
+	propNbrCap         = 16   // neighbours kept per row, least recently heard dropped (#1225)
 	propTxMarkCap      = 2048 // per-tx dedup entries; a miss is recomputed
 
 	// Persistent edge (owner decision 1): seen on >= 7 of the last 14 UTC
 	// days, today included.
 	propPersistMinDays    = 7
 	propPersistWindowDays = 14
-	// Suspect edge (owner decision 3): an endpoint without a neighbour under
-	// propShortNbrKm in >= 80 % of >= 4 of the edge's hours. Listed, not
-	// excluded.
+	// Suspect edge (owner decision 3, judged per node since #1225): an
+	// endpoint isolated in >= 4 of its long-edge hours and in >= 80 % of
+	// them, where a neighbour under propShortNbrKm that itself has a long
+	// edge that hour to near the endpoint's far partners does not count
+	// (it travels with the endpoint). Listed, not excluded.
 	propSuspectMinHours = 4
 	propSuspectShareNum = 4 // 4/5 = 80 %
 	propSuspectShareDen = 5
@@ -217,20 +231,21 @@ type propagationIndex struct {
 	r       *propResolver
 	edges   map[propEdgeKey]*propEdge
 	ring    [propRingHours]propBucket
-	short   map[propNodeKey]*propHourBits // node -> hours with a neighbour < propShortNbrKm
-	marks   map[int][]propEdgeKey         // tx ID -> long edges already counted for it
-	pairs   []propPair                    // scratch
-	pairs2  []propPair                    // scratch (rebuild)
-	resBuf  []int32                       // scratch: resolved hops of one path
-	txEdges []propEdgeKey                 // scratch (bulk)
-	evicted uint64                        // edges dropped by the LRU cap
-	minHour int32                         // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
+	short   map[propNodeKey]*propNbrRow // node -> its relay neighbours < propShortNbrKm, by hour
+	marks   map[int][]propEdgeKey       // tx ID -> long edges already counted for it
+	pairs   []propPair                  // scratch
+	pairs2  []propPair                  // scratch (rebuild)
+	resBuf  []int32                     // scratch: resolved hops of one path
+	txEdges []propEdgeKey               // scratch (bulk)
+	nbrN    int                         // neighbour entries over all short rows (sizes a request's copy)
+	evicted uint64                      // edges dropped by the LRU cap
+	minHour int32                       // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
 }
 
 func newPropagationIndex() *propagationIndex {
 	return &propagationIndex{
 		edges: make(map[propEdgeKey]*propEdge, 256),
-		short: make(map[propNodeKey]*propHourBits, 256),
+		short: make(map[propNodeKey]*propNbrRow, 256),
 		marks: make(map[int][]propEdgeKey, 256),
 	}
 }
@@ -663,10 +678,10 @@ func propHasKey(list []propEdgeKey, k propEdgeKey) bool {
 // appended and counted. Returns the updated list.
 func (ix *propagationIndex) applyPairs(r *propResolver, pairs []propPair, hour int32, ts int64, txEdges []propEdgeKey) []propEdgeKey {
 	for _, p := range pairs {
-		if p.km < propShortNbrKm {
+		if propNear(p.km) {
 			if !p.obsEdge {
-				ix.markShort(r.raw[p.a], hour)
-				ix.markShort(r.raw[p.b], hour)
+				ix.markShort(r.raw[p.a], r.raw[p.b], hour)
+				ix.markShort(r.raw[p.b], r.raw[p.a], hour)
 			}
 			continue
 		}
@@ -732,16 +747,61 @@ func (ix *propagationIndex) bucket(hour int32) *propBucket {
 	return b
 }
 
-func (ix *propagationIndex) markShort(pk propNodeKey, hour int32) {
-	hb := ix.short[pk]
-	if hb == nil {
+// propNear is the suspect rule's "near": under propShortNbrKm (strictly).
+func propNear(km float64) bool { return km < propShortNbrKm }
+
+// propNbr is one relay neighbour of a node and the hours it was adjacent.
+type propNbr struct {
+	k     propNodeKey
+	hours propHourBits
+}
+
+// propNbrRow is a node's relay neighbours under propShortNbrKm (#1225):
+// any is every hour with one (it survives a neighbour's eviction), nbrs who
+// they were, at most propNbrCap, the least recently heard dropped first.
+// pfx[i] is the first 8 bytes of nbrs[i].k, so the ingest-side lookup scans
+// one small array and compares a full key only on a prefix match.
+type propNbrRow struct {
+	any  propHourBits
+	pfx  [propNbrCap]uint64
+	nbrs []propNbr
+}
+
+func propKeyPfx(k *propNodeKey) uint64 { return binary.LittleEndian.Uint64(k[:8]) }
+
+// markShort records that nbr was pk's relay neighbour in hour.
+func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
+	row := ix.short[pk]
+	if row == nil {
 		if len(ix.short) >= propNodeCap {
 			ix.evictShort(propNodeCap / 10)
 		}
-		hb = &propHourBits{}
-		ix.short[pk] = hb
+		row = &propNbrRow{}
+		ix.short[pk] = row
 	}
-	hb.set(hour)
+	row.any.set(hour)
+	p := propKeyPfx(&nbr)
+	for i, x := range row.pfx[:len(row.nbrs)] {
+		if x == p && row.nbrs[i].k == nbr {
+			row.nbrs[i].hours.set(hour)
+			return
+		}
+	}
+	i := len(row.nbrs)
+	if i < propNbrCap {
+		row.nbrs = append(row.nbrs, propNbr{k: nbr})
+		ix.nbrN++
+	} else {
+		i = 0
+		for j := range row.nbrs {
+			if row.nbrs[j].hours.last < row.nbrs[i].hours.last {
+				i = j
+			}
+		}
+		row.nbrs[i] = propNbr{k: nbr}
+	}
+	row.pfx[i] = p
+	row.nbrs[i].hours.set(hour)
 }
 
 // evictEdges drops the n least recently seen edges: batch LRU by lastSeen,
@@ -776,11 +836,12 @@ func (ix *propagationIndex) evictShort(n int) {
 		last int32
 	}
 	all := make([]kv, 0, len(ix.short))
-	for k, hb := range ix.short {
-		all = append(all, kv{k, hb.last})
+	for k, row := range ix.short {
+		all = append(all, kv{k, row.any.last})
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].last < all[j].last })
 	for i := 0; i < n && i < len(all); i++ {
+		ix.nbrN -= len(ix.short[all[i].k].nbrs)
 		delete(ix.short, all[i].k)
 	}
 }
@@ -1069,15 +1130,31 @@ func (s *PacketStore) propNow() time.Time {
 // propagationIndex.mu: plain values only, nothing that points into the
 // index, so the walk after the lock reads no shared state.
 type propSnapEdge struct {
-	k              propEdgeKey
-	hours          propHourBits
-	shortA, shortB propHourBits // short-neighbour hours of a non-observer end; zero for the observer end or without a row
-	first, last    int64
-	median         float64
-	km             float32
-	packets, snrN  uint32
-	obsSide        uint8
-	hasMedian      bool
+	k             propEdgeKey
+	hours         propHourBits
+	first, last   int64
+	median        float64
+	km            float32
+	packets, snrN uint32
+	obsSide       uint8
+	hasMedian     bool
+}
+
+// propSnapRow is a request's copy of one propNbrRow: its neighbours are
+// propSnapshot.nbrs[lo:hi].
+type propSnapRow struct {
+	any    propHourBits
+	lo, hi int32
+}
+
+// propSnapBufs holds a snapshot's copy of the neighbour rows: rows maps a
+// non-observer end that has a row to its index in rowData, whose
+// neighbours are nbrs[lo:hi]. No pointers inside: nothing for the GC to
+// scan.
+type propSnapBufs struct {
+	rows    map[propNodeKey]int32
+	rowData []propSnapRow
+	nbrs    []propNbr
 }
 
 // propSnapshot is a request's copy of the index. r is shared, not copied:
@@ -1086,6 +1163,7 @@ type propSnapshot struct {
 	r       *propResolver
 	ring    [propRingHours]propBucket
 	edges   []propSnapEdge
+	b       *propSnapBufs // the non-observer ends' neighbour rows
 	tracked int
 	evicted uint64
 	minHour int32
@@ -1097,6 +1175,15 @@ type propSnapshot struct {
 type propWindow struct {
 	fromHour, toHour, nowHour, persistFrom int32
 	fromUnix                               int64
+}
+
+// snapFrom is the oldest lastSeen a request copies: every edge with an hour
+// in the window or in the 14 days the suspect rule judges a node over.
+func (w propWindow) snapFrom() int64 {
+	if p := int64(w.persistFrom) * 3600; p < w.fromUnix {
+		return p
+	}
+	return w.fromUnix
 }
 
 func (e *propEdge) median() (float64, bool) {
@@ -1114,21 +1201,46 @@ func (e *propEdge) median() (float64, bool) {
 	return 0, false
 }
 
-// snapshot copies what a request needs: the hour ring and every edge last
-// seen in the window (an edge last seen before it has no hour in the
-// window, so it is in no bucket, no list and not withheld). Per edge that
-// is a fixed-size copy, two short-row lookups and the SNR median (at most
-// propSNRBins steps), so the read lock is held for O(edges), never for the
-// per-hour walk. The slice is allocated before the lock.
+// snapshot copies what a request needs: the hour ring, every edge last
+// seen since fromUnix (an older edge has no hour in the window or the 14
+// judged days, so it is in no bucket, no list, no judgement and not
+// withheld) and the neighbour row of each non-observer end. Per edge that
+// is a fixed-size copy, the SNR median (at most propSNRBins steps) and per
+// new end one row lookup plus at most propNbrCap neighbours, so the read
+// lock is held for O(edges), never for the per-hour walk. The edge slice and
+// the row buffers are allocated before the lock.
 func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
+	// Sized before the lock: at most two rows per edge, at most nbrN
+	// neighbours, so the copy under the lock does not grow them (unless
+	// ingest adds rows in between).
 	ix.mu.RLock()
-	n := len(ix.edges)
+	n, rowsN, nbrN := len(ix.edges), len(ix.short), ix.nbrN
 	ix.mu.RUnlock()
-	snap := propSnapshot{edges: make([]propSnapEdge, 0, n)}
+	if rowsN > 2*n {
+		rowsN = 2 * n
+	}
+	if nbrN > rowsN*propNbrCap {
+		nbrN = rowsN * propNbrCap
+	}
+	sb := &propSnapBufs{rows: make(map[propNodeKey]int32, rowsN), rowData: make([]propSnapRow, 0, rowsN), nbrs: make([]propNbr, 0, nbrN)}
+	snap := propSnapshot{edges: make([]propSnapEdge, 0, n), b: sb}
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	snap.r, snap.ring, snap.tracked, snap.evicted, snap.minHour = ix.r, ix.ring, len(ix.edges), ix.evicted, ix.minHour
+	row := func(k propNodeKey) {
+		if _, done := sb.rows[k]; done {
+			return
+		}
+		nr := ix.short[k]
+		if nr == nil {
+			return // no row: nothing to copy (a repeat costs one more miss)
+		}
+		lo := int32(len(sb.nbrs))
+		sb.nbrs = append(sb.nbrs, nr.nbrs...)
+		sb.rows[k] = int32(len(sb.rowData))
+		sb.rowData = append(sb.rowData, propSnapRow{any: nr.any, lo: lo, hi: int32(len(sb.nbrs))})
+	}
 	for k, e := range ix.edges {
 		if e.last < fromUnix {
 			continue
@@ -1138,23 +1250,323 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 		v := &snap.edges[len(snap.edges)-1]
 		v.median, v.hasMedian = e.median()
 		if e.obsSide&1 == 0 {
-			if hb := ix.short[k.a]; hb != nil {
-				v.shortA = *hb
-			}
+			row(k.a)
 		}
 		if e.obsSide&2 == 0 {
-			if hb := ix.short[k.b]; hb != nil {
-				v.shortB = *hb
-			}
+			row(k.b)
 		}
 	}
 	return snap
 }
 
-// isolated reports whether hour h has an endpoint (not the observer end)
-// without a short neighbour.
-func (v *propSnapEdge) isolated(h int32) bool {
-	return (v.obsSide&1 == 0 && !v.shortA.has(h)) || (v.obsSide&2 == 0 && !v.shortB.has(h))
+// ---- the suspect rule (#1225) ----
+
+// propWinBits is a set of hours of the 14 judged days: bit i is hour
+// persistFrom+i (at most 14*24 hours).
+type propWinBits [propRingHours / 64]uint64
+
+func (b *propWinBits) has(i int32) bool { return b[i/64]&(1<<(uint32(i)%64)) != 0 }
+func (b *propWinBits) empty() bool      { return *b == propWinBits{} }
+
+func (b *propWinBits) or(o *propWinBits) {
+	for j := range b {
+		b[j] |= o[j]
+	}
+}
+
+func (b *propWinBits) count() int {
+	n := 0
+	for _, w := range b {
+		n += bits.OnesCount64(w)
+	}
+	return n
+}
+
+// andCount is the number of hours in both b and o.
+func (b *propWinBits) andCount(o *propWinBits) int {
+	n := 0
+	for j := range b {
+		n += bits.OnesCount64(b[j] & o[j])
+	}
+	return n
+}
+
+// window returns b's hours in [from, to] (to-from < propRingHours) as bit
+// h-from, a word at a time: the ring rotated to start at from, with the
+// hours the ring does not hold (after last, or before last-propRingHours+1)
+// cleared.
+func (b *propHourBits) window(from, to int32) propWinBits {
+	return b.windowAnd(from, to, &propWinAll)
+}
+
+var propWinAll = propWinBits{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+
+// windowAnd is window(from, to) & mask; words where mask is zero are not
+// computed.
+func (b *propHourBits) windowAnd(from, to int32, mask *propWinBits) propWinBits {
+	var out propWinBits
+	if b.last == 0 {
+		return out
+	}
+	hi, lo := to, from
+	if b.last < hi {
+		hi = b.last
+	}
+	if l := b.last - propRingHours + 1; l > lo {
+		lo = l
+	}
+	if hi < lo {
+		return out
+	}
+	const nw = uint32(len(b.w))
+	off := uint32(from) % propRingHours
+	a, z := uint32(lo-from), uint32(hi-from) // keep bits a..z
+	for j := range out {
+		base := uint32(j) * 64
+		if mask[j] == 0 || base+63 < a || base > z {
+			continue
+		}
+		pos := (off + base) % propRingHours
+		wi, sh := pos/64, pos%64
+		v := b.w[wi] >> sh
+		if sh != 0 {
+			v |= b.w[(wi+1)%nw] << (64 - sh)
+		}
+		if a > base {
+			v &= ^uint64(0) << (a - base)
+		}
+		if z < base+63 {
+			v &= ^uint64(0) >> (63 - (z - base))
+		}
+		out[j] = v & mask[j]
+	}
+	return out
+}
+
+// propJudgeNode is one end of a judged edge.
+type propJudgeNode struct {
+	n        int32       // resolver node index
+	e0, e1   int32       // its edges: adj[e0:e1]
+	all, own propWinBits // hours with a long edge; with one where it is not the observer end
+	iso      propWinBits // own hours in which it was isolated
+	suspect  bool
+}
+
+// propVerdict is the judgement of one snapshot edge.
+type propVerdict struct {
+	ia, ib  int32 // resolver node indices; valid when ok
+	ok      bool  // both ends are in the resolver
+	isol    int   // its hours of the 14 days in which a non-observer end was isolated
+	suspect bool
+}
+
+// propJudge applies the suspect rule over the 14 days ending at nowHour,
+// after the lock, to every snapshot edge whose ends are in the resolver
+// (hidden identities' too: they are judged, never listed).
+//
+// A node X is isolated in hour h (one in which it has a long edge where it
+// is not the observer end) unless one of its relay neighbours under
+// propShortNbrKm in h vouches for it. A neighbour N vouches unless, in h,
+// N has a long edge (observer end included) to a node under
+// propShortNbrKm from one of X's long-edge partners in h: then N hears the
+// same far cluster and travels with X (an onboard observer, sibling or
+// room). X is suspect when it is isolated in >= propSuspectMinHours of its
+// own hours and in >= propSuspectShare of them, counted across all its
+// long edges; each of its edges with one of those isolated hours is then
+// suspect.
+//
+// All hours are judged at once, as bit sets: per (X, N) the co-moving
+// hours are the OR of ew[ex] & ew[ey] over every pair of their edges whose
+// far ends are near each other, so the cost is O(edges of the 14 days) for
+// the masks plus, per neighbour row entry, |X's edges| x |N's edges|
+// distance tests (only for pairs that share an hour), independent of the
+// number of hours.
+func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
+	out := make([]propVerdict, len(snap.edges))
+	r := snap.r
+	if r == nil {
+		return out
+	}
+	ew := make([]propWinBits, len(snap.edges))
+	slot := make([]int32, len(r.nodes)) // resolver index -> 1 + index in nodes
+	judged, nNodes := 0, int32(0)
+	for i := range snap.edges {
+		e := &snap.edges[i]
+		v := &out[i]
+		var okA, okB bool
+		v.ia, okA = propNodeIndex(r, e.k.a)
+		v.ib, okB = propNodeIndex(r, e.k.b)
+		v.ok = okA && okB
+		if !v.ok {
+			continue
+		}
+		ew[i] = e.hours.window(w.persistFrom, w.nowHour)
+		if ew[i].empty() {
+			continue
+		}
+		judged++
+		for _, n := range [2]int32{v.ia, v.ib} {
+			if slot[n] == 0 {
+				nNodes++
+				slot[n] = nNodes
+			}
+		}
+	}
+	nodes := make([]propJudgeNode, nNodes)
+	for i := range snap.edges {
+		v := &out[i]
+		if !v.ok || ew[i].empty() {
+			continue
+		}
+		for side, n := range [2]int32{v.ia, v.ib} {
+			x := &nodes[slot[n]-1]
+			x.n = n
+			x.e1++ // degree for now
+			x.all.or(&ew[i])
+			if snap.edges[i].obsSide&(1<<side) == 0 {
+				x.own.or(&ew[i])
+			}
+		}
+	}
+	if judged == 0 {
+		return out
+	}
+	adj := make([]int32, 2*judged)
+	var at int32
+	for j := range nodes {
+		d := nodes[j].e1
+		nodes[j].e0, nodes[j].e1 = at, at
+		at += d
+	}
+	for i := range snap.edges {
+		if !out[i].ok || ew[i].empty() {
+			continue
+		}
+		for _, n := range [2]int32{out[i].ia, out[i].ib} {
+			x := &nodes[slot[n]-1]
+			adj[x.e1] = int32(i)
+			x.e1++
+		}
+	}
+	other := func(e, n int32) *nodeInfo {
+		v := &out[e]
+		if v.ia == n {
+			return &r.nodes[v.ib]
+		}
+		return &r.nodes[v.ia]
+	}
+	// coMoving is the hours of want in which y has a long edge to a node
+	// near one of x's partners that hour.
+	coMoving := func(x, y *propJudgeNode, want *propWinBits) propWinBits {
+		var cm propWinBits
+		for _, ex := range adj[x.e0:x.e1] {
+			var mx propWinBits
+			for k := range mx {
+				mx[k] = ew[ex][k] & want[k]
+			}
+			if mx.empty() {
+				continue
+			}
+			p := other(ex, x.n)
+			for _, ey := range adj[y.e0:y.e1] {
+				var both propWinBits
+				for k := range both {
+					both[k] = mx[k] & ew[ey][k] &^ cm[k]
+				}
+				if both.empty() {
+					continue
+				}
+				q := other(ey, y.n)
+				if propNear(haversineKm(p.Lat, p.Lon, q.Lat, q.Lon)) {
+					cm.or(&both)
+				}
+			}
+		}
+		return cm
+	}
+	for j := range nodes {
+		x := &nodes[j]
+		if x.own.empty() {
+			continue
+		}
+		ri, ok := snap.b.rows[r.raw[x.n]]
+		if !ok {
+			x.iso = x.own // no relay neighbour at all
+		} else {
+			// Per hour: isolated without any neighbour, or when every
+			// neighbour present travels with x; only x's own hours with a
+			// neighbour (open) need the neighbours, and the walk stops once
+			// every open hour is vouched for. A neighbour that is not a
+			// judged node has no long edge and vouches whenever present. An
+			// open hour with no listed neighbour present lost it to the row
+			// cap (propNbrCap): it vouches, as any neighbour did before
+			// #1225. The cap can also cut the other way: if a dropped
+			// neighbour would have vouched while the listed ones present
+			// all travel with x, the hour counts as isolated. Rare with 16
+			// most recently heard neighbours kept.
+			row := &snap.b.rowData[ri]
+			anyH := row.any.window(w.persistFrom, w.nowHour)
+			var open, present, vouch propWinBits
+			for k := range open {
+				open[k] = x.own[k] & anyH[k]
+			}
+			left := !open.empty() // an open hour not vouched for yet
+			for k := row.lo; k < row.hi && left; k++ {
+				nb := &snap.b.nbrs[k]
+				p := nb.hours.windowAnd(w.persistFrom, w.nowHour, &open)
+				if p.empty() {
+					continue
+				}
+				present.or(&p)
+				if ni, ok := r.byRaw[nb.k]; ok && slot[ni] != 0 {
+					y := &nodes[slot[ni]-1]
+					var want propWinBits
+					for i := range want {
+						want[i] = p[i] &^ vouch[i] & y.all[i]
+					}
+					if !want.empty() {
+						cm := coMoving(x, y, &want)
+						for i := range p {
+							p[i] &^= cm[i]
+						}
+					}
+				}
+				vouch.or(&p)
+				left = false
+				for i := range open {
+					if open[i]&^vouch[i] != 0 {
+						left = true
+						break
+					}
+				}
+			}
+			for k := range x.iso {
+				x.iso[k] = x.own[k]&^anyH[k] | open[k]&present[k]&^vouch[k]
+			}
+		}
+		isoN := x.iso.count()
+		x.suspect = isoN >= propSuspectMinHours && isoN*propSuspectShareDen >= x.own.count()*propSuspectShareNum
+	}
+	for i := range snap.edges {
+		v := &out[i]
+		if !v.ok || ew[i].empty() {
+			continue
+		}
+		e := &snap.edges[i]
+		var iso propWinBits
+		for side, n := range [2]int32{v.ia, v.ib} {
+			if e.obsSide&(1<<side) != 0 {
+				continue
+			}
+			x := &nodes[slot[n]-1]
+			iso.or(&x.iso)
+			if x.suspect && ew[i].andCount(&x.iso) > 0 {
+				v.suspect = true
+			}
+		}
+		v.isol = ew[i].andCount(&iso)
+	}
+	return out
 }
 
 // propNewResponse is the empty response and the hour window of a request
@@ -1209,7 +1621,7 @@ func (s *PacketStore) propServe(resp PropagationResponse, w propWindow) Propagat
 		return resp
 	}
 	hidden := s.hiddenRowPredicate()
-	snap := s.prop.snapshot(w.fromUnix)
+	snap := s.prop.snapshot(w.snapFrom())
 	propBuild(&resp, &snap, hidden, w)
 	return resp
 }
@@ -1244,35 +1656,34 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 		}
 	}
 	r := snap.r
+	verdicts := propJudge(snap, w)
 	views := make([]propEdgeView, 0, 64)
 	for i := range snap.edges {
 		e := &snap.edges[i]
 		// Only edges with an hour in the window (a from/to range can end
-		// before an edge's lastSeen, #1111 M2a).
+		// before an edge's lastSeen, #1111 M2a; the snapshot also holds
+		// older edges of the 14 judged days, #1225).
 		if !e.hours.anyIn(w.fromHour, w.toHour) {
 			continue
 		}
 		// Hidden identities (#1023) are left out of every list, of the
 		// hourly edges / maxKm / hubEdges and of openings; uniquePackets
 		// still counts their packets.
-		ia, okA := propNodeIndex(r, e.k.a)
-		ib, okB := propNodeIndex(r, e.k.b)
-		if !okA || !okB || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
+		vd := &verdicts[i]
+		ia, ib := vd.ia, vd.ib
+		if !vd.ok || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
 			resp.WithheldEdges++
 			continue
 		}
 		days := 0
 		lastDay := int32(-1)
-		hoursN, isol := 0, 0
+		hoursN := 0
 		e.hours.each(w.persistFrom, w.nowHour, func(h int32) {
 			if d := h / 24; d != lastDay {
 				days++
 				lastDay = d
 			}
 			hoursN++
-			if e.isolated(h) {
-				isol++
-			}
 		})
 		persistent := days >= propPersistMinDays
 		km := math.Round(float64(e.km)*10) / 10
@@ -1286,8 +1697,8 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 				hb.MaxKm = km
 			}
 		})
-		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: isol, persistent: persistent,
-			suspect: hoursN >= propSuspectMinHours && isol*propSuspectShareDen >= hoursN*propSuspectShareNum})
+		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: vd.isol, persistent: persistent,
+			suspect: vd.suspect})
 	}
 	propFillHours(resp.Buckets, w.fromHour)
 	byHour := propHourEdges(resp.Buckets, views, w)
