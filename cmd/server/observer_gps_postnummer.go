@@ -12,7 +12,7 @@ package main
 //   - inside a postnummer: that code (a street postcode its group);
 //   - outside every postnummer but within observerGPSCoastKm (dhm.SeaBufferM,
 //     the 250 m strip of sea the Danish layers already count as Denmark,
-//     #1123) of Danish land, the DAGI regions: the nearest code, as the
+//     #1123) of Danish land, the DAGI kommuner: the nearest code, as the
 //     #1122 placement gives it. That keeps an observer on a pier or a boat
 //     in a harbour placed;
 //   - anything else (at sea beyond the strip, Germany, Sweden): nothing,
@@ -43,7 +43,7 @@ import (
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// observerGPSCoastKm is how far off Danish land (the DAGI regions) a GPS
+// observerGPSCoastKm is how far off Danish land (the DAGI kommuner) a GPS
 // position may lie and still get the nearest postnummer: the 250 m sea
 // strip of #1123, in km.
 const observerGPSCoastKm = dhm.SeaBufferM / 1000.0
@@ -52,20 +52,30 @@ const observerGPSCoastKm = dhm.SeaBufferM / 1000.0
 // file comment: the code it is in, else (within observerGPSCoastKm of
 // Danish land) the nearest; ok false for none. Both tests are the existing
 // grid-indexed ones (find, nearest), and the coast test runs only for a
-// position outside every postnummer.
+// position outside every postnummer. Land is the kommune layer: the same
+// land as the 5 regions, but its 99 features have small bboxes, so the
+// search skips nearly all of them (#1224 F2).
 func (idx *dagiIndex) gpsPostnummer(lat, lon float64) (DagiArea, bool) {
 	x, y, ok := idx.units(lat, lon)
 	if !ok {
 		return DagiArea{}, false
 	}
 	if idx.layers[DagiPostnummer].find(x, y) < 0 {
-		rl := &idx.layers[DagiRegion]
-		if rl.find(x, y) < 0 && rl.nearest(lat, lon, x, y, observerGPSCoastKm, idx.quantum) < 0 {
+		land := &idx.layers[DagiKommune]
+		if land.find(x, y) < 0 && land.nearest(lat, lon, x, y, observerGPSCoastKm, idx.quantum) < 0 {
 			return DagiArea{}, false
 		}
 	}
-	area, _, _, ok := idx.postnummerPlacement(lat, lon, observerPostnummerCapKm)
-	return area, ok
+	// Inside a postnummer the cap is not read. In the strip the nearest
+	// code is nearly always within the strip too, and a search that finds
+	// one there has the 10 km answer (the nearest of all), so only a miss
+	// pays for the 10 km search.
+	for _, capKm := range []float64{observerGPSCoastKm, observerPostnummerCapKm} {
+		if area, _, _, ok := idx.postnummerPlacement(lat, lon, capKm); ok {
+			return area, true
+		}
+	}
+	return DagiArea{}, false
 }
 
 // observerGPSPostnummer is, by lowercase observer id, the postnummer of

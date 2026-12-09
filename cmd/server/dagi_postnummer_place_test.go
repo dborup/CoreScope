@@ -7,6 +7,7 @@ package main
 
 import (
 	"math"
+	"math/rand"
 	"testing"
 )
 
@@ -271,5 +272,57 @@ func BenchmarkDagiPostnummerPlacement(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		p := pts[i%len(pts)]
 		idx.postnummerPlacement(p[0], p[1], observerPostnummerCapKm)
+	}
+}
+
+// nearest reads only the bands and edges near the point, and each feature
+// once without a set (#1224 F2); the answer must be the full scan's: every
+// edge of every feature measured, the nearest within the cap, precedence
+// on a tie. On the real asset, for every layer, at the #1224 strip, 1 km
+// and the #1122 cap, at random positions and at positions just off a
+// border (a random vertex moved up to 12 km, half of them up to 400 m).
+func TestDagiNearestMatchesFullScan(t *testing.T) {
+	idx := dagiTestIndex(t)
+	rng := rand.New(rand.NewSource(1224))
+	var pts [][2]float64
+	for i := 0; i < 40; i++ {
+		pts = append(pts, [2]float64{54.4 + 3.5*rng.Float64(), 7.8 + 7.5*rng.Float64()})
+	}
+	pn := &idx.layers[DagiPostnummer]
+	for i := 0; i < 120; i++ {
+		f := &pn.features[rng.Intn(len(pn.features))]
+		s := f.segs[rng.Intn(len(f.segs))]
+		r := 0.11 // degrees of latitude, about 12 km
+		if i%2 == 0 {
+			r = 0.0036 // about 400 m
+		}
+		pts = append(pts, [2]float64{s.y0*idx.quantum + r*(2*rng.Float64()-1), s.x0*idx.quantum + 1.7*r*(2*rng.Float64()-1)})
+	}
+	for _, l := range []DagiLayer{DagiPostnummer, DagiKommune, DagiRegion} {
+		li := &idx.layers[l]
+		for _, p := range pts {
+			lat, lon := p[0], p[1]
+			x, y, _ := idx.units(lat, lon)
+			kmY := 110.574 * idx.quantum
+			kmX := 111.320 * idx.quantum * math.Cos(lat*math.Pi/180)
+			dist := make([]float64, len(li.features))
+			for i := range li.features {
+				dist[i] = math.Inf(1)
+				for _, s := range li.features[i].segs {
+					dist[i] = math.Min(dist[i], dagiSegDistance(s.x0*kmX, s.y0*kmY, s.x1*kmX, s.y1*kmY, x*kmX, y*kmY))
+				}
+			}
+			for _, capKm := range []float64{observerGPSCoastKm, 1, observerPostnummerCapKm} {
+				want := int32(-1)
+				for i := range li.features {
+					if dist[i] <= capKm && (want < 0 || dist[i] < dist[want] || (dist[i] == dist[want] && dagiPrecedes(&li.features[i], &li.features[want]))) {
+						want = int32(i)
+					}
+				}
+				if got := li.nearest(lat, lon, x, y, capKm, idx.quantum); got != want {
+					t.Errorf("layer %v (%.5f, %.5f) cap %v km: nearest %d, full scan %d", l, lat, lon, capKm, got, want)
+				}
+			}
+		}
 	}
 }

@@ -3,7 +3,8 @@ package main
 // #1221 M1: an observer whose position comes from its own adverts (a real
 // node position, hasPosition) carries the postnummer that position is in,
 // as `postnummer` ({code, name}), on GET /api/observers and the detail. The
-// lookup is dagiIndex.placePostnummer under the #1122 cap; it runs when the
+// lookup is dagiIndex.gpsPostnummer (#1224 F1): the code the position is in,
+// or within 250 m of Danish land the nearest, else none; it runs when the
 // cached default list is filled, and the detail reads that entry.
 //
 // These tests read the wire JSON (not ObserverResp's fields), so they also
@@ -206,13 +207,13 @@ func TestObserverGPSPostnummerRule(t *testing.T) {
 		t.Errorf("Aarhus C: %+v %v, want 8000 Aarhus C", area, ok)
 	}
 
-	// The pier: outside every postnummer and every region, within 250 m of
-	// the coast, so the nearest code.
+	// The pier: outside every postnummer, kommune and region, within 250 m
+	// of the coast, so the nearest code.
 	px, py := gp1221PierAt[1]/idx.quantum, gp1221PierAt[0]/idx.quantum
-	if inPostnummer(gp1221PierAt) || idx.layers[DagiRegion].find(px, py) >= 0 {
+	if inPostnummer(gp1221PierAt) || idx.layers[DagiKommune].find(px, py) >= 0 || idx.layers[DagiRegion].find(px, py) >= 0 {
 		t.Fatalf("the pier point is on land; the coast case needs one just off it")
 	}
-	if idx.layers[DagiRegion].nearest(gp1221PierAt[0], gp1221PierAt[1], px, py, 0.1, idx.quantum) < 0 {
+	if idx.layers[DagiKommune].nearest(gp1221PierAt[0], gp1221PierAt[1], px, py, 0.1, idx.quantum) < 0 {
 		t.Fatalf("the pier point is over 100 m off the coast; the case needs one just off it")
 	}
 	if area, ok := idx.gpsPostnummer(gp1221PierAt[0], gp1221PierAt[1]); !ok || area.Code != "8000" {
@@ -222,6 +223,47 @@ func TestObserverGPSPostnummerRule(t *testing.T) {
 	for _, p := range [][2]float64{{0, 0}, {91, 10}} {
 		if area, ok := idx.gpsPostnummer(p[0], p[1]); ok {
 			t.Errorf("%v: %+v, want none", p, area)
+		}
+	}
+}
+
+// The 250 m strip (#1224 N6), on an open coast and on the land border:
+// 200 m from land gets the nearest code, 350 m gets none, so a strip of
+// 500 m, 1 km or 2 km fails here. The land border case is the documented
+// approximation: the 200 m point is in Germany, south of the border at
+// 9.1°E (Bylderup-Bov), and gets the Danish code beside it.
+func TestObserverGPSPostnummerStrip(t *testing.T) {
+	idx := dagiTestIndex(t)
+	land := &idx.layers[DagiKommune]
+	near := func(p [2]float64, km float64) bool {
+		x, y, _ := idx.units(p[0], p[1])
+		return land.nearest(p[0], p[1], x, y, km, idx.quantum) >= 0
+	}
+	for _, c := range []struct {
+		name     string
+		in, out  [2]float64
+		wantCode string
+	}{
+		{"west coast, Ulfborg", [2]float64{56.3, 8.2747}, [2]float64{56.3, 8.2705}, "6990"},
+		{"land border, Bylderup-Bov", [2]float64{54.87018, 9.1}, [2]float64{54.8688, 9.1}, "6372"},
+	} {
+		for _, p := range [][2]float64{c.in, c.out} {
+			x, y, _ := idx.units(p[0], p[1])
+			if idx.layers[DagiPostnummer].find(x, y) >= 0 || land.find(x, y) >= 0 || idx.layers[DagiRegion].find(x, y) >= 0 {
+				t.Fatalf("%s: %v is on land; the case needs one off it", c.name, p)
+			}
+		}
+		if !near(c.in, 0.25) || near(c.in, 0.15) {
+			t.Fatalf("%s: %v is not 150-250 m from land", c.name, c.in)
+		}
+		if near(c.out, 0.3) || !near(c.out, 0.45) {
+			t.Fatalf("%s: %v is not 300-450 m from land", c.name, c.out)
+		}
+		if area, ok := idx.gpsPostnummer(c.in[0], c.in[1]); !ok || area.Code != c.wantCode {
+			t.Errorf("%s, 200 m: %+v %v, want %s", c.name, area, ok, c.wantCode)
+		}
+		if area, ok := idx.gpsPostnummer(c.out[0], c.out[1]); ok {
+			t.Errorf("%s, 350 m: %+v, want none", c.name, area)
 		}
 	}
 }
@@ -478,7 +520,10 @@ func BenchmarkObserverGPSPostnummer(b *testing.B) {
 	}
 }
 
-// The whole default build, with the lookup (DAGI on) and without (off).
+// The whole default build, with the lookup (DAGI on) and without (off): a
+// fill of a server that has filled before, and (-cold) the first fill of a
+// freshly seeded server, so nothing kept between fills can help it. Run
+// -cold with a fixed -benchtime (such as 40x): every op seeds a server.
 func BenchmarkObserversDefaultBuild1221(b *testing.B) {
 	off := false
 	for _, tc := range []struct {
@@ -494,6 +539,42 @@ func BenchmarkObserversDefaultBuild1221(b *testing.B) {
 				if _, err := srv.buildObserversDefaultResponse(); err != nil {
 					b.Fatal(err)
 				}
+			}
+		})
+		b.Run(tc.name+"-cold", func(b *testing.B) {
+			cfg := t1217Config()
+			cfg.Dagi = tc.dagi
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				srv := gp1221BenchServer(b, cfg, 100)
+				b.StartTimer()
+				if _, err := srv.buildObserversDefaultResponse(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// One position at a time (#1224 F2): the costly ones are outside every
+// postnummer, where the coast test and the placement search run.
+func BenchmarkGPSPostnummerPosition(b *testing.B) {
+	idx := dagiTestIndex(b)
+	for _, c := range []struct {
+		name string
+		at   [2]float64
+	}{
+		{"inside", gp1221InsideAt},
+		{"pier", gp1221PierAt},
+		{"langelinie", [2]float64{55.6935, 12.6020}},
+		{"bay", gp1221BayAt},
+		{"kattegat", [2]float64{56.6, 11.6}},
+		{"flensburg", gp1221FlensAt},
+		{"malmo", gp1221MalmoAt},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				idx.gpsPostnummer(c.at[0], c.at[1])
 			}
 		})
 	}
