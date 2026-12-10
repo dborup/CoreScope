@@ -4555,6 +4555,14 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   width: 14px; height: 14px; margin: 0; flex-shrink: 0;
 }
 .region-dropdown-item:hover { background: var(--row-hover, #f5f5f5); }
+/* #1033: a region row is its checkbox label plus an "Only this" shortcut. */
+.region-dropdown-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
+.region-dropdown-row .region-dropdown-item { flex: 1 1 auto; min-width: 0; }
+.region-only-btn {
+  flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; font-size: 11px; cursor: pointer;
+  border: 1px solid var(--border); background: transparent; color: var(--text-muted); white-space: nowrap;
+}
+.region-only-btn:hover, .region-only-btn:focus-visible { border-color: var(--accent); color: var(--accent); }
 
 /* ─── #740 M3a — Danish areas (DAGI) filter (public/dagi-filter.js) ───
    A popover under its trigger on desktop; at 600 px and below the same
@@ -5562,6 +5570,7 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .region-pill,
   .region-quick-pick,
   .region-dropdown-trigger,
+  .region-only-btn,
   .multi-select-trigger,
   .node-count-pill,
   .analytics-time-range button,
@@ -5580,6 +5589,9 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .multi-select-trigger {
     height: 48px;
   }
+  /* #1033: each region row holds a 48px "Only this" button, so the menu
+     gets the room to show a 6-region list without scrolling on a phone. */
+  .region-dropdown-menu { max-height: min(420px, 60vh); }
   /* #314: two controls the #239 sweep did not cover. Measured at 375x812
      with a touch user agent, the swipe tip's "Got it" was 26 px tall and
      the packets reveal pill 18 px. Both are compact by design on desktop

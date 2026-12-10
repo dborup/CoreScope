@@ -261,12 +261,12 @@
     // link cannot override it on Back.
     noteChoice();
     if (sameSelection(_selected, next)) {
-      render(container);
+      refresh(container);
       return false;
     }
     _selected = next;
     saveToStorage();
-    render(container);
+    refresh(container);
     syncUrlRegion();
     notify();
     return true;
@@ -306,36 +306,51 @@
     return p ? '&region=' + encodeURIComponent(p) : '';
   }
 
-  /** Handle a region toggle (shared logic for both pill and dropdown modes) */
-  function toggleRegion(region, codes, container) {
+  /**
+   * What a click on `region` selects (null = all regions).
+   *
+   * #1033: in the dropdown every region is a real checkbox. With all regions
+   * selected every box is ticked, so unticking one keeps all the others;
+   * after that each click ticks or unticks that one code. A pill bar keeps
+   * its own gesture: from "All", a pill click selects only that region.
+   * Unticking the last code, or ticking every code, is all regions in both.
+   */
+  function nextSelection(region, codes, pillMode) {
+    if (region === '__all__') return null;
     var next;
-    if (region === '__all__') {
-      next = null;
-    } else if (!_selected) {
-      next = new Set([region]);
+    if (!_selected) {
+      if (pillMode) return new Set([region]);
+      next = new Set(codes);
+      next.delete(region);
     } else {
       next = new Set(_selected);
-      if (next.has(region)) {
-        next.delete(region);
-        if (next.size === 0) next = null;
-      } else {
-        next.add(region);
-      }
-      if (next && next.size === codes.length) next = null;
+      if (next.has(region)) next.delete(region);
+      else next.add(region);
     }
-    applySelection(next, container);
+    return next.size === 0 || next.size >= codes.length ? null : next;
+  }
+
+  /** Handle a region toggle (shared logic for both pill and dropdown modes) */
+  function toggleRegion(region, codes, container, pillMode) {
+    applySelection(nextSelection(region, codes, pillMode), container);
+  }
+
+  /** #1033: the dropdown row's "Only this" shortcut. */
+  function onlyRegion(region, codes, container) {
+    applySelection(codes.length > 1 ? new Set([region]) : null, container);
   }
 
   // #333: region codes include observer IATA values from MQTT, so every code
   // and label is escaped for its attribute or text slot. dataset.region hands
   // toggleRegion() the decoded code, so selection still matches _regions.
 
-  /** Build summary label for dropdown trigger (HTML-escaped) */
-  function dropdownLabel(codes) {
+  /** Summary label for the dropdown trigger, as plain text: escaped for the
+   *  markup, set as textContent by refresh(). */
+  function dropdownLabel() {
     if (!_selected) return 'All Regions';
     var sel = Array.from(_selected);
     if (sel.length === 0) return 'All Regions';
-    if (sel.length <= 2) return escapeHtml(sel.join(', '));
+    if (sel.length <= 2) return sel.join(', ');
     return sel.length + ' Regions';
   }
 
@@ -361,7 +376,7 @@
     var allSelected = !_selected;
     var html = '<div class="region-dropdown-wrap" role="group" aria-label="Region filter">';
     html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false">' +
-      dropdownLabel(codes) + ' ▾</button>';
+      escapeHtml(dropdownLabel()) + ' ▾</button>';
     html += '<div class="region-dropdown-menu" role="listbox" aria-label="Select regions" hidden>';
     html += '<label class="region-dropdown-item"><input type="checkbox" data-region="__all__"' +
       (allSelected ? ' checked' : '') + '> <strong>All</strong></label>';
@@ -370,8 +385,12 @@
       var cityName = configLabel || (window.IATA_CITIES && window.IATA_CITIES[code]);
       var label = cityName ? (code + ' - ' + cityName) : code;
       var active = allSelected || (_selected && _selected.has(code));
-      html += '<label class="region-dropdown-item"><input type="checkbox" data-region="' + escapeHtml(code) + '"' +
-        (active ? ' checked' : '') + '> ' + escapeHtml(label) + '</label>';
+      // #1033: the "Only this" button sits beside the label, not inside it,
+      // so a tap on it never also toggles the checkbox.
+      html += '<div class="region-dropdown-row"><label class="region-dropdown-item"><input type="checkbox" data-region="' +
+        escapeHtml(code) + '"' + (active ? ' checked' : '') + '> ' + escapeHtml(label) + '</label>' +
+        '<button type="button" class="region-only-btn" data-region-only="' + escapeHtml(code) +
+        '" aria-label="Only ' + escapeHtml(code) + '">Only this</button></div>';
     });
     html += '</div></div>';
     return html;
@@ -389,6 +408,16 @@
     return isNaN(g) ? 8 : g;
   }
 
+  /** #1033: the box of the nearest ancestor that clips horizontally (the
+   *  Channels sidebar is overflow: hidden), or null when only the viewport
+   *  does. */
+  function clipBox(el) {
+    for (var a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX !== 'visible') return a.getBoundingClientRect();
+    }
+    return null;
+  }
+
   function placeMenu(menu) {
     if (!menu || !menu.parentNode || !menu.getBoundingClientRect) return;
     var wrap = menu.parentNode;
@@ -397,8 +426,15 @@
     var gutter = menuGutter();
     var w = wrap.getBoundingClientRect();
     var m = menu.getBoundingClientRect();
-    var left = Math.min(w.left, vw - gutter - m.width);
-    left = Math.max(left, gutter);
+    var lo = gutter;
+    var hi = vw - gutter;
+    var clip = clipBox(wrap);
+    if (clip) {
+      lo = Math.max(lo, clip.left);
+      hi = Math.min(hi, clip.right);
+    }
+    var left = Math.min(w.left, hi - m.width);
+    left = Math.max(left, lo);
     menu.style.left = (left - w.left) + 'px';
   }
 
@@ -481,10 +517,15 @@
         pickGroup(Number(index), container);
         return;
       }
-      if (!pillMode) return;
+      if (!pillMode) {
+        // #1033: "Only this" in a dropdown row.
+        var only = e.target.closest('[data-region-only]');
+        if (only && only.dataset) onlyRegion(only.dataset.regionOnly, codes, container);
+        return;
+      }
       var btn = e.target.closest('[data-region]');
       if (!btn) return;
-      toggleRegion(btn.dataset.region, codes, container);
+      toggleRegion(btn.dataset.region, codes, container, true);
     };
   }
 
@@ -515,6 +556,37 @@
     if (dropdown) wireDropdown(container, codes);
     wireClicks(container, codes, !dropdown);
     setQuickPickClass(container, _groups.length > 0);
+  }
+
+  /**
+   * #1033: show the current selection without closing an open dropdown. A
+   * full render() rebuilds the menu hidden, so every pick closed it (and
+   * dropped keyboard focus). When the container holds the dropdown for the
+   * same region list, the checks, the trigger label and the quick picks are
+   * updated in place; anything else (a pill bar, a changed region list)
+   * renders afresh.
+   */
+  function refresh(container) {
+    var codes = Object.keys(_regions);
+    var menu = container.querySelector ? container.querySelector('.region-dropdown-menu') : null;
+    var trigger = container.querySelector ? container.querySelector('.region-dropdown-trigger') : null;
+    var inputs = menu && menu.querySelectorAll ? menu.querySelectorAll('input[data-region]') : null;
+    if (!trigger || !inputs || inputs.length !== codes.length + 1) {
+      render(container);
+      return;
+    }
+    Array.prototype.forEach.call(inputs, function (input) {
+      var code = input.dataset.region;
+      input.checked = code === '__all__' ? !_selected : (!_selected || _selected.has(code));
+    });
+    trigger.textContent = dropdownLabel() + ' ▾';
+    var picks = container.querySelectorAll('[data-region-group]');
+    Array.prototype.forEach.call(picks, function (btn) {
+      var g = _groups[Number(btn.dataset.regionGroup)];
+      var active = !!g && sameSelection(_selected, groupSelection(g));
+      btn.classList.toggle('region-quick-pick-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
   }
 
   /** #883 M3: drop a container's document/window listeners (outside click,

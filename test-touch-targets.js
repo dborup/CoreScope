@@ -83,6 +83,7 @@ const BUTTON_SELECTORS = [
   ['.tab-btn',               'button', 'tab-btn'],
   ['.region-pill',           'button', 'region-pill'],
   ['.region-dropdown-trigger','button', 'region-dropdown-trigger'],
+  ['.region-only-btn',       'button', 'region-only-btn'],
   ['.multi-select-trigger',  'button', 'multi-select-trigger'],
   ['.node-count-pill',       'span',   'node-count-pill'],
   ['.analytics-time-range button', 'button', '', '<div class="analytics-time-range">{}</div>'],
