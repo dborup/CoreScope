@@ -172,7 +172,30 @@
           tile._mcGone = true;
           this._mcCache.delete(tile._mcKey);
           if (tile._mcAbort) tile._mcAbort.abort();
+          this._mcSettleSoon();
         }, this);
+      },
+      // Leaflet ends a loading round (isLoading() false, `load`) only when
+      // a tile finishes loading. A tile that leaves before it loads (a zoom
+      // aborts it, a pan prunes it) never finishes here, so when the last
+      // pending tile leaves that way the round would never end (#1141 N3).
+      // After the synchronous move that dropped it (its _update may queue
+      // new tiles), end the round as Leaflet's _tileReady does if no tile
+      // is left loading.
+      _mcSettleSoon: function () {
+        if (this._mcSettlePending) return;
+        this._mcSettlePending = true;
+        var self = this;
+        Promise.resolve().then(function () {
+          self._mcSettlePending = false;
+          if (!self._loading) return;
+          if (!self._map) { self._loading = false; return; }
+          if (!self._noTilesToLoad()) return;
+          self._loading = false;
+          self.fire('load');
+          if (!self._map._fadeAnimated) L.Util.requestAnimFrame(self._pruneTiles, self);
+          else setTimeout(L.Util.bind(self._pruneTiles, self), 250);
+        });
       },
       createTile: function (coords, done) {
         var tile = document.createElement('canvas');

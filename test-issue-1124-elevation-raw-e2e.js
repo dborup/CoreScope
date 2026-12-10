@@ -23,7 +23,8 @@
  *      takes at most 100 ms median and 250 ms worst of 7, in GitHub-runner
  *      time: the budgets are scaled by a calibration loop timed in the
  *      same page, interleaved with the recolours (#1141 F1); one tile's
- *      decode and colour are timed and logged;
+ *      decode and colour are timed and logged; the host scale is capped
+ *      (#1141 N2); recolour(lut) paints with lut and keeps it (#1141 N4);
  *   4. zoom: + to z14 asks for no tile above z13 and the painted z13
  *      tiles stay on screen (upscaled); back to z13 they are repainted
  *      without a refetch of the cached ones failing;
@@ -31,7 +32,10 @@
  *      are exactly the live tiles'; a zoom that drops tiles still loading
  *      (fetch in flight, or decode in flight) cancels their fetches, keeps
  *      none of their arrays and reports no tileerror, while the painted
- *      tiles (`complete`) stay; removing the layer leaves no array;
+ *      tiles (`complete`) stay; zoom churn with slow tiles ends every
+ *      loading round (#1141 N3); removing the layer leaves no array; a
+ *      layer made without the shared retry keeps its own late-decode
+ *      guard (#1141 N4);
  *   6. a DHM placeholder (1x1) is a loaded tile retried once by the shared
  *      #728 N3 retry, then painted: two requests per tile (#1141 F4, F5);
  *   7. 375x560 touch, flag on, cold start: one tap on the toggle draws
@@ -72,14 +76,26 @@ const CPH = { lat: 55.676, lon: 12.568 };
 // Budgets (#1124): a recolour of the whole view at 4x CPU throttling, in
 // GitHub-runner time (#1141 F1). The step times a calibration loop in the
 // same page, interleaved with the recolours; CALIB_ON_RUNNER_MS is its
-// median on the runner (the step logs it). On a slower host both budgets
-// grow by calibration / CALIB_ON_RUNNER_MS, never below 1x, so a slow
-// host is not a failure and a slow recolour still is. Runner: recolour
-// median 18.2 ms, worst 20.7 ms; Apple silicon: recolour 10.5 ms,
-// calibration 7.9-11.8 ms, so about 12 ms on the runner.
+// median on the runner. On a slower host both budgets grow by
+// calibration / CALIB_ON_RUNNER_MS, never below 1x and never above
+// MAX_SCALE, so a slow host is not a failure and a slow recolour still is.
+//
+// Where CALIB_ON_RUNNER_MS comes from (#1141 N2): it is an ESTIMATE, not a
+// runner measurement; this suite has not run in CI yet. Measured: Apple
+// silicon (macOS arm64, headless Chromium, 4x): calibration median
+// 7.9-11.8 ms with a recolour of 10.5 ms; the earlier CI run of the recolour
+// alone took a median 18.2 ms, worst 20.7 ms. 12 ms takes the runner as
+// about as fast as the slow end of the Apple-silicon runs. The step logs
+// its calibration median on every run: replace the estimate with the
+// first CI value. A host slower than MAX_SCALE x the estimate (or an
+// estimate that far off) fails loudly instead of loosening the budget:
+// the slowest host measured so far ran at x20.9 (a 4-vCPU linux/amd64 VM,
+// the #1141 review), so x30 keeps it green while a recolour 6x over
+// budget on such a host is still red.
 const RECOLOUR_MEDIAN_MS = 100;
 const RECOLOUR_MAX_MS = 250;
 const CALIB_ON_RUNNER_MS = 12;
+const MAX_SCALE = 30;
 
 // A 1x1 PNG for third-party base tiles.
 const CRC_TABLE = (() => {
@@ -131,8 +147,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   async function newCtx({ phone = false, viewport = { width: 1920, height: 1080 }, flag = false } = {}) {
     const ctx = await browser.newContext(phone ? { viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : { viewport });
     // hold(u): answer that tile only when release() is called;
-    // placeholderFirst: each raw tile URL is a placeholder the first time.
-    const rec = { tiles: [], hold: null, held: [], placeholderFirst: false, seen: new Map() };
+    // placeholderFirst: each raw tile URL is a placeholder the first time;
+    // delayMs: every raw tile answers that late.
+    const rec = { tiles: [], hold: null, held: [], placeholderFirst: false, seen: new Map(), delayMs: 0 };
     rec.release = () => rec.held.splice(0).forEach(r => r());
     await ctx.route(BASE + '/api/config/client', async (route) => {
       const response = await route.fetch();
@@ -150,6 +167,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         rec.seen.set(u.href, n);
         if (rec.placeholderFirst && n === 1) body = PLACEHOLDER;
         if (rec.hold && rec.hold(u)) await new Promise(r => rec.held.push(r));
+        if (rec.delayMs) await new Promise(r => setTimeout(r, rec.delayMs));
       }
       // A held tile may have been aborted by the page meanwhile.
       await route.fulfill({ status: 200, contentType: 'image/png', body, headers: { 'Cache-Control': 'no-store' } }).catch(() => {});
@@ -306,16 +324,49 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
         const med = a => a.slice().sort((x, y) => x - y)[3];
         const median = med(r.times), max = Math.max(...r.times), calib = med(r.calibs);
-        const scale = Math.max(1, calib / CALIB_ON_RUNNER_MS);
+        const rawScale = calib / CALIB_ON_RUNNER_MS;
+        const scale = Math.min(MAX_SCALE, Math.max(1, rawScale));
         const medianLimit = RECOLOUR_MEDIAN_MS * scale, maxLimit = RECOLOUR_MAX_MS * scale;
         console.log(`    recolour of ${r.n} tiles (${(r.n * 65536 / 1e6).toFixed(1)} Mpx), 4x CPU: median ${median.toFixed(1)} ms, worst ${max.toFixed(1)} ms ` +
-          `[${r.times.map(t => t.toFixed(1)).join(', ')}]; calibration median ${calib.toFixed(1)} ms (runner ${CALIB_ON_RUNNER_MS} ms, scale ${scale.toFixed(2)}): ` +
+          `[${r.times.map(t => t.toFixed(1)).join(', ')}]; calibration median ${calib.toFixed(1)} ms (runner ${CALIB_ON_RUNNER_MS} ms, scale ${scale.toFixed(2)}${rawScale > MAX_SCALE ? `, capped from ${rawScale.toFixed(2)}` : ''}): ` +
           `limits ${medianLimit.toFixed(0)}/${maxLimit.toFixed(0)} ms; one tile: decode ${r.decode.toFixed(2)} ms, colour ${r.colour.toFixed(2)} ms; ${r.cached} arrays cached`);
         assert(r.n >= 40, r.n + ' tiles recoloured');
         assert(r.cached >= r.n && r.cached <= 128, 'cache ' + r.cached);
         assert(rec.tiles.length === before, (rec.tiles.length - before) + ' requests during recolour');
+        assert(rawScale <= MAX_SCALE, `calibration ${calib.toFixed(1)} ms is x${rawScale.toFixed(1)} the runner estimate (cap x${MAX_SCALE}): ` +
+          'the host is too slow for this budget, or CALIB_ON_RUNNER_MS is wrong');
         assert(median <= medianLimit, `median ${median.toFixed(1)} ms, limit ${medianLimit.toFixed(1)} ms`);
         assert(max <= maxLimit, `worst ${max.toFixed(1)} ms, limit ${maxLimit.toFixed(1)} ms`);
+      });
+
+      await step('recolour(lut) paints every live tile with lut and keeps it; no request (#1141 N4 MC)', async () => {
+        const before = rec.tiles.length;
+        const r = await page.evaluate(() => {
+          const l = window.__mc_map._mcElevationLayer, R = window.ElevationRaw, orig = l._mcLut;
+          // One colour for every height: rgb(1, 2, 3).
+          const flat = R.rampTable([{ m: 0, r: 1, g: 2, b: 3 }, { m: 1, r: 1, g: 2, b: 3 }]);
+          const els = () => Object.values(l._tiles).map(t => t.el);
+          // Every opaque pixel of every live tile is rgb(1, 2, 3); NODATA
+          // stays transparent.
+          const allFlat = () => els().every(c => {
+            const d = c.getContext('2d').getImageData(0, 0, 256, 256).data;
+            for (let i = 0; i < d.length; i += 4) if (d[i + 3] !== 0 && (d[i] !== 1 || d[i + 1] !== 2 || d[i + 2] !== 3 || d[i + 3] !== 255)) return false;
+            return true;
+          });
+          const flatBefore = allFlat();
+          const n = l.recolour(flat);
+          const flatAfter = allFlat(), kept = l._mcLut === flat;
+          l.recolour();
+          const flatAgain = allFlat();
+          l.recolour(orig);
+          return { n, live: els().length, flatBefore, flatAfter, kept, flatAgain, restored: !allFlat() && l._mcLut === orig };
+        });
+        assert(!r.flatBefore, 'the ramp tiles are one colour already');
+        assert(r.n === r.live && r.n >= 40, `${r.n} of ${r.live} tiles recoloured`);
+        assert(r.flatAfter, 'recolour(lut) did not paint with lut');
+        assert(r.kept && r.flatAgain, 'recolour() after recolour(lut) did not keep lut');
+        assert(r.restored, 'recolour(the ramp) did not restore the ramp');
+        assert(rec.tiles.length === before, (rec.tiles.length - before) + ' requests during recolour');
       });
 
       await step('zoom: z14 asks for nothing above z13 and keeps the painted tiles on screen', async () => {
@@ -336,8 +387,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
       // ── 5. The memory bound ────────────────────────────────────────────
       // The layer's live tiles and cached arrays, by key.
+      // (window.__mcLayer: the standalone layer of the last step.)
       const liveAndCached = () => page.evaluate(() => {
-        const l = window.__mc_map._mcElevationLayer;
+        const l = window.__mcLayer || window.__mc_map._mcElevationLayer;
         return { live: Object.keys(l._tiles).sort(), cached: Array.from(l._mcCache.map.keys()).sort(), errors: l.__errs || 0 };
       });
       const sameKeys = (s) => s.live.length === s.cached.length && s.live.every((k, i) => k === s.cached[i]);
@@ -373,7 +425,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         let s = null;
         for (let i = 0; i < 100; i++) {
           s = await page.evaluate(() => {
-            const l = window.__mc_map._mcElevationLayer, z12 = [], z13 = [];
+            const l = window.__mcLayer || window.__mc_map._mcElevationLayer, z12 = [], z13 = [];
             for (const k in l._tiles) (l._tiles[k].coords.z === 12 ? z12 : z13).push(l._tiles[k].el);
             window.__mcZ12 = z12;
             return { z12: z12.length, z13: z13.length };
@@ -430,6 +482,49 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
       });
 
+      // #1141 N3, the review's setup: zoom churn 13>12>11>12>13 three
+      // times, 200 ms tiles, 120 ms between zooms. Tiles of a zoom left
+      // while loading are aborted; when the last pending tile leaves that
+      // way, Leaflet alone never ends the loading round (isLoading() stays
+      // true, no `load`). Each churn must end with the layer settled.
+      await step('zoom churn with slow tiles: every loading round ends (isLoading() false, a load for each loading); cache = live', async () => {
+        rec.delayMs = 200;
+        try {
+          for (let run = 1; run <= 3; run++) {
+            // Leaflet fires `loading` when a round starts and `load` when it
+            // ends; a latched round is a `loading` with no `load`.
+            const idle = await page.waitForFunction(() => !window.__mc_map._mcElevationLayer.isLoading(), null, { timeout: 10000 }).then(() => true, () => false);
+            assert(idle, `churn ${run}: still loading before it starts: an earlier loading round never ended`);
+            await page.evaluate(() => {
+              const l = window.__mc_map._mcElevationLayer;
+              window.__mcRounds = { loading: 0, load: 0 };
+              if (!l.__countsRounds) {
+                l.__countsRounds = true;
+                l.on('loading', () => { window.__mcRounds.loading++; });
+                l.on('load', () => { window.__mcRounds.load++; });
+              }
+            });
+            for (const z of [12, 11, 12, 13]) {
+              await page.evaluate((z) => window.__mc_map.setZoom(z, { animate: true }), z);
+              await page.waitForTimeout(120);
+            }
+            const done = await page.waitForFunction(() => {
+              const l = window.__mc_map._mcElevationLayer, r = window.__mcRounds;
+              return window.__mc_map.getZoom() === 13 && !l.isLoading() && r.loading > 0 && r.load === r.loading;
+            }, null, { timeout: 10000 }).then(() => true, () => false);
+            const st = await page.evaluate(() => {
+              const l = window.__mc_map._mcElevationLayer, ts = Object.values(l._tiles);
+              return { loading: l.isLoading(), rounds: window.__mcRounds, live: ts.length, unloaded: ts.filter(t => !t.loaded).length };
+            });
+            assert(done, `churn ${run}: a loading round never ended: ${JSON.stringify(st)}`);
+            await page.waitForTimeout(600);
+            const s = await liveAndCached();
+            assert(sameKeys(s), `churn ${run}: ${s.cached.length} cached for ${s.live.length} live tiles`);
+            assert(s.errors === 0, `churn ${run}: ${s.errors} tileerror`);
+          }
+        } finally { rec.delayMs = 0; }
+      });
+
       await step('memory: removing the layer leaves no cached array', async () => {
         const n = await page.evaluate(() => {
           const l = window.__mc_map._mcElevationLayer;
@@ -437,6 +532,46 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           return l.cachedTiles();
         });
         assert(n === 0, n + ' arrays cached after removal');
+      });
+
+      // #1141 N4 ME: the layer's late-decode guard is its own, not the
+      // shared retry's (map-tile-providers.js marks gone tiles too, which
+      // hid a missing guard): a canvas layer made directly, with no
+      // map-tile-providers wrapper, keeps no array of a tile dropped while
+      // its decode is in flight.
+      await step('standalone layer (no shared retry): a zoom drops tiles whose decode is in flight: no array kept', async () => {
+        await page.evaluate(() => {
+          const app = window.__mc_map._mcElevationLayer, R = window.ElevationRaw;
+          const l = R.layer(app._url, Object.assign({}, app.wmsParams, app.options), app._mcLut);
+          window.__mcLayer = l;
+          l.__errs = 0;
+          l.on('tileerror', () => { l.__errs++; });
+          l.addTo(window.__mc_map);
+        });
+        await page.waitForFunction(() => {
+          const l = window.__mcLayer, ts = Object.values(l._tiles);
+          return ts.length >= 40 && !l.isLoading() && ts.every(t => t.el._mcKey && l._mcCache.map.has(t.el._mcKey));
+        }, null, { timeout: 20000 });
+        assert(!(await page.evaluate(() => (window.__mcLayer._events.tileunload || []).length > 1)), 'a second tileunload handler: not standalone');
+        await page.evaluate(() => {
+          const l = window.__mcLayer, decode = l._mcDecode;
+          window.__mcDecodes = [];
+          l._mcDecode = function (blob) {
+            const self = this;
+            return new Promise(res => window.__mcDecodes.push(() => res(decode.call(self, blob))));
+          };
+        });
+        await zoomAwayWhileLoading(() => page.evaluate(() => window.__mcDecodes.length));
+        await page.evaluate(() => {
+          window.__mcDecodes.splice(0).forEach(r => r());
+          delete window.__mcLayer._mcDecode;
+        });
+        await page.waitForTimeout(1500);
+        const s = await liveAndCached();
+        assert(!s.cached.some(k => k.endsWith(':12')), 'a z12 array was kept: ' + s.cached.filter(k => k.endsWith(':12')).length);
+        assert(sameKeys(s), `${s.cached.length} cached for ${s.live.length} live tiles`);
+        assert(s.errors === 0, s.errors + ' tileerror for aborted tiles');
+        await page.evaluate(() => { window.__mc_map.removeLayer(window.__mcLayer); });
       });
     } finally { await ctx.close(); }
   }

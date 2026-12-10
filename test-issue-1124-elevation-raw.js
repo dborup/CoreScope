@@ -220,7 +220,9 @@ function dhm(extra) {
 // The elevation toggle's layer as the control builds it, with a stub
 // ElevationRaw that records the canvas layer's arguments.
 function elevationLayer({ flag, overlays = [RAW], css = CSS_VARS }) {
-  const ctx = makeSandbox({ dhm: dhm(overlays), storage: flag ? { 'mc-elevation-raw': '1' } : {} });
+  // flag: true stores '1', a string stores that value, false nothing.
+  const stored = flag === true ? '1' : typeof flag === 'string' ? flag : null;
+  const ctx = makeSandbox({ dhm: dhm(overlays), storage: stored != null ? { 'mc-elevation-raw': stored } : {} });
   const made = [];
   ctx.getComputedStyle = () => ({ getPropertyValue: (n) => css[n] || '' });
   ctx.window.ElevationRaw = Object.assign({}, R, { layer: (url, opts, lut) => { const l = { kind: 'canvas', url, opts, lut, on() {}, off() {} }; made.push(l); return l; } });
@@ -249,6 +251,14 @@ test('flag on: a canvas layer asks for elevation-raw with its encoding id and th
   assert.strictEqual(layer.opts.pane, 'mcElevationPane');
   assert.ok(/data bearbejdet/.test(layer.opts.attribution), 'the derived credit');
   assert.deepStrictEqual(Array.from(layer.lut), Array.from(R.rampTable(R.stopsFromCSS(LEGEND_M, readVar))));
+});
+
+test("only the stored value '1' is the flag: any other value is the server-coloured tiles (#1141 N4 MA)", () => {
+  for (const v of ['0', '', 'true', 'yes', ' 1', '1 ', '01', 'null']) {
+    const { layer, made } = elevationLayer({ flag: v });
+    assert.strictEqual(layer.kind, 'wms', JSON.stringify(v));
+    assert.strictEqual(made.length, 0, JSON.stringify(v));
+  }
 });
 
 test('flag on, but no usable raw entry or ramp: the server-coloured tiles', () => {
