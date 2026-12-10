@@ -361,6 +361,8 @@ async function detailPage(page, base, theme, phoneView) {
     // Off the table the GPS and warning icons stay: a CSS mask on a ::before.
     icon: (el => { const b = el && getComputedStyle(el, '::before'); return !!b && b.content !== 'none' && /^url\(/.test(b.maskImage || b.webkitMaskImage || '') && parseFloat(b.width) > 0; })(c.querySelector('.obs-position-none, .obs-position-is-gps')),
     text: c.innerText,
+    summary: (c.querySelector('details[data-testid="obs-placement"] > summary') || {}).textContent || null,
+    countNote: !!c.querySelector('.obs-approx-note'),
     afterRegion: c.previousElementSibling && c.previousElementSibling.getAttribute('data-obs-card') === 'region',
     n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
   }));
@@ -374,7 +376,16 @@ async function detailPage(page, base, theme, phoneView) {
     assert.ok(c.afterRegion, 'the Position card sits right after Region');
     assert.equal(c.n, 1);
     if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
-    if (state === 'approx') assert.ok(c.text.includes('≈ 8000 Aarhus C') && c.text.includes('Estimated from 2 neighbours (no GPS)'), c.text);
+    // #1197 M2: the neighbour list's summary ("Estimated from 2 neighbours ·
+    // spread X km", the spread as served) replaces the "(no GPS)" note on
+    // the detail page.
+    if (state === 'approx') {
+      const d = await (await fetch(base + '/api/observers/' + APPROX)).json();
+      assert.equal(d.approxNeighborCount, 2);
+      assert.ok(c.text.includes('≈ 8000 Aarhus C'), c.text);
+      assert.equal(c.summary, 'Estimated from 2 neighbours · spread ' + Number(d.approxSpreadKm).toFixed(1) + ' km', c.text);
+      assert.ok(!c.countNote && !c.text.includes('(no GPS)'), 'the old count note rendered: ' + c.text);
+    }
     if (state === 'none') assert.ok(c.text.includes('None'), c.text);
     assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Position card: ' + c.text);
   }

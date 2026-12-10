@@ -74,6 +74,7 @@ window.ObserverDetailNaiveBanner = {
   function init(app, routeParam) {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
+    placementHashWritten = null;
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     if (!currentId) {
       app.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observer ID specified.</div>';
@@ -357,13 +358,47 @@ window.ObserverDetailNaiveBanner = {
   }
   window.observerDetailSectionId = observerDetailSectionId;
 
+  // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
+  // from N neighbours" list and scrolls to it.
+  SECTION_IDS['obs-placement'] = 'obs-placement';
+  function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
+  window.observerPlacementOpen = observerPlacementOpen;
+
+  // #1197 review N1: the URL follows the list, so the days selector's
+  // reload (it renders the card again from the hash) and a copied link keep
+  // it as the reader left it. placementSectionHash(hash, open) is the hash
+  // with ?section=obs-placement set (open) or dropped (closed), or null when
+  // the hash already says so, or is not an observer's detail page. Closing
+  // leaves another ?section= alone.
+  function placementSectionHash(hash, open) {
+    const s = String(hash || '');
+    if (!/^#\/observers\/[^/?]+(\?|$)/.test(s) || observerPlacementOpen(s) === !!open) return null;
+    return window.ObserverPosition.withHashParams(s, { section: open ? 'obs-placement' : null });
+  }
+  window.observerPlacementSectionHash = placementSectionHash;
+
+  // The hash the list's toggle last wrote. It is no arrival, so the
+  // ?section= it carries does not scroll the page on the days selector's
+  // reload.
+  let placementHashWritten = null;
+  function followPlacementToggle(details) {
+    details.addEventListener('toggle', function () {
+      if (!details.isConnected) return;
+      const next = placementSectionHash(location.hash, details.open);
+      if (next == null) return;
+      // replaceState: no history entry and no hashchange (no re-route).
+      history.replaceState(history.state, '', next);
+      placementHashWritten = next;
+    });
+  }
+
   // The ?section= scroll, once per arrival (deep-link-scroll.js): a reload
   // of the detail (the days selector) or a reader who already touched the
   // page does not scroll it back.
   let deepLinkScroll = null;
   function scheduleSectionScroll(observerId) {
     const targetId = observerDetailSectionId(location.hash);
-    if (!targetId) return;
+    if (!targetId || location.hash === placementHashWritten) return;
     const scroll = function () {
       const el = document.getElementById(targetId);
       if (!el) return;
@@ -717,10 +752,18 @@ window.ObserverDetailNaiveBanner = {
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {
-      var note = document.createElement('div');
-      note.className = 'text-muted obs-approx-note';
-      note.textContent = P.estimateNote(obs);
-      card.appendChild(note);
+      // #1197 M2: the neighbours behind the estimate, from this response's
+      // approxNeighbors; a withheld list keeps the count only.
+      var list = P.placementList(obs, document, { open: observerPlacementOpen(location.hash) });
+      if (list) {
+        followPlacementToggle(list);
+        card.appendChild(list);
+      } else {
+        var note = document.createElement('div');
+        note.className = 'text-muted obs-approx-note';
+        note.textContent = P.estimateNote(obs);
+        card.appendChild(note);
+      }
     }
     var region = grid.querySelector('[data-obs-card="region"]');
     grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);
