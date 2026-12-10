@@ -127,6 +127,8 @@ function mount(state, filters) {
     // #180: Clear Filters also closes the packet detail.
     closeDetailPanel: () => { calls.closeDetailPanel++; },
     selectedObservationId: null,
+    // #1232 M3: Clear Filters also resets "My packets" (no picker here).
+    minePicker: null,
     filters,
     observers: [{ id: 'obsA', name: 'Alpha' }, { id: 'obsB', name: 'Bravo' }, { id: 'obsC', name: 'Charlie' }],
     SHORT_BY_ID: { 0: 'REQ', 4: 'ADVERT', 5: 'GRP_TXT', 9: 'TRACE' },

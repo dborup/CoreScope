@@ -109,6 +109,8 @@ function makeSandbox(startHash, opts) {
     'function updateTypeTrigger() {} function loadPackets() {}\n' +
     // #180: Clear Filters closes the detail; record that it did.
     'var selectedObservationId = null; var __detailClosed = 0; function closeDetailPanel() { __detailClosed++; }\n' +
+    // #1232 M3: Clear Filters also resets "My packets" (no picker here).
+    'var minePicker = null;\n' +
     URL_FUNCS + '\nfunction __clearFilters() {' + CLEAR_BODY + '}',
     ctx, { filename: 'packets.js (#147 extract)' });
   return {

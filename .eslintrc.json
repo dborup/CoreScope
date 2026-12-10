@@ -54,6 +54,7 @@
     "AccountPasskeys": "readonly",
     "ObserverAirtime": "readonly",
     "ObserverNeighborReport": "readonly",
+    "OwnPacketsPicker": "readonly",
     "MeshConfigReady": "readonly",
     "NodeAdverts": "readonly",
     "PAYLOAD_COLORS": "readonly",
