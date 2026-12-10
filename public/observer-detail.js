@@ -160,7 +160,9 @@ window.ObserverDetailNaiveBanner = {
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
       // #1183 M3: the shared clock-skew call (the list's cached request),
       // [] on failure. It also feeds the Score card: no request of its own.
-      const skewP = window.ObserverScore.loadCalibrations(api);
+      // Guarded like fillScoreCard: without observer-score.js the page still
+      // renders (Clock without data, no score), not its error view.
+      const skewP = window.ObserverScore ? window.ObserverScore.loadCalibrations(api) : Promise.resolve([]);
       // null: no answer, which is no evidence of an empty report (#633 M2).
       const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.

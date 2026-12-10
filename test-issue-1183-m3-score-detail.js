@@ -152,6 +152,19 @@ t('loadScores: an observer without an id gets no score', async () => {
   assert.ok(m.has(PERFECT.id));
 });
 
+t('loadScores never rejects: a scoring error is an empty Map (the rows show —)', async () => {
+  // The tests run concurrently, so no monkeypatching of ObserverScore: a
+  // record whose fields throw makes the real computeAll throw.
+  const bad = Object.defineProperty({}, 'id', { get() { throw new Error('boom'); } });
+  const m = await M.loadScores(fakeApi(CALS), [bad], deps());
+  assert.strictEqual(m.size, 0);
+});
+
+t('the Score row says Loading… while the scores are on their way (review F1)', () => {
+  assert.strictEqual(M.SCORE_LOADING, 'Loading…');
+  assert.notStrictEqual(M.SCORE_LOADING, M.UNKNOWN_VALUE);
+});
+
 t('the Score row label and tip are fixed text', () => {
   assert.strictEqual(M.SCORE_ROW_LABEL, 'Score');
   assert.ok(/breakdown/i.test(M.SCORE_TIP));
@@ -202,6 +215,22 @@ t('the card: an observer with no score says so, with no buttons and no total', (
   assert.strictEqual(all(c, n => n.tagName === 'BUTTON').length, 0);
   assert.ok(/No score/.test(c.textContent), c.textContent);
   assert.ok(all(c, n => n.id === 'obsScoreHeading')[0], 'the deep-link target exists without a score too');
+});
+
+t('the card: Loading… while the clock data is on its way, never "No score" or a number (review N1)', () => {
+  const c = card(LAG, null, { loading: true });
+  const loading = all(c, n => cls(n, 'obs-score-loading'));
+  assert.strictEqual(loading.length, 1);
+  assert.strictEqual(loading[0].textContent, 'Loading…');
+  assert.ok(!/No score/.test(c.textContent), c.textContent);
+  assert.strictEqual(all(c, n => cls(n, 'obs-score-unavailable')).length, 0);
+  assert.strictEqual(all(c, n => cls(n, 'obs-score-total')).length, 0);
+  assert.strictEqual(all(c, n => n.tagName === 'BUTTON').length, 0);
+  assert.ok(all(c, n => n.id === 'obsScoreHeading')[0], 'the deep-link target exists while loading');
+  // A result wins over the flag: the score, not Loading….
+  const done = card(LAG, S.compute(LAG, deps({ calibration: CALS[0] })), { loading: true });
+  assert.strictEqual(all(done, n => cls(n, 'obs-score-loading')).length, 0);
+  assert.strictEqual(all(done, n => cls(n, 'obs-score-total'))[0].textContent, '60 %');
 });
 
 t('the card: a result with a component missing renders the others', () => {

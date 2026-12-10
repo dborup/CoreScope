@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function harness() {
+function harness(opts = {}) {
   const elements = new Map();
   const requests = [];
   const charts = [];
@@ -53,7 +53,8 @@ function harness() {
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-neighbor-report.js'), 'utf8'), context);
   // #1183 M3: the clock skew comes through ObserverScore.loadCalibrations,
   // loaded before observer-detail.js as in index.html.
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-score.js'), 'utf8'), context);
+  // withoutScore simulates observer-score.js failing to load (review N2).
+  if (!opts.withoutScore) vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-score.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-detail.js'), 'utf8'), context);
   function visit(id) {
     page.destroy();
@@ -277,6 +278,25 @@ async function test(name, fn) {
     assert.strictEqual(h.snapshot().charts.length, 0, 'partial charts must be destroyed');
     assert.match(h.snapshot().html, /ID: A/);
     assert.match(h.elements.get('obsChartsRegion').firstChild.textContent, /chart construction failed/);
+  });
+
+  // #1183 M3 review N2: without observer-score.js the page still renders
+  // (metadata, charts; the clock region has no data), not its error view;
+  // only the Score card is missing, and no clock-skew request is made.
+  await test('without observer-score.js the detail page still renders', async () => {
+    const h = harness({ withoutScore: true });
+    const r = h.visit('A');
+    assert.ok(!r.some(q => q.url === '/observers/clock-skew'), 'no clock-skew request: ' + r.map(q => q.url).join(', '));
+    r[0].resolve(OBS('A'));
+    r[1].resolve(ANALYTICS);
+    await settled();
+    await settled();
+    assert.match(h.snapshot().html, /ID: A/);
+    assert.strictEqual(h.snapshot().charts.length, 4);
+    assert.doesNotMatch(h.snapshot().error, /Error/);
+    // The clock region has no data to show (an empty answer), as for an
+    // observer without samples.
+    assert.strictEqual(h.elements.get('obsClockRegion').innerHTML, '');
   });
 
   console.log(`Observer detail ownership: ${passed} passed, ${failed} failed`);

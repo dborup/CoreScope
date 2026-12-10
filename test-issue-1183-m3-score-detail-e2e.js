@@ -22,6 +22,10 @@
  *      "Observer reporting"; ONE clock-skew request and no per-observer
  *      request; a tap (or Enter) opens the breakdown without opening the
  *      card's health or changing the route; a deduction opens its help.
+ *   4. A held clock-skew answer (review F1, N1), 375x560 touch: the My Mesh
+ *      cards are drawn while it is held, their Score rows say Loading…,
+ *      and fill in when it is released; the detail card says Loading…
+ *      until then. A 500 answer draws the cards and scores without Clock.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -284,6 +288,81 @@ async function myMesh(page, base, theme, touch) {
   assert.deepEqual(page._errors, []);
 }
 
+// Holds every clock-skew request until release() (later routes win over
+// newPage's stub). Nothing resolves it by itself: a grid that waits on it
+// never draws.
+async function holdClock(page) {
+  const held = [];
+  let released = false;
+  await page.context().route('**/api/observers/clock-skew*', r => {
+    if (released) return r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) });
+    held.push(r);
+  });
+  return {
+    held,
+    release: async () => {
+      released = true;
+      for (const r of held.splice(0)) await r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) });
+    },
+  };
+}
+
+async function heldClock(browser, base) {
+  // The detail card: Loading… while the answer is held, then the score.
+  let page = await newPage(browser, 'light', PHONE, true);
+  try {
+    const clock = await holdClock(page);
+    await page.goto(base + '/#/observers/' + LAG);
+    await page.waitForSelector(CARD + ' .obs-score-loading', { timeout: 20000 });
+    assert.ok(clock.held.length >= 1, 'the clock-skew answer is held');
+    const c = await cardOf(page);
+    assert.equal(c.total, null, 'no number while loading');
+    assert.equal(await page.$eval(CARD + ' .obs-score-loading', e => e.textContent), 'Loading…');
+    assert.equal(await page.$$eval(CARD + ' .obs-score-unavailable', e => e.length), 0, 'not "No score" while loading');
+    await shot(page, 'detail-held-clock');
+    await clock.release();
+    await page.waitForFunction(s => { const t = document.querySelector(s + ' .obs-score-total'); return t && t.textContent === '60 %'; }, CARD, { timeout: 20000 });
+    assert.equal(await page.$$eval(CARD + ' .obs-score-loading', e => e.length), 0);
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+
+  // My Mesh: the cards are drawn while the answer is held.
+  page = await newPage(browser, 'light', PHONE, true, [LAG, NEVER, PERFECT], true);
+  try {
+    const clock = await holdClock(page);
+    await page.goto(base + '/#/home');
+    await page.waitForFunction(() => document.querySelectorAll('.my-node-card[data-key] .mnc-name').length === 3, null, { timeout: 20000 });
+    assert.ok(clock.held.length >= 1, 'the cards were drawn while the clock-skew answer was held');
+    const slots = await page.$$eval('[data-mnc-score-slot]', ss => ss.map(s => ({ text: s.textContent, busy: s.getAttribute('aria-busy'), score: !!s.querySelector('.obs-score') })));
+    assert.equal(slots.length, 3);
+    for (const sl of slots) assert.deepEqual(sl, { text: 'Loading…', busy: 'true', score: false });
+    assert.ok(!/Loading your nodes/.test(await page.$eval('#myNodesGrid', g => g.textContent)));
+    await noSideScroll(page);
+    await shot(page, 'mymesh-held-clock');
+    await clock.release();
+    await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, '.my-node-card [data-mnc-score-slot] .obs-score', { timeout: 20000 });
+    const got = await page.$$eval('.my-node-card[data-key]', cs => Object.fromEntries(cs.map(c => [c.dataset.key, c.querySelector('[data-mnc-score-slot]').textContent])));
+    assert.deepEqual(got, { [LAG]: '60 %', [NEVER]: '50 %', [PERFECT]: '100 %' });
+    assert.equal(await page.$$eval('[data-mnc-score-slot][aria-busy]', e => e.length), 0);
+    assert.equal(page._api.filter(p => p === '/api/observers/clock-skew').length, 1, JSON.stringify(page._api));
+    // The filled-in score still opens its breakdown, not the card's health.
+    await press(page, mmScore(LAG), true);
+    await page.waitForSelector(BD + '[open]', { timeout: 5000 });
+    assert.equal(await page.$eval('#homeHealth', h => h.classList.contains('visible')), false);
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+
+  // A 500: the cards, and the scores without Clock (LAG 70 % instead of 60 %).
+  page = await newPage(browser, 'light', PHONE, true, [LAG, NEVER, PERFECT], true);
+  try {
+    await page.context().route('**/api/observers/clock-skew*', r => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }));
+    await page.goto(base + '/#/home');
+    await page.waitForFunction(sel => document.querySelectorAll(sel).length === 3, '.my-node-card [data-mnc-score-slot] .obs-score', { timeout: 20000 });
+    assert.equal(await page.$eval(mmScore(LAG), e => e.textContent), '70 %');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1183-m3-'));
@@ -318,6 +397,9 @@ async function main() {
         });
       }
     }
+    await step('held clock-skew answer 375x560 touch: the cards do not wait, the scores fill in (review F1, N1)', async () => {
+      await heldClock(browser, srv.base);
+    });
   } finally {
     await browser.close();
     await stop(srv.child);

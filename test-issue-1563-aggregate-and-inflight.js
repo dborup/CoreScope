@@ -204,9 +204,10 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
   // Runtime race test: fire two calls back-to-back, resolve slow LAST,
   // assert _fetchedAt + observers reflect the SECOND (fast) call's data,
   // not the late-resolving first call.
-  await t('runtime: 2nd loadObservers wins even when 1st resolves later', async () => {
-    // We need a handle on loadObservers. Re-instantiate a fresh sandbox with
-    // a tiny seam injected via post-load eval.
+  // A fresh sandbox with observers.js and a tiny seam injected via
+  // post-load eval. withScore: load observer-score.js first, as index.html
+  // does (#1183 M3); false simulates that script failing to load.
+  function observersSandbox(apiFn, withScore) {
     const ctx2 = makeSandbox();
     load(ctx2, 'public/roles.js');
     load(ctx2, 'public/app.js');
@@ -220,21 +221,7 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
     ctx2.SlideOver = null;
     ctx2.observerSkewSeverity = () => 'ok';
     ctx2.renderSkewBadge = () => '';
-
-    const handles = { slow: null, fast: null };
-    let n = 0;
-    ctx2.api = function (url) {
-      if (url === '/observers') {
-        n++;
-        return new Promise((resolve) => {
-          if (n === 1) handles.slow = () => resolve({ observers: [{ id: 'SLOW', last_seen: new Date().toISOString() }] });
-          else if (n === 2) handles.fast = () => resolve({ observers: [{ id: 'FAST', last_seen: new Date().toISOString() }] });
-          else resolve({ observers: [] });
-        });
-      }
-      return Promise.resolve([]);
-    };
-
+    ctx2.api = apiFn;
     // Inject a seam: re-exec observers.js with a trailing line that
     // exposes loadObservers + the `observers` local + `_fetchedAt` for
     // inspection. We patch the source on the fly.
@@ -247,10 +234,25 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
       "})();\n";
     const lastClose = src.lastIndexOf('})();');
     const patched = src.slice(0, lastClose) + seam;
-    // #1183 M3: observers.js loads the clock skew through the shared
-    // ObserverScore.loadCalibrations, as the page does (index.html order).
-    vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'observer-score.js'), 'utf8'), ctx2);
+    if (withScore) vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'observer-score.js'), 'utf8'), ctx2);
     vm.runInContext(patched, ctx2);
+    return ctx2;
+  }
+
+  await t('runtime: 2nd loadObservers wins even when 1st resolves later', async () => {
+    const handles = { slow: null, fast: null };
+    let n = 0;
+    const ctx2 = observersSandbox(function (url) {
+      if (url === '/observers') {
+        n++;
+        return new Promise((resolve) => {
+          if (n === 1) handles.slow = () => resolve({ observers: [{ id: 'SLOW', last_seen: new Date().toISOString() }] });
+          else if (n === 2) handles.fast = () => resolve({ observers: [{ id: 'FAST', last_seen: new Date().toISOString() }] });
+          else resolve({ observers: [] });
+        });
+      }
+      return Promise.resolve([]);
+    }, true);
 
     const load1 = ctx2.window.__test_loadObservers();
     const load2 = ctx2.window.__test_loadObservers();
@@ -270,6 +272,25 @@ console.log('\n=== #1563 B. loadObservers in-flight guard ===');
       'stale SLOW resolve must NOT clobber FAST data, got ' + JSON.stringify(afterSlow.observers));
     assert.strictEqual(afterSlow.fetchedAt, fetchedAtAfterFast,
       '_fetchedAt must NOT be updated by stale SLOW resolve (would mislead the "Last updated" pill)');
+  });
+
+  // #1183 M3 review N2: the list stays usable when observer-score.js did
+  // not load. Only the score is missing; no error view, and no clock-skew
+  // request (nothing would use it).
+  await t('runtime: without observer-score.js the list still loads', async () => {
+    const urls = [];
+    const ctx2 = observersSandbox(function (url) {
+      urls.push(url);
+      if (url === '/observers') return Promise.resolve({ observers: [{ id: 'NOSCORE', last_seen: new Date().toISOString() }] });
+      return Promise.resolve([]);
+    }, false);
+    assert.strictEqual(ctx2.window.ObserverScore, undefined);
+    await ctx2.window.__test_loadObservers();
+    const st = ctx2.window.__test_getState();
+    assert.strictEqual(st.observers.length, 1, 'the observers landed: ' + JSON.stringify(st.observers));
+    assert.strictEqual(st.observers[0].id, 'NOSCORE');
+    assert.ok(st.fetchedAt, 'the load completed (no error path)');
+    assert.ok(!urls.includes('/observers/clock-skew'), 'no clock-skew request: ' + JSON.stringify(urls));
   });
 })().then(() => {
   console.log('\n' + '='.repeat(40));
