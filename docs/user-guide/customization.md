@@ -94,6 +94,14 @@ hint names them too. Nothing on the site copies an area link yet; a
 hand-made `/p?kommune=<code>` link previews the area's name. See
 [Share previews for area links](../share-previews.md#area-links).
 
+### Danish Areas (Display tab)
+
+Shown only where the server has DAGI on: **Show the Danish area filter**
+(`showControl`) and **Show the note about nodes with no position**
+(`showHiddenNotice`), both on by default. With the filter off, a link's
+`kommune=`, `postnr=`, … is removed and not applied. See
+[Area Filter › Your settings](area-filter.md#your-settings-customizer).
+
 ## Live preview
 
 Changes apply instantly as you edit. You see the result in real time without saving.
