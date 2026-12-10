@@ -28,6 +28,9 @@
  *   query()             the area drawn or loading, '' for none.
  *   setVisible(v)       the Map's "Selected area outline" checkbox: a hidden
  *                       outline is still loaded and fitted, but off the map.
+ *   bounds()            a Promise of the drawn area's [[s, w], [n, e]] once
+ *                       the load in flight has settled; null for none or a
+ *                       failed load (#1221: the Map's ?observer= fit).
  *
  * chooseBoundary({ area, dagi }) — the Map draws one selected boundary at a
  * time (#740 plan §4.6): 'area' when an Area with an outline is selected
@@ -132,9 +135,20 @@
       remove();
     }
 
+    // #1221: the drawn area's bounds ([[s, w], [n, e]]) once the load in
+    // flight (if any) has settled; null with no area or a failed load.
+    function bounds() {
+      var wait = pending ? pending.done : Promise.resolve();
+      return wait.then(function () {
+        var area = current && cache.get(current);
+        return (area && area.bounds) || null;
+      });
+    }
+
     return {
       show: show,
       clear: clear,
+      bounds: bounds,
       setVisible: setVisible,
       query: function () { return current; },
       cacheSize: function () { return cache.size; },

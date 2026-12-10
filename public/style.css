@@ -8590,6 +8590,17 @@ p.scope-check-note { margin: 6px 0 0; }
   background: none; color: inherit; font: inherit; cursor: pointer;
 }
 .obs-position-help-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* #1221: the GPS town (or "GPS") on the detail card and the slide-over is a
+ * link to the Map. The text keeps its colour (contrast); the accent
+ * underline says it is a link. Vertical padding on the inline box makes the
+ * tap area 44 px tall without changing the line, so the card keeps its
+ * height: the text box is about 1.1em, so 22px - 0.55em a side gives 44 px
+ * at the card's 24 px and the slide-over's 14 px alike. */
+.obs-position-map-link {
+  color: inherit; padding-block: max(4px, calc(22px - 0.55em)); border-radius: 4px;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px;
+}
+.obs-position-map-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .obs-position-help-btn .obs-approx-badge { cursor: pointer; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
@@ -8848,3 +8859,6 @@ p.scope-check-note { margin: 6px 0 0; }
 @media (max-width: 600px) {
   .network-digest-sections { grid-template-columns: minmax(0, 1fr); }
 }
+/* #1221: the observer a Position link opened the Map at, marked beside its
+ * open popup. */
+.leaflet-marker-icon.map-link-target { filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 6px var(--accent)); z-index: 1000 !important; }

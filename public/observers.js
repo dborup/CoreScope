@@ -772,7 +772,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     dt.textContent = 'Position';
     var dd = document.createElement('dd');
     dd.setAttribute('data-testid', 'obs-position-detail');
-    dd.appendChild(P.positionCell(o, document));
+    dd.appendChild(P.positionCell(o, document, null, { mapLink: true }));
     if (P.positionState(o) === 'approx') {
       var note = document.createElement('div');
       note.className = 'text-muted obs-approx-note';

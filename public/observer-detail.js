@@ -748,7 +748,7 @@ window.ObserverDetailNaiveBanner = {
     label.textContent = 'Position';
     var value = document.createElement('div');
     value.className = 'stat-value';
-    value.appendChild(P.positionCell(obs, document));
+    value.appendChild(P.positionCell(obs, document, null, { mapLink: true }));
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {

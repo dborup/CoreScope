@@ -8,6 +8,14 @@
   let clusterGroup = null;
   let nodes = [];
   let targetNodeKey = null;
+  // #1221: ?observer=<id>, the observer a Position link is about. linkObserverId
+  // is the link's id until the observer has been focused once; linkObserver
+  // its /api/observers record, drawn whatever the filters and scope for the
+  // rest of this mount; linkObserverArea: the link named the area too, so
+  // the fit takes in its outline.
+  let linkObserverId = null;
+  let linkObserver = null;
+  let linkObserverArea = false;
   let observers = [];
   let filters = { repeater: true, companion: true, room: true, sensor: true, observer: true, lastHeard: '30d', neighbors: false, clustering: localStorage.getItem('meshcore-map-clustering') !== 'false', hashLabels: localStorage.getItem('meshcore-map-hash-labels') !== 'false', statusFilter: localStorage.getItem('meshcore-map-status-filter') || 'all', byteSize: localStorage.getItem('meshcore-map-byte-filter') || 'all', multiByteOverlay: localStorage.getItem('meshcore-map-multibyte-overlay') === 'true', scope: localStorage.getItem('meshcore-map-scope-filter') || 'all', relayedScope: localStorage.getItem('meshcore-map-relayed-scope-filter') || 'all', configuredScope: localStorage.getItem('meshcore-map-configured-scope-filter') || 'all' };
   let selectedReferenceNode = null;  // pubkey of the reference node for neighbor filtering
@@ -374,6 +382,15 @@
     // #982: a finger beside a marker closes the open popup (onMapNearMiss).
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
+
+    // #1221: ?observer=<id> (a Position link), focused after markers load.
+    linkObserverId = urlParams.get('observer') || null;
+    linkObserver = null;
+    // The router applied the link's DAGI param before init(): the link names
+    // the area when the selection's own param is in it (a saved choice the
+    // link did not carry is not fitted).
+    const dagiSel = window.DagiFilter ? DagiFilter.getSelected() : null;
+    linkObserverArea = !!(linkObserverId && dagiSel && urlParams.get(dagiSel.param));
 
     // If navigated with ?node=PUBKEY, highlight that node after markers load
     targetNodeKey = urlParams.get('node') || null;
@@ -1966,6 +1983,64 @@
     if (checkbox) checkbox.checked = on;
   }
 
+  // openMarkerPopup(key) opens the popup of the marker drawn for key (a node
+  // public key or an observer id, any case), on the plain layer or in a
+  // cluster; false when there is none.
+  function openMarkerPopup(key) {
+    const want = String(key || '').toLowerCase();
+    let found = false;
+    const findIn = function (layer) {
+      if (found || !layer || !layer.eachLayer) return;
+      layer.eachLayer(m => {
+        if (found) return;
+        if (m._nodeKey && String(m._nodeKey).toLowerCase() === want && m.openPopup) {
+          m.openPopup();
+          found = true;
+        }
+      });
+    };
+    findIn(markerLayer);
+    if (!found) findIn(clusterGroup);
+    return found;
+  }
+
+  // #1221: the record of the linked observer with a position: from the map's
+  // own (scoped) list, else from the unscoped list (one cached request), as
+  // the scope or the area filter may have left it out. null without one.
+  async function findLinkObserver(id, list) {
+    const want = String(id).toLowerCase();
+    const pick = arr => (arr || []).find(o => o && o.id != null && String(o.id).toLowerCase() === want && o.lat && o.lon) || null;
+    let hit = pick(list);
+    if (hit) return hit;
+    try { hit = pick((await api('/observers', { ttl: CLIENT_TTL.observers })).observers); } catch {}
+    return hit;
+  }
+
+  function markLinkTarget(e) {
+    const el = e.target.getElement && e.target.getElement();
+    if (el) el.classList.add('map-link-target');
+  }
+
+  function isLinkObserverKey(key) {
+    return !!(linkObserver && key != null && String(key).toLowerCase() === String(linkObserver.id).toLowerCase());
+  }
+
+  // #1221: fit the link's area (its outline's bounds, once loaded) and the
+  // observer, or centre on the observer alone, then open its popup.
+  async function focusLinkObserver(obs, current) {
+    const at = L.latLng(obs.lat, obs.lon);
+    let area = null;
+    if (linkObserverArea && dagiOutline) {
+      area = await dagiOutline.bounds();
+      if (!current()) return;
+    }
+    if (area) map.fitBounds(L.latLngBounds(area).extend(at), { padding: [40, 40], maxZoom: 14 });
+    else map.setView(at, 14);
+    mapTimeout(() => {
+      if (!openMarkerPopup(obs.id)) console.warn('[map] Linked observer marker not found:', obs.id);
+    }, 500);
+  }
+
   async function loadNodesRequest(req, alive) {
     const current = () => alive() && req === nodesLoadGeneration && !!map;
     const stale = () => (alive() ? nodesLoadPromise : undefined);
@@ -1998,6 +2073,10 @@
       if (!current()) return stale();
       nodes = data.nodes || [];
       observers = obsData.observers || [];
+      if (linkObserverId && !linkObserver) {
+        linkObserver = await findLinkObserver(linkObserverId, observers);
+        if (!current()) return stale();
+      }
 
       buildRoleChecks(data.counts || {});
       buildJumpButtons();
@@ -2032,22 +2111,17 @@
           map.setView([targetNode.lat, targetNode.lon], 14);
           // Delay popup open slightly — Leaflet needs the map to settle after setView
           mapTimeout(() => {
-            let found = false;
-            const findIn = function (layer) {
-              if (found || !layer || !layer.eachLayer) return;
-              layer.eachLayer(m => {
-                if (found) return;
-                if (m._nodeKey === targetKey && m.openPopup) {
-                  m.openPopup();
-                  found = true;
-                }
-              });
-            };
-            findIn(markerLayer);
-            if (!found) findIn(clusterGroup);
-            if (!found) console.warn('[map] Target node marker not found:', targetKey);
+            if (!openMarkerPopup(targetKey)) console.warn('[map] Target node marker not found:', targetKey);
           }, 500);
         }
+      }
+
+      // #1221: ?observer=<id>, once: the link's area and the observer in view,
+      // its popup open.
+      if (linkObserverId) {
+        linkObserverId = null;
+        if (linkObserver) focusLinkObserver(linkObserver, current);
+        else console.warn('[map] Linked observer has no position on the map');
       }
 
       // Check for pending path inspector route (cross-page navigation from Path Inspector).
@@ -2610,15 +2684,19 @@
     // Add observer markers (skip observers already represented as a node marker)
     // Build set of node pubkeys that are displayed on the map
     const displayedNodePubkeys = new Set(filtered.map(n => (n.public_key || '').toLowerCase()));
+    // #1221: the linked observer is drawn even when the Observer filter is
+    // off or the scope left it out of the list.
+    let obsList = filters.observer ? observers : [];
+    if (linkObserver && !obsList.some(o => isLinkObserverKey(o.id))) obsList = obsList.concat([linkObserver]);
+    for (const obs of obsList) {
+      if (!obs.lat || !obs.lon) continue;
+      // Skip observers whose pubkey matches a displayed node — they're shown as combined markers
+      if (obs.id && displayedNodePubkeys.has(obs.id.toLowerCase())) continue;
+      const icon = makeMarkerIcon('observer');
+      const latLng = L.latLng(obs.lat, obs.lon);
+      allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
+    }
     if (filters.observer) {
-      for (const obs of observers) {
-        if (!obs.lat || !obs.lon) continue;
-        // Skip observers whose pubkey matches a displayed node — they're shown as combined markers
-        if (obs.id && displayedNodePubkeys.has(obs.id.toLowerCase())) continue;
-        const icon = makeMarkerIcon('observer');
-        const latLng = L.latLng(obs.lat, obs.lon);
-        allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
-      }
       // #1122: an observer with no position of its own, placed by the server
       // on its postnummer's label point: a dashed, see-through marker with
       // "≈ <code> <town>", built as DOM (no HTML parsed), no coordinates.
@@ -2677,11 +2755,14 @@
         marker._role = (m.node && m.node.role) || 'companion';
         marker.bindPopup(m.popupFn(), { maxWidth: 280 });
       }
+      // #1221: the linked observer's marker is marked (.map-link-target).
+      if (isLinkObserverKey(key) && !marker._linkTarget) { marker._linkTarget = true; marker.on('add', markLinkTarget); }
       m._leafletMarker = marker;
       m._leafletLine = null;
       m._leafletDot = null;
 
-      if (useCluster) {
+      // #1221: the linked observer stays its own marker, never in a cluster.
+      if (useCluster && !isLinkObserverKey(key)) {
         clusterMarkers.push(marker);
       } else {
         markerLayer.addLayer(marker);
@@ -3822,6 +3903,7 @@
     if (window.DagiFilter) DagiFilter.release(document.getElementById('mapDagiFilter'));
     if (dagiOutline) dagiOutline.clear();
     dagiOutline = null;
+    linkObserverId = linkObserver = null;
     areaBoundaryPending = false;
     // #123: one theme observer and tile-provider listener per mount; before
     // this every mount added both for good, and each kept setting URLs on
