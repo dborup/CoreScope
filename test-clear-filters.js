@@ -338,6 +338,19 @@ test('updatePacketsUrl hides clear button when all filters default', () => {
   assert.strictEqual(elements['clearFiltersBtn'].style.display, 'none', 'clear button should be hidden');
 });
 
+test('#1232 M3: updatePacketsUrl shows clear button when "My packets" is the only filter', () => {
+  const { ctx, elements, regionState } = makeSandbox();
+  regionState.selected = [];
+  const filters = { mine: 'a1'.repeat(32) };
+  const fn = new Function(
+    'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW',
+    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail',
+    updateUrlBody
+  );
+  fn(filters, 15, 15, ctx.document, ctx.history, ctx.RegionFilter, () => '', ctx.location);
+  assert.strictEqual(elements['clearFiltersBtn'].style.display, '', 'clear button should be visible with only mine set');
+});
+
 // Summary
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

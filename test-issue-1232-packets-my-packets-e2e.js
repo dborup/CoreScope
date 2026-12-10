@@ -19,6 +19,10 @@
  *     make no per-packet request; × clears the filter and the hash;
  *   - a cold deep link with mine=&possible=1, then Clear filters resets the
  *     node, the option and the hash;
+ *   - the flat view (Group by Hash off) from that deep link: the REST rows,
+ *     then packets through the real WebSocket listeners (my advert, a DM
+ *     with my byte, a DM with another byte) are filtered the same way, and
+ *     turning the option off drops the WebSocket "maybe" row;
  *   - phone 375x560, dark, touch, real taps from a cold start (Home →
  *     Packets → the navbar's Filters → pick → toggle): the note on screen, no sideways
  *     scroll, the marker, the hash.
@@ -260,6 +264,41 @@ async function newPage(opts, theme, myMesh, list) {
     assert(hp.mine === null && hp.possible === null, 'hash after Clear ' + JSON.stringify(hp));
     assert(await page.inputValue('#fMine') === '', 'field empty');
     assert(!(await page.isChecked('#fMinePossible')), 'option off');
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  await test('flat view: WebSocket rows are filtered too, the "maybe" one only with possible on', async () => {
+    const page = await newPage({ viewport: { width: 1280, height: 800 } }, 'light', myMesh, list);
+    await page.goto(BASE + '/#/packets?mine=' + me.key + '&possible=1', { waitUntil: 'domcontentloaded' });
+    await waitLoaded(page);
+    await namesakesChecked(page);
+    await page.click('#fGroup');
+    await page.waitForSelector('#fGroup:not(.active)', { timeout: 5000 });
+    await waitLoaded(page);
+    await waitReport(page, list, 'on', 'flat view, REST rows');
+
+    // Frames through the real WS listeners, as app.js hands them on.
+    const run = Date.now().toString(16).slice(-6);
+    const H = me.key.slice(0, 2);
+    const X = H === '5c' ? '6d' : '5c';
+    const ws = [
+      { tag: 'ws-advert-me', ptype: 4, decoded: { type: 'ADVERT', pubKey: me.key, name: me.name }, on: 'exact', off: 'exact' },
+      { tag: 'ws-dm-mine', ptype: 2, decoded: { type: 'TXT_MSG', destHash: X, srcHash: H }, on: 'possible', off: null },
+      { tag: 'ws-dm-not', ptype: 2, decoded: { type: 'TXT_MSG', destHash: X, srcHash: X }, on: null, off: null },
+    ].map((k, i) => Object.assign(k, { hash: 'e1232f' + run + String(i + 1).padStart(4, '0'), id: 912329000 + i }));
+    await page.evaluate((frames) => {
+      const now = new Date().toISOString();
+      for (const f of frames) {
+        const packet = { id: f.id, hash: f.hash, payload_type: f.ptype, route_type: 1, decoded_json: JSON.stringify(f.decoded),
+          path_json: '[]', raw_hex: '1100', timestamp: now, first_seen: now, latest: now };
+        wsListeners.forEach((fn) => fn({ type: 'packet', data: { packet } }));
+      }
+    }, ws);
+    await waitReport(page, ws, 'on', 'flat WS rows, possible on');
+    await page.click('#fMinePossible');
+    await waitReport(page, ws, 'off', 'flat WS rows, possible off');
+    await waitReport(page, list, 'off', 'flat REST rows, possible off');
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
