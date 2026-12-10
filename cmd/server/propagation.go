@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"encoding/binary"
 	"math"
 	"math/bits"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1350,6 +1352,42 @@ type propJudgeNode struct {
 	all, own propWinBits // hours with a long edge; with one where it is not the observer end
 	iso      propWinBits // own hours in which it was isolated
 	suspect  bool
+	grid     bool // its far ends are sorted by cell in grid[e0:e1]
+}
+
+// propCoMovingGridMin is the number of long edges above which a neighbour's
+// far ends are looked up through the cell grid in propJudge instead of pair
+// by pair. A var so tests can run either path on the same data.
+var propCoMovingGridMin = 16
+
+// propCellEdge is one far end of a node's long edge, by grid cell.
+type propCellEdge struct {
+	key int64
+	e   int32
+}
+
+// propCellStride is the key step of one cell along an axis.
+const propCellStride = 1 << 8
+
+// propCellKey is the grid cell of a position: its point on a sphere of
+// radius 6371 km (haversineKm's), in cubes of propShortNbrKm per axis. A
+// pair under propShortNbrKm apart along the surface is closer still in a
+// straight line (the chord), so it is in the same or an adjacent cube on
+// each axis: the 27 cubes around one end hold every far end near it. A
+// key is > 0, or -1 for a position that is not finite (haversineKm gives
+// NaN for it: never near).
+func propCellKey(lat, lon float64) int64 {
+	la, lo := lat*math.Pi/180, lon*math.Pi/180
+	const r = 6371.0
+	x, y, z := r*math.Cos(la)*math.Cos(lo), r*math.Cos(la)*math.Sin(lo), r*math.Sin(la)
+	if math.IsNaN(x + y + z) {
+		return -1
+	}
+	// |x|, |y|, |z| <= 6371: cells -64..63, offset into 8 bits each.
+	ax := int64(math.Floor(x/propShortNbrKm)) + 128
+	ay := int64(math.Floor(y/propShortNbrKm)) + 128
+	az := int64(math.Floor(z/propShortNbrKm)) + 128
+	return ax*propCellStride*propCellStride + ay*propCellStride + az
 }
 
 // propVerdict is the judgement of one snapshot edge.
@@ -1377,10 +1415,15 @@ type propVerdict struct {
 //
 // All hours are judged at once, as bit sets: per (X, N) the co-moving
 // hours are the OR of ew[ex] & ew[ey] over every pair of their edges whose
-// far ends are near each other, so the cost is O(edges of the 14 days) for
-// the masks plus, per neighbour row entry, |X's edges| x |N's edges|
-// distance tests (only for pairs that share an hour), independent of the
-// number of hours.
+// far ends are near each other, independent of the number of hours. A
+// neighbour with at most propCoMovingGridMin long edges is compared pair by
+// pair (|X's edges| x at most 16 distance tests); a bigger one is looked up
+// through a grid of its far ends (propCellKey), sorted once per request, so
+// each of X's edges does 9 binary searches and tests only the far ends in
+// the 27 cells around its partner (all within ~350 km of it), not every
+// edge of N: |X's edges| x |N's edges| was 315 ms per request for two
+// neighbours with 2,499 edges each (#1228 review finding 1). Both paths
+// test every pair that can be near, so the result is the same.
 func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	out := make([]propVerdict, len(snap.edges))
 	r := snap.r
@@ -1455,30 +1498,80 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 		}
 		return &r.nodes[v.ia]
 	}
+	// cell[a] is the grid cell of the far end of adj[a] (0: not computed
+	// yet), filled on first use; grid[y.e0:y.e1] holds a big neighbour's
+	// far ends sorted by cell, built on first use.
+	var cell []int64
+	var grid []propCellEdge
+	cellAt := func(a int32, n int32) int64 {
+		if cell[a] == 0 {
+			p := other(adj[a], n)
+			cell[a] = propCellKey(p.Lat, p.Lon)
+		}
+		return cell[a]
+	}
+	// test ORs into cm the hours of mx & ew[ey] when x's partner p is near
+	// y's far end of ey.
+	test := func(cm, mx *propWinBits, p *nodeInfo, ey, yn int32) {
+		var both propWinBits
+		for k := range both {
+			both[k] = mx[k] & ew[ey][k] &^ cm[k]
+		}
+		if both.empty() {
+			return
+		}
+		q := other(ey, yn)
+		if propNear(haversineKm(p.Lat, p.Lon, q.Lat, q.Lon)) {
+			cm.or(&both)
+		}
+	}
 	// coMoving is the hours of want in which y has a long edge to a node
 	// near one of x's partners that hour.
 	coMoving := func(x, y *propJudgeNode, want *propWinBits) propWinBits {
 		var cm propWinBits
-		for _, ex := range adj[x.e0:x.e1] {
+		big := y.e1-y.e0 > int32(propCoMovingGridMin)
+		if big && !y.grid {
+			if cell == nil {
+				cell = make([]int64, len(adj))
+				grid = make([]propCellEdge, len(adj))
+			}
+			for a := y.e0; a < y.e1; a++ {
+				grid[a] = propCellEdge{cellAt(a, y.n), adj[a]}
+			}
+			g := grid[y.e0:y.e1]
+			slices.SortFunc(g, func(a, b propCellEdge) int { return cmp.Compare(a.key, b.key) })
+			y.grid = true
+		}
+		for a := x.e0; a < x.e1; a++ {
+			ex := adj[a]
 			var mx propWinBits
 			for k := range mx {
-				mx[k] = ew[ex][k] & want[k]
+				mx[k] = ew[ex][k] & want[k] &^ cm[k]
 			}
 			if mx.empty() {
 				continue
 			}
 			p := other(ex, x.n)
-			for _, ey := range adj[y.e0:y.e1] {
-				var both propWinBits
-				for k := range both {
-					both[k] = mx[k] & ew[ey][k] &^ cm[k]
+			if !big {
+				for _, ey := range adj[y.e0:y.e1] {
+					test(&cm, &mx, p, ey, y.n)
 				}
-				if both.empty() {
-					continue
-				}
-				q := other(ey, y.n)
-				if propNear(haversineKm(p.Lat, p.Lon, q.Lat, q.Lon)) {
-					cm.or(&both)
+				continue
+			}
+			c := cellAt(a, x.n)
+			if c < 0 {
+				continue // no finite position: never near
+			}
+			g := grid[y.e0:y.e1]
+			for dx := int64(-1); dx <= 1; dx++ {
+				for dy := int64(-1); dy <= 1; dy++ {
+					// the z cells -1..+1 of one (x, y) column are adjacent keys
+					mid := c + dx*propCellStride*propCellStride + dy*propCellStride
+					lo, hi := mid-1, mid+1
+					i := sort.Search(len(g), func(i int) bool { return g[i].key >= lo })
+					for ; i < len(g) && g[i].key <= hi; i++ {
+						test(&cm, &mx, p, g[i].e, y.n)
+					}
 				}
 			}
 		}
