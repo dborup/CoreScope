@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"math"
 	"math/bits"
@@ -242,9 +244,10 @@ type propagationIndex struct {
 	// a snapshot carries it (#1228 round 3).
 	gen uint64
 	// judged is the suspect rule's verdicts of the last generation judged;
-	// judgeMu lets one request at a time compute them (judgedFor).
+	// judgeSlot (one token) lets one request at a time compute them, and a
+	// request waiting for it gives up when its context ends (serve).
 	judged    atomic.Pointer[propJudged]
-	judgeMu   sync.Mutex
+	judgeSlot chan struct{}
 	judgeRuns atomic.Int64 // propJudge runs (tests, benches)
 }
 
@@ -253,6 +256,8 @@ func newPropagationIndex() *propagationIndex {
 		edges: make(map[propEdgeKey]*propEdge, 256),
 		short: make(map[propNodeKey]*propNbrRow, 256),
 		marks: make(map[int][]propEdgeKey, 256),
+
+		judgeSlot: make(chan struct{}, 1),
 	}
 }
 
@@ -1044,6 +1049,16 @@ type PropagationResponse struct {
 	WithheldEdges   int                  `json:"withheldEdges"`
 	TrackedEdges    int                  `json:"trackedEdges"`
 	EvictedEdges    uint64               `json:"evictedEdges"`
+	Judgement       PropagationJudgement `json:"judgement"`
+}
+
+// PropagationJudgement tells whether the suspect rule's judgement behind a
+// response ran out of its work budget (#1228 round 4). The work spent is
+// not in it: it depends on the order of the neighbour rows, so equal
+// verdicts would give different responses.
+type PropagationJudgement struct {
+	WorkBudget     int64 `json:"workBudget"`
+	TruncatedEdges int   `json:"truncatedEdges"`
 }
 
 // PropagationRules echoes the classifier's fixed settings.
@@ -1396,6 +1411,7 @@ type propJudgeNode struct {
 	all, own propWinBits // hours with a long edge; with one where it is not the observer end
 	iso      propWinBits // own hours in which it was isolated
 	suspect  bool
+	cut      bool  // the work budget ran out before its neighbours were judged: judged as on master
 	tree     int32 // 1 + root of its far-end tree; 0 before it is built, -1 for none (no in-range far end)
 	inRange  int32 // its in-range far ends are pts[e0:e0+inRange], the others follow
 }
@@ -1439,22 +1455,29 @@ type propVerdict struct {
 // the leaves near the 100 km boundary that still miss hours. Both paths
 // give every pair haversineKm's answer, so the result is the same.
 //
-// The worst case is still |X's edges| x |N's edges|: X's far ends at one
-// point, N's on a circle just over 100 km around it (every tree box
-// straddles the boundary, no pair is near, no hour is ever found). With
-// 2 x 2,499 edges at the 5,000-edge cap that is about 0.37 s here
-// (BenchmarkPropagation_1228_JudgePrecompute). So propJudge never runs
-// per request: judgedFor runs it once per index generation and hour, one
-// at a time, and requests share the result (#1228 round 3).
-func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
+// The co-moving test still costs up to |X's edges| x |N's edges|: X's far
+// ends at one point, N's on a circle just over 100 km around it (every
+// tree box straddles the boundary, no pair is near, no hour is ever
+// found), or three such nodes in a triangle. So the test has a work budget
+// per judgement (#1228 round 4, owner decision: way out (b)): budget units
+// of one point test or one tree node visited. Nodes are walked in a fixed
+// order (by their first edge in edge-key order, and the edges, so the
+// trees, in key order too), so the same index spends the budget the same
+// way every time. A node whose co-moving test wants a unit when none is
+// left is judged as on master: every neighbour present vouches (cut). The
+// stats count the units spent and the edges with a cut non-observer end.
+// The rest of a judgement (copying, the trees, the per-edge bit sets) is
+// O(edges log edges). serve runs it once per index generation and
+// hour, one at a time, and requests share the result (#1228 round 3).
+func propJudge(snap *propSnapshot, w propWindow, budget int64) ([]propVerdict, propJudgeStats) {
 	out := make([]propVerdict, len(snap.edges))
 	r := snap.r
 	if r == nil {
-		return out
+		return out, propJudgeStats{}
 	}
 	ew := make([]propWinBits, len(snap.edges))
 	slot := make([]int32, len(r.nodes)) // resolver index -> 1 + index in nodes
-	judged, nNodes := 0, int32(0)
+	ord := make([]int32, 0, len(snap.edges))
 	for i := range snap.edges {
 		e := &snap.edges[i]
 		v := &out[i]
@@ -1466,11 +1489,15 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 			continue
 		}
 		ew[i] = e.hours.window(w.persistFrom, w.nowHour)
-		if ew[i].empty() {
-			continue
+		if !ew[i].empty() {
+			ord = append(ord, int32(i))
 		}
-		judged++
-		for _, n := range [2]int32{v.ia, v.ib} {
+	}
+	// The walk order: the snapshot's edges come in map order.
+	sort.Slice(ord, func(i, j int) bool { return snap.edges[ord[i]].k.less(&snap.edges[ord[j]].k) })
+	judged, nNodes := len(ord), int32(0)
+	for _, i := range ord {
+		for _, n := range [2]int32{out[i].ia, out[i].ib} {
 			if slot[n] == 0 {
 				nNodes++
 				slot[n] = nNodes
@@ -1478,11 +1505,8 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 		}
 	}
 	nodes := make([]propJudgeNode, nNodes)
-	for i := range snap.edges {
+	for _, i := range ord {
 		v := &out[i]
-		if !v.ok || ew[i].empty() {
-			continue
-		}
 		for side, n := range [2]int32{v.ia, v.ib} {
 			x := &nodes[slot[n]-1]
 			x.n = n
@@ -1494,7 +1518,7 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 		}
 	}
 	if judged == 0 {
-		return out
+		return out, propJudgeStats{}
 	}
 	adj := make([]int32, 2*judged)
 	var at int32
@@ -1503,13 +1527,10 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 		nodes[j].e0, nodes[j].e1 = at, at
 		at += d
 	}
-	for i := range snap.edges {
-		if !out[i].ok || ew[i].empty() {
-			continue
-		}
+	for _, i := range ord {
 		for _, n := range [2]int32{out[i].ia, out[i].ib} {
 			x := &nodes[slot[n]-1]
-			adj[x.e1] = int32(i)
+			adj[x.e1] = i
 			x.e1++
 		}
 	}
@@ -1522,10 +1543,13 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	other := func(e, n int32) *nodeInfo { return &r.nodes[otherIdx(e, n)] }
 	// far holds the far-end trees of the big neighbours, built on first
 	// use.
-	far := propFarForest{ew: ew, rn: r.nodes}
+	far := propFarForest{ew: ew, rn: r.nodes, left: budget}
 	// test ORs into cm the hours of mx & ew[ey] when x's partner p is near
-	// y's far end of ey.
+	// y's far end of ey. It spends one unit (none left: far.cut, no test).
 	test := func(cm, mx *propWinBits, p *nodeInfo, ey, yn int32) {
+		if !far.spend() {
+			return
+		}
 		var both propWinBits
 		for k := range both {
 			both[k] = mx[k] & ew[ey][k] &^ cm[k]
@@ -1539,9 +1563,12 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 		}
 	}
 	// coMoving is the hours of want in which y has a long edge to a node
-	// near one of x's partners that hour.
+	// near one of x's partners that hour; incomplete once far.cut is set.
 	coMoving := func(x, y *propJudgeNode, want *propWinBits) propWinBits {
 		var cm propWinBits
+		if far.cut {
+			return cm
+		}
 		big := y.e1-y.e0 > int32(propCoMovingTreeMin)
 		if big && y.tree == 0 {
 			if far.pts == nil {
@@ -1566,7 +1593,7 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 				y.tree = 1 + far.build(y.e0, lo)
 			}
 		}
-		for a := x.e0; a < x.e1; a++ {
+		for a := x.e0; a < x.e1 && !far.cut; a++ {
 			ex := adj[a]
 			var mx propWinBits
 			for k := range mx {
@@ -1641,6 +1668,12 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 					}
 					if !want.empty() {
 						cm := coMoving(x, y, &want)
+						if far.cut {
+							// No budget left: judged as on master,
+							// every neighbour present vouches.
+							x.cut = true
+							break
+						}
 						for i := range p {
 							p[i] &^= cm[i]
 						}
@@ -1656,43 +1689,80 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 				}
 			}
 			for k := range x.iso {
-				x.iso[k] = x.own[k]&^anyH[k] | open[k]&present[k]&^vouch[k]
+				x.iso[k] = x.own[k] &^ anyH[k]
+				if !x.cut {
+					x.iso[k] |= open[k] & present[k] &^ vouch[k]
+				}
 			}
 		}
 		isoN := x.iso.count()
 		x.suspect = isoN >= propSuspectMinHours && isoN*propSuspectShareDen >= x.own.count()*propSuspectShareNum
 	}
-	for i := range snap.edges {
+	st := propJudgeStats{work: budget - far.left}
+	for _, i := range ord {
 		v := &out[i]
-		if !v.ok || ew[i].empty() {
-			continue
-		}
 		e := &snap.edges[i]
 		var iso propWinBits
+		cut := false
 		for side, n := range [2]int32{v.ia, v.ib} {
 			if e.obsSide&(1<<side) != 0 {
 				continue
 			}
 			x := &nodes[slot[n]-1]
 			iso.or(&x.iso)
+			cut = cut || x.cut
 			if x.suspect && ew[i].andCount(&x.iso) > 0 {
 				v.suspect = true
 			}
 		}
 		v.isol = ew[i].andCount(&iso)
+		if cut {
+			st.truncated++
+		}
 	}
-	return out
+	return out, st
 }
+
+// propJudgeStats is what one judgement spent: work units of its budget and
+// the edges judged as on master because the budget ran out (truncated).
+type propJudgeStats struct {
+	work      int64
+	truncated int
+}
+
+// less orders edge keys by a, then b.
+func (k *propEdgeKey) less(o *propEdgeKey) bool {
+	if c := bytes.Compare(k.a[:], o.a[:]); c != 0 {
+		return c < 0
+	}
+	return bytes.Compare(k.b[:], o.b[:]) < 0
+}
+
+// propJudgeBudget is the work budget of one judgement's co-moving test
+// (#1228 round 4): units of one point test (a pair of far ends compared,
+// pair by pair or in a tree leaf) or one far-end tree node visited. A unit
+// costs about 45 ns on the crafted circle and triangle on the machine the
+// round-4 numbers were taken on (BenchmarkPropagation_1228_JudgeBudget:
+// 43.9 and 46.0 ns unbounded), so a judgement that spends it all takes
+// about 48 ms there, about 51 ms on the round-4 reviewer's host (which
+// took 813 ms for the unbounded circle against 772 ms here) and stays
+// near 100 ms on a host twice as slow. Unbounded, the circle needs 17.6
+// million units and the triangle 21.8 million. Real-shaped data needs
+// none to a few hundred: 0 for the staging fixture (also with the #1111
+// long-hop seed) and the realistic M0 network, 256 for the #1225
+// co-moving cluster (TestPropagation_JudgeBudgetRealData_1228,
+// TestPropagation_JudgeBudgetFixture_1228), so it is never truncated.
+const propJudgeBudget int64 = 1_000_000
 
 // propJudged is the suspect rule's verdicts for one index generation and
 // nowHour (#1228 round 3, #1111 owner decision 4: never per request).
-// propJudge's cost depends on the geometry of the far ends: a crafted one
-// costs hundreds of ms (BenchmarkPropagation_1228_JudgePrecompute), so it
-// runs once per generation and hour, and requests share the result.
+// propJudge's cost is bounded by propJudgeBudget; it runs once per
+// generation and hour, and requests share the result.
 type propJudged struct {
 	gen     uint64
 	nowHour int32
 	edges   map[propEdgeKey]propEdgeJudge // the edges with an isolated hour; every other edge has none and is not suspect
+	stats   propJudgeStats
 }
 
 // propEdgeJudge is the verdict of one edge with an isolated hour.
@@ -1701,29 +1771,46 @@ type propEdgeJudge struct {
 	suspect bool
 }
 
-// fits reports whether j judges a snapshot of generation gen at w: the
-// same hour and that generation or a newer one (an index change between
-// the request's copy and the judgement's).
+// fits reports whether j judges a snapshot of generation gen at w: that
+// generation exactly and the same hour (#1228 round 4 finding 3: verdicts
+// of a newer index could count an hour, or miss an edge, the request's
+// copy does not have).
 func (j *propJudged) fits(gen uint64, w propWindow) bool {
-	return j != nil && j.gen >= gen && j.nowHour == w.nowHour
+	return j != nil && j.gen == gen && j.nowHour == w.nowHour
 }
 
-// judgedFor returns the verdicts for a snapshot of generation gen at w.
-// The last ones are reused while they fit; otherwise one request at a time
-// computes them (the others wait under judgeMu and take its result, so a
-// burst of requests computes once), from its own copy of the 14 judged
-// days with the neighbour rows.
-func (ix *propagationIndex) judgedFor(gen uint64, w propWindow) *propJudged {
-	if j := ix.judged.Load(); j.fits(gen, w) {
-		return j
+// serve returns a request's snapshot (every edge since w.snapFrom()) and
+// the verdicts judged for exactly that snapshot's generation. The last
+// verdicts are reused while they fit. Otherwise the request waits for the
+// judge slot (one judgement at a time; it gives up with ctx's error when
+// ctx ends first), and then: if the verdicts judged meanwhile are of a
+// newer generation, a fresh copy of the index may fit them (a burst of
+// requests under live ingest judges once, not once each); if not, it
+// copies the index with the neighbour rows, judges that copy and serves
+// it. Neither copy nor judgement holds s.mu; the copies hold ix.mu (read)
+// for O(edges).
+func (ix *propagationIndex) serve(ctx context.Context, w propWindow) (propSnapshot, *propJudged, error) {
+	snap := ix.snapshot(w.snapFrom(), false)
+	if j := ix.judged.Load(); j.fits(snap.gen, w) {
+		return snap, j, nil
 	}
-	ix.judgeMu.Lock()
-	defer ix.judgeMu.Unlock()
-	if j := ix.judged.Load(); j.fits(gen, w) {
-		return j
+	select {
+	case ix.judgeSlot <- struct{}{}:
+	case <-ctx.Done():
+		return propSnapshot{}, nil, ctx.Err()
 	}
-	snap := ix.snapshot(int64(w.persistFrom)*3600, true)
-	vs := propJudge(&snap, w)
+	defer func() { <-ix.judgeSlot }()
+	if j := ix.judged.Load(); j != nil && j.gen > snap.gen && j.nowHour == w.nowHour {
+		snap = ix.snapshot(w.snapFrom(), false)
+	}
+	if j := ix.judged.Load(); j.fits(snap.gen, w) {
+		return snap, j, nil
+	}
+	// The judgement's copy holds every edge of the request's window and
+	// of the 14 judged days (w.snapFrom), with the rows: it is the
+	// response's copy too, so the verdicts are of its generation.
+	snap = ix.snapshot(w.snapFrom(), true)
+	vs, st := propJudge(&snap, w, propJudgeBudget)
 	ix.judgeRuns.Add(1)
 	n := 0
 	for i := range vs {
@@ -1731,14 +1818,15 @@ func (ix *propagationIndex) judgedFor(gen uint64, w propWindow) *propJudged {
 			n++
 		}
 	}
-	j := &propJudged{gen: snap.gen, nowHour: w.nowHour, edges: make(map[propEdgeKey]propEdgeJudge, n)}
+	j := &propJudged{gen: snap.gen, nowHour: w.nowHour, edges: make(map[propEdgeKey]propEdgeJudge, n), stats: st}
 	for i := range vs {
 		if vs[i].isol > 0 { // a suspect edge has an isolated hour
 			j.edges[snap.edges[i].k] = propEdgeJudge{isol: int32(vs[i].isol), suspect: vs[i].suspect}
 		}
 	}
 	ix.judged.Store(j)
-	return j
+	snap.b = nil // the rows are not needed past the judgement
+	return snap, j, nil
 }
 
 // propNewResponse is the empty response and the hour window of a request
@@ -1763,6 +1851,7 @@ func propNewRangeResponse(fromHour, toHour int32, now time.Time) (PropagationRes
 		GeneratedAt: now.Format(time.RFC3339), Rules: propRules(),
 		Buckets: make([]PropagationHour, hours), Openings: []PropagationOpening{},
 		TopEdges: []PropagationEdge{}, PersistentEdges: []PropagationEdge{}, SuspectEdges: []PropagationEdge{},
+		Judgement: PropagationJudgement{WorkBudget: propJudgeBudget},
 	}
 	return resp, w
 }
@@ -1775,27 +1864,43 @@ func propHourString(h int32) string {
 // UTC hours (clamped to 1..propMaxHours). It copies the index under its
 // read lock (no s.mu, no SQL) and builds the response after releasing it.
 func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
+	resp, _ := s.GetPropagationCtx(context.Background(), hours)
+	return resp
+}
+
+// GetPropagationCtx is GetPropagation for a request context: it returns
+// ctx's error when ctx ends while the request waits for a judgement.
+func (s *PacketStore) GetPropagationCtx(ctx context.Context, hours int) (PropagationResponse, error) {
 	resp, w := propNewResponse(hours, s.propNow())
-	return s.propServe(resp, w)
+	return s.propServe(ctx, resp, w)
 }
 
 // GetPropagationRange answers a from/to request: the UTC hours [fromHour,
 // toHour], validated by propParseRange (#1111 M2a). The lists hold only
 // edges with an hour in the range.
 func (s *PacketStore) GetPropagationRange(fromHour, toHour int32) PropagationResponse {
-	resp, w := propNewRangeResponse(fromHour, toHour, s.propNow())
-	return s.propServe(resp, w)
+	resp, _ := s.GetPropagationRangeCtx(context.Background(), fromHour, toHour)
+	return resp
 }
 
-func (s *PacketStore) propServe(resp PropagationResponse, w propWindow) PropagationResponse {
+// GetPropagationRangeCtx is GetPropagationRange for a request context.
+func (s *PacketStore) GetPropagationRangeCtx(ctx context.Context, fromHour, toHour int32) (PropagationResponse, error) {
+	resp, w := propNewRangeResponse(fromHour, toHour, s.propNow())
+	return s.propServe(ctx, resp, w)
+}
+
+func (s *PacketStore) propServe(ctx context.Context, resp PropagationResponse, w propWindow) (PropagationResponse, error) {
 	if s.prop == nil {
 		propFillHours(resp.Buckets, w.fromHour)
-		return resp
+		return resp, nil
 	}
 	hidden := s.hiddenRowPredicate()
-	snap := s.prop.snapshot(w.snapFrom(), false)
-	propBuild(&resp, &snap, s.prop.judgedFor(snap.gen, w), hidden, w)
-	return resp
+	snap, jd, err := s.prop.serve(ctx, w)
+	if err != nil {
+		return resp, err
+	}
+	propBuild(&resp, &snap, jd, hidden, w)
+	return resp, nil
 }
 
 // propEdgeView is one listed candidate of a request.
@@ -1813,6 +1918,7 @@ type propEdgeView struct {
 func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow) {
 	resp.TrackedEdges = snap.tracked
 	resp.EvictedEdges = snap.evicted
+	resp.Judgement.TruncatedEdges = jd.stats.truncated
 	if snap.minHour != 0 {
 		h := snap.minHour
 		if lo := w.nowHour - propRingHours + 1; h < lo {
@@ -2167,7 +2273,8 @@ func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, msg)
 			return
 		}
-		writeJSON(w, store.GetPropagationRange(from, to))
+		resp, err := store.GetPropagationRangeCtx(r.Context(), from, to)
+		propWriteResponse(w, resp, err)
 		return
 	}
 	hours := propDefaultHours
@@ -2179,5 +2286,16 @@ func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Reque
 		}
 		hours = n
 	}
-	writeJSON(w, store.GetPropagation(hours))
+	resp, err := store.GetPropagationCtx(r.Context(), hours)
+	propWriteResponse(w, resp, err)
+}
+
+// propWriteResponse writes resp, or 503 when the request's context ended
+// while it waited for a judgement (the client is usually gone by then).
+func propWriteResponse(w http.ResponseWriter, resp PropagationResponse, err error) {
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "request cancelled")
+		return
+	}
+	writeJSON(w, resp)
 }

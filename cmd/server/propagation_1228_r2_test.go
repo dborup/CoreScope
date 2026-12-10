@@ -255,7 +255,7 @@ func TestPropagation_FarTreeQueryAtBand_1228(t *testing.T) {
 			h[i%len(h)] = 1 << uint(i)
 			ew = append(ew, h)
 		}
-		f := propFarForest{ew: ew, rn: nodes}
+		f := propFarForest{ew: ew, rn: nodes, left: propJudgeBudget}
 		for i := range ew {
 			pt, ok := propFarPoint(nodes, int32(1+i), int32(i))
 			if !ok {

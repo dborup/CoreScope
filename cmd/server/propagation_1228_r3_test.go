@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -194,9 +195,9 @@ func TestPropagation_ConcurrentRequestsJudgeOnce_1228(t *testing.T) {
 	}
 }
 
-// Requests racing live ingest (-race): each request uses verdicts of its
-// own generation or a newer one, and once ingest stops the next request
-// equals a fresh judgement.
+// Requests racing live ingest (-race): each request uses verdicts of
+// exactly its copy's generation (#1228 round 4 finding 3), and once ingest
+// stops the next request equals a fresh judgement.
 func TestPropagation_RequestsDuringIngest_1228(t *testing.T) {
 	var s *PacketStore
 	var mu sync.Mutex // feedCoMovingCluster1225 runs on this goroutine; s is set on its first step
@@ -219,7 +220,12 @@ func TestPropagation_RequestsDuringIngest_1228(t *testing.T) {
 					case <-stop:
 						return
 					default:
-						st.GetPropagation(propMaxHours)
+						_, w := propNewResponse(propMaxHours, st.propNow())
+						snap, j, err := st.prop.serve(context.Background(), w)
+						if err != nil || snap.gen != j.gen {
+							t.Errorf("a copy of generation %d served with verdicts of %d (%v)", snap.gen, j.gen, err)
+							return
+						}
 					}
 				}
 			}()

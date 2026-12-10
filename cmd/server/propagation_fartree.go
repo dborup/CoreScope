@@ -27,8 +27,11 @@ import "math"
 // put in a tree: it is tested pair by pair, so haversineKm decides it too.
 //
 // Cost: building is O(n log n) per neighbour with n long edges, once per
-// judgement (judgedFor: once per index generation and hour); a query visits O(log n) nodes plus the leaves near the 100 km
-// boundary that still miss hours.
+// judgement (serve: once per index generation and hour); a query visits
+// O(log n) nodes plus the leaves near the 100 km boundary that still miss
+// hours. Every node visited and every point tested spends one unit of the
+// judgement's work budget (propJudgeBudget, #1228 round 4): a query stops
+// when it is spent and sets cut.
 
 // propFarLeaf is the most points a tree leaf holds.
 const propFarLeaf = 8
@@ -99,6 +102,22 @@ type propFarForest struct {
 	nodes []propFarNode
 	ew    []propWinBits
 	rn    []nodeInfo // the resolver's nodes
+	// left is the judgement's work budget still unspent, in units of one
+	// point test or one tree node visited; cut is set once a unit was
+	// wanted with none left (propJudge then judges the node as on master).
+	left int64
+	cut  bool
+}
+
+// spend takes one unit of the work budget: false (and cut) when none is
+// left.
+func (f *propFarForest) spend() bool {
+	if f.left <= 0 {
+		f.cut = true
+		return false
+	}
+	f.left--
+	return true
 }
 
 // build makes the tree of pts[lo:hi] and returns its root.
@@ -175,8 +194,12 @@ func propFarSelect(a []propFarPt, k, ax int) {
 }
 
 // query ORs into cm the hours of mx & ew[e] of every point e of tree node
-// i near q (q in range).
+// i near q (q in range). It spends a unit per node visited and per point
+// tested, and returns early (cm incomplete, f.cut set) once none is left.
 func (f *propFarForest) query(i int32, q *propFarPt, mx, cm *propWinBits) {
+	if !f.spend() {
+		return
+	}
 	nd := &f.nodes[i]
 	var rem propWinBits
 	for k := range rem {
@@ -215,6 +238,9 @@ func (f *propFarForest) query(i int32, q *propFarPt, mx, cm *propWinBits) {
 	}
 	if nd.left < 0 {
 		for j := nd.lo; j < nd.hi; j++ {
+			if !f.spend() {
+				return
+			}
 			y := &f.pts[j]
 			var both propWinBits
 			for k := range both {
@@ -227,5 +253,8 @@ func (f *propFarForest) query(i int32, q *propFarPt, mx, cm *propWinBits) {
 		return
 	}
 	f.query(nd.left, q, mx, cm)
+	if f.cut {
+		return
+	}
 	f.query(nd.right, q, mx, cm)
 }

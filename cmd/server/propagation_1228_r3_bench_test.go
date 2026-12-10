@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -77,7 +78,7 @@ func BenchmarkPropagation_1228_CoMovingCircle(b *testing.B) {
 	}
 }
 
-// The one-off judgement per index generation and hour (judgedFor with
+// The one-off judgement per index generation and hour (serve with
 // the shared verdicts dropped): the copy of the 14 judged days with the
 // neighbour rows plus propJudge. "verdicts" is the number of edges with an
 // isolated hour the shared result keeps.
@@ -111,7 +112,7 @@ func BenchmarkPropagation_1228_JudgePrecompute(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				c.s.prop.judged.Store(nil)
-				j = c.s.prop.judgedFor(c.s.prop.gen, w)
+				_, j, _ = c.s.prop.serve(context.Background(), w)
 			}
 			b.StopTimer()
 			b.ReportMetric(float64(len(j.edges)), "verdicts")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -210,9 +211,11 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	want, _ := json.Marshal(s.GetPropagation(propDefaultHours))
 
 	resp, w := propNewResponse(propDefaultHours, s.propNow())
-	snap := s.prop.snapshot(w.snapFrom(), false)
-	// judged (or reused) before ingest takes the lock
-	jd := s.prop.judgedFor(snap.gen, w)
+	// copied and judged (or reused) before ingest takes the lock
+	snap, jd, err := s.prop.serve(context.Background(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.prop.mu.Lock() // ingest holds the write lock for the whole build
 	for h := 6; h <= 9; h++ {
 		s.prop.addTx(r, propTx(h, RouteFlood, propTestNow.Add(-time.Duration(h)*time.Hour), propObs("x", `["A1B2","C3D4"]`)))
