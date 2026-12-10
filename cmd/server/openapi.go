@@ -341,7 +341,7 @@ func routeDescriptions() map[string]routeMeta {
 
 		// Analytics
 		"GET /api/analytics/rf":              {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
-		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis.", Tag: "analytics"},
+		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
 		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
 		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
 		"GET /api/analytics/hash-sizes":      {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network.", Tag: "analytics"},
@@ -955,7 +955,7 @@ func heardBySchemas() map[string]*openAPISchema {
 			"totalPackets":       {Type: "integer", Minimum: &zero, Description: "Same as totalTransmissions (backward compatibility)."},
 			"packetsToday":       {Type: "integer", Minimum: &zero},
 			"avgSnr":             num("Mean SNR (dB) over the node's direct receptions (HeardDirectObserver); null without one. Other copies carry the SNR of whichever node the observer heard."),
-			"avgHops":            {Type: "integer", Description: "Node health only: rounded mean path length of the node's transmissions."},
+			"avgHops":            {Type: "integer", Description: "Node health only: rounded mean path length of the node's transmissions, counted as in GET /api/analytics/topology (firmware path limits, TRACE completed hops; #1033)."},
 			"lastHeard":          {Type: "string", Nullable: true, Description: "Newest own ADVERT or unambiguous relay evidence (#64)."},
 			"lastAdvert":         {Type: "string", Nullable: true, Description: "Newest own ADVERT: from the packet-store window, else the newest own ADVERT in the database (#848)."},
 			"lastAdvertSource":   {Type: "string", Description: "Where lastAdvert came from: window (in-memory packet store) or db (database, outside the window). Omitted when lastAdvert is null (#848)."},
