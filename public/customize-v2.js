@@ -3538,9 +3538,14 @@
     title.style.margin = '16px 0 8px';
     sec.appendChild(title);
     sec.appendChild(note('How the Observers list scores an observer out of 100. Each item costs at most its points.'));
-    var src = note(fromServer
-      ? 'Set by the operator in the server config. Shown here for reference; it cannot be changed in this browser.'
-      : 'The server has not sent its score settings, so these are the built-in defaults.');
+    // #1243 N1: the server always sends the block (the defaults when its
+    // config has no usable observerScore), so only OBSERVER_SCORE_SET says
+    // whether the operator set it.
+    var src = note(!fromServer
+      ? 'The server has not sent its score settings, so these are the built-in defaults.'
+      : window.OBSERVER_SCORE_SET === true
+        ? 'Set by the operator in the server config; anything it leaves out is the built-in default. Shown here for reference; it cannot be changed in this browser.'
+        : 'The built-in defaults: the operator has not set them in the server config. Shown here for reference; they cannot be changed in this browser.');
     src.setAttribute('data-cv2-observer-score-source', '');
     sec.appendChild(src);
     var W = cfg.weights;

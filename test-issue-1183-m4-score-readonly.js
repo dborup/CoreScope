@@ -48,6 +48,9 @@ const WANT_DEFAULTS = {
 };
 
 // opts: score (window.OBSERVER_SCORE_CONFIG; undefined = not arrived),
+// set (window.OBSERVER_SCORE_SET, the server's observerScoreSet, #1243 N1),
+// client (the /api/config/client answer roles.js gets), realTimers (Node's
+// timers; the sandbox runs a setTimeout callback at once),
 // thresholds (merged into HEALTH_THRESHOLDS as roles.js does), noScore
 // (no observer-score.js), noRepo (no SOURCE_REPO_URL).
 function load(opts) {
@@ -57,13 +60,19 @@ function load(opts) {
   const c = loadCustomizer({
     scripts,
     setup(ctx) {
-      ctx.fetch = () => new Promise(() => {}); // roles.js's client config never lands by itself
+      // roles.js's client config never lands by itself, unless opts.client
+      // is the /api/config/client answer.
+      ctx.fetch = opts.client
+        ? () => Promise.resolve({ json: () => Promise.resolve(opts.client) })
+        : () => new Promise(() => {});
       if (!opts.noRepo) ctx.window.SOURCE_REPO_URL = REPO;
+      if (opts.realTimers) { ctx.setTimeout = setTimeout; ctx.clearTimeout = clearTimeout; }
     },
     server: {},
   });
   const w = c.ctx.window;
   if (opts.score !== undefined) w.OBSERVER_SCORE_CONFIG = opts.score;
+  if (opts.set !== undefined) w.OBSERVER_SCORE_SET = opts.set;
   if (opts.thresholds) Object.assign(w.HEALTH_THRESHOLDS, opts.thresholds);
   return c;
 }
@@ -98,14 +107,37 @@ const source = (root) => find(root, (n) => n.hasAttribute && n.hasAttribute('dat
 const link = (root) => find(root, (n) => n.tagName === 'A');
 
 test('the operator values, each with its unit', () => {
-  const c = load({ score: OPERATOR, thresholds: THRESHOLDS });
+  const c = load({ score: OPERATOR, set: true, thresholds: THRESHOLDS });
   const root = c.api.buildObserverScoreSettings(fakeDoc());
   assert.ok(root, 'no section');
   assert.ok(root.hasAttribute('data-cv2-observer-score-section'));
   assert.strictEqual(find(root, (n) => n.className === 'cust-section-title').textContent, 'Observer score');
   assert.deepStrictEqual(values(root), WANT_OPERATOR);
-  assert.match(source(root), /operator/);
-  assert.doesNotMatch(source(root), /built-in/);
+  assert.match(source(root), /^Set by the operator in the server config/);
+  assert.doesNotMatch(source(root), /^The built-in defaults/);
+});
+
+// #1243 N1: the server sends the block on every instance, the defaults
+// when its config has no usable observerScore; only observerScoreSet says
+// whether the operator set it.
+const SERVER_DEFAULTS = {
+  weights: { reporting: 30, position: 20, packets: 20, clock: 20, neighbors: 10 },
+  packetGapMinutes: 60, neighborsStaleHours: 48, offlineCap: 30,
+};
+test('the server\u2019s defaults (observerScoreSet false or missing) are not called the operator\u2019s', () => {
+  for (const set of [false, undefined]) {
+    const root = load({ score: SERVER_DEFAULTS, set }).api.buildObserverScoreSettings(fakeDoc());
+    assert.deepStrictEqual(values(root), WANT_DEFAULTS, 'set ' + set);
+    assert.match(source(root), /^The built-in defaults: the operator has not set them in the server config\./, 'set ' + set);
+    assert.doesNotMatch(source(root), /^Set by the operator/, 'set ' + set);
+    assert.doesNotMatch(source(root), /has not sent/, 'set ' + set);
+  }
+});
+
+test('an operator section that sets the defaults (observerScoreSet true) is the operator\u2019s', () => {
+  const root = load({ score: SERVER_DEFAULTS, set: true }).api.buildObserverScoreSettings(fakeDoc());
+  assert.deepStrictEqual(values(root), WANT_DEFAULTS);
+  assert.match(source(root), /^Set by the operator in the server config/);
 });
 
 test('each value follows its own key (no value shown under another key)', () => {
@@ -187,6 +219,7 @@ test('opened before the client config: refilled with the operator values when it
   assert.deepStrictEqual(values(mount), WANT_DEFAULTS);
   // What roles.js does when /api/config/client answers.
   w.OBSERVER_SCORE_CONFIG = OPERATOR;
+  w.OBSERVER_SCORE_SET = true;
   Object.assign(w.HEALTH_THRESHOLDS, THRESHOLDS);
   land();
   await new Promise((r) => setImmediate(r));
@@ -241,6 +274,40 @@ test('roles.js: the clock badge reads its limits from OBSERVER_SKEW_LIMITS_SEC',
   assert.deepStrictEqual([299, 300, -300, 3599, 3600, -3600].map(sev), ['ok', 'warning', 'warning', 'warning', 'critical', 'critical']);
   w.OBSERVER_SKEW_LIMITS_SEC.warning = 60;
   assert.strictEqual(sev(60), 'warning', 'a copy of the limits');
+});
+
+test('roles.js: OBSERVER_SCORE_SET is the client config\u2019s observerScoreSet, true only for true', async () => {
+  for (const [client, want] of [
+    [{ observerScore: OPERATOR, observerScoreSet: true }, true],
+    [{ observerScore: SERVER_DEFAULTS, observerScoreSet: false }, false],
+    [{ observerScore: SERVER_DEFAULTS }, false],
+    [{ observerScore: SERVER_DEFAULTS, observerScoreSet: 'true' }, false],
+  ]) {
+    const w = load({ client }).ctx.window;
+    await w.MeshConfigReady;
+    assert.strictEqual(w.OBSERVER_SCORE_SET, want, JSON.stringify(client));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(w.OBSERVER_SCORE_CONFIG)), client.observerScore);
+  }
+});
+
+// #1243 N2: MeshConfigReady has no deadline; meshConfigReadyWithin bounds it.
+test('roles.js: meshConfigReadyWithin is false when the client config hangs past the limit', async () => {
+  const w = load({ realTimers: true }).ctx.window; // the client config never lands
+  const t0 = Date.now();
+  assert.strictEqual(await w.meshConfigReadyWithin(30), false);
+  assert.ok(Date.now() - t0 >= 25, 'gave up early');
+});
+
+test('roles.js: meshConfigReadyWithin is true when the client config lands, or has landed', async () => {
+  const w = load({ client: { observerScore: OPERATOR, observerScoreSet: true }, realTimers: true }).ctx.window;
+  assert.strictEqual(await w.meshConfigReadyWithin(5000), true, 'in flight');
+  assert.strictEqual(await w.meshConfigReadyWithin(5000), true, 'settled');
+  // A failed request settles too (roles.js catches it): no wait for the limit.
+  const failed = load({ realTimers: true });
+  failed.ctx.window.MeshConfigReady = Promise.resolve();
+  const t0 = Date.now();
+  assert.strictEqual(await failed.ctx.window.meshConfigReadyWithin(5000), true);
+  assert.ok(Date.now() - t0 < 1000, 'waited for the limit');
 });
 
 (async () => {

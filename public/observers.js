@@ -300,6 +300,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   }
 
   function destroy() {
+    _loadObserversReqId++; // an in-flight load or a late rescore must not paint a left page
     if (wsHandler) offWS(wsHandler);
     wsHandler = null;
     if (refreshTimer) clearInterval(refreshTimer);
@@ -323,6 +324,14 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     obsRxAirtimeMap = {};
   }
 
+  // #1183: score every observer once per load (one `now`, one config);
+  // render, sort and the breakdown read this map.
+  function scoreObservers(skewData) {
+    scoreMap = window.ObserverScore
+      ? window.ObserverScore.computeAll(observers, { calibrations: Array.isArray(skewData) ? skewData : [] })
+      : new Map();
+  }
+
   async function loadObservers(opts) {
     var bust = !!(opts && opts.bust);
     // #1563 — in-flight guard: every call gets a monotonic id; when we
@@ -331,7 +340,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // (or vice versa) with stale data + a misleading "0s ago" pill.
     var myId = ++_loadObserversReqId;
     try {
-      const [data, skewData, airData] = await Promise.all([
+      const [data, skewData, airData, configLanded] = await Promise.all([
         api('/observers', { ttl: CLIENT_TTL.observers, bust: bust }),
         api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; }),
         // #479 — rolling 1 h TX airtime; one bulk call, not per observer.
@@ -340,8 +349,12 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         // observerScore and healthThresholds from /api/config/client
         // (roles.js). A cold load that beat it scored with the built-ins
         // until the 30 s refresh. The request is already in flight, and
-        // MeshConfigReady never rejects.
-        window.MeshConfigReady
+        // MeshConfigReady never rejects. It has no deadline, though, so the
+        // wait is bounded (#1243 N2): a hanging config paints with the
+        // built-ins and rescores once the config lands (below).
+        typeof window.meshConfigReadyWithin === 'function'
+          ? window.meshConfigReadyWithin()
+          : Promise.resolve(window.MeshConfigReady).then(function () { return true; })
       ]);
       if (myId !== _loadObserversReqId) return; // stale resolve, newer in-flight
       observers = data.observers || [];
@@ -356,12 +369,17 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       (Array.isArray(skewData) ? skewData : []).forEach(function(s) {
         if (s && s.observerID) obsSkewMap[s.observerID] = s;
       });
-      // #1183: score every observer once per load (one `now`, one config);
-      // render, sort and the breakdown read this map.
-      scoreMap = window.ObserverScore
-        ? window.ObserverScore.computeAll(observers, { calibrations: Array.isArray(skewData) ? skewData : [] })
-        : new Map();
+      scoreObservers(skewData);
       render();
+      if (!configLanded) {
+        // #1243 N2: painted before the client config; rescore with it
+        // when it lands, unless a newer load or destroy() came first.
+        Promise.resolve(window.MeshConfigReady).then(function () {
+          if (myId !== _loadObserversReqId) return;
+          scoreObservers(skewData);
+          render();
+        });
+      }
     } catch (e) {
       if (myId !== _loadObserversReqId) return; // discard stale error too
       document.getElementById('obsContent').innerHTML =

@@ -108,8 +108,10 @@ Read-only. It shows the values this instance scores observers with: the
 points of each item, when packets lag, when neighbour reports count as
 stopped, and the cap for an Offline observer (`observerScore` in the
 operator's `config.json`), plus the Online/Stale thresholds and the clock
-limits the score shares with the Status column and the clock badge. A viewer
-cannot change them, and they are not part of an export. See
+limits the score shares with the Status column and the clock badge. A line
+above the values says whether the operator set them or they are the built-in
+defaults (no usable `observerScore` section). A viewer cannot change them,
+and they are not part of an export. See
 [Observer score](owner-guide.md#observer-score).
 
 ## Live preview

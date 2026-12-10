@@ -204,7 +204,9 @@ async function sectionCase(browser, base, size, theme) {
   assert.deepEqual(s.vals, WANT_TEXT, 'the block shows the operator values');
   const fromCfg = fromApi(api);
   for (const k of Object.keys(fromCfg)) assert.equal(s.vals[k], fromCfg[k], k + ' differs from /api/config/client');
-  assert.match(s.source, /operator/i, 'says the values are the operator’s: ' + s.source);
+  // #1243 N1: the server says the operator set them, and the line says so.
+  assert.equal(api.observerScoreSet, true, '/api/config/client observerScoreSet');
+  assert.match(s.source, /^Set by the operator in the server config/, 'says the values are the operator’s: ' + s.source);
   assert.equal(s.editable, 0, 'the block has a control a viewer could edit');
   assert.ok(s.link, 'no guide link');
   assert.match(s.link.href, /^https:\/\/.+\/docs\/user-guide\/owner-guide\.md#observer-score$/, 'guide link ' + s.link.href);
@@ -294,7 +296,7 @@ async function main() {
       }, null, { timeout: 10000 });
       const late = await readSection(page);
       assert.deepEqual(late.vals, WANT_TEXT, 'after the config');
-      assert.match(late.source, /operator/i);
+      assert.match(late.source, /^Set by the operator in the server config/, 'after the config: ' + late.source);
       assert.deepEqual(page._errors, [], 'page errors');
       await page.context().close();
     });

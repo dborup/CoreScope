@@ -68,8 +68,8 @@ func defaultObserverScoreConfig() ObserverScoreConfig {
 }
 
 // readObserverScoreConfig reads observerScore by canonical keys. nil when
-// the section is absent (the defaults apply); the defaults, with one
-// warning, when any member is unusable.
+// the section is absent or, with one warning, when any member is unusable:
+// the defaults apply either way, and observerScoreSet is false (#1243 N1).
 func readObserverScoreConfig(keys *configkey.Doc, logf func(string, ...interface{})) *ObserverScoreConfig {
 	raw := keys.Get("observerScore")
 	if raw == nil {
@@ -119,8 +119,7 @@ func readObserverScoreConfig(keys *configkey.Doc, logf func(string, ...interface
 	}
 	if len(problems) > 0 {
 		logf("[config] observerScore: %s; using the defaults for the whole section", strings.Join(problems, "; "))
-		d := defaultObserverScoreConfig()
-		return &d
+		return nil
 	}
 	return &c
 }
@@ -132,4 +131,12 @@ func (c *Config) observerScoreClientConfig() ObserverScoreConfig {
 		return defaultObserverScoreConfig()
 	}
 	return *c.ObserverScore
+}
+
+// observerScoreSet is the /api/config/client observerScoreSet flag: whether
+// config.json has a usable observerScore section, so the customizer can say
+// whether the operator set the values it shows or they are the defaults
+// (#1243 N1). Read only from the loaded config.
+func (c *Config) observerScoreSet() bool {
+	return c != nil && c.ObserverScore != nil
 }

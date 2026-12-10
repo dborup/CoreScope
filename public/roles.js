@@ -977,6 +977,9 @@
     if (cfg.healthThresholds) Object.assign(HEALTH_THRESHOLDS, cfg.healthThresholds);
     // #1183: the observer score's weights and thresholds (public/observer-score.js).
     window.OBSERVER_SCORE_CONFIG = cfg.observerScore || null;
+    // #1243 N1: whether config.json has a usable observerScore section;
+    // the block above is the defaults whenever it is false.
+    window.OBSERVER_SCORE_SET = cfg.observerScoreSet === true;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
@@ -1067,6 +1070,20 @@
   // callback is registered first, so it runs before anyone else's.
   var meshConfigSettled = false;
   Promise.resolve(window.MeshConfigReady).then(function () { meshConfigSettled = true; });
+
+  /* #1243 N2 — MeshConfigReady, but given up after ms (default
+   * MESH_CONFIG_WAIT_MS): resolves true once the client config has settled,
+   * false when ms passed first. MeshConfigReady never rejects, but its fetch
+   * has no deadline, so a page that must not wait forever on a hanging
+   * /api/config/client (the Observers table) waits through this. */
+  var MESH_CONFIG_WAIT_MS = 8000;
+  window.meshConfigReadyWithin = function (ms) {
+    if (meshConfigSettled) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(false); }, ms > 0 ? ms : MESH_CONFIG_WAIT_MS);
+      Promise.resolve(window.MeshConfigReady).then(function () { clearTimeout(timer); resolve(true); });
+    });
+  };
 
   /* Node actions owned by other modules: #681 M5 "Terrain profile"
    * (terrain-profile.js) and #941 "Predicted reach" (coverage.js), in node

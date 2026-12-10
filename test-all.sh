@@ -365,6 +365,7 @@ run test-issue-1182-observer-position.js
 run test-issue-1183-observer-score.js
 run test-issue-1183-score-column.js
 run test-issue-1183-m4-score-readonly.js
+run test-issue-1243-observers-config-wait.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js

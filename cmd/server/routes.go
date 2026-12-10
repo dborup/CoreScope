@@ -828,6 +828,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 		ObserverScore:       s.cfg.observerScoreClientConfig(),
+		ObserverScoreSet:    s.cfg.observerScoreSet(),
 		Dagi:                s.dagiIndex() != nil,
 	})
 }
