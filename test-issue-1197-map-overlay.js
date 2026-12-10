@@ -113,7 +113,7 @@ console.log('\n=== #1197 M3 observer-approx-overlay ===');
 
 t('module loads and exports its API', () => {
   assert.ok(O, 'window.ObserverApproxOverlay missing');
-  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'fitPadding', 'deepLinkTarget', 'create', 'requestPath']) {
+  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'chooseFit', 'circleExtent', 'fitPadding', 'useSheet', 'sheetOffset', 'deepLinkTarget', 'create', 'requestPath']) {
     assert.strictEqual(typeof O[k] === 'function' || typeof O[k] === 'object', true, k);
   }
 });
@@ -187,7 +187,7 @@ t('build: never more than 20 lines', () => {
 t('draw: lines, circle, its label and dots, in the CSS-variable colours, no HTML', () => {
   const { L, made, layer } = fakeLeaflet();
   const m = O.build(center, three, onMap);
-  const pts = O.draw(L, layer, m, O.colors(ctx.document), ctx.document);
+  const fits = O.draw(L, layer, m, O.colors(ctx.document), ctx.document);
   const kinds = made.map(s => s.kind);
   assert.strictEqual(kinds.filter(k => k === 'polyline').length, 3);
   assert.strictEqual(kinds.filter(k => k === 'circle').length, 1);
@@ -203,7 +203,16 @@ t('draw: lines, circle, its label and dots, in the CSS-variable colours, no HTML
   assert.strictEqual(circle.opts.radius, 1700);
   const label = made.find(s => s.kind === 'tooltip');
   assert.strictEqual(label.content.textContent, 'Neighbours spread over 3.4 km');
-  assert.strictEqual(pts.length, 4, 'fit points are the marker and the three neighbours');
+  // The fit sets, best first: all of the circle, its label point only, the
+  // marker and the neighbours alone (PR#1240 review F2).
+  assert.strictEqual(fits.length, 3, 'three fit sets');
+  const j = (x) => JSON.parse(JSON.stringify(x)); // across the vm realm
+  const core = j([[center.lat, center.lon]].concat(m.lines.map(l => l.to)));
+  assert.deepStrictEqual(j(fits[2]), core, 'last set: the marker and the three neighbours');
+  assert.deepStrictEqual(j(fits[1]), core.concat([j(label.pts)]), 'middle set adds the label point');
+  assert.deepStrictEqual(j(fits[0]), core.concat(j(O.circleExtent(m.circle))), 'first set adds the circle extent');
+  const dotShape = made.find(s => s.kind === 'circleMarker');
+  assert.strictEqual(dotShape.tooltipOpts.direction, 'auto', 'a dot name near the right edge flips left');
   for (const s of made) for (const v of Object.values(s.opts)) assert.ok(!/#[0-9a-f]{3,8}\b/i.test(String(v)), 'hardcoded hex: ' + v);
 });
 
@@ -222,8 +231,10 @@ t('draw: a hostile neighbour name stays text in the dot tooltip', () => {
 
 t('draw: one neighbour gives one line and no circle', () => {
   const { L, made, layer } = fakeLeaflet();
-  O.draw(L, layer, O.build(center, one, new Set(['bb01'])), O.colors(ctx.document), ctx.document);
+  const fits = O.draw(L, layer, O.build(center, one, new Set(['bb01'])), O.colors(ctx.document), ctx.document);
   assert.deepStrictEqual(made.map(s => s.kind), ['polyline']);
+  assert.strictEqual(fits.length, 1, 'one fit set without a circle');
+  assert.strictEqual(fits[0].length, 2);
 });
 
 t('colors: fall back to --mc-role-observer, never a hex', () => {
@@ -274,6 +285,61 @@ t('fitPadding: the popup\'s band above its marker is kept free, capped at 60% of
   assert.deepStrictEqual(Array.from(O.fitPadding(500, 0).paddingTopLeft), [24, 24], 'no popup: even padding');
   assert.deepStrictEqual(Array.from(O.fitPadding(500, 9999).paddingTopLeft), [24, 324]);
   assert.deepStrictEqual(Array.from(O.fitPadding(500, NaN).paddingTopLeft), [24, 24]);
+});
+
+t('fitPadding docked: the sheet\'s measured band is kept free at the bottom, capped at 60%', () => {
+  const p = O.fitPadding(450, 175, true);
+  assert.deepStrictEqual(Array.from(p.paddingTopLeft), [24, 24]);
+  assert.deepStrictEqual(Array.from(p.paddingBottomRight), [24, 199]);
+  assert.deepStrictEqual(Array.from(O.fitPadding(450, 9999, true).paddingBottomRight), [24, 294]);
+});
+
+t('circleExtent: north/south and east/west points a radius away from the centre', () => {
+  const c = { lat: 56, lon: 10, radiusM: 2600 };
+  const [n, s, e, w] = O.circleExtent(c);
+  const kmLat = 111.32, kmLon = 111.32 * Math.cos(56 * Math.PI / 180);
+  assert.ok(Math.abs((n[0] - 56) * kmLat - 2.6) < 1e-9 && n[1] === 10);
+  assert.ok(Math.abs((56 - s[0]) * kmLat - 2.6) < 1e-9 && s[1] === 10);
+  assert.ok(Math.abs((e[1] - 10) * kmLon - 2.6) < 1e-9 && e[0] === 56);
+  assert.ok(Math.abs((10 - w[1]) * kmLon - 2.6) < 1e-9 && w[0] === 56);
+});
+
+t('chooseFit: the first set that needs no zoom below the marker\'s unclustered zoom; else the last, clamped', () => {
+  const fits = ['all', 'label', 'core'];
+  const zooms = { all: 11, label: 12, core: 13 };
+  const z = (p) => zooms[p];
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(fits, z, 11)), { pts: 'all', clamp: false });
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(fits, z, 12)), { pts: 'label', clamp: false }, 'circle gives way first');
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(fits, z, 13)), { pts: 'core', clamp: false }, 'then its label');
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(fits, z, 14)), { pts: 'core', clamp: true }, 'nothing fits: the last, clamped');
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(fits, z, -Infinity)), { pts: 'all', clamp: false }, 'no clustering: no limit');
+  assert.deepStrictEqual(Object.assign({}, O.chooseFit(['core'], z, NaN)), { pts: 'core', clamp: false });
+});
+
+t('useSheet: a phone (max-width 768px) docks the popup; a desktop or no matchMedia does not', () => {
+  const win = (m) => ({ matchMedia: (q) => ({ matches: q === '(max-width: 768px)' && m }) });
+  assert.strictEqual(O.useSheet(win(true)), true);
+  assert.strictEqual(O.useSheet(win(false)), false);
+  assert.strictEqual(O.useSheet({}), false);
+});
+
+t('sheetOffset: the popup\'s bottom centre goes to the map\'s bottom centre, gap px above the edge', () => {
+  // Marker at (196, 280) in a 375x450 map, popup anchor (0, -12), gap 24:
+  // bottom centre = marker + anchor + offset = (187.5, 426).
+  const [ox, oy] = O.sheetOffset(375, 450, { x: 196, y: 280 }, { x: 0, y: -12 }, 24);
+  assert.strictEqual(196 + 0 + ox, 188, 'centred (rounded)');
+  assert.strictEqual(280 - 12 + oy, 426, 'bottom at the gap');
+  assert.deepStrictEqual(Array.from(O.sheetOffset(100, 100, { x: 50, y: 50 }, null, 0)), [0, 50], 'no anchor');
+});
+
+t('build: the popup count is neighborCount when the served list is shorter (review F4)', () => {
+  // 7 neighbours placed it; the served list has 3 (top 20 cut, or one
+  // without a position): "Placed from" says 7, not the lines drawn.
+  const m = O.build(center, Object.assign({}, three, { neighborCount: 7 }), onMap);
+  assert.strictEqual(m.lines.length, 3);
+  assert.strictEqual(m.count, 7);
+  assert.strictEqual(O.popupRow(m, ctx.document)[1].textContent, '7 neighbours');
+  assert.strictEqual(O.build(center, Object.assign({}, three, { neighborCount: 1 }), onMap).count, 3, 'never fewer than drawn');
 });
 
 t('deepLinkTarget: an approximate observer by id (any case); not a GPS or unplaced one', () => {
@@ -349,6 +415,20 @@ t('lifecycle: a late answer for a closed popup is dropped', async () => {
   h.waiting[0]({ observers: [three] });
   assert.strictEqual(await done, false);
   assert.strictEqual(h.calls.show, 0, 'late answer drawn');
+});
+
+t('lifecycle: an answer for a popup that is no longer open is dropped, even with no close seen (review F4)', async () => {
+  // Leaflet removed the popup without a popupclose reaching close():
+  // token and popup still match, only isOpen() says it is gone.
+  const h = harness();
+  const p = h.popup();
+  const done = h.ctl.open(p, { id: OBS }, center);
+  await tick();
+  p.open = false;
+  h.waiting[0]({ observers: [three] });
+  assert.strictEqual(await done, false);
+  assert.strictEqual(h.calls.show, 0, 'drawn for a closed popup');
+  assert.strictEqual(h.ctl.isShown(), false);
 });
 
 t('lifecycle: a late answer after another open is dropped; the newer one draws', async () => {

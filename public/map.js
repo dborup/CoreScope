@@ -18,6 +18,7 @@
   let approxOverlay = null; // #1197 M3: ObserverApproxOverlay lifecycle (one per map)
   let approxGroup = null;   // its shapes: a LayerGroup inside routeLayer
   let approxRowBox = null;   // the popup content holding its "Placed from" row
+  let approxSheet = null;    // a phone's docked popup: { popup, gap, saved options }
   let geoFilterLayer = null;
   let selectedAreaLayer = null;
   let affinityLayer = null;
@@ -383,6 +384,7 @@
     }) : null;
     map.on('popupopen', onApproxPopupOpen);
     map.on('popupclose', onApproxPopupClose);
+    map.on('moveend', placeApproxSheet);
     // #982: a finger beside a marker closes the open popup (onMapNearMiss).
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
@@ -2922,18 +2924,95 @@
     hideRouteViewOverlays(true);
     routeLayer.clearLayers();
     approxGroup = L.layerGroup().addTo(routeLayer);
-    var pts = O.draw(L, approxGroup, model, O.colors(document), document);
+    var fits = O.draw(L, approxGroup, model, O.colors(document), document);
     var box = popup.getElement() && popup.getElement().querySelector('.obs-approx-popup');
     approxRowBox = box;
-    if (O.addPopupRow(box, model, document)) popupRefit(popup);
+    var added = O.addPopupRow(box, model, document);
     var size = map.getSize();
-    map.fitBounds(L.latLngBounds(pts), Object.assign(O.fitPadding(size.y, approxPopupBand(popup)), { maxZoom: 14, animate: false }));
+    // The popup docks as a sheet at the map's bottom (full width on a
+    // phone) and the overlay is fitted above its measured height: above its
+    // marker it covered whatever lay north of it (PR#1240 review F2).
+    var sheetPx = dockApproxSheet(popup, O.useSheet(window));
+    if (!sheetPx && added) popupRefit(popup);
+    var band = sheetPx ? sheetPx + approxSheet.gap : approxPopupBand(popup);
+    fitApproxOverlay(fits, O.fitPadding(size.y, band, !!sheetPx), approxMinZoom(popup));
+    placeApproxSheet();
+  }
+  // fitApproxOverlay fits the first point set that needs no zoom below
+  // minZoom (ObserverApproxOverlay.chooseFit); the last one is centred in
+  // the padded area at minZoom when even it does not fit.
+  function fitApproxOverlay(fits, pad, minZoom) {
+    var padSum = L.point(pad.paddingTopLeft).add(pad.paddingBottomRight);
+    var pick = window.ObserverApproxOverlay.chooseFit(fits, function (pts) {
+      return Math.min(14, map.getBoundsZoom(L.latLngBounds(pts), false, padSum));
+    }, minZoom);
+    var b = L.latLngBounds(pick.pts);
+    if (!pick.clamp) {
+      map.fitBounds(b, Object.assign(pad, { maxZoom: 14, animate: false }));
+      return;
+    }
+    // Leaflet's fitBounds centre, at minZoom.
+    var shift = L.point(pad.paddingBottomRight).subtract(pad.paddingTopLeft).divideBy(2);
+    var mid = map.project(b.getSouthWest(), minZoom).add(map.project(b.getNorthEast(), minZoom)).divideBy(2).add(shift);
+    map.setView(map.unproject(mid, minZoom), minZoom, { animate: false });
+  }
+  // approxMinZoom is the lowest zoom the popup's marker stands alone at:
+  // with clustering on, one above the deepest zoom markercluster still
+  // groups it at (its __parent cluster's _zoom); else no limit.
+  function approxMinZoom(popup) {
+    var src = popup && popup._source;
+    var parent = src && clusterGroup && map.hasLayer(clusterGroup) && clusterGroup.hasLayer(src) ? src.__parent : null;
+    return parent && typeof parent._zoom === 'number' ? parent._zoom + 1 : -Infinity;
+  }
+  // dockApproxSheet makes the open popup a sheet (no tip, no autopan; full
+  // width when fullWidth) and returns its height in px, measured after the
+  // relayout; 0 when it cannot. undockApproxSheet puts the options back
+  // for its next open (Leaflet lays a popup out again on every open).
+  function dockApproxSheet(popup, fullWidth) {
+    var el = popup.getElement();
+    if (!el || !popup._contentNode || !popup._wrapper) return 0;
+    var o = popup.options;
+    var attr = map.getContainer().querySelector('.leaflet-control-attribution');
+    approxSheet = { popup: popup, gap: 6 + (attr ? attr.offsetHeight : 0),
+      saved: { offset: o.offset, minWidth: o.minWidth, maxWidth: o.maxWidth, autoPan: o.autoPan } };
+    el.classList.add('obs-approx-sheet');
+    if (fullWidth) {
+      // The wrapper's padding and the content's margins, as laid out now.
+      var chrome = popup._wrapper.offsetWidth - popup._contentNode.offsetWidth;
+      var w = Math.max(0, map.getSize().x - 16 - chrome);
+      o.minWidth = w;
+      o.maxWidth = w;
+    }
+    o.autoPan = false;
+    popup._updateLayout();
+    return el.offsetHeight;
+  }
+  function undockApproxSheet() {
+    var s = approxSheet;
+    approxSheet = null;
+    if (!s) return;
+    Object.assign(s.popup.options, s.saved);
+    var el = s.popup.getElement();
+    if (el) el.classList.remove('obs-approx-sheet');
+  }
+  // placeApproxSheet keeps the docked popup at the map's bottom: after the
+  // fit and after every pan or zoom (moveend), as the offset is in px from
+  // its marker.
+  function placeApproxSheet() {
+    var s = approxSheet;
+    if (!s || !map || !s.popup.isOpen()) return;
+    var size = map.getSize();
+    var at = map.latLngToContainerPoint(s.popup.getLatLng());
+    s.popup.options.offset = window.ObserverApproxOverlay.sheetOffset(size.x, size.y, at, s.popup._getAnchor(), s.gap);
+    s.popup._updatePosition();
   }
   // Only its own group goes, and the overlays come back only while the
   // group is still there: a route view opened since (drawPacketRoute and
   // the others clear routeLayer) keeps its route and its hidden overlays.
   function clearApproxOverlay() {
-    // The popup keeps its content between opens: the row goes too.
+    // The popup keeps its content between opens: the row goes too, and a
+    // docked popup is a plain one again.
+    undockApproxSheet();
     if (approxRowBox) window.ObserverApproxOverlay.removePopupRow(approxRowBox);
     approxRowBox = null;
     var group = approxGroup;
@@ -3925,6 +4004,7 @@
     // #1197 M3: drop an answer still on its way; the layer goes with the map.
     approxGroup = null; // nothing to restore: the map goes
     approxRowBox = null;
+    approxSheet = null;
     if (approxOverlay) approxOverlay.clear();
     approxOverlay = null;
     topRoutesEdges = null;

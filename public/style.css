@@ -8524,6 +8524,12 @@ p.scope-check-note { margin: 6px 0 0; }
 .leaflet-tooltip.obs-approx-spread-label, .leaflet-tooltip.obs-approx-nb-label { background: var(--card-bg); color: var(--text);
   border: 1px solid var(--border); box-shadow: none; font-size: 11px; padding: 2px 6px; }
 .leaflet-tooltip.obs-approx-spread-label::before, .leaflet-tooltip.obs-approx-nb-label::before { display: none; }
+/* The popup docks as a sheet at the map's bottom while its overlay is
+ * drawn (map.js dockApproxSheet; full width on a phone), so the lines
+ * north of the marker are not under it: no tip (it points at nothing
+ * there) and no margin under it, so its measured height is all it covers. */
+.leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
+.leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the

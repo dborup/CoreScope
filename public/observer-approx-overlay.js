@@ -149,13 +149,23 @@
     return el;
   }
 
+  // circleExtent is the circle's north, south, east and west points, so the
+  // fitted view shows all of it (PR#1240 review F2).
+  function circleExtent(c) {
+    var dLat = c.radiusM / 1000 / KM_PER_DEG_LAT;
+    var cos = Math.cos(c.lat * Math.PI / 180);
+    var dLon = cos > 1e-6 ? dLat / cos : 0;
+    return [[c.lat + dLat, c.lon], [c.lat - dLat, c.lon], [c.lat, c.lon + dLon], [c.lat, c.lon - dLon]];
+  }
+
   // draw adds the model's shapes to layer (a Leaflet LayerGroup) with the
-  // Leaflet namespace L; returns the points to fit the view to: the marker
-  // and the neighbours (the circle is context: on a phone its full extent
-  // would shrink the lines to a few pixels).
+  // Leaflet namespace L; returns the point sets to fit the view to, best
+  // first (chooseFit): the marker, the neighbours and all of the circle;
+  // then with only the circle's label point; then the marker and the
+  // neighbours alone. Without a circle there is one set.
   function draw(L, layer, model, col, doc) {
     var d = doc || document;
-    var pts = [model.center];
+    var pts = [model.center], circlePts = null, labelPt = null;
     if (model.circle) {
       var c = model.circle;
       L.circle([c.lat, c.lon], {
@@ -165,6 +175,8 @@
       var north = [c.lat + c.radiusM / 1000 / KM_PER_DEG_LAT, c.lon];
       L.tooltip({ permanent: true, direction: 'top', className: 'obs-approx-spread-label', interactive: false })
         .setLatLng(north).setContent(textEl(d, 'obs-approx-spread-text', c.label)).addTo(layer);
+      circlePts = circleExtent(c);
+      labelPt = north;
     }
     for (var i = 0; i < model.lines.length; i++) {
       var ln = model.lines[i];
@@ -182,21 +194,57 @@
       // overlay, so nothing here may need a tap to be read.
       L.circleMarker([dt.lat, dt.lon], {
         radius: 4, color: col.line, weight: 1, fillColor: col.line, fillOpacity: 0.9, className: 'obs-approx-nb-dot', interactive: false,
-      }).bindTooltip(tip, { permanent: true, direction: 'right', className: 'obs-approx-nb-label', interactive: false }).addTo(layer);
+      }).bindTooltip(tip, { permanent: true, direction: 'auto', className: 'obs-approx-nb-label', interactive: false }).addTo(layer);
     }
-    return pts;
+    if (!circlePts) return [pts];
+    return [pts.concat(circlePts), pts.concat([labelPt]), pts];
+  }
+
+  // chooseFit is the first of fits (draw) whose fitted zoom, zoomFor(pts),
+  // is minZoom or more, as {pts, clamp: false}; else the last at minZoom,
+  // {pts, clamp: true}. With clustering on, a zoom out that clusters the
+  // popup's marker closes the popup and the overlay with it (#979), so the
+  // fit never goes below the zoom the marker stands alone at: the circle
+  // gives way first, then its label.
+  function chooseFit(fits, zoomFor, minZoom) {
+    var min = Number.isFinite(minZoom) ? minZoom : -Infinity;
+    for (var i = 0; i < fits.length; i++) {
+      if (zoomFor(fits[i]) >= min) return { pts: fits[i], clamp: false };
+    }
+    return { pts: fits[fits.length - 1], clamp: true };
   }
 
   // fitPadding is the fitBounds padding for a map of mapH px whose open
-  // popup takes popupPx px above its marker. Leaflet draws a popup above
-  // its marker, on a phone too (it is no bottom sheet there), so its band
-  // is kept free at the top: the popup stays on the map, with no autopan
-  // to move the fitted view, and the overlay is fitted below it. At most
-  // 60% of the map goes to it.
-  function fitPadding(mapH, popupPx) {
+  // popup takes popupPx px of it. Docked as a sheet at the map's bottom
+  // (sheetOffset), the band is the sheet's measured height at the bottom,
+  // and every line, dot and the circle are fitted above it. Above its
+  // marker (only when it could not be docked) the popup's band is kept
+  // free at the top. At most 60% of the map goes to it.
+  function fitPadding(mapH, popupPx, docked) {
     var pad = 24;
     var cover = Math.max(0, Math.min(Math.floor(num(popupPx)), Math.floor(num(mapH) * 0.6)));
+    if (docked) return { paddingTopLeft: [pad, pad], paddingBottomRight: [pad, pad + cover] };
     return { paddingTopLeft: [pad, pad + cover], paddingBottomRight: [pad, pad] };
+  }
+
+  // useSheet is whether the docked popup spans the map's width: on a phone
+  // (the popup's finger-size width, style.css), where it is shorter so. A
+  // popup sits above its marker, so it covers whatever lies north of it,
+  // whatever the zoom: on a phone's short map that was most of the lines
+  // (PR#1240 review F2), so it docks at the map's bottom on every screen.
+  function useSheet(win) {
+    var w = win || (typeof window !== 'undefined' ? window : null);
+    return !!(w && typeof w.matchMedia === 'function' && w.matchMedia('(max-width: 768px)').matches);
+  }
+
+  // sheetOffset is the popup offset that puts a popup anchored at marker
+  // (container px; anchor is its marker's popup anchor) centred at the
+  // bottom of a mapW x mapH map, its bottom gap px above the map's bottom
+  // edge. Leaflet places a popup's bottom centre at marker + anchor +
+  // offset.
+  function sheetOffset(mapW, mapH, marker, anchor, gap) {
+    var ax = anchor ? num(anchor.x) : 0, ay = anchor ? num(anchor.y) : 0;
+    return [Math.round(num(mapW) / 2 - num(marker.x) - ax), Math.round(num(mapH) - num(gap) - num(marker.y) - ay)];
   }
 
   // deepLinkTarget is the approximate observer #/map?node=<key> names, as
@@ -252,7 +300,8 @@
 
   var api = {
     LIMIT: LIMIT, requestPath: requestPath, findSet: findSet, build: build, popupRow: popupRow, addPopupRow: addPopupRow, removePopupRow: removePopupRow,
-    colors: colors, draw: draw, fitPadding: fitPadding, deepLinkTarget: deepLinkTarget, create: create,
+    colors: colors, draw: draw, chooseFit: chooseFit, circleExtent: circleExtent, fitPadding: fitPadding, useSheet: useSheet, sheetOffset: sheetOffset,
+    deepLinkTarget: deepLinkTarget, create: create,
   };
   if (typeof window !== 'undefined') window.ObserverApproxOverlay = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
