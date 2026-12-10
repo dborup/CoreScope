@@ -426,6 +426,9 @@
   --accent-bg: rgba(59, 130, 246, 0.12);
   --accent-border: rgba(59, 130, 246, 0.25);
   --geo-filter-color: #3b82f6;
+  /* #1221 review r2: the area a Position link only shows (dashed), told
+     apart from a selected area's --geo-filter-color outline. */
+  --geo-show-color: #c026d3;
   --status-green: #22c55e;
   /* #1719 — `--status-green` (#22c55e) is the BACKGROUND swatch hue
      (used as `background:` on badges + dots over white card surfaces).
@@ -641,6 +644,7 @@
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
     --dagi-gap: #fb7185;
+    --geo-show-color: #e879f9;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -775,6 +779,7 @@
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
   --dagi-gap: #fb7185;
+  --geo-show-color: #e879f9;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -8870,3 +8875,7 @@ p.scope-check-note { margin: 6px 0 0; }
 /* #1221 review F2: the dashed leader from the link's popup (above the
  * area) down to the observer. */
 path.map-link-leader { stroke: var(--accent); }
+/* #1221 review r2 R4: the area the link only shows is drawn dashed in its
+ * own colour, so it reads apart from a selected area's solid outline
+ * (--geo-filter-color) when both are on the map. */
+path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }

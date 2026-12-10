@@ -14,6 +14,9 @@
  * And public/dagi-outline.js (review F1): bounds() waits for the load in
  * flight (the Map's fit must not run before the outline is in), is null
  * for none or a failed load, and create({ className }) names the path.
+ *
+ * Review r2 R4: the shown area's outline is dashed in its own colour
+ * (--geo-show-color, in style.css and the customizer's THEME_CSS_MAP).
  */
 'use strict';
 
@@ -232,6 +235,43 @@ ta('create({ className }) names the path; the default stays dagi-outline', async
   const b = outlineWith(() => Promise.resolve(resp), { className: 'dagi-outline dagi-outline-link' });
   await b.o.show('q');
   assert.strictEqual(b.polys[0].style.className, 'dagi-outline dagi-outline-link');
+});
+
+// Review r2 R4: the shown area's outline has its own colour token, dashed,
+// apart from the selected area's --geo-filter-color, and the customizer
+// maps the token (outside preset detection), per mode.
+ta('--geo-show-color: defined in :root and both dark blocks, used dashed by path.dagi-outline-link', async () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+  const defs = css.match(/--geo-show-color:\s*(#[0-9a-fA-F]{3,8});/g) || [];
+  assert.strictEqual(defs.length, 3, 'expected :root + two dark definitions: ' + defs.length);
+  const filter = (css.match(/--geo-filter-color:\s*(#[0-9a-fA-F]{3,8});/) || [])[1];
+  defs.forEach(d => assert.notStrictEqual(d.split(':')[1].trim().replace(';', '').toLowerCase(), String(filter).toLowerCase(), 'same as --geo-filter-color'));
+  const rule = (css.match(/path\.dagi-outline-link\s*\{([^}]*)\}/) || [])[1] || '';
+  assert.ok(/stroke:\s*var\(--geo-show-color\)/.test(rule), 'stroke: ' + rule);
+  assert.ok(/stroke-dasharray:\s*\d/.test(rule), 'not dashed: ' + rule);
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(rule), 'a literal colour in the rule');
+  assert.ok(!/path\.dagi-outline(?!-link)[^{]*\{[^}]*stroke-dasharray/.test(css), 'the selected outline is dashed too');
+});
+
+ta('customizer: geoShowColor maps --geo-show-color, labelled, outside preset detection, applied per mode', async () => {
+  const { loadCustomizer } = require('./tests/customizer-sandbox');
+  const src = fs.readFileSync(path.join(__dirname, 'public/customize-v2.js'), 'utf8');
+  const light = loadCustomizer({});
+  assert.strictEqual(light.api.THEME_CSS_MAP.geoShowColor, '--geo-show-color');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(light.api.MAP_AREA_COLOR_KEYS)), ['geoShowColor']);
+  assert.ok((src.match(/\bgeoShowColor: '/g) || []).length >= 3, 'no label or description');
+  assert.ok(/class="cust-map-area-colors"/.test(src), 'no Theme tab group');
+  const detect = src.slice(src.indexOf('var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP)'), src.indexOf('// ── Brand logo swap helper'));
+  assert.ok(/MAP_AREA_COLOR_KEYS\.indexOf\(k\) === -1/.test(detect), 'the token is in preset detection');
+  light.api.init({});
+  light.api.writeOverrides({ theme: { geoShowColor: '#112233' }, themeDark: { geoShowColor: '#445566' } });
+  light.api.applyCSS(light.api.computeEffective({}, light.api.readOverrides()), light.api.readOverrides());
+  assert.strictEqual(light.rootStyle._props['--geo-show-color'], '#112233');
+  const dark = loadCustomizer({ theme: 'dark' });
+  dark.api.init({});
+  dark.api.writeOverrides({ theme: { geoShowColor: '#112233' }, themeDark: { geoShowColor: '#445566' } });
+  dark.api.applyCSS(dark.api.computeEffective({}, dark.api.readOverrides()), dark.api.readOverrides());
+  assert.strictEqual(dark.rootStyle._props['--geo-show-color'], '#445566');
 });
 
 (async () => {

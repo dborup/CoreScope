@@ -29,6 +29,10 @@
  *      a saved Area keeps its slot and the link's outline is still drawn;
  *      the polygons held back 3 s are still fitted; the focus runs once (a
  *      pan, then a Last heard reload, keeps the view).
+ *   6. Review r2: the shown outline is dashed in --geo-show-color, and the
+ *      selected one stays solid --geo-filter-color (R4); a real tap on the
+ *      marked marker opens its full popup and removes the link popup and
+ *      its leader (R3).
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, SCREENSHOT_DIR, CHROMIUM_PATH, E2E_PORT_BASE.
@@ -120,8 +124,39 @@ async function mapState(page, wantOutline) {
       dagi: window.DagiFilter ? window.DagiFilter.getSelected() : 'no DagiFilter',
       dagiSaved: localStorage.getItem('meshcore-dagi-filter'),
       areaSaved: localStorage.getItem('meshcore-area-filter'),
+      // Review r2 R4: how each outline is drawn, and the two tokens resolved
+      // to rgb() the way the computed stroke is.
+      outlineStyle: strokeOf(document.querySelector('path.dagi-outline-link')),
+      slotStyle: strokeOf(document.querySelector('path.dagi-outline:not(.dagi-outline-link)')),
+      showColor: tokenColor('--geo-show-color'),
+      filterColor: tokenColor('--geo-filter-color'),
     };
+    function strokeOf(el) {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return { stroke: cs.stroke, dash: cs.strokeDasharray };
+    }
+    function tokenColor(name) {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      if (!v) return '';
+      const probe = document.createElement('span');
+      probe.style.color = v;
+      document.body.appendChild(probe);
+      const c = getComputedStyle(probe).color;
+      probe.remove();
+      return c;
+    }
   });
+}
+
+// Review r2 R4: the shown area is drawn dashed in its own colour
+// (--geo-show-color), apart from a selected area's solid --geo-filter-color.
+function assertShowStyle(s, where) {
+  assert.ok(s.showColor, where + ': --geo-show-color is not defined');
+  assert.notEqual(s.showColor, s.filterColor, where + ': the shown and selected colours are the same');
+  assert.ok(s.outlineStyle, where + ': no link outline');
+  assert.equal(s.outlineStyle.stroke, s.showColor, where + ': the link outline is not --geo-show-color: ' + JSON.stringify(s.outlineStyle));
+  assert.ok(s.outlineStyle.dash && s.outlineStyle.dash !== 'none', where + ': the link outline is not dashed: ' + JSON.stringify(s.outlineStyle));
 }
 
 const inside = (b, m, slack) => b && b.l >= m.l - slack && b.r <= m.r + slack && b.t >= m.t - slack && b.b <= m.b + slack;
@@ -139,6 +174,7 @@ function assertAreaView(s, where) {
   assert.ok(inside(s.popupBox, s.map, 1), where + ': the popup is not inside the map: ' + JSON.stringify({ popup: s.popupBox, map: s.map }));
   assert.ok(!overlap(s.popupBox, s.marker), where + ': the popup covers the marker');
   assert.ok(s.leader && s.leader.h > 4, where + ': no leader from the popup to the marker: ' + JSON.stringify(s.leader));
+  assertShowStyle(s, where);
 }
 
 // Review F5: the link selected, saved and scoped nothing; `saved` is the
@@ -306,6 +342,11 @@ async function main() {
         assertAreaView(s, 'saved 8000');
         assertShowOnly(page, s, saved, 'saved 8000');
         assert.ok(s.slotOutline, 'the saved choice\'s own outline is drawn too');
+        // Review r2 R4: the two outlines are told apart; the selected one is
+        // drawn as before (solid, --geo-filter-color).
+        assert.equal(s.slotStyle.stroke, s.filterColor, 'the selected outline changed colour: ' + JSON.stringify(s.slotStyle));
+        assert.equal(s.slotStyle.dash, 'none', 'the selected outline is dashed: ' + JSON.stringify(s.slotStyle));
+        assert.notEqual(s.outlineStyle.stroke, s.slotStyle.stroke, 'both outlines are the same colour');
         await shot(page, 'saved-8000');
         // The lists: the Nodes list is still scoped to 8000, not 8200.
         page._nodeReqs.length = 0;
@@ -331,6 +372,29 @@ async function main() {
         assert.equal(s.areaSaved, 'AARHUS', 'the saved Area changed');
         assert.equal(s.slotOutline, null, 'the Area keeps the slot: no selected DAGI outline');
         await shot(page, 'saved-area-dark');
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
+    });
+    await step('F2: a tap on the marker opens its full popup and removes the link popup and its leader', async () => {
+      const page = await newPage(browser, 'dark', { width: 375, height: 560 }, true);
+      try {
+        await page.goto(srv.base + '/' + HREF);
+        const s = await mapState(page, true);
+        assert.ok(s.leader, 'no leader before the tap');
+        assert.equal(await page.$$eval('.leaflet-popup.map-link-popup', p => p.length), 1, 'the link popup is not open');
+        await tapWhenSettled(page, '.leaflet-marker-icon.map-link-target', { minHeight: 10 });
+        await page.waitForFunction(() => !document.querySelector('.leaflet-popup.map-link-popup') && document.querySelectorAll('.leaflet-popup').length === 1, null, { timeout: 10000 });
+        await page.waitForTimeout(300);
+        const after = await page.evaluate(() => ({
+          leaders: document.querySelectorAll('path.map-link-leader').length,
+          popups: document.querySelectorAll('.leaflet-popup').length,
+          text: (document.querySelector('.leaflet-popup') || {}).textContent || '',
+        }));
+        assert.equal(after.leaders, 0, 'the link popup\'s leader stayed: ' + JSON.stringify(after));
+        assert.equal(after.popups, 1, 'one popup: ' + JSON.stringify(after));
+        assert.ok(after.text.includes(NAME), 'the full popup is not the observer\'s: ' + after.text.slice(0, 120));
+        assert.ok(after.text.length > s.popup.length, 'the popup is not the full one: ' + after.text.slice(0, 120));
+        await shot(page, 'marker-tap-dark');
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });
@@ -360,7 +424,10 @@ async function main() {
         await page.mouse.down();
         await page.mouse.move(m.x - 150, m.y - 60, { steps: 8 });
         await page.mouse.up();
-        await page.waitForTimeout(500);
+        // map-view is saved on moveend, which fires only once Leaflet's drag
+        // inertia ends (about 1-1.5 s, machine-dependent): wait for it, not a
+        // fixed delay (review r2 R1).
+        await page.waitForFunction(b => localStorage.getItem('map-view') !== b, before, { timeout: 5000 }).catch(() => {});
         const panned = await page.evaluate(() => localStorage.getItem('map-view'));
         assert.notEqual(panned, before, 'the drag did not move the map');
         const reload = page.waitForResponse(r => new URL(r.url()).pathname === '/api/nodes' && new URL(r.url()).searchParams.get('lastHeard') === '7d', { timeout: 15000 });
