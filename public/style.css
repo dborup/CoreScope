@@ -3456,6 +3456,13 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .mc-heritage-fields dt { color: var(--text-muted); }
 .mc-heritage-fields dd { margin: 0; overflow-wrap: anywhere; }
 .mc-heritage-msg { margin-right: 18px; }
+/* #1033: every zone at the point, one list item each. Every zone title
+   keeps .mc-heritage-title's right margin, so one scrolled to the top of
+   the popup never passes under the close button. */
+.mc-heritage-count { margin: 0 24px 6px 0; color: var(--text-muted); }
+.mc-heritage-zones { list-style: none; margin: 0; padding: 0; }
+.mc-heritage-zone + .mc-heritage-zone { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.mc-heritage-more { margin-top: 8px; color: var(--text-muted); }
 .mc-heritage-note { margin-top: 6px; color: var(--text-muted); font-style: italic; }
 .mc-heritage-credit { margin-top: 8px; font-size: 11px; color: var(--text-muted); }
 /* Leaflet styles the button as .leaflet-container a.leaflet-popup-close-button,
@@ -3465,7 +3472,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .leaflet-container .mc-heritage-popup a.leaflet-popup-close-button {
     width: 44px; height: 44px; line-height: 44px; font-size: 24px;
   }
-  .mc-heritage-title, .mc-heritage-msg { margin-right: 40px; }
+  .mc-heritage-title, .mc-heritage-msg, .mc-heritage-count { margin-right: 40px; }
 }
 /* end #723 M2 heritage popup */
 

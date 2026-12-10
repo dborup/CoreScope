@@ -2,9 +2,11 @@
 
 The Map and Live pages can show Denmark's protected ancient monuments
 (*fredede fortidsminder*) and their protection zones as an optional map
-layer. A click on the layer shows what the register says about a zone. The
-Map page's Path profile also warns when one of its ends is in or near a
-zone.
+layer. A click on the layer shows what the register says about every zone
+at that point: where neighbouring monuments' zones overlap, the popup lists
+up to five of them, best first (the zones holding the point, the deepest
+first, then the nearest), and then "+N more" (#1033). The Map page's Path
+profile also warns when one of its ends is in or near a zone.
 
 The layer is off by default on the server, and each viewer still turns it
 on for themselves. It was built in #723:

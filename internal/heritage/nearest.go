@@ -1,55 +1,73 @@
 package heritage
 
 import (
-	"math"
-
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// Result is the zone Nearest picked for a point.
-type Result struct {
-	Zone      *Zone   // nil: no zone holds the point or lies within the radius
+// Hit is one zone Ranked lists for a point.
+type Hit struct {
+	Zone      *Zone
 	DistanceM float64 // from the point to the zone's edge; 0 inside
 	Inside    bool    // the point lies inside Zone
-	Count     int     // zones holding the point or within the radius of it
+	key       float64 // depth inside (positive) or −distance outside
 }
 
-// Nearest picks, for the point (e, n) in EPSG:25832 metres, the zone that
-// holds it, or else the nearest one whose edge lies within radiusM.
+// Ranked lists, for the point (e, n) in EPSG:25832 metres, the zones that
+// hold it or whose edge lies within radiusM, best first, at most limit of
+// them (#1033), and counts every such zone.
 //
-// When several zones hold the point (overlapping zones of neighbouring
-// monuments), the one it lies deepest inside wins: for buffer zones of
-// equal width that is the nearest monument. Ties go to the lower system
-// number, so the answer does not depend on the order upstream returned
-// the zones in.
+// Zones holding the point come first, the one it lies deepest inside
+// first (overlapping zones of neighbouring monuments: for buffer zones of
+// equal width that is the nearest monument), then the rest by distance.
+// Ties go to the lower system number, so the answer does not depend on
+// the order upstream returned the zones in.
 //
 // The work is one pass over every edge: O(vertices), at most MaxVertices
-// per page. The point-in-polygon and edge-distance maths itself is
+// per page, plus an insertion into a list of at most limit hits per
+// qualifying zone. The point-in-polygon and edge-distance maths itself is
 // dhm.Locate, shared with the other polygon features (#730 M1a).
-func Nearest(zones []Zone, e, n, radiusM float64) Result {
-	var best Result
-	bestKey := math.Inf(-1) // depth inside (positive) or −distance outside
+func Ranked(zones []Zone, e, n, radiusM float64, limit int) (hits []Hit, count int) {
+	if limit < 0 {
+		limit = 0
+	}
+	hits = make([]Hit, 0, limit+1)
 	for i := range zones {
 		z := &zones[i]
 		inside, edge := dhm.Locate(z.Polygons, e, n)
 		if !inside && edge > radiusM {
 			continue
 		}
-		best.Count++
-		key := -edge
+		count++
+		h := Hit{Zone: z, Inside: inside, key: -edge}
 		if inside {
-			key = edge
+			h.key = edge
+		} else {
+			h.DistanceM = edge
 		}
-		if key > bestKey || key == bestKey && best.Zone != nil && lessID(z.SystemNo, best.Zone.SystemNo) {
-			bestKey = key
-			best.Zone, best.Inside = z, inside
-			best.DistanceM = 0
-			if !inside {
-				best.DistanceM = edge
-			}
+		at := len(hits)
+		for at > 0 && h.before(&hits[at-1]) {
+			at--
+		}
+		if at >= limit {
+			continue
+		}
+		hits = append(hits, Hit{})
+		copy(hits[at+1:], hits[at:])
+		hits[at] = h
+		if len(hits) > limit {
+			hits = hits[:limit]
 		}
 	}
-	return best
+	return hits, count
+}
+
+// before orders hits: deeper inside or nearer outside first, then the
+// lower system number.
+func (h *Hit) before(o *Hit) bool {
+	if h.key != o.key {
+		return h.key > o.key
+	}
+	return lessID(h.Zone.SystemNo, o.Zone.SystemNo)
 }
 
 // lessID orders system numbers numerically when both are digit strings of
