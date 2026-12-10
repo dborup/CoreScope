@@ -1776,6 +1776,20 @@ input.live-node-filter-input:focus {
 .live-mine-wrap .live-node-filter-dropdown.live-mine-up { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 2px; }
 @media (pointer: coarse) {
   .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  /* The × keeps its 32px look, but its touch target is 44px, like the
+     options: an invisible 44px square centred on it. The 6px margins hold
+     that square's sides, so it neither covers the field nor makes the row
+     scroll sideways; the 48px row (#235) holds its top and bottom. */
+  .live-mine-wrap .live-mine-clear { position: relative; margin: 0 6px; }
+  .live-mine-wrap .live-mine-clear::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
 }
 .live-mine-maybe {
   display: inline-block;
