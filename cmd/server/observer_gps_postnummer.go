@@ -4,7 +4,7 @@ package main
 //
 // An observer whose own node holds a real position (hasPosition, #1182)
 // carries the postnummer that position is in as `postnummer` ({code,
-// name}), so the Observers page can show "GPS · 8200 Aarhus N" where it
+// name}), so the Observers page can show "8200 Aarhus N" where it
 // showed "GPS". No label point is served: lat/lon are the position.
 //
 // The rule (gpsPostnummer, #1224 F1). A GPS position is precise, so unlike

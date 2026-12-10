@@ -8522,7 +8522,7 @@ p.scope-check-note { margin: 6px 0 0; }
  * are a CSS mask on a ::before (the sprite's map-pin and warning paths), not
  * an <svg><use>; in the Observers table (.obs-position-lean) no icon at all. */
 .obs-position { white-space: nowrap; max-width: 100%; }
-/* #1221: "GPS · 2665 Vallensbæk Strand" (the longest code and town) is
+/* #1221: "2665 Vallensbæk Strand" (the longest code and town) is
  * wider than the detail page's 24 px card on a phone: it wraps at its
  * spaces instead of leaving the card. */
 .obs-position-is-gps { white-space: normal; overflow-wrap: anywhere; }
