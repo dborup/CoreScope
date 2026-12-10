@@ -830,6 +830,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ObserverScore:       s.cfg.observerScoreClientConfig(),
 		ObserverScoreSet:    s.cfg.observerScoreSet(),
 		Dagi:                s.dagiIndex() != nil,
+		DagiGapLinks:        s.dagiGapLinks(),
 	})
 }
 

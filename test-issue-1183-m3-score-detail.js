@@ -12,7 +12,11 @@
  *     createElement + textContent (the fake DOM throws on innerHTML): the
  *     values, the order of the deductions, their help topics, an observer
  *     with no score and a result with a component missing.
- *   - observerDetailSectionId: ?section=score targets the card's heading.
+ *   - ObserverScoreUI.scoreStatCard() (the follow-up): the Score card in
+ *     the stat grid, ONE <button> with aria-expanded/aria-controls, the
+ *     score, its band and the hint line; Loading… and no score.
+ *   - observerDetailSectionId: ?section=score targets the panel's heading,
+ *     opens the panel, and the card's toggle writes or drops it.
  *   - Every "Full guide" anchor exists as a heading in owner-guide.md.
  */
 'use strict';
@@ -256,6 +260,57 @@ t('the card links to the guide\'s overview of the score', () => {
   assert.ok(a.href.endsWith('/blob/HEAD/docs/user-guide/owner-guide.md#observer-score'), a.href);
 });
 
+t('the panel takes the detail page\'s title; Score stays the default', () => {
+  const c = card(LAG, null, { title: 'Score breakdown' });
+  assert.strictEqual(all(c, n => n.id === 'obsScoreHeading')[0].textContent, 'Score breakdown');
+});
+
+console.log('\n=== #1183 follow-up: the Score card in the stat grid ===');
+
+function stat(result, opts) { return U.scoreStatCard(result, ctx.document, opts); }
+const statParts = b => ({
+  label: all(b, n => cls(n, 'stat-label'))[0].textContent,
+  value: all(b, n => cls(n, 'obs-score-stat-value'))[0],
+  hint: all(b, n => cls(n, 'obs-score-stat-hint'))[0].textContent.trim(),
+});
+
+t('the card is ONE button: collapsed by default, controls the panel, the score, its band and the hint', () => {
+  const b = stat(S.compute(LAG, deps({ calibration: CALS[0] })), { controls: 'obsScoreRegion' });
+  assert.strictEqual(b.tagName, 'BUTTON');
+  assert.strictEqual(b.type, 'button');
+  assert.ok(cls(b, 'stat-card'), 'styled as a stat card');
+  assert.strictEqual(b.getAttribute('data-testid'), 'obs-detail-score-card');
+  assert.strictEqual(b.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(b.getAttribute('aria-controls'), 'obsScoreRegion');
+  const p = statParts(b);
+  assert.strictEqual(p.label, 'Score');
+  assert.strictEqual(p.value.textContent, '60 %');
+  assert.ok(cls(p.value, 'obs-score-warn') && cls(p.value, 'stat-value'));
+  assert.strictEqual(p.hint, '3 things to fix');
+  assert.strictEqual(all(b, n => n.tagName === 'BUTTON').length, 1, 'no button inside the button');
+  assert.strictEqual(stat(S.compute(LAG, deps({ calibration: CALS[0] })), { expanded: true }).getAttribute('aria-expanded'), 'true');
+});
+
+t('the hint: nothing to fix, one thing, the Offline cap', () => {
+  const perfect = statParts(stat(S.compute(PERFECT, deps())));
+  assert.deepStrictEqual([perfect.value.textContent, perfect.hint], ['100 %', 'Nothing to fix']);
+  assert.ok(cls(perfect.value, 'obs-score-good'));
+  const one = { score: 80, capped: false, components: [{ key: 'position', lost: 20 }, { key: 'packets', lost: 0 }] };
+  assert.strictEqual(statParts(stat(one)).hint, '1 thing to fix');
+  const off = { id: 'DD' + '0'.repeat(62), last_seen: ago(72 * HOUR), hasPosition: true, last_packet_at: ago(72 * HOUR) };
+  const capped = statParts(stat(S.compute(off, deps())));
+  assert.deepStrictEqual([capped.value.textContent, capped.hint], ['30 %', 'Offline, capped']);
+  assert.ok(cls(capped.value, 'obs-score-bad'));
+});
+
+t('the card: Loading… while the clock data is on its way, a dash and "No score" without one, never a band', () => {
+  const loading = statParts(stat(null, { loading: true }));
+  assert.deepStrictEqual([loading.value.textContent, loading.hint], ['Loading…', '']);
+  const none = statParts(stat(null));
+  assert.deepStrictEqual([none.value.textContent, none.hint], ['—', 'No score']);
+  for (const v of [loading.value, none.value]) assert.ok(!/obs-score-(good|warn|bad)/.test(v.className), v.className);
+});
+
 console.log('\n=== #1183 M3: ?section=score ===');
 
 function detailCtx() {
@@ -281,6 +336,25 @@ t('?section=score targets the Score card heading; neighbors still works', () => 
   assert.strictEqual(c.window.observerDetailSectionId('#/observers/ABC?days=3&section=score'), 'obsScoreHeading');
   assert.strictEqual(c.window.observerDetailSectionId('#/observers/ABC?section=neighbors'), 'obsNeighborsHeading');
   assert.strictEqual(c.window.observerDetailSectionId('#/observers/ABC?section=Score'), null);
+});
+
+t('?section=score opens the panel; the card\'s toggle writes and drops it, and leaves another section alone', () => {
+  const c = detailCtx();
+  c.window.ObserverPosition = P;
+  const W2 = c.window;
+  assert.strictEqual(W2.observerScoreOpen('#/observers/ABC?section=score'), true);
+  assert.strictEqual(W2.observerScoreOpen('#/observers/ABC?section=neighbors'), false);
+  assert.strictEqual(W2.observerScoreOpen('#/observers/ABC'), false);
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC', true), '#/observers/ABC?section=score');
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC?days=3', true), '#/observers/ABC?days=3&section=score');
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC?section=score', true), null, 'already open');
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC?days=3&section=score', false), '#/observers/ABC?days=3');
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC?section=obs-placement', false), null, 'closing leaves the placement section alone');
+  assert.strictEqual(W2.observerScoreSectionHash('#/observers/ABC?section=obs-placement', true), '#/observers/ABC?section=score');
+  assert.strictEqual(W2.observerScoreSectionHash('#/nodes/ABC', true), null, 'not an observer page');
+  // The placement list's toggle still works through the shared helper.
+  assert.strictEqual(W2.observerPlacementSectionHash('#/observers/ABC', true), '#/observers/ABC?section=obs-placement');
+  assert.strictEqual(W2.observerPlacementSectionHash('#/observers/ABC?section=score', false), null);
 });
 
 console.log('\n=== #1183 M3: every "Full guide" anchor exists in owner-guide.md ===');

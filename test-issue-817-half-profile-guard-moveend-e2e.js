@@ -2,10 +2,10 @@
  * E2E (#817): the half-profile guard is released only by the moveend of
  * the guarded pan, never by a foreign moveend that arrives first.
  *
- * #794 keeps the half-profile link's pan to A out of the viewer's stored
+ * #794 keeps the half-profile link's move to A out of the viewer's stored
  * view (localStorage["map-view"]) until that pan has ended. Another
  * moveend can arrive before the pan's own: an animation still running
- * when panTo is called (drag inertia: setView -> _stop() ends it with a
+ * when the move to A starts (drag inertia: setView -> _stop() ends it with a
  * moveend inside the call), an invalidateSize() after a resize mid-pan,
  * or any other moveend. If that moveend releases the guard, the pan's own
  * end is saved after all.
@@ -15,12 +15,12 @@
  * through the real node-detail action:
  *   - foreign: a moveend fired on the map mid-pan;
  *   - resize:  the map container shrinks mid-pan and invalidateSize() runs;
- *   - inertia: an animated pan is still running when panTo is called
+ *   - inertia: an animated pan is still running when setView is called
  *              (from a stored view near A, and far from it).
  * Asserts, per case:
- *   1. the trigger really fired (mid-pan, or stopped inside panTo) and
+ *   1. the trigger really fired (mid-pan, or stopped inside setView) and
  *      produced an extra moveend;
- *   2. once the pan to A has ended, the stored view is untouched;
+ *   2. once the move to A has ended, the stored view is untouched;
  *   3. a pan by hand right after IS saved (the guard was released).
  *
  * Usage:
@@ -133,15 +133,18 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const near = (a, b) => !!a && !!b && a.zoom === b.zoom && samePlace(a, b, a.zoom);
 
   /* Enters the half profile through the node-detail action with a foreign
-   * moveend source armed (see the header), and waits until the pan to A
-   * has ended. panTo is wrapped to set the trigger off and record what
-   * happened. */
+   * moveend source armed (see the header), and waits until the move to A
+   * has ended. setView is wrapped, for the call that targets A only (the
+   * map's own first view is a setView too; #1033 made the move a setView
+   * at street zoom), to set the trigger off and record what happened. */
   async function enterWithTrigger(page, touch, trigger) {
     await gotoNode(page);
-    await page.evaluate((trigger) => {
+    await page.evaluate(({ trigger, a }) => {
       window.__pans = [];
-      const orig = window.__origPanTo || (window.__origPanTo = L.Map.prototype.panTo);
-      L.Map.prototype.panTo = function () {
+      const orig = window.__origSetView || (window.__origSetView = L.Map.prototype.setView);
+      L.Map.prototype.setView = function (center) {
+        const c = L.latLng(center);
+        if (Math.abs(c.lat - a.lat) > 1e-6 || Math.abs(c.lng - a.lon) > 1e-6) return orig.apply(this, arguments);
         const map = this;
         const rec = { trigger, moveends: 0, animated: false, fired: false, midPan: false, ended: false };
         window.__pans.push(rec);
@@ -155,7 +158,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         }
         const r = orig.apply(map, arguments);
         rec.animated = anim();
-        if (trigger === 'inertia') rec.midPan = rec.moveends >= 1; // _stop() ended it inside panTo
+        if (trigger === 'inertia') rec.midPan = rec.moveends >= 1; // _stop() ended it inside setView
         if (rec.animated && trigger === 'foreign') {
           setTimeout(() => { rec.midPan = anim(); rec.fired = true; map.fire('moveend'); }, 60);
         }
@@ -175,14 +178,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         setTimeout(done, 20);
         return r;
       };
-    }, trigger);
+    }, { trigger, a: { lat: node.lat, lon: node.lon } });
     if (touch) await page.tap(ACTION); else await page.click(ACTION);
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.waitForSelector(PANEL + '.is-open', { timeout: 15000 });
     await page.waitForFunction(() => window.__pans.length > 0 && window.__pans.every(p => p.ended), null, { timeout: 10000 });
     await page.waitForTimeout(300);
     // Later pans (the hand pan below) are plain.
-    await page.evaluate(() => { L.Map.prototype.panTo = window.__origPanTo; });
+    await page.evaluate(() => { L.Map.prototype.setView = window.__origSetView; });
     return page.evaluate(() => window.__pans.slice());
   }
 
@@ -242,7 +245,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.evaluate((vs) => localStorage.setItem('map-view', vs), VS);
 
     const pans = await enterWithTrigger(page, o.touch, o.trigger);
-    await step(`${label}: the ${o.trigger} trigger fired during the pan to A`, async () => {
+    await step(`${label}: the ${o.trigger} trigger fired during the move to A`, async () => {
       const p = pans[0];
       assert(pans.length === 1, 'pans = ' + JSON.stringify(pans));
       assert(p.animated === !!o.near, 'animated = ' + p.animated + ', want ' + !!o.near);
@@ -252,7 +255,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(samePlace(v, { lat: node.lat, lng: node.lon }, v.zoom) || o.trigger === 'resize',
         'map at ' + JSON.stringify(v) + ', A at ' + [node.lat, node.lon]);
     });
-    await step(`${label}: the pan to A is not saved over the stored view`, async () => {
+    await step(`${label}: the move to A is not saved over the stored view`, async () => {
       const s = await storedView(page);
       assert(s === VS, 'stored view = ' + s + ', want ' + VS);
     });

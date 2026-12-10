@@ -54,6 +54,8 @@
     inputBg: '--input-bg', rowStripe: '--row-stripe', rowHover: '--row-hover', selectedBg: '--selected-bg',
     pathHashWarn: '--path-hash-warn', obsPositionNone: '--obs-position-none',
     obsScoreGood: '--obs-score-good', obsScoreWarn: '--obs-score-warn', obsScoreBad: '--obs-score-bad',
+    // #1197 M3 — the Map's lines and spread circle for an approximate observer.
+    obsApproxLine: '--obs-approx-line', obsApproxSpread: '--obs-approx-spread',
     // #681 M6 — the terrain-profile chart. These live in the theme /
     // themeDark sections like every other colour, so light and dark are
     // edited separately and _resetAll strips them with the rest.
@@ -463,6 +465,7 @@
     detailBg: 'Detail Panels', inputBg: 'Inputs', rowStripe: 'Table Stripe',
     rowHover: 'Row Hover', selectedBg: 'Selected', pathHashWarn: '1-byte Path Hash', obsPositionNone: 'Observer No Position',
     obsScoreGood: 'Observer Score Good', obsScoreWarn: 'Observer Score Fair', obsScoreBad: 'Observer Score Poor',
+    obsApproxLine: 'Estimated Observer Lines', obsApproxSpread: 'Estimated Observer Spread',
     terrainFill: 'Terrain (DTM)', terrainClutter: 'Trees & Buildings (DSM)',
     losLine: 'Line of Sight', fresnel100: 'Fresnel Zone', fresnel60: 'Fresnel 60 %',
     profileBlocked: 'Obstruction',
@@ -507,6 +510,8 @@
     obsScoreGood: 'Observer score bar at 90 % or more (#1183)',
     obsScoreWarn: 'Observer score bar from 60 to 89 % (#1183)',
     obsScoreBad: 'Observer score bar below 60 % (#1183)',
+    obsApproxLine: 'Map: the dashed lines from an estimated observer to the neighbours it was placed from (#1197)',
+    obsApproxSpread: 'Map: the circle showing how far apart an estimated observer’s neighbours are (#1197)',
     terrainFill: 'Path profile: the bare ground from the terrain model',
     terrainClutter: 'Path profile: what the surface model adds over the ground — canopy, rooftops',
     losLine: 'Path profile: the straight line between the two antennas, and the map line while picking',
@@ -628,7 +633,7 @@
   }
 
   var BASIC_KEYS = ['accent', 'navBg', 'navText', 'background', 'text', 'statusGreen', 'statusYellow', 'statusRed'];
-  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad'];
+  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad', 'obsApproxLine', 'obsApproxSpread'];
   var FONT_KEYS = ['font', 'mono'];
 
   // ── #681 M6 — terrain-profile defaults ──

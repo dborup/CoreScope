@@ -4,12 +4,12 @@
  * The overlay itself (map-tile-providers.js, #723 M1) is a WMS image with
  * no feature data. When it is on and the map is at its minZoom (12) or
  * closer, a click on the map asks GET /api/terrain/heritage for that point
- * and shows what the register says in a small popup: the protection zone
- * holding the point, or the nearest one within the server's radius, with
- * the dataset's own type, dating, status and numbers, and whether the
- * point is inside the zone. No advice is given (the profile warning is
- * #723 M3), and there is no link: no stable public URL for a monument
- * could be documented.
+ * and shows what the register says in a small popup: every protection
+ * zone holding the point or within the server's radius, best first, up to
+ * five and then "+N more" (#1033), each with the dataset's own type,
+ * dating, status and numbers, and whether the point is inside it. No
+ * advice is given (the profile warning is #723 M3), and there is no link:
+ * no stable public URL for a monument could be documented.
  *
  * Click precedence — anything else on the map wins:
  *   - nothing happens while the overlay is off, below its minZoom,
@@ -31,6 +31,8 @@
   'use strict';
 
   var ENDPOINT = '/api/terrain/heritage';
+  // The most zones the popup lists; the server sends no more (#1033).
+  var MAX_ZONES = 5;
   // Clicks on these belong to something else on the map.
   var OWNED = '.leaflet-interactive, .leaflet-marker-icon, .leaflet-popup, .leaflet-control';
 
@@ -86,26 +88,53 @@
 
   function str(v) { return typeof v === 'string' ? v : ''; }
 
+  // One zone: its type as the title, then the dataset's fields.
+  function zoneItem(doc, z) {
+    var li = el(doc, 'li', 'mc-heritage-zone');
+    li.appendChild(el(doc, 'div', 'mc-heritage-title', str(z.type) || 'Protection zone'));
+    var dl = el(doc, 'dl', 'mc-heritage-fields');
+    row(doc, dl, 'Dating', str(z.dating));
+    row(doc, dl, 'Status', str(z.status));
+    row(doc, dl, 'Protection no.', str(z.protectionNumber));
+    row(doc, dl, 'System no.', str(z.systemNumber));
+    row(doc, dl, 'Inside protection zone', z.insideZone === true ? 'Yes' : 'No');
+    var d = z.distanceM;
+    if (z.insideZone !== true && typeof d === 'number' && isFinite(d)) row(doc, dl, 'Distance to zone', Math.round(d) + ' m');
+    li.appendChild(dl);
+    return li;
+  }
+
+  // The zones to list, best first, at most MAX_ZONES: the answer's zones,
+  // or its nearest alone from a server without the list.
+  function listedZones(resp) {
+    var zs = Array.isArray(resp.zones) ? resp.zones : [resp.nearest];
+    var out = [];
+    for (var i = 0; i < zs.length && out.length < MAX_ZONES; i++) {
+      if (zs[i] && typeof zs[i] === 'object') out.push(zs[i]);
+    }
+    return out;
+  }
+
   /* buildContent turns one /api/terrain/heritage answer into the popup's
-   * element. Every value is set as text. */
+   * element: every zone at the point, up to MAX_ZONES, then "+N more"
+   * (#1033). Every value is set as text. */
   function buildContent(doc, resp) {
     if (!resp || typeof resp !== 'object') return message(doc, 'Monument information is unavailable right now.');
     var w = wrap(doc);
-    var n = resp.nearest;
-    if (!n || typeof n !== 'object') {
-      var r = Number(resp.radiusM);
-      w.appendChild(el(doc, 'div', 'mc-heritage-msg', 'No protection zone within ' + (isFinite(r) ? Math.round(r) : '') + ' m of this point.'));
+    var zones = listedZones(resp);
+    var r = Number(resp.radiusM);
+    var within = ' within ' + (isFinite(r) ? Math.round(r) : '') + ' m';
+    var count = Number(resp.count);
+    var total = isFinite(count) && count > zones.length ? Math.floor(count) : zones.length;
+    if (!zones.length) {
+      w.appendChild(el(doc, 'div', 'mc-heritage-msg', 'No protection zone' + within + ' of this point.'));
     } else {
-      w.appendChild(el(doc, 'div', 'mc-heritage-title', str(n.type) || 'Protection zone'));
-      var dl = el(doc, 'dl', 'mc-heritage-fields');
-      row(doc, dl, 'Dating', str(n.dating));
-      row(doc, dl, 'Status', str(n.status));
-      row(doc, dl, 'Protection no.', str(n.protectionNumber));
-      row(doc, dl, 'System no.', str(n.systemNumber));
-      row(doc, dl, 'Inside protection zone', n.insideZone === true ? 'Yes' : 'No');
-      var d = n.distanceM;
-      if (n.insideZone !== true && typeof d === 'number' && isFinite(d)) row(doc, dl, 'Distance to zone', Math.round(d) + ' m');
-      w.appendChild(dl);
+      if (total > 1) w.appendChild(el(doc, 'div', 'mc-heritage-count', total + ' protection zones' + within));
+      var list = el(doc, 'ul', 'mc-heritage-zones');
+      for (var i = 0; i < zones.length; i++) list.appendChild(zoneItem(doc, zones[i]));
+      w.appendChild(list);
+      var more = total - zones.length;
+      if (more > 0) w.appendChild(el(doc, 'div', 'mc-heritage-more', '+' + more + ' more zone' + (more === 1 ? '' : 's')));
     }
     if (resp.truncated === true) w.appendChild(el(doc, 'div', 'mc-heritage-note', 'Many zones here: this answer may be incomplete.'));
     if (str(resp.attribution)) w.appendChild(el(doc, 'div', 'mc-heritage-credit', resp.attribution));
