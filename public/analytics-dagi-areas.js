@@ -84,6 +84,9 @@
   var CMP_API = '/api/analytics/dagi-areas';
   var FILTER_NOTE = 'Region and time-window filters do not apply to this tab: the numbers cover the whole network, last 24 h.';
   var PROMPT = 'Pick a kommune, landsdel, region or postnummer with the Danish area filter above to see its numbers.';
+  // #740 M3d (#1236 F2): the viewer turned the control off, so nothing is
+  // above the tab to pick with and a row tap picks nothing.
+  var PROMPT_NO_CONTROL = 'The Danish area filter is turned off in Customize › Display, so no area can be picked. Turn it on there to see an area\'s numbers.';
   var OFF = 'Danish areas (DAGI) are off on this server.';
   var FAILED = 'Could not load the area overview. Try again in a moment.';
   var NO_BUSIEST = 'No repeater in this area relayed a resolved packet in the last 24 h.';
@@ -852,6 +855,12 @@
     return (dagi && dagi.labelFor && dagi.labelFor(param, r.code)) || nameOf(r);
   }
 
+  /** Whether an area can be picked here: not with the viewer's control
+   *  turned off (DagiFilter.controlShown, #740 M3d). */
+  function pickable(dagi) {
+    return !(dagi && typeof dagi.controlShown === 'function' && !dagi.controlShown());
+  }
+
   /** `node`'s top on screen in px, or null (no layout). */
   function topOf(node) {
     if (!node || !node.getBoundingClientRect) return null;
@@ -1298,7 +1307,7 @@
      *  overview above it changes height (#1071 N2). */
     cmp.pick = function (code, how) {
       var e = ctx.dagi.selectedEntry && ctx.dagi.selectedEntry();
-      if (!code || !cmp.param) return;
+      if (!code || !cmp.param || !pickable(ctx.dagi)) return;
       var keep = how === 'keep';
       if (e && e.layer === cmp.layer && String(e.code) === code) {
         if (ctx.onPick && !keep) ctx.onPick(true);
@@ -1523,9 +1532,14 @@
         var qs = dagi.queryString();
         var table = comparison(qs ? entry : null);
         credit();
+        var canPick = pickable(dagi);
+        if (view.root.classList) {
+          if (canPick) view.root.classList.remove('analytics-dagi-nopick');
+          else view.root.classList.add('analytics-dagi-nopick');
+        }
         if (!entry || !qs) {
           view.reveal = false;
-          show(make(doc, 'p', 'analytics-dagi-prompt', PROMPT));
+          show(make(doc, 'p', 'analytics-dagi-prompt', canPick ? PROMPT : PROMPT_NO_CONTROL));
           view.hold = false;
           return table;
         }
@@ -1588,6 +1602,16 @@
     _view = null;
   }
 
+  // #1236 F2: the control turned on or off while the tab shows: draw the
+  // prompt (and the rows' pick affordance) for the new state. dagi-filter.js
+  // loads first, so its own listener has already followed the change.
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('dagi-settings-changed', function () {
+      var v = _view;
+      if (v && v.container && v.container.contains && v.container.contains(v.root)) render(v.container);
+    });
+  }
+
   /** The last map draw's timing (dagi-choropleth.js), null without a map:
    *  read by the #1002 M3 perf check. */
   function mapTiming() {
@@ -1605,7 +1629,7 @@
     // population credit the same way.
     safeLink: safeLink,
     popCredit: popCredit,
-    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
+    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,

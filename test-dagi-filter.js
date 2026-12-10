@@ -1039,6 +1039,11 @@ test('XSS: a hostile name is text, never markup', async () => {
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(src), 'an HTML sink in the source');
 });
 
+// #740 M3d: the module listens for the customizer's settings event once, at
+// load, for the page's life; every other window listener is the panel's.
+const SETTINGS_EVENT = 'dagi-settings-changed';
+const panelCount = (win) => win.listeners.filter((l) => l.t !== SETTINGS_EVENT).length;
+
 test('release(): document and window listeners go, the container is let go, a later init() works', async () => {
   const s = load();
   const c = await mount(s);
@@ -1047,7 +1052,8 @@ test('release(): document and window listeners go, the container is let go, a la
   assert.strictEqual(s.win.count('resize'), 1);
   s.DF.release(c);
   assert.strictEqual(s.doc.count(), 0);
-  assert.strictEqual(s.win.count(), 0);
+  assert.strictEqual(panelCount(s.win), 0);
+  assert.strictEqual(s.win.count(SETTINGS_EVENT), 1, 'the module\'s settings listener is one, for the page\'s life');
   assert.strictEqual(s.clock.size, 0, 'a pending timer outlived release()');
   // a sync after release must not touch the old DOM
   s.DF.syncFromUrl('#/nodes?kommune=0751');
@@ -1061,7 +1067,7 @@ test('close() drops the listeners open() added; reopening does not stack them', 
   const c = await mount(s);
   for (let i = 0; i < 3; i++) { s.dispatch(one(c, 'dagi-trigger'), 'click'); s.dispatch(s.doc.body, 'click'); }
   assert.strictEqual(s.doc.count(), 0);
-  assert.strictEqual(s.win.count(), 0);
+  assert.strictEqual(panelCount(s.win), 0);
   s.dispatch(one(c, 'dagi-trigger'), 'click');
   s.dispatch(s.win, 'resize');
   assert.strictEqual(s.clock.size, 1);
