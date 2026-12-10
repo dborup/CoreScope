@@ -4041,45 +4041,13 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 		}
 		return filterObservers(resp, scope)
 	}
-	gen := currentVisibilityGen(s.cfg)
-	epoch := s.hiddenKeyEpoch()
-	fresh := func(e *observersCacheEntry) bool {
-		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
-	}
 	if cacheable {
-		if e, ok := s.loadObserversCache(); ok && fresh(e) {
-			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
-			writeJSON(w, scoped(e.resp))
-			return
-		}
-	}
-
-	if cacheable {
-		v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
-			// Double-check inside the singleflight: another winner
-			// may have just stored a fresh entry.
-			if e, ok := s.loadObserversCache(); ok && fresh(e) {
-				return e, nil
-			}
-			// Read before the build: a change racing it leaves an
-			// entry the next request already rejects.
-			buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenKeyEpoch()
-			resp, herr := s.buildObserversDefaultResponse()
-			if herr != nil {
-				return nil, herr
-			}
-			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
-			s.observersCacheV2.ptr.Store(entry)
-			return entry, nil
-		})
+		entry, err := s.observersDefaultEntry()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
-		// A flight started under an older generation or key epoch is not
-		// served to this request: it falls through to an uncached build.
-		if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
+		if entry != nil {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
 			writeJSON(w, scoped(entry.resp))
 			return
@@ -4094,6 +4062,50 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, scoped(resp))
+}
+
+// observersDefaultEntry is the cached default /api/observers entry, fresh
+// under the current visibility generation and hidden-key epoch: the stored
+// one, or one this call fills (singleflight, so concurrent TTL-boundary
+// callers share one build). nil, with no error, when the only flight to
+// join was started under an older generation or epoch: the caller must not
+// serve it (handleObservers then builds uncached).
+func (s *Server) observersDefaultEntry() (*observersCacheEntry, error) {
+	gen := currentVisibilityGen(s.cfg)
+	epoch := s.hiddenKeyEpoch()
+	fresh := func(e *observersCacheEntry) bool {
+		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
+	}
+	if e, ok := s.loadObserversCache(); ok && fresh(e) {
+		return e, nil
+	}
+	v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
+		// Double-check inside the singleflight: another winner
+		// may have just stored a fresh entry.
+		if e, ok := s.loadObserversCache(); ok && fresh(e) {
+			return e, nil
+		}
+		// Read before the build: a change racing it leaves an
+		// entry the next request already rejects.
+		buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenKeyEpoch()
+		resp, herr := s.buildObserversDefaultResponse()
+		if herr != nil {
+			return nil, herr
+		}
+		s.observersCacheV2.fillCount.Add(1)
+		entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
+		s.observersCacheV2.ptr.Store(entry)
+		return entry, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// A flight started under an older generation or key epoch is not
+	// served to this caller.
+	if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
+		return entry, nil
+	}
+	return nil, nil
 }
 
 // buildObserversDefaultResponse runs the underlying SQL pipeline for
@@ -4135,11 +4147,21 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 	for i := range observers {
 		observerPtrs[i] = &observers[i]
 	}
-	hasReal := func(o *Observer) bool {
+	// ownPosition is the observer's own node position when it is real.
+	ownPosition := func(o *Observer) (float64, float64, bool) {
 		loc := nodeLocations[strings.ToLower(o.ID)]
-		return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		if loc == nil || !observerHasRealPosition(loc["lat"], loc["lon"]) {
+			return 0, 0, false
+		}
+		return loc["lat"].(float64), loc["lon"].(float64), true
+	}
+	hasReal := func(o *Observer) bool {
+		_, _, ok := ownPosition(o)
+		return ok
 	}
 	placements := s.observerPostnummerFor(context.Background(), observerPtrs, hasReal)
+	// #1221: the postnummer of each GPS position, once per fill.
+	gpsAreas := s.observerGPSPostnummer(context.Background(), observerPtrs, ownPosition)
 
 	result := make([]ObserverResp, 0, len(observers))
 	nowTime := time.Now().UTC()
@@ -4176,6 +4198,9 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			n := t.Visible
 			resp.NeighborsCount = &n
 			resp.NeighborsTotal = servedNeighborsTotal(t.Total, t.Visible, t.Hidden)
+		}
+		if area, ok := gpsAreas[strings.ToLower(o.ID)]; ok {
+			resp.Postnummer = &area
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
 		applyObserverPostnummer(&resp, o, placements)
@@ -4230,6 +4255,11 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			HasPosition:           hasPosition,
 			CanRelay:              obs.CanRelay,
 			Hardware:              observerHardware(obs.Model),
+		}
+		// #1221: the GPS position's postnummer, from the cached list
+		// entry (where this observer's own lat/lon are served).
+		if hasPosition {
+			resp.Postnummer = s.cachedObserverGPSPostnummer(obs.ID)
 		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
 		applyObserverPostnummer(&resp, obs, s.observerPostnummerWithNeighbours(r.Context(), []*Observer{obs}, func(*Observer) bool {

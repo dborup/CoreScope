@@ -928,7 +928,8 @@
     grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
       const slot = card.querySelector('[data-mnc-position-slot]');
       const observer = slot && records.get(card.dataset.key);
-      if (observer) slot.appendChild(P.positionCell(observer, document));
+      // #1221: the card keeps plain "GPS"; only the Observers pages add the town.
+      if (observer) slot.appendChild(P.positionCell(observer, document, null, { gpsArea: false }));
     });
   }
 

@@ -8216,3 +8216,75 @@ console.log('\n=== observers.js: healthStatus (configurable thresholds) ===');
     assert.strictEqual(r.label, 'Unknown');
   });
 }
+
+// ===== observer-approx.js: GPS postnummer and town (#1221) =====
+console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
+{
+  // The real module in a sandbox whose DOM throws on every HTML sink, so
+  // the cell must be built with createElement + textContent.
+  function fakeDoc1221() {
+    function el(tag) {
+      const node = {
+        tagName: tag.toUpperCase(), children: [], attrs: {}, className: '', _text: '',
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+        appendChild(c) { this.children.push(c); return c; },
+        addEventListener() {},
+        get textContent() { return this._text + this.children.map(c => c.textContent).join(''); },
+        set textContent(v) { this._text = String(v); this.children = []; },
+        insertAdjacentHTML() { throw new Error('insertAdjacentHTML used'); },
+      };
+      for (const k of ['innerHTML', 'outerHTML']) {
+        Object.defineProperty(node, k, { get() { throw new Error(k + ' read'); }, set() { throw new Error(k + ' set'); } });
+      }
+      return node;
+    }
+    return { createElement: el, createTextNode: s => ({ tagName: '#text', children: [], textContent: String(s) }) };
+  }
+  const doc = fakeDoc1221();
+  const ctx = { window: {}, document: doc, Number, Math, String, WeakMap, encodeURIComponent, decodeURIComponent, URLSearchParams };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/observer-approx.js', 'utf8'), ctx);
+  const P = ctx.window.ObserverPosition;
+  const gpsAt = { id: 'g', hasPosition: true, postnummer: { code: '8200', name: 'Aarhus N' } };
+  const gpsBare = { id: 'b', hasPosition: true };
+  const approx = { id: 'a', hasPosition: false, positionSource: 'postnummer', approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2, approxLat: 56.15, approxLon: 10.2 };
+
+  test('#1221 GPS cell with a postnummer reads "GPS · <code> <town>", wrapper and table form', () => {
+    const cell = P.positionCell(gpsAt, doc);
+    assert.strictEqual(cell.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.getAttribute('data-position'), 'gps');
+    assert.strictEqual(cell.className, 'obs-position obs-position-is-gps');
+    const td = doc.createElement('td');
+    assert.strictEqual(P.positionCell(gpsAt, doc, td), td);
+    assert.strictEqual(td.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(td.className, 'obs-position-lean');
+    assert.strictEqual(P.gpsLabel(gpsAt), 'GPS · 8200 Aarhus N');
+  });
+
+  test('#1221 GPS cell without a postnummer (outside Denmark, hidden, DAGI off) stays "GPS"', () => {
+    for (const o of [gpsBare, Object.assign({}, gpsBare, { postnummer: null }), Object.assign({}, gpsBare, { postnummer: {} }), Object.assign({}, gpsBare, { postnummer: 'x' })]) {
+      assert.strictEqual(P.positionCell(o, doc).textContent, 'GPS');
+    }
+  });
+
+  test('#1221 a hostile town name stays text', () => {
+    const o = { id: 'h', hasPosition: true, postnummer: { code: '9999', name: '<img src=x onerror=alert(1)>' } };
+    const cell = P.positionCell(o, doc);
+    assert.strictEqual(cell.textContent, 'GPS · 9999 <img src=x onerror=alert(1)>');
+    assert.strictEqual(cell.children.length, 0, 'no element built from the name');
+  });
+
+  test('#1221 the estimate cell is unchanged: ≈ chip, no "GPS", the GPS field never read', () => {
+    const cell = P.positionCell(Object.assign({}, approx, { postnummer: { code: '1111', name: 'Wrong' } }), doc);
+    assert.strictEqual(cell.getAttribute('data-position'), 'approx');
+    assert.ok(cell.textContent.indexOf('≈ 8000 Aarhus C') >= 0, cell.textContent);
+    assert.ok(!/GPS|1111|Wrong/.test(cell.textContent), cell.textContent);
+  });
+
+  test('#1221 opts.gpsArea === false keeps plain "GPS" (the home card)', () => {
+    assert.strictEqual(P.positionCell(gpsAt, doc, null, { gpsArea: false }).textContent, 'GPS');
+    const home = fs.readFileSync('public/home.js', 'utf8');
+    assert.match(home, /P\.positionCell\(observer, document, null, \{ gpsArea: false \}\)/);
+  });
+}
