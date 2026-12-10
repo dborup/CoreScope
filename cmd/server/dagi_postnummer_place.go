@@ -137,26 +137,25 @@ func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 
 	}
 	rx, ry := capKm/kmX, capKm/kmY
 	best, bestKm := int32(-1), math.Inf(1)
-	seen := map[int32]bool{}
-	for cy := max(dagiCell(y-ry), li.minCY); cy <= min(dagiCell(y+ry), li.minCY+li.ny-1); cy++ {
-		for cx := max(dagiCell(x-rx), li.minCX); cx <= min(dagiCell(x+rx), li.minCX+li.nx-1); cx++ {
+	cx0, cy0 := max(dagiCell(x-rx), li.minCX), max(dagiCell(y-ry), li.minCY)
+	for cy := cy0; cy <= min(dagiCell(y+ry), li.minCY+li.ny-1); cy++ {
+		for cx := cx0; cx <= min(dagiCell(x+rx), li.minCX+li.nx-1); cx++ {
 			for _, i := range li.cells[(cy-li.minCY)*li.nx+(cx-li.minCX)] {
-				if seen[i] {
+				f := &li.features[i]
+				// A feature is listed in every cell its bbox meets: read it
+				// only in the first of the window's. No set of the ones read:
+				// in a city cell of street postcodes it cost more than the
+				// search (#1224 F2).
+				if cx != max(dagiCell(f.minX), cx0) || cy != max(dagiCell(f.minY), cy0) {
 					continue
 				}
-				seen[i] = true
-				f := &li.features[i]
 				// The bbox is a lower bound on the border's distance.
 				bx := math.Max(0, math.Max(f.minX-x, x-f.maxX)) * kmX
 				by := math.Max(0, math.Max(f.minY-y, y-f.maxY)) * kmY
 				if math.Hypot(bx, by) > capKm {
 					continue
 				}
-				d := math.Inf(1)
-				for j := range f.segs {
-					s := &f.segs[j]
-					d = math.Min(d, dagiSegDistance(s.x0*kmX, s.y0*kmY, s.x1*kmX, s.y1*kmY, x*kmX, y*kmY))
-				}
+				d := f.borderKm(x, y, rx, ry, kmX, kmY)
 				if d <= capKm && (d < bestKm || (d == bestKm && dagiPrecedes(f, &li.features[best]))) {
 					best, bestKm = i, d
 				}
@@ -164,6 +163,40 @@ func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 
 		}
 	}
 	return best
+}
+
+// borderKm is the distance in km from (x, y) to f's border when it is at
+// most rx, ry units (longitude, latitude) away, and otherwise some distance
+// over that. An edge that near meets the window x±rx, y±ry, so only the
+// bands (contains' index, built at load) that meet y±ry are read, and an
+// edge whose bbox misses the window is skipped unmeasured: a feature far
+// larger than the window, such as a region, is not measured edge by edge
+// (#1224 F2). The window is one unit (about a metre) wider for rounding.
+// Bands repeat an edge that spans several, which only costs a second
+// measurement, so a window over every band reads segs once instead.
+func (f *dagiFeature) borderKm(x, y, rx, ry, kmX, kmY float64) float64 {
+	d := math.Inf(1)
+	x0, x1, y0, y1 := x-rx-1, x+rx+1, y-ry-1, y+ry+1
+	measure := func(s *dagiSeg) {
+		if math.Max(s.x0, s.x1) < x0 || math.Min(s.x0, s.x1) > x1 ||
+			math.Max(s.y0, s.y1) < y0 || math.Min(s.y0, s.y1) > y1 {
+			return
+		}
+		d = math.Min(d, dagiSegDistance(s.x0*kmX, s.y0*kmY, s.x1*kmX, s.y1*kmY, x*kmX, y*kmY))
+	}
+	lo, hi := f.band(y0), f.band(y1)
+	if lo == 0 && hi == len(f.bands)-1 {
+		for j := range f.segs {
+			measure(&f.segs[j])
+		}
+		return d
+	}
+	for b := lo; b <= hi; b++ {
+		for _, j := range f.bands[b] {
+			measure(&f.segs[j])
+		}
+	}
+	return d
 }
 
 // postnummerPlacement is the postnummer a WGS84 estimate is placed in, as

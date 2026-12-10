@@ -159,7 +159,10 @@ async function detailLocation(page, code, town, nb) {
   const c = await page.$eval(DETAIL_LOC, e => ({
     label: e.querySelector('.stat-label').textContent,
     chip: e.querySelector('.obs-approx-badge').firstChild.textContent,
-    note: e.querySelector('.obs-approx-note').textContent,
+    // #1197 M2: with the neighbour list served, its summary replaces the
+    // note; a withheld list keeps the note.
+    note: (e.querySelector('.obs-placement-summary') || e.querySelector('.obs-approx-note')).textContent,
+    list: !!e.querySelector('.obs-placement-summary'),
     n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
     inGrid: !!e.closest('.obs-info-grid'),
     afterRegion: !!e.previousElementSibling && e.previousElementSibling.matches('[data-obs-card="region"]'),
@@ -168,7 +171,8 @@ async function detailLocation(page, code, town, nb) {
   }));
   assert.equal(c.label, 'Position');
   assert.equal(c.chip, '≈ ' + code + ' ' + town);
-  assert.equal(c.note, 'Estimated from ' + nb + ' (no GPS)');
+  if (c.list) assert.match(c.note, new RegExp('^Estimated from ' + nb + '( · spread \\d+\\.\\d km)?$'));
+  else assert.equal(c.note, 'Estimated from ' + nb + ' (no GPS)');
   assert.equal(c.n, 1, 'one Position card');
   assert.ok(c.inGrid, 'Position card sits among the observer facts');
   assert.ok(c.afterRegion, 'Position card sits right after Region');

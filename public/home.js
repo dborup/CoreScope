@@ -10,6 +10,9 @@
   // #1018 decision 14: the grid renders MyNodes.GRID_PAGE cards (one health
   // request each), and "Show more" adds the next page.
   let gridShown = MyNodes.GRID_PAGE;
+  // #1183 M3: the newest My Mesh grid render. The scores fill in after the
+  // grid is drawn; an answer for an older render must not touch newer cards.
+  let myNodesRenderId = 0;
   // #1039 M1: Find your area. areaGen drops a mount or lookup that a
   // re-render or a navigation overtook; lookupSeq a lookup a newer one did.
   let areaGen = 0;
@@ -211,6 +214,8 @@
 
       <div class="home-stats" id="homeStats"></div>
 
+      <section class="home-gap-card" id="homeGapCard" aria-label="Missing observers and repeaters" hidden></section>
+
       ${exp ? '' : `
       <section class="home-checklist">
         <h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> Getting on the mesh${homeCfg?.steps ? '' : ' — SF Bay Area'}</h2>
@@ -242,6 +247,8 @@
     setupSearch(container);
     mountArea(document.getElementById('homeAreaSlot'), false);
     loadStats();
+    // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
+    if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
     if (hasNodes) loadMyNodes();
     // #1018 M1: the sign-in entry, and a re-render once the account's list
     // arrives (or changes from another page's add/remove).
@@ -350,6 +357,7 @@
 
   function destroy() {
     clearTimeout(searchTimeout);
+    if (window.HomeGapCard) window.HomeGapCard.stop();
     if (searchAbort) { searchAbort.abort(); searchAbort = null; }
     if (miniMap) { miniMap.remove(); miniMap = null; }
     const observersDialog = document.getElementById('homeObserversDialog');
@@ -679,6 +687,16 @@
     // explicitly instead of silently dropping the observer identity.
     const observerIndexPromise = loadObserverIndex();
     const observerRecords = new Map();
+    // #1183 M3: the observer scores for the Score rows. ONE bulk clock-skew
+    // request (the Observers list's cached call) for every observer card,
+    // started as soon as the index is in, in parallel with the health
+    // requests; none when no card is an observer.
+    // The grid does NOT wait for it (review F1): the Score rows say
+    // Loading… and fill in when the answer lands, like the detail page.
+    const renderId = ++myNodesRenderId;
+    const observerScoresPromise = observerIndexPromise.then(idx =>
+      MyMeshObservers.loadScores(api, myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey)).filter(Boolean)))
+      .catch(() => new Map());
     // #1076: the recommended advert settings come with the client config;
     // read once per grid render, after it has landed (or failed).
     const recAdvertsCfgPromise = recommendedAdvertsConfig();
@@ -822,6 +840,10 @@
       : '';
     grid.innerHTML = observerNotice + cards.join('') + moreHtml;
     fillObserverPositions(grid, observerRecords);
+    observerScoresPromise.then(scores => {
+      if (renderId !== myNodesRenderId || !grid.isConnected) return;
+      fillObserverScores(grid, observerRecords, scores);
+    });
     keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
@@ -909,6 +931,7 @@
         <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
         <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
         <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
+        <div class="mnc-observer-row mnc-observer-score"><strong title="${escapeAttr(MyMeshObservers.SCORE_TIP)}">${escapeHtml(MyMeshObservers.SCORE_ROW_LABEL)}</strong> <span data-mnc-score-slot aria-busy="true"><span class="text-muted mnc-observer-score-loading">${escapeHtml(MyMeshObservers.SCORE_LOADING)}</span></span></div>
       </div>
       <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
         <div class="mnc-val">${escapeHtml(traffic.value)}</div>
@@ -928,7 +951,50 @@
     grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
       const slot = card.querySelector('[data-mnc-position-slot]');
       const observer = slot && records.get(card.dataset.key);
-      if (observer) slot.appendChild(P.positionCell(observer, document));
+      // #1221: the card keeps plain "GPS"; only the Observers pages add the town.
+      if (observer) slot.appendChild(P.positionCell(observer, document, null, { gpsArea: false }));
+    });
+  }
+
+  // #1183 M3: each observer card's Score row, filled in once the scores
+  // are in (the grid is already drawn; the row said Loading… until now):
+  // the Observers list's cell (ObserverScoreUI.cellHtml: the number, the
+  // band and the bar, no observer text), and a click, tap, Enter or Space
+  // opens the same breakdown sheet (openBreakdown). No score, or no score
+  // UI, leaves the dash. The handlers stop at the score, so the card does
+  // not open its health. One Map lookup per card.
+  // The list binds the same cell through its page-level delegation
+  // (observers.js openScoreBreakdown), which sits inside the handlers of
+  // every other row action; the cell, the sheet, the breakdown and the help
+  // are shared, only this few-line binding is per page.
+  // The tip sits on the label, not the row: on a phone a tap inside a
+  // [title] that mentions "score" becomes a toast (mobile-page-actions.js,
+  // #1461) and would never reach the score.
+  function fillObserverScores(grid, records, scores) {
+    const U = window.ObserverScoreUI;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-score-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      if (!observer) return;
+      slot.removeAttribute('aria-busy');
+      const result = U && scores && scores.get(observer.id);
+      if (!result) { slot.textContent = MyMeshObservers.UNKNOWN_VALUE; return; }
+      slot.innerHTML = U.cellHtml(result);
+      const el = slot.querySelector('[data-action="obs-score"]');
+      if (!el) return;
+      const key = card.dataset.key;
+      const refind = () => (window.CSS && CSS.escape
+        ? document.querySelector('.my-node-card[data-key="' + CSS.escape(key) + '"] [data-mnc-score-slot] [data-action="obs-score"]')
+        : null);
+      const open = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        U.openBreakdown(el, observer, result, refind);
+      };
+      el.addEventListener('click', open);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') open(e);
+      });
     });
   }
 

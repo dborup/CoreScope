@@ -8599,7 +8599,8 @@ func (s *PacketStore) computeAnalyticsTopology(region, area string, window TimeW
 	perObserver := map[string]map[string]*struct{ minDist, maxDist, count int }{}
 
 	for _, tx := range filteredTxs {
-		hops := txGetParsedPath(tx)
+		// Firmware path limits and TRACE completed hops (#1033).
+		hops := hopStatsPath(tx)
 		if len(hops) == 0 {
 			continue
 		}
@@ -10925,12 +10926,13 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 }
 
 // avgHopsOf is the health stats' avgHops: the rounded mean path length of
-// the transmissions that have a path. ok is false when none has one (the
+// the transmissions that have a path, counted by hopStatsPath (#1033, firmware
+// path limits and TRACE completed hops). ok is false when none has one (the
 // window holds no hop data); avgHops is then 0, as health reports it.
 func avgHopsOf(packets []*StoreTx) (avgHops int, ok bool) {
 	var totalHops, hopCount int
 	for _, pkt := range packets {
-		if hops := txGetParsedPath(pkt); len(hops) > 0 {
+		if hops := hopStatsPath(pkt); len(hops) > 0 {
 			totalHops += len(hops)
 			hopCount++
 		}

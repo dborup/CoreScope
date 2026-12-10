@@ -418,6 +418,12 @@
   --obs-score-good: var(--status-green);
   --obs-score-warn: var(--status-amber);
   --obs-score-bad: var(--status-red);
+  /* #1197 M3 — the Map's dashed lines from an approximate observer to its
+     neighbours, and its spread circle. They follow the observer role colour
+     (nodeColors.observer); themeable on their own via the customizer
+     (obsApproxLine/obsApproxSpread). map.js reads them when it draws. */
+  --obs-approx-line: var(--mc-role-observer);
+  --obs-approx-spread: var(--mc-role-observer);
   /* Its icons (the Phosphor sprite's map-pin and warning paths) as CSS masks,
      like --owner-icon-*: no <svg><use> per Observers table row. */
   --obs-icon-gps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M128,64a40,40,0,1,0,40,40A40,40,0,0,0,128,64Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,128Zm0-112a88.1,88.1,0,0,0-88,88c0,31.4,14.51,64.68,42,96.25a254.19,254.19,0,0,0,41.45,38.3,8,8,0,0,0,9.18,0A254.19,254.19,0,0,0,174,200.25c27.45-31.57,42-64.85,42-96.25A88.1,88.1,0,0,0,128,16Zm0,206c-16.53-13-72-60.75-72-118a72,72,0,0,1,144,0C200,161.23,144.53,209,128,222Z'/%3E%3C/svg%3E");
@@ -3450,6 +3456,13 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .mc-heritage-fields dt { color: var(--text-muted); }
 .mc-heritage-fields dd { margin: 0; overflow-wrap: anywhere; }
 .mc-heritage-msg { margin-right: 18px; }
+/* #1033: every zone at the point, one list item each. Every zone title
+   keeps .mc-heritage-title's right margin, so one scrolled to the top of
+   the popup never passes under the close button. */
+.mc-heritage-count { margin: 0 24px 6px 0; color: var(--text-muted); }
+.mc-heritage-zones { list-style: none; margin: 0; padding: 0; }
+.mc-heritage-zone + .mc-heritage-zone { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.mc-heritage-more { margin-top: 8px; color: var(--text-muted); }
 .mc-heritage-note { margin-top: 6px; color: var(--text-muted); font-style: italic; }
 .mc-heritage-credit { margin-top: 8px; font-size: 11px; color: var(--text-muted); }
 /* Leaflet styles the button as .leaflet-container a.leaflet-popup-close-button,
@@ -3459,7 +3472,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .leaflet-container .mc-heritage-popup a.leaflet-popup-close-button {
     width: 44px; height: 44px; line-height: 44px; font-size: 24px;
   }
-  .mc-heritage-title, .mc-heritage-msg { margin-right: 40px; }
+  .mc-heritage-title, .mc-heritage-msg, .mc-heritage-count { margin-right: 40px; }
 }
 /* end #723 M2 heritage popup */
 
@@ -3866,6 +3879,49 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .node-filter-option:hover { background: var(--surface-2, rgba(255,255,255,0.08)); }
 /* .node-filter-option.node-filter-active — #1719 round-1 polish: bg/color
    consolidated into the .btn-active-accent rule. */
+
+/* #1232 "My packets" (own-packets-picker.js): the "maybe" marker of a
+   1-byte (possible) match, on Live's feed and in the Packets table. */
+.mine-maybe {
+  display: inline-block;
+  flex: none;
+  border: 1px dashed var(--text-muted);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+/* The Packets toolbar control: the field, its × and, after a pick, the
+   option and its note. */
+.filter-bar .filter-group-mine { flex-wrap: wrap; }
+.mine-filter-wrap { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.mine-filter-wrap.is-active input.mine-filter-input { border-color: var(--accent); width: 170px; }
+.mine-filter-possible .filter-checkbox { user-select: none; }
+.col-details-clip > .mine-maybe:first-child { margin: 0 6px 0 0; }
+.mine-filter-wrap .node-filter-dropdown { min-width: 240px; max-width: calc(100vw - 32px); }
+.mine-filter-clear {
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg);
+  color: var(--text-muted); cursor: pointer; height: 34px; min-width: 34px; font-size: 16px; line-height: 1;
+}
+.mine-filter-clear:hover { color: var(--text); }
+.mine-filter-possible { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.mine-filter-note { color: var(--text-muted); font-size: 11px; max-width: 280px; white-space: normal; }
+.mine-filter-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+.mine-filter-key { color: var(--text-muted); font-size: 0.8em; margin-left: 6px; }
+/* The rules above set display, which would beat the hidden attribute. */
+.filter-bar .filter-group-mine [hidden] { display: none; }
+@media (pointer: coarse) {
+  .mine-filter-wrap .node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  .mine-filter-clear { min-width: 44px; height: 44px; }
+}
+@media (max-width: 640px) {
+  .filter-bar.filters-expanded .mine-filter-wrap { width: 100%; }
+  .filter-bar.filters-expanded .mine-filter-wrap input.mine-filter-input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .mine-filter-note { max-width: none; }
+}
 
 /* Hide low-value columns on mobile */
 @media (max-width: 640px) {
@@ -8513,6 +8569,17 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-approx-popup dt { color: var(--text-muted); }
 .obs-approx-popup dd { margin: 0; }
 .obs-approx-link { display: block; margin-top: 8px; font-size: 12px; color: var(--link-color); }
+/* #1197 M3: the spread circle's label and an off-map neighbour's name on
+ * the Map (permanent Leaflet tooltips, text only), on the theme's surfaces. */
+.leaflet-tooltip.obs-approx-spread-label, .leaflet-tooltip.obs-approx-nb-label { background: var(--card-bg); color: var(--text);
+  border: 1px solid var(--border); box-shadow: none; font-size: 11px; padding: 2px 6px; }
+.leaflet-tooltip.obs-approx-spread-label::before, .leaflet-tooltip.obs-approx-nb-label::before { display: none; }
+/* The popup docks as a sheet at the map's bottom while its overlay is
+ * drawn (map.js dockApproxSheet; full width on a phone), so the lines
+ * north of the marker are not under it: no tip (it points at nothing
+ * there) and no margin under it, so its measured height is all it covers. */
+.leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
+.leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the
@@ -8522,6 +8589,10 @@ p.scope-check-note { margin: 6px 0 0; }
  * are a CSS mask on a ::before (the sprite's map-pin and warning paths), not
  * an <svg><use>; in the Observers table (.obs-position-lean) no icon at all. */
 .obs-position { white-space: nowrap; max-width: 100%; }
+/* #1221: "2665 Vallensbæk Strand" (the longest code and town) is
+ * wider than the detail page's 24 px card on a phone: it wraps at its
+ * spaces instead of leaving the card. */
+.obs-position-is-gps { white-space: normal; overflow-wrap: anywhere; }
 .obs-position-is-gps::before, .obs-position-none::before {
   content: ''; display: inline-block; width: 1em; height: 1em; margin-right: 4px; vertical-align: -0.15em;
   background-color: currentColor;
@@ -8553,6 +8624,22 @@ p.scope-check-note { margin: 6px 0 0; }
   font: inherit; font-size: 12px; cursor: pointer;
 }
 .obs-position-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1197 M2: "Estimated from N neighbours" in the detail page's Position
+ * card. Open, the card takes the grid's full width so each row fits on two
+ * lines: the name, then packets · weight · distance. */
+.stat-card:has(> .obs-placement[open]) { grid-column: 1 / -1; }
+.obs-placement { margin-top: 4px; font-size: 12px; scroll-margin-top: 64px; /* as .obs-dn-heading: clear of the sticky top bar */ }
+.obs-placement-summary { cursor: pointer; color: var(--text-muted); overflow-wrap: anywhere; }
+.obs-placement-summary:focus-visible, .obs-placement:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-placement-list { margin: 6px 0 0; padding: 0; list-style: none; text-align: start; }
+.obs-placement-row { display: flex; flex-direction: column; padding: 4px 0; border-top: 1px solid var(--border); }
+.obs-placement-name { color: var(--link-color, var(--accent)); font-weight: 600; overflow-wrap: anywhere; align-self: flex-start; }
+.obs-placement-meta { color: var(--text-muted); }
+.obs-placement-note { margin: 6px 0 0; font-size: 11px; }
+@media (pointer: coarse) {
+  .obs-placement-summary { box-sizing: border-box; min-height: 44px; padding: 13px 0; }
+  .obs-placement-name { display: inline-flex; align-items: center; min-height: 44px; }
+}
 /* The help: a small modal dialog on desktop, a bottom sheet on a phone. */
 .obs-pos-help {
   width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto;
@@ -8644,6 +8731,42 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-score-ded-detail { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .obs-score-rest li { margin: 0 0 4px; overflow-wrap: anywhere; }
 .slide-over-dl [data-testid="obs-score-detail"] { min-width: 0; }
+/* #1183 M3: the detail page's Score card (inline breakdown). */
+.obs-score-card { margin-bottom: 20px; padding: 12px; min-width: 0; }
+.obs-score-card-heading { margin: 0 0 8px; font-size: 1rem; scroll-margin-top: 64px; }
+.obs-score-card-heading:focus { outline: none; }
+.obs-score-card .obs-score-breakdown { max-width: 640px; }
+.obs-score-card .obs-pos-help-links { margin: 10px 0 0; }
+/* The detail page's Score card in .obs-info-grid: a stat card that is ONE
+ * button opening the breakdown panel right after it. The value carries the
+ * band's bar under it, as the breakdown's total does. */
+.obs-score-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  width: 100%; min-width: 0; min-height: 44px; font: inherit; color: var(--text); cursor: pointer;
+}
+.obs-score-stat:hover { border-color: var(--accent); }
+.obs-score-stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-stat-value { padding-bottom: 2px; border-bottom: 3px solid var(--obs-score-band, transparent); font-variant-numeric: tabular-nums; }
+.obs-score-stat-value.text-muted { color: var(--text-muted); }
+.obs-score-stat-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.obs-score-stat-caret { transition: transform 0.15s; }
+.obs-score-stat[aria-expanded="true"] .obs-score-stat-caret { transform: rotate(180deg); }
+/* The breakdown opens on the full row right below the Score card at every
+ * width, and no card changes order (#1183 fix round 2: no dense packing,
+ * which pulled Model ahead of an open #1197 Position card). One column: it
+ * is the grid item after the card, so it follows it. Two or more columns
+ * (the inline repeat(auto-fit, minmax(200px, 1fr)) with a 12 px gap fits
+ * two from 200 + 12 + 200 = 412 px): Status and Score fill row 1, so the
+ * panel is placed on row 2 and the cards flow round it in DOM order,
+ * Relay, Region and Position staying on the card's row. The grid is its
+ * own size container; its width comes from its parent, not its content.
+ * scroll-margin keeps the scrolled-to panel clear of the sticky top bar
+ * and the phone's bottom nav. */
+.obs-info-grid { container: obs-info-grid / inline-size; }
+.obs-score-region { grid-column: 1 / -1; min-width: 0; scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
+@container obs-info-grid (min-width: 412px) { .obs-score-region { grid-row: 2; } }
+.obs-score-region .obs-score-card { margin-bottom: 0; }
+.obs-score-region[hidden] { display: none; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }

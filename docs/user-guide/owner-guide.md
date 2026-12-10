@@ -251,6 +251,8 @@ Sources: MeshCore `docs/cli_commands.md` ("View or change this node's latitude/l
 
 The **Observers** page has a **Score** column: 100 % means the observer is set up well. Click or tap a score for its breakdown. Each item that cost points opens its own help. `#/observers?sort=score&dir=asc` lists the lowest scores first.
 
+The same score and breakdown are at the top of the observer's own page (`#/observers/<id>?section=score` jumps straight to it) and in the **Score** row of its **Observer reporting** block in My Mesh.
+
 At the default weights:
 
 | Item | Points | What costs points |
@@ -266,6 +268,10 @@ An Offline observer's score is capped at 30 %. The operator can change the point
 ### Score: reporting
 
 An observer is Online, Stale or Offline by when CoreScope last heard from it: a status message or a packet. Check that the uploader is running (for example `systemctl status mctomqtt` on a Linux host, or `get mqtt.status` on the observer firmware). Check the broker address and login, and the network. Status goes to `meshcore/<IATA>/<public key>/status`. If the operator limits observers to some regions, the IATA code must be one of them.
+
+### Score: position
+
+The observer's node sends no position of its own. An estimated postnummer costs half; none costs all of it. [Set your observer's position](#set-your-observers-position) has the steps for a repeater, a room server and a companion.
 
 ### Score: packets
 

@@ -248,7 +248,8 @@ reboot</code></pre>
 
     <p><strong>Vælg din IATA-kode:</strong> IATA er “lufthavnskoden” for den region, du er i — eksempelvis <strong>AAR</strong> for Aarhus eller <strong>BLL</strong> for Billund. Erstat <strong>DIT_IATA</strong> med koden for dit område. I Danmark bruger vi <strong>AAL, AAR, BLL, ODE, CPH og RNN</strong>. Se <a class="inline" href="https://dk.meshmapper.net/" target="_blank" rel="noopener">dk.meshmapper.net</a>, hvis du er i tvivl om, hvilken region du tilhører.</p>
 
-    <p><strong>Observerens public key:</strong> Erstat <strong>DIT_PUB_KEY</strong> med observerens egen offentlige nøgle (public key), ikke din companion-enheds nøgle. Brug kun den offentlige nøgle — aldrig en privat nøgle.</p>
+    <p><strong>Ejerens public key (valgfri):</strong> <code>mqtt.owner</code> fortæller brokeren, hvem observeren tilhører. Erstat <strong>DIT_PUB_KEY</strong> med din egen offentlige nøgle, fx fra din companion i MeshCore-appen. Linjen kan springes over: observeren logger ind med sin egen nøgle og kommer på uden den. Brug kun den offentlige nøgle — aldrig en privat nøgle.</p>
+    <p><strong>Rækkefølgen betyder noget:</strong> <code>set mqtt1.preset custom</code> skal stå før server, audience og topic. Står slot 1 stadig på et andet preset, afviser radioen topic med <code>topic template only applies to custom preset slots</code>. Skriv så kommandoerne igen fra <code>set mqtt1.preset custom</code>.</p>
 
     <h3>MeshMapper i slot 2 (valgfrit)</h3>
     <p>Hvis du også vil sende til MeshMapper, kan du konfigurere slot 2 med kommandoerne herunder. Det erstatter den eksisterende opsætning i slot 2, men ændrer ikke MeshView i slot 1. Din firmware skal understøtte MeshMapper-preset'et.</p>

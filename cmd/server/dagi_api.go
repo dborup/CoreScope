@@ -386,11 +386,18 @@ func (s *Server) handleConfigDagi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := idx.configResponse()
-	if s.cfg != nil && s.cfg.Dagi != nil && s.cfg.Dagi.GapLinks != nil {
-		links := *s.cfg.Dagi.GapLinks
-		resp.GapLinks = &links
-	}
+	resp.GapLinks = s.dagiGapLinks()
 	writeJSON(w, resp)
+}
+
+// dagiGapLinks is a copy of dagi.gapLinks for /api/config/dagi and
+// /api/config/client (#1034); nil when DAGI is off or no link is set.
+func (s *Server) dagiGapLinks() *DagiGapLinks {
+	if s.dagiIndex() == nil || s.cfg == nil || s.cfg.Dagi == nil || s.cfg.Dagi.GapLinks == nil {
+		return nil
+	}
+	links := *s.cfg.Dagi.GapLinks
+	return &links
 }
 
 // DagiPolygonsResponse is GET /api/config/dagi/polygons: boundaries to

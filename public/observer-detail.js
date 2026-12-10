@@ -74,6 +74,7 @@ window.ObserverDetailNaiveBanner = {
   function init(app, routeParam) {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
+    sectionHashWritten = null;
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     if (!currentId) {
       app.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observer ID specified.</div>';
@@ -158,7 +159,11 @@ window.ObserverDetailNaiveBanner = {
       // Analytics, clock skew and neighbors fill their own regions, in any order.
       const obsP = api('/observers/' + encodeURIComponent(loadId));
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
-      const skewP = api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; });
+      // #1183 M3: the shared clock-skew call (the list's cached request),
+      // [] on failure. It also feeds the Score card: no request of its own.
+      // Guarded like fillScoreCard: without observer-score.js the page still
+      // renders (Clock without data, no score), not its error view.
+      const skewP = window.ObserverScore ? window.ObserverScore.loadCalibrations(api) : Promise.resolve([]);
       // null: no answer, which is no evidence of an empty report (#633 M2).
       const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
@@ -178,6 +183,7 @@ window.ObserverDetailNaiveBanner = {
         });
         var region = document.getElementById('obsClockRegion');
         if (region) region.innerHTML = renderClockSection(obsSkew);
+        fillScoreCard(obs, arr);
       });
       neighborsP.then(function(neighborsData) {
         if (generation !== detailGeneration) return;
@@ -339,10 +345,12 @@ window.ObserverDetailNaiveBanner = {
   }
   window.directNeighborsHeading = directNeighborsHeading;
 
-  // #633 M2: #/observers/{id}?section=<name> -> the id of the element to
-  // scroll to and focus, or null. Only known sections, so a crafted link
-  // cannot aim the scroll at an arbitrary element.
-  const SECTION_IDS = { neighbors: 'obsNeighborsHeading' };
+  // #633 M2, #1183 M3 (score): #/observers/{id}?section=<name> -> the id of
+  // the element to scroll to and focus, or null. Only known sections, so a
+  // crafted link cannot aim the scroll at an arbitrary element.
+  // ?section=score also opens the score breakdown, the stat grid's
+  // full-width row right below the Score card (scoreOpenFromHash).
+  const SECTION_IDS = { neighbors: 'obsNeighborsHeading', score: 'obsScoreHeading' };
   function observerDetailSectionId(hash) {
     const s = String(hash || '');
     const i = s.indexOf('?');
@@ -352,13 +360,54 @@ window.ObserverDetailNaiveBanner = {
   }
   window.observerDetailSectionId = observerDetailSectionId;
 
+  // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
+  // from N neighbours" list and scrolls to it.
+  SECTION_IDS['obs-placement'] = 'obs-placement';
+  function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
+  window.observerPlacementOpen = observerPlacementOpen;
+
+  // #1197 review N1: the URL follows the list, so the days selector's
+  // reload (it renders the card again from the hash) and a copied link keep
+  // it as the reader left it. sectionToggleHash(hash, name, open) is the
+  // hash with ?section=<name> set (open) or dropped (closed), or null when
+  // the hash already says so, or is not an observer's detail page. Closing
+  // leaves another ?section= alone. The score breakdown follows the same way.
+  function sectionToggleHash(hash, name, open) {
+    const s = String(hash || '');
+    if (!/^#\/observers\/[^/?]+(\?|$)/.test(s) || (observerDetailSectionId(s) === SECTION_IDS[name]) === !!open) return null;
+    return window.ObserverPosition.withHashParams(s, { section: open ? name : null });
+  }
+  function placementSectionHash(hash, open) { return sectionToggleHash(hash, 'obs-placement', open); }
+  window.observerPlacementSectionHash = placementSectionHash;
+  function scoreSectionHash(hash, open) { return sectionToggleHash(hash, 'score', open); }
+  window.observerScoreSectionHash = scoreSectionHash;
+  function scoreOpenFromHash(hash) { return observerDetailSectionId(hash) === SECTION_IDS.score; }
+  window.observerScoreOpen = scoreOpenFromHash;
+
+  // The hash a toggle (the placement list, the score card) last wrote. It
+  // is no arrival, so the ?section= it carries does not scroll the page on
+  // the days selector's reload.
+  let sectionHashWritten = null;
+  function writeSectionHash(next) {
+    if (next == null) return;
+    // replaceState: no history entry and no hashchange (no re-route).
+    history.replaceState(history.state, '', next);
+    sectionHashWritten = next;
+  }
+  function followPlacementToggle(details) {
+    details.addEventListener('toggle', function () {
+      if (!details.isConnected) return;
+      writeSectionHash(placementSectionHash(location.hash, details.open));
+    });
+  }
+
   // The ?section= scroll, once per arrival (deep-link-scroll.js): a reload
   // of the detail (the days selector) or a reader who already touched the
   // page does not scroll it back.
   let deepLinkScroll = null;
   function scheduleSectionScroll(observerId) {
     const targetId = observerDetailSectionId(location.hash);
-    if (!targetId) return;
+    if (!targetId || location.hash === sectionHashWritten) return;
     const scroll = function () {
       const el = document.getElementById(targetId);
       if (!el) return;
@@ -556,10 +605,11 @@ window.ObserverDetailNaiveBanner = {
     el.innerHTML = `
       ${window.ObserverDetailNaiveBanner.render(obs)}
       <div class="obs-info-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px">
-        <div class="stat-card">
+        <div class="stat-card" data-obs-card="status">
           <div class="stat-label">Status</div>
           <div class="stat-value"><span class="health-dot ${statusCls}"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"></use></svg></span> ${statusLabel}</div>
         </div>
+        <div id="obsScoreRegion" class="obs-score-region" hidden></div>
         <div class="stat-card">
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
@@ -659,10 +709,82 @@ window.ObserverDetailNaiveBanner = {
         <h3 style="font-size:0.95em">Recent Packets</h3>
         <div id="obsRecentPackets"><div class="text-muted">Loading…</div></div>
       </div>`;
+    // The score breakdown is closed unless the link opens it.
+    const scoreRegion = el.querySelector('#obsScoreRegion');
+    if (scoreRegion) scoreRegion.hidden = !scoreOpenFromHash(location.hash);
     // The card is an extra: a failure in it must never swap the whole
     // observer page for the error view.
     try { appendPositionCard(el, obs); }
     catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
+    try { fillScoreCard(obs, null); }
+    catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // revealScorePanel(region): after a press opens the breakdown, scroll it
+  // into view only as far as needed (block 'nearest'; its scroll-margin
+  // clears the top bar and the phone's bottom nav, so a card tapped near
+  // the bottom does not open the panel under the nav) and move focus to its
+  // heading, which is focusable but not tabbable. Instant under
+  // prefers-reduced-motion.
+  function revealScorePanel(region) {
+    var reduce = false;
+    try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { /* no media queries */ }
+    try { region.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' }); } catch (_) { region.scrollIntoView(false); }
+    var heading = document.getElementById('obsScoreHeading');
+    if (heading) {
+      try { heading.focus({ preventScroll: true }); } catch (_) { /* old browsers */ }
+    }
+  }
+
+  // #1183 M3 and its follow-up: the Score card in the stat grid, right
+  // after Status (ObserverScoreUI.scoreStatCard), and right after the card
+  // the same breakdown as the Observers list (ObserverScoreUI.scoreCard),
+  // collapsed until the card is pressed or the link says ?section=score.
+  // The breakdown is a grid item spanning the full row (.obs-score-region),
+  // so it opens directly below the card at every width: on a one-column
+  // phone grid, below the whole grid would be ~1,300 px off-screen.
+  // It is scored from this observer's own response and the shared
+  // clock-skew answer the page already loads (calibrations: null while that
+  // is on its way, so the card says Loading… instead of a score that
+  // changes). Each deduction opens its help; focus returns to that button.
+  function fillScoreCard(obs, calibrations) {
+    var U = window.ObserverScoreUI, S = window.ObserverScore;
+    var region = document.getElementById('obsScoreRegion');
+    var grid = region && region.parentNode;
+    if (!U || !S || !region || !grid || !obs) return;
+    var result = calibrations ? S.computeAll([obs], { calibrations: calibrations }).get(obs.id) || null : null;
+    var open = !region.hidden;
+    var stat = U.scoreStatCard(result, document, { loading: !calibrations, expanded: open, controls: 'obsScoreRegion' });
+    stat.addEventListener('click', function () {
+      var next = region.hidden;
+      region.hidden = !next;
+      stat.setAttribute('aria-expanded', next ? 'true' : 'false');
+      writeSectionHash(scoreSectionHash(location.hash, next));
+      if (next) revealScorePanel(region);
+    });
+    var old = grid.querySelector('[data-obs-card="score"]');
+    if (old) {
+      var hadFocus = document.activeElement === old;
+      grid.replaceChild(stat, old);
+      if (hadFocus) stat.focus();
+    } else {
+      // The region sits right after Status, so the card goes between them.
+      grid.insertBefore(stat, region);
+    }
+    // A panel opened while Loading… has focus on its heading; the filled
+    // panel's heading takes it over.
+    var headingHadFocus = !!document.activeElement && document.activeElement.id === 'obsScoreHeading' && region.contains(document.activeElement);
+    region.textContent = '';
+    region.appendChild(U.scoreCard(result, obs, document, {
+      headingId: 'obsScoreHeading',
+      title: 'Score breakdown',
+      loading: !calibrations,
+      onHelp: function (topic, btn) { U.openHelp(btn, topic, obs); },
+    }));
+    if (headingHadFocus) {
+      var heading = document.getElementById('obsScoreHeading');
+      try { if (heading) heading.focus({ preventScroll: true }); } catch (_) { /* old browsers */ }
+    }
   }
 
   // #1182: the Position card next to Region, for every observer: GPS, the
@@ -689,10 +811,18 @@ window.ObserverDetailNaiveBanner = {
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {
-      var note = document.createElement('div');
-      note.className = 'text-muted obs-approx-note';
-      note.textContent = P.estimateNote(obs);
-      card.appendChild(note);
+      // #1197 M2: the neighbours behind the estimate, from this response's
+      // approxNeighbors; a withheld list keeps the count only.
+      var list = P.placementList(obs, document, { open: observerPlacementOpen(location.hash) });
+      if (list) {
+        followPlacementToggle(list);
+        card.appendChild(list);
+      } else {
+        var note = document.createElement('div');
+        note.className = 'text-muted obs-approx-note';
+        note.textContent = P.estimateNote(obs);
+        card.appendChild(note);
+      }
     }
     var region = grid.querySelector('[data-obs-card="region"]');
     grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);

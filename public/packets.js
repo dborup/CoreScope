@@ -931,6 +931,11 @@
     if (filters.observer) parts.push('observer=' + encodeURIComponent(filters.observer));
     if (filters.channel) parts.push('channel=' + encodeURIComponent(filters.channel));
     if (filters._filterExpr) parts.push('filter=' + encodeURIComponent(filters._filterExpr));
+    // #1232 "My packets": mine=<pubkey>, and possible=1 while that is on.
+    if (filters.mine) {
+      parts.push('mine=' + encodeURIComponent(filters.mine));
+      if (filters.minePossible) parts.push('possible=1');
+    }
     // #96: hideControl=1 while on. Off is the default and is omitted, except
     // while the saved choice is on: an explicit hideControl=0 then stays, so a
     // reload of this URL still shows CONTROL (#211).
@@ -956,7 +961,7 @@
   function updateClearFiltersVisibility() {
     var cb = document.getElementById('clearFiltersBtn');
     if (!cb) return;
-    var active = !!(filters.hash || filters.node || filters.observer || filters.channel || filters.type || filters._filterExpr || filters.myNodes) || !!RegionFilter.getRegionParam() || savedTimeWindowMin !== DEFAULT_TIME_WINDOW;
+    var active = !!(filters.hash || filters.node || filters.observer || filters.channel || filters.type || filters._filterExpr || filters.myNodes || filters.mine) || !!RegionFilter.getRegionParam() || savedTimeWindowMin !== DEFAULT_TIME_WINDOW;
     cb.style.display = active ? '' : 'none';
   }
 
@@ -1024,6 +1029,11 @@
   }
 
   let filtersBuilt = false;
+  // #1232 "My packets": the mounted OwnPacketsPicker while the filter bar
+  // exists (filters.mine / filters.minePossible mirror its choice for the
+  // URL), and whether the rows on screen were filtered by it.
+  let minePicker = null;
+  let _mineFiltered = false;
   let _renderTimer = null;
   function scheduleRender() {
     clearTimeout(_renderTimer);
@@ -1534,6 +1544,11 @@
     if (_urlChannel) filters.channel = _urlChannel;
     var _urlFilterExpr = _initUrlParams.get('filter');
     if (_urlFilterExpr) filters._filterExpr = _urlFilterExpr;
+    // #1232 "My packets": the link alone holds it (like ?node=), so a cold
+    // #/packets never starts filtered by a choice made elsewhere.
+    var _mineChoice = window.OwnPacketsPicker ? OwnPacketsPicker.readChoice(_initUrlParams, null) : { key: null, possible: false };
+    filters.mine = _mineChoice.key || undefined;
+    filters.minePossible = !!_mineChoice.possible;
     // #96 — ?hideControl=1|0 wins over the saved choice for this view; only
     // the checkbox changes the saved choice.
     var _storedHideControl = readStoredHideControl();
@@ -1888,6 +1903,7 @@
     packets = [];
     hashIndex = new Map();    selectedId = null;
     filtersBuilt = false;
+    minePicker = null;
     delete filters.node;
     expandedHashes = new Set();
     hopNameCache = new Map();
@@ -2090,6 +2106,41 @@
     }
   }
 
+  // #1232 — "My packets": the shared picker (own-packets-picker.js, as on
+  // Live). A choice re-filters the rows already loaded: client-side, no
+  // refetch and no request per packet. The picker asks the server only
+  // per pick (the node's namesakes, and its name when unknown).
+  function wireMineFilter() {
+    const P = window.OwnPacketsPicker;
+    const wrap = document.getElementById('fMineWrap');
+    if (!P || !window.OwnPackets || !wrap) return;
+    const gen = initGeneration;
+    minePicker = P.mount({
+      els: {
+        wrap: wrap,
+        input: document.getElementById('fMine'),
+        dropdown: document.getElementById('fMineDropdown'),
+        clearBtn: document.getElementById('fMineClear'),
+        possibleRow: document.getElementById('fMinePossibleRow'),
+        possibleCb: document.getElementById('fMinePossible'),
+      },
+      classes: { option: 'node-filter-option', active: 'node-filter-active', group: 'mine-filter-group', key: 'mine-filter-key' },
+      idPrefix: 'fMineOpt-',
+      fetchJson: (url) => fetch(url).then((r) => r.ok ? r.json() : null),
+      myNodes: () => (window.MyNodes ? MyNodes.list() : []),
+      isAlive: () => gen === initGeneration && filtersBuilt,
+      storage: null,
+      initial: { key: filters.mine || null, possible: !!filters.minePossible },
+      onChange: () => {
+        const node = minePicker.node();
+        filters.mine = node ? node.public_key : undefined;
+        filters.minePossible = minePicker.possible();
+        updatePacketsUrl();
+        renderTableRows();
+      },
+    });
+  }
+
   function renderLeft() {
     const el = document.getElementById('pktLeft');
     if (!el) return;
@@ -2131,6 +2182,20 @@
             <input type="text" placeholder="Node name…" id="fNode" autocomplete="off" role="combobox" aria-expanded="false" aria-owns="fNodeDropdown" aria-activedescendant="" aria-autocomplete="list" title="Filter packets involving this node (sender or path)">
             <div class="node-filter-dropdown hidden" id="fNodeDropdown" role="listbox"></div>
           </div>
+        </div>
+        <!-- #1232: "My packets", the shared picker (own-packets-picker.js);
+             its option shows once a node is picked. -->
+        <div class="filter-group filter-group-mine" id="fMineGroup">
+          <div class="node-filter-wrap mine-filter-wrap" id="fMineWrap">
+            <input type="text" id="fMine" class="mine-filter-input" placeholder="My packets…" aria-label="My packets" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="fMineDropdown" aria-autocomplete="list" aria-activedescendant="" aria-describedby="fMineDesc" title="Show only the packets your own node sent or received">
+            <div class="node-filter-dropdown hidden" id="fMineDropdown" role="listbox" aria-label="Your node"></div>
+            <button type="button" id="fMineClear" class="mine-filter-clear" title="Show every packet again" aria-label="Clear My packets" hidden>×</button>
+          </div>
+          <span id="fMineDesc" class="sr-only">Show only the packets your own node sent or received. Pick it from My Mesh or search by name.</span>
+          <span class="mine-filter-possible" id="fMinePossibleRow" hidden>
+            <label class="filter-checkbox"><input type="checkbox" id="fMinePossible" aria-describedby="fMineNote"> Include possible direct messages</label>
+            <span id="fMineNote" class="mine-filter-note">Direct messages carry only the first byte of each key, which about 1 in 256 nodes share, so those matches are marked “maybe”.</span>
+          </span>
         </div>
         <!-- Group 3: Quick toggles (time range, Group by Hash, My Nodes)
              — #1128 Bug 5: placed BEFORE the Observer/Region/Type/Channel
@@ -2471,6 +2536,9 @@
       filters._filterExpr = undefined;
       filters._packetFilter = null;
       filters.myNodes = false;
+      if (minePicker) { minePicker.setPossible(false, true); minePicker.set(null, '', true); }
+      filters.mine = undefined;
+      filters.minePossible = false;
       _observerFilterSet = null;
 
       // Clear localStorage filter entries
@@ -2748,6 +2816,8 @@
 
     fNode.addEventListener('blur', () => { setTimeout(() => { fNodeDrop.classList.add('hidden'); fNode.setAttribute('aria-expanded', 'false'); }, 200); });
 
+    wireMineFilter();
+
     // Delegated click/keyboard handler for table rows
     const pktBody = document.getElementById('pktBody');
     if (pktBody) {
@@ -2927,7 +2997,7 @@
           <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(headerObserverId) || '')}">${isSingle ? obsCellName(headerObserverId, 16) + obsIataBadge(p) : obsCellName(headerObserverId, 10) + groupedObserverIataBadgesHtml(p)}</td>
           <td class="col-path"><span class="path-hops">${groupPathStr}</span></td>
           <td class="col-rpt">${p.observation_count > 1 ? '<span class="badge badge-obs" title="Seen ' + p.observation_count + ' times"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-eye"/></svg> ' + p.observation_count + '</span>' : (isSingle ? '' : p.count)}</td>
-          <td class="col-details"><span class="col-details-clip">${getDetailPreview(getParsedDecoded(p))}</span></td>
+          <td class="col-details"><span class="col-details-clip">${mineMaybeHtml(p)}${getDetailPreview(getParsedDecoded(p))}</span></td>
         </tr>`;
     if (isExpanded && p._children) {
       let visibleChildren = p._children;
@@ -2974,6 +3044,21 @@
   }
 
   // Build HTML for a single flat (ungrouped) packet row
+  // #1232 "My packets", ANDed after the other client-side filters (a
+  // pinned hash bypasses it, as it bypasses them). O(rows), O(1) each; the
+  // decoded_json parse is cached per row. Marks each kept row's match.
+  function applyMineFilter(list, hashOnly) {
+    _mineFiltered = !hashOnly && !!(minePicker && minePicker.node());
+    return _mineFiltered ? OwnPacketsPicker.filterRows(list, minePicker, getParsedDecoded) : list;
+  }
+
+  // #1232: the "maybe" marker on a row kept by a 1-byte (possible) match.
+  // It leads the Details cell: the Type cell is too narrow (a DIRECT MSG
+  // badge already fills it) and Details stays visible on a phone.
+  function mineMaybeHtml(p) {
+    return _mineFiltered && p._mineMatch === 'possible' ? OwnPacketsPicker.MAYBE_HTML : '';
+  }
+
   function buildFlatRowHtml(p, entryIdx = -1) {
     const decoded = getParsedDecoded(p) || {};
     const pathHops = getParsedPath(p) || [];
@@ -3003,7 +3088,7 @@
         <td class="col-observer" data-filter-field="observer" data-filter-value="${escapeHtml(obsNameOnly(p.observer_id) || '')}">${obsCellName(p.observer_id, 16)}${obsIataBadge(p)}</td>
         <td class="col-path"><span class="path-hops">${pathStr}</span></td>
         <td class="col-rpt"></td>
-        <td class="col-details"><span class="col-details-clip">${detail}</span></td>
+        <td class="col-details"><span class="col-details-clip">${mineMaybeHtml(p)}${detail}</span></td>
       </tr>`;
   }
 
@@ -3635,6 +3720,8 @@
       pfCount.style.display = 'none';
     }
 
+    displayPackets = applyMineFilter(displayPackets, hashOnly);
+
     if (countEl) countEl.textContent = `(${displayPackets.length})`;
 
     if (!displayPackets.length) {
@@ -3656,7 +3743,7 @@
         list = applyObserverFilter(list, filters, groupByHash, hashOnly);
         return filters._packetFilter ? list.filter(filters._packetFilter) : list;
       });
-      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (filters.myNodes ? 'No packets from your claimed/favorited nodes' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="text-center text-muted" style="padding:24px">' + (filters.myNodes ? 'No packets from your claimed/favorited nodes' : _mineFiltered ? 'No packets from or to your node' : emptiedByControl ? 'No packets found (CONTROL packets are hidden)' : 'No packets found') + '</td></tr>';
       // Restore scroll position after DOM rebuild (#431)
       if (scrollContainer) scrollContainer.scrollTop = savedScrollTop;
       return;
@@ -5002,6 +5089,11 @@
       // assertions read the set itself through this.
       _isExpanded: function(hash) { return expandedHashes.has(hash); },
       _setDisplayGrouped: function(on) { _displayGrouped = !!on; },
+      // #1232 "My packets"
+      applyMineFilter,
+      _setMinePicker: function(p) { minePicker = p; },
+      // E2E: the picked node and whether its namesake check has answered.
+      _getMine: function() { return minePicker ? minePicker.state() : null; },
     };
   }
 

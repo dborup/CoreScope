@@ -1751,6 +1751,58 @@ input.live-node-filter-input:focus {
   color: var(--text);
 }
 
+/* #1232 "My packets": the node picker reuses the node-filter input and list;
+   it comes after every existing control (none moves), and its option row
+   shows after a pick. */
+.live-toggles .live-mine-hitarea { gap: 6px; }
+/* It ends the scope row on a wide screen. With a mouse its hit area is the
+   30px field, so a row of 30px controls keeps its height (#670: 1024x500
+   with 16 region groups must not cap); a touch screen keeps the 48px hit
+   area (#235). */
+@media (pointer: fine) { .live-toggles .live-mine-hitarea { min-height: 30px; } }
+.live-mine-label { color: var(--text); white-space: nowrap; }
+/* Collapsed until used: with no node picked it is one narrow field whose
+   placeholder names it, so it ends the scope row instead of adding one
+   (at 1024x500 that row grows to the field's 30px, and its two toggles
+   sit 9px lower). The label shows once a node is picked, when
+   the field holds the node's name. */
+.live-mine-wrap:not(.is-active) .live-mine-label { display: none; }
+.live-mine-wrap:not(.is-active) input.live-mine-input { width: 104px; min-width: 104px; }
+.live-mine-wrap.is-active input.live-mine-input { border-color: var(--accent); }
+.live-mine-note { white-space: normal; color: var(--text-muted); }
+.live-mine-group { padding: 4px 10px 2px; font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+.live-mine-opt-key { color: var(--text-muted); font-size: 0.8em; margin-left: 6px; }
+.live-mine-wrap .live-node-filter-dropdown { min-width: 260px; max-width: calc(100vw - 32px); }
+.live-mine-wrap .live-node-filter-dropdown.live-mine-up { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 2px; }
+@media (pointer: coarse) {
+  .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  /* The × keeps its 32px look and its place right after the field, but its
+     touch target is 44px, like the options: an invisible 44px square
+     centred on it. The square's left 6px lie over the field's right end,
+     so the field is raised above it there: a tap on the field never clears
+     the filter. The 48px row (#235) holds the square's top and bottom, and
+     the row has room for its right 6px. */
+  .live-mine-wrap .live-mine-clear { position: relative; }
+  .live-mine-wrap input.live-mine-input { position: relative; z-index: 1; }
+  .live-mine-wrap .live-mine-clear::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+/* The "maybe" marker itself is .mine-maybe in style.css (shared with the
+   Packets table); .live-mine-maybe is Live's hook for it. */
+/* The rows above set display, which would beat the hidden attribute. */
+.live-mine-wrap[hidden], .live-mine-wrap [hidden], .live-mine-possible[hidden], #liveMineLegend[hidden] { display: none; }
+@media (max-width: 640px) {
+  /* A phone's .live-toggles is one sideways-scrolling line; this one wraps. */
+  .live-toggles.live-mine-possible { flex-wrap: wrap; overflow-x: visible; }
+}
+
 .vcr-live-btn {
   /* #1668-M4 r1: --status-red (#ef4444) vs #fff = 3.76:1 — fails AA. Carve-out to red-700
      (#b91c1c, 6.47:1 vs #fff) on this single surface to avoid touching --status-red token
