@@ -7028,7 +7028,7 @@
     if (!s.observers) box.appendChild(followEl('p', 'lf-note', 'No observations for this packet.'));
     else if (!s.positionedObservers) box.appendChild(followEl('p', 'lf-note', 'No positioned observers.'));
     const dl = followEl('dl', 'lf-rows');
-    for (const row of LF.summaryRows(s, followClock)) {
+    for (const row of LF.summaryRows(s, followClock, formatDistance)) {
       dl.appendChild(followEl('dt', null, row.label));
       dl.appendChild(followEl('dd', null, row.value));
     }

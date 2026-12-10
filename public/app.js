@@ -612,28 +612,27 @@ function shouldEmbedRoute(basePage, hashSearch) {
   return params.get('embed') === '1';
 }
 
+// Distance unit (#1033): km unless the viewer picked miles. 'auto' (the
+// customizer's default value) and no value both mean km, for every locale.
+var KM_PER_MI = 1.60934;
 function getDistanceUnit() {
-  var stored = localStorage.getItem('meshcore-distance-unit');
-  if (stored === 'km') return 'km';
-  if (stored === 'mi') return 'mi';
-  // 'auto' or no value — locale detection
-  var milesLocales = ['en-us', 'en-gb'];
-  var lang = (typeof navigator !== 'undefined' && navigator.language || '').toLowerCase();
-  for (var i = 0; i < milesLocales.length; i++) {
-    if (lang === milesLocales[i] || lang.startsWith(milesLocales[i] + '-')) return 'mi';
-  }
-  return 'km';
+  return localStorage.getItem('meshcore-distance-unit') === 'mi' ? 'mi' : 'km';
 }
 window.getDistanceUnit = getDistanceUnit;
 
+// km → a number in the selected unit (null for a missing or non-numeric value).
+function distanceInUnit(km) {
+  if (km == null || isNaN(+km)) return null;
+  return getDistanceUnit() === 'mi' ? +km / KM_PER_MI : +km;
+}
+window.distanceInUnit = distanceInUnit;
+
 function formatDistance(km) {
-  if (km == null || isNaN(+km)) return '—';
-  var d = +km;
-  var unit = getDistanceUnit();
-  if (unit === 'mi') {
-    var mi = d / 1.60934;
-    if (mi < 0.1) return Math.round(mi * 5280) + ' ft';
-    return mi.toFixed(1) + ' mi';
+  var d = distanceInUnit(km);
+  if (d == null) return '—';
+  if (getDistanceUnit() === 'mi') {
+    if (d < 0.1) return Math.round(d * 5280) + ' ft';
+    return d.toFixed(1) + ' mi';
   }
   if (d < 1) return Math.round(d * 1000) + ' m';
   return d.toFixed(1) + ' km';
@@ -641,10 +640,9 @@ function formatDistance(km) {
 window.formatDistance = formatDistance;
 
 function formatDistanceRound(km) {
-  if (km == null || isNaN(+km)) return '—';
-  var unit = getDistanceUnit();
-  if (unit === 'mi') return Math.round(+km / 1.60934) + ' mi';
-  return Math.round(+km) + ' km';
+  var d = distanceInUnit(km);
+  if (d == null) return '—';
+  return Math.round(d) + ' ' + getDistanceUnit();
 }
 window.formatDistanceRound = formatDistanceRound;
 

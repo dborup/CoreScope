@@ -6490,17 +6490,26 @@ console.log('\n=== app.js: formatDistance ===');
     const ctx = makeDistCtx('en-BE', 'mi');
     assert.strictEqual(ctx.formatDistance(12.3), '7.6 mi');
   });
-  test('formatDistance: auto + en-US locale → mi', () => {
-    const ctx = makeDistCtx('en-US', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'mi');
+  // #1033: km is the default for every locale; only a stored 'mi' gives miles.
+  for (const lang of ['en-US', 'en-GB', 'da-DK']) {
+    test('getDistanceUnit: no stored unit + ' + lang + ' → km (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang).getDistanceUnit(), 'km');
+    });
+    test('getDistanceUnit: auto + ' + lang + ' → km (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang, 'auto').getDistanceUnit(), 'km');
+    });
+    test('getDistanceUnit: stored mi + ' + lang + ' → mi (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang, 'mi').getDistanceUnit(), 'mi');
+    });
+  }
+  test('formatDistance: no stored unit + en-US → km (#1033)', () => {
+    assert.strictEqual(makeDistCtx('en-US').formatDistance(12.3), '12.3 km');
   });
-  test('formatDistance: auto + en-GB locale → mi', () => {
-    const ctx = makeDistCtx('en-GB', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'mi');
-  });
-  test('formatDistance: auto + fr-BE locale → km', () => {
-    const ctx = makeDistCtx('fr-BE', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'km');
+  test('distanceInUnit: km stays km, mi converts (#1033)', () => {
+    assert.strictEqual(makeDistCtx('en-US').distanceInUnit(12.3), 12.3);
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit(16.0934).toFixed(3), '10.000');
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit(null), null);
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit('abc'), null);
   });
   test('formatDistance: null input returns —', () => {
     const ctx = makeDistCtx('en-BE', 'km');
@@ -6549,6 +6558,38 @@ console.log('\n=== app.js: formatDistance ===');
   test('formatDistance: mi mode sub-0.1mi shows feet', () => {
     const ctx = makeDistCtx('en-BE', 'mi');
     assert.strictEqual(ctx.formatDistance(0.01), '33 ft');
+  });
+}
+
+// ===== analytics.js: distance histogram follows the unit (#1033) =====
+console.log('\n=== analytics.js: distHistogramSection (#1033) ===');
+{
+  function histCtx(unit) {
+    const ctx = makeSandbox();
+    if (unit) ctx.localStorage.setItem('meshcore-distance-unit', unit);
+    ctx.navigator = { language: 'en-US' };
+    ctx.getComputedStyle = () => ({ getPropertyValue: () => '' }); // statusGreen() reads a CSS var
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
+    return ctx.window._analyticsDistHistogram;
+  }
+  const hist = { bins: [{ x: 0, w: 16.0934, count: 3 }, { x: 16.0934, w: 16.0934, count: 5 }, { x: 32.1868, w: 16.0934, count: 1 }] };
+  const labels = (html) => Array.from(html.matchAll(/<text[^>]*font-size="9"[^>]*>([^<]*)<\/text>/g)).map((m) => m[1]);
+  test('distHistogramSection is exposed', () => assert.ok(histCtx(), '_analyticsDistHistogram must be exposed'));
+  test('distHistogramSection: default unit labels in km and says (km)', () => {
+    const html = histCtx()(hist);
+    assert.deepStrictEqual(labels(html), ['0.0', '16.1', '32.2']);
+    assert.ok(/Hop Distance Distribution \(km\)/.test(html), html.slice(0, 200));
+  });
+  test('distHistogramSection: stored mi converts labels and says (mi)', () => {
+    const html = histCtx('mi')(hist);
+    assert.deepStrictEqual(labels(html), ['0.0', '10.0', '20.0']);
+    assert.ok(/Hop Distance Distribution \(mi\)/.test(html), html.slice(0, 200));
+  });
+  test('distHistogramSection: no bins → empty string', () => {
+    assert.strictEqual(histCtx()(null), '');
+    assert.strictEqual(histCtx()({}), '');
   });
 }
 

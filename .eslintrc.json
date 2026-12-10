@@ -239,6 +239,7 @@
     "formatChartAxisLabel": "readonly",
     "formatDistance": "readonly",
     "formatDistanceRound": "readonly",
+    "distanceInUnit": "readonly",
     "formatDrift": "readonly",
     "formatHex": "readonly",
     "formatIsoLike": "readonly",
