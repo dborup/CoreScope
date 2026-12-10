@@ -1168,7 +1168,12 @@
             window.MC_ensureAttribution(miniMap, { compact: true });
           }
           L.marker([node.lat, node.lon]).addTo(miniMap);
-          setTimeout(() => miniMap.invalidateSize(), 100);
+          // Leaving Home (destroy) or opening another node's health within
+          // these 100 ms removes this map and nulls or replaces miniMap, so
+          // resize only the map this timer was set for, and only if it is
+          // still the live one (#1033).
+          const map = miniMap;
+          setTimeout(() => { if (miniMap === map) map.invalidateSize(); }, 100);
         }
       }
 

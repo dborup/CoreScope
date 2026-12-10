@@ -5,8 +5,11 @@
  * Home with one claimed node, by real taps:
  *  5a. Home → "Full health →": every .health-metric box is at most
  *      MAX_METRIC_PX tall (the column layout let flex-basis 140px become the
- *      height), the whole metric grid fits in the visible area between the
- *      top nav and the bottom nav, and nothing scrolls sideways.
+ *      height), the odd fifth box spans the two-column grid, the whole
+ *      metric grid sits on screen between the top nav and the bottom nav
+ *      once the card's smooth scroll settles, and nothing scrolls sideways.
+ *      Leaving Home before the minimap's 100 ms invalidateSize timer fires
+ *      throws nothing (the timer is held and released after Home is gone).
  *  5b. More → Nodes: the search input takes the full top-bar width, the
  *      whole placeholder fits inside it (canvas measureText with the input's
  *      font), and input.scrollWidth <= clientWidth.
@@ -62,6 +65,27 @@ async function newCtx(browser, vp, touch, theme, mine) {
     window.addEventListener('theme-changed', () => { window.__t1033pChanged = performance.now(); });
     window.addEventListener('theme-refresh', () => { window.__t1033pRefreshed = performance.now(); window.__t1033pRefreshes++; });
   });
+  // Home's health minimap schedules miniMap.invalidateSize() 100 ms after it
+  // is built. Hold that one timer until the test releases it, so "leave Home
+  // while it is pending" happens every run, not only on a fast machine.
+  await ctx.addInitScript(() => {
+    const realSetTimeout = window.setTimeout;
+    window.__t1033pHeld = []; window.__t1033pReleased = 0; window.__t1033pRan = 0;
+    window.setTimeout = function (fn, ms, ...args) {
+      if (typeof fn === 'function' && /miniMap/.test(String(fn)) && /invalidateSize/.test(String(fn))) {
+        window.__t1033pHeld.push(fn);
+        return 0;
+      }
+      return realSetTimeout.call(window, fn, ms, ...args);
+    };
+    // Runs each held callback as its own task, so a throw is a pageerror.
+    window.__t1033pRelease = () => {
+      const q = window.__t1033pHeld.splice(0);
+      window.__t1033pReleased += q.length;
+      q.forEach((fn) => realSetTimeout.call(window, () => { try { fn(); } finally { window.__t1033pRan++; } }, 0));
+      return q.length;
+    };
+  });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -81,16 +105,24 @@ function measureHealth(page) {
     if (!grid) throw new Error('#homeHealth .health-metrics is missing (Home re-rendered after the tap?)');
     const boxes = [...grid.querySelectorAll('.health-metric')].map((b) => {
       const r = b.getBoundingClientRect();
-      return { h: Math.round(r.height), left: r.left, right: r.right };
+      return { h: Math.round(r.height), w: r.width, left: r.left, right: r.right };
     });
     const nav = document.querySelector('.top-nav');
     const bnav = document.querySelector('.bottom-nav');
     const bnavOn = bnav && getComputedStyle(bnav).display !== 'none';
     const cs = getComputedStyle(grid);
+    const gr = grid.getBoundingClientRect();
+    // The top nav scrolls with the page on phones; once it is gone, the
+    // visible area starts at the viewport top.
+    const navBottom = Math.max(0, nav ? nav.getBoundingClientRect().bottom : 0);
+    const bnavTop = bnavOn ? bnav.getBoundingClientRect().top : innerHeight;
     return {
-      boxes, gridH: grid.getBoundingClientRect().height, gridRight: grid.getBoundingClientRect().right,
+      boxes, gridH: gr.height, gridTop: gr.top, gridBottom: gr.bottom, gridRight: gr.right,
+      // The grid's content box: what grid-column 1 / -1 spans.
+      gridInnerW: grid.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
+      navBottom, bnavTop,
       display: cs.display, dir: cs.flexDirection,
-      visibleH: (bnavOn ? bnav.getBoundingClientRect().top : innerHeight) - (nav ? nav.getBoundingClientRect().bottom : 0),
+      visibleH: bnavTop - navBottom,
       vw: document.documentElement.clientWidth, docScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   });
@@ -176,6 +208,35 @@ async function openHealth(page, how) {
   await page.evaluate(() => document.fonts.ready.then(() => {}));
 }
 
+// loadHealth ends with a smooth scrollIntoView of the card. Resolves once the
+// grid's on-screen top has not moved for 10 frames in a row.
+async function waitScrollSettled(page) {
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const grid = document.querySelector('#homeHealth .health-metrics');
+    if (!grid) { reject(new Error('#homeHealth .health-metrics is missing')); return; }
+    let last = NaN, still = 0, frames = 0;
+    (function tick() {
+      const top = grid.getBoundingClientRect().top;
+      still = Math.abs(top - last) < 0.5 ? still + 1 : 0;
+      last = top;
+      if (still >= 10) { resolve(); return; }
+      if (++frames > 600) { reject(new Error('the health card is still scrolling after 600 frames')); return; }
+      requestAnimationFrame(tick);
+    })();
+  }));
+}
+
+// Call once Home is gone: no #healthMap is left, and the held minimap timer
+// (at least one, so this cannot pass vacuously) runs now, after destroy().
+async function releaseMapTimers(page) {
+  const n = await page.evaluate(() => {
+    if (document.getElementById('healthMap')) throw new Error('#healthMap is still in the page; Home was not left');
+    return window.__t1033pRelease();
+  });
+  assert(n >= 1, 'no minimap invalidateSize timer was held (did Full health build the minimap?)');
+  await page.waitForFunction(() => window.__t1033pRan === window.__t1033pReleased, null, { timeout: 5000 });
+}
+
 function measureReachSearch(page) {
   return page.evaluate(() => {
     const inp = document.getElementById('rrSearch');
@@ -205,19 +266,35 @@ function measureReachSearch(page) {
 
       await step(tag + ': 5a Home → Full health: boxes ≤ ' + MAX_METRIC_PX + ' px, grid fits the screen, no sideways scroll', async () => {
         await openHealth(page, 'tap');
+        await waitScrollSettled(page);
         const m = await measureHealth(page);
         await shot(page, `1033-5a-${vp.width}-${theme}`);
         assert(m.boxes.length === 5, 'boxes: ' + m.boxes.length);
         const tall = m.boxes.filter((b) => b.h > MAX_METRIC_PX);
         assert(tall.length === 0, 'box heights ' + m.boxes.map((b) => b.h).join(','));
         assert(m.gridH <= m.visibleH, 'grid ' + Math.round(m.gridH) + ' px > visible ' + Math.round(m.visibleH) + ' px');
+        // On screen, after the card's scrollIntoView: below the top nav and
+        // above the bottom nav, not only short enough to fit between them.
+        assert(m.gridTop >= m.navBottom - 0.5 && m.gridBottom <= m.bnavTop + 0.5,
+          'grid at y ' + Math.round(m.gridTop) + '–' + Math.round(m.gridBottom) + ', navs at ' + Math.round(m.navBottom) + ' and ' + Math.round(m.bnavTop));
         assert(m.boxes.every((b) => b.left >= -0.5 && b.right <= m.gridRight + 0.5), 'box past the grid: ' + JSON.stringify(m.boxes));
+        // Two columns; the odd fifth box takes the whole row.
+        assert(m.boxes.slice(0, 4).every((b) => b.w < m.gridInnerW * 0.6), 'boxes 1-4 widths ' + m.boxes.slice(0, 4).map((b) => Math.round(b.w)).join(','));
+        assert(Math.abs(m.boxes[4].w - m.gridInnerW) <= 1, 'fifth box ' + Math.round(m.boxes[4].w) + ' px of a ' + Math.round(m.gridInnerW) + ' px grid');
         assert(m.docScroll <= 0, 'sideways scroll ' + m.docScroll);
       });
 
-      await step(tag + ': 5b More → Nodes: search is full width and its whole placeholder fits', async () => {
+      await step(tag + ': 5a More → Nodes right after Full health: the pending minimap resize throws nothing', async () => {
         await page.locator('[data-bottom-nav-tab="more"]').tap({ timeout: 10000 });
         await page.locator('[data-bottom-nav-more-route="nodes"]').tap({ timeout: 10000 });
+        await page.waitForSelector('#nodeSearch', { state: 'visible', timeout: 15000 });
+        await releaseMapTimers(page);
+        await page.evaluate(() => 0); // one more round trip for a pending pageerror
+        const bad = errors.filter((e) => /invalidateSize/.test(e));
+        assert(bad.length === 0, bad.join(' | '));
+      });
+
+      await step(tag + ': 5b More → Nodes: search is full width and its whole placeholder fits', async () => {
         await page.waitForSelector('#nodeSearch', { state: 'visible', timeout: 15000 });
         await page.waitForSelector('tr[data-key] td', { timeout: 30000 });
         await page.locator('#nodeSearch').tap();
@@ -279,6 +356,10 @@ function measureReachSearch(page) {
     });
     await step(tag + ': Nodes search stays on one row with the export button', async () => {
       await page.goto(BASE + '/#/nodes', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nodeSearch', { state: 'visible', timeout: 15000 });
+      // Same document (a hash change), so Home's pending minimap resize runs
+      // after destroy(); the "no page errors" step below catches a throw.
+      await releaseMapTimers(page);
       await page.waitForSelector('tr[data-key] td', { timeout: 30000 });
       const m = await measureSearch(page);
       await shot(page, `1033-5b-1280-${theme}`);
