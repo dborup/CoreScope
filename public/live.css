@@ -1776,6 +1776,23 @@ input.live-node-filter-input:focus {
 .live-mine-wrap .live-node-filter-dropdown.live-mine-up { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 2px; }
 @media (pointer: coarse) {
   .live-mine-wrap .live-node-filter-option { min-height: 44px; display: flex; align-items: center; }
+  /* The × keeps its 32px look and its place right after the field, but its
+     touch target is 44px, like the options: an invisible 44px square
+     centred on it. The square's left 6px lie over the field's right end,
+     so the field is raised above it there: a tap on the field never clears
+     the filter. The 48px row (#235) holds the square's top and bottom, and
+     the row has room for its right 6px. */
+  .live-mine-wrap .live-mine-clear { position: relative; }
+  .live-mine-wrap input.live-mine-input { position: relative; z-index: 1; }
+  .live-mine-wrap .live-mine-clear::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
 }
 /* The "maybe" marker itself is .mine-maybe in style.css (shared with the
    Packets table); .live-mine-maybe is Live's hook for it. */

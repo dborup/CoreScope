@@ -33,14 +33,19 @@
  *   - a replayed advert (Packets-page replay) under my name is not learned:
  *     my channel messages stay a sure name match; a live one is learned
  *     although "Multibyte only" drops it;
- *   - phone 375x480, dark, touch, real taps from a cold start (Home → Live →
+ *   - phone 375x460, dark, touch, real taps from a cold start (Home → Live →
  *     gear): no control moves, pick, toggle, the explanation on screen, no
  *     sideways scroll, theme colours on the marker; and with My Mesh empty
  *     a pasted key + Enter, where only the reveal brings the explanation
- *     into the capped panel's view;
+ *     into the capped panel's view, and the × keeps its 32px look and its
+ *     place with a 44px touch target that never covers the field (both
+ *     cases cap the panel with 16 stubbed region groups, by 40px or more,
+ *     so they do not depend on fonts, and scroll it to its end);
  *   - landscape phone 667x375, capped panel: a long search list opens
  *     below the field at its full height (no upward flip, no max-height),
- *     scrolled into view by the panel.
+ *     scrolled into view by the panel;
+ *   - uncapped panel 1024x500: a long search list opens below the field,
+ *     cut to its room above the VCR bar, its last option reachable.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1232-live-my-packets-e2e.js
  */
@@ -154,6 +159,40 @@ async function waitLiveReady(page) {
 // The panel remembers being open (live-controls-expanded); open it if not.
 async function openControls(page) {
   if (!(await page.isVisible('#liveMineInput'))) await page.click('#liveControlsToggle');
+}
+// The phone cases need a capped panel. Left to the default config, whether
+// it is capped at a given size depends on fonts: at 375x460 the content
+// was 20px (macOS) to 28px (Linux) taller than its box, at 375x480 0px on
+// macOS, and the deeper the cap, the further under the fold the field. So
+// the phone cases do not rely on a size: 16 region groups (stubbed as in
+// the #670 suite) wrap into several rows of quick picks on a phone, which
+// caps the panel by far more than any font change (CAP_MARGIN asserts it),
+// and the cases scroll the panel to its end, where the field is, as a user
+// does.
+const PHONE_GROUPS = 16;
+const CAP_MARGIN = 40;
+async function waitCappedWithMargin(page, tag) {
+  const m = () => page.evaluate(() => {
+    const b = document.getElementById('liveControlsBody');
+    return { capped: document.getElementById('liveControls').classList.contains('is-capped'), sh: b.scrollHeight, ch: b.clientHeight };
+  });
+  await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
+    .catch(async () => { throw new Error(tag + ': the panel is not capped ' + JSON.stringify(await m())); });
+  await page.waitForFunction((n) => document.querySelectorAll('#liveControlsBody .region-quick-pick').length === n, PHONE_GROUPS, { timeout: 15000 })
+    .catch(() => { throw new Error(tag + ': the ' + PHONE_GROUPS + ' region groups did not render'); });
+  const g = await m();
+  assert(g.capped && g.sh - g.ch >= CAP_MARGIN, tag + ': the panel is capped by less than ' + CAP_MARGIN + 'px, so the case could depend on fonts ' + JSON.stringify(g));
+}
+// Scrolls the capped panel to its end, where the "My packets" field is the
+// last row, as a user scrolls to it; the field is then wholly in the box.
+async function scrollPanelToEnd(page, tag) {
+  const g = await page.evaluate(() => {
+    const b = document.getElementById('liveControlsBody');
+    b.scrollTop = b.scrollHeight;
+    const box = b.getBoundingClientRect(), f = document.getElementById('liveMineInput').getBoundingClientRect();
+    return { boxTop: box.top, boxBottom: box.bottom, top: f.top, bottom: f.bottom };
+  });
+  assert(g.top >= g.boxTop && g.bottom <= g.boxBottom, tag + ': the field is in the panel\'s box at its end ' + JSON.stringify(g));
 }
 // The picked name's unscoped namesake lookup has answered (until then a
 // name match is only "possible").
@@ -509,8 +548,9 @@ async function newPage(opts, theme, myMesh) {
     await page.context().close();
   });
 
-  await test('phone 375x480 dark, touch, cold start: Home → Live → gear → pick → toggle; no control moves, note on screen in the capped panel, no sideways scroll', async () => {
-    const page = await newPage({ viewport: { width: 375, height: 480 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'dark', myMesh);
+  await test('phone 375x460 dark, touch, cold start: Home → Live → gear → pick → toggle; no control moves, note on screen in the capped panel, no sideways scroll', async () => {
+    const page = await newPage({ viewport: { width: 375, height: 460 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, 'dark', myMesh);
+    await routeRegionGroups(page.context(), PHONE_GROUPS);
     // Home re-renders while it loads, so a handle can go stale: retry.
     const tapSel = async (sel) => {
       let b = null;
@@ -530,20 +570,20 @@ async function newPage(opts, theme, myMesh) {
     await tapSel('.bottom-nav [data-route="live"]');
     await waitLiveReady(page);
     await tapSel('#liveControlsToggle');
-    // The row is last, so nothing moves on a phone either; at 480px the
-    // panel is capped, and the field is under the fold until scrolled to.
-    await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
-      .catch(() => { throw new Error('phone: the panel is not capped at 375x480'); });
+    // The row is last, so nothing moves on a phone either; the panel is
+    // capped, and the field is under the fold until scrolled to.
+    await waitCappedWithMargin(page, 'phone 375x460');
     const g = await controlShift(page);
     assert(!g.moved.length, 'phone: existing controls moved ' + JSON.stringify(g.moved));
-    assert(g.capped, 'phone: the panel is capped at 375x480 ' + JSON.stringify(g));
+    assert(g.capped, 'phone: the panel is capped at 375x460 ' + JSON.stringify(g));
+    await scrollPanelToEnd(page, 'phone 375x460');
     const inBox = await tapSel('#liveMineInput');
     assert(inBox.height >= 28, 'input height ' + JSON.stringify(inBox));
     await tapSel('#liveMineDropdown .live-node-filter-option[data-key="' + me.key + '"]');
     let hp = await hashParams(page);
     assert(hp.mine === me.key, 'picked by tap ' + JSON.stringify(hp));
     // The option row and its note come below every control, under the
-    // fold at 480px; after the pick the note's last line is the topmost
+    // fold at 460px; after the pick the note's last line is the topmost
     // element there, with no scroll by the test.
     await page.waitForFunction(() => {
       const n = document.getElementById('liveMineNote').getBoundingClientRect();
@@ -591,18 +631,25 @@ async function newPage(opts, theme, myMesh) {
   // panel to its end, and closing it leaves the panel at its new end, the
   // option row. With My Mesh empty the list is one short line, so after a
   // pasted key + Enter only the reveal brings the note into view.
-  await test('phone 375x480, My Mesh empty: a pasted key + Enter reveals the note in the capped panel', async () => {
-    const page = await newPage({ viewport: { width: 375, height: 480 }, hasTouch: true, isMobile: true }, 'dark', []);
+  await test('phone 375x460, My Mesh empty: a pasted key + Enter reveals the note in the capped panel', async () => {
+    const page = await newPage({ viewport: { width: 375, height: 460 }, hasTouch: true, isMobile: true }, 'dark', []);
+    await routeRegionGroups(page.context(), PHONE_GROUPS);
     await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
     await waitLiveReady(page);
+    // A real tap at the element's centre, scrolled into view first (a
+    // no-op once it is in view).
     const tap = async (sel) => {
-      const b = await (await page.waitForSelector(sel, { state: 'visible', timeout: 10000 })).boundingBox();
+      const el = await page.waitForSelector(sel, { state: 'visible', timeout: 10000 });
+      await el.scrollIntoViewIfNeeded({ timeout: 2000 });
+      const b = await el.boundingBox();
       await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
     };
     await tap('#liveControlsToggle');
-    await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
-      .catch(() => { throw new Error('the panel is not capped at 375x480'); });
-    // The field is the last row, at the bottom of the panel's box.
+    await waitCappedWithMargin(page, '375x460, My Mesh empty');
+    // The field is the last row, at the bottom of the panel's box once the
+    // panel is scrolled to its end; the option row and its note come below
+    // it, so only the reveal can bring the note into view.
+    await scrollPanelToEnd(page, '375x460, My Mesh empty');
     await tap('#liveMineInput');
     await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'liveMineInput');
     await page.keyboard.insertText(me.key);
@@ -619,6 +666,46 @@ async function newPage(opts, theme, myMesh) {
         return { t: n.top, b: n.bottom, box: b.getBoundingClientRect().bottom, st: b.scrollTop, sh: b.scrollHeight, ch: b.clientHeight };
       })));
     });
+    // The × keeps its 32px look and its place right after the field (no
+    // margin on touch), but, like the list's options, takes a 44px touch
+    // target centred on it. Where that square reaches over the field's
+    // last 6px the field stays on top, so a tap on the field never clears
+    // the filter: every point of the square hits the × or the field, the
+    // field's right edge hits the field, and the points clear of the field
+    // hit the ×. Nothing scrolls sideways, and a real tap just above the
+    // visible button clears.
+    await page.evaluate(() => document.getElementById('liveMineClear').scrollIntoView({ block: 'center' }));
+    const x = await page.evaluate(() => {
+      const c = document.getElementById('liveMineClear');
+      const r = c.getBoundingClientRect(), ir = document.getElementById('liveMineInput').getBoundingClientRect();
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      const at = (px, py) => {
+        const t = document.elementFromPoint(px, py);
+        return !t ? 'none' : t.closest('#liveMineClear') ? 'x' : t.id === 'liveMineInput' ? 'field' : (t.id || t.className || t.tagName);
+      };
+      // Inside the field by more than 1px: 'field'; outside by more: 'x';
+      // on its border either is fine.
+      const inField = (px, py, d) => px > ir.left + d && px < ir.right - d && py > ir.top + d && py < ir.bottom - d;
+      const wrong = [];
+      for (let dx = -21; dx <= 21; dx += 3) {
+        for (let dy = -21; dy <= 21; dy += 3) {
+          const px = cx + dx, py = cy + dy, got = at(px, py);
+          const ok = inField(px, py, 1) ? got === 'field' : !inField(px, py, -1) ? got === 'x' : (got === 'x' || got === 'field');
+          if (!ok) wrong.push([dx, dy, got]);
+        }
+      }
+      const row = document.querySelector('.live-mine-row');
+      return { w: Math.round(r.width), h: Math.round(r.height), top: r.top, cx, gap: Math.round(r.left - ir.right), wrong,
+        inputEdge: at(ir.right - 2, (ir.top + ir.bottom) / 2) === 'field',
+        rowSW: row.scrollWidth, rowCW: row.clientWidth, sw: document.scrollingElement.scrollWidth, iw: innerWidth };
+    });
+    assert(x.w <= 32 && x.h <= 32, 'the × keeps its 32px look ' + JSON.stringify(x));
+    assert(Math.abs(x.gap) <= 1, 'the × stays right after the field, as with a mouse (no touch margin) ' + JSON.stringify(x));
+    assert(x.inputEdge, 'the field\'s right edge still hits the field ' + JSON.stringify(x));
+    assert(!x.wrong.length, 'the 44px square around the × hits the × (or the field where it covers the field) ' + JSON.stringify(x));
+    assert(x.rowSW <= x.rowCW && x.sw <= x.iw, 'no sideways scroll ' + JSON.stringify(x));
+    await page.touchscreen.tap(x.cx, x.top - 4);
+    assert((await hashParams(page)).mine === null, 'a tap just above the visible × clears ' + JSON.stringify(x));
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
@@ -664,6 +751,46 @@ async function newPage(opts, theme, myMesh) {
     assert(!g.up && g.top >= g.inputBottom - 1, 'the list opens below the field ' + JSON.stringify(g));
     assert(g.maxHeight === '', 'the list keeps its own height (no inline max-height) ' + JSON.stringify(g));
     assert(g.firstOnTop, 'the first option is scrolled into view and on top ' + JSON.stringify(g));
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  // On an uncapped panel placeList keeps a long list inside its room: at
+  // 1024x500 the field sits mid-screen with more room below than above,
+  // so the list opens below and is cut to that room (inline max-height),
+  // clear of the VCR bar, and its last option is reachable by scrolling
+  // the list. Without the max-height the 240px list runs under the bar.
+  await test('uncapped panel 1024x500: a long search list opens below, no taller than the room above the VCR bar, last option reachable', async () => {
+    const page = await newPage({ viewport: { width: 1024, height: 500 } }, 'light', myMesh);
+    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    await openControls(page);
+    await page.waitForSelector('#liveDagiFilter .dagi-trigger', { state: 'visible', timeout: 15000 });
+    await page.click('#liveMineInput');
+    await page.keyboard.insertText('e');
+    await page.waitForFunction(() => document.querySelectorAll('#liveMineDropdown .live-node-filter-option').length >= 6, null, { timeout: 10000 })
+      .catch(() => { throw new Error('the fixture needs 6+ nodes matching "e"'); });
+    await page.waitForTimeout(300);
+    const g = await page.evaluate(() => {
+      const d = document.getElementById('liveMineDropdown');
+      const dr = d.getBoundingClientRect(), ir = document.getElementById('liveMineInput').getBoundingClientRect();
+      const vr = document.getElementById('vcrBar').getBoundingClientRect();
+      return { capped: document.getElementById('liveControls').classList.contains('is-capped'), up: d.classList.contains('live-mine-up'),
+        maxHeight: d.style.maxHeight, top: Math.round(dr.top), bottom: Math.round(dr.bottom), content: d.scrollHeight,
+        inputBottom: Math.round(ir.bottom), vcrTop: Math.round(vr.top) };
+    });
+    assert(!g.capped && g.content > g.vcrTop - g.inputBottom, 'the case needs an uncapped panel and a list taller than the room below the field ' + JSON.stringify(g));
+    assert(!g.up && g.top >= g.inputBottom - 1, 'the list opens below the field ' + JSON.stringify(g));
+    assert(g.maxHeight !== '' && g.bottom <= g.vcrTop, 'the list is no taller than its room, clear of the VCR bar ' + JSON.stringify(g));
+    const last = await page.evaluate(() => {
+      const d = document.getElementById('liveMineDropdown');
+      d.scrollTop = d.scrollHeight;
+      const opts = d.querySelectorAll('.live-node-filter-option');
+      const o = opts[opts.length - 1].getBoundingClientRect();
+      const t = document.elementFromPoint(o.left + o.width / 2, o.top + o.height / 2);
+      return { ok: !!t && t.closest('.live-node-filter-option') === opts[opts.length - 1], top: t && (t.id || t.className), at: [o.top, o.bottom].map(Math.round) };
+    });
+    assert(last.ok, 'the last option is on top after scrolling the list ' + JSON.stringify(last));
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
