@@ -37,7 +37,10 @@
  *     gear): no control moves, pick, toggle, the explanation on screen, no
  *     sideways scroll, theme colours on the marker; and with My Mesh empty
  *     a pasted key + Enter, where only the reveal brings the explanation
- *     into the capped panel's view.
+ *     into the capped panel's view;
+ *   - landscape phone 667x375, capped panel: a long search list opens
+ *     below the field at its full height (no upward flip, no max-height),
+ *     scrolled into view by the panel.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1232-live-my-packets-e2e.js
  */
@@ -616,6 +619,51 @@ async function newPage(opts, theme, myMesh) {
         return { t: n.top, b: n.bottom, box: b.getBoundingClientRect().bottom, st: b.scrollTop, sh: b.scrollHeight, ch: b.clientHeight };
       })));
     });
+    assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
+    await page.context().close();
+  });
+
+  // placeList leaves a capped panel alone: the list opens below the field
+  // at its full height inside the panel's scroll box, and the panel
+  // scrolls it into view (#671). On a landscape phone the field ends a
+  // capped panel near the screen's bottom, so a long list has too little
+  // room below it; flipping it upward or shortening it there would be the
+  // uncapped layout's fix applied to the wrong box.
+  await test('landscape phone 667x375, capped panel: a long search list opens below the field at full height, scrolled into view', async () => {
+    const page = await newPage({ viewport: { width: 667, height: 375 }, hasTouch: true, isMobile: true }, 'dark', myMesh);
+    await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+    await waitLiveReady(page);
+    await openControls(page);
+    await page.waitForFunction(() => document.getElementById('liveControls').classList.contains('is-capped'), null, { timeout: 5000 })
+      .catch(() => { throw new Error('the panel is not capped at 667x375'); });
+    const field = await page.waitForSelector('#liveMineInput', { state: 'visible', timeout: 10000 });
+    await field.scrollIntoViewIfNeeded({ timeout: 2000 }); // under the capped panel's fold
+    const ib = await field.boundingBox();
+    // Where the field is when the list opens: below it there is less room
+    // than the list needs, and more above it (the uncapped flip's trigger).
+    const room = await page.evaluate(() => {
+      const r = document.getElementById('liveMineInput').getBoundingClientRect();
+      return { below: Math.round(innerHeight - r.bottom), above: Math.round(r.top) };
+    });
+    await page.touchscreen.tap(ib.x + ib.width / 2, ib.y + ib.height / 2);
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'liveMineInput');
+    await page.keyboard.insertText('e');
+    await page.waitForFunction(() => document.querySelectorAll('#liveMineDropdown .live-node-filter-option').length >= 6, null, { timeout: 10000 })
+      .catch(() => { throw new Error('the fixture needs 6+ nodes matching "e"'); });
+    await page.waitForTimeout(400); // the #671 scroll into view
+    const g = await page.evaluate(() => {
+      const d = document.getElementById('liveMineDropdown');
+      const dr = d.getBoundingClientRect();
+      const ir = document.getElementById('liveMineInput').getBoundingClientRect();
+      const o = d.querySelector('.live-node-filter-option').getBoundingClientRect();
+      const t = document.elementFromPoint(o.left + o.width / 2, o.top + o.height / 2);
+      return { up: d.classList.contains('live-mine-up'), maxHeight: d.style.maxHeight, top: Math.round(dr.top), height: Math.round(dr.height),
+        inputBottom: Math.round(ir.bottom), firstOnTop: !!t && !!t.closest('#liveMineDropdown .live-node-filter-option') };
+    });
+    assert(room.below < g.height && room.above > room.below, 'the case needs a list taller than the room below the field ' + JSON.stringify({ room, g }));
+    assert(!g.up && g.top >= g.inputBottom - 1, 'the list opens below the field ' + JSON.stringify(g));
+    assert(g.maxHeight === '', 'the list keeps its own height (no inline max-height) ' + JSON.stringify(g));
+    assert(g.firstOnTop, 'the first option is scrolled into view and on top ' + JSON.stringify(g));
     assert(page.__errors.length === 0, 'page errors: ' + page.__errors[0]);
     await page.context().close();
   });
