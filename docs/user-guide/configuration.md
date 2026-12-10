@@ -443,6 +443,39 @@ Can also be configured live via the **🗺️ GeoFilter** tab in the Customizer 
 
 See [Geographic Filtering](geofilter.md) for the full guide.
 
+## Peer node sources
+
+```json
+"propagation": {
+  "peerNodeSources": [
+    { "name": "peer", "url": "https://peer.example" }
+  ]
+}
+```
+
+Hops our own nodes cannot resolve may be resolved later against the node lists of other CoreScope instances (#1226). This setting is off by default: with no sources, the ingestor makes no request.
+
+For each source, the ingestor fetches `<url>/api/nodes` once every 24 hours, plus up to 2 hours of jitter.
+- It follows the endpoint's `limit`/`offset`/`nextOffset` paging with 500 nodes per page and a short pause between pages, about `nodes / 500 + 1` requests per source per day.
+- It asks for the full public list with `geoFilter=0`, so a peer's own geo filter does not hide the cross-border nodes the fallback needs.
+- It stores the result in the `peer_nodes` table and replaces each source's rows in one transaction.
+- The request's `User-Agent` names CoreScope and this repository.
+
+Limits:
+- **Caps per run:** 20 MB of responses, 20,000 nodes, 200 pages, 30 s per page and 5 minutes in all. A run that hits a cap, fails, or returns no valid node writes nothing; the last good copy stays, and the failure is logged once until the next success.
+  - A `/api/nodes` row is about 0.9–1 KB, so a peer with more than 20,000 nodes hits the node cap first. Such a peer is refused outright every day rather than stored in part.
+- **Redirects:** at most 3 per request, and only to the same scheme, host and port as `url`, so https never drops to http. A redirect whose host resolves to a loopback, link-local or private address is refused, unless `url` itself names such an address (or `localhost`).
+- **Restarts:** a restarted ingestor does not fetch the same source again inside 24 hours, whether the last run succeeded or not. It reads `fetched_at` from `peer_nodes`, and the start of a run that has not succeeded from `peer_node_fetches`.
+- **Removed sources:** when you remove a source, its rows are deleted at the next start.
+- **Row checks:** rows must have a 64-hex public key, a role of repeater, companion, room or sensor, and either a valid latitude/longitude or none. Other rows are dropped and counted in the log.
+
+| Field | Description |
+|-------|-------------|
+| `name` | A unique label, 1–64 bytes, stored on each row |
+| `url` | The base URL of the peer instance (`http` or `https`, no credentials, query or fragment) |
+
+Only add an instance whose operator has agreed. Real peer URLs belong in your own `config.json`, never in the repository. This setting will move to the customizer later.
+
 ## Hidden nodes
 
 ```json

@@ -5,7 +5,7 @@
   // These data-backed tables have grouped/collapsible rows; TableSort's DOM
   // cell reader is not suitable. Share their scalar sort policy instead.
   // Extract keys once (O(n)); stable sorting is O(n log n), with one cached collator.
-  var analyticsCollator = new Intl.Collator(typeof navigator !== 'undefined' ? navigator.languages : undefined, { sensitivity: 'base' });
+  var analyticsCollator = window.safeCollator(typeof navigator !== 'undefined' ? navigator.languages : undefined, { sensitivity: 'base' });
   function sortAnalyticsRows(rows, value, type, dir) {
     var sign = dir === 'desc' ? -1 : 1;
     return rows.map(function(r, i) {

@@ -8119,6 +8119,22 @@ body.embed .warmup-pills { display: none !important; }
 /* A 44 px tap row, like the DAGI sheet rows. */
 .analytics-dagi-busiest-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
 .analytics-dagi-busiest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+/* #1230 — a count card is a button: a click lists its nodes in the panel
+   in place of the busiest repeaters. */
+.analytics-dagi-stat-button { font: inherit; color: var(--text); width: 100%; min-height: 44px; cursor: pointer; }
+.analytics-dagi-stat-button:hover { border-color: var(--accent); }
+.analytics-dagi-stat-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.analytics-dagi-stat-button.selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+.analytics-dagi-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.analytics-dagi-list-title { margin: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.analytics-dagi-list-back { min-height: 44px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-list-back:hover { border-color: var(--accent); }
+.analytics-dagi-list-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.analytics-dagi-list-rows { margin: 0; padding: 0; list-style: none; }
+.analytics-dagi-list-row { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
+.analytics-dagi-list-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.analytics-dagi-list-detail { font-size: 13px; color: var(--text-muted); text-align: right; }
+.analytics-dagi-list-more, .analytics-dagi-list-updated { font-size: 13px; margin: 6px 0 0; }
 .analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
 .analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
 /* #1002 M2 — the comparison across areas: a sortable table on a desktop; on
@@ -8145,8 +8161,15 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 .analytics-dagi-table td[data-k="name"], .analytics-dagi-table td[data-k="gaps"] { text-align: left; white-space: normal; }
 .analytics-dagi-row { cursor: pointer; }
+/* #740 M3d (#1236 F2): the viewer's area filter is off, so a row picks nothing. */
+.analytics-dagi-nopick .analytics-dagi-row, .analytics-dagi-nopick .analytics-dagi-pick { cursor: default; }
+.analytics-dagi-nopick .analytics-dagi-pick { color: var(--text); }
 .analytics-dagi-row:hover { background: var(--row-hover); }
 .analytics-dagi-row[aria-current="true"] { background: var(--selected-bg); }
+/* #1236 N2: off, a tap leaves no hover tint that reads like a pick, and the
+   choropleth's shapes (Leaflet's .leaflet-interactive) show no pointer. */
+.analytics-dagi-nopick .analytics-dagi-row:not([aria-current="true"]):hover { background: none; }
+.analytics-dagi-nopick .analytics-dagi-map-canvas .leaflet-interactive { cursor: default; }
 .analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }

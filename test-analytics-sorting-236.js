@@ -3,8 +3,10 @@ const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
 let collators = 0;
-const ctx = { window: {}, registerPage() {}, navigator: { languages: ['da'] }, Intl: { Collator: function(...args) { collators++; return new Intl.Collator(...args); } }, console, URLSearchParams, setInterval, clearInterval, setTimeout, clearTimeout };
+const ctx = { window: {}, registerPage() {}, navigator: { languages: ['da'] }, Intl: { Collator: function(...args) { collators++; return new Intl.Collator(...args); }, getCanonicalLocales: Intl.getCanonicalLocales }, document: { readyState: 'loading', addEventListener() {} }, fetch: () => new Promise(() => {}), console, URLSearchParams, setInterval, clearInterval, setTimeout, clearTimeout };
 vm.createContext(ctx);
+// index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
+vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx);
 vm.runInContext(fs.readFileSync('public/analytics.js', 'utf8'), ctx);
 const sort = ctx.window._analyticsSortRows;
 assert.strictEqual(typeof sort, 'function');

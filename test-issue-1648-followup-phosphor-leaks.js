@@ -86,6 +86,7 @@ console.log('\n=== v384-12.18 — /analytics Channels encrypted group labels ===
   global.window = global;
   global.document = {
     documentElement: {},
+    head: { appendChild() {} },
     createElement: () => ({ style: {}, addEventListener() {} }),
     addEventListener() {}, removeEventListener() {},
     querySelector: () => null, querySelectorAll: () => [],
@@ -107,6 +108,9 @@ console.log('\n=== v384-12.18 — /analytics Channels encrypted group labels ===
   global.timeAgo = () => '';
   global.histogram = () => ({ svg: '' });
 
+  // index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
+  // eslint-disable-next-line no-eval
+  eval(fs.readFileSync(path.join(__dirname, 'public/roles.js'), 'utf8'));
   // eslint-disable-next-line no-eval
   eval(fs.readFileSync(path.join(__dirname, 'public/analytics.js'), 'utf8'));
 

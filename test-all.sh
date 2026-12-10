@@ -202,6 +202,7 @@ run test-issue-872-masts-source-down.js
 run test-issue-723-heritage-info.js
 run test-issue-723-profile-warning.js
 run test-issue-723-m4-heritage-customizer.js
+run test-issue-740-m3d-dagi-customizer.js
 run test-issue-681-profile-tool.js
 run test-issue-681-m5-node-entry.js
 run test-issue-920-node-action-chips.js
@@ -342,6 +343,7 @@ run test-dagi-filter.js
 run test-issue-1039-home-area.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
+run test-analytics-dagi-areas-cards.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
