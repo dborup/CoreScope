@@ -249,6 +249,7 @@ run test-issue-734-dhm-overlays.js
 run test-issue-734-customizer-overlays.js
 run test-issue-792-elevation-overlay.js
 run test-issue-860-elevation-ramp.js
+run test-issue-1124-elevation-raw.js
 run test-issue-738-foreign-fill-ui.js
 run test-issue-941-predicted-reach.js
 run test-issue-959-popup-actions.js
@@ -346,11 +347,13 @@ run test-issue-1039-home-area.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
 run test-analytics-dagi-areas-cards.js
+run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
 run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
+run test-issue-740-fit-area-links.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js
 run test-issue-1356-map-a11y.js
@@ -365,12 +368,14 @@ run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js
 run test-issue-1182-observer-position.js
+run test-issue-1221-position-map-link.js
 run test-issue-1197-placement-list.js
 run test-issue-1183-observer-score.js
 run test-issue-1183-score-column.js
 run test-issue-1183-m3-score-detail.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
+run test-issue-1197-map-overlay.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

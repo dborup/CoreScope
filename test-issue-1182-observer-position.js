@@ -388,7 +388,7 @@ t('My Mesh: the Position row label and tip are module constants', () => {
 t('detail page: one Position card from the shared helper, for every state', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public/observer-detail.js'), 'utf8');
   assert.match(src, /function appendPositionCard\(el, obs\)/);
-  assert.match(src, /P\.positionCell\(obs, document\)/);
+  assert.match(src, /P\.positionCell\(obs, document, null, \{ mapLink: true \}\)/);
   assert.ok(!/isApprox\(obs\)/.test(src), 'no longer only for an estimate');
 });
 

@@ -343,14 +343,53 @@
   border-color: var(--accent);
 }
 
+/* #1034 M3: the recruiting card (missing observers / repeaters) */
+.home-gap-card {
+  max-width: 680px;
+  margin: 0 auto 24px;
+  padding: 16px 20px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--dagi-gap);
+  border-radius: 10px;
+  color: var(--text);
+  box-sizing: border-box;
+}
+.home-gap-card[hidden] { display: none; }
+.home-gap-title { font: 700 1.1rem var(--font); margin: 0 0 8px; color: var(--text); }
+.home-gap-lead { margin: 0 0 4px; font-size: .9rem; }
+.home-gap-list { margin: 0 0 8px; padding-left: 22px; }
+.home-gap-item { padding: 2px 0; overflow-wrap: anywhere; }
+.home-gap-repeaters { margin: 0 0 8px; font-size: .9rem; }
+.home-gap-card a { color: var(--link-color); }
+.home-gap-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.home-gap-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-0);
+  text-decoration: none;
+}
+.home-gap-links a:hover { background: var(--row-hover); border-color: var(--accent); }
+
 /* Responsive */
 @media (max-width: 640px) {
   .home-hero { padding: 32px 16px 24px; }
+  .home-gap-card { margin: 0 16px 20px; padding: 14px 16px; }
+  .home-gap-links a, .home-gap-repeaters a { min-height: 44px; display: inline-flex; align-items: center; }
   .home-hero > h1 { font-size: 1.5rem; }
   .home-stats { gap: 8px; padding: 16px; }
   .home-stat { padding: 12px 16px; }
   .home-stat .val { font-size: 1.2rem; }
-  .health-metrics { flex-direction: column; }
+  /* #1033 5a: two columns sized to their content. A flex column made the
+     140px flex-basis each box's height (five boxes, 748 px). An odd last
+     box takes the whole row. */
+  .health-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .health-metric { min-width: 0; }
+  .health-metric:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .journey-flow { gap: 0; }
   .home-footer-links { flex-direction: column; align-items: center; }
 }

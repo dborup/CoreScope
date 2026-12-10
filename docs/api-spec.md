@@ -3209,6 +3209,11 @@ Client-side configuration values.
   "propagationBufferMs": number,         // default: 5000
   "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
+  "dagi":               boolean,         // #1039; whether the DAGI endpoints answer (dagi.enabled and the embedded asset)
+  "dagiGapLinks": {                      // #1034 M3; omitted unless dagi is true and dagi.gapLinks sets a link
+    "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
+    "hardwareUrl":      string           // optional
+  },
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
@@ -3264,6 +3269,10 @@ enforces (empty entries dropped). The Nodes page uses it for one thing: a
 WebSocket advert whose name starts with one of them drops that node from the
 cached list at once, without a request, and its name and position are never
 shown. The marker is the public convention operators rename to, not a secret.
+
+`dagiGapLinks` (#1034 M3) lets the Home recruiting card decide whether to
+show without fetching the 29 KB `GET /api/config/dagi`, which Home leaves
+alone until the Find your area field is touched (#1039).
 ---
 
 ## GET /api/config/cache

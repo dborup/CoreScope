@@ -1643,11 +1643,11 @@
         : 'The node detail API call failed: ' + escapeHtml(msg);
       removeDetailMap();
       body.innerHTML =
-        '<div class="node-full-card" style="padding:24px;margin:16px auto;max-width:560px;text-align:center">' +
-          '<div style="font-size:18px;font-weight:600;margin-bottom:8px">' + headline + '</div>' +
-          '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;margin-bottom:12px">' + safePubkey + '</div>' +
-          '<div style="color:var(--text-muted);margin-bottom:16px">' + detail + '</div>' +
-          '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">' +
+        '<div class="node-full-card node-load-error">' +
+          '<div class="node-load-error-title">' + headline + '</div>' +
+          '<div class="mono node-load-error-key">' + safePubkey + '</div>' +
+          '<div class="node-load-error-detail">' + detail + '</div>' +
+          '<div class="node-load-error-actions">' +
             '<a href="#/nodes" class="btn-primary" style="text-decoration:none;padding:6px 14px">← Back to Nodes</a>' +
             '<button id="nodeRetryBtn" class="btn-primary" style="padding:6px 14px">Try again</button>' +
           '</div>' +

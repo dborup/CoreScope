@@ -1831,6 +1831,11 @@ type ClientConfigResponse struct {
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
 	// /api/config/dagi.
 	Dagi bool `json:"dagi"`
+	// DagiGapLinks is dagi.gapLinks (the same as /api/config/dagi's
+	// gapLinks), present only when Dagi is true and a link is set. The Home
+	// recruiting card (#1034 M3) decides from it whether to show, again
+	// without the 29 KB /api/config/dagi.
+	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries
