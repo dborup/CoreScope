@@ -1,16 +1,15 @@
 package main
 
 import (
-	"cmp"
 	"encoding/binary"
 	"math"
 	"math/bits"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -145,14 +144,6 @@ func (b *propHourBits) set(h int32) bool {
 	return true
 }
 
-func (b *propHourBits) has(h int32) bool {
-	if b.last == 0 || h > b.last || h <= b.last-propRingHours {
-		return false
-	}
-	i := uint32(h) % propRingHours
-	return b.w[i/64]&(1<<(i%64)) != 0
-}
-
 // each calls fn for every set hour in [from, to], oldest first.
 func (b *propHourBits) each(from, to int32, fn func(h int32)) {
 	if b.last == 0 {
@@ -239,9 +230,12 @@ type propagationIndex struct {
 	pairs2  []propPair                  // scratch (rebuild)
 	resBuf  []int32                     // scratch: resolved hops of one path
 	txEdges []propEdgeKey               // scratch (bulk)
-	nbrN    int                         // neighbour entries over all short rows (sizes a request's copy)
-	evicted uint64                      // edges dropped by the LRU cap
-	minHour int32                       // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
+	nbrN    int                         // neighbour entries over all short rows (bounds a request's copy)
+	// snapRows, snapNbrs are the rows and neighbours the last snapshot
+	// copied: they size the next one's buffers (#1228 re-review finding 3).
+	snapRows, snapNbrs atomic.Int64
+	evicted            uint64 // edges dropped by the LRU cap
+	minHour            int32  // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
 }
 
 func newPropagationIndex() *propagationIndex {
@@ -1212,17 +1206,22 @@ func (e *propEdge) median() (float64, bool) {
 // lock is held for O(edges), never for the per-hour walk. The edge slice and
 // the row buffers are allocated before the lock.
 func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
-	// Sized before the lock: at most two rows per edge, at most nbrN
-	// neighbours, so the copy under the lock does not grow them (unless
-	// ingest adds rows in between).
+	// Sized before the lock. A snapshot copies only the rows of its edges'
+	// non-observer ends, usually far fewer than all rows, and nearly the
+	// same ones each time (the 14 judged days): the buffers take what the
+	// last snapshot copied plus 1/8, within the bounds of at most two rows
+	// per edge and nbrN neighbours (the first snapshot takes the bounds).
+	// A copy that outgrows them grows them under the lock.
 	ix.mu.RLock()
 	n, rowsN, nbrN := len(ix.edges), len(ix.short), ix.nbrN
 	ix.mu.RUnlock()
-	if rowsN > 2*n {
-		rowsN = 2 * n
+	rowsN = min(rowsN, 2*n)
+	nbrN = min(nbrN, rowsN*propNbrCap)
+	if h := int(ix.snapRows.Load()); h > 0 {
+		rowsN = min(rowsN, h+h/8+16)
 	}
-	if nbrN > rowsN*propNbrCap {
-		nbrN = rowsN * propNbrCap
+	if h := int(ix.snapNbrs.Load()); h > 0 {
+		nbrN = min(nbrN, h+h/8+propNbrCap)
 	}
 	sb := &propSnapBufs{rows: make(map[propNodeKey]int32, rowsN), rowData: make([]propSnapRow, 0, rowsN), nbrs: make([]propNbr, 0, nbrN)}
 	snap := propSnapshot{edges: make([]propSnapEdge, 0, n), b: sb}
@@ -1258,6 +1257,8 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 			row(k.b)
 		}
 	}
+	ix.snapRows.Store(int64(len(sb.rowData)))
+	ix.snapNbrs.Store(int64(len(sb.nbrs)))
 	return snap
 }
 
@@ -1267,8 +1268,7 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 // persistFrom+i (at most 14*24 hours).
 type propWinBits [propRingHours / 64]uint64
 
-func (b *propWinBits) has(i int32) bool { return b[i/64]&(1<<(uint32(i)%64)) != 0 }
-func (b *propWinBits) empty() bool      { return *b == propWinBits{} }
+func (b *propWinBits) empty() bool { return *b == propWinBits{} }
 
 func (b *propWinBits) or(o *propWinBits) {
 	for j := range b {
@@ -1352,43 +1352,15 @@ type propJudgeNode struct {
 	all, own propWinBits // hours with a long edge; with one where it is not the observer end
 	iso      propWinBits // own hours in which it was isolated
 	suspect  bool
-	grid     bool // its far ends are sorted by cell in grid[e0:e1]
+	tree     int32 // 1 + root of its far-end tree; 0 before it is built, -1 for none (no in-range far end)
+	inRange  int32 // its in-range far ends are pts[e0:e0+inRange], the others follow
 }
 
-// propCoMovingGridMin is the number of long edges above which a neighbour's
-// far ends are looked up through the cell grid in propJudge instead of pair
-// by pair. A var so tests can run either path on the same data.
-var propCoMovingGridMin = 16
-
-// propCellEdge is one far end of a node's long edge, by grid cell.
-type propCellEdge struct {
-	key int64
-	e   int32
-}
-
-// propCellStride is the key step of one cell along an axis.
-const propCellStride = 1 << 8
-
-// propCellKey is the grid cell of a position: its point on a sphere of
-// radius 6371 km (haversineKm's), in cubes of propShortNbrKm per axis. A
-// pair under propShortNbrKm apart along the surface is closer still in a
-// straight line (the chord), so it is in the same or an adjacent cube on
-// each axis: the 27 cubes around one end hold every far end near it. A
-// key is > 0, or -1 for a position that is not finite (haversineKm gives
-// NaN for it: never near).
-func propCellKey(lat, lon float64) int64 {
-	la, lo := lat*math.Pi/180, lon*math.Pi/180
-	const r = 6371.0
-	x, y, z := r*math.Cos(la)*math.Cos(lo), r*math.Cos(la)*math.Sin(lo), r*math.Sin(la)
-	if math.IsNaN(x + y + z) {
-		return -1
-	}
-	// |x|, |y|, |z| <= 6371: cells -64..63, offset into 8 bits each.
-	ax := int64(math.Floor(x/propShortNbrKm)) + 128
-	ay := int64(math.Floor(y/propShortNbrKm)) + 128
-	az := int64(math.Floor(z/propShortNbrKm)) + 128
-	return ax*propCellStride*propCellStride + ay*propCellStride + az
-}
+// propCoMovingTreeMin is the number of long edges above which a neighbour's
+// far ends are looked up through a far-end tree (propagation_fartree.go) in
+// propJudge instead of pair by pair. A var so tests can run either path on
+// the same data.
+var propCoMovingTreeMin = 16
 
 // propVerdict is the judgement of one snapshot edge.
 type propVerdict struct {
@@ -1416,14 +1388,15 @@ type propVerdict struct {
 // All hours are judged at once, as bit sets: per (X, N) the co-moving
 // hours are the OR of ew[ex] & ew[ey] over every pair of their edges whose
 // far ends are near each other, independent of the number of hours. A
-// neighbour with at most propCoMovingGridMin long edges is compared pair by
+// neighbour with at most propCoMovingTreeMin long edges is compared pair by
 // pair (|X's edges| x at most 16 distance tests); a bigger one is looked up
-// through a grid of its far ends (propCellKey), sorted once per request, so
-// each of X's edges does 9 binary searches and tests only the far ends in
-// the 27 cells around its partner (all within ~350 km of it), not every
-// edge of N: |X's edges| x |N's edges| was 315 ms per request for two
-// neighbours with 2,499 edges each (#1228 review finding 1). Both paths
-// test every pair that can be near, so the result is the same.
+// through a k-d tree of its far ends (propFarForest), built once per
+// request, so each of X's edges visits O(log |N's edges|) tree nodes plus
+// the leaves near the 100 km boundary, not every edge of N: |X's edges| x
+// |N's edges| was 315 ms per request for two neighbours with 2,499 edges
+// each (#1228 review finding 1), and a 100 km cell grid still 170 ms when
+// the far ends were 111 km apart (re-review finding 1). Both paths give
+// every pair haversineKm's answer, so the result is the same.
 func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	out := make([]propVerdict, len(snap.edges))
 	r := snap.r
@@ -1491,25 +1464,16 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 			x.e1++
 		}
 	}
-	other := func(e, n int32) *nodeInfo {
-		v := &out[e]
-		if v.ia == n {
-			return &r.nodes[v.ib]
+	otherIdx := func(e, n int32) int32 { // the end of edge e that is not n
+		if v := &out[e]; v.ia != n {
+			return v.ia
 		}
-		return &r.nodes[v.ia]
+		return out[e].ib
 	}
-	// cell[a] is the grid cell of the far end of adj[a] (0: not computed
-	// yet), filled on first use; grid[y.e0:y.e1] holds a big neighbour's
-	// far ends sorted by cell, built on first use.
-	var cell []int64
-	var grid []propCellEdge
-	cellAt := func(a int32, n int32) int64 {
-		if cell[a] == 0 {
-			p := other(adj[a], n)
-			cell[a] = propCellKey(p.Lat, p.Lon)
-		}
-		return cell[a]
-	}
+	other := func(e, n int32) *nodeInfo { return &r.nodes[otherIdx(e, n)] }
+	// far holds the far-end trees of the big neighbours, built on first
+	// use.
+	far := propFarForest{ew: ew, rn: r.nodes}
 	// test ORs into cm the hours of mx & ew[ey] when x's partner p is near
 	// y's far end of ey.
 	test := func(cm, mx *propWinBits, p *nodeInfo, ey, yn int32) {
@@ -1529,18 +1493,29 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	// near one of x's partners that hour.
 	coMoving := func(x, y *propJudgeNode, want *propWinBits) propWinBits {
 		var cm propWinBits
-		big := y.e1-y.e0 > int32(propCoMovingGridMin)
-		if big && !y.grid {
-			if cell == nil {
-				cell = make([]int64, len(adj))
-				grid = make([]propCellEdge, len(adj))
+		big := y.e1-y.e0 > int32(propCoMovingTreeMin)
+		if big && y.tree == 0 {
+			if far.pts == nil {
+				far.pts = make([]propFarPt, len(adj))
+				// a tree of n points has under n/2 nodes (leaves hold 4 to 8)
+				far.nodes = make([]propFarNode, 0, (y.e1-y.e0)/2+1)
 			}
+			lo, hi := y.e0, y.e1
 			for a := y.e0; a < y.e1; a++ {
-				grid[a] = propCellEdge{cellAt(a, y.n), adj[a]}
+				pt, ok := propFarPoint(r.nodes, otherIdx(adj[a], y.n), adj[a])
+				if ok {
+					far.pts[lo] = pt
+					lo++
+				} else {
+					hi--
+					far.pts[hi] = pt
+				}
 			}
-			g := grid[y.e0:y.e1]
-			slices.SortFunc(g, func(a, b propCellEdge) int { return cmp.Compare(a.key, b.key) })
-			y.grid = true
+			y.inRange = lo - y.e0
+			y.tree = -1 // no in-range far end: no tree
+			if y.inRange > 0 {
+				y.tree = 1 + far.build(y.e0, lo)
+			}
 		}
 		for a := x.e0; a < x.e1; a++ {
 			ex := adj[a]
@@ -1558,21 +1533,19 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 				}
 				continue
 			}
-			c := cellAt(a, x.n)
-			if c < 0 {
-				continue // no finite position: never near
-			}
-			g := grid[y.e0:y.e1]
-			for dx := int64(-1); dx <= 1; dx++ {
-				for dy := int64(-1); dy <= 1; dy++ {
-					// the z cells -1..+1 of one (x, y) column are adjacent keys
-					mid := c + dx*propCellStride*propCellStride + dy*propCellStride
-					lo, hi := mid-1, mid+1
-					i := sort.Search(len(g), func(i int) bool { return g[i].key >= lo })
-					for ; i < len(g) && g[i].key <= hi; i++ {
-						test(&cm, &mx, p, g[i].e, y.n)
-					}
+			q, ok := propFarPoint(r.nodes, otherIdx(ex, x.n), ex)
+			if !ok {
+				// out of range: haversineKm decides every pair
+				for _, yp := range far.pts[y.e0:y.e1] {
+					test(&cm, &mx, p, yp.e, y.n)
 				}
+				continue
+			}
+			if y.tree > 0 {
+				far.query(y.tree-1, &q, &mx, &cm)
+			}
+			for _, yp := range far.pts[y.e0+y.inRange : y.e1] {
+				test(&cm, &mx, p, yp.e, y.n)
 			}
 		}
 		return cm

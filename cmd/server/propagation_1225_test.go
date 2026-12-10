@@ -584,7 +584,7 @@ func TestPropagation_NeighbourPrefixTwinsStayApart_1225(t *testing.T) {
 	if row == nil || len(row.nbrs) != 2 || ix.nbrN != 2 {
 		t.Fatalf("prefix twins merged: %+v", row)
 	}
-	if !row.nbrs[0].hours.has(490000) || row.nbrs[0].hours.has(490001) || !row.nbrs[1].hours.has(490001) {
+	if !row.nbrs[0].hours.anyIn(490000, 490000) || row.nbrs[0].hours.anyIn(490001, 490001) || !row.nbrs[1].hours.anyIn(490001, 490001) {
 		t.Fatalf("hours went to the wrong twin")
 	}
 }

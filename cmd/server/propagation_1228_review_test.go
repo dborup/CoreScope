@@ -284,26 +284,13 @@ func TestReview1228_SiblingQuietHourVouches(t *testing.T) {
 	}
 }
 
-// The grid lookup of a big neighbour's far ends (propCoMovingGridMin) gives
+// The far-end tree lookup of a big neighbour's far ends (propCoMovingTreeMin) gives
 // byte-identical responses to the pair-by-pair test, on random networks with
 // clusters near and far (so co-moving neighbours occur) and on the co-moving
 // worst case. Review finding 1 of #1228.
-func TestPropagation_CoMovingGridMatchesPairs_1228(t *testing.T) {
-	defer func(v int) { propCoMovingGridMin = v }(propCoMovingGridMin)
-	run := func(s *PacketStore, min int) string {
-		propCoMovingGridMin = min
-		js, err := json.Marshal(s.GetPropagation(propMaxHours))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(js)
-	}
-	check := func(name string, s *PacketStore) {
-		pairs, grid, def := run(s, 1<<30), run(s, 0), run(s, 16)
-		if grid != pairs || def != pairs {
-			t.Fatalf("%s: grid and pair-by-pair responses differ", name)
-		}
-	}
+func TestPropagation_CoMovingTreeMatchesPairs_1228(t *testing.T) {
+	run := func(s *PacketStore, min int) string { return propRunTreeMin(t, s, min) }
+	check := func(name string, s *PacketStore) { propTreeVsPairs(t, name, s) }
 	for seed := int64(1); seed <= 8; seed++ {
 		rnd := rand.New(rand.NewSource(seed))
 		// clusters ~150-600 km apart; nodes within ~60 km of their centre
