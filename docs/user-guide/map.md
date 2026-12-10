@@ -1,71 +1,197 @@
 # Map
 
-The Map page shows all nodes on an interactive map, color-coded by role.
+The Map page shows every node that has a position, drawn by role. The **Map Controls** panel filters what you see, and the layer button adds base maps and, on Danish sites, map layers from Danish public data.
 
-[Screenshot: map with colored markers and controls panel]
+## Markers
 
-## Marker shapes and colors
+Each role has its own shape and colour, so you can tell roles apart without relying on colour.
 
-Each node role has a distinct shape and color:
-
-| Role | Shape | Default Color |
-|------|-------|---------------|
-| Repeater | Diamond | Red |
-| Companion | Circle | Blue |
-| Room | Square | Green |
+| Role | Shape | Default colour |
+|------|-------|----------------|
+| Repeater | Circle | Red |
+| Companion | Square | Blue |
+| Room server | Hexagon | Green |
 | Sensor | Triangle | Orange |
-| Observer | Star | Purple |
+| Observer | Diamond | Purple |
 
-Stale nodes (not heard recently) appear faded.
+- **Size:** repeaters, companions and sensors are drawn slightly smaller than room servers and observers.
+- **Stale nodes** are drawn faded and greyed out (see [Status](#status)).
+- **A node that is also an observer** gets a small star in the corner of its marker.
+- **Observers without a position of their own** are placed at their postcode area. They are drawn dashed and see-through, with a label such as "≈ 8000 Aarhus C".
+- **Colours** can be changed in [Customize](customization.md).
 
-## Hash labels
+### Hash prefix labels
 
-Repeaters can display their short mesh hash ID instead of a plain marker. Toggle **Hash Labels** in the map controls to switch between icon markers and hash-labeled markers.
+With **Hash prefix labels** on (the default), repeaters are drawn as a small tag with their hash prefix instead of a circle, for example `A3` or `3F1C`. The prefix is as long as the repeater's hash size. When the hash size is not known yet, the tag shows the 1-byte prefix followed by "…" and a dashed outline.
+
+### Clusters
+
+With **Cluster markers** on (the default), nodes close together are grouped into a round bubble. The bubble shows the total count, and small coloured badges count each role. The letter is the role: **R** repeater, **C** companion, **M** room server, **S** sensor, **O** observer. For example, "R2 C1" means two repeaters and one companion. Zoom in, or click the bubble, to split it.
 
 ## Map controls
 
-Open the controls panel with the ⚙️ button (top-right corner).
+The **Map Controls** panel sits on the right.
 
-### Node types
+- **On a desktop** it is open when the page loads.
+- **On a phone** (640 px wide or less) it starts closed, so the map gets the whole screen. Its sections fold: opening one closes the others.
+- The ⚙️ button in the top-right corner hides and shows the panel.
 
-Check or uncheck roles to show/hide them on the map. All roles are visible by default.
+The sections, from top to bottom:
 
-### Byte size filter
+### Node Types
 
-Filter nodes by packet size category: All, Small, Medium, Large.
+Tick or untick a role to show or hide it. Each row counts the nodes of that role, split into active and stale. Point at a count to see what it means.
 
-### Status filter
+### Byte Size
 
-Show only active, degraded, or silent nodes.
+**1-byte**, **2-byte** or **3-byte** shows only the repeaters with that hash size, and **All** shows every repeater. Other roles are not affected. A repeater whose hash size is not known yet counts as 1-byte.
 
-### Last heard filter
+### Display
 
-Limit the map to nodes heard within a time window (e.g., 24h, 7d, 30d).
+- **Cluster markers:** group nearby nodes into bubbles (on by default).
+- **Heat map:** shade the map where nodes are, weighted by how many adverts each node has sent.
+- **Hash prefix labels:** draw repeaters as hash-prefix tags (on by default).
+- **Multi-byte support:** mark each repeater by whether it is known to handle multi-byte hashes: confirmed, suspected or unknown.
+- **Geo filter boundary** and **Selected area outline** appear only when the site has a geographic filter, or when you have picked an area.
 
-### Clustering
+Below the Display section, sites with areas or Danish areas (DAGI) show an area picker. See the [Area Filter](area-filter.md) guide.
 
-Enable clustering to group nearby nodes into cluster bubbles. Zoom in to expand clusters.
+### Status
 
-### Neighbor filter
+**All**, **Active** or **Stale**.
 
-Select a reference node to highlight only its direct neighbors.
+- **Active:** the node has been heard recently, from any packet it sent or relayed, not just adverts.
+- **Stale:** not heard for longer than that.
 
-## Show Route
+By default, repeaters and room servers count as active for 72 hours, and companions and sensors for 24 hours. The site operator can change these limits.
 
-Click a node marker, then click **Show Route** in the popup to see the paths packets take to reach that node. Routes are drawn as lines between nodes.
+### Default Scope, Relayed Scope and Configured Scope
 
-## Popups
+Three lists that filter nodes by **scope** (MeshCore region scope). Each list offers **All scopes**, every scope seen in the current node set, and a "no scope" entry.
 
-Click any marker to see:
+- **Default Scope:** the scope the node uses itself, taken from its own adverts or from what its firmware reports. **No scope** shows the nodes that have none.
+- **Relayed Scope:** a scope the repeater has recently carried traffic for. A repeater can relay a scope that is not its own. **No relayed scope** shows the nodes that have relayed none recently. This includes every node that is not a repeater.
+- **Configured Scope:** the scopes the node's firmware reports being set up for, as seen by an observer. **No configured scope** covers nodes that have not reported any.
 
-- Node name and role
-- Public key
-- Last seen timestamp
-- Link to the full node detail page
+### Filters
+
+**Show direct neighbors**, then click a node marker. The map then shows only that node (the "Ref") and the nodes it hears directly. **Show Neighbors** in a node's popup does the same in one step.
+
+### Important Links
+
+**Show important links** draws lines for the most useful links between nodes.
+
+- **Rank by:** Usefulness (composite), Bridge, Redundancy, Traffic share or Affinity only.
+- **Top N links:** a slider from 10 to 200 (50 by default).
+
+If no lines appear, the nodes at either end may have no position, or no scores exist yet for that ranking.
+
+### Last Heard
+
+Shows only nodes heard within the chosen time, from 1 hour to 30 days. The default is 30 days.
+
+### Quick Jump
+
+One button per region with observers. A click moves the map to that region.
+
+## Node popups
+
+Click (or tap) a marker to open its popup:
+
+- **Name and role.** An extra **OBSERVER** badge appears if the node is also an observer. An owner badge appears if someone has claimed the node (see the [Owner guide](owner-guide.md)).
+- **Hash Prefix**, with its size, or "(size unknown)".
+- **Multi-byte** (repeaters, when known): Confirmed, Suspected or Unknown, with the evidence.
+- **Key**, **Location**, **Last Advert** and **Adverts** (the number of adverts seen).
+- The station photo, if the node's owner has added one and it has been approved.
+
+Links and tools at the bottom:
+
+- **View Node →** opens the node's page.
+- **Show Neighbors** shows only this node and its direct neighbours (see [Filters](#filters)).
+- **Terrain profile** starts a [terrain profile](terrain-profile.md) from this node. It is offered on sites with the Danish height model, for nodes with a real position.
+- **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on.
+
+On a phone, a tap on bare map next to a marker closes an open popup.
+
+## Packet routes
+
+The map draws the route a packet took. To open it, go to a packet on the [Packets](packets.md) page and click **View route on map** in its detail pane. The address is `#/map?packet=<hash>`.
+
+- **The line** runs from the first hop to the last. Its colour changes along the way (by default from purple to yellow), so you can follow the order without numbers.
+- **The route panel** (on the left on a desktop) is the main view:
+  - "← Back to packet", and ✕ to close the route.
+  - A summary such as "6 hops · 54 km · 3 unresolved".
+  - The packet itself, for example a decrypted channel message.
+  - **Hop distance:** a small chart of the distance of each hop.
+  - The hop list from **SRC** (sender) to **DST** (destination). Each hop is named where it can be resolved. Badges mark hops that are **unlisted** or **unknown**, have **no GPS**, or come **from payload** (the sender or recipient, decoded from the packet rather than from its path).
+- **Point at a hop** in the list to highlight it on the map. Click the hop to open its details: when it was last heard, its role, SNR and activity, and **↗ Node details** to open the node's page.
+- **Several observers** may have seen the packet along different paths. Then the panel lists each path: click one to show only that path, and **All** to show them all again.
+- The arrow on the panel's edge folds it away.
+- **On a phone** the panel is a bar at the bottom, for example "CHAN · 6 hops · 54 km". Tap it to open the details.
+
+## Path Inspector
+
+The tab on the right edge of the map opens the **Path Inspector**. Type the hash prefixes of a path (1 to 3 bytes each, separated by commas or spaces, for example `2C,A1,F4`) and press **Go**. It lists the candidate nodes for each prefix, scored, and draws them on the map. A link with `?prefixes=2C,A1,F4` opens it filled in.
+
+## Map layers and base maps
+
+The layer button sits under the zoom buttons, in the top-left corner. On a desktop, point at it to open the list. On a phone, tap it.
+
+- **Base maps:** **Auto** follows the site's light or dark theme. The other base maps are the ones the operator has enabled, for example **OSM Standard** or **OpenTopoMap**.
+- **Denmark:** on Danish sites a **Denmark** group holds the Danish base maps and layers. It opens by itself when the map is over Denmark. Its contents depend on what the operator has set up.
+- **Zoom limits:** a layer that only works close in shows its limit on the right, such as "zoom 13+".
+
+### Denmark layers
+
+| Layer | What it shows | Guide |
+|-------|---------------|-------|
+| **Hillshade: terrain** | Shaded relief of the bare ground | [Height model layers](#height-model-layers) |
+| **Hillshade: surface, buildings and trees** | Shaded relief including buildings and trees | [Height model layers](#height-model-layers) |
+| **Contour lines** (zoom 14+) | Height contours | [Height model layers](#height-model-layers) |
+| **Colour by elevation** (zoom 9+) | The ground coloured by height above sea level | [Height model layers](#height-model-layers) |
+| **Protected ancient monuments** (zoom 12+) | Protected monuments and their protection zones | [Ancient monuments](../ancient-monuments.md) |
+| **Antenna sites (mast, tower or rooftop)** (zoom 13+) | Mobile and broadcast antenna sites from Mastedatabasen | [Antenna sites](antenna-sites.md) |
+| **Nearby transmitters (interference)** | Rings around sites that may disturb an 868 MHz receiver | [Antenna sites](antenna-sites.md) |
+
+The Danish base maps (**Skærmkort**, **Skærmkort grå**, **Skærmkort dæmpet**, **Natur- og Friluftskort** and **Aerial photo**) appear under **Base maps** in the same group, when the operator has enabled them.
+
+Two Danish tools do not live in the layer list:
+
+- **[Terrain profile](terrain-profile.md):** the ruler button under ⚙️, or **Terrain profile** in a node popup or on a node page.
+- **[Oblique photos](oblique-photos.md):** **Oblique photo** on a node page, or in a terrain profile.
+
+### Height model layers
+
+These layers come from Danmarks Højdemodel (DHM), the Danish national height model. They cover Denmark only.
+
+- **Hillshade: terrain** shades the bare ground as if lit from the side, so hills and valleys stand out.
+- **Hillshade: surface, buildings and trees** does the same for the surface, including buildings and trees. Only one hillshade can be on at a time.
+- **Contour lines** draws height contours. They appear from zoom 14.
+- **Colour by elevation** colours the ground by its height above sea level: teal for the lowest land, then green, yellow, orange and red, up to plum on the highest hills. It appears from zoom 9.
+  - While it is on, a colour scale with the heights in metres sits under its row in the layer list.
+  - It is drawn under the hillshade, so the two can be combined.
+
+**Customize → Display → DHM Map Overlays** sets what this browser starts with:
+
+- **Hillshade by default:** Off, Terrain, or Surface, buildings and trees.
+- **Show contour lines by default**, and **Contour lines from zoom**.
+- **Elevation colours opacity (%)**: 60 % by default.
+
+## Links to a map view
+
+The address of the Map page can carry the view and the layers, so a link opens the same map for someone else.
+
+- `#/map?lat=56.15&lon=10.2&zoom=12`: the centre and zoom.
+- `#/map?node=<public key>`: zooms to that node and opens its popup.
+- `#/map?packet=<hash>`: a packet's route.
+- `#/map?profile=<A>,<B>`: a terrain profile (see [Terrain profile](terrain-profile.md#links)).
+- Layers: `masts=0` turns antenna sites off and `mastsInt=1` turns the interference rings on. `terrain=terrain` or `terrain=surface` picks a hillshade. `contours=1`, `elevation=1` and `heritage=1` turn on contour lines, elevation colours and ancient monuments.
+
+Without a view in the link, the map opens where you left it last time, or at the site's default view.
 
 ## Tips
 
-- Zoom in on dense areas to see individual nodes
-- Use the role checkboxes to isolate repeaters and understand coverage
-- The neighbor filter is great for seeing which nodes can directly hear each other
-- Node colors are [customizable](customization.md) in the theme settings
+- Zoom in on dense areas, or turn off **Cluster markers**, to see single nodes.
+- Untick everything but **Repeaters** in Node Types to see the backbone of the mesh.
+- **Show Neighbors** in a popup is the quickest way to see which nodes hear each other directly.
+- Before you put up a node in Denmark, a [terrain profile](terrain-profile.md) to the nearest repeater tells you whether hills or buildings are in the way. [Antenna sites](antenna-sites.md) show strong transmitters nearby.
