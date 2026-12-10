@@ -473,10 +473,12 @@ test('regions dedupe case-insensitively; first/last/spread; flagged count', () =
 test('summaryRows: label/value pairs for the card', () => {
   const m = sampleModel();
   const s = LF.summarizeFollow(m, haversineKm);
-  const rows = LF.summaryRows(s, (sec) => 'T' + (sec - T0));
+  const fmtDist = (km) => '<' + km.toFixed(2) + '>';
+  const rows = LF.summaryRows(s, (sec) => 'T' + (sec - T0), fmtDist);
   const by = {}; for (const r of rows) by[r.label] = r.value;
   assert.strictEqual(by['Hops (max)'], '3');
-  assert.strictEqual(by['Longest single hop'], s.longestKm.toFixed(1) + ' km (Relay A → name-OBS3) · 1 hop without position');
+  // #1033: the distance goes through the injected formatter (km or mi).
+  assert.strictEqual(by['Longest single hop'], fmtDist(s.longestKm) + ' (Relay A → name-OBS3) · 1 hop without position');
   assert.strictEqual(by.Observers, '5 (2 with unreliable clock)');
   assert.strictEqual(by['First / last heard'], 'T1 / T90 (+89 s)');
   assert.strictEqual(by['Regions reached'], 'AAR, CPH, ODE');
@@ -484,12 +486,12 @@ test('summaryRows: label/value pairs for the card', () => {
 
 test('summaryRows for DIRECT and for no data', () => {
   const d = LF.summarizeFollow(reduce(advertDetail([obs(1, 'OBS4', T0, ['AA'])], { route_type: 2 })), haversineKm);
-  const by = {}; for (const r of LF.summaryRows(d, String)) by[r.label] = r.value;
+  const by = {}; for (const r of LF.summaryRows(d, String, String)) by[r.label] = r.value;
   assert.strictEqual(by['Hops (max)'], '—');
   assert.strictEqual(by['Longest single hop'], '—');
   assert.strictEqual(by['Regions reached'], '—');
   const e = LF.summarizeFollow(reduce({}), haversineKm);
-  const be = {}; for (const r of LF.summaryRows(e, String)) be[r.label] = r.value;
+  const be = {}; for (const r of LF.summaryRows(e, String, String)) be[r.label] = r.value;
   assert.strictEqual(be.Observers, '0');
   assert.strictEqual(be['First / last heard'], '—');
 });
