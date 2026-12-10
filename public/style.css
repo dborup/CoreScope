@@ -418,6 +418,12 @@
   --obs-score-good: var(--status-green);
   --obs-score-warn: var(--status-amber);
   --obs-score-bad: var(--status-red);
+  /* #1197 M3 — the Map's dashed lines from an approximate observer to its
+     neighbours, and its spread circle. They follow the observer role colour
+     (nodeColors.observer); themeable on their own via the customizer
+     (obsApproxLine/obsApproxSpread). map.js reads them when it draws. */
+  --obs-approx-line: var(--mc-role-observer);
+  --obs-approx-spread: var(--mc-role-observer);
   /* Its icons (the Phosphor sprite's map-pin and warning paths) as CSS masks,
      like --owner-icon-*: no <svg><use> per Observers table row. */
   --obs-icon-gps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M128,64a40,40,0,1,0,40,40A40,40,0,0,0,128,64Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,128Zm0-112a88.1,88.1,0,0,0-88,88c0,31.4,14.51,64.68,42,96.25a254.19,254.19,0,0,0,41.45,38.3,8,8,0,0,0,9.18,0A254.19,254.19,0,0,0,174,200.25c27.45-31.57,42-64.85,42-96.25A88.1,88.1,0,0,0,128,16Zm0,206c-16.53-13-72-60.75-72-118a72,72,0,0,1,144,0C200,161.23,144.53,209,128,222Z'/%3E%3C/svg%3E");
@@ -8556,6 +8562,17 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-approx-popup dt { color: var(--text-muted); }
 .obs-approx-popup dd { margin: 0; }
 .obs-approx-link { display: block; margin-top: 8px; font-size: 12px; color: var(--link-color); }
+/* #1197 M3: the spread circle's label and an off-map neighbour's name on
+ * the Map (permanent Leaflet tooltips, text only), on the theme's surfaces. */
+.leaflet-tooltip.obs-approx-spread-label, .leaflet-tooltip.obs-approx-nb-label { background: var(--card-bg); color: var(--text);
+  border: 1px solid var(--border); box-shadow: none; font-size: 11px; padding: 2px 6px; }
+.leaflet-tooltip.obs-approx-spread-label::before, .leaflet-tooltip.obs-approx-nb-label::before { display: none; }
+/* The popup docks as a sheet at the map's bottom while its overlay is
+ * drawn (map.js dockApproxSheet; full width on a phone), so the lines
+ * north of the marker are not under it: no tip (it points at nothing
+ * there) and no margin under it, so its measured height is all it covers. */
+.leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
+.leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the
