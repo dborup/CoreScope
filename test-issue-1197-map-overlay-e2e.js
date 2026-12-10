@@ -42,11 +42,13 @@
  *   8-character prefix and its name are in no approx-neighbors body and
  *   nowhere in the DOM.
  *
- * The default phone path (PR#1240 review F2, F3), at 375x560 light and
- * 360x640 dark with touch and clustering on (the default), every step a
+ * The default phone path (PR#1240 review F2, F3), at 375x560 light,
+ * 360x640 dark and 740x360 light (a landscape phone, side sheet: PR#1264)
+ * with touch and clustering on (the default), every step a
  * real tap: cold #/home, the bottom bar's Map tab, the clusters down to
  * the Aarhus marker, the marker. The popup docks as a sheet at the map's
- * bottom and the overlay is fitted above it: every line end, the dot and
+ * bottom (its right edge at 740x360) and the overlay is fitted above (to
+ * the left of) it: every line end, the dot and
  * its name, the spread label and the marker are on the map and not under
  * the sheet, and 85% or more of the circle's height is above it (zooming
  * out further would cluster the marker and close the popup). After a pan
@@ -379,10 +381,10 @@ function aarhusPopupOptions(page) {
 }
 const PLAIN = { offset: [0, 7], maxWidth: 280, maxHeight: null, autoPan: true, cls: false };
 
-async function clusterPathCase(page, base, theme, label) {
+async function clusterPathCase(page, base, theme, label, mode, closeByScript) {
   await openViaClusters(page, base);
   const g = await overlayGeometry(page);
-  assertSheetClear(g, label, 'full');
+  assertSheetClear(g, label, mode);
   assert.deepEqual(await page.$eval('[data-testid="obs-approx-placed-from"]', e => e.textContent), '3 neighbours');
   await assertNoSecrets(page);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -400,7 +402,10 @@ async function clusterPathCase(page, base, theme, label) {
 
   // The x clears it all, and the marker's popup is a plain one again.
   page._stage = 'close';
-  await closePopup(page, true);
+  if (closeByScript) {
+    await page.evaluate(() => window.__mc_map.closePopup());
+    await page.waitForFunction(() => !document.querySelector('.leaflet-popup'), null, { timeout: 5000 });
+  } else await closePopup(page, true);
   await waitShapes(page, 0);
   assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
   assert.equal(await page.$$eval('.obs-approx-spread-label, .obs-approx-nb-label, path.obs-approx-spread', l => l.length), 0);
@@ -634,11 +639,17 @@ async function main() {
       const raw = JSON.stringify(nb).toLowerCase();
       for (const sec of SECRETS) assert.ok(!raw.includes(sec.toLowerCase()), 'served: ' + sec);
     });
-    for (const [theme, viewport] of [['light', { width: 375, height: 560 }], ['dark', { width: 360, height: 640 }]]) {
+    // 740x360: a landscape phone, where #1256 caps a marker popup's height
+    // on open (PR#1264): the side sheet still clears the overlay, and is a
+    // plain popup again after. Its x lies under the open Map Controls
+    // panel there (on master too, reported in PR#1264), so it is closed by
+    // script until that is fixed.
+    for (const [theme, viewport, mode, closeByScript] of [['light', { width: 375, height: 560 }, 'full'], ['dark', { width: 360, height: 640 }, 'full'],
+      ['light', { width: 740, height: 360 }, 'side', true]]) {
       const label = 'phone-' + viewport.width + 'x' + viewport.height;
       await step(label + ' ' + theme + ': clustering on, Home -> Map tab -> cluster taps -> marker; the sheet clears the overlay', async () => {
         const page = await newPage(browser, theme, viewport, true, true);
-        try { await clusterPathCase(page, srv.base, theme, label); }
+        try { await clusterPathCase(page, srv.base, theme, label, mode, closeByScript); }
         catch (e) {
           const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), hash: location.hash }; }).catch(() => null);
           e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;

@@ -7845,13 +7845,17 @@ body.embed .warmup-pills { display: none !important; }
 .map-popup-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: flex-start; }
 .map-popup-tools:empty { display: none; }
 /* #1256: a popup too tall for the map scrolls (MapChromeFit maxHeight); its
-   actions stay at the bottom of what shows, so they are never scrolled out
-   of reach. Only a scrolled popup is changed. */
-.leaflet-popup-scrolled .map-popup-tools {
+   footer (View Node, Show Neighbors and the actions) stays at the bottom of
+   what shows, so none of them is scrolled out of reach, and its top line
+   shows that the content goes on above it (PR#1264 review F1). Only a
+   scrolled popup is changed. */
+.leaflet-popup-scrolled .map-popup-foot {
   position: sticky; bottom: 0; z-index: 1;
-  margin-top: 0; padding: 6px 0 2px;
+  padding-bottom: 2px;
   background: var(--card-bg);
+  border-top: 1px solid var(--border);
 }
+.leaflet-popup-scrolled .map-popup-foot .map-popup-tools { margin-top: 2px; }
 /* #1146: the station photo in a node popup, as wide as the popup's text
  * (the percentage width adds nothing to Leaflet's width measurement; the
  * E2E pins that the popup keeps its width). The fixed height keeps it from
