@@ -363,6 +363,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       }
       return out;
     }
+    // The cold link fitted Aarhus (#740 owner decision of 2026-12-10,
+    // replacing decision 7). The viewer then leaves the map elsewhere: the
+    // returns below (#/map, no area in the link) must keep that view.
+    await page.evaluate(() => localStorage.setItem('map-view', JSON.stringify({ lat: 40, lng: -100, zoom: 5 })));
     let first = null;
     for (let i = 0; i < 4; i++) {
       await page.evaluate(() => { location.hash = '#/packets'; });
@@ -380,7 +384,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       assert(now.dagi === 0, 'a closed DAGI picker left ' + now.dagi + ' window/document listeners');
       assert(now.settings === 1, 'dagi-settings-changed listeners: ' + now.settings);
     }
-    // A return to the Map is no pick: the map stays where the user left it.
+    // A return to the Map (#/map) is no pick and names no area: the map
+    // stays where the user left it.
     const cover = await outlineCover(page);
     assert(cover.w === 0 || cover.h === 0, 'a return to the Map fitted the area: ' + JSON.stringify(cover));
     await ctx.close();
