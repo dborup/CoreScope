@@ -8670,6 +8670,21 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-score-card-heading:focus { outline: none; }
 .obs-score-card .obs-score-breakdown { max-width: 640px; }
 .obs-score-card .obs-pos-help-links { margin: 10px 0 0; }
+/* The detail page's Score card in .obs-info-grid: a stat card that is ONE
+ * button opening the breakdown panel below the grid. The value carries the
+ * band's bar under it, as the breakdown's total does. */
+.obs-score-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  width: 100%; min-width: 0; min-height: 44px; font: inherit; color: var(--text); cursor: pointer;
+}
+.obs-score-stat:hover { border-color: var(--accent); }
+.obs-score-stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-stat-value { padding-bottom: 2px; border-bottom: 3px solid var(--obs-score-band, transparent); font-variant-numeric: tabular-nums; }
+.obs-score-stat-value.text-muted { color: var(--text-muted); }
+.obs-score-stat-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.obs-score-stat-caret { transition: transform 0.15s; }
+.obs-score-stat[aria-expanded="true"] .obs-score-stat-caret { transform: rotate(180deg); }
+.obs-score-region[hidden] { display: none; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }

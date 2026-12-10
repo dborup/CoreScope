@@ -9,14 +9,16 @@
  * /api request is counted.
  *
  *   1. Detail page, 1280x800 and 375x560 with touch, light and dark, cold
- *      start: the Score card is the first block, above the stat grid; LAG's
- *      total, band (the computed --obs-score-warn) and deductions; one
+ *      start: the breakdown panel is below the stat grid, closed until the
+ *      Score card in the grid is pressed (the follow-up; the card itself is
+ *      test-issue-1183-score-stat-card-e2e.js); LAG's total, band (the computed --obs-score-warn) and deductions; one
  *      clock-skew request, the one the page already made; a deduction
  *      (≥ 44 px, real tap on the phone) opens its help and Escape returns
  *      focus to it; NEVER, OFFLINE (capped) and PERFECT read right; no
  *      sideways scroll on the phone.
- *   2. Deep link #/observers/{id}?section=score: the card heading takes the
- *      focus and is inside the viewport, and a reload restores it.
+ *   2. Deep link #/observers/{id}?section=score: the panel is open, its
+ *      heading takes the focus and is inside the viewport, and a reload
+ *      restores it; without the link the panel stays closed.
  *   3. My Mesh, 1280x800 and 375x560 with touch, light and dark: three
  *      observer cards (one with no node row), each with a Score row in
  *      "Observer reporting"; ONE clock-skew request and no per-observer
@@ -54,6 +56,7 @@ const SKEW = [
 const LAG_DEDS = [['Naive timestamps, Clock off by 67 min −20', 'clock'], ['Packets lag the status −10', 'packets'], ['Neighbour reports stopped −10', 'neighbors']];
 const NEVER_DEDS = [['Position missing −20', 'position'], ['No packet ever −20', 'packets'], ['Clock off by 7 min −10', 'clock-offset']];
 const CARD = '[data-testid="obs-detail-score"]';
+const STAT = '[data-testid="obs-detail-score-card"]';
 const BD = 'dialog[data-testid="obs-score-breakdown"]';
 const HELP = 'dialog[data-testid="obs-help"]';
 const ANY_DLG = 'dialog.obs-pos-help';
@@ -129,7 +132,8 @@ async function cardOf(page) {
     none: !!c.querySelector('.obs-score-none'),
     deds: [...c.querySelectorAll('.obs-score-ded')].map(b => [b.querySelector('.obs-score-ded-label').textContent, b.getAttribute('data-help')]),
     minH: Math.min(...[...c.querySelectorAll('.obs-score-ded')].map(b => b.getBoundingClientRect().height), 999),
-    aboveGrid: !!(c.compareDocumentPosition(document.querySelector('.obs-info-grid')) & Node.DOCUMENT_POSITION_FOLLOWING),
+    belowGrid: !!(c.compareDocumentPosition(document.querySelector('.obs-info-grid')) & Node.DOCUMENT_POSITION_PRECEDING),
+    open: !c.parentElement.hidden,
     img: !!c.querySelector('img'),
   }));
 }
@@ -150,10 +154,13 @@ async function helpThenEscape(page, btnSel, topic, touch) {
 async function detail(page, base, theme, touch) {
   const tag = (touch ? 'phone-' : 'desktop-') + theme;
   await page.goto(base + '/#/observers/' + LAG);
-  await page.waitForSelector(CARD + ' .obs-score-total', { timeout: 20000 });
+  await page.waitForSelector(CARD + ' .obs-score-total', { state: 'attached', timeout: 20000 });
+  assert.equal((await cardOf(page)).open, false, 'the breakdown is closed on load');
+  await press(page, STAT, touch);
+  await page.waitForSelector(CARD + ' .obs-score-total', { timeout: 5000 });
   const c = await cardOf(page);
-  assert.equal(c.heading, 'Score');
-  assert.ok(c.aboveGrid, 'the card is above the stat grid');
+  assert.equal(c.heading, 'Score breakdown');
+  assert.ok(c.belowGrid, 'the breakdown is below the stat grid');
   assert.equal(c.total, '60 %');
   assert.deepEqual(c.deds, LAG_DEDS);
   assert.ok(c.minH >= 44, 'deduction under 44 px: ' + c.minH);
@@ -200,9 +207,10 @@ async function deepLink(page, base) {
   await focused();
   assert.ok((await page.evaluate(() => location.hash)).includes('section=score'));
   await page.goto(base + '/#/observers/' + NEVER);
-  await page.waitForSelector(CARD + ' .obs-score-total', { timeout: 20000 });
+  await page.waitForSelector(CARD + ' .obs-score-total', { state: 'attached', timeout: 20000 });
   await page.waitForTimeout(800);
   assert.notEqual(await page.evaluate(() => document.activeElement && document.activeElement.id), 'obsScoreHeading', 'no focus without the link');
+  assert.equal((await cardOf(page)).open, false, 'no open breakdown without the link');
 }
 
 const mmScore = id => '.my-node-card[data-key="' + id + '"] [data-mnc-score-slot] .obs-score';
@@ -313,7 +321,7 @@ async function heldClock(browser, base) {
   try {
     const clock = await holdClock(page);
     await page.goto(base + '/#/observers/' + LAG);
-    await page.waitForSelector(CARD + ' .obs-score-loading', { timeout: 20000 });
+    await page.waitForSelector(CARD + ' .obs-score-loading', { state: 'attached', timeout: 20000 });
     assert.ok(clock.held.length >= 1, 'the clock-skew answer is held');
     const c = await cardOf(page);
     assert.equal(c.total, null, 'no number while loading');

@@ -1,0 +1,332 @@
+/**
+ * #1183 follow-up — the observer detail page's score is a stat card in the
+ * grid, its breakdown on demand. On its own Go server through the #1055
+ * harness (tests/e2e-1055-live.js), seeded with
+ * test-fixtures/seed-1183-observer-score.sql (M2's seed; the scores are
+ * calculated by hand in its header). /api/observers/clock-skew is stubbed
+ * with page.route (the fixture cannot calibrate clocks).
+ *
+ *   1. 1280x800 and 375x560 with touch (real taps), light and dark, cold
+ *      start: no Score panel above the grid and none open on load; the
+ *      Score card is a <button> in .obs-info-grid right after Status, with
+ *      "Score", "60 %", the band's bar (--obs-score-warn) and "3 things to
+ *      fix", aria-expanded false and aria-controls the panel; a press opens
+ *      the breakdown below the grid, as wide as the grid, writes
+ *      ?section=score with no history entry; a deduction opens its help and
+ *      Escape returns focus to it; a second press closes the panel and drops
+ *      ?section=score. On the phone the card sits inside its grid column and
+ *      the open panel scrolls nothing sideways.
+ *   2. Keyboard (1280x800): Enter and Space toggle the card.
+ *   3. #/observers/{id}?section=score, both sizes: the panel is open, the
+ *      card says so, the panel heading has focus and is in view.
+ *   4. A held clock-skew answer: the card says Loading…, the deep-linked
+ *      panel stays open while the score fills in, and the card keeps focus.
+ *   5. PERFECT: "100 %", "Nothing to fix".
+ *
+ * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
+ * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
+ *   node test-issue-1183-score-stat-card-e2e.js
+ */
+'use strict';
+
+const assert = require('assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
+const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
+
+const SHOTS = process.env.SCREENSHOT_DIR || '';
+const PERFECT = '1183d10000000000000000000000000000000000000000000000000000000001';
+const LAG = '1183d30000000000000000000000000000000000000000000000000000000003';
+const NEVER = '1183d40000000000000000000000000000000000000000000000000000000004';
+const SEED = 'test-fixtures/seed-1183-observer-score.sql';
+const SKEW = [
+  { observerID: LAG, offsetSec: 4000, samples: 6 },
+  { observerID: NEVER, offsetSec: 400, samples: 3 },
+];
+const STAT = '[data-testid="obs-detail-score-card"]';
+const PANEL = '#obsScoreRegion';
+const BREAKDOWN = '[data-testid="obs-detail-score"]';
+const HELP = 'dialog[data-testid="obs-help"]';
+const ANY_DLG = 'dialog.obs-pos-help';
+const PHONE = { width: 375, height: 560 };
+const DESK = { width: 1280, height: 800 };
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✅ ' + name); }
+  catch (e) { failed++; console.error('  ❌ ' + name + ': ' + (e && e.stack || e)); }
+}
+
+// Touch without isMobile, as the M3 suite does: the detail header is wider
+// than 375 px on master already and isMobile would zoom the page out.
+async function newPage(browser, theme, viewport, touch) {
+  const context = await browser.newContext({ viewport, hasTouch: !!touch, serviceWorkers: 'block' });
+  await context.addInitScript(t => {
+    if (sessionStorage.getItem('e2e1183card')) return;
+    sessionStorage.setItem('e2e1183card', '1');
+    localStorage.setItem('meshcore-theme', t);
+    localStorage.setItem('meshcore-user-level', 'experienced');
+    ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
+      .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
+  }, theme);
+  await context.route('**/api/observers/clock-skew*', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) }));
+  const page = await context.newPage();
+  page._errors = [];
+  page.on('pageerror', e => page._errors.push(String(e)));
+  return page;
+}
+
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(SHOTS, '1183-card-' + name + '.png') });
+}
+
+async function press(page, sel, touch) {
+  if (touch) {
+    await page.$eval(sel, b => b.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(300);
+    await tapWhenSettled(page, sel, { minHeight: 44 });
+  } else {
+    await page.click(sel);
+  }
+}
+
+const waitValue = (page, want) => page.waitForFunction(([s, w]) => {
+  const v = document.querySelector(s + ' .obs-score-stat-value');
+  return v && v.textContent === w;
+}, [STAT, want], { timeout: 20000 });
+
+// Where the card and the panel are, and what they say.
+async function layout(page) {
+  return page.evaluate(([stat, panel]) => {
+    const grid = document.querySelector('.obs-info-grid');
+    const card = document.querySelector(stat);
+    const region = document.querySelector(panel);
+    const g = grid.getBoundingClientRect(), c = card.getBoundingClientRect(), r = region.getBoundingClientRect();
+    const prev = card.previousElementSibling;
+    return {
+      inGrid: card.parentElement === grid,
+      tag: card.tagName,
+      afterStatus: !!(prev && prev.querySelector('.stat-label') && prev.querySelector('.stat-label').textContent === 'Status'),
+      label: card.querySelector('.stat-label').textContent,
+      value: card.querySelector('.obs-score-stat-value').textContent,
+      hint: card.querySelector('.obs-score-stat-hint').textContent.trim(),
+      expanded: card.getAttribute('aria-expanded'),
+      controls: card.getAttribute('aria-controls'),
+      // Nothing of the score's breakdown before the grid (the old top panel).
+      scoreAbove: [...document.querySelectorAll('.obs-score-card, ' + panel)]
+        .some(e => !!(e.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      panelVisible: !region.hidden && r.height > 0 && getComputedStyle(region).display !== 'none',
+      panelBelow: r.top >= g.bottom - 1,
+      panelWidth: Math.round(r.width), gridWidth: Math.round(g.width),
+      card: { left: c.left, right: c.right, width: c.width, height: c.height, scroll: card.scrollWidth - card.clientWidth },
+      vw: document.documentElement.clientWidth,
+    };
+  }, [STAT, PANEL]);
+}
+
+async function bandColour(page) {
+  return page.evaluate(s => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--obs-score-warn)';
+    document.body.appendChild(probe);
+    const want = getComputedStyle(probe).color;
+    probe.remove();
+    return { got: getComputedStyle(document.querySelector(s + ' .obs-score-stat-value')).borderBottomColor, want };
+  }, STAT);
+}
+
+// The detail header ("Compare with…", #1640) is 491 px wide at 375 px on
+// master already, so the page as a whole scrolls sideways before this
+// change. What this change owns: the card and the open panel stay inside
+// the screen, scroll nothing themselves, and opening the panel does not
+// widen the page.
+async function fitsScreen(page) {
+  const w = await page.evaluate(([stat, panel]) => {
+    const vw = document.documentElement.clientWidth;
+    const box = e => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, scroll: e.scrollWidth - e.clientWidth }; };
+    const out = { vw, card: box(document.querySelector(stat)) };
+    const region = document.querySelector(panel);
+    if (!region.hidden) {
+      out.panel = box(region);
+      out.inner = [...region.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > vw + 1).map(e => e.className).slice(0, 5);
+    }
+    return out;
+  }, [STAT, PANEL]);
+  for (const k of ['card', 'panel']) {
+    if (!w[k]) continue;
+    assert.ok(w[k].left >= 0 && w[k].right <= w.vw + 1 && w[k].scroll <= 0, k + ' sideways: ' + JSON.stringify(w));
+  }
+  assert.deepEqual(w.inner || [], [], 'nothing in the panel reaches past the screen');
+}
+const pageWidth = page => page.evaluate(() => document.documentElement.scrollWidth);
+
+async function cardFlow(page, base, theme, touch) {
+  const tag = (touch ? 'phone-' : 'desktop-') + theme;
+  await page.goto(base + '/#/observers/' + LAG);
+  await waitValue(page, '60 %');
+  let l = await layout(page);
+  assert.equal(l.scoreAbove, false, 'no score panel above the grid');
+  assert.equal(l.panelVisible, false, 'the breakdown is closed on load');
+  assert.ok(l.inGrid, 'the Score card is in .obs-info-grid');
+  assert.equal(l.tag, 'BUTTON');
+  assert.ok(l.afterStatus, 'the Score card follows Status');
+  assert.deepEqual([l.label, l.value, l.hint, l.expanded, l.controls], ['Score', '60 %', '3 things to fix', 'false', 'obsScoreRegion']);
+  const band = await bandColour(page);
+  assert.equal(band.got, band.want, 'the bar is --obs-score-warn');
+  assert.ok(l.card.height >= 44, 'the card is a 44 px target: ' + l.card.height);
+  if (touch) await fitsScreen(page);
+  const widthClosed = await pageWidth(page);
+  await shot(page, 'closed-' + tag);
+
+  const hist = await page.evaluate(() => history.length);
+  await press(page, STAT, touch);
+  await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
+  l = await layout(page);
+  assert.equal(l.expanded, 'true');
+  assert.ok(l.panelVisible && l.panelBelow, 'the breakdown opens below the grid: ' + JSON.stringify(l));
+  assert.ok(Math.abs(l.panelWidth - l.gridWidth) <= 1, 'the panel is as wide as the grid: ' + l.panelWidth + ' vs ' + l.gridWidth);
+  assert.ok((await page.evaluate(() => location.hash)).endsWith('?section=score'), 'the link says the panel is open');
+  assert.equal(await page.evaluate(() => history.length), hist, 'no history entry');
+  assert.equal(await page.$eval(BREAKDOWN + ' h3', h => h.textContent), 'Score breakdown');
+  assert.equal(await page.$eval(BREAKDOWN + ' .obs-score-total', t => t.textContent), '60 %');
+  if (touch) await fitsScreen(page);
+  assert.equal(await pageWidth(page), widthClosed, 'opening the panel does not widen the page');
+  await shot(page, 'open-' + tag);
+
+  // A deduction's help, then focus back on that deduction.
+  const ded = BREAKDOWN + ' .obs-score-ded[data-help="packets"]';
+  await press(page, ded, touch);
+  await page.waitForSelector(HELP + '[open]', { timeout: 5000 });
+  assert.equal(await page.$eval(HELP, d => d.getAttribute('data-topic')), 'packets');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(sel => !document.querySelector(sel), ANY_DLG, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('data-help')), 'packets', 'focus returns to the deduction');
+
+  await press(page, STAT, touch);
+  await page.waitForFunction(s => document.querySelector(s).hidden, PANEL, { timeout: 5000 });
+  l = await layout(page);
+  assert.equal(l.expanded, 'false');
+  assert.equal(l.panelVisible, false);
+  assert.ok(!(await page.evaluate(() => location.hash)).includes('section='), 'the link drops ?section=score');
+  assert.deepEqual(page._errors, []);
+}
+
+async function keyboard(page, base) {
+  await page.goto(base + '/#/observers/' + LAG);
+  await waitValue(page, '60 %');
+  await page.focus(STAT);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
+  assert.equal(await page.$eval(STAT, b => b.getAttribute('aria-expanded')), 'true');
+  await page.keyboard.press('Space');
+  await page.waitForFunction(s => document.querySelector(s).hidden, PANEL, { timeout: 5000 });
+  assert.equal(await page.$eval(STAT, b => b.getAttribute('aria-expanded')), 'false');
+  assert.equal(await page.evaluate(s => document.activeElement === document.querySelector(s), STAT), true, 'focus stays on the card');
+  assert.deepEqual(page._errors, []);
+}
+
+async function deepLink(page, base, tag) {
+  await page.goto(base + '/#/observers/' + NEVER + '?section=score');
+  await page.waitForFunction(() => {
+    const a = document.activeElement;
+    if (!a || a.id !== 'obsScoreHeading') return false;
+    const r = a.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight;
+  }, null, { timeout: 20000 });
+  await waitValue(page, '50 %');
+  const l = await layout(page);
+  assert.equal(l.expanded, 'true');
+  assert.ok(l.panelVisible && l.panelBelow, JSON.stringify(l));
+  assert.equal(l.hint, '3 things to fix');
+  await fitsScreen(page);
+  await shot(page, 'deeplink-' + tag);
+  assert.deepEqual(page._errors, []);
+}
+
+async function heldClock(browser, base) {
+  const page = await newPage(browser, 'dark', PHONE, true);
+  try {
+    const held = [];
+    let released = false;
+    await page.context().route('**/api/observers/clock-skew*', r => {
+      if (released) return r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) });
+      held.push(r);
+    });
+    await page.goto(base + '/#/observers/' + LAG + '?section=score');
+    await waitValue(page, 'Loading…');
+    assert.ok(held.length >= 1, 'the clock-skew answer is held');
+    let l = await layout(page);
+    assert.deepEqual([l.hint, l.expanded, l.panelVisible], ['', 'true', true]);
+    assert.equal(await page.$eval(BREAKDOWN + ' .obs-score-loading', e => e.textContent), 'Loading…');
+    await page.focus(STAT);
+    released = true;
+    for (const r of held.splice(0)) await r.fulfill({ contentType: 'application/json', body: JSON.stringify(SKEW) });
+    await waitValue(page, '60 %');
+    l = await layout(page);
+    assert.deepEqual([l.hint, l.expanded, l.panelVisible, l.inGrid, l.afterStatus], ['3 things to fix', 'true', true, true, true]);
+    assert.equal(await page.$$eval(STAT, e => e.length), 1, 'one Score card');
+    assert.equal(await page.evaluate(s => document.activeElement === document.querySelector(s), STAT), true, 'the card keeps focus when the score fills in');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+}
+
+async function perfect(page, base) {
+  await page.goto(base + '/#/observers/' + PERFECT);
+  await waitValue(page, '100 %');
+  const l = await layout(page);
+  assert.equal(l.hint, 'Nothing to fix');
+  assert.equal(l.panelVisible, false);
+}
+
+async function main() {
+  const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1183-card-'));
+  console.log('\n=== #1183 follow-up: the Score card in the detail grid E2E ===');
+  const srv = await startServer(serverBin, dir, {}, SEED);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  try {
+    for (const theme of ['light', 'dark']) {
+      for (const touch of [false, true]) {
+        const vp = touch ? PHONE : DESK;
+        await step(vp.width + 'x' + vp.height + (touch ? ' touch ' : ' ') + theme + ': the card in the grid, the breakdown on demand, help and focus', async () => {
+          const page = await newPage(browser, theme, vp, touch);
+          try { await cardFlow(page, srv.base, theme, touch); }
+          finally { await page.context().close(); }
+        });
+      }
+    }
+    await step('1280x800 keyboard: Enter and Space toggle the card', async () => {
+      const page = await newPage(browser, 'light', DESK, false);
+      try { await keyboard(page, srv.base); }
+      finally { await page.context().close(); }
+    });
+    for (const [vp, touch, theme] of [[DESK, false, 'dark'], [PHONE, true, 'light']]) {
+      await step('deep link ' + vp.width + 'x' + vp.height + ' ' + theme + ': ?section=score opens the breakdown and focuses it', async () => {
+        const page = await newPage(browser, theme, vp, touch);
+        try { await deepLink(page, srv.base, (touch ? 'phone-' : 'desktop-') + theme); }
+        finally { await page.context().close(); }
+      });
+    }
+    await step('held clock-skew answer 375x560 touch dark: Loading…, the open panel and the focus survive the fill-in', async () => {
+      await heldClock(browser, srv.base);
+    });
+    await step('1280x800: a perfect observer says Nothing to fix', async () => {
+      const page = await newPage(browser, 'light', DESK, false);
+      try { await perfect(page, srv.base); }
+      finally { await page.context().close(); }
+    });
+  } finally {
+    await browser.close();
+    await stop(srv.child);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) process.exit(1);
+}
+
+main().catch(e => { console.error(e); process.exit(1); });
