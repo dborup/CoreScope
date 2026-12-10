@@ -3129,8 +3129,13 @@
   // A linked path is fitted no closer than this: a 20 m path at zoom 19
   // would show nothing around it (#746).
   var PROFILE_FIT_MAX_ZOOM = 16;
+  // A profile started from a node (#1033) opens no farther out than this,
+  // so the streets around A are there to pick B from. A link's own
+  // lat/lon/zoom and a closer view the viewer already has are kept.
+  // A customizer value later (AGENTS.md rule 8).
+  var PROFILE_START_ZOOM = 11;
   // True only while a profile link moves the map (the fit of a full link,
-  // the pan to A of a half link), so the moveend handler leaves the
+  // the move to A of a half link), so the moveend handler leaves the
   // viewer's stored view alone (#765, #794). See profileLinkMove.
   var profileFitting = false;
   // #711: the one node a half link named that the Map page's own list does
@@ -3605,7 +3610,7 @@
       if (!ensureProfileTool()) return;
       await profileLoadExtraNode(start.pubkey);
       if (!alive() || !ensureProfileTool()) return;
-      profileStartAt(start);
+      profileStartAt(start, typeof parseViewportHash === 'function' && !!parseViewportHash(location.hash));
       return;
     }
     var tool = ensureProfileTool();
@@ -3617,11 +3622,19 @@
 
   /* profileStartAt starts a measurement from node detail's half link or
    * the Map popup (#959): start is A, the picker is armed for B, exactly as
-   * if A had just been clicked, and the map pans to A. */
-  function profileStartAt(start) {
+   * if A had just been clicked, and the map centres on A at street zoom
+   * (#1033): PROFILE_START_ZOOM, or closer when the view already is. With
+   * keepZoom (a link that names its own lat/lon/zoom) the zoom stays. */
+  function profileStartAt(start, keepZoom) {
     profileArmFor('a');
     profilePick(start);
-    if (profileAnchor && map) profileLinkMove(function () { map.panTo(profileAnchor); });
+    if (!profileAnchor || !map) return;
+    var zoom = keepZoom ? map.getZoom() : Math.max(map.getZoom(), PROFILE_START_ZOOM);
+    // A zoom change jumps, as profileFitPath does: Leaflet starts an
+    // animated zoom on the next frame, after profileLinkMove has looked, so
+    // its moveend would be saved as the viewer's view (#794). A pan at the
+    // same zoom animates as before.
+    profileLinkMove(function () { map.setView(profileAnchor, zoom, zoom === map.getZoom() ? {} : { animate: false }); });
   }
 
   /* profileBadLink answers a link whose profile cannot be read (#839 §7),
