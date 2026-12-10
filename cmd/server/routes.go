@@ -2341,31 +2341,18 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, NodeSearchResponse{Nodes: []map[string]interface{}{}})
 		return
 	}
-	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10)
+	// Blacklisted and hidden-prefix nodes are dropped before the 10-row cap
+	// (#1181, #1232), so 10 rows means "maybe more", fewer means "all".
+	var keep func(pubkey, name string) bool
+	if s.cfg.HasNodeBlacklist() || len(s.cfg.EnforcedHiddenNamePrefixes()) > 0 {
+		keep = func(pubkey, name string) bool {
+			return !s.cfg.IsBlacklisted(pubkey) && !s.cfg.IsNameHidden(name)
+		}
+	}
+	nodes, err := s.db.SearchNodes(strings.TrimSpace(q), 10, keep)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
-	}
-	// Filter blacklisted nodes from search results
-	if len(s.cfg.NodeBlacklist) > 0 {
-		filtered := make([]map[string]interface{}, 0, len(nodes))
-		for _, node := range nodes {
-			if pk, ok := node["public_key"].(string); !ok || !s.cfg.IsBlacklisted(pk) {
-				filtered = append(filtered, node)
-			}
-		}
-		nodes = filtered
-	}
-	// Drop hidden-prefix nodes from search results (#1181).
-	if len(s.cfg.HiddenNamePrefixes) > 0 {
-		filtered := make([]map[string]interface{}, 0, len(nodes))
-		for _, node := range nodes {
-			name, _ := node["name"].(string)
-			if !s.cfg.IsNameHidden(name) {
-				filtered = append(filtered, node)
-			}
-		}
-		nodes = filtered
 	}
 	writeJSON(w, NodeSearchResponse{Nodes: nodes})
 }
