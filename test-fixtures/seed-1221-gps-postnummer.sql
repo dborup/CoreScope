@@ -1,7 +1,7 @@
 -- #1221: GPS observers with the postnummer of their own position. Apply to a
 -- migrated copy of the e2e fixture (test-issue-1221-gps-postnummer-e2e.js).
 -- Synthetic keys and names only.
---   1221c1...: its own node row in 8200 Aarhus N (Skejby)  -> "GPS · 8200 Aarhus N".
+--   1221c1...: its own node row in 8200 Aarhus N (Skejby)  -> "8200 Aarhus N".
 --   1221c2...: its own node row in Berlin, outside Denmark -> "GPS".
 --   1221c5...: its own node row in Flensburg (DE), within 10 km of
 --              6340 Kruså but outside Denmark -> "GPS" (#1224 F1).

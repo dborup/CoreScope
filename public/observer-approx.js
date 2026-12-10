@@ -336,19 +336,20 @@
     api._open(btn, _helpFor.get(btn));
   }
 
-  // gpsLabel(o) -> "GPS · <code> <town>" when the record carries the
-  // postnummer of the observer's own position (#1221: o.postnummer, on the
-  // list and the detail), else "GPS". Plain text: no ≈ and no chip, so it
-  // never reads as an estimate.
+  // gpsLabel(o) -> "<code> <town>" when the record carries the postnummer
+  // of the observer's own position (#1221: o.postnummer, on the list and the
+  // detail), else "GPS", so the field is never empty. Plain text: no ≈ and
+  // no chip, so it never reads as an estimate; the title tooltip (and the
+  // detail page's GPS icon) say where the position comes from.
   function gpsLabel(o) {
     var p = o && o.postnummer;
     var area = p && typeof p === 'object' ? (String(p.code || '') + ' ' + String(p.name || '')).trim() : '';
-    return area ? 'GPS · ' + area : 'GPS';
+    return area || 'GPS';
   }
 
-  // positionCell(o, doc, host?, opts?) -> the Position content: "GPS" (with
-  // its postnummer and town, gpsLabel; opts.gpsArea === false keeps plain
-  // "GPS"), the ≈ chip (opens the help) or the None button (opens the
+  // positionCell(o, doc, host?, opts?) -> the Position content: the GPS
+  // position's postnummer and town, else "GPS" (gpsLabel; opts.gpsArea ===
+  // false keeps plain "GPS"), the ≈ chip (opens the help) or the None button (opens the
   // help). Built as DOM.
   // The GPS and warning icons are a CSS mask on a ::before (style.css), not
   // an <svg><use>. With `host` (an Observers table cell, one per row) the

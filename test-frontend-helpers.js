@@ -8218,7 +8218,7 @@ console.log('\n=== observers.js: healthStatus (configurable thresholds) ===');
 }
 
 // ===== observer-approx.js: GPS postnummer and town (#1221) =====
-console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
+console.log('\n=== observer-approx.js: GPS postnummer town (#1221) ===');
 {
   // The real module in a sandbox whose DOM throws on every HTML sink, so
   // the cell must be built with createElement + textContent.
@@ -8250,16 +8250,24 @@ console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
   const gpsBare = { id: 'b', hasPosition: true };
   const approx = { id: 'a', hasPosition: false, positionSource: 'postnummer', approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2, approxLat: 56.15, approxLon: 10.2 };
 
-  test('#1221 GPS cell with a postnummer reads "GPS · <code> <town>", wrapper and table form', () => {
+  test('#1221 GPS cell with a postnummer reads "<code> <town>" (no "GPS ·"), wrapper and table form', () => {
     const cell = P.positionCell(gpsAt, doc);
-    assert.strictEqual(cell.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.textContent, '8200 Aarhus N');
     assert.strictEqual(cell.getAttribute('data-position'), 'gps');
     assert.strictEqual(cell.className, 'obs-position obs-position-is-gps');
     const td = doc.createElement('td');
     assert.strictEqual(P.positionCell(gpsAt, doc, td), td);
-    assert.strictEqual(td.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(td.textContent, '8200 Aarhus N');
     assert.strictEqual(td.className, 'obs-position-lean');
-    assert.strictEqual(P.gpsLabel(gpsAt), 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.getAttribute('title'), 'Position from the observer’s own adverts');
+  });
+
+  test('#1221 gpsLabel: the town without "GPS" when there is a postnummer, else plain "GPS"', () => {
+    assert.strictEqual(P.gpsLabel(gpsAt), '8200 Aarhus N');
+    assert.ok(!/GPS/.test(P.gpsLabel(gpsAt)), 'no "GPS" before the town');
+    for (const o of [gpsBare, null, undefined, { postnummer: null }, { postnummer: {} }, { postnummer: 'x' }, { postnummer: { code: '', name: '' } }]) {
+      assert.strictEqual(P.gpsLabel(o), 'GPS', JSON.stringify(o));
+    }
   });
 
   test('#1221 GPS cell without a postnummer (outside Denmark, hidden, DAGI off) stays "GPS"', () => {
@@ -8271,7 +8279,7 @@ console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
   test('#1221 a hostile town name stays text', () => {
     const o = { id: 'h', hasPosition: true, postnummer: { code: '9999', name: '<img src=x onerror=alert(1)>' } };
     const cell = P.positionCell(o, doc);
-    assert.strictEqual(cell.textContent, 'GPS · 9999 <img src=x onerror=alert(1)>');
+    assert.strictEqual(cell.textContent, '9999 <img src=x onerror=alert(1)>');
     assert.strictEqual(cell.children.length, 0, 'no element built from the name');
   });
 
