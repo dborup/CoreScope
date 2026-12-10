@@ -1,5 +1,6 @@
 /**
- * #1183 M4 — the cold-start race on #/observers (plan §4.4). On its
+ * #1183 M4 — the observer score's operator values, read-only in the
+ * customizer, and the cold-start race on #/observers (plan §4.4). On its
  * own Go server through the #1055 harness (tests/e2e-1055-live.js): a
  * migrated copy of the fixture seeded with
  * test-fixtures/seed-1183-observer-score.sql, and a config.json whose
@@ -25,9 +26,18 @@
  *      loadObservers did not wait for window.MeshConfigReady, and nothing
  *      rescored the list until the 30 s refresh). A fixed delay does not
  *      reproduce it: a cold page load takes longer than the delay.
+ *   2. 1280x800 (mouse) and 375x560 (touch, real taps), light and dark,
+ *      from a cold start: Customize › Display has the Observer score
+ *      block; every value and unit equals /api/config/client; it holds no
+ *      input, select, textarea, button or contenteditable; the guide link
+ *      goes to the owner guide's #observer-score; the text uses the theme
+ *      variables; no sideways scroll.
+ *   3. The panel opened while /api/config/client is still held shows the
+ *      built-in defaults, says so, and refills with the operator's values
+ *      when the config lands, without being reopened.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
- * optional E2E_FIXTURE_DB, E2E_PORT_BASE, CHROMIUM_PATH.
+ * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
  *   node test-issue-1183-m4-score-readonly-e2e.js
  */
 'use strict';
@@ -37,8 +47,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
+const { tapWhenSettled } = require('./tests/e2e-tap');
 const { requiredFile, stop, startServer, delay } = require('./tests/e2e-1055-live');
 
+const SHOTS = process.env.SCREENSHOT_DIR || '';
 const PERFECT = '1183d10000000000000000000000000000000000000000000000000000000001';
 const STALE = '1183d20000000000000000000000000000000000000000000000000000000002';
 const LAG = '1183d30000000000000000000000000000000000000000000000000000000003';
@@ -58,6 +70,20 @@ const OPERATOR = {
   healthThresholds: { observerOnlineMinutes: 90, observerStaleMinutes: 2880 },
 };
 const WANT = { [PERFECT]: 100, [STALE]: 70, [LAG]: 60, [NEVER]: 60, [OFFLINE]: 10, [QUIET]: 100 };
+// What the block must read for OPERATOR: written out by hand, and checked
+// against /api/config/client as well.
+const WANT_TEXT = {
+  'weights.reporting': '40 points', 'weights.position': '10 points', 'weights.packets': '20 points',
+  'weights.clock': '20 points', 'weights.neighbors': '10 points',
+  packetGapMinutes: '90 min', neighborsStaleHours: '36 h', offlineCap: '10 %',
+  onlineMs: '90 min', staleMs: '48 h', clockWarningSec: '5 min', clockCriticalSec: '1 h',
+};
+const DEFAULT_TEXT = {
+  'weights.reporting': '30 points', 'weights.position': '20 points', 'weights.packets': '20 points',
+  'weights.clock': '20 points', 'weights.neighbors': '10 points',
+  packetGapMinutes: '60 min', neighborsStaleHours: '48 h', offlineCap: '30 %',
+};
+const SECTION = '[data-cv2-observer-score-section]';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -92,9 +118,107 @@ async function newPage(browser, theme, viewport, touch) {
   return page;
 }
 
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await page.locator(SECTION).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(SHOTS, '1183-m4-' + name + '.png') });
+}
+
 async function scores(page) {
   return page.$$eval('#obsTable tbody tr[data-observer-id]', trs => Object.fromEntries(trs.map(tr =>
     [tr.getAttribute('data-observer-id'), Number(tr.querySelector('[data-testid="obs-cell-score"]').getAttribute('data-value'))])));
+}
+
+async function openDisplay(page, phone) {
+  if (phone) {
+    await tapWhenSettled(page, '[data-bottom-nav-tab="more"]');
+    await page.waitForSelector('[data-mpa-mirror="customizeToggle"]', { state: 'visible', timeout: 5000 });
+    await tapWhenSettled(page, '[data-mpa-mirror="customizeToggle"]');
+  } else {
+    await page.click('#customizeToggle');
+  }
+  await page.waitForSelector('.cust-overlay:not(.hidden)', { timeout: 5000 });
+  if (phone) await tapWhenSettled(page, '.cust-tab[data-tab="display"]', { minHeight: 24 });
+  else await page.click('.cust-tab[data-tab="display"]');
+  await page.waitForSelector('.cust-panel[data-panel="display"].active', { timeout: 4000 });
+  await page.locator(SECTION).scrollIntoViewIfNeeded();
+}
+
+// The block as shown: each value by key, the note, the link and any
+// control a viewer could edit.
+async function readSection(page) {
+  return page.$eval(SECTION, sec => {
+    const vals = {};
+    sec.querySelectorAll('[data-cv2-observer-score]').forEach(e => { vals[e.getAttribute('data-cv2-observer-score')] = e.textContent; });
+    const link = sec.querySelector('a[data-cv2-observer-score-guide]');
+    const r = sec.getBoundingClientRect();
+    const probe = document.createElement('span');
+    sec.appendChild(probe);
+    const colourOf = v => { probe.style.color = 'var(' + v + ')'; return getComputedStyle(probe).color; };
+    const out = {
+      vals,
+      title: (sec.querySelector('.cust-section-title') || {}).textContent,
+      source: sec.querySelector('[data-cv2-observer-score-source]').textContent,
+      editable: sec.querySelectorAll('input, select, textarea, button, [contenteditable]:not([contenteditable="false"])').length,
+      link: link && { href: link.href, text: link.textContent, target: link.target, rel: link.rel, h: link.getBoundingClientRect().height, colour: getComputedStyle(link).color },
+      visible: r.width > 0 && r.height > 0,
+      box: { left: r.left, right: r.right },
+      textColour: getComputedStyle(sec.querySelector('[data-cv2-observer-score="offlineCap"]')).color,
+      wantText: colourOf('--text'),
+      mutedColour: getComputedStyle(sec.querySelector('[data-cv2-observer-score-source]')).color,
+      wantMuted: colourOf('--text-muted'),
+      wantLink: colourOf('--link-color'),
+      theme: document.documentElement.getAttribute('data-theme'),
+      sideways: document.scrollingElement.scrollWidth - window.innerWidth,
+    };
+    probe.remove();
+    return out;
+  });
+}
+
+// The expected text of each key from a /api/config/client answer, by the
+// units the block promises (points, min, h, %; ms and s as min or h).
+function fromApi(cfg) {
+  const dur = ms => (ms % 3600000 === 0 ? ms / 3600000 + ' h' : ms / 60000 + ' min');
+  const s = cfg.observerScore, out = {};
+  for (const k of Object.keys(s.weights)) out['weights.' + k] = s.weights[k] + ' points';
+  out.packetGapMinutes = s.packetGapMinutes + ' min';
+  out.neighborsStaleHours = s.neighborsStaleHours + ' h';
+  out.offlineCap = s.offlineCap + ' %';
+  out.onlineMs = dur(cfg.healthThresholds.observerOnlineMs);
+  out.staleMs = dur(cfg.healthThresholds.observerStaleMs);
+  return out;
+}
+
+async function sectionCase(browser, base, size, theme) {
+  const page = await newPage(browser, theme, size.viewport, size.phone);
+  await page.goto(base + '/#/observers');
+  await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone, null, { timeout: 20000 });
+  await openDisplay(page, size.phone);
+  const api = await page.evaluate(() => fetch('/api/config/client').then(r => r.json()));
+  const s = await readSection(page);
+  assert.equal(s.theme, theme);
+  assert.ok(s.visible, 'the block is not visible');
+  assert.equal(s.title, 'Observer score');
+  assert.deepEqual(s.vals, WANT_TEXT, 'the block shows the operator values');
+  const fromCfg = fromApi(api);
+  for (const k of Object.keys(fromCfg)) assert.equal(s.vals[k], fromCfg[k], k + ' differs from /api/config/client');
+  assert.match(s.source, /operator/i, 'says the values are the operator’s: ' + s.source);
+  assert.equal(s.editable, 0, 'the block has a control a viewer could edit');
+  assert.ok(s.link, 'no guide link');
+  assert.match(s.link.href, /^https:\/\/.+\/docs\/user-guide\/owner-guide\.md#observer-score$/, 'guide link ' + s.link.href);
+  assert.equal(s.link.target, '_blank');
+  assert.match(s.link.rel, /noopener/);
+  assert.ok(s.link.h >= 44, 'the guide link is ' + s.link.h + ' px high (the 44 px tap floor)');
+  assert.equal(s.textColour, s.wantText, 'values use --text');
+  assert.equal(s.mutedColour, s.wantMuted, 'the note uses --text-muted');
+  assert.equal(s.link.colour, s.wantLink, 'the link uses --link-color');
+  assert.ok(s.box.left >= 0 && s.box.right <= size.viewport.width + 1, 'the block leaves the screen ' + JSON.stringify(s.box));
+  assert.ok(s.sideways <= 0, 'sideways scroll ' + s.sideways + ' px');
+  await shot(page, size.name + '-' + theme);
+  assert.deepEqual(page._errors, [], 'page errors');
+  await page.context().close();
 }
 
 async function main() {
@@ -107,7 +231,7 @@ async function main() {
     executablePath: process.env.CHROMIUM_PATH || undefined,
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   });
-  console.log('\n=== #1183 M4 observer score, against ' + srv.base + ' ===\n');
+  console.log('\n=== #1183 M4 observer score, read-only in the customizer, against ' + srv.base + ' ===\n');
   try {
     await step('the server sends the operator block (the test premise)', async () => {
       const cfg = await (await fetch(srv.base + '/api/config/client')).json();
@@ -139,6 +263,38 @@ async function main() {
       await delay(500); // any repaint the config would cause has had its chance
       const got = await scores(page);
       for (const id of Object.keys(WANT)) assert.equal(got[id], WANT[id], id.slice(0, 6) + ' scored ' + got[id] + ', want ' + WANT[id] + ' (painted before the config: ' + paintedEarly + '; all: ' + JSON.stringify(got) + ')');
+      assert.deepEqual(page._errors, [], 'page errors');
+      await page.context().close();
+    });
+
+    const sizes = [
+      { name: '1280x800', viewport: { width: 1280, height: 800 }, phone: false },
+      { name: '375x560', viewport: { width: 375, height: 560 }, phone: true },
+    ];
+    for (const size of sizes) {
+      for (const theme of ['light', 'dark']) {
+        await step(size.name + ' ' + theme + (size.phone ? ' touch' : '') + ': Customize › Display shows the operator values read-only', () => sectionCase(browser, srv.base, size, theme));
+      }
+    }
+
+    await step('the panel opened before /api/config/client lands refills with the operator values', async () => {
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+      const hold = await holdConfig(page.context());
+      await page.goto(srv.base + '/#/observers');
+      await page.waitForSelector('#customizeToggle', { state: 'visible', timeout: 20000 });
+      await openDisplay(page, false);
+      const early = await readSection(page);
+      assert.equal(early.editable, 0);
+      for (const k of Object.keys(DEFAULT_TEXT)) assert.equal(early.vals[k], DEFAULT_TEXT[k], 'before the config: ' + k);
+      assert.match(early.source, /built-in defaults/i, 'before the config: ' + early.source);
+      hold.release();
+      await page.waitForFunction(() => {
+        const e = document.querySelector('[data-cv2-observer-score-section] [data-cv2-observer-score="offlineCap"]');
+        return e && e.textContent === '10 %';
+      }, null, { timeout: 10000 });
+      const late = await readSection(page);
+      assert.deepEqual(late.vals, WANT_TEXT, 'after the config');
+      assert.match(late.source, /operator/i);
       assert.deepEqual(page._errors, [], 'page errors');
       await page.context().close();
     });

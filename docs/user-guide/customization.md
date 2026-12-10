@@ -102,6 +102,16 @@ Shown only where the server has DAGI on: **Show the Danish area filter**
 `kommune=`, `postnr=`, … is removed and not applied. See
 [Area Filter › Your settings](area-filter.md#your-settings-customizer).
 
+### Observer score (Display tab)
+
+Read-only. It shows the values this instance scores observers with: the
+points of each item, when packets lag, when neighbour reports count as
+stopped, and the cap for an Offline observer (`observerScore` in the
+operator's `config.json`), plus the Online/Stale thresholds and the clock
+limits the score shares with the Status column and the clock badge. A viewer
+cannot change them, and they are not part of an export. See
+[Observer score](owner-guide.md#observer-score).
+
 ## Live preview
 
 Changes apply instantly as you edit. You see the result in real time without saving.

@@ -281,6 +281,8 @@
     TOPICS: TOPICS, band: band, ariaLabel: ariaLabel, cellHtml: cellHtml, deductionText: deductionText,
     breakdownContent: breakdownContent, openBreakdown: openBreakdown, topicContent: topicContent, openHelp: openHelp,
     parseSortLink: parseSortLink, withSortLink: withSortLink,
+    // #1183 M4: the customizer's Observer score block links its section.
+    guideUrl: guideUrl,
   };
   if (typeof window !== 'undefined') window.ObserverScoreUI = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -509,14 +509,27 @@
   // "Online" classifier (observers.js healthStatus), so both pages agree.
   var OBSERVER_REPORT_TOLERANCE_MS = 30000;
   var OBSERVER_ONLINE_DEFAULT_MS = 3600000;
+  var OBSERVER_STALE_DEFAULT_MS = 86400000;
+
+  // The observer Online/Stale thresholds: the operator's
+  // (healthThresholds.observerOnlineMinutes / observerStaleMinutes, merged
+  // into HEALTH_THRESHOLDS from /api/config/client) or the defaults, 60 min
+  // and 24 h, resolved as observers.js healthStatus does for any value the
+  // server sends. Used by the credit below and the customizer's read-only
+  // Observer score block (#1183 M4).
+  window.observerStatusThresholds = function () {
+    var th = window.HEALTH_THRESHOLDS || {};
+    var on = Number(th.observerOnlineMs);
+    var stale = Number(th.observerStaleMs);
+    return { onlineMs: on > 0 ? on : OBSERVER_ONLINE_DEFAULT_MS, staleMs: stale > 0 ? stale : OBSERVER_STALE_DEFAULT_MS };
+  };
 
   window.getObserverReportCredit = function (reportedAt, nowMs) {
     var stamp = _healthTimestamp(reportedAt);
     if (stamp === null) return null;
     var now = _resolveNow(nowMs);
     if (stamp > now + NODE_FRESHNESS_FUTURE_TOLERANCE_MS) return null;
-    var onlineMs = Number(HEALTH_THRESHOLDS.observerOnlineMs);
-    if (!(onlineMs > 0)) onlineMs = OBSERVER_ONLINE_DEFAULT_MS;
+    var onlineMs = window.observerStatusThresholds().onlineMs;
     return now - stamp < onlineMs + OBSERVER_REPORT_TOLERANCE_MS ? reportedAt : null;
   };
 
@@ -1450,10 +1463,15 @@
     return '<span class="' + cls + '" title="Clock skew: ' + window.formatSkew(skewSec) + ' (' + (SKEW_SEVERITY_LABELS[severity] || severity) + ')">' + label + '</span>';
   };
 
+  /** The clock badge's limits (seconds), also the observer score's Clock
+   *  deductions and shown in the customizer (#1183 M4). */
+  window.OBSERVER_SKEW_LIMITS_SEC = { warning: 300, critical: 3600 };
+
   /** Compute severity for an observer's clock offset (seconds). */
   window.observerSkewSeverity = function(offsetSec) {
     var abs = Math.abs(offsetSec);
-    return abs >= 3600 ? 'critical' : abs >= 300 ? 'warning' : 'ok';
+    var lim = window.OBSERVER_SKEW_LIMITS_SEC;
+    return abs >= lim.critical ? 'critical' : abs >= lim.warning ? 'warning' : 'ok';
   };
 
   /** Render a skew sparkline SVG (inline, word-sized) */
