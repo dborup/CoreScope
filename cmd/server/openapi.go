@@ -926,7 +926,7 @@ func propagationSchemas() map[string]*openAPISchema {
 		},
 		"PropagationJudgement": {
 			Type:        "object",
-			Description: "Whether the suspect rule's judgement behind this response ran out of its work budget (#1228). The co-moving test has a fixed work budget per judgement; once it is spent, the nodes still to be judged are judged without it (every neighbour present vouches), in a fixed order.",
+			Description: "Whether the suspect rule's judgement behind this response ran out of its work budget (#1228). The co-moving test has a fixed work budget per judgement; once it is spent, the nodes still to be judged are judged without it (every neighbour present vouches). Nodes, their edges and their relay neighbours are walked in key order, so the same data gives the same verdicts and truncatedEdges whatever order it was ingested in.",
 			Properties: map[string]*openAPISchema{
 				"workBudget":     count("Work units (one far-end point test or one far-end tree node) one judgement may spend."),
 				"truncatedEdges": count("Edges of the 14 judged days with an endpoint judged without the co-moving test because the budget ran out; 0 when the judgement was complete."),

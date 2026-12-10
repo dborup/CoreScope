@@ -775,12 +775,14 @@ type propNbr struct {
 
 // propNbrRow is a node's relay neighbours under propShortNbrKm (#1225):
 // any is every hour with one (it survives a neighbour's eviction), nbrs who
-// they were, at most propNbrCap, the least recently heard dropped first.
+// they were, at most propNbrCap, the least recently heard dropped first,
+// in first-heard order; ord lists their indices in key order.
 // pfx[i] is the first 8 bytes of nbrs[i].k, so the ingest-side lookup scans
 // one small array and compares a full key only on a prefix match.
 type propNbrRow struct {
 	any  propHourBits
 	pfx  [propNbrCap]uint64
+	ord  [propNbrCap]uint8
 	nbrs []propNbr
 }
 
@@ -809,12 +811,12 @@ func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
 		}
 	}
 	ix.gen++ // a new neighbour, or one replacing the least recently heard
-	i := len(row.nbrs)
+	i, replaced := len(row.nbrs), false
 	if i < propNbrCap {
 		row.nbrs = append(row.nbrs, propNbr{k: nbr})
 		ix.nbrN++
 	} else {
-		i = 0
+		i, replaced = 0, true
 		for j := range row.nbrs {
 			if row.nbrs[j].hours.last < row.nbrs[i].hours.last {
 				i = j
@@ -824,6 +826,41 @@ func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
 	}
 	row.pfx[i] = p
 	row.nbrs[i].hours.set(hour)
+	row.order(i, replaced)
+}
+
+// order puts neighbour i, new or just replaced, at its place in ord, the
+// row's indices in key order (#1228 nit round). nbrs stays in first-heard
+// order, so the ingest-side scan finds busy neighbours early; propJudge
+// walks ord, so the walk, which stops once every open hour is vouched for,
+// is a function of the data and not of the ingest order. At most
+// propNbrCap compares, and only for a new neighbour.
+func (row *propNbrRow) order(i int, replaced bool) {
+	n := len(row.nbrs)
+	m := n - 1 // ord[:m]: every other index, in key order
+	if replaced {
+		for j, x := range row.ord[:n] {
+			if int(x) == i {
+				copy(row.ord[j:n-1], row.ord[j+1:n])
+				break
+			}
+		}
+	}
+	// binary search: the first of ord[:m] with a key above i's
+	k := &row.nbrs[i].k
+	kb := binary.BigEndian.Uint64(k[:8]) // the order of the first 8 bytes
+	lo, hi := 0, m
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		xk := &row.nbrs[row.ord[mid]].k
+		if xb := binary.BigEndian.Uint64(xk[:8]); xb > kb || xb == kb && bytes.Compare(xk[:], k[:]) > 0 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	copy(row.ord[lo+1:m+1], row.ord[lo:m])
+	row.ord[lo] = uint8(i)
 }
 
 // evictEdges drops the n least recently seen edges: batch LRU by lastSeen,
@@ -1179,6 +1216,7 @@ type propSnapEdge struct {
 type propSnapRow struct {
 	any    propHourBits
 	lo, hi int32
+	ord    [propNbrCap]uint8 // nbrs[lo+ord[i]] in key order
 }
 
 // propSnapBufs holds a snapshot's copy of the neighbour rows: rows maps a
@@ -1289,7 +1327,7 @@ func (ix *propagationIndex) snapshot(fromUnix int64, rows bool) propSnapshot {
 		lo := int32(len(sb.nbrs))
 		sb.nbrs = append(sb.nbrs, nr.nbrs...)
 		sb.rows[k] = int32(len(sb.rowData))
-		sb.rowData = append(sb.rowData, propSnapRow{any: nr.any, lo: lo, hi: int32(len(sb.nbrs))})
+		sb.rowData = append(sb.rowData, propSnapRow{any: nr.any, lo: lo, hi: int32(len(sb.nbrs)), ord: nr.ord})
 	})
 	ix.snapRows.Store(int64(len(sb.rowData)))
 	ix.snapNbrs.Store(int64(len(sb.nbrs)))
@@ -1460,11 +1498,14 @@ type propVerdict struct {
 // tree box straddles the boundary, no pair is near, no hour is ever
 // found), or three such nodes in a triangle. So the test has a work budget
 // per judgement (#1228 round 4, owner decision: way out (b)): budget units
-// of one point test or one tree node visited. Nodes are walked in a fixed
-// order (by their first edge in edge-key order, and the edges, so the
-// trees, in key order too), so the same index spends the budget the same
-// way every time. A node whose co-moving test wants a unit when none is
-// left is judged as on master: every neighbour present vouches (cut). The
+// of one point test or one tree node visited. The walk order is a function
+// of the data, not of the ingest order: nodes by their first edge in
+// edge-key order (a, then b), the edges, so the trees, in key order too,
+// and each node's relay neighbours in key order (not row order, which is
+// first-heard order). So the same data spends the budget the same way
+// whatever order it was ingested in. A node whose co-moving test wants a
+// unit when none is left is judged as on master: every neighbour present
+// vouches (cut). The
 // stats count the units spent and the edges with a cut non-observer end.
 // The rest of a judgement (copying, the trees, the per-edge bit sets) is
 // O(edges log edges). serve runs it once per index generation and
@@ -1653,7 +1694,13 @@ func propJudge(snap *propSnapshot, w propWindow, budget int64) ([]propVerdict, p
 				open[k] = x.own[k] & anyH[k]
 			}
 			left := !open.empty() // an open hour not vouched for yet
-			for k := row.lo; k < row.hi && left; k++ {
+			// The neighbours are walked in key order (row.ord), not row
+			// order (first heard): the walk stops once every open hour is
+			// vouched for, so the work spent, and the verdicts once the
+			// budget runs out, follow the walk order, which must be a
+			// function of the data, not of the ingest order.
+			for oi := int32(0); oi < row.hi-row.lo && left; oi++ {
+				k := row.lo + int32(row.ord[oi])
 				nb := &snap.b.nbrs[k]
 				p := nb.hours.windowAnd(w.persistFrom, w.nowHour, &open)
 				if p.empty() {
