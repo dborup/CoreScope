@@ -151,7 +151,10 @@ async function desktop(page, base, api, theme) {
     const before = el => el && getComputedStyle(el, '::before').content;
     return { text: c.innerText.trim(), button: btn && btn.getAttribute('aria-label'), lean: c.classList.contains('obs-position-lean') && !c.querySelector('.obs-position'), icon: [before(c), before(btn)].some(v => v && v !== 'none'), svg: !!c.querySelector('svg'), w: c.scrollWidth <= c.clientWidth + 1 };
   }), [GPS, ZERO, APPROX]);
-  assert.equal(cells[0].text, 'GPS');
+  // #1221: a GPS observer in Denmark reads "<code> <town>" (no "GPS ·").
+  const gpsApi = api.find(o => o.id === GPS);
+  assert.ok(gpsApi.postnummer && gpsApi.postnummer.code, 'the Copenhagen GPS observer has no postnummer: ' + JSON.stringify(gpsApi.postnummer));
+  assert.equal(cells[0].text, gpsApi.postnummer.code + ' ' + gpsApi.postnummer.name);
   assert.equal(cells[0].button, null, 'GPS is not a button');
   assert.equal(cells[1].text, 'None');
   assert.equal(cells[1].button, 'No position — how to set it');
@@ -358,6 +361,8 @@ async function detailPage(page, base, theme, phoneView) {
     // Off the table the GPS and warning icons stay: a CSS mask on a ::before.
     icon: (el => { const b = el && getComputedStyle(el, '::before'); return !!b && b.content !== 'none' && /^url\(/.test(b.maskImage || b.webkitMaskImage || '') && parseFloat(b.width) > 0; })(c.querySelector('.obs-position-none, .obs-position-is-gps')),
     text: c.innerText,
+    summary: (c.querySelector('details[data-testid="obs-placement"] > summary') || {}).textContent || null,
+    countNote: !!c.querySelector('.obs-approx-note'),
     afterRegion: c.previousElementSibling && c.previousElementSibling.getAttribute('data-obs-card') === 'region',
     n: document.querySelectorAll('[data-testid="obs-detail-position"]').length,
   }));
@@ -370,8 +375,22 @@ async function detailPage(page, base, theme, phoneView) {
     if (state !== 'approx') assert.ok(c.icon, id + ': the ' + state + ' icon');
     assert.ok(c.afterRegion, 'the Position card sits right after Region');
     assert.equal(c.n, 1);
-    if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
-    if (state === 'approx') assert.ok(c.text.includes('≈ 8000 Aarhus C') && c.text.includes('Estimated from 2 neighbours (no GPS)'), c.text);
+    // #1221: the town, from the detail response, without "GPS ·".
+    if (state === 'gps') {
+      const pn = (await (await fetch(base + '/api/observers/' + id)).json()).postnummer;
+      assert.ok(pn && pn.code, id + ': no postnummer on the detail');
+      assert.ok(c.text.includes(pn.code + ' ' + pn.name) && !c.text.includes('GPS ·'), c.text);
+    }
+    // #1197 M2: the neighbour list's summary ("Estimated from 2 neighbours ·
+    // spread X km", the spread as served) replaces the "(no GPS)" note on
+    // the detail page.
+    if (state === 'approx') {
+      const d = await (await fetch(base + '/api/observers/' + APPROX)).json();
+      assert.equal(d.approxNeighborCount, 2);
+      assert.ok(c.text.includes('≈ 8000 Aarhus C'), c.text);
+      assert.equal(c.summary, 'Estimated from 2 neighbours · spread ' + Number(d.approxSpreadKm).toFixed(1) + ' km', c.text);
+      assert.ok(!c.countNote && !c.text.includes('(no GPS)'), 'the old count note rendered: ' + c.text);
+    }
     if (state === 'none') assert.ok(c.text.includes('None'), c.text);
     assert.ok(!/\d+\.\d{4,}/.test(c.text), 'coordinates in the Position card: ' + c.text);
   }

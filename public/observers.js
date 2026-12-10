@@ -342,7 +342,10 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     try {
       const [data, skewData, airData, configLanded] = await Promise.all([
         api('/observers', { ttl: CLIENT_TTL.observers, bust: bust }),
-        api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; }),
+        // #1183 M3: the shared clock-skew call (same request as the detail
+        // page and My Mesh), [] on failure. Guarded like the scoring below:
+        // without observer-score.js only the score is missing, not the list.
+        window.ObserverScore ? window.ObserverScore.loadCalibrations(api) : Promise.resolve([]),
         // #479 — rolling 1 h TX airtime; one bulk call, not per observer.
         api('/observers/metrics/summary?window=1h', { ttl: 30000 }).catch(function() { return {}; }),
         // #1183 M4: the score and the Status column use the operator's

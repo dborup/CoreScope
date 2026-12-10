@@ -4186,7 +4186,7 @@ func TestDBSearchNodes(t *testing.T) {
 	defer db.Close()
 	seedTestData(t, db)
 
-	nodes, err := db.SearchNodes("Test", 10)
+	nodes, err := db.SearchNodes("Test", 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

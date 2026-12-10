@@ -427,12 +427,13 @@
   }
 
   // Summary → [{label, value}] for the card (plain strings; live.js sets
-  // them with textContent). fmtTime(epochSec) formats a clock time.
-  function summaryRows(s, fmtTime) {
+  // them with textContent). fmtTime(epochSec) formats a clock time;
+  // fmtDist(km) formats a distance in the viewer's unit (#1033).
+  function summaryRows(s, fmtTime, fmtDist) {
     var rows = [];
     rows.push({ label: 'Hops (max)', value: s.hopsMax == null ? '—' : String(s.hopsMax) });
     var longest = s.longestKm == null ? '—'
-      : s.longestKm.toFixed(1) + ' km (' + s.longestFrom + ' → ' + s.longestTo + ')';
+      : fmtDist(s.longestKm) + ' (' + s.longestFrom + ' → ' + s.longestTo + ')';
     if (s.unpositionedHops) longest += ' · ' + s.unpositionedHops + ' hop' + (s.unpositionedHops === 1 ? '' : 's') + ' without position';
     rows.push({ label: 'Longest single hop', value: longest });
     var obs = String(s.observers);

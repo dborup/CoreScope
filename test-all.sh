@@ -123,6 +123,8 @@ run test-issue-646-og-meta.js
 run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
+run test-own-packets.js
+run test-own-packets-picker.js
 run test-1033-live-feed-hold.js
 run test-1033-e-visitor.js
 run test-live-scope-color.js
@@ -362,10 +364,12 @@ run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1182-observer-position.js
+run test-issue-1197-placement-list.js
 run test-issue-1183-observer-score.js
 run test-issue-1183-score-column.js
 run test-issue-1183-m4-score-readonly.js
 run test-issue-1243-observers-config-wait.js
+run test-issue-1183-m3-score-detail.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js

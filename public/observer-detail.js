@@ -74,6 +74,7 @@ window.ObserverDetailNaiveBanner = {
   function init(app, routeParam) {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
+    placementHashWritten = null;
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     if (!currentId) {
       app.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observer ID specified.</div>';
@@ -158,7 +159,11 @@ window.ObserverDetailNaiveBanner = {
       // Analytics, clock skew and neighbors fill their own regions, in any order.
       const obsP = api('/observers/' + encodeURIComponent(loadId));
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
-      const skewP = api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; });
+      // #1183 M3: the shared clock-skew call (the list's cached request),
+      // [] on failure. It also feeds the Score card: no request of its own.
+      // Guarded like fillScoreCard: without observer-score.js the page still
+      // renders (Clock without data, no score), not its error view.
+      const skewP = window.ObserverScore ? window.ObserverScore.loadCalibrations(api) : Promise.resolve([]);
       // null: no answer, which is no evidence of an empty report (#633 M2).
       const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
@@ -178,6 +183,7 @@ window.ObserverDetailNaiveBanner = {
         });
         var region = document.getElementById('obsClockRegion');
         if (region) region.innerHTML = renderClockSection(obsSkew);
+        fillScoreCard(obs, arr);
       });
       neighborsP.then(function(neighborsData) {
         if (generation !== detailGeneration) return;
@@ -339,10 +345,10 @@ window.ObserverDetailNaiveBanner = {
   }
   window.directNeighborsHeading = directNeighborsHeading;
 
-  // #633 M2: #/observers/{id}?section=<name> -> the id of the element to
-  // scroll to and focus, or null. Only known sections, so a crafted link
+  // #633 M2, #1183 M3 (score): #/observers/{id}?section=<name> -> the id of
+  // the element to scroll to and focus, or null. Only known sections, so a crafted link
   // cannot aim the scroll at an arbitrary element.
-  const SECTION_IDS = { neighbors: 'obsNeighborsHeading' };
+  const SECTION_IDS = { neighbors: 'obsNeighborsHeading', score: 'obsScoreHeading' };
   function observerDetailSectionId(hash) {
     const s = String(hash || '');
     const i = s.indexOf('?');
@@ -352,13 +358,47 @@ window.ObserverDetailNaiveBanner = {
   }
   window.observerDetailSectionId = observerDetailSectionId;
 
+  // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
+  // from N neighbours" list and scrolls to it.
+  SECTION_IDS['obs-placement'] = 'obs-placement';
+  function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
+  window.observerPlacementOpen = observerPlacementOpen;
+
+  // #1197 review N1: the URL follows the list, so the days selector's
+  // reload (it renders the card again from the hash) and a copied link keep
+  // it as the reader left it. placementSectionHash(hash, open) is the hash
+  // with ?section=obs-placement set (open) or dropped (closed), or null when
+  // the hash already says so, or is not an observer's detail page. Closing
+  // leaves another ?section= alone.
+  function placementSectionHash(hash, open) {
+    const s = String(hash || '');
+    if (!/^#\/observers\/[^/?]+(\?|$)/.test(s) || observerPlacementOpen(s) === !!open) return null;
+    return window.ObserverPosition.withHashParams(s, { section: open ? 'obs-placement' : null });
+  }
+  window.observerPlacementSectionHash = placementSectionHash;
+
+  // The hash the list's toggle last wrote. It is no arrival, so the
+  // ?section= it carries does not scroll the page on the days selector's
+  // reload.
+  let placementHashWritten = null;
+  function followPlacementToggle(details) {
+    details.addEventListener('toggle', function () {
+      if (!details.isConnected) return;
+      const next = placementSectionHash(location.hash, details.open);
+      if (next == null) return;
+      // replaceState: no history entry and no hashchange (no re-route).
+      history.replaceState(history.state, '', next);
+      placementHashWritten = next;
+    });
+  }
+
   // The ?section= scroll, once per arrival (deep-link-scroll.js): a reload
   // of the detail (the days selector) or a reader who already touched the
   // page does not scroll it back.
   let deepLinkScroll = null;
   function scheduleSectionScroll(observerId) {
     const targetId = observerDetailSectionId(location.hash);
-    if (!targetId) return;
+    if (!targetId || location.hash === placementHashWritten) return;
     const scroll = function () {
       const el = document.getElementById(targetId);
       if (!el) return;
@@ -555,6 +595,7 @@ window.ObserverDetailNaiveBanner = {
 
     el.innerHTML = `
       ${window.ObserverDetailNaiveBanner.render(obs)}
+      <div id="obsScoreRegion"></div>
       <div class="obs-info-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px">
         <div class="stat-card">
           <div class="stat-label">Status</div>
@@ -663,6 +704,28 @@ window.ObserverDetailNaiveBanner = {
     // observer page for the error view.
     try { appendPositionCard(el, obs); }
     catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
+    try { fillScoreCard(obs, null); }
+    catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // #1183 M3: the Score card at the top of the page, with the same
+  // breakdown as the Observers list (ObserverScoreUI.scoreCard). It is
+  // scored from this observer's own response and the shared clock-skew
+  // answer the page already loads (calibrations: null while that is on its
+  // way, so the card says Loading… instead of a score that changes). Each
+  // deduction opens its help; focus returns to that button.
+  function fillScoreCard(obs, calibrations) {
+    var U = window.ObserverScoreUI, S = window.ObserverScore;
+    var region = document.getElementById('obsScoreRegion');
+    if (!U || !S || !region || !obs) return;
+    var result = calibrations ? S.computeAll([obs], { calibrations: calibrations }).get(obs.id) || null : null;
+    var card = U.scoreCard(result, obs, document, {
+      headingId: 'obsScoreHeading',
+      loading: !calibrations,
+      onHelp: function (topic, btn) { U.openHelp(btn, topic, obs); },
+    });
+    region.textContent = '';
+    region.appendChild(card);
   }
 
   // #1182: the Position card next to Region, for every observer: GPS, the
@@ -689,10 +752,18 @@ window.ObserverDetailNaiveBanner = {
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {
-      var note = document.createElement('div');
-      note.className = 'text-muted obs-approx-note';
-      note.textContent = P.estimateNote(obs);
-      card.appendChild(note);
+      // #1197 M2: the neighbours behind the estimate, from this response's
+      // approxNeighbors; a withheld list keeps the count only.
+      var list = P.placementList(obs, document, { open: observerPlacementOpen(location.hash) });
+      if (list) {
+        followPlacementToggle(list);
+        card.appendChild(list);
+      } else {
+        var note = document.createElement('div');
+        note.className = 'text-muted obs-approx-note';
+        note.textContent = P.estimateNote(obs);
+        card.appendChild(note);
+      }
     }
     var region = grid.querySelector('[data-obs-card="region"]');
     grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);

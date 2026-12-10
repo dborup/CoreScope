@@ -14,6 +14,8 @@
  *     textContent only, and only when opened.
  *   - The sheet is #1182's (ObserverPosition.openSheet); the Position topic
  *     is #1182's help, unchanged.
+ *   - scoreCard is the detail page's Score card (#1183 M3): the same
+ *     breakdown, inline.
  * Help texts were checked against the uploaders' sources (the ESP32
  * observer firmware's MQTT docs, meshcoretomqtt, meshcore-packet-capture)
  * and CoreScope's ingestor; see the PR for the citations.
@@ -277,8 +279,49 @@
     return hash;
   }
 
+  // #1183 M3: the owner guide's overview of the score, and every section
+  // the help links to (test-issue-1183-m3-score-detail.js checks each one is
+  // a heading in docs/user-guide/owner-guide.md). Position's help is
+  // #1182's and links to its own section (ObserverPosition.GUIDE_PATH).
+  var OVERVIEW_ANCHOR = 'observer-score';
+  var GUIDE_ANCHORS = [OVERVIEW_ANCHOR].concat(Object.keys(TOPIC_TEXT).map(function (k) { return TOPIC_TEXT[k].anchor; }));
+
+  // scoreCard(result, o, doc, {headingId, loading, onHelp(topic, button)})
+  // -> DOM: the detail page's Score card. The heading is the ?section=score
+  // target (focusable, not tabbable); below it the same breakdown as the
+  // list's sheet and slide-over, then a link to the guide's overview. With
+  // no result: "Loading…" while the clock data is on its way, else a plain
+  // "No score" line, never a made-up number.
+  function scoreCard(result, o, doc, opts) {
+    var d = doc || document;
+    opts = opts || {};
+    var card = mk(d, 'section', 'node-full-card obs-score-card');
+    card.setAttribute('data-testid', 'obs-detail-score');
+    var h = mk(d, 'h3', 'obs-score-card-heading', 'Score');
+    h.setAttribute('tabindex', '-1');
+    if (opts.headingId) {
+      h.id = opts.headingId;
+      card.setAttribute('aria-labelledby', opts.headingId);
+    }
+    card.appendChild(h);
+    if (result && isFinite(result.score)) {
+      card.appendChild(breakdownContent(result, o, d, { onHelp: opts.onHelp }));
+    } else if (opts.loading) {
+      card.appendChild(mk(d, 'p', 'text-muted obs-score-loading', 'Loading…'));
+    } else {
+      card.appendChild(mk(d, 'p', 'text-muted obs-score-unavailable', 'No score for this observer.'));
+    }
+    var guide = guideUrl(OVERVIEW_ANCHOR);
+    if (guide) {
+      var foot = mk(d, 'p', 'obs-pos-help-links');
+      foot.appendChild(link(d, guide, 'How the score works →'));
+      card.appendChild(foot);
+    }
+    return card;
+  }
+
   var api = {
-    TOPICS: TOPICS, band: band, ariaLabel: ariaLabel, cellHtml: cellHtml, deductionText: deductionText,
+    TOPICS: TOPICS, GUIDE_ANCHORS: GUIDE_ANCHORS, scoreCard: scoreCard, band: band, ariaLabel: ariaLabel, cellHtml: cellHtml, deductionText: deductionText,
     breakdownContent: breakdownContent, openBreakdown: openBreakdown, topicContent: topicContent, openHelp: openHelp,
     parseSortLink: parseSortLink, withSortLink: withSortLink,
     // #1183 M4: the customizer's Observer score block links its section.

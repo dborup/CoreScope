@@ -336,14 +336,27 @@
     api._open(btn, _helpFor.get(btn));
   }
 
-  // positionCell(o, doc, host?) -> the Position content: "GPS", the ≈ chip
-  // (opens the help) or the None button (opens the help). Built as DOM.
+  // gpsLabel(o) -> "<code> <town>" when the record carries the postnummer
+  // of the observer's own position (#1221: o.postnummer, on the list and the
+  // detail), else "GPS", so the field is never empty. Plain text: no ≈ and
+  // no chip, so it never reads as an estimate; the title tooltip (and the
+  // detail page's GPS icon) say where the position comes from.
+  function gpsLabel(o) {
+    var p = o && o.postnummer;
+    var area = p && typeof p === 'object' ? (String(p.code || '') + ' ' + String(p.name || '')).trim() : '';
+    return area || 'GPS';
+  }
+
+  // positionCell(o, doc, host?, opts?) -> the Position content: the GPS
+  // position's postnummer and town, else "GPS" (gpsLabel; opts.gpsArea ===
+  // false keeps plain "GPS"), the ≈ chip (opens the help) or the None button (opens the
+  // help). Built as DOM.
   // The GPS and warning icons are a CSS mask on a ::before (style.css), not
   // an <svg><use>. With `host` (an Observers table cell, one per row) the
   // content goes straight into host, with no wrapper and no icons
   // (.obs-position-lean): #1182 review F1 measured the per-row wrapper and
   // icons as the table's render regression. Returns the wrapper (or host).
-  function positionCell(o, doc, host) {
+  function positionCell(o, doc, host, opts) {
     var d = doc || document;
     var state = positionState(o);
     var wrap = host || d.createElement('span');
@@ -351,7 +364,7 @@
     wrap.setAttribute('data-position', state);
     if (state === 'gps') {
       wrap.setAttribute('title', 'Position from the observer’s own adverts');
-      wrap.textContent = 'GPS';
+      wrap.textContent = opts && opts.gpsArea === false ? 'GPS' : gpsLabel(o);
     } else if (state === 'approx') {
       var ab = helpButton(d, o, 'obs-position-approx-btn');
       ab.setAttribute('title', 'Estimated position — how to set a real one');
@@ -530,11 +543,84 @@
     });
   }
 
+  // #1197 M2: what an estimate rests on, for the detail page's Position
+  // card. The data is GET /api/observers/{id}'s approxNeighbors (strongest
+  // first, weightPct in whole per cent, distanceKm from the marker shown)
+  // and approxSpreadKm (#1197 M1): no request of its own. The server leaves
+  // approxNeighbors out when the list is withheld (a neighbour hidden since
+  // the last rebuild); the card then keeps the count only, as before.
+  function num(v) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  // placementSummary is "Estimated from N neighbours · spread X km"; the
+  // spread is left out for one neighbour (it is always 0 there).
+  function placementSummary(o) {
+    var n = Math.max(0, Math.floor(num(o.approxNeighborCount)));
+    var s = 'Estimated from ' + neighbours(o);
+    return n > 1 ? s + ' · spread ' + num(o.approxSpreadKm).toFixed(1) + ' km' : s;
+  }
+
+  // placementMeta is one row's second line: "N packets heard · W% · X km
+  // from the marker".
+  function placementMeta(nb) {
+    return plural(Math.max(0, Math.floor(num(nb.count))), 'packet heard', 'packets heard') +
+      ' · ' + Math.round(num(nb.weightPct)) + '%' +
+      ' · ' + num(nb.distanceKm).toFixed(1) + ' km from the marker';
+  }
+
+  function placementRow(nb, d) {
+    var pk = String(nb.pubkey || '');
+    var li = d.createElement('li');
+    li.className = 'obs-placement-row';
+    var a = d.createElement('a');
+    a.className = 'obs-placement-name';
+    a.setAttribute('href', '#/nodes/' + encodeURIComponent(pk));
+    a.textContent = nb.name ? String(nb.name) : pk.slice(0, 8) + '…';
+    var meta = d.createElement('span');
+    meta.className = 'obs-placement-meta';
+    meta.textContent = placementMeta(nb);
+    li.appendChild(a);
+    li.appendChild(meta);
+    return li;
+  }
+
+  // placementList(o, doc, {open}) is the <details id="obs-placement">, closed
+  // unless opts.open (the ?section=obs-placement deep link), or null when o
+  // is not an estimate or its list is withheld or empty.
+  function placementList(o, doc, opts) {
+    var list = o && o.approxNeighbors;
+    if (positionState(o) !== 'approx' || !Array.isArray(list) || !list.length) return null;
+    var d = doc || document;
+    var det = d.createElement('details');
+    det.className = 'obs-placement';
+    det.id = 'obs-placement';
+    det.setAttribute('data-testid', 'obs-placement');
+    det.setAttribute('tabindex', '-1');
+    det.open = !!(opts && opts.open);
+    var summary = d.createElement('summary');
+    summary.className = 'obs-placement-summary';
+    summary.textContent = placementSummary(o);
+    var ol = d.createElement('ol');
+    ol.className = 'obs-placement-list';
+    for (var i = 0; i < list.length; i++) ol.appendChild(placementRow(list[i] || {}, d));
+    var note = d.createElement('p');
+    note.className = 'text-muted obs-placement-note';
+    note.textContent = 'The marker sits on the postnummer’s point, not the raw estimate.';
+    det.appendChild(summary);
+    det.appendChild(ol);
+    det.appendChild(note);
+    return det;
+  }
+
   var api = {
+    placementList: placementList, placementSummary: placementSummary,
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
     parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter, withHashParams: withHashParams,
-    positionCell: positionCell, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
+    positionCell: positionCell, gpsLabel: gpsLabel, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
     guideUrl: guideUrl, GUIDE_PATH: GUIDE_PATH, NONE_LABEL: NONE_LABEL,
     _open: openPositionHelp, _onHelpEvent: onHelpEvent,
   };

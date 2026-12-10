@@ -341,7 +341,7 @@ func routeDescriptions() map[string]routeMeta {
 
 		// Analytics
 		"GET /api/analytics/rf":              {Summary: "RF analytics", Description: "SNR/RSSI distributions and statistics.", Tag: "analytics"},
-		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis.", Tag: "analytics"},
+		"GET /api/analytics/topology":        {Summary: "Network topology", Description: "Hop-count distribution and route analysis. Hops follow the firmware path limits (#1033): a path over 63 hops or 64 bytes of hashes (Packet::isValidPathLen) is left out, and a TRACE counts its completed hops (the SNR bytes in its header), not its planned route.", Tag: "analytics"},
 		"GET /api/analytics/channels":        {Summary: "Channel analytics", Description: "Message counts and activity per channel.", Tag: "analytics"},
 		"GET /api/analytics/distance":        {Summary: "Distance analytics", Description: "Geographic distance calculations between nodes.", Tag: "analytics"},
 		"GET /api/analytics/hash-sizes":      {Summary: "Hash size analysis", Description: "Distribution of hash prefix sizes across the network.", Tag: "analytics"},
@@ -955,7 +955,7 @@ func heardBySchemas() map[string]*openAPISchema {
 			"totalPackets":       {Type: "integer", Minimum: &zero, Description: "Same as totalTransmissions (backward compatibility)."},
 			"packetsToday":       {Type: "integer", Minimum: &zero},
 			"avgSnr":             num("Mean SNR (dB) over the node's direct receptions (HeardDirectObserver); null without one. Other copies carry the SNR of whichever node the observer heard."),
-			"avgHops":            {Type: "integer", Description: "Node health only: rounded mean path length of the node's transmissions."},
+			"avgHops":            {Type: "integer", Description: "Node health only: rounded mean path length of the node's transmissions, counted as in GET /api/analytics/topology (firmware path limits, TRACE completed hops; #1033)."},
 			"lastHeard":          {Type: "string", Nullable: true, Description: "Newest own ADVERT or unambiguous relay evidence (#64)."},
 			"lastAdvert":         {Type: "string", Nullable: true, Description: "Newest own ADVERT: from the packet-store window, else the newest own ADVERT in the database (#848)."},
 			"lastAdvertSource":   {Type: "string", Description: "Where lastAdvert came from: window (in-memory packet store) or db (database, outside the window). Omitted when lastAdvert is null (#848)."},
@@ -2137,6 +2137,7 @@ func observerSchemaProperties(withLatLon bool) map[string]*openAPISchema {
 		"approxNeighborCount": {Type: "integer", Description: "How many positioned neighbours the estimate rests on (1 or more). Present only with positionSource."},
 		"approxLat":           {Type: "number", Description: "The postnummer's label point (a point inside the code, not the estimate itself), rounded to 5 decimals, for drawing an approximate marker. Present only with positionSource. Not a position fix: distance and coverage features ignore it."},
 		"approxLon":           {Type: "number", Description: "Paired with approxLat."},
+		"postnummer":          {Type: "object", Description: "Present only with hasPosition (#1221): the Danish postnummer the observer's own GPS position is in ({code, name}; a block-sized street postcode as its group), or, for a position outside every postnummer but within 250 m of Danish land (the DAGI kommuner; a pier or a harbour), the nearest one. Absent for any other position (at sea, Germany, Sweden), for an observer whose identity is hidden (blacklisted or a hidden-name prefix), and when DAGI is off (dagi.enabled=false). The same postnummer layer as approxPostnummer, but of the real position, never of an estimate, and without its 10 km snap: the one approximation is the land border, where a position in Germany within 250 m of it gets the Danish code beside it. Computed when the default list is cached (30 s); the detail reads that entry.", Properties: map[string]*openAPISchema{"code": {Type: "string", Description: "The postnummer (a street postcode group's key)."}, "name": {Type: "string", Description: "The town."}}},
 		"hasPosition":         {Type: "boolean", Description: "True when the observer's own node holds a real position (#1182): set by its own adverts, not 0,0 (the firmware default for set lat/set lon), NaN or out of range. Always sent. An approximate placement (positionSource) never sets it; an IATA code does not either (a region, not a position)."},
 	}
 	if withLatLon {
