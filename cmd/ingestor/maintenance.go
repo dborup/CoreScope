@@ -255,8 +255,10 @@ func (s *Store) pruneBatches(ctx context.Context, tag string, stmts pruneBatchSt
 		params = append(append(params, args...), pruneBatchTransmissions)
 
 		var batch int64
+		var holdStart time.Time
 		// Tagged for writer-perf visibility (#1340).
 		err := s.WriterTx(tag, func(tx *sql.Tx) error {
+			holdStart = time.Now()
 			if cursor != nil {
 				var newest sql.NullString
 				if err := tx.QueryRow(stmts.newest, params...).Scan(&newest); err != nil {
@@ -282,6 +284,7 @@ func (s *Store) pruneBatches(ctx context.Context, tag string, stmts pruneBatchSt
 		if err != nil {
 			return total, err
 		}
+		hold := time.Since(holdStart) // before the hook: a test hook that parks is not hold
 		total += batch
 		if pruneBatchCommittedHook != nil {
 			pruneBatchCommittedHook()
@@ -291,6 +294,50 @@ func (s *Store) pruneBatches(ctx context.Context, tag string, stmts pruneBatchSt
 		// back exactly full needs another pass.
 		if batch < pruneBatchTransmissions {
 			return total, nil
+		}
+		s.yieldToIngest(ctx, hold)
+	}
+}
+
+// pruneYieldRatio bounds how long a prune waits between batches while
+// ingest has work: up to pruneYieldRatio times the hold of the batch it just
+// committed (#1253). At 5, a pass that runs while ingest is saturated holds
+// the writer at most 1/6 of the time: measured, ingest keeps 78-80 % of its
+// throughput and the backlog drains at ~15 % of the unthrottled rate
+// (TestIssue1253IngestThroughputDuringStartupPass). With ingest idle the
+// pass does not wait at all, so on a live instance, whose traffic is far
+// below ingest capacity, it drains close to full speed. A var so tests can
+// change it.
+var pruneYieldRatio = 5
+
+// pruneYieldPoll is how often yieldToIngest rechecks whether ingest still
+// has work.
+const pruneYieldPoll = 2 * time.Millisecond
+
+// yieldToIngest waits, after a prune batch that held the writer for hold,
+// while ingest has work (s.ingestBusy), for at most pruneYieldRatio*hold or
+// until ctx is done. The prune holds the writer for a whole batch, and
+// handleMessage takes it several times per message, so without the wait
+// ingest got one writer call per batch: 313 -> 4.1 messages/s during a
+// 25k-row pass (PR #1260 review). It returns at once when no ingest probe
+// is set or ingest is idle, so an idle instance drains at full speed.
+func (s *Store) yieldToIngest(ctx context.Context, hold time.Duration) {
+	busy := s.ingestBusy
+	if busy == nil || hold <= 0 || pruneYieldRatio <= 0 {
+		return
+	}
+	deadline := time.Now().Add(time.Duration(pruneYieldRatio) * hold)
+	for busy() {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return
+		}
+		t := time.NewTimer(min(left, pruneYieldPoll))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -335,12 +382,22 @@ var routeMaskOrphanPruneBatch = 1000
 // 496,798-transmission staging copy; at most three per transmission, one per
 // route bit it can gain). Returns the number of rows deleted.
 func (s *Store) PruneOrphanRouteMaskChanges() (int64, error) {
+	return s.PruneOrphanRouteMaskChangesCtx(context.Background())
+}
+
+// PruneOrphanRouteMaskChangesCtx is PruneOrphanRouteMaskChanges, stopped
+// before the next batch when ctx is done (#1253: shutdown during the startup
+// pass). The deleted batches stay deleted; the error is ctx.Err().
+func (s *Store) PruneOrphanRouteMaskChangesCtx(ctx context.Context) (int64, error) {
 	batch := routeMaskOrphanPruneBatch
 	if batch <= 0 {
 		batch = 1000
 	}
 	var total, after int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 		var examined, deleted int64
 		err := s.WriterTx("prune_route_mask_changes", func(tx *sql.Tx) error {
 			var last sql.NullInt64
