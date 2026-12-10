@@ -301,14 +301,28 @@ console.log('\n=== own-packets: namesake search answer (the 10-row rule) ===');
   });
   test('rows without a full key are skipped', () =>
     assert.strictEqual(O.namesakesFromSearch([{ public_key: 'ab', name: 'X' }, { name: 'X' }, null], 'X', 10).keys.length, 0));
-  test('live.js decides unsure with this helper and the 10-row cap', () => {
-    const src = fs.readFileSync(path.join(__dirname, 'public/live.js'), 'utf8');
-    assert(/const NAME_SEARCH_LIMIT = 10;/.test(src));
-    assert(/OwnPackets\.namesakesFromSearch\(d\.nodes, name, NAME_SEARCH_LIMIT\)/.test(src));
+  test('the shared picker (Live, Packets) decides unsure with this helper and the 10-row cap', () => {
+    const src = fs.readFileSync(path.join(__dirname, 'public/own-packets-picker.js'), 'utf8');
+    assert(/var NAME_SEARCH_LIMIT = 10;/.test(src));
+    assert(/O\.namesakesFromSearch\(d\.nodes, name, NAME_SEARCH_LIMIT\)/.test(src));
     const go = fs.readFileSync(path.join(__dirname, 'cmd/server/routes.go'), 'utf8');
     assert(/s\.db\.SearchNodes\(strings\.TrimSpace\(q\), 10, keep\)/.test(go), 'the server cap must match NAME_SEARCH_LIMIT');
   });
 }
+
+console.log('\n=== own-packets: payloadInvolvesOwnNode (REST rows) ===');
+test('a decoded_json payload matches like the WS frame', () => {
+  const nm = names();
+  assert.strictEqual(O.payloadInvolvesOwnNode({ type: 'ADVERT', pubKey: ME }, '', me), 'exact');
+  assert.strictEqual(O.payloadInvolvesOwnNode({ type: 'TXT_MSG', srcHash: 'a1', destHash: '5c' }, '', me), null);
+  assert.strictEqual(O.payloadInvolvesOwnNode({ type: 'TXT_MSG', srcHash: 'a1', destHash: '5c' }, '', me, ON), 'possible');
+  assert.strictEqual(O.payloadInvolvesOwnNode({ type: 'CHAN', sender: 'Mia Pocket' }, '', me, { names: nm }), 'name');
+});
+test('the type argument is the fallback when the payload has none', () => {
+  assert.strictEqual(O.payloadInvolvesOwnNode({ pubKey: ME }, 'ADVERT', me), 'exact');
+  assert.strictEqual(O.payloadInvolvesOwnNode({ type: 'ACK', pubKey: ME }, 'ADVERT', me), null);
+  assert.strictEqual(O.payloadInvolvesOwnNode(null, 'ADVERT', me), null);
+});
 
 console.log('\n=== own-packets: cost ===');
 test('30K mixed packets against a 2K-node index in under 300 ms (Live checks at most its 2K buffer)', () => {
