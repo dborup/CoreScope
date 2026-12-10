@@ -123,6 +123,8 @@ run test-issue-646-og-meta.js
 run test-traces.js
 run test-live-multibyte-filter.js
 run test-live-heard-filter.js
+run test-1033-live-feed-hold.js
+run test-1033-e-visitor.js
 run test-live-scope-color.js
 run test-881-live-moments.js
 run test-881-m3-customizer-moments.js
@@ -135,6 +137,7 @@ run test-883-m3-kiosk.js
 run test-968-kiosk-preset.js
 run test-968-customizer-kiosk.js
 run test-998-live-tv-mode.js
+run test-1040-kiosk-area.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
@@ -148,19 +151,30 @@ run test-channel-proposals.js
 run test-admin-key.js
 run test-hardware.js
 run test-antenna-claims.js
+run test-1150-installations.js
 run test-station-photos.js
+run test-1145-owner-photo.js
+run test-1127-owner-badge.js
 run test-issue-1017-station-block.js
+run test-issue-1146-m1-popup-photo.js
 run test-issue-1017-m7-analytics-stations.js
 run test-issue-1017-m7-customizer.js
 run test-1018-account.js
 run test-1018-companion-link.js
+run test-1170-m2-companion-signin.js
 run test-1018-m2a-links.js
 run test-1129-companions.js
+run test-1170-passkeys.js
+run test-1170-account-a11y.js
 run test-1114-m3-owners-admin.js
 run test-1018-m2b-oneclick.js
+run test-1154-node-cli.js
 run test-1018-m2d-station.js
 run test-1114-m2-owners-tab.js
+run test-1111-propagation-tab.js
+run test-1186-owner-name.js
 run test-1114-m4-owners-trend.js
+run test-1188-owners-layout.js
 run test-packet-detail-channel-xss.js
 run test-channels-name-escaping.js
 
@@ -188,6 +202,7 @@ run test-issue-872-masts-source-down.js
 run test-issue-723-heritage-info.js
 run test-issue-723-profile-warning.js
 run test-issue-723-m4-heritage-customizer.js
+run test-issue-740-m3d-dagi-customizer.js
 run test-issue-681-profile-tool.js
 run test-issue-681-m5-node-entry.js
 run test-issue-920-node-action-chips.js
@@ -220,6 +235,7 @@ run test-issue-839-card-skraafoto.js
 run test-issue-390-legacy-tile-followups.js
 run test-issue-728-esri-imagery.js
 run test-issue-728-ortho-base.js
+run test-issue-1123-sea-skip.js
 run test-issue-728-dhm-tile-retry.js
 run test-issue-728-ortho-followups.js
 run test-packets-window-pinned.js
@@ -285,6 +301,7 @@ run test-area-nodes-map.js
 run test-ping-scores.js
 run test-observer-neighbors-report-badge.js
 run test-observer-direct-neighbors-panel.js
+run test-issue-633-observer-neighbors-ui.js
 run test-analytics-areas-tab.js
 run test-observer-neighbors-tool.js
 run test-new-nodes-tool.js
@@ -323,8 +340,10 @@ run test-scope-member-filter.js
 run test-1055-live-dagi.js
 run test-1055-m3-area-rule.js
 run test-dagi-filter.js
+run test-issue-1039-home-area.js
 run test-analytics-dagi-areas.js
 run test-analytics-dagi-areas-compare.js
+run test-analytics-dagi-areas-cards.js
 run test-home-gap-card.js
 run test-dagi-choropleth.js
 run test-analytics-dagi-areas-map.js
@@ -342,6 +361,14 @@ run test-issue-1407-cb-preset-propagation.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
+run test-issue-1122-observer-approx.js
+run test-issue-1182-observer-position.js
+run test-issue-1197-placement-list.js
+run test-issue-1183-observer-score.js
+run test-issue-1183-score-column.js
+run test-issue-1183-m3-score-detail.js
+run test-issue-1122-observer-setting.js
+run test-issue-1122-coverage-script-postnummer.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

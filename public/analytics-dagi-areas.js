@@ -61,6 +61,16 @@
  * credit, linked to the layer's StatBank table, shows under the table and
  * under the map whenever the answer has a population source.
  *
+ * #1230: a count card (Nodes, Repeaters, Rooms, Companions, Sensors, Other
+ * roles, Active, Quiet, New, Observers) is a button: a click lists the
+ * nodes behind it in place of "Busiest repeaters", from
+ * GET /api/analytics/dagi-area/nodes (one request per click; the server
+ * lists with the predicate it counts with, so the list's length is the
+ * card's number). A second click on the same card or "Back to busiest
+ * repeaters" closes it. card= is in the URL and restored on load; a card
+ * the area does not show is dropped from it. Built with textContent only.
+ * The server caps a list at 500 rows (customizer later, rule 8).
+ *
  * Region and time-window filters do not apply: the numbers cover the whole
  * network and the last 24 h, which the tab says above the card.
  * Customizer (AGENTS.md rule 8, #1002 M4): the 24 h window, the 7-day
@@ -74,10 +84,23 @@
   var CMP_API = '/api/analytics/dagi-areas';
   var FILTER_NOTE = 'Region and time-window filters do not apply to this tab: the numbers cover the whole network, last 24 h.';
   var PROMPT = 'Pick a kommune, landsdel, region or postnummer with the Danish area filter above to see its numbers.';
+  // #740 M3d (#1236 F2): the viewer turned the control off, so nothing is
+  // above the tab to pick with and a row tap picks nothing.
+  var PROMPT_NO_CONTROL = 'The Danish area filter is turned off in Customize › Display, so no area can be picked. Turn it on there to see an area\'s numbers.';
   var OFF = 'Danish areas (DAGI) are off on this server.';
   var FAILED = 'Could not load the area overview. Try again in a moment.';
   var NO_BUSIEST = 'No repeater in this area relayed a resolved packet in the last 24 h.';
   var CMP_FAILED = 'Could not load the comparison. Try again in a moment.';
+  var LIST_API = '/api/analytics/dagi-area/nodes';
+  var LIST_FAILED = 'Could not load the list. Try again in a moment.';
+  var LIST_BACK = 'Back to busiest repeaters';
+  var LIST_UPDATED = 'The numbers above were updated to the latest pass.';
+  /** #1230: the count cards (statCards' keys) and their list's heading;
+   *  the key is also the server's kind and the card= value. */
+  var LIST_TITLES = {
+    nodes: 'Nodes', repeaters: 'Repeaters', rooms: 'Rooms', companions: 'Companions', sensors: 'Sensors', other: 'Other roles',
+    active: 'Active nodes', quiet: 'Quiet nodes', new: 'New nodes (7 days)', observers: 'Observers',
+  };
   var POLY_API = '/api/config/dagi/polygons';
   var MAP_FAILED = 'Could not load the map. Tap Hide map and Show map to try again.';
   var SVG_NS = 'http://www.w3.org/2000/svg';
@@ -156,6 +179,18 @@
 
   /** A gap= value checked: 'repeater', 'observer' or '' (all areas). */
   function gapKey(g) { return GAP_KEYS.indexOf(g) >= 0 ? g : ''; }
+
+  /** #1230: the list kind of a stat card's key, '' for a card without a
+   *  list (density, hops, packets). */
+  function cardKind(key) {
+    return typeof key === 'string' && Object.prototype.hasOwnProperty.call(LIST_TITLES, key) ? key : '';
+  }
+
+  /** The card= of a hash, checked: a list kind or ''. */
+  function parseCard(hash) { return cardKind(hashQuery(hash).get('card')); }
+
+  /** The hash params for an open list ('' : none, which removes card=). */
+  function cardParams(kind) { return { card: cardKind(kind) }; }
 
   /** Whether row r is in the gap list `gap` ('' : every row is). */
   function inGap(r, gap) {
@@ -359,10 +394,28 @@
     return n;
   }
 
-  function buildCards(doc, resp) {
+  /** The card grid; a count card is a button (#1230), put in
+   *  parts.buttons by its kind and the grid in parts.grid when `parts` is
+   *  given. */
+  function buildCards(doc, resp, parts) {
     var grid = make(doc, 'div', 'stats-grid analytics-dagi-stats');
+    if (parts) parts.grid = grid;
+    fillCards(doc, grid, resp, parts);
+    return grid;
+  }
+
+  /** (Re)draws the cards of resp into `grid` (#1231 review F3: a list from
+   *  a newer pass redraws them in place). */
+  function fillCards(doc, grid, resp, parts) {
+    grid.textContent = '';
     statCards(resp).forEach(function (c) {
-      var card = make(doc, 'div', 'stat-card');
+      var kind = cardKind(c[0]);
+      var card = make(doc, kind ? 'button' : 'div', kind ? 'stat-card analytics-dagi-stat-button' : 'stat-card');
+      if (kind) {
+        card.type = 'button';
+        card.setAttribute('aria-pressed', 'false');
+        if (parts) parts.buttons[kind] = card;
+      }
       card.setAttribute('data-stat', c[0]);
       if (c[4]) card.setAttribute('title', c[4]);
       card.appendChild(make(doc, 'div', 'stat-value', c[1]));
@@ -370,7 +423,6 @@
       if (c[3]) card.appendChild(make(doc, 'div', 'stat-detail', c[3]));
       grid.appendChild(card);
     });
-    return grid;
   }
 
   function buildSpark(doc, label, values, kind) {
@@ -423,19 +475,191 @@
     return box;
   }
 
-  function buildOverview(doc, entry, resp) {
+  /** #1042 M3: the area's 7-day Network Digest (Tools), by the filter's
+   *  param and code (a street-postcode group's key), so the digest opens
+   *  on the same area; null without an entry. */
+  function digestLink(doc, entry) {
+    if (!entry || !entry.param || entry.code == null) return null;
+    var a = make(doc, 'a', 'analytics-dagi-digest-link', 'Digest for this area →');
+    a.href = '#/tools/network-digest?window=7d&' + encodeURIComponent(entry.param) + '=' + encodeURIComponent(String(entry.code));
+    return a;
+  }
+
+  /** #1230: one row of a card's list: the name linked to the node (an
+   *  observer row: to the observer), and what the list is about. */
+  function listRow(doc, kind, r, refIso) {
+    var li = make(doc, 'li', 'analytics-dagi-list-row');
+    var pk = String(r.publicKey || '');
+    var obs = kind === 'observers' && r.observerId;
+    var a = make(doc, 'a', 'analytics-dagi-list-name', String(r.name || r.observerName || pk.slice(0, 8)));
+    a.href = obs ? '#/observers/' + encodeURIComponent(String(r.observerId)) : '#/nodes/' + encodeURIComponent(pk);
+    li.appendChild(a);
+    var parts = [];
+    if (kind === 'quiet' && r.state) parts.push(String(r.state));
+    else if (kind !== 'observers' && r.role) parts.push(String(r.role).replace(/_/g, ' '));
+    // #1231 review F6: lastSeen is nodes.last_seen (the pass has no other
+    // heard time), so it says "last seen".
+    var ago = agoText(kind === 'observers' ? r.lastObservation : r.lastSeen, refIso);
+    if (ago) parts.push((kind === 'observers' ? 'observed ' : 'last seen ') + ago + ' ago');
+    li.appendChild(make(doc, 'span', 'analytics-dagi-list-detail', parts.join(' · ')));
+    return li;
+  }
+
+  /** The list box: heading, back button, and `fill` (rows or a message). */
+  function listBox(doc, title, onBack) {
+    var box = make(doc, 'div', 'analytics-dagi-list');
+    var head = make(doc, 'div', 'analytics-dagi-list-head');
+    head.appendChild(make(doc, 'h4', 'analytics-dagi-list-title', title));
+    var back = make(doc, 'button', 'analytics-dagi-list-back', LIST_BACK);
+    back.type = 'button';
+    back.addEventListener('click', onBack);
+    head.appendChild(back);
+    box.appendChild(head);
+    return box;
+  }
+
+  /** #1231 review F4: brings an opened list into view (on a phone it sits
+   *  below the sparklines), by the least scroll. */
+  function revealList(node) {
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+  }
+
+  /** #1230: the card lists of one drawn overview. o: doc, fetch, resp,
+   *  areaName, parts ({buttons, panel, grid}), getHash, setHash, urlState,
+   *  onPass (a newer pass's generatedAt, optional). The panel holds the
+   *  busiest box or the open list.
+   *  #1231 review F3: a list request carries the card's generatedAt; a
+   *  stale answer (another pass) brings that pass's card, and the count
+   *  cards are redrawn from it with the list, so a card number and its
+   *  list are always from one pass. */
+  function makeCardLists(o) {
+    var doc = o.doc, panel = o.parts.panel, busiest = panel.firstChild;
+    var buttons = o.parts.buttons;
+    var cardResp = o.resp; // what the cards show now
+    var lists = { kind: '', token: 0, abort: null };
+    function mark() {
+      Object.keys(buttons).forEach(function (k) {
+        buttons[k].setAttribute('aria-pressed', k === lists.kind ? 'true' : 'false');
+        buttons[k].classList.toggle('selected', k === lists.kind);
+      });
+    }
+    function writeHash() {
+      var h = o.getHash();
+      var next = o.urlState.updateHashParams(cardParams(lists.kind), h);
+      if (next !== h) o.setHash(next);
+    }
+    function cancel() {
+      lists.token++;
+      if (lists.abort) { try { lists.abort.abort(); } catch (e) { /* done */ } }
+      lists.abort = null;
+    }
+    function put(node) {
+      panel.textContent = '';
+      panel.appendChild(node);
+    }
+    lists.close = function (write) {
+      cancel();
+      lists.kind = '';
+      put(busiest);
+      mark();
+      if (write) writeHash();
+    };
+    function back() { lists.close(true); }
+    /** Redraws the count cards from a stale answer's card (its pass). */
+    function refreshCards(data) {
+      var c = data.card;
+      var focused = doc.activeElement && doc.activeElement === buttons[lists.kind];
+      cardResp = Object.assign({}, cardResp, { row: c.row, coveredHours: c.coveredHours, generatedAt: data.generatedAt });
+      buttons = {};
+      fillCards(doc, o.parts.grid, cardResp, { buttons: buttons });
+      bind();
+      mark();
+      if (focused && buttons[lists.kind]) {
+        try { buttons[lists.kind].focus({ preventScroll: true }); } catch (e) { /* old browser */ }
+      }
+      if (o.onPass) o.onPass(data.generatedAt);
+    }
+    /** Opens kind's list; `write` puts card= in the hash, `scroll` brings
+     *  the list into view (a tap, or the first load of a card= link). */
+    lists.open = function (kind, write, scroll) {
+      cancel();
+      lists.kind = kind;
+      mark();
+      if (write) writeHash();
+      var title = LIST_TITLES[kind] + ': ' + o.areaName;
+      var box = listBox(doc, title, back);
+      box.appendChild(make(doc, 'p', 'text-muted', 'Loading…'));
+      put(box);
+      if (scroll) revealList(box);
+      var my = lists.token;
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      lists.abort = ctrl;
+      var row = cardResp.row || {};
+      var url = LIST_API + '?layer=' + encodeURIComponent(String(cardResp.layer || '')) + '&key=' + encodeURIComponent(String(row.code || '')) +
+        '&kind=' + encodeURIComponent(kind) + '&generatedAt=' + encodeURIComponent(String(cardResp.generatedAt || ''));
+      return o.fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+        .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); })
+        .then(function (data) {
+          if (my !== lists.token) return;
+          lists.abort = null;
+          var updated = !!(data.stale && data.card && data.card.row);
+          if (updated) refreshCards(data);
+          var rows = Array.isArray(data.rows) ? data.rows : [];
+          var total = Number(data.total) || 0;
+          var full = listBox(doc, title + ' (' + fmtInt(total) + ')', back);
+          if (!rows.length) full.appendChild(make(doc, 'p', 'text-muted', 'None in the last pass.'));
+          else {
+            var ol = make(doc, 'ol', 'analytics-dagi-list-rows');
+            rows.forEach(function (r) { ol.appendChild(listRow(doc, kind, r || {}, data.generatedAt)); });
+            full.appendChild(ol);
+          }
+          if (data.truncated) full.appendChild(make(doc, 'p', 'text-muted analytics-dagi-list-more', 'Showing the first ' + fmtInt(rows.length) + ' of ' + fmtInt(total) + ', by name.'));
+          if (updated) full.appendChild(make(doc, 'p', 'text-muted analytics-dagi-list-updated', LIST_UPDATED));
+          put(full);
+          if (scroll) revealList(full);
+        }, function () {
+          if (my !== lists.token) return;
+          lists.abort = null;
+          var failed = listBox(doc, title, back);
+          failed.appendChild(make(doc, 'p', 'text-muted analytics-dagi-error', LIST_FAILED));
+          put(failed);
+          if (scroll) revealList(failed);
+        });
+    };
+    lists.toggle = function (kind) {
+      if (kind === lists.kind) lists.close(true);
+      else lists.open(kind, true, true);
+    };
+    lists.stop = cancel;
+    function bind() {
+      Object.keys(buttons).forEach(function (k) {
+        buttons[k].addEventListener('click', function () { lists.toggle(k); });
+      });
+    }
+    bind();
+    return lists;
+  }
+
+  function buildOverview(doc, entry, resp, parts) {
     var card = make(doc, 'section', 'analytics-dagi-card');
     card.setAttribute('aria-label', 'Area overview');
     var head = make(doc, 'div', 'analytics-dagi-head');
     head.appendChild(make(doc, 'h3', 'analytics-dagi-title', (entry && entry.label) || (resp.row && resp.row.name) || ''));
     head.appendChild(make(doc, 'div', 'analytics-dagi-meta text-muted', areaMeta(entry, resp)));
+    var digest = digestLink(doc, entry);
+    if (digest) head.appendChild(digest);
     card.appendChild(head);
-    card.appendChild(buildCards(doc, resp));
+    card.appendChild(buildCards(doc, resp, parts));
     var sparks = make(doc, 'div', 'analytics-dagi-sparks');
     sparks.appendChild(buildSpark(doc, 'Packets heard per hour', resp.heardPerHour || [], 'heard'));
     sparks.appendChild(buildSpark(doc, 'Packets relayed per hour', resp.relayedPerHour || [], 'relayed'));
     card.appendChild(sparks);
-    card.appendChild(buildBusiest(doc, resp.busiestRepeaters));
+    // #1230: the panel holds the busiest repeaters or a card's list.
+    var panel = make(doc, 'div', 'analytics-dagi-panel');
+    panel.setAttribute('aria-live', 'polite');
+    panel.appendChild(buildBusiest(doc, resp.busiestRepeaters));
+    card.appendChild(panel);
+    if (parts) parts.panel = panel;
     return card;
   }
 
@@ -639,6 +863,12 @@
    *  this table), else the name. */
   function rowLabel(dagi, param, r) {
     return (dagi && dagi.labelFor && dagi.labelFor(param, r.code)) || nameOf(r);
+  }
+
+  /** Whether an area can be picked here: not with the viewer's control
+   *  turned off (DagiFilter.controlShown, #740 M3d). */
+  function pickable(dagi) {
+    return !(dagi && typeof dagi.controlShown === 'function' && !dagi.controlShown());
   }
 
   /** `node`'s top on screen in px, or null (no layout). */
@@ -1087,7 +1317,7 @@
      *  overview above it changes height (#1071 N2). */
     cmp.pick = function (code, how) {
       var e = ctx.dagi.selectedEntry && ctx.dagi.selectedEntry();
-      if (!code || !cmp.param) return;
+      if (!code || !cmp.param || !pickable(ctx.dagi)) return;
       var keep = how === 'keep';
       if (e && e.layer === cmp.layer && String(e.code) === code) {
         if (ctx.onPick && !keep) ctx.onPick(true);
@@ -1238,6 +1468,9 @@
     var view = v;
     var win = deps.win || (typeof window !== 'undefined' ? window : null);
     function current() { return my === _token && view === _view; }
+    var setHash = deps.setHash || function (h) {
+      try { window.history.replaceState(window.history.state, '', h); } catch (e) { /* Safari throttles replaceState */ }
+    };
     /** After a map pick (#1071 N2): scroll by what the overview above
      *  moved the table since `before` (its top then), so the map stays
      *  put. Where the browser anchors the scroll itself (Chromium's
@@ -1251,6 +1484,7 @@
       // Measured around this change only: a scroll of the user's own
       // while the overview loads is not undone.
       var before = view.hold && view.cmp ? topOf(view.cmp.el) : null;
+      if (view.lists) { view.lists.stop(); view.lists = null; } // #1230: the old card's list is gone
       view.card = null;
       view.body.textContent = '';
       view.body.appendChild(node);
@@ -1270,9 +1504,7 @@
         view.cmp = makeComparison({
           doc: doc, dagi: dagi, fetch: fetchFn, urlState: deps.urlState || window.URLState, makeMap: deps.makeMap, watchTheme: deps.watchTheme,
           getHash: deps.getHash || locationHash,
-          setHash: deps.setHash || function (h) {
-            try { window.history.replaceState(window.history.state, '', h); } catch (e) { /* Safari throttles replaceState */ }
-          },
+          setHash: setHash,
           onTotals: function (resp) { if (view === _view) setNotices(resp); },
           // A row tap: show the overview once it is drawn (R1, #1002 M2),
           // or now when the tapped area is the one already shown.
@@ -1310,9 +1542,14 @@
         var qs = dagi.queryString();
         var table = comparison(qs ? entry : null);
         credit();
+        var canPick = pickable(dagi);
+        if (view.root.classList) {
+          if (canPick) view.root.classList.remove('analytics-dagi-nopick');
+          else view.root.classList.add('analytics-dagi-nopick');
+        }
         if (!entry || !qs) {
           view.reveal = false;
-          show(make(doc, 'p', 'analytics-dagi-prompt', PROMPT));
+          show(make(doc, 'p', 'analytics-dagi-prompt', canPick ? PROMPT : PROMPT_NO_CONTROL));
           view.hold = false;
           return table;
         }
@@ -1324,11 +1561,30 @@
             if (!current()) return;
             if (_abort === ctrl) _abort = null;
             var frag = make(doc, 'div', 'analytics-dagi-result');
-            var card = buildOverview(doc, entry, resp);
+            var parts = { buttons: {}, panel: null, grid: null };
+            var card = buildOverview(doc, entry, resp, parts);
             frag.appendChild(card);
             show(frag);
+            // #1230: the card lists, and card= from the URL once the card
+            // is drawn; a card this area does not show is dropped.
+            if (view.lists) view.lists.stop();
+            var getHash = deps.getHash || locationHash;
+            var urlState = deps.urlState || window.URLState;
+            view.lists = makeCardLists({ doc: doc, fetch: fetchFn, resp: resp, areaName: entry.label || (resp.row && resp.row.name) || '',
+              parts: parts, getHash: getHash, setHash: setHash, urlState: urlState,
+              onPass: function (at) { if (view === _view && view.cmp) view.cmp.refresh(at); } });
+            var want = parseCard(getHash());
+            // #1231 review F4: the first overview of a card= link scrolls
+            // its list into view; a later area pick keeps the page where
+            // the pick left it (reveal, #1071 N2).
+            if (want && parts.buttons[want]) view.lists.open(want, false, !view.drawn && !view.reveal);
+            else if (hashQuery(getHash()).has('card')) {
+              var cleaned = urlState.updateHashParams(cardParams(''), getHash());
+              if (cleaned !== getHash()) setHash(cleaned);
+            }
             view.hold = false; // the overview is in: the table stays where it is now
             view.card = card;
+            view.drawn = true;
             setNotices(resp);
             if (view.reveal) {
               view.reveal = false;
@@ -1352,7 +1608,18 @@
     if (_abort) { try { _abort.abort(); } catch (e) { /* already done */ } }
     _abort = null;
     if (_view && _view.cmp) _view.cmp.stop();
+    if (_view && _view.lists) _view.lists.stop();
     _view = null;
+  }
+
+  // #1236 F2: the control turned on or off while the tab shows: draw the
+  // prompt (and the rows' pick affordance) for the new state. dagi-filter.js
+  // loads first, so its own listener has already followed the change.
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('dagi-settings-changed', function () {
+      var v = _view;
+      if (v && v.container && v.container.contains && v.container.contains(v.root)) render(v.container);
+    });
   }
 
   /** The last map draw's timing (dagi-choropleth.js), null without a map:
@@ -1368,16 +1635,20 @@
     mapTiming: mapTiming,
     fmtDensity: fmtDensity,
     densityTitle: densityTitle,
+    // #1039 M1: Home's Find your area checks the gap links and shows the
+    // population credit the same way.
+    safeLink: safeLink,
+    popCredit: popCredit,
     // #1034 M3: the gap list's helpers, shared with the Home card
     // (home-gap-card.js), so the card has no second gap definition, link
     // check, sort or view URL.
     gapHelpers: { inGap: inGap, sortOrder: sortOrder, gapLinkList: gapLinkList, gapViewHash: gapViewHash, plural: plural, LAYER_MANY: LAYER_MANY },
-    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT,
+    _test: { popCredit: popCredit, gapBadges: gapBadges, fmtInt: fmtInt, fmtDec: fmtDec, perHour: perHour, areaMeta: areaMeta, statCards: statCards, notices: notices, sparkPoints: sparkPoints, FILTER_NOTE: FILTER_NOTE, PROMPT: PROMPT, PROMPT_NO_CONTROL: PROMPT_NO_CONTROL, pickable: pickable,
       fmtDensity: fmtDensity, densityTitle: densityTitle, DENSITY_HOW: DENSITY_HOW, sortOrder: sortOrder, nameRanks: nameRanks, parseView: parseView, viewParams: viewParams,
       LAYERS: LAYERS, METRICS: METRICS, DEFAULT_SORT: DEFAULT_SORT, revealNode: revealNode, mapMetric: mapMetric, metricFormat: metricFormat,
       hasDensity: hasDensity, inactiveRepeaters: inactiveRepeaters, NO_DENSITY: NO_DENSITY,
       GAPS: GAPS, gapKey: gapKey, inGap: inGap, agoText: agoText, staleHint: staleHint, safeLink: safeLink, gapLinkList: gapLinkList,
       gapCountText: gapCountText, unpositionedText: unpositionedText, defaultSort: defaultSort, sortFor: sortFor, mapSpec: mapSpec,
-      cellText: cellText, POSITION_HELP: POSITION_HELP, gapViewHash: gapViewHash }
+      cellText: cellText, POSITION_HELP: POSITION_HELP, cardKind: cardKind, parseCard: parseCard, cardParams: cardParams, LIST_TITLES: LIST_TITLES, gapViewHash: gapViewHash }
   };
 })();

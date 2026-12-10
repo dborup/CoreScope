@@ -24,7 +24,8 @@
  *      a JPEG with GPS EXIF and orientation 6 posted straight to the upload
  *      route comes out of the public route upright and without metadata;
  *   5. node page, phone 375x560, dark, cold start: both photos fit the
- *      screen, a real tap on a thumbnail opens the full image;
+ *      screen, a re-render of the page (theme-refresh) keeps the thumbnail
+ *      where the reader scrolled it, a real tap on it opens the full image;
  *   6. removing the approved photo in the admin view takes it off the node
  *      page and its public URL answers 404;
  *   7. owner, desktop, light: a third photo (small, not reduced) uploaded
@@ -72,6 +73,24 @@ const SIZE = '[data-testid="ac-photo-size"]';
 const SEND = '[data-testid="ac-photo-send"]';
 const PSTATUS = '[data-testid="ac-photo-status"]';
 const PHOTOS = '[data-testid="ac-photos"]';
+
+// countNodeRebuilds (an init script) counts the full node page's re-renders
+// after a theme-refresh in window.__m6Rebuilds. app.js fires one ~300 ms
+// after /api/config/theme answers, and loadFullNode rebuilds #nodeFullBody;
+// the count goes up once the new body is in (a new first card).
+function countNodeRebuilds() {
+  window.__m6Rebuilds = 0;
+  window.addEventListener('theme-refresh', () => {
+    const body = document.getElementById('nodeFullBody');
+    if (!body) { window.__m6Rebuilds++; return; } // no node page yet: nothing to redraw
+    const old = body.querySelector(':scope > .node-full-card');
+    const mo = new MutationObserver(() => {
+      const now = body.querySelector(':scope > .node-full-card');
+      if (now && now !== old) { mo.disconnect(); window.__m6Rebuilds++; }
+    });
+    mo.observe(body, { childList: true });
+  });
+}
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -362,11 +381,15 @@ async function main() {
       assert(JPEG.isRed(tr) && !JPEG.isRed(br), 'the server did not turn it upright: top right ' + tr + ', bottom right ' + br);
     });
 
-    await step('node page 375x560 dark, cold start: both photos fit, a real tap opens the full image', async () => {
+    await step('node page 375x560 dark, cold start: both photos fit, a re-render keeps them in place, a real tap opens the full image', async () => {
       const page = await newPage({ viewport: { width: 375, height: 560 }, touch: true, theme: 'dark', label: 'node-phone' });
+      await page.addInitScript(countNodeRebuilds);
       const seen = [];
       page.on('request', (r) => { if (/\/photo\//.test(pathOf(r.url()))) seen.push(r.url()); });
       await page.goto(base + '/#/nodes/' + PK, { waitUntil: 'domcontentloaded' });
+      // The load-time re-render first (CI flake: the tap landed on the
+      // page it rebuilt, and opened nothing).
+      await page.waitForFunction(() => window.__m6Rebuilds >= 1, null, { timeout: 30000 });
       await page.waitForFunction((s) => document.querySelectorAll(s + ' img').length === 2, PHOTOS, { timeout: 30000 });
       const links = PHOTOS + ' a.ac-photo';
       for (let i = 0; i < 2; i++) {
@@ -380,8 +403,25 @@ async function main() {
       assert(seen.length === 2 && seen.every(u => /size=thumb/.test(u)), 'photo requests: ' + JSON.stringify(seen));
       await borderIsTheme(page, PHOTOS + ' img');
       await shot(page, 'node-375-dark');
+      // A re-render of the node (a theme-refresh) keeps the thumbnail where
+      // the reader scrolled it: it used to clamp the scroll position, and
+      // the thumbnail left the screen.
+      const target = links + '[href$="' + second + '.jpg"]';
+      await page.locator(target).evaluate(e => e.scrollIntoView({ block: 'center' }));
+      const where = () => page.locator(target).evaluate(e => ({ top: e.getBoundingClientRect().top, scrollTop: document.getElementById('nodeFullBody').scrollTop }));
+      const before = await where();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-refresh')));
+      await page.waitForFunction(() => window.__m6Rebuilds >= 2);
+      // Once the new page is in, and after its late parts (paths, clock
+      // skew) have answered again.
+      for (const wait of [0, 500]) {
+        await page.waitForTimeout(wait);
+        const after = await where();
+        assert(Math.abs(after.top - before.top) < 1 && Math.abs(after.scrollTop - before.scrollTop) < 1,
+          'a re-render moved the thumbnail (+' + wait + ' ms): ' + JSON.stringify(before) + ' -> ' + JSON.stringify(after));
+      }
       const popup = page.waitForEvent('popup');
-      await tapWhenSettled(page, links + '[href$="' + second + '.jpg"]');
+      await tapWhenSettled(page, target);
       const full = await popup;
       await full.waitForLoadState('domcontentloaded');
       assert(pathOf(full.url()) === '/api/nodes/' + PK + '/photo/' + second + '.jpg', 'opened ' + full.url());

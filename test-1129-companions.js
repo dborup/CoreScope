@@ -14,7 +14,8 @@
  *   6. the admin list shows every companion of the account;
  *   7. no HTML string built from data in the module, no hardcoded colour
  *      in its CSS, and account.js routes sign-in and add through the same
- *      search and Bluetooth/USB helpers.
+ *      search and Bluetooth/USB session (#1170 M2: the sign-in challenge
+ *      takes no pubkey, the add's still does).
  *
  * Usage: node test-1129-companions.js
  */
@@ -33,7 +34,8 @@ function test(name, fn) {
 const ctx = { console, Date, JSON, Math, encodeURIComponent, decodeURIComponent, isFinite, location: { hash: '' } };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['account-identities.js', 'account-owners-admin.js']) {
+// account.js first, as on the page: the modules share its dateText (#1170 I2).
+for (const f of ['account.js', 'account-identities.js', 'account-owners-admin.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', f), 'utf8'), ctx, { filename: f });
 }
 const I = ctx.AccountIdentities;
@@ -119,7 +121,11 @@ test('account.js: sign-in and add share the search and the Bluetooth/USB step', 
   const src = fs.readFileSync(path.join(__dirname, 'public', 'account.js'), 'utf8');
   assert.strictEqual((src.match(/\/nodes\/search\?q=/g) || []).length, 1, 'one companion search');
   assert.strictEqual((src.match(/CL\.selfInfo\(link\)/g) || []).length, 1, 'one Bluetooth/USB signing step');
-  assert.ok(/signWithCompanion\(kind, '\/account\/login\/challenge', '\/account\/login\/signed'/.test(src), 'sign-in uses signWithCompanion');
+  // #1170 M2: sign-in and add share one Bluetooth/USB session (withCompanion);
+  // only the add posts {pubkey} for its challenge.
+  assert.strictEqual((src.match(/return withCompanion\(kind, status, function \(link, i\)/g) || []).length, 1, 'the add proof runs in withCompanion');
+  assert.ok(/withCompanion\(kind, deviceStatus, function \(link, info\)/.test(src), 'the sign-in runs in withCompanion');
+  assert.ok(/call\('POST', '\/account\/login\/challenge', \{\}\)/.test(src), 'the sign-in challenge takes no pubkey');
   assert.ok(/signWithCompanion: signWithCompanion/.test(src) && /searchCompanions: searchCompanions/.test(src), 'the add flow gets both');
   const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
   assert.ok(html.indexOf('account-identities.js?v=__BUST__') > html.indexOf('account.js?v=__BUST__'), 'loaded after account.js');

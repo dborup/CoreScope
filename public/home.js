@@ -10,6 +10,14 @@
   // #1018 decision 14: the grid renders MyNodes.GRID_PAGE cards (one health
   // request each), and "Show more" adds the next page.
   let gridShown = MyNodes.GRID_PAGE;
+  // #1183 M3: the newest My Mesh grid render. The scores fill in after the
+  // grid is drawn; an answer for an older render must not touch newer cards.
+  let myNodesRenderId = 0;
+  // #1039 M1: Find your area. areaGen drops a mount or lookup that a
+  // re-render or a navigation overtook; lookupSeq a lookup a newer one did.
+  let areaGen = 0;
+  let lookupSeq = 0;
+  let areaShareTimer = null;
 
   // #1648 M5: home steps + footerLinks may store either a 'ph:<name>' sprite
   // token (new defaults) or a legacy emoji/text string (operator config).
@@ -129,6 +137,7 @@
 
   function showChooser(container) {
     container.innerHTML = `
+      <div class="home-area-slot" id="homeAreaSlot"></div>
       <section class="home-chooser">
         <h1>Welcome to ${escapeHtml(window.SITE_CONFIG?.branding?.siteName || 'CoreScope')}</h1>
         <p>How familiar are you with MeshCore?</p>
@@ -147,6 +156,9 @@
       </section>`;
     document.getElementById('chooseNew').addEventListener('click', () => { setLevel('new'); renderHome(container); });
     document.getElementById('chooseExp').addEventListener('click', () => { setLevel('experienced'); renderHome(container); });
+    // #1039 M1: a shared #/home?postnr= link shows its answer first, above
+    // the chooser, which stays unanswered below.
+    mountArea(document.getElementById('homeAreaSlot'), true);
   }
 
   function renderHome(container) {
@@ -178,6 +190,7 @@
           <div class="home-suggest" id="homeSuggest" role="listbox"></div>
         </div>
         <div class="home-account" id="homeAccount"></div>
+        <div class="home-area-slot" id="homeAreaSlot"></div>
       </section>
 
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
@@ -232,6 +245,7 @@
     });
 
     setupSearch(container);
+    mountArea(document.getElementById('homeAreaSlot'), false);
     loadStats();
     // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
     if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
@@ -351,6 +365,288 @@
     if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
     if (_myNodesUnsub) { _myNodesUnsub(); _myNodesUnsub = null; }
     gridShown = MyNodes.GRID_PAGE;
+    areaGen++;
+    lookupSeq++;
+    clearTimeout(areaShareTimer);
+    areaShareTimer = null;
+  }
+
+  // ==================== FIND YOUR AREA (#1039 M1) ====================
+  // One GET /api/analytics/dagi-area per lookup (a slot lookup in the
+  // background pass, ~2 KB), cached by the api helper for AREA_TTL_MS so a page
+  // re-render (theme-refresh) asks nothing again. /api/config/dagi (29 KB,
+  // once per page session, shared with the DAGI filter) is fetched on the
+  // first focus or keystroke, or for a #/home?postnr= link; never on a
+  // plain Home render. The block is shown only when /api/config/client
+  // says DAGI is on. Everything is built with createElement and
+  // textContent: no area name, code or node name reaches an HTML sink.
+  const AREA_TTL_MS = 60000;
+  const AREA_SHARE_FEEDBACK_MS = 1500;
+
+  function areaEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  // A Phosphor sprite icon; the href is a literal per call site.
+  function areaIcon(use) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'ph-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.appendChild(use);
+    return svg;
+  }
+  function areaUse() { return document.createElementNS('http://www.w3.org/2000/svg', 'use'); }
+  function mapPinIcon() { const u = areaUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-map-pin'); return areaIcon(u); }
+  function shareIcon() { const u = areaUse(); u.setAttribute('href', '/icons/phosphor-sprite.svg#ph-share-network'); return areaIcon(u); }
+
+  function buildAreaBlock() {
+    const section = areaEl('section', 'home-area');
+    section.id = 'homeArea';
+    section.setAttribute('aria-labelledby', 'homeAreaTitle');
+    const h2 = areaEl('h2', 'home-area-heading');
+    h2.id = 'homeAreaTitle';
+    h2.appendChild(mapPinIcon());
+    h2.appendChild(document.createTextNode(' Find your area'));
+    section.appendChild(h2);
+    const form = areaEl('form', 'home-area-form');
+    form.noValidate = true;
+    form.setAttribute('role', 'search');
+    const label = areaEl('label', 'home-area-label', 'Postnummer');
+    label.htmlFor = 'homeAreaInput';
+    form.appendChild(label);
+    const row = areaEl('div', 'home-area-row');
+    const input = areaEl('input', 'home-area-input');
+    input.id = 'homeAreaInput';
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.setAttribute('inputmode', 'numeric');
+    input.autocomplete = 'postal-code';
+    input.maxLength = 4;
+    input.placeholder = 'e.g. 8000';
+    input.setAttribute('aria-describedby', 'homeAreaHint');
+    const find = areaEl('button', 'home-area-find', 'Find');
+    find.type = 'submit';
+    row.appendChild(input);
+    row.appendChild(find);
+    form.appendChild(row);
+    const hint = areaEl('p', 'home-area-hint');
+    hint.id = 'homeAreaHint';
+    hint.setAttribute('aria-live', 'polite');
+    form.appendChild(hint);
+    section.appendChild(form);
+    const card = areaEl('div', 'home-area-card');
+    card.id = 'homeAreaCard';
+    card.hidden = true;
+    section.appendChild(card);
+    return { section, form, input, find, hint, card };
+  }
+
+  function areaHint(ui, text, isError) {
+    ui.hint.textContent = text || '';
+    ui.hint.classList.toggle('home-area-error', !!isError);
+    if (isError) ui.input.setAttribute('aria-invalid', 'true');
+    else ui.input.removeAttribute('aria-invalid');
+  }
+
+  // The lookup in the URL only (never in localStorage), with replaceState.
+  function writeAreaHash(code) {
+    const hash = String(location.hash || '');
+    if (hash.indexOf('#/home') !== 0) return;
+    const next = HomeArea.hashWith(hash, code);
+    if (next === hash) return;
+    try { history.replaceState(history.state, '', next); } catch { /* Safari throttles replaceState */ }
+  }
+
+  const areaDeps = {
+    ready: () => DagiFilter.enabled(),
+    entryFor: (sel) => DagiFilter.entryFor(sel),
+    fetchArea: (code) => api(HomeArea.requestPath(code), { ttl: AREA_TTL_MS }),
+    links: () => DagiFilter.gapLinks(),
+    // The Areas tab's URL check (analytics-dagi-areas.js loads after this
+    // file, so it is read at call time).
+    safeLink: (u) => (window.AnalyticsDagiAreas ? AnalyticsDagiAreas.safeLink(u) : ''),
+  };
+
+  function mountArea(slot, chooser) {
+    if (!slot || !window.HomeArea || !window.DagiFilter) return;
+    const code = HomeArea.hashCode(location.hash);
+    if (chooser && !code) return;
+    const gen = ++areaGen;
+    Promise.resolve(window.MeshConfigReady).then(() => {
+      if (gen !== areaGen || !slot.isConnected || window.MC_DAGI !== true) return;
+      const ui = buildAreaBlock();
+      slot.appendChild(ui.section);
+      wireArea(ui, gen);
+      if (code) {
+        ui.input.value = code;
+        runAreaLookup(ui, gen, code, false);
+      }
+    });
+  }
+
+  function wireArea(ui, gen) {
+    let warmed = false;
+    const warm = () => {
+      if (warmed) return;
+      warmed = true;
+      // The config, once per page session: then the name preview works.
+      DagiFilter.enabled().then(() => { if (gen === areaGen) updateAreaPreview(ui); });
+    };
+    ui.input.addEventListener('focus', warm);
+    ui.input.addEventListener('input', () => { warm(); updateAreaPreview(ui); });
+    ui.form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      runAreaLookup(ui, gen, ui.input.value, true);
+    });
+  }
+
+  function updateAreaPreview(ui) {
+    const p = HomeArea.parse(ui.input.value);
+    if (p.state === 'invalid') { areaHint(ui, HomeArea.message(p), true); return; }
+    if (p.state === 'short') { areaHint(ui, HomeArea.message(p), false); return; }
+    if (p.state === 'empty') { areaHint(ui, '', false); return; }
+    areaHint(ui, HomeArea.preview(p.code, areaDeps.entryFor), false);
+  }
+
+  function runAreaLookup(ui, gen, raw, scroll) {
+    const seq = ++lookupSeq;
+    const p = HomeArea.parse(raw);
+    if (p.state === 'ok') {
+      areaHint(ui, 'Looking up ' + p.code + '…', false);
+      // In the hash at once, so a re-render (theme-refresh) during the
+      // request mounts the same lookup again; an unknown code leaves it below.
+      writeAreaHash(p.code);
+    }
+    HomeArea.lookup(raw, areaDeps).then((r) => {
+      if (seq !== lookupSeq || gen !== areaGen || !ui.section.isConnected) return;
+      if (!r.ok) {
+        areaHint(ui, r.message, true);
+        ui.card.hidden = true;
+        ui.card.textContent = '';
+        // An unchecked or unknown code leaves the link; a failed request
+        // keeps it, so a reload tries again.
+        if (r.state !== 'error') writeAreaHash('');
+        return;
+      }
+      writeAreaHash(r.resolved.typed);
+      // The polite hint announces the result to screen readers.
+      areaHint(ui, 'Showing ' + r.view.title, false);
+      renderAreaCard(ui, r);
+      if (scroll && typeof ui.card.scrollIntoView === 'function') ui.card.scrollIntoView({ block: 'start' });
+    });
+  }
+
+  function renderAreaCard(ui, r) {
+    const v = r.view;
+    const card = ui.card;
+    card.textContent = '';
+    const head = areaEl('div', 'home-area-head');
+    head.appendChild(areaEl('h3', 'home-area-title', v.title));
+    head.appendChild(areaEl('p', 'home-area-meta', [v.population, v.window].filter(Boolean).join(' · ')));
+    card.appendChild(head);
+
+    const stats = areaEl('dl', 'home-area-stats');
+    v.stats.forEach((s) => {
+      const box = areaEl('div', 'home-area-stat');
+      box.dataset.stat = s.key;
+      box.appendChild(areaEl('dt', '', s.label));
+      box.appendChild(areaEl('dd', '', s.value));
+      stats.appendChild(box);
+    });
+    card.appendChild(stats);
+
+    if (v.nearest) card.appendChild(areaEl('p', 'home-area-nearest', v.nearest));
+
+    if (v.repeaters.length) {
+      const box = areaEl('div', 'home-area-repeaters');
+      box.appendChild(areaEl('h4', '', 'Busiest repeaters'));
+      const ol = areaEl('ol', '');
+      v.repeaters.forEach((b) => {
+        const li = areaEl('li', '');
+        const a = areaEl('a', 'home-area-repeater', b.name);
+        a.href = b.href;
+        li.appendChild(a);
+        li.appendChild(areaEl('span', 'home-area-relayed', b.relayed));
+        ol.appendChild(li);
+      });
+      box.appendChild(ol);
+      card.appendChild(box);
+    }
+
+    if (v.gaps.length) {
+      const ul = areaEl('ul', 'home-area-gaps');
+      v.gaps.forEach((g) => {
+        const li = areaEl('li', '', g.text);
+        li.dataset.gap = g.key;
+        if (g.link) {
+          li.appendChild(document.createTextNode(' · '));
+          const a = areaEl('a', 'home-area-gap-link', g.link.text);
+          a.href = g.link.href;
+          if (g.link.external) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+          li.appendChild(a);
+        }
+        ul.appendChild(li);
+      });
+      card.appendChild(ul);
+    }
+
+    const hidden = DagiFilter.hiddenShort(v.unpositioned);
+    if (hidden) {
+      const p = areaEl('p', 'home-area-unpositioned', hidden);
+      p.title = DagiFilter.hiddenNotice(v.unpositioned);
+      card.appendChild(p);
+    }
+
+    const nav = areaEl('nav', 'home-area-links');
+    nav.setAttribute('aria-label', 'Explore ' + v.title);
+    HomeArea.links(v.code).forEach((l) => {
+      const a = areaEl('a', 'home-area-chip', l.label);
+      a.href = l.href;
+      a.dataset.link = l.key;
+      nav.appendChild(a);
+    });
+    const checklist = document.querySelector('.home-checklist');
+    if (checklist) {
+      const b = areaEl('button', 'home-area-chip', 'Getting started');
+      b.type = 'button';
+      b.dataset.link = 'start';
+      b.addEventListener('click', () => {
+        const target = document.querySelector('.home-checklist');
+        if (target) target.scrollIntoView({ block: 'start' });
+      });
+      nav.appendChild(b);
+    }
+    const share = areaEl('button', 'home-area-chip home-area-share');
+    share.type = 'button';
+    share.dataset.link = 'share';
+    share.appendChild(shareIcon());
+    share.appendChild(document.createTextNode(' Share'));
+    const status = areaEl('span', 'home-area-share-status');
+    status.setAttribute('role', 'status');
+    share.addEventListener('click', () => {
+      if (!window.AreaShare) return;
+      DagiFilter.shareOrCopy(window.AreaShare.copyURL(HomeArea.shareSel(v.code)), v.title, () => {
+        if (!status.isConnected) return;
+        status.textContent = 'Link copied';
+        clearTimeout(areaShareTimer);
+        areaShareTimer = setTimeout(() => { areaShareTimer = null; status.textContent = ''; }, AREA_SHARE_FEEDBACK_MS);
+      });
+    });
+    nav.appendChild(share);
+    card.appendChild(nav);
+    card.appendChild(status);
+
+    const credit = DagiFilter.creditElement();
+    if (credit) card.appendChild(credit);
+    else if (v.credit) card.appendChild(areaEl('p', 'dagi-credit', v.credit));
+    if (v.populationSource && window.AnalyticsDagiAreas) {
+      const pc = AnalyticsDagiAreas.popCredit(document, v.populationSource);
+      if (pc) card.appendChild(pc);
+    }
+    card.hidden = false;
   }
 
   // ==================== MY NODES DASHBOARD ====================
@@ -361,8 +657,8 @@
     const myNodes = page.visible;
 
     // Update hero text dynamically
-    const h1 = document.querySelector('.home-hero h1');
-    const heroP = document.querySelector('.home-hero p');
+    const h1 = document.querySelector('.home-hero > h1');
+    const heroP = document.querySelector('.home-hero > p');
     if (myNodes.length) {
       if (h1) h1.textContent = 'My Mesh';
       if (heroP) heroP.textContent = 'Your nodes at a glance. Add more by searching below.';
@@ -391,6 +687,16 @@
     // explicitly instead of silently dropping the observer identity.
     const observerIndexPromise = loadObserverIndex();
     const observerRecords = new Map();
+    // #1183 M3: the observer scores for the Score rows. ONE bulk clock-skew
+    // request (the Observers list's cached call) for every observer card,
+    // started as soon as the index is in, in parallel with the health
+    // requests; none when no card is an observer.
+    // The grid does NOT wait for it (review F1): the Score rows say
+    // Loading… and fill in when the answer lands, like the detail page.
+    const renderId = ++myNodesRenderId;
+    const observerScoresPromise = observerIndexPromise.then(idx =>
+      MyMeshObservers.loadScores(api, myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey)).filter(Boolean)))
+      .catch(() => new Map());
     // #1076: the recommended advert settings come with the client config;
     // read once per grid render, after it has landed (or failed).
     const recAdvertsCfgPromise = recommendedAdvertsConfig();
@@ -533,6 +839,11 @@
       ? `<div class="my-nodes-more"><button type="button" class="btn btn-secondary my-nodes-more-btn" id="myNodesMore" data-testid="my-nodes-more">Show more (${page.more} more)</button></div>`
       : '';
     grid.innerHTML = observerNotice + cards.join('') + moreHtml;
+    fillObserverPositions(grid, observerRecords);
+    observerScoresPromise.then(scores => {
+      if (renderId !== myNodesRenderId || !grid.isConnected) return;
+      fillObserverScores(grid, observerRecords, scores);
+    });
     keepRecAdvertsOpen(grid);
     revealClippedObserverButtons(grid);
     const moreBtn = document.getElementById('myNodesMore');
@@ -619,12 +930,72 @@
       <div class="mnc-observer-rows">
         <div class="mnc-observer-row" title="${escapeAttr(MyMeshObservers.STATUS_TIP)}"><strong>${escapeHtml(MyMeshObservers.STATUS_ROW_LABEL)}</strong> ${dot} <span class="mnc-observer-state">${escapeHtml(st.label)}</span>${escapeHtml(reported)}</div>
         <div class="mnc-observer-row"><strong>${escapeHtml(MyMeshObservers.LAST_REPORT_ROW_LABEL)}</strong> <span class="mnc-observer-last">${lastReport ? escapeHtml(timeAgo(lastReport)) : escapeHtml(MyMeshObservers.UNKNOWN_VALUE)}</span></div>
+        <div class="mnc-observer-row mnc-observer-position" title="${escapeAttr(MyMeshObservers.POSITION_TIP)}"><strong>${escapeHtml(MyMeshObservers.POSITION_ROW_LABEL)}</strong> <span data-mnc-position-slot></span></div>
+        <div class="mnc-observer-row mnc-observer-score"><strong title="${escapeAttr(MyMeshObservers.SCORE_TIP)}">${escapeHtml(MyMeshObservers.SCORE_ROW_LABEL)}</strong> <span data-mnc-score-slot aria-busy="true"><span class="text-muted mnc-observer-score-loading">${escapeHtml(MyMeshObservers.SCORE_LOADING)}</span></span></div>
       </div>
       <div class="mnc-metric mnc-observer-metric" title="${escapeAttr(MyMeshObservers.TRAFFIC_TIP)}">
         <div class="mnc-val">${escapeHtml(traffic.value)}</div>
         <div class="mnc-lbl">${escapeHtml(traffic.label)}</div>
       </div>
     </div>`;
+  }
+
+  // #1182: each observer card's Position (GPS / ≈ estimate / None), built as
+  // DOM by observer-approx.js from the /api/observers record the grid already
+  // fetched once (observerRecords, one Map lookup per card). None and the ≈
+  // chip open the "how to set your position" help; their click and
+  // Enter/Space stop at the button, so the card does not open its health.
+  function fillObserverPositions(grid, records) {
+    const P = window.ObserverPosition;
+    if (!P) return;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-position-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      // #1221: the card keeps plain "GPS"; only the Observers pages add the town.
+      if (observer) slot.appendChild(P.positionCell(observer, document, null, { gpsArea: false }));
+    });
+  }
+
+  // #1183 M3: each observer card's Score row, filled in once the scores
+  // are in (the grid is already drawn; the row said Loading… until now):
+  // the Observers list's cell (ObserverScoreUI.cellHtml: the number, the
+  // band and the bar, no observer text), and a click, tap, Enter or Space
+  // opens the same breakdown sheet (openBreakdown). No score, or no score
+  // UI, leaves the dash. The handlers stop at the score, so the card does
+  // not open its health. One Map lookup per card.
+  // The list binds the same cell through its page-level delegation
+  // (observers.js openScoreBreakdown), which sits inside the handlers of
+  // every other row action; the cell, the sheet, the breakdown and the help
+  // are shared, only this few-line binding is per page.
+  // The tip sits on the label, not the row: on a phone a tap inside a
+  // [title] that mentions "score" becomes a toast (mobile-page-actions.js,
+  // #1461) and would never reach the score.
+  function fillObserverScores(grid, records, scores) {
+    const U = window.ObserverScoreUI;
+    grid.querySelectorAll('.my-node-card[data-key]').forEach(card => {
+      const slot = card.querySelector('[data-mnc-score-slot]');
+      const observer = slot && records.get(card.dataset.key);
+      if (!observer) return;
+      slot.removeAttribute('aria-busy');
+      const result = U && scores && scores.get(observer.id);
+      if (!result) { slot.textContent = MyMeshObservers.UNKNOWN_VALUE; return; }
+      slot.innerHTML = U.cellHtml(result);
+      const el = slot.querySelector('[data-action="obs-score"]');
+      if (!el) return;
+      const key = card.dataset.key;
+      const refind = () => (window.CSS && CSS.escape
+        ? document.querySelector('.my-node-card[data-key="' + CSS.escape(key) + '"] [data-mnc-score-slot] [data-action="obs-score"]')
+        : null);
+      const open = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        U.openBreakdown(el, observer, result, refind);
+      };
+      el.addEventListener('click', open);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') open(e);
+      });
+    });
   }
 
   // The direct Observer page action. Only rendered for a matched observer;
@@ -838,7 +1209,7 @@
         addMyNode(pubkey, node.name); // MyNodes.onChange re-renders the grid
         e.target.remove();
         fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
-        const h1 = document.querySelector('.home-hero h1');
+        const h1 = document.querySelector('.home-hero > h1');
         if (h1) h1.textContent = 'My Mesh';
       });
 

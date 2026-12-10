@@ -126,6 +126,18 @@ test('no free-text hold on the page: the owner hint does not say a contact or mo
   }
 });
 
+test('ownerHint under probation or an objection: no "used straight away", it waits for the administrator (review PR#1148 round 3, N2)', () => {
+  for (const tier of ['verified', 'self_reported']) {
+    for (const review of ['probation', 'objection']) {
+      const h = AS.ownerHint({ tier }, review);
+      assert.ok(!/straight away/.test(h), h);
+      assert.ok(/waits for the administrator/.test(h), h);
+      assert.ok(/no code/.test(h), h);
+    }
+    assert.strictEqual(AS.ownerHint({ tier }, ''), AS.ownerHint({ tier }));
+  }
+});
+
 test('saveError maps every refusal to the owner’s words', () => {
   for (const [status, re] of [[404, /not an owner/], [403, /cannot be changed/], [429, /Too many/], [401, /signed out/]]) {
     assert.ok(re.test(AS.saveError({ status })), String(status));

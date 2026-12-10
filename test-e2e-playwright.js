@@ -4,6 +4,7 @@
  * Usage: node test-e2e-playwright.js
  */
 const { chromium } = require('playwright');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin');
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const GO_BASE = process.env.GO_BASE_URL || '';  // e.g. https://analyzer.00id.net:82
@@ -477,6 +478,7 @@ async function run() {
       return;
     }
     const editedHero = 'Persisted Hero From Playwright';
+    await unlockSiteAdmin(page); // #1033 E: the Home tab is an admin tab
     await page.click(toggleSelector);
     const homeTab = page.locator('.cust-tab[data-tab="home"]');
     await homeTab.waitFor({ state: 'visible', timeout: 10000 });
@@ -2339,6 +2341,9 @@ async function run() {
     const toggleSel = '#customizeToggle, button[title*="ustom" i], [class*="customize"]';
     const btn = await page.$(toggleSel);
     if (!btn) { console.log('    ⏭️  Customizer toggle not found'); return; }
+    // #1033 E: the guard is for the Branding text fields (the first text
+    // input it finds), an admin tab now.
+    await unlockSiteAdmin(page);
     await btn.click();
     await page.waitForSelector('.cust-overlay', { timeout: 5000 });
     const result = await page.evaluate(() => {

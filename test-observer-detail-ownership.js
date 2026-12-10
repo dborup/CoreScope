@@ -7,14 +7,14 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-function harness() {
+function harness(opts = {}) {
   const elements = new Map();
   const requests = [];
   const charts = [];
   let page;
   function element(id) {
     const el = { textContent: '', firstChild: { textContent: '' }, listeners: {}, value: '',
-      addEventListener(name, fn) { this.listeners[name] = fn; }, setAttribute() {}, replaceWith() {} };
+      addEventListener(name, fn) { this.listeners[name] = fn; }, setAttribute() {}, replaceWith() {}, querySelector() { return null; } };
     let html = '';
     Object.defineProperty(el, 'innerHTML', {
       get() { return html; },
@@ -40,6 +40,7 @@ function harness() {
     HEALTH_THRESHOLDS: {}, escapeHtml: s => String(s), timeAgo: () => 'now',
     formatSkew: s => s + ' seconds', renderSkewBadge: () => '', observerSkewSeverity: () => 'ok',
     registerPage: (name, mod) => { page = mod; },
+    location: { hash: '' }, // #633 M2: the ?section= deep link reads it
     api(url, options) {
       if (url === '/observers') return Promise.resolve({ observers: [] });
       if (url.includes('/neighbors') || url.includes('/metrics/summary')) return Promise.resolve({ neighbors: [] });
@@ -48,6 +49,12 @@ function harness() {
       return new Promise((resolve, reject) => Object.assign(request, { resolve, reject }));
     },
   });
+  // #633 M2: the Direct Neighbors table formats through the shared helper.
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-neighbor-report.js'), 'utf8'), context);
+  // #1183 M3: the clock skew comes through ObserverScore.loadCalibrations,
+  // loaded before observer-detail.js as in index.html.
+  // withoutScore simulates observer-score.js failing to load (review N2).
+  if (!opts.withoutScore) vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-score.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, 'public/observer-detail.js'), 'utf8'), context);
   function visit(id) {
     page.destroy();
@@ -271,6 +278,25 @@ async function test(name, fn) {
     assert.strictEqual(h.snapshot().charts.length, 0, 'partial charts must be destroyed');
     assert.match(h.snapshot().html, /ID: A/);
     assert.match(h.elements.get('obsChartsRegion').firstChild.textContent, /chart construction failed/);
+  });
+
+  // #1183 M3 review N2: without observer-score.js the page still renders
+  // (metadata, charts; the clock region has no data), not its error view;
+  // only the Score card is missing, and no clock-skew request is made.
+  await test('without observer-score.js the detail page still renders', async () => {
+    const h = harness({ withoutScore: true });
+    const r = h.visit('A');
+    assert.ok(!r.some(q => q.url === '/observers/clock-skew'), 'no clock-skew request: ' + r.map(q => q.url).join(', '));
+    r[0].resolve(OBS('A'));
+    r[1].resolve(ANALYTICS);
+    await settled();
+    await settled();
+    assert.match(h.snapshot().html, /ID: A/);
+    assert.strictEqual(h.snapshot().charts.length, 4);
+    assert.doesNotMatch(h.snapshot().error, /Error/);
+    // The clock region has no data to show (an empty answer), as for an
+    // observer without samples.
+    assert.strictEqual(h.elements.get('obsClockRegion').innerHTML, '');
   });
 
   console.log(`Observer detail ownership: ${passed} passed, ${failed} failed`);

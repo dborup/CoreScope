@@ -24,7 +24,8 @@
  *   6. feedDedup: a hard cap of 200 entries, the oldest dropped first.
  *   7. In-place remounts add no window/document listener (the region
  *      filter's outside-click and resize listeners) and keep the DOM node
- *      count flat (they held the whole previous page alive); after GC no
+ *      count flat (they held the whole previous page alive; the base map's
+ *      tiles are left out of the count); after GC no
  *      detached .live-page is left, the first mount's included (the #1180
  *      once-per-page MediaQueryList handler kept it); leaving Live for a
  *      page without filters leaves no Live (F key) or region/area filter
@@ -269,9 +270,29 @@ function advert(hash) {
         return listeners.length;
       };
       const snap = async () => {
+        // Take the base map's tiles out of the count. How many tile <img>s
+        // (1 node and 4 listeners each) Leaflet holds is not Live's doing:
+        // it keeps the old grid until the new one has loaded from the
+        // external tile server, and the grid itself follows the map's size
+        // and centre, which differ from mount to mount. 18 tiles on one
+        // snapshot and 24 on the other was the CI failure "JSEventListeners
+        // grew by 24" with Nodes +6, on unchanged code. Without the tile
+        // layers both snapshots hold no tiles, and a leaked Live page still
+        // shows in full (one retained per remount: Nodes +3649).
+        await h.page.evaluate(() => {
+          const m = window._liveGetMap();
+          m.eachLayer((l) => { if (l instanceof L.GridLayer) m.removeLayer(l); });
+        });
         // Let the last destroyed page's short timeouts (Leaflet's, on the
         // installed clock) fire, or they keep it reachable for the snapshot.
         assert(!(await h.run(2000)), 'settle');
+        // Two passes: since #1160 the map also refits once the mount's
+        // resize timer runs on this clock, and the garbage that leaves (18
+        // nodes, 72 listeners, either snapshot) sometimes outlived one
+        // pass. A heap snapshot showed no detached node between the two;
+        // a real leak is reachable and survives any number of passes.
+        await cdp.send('HeapProfiler.collectGarbage');
+        await h.page.waitForTimeout(200);
         await cdp.send('HeapProfiler.collectGarbage');
         const m = await cdp.send('Performance.getMetrics');
         const g = (n) => m.metrics.find((x) => x.name === n).value;

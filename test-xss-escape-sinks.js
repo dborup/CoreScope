@@ -544,8 +544,10 @@ function renderObsDetail(obs, neighborsData) {
   const airCtx = { window: {} };
   vm.createContext(airCtx);
   vm.runInContext(fs.readFileSync('public/observer-airtime.js', 'utf8'), airCtx);
+  // #633 M2: renderDirectNeighbors sorts and formats through the real shared helper.
+  vm.runInContext(fs.readFileSync('public/observer-neighbor-report.js', 'utf8'), airCtx);
   const sandbox = {
-    window: { ObserverDetailNaiveBanner: { render: () => '' }, ObserverAirtime: airCtx.window.ObserverAirtime },
+    window: { ObserverDetailNaiveBanner: { render: () => '' }, ObserverAirtime: airCtx.window.ObserverAirtime, ObserverNeighborReport: airCtx.window.ObserverNeighborReport },
     escapeHtml,
     HEALTH_THRESHOLDS: { nodeDegradedMs: 1800000 },
     obsSkew: null,

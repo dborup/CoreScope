@@ -90,7 +90,7 @@ func TestReplaceObserverNeighbors_RejectsMalformedPubkeys(t *testing.T) {
 		{Pubkey: strings.Repeat("z", 64), Status: "timeout"},
 		{Pubkey: "", Status: "timeout"},
 	}
-	if err := store.ReplaceObserverNeighbors("obs-337", entries, "2026-10-08T11:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-337", entries, "2026-10-08T11:00:00Z", nil); err != nil {
 		t.Fatalf("ReplaceObserverNeighbors: %v", err)
 	}
 
@@ -895,7 +895,7 @@ func TestReplaceObserverNeighbors_BoundsStatusAndScopes(t *testing.T) {
 		{Pubkey: longScope, Status: "responded", Scopes: strings.Repeat("#a,", maxStoredScopeBytes)},
 		{Pubkey: longStatus, Status: strings.Repeat("s", maxReportStatusBytes+1), Scopes: "#dk"},
 	}
-	if err := store.ReplaceObserverNeighbors("obs-337", entries, "2026-10-08T11:00:00Z"); err != nil {
+	if err := store.ReplaceObserverNeighbors("obs-337", entries, "2026-10-08T11:00:00Z", nil); err != nil {
 		t.Fatalf("ReplaceObserverNeighbors: %v", err)
 	}
 

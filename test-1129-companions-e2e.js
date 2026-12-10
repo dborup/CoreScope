@@ -17,10 +17,11 @@
  *   1. the section lists the companions by label or name and 8 hex
  *      characters only, marks this browser's, shows the last sign-in, and
  *      no full key reaches the page, the URL or storage;
- *   2. add with USB: SELF_INFO's key gets an MVADDID1 challenge, the
+ *   2. add with USB: SELF_INFO's key gets a CoreScope-addid-v1 challenge, the
  *      companion signs it, the signature is posted, "Added" once the
  *      ingestor says so, and the list then has the new companion; only
  *      APP_START and SIGN_* frames reach the companion;
+ *   2b. firmware before v1.4.0 (#1170 M2): the too-old text, nothing posted;
  *   3. add with a code: the key is pasted, the code and the name to set
  *      are shown and fit, the status follows queued → pending → refused
  *      (taken), which says the other account must be deleted first and
@@ -97,7 +98,7 @@ function accountBody(rec) {
         }
       } catch (_) {}
     }, theme);
-    await ctx.addInitScript(installFake, { pubkey: POCKET.pubHex, name: 'Anna Pocket', serial: o.serial !== false, bluetooth: o.bluetooth !== false, firmware: '' });
+    await ctx.addInitScript(installFake, { pubkey: POCKET.pubHex, name: 'Anna Pocket', serial: o.serial !== false, bluetooth: o.bluetooth !== false, firmware: o.firmware || '' });
     await ctx.exposeFunction('__fakeSign', (hexData) => crypto.sign(null, Buffer.from(hexData, 'hex'), POCKET.priv).toString('hex'));
     const rec = {
       ids: (o.ids || [
@@ -114,12 +115,13 @@ function accountBody(rec) {
       const m = req.method();
       const body = req.postData() ? JSON.parse(req.postData()) : null;
       if (m !== 'GET') rec.posts.push({ m, p, body });
-      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200 });
+      if (p === '/api/account/config') return json(r, 200, { enabled: true, available: true, sessionDays: 30, loginCodeMinutes: 15, maxMyNodes: 200, signatureAdd: o.signatureAdd !== false });
       if (p === '/api/account' && m === 'GET') return rec.signedIn ? json(r, 200, accountBody(rec)) : json(r, 401, { error: 'not signed in' });
       if (p === '/api/account/identities/add/challenge' && m === 'POST') {
         rec.challenges.push(body);
         const exp = Date.now() + 120000;
-        rec.issued = 'MVADDID1\n' + body.pubkey + '\n' + CHALLENGE_ID + '\n' + exp;
+        // #1170 M2: "CoreScope-addid-v1\n" + host + "\n" + pubkey + "\n" + nonce + "\n" + expiresAtMs.
+        rec.issued = 'CoreScope-addid-v1\n' + (o.challengeHost || new URL(req.url()).host) + '\n' + body.pubkey + '\n' + 'ad'.repeat(16) + '\n' + exp;
         return json(r, 200, { challengeId: CHALLENGE_ID, challenge: rec.issued, expiresAt: exp });
       }
       if (p === '/api/account/identities/add/signed' && m === 'POST') {
@@ -136,6 +138,8 @@ function accountBody(rec) {
       if (st) {
         const n = rec.polls[st[1]] = (rec.polls[st[1]] || 0) + 1;
         if (n < 2) return json(r, 200, { status: 'queued' });
+        // PR#1190 N1: the queue refuses an add by signature after the proof.
+        if (st[1] === ADD_REQ && o.addRefused) return json(r, 200, { status: 'refused', refusal: 'taken', error: 'this companion already has its own account' });
         if (st[1] === ADD_REQ) {
           if (!rec.ids.some((i) => i.id === IID('c'))) rec.ids.push({ id: IID('c'), prefix: POCKET.pubHex.slice(0, 8), name: 'Anna Pocket', addedAt: Date.now() });
           return json(r, 200, { status: 'added' });
@@ -242,6 +246,58 @@ function accountBody(rec) {
       await ctx.close();
     });
   }
+
+  // #1170 M2: firmware before v1.4.0 answers SIGN_START with a bare [1].
+  await step('375x560 light: add with USB on firmware before v1.4.0 says it is too old', async () => {
+    const { ctx, rec } = await newCtx('light', { bluetooth: false, firmware: 'old' });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await tap(page, '[data-testid="account-add-usb"]', true);
+    await page.waitForFunction(() => /too old to sign/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await page.locator('[data-testid="account-add-status"]').textContent();
+    assert(/v1\.4\.0 or newer/.test(t), 'the too-old text: ' + t);
+    assert(rec.signed.length === 0, 'nothing signed was posted');
+    assert(!(await page.locator('[data-testid="account-add-usb"]').isDisabled()), 'the button works again');
+    await ctx.close();
+  });
+
+  // #1172 F7: an add challenge naming another host is never signed.
+  await step('375x560 light: an add challenge naming another host is refused before the companion signs anything', async () => {
+    const { ctx, rec } = await newCtx('light', { bluetooth: false, challengeHost: 'evil.example' });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await tap(page, '[data-testid="account-add-usb"]', true);
+    await page.waitForFunction(() => /another address/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    const t = await page.locator('[data-testid="account-add-status"]').textContent();
+    assert(/signed nothing/.test(t), 'the other-host text: ' + t);
+    assert(rec.challenges.length === 1 && rec.signed.length === 0, 'a challenge, nothing posted');
+    const fake = await page.evaluate(() => window.__fakeRec);
+    assert(!fake.sent.some((f) => f[0] === 33 || f[0] === 34 || f[0] === 35), 'no SIGN_* command reached the companion: ' + JSON.stringify(fake.sent.map((f) => f[0])));
+    assert(fake.closed, 'the USB port was closed');
+    assert(!(await page.locator('[data-testid="account-add-usb"]').isDisabled()), 'the button works again');
+    await ctx.close();
+  });
+
+  // #1172 F1: with the site's signature add off (no public address), only
+  // the code is offered, whatever the browser can do.
+  await step('375x560 light: signatureAdd off offers the code only', async () => {
+    const { ctx, rec } = await newCtx('light', { signatureAdd: false });
+    const page = await ctx.newPage();
+    await open(page);
+    await tap(page, '[data-testid="account-add-companion"]', true);
+    await page.waitForSelector('[data-testid="account-add-search"]');
+    for (const id of ['account-add-usb', 'account-add-bluetooth', 'account-add-unsupported']) {
+      assert(await page.locator(`[data-testid="${id}"]`).count() === 0, id + ' is not shown');
+    }
+    assert(/code in its name/.test(await page.locator('[data-testid="account-add-flow"]').textContent()), 'the code is offered');
+    assert(rec.challenges.length === 0, 'no challenge asked for');
+    await noSideScroll(page);
+    await ctx.close();
+  });
 
   await step('375x560 light: add with a code, refused because the companion has its own account; a reload resumes the code', async () => {
     const { ctx, rec } = await newCtx('light', { serial: false, bluetooth: false, refuseAfter: 6 });
@@ -350,6 +406,109 @@ function accountBody(rec) {
     await noKeysAnywhere(page);
     await ctx.close();
   });
+
+  // #1170 F1 for adding by signature (PR#1190 master merge): the add
+  // buttons are disabled while the companion signs, which drops keyboard
+  // focus to <body>; a refusal puts it on the add status line.
+  await step('1280x800 keyboard: a refused add by signature puts focus on its outcome line, never on body', async () => {
+    const { ctx } = await newCtx('light', { viewport: 'desktop', bluetooth: false, challengeHost: 'evil.example' });
+    const page = await ctx.newPage();
+    await open(page);
+    await page.click('[data-testid="account-add-companion"]');
+    await page.waitForSelector('[data-testid="account-add-usb"]');
+    await page.focus('[data-testid="account-add-usb"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /another address/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 15000 });
+    await page.waitForTimeout(100);
+    const f = await page.evaluate(() => {
+      const a = document.activeElement;
+      return { tag: a ? a.tagName : '', testid: a && a.getAttribute ? a.getAttribute('data-testid') : '' };
+    });
+    assert(f.testid === 'account-add-status', 'focus is on ' + JSON.stringify(f));
+    await ctx.close();
+  });
+
+  // PR#1190 N1: a refusal that comes back from the queue (queued, then
+  // refused/taken) lands focus on the add status line. By signature the add
+  // buttons are still disabled; by code, poll() swaps Cancel for Close.
+  async function focusInfo(page) {
+    return page.evaluate(() => {
+      const a = document.activeElement;
+      const r = a && a.getBoundingClientRect ? a.getBoundingClientRect() : null;
+      return { tag: a ? a.tagName : '', testid: a && a.getAttribute ? a.getAttribute('data-testid') : '',
+        inView: !!r && r.bottom > 0 && r.top < innerHeight && r.width > 0 };
+    });
+  }
+  async function refusedFocus(page) {
+    await page.waitForFunction(() => /already has its own account/.test((document.querySelector('[data-testid="account-add-status"]') || {}).textContent || ''), null, { timeout: 30000 });
+    await page.waitForSelector('[data-testid="account-add-close"]');
+    await page.waitForTimeout(100);
+    const f = await focusInfo(page);
+    assert(f.testid === 'account-add-status', 'focus is on ' + JSON.stringify(f));
+    await page.locator('[data-testid="account-add-status"]').scrollIntoViewIfNeeded();
+    assert((await focusInfo(page)).inView, 'the focused status line can be shown');
+    await noSideScroll(page);
+  }
+  for (const theme of ['light', 'dark']) {
+    for (const vp of ['phone', 'desktop']) {
+      const label = vp === 'phone' ? '375x560 touch' : '1280x800 keyboard';
+      await step(`${label} ${theme}: an add by signature the queue refuses (taken) puts focus on its outcome line`, async () => {
+        const { ctx, rec } = await newCtx(theme, { viewport: vp, bluetooth: false, addRefused: true });
+        const page = await ctx.newPage();
+        await open(page);
+        if (vp === 'phone') {
+          await tap(page, '[data-testid="account-add-companion"]', true);
+          await page.waitForSelector('[data-testid="account-add-usb"]');
+          await tap(page, '[data-testid="account-add-usb"]', true);
+        } else {
+          await page.click('[data-testid="account-add-companion"]');
+          await page.waitForSelector('[data-testid="account-add-usb"]');
+          await page.waitForTimeout(400); // the route's own focus on the page H1 settles first
+          await page.focus('[data-testid="account-add-usb"]');
+          await page.keyboard.press('Enter');
+        }
+        await refusedFocus(page);
+        assert(rec.signed.length === 1 && rec.polls[ADD_REQ] >= 2, 'queued, then refused: ' + JSON.stringify(rec.polls));
+        assert((await page.locator('[data-testid="account-companion"]').count()) === 2, 'nothing was added');
+        await shot(page, `1190-n1-sig-refused-${vp}-${theme}`, '[data-testid="account-add-status"]');
+        if (vp === 'desktop') {
+          await page.keyboard.press('Tab');
+          const next = await focusInfo(page);
+          assert(next.tag !== 'BODY', 'Tab moves on from the status line: ' + JSON.stringify(next));
+        }
+        await ctx.close();
+      });
+      await step(`${label} ${theme}: an add by code the queue refuses (taken) puts focus on its outcome line`, async () => {
+        const { ctx } = await newCtx(theme, { viewport: vp, serial: false, bluetooth: false });
+        const page = await ctx.newPage();
+        await open(page);
+        if (vp === 'phone') {
+          await tap(page, '[data-testid="account-add-companion"]', true);
+          await tap(page, '[data-testid="account-add-search"]', true);
+          await page.keyboard.type(TAKEN);
+          await page.waitForSelector('[data-testid="account-add-flow"] .acct-pick');
+          await tap(page, '[data-testid="account-add-flow"] .acct-pick', true);
+          await page.waitForSelector('[data-testid="account-add-code"]');
+        } else {
+          await page.click('[data-testid="account-add-companion"]');
+          await page.waitForSelector('[data-testid="account-add-search"]');
+          await page.waitForTimeout(400);
+          await page.focus('[data-testid="account-add-search"]');
+          await page.keyboard.type(TAKEN);
+          await page.waitForSelector('[data-testid="account-add-flow"] .acct-pick');
+          await page.focus('[data-testid="account-add-flow"] .acct-pick');
+          await page.keyboard.press('Enter');
+          await page.waitForSelector('[data-testid="account-add-code"]');
+          // While the advert is awaited the owner tabs to Cancel; the refusal
+          // replaces it with Close.
+          await page.focus('[data-testid="account-add-cancel"]');
+        }
+        await refusedFocus(page);
+        await shot(page, `1190-n1-code-refused-${vp}-${theme}`, '[data-testid="account-add-status"]');
+        await ctx.close();
+      });
+    }
+  }
 
   await browser.close();
   console.log(`\n${passed} passed, ${failed} failed\n`);

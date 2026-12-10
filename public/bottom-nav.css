@@ -23,7 +23,9 @@
 
 /* #1174 mesh-op review: --bottom-nav-reserve is the contract page-level
  * full-viewport rules use to subtract the bottom-nav's height from
- * 100dvh. 0px at desktop (no nav reserved); 56px + safe-area at ≤768px.
+ * 100dvh. 0px at desktop (no nav reserved); 58px + safe-area at ≤768px
+ * (56px tabs + the 2px connection stripe on top; 56 left the page 2px under
+ * the nav).
  * Pages opt-in by referencing it (see public/live.css for /live, and
  * #app.app-fixed in style.css for the SPA fixed-page container). */
 :root {
@@ -42,7 +44,7 @@
    * page-level full-viewport rules (e.g. .live-page, #app.app-fixed)
    * automatically subtract the bottom-nav height. */
   :root {
-    --bottom-nav-reserve: calc(56px + env(safe-area-inset-bottom, 0px));
+    --bottom-nav-reserve: calc(58px + env(safe-area-inset-bottom, 0px));
   }
 
   .bottom-nav {
@@ -89,7 +91,7 @@
    * not cover the last row of content. 56px tab + 8px breathing room
    * + safe-area inset. */
   body {
-    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: var(--bottom-nav-reserve);
   }
 }
 

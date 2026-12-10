@@ -143,7 +143,7 @@ function makeApiStub(resp) {
     const ctx = makeAnalyticsSandbox(makeApiStub(makeAreasResponse({ estimatedPositionsEnabled: false })));
     const el = fakeEl();
     await ctx.window._analyticsRenderAreasTab(el);
-    assert.ok(el.innerHTML.includes('disabled by the instance operator'));
+    assert.ok(el.innerHTML.includes('Estimated positions are not shown on this site.') && !el.innerHTML.includes('instance operator'));
     assert.ok(el.innerHTML.includes('Odense by') && el.innerHTML.includes('BridgeNode'));
     assert.ok(el.innerHTML.includes('3 nodes network-wide have no real GPS fix'));
     assert.ok(!el.innerHTML.includes('View Estimated Nodes') && !el.innerHTML.includes('Estimated (via Neighbors)'));
@@ -154,7 +154,7 @@ function makeApiStub(resp) {
     const ctx = makeAnalyticsSandbox(makeApiStub({ estimatedPositionsEnabled: false }));
     const el = fakeEl();
     await ctx.window._analyticsRenderAreasTab(el);
-    assert.ok(el.innerHTML.includes('disabled by the instance operator'));
+    assert.ok(el.innerHTML.includes('Estimated positions are not shown on this site.') && !el.innerHTML.includes('instance operator'));
     assert.ok(el.innerHTML.includes('No Areas are configured'));
   });
 

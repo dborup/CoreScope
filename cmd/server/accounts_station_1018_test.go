@@ -328,7 +328,10 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 	}
 	body := w.Body.String()
 	// "OZ1ABC" is a co-owner's public contact still waiting for review.
-	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a00000000000000", "OZ1ABC"} {
+	// Only the viewer's own details edit that waits for review carries its
+	// request id, a000000000000009 (#1145, review PR#1148 G1).
+	for _, leak := range []string{"ZZADMIN", "contactAdmin", accOtherAID, third, lnkID(1), lnkID(3), "a000000000000001", "a000000000000002",
+		"a000000000000003", "a000000000000004", "a000000000000005", "a000000000000006", "a000000000000007", "a000000000000008", "OZ1ABC"} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("history carries %q: %s", leak, body)
 		}
@@ -362,7 +365,7 @@ func TestStation1018_HistoryListsBothCoOwners(t *testing.T) {
 		t.Fatalf("entries %+v", h.Entries[:3])
 	}
 	// The author sees their own contact while it waits.
-	if !h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ9MINE" {
+	if !h.Entries[0].Mine || h.Entries[0].Details == nil || h.Entries[0].Details.ContactPublic != "OZ9MINE" || h.Entries[0].RequestID != "a000000000000009" {
 		t.Fatalf("own entry %+v", h.Entries[0])
 	}
 }
@@ -395,15 +398,32 @@ func TestStation1018_HistoryOwnersOnly(t *testing.T) {
 // contact, nor an account id or a link id of another owner.
 func TestStation1018_HistoryTypesHaveNoAdminContact(t *testing.T) {
 	for _, v := range []interface{}{AccountStationHistoryResponse{}, AccountStationResponse{}} {
+		requestIDs := 0
 		for _, tag := range jsonTags(reflect.TypeOf(v), map[reflect.Type]bool{}) {
 			switch strings.ToLower(tag) {
 			case "contactadmin", "accountid", "linkid", "requestid":
-				if tag == "requestId" && reflect.TypeOf(v) == reflect.TypeOf(AccountStationResponse{}) {
-					continue // the edit's own request id
+				if tag == "requestId" {
+					requestIDs++
+					continue
 				}
 				t.Errorf("%T can carry %s", v, tag)
 			}
 		}
+		// requestId only where it is meant: the edit's own id in
+		// AccountStationResponse, and in the change log only
+		// AccountStationHistoryEntry.RequestID, given on the viewer's own
+		// held details edit (#1145, review PR#1148 G1 and round-3 N1:
+		// TestOwnerPhoto1145_HistoryGivesTheHeldEditsID). One each; any
+		// other requestId in either route fails.
+		if requestIDs != 1 {
+			t.Errorf("%T carries %d requestId fields, want exactly 1", v, requestIDs)
+		}
+	}
+	if f, ok := reflect.TypeOf(AccountStationHistoryEntry{}).FieldByName("RequestID"); !ok || f.Tag.Get("json") != "requestId,omitempty" {
+		t.Error("the change log's one requestId is not AccountStationHistoryEntry.RequestID (omitempty)")
+	}
+	if f, ok := reflect.TypeOf(AccountStationResponse{}).FieldByName("RequestID"); !ok || strings.Split(f.Tag.Get("json"), ",")[0] != "requestId" {
+		t.Error("the station answer's one requestId is not AccountStationResponse.RequestID")
 	}
 	// The walk must see what it is looking for.
 	found := false

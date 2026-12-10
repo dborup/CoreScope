@@ -1,4 +1,4 @@
-/* === CoreScope — companion-link.js (#1018 M1b) === */
+/* === CoreScope — companion-link.js (#1018 M1b, #1170 M2) === */
 'use strict';
 
 // The shared link to the owner's companion radio over Web Serial (USB) or
@@ -12,9 +12,10 @@
 //   link.close()          → Promise
 //
 // On top of it, request/selfInfo/sign speak the companion protocol
-// (firmware examples/companion_radio/MyMesh.cpp). Sign-in (M1b) uses
-// selfInfo and sign; the one-click node linking (M2b) adds its commands on
-// the same interface.
+// (firmware examples/companion_radio/MyMesh.cpp). The signed sign-in
+// (#1170 M2) and adding a companion (#1129) use selfInfo and sign; the
+// one-click node linking (#1018 M2b) adds its commands on the same
+// interface.
 //
 // Framing (firmware source):
 //   - USB: the browser writes '<' u16le length, payload; the companion writes
@@ -296,28 +297,49 @@
     return request(link, f, function (r) { return r[0] === RESP_SELF_INFO; }, opts).then(parseSelfInfo);
   }
 
+  // signFrames is the frames sign() writes for data, in order: SIGN_START,
+  // SIGN_DATA in SIGN_CHUNK pieces (each well inside one frame), then
+  // SIGN_FINISH. Pure, for the tests.
+  function signFrames(data) {
+    var bytes = toBytes(data);
+    var out = [Uint8Array.from([CMD_SIGN_START])];
+    for (var at = 0; at < bytes.length; at += SIGN_CHUNK) {
+      var chunk = bytes.subarray(at, Math.min(at + SIGN_CHUNK, bytes.length));
+      var f = new Uint8Array(1 + chunk.length);
+      f[0] = CMD_SIGN_DATA;
+      f.set(chunk, 1);
+      out.push(f);
+    }
+    out.push(Uint8Array.from([CMD_SIGN_FINISH]));
+    return out;
+  }
+
   // sign has the companion sign data with its own key: SIGN_START (the
-  // answer gives the maximum length), SIGN_DATA in SIGN_CHUNK pieces,
-  // SIGN_FINISH → RESP_CODE_SIGNATURE + 64 bytes (MyMesh.cpp:1732-1763).
+  // answer [19, 0, u32le MAX_SIGN_DATA_LEN] gives the maximum length),
+  // SIGN_DATA in SIGN_CHUNK pieces, SIGN_FINISH → RESP_CODE_SIGNATURE + 64
+  // bytes, a raw Ed25519 signature over the concatenated data
+  // (MyMesh.cpp:1732-1763). The sign commands came with companion firmware
+  // v1.4.0: an older one answers SIGN_START with a bare [RESP_CODE_ERR] (no
+  // error code), a newer one without them with ERR_CODE_UNSUPPORTED_CMD;
+  // both reject with signUnsupported set, which errorText calls too old.
   function sign(link, data, opts) {
     var bytes = toBytes(data);
     if (!bytes.length) return Promise.reject(new Error('nothing to sign'));
-    return request(link, [CMD_SIGN_START], function (r) { return r[0] === RESP_SIGN_START && r.length >= 6; }, opts).then(function (r) {
+    var frames = signFrames(bytes);
+    return request(link, frames[0], function (r) { return r[0] === RESP_SIGN_START && r.length >= 6; }, opts).then(function (r) {
       var max = (r[2] | (r[3] << 8) | (r[4] << 16)) + r[5] * 0x1000000;
       if (bytes.length > max) throw new Error('the companion signs at most ' + max + ' bytes');
-      var at = 0;
+      var i = 1;
       function next() {
-        if (at >= bytes.length) return null;
-        var chunk = bytes.subarray(at, Math.min(at + SIGN_CHUNK, bytes.length));
-        at += chunk.length;
-        var f = new Uint8Array(1 + chunk.length);
-        f[0] = CMD_SIGN_DATA;
-        f.set(chunk, 1);
-        return request(link, f, function (x) { return x[0] === RESP_OK; }, opts).then(next);
+        if (i >= frames.length - 1) return null;
+        return request(link, frames[i++], function (x) { return x[0] === RESP_OK; }, opts).then(next);
       }
       return next();
+    }, function (e) {
+      if (e && (e.deviceError === 0 || e.deviceError === ERR_UNSUPPORTED_CMD)) e.signUnsupported = true;
+      throw e;
     }).then(function () {
-      return request(link, [CMD_SIGN_FINISH], function (r) { return r[0] === RESP_SIGNATURE && r.length >= 1 + SIGNATURE_SIZE; }, opts);
+      return request(link, frames[frames.length - 1], function (r) { return r[0] === RESP_SIGNATURE && r.length >= 1 + SIGNATURE_SIZE; }, opts);
     }).then(function (r) {
       return r.slice(1, 1 + SIGNATURE_SIZE);
     });
@@ -345,6 +367,7 @@
   // picker lists only companions with the MeshCore service, so a USB build
   // never shows up and the owner closes an empty picker, which is silent;
   // the sign-in card says so next to the buttons instead.
+  var TOO_OLD_TEXT = 'Your companion’s firmware is too old to sign (it needs v1.4.0 or newer). Update it, or use the code below.';
   var SERIAL_SILENT_HINT = 'Does your companion run Bluetooth firmware? Then use Bluetooth.';
 
   // errorText is the owner-facing text for a failed step; '' when the owner
@@ -358,7 +381,7 @@
     var hint = kind === 'serial' && (offered || support()).bluetooth ? ' ' + SERIAL_SILENT_HINT : '';
     if (/globally disabled/i.test(msg)) return 'Bluetooth is switched off in Brave. Turn on brave://flags/#brave-web-bluetooth-api, or use USB or the code below.';
     if (e && e.timeout) return 'Your companion did not answer. Close the MeshCore app on your phone (a companion talks to one app at a time) and try again.' + hint;
-    if (e && e.deviceError === ERR_UNSUPPORTED_CMD) return 'Your companion’s firmware cannot sign. Update its firmware, or use the code below.';
+    if (e && (e.signUnsupported || e.deviceError === ERR_UNSUPPORTED_CMD)) return TOO_OLD_TEXT;
     if (e && e.deviceError !== undefined) return 'Your companion refused the request. Try again, or use the code below.';
     if (/serial port|already open|in use/i.test(msg)) return 'The USB port is busy. Close the MeshCore app or other tools using it, and try again.';
     if (name === 'NotFoundError') return 'No companion was found. Turn on its Bluetooth, keep it close, and try again.';
@@ -373,6 +396,7 @@
     request: request,
     selfInfo: selfInfo,
     sign: sign,
+    signFrames: signFrames,
     support: support,
     errorText: errorText,
     encodeSerialFrame: encodeSerialFrame,
@@ -380,6 +404,7 @@
     parseSelfInfo: parseSelfInfo,
     hex: hex,
     UNSUPPORTED_TEXT: UNSUPPORTED_TEXT,
+    TOO_OLD_TEXT: TOO_OLD_TEXT,
     MAX_FRAME: MAX_FRAME,
     SIGN_CHUNK: SIGN_CHUNK
   };

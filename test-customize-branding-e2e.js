@@ -12,6 +12,7 @@
 'use strict';
 const { chromium } = require('playwright');
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin'); // #1033 E: admin tabs
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -41,6 +42,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   });
 
   await step('open customizer + switch to branding tab', async () => {
+    await unlockSiteAdmin(page);
     await page.click('#customizeToggle');
     await page.waitForSelector('.cust-overlay:not(.hidden)');
     const brandingTab = await page.$('.cust-tab[data-tab="branding"]');

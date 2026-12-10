@@ -24,13 +24,21 @@
  *     previous tap on it) is not settled: the helper waits until it is
  *     released and measures it at rest (review PR#1062 F1: Leave, then
  *     Confirm leave, read 42.68 px for a 44 px button).
+ *   - waitForArrivalScroll's in-page wait, on a virtual clock: it ends no
+ *     sooner than minMs, only after quietMs without a scroll event, and
+ *     not while a smooth scroll that started at the check fires its first
+ *     event a frame later; a page that never stops scrolling fails at
+ *     timeoutMs; a page timer due before minMs (the node page's 300 ms
+ *     deep-link scroll) has run before the wait ends, even when every
+ *     timer runs late; the scroll listener is removed afterwards (CI flake
+ *     in test-1018-advert-auto-approve-e2e.js at 375x560).
  *
  * Run: node test-tap-when-settled.js
  */
 'use strict';
 
 const assert = require('assert');
-const { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX } = require('./tests/e2e-tap');
+const { tapWhenSettled, doubleTapWait, DOUBLE_TAP_MS, DOUBLE_TAP_SLOP_PX, waitForArrivalScroll, settleScroll, ARRIVAL_DEFAULTS } = require('./tests/e2e-tap');
 
 const NAV = { tagName: 'BUTTON', id: '', className: 'bottom-nav-tab active' };
 
@@ -197,6 +205,99 @@ async function test(name, fn) {
     const stuck = fakePage([{ box: PRESSED, pressed: true }]);
     await assert.rejects(tapWhenSettled(stuck.page, '.b', FAST), /never settled.*"pressed":true/);
     assert.strictEqual(stuck.rec.taps.length, 0);
+  });
+
+  // fakeWindow runs settleScroll on a virtual clock. Timers run in order of
+  // due time, each `lag` ms late; animation frames every 16 ms. A scroll
+  // started by script fires its first scroll event at the next frame, as in
+  // a browser. scrolls: [[from, to]] spans with a scroll event every frame;
+  // pageTimers: [[dueMs, fn(win)]] for the page's own timers.
+  function fakeWindow({ scrolls = [], pageTimers = [], lag = 0 } = {}) {
+    let t = 0, seq = 0;
+    const q = [], listeners = new Set(), events = [];
+    const at = (due, fn) => q.push({ due, fn, seq: seq++ });
+    const nextFrame = (from) => Math.floor(from / 16) * 16 + 16;
+    const win = {
+      performance: { now: () => t },
+      setTimeout: (fn, ms) => at(t + ms + lag, fn),
+      requestAnimationFrame: (fn) => at(nextFrame(t), fn),
+      addEventListener: (type, fn, o) => { assert.strictEqual(type, 'scroll'); assert.ok(o && o.capture, 'a capturing listener sees every scroller'); listeners.add(fn); },
+      removeEventListener: (type, fn) => listeners.delete(fn),
+      listeners,
+      events,
+      startScroll: (ms) => { for (let f = nextFrame(t); f <= t + ms; f += 16) at(f, () => { events.push(t); listeners.forEach((l) => l()); }); },
+    };
+    for (const [from, to] of scrolls) for (let f = nextFrame(from - 1); f <= to; f += 16) at(f, () => { events.push(t); listeners.forEach((l) => l()); });
+    for (const [due, fn] of pageTimers) at(due + lag, () => fn(win));
+    win.run = async (p) => {
+      let settled = false, value, error;
+      p.then((v) => { settled = true; value = v; }, (e) => { settled = true; error = e; });
+      for (let guard = 0; !settled && guard < 100000; guard++) {
+        await new Promise((r) => setImmediate(r));
+        if (settled || !q.length) break;
+        q.sort((a, b) => a.due - b.due || a.seq - b.seq);
+        const job = q.shift();
+        t = Math.max(t, job.due);
+        job.fn();
+      }
+      await new Promise((r) => setImmediate(r));
+      assert.ok(settled, 'the wait never ended');
+      return { value, error, t };
+    };
+    return win;
+  }
+
+  await test('waitForArrivalScroll: a still page is tapped after minMs, and the listener is removed', async () => {
+    const win = fakeWindow();
+    const r = await win.run(settleScroll(win, ARRIVAL_DEFAULTS));
+    assert.ifError(r.error);
+    assert.ok(r.t >= ARRIVAL_DEFAULTS.minMs && r.t < ARRIVAL_DEFAULTS.minMs + 100, 'ended at ' + r.t);
+    assert.strictEqual(win.listeners.size, 0);
+  });
+
+  await test('waitForArrivalScroll: the node page\'s 300 ms smooth deep-link scroll has run and ended first', async () => {
+    // The page's timer, then ~250 ms of smooth scrolling.
+    const win = fakeWindow({ pageTimers: [[300, (w) => w.startScroll(250)]] });
+    const r = await win.run(settleScroll(win, ARRIVAL_DEFAULTS));
+    assert.ifError(r.error);
+    const lastScroll = Math.max(...win.events);
+    assert.ok(lastScroll >= 540, 'the scroll ran: last event ' + lastScroll);
+    assert.ok(r.t >= lastScroll + ARRIVAL_DEFAULTS.quietMs, 'ended at ' + r.t + ', last scroll ' + lastScroll);
+  });
+
+  await test('waitForArrivalScroll: timers that all run late still run the page\'s scroll first', async () => {
+    for (const lag of [0, 37, 120, 450]) {
+      const win = fakeWindow({ lag, pageTimers: [[300, (w) => w.startScroll(250)]] });
+      const r = await win.run(settleScroll(win, ARRIVAL_DEFAULTS));
+      assert.ifError(r.error);
+      assert.ok(win.events.length > 0 && r.t >= Math.max(...win.events) + ARRIVAL_DEFAULTS.quietMs, 'lag ' + lag + ': ended at ' + r.t + ', events ' + win.events.slice(-1));
+    }
+  });
+
+  await test('waitForArrivalScroll: a smooth scroll that starts at the check is waited out', async () => {
+    // The page starts scrolling 1 ms after the first check has passed;
+    // its first event comes only with the next frame.
+    const o = Object.assign({}, ARRIVAL_DEFAULTS);
+    const win = fakeWindow({ pageTimers: [[o.minMs + 1, (w) => w.startScroll(200)]] });
+    const r = await win.run(settleScroll(win, o));
+    assert.ifError(r.error);
+    assert.ok(win.events.length > 0, 'the wait ended at ' + r.t + ', before the scroll fired');
+    assert.ok(r.t >= Math.max(...win.events) + o.quietMs, 'ended at ' + r.t + ' during or right after a scroll ending ' + Math.max(...win.events));
+  });
+
+  await test('waitForArrivalScroll: a page that never stops scrolling fails at timeoutMs', async () => {
+    const win = fakeWindow({ scrolls: [[0, 3000]] });
+    const r = await win.run(settleScroll(win, Object.assign({}, ARRIVAL_DEFAULTS, { timeoutMs: 1000 })));
+    assert.ok(r.error && /kept scrolling for 1000 ms/.test(r.error.message), String(r.error));
+    assert.strictEqual(win.listeners.size, 0);
+  });
+
+  await test('waitForArrivalScroll runs settleScroll in the page with the options', async () => {
+    let src = null;
+    const page = { evaluate: async (expr) => { src = expr; return 412; } };
+    assert.strictEqual(await waitForArrivalScroll(page, { quietMs: 300 }), 412);
+    assert.ok(src.startsWith('(function settleScroll(win, o)') && src.includes(')(window, '), src.slice(0, 80));
+    assert.deepStrictEqual(JSON.parse(src.slice(src.lastIndexOf('(window, ') + 9, -1)), Object.assign({}, ARRIVAL_DEFAULTS, { quietMs: 300 }));
   });
 
   console.log(`\ntests/e2e-tap.js: ${passed} passed, 0 failed`);

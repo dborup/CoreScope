@@ -238,6 +238,9 @@ type Server struct {
 
 	// Copied once by NewServer; zero value preserves default-on behavior.
 	estimatedPositionsDisabled bool
+	// #1122: estimatedPositions.observers (missing: follows enabled),
+	// copied once by NewServer like the field above.
+	observerPlacementDisabled bool
 
 	// #1122: where observers without a position are placed, rebuilt with
 	// the neighbour graph (observer_postnummer.go); nil before the first.
@@ -284,6 +287,7 @@ func NewServer(db *DB, cfg *Config, hub *Hub) *Server {
 		buildTime: resolveBuildTime(),
 
 		estimatedPositionsDisabled: !cfg.estimatedPositionsEnabled(),
+		observerPlacementDisabled:  !cfg.observerPlacementEnabled(),
 
 		// Keys come from request parameters (window × region), so bound them.
 		scopeTransport: scopeAuditCache[scopeTransportScan]{max: scopeTransportCacheMax},
@@ -417,7 +421,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/ping-scores/{hash}/path", s.handlePingScorePath).Methods("GET")
 	r.HandleFunc("/api/analytics/areas", s.handleAreaAnalytics).Methods("GET")
 	r.HandleFunc("/api/analytics/dagi-area", s.handleAnalyticsDagiArea).Methods("GET")
-	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET") // #1002 M2
+	r.HandleFunc("/api/analytics/dagi-area/nodes", s.handleAnalyticsDagiAreaNodes).Methods("GET") // #1230
+	r.HandleFunc("/api/analytics/dagi-areas", s.handleAnalyticsDagiAreas).Methods("GET")          // #1002 M2
 	r.HandleFunc("/api/analytics/gps-sanity", s.handleGPSSanity).Methods("GET")
 	r.HandleFunc("/api/analytics/stations", s.handleStationAnalytics).Methods("GET") // #1017 M7
 	r.HandleFunc("/api/analytics/owners", s.handleOwnerAnalytics).Methods("GET")     // #1114 M1
@@ -456,6 +461,8 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// runs the DELETE. /status reports completion.
 	r.Handle("/api/admin/prune-geo-filter", s.requireAPIKey(http.HandlerFunc(s.handlePruneGeoFilter))).Methods("POST")
 	r.Handle("/api/admin/prune-geo-filter/status", s.requireAPIKey(http.HandlerFunc(s.handlePruneGeoFilterStatus))).Methods("GET")
+	// #1033 E: the customizer asks whether a typed key is the admin key.
+	r.Handle("/api/admin/check", s.requireAPIKey(http.HandlerFunc(handleAdminCheck))).Methods("GET")
 	// Shared channel proposals: admin review uses the existing apiKey. The
 	// server only queues decisions; the ingestor applies them.
 	r.Handle("/api/admin/channel-proposals", s.requireAPIKey(http.HandlerFunc(s.handleAdminChannelProposals))).Methods("GET")
@@ -544,6 +551,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/analytics/topology", s.handleAnalyticsTopology).Methods("GET")
 	r.HandleFunc("/api/analytics/channels", s.handleAnalyticsChannels).Methods("GET")
 	r.HandleFunc("/api/analytics/distance", s.handleAnalyticsDistance).Methods("GET")
+	r.HandleFunc("/api/analytics/propagation", s.handleAnalyticsPropagation).Methods("GET") // #1111 M1
 	r.HandleFunc("/api/analytics/hash-sizes", s.handleAnalyticsHashSizes).Methods("GET")
 	r.HandleFunc("/api/analytics/hash-collisions", s.handleAnalyticsHashCollisions).Methods("GET")
 	r.HandleFunc("/api/analytics/subpaths", s.handleAnalyticsSubpaths).Methods("GET")
@@ -574,7 +582,7 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	// Owner accounts (#1018 M1).
 	r.HandleFunc("/api/account/config", s.handleAccountConfig).Methods("GET")
 	r.HandleFunc("/api/account/login", s.handleAccountLogin).Methods("POST")
-	// Signed sign-in (#1018 M1b): before /api/account/login/{requestId}.
+	// Companion signature sign-in (#1170 M2): before /api/account/login/{requestId}.
 	r.HandleFunc("/api/account/login/challenge", s.handleAccountChallenge).Methods("POST")
 	r.HandleFunc("/api/account/login/signed", s.handleAccountSignedLogin).Methods("POST")
 	r.HandleFunc("/api/account/login/{requestId}", s.handleAccountLoginStatus).Methods("GET")
@@ -591,6 +599,12 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/identities/requests/{requestId}", s.handleAccountIdentityStatus).Methods("GET")
 	r.HandleFunc("/api/account/identities/{identityId}", s.handleAccountIdentityRemove).Methods("DELETE")
 	r.HandleFunc("/api/account/identities/{identityId}/label", s.handleAccountIdentityLabel).Methods("POST")
+	// Passkeys (#1170 M1): 404 while accounts.passkeys.enabled is off.
+	r.HandleFunc("/api/account/passkeys/register/options", s.handlePasskeyRegisterOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/register", s.handlePasskeyRegister).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login/options", s.handlePasskeyLoginOptions).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/login", s.handlePasskeyLogin).Methods("POST")
+	r.HandleFunc("/api/account/passkeys/credentials/{credentialId}", s.handlePasskeyRemove).Methods("DELETE")
 	r.HandleFunc("/api/account", s.handleAccount).Methods("GET")
 	r.HandleFunc("/api/account", s.handleAccountDelete).Methods("DELETE")
 	// Node links (#1018 M2a).
@@ -604,18 +618,26 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.HandleFunc("/api/account/objections/{id}/withdraw", s.handleAccountObjectionWithdraw).Methods("POST")
 	r.HandleFunc("/api/account/nodes/{pubkey}/station", s.handleAccountStation).Methods("POST")
 	r.HandleFunc("/api/account/nodes/{pubkey}/history", s.handleAccountStationHistory).Methods("GET")
+	// #1145: a verified owner's station photo, with no upload window.
+	r.HandleFunc("/api/account/nodes/{pubkey}/photo", s.handleAccountStationPhoto).Methods("POST")
 	r.HandleFunc("/api/nodes/{pubkey}/owners", s.handleNodeOwners).Methods("GET")
 	r.HandleFunc("/api/known-channels", s.handleKnownChannels).Methods("GET")
 	r.HandleFunc("/api/observers/metrics/summary", s.handleMetricsSummary).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/metrics", s.handleObserverMetrics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/analytics", s.handleObserverAnalytics).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors", s.handleObserverNeighbors).Methods("GET")
+	// #633 M3: every visible neighbour's SNR history in one request. A
+	// static path, registered before {pubkey} so it can never be read as
+	// a neighbour key.
+	r.HandleFunc("/api/observers/{id}/neighbors/metrics", s.handleObserverNeighborSeries).Methods("GET")
 	r.HandleFunc("/api/observers/{id}/neighbors/{pubkey}/metrics", s.handleObserverNeighborMetrics).Methods("GET")
 	// Must be registered before /api/observers/{id} below -- both are
 	// 3-segment patterns and gorilla/mux matches registration order, so
 	// a static /api/observers/neighbors registered after {id} would be
 	// swallowed by it (id="neighbors") instead of reaching this handler.
 	r.HandleFunc("/api/observers/neighbors", s.handleAllObserverNeighbors).Methods("GET")
+	// #1197: static, so also before /api/observers/{id}.
+	r.HandleFunc("/api/observers/approx-neighbors", s.handleObserverApproxNeighbors).Methods("GET")
 	r.HandleFunc("/api/analytics/new-nodes", s.handleNewNodes).Methods("GET")
 	r.HandleFunc("/api/moments", s.handleMoments).Methods("GET")
 	r.HandleFunc("/api/analytics/node-changes", s.handleNodeChanges).Methods("GET")
@@ -795,7 +817,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		GeoFilter:           s.getGeoFilter(),
 		Privacy:             privacy,
 		Retention:           s.cfg.retentionClientConfig(),
-		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled()},
+		EstimatedPositions:  EstimatedPositionsClientConfig{Enabled: s.estimatedPositionsEnabled(), Observers: s.observerPlacementEnabled()},
 		DHM:                 s.dhmClientConfig(),
 		GeoDanmark:          geoDanmarkSource(),
 		Heritage:            s.heritageClientConfig(),
@@ -805,6 +827,8 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		Share:               s.shareClientConfig(),
 		Nodes:               s.cfg.nodesClientConfig(),
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
+		ObserverScore:       s.cfg.observerScoreClientConfig(),
+		Dagi:                s.dagiIndex() != nil,
 	})
 }
 
@@ -1996,15 +2020,12 @@ func (s *Server) handleDecode(w http.ResponseWriter, r *http.Request) {
 // pagination-compensation loop (see below) can apply the exact same
 // predicate (keep) to every DB row it pulls.
 type nodeListPostFilters struct {
-	cfg           *Config
-	geoFilter     *GeoFilterConfig // resolved once via s.getGeoFilter() — cfgMu guards this field, see routes.go:53
-	applyGeo      bool
-	areaNodes     map[string]bool // nil = no area filter active
-	areaRequested bool            // true if ?area= was given but resolved to nothing
-	// dagiNodes/dagiRequested are the #740 DAGI filter: requested when a
-	// DAGI param was given; nil nodes (an unknown code) match nothing.
-	dagiNodes     map[string]bool
-	dagiRequested bool
+	cfg       *Config
+	geoFilter *GeoFilterConfig // resolved once via s.getGeoFilter() — cfgMu guards this field, see routes.go:53
+	applyGeo  bool
+	// scope is the area and #740 DAGI filter (#1217: shared with
+	// /api/observers).
+	scope nodeScope
 
 	// relayMap backs hasScope/hashRegions below — the bulk pubkey ->
 	// RepeaterRelayInfo map (see GetRepeaterRelayInfoMap), keyed by
@@ -2049,18 +2070,8 @@ func (f nodeListPostFilters) keep(node jsonObject) bool {
 	if name, _ := node["name"].(string); nodeListHidden(f.cfg, pk, name) {
 		return false
 	}
-	if f.areaRequested {
-		if f.areaNodes == nil {
-			return false // area given but couldn't be resolved — matches nothing
-		}
-		if !f.areaNodes[pk] {
-			return false
-		}
-	}
-	if f.dagiRequested {
-		if !f.dagiNodes[pk] { // nil (an unknown code) matches nothing, like an unknown area
-			return false
-		}
+	if !f.scope.passes(pk) {
+		return false
 	}
 	if f.hasScope != nil || len(f.hashRegions) > 0 {
 		info := f.relayInfoFor(pk)
@@ -2087,7 +2098,7 @@ func (f nodeListPostFilters) keep(node jsonObject) bool {
 // to skip the compensation loop entirely on the (common) unfiltered path.
 func (f nodeListPostFilters) active() bool {
 	return (f.geoFilter != nil && f.applyGeo) || len(f.cfg.NodeBlacklist) > 0 ||
-		len(f.cfg.HiddenNamePrefixes) > 0 || f.areaRequested || f.dagiRequested ||
+		len(f.cfg.HiddenNamePrefixes) > 0 || f.scope.active() ||
 		f.hasScope != nil || len(f.hashRegions) > 0
 }
 
@@ -2146,40 +2157,10 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		filters.relayMap = s.store.GetRepeaterRelayInfoMap(s.cfg.GetHealthThresholds().RelayActiveHours)
 	}
 
-	if area := q.Get("area"); area != "" {
-		filters.areaRequested = true
-		if s.store != nil {
-			filters.areaNodes = s.store.resolveAreaNodes(nodeScopeKey(area, dagiSelection{}))
-		} else if s.cfg != nil && s.cfg.Areas != nil {
-			if entry, ok := s.cfg.Areas[area]; ok {
-				if pks, err := s.db.GetNodePubkeysInArea(entry); err == nil {
-					filters.areaNodes = make(map[string]bool, len(pks))
-					for _, pk := range pks {
-						filters.areaNodes[pk] = true
-					}
-				}
-			}
-		}
-	}
-
-	// #740 M2: ?kommune= / ?landsdel= / ?dkregion= / ?postnr=, from one
-	// membership snapshot. Without a store there is no membership: the
-	// filter matches nothing, as an unresolvable area does.
-	var dagiInfo *DagiFilterInfo
-	if d := s.dagiRequest(q); d.asked {
-		filters.dagiRequested = true
-		dagiInfo = &DagiFilterInfo{}
-		var snap *dagiMembershipSnapshot
-		if s.store != nil {
-			snap = s.store.dagiSnapshot()
-		}
-		if snap != nil {
-			if d.unknown == "" {
-				filters.dagiNodes = snap.matching(d.sel)
-			}
-			dagiInfo.UnpositionedHidden = snap.unpositionedVisible(s.cfg)
-		}
-	}
+	// ?area= and the #740 DAGI params (?kommune= / ?landsdel= /
+	// ?dkregion= / ?postnr=), resolved by the helper /api/observers shares.
+	filters.scope = s.nodeListScope(q)
+	dagiInfo := filters.scope.dagiInfo
 
 	var nodes []map[string]interface{}
 	var counts map[string]int
@@ -2350,6 +2331,7 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	s.enrichNodesWithOwnerBadges(r.Context(), nodes) // #1127: one snapshot, no query per node
 	writeJSON(w, NodeListResponse{Nodes: nodes, Total: total, Counts: counts, NextOffset: nextOffset, Dagi: dagiInfo})
 }
 
@@ -2497,6 +2479,8 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		advertRoutes = err == nil && !hidden
 	}
+
+	s.enrichNodeDetailWithOwnerBadge(r.Context(), node, pubkey) // #1127
 
 	// #1143: GetRecentTransmissionsForNode no longer accepts a name fallback;
 	// attribution is strict exact-match on the indexed from_pubkey column.
@@ -4040,57 +4024,88 @@ func (s *Server) handleObservers(w http.ResponseWriter, r *http.Request) {
 	// the 1.9M-row observations table. #1122: an entry is only served
 	// under the visibility generation it was built under, so a blacklist
 	// or hidden-prefix change is served on the next request (O(1) check).
-	isDefault := r.URL.RawQuery == ""
-	gen := currentVisibilityGen(s.cfg)
-	fresh := func(e *observersCacheEntry) bool { return !s.observersCacheExpired(e.at) && e.gen == gen }
-	if isDefault {
-		if e, ok := s.loadObserversCache(); ok && fresh(e) {
-			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(e.at)))
-			writeJSON(w, e.resp)
-			return
+	// #633: so is a change of the hidden keys (the snapshot's key epoch),
+	// which the neighbour counts depend on.
+	//
+	// #1217: a query of scope params only (area and the DAGI params, the
+	// ones /api/nodes takes) reads the same default entry and is served a
+	// filtered copy (filterObservers): no second cache entry, no rebuild,
+	// and the entry itself is never changed. Any other param keeps the
+	// uncached build.
+	q := r.URL.Query()
+	cacheable := observersScopeOnly(q)
+	scope := s.nodeListScope(q)
+	scoped := func(resp ObserverListResponse) ObserverListResponse {
+		if !scope.active() {
+			return resp
 		}
+		return filterObservers(resp, scope)
 	}
-
-	if isDefault {
-		v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
-			// Double-check inside the singleflight: another winner
-			// may have just stored a fresh entry.
-			if e, ok := s.loadObserversCache(); ok && fresh(e) {
-				return e, nil
-			}
-			// Read before the build: a change racing it leaves an
-			// entry the next request already rejects.
-			buildGen := currentVisibilityGen(s.cfg)
-			resp, herr := s.buildObserversDefaultResponse()
-			if herr != nil {
-				return nil, herr
-			}
-			s.observersCacheV2.fillCount.Add(1)
-			entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen}
-			s.observersCacheV2.ptr.Store(entry)
-			return entry, nil
-		})
+	if cacheable {
+		entry, err := s.observersDefaultEntry()
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
 		}
-		// A flight started under an older generation is not served to
-		// this request: it falls through to an uncached build.
-		if entry := v.(*observersCacheEntry); entry.gen == gen {
+		if entry != nil {
 			w.Header().Set("X-Cache-Age-Seconds", cacheAgeSecondsHeader(time.Since(entry.at)))
-			writeJSON(w, entry.resp)
+			writeJSON(w, scoped(entry.resp))
 			return
 		}
 	}
 
-	// Non-default queries bypass the cache entirely (filters not yet wired),
-	// as does a default one whose flight was built under an older generation.
+	// Other params bypass the cache entirely, as does a default one whose
+	// flight was built under an older generation. The scope still applies.
 	resp, err := s.buildObserversDefaultResponse()
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, resp)
+	writeJSON(w, scoped(resp))
+}
+
+// observersDefaultEntry is the cached default /api/observers entry, fresh
+// under the current visibility generation and hidden-key epoch: the stored
+// one, or one this call fills (singleflight, so concurrent TTL-boundary
+// callers share one build). nil, with no error, when the only flight to
+// join was started under an older generation or epoch: the caller must not
+// serve it (handleObservers then builds uncached).
+func (s *Server) observersDefaultEntry() (*observersCacheEntry, error) {
+	gen := currentVisibilityGen(s.cfg)
+	epoch := s.hiddenKeyEpoch()
+	fresh := func(e *observersCacheEntry) bool {
+		return !s.observersCacheExpired(e.at) && e.gen == gen && e.hiddenKeyEpoch == epoch
+	}
+	if e, ok := s.loadObserversCache(); ok && fresh(e) {
+		return e, nil
+	}
+	v, err, _ := s.observersCacheV2.sf.Do(observersCacheFlightKey, func() (interface{}, error) {
+		// Double-check inside the singleflight: another winner
+		// may have just stored a fresh entry.
+		if e, ok := s.loadObserversCache(); ok && fresh(e) {
+			return e, nil
+		}
+		// Read before the build: a change racing it leaves an
+		// entry the next request already rejects.
+		buildGen, buildEpoch := currentVisibilityGen(s.cfg), s.hiddenKeyEpoch()
+		resp, herr := s.buildObserversDefaultResponse()
+		if herr != nil {
+			return nil, herr
+		}
+		s.observersCacheV2.fillCount.Add(1)
+		entry := &observersCacheEntry{resp: resp, at: time.Now(), gen: buildGen, hiddenKeyEpoch: buildEpoch}
+		s.observersCacheV2.ptr.Store(entry)
+		return entry, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// A flight started under an older generation or key epoch is not
+	// served to this caller.
+	if entry := v.(*observersCacheEntry); entry.gen == gen && entry.hiddenKeyEpoch == epoch {
+		return entry, nil
+	}
+	return nil, nil
 }
 
 // buildObserversDefaultResponse runs the underlying SQL pipeline for
@@ -4115,14 +4130,38 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 	}
 	nodeLocations := s.db.GetNodeLocationsByKeys(observerIDs)
 
+	// #633: every observer's neighbour count, hidden identities (#1023)
+	// left out. A failed lookup fails closed: the list is served without
+	// any count, never with one that might include a hidden neighbour.
+	hiddenKeys, err := s.hiddenNeighborKeys()
+	var tallies map[string]ObserverNeighborTally
+	if err == nil {
+		tallies, err = s.db.TallyObserverNeighbors(hiddenKeys)
+	}
+	if err != nil {
+		log.Printf("[observers] neighbour counts left out: %v", err)
+		tallies = nil
+	}
+
 	observerPtrs := make([]*Observer, len(observers))
 	for i := range observers {
 		observerPtrs[i] = &observers[i]
 	}
-	placements := s.observerPostnummerFor(context.Background(), observerPtrs, func(o *Observer) bool {
+	// ownPosition is the observer's own node position when it is real.
+	ownPosition := func(o *Observer) (float64, float64, bool) {
 		loc := nodeLocations[strings.ToLower(o.ID)]
-		return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
-	})
+		if loc == nil || !observerHasRealPosition(loc["lat"], loc["lon"]) {
+			return 0, 0, false
+		}
+		return loc["lat"].(float64), loc["lon"].(float64), true
+	}
+	hasReal := func(o *Observer) bool {
+		_, _, ok := ownPosition(o)
+		return ok
+	}
+	placements := s.observerPostnummerFor(context.Background(), observerPtrs, hasReal)
+	// #1221: the postnummer of each GPS position, once per fill.
+	gpsAreas := s.observerGPSPostnummer(context.Background(), observerPtrs, ownPosition)
 
 	result := make([]ObserverResp, 0, len(observers))
 	nowTime := time.Now().UTC()
@@ -4151,8 +4190,17 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			LastNeighborsReportAt: o.LastNeighborsReportAt,
 			PacketsLastHour:       plh,
 			Lat:                   lat, Lon: lon, NodeRole: nodeRole,
-			CanRelay: o.CanRelay,
-			Hardware: observerHardware(o.Model),
+			HasPosition: hasReal(o),
+			CanRelay:    o.CanRelay,
+			Hardware:    observerHardware(o.Model),
+		}
+		if t, ok := tallies[o.ID]; tallies != nil && (ok || o.LastNeighborsReportAt != nil) {
+			n := t.Visible
+			resp.NeighborsCount = &n
+			resp.NeighborsTotal = servedNeighborsTotal(t.Total, t.Visible, t.Hidden)
+		}
+		if area, ok := gpsAreas[strings.ToLower(o.ID)]; ok {
+			resp.Postnummer = &area
 		}
 		applyObserverNaiveClock(&resp, o, nowTime)
 		applyObserverPostnummer(&resp, o, placements)
@@ -4187,6 +4235,11 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 		plh = c
 	}
 
+	// One location lookup serves hasPosition (#1182) and the placement
+	// check; the detail still returns no lat/lon.
+	loc := s.db.GetNodeLocationsByKeys([]string{obs.ID})[strings.ToLower(obs.ID)]
+	hasPosition := loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+
 	writeJSON(w, func() ObserverResp {
 		resp := ObserverResp{
 			ID: obs.ID, Name: obs.Name, IATA: obs.IATA,
@@ -4199,13 +4252,18 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			LastPacketAt:          obs.LastPacketAt,
 			LastNeighborsReportAt: obs.LastNeighborsReportAt,
 			PacketsLastHour:       plh,
+			HasPosition:           hasPosition,
 			CanRelay:              obs.CanRelay,
 			Hardware:              observerHardware(obs.Model),
 		}
+		// #1221: the GPS position's postnummer, from the cached list
+		// entry (where this observer's own lat/lon are served).
+		if hasPosition {
+			resp.Postnummer = s.cachedObserverGPSPostnummer(obs.ID)
+		}
 		applyObserverNaiveClock(&resp, obs, time.Now().UTC())
-		applyObserverPostnummer(&resp, obs, s.observerPostnummerFor(r.Context(), []*Observer{obs}, func(o *Observer) bool {
-			loc := s.db.GetNodeLocationsByKeys([]string{o.ID})[strings.ToLower(o.ID)]
-			return loc != nil && observerHasRealPosition(loc["lat"], loc["lon"])
+		applyObserverPostnummer(&resp, obs, s.observerPostnummerWithNeighbours(r.Context(), []*Observer{obs}, func(*Observer) bool {
+			return hasPosition
 		}))
 		return resp
 	}())
@@ -4225,16 +4283,18 @@ func (s *Server) handleObserverNeighbors(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	neighbors, reportedAt, err := s.db.GetObserverNeighbors(id)
+	stored, reportedAt, total, err := s.db.GetObserverNeighbors(id)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	// A hidden neighbour (#1023 M3) is left out, like a blacklisted observer.
-	neighbors = visibleOf(s.hiddenIdentities(), neighbors, hidesObserverNeighbor)
-	writeJSON(w, map[string]interface{}{
-		"neighbors":  neighbors,
-		"reportedAt": reportedAt,
+	// A hidden neighbour (#1023 M3) is left out, like a blacklisted
+	// observer, and is not part of the served total (#633).
+	neighbors := visibleOf(s.hiddenIdentities(), stored, hidesObserverNeighbor)
+	writeJSON(w, ObserverNeighborsResp{
+		Neighbors:      neighbors,
+		ReportedAt:     reportedAt,
+		TotalNeighbors: servedNeighborsTotal(total, len(neighbors), len(stored)-len(neighbors)),
 	})
 }
 
@@ -4299,10 +4359,17 @@ func (s *Server) handleObserverNeighborMetrics(w http.ResponseWriter, r *http.Re
 
 	// A hidden neighbour's link history answers exactly like a link never
 	// reported (#1023 M3), so the answer does not tell that it is hidden:
-	// its row is left out of the neighbour lists above.
+	// its row is left out of the neighbour lists above. The test is the
+	// lists' own, name-aware one (#633): by key alone, a node renamed to a
+	// hidden prefix was still served here until the hidden snapshot's
+	// next rebuild.
+	name, err := s.db.nodeNameByPubkey(pubkey)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
 	metrics := []NeighborMetricPoint{}
-	if !s.hiddenIdentities().hidesKey(pubkey) {
-		var err error
+	if !s.hiddenIdentities().hidesIdentity(pubkey, name) {
 		if metrics, err = s.db.GetObserverNeighborMetrics(id, pubkey, since, until); err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -4630,6 +4697,18 @@ func (s *Server) handleAudioLabBuckets(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Helpers ---
+
+// AdminCheckResponse is GET /api/admin/check's answer (#1033 E).
+type AdminCheckResponse struct {
+	OK bool `json:"ok"`
+}
+
+// handleAdminCheck runs behind requireAPIKey, which refuses every key but
+// the admin key: reaching it is the answer. It reads and writes nothing.
+func handleAdminCheck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, AdminCheckResponse{OK: true})
+}
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -5222,7 +5301,11 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "channel filter too long")
 		return
 	}
-	cacheKey := window + "|" + channel
+	// The visibility generation is part of the key, as for /api/observers:
+	// a blacklist or hidden-prefix change must not be served a cached
+	// #1122 placement made under the old config.
+	gen := currentVisibilityGen(s.cfg)
+	cacheKey := fmt.Sprintf("%s|%s|%d|%d", window, channel, gen.blacklist, gen.hiddenPrefixes)
 
 	s.wardrivingStatsMu.Lock()
 	if s.wardrivingStatsCache != nil {
@@ -5251,6 +5334,10 @@ func (s *Server) handleWardrivingStats(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+
+	// #1122 M3: an observer with no real position is shown at its
+	// postnummer before its IATA centroid.
+	s.applyWardrivingPostnummer(r.Context(), resp.Observers)
 
 	if s.cfg != nil && len(s.cfg.Areas) > 0 {
 		for i := range resp.GPSShares {

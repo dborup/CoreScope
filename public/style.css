@@ -233,6 +233,15 @@
   --power-daylight-only: #c2410c;
   --power-goes-down: #b91c1c;
   --power-unknown: var(--border);
+  /* #1111 M2b — the Analytics Propagation tab: lifted hours and opening
+     bands, and the map's long links (normal, suspect, persistent, selected).
+     Read through CSS classes in public/analytics-propagation.js. Dark
+     values live in BOTH dark blocks. */
+  --prop-lifted: #c2410c;
+  --prop-edge: #1d4ed8;
+  --prop-edge-suspect: #a16207;
+  --prop-edge-persistent: #64748b;
+  --prop-edge-selected: #db2777;
   /* #914 — node heat map: one violet -> magenta hue family, apart from the
      Colour by elevation ramp (teal -> red). Read by public/heat-gradient.js. */
   --heat-1: #5b21b6;
@@ -262,6 +271,16 @@
      profile, node page). Follows --success in light and dark alike unless
      the customizer sets ownerBadge. */
   --owner-badge: var(--success);
+  /* #1127 — the owner badge next to a node's name: filled for a verified
+     owner, outlined for a self-reported one. The customizer's Theme tab sets
+     ownerVerified / ownerSelf. The text on the filled badge
+     (--owner-verified-text) follows the fill, see the @supports below; this
+     dark value is the fallback for browsers without relative colours. */
+  --owner-verified: var(--accent);
+  --owner-self: var(--text-muted);
+  --owner-verified-text: #0f0f23;
+  --owner-icon-verified: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M225.86,102.82c-3.77-3.94-7.67-8-9.14-11.57-1.36-3.27-1.44-8.69-1.52-13.94-.15-9.76-.31-20.82-8-28.51s-18.75-7.85-28.51-8c-5.25-.08-10.67-.16-13.94-1.52-3.56-1.47-7.63-5.37-11.57-9.14C146.28,23.51,138.44,16,128,16s-18.27,7.51-25.18,14.14c-3.94,3.77-8,7.67-11.57,9.14C88,40.64,82.56,40.72,77.31,40.8c-9.76.15-20.82.31-28.51,8S41,67.55,40.8,77.31c-.08,5.25-.16,10.67-1.52,13.94-1.47,3.56-5.37,7.63-9.14,11.57C23.51,109.72,16,117.56,16,128s7.51,18.27,14.14,25.18c3.77,3.94,7.67,8,9.14,11.57,1.36,3.27,1.44,8.69,1.52,13.94.15,9.76.31,20.82,8,28.51s18.75,7.85,28.51,8c5.25.08,10.67.16,13.94,1.52,3.56,1.47,7.63,5.37,11.57,9.14C109.72,232.49,117.56,240,128,240s18.27-7.51,25.18-14.14c3.94-3.77,8-7.67,11.57-9.14,3.27-1.36,8.69-1.44,13.94-1.52,9.76-.15,20.82-.31,28.51-8s7.85-18.75,8-28.51c.08-5.25.16-10.67,1.52-13.94,1.47-3.56,5.37-7.63,9.14-11.57C232.49,146.28,240,138.44,240,128S232.49,109.73,225.86,102.82Zm-11.55,39.29c-4.79,5-9.75,10.17-12.38,16.52-2.52,6.1-2.63,13.07-2.73,19.82-.1,7-.21,14.33-3.32,17.43s-10.39,3.22-17.43,3.32c-6.75.1-13.72.21-19.82,2.73-6.35,2.63-11.52,7.59-16.52,12.38S132,224,128,224s-9.15-4.92-14.11-9.69-10.17-9.75-16.52-12.38c-6.1-2.52-13.07-2.63-19.82-2.73-7-.1-14.33-.21-17.43-3.32s-3.22-10.39-3.32-17.43c-.1-6.75-.21-13.72-2.73-19.82-2.63-6.35-7.59-11.52-12.38-16.52S32,132,32,128s4.92-9.15,9.69-14.11,9.75-10.17,12.38-16.52c2.52-6.1,2.63-13.07,2.73-19.82.1-7,.21-14.33,3.32-17.43S70.51,56.9,77.55,56.8c6.75-.1,13.72-.21,19.82-2.73,6.35-2.63,11.52-7.59,16.52-12.38S124,32,128,32s9.15,4.92,14.11,9.69,10.17,9.75,16.52,12.38c6.1,2.52,13.07,2.63,19.82,2.73,7,.1,14.33.21,17.43,3.32s3.22,10.39,3.32,17.43c.1,6.75.21,13.72,2.73,19.82,2.63,6.35,7.59,11.52,12.38,16.52S224,124,224,128,219.08,137.15,214.31,142.11ZM173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34Z'/%3E%3C/svg%3E");
+  --owner-icon-self: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M144,157.68a68,68,0,1,0-71.9,0c-20.65,6.76-39.23,19.39-54.17,37.17a8,8,0,0,0,12.25,10.3C50.25,181.19,77.91,168,108,168s57.75,13.19,77.87,37.15a8,8,0,0,0,12.25-10.3C183.18,177.07,164.6,164.44,144,157.68ZM56,100a52,52,0,1,1,52,52A52.06,52.06,0,0,1,56,100Zm197.66,33.66-32,32a8,8,0,0,1-11.32,0l-16-16a8,8,0,0,1,11.32-11.32L216,148.69l26.34-26.35a8,8,0,0,1,11.32,11.32Z'/%3E%3C/svg%3E");
   /* #881 M3 — Live "Moments" cards. The kind accents (icon + stripe) are the
      colourblind preset's (--mc-moment-*, cb-presets.js) or these mid-tones,
      each >= 3:1 against both the light and the dark card, so one value
@@ -389,6 +408,20 @@
      and node badge 5.02:1 light / 10.51:1 dark, packet-detail row 4.60:1 light
      / 13.09:1 dark. Themeable via the customizer (pathHashWarn). */
   --path-hash-warn: var(--warning);
+  /* #1182 — the Observers "None" position state: a nudge, not an error, so
+     it follows the amber --warning palette in both themes. Themeable via the
+     customizer (obsPositionNone). */
+  --obs-position-none: var(--warning);
+  /* #1183 — the observer score bands (>= 90 / 60-89 / < 60), drawn as the
+     bar under the number (the number is always shown, so colour is never
+     the only signal). Themeable via the customizer (obsScoreGood/Warn/Bad). */
+  --obs-score-good: var(--status-green);
+  --obs-score-warn: var(--status-amber);
+  --obs-score-bad: var(--status-red);
+  /* Its icons (the Phosphor sprite's map-pin and warning paths) as CSS masks,
+     like --owner-icon-*: no <svg><use> per Observers table row. */
+  --obs-icon-gps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M128,64a40,40,0,1,0,40,40A40,40,0,0,0,128,64Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,128Zm0-112a88.1,88.1,0,0,0-88,88c0,31.4,14.51,64.68,42,96.25a254.19,254.19,0,0,0,41.45,38.3,8,8,0,0,0,9.18,0A254.19,254.19,0,0,0,174,200.25c27.45-31.57,42-64.85,42-96.25A88.1,88.1,0,0,0,128,16Zm0,206c-16.53-13-72-60.75-72-118a72,72,0,0,1,144,0C200,161.23,144.53,209,128,222Z'/%3E%3C/svg%3E");
+  --obs-icon-none: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M236.8,188.09,149.35,36.22h0a24.76,24.76,0,0,0-42.7,0L19.2,188.09a23.51,23.51,0,0,0,0,23.72A24.35,24.35,0,0,0,40.55,224h174.9a24.35,24.35,0,0,0,21.33-12.19A23.51,23.51,0,0,0,236.8,188.09ZM222.93,203.8a8.5,8.5,0,0,1-7.48,4.2H40.55a8.5,8.5,0,0,1-7.48-4.2,7.59,7.59,0,0,1,0-7.72L120.52,44.21a8.75,8.75,0,0,1,15,0l87.45,151.87A7.59,7.59,0,0,1,222.93,203.8ZM120,144V104a8,8,0,0,1,16,0v40a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,180Z'/%3E%3C/svg%3E");
   --link-color: var(--palette-blue-600);
   --accent-bg: rgba(59, 130, 246, 0.12);
   --accent-border: rgba(59, 130, 246, 0.25);
@@ -558,6 +591,25 @@
   --z-tooltip: 9200;
 }
 
+/* #1127 (reviews of PR #1166 F7, PR #1174 F1/F2): the text on the filled
+   owner badge is white on a dark fill and black on a light one, chosen by
+   the fill's relative luminance. The Y channel of xyz-d65 is the WCAG
+   luminance; the switch sits at Y = 0.1791, where white and black give the
+   same contrast, so every opaque sRGB fill gets >= 4.58:1. White is the
+   D65 white point. A custom property is not validated at parse time, so
+   this must stay inside @supports: outside it, it would replace the
+   #0f0f23 fallback even where the browser cannot compute it. Guarded by
+   test-1127-owner-badge.js and test-1127-owner-badge-e2e.js. */
+@supports (color: color(from red xyz-d65 calc(x * 1) clamp(0, y, 1) z)) {
+  :root {
+    --owner-verified-text: color(from var(--owner-verified) xyz-d65
+      calc(0.95047 * clamp(0, (0.1791 - y) * 1000000, 1))
+      clamp(0, (0.1791 - y) * 1000000, 1)
+      calc(1.08883 * clamp(0, (0.1791 - y) * 1000000, 1)) / 1);
+  }
+}
+
+
 /* ⚠️ DARK THEME VARIABLES — KEEP BOTH BLOCKS IN SYNC EMOJI-OK-COMMENT
    The media query handles OS-level dark mode (auto); [data-theme="dark"] handles manual toggle.
    When changing dark theme variables, update BOTH blocks below. */
@@ -598,6 +650,12 @@
     --power-battery-only: #facc15;
     --power-daylight-only: #fb923c;
     --power-goes-down: #f87171;
+    /* #1111 M2b — the Propagation tab on dark surfaces. */
+    --prop-lifted: #fb923c;
+    --prop-edge: #60a5fa;
+    --prop-edge-suspect: #facc15;
+    --prop-edge-persistent: #94a3b8;
+    --prop-edge-selected: #f472b6;
     /* #914 — heat map on dark tiles: brighter violet -> magenta. */
     --heat-1: #7c3aed;
     --heat-2: #9333ea;
@@ -726,6 +784,12 @@
   --power-battery-only: #facc15;
   --power-daylight-only: #fb923c;
   --power-goes-down: #f87171;
+  /* #1111 M2b — the Propagation tab on dark surfaces (mirror of the @media block). */
+  --prop-lifted: #fb923c;
+  --prop-edge: #60a5fa;
+  --prop-edge-suspect: #facc15;
+  --prop-edge-persistent: #94a3b8;
+  --prop-edge-selected: #f472b6;
   /* #914 — heat map on dark tiles: brighter violet -> magenta. */
   --heat-1: #7c3aed;
   --heat-2: #9333ea;
@@ -1678,6 +1742,22 @@ img.brand-logo {
  * rule (max-width + text-overflow) would paint an overflowing button as "…". */
 .data-table td.obs-nb-scope-actions { max-width: none; overflow: visible; white-space: nowrap; }
 
+/* #633 M2: the observer page's Direct Neighbors section (was inline style=).
+ * Existing variables only; the heading is the ?section=neighbors target. */
+/* Below the 52 px sticky .top-nav when scrolled to; a focus target only
+ * (tabindex=-1, never reached by Tab), so no focus ring. */
+.obs-dn-heading { margin: 0 0 6px; scroll-margin-top: 64px; }
+.obs-dn-heading:focus { outline: none; }
+.obs-dn-summary { font-size: 12px; font-weight: normal; margin-left: 6px; }
+.obs-dn-note { font-size: 12px; }
+.obs-dn-asof { font-size: 11px; margin-top: 6px; }
+.obs-dn-spark { font-size: 10px; }
+/* A 24 px tap target for the neighbor link, still ellipsized in its cell. */
+.obs-dn-table a.obs-dn-link {
+  display: inline-block; min-height: 24px; line-height: 24px; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+
 /* Observer Neighbors scope review: give both decision buttons a real table
  * column on phones, then let the existing fluid wrapper scroll it. Without
  * a min-width, .data-table's max-width:0 cells ellipsize the buttons while
@@ -2464,6 +2544,28 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   height: 34px; min-height: 34px; box-sizing: border-box; line-height: 1;
 }
 
+/* Nodes toolbar on a phone: the five role tabs (417 px) and the status, geo
+   and Last-heard row (417 px) were wider than a 375 px screen and ran off its
+   right edge. The tab strip scrolls on its own, with an edge shade where more
+   tabs wait (the local/scroll background trick: a shade shows only on a side
+   with hidden content), and the filter row wraps. */
+@media (max-width: 640px) {
+  .nodes-tabs-bar { flex-wrap: nowrap; align-items: stretch; min-width: 0; }
+  .nodes-tabs {
+    min-width: 0; overflow-x: auto; overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    background:
+      linear-gradient(to right, var(--content-bg) 30%, transparent) left center / 24px 100% no-repeat local,
+      linear-gradient(to left, var(--content-bg) 30%, transparent) right center / 24px 100% no-repeat local,
+      linear-gradient(to right, var(--border), transparent) left center / 10px 100% no-repeat scroll,
+      linear-gradient(to left, var(--border), transparent) right center / 10px 100% no-repeat scroll;
+  }
+  .nodes-tabs::-webkit-scrollbar { display: none; }
+  .node-tab { flex: none; white-space: nowrap; }
+  .nodes-filters { flex-wrap: wrap; min-width: 0; }
+  .nodes-filters select { max-width: 100%; min-width: 0; }
+}
+
 /* Node Detail */
 .node-detail { padding: 4px 0; }
 .node-detail-name { font-size: 20px; font-weight: 700; margin: 12px 0 4px; }
@@ -2623,7 +2725,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .live-health-dot.health-red { color: var(--status-red); }
 .live-health-dot.health-muted { color: var(--text-muted); }
 .obs-table td:first-child { white-space: nowrap; }
-.obs-table td:nth-child(6) { max-width: none; overflow: visible; }
+/* By test id, not nth-child: a column added before it (#1182 Position)
+ * must not move the rule onto another column. */
+.obs-table td[data-testid="obs-cell-packet-health"] { max-width: none; overflow: visible; }
+/* #1182: the Position cell sizes to its content, so "≈ 8000 Aarhus C" and
+ * "None" are never cut to an ellipsis by the data-table max-width: 0. */
+.obs-table td[data-testid="obs-cell-position"] { max-width: none; overflow: visible; }
 .col-observer { min-width: 70px; max-width: none; }
 .col-scope { min-width: 60px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spark-bar { position: relative; min-width: 60px; max-width: 100px; flex: 1; height: 18px; background: var(--border); border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; }
@@ -3285,21 +3392,26 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
    control: the ramp as a bar (its gradient is set from the
    --dhm-elevation-<m> variables) and the metres under it. */
 .mc-elev-legend {
-  margin: 2px 0 6px 20px;
+  margin: 0 0 6px 20px;
   width: 180px;
   max-width: calc(100% - 20px);
 }
 .mc-elev-legend[hidden] { display: none; }
+/* PR#1180: kept 6 px shorter than the first cut (no top margin, an 8 px
+   bar, 12 px lines). The legend is the last thing in the layer list, which
+   ends above the credit; at 375x560 the list has no room left, and the
+   correct 58 px bottom-nav reserve took 2 px of it, which put the metres
+   under the list's bottom edge. */
 .mc-elev-legend-bar {
-  height: 10px;
+  height: 8px;
   border: 1px solid var(--border);
   border-radius: 2px;
 }
 .mc-elev-legend-scale {
   position: relative;
-  height: 14px;
+  height: 12px;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 12px;
   color: var(--text-muted);
 }
 .mc-elev-legend-scale span {
@@ -3626,7 +3738,19 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
 .timeline-legend { display: flex; gap: 16px; justify-content: center; margin-top: 8px; font-size: 12px; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 .timeline-chart svg { display: block; }
+/* Relay Airtime Share dumbbell (analytics.js): label | 0–100 % track | values. */
+.dumbbell-row, .dumbbell-axis { display: grid; grid-template-columns: 80px 1fr 180px; gap: 10px; }
+.dumbbell-axis-scale { display: flex; justify-content: space-between; }
+.dumbbell-values { text-align: right; }
 @media (max-width: 640px) {
+  /* #1180 review F7 — a 180 px values column left the track ~20 px wide and
+     the "0% 50% 100%" axis labels pushed the grid past the screen. On a
+     phone the values go on a second line under the track, which then gets
+     the full card width. */
+  .dumbbell-row, .dumbbell-axis { grid-template-columns: 80px 1fr; row-gap: 2px; }
+  .dumbbell-values { grid-column: 2; text-align: left; }
+  /* Channels timeline legend: wrap the channel names instead of one long row. */
+  .timeline-legend { flex-wrap: wrap; row-gap: 4px; }
   .hash-bar-label { min-width: 80px; }
   .hash-bar-value { min-width: 80px; font-size: 12px; }
   .hash-bar-label span { display: none; }
@@ -3682,6 +3806,9 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   .reach-ring { flex-wrap: wrap; }
   .analytics-page { padding: 12px 12px calc(12px + var(--bottom-nav-reserve, 0px)); }
   .analytics-grid { grid-template-columns: 1fr; }
+  /* #1180 review F7 — Distance tab's 800 px "Average Distance Over Time"
+     sparkline: scale it to the card instead of widening the page. */
+  .analytics-section > svg { max-width: 100%; }
 }
 .observer-selector { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
 .node-qr { text-align: center; margin-top: 8px; }
@@ -5452,11 +5579,50 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
 /* #839 — Nodes in phone landscape (640x360, 568x320): the stacked top bar
    and region chips fill #app above the bottom nav and left the list's own
    scroll box ~12px, so no row could be reached. On a short phone the page
-   scrolls as one: the top bar scrolls away and the list follows it. */
-@media (max-width: 640px) and (max-height: 500px) {
+   scrolls as one: the top bar scrolls away and the list follows it.
+   A portrait phone up to 720px tall is short too (phone polish D2): with
+   region quick picks, Area and DAGI the stack above the list is ~410px, so
+   at 375x560 the list's box was 12-40px tall and sat under the bottom nav. */
+@media (max-width: 640px) and (max-height: 720px) {
   .nodes-page { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   .nodes-page .split-layout { flex: none; height: auto; overflow: visible; }
   .nodes-page .panel-left { flex: none; }
+}
+
+/* Phone polish D3 (rc18/rc19 smoke): tap targets under 44 px on phones.
+   Each control below owns at least a --tap-target-min square. Where the
+   design has room the box grows; where it is tight (Home's "Show new user
+   tips", the adverts' "Analyze →", the map gear) a centred ::before grows
+   the hit area and the look stays as it was, but only where nothing else
+   tappable is within its reach (the Paths list's "View example packet →"
+   sits 2 px under a line of hop links, so it is not grown). Map attribution links and
+   links inside running text are left alone on purpose. Desktop is
+   unchanged (test-phone-polish-d3-tap-targets-e2e.js). */
+:root { --tap-target-min: 44px; }
+@media (max-width: 768px) {
+  .top-nav .nav-brand,
+  .node-tab,
+  #nodesExportBtn,
+  #nodeLastHeard,
+  .analytics-dagi-table .analytics-dagi-sort { min-height: var(--tap-target-min); }
+  .rf-range-btn { min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+  /* The ⓘ help buttons are bare text. A sortable table header sits 4 px
+     under "Heard via relay ⓘ", so a hit area grown over it would take the
+     header's taps: the line grows instead and the table moves down. */
+  #nodeFullBody .sort-help { line-height: var(--tap-target-min); }
+  #toggleLevel,
+  #node-packets .ch-analyze-link { position: relative; }
+  #toggleLevel::before,
+  #node-packets .ch-analyze-link::before,
+  .map-controls-toggle::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--tap-target-min));
+    height: max(100%, var(--tap-target-min));
+    transform: translate(-50%, -50%);
+  }
 }
 
 /* #630-5: Analytics tabs — horizontal scroll on small screens */
@@ -5567,6 +5733,7 @@ th.sort-active { color: var(--accent, #60a5fa); }
 .tools-section:first-of-type { margin-top: 16px; }
 .tools-section-title { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
 .tools-card { display: block; padding: 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-bg); color: var(--text); text-decoration: none; transition: border-color 0.2s; }
+.tools-card[hidden] { display: none; }
 .tools-card:hover { border-color: var(--primary); }
 .tools-card h3 { margin: 0 0 4px 0; font-size: 16px; }
 .tools-card p { margin: 0; font-size: 13px; color: var(--text-muted); }
@@ -7621,6 +7788,19 @@ body.embed .warmup-pills { display: none !important; }
    is set again here. */
 .map-popup-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: flex-start; }
 .map-popup-tools:empty { display: none; }
+/* #1146: the station photo in a node popup, as wide as the popup's text
+ * (the percentage width adds nothing to Leaflet's width measurement; the
+ * E2E pins that the popup keeps its width). The fixed height keeps it from
+ * jumping while the image loads. A desktop has the room for a 120 px strip;
+ * a phone keeps 72 px so the popup's links and chips stay on screen: up
+ * to the bottom nav's breakpoint, and on a short landscape screen (#839's
+ * max-height), where a 120 px strip pushes the chips off the map. */
+.map-popup-photo { display: block; margin-top: 8px; }
+.map-popup-photo img { display: block; width: 100%; height: 120px; object-fit: cover;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+@media (max-width: 768px), (max-height: 560px) {
+  .map-popup-photo img { height: 72px; }
+}
 .leaflet-container .map-popup-tools .node-action-chip { color: var(--text-on-accent); }
 /* #982: on a phone View Node and Show Neighbors are finger-sized, like the
    chips under them, and so is the popup's × (on a dense map it is how a
@@ -7923,6 +8103,8 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-head { margin-bottom: 12px; }
 .analytics-dagi-title { margin: 0; font-size: 18px; color: var(--text); overflow-wrap: anywhere; }
 .analytics-dagi-meta { font-size: 13px; margin-top: 2px; }
+/* #1042 M3: the area's 7-day Network Digest, a 44 px tap target. */
+.analytics-dagi-digest-link { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--link-color); }
 .analytics-dagi-stats { margin-bottom: 12px; }
 .analytics-dagi-sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .analytics-dagi-spark-label { font-size: 12px; font-weight: var(--fw-medium); color: var(--text-muted); margin-bottom: 4px; }
@@ -7937,6 +8119,22 @@ body.embed .warmup-pills { display: none !important; }
 /* A 44 px tap row, like the DAGI sheet rows. */
 .analytics-dagi-busiest-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
 .analytics-dagi-busiest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+/* #1230 — a count card is a button: a click lists its nodes in the panel
+   in place of the busiest repeaters. */
+.analytics-dagi-stat-button { font: inherit; color: var(--text); width: 100%; min-height: 44px; cursor: pointer; }
+.analytics-dagi-stat-button:hover { border-color: var(--accent); }
+.analytics-dagi-stat-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.analytics-dagi-stat-button.selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+.analytics-dagi-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.analytics-dagi-list-title { margin: 0; font-size: 14px; color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.analytics-dagi-list-back { min-height: 44px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; cursor: pointer; }
+.analytics-dagi-list-back:hover { border-color: var(--accent); }
+.analytics-dagi-list-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.analytics-dagi-list-rows { margin: 0; padding: 0; list-style: none; }
+.analytics-dagi-list-row { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
+.analytics-dagi-list-name { flex: 1; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.analytics-dagi-list-detail { font-size: 13px; color: var(--text-muted); text-align: right; }
+.analytics-dagi-list-more, .analytics-dagi-list-updated { font-size: 13px; margin: 6px 0 0; }
 .analytics-dagi-notices p { margin: 4px 0; font-size: 13px; }
 .analytics-dagi-areas .dagi-credit { border-top: 1px solid var(--border); margin-top: 12px; padding: 8px 0 0; }
 /* #1002 M2 — the comparison across areas: a sortable table on a desktop; on
@@ -7963,8 +8161,15 @@ body.embed .warmup-pills { display: none !important; }
 .analytics-dagi-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 .analytics-dagi-table td[data-k="name"], .analytics-dagi-table td[data-k="gaps"] { text-align: left; white-space: normal; }
 .analytics-dagi-row { cursor: pointer; }
+/* #740 M3d (#1236 F2): the viewer's area filter is off, so a row picks nothing. */
+.analytics-dagi-nopick .analytics-dagi-row, .analytics-dagi-nopick .analytics-dagi-pick { cursor: default; }
+.analytics-dagi-nopick .analytics-dagi-pick { color: var(--text); }
 .analytics-dagi-row:hover { background: var(--row-hover); }
 .analytics-dagi-row[aria-current="true"] { background: var(--selected-bg); }
+/* #1236 N2: off, a tap leaves no hover tint that reads like a pick, and the
+   choropleth's shapes (Leaflet's .leaflet-interactive) show no pointer. */
+.analytics-dagi-nopick .analytics-dagi-row:not([aria-current="true"]):hover { background: none; }
+.analytics-dagi-nopick .analytics-dagi-map-canvas .leaflet-interactive { cursor: default; }
 .analytics-dagi-row[aria-current="true"] .analytics-dagi-pick { color: var(--text); font-weight: var(--fw-medium); }
 .analytics-dagi-pick { min-height: 32px; padding: 0; border: 0; background: none; color: var(--link-color); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .analytics-dagi-gap { display: inline-block; margin: 1px 4px 1px 0; padding: 0 6px; border: 1px solid var(--warning); border-radius: 10px; font-size: 11px; color: var(--text); white-space: nowrap; }
@@ -8139,6 +8344,8 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-n { color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .own-an-nodes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .own-an-node { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+/* #1188: the display above beats the hidden attribute of the nodes past the cap. */
+.own-an-node[hidden] { display: none; }
 .own-an-node-name { overflow-wrap: anywhere; min-width: 0; }
 .own-an-node-role { color: var(--text-muted); font-size: 12px; }
 .own-an-tier { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
@@ -8178,7 +8385,46 @@ body.embed .warmup-pills { display: none !important; }
 .own-an-legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .own-an-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .own-an-swatch { width: 24px; height: 8px; flex: none; overflow: visible; }
-.own-an-trend-slot[aria-busy="true"] { opacity: 0.6; }
+/* #1188 summary meters, bar rows, the owner list's cap and footer. */
+.own-an-summary .own-an-cards { margin: 0; }
+.own-an-meter { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 6px; }
+.own-an-meter-fill { display: block; height: 100%; background: var(--status-green-text); }
+.own-an-bars { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.own-an-bar { min-width: 0; }
+.own-an-bar-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
+.own-an-bar-label { overflow-wrap: anywhere; min-width: 0; }
+.own-an-bar-text { color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.own-an-owner + .own-an-owner { border-top: 1px solid var(--border); padding-top: 10px; }
+.own-an-more-nodes { margin-top: 6px; min-height: 44px; }
+.own-an-owner-foot { margin: 12px 0 0; font-size: 13px; color: var(--text-muted); }
+.own-an-add { display: inline-block; min-height: 24px; }
+/* #1188 M3 coverage: the total meter, the area bars, the table's sort
+   buttons and the "without an owner" checkbox. */
+.own-an-cov-total { margin-top: 4px; font-size: 14px; }
+.own-an-cov-total .own-an-meter { height: 10px; border-radius: 5px; }
+.own-an-cov-parts { margin-top: 4px; }
+.own-an-areas-head { margin-top: 20px; }
+.own-an-more-areas { min-height: 44px; }
+.own-an-th-btn { display: inline-flex; align-items: center; min-height: 32px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: inherit; cursor: pointer; justify-content: inherit; }
+.own-an-areas-table thead th:nth-child(n+2) .own-an-th-btn { justify-content: flex-end; }
+.own-an-areas-table th[aria-sort] .own-an-th-btn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.own-an-th-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
+@media (max-width: 480px) {
+  .own-an-th-btn, .own-an-check { min-height: 44px; }
+  /* #1192 F4: the area links in the bars and "Areas on the map" are the
+     way into an area on a phone; give each a 44 px tap area, same text. */
+  a.own-an-bar-label, a.own-an-map-link { display: inline-flex; align-items: center; min-height: var(--tap-target-min); min-width: var(--tap-target-min); }
+}
+/* #1188 folded sections: the summary holds the heading and a one-line hint
+   that says what is inside, so a closed section still says something. */
+.own-an-foldsec { padding-top: 4px; padding-bottom: 4px; }
+.own-an-fold-sum { cursor: pointer; min-height: 44px; display: list-item; padding: 10px 0; box-sizing: border-box; }
+.own-an-fold-sum .own-an-title { display: inline; margin: 0; }
+.own-an-fold-sum:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.own-an-fold-hint { display: block; color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+.own-an-fold-body { padding-bottom: 12px; }
+.own-an-fold-body[aria-busy="true"] { opacity: 0.6; }
 /* #1114 M2 owners tab end */
 
 /* #1035 M2 "Recommended scopes here (meshguide.dk)" (node-scope-check.js).
@@ -8203,3 +8449,359 @@ p.scope-check-note { margin: 6px 0 0; }
   .scope-check-have dd { margin-bottom: 8px; }
 }
 /* end #1035 M2 */
+
+/* #1122: an observer placed at its postnummer from neighbour estimates, not
+ * a GPS fix. Dashed and see-through so it never reads as a real position;
+ * colours from theme variables only. */
+.obs-approx-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px dashed var(--mc-role-observer);
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-family: var(--font);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: help;
+}
+.obs-approx-note { font-size: 11px; margin-top: 2px; }
+/* The wardriving chip's explanation as text (#1167 review): only where a
+ * pointer cannot hover, as the chip's title covers it elsewhere. It wraps,
+ * as the narrow .data-table cell (nowrap, ellipsis) would clip it. */
+.obs-approx-touch-note { display: none; }
+@media (hover: none), (pointer: coarse) {
+  .obs-approx-touch-note { display: block; white-space: normal; overflow-wrap: anywhere; }
+}
+.obs-approx-icon { background: none; border: 0; }
+.obs-approx-marker { position: relative; width: 24px; height: 24px; cursor: pointer; }
+.obs-approx-dot {
+  position: absolute;
+  inset: 4px;
+  border: 2px dashed var(--mc-role-observer);
+  border-radius: 50%;
+  background: var(--mc-role-observer);
+  background-clip: content-box;
+  opacity: 0.55;
+}
+.obs-approx-label {
+  position: absolute;
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 4px;
+  border: 1px dashed var(--mc-role-observer);
+  border-radius: 4px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0.85;
+  pointer-events: none;
+}
+.obs-approx-popup h3 { font-weight: 700; font-size: 14px; margin: 0 0 4px; }
+.obs-approx-popup .obs-approx-role {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--mc-role-observer);
+  color: var(--mc-role-observer-text, var(--text));
+}
+.obs-approx-popup dl { margin-top: 8px; font-size: 12px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+.obs-approx-popup dt { color: var(--text-muted); }
+.obs-approx-popup dd { margin: 0; }
+.obs-approx-link { display: block; margin-top: 8px; font-size: 12px; color: var(--link-color); }
+
+/* #1182 — the observer Position state (observer-approx.js positionCell):
+ * GPS in the normal text colour, the #1122 ≈ chip, and None in the
+ * --obs-position-none warning colour with an icon and text (colour is never
+ * the only signal). The ≈ chip and None are real buttons opening the help. */
+/* Cheap to lay out (#1182 review F1): inline boxes, no flex, and the icons
+ * are a CSS mask on a ::before (the sprite's map-pin and warning paths), not
+ * an <svg><use>; in the Observers table (.obs-position-lean) no icon at all. */
+.obs-position { white-space: nowrap; max-width: 100%; }
+/* #1221: "GPS · 2665 Vallensbæk Strand" (the longest code and town) is
+ * wider than the detail page's 24 px card on a phone: it wraps at its
+ * spaces instead of leaving the card. */
+.obs-position-is-gps { white-space: normal; overflow-wrap: anywhere; }
+.obs-position-is-gps::before, .obs-position-none::before {
+  content: ''; display: inline-block; width: 1em; height: 1em; margin-right: 4px; vertical-align: -0.15em;
+  background-color: currentColor;
+  -webkit-mask: var(--obs-icon-gps) center / contain no-repeat; mask: var(--obs-icon-gps) center / contain no-repeat;
+}
+.obs-position-none::before { -webkit-mask-image: var(--obs-icon-none); mask-image: var(--obs-icon-none); }
+/* Forced colours force background-color to Canvas, which would make the mask
+ * icon vanish; keep it drawn in the text colour (#1182 review N1). */
+@media (forced-colors: active) {
+  .obs-position-is-gps::before, .obs-position-none::before { forced-color-adjust: none; background-color: CanvasText; }
+}
+/* The Observers table cell (positionCell with a host) is only
+ * .obs-position-lean: no icon boxes and no wrapper rules, which one per row
+ * would cost the table's layout; "GPS" and "None" are the text. */
+.obs-position-lean .obs-position-none::before { content: none; }
+.obs-position-help-btn {
+  min-height: 24px; max-width: 100%;
+  margin: 0; padding: 0 4px; border: 0; border-radius: 4px;
+  background: none; color: inherit; font: inherit; cursor: pointer;
+}
+.obs-position-help-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-position-help-btn .obs-approx-badge { cursor: pointer; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; }
+.obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
+.obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
+.obs-position-stat:hover, .obs-position-stat:focus-visible { text-decoration: underline; }
+.obs-position-chip {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 10px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); color: var(--text);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.obs-position-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1197 M2: "Estimated from N neighbours" in the detail page's Position
+ * card. Open, the card takes the grid's full width so each row fits on two
+ * lines: the name, then packets · weight · distance. */
+.stat-card:has(> .obs-placement[open]) { grid-column: 1 / -1; }
+.obs-placement { margin-top: 4px; font-size: 12px; scroll-margin-top: 64px; /* as .obs-dn-heading: clear of the sticky top bar */ }
+.obs-placement-summary { cursor: pointer; color: var(--text-muted); overflow-wrap: anywhere; }
+.obs-placement-summary:focus-visible, .obs-placement:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.obs-placement-list { margin: 6px 0 0; padding: 0; list-style: none; text-align: start; }
+.obs-placement-row { display: flex; flex-direction: column; padding: 4px 0; border-top: 1px solid var(--border); }
+.obs-placement-name { color: var(--link-color, var(--accent)); font-weight: 600; overflow-wrap: anywhere; align-self: flex-start; }
+.obs-placement-meta { color: var(--text-muted); }
+.obs-placement-note { margin: 6px 0 0; font-size: 11px; }
+@media (pointer: coarse) {
+  .obs-placement-summary { box-sizing: border-box; min-height: 44px; padding: 13px 0; }
+  .obs-placement-name { display: inline-flex; align-items: center; min-height: 44px; }
+}
+/* The help: a small modal dialog on desktop, a bottom sheet on a phone. */
+.obs-pos-help {
+  width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); overflow: auto;
+  position: fixed; inset: 0; margin: auto; box-sizing: border-box;
+  padding: 0 18px 16px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface-1); color: var(--text); font-size: 13px; line-height: 1.45;
+}
+.obs-pos-help::backdrop { background: var(--surface-0); opacity: .75; }
+.obs-pos-help-head {
+  position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 0 6px; background: var(--surface-1);
+}
+.obs-pos-help-head h3 { margin: 0; font-size: 1rem; }
+.obs-pos-help-close {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; margin-right: -10px; border: 0; border-radius: 8px;
+  background: none; color: var(--text); cursor: pointer;
+}
+.obs-pos-help-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.obs-pos-help-body p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.obs-pos-help-body h4 { margin: 12px 0 4px; font-size: 13px; }
+.obs-pos-help-body ol { margin: 0 0 8px; padding-left: 20px; }
+.obs-pos-help-body li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.obs-pos-help-body code { font-size: 12px; padding: 0 3px; border-radius: 3px; background: var(--surface-2); white-space: nowrap; }
+.obs-pos-help-body a { color: var(--link-color, var(--accent)); }
+.obs-pos-help-lead { font-weight: 600; }
+.obs-pos-help-links { margin-top: 12px; }
+@media (max-width: 640px) {
+  .obs-pos-help {
+    width: 100vw; max-width: 100vw; inset: auto 0 0 0; margin: 0;
+    border-radius: 14px 14px 0 0; border-bottom: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* #1183 — the observer score (observer-score-ui.js). The list cell is ONE
+ * span per row: the number, and the bar as two background layers (band
+ * over --border), sized by its data-w decile (no per-row inline style).
+ * No per-row SVG or <button> (the render cost #1199 had to remove). */
+.obs-table td[data-testid="obs-cell-score"] { max-width: none; overflow: visible; white-space: nowrap; }
+.obs-score {
+  display: inline-block; min-width: 3.6em; padding: 1px 2px 6px; border-radius: 3px; cursor: pointer;
+  position: relative; /* anchors the ::after hit area */
+  font-variant-numeric: tabular-nums; color: var(--text);
+  background:
+    linear-gradient(var(--obs-score-band), var(--obs-score-band)) 0 100% / var(--obs-score-pct, 0%) 3px no-repeat,
+    linear-gradient(var(--border), var(--border)) 0 100% / 100% 3px no-repeat;
+}
+/* WCAG 2.5.8: a tap target at least 24 px high. The box itself stays as it
+ * is (21-22 px, depending on the font), so no row changes height; this
+ * absolutely positioned layer is part of the span for hit-testing and is
+ * centred on it, at least 24 px high. It takes no space in the layout. */
+.obs-score::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  height: max(100%, 24px); transform: translateY(-50%);
+}
+.obs-score:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-good { --obs-score-band: var(--obs-score-good); }
+.obs-score-warn { --obs-score-band: var(--obs-score-warn); }
+.obs-score-bad { --obs-score-band: var(--obs-score-bad); }
+.obs-score[data-w="0"] { --obs-score-pct: 0%; }
+.obs-score[data-w="1"] { --obs-score-pct: 10%; }
+.obs-score[data-w="2"] { --obs-score-pct: 20%; }
+.obs-score[data-w="3"] { --obs-score-pct: 30%; }
+.obs-score[data-w="4"] { --obs-score-pct: 40%; }
+.obs-score[data-w="5"] { --obs-score-pct: 50%; }
+.obs-score[data-w="6"] { --obs-score-pct: 60%; }
+.obs-score[data-w="7"] { --obs-score-pct: 70%; }
+.obs-score[data-w="8"] { --obs-score-pct: 80%; }
+.obs-score[data-w="9"] { --obs-score-pct: 90%; }
+.obs-score[data-w="10"] { --obs-score-pct: 100%; }
+/* The breakdown (the sheet on the list, inline in the slide-over). */
+.obs-score-breakdown h4 { margin: 12px 0 4px; font-size: 13px; }
+.obs-score-head { margin: 0 0 8px; }
+.obs-score-total {
+  display: inline-block; padding-bottom: 4px; font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums;
+  border-bottom: 3px solid var(--obs-score-band);
+}
+.obs-score-capped { margin: 0 0 8px; }
+.obs-score-deds, .obs-score-rest { list-style: none; margin: 0; padding: 0; }
+.obs-score-deds li { margin: 0 0 6px; }
+.obs-score-ded {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 44px;
+  box-sizing: border-box; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.obs-score-ded:hover { border-color: var(--accent); }
+.obs-score-ded:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-ded-label { font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.obs-score-ded-detail { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.obs-score-rest li { margin: 0 0 4px; overflow-wrap: anywhere; }
+.slide-over-dl [data-testid="obs-score-detail"] { min-width: 0; }
+/* #1183 M3: the detail page's Score card (inline breakdown). */
+.obs-score-card { margin-bottom: 20px; padding: 12px; min-width: 0; }
+.obs-score-card-heading { margin: 0 0 8px; font-size: 1rem; scroll-margin-top: 64px; }
+.obs-score-card-heading:focus { outline: none; }
+.obs-score-card .obs-score-breakdown { max-width: 640px; }
+.obs-score-card .obs-pos-help-links { margin: 10px 0 0; }
+
+/* #1127 — the owner badge (owner-badge.js). */
+.owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }
+/* The claim line is rendered hidden and shown only with accounts on; the
+   display above would otherwise beat the [hidden] attribute. */
+.owner-line[hidden] { display: none; }
+.owner-badge {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px;
+  border-radius: 12px; border: 1.5px solid var(--owner-verified); font-size: 12px; font-weight: 600;
+  line-height: 1.2; text-decoration: none; cursor: pointer;
+}
+.owner-badge .ph-icon { width: 1.15em; height: 1.15em; }
+.owner-badge-verified { background: var(--owner-verified); color: var(--owner-verified-text); }
+.owner-badge.owner-badge-self { background: transparent; border-color: var(--owner-self); color: var(--owner-self); }
+.owner-badge:hover, .owner-badge:focus-visible { text-decoration: underline; }
+.owner-badge:focus-visible, .owner-claim:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.owner-name { color: var(--text); }
+.owner-note { color: var(--text-muted); font-size: 12px; }
+.owner-claim { color: var(--link-color, var(--accent)); display: inline-flex; align-items: center; min-height: 24px; }
+/* The compact badge is one empty span whose icon is a CSS mask (the
+   sprite's seal-check / user-check paths): no <svg><use> per row, which
+   cost ~20 ms per re-render of a 2,000-node list with 1,000 owned nodes. */
+.owner-badge-compact {
+  display: inline-block; width: 1.1em; height: 1.1em; margin-left: 4px; vertical-align: -0.2em;
+  background-color: var(--owner-verified);
+  -webkit-mask: var(--owner-icon-verified) center / contain no-repeat; mask: var(--owner-icon-verified) center / contain no-repeat;
+}
+.owner-badge-compact.owner-badge-self {
+  background-color: var(--owner-self);
+  -webkit-mask-image: var(--owner-icon-self); mask-image: var(--owner-icon-self);
+}
+/* A finger-sized target on touch screens. */
+@media (pointer: coarse) {
+  .owner-badge, .owner-claim { min-height: 44px; }
+  .owner-badge { border-radius: 22px; padding: 2px 14px; }
+  .owner-upgrade-hint a { display: inline-flex; align-items: center; min-height: 44px; }
+}
+.owner-upgrade-hint {
+  margin: 0 0 8px; padding: 8px 12px; border: 1px dashed var(--owner-self); border-radius: 6px;
+  color: var(--text-muted); font-size: 13px;
+}
+.owner-upgrade-hint .ph-icon { color: var(--owner-self); }
+
+/* ── #1111 M2b — Analytics Propagation tab (public/analytics-propagation.js) ──
+   Colours are the --prop-* tokens above; nothing here hard-codes one. */
+.prop-an { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.prop-an-intro, .prop-an-scope-notice, .prop-an-note, .prop-an-empty, .prop-an-legend, .prop-an-caveat { color: var(--text-muted); font-size: 13px; margin: 0; }
+.prop-an-scope-notice { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 6px; }
+.prop-an-status { margin: 0; font-size: 15px; font-weight: 600; }
+.prop-an-caveat[hidden], .prop-an-selected[hidden], .prop-an-map[hidden], .prop-an-map-toggle[hidden] { display: none; }
+.prop-an-section { min-width: 0; }
+.prop-an-h { margin: 0 0 6px; font-size: 15px; }
+.prop-an-win, .prop-an-list-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.prop-an-win-btn, .prop-an-list-btn, .prop-an-map-toggle, .prop-an-show, .prop-an-clear, .prop-an-retry {
+  min-height: 44px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg, var(--card-bg)); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.prop-an-win-btn.active, .prop-an-list-btn.active { background: var(--accent-strong); color: var(--text-on-accent); border-color: var(--accent-strong); }
+.prop-an-timeline { width: 100%; min-width: 0; }
+.prop-an-svg { display: block; width: 100%; height: 120px; cursor: pointer; touch-action: pan-y; }
+.prop-an-bar { fill: var(--text-muted); fill-opacity: 0.45; }
+.prop-an-bar-lifted { fill: var(--prop-lifted); fill-opacity: 1; }
+.prop-an-band { fill: var(--prop-lifted); fill-opacity: 0.14; }
+.prop-an-band-selected { fill-opacity: 0.32; }
+.prop-an-threshold { stroke: var(--prop-lifted); stroke-width: 1; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+.prop-an-axis { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.prop-an-legend { margin-top: 4px; }
+.prop-an-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.prop-an-card { display: flex; flex-direction: column; gap: 2px; text-align: left; min-height: 44px; padding: 10px; border: 1px solid var(--border);
+  border-left: 4px solid var(--prop-lifted); border-radius: 6px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; min-width: 0; }
+.prop-an-card.selected { background: var(--selected-bg); }
+.prop-an-card-when { font-weight: 600; }
+.prop-an-card-dur, .prop-an-card-peak, .prop-an-card-links { color: var(--text-muted); }
+.prop-an-selected { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.prop-an-error { color: var(--status-red); }
+.prop-an-map { height: 420px; border: 1px solid var(--border); border-radius: 6px; }
+.prop-an-map-toggle { margin-bottom: 8px; }
+.leaflet-interactive.prop-an-edge { stroke: var(--prop-edge); stroke-opacity: 0.85; stroke-linecap: round; }
+.leaflet-interactive.prop-an-edge-suspect { stroke: var(--prop-edge-suspect); stroke-dasharray: 1 8; }
+.leaflet-interactive.prop-an-edge-persistent { stroke: var(--prop-edge-persistent); stroke-dasharray: 10 8; stroke-opacity: 0.6; }
+.leaflet-interactive.prop-an-edge-selected { stroke: var(--prop-edge-selected); stroke-opacity: 1; }
+.prop-an-end-dot { stroke: var(--prop-edge); fill: var(--card-bg); fill-opacity: 1; }
+.prop-an-noise { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.prop-an-noise-input { width: 20px; height: 20px; }
+.prop-an-totals-note { margin: 4px 0 8px; }
+.prop-an-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.prop-an-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.prop-an-row.selected { border-color: var(--prop-edge-selected); background: var(--selected-bg); }
+.prop-an-row-names { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.prop-an-row-meta { grid-column: 1; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.prop-an-show { grid-column: 2; grid-row: 1 / span 2; }
+.prop-an-end { display: inline-flex; align-items: center; min-height: 44px; }
+.prop-an-badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid currentColor; }
+.prop-an-badge-suspect { color: var(--prop-edge-suspect); }
+.prop-an-badge-persistent { color: var(--prop-edge-persistent); }
+.prop-an-how { font-size: 13px; }
+.prop-an-how-sum { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.prop-an-how-body p, .prop-an-how-rules { margin: 6px 0; }
+.prop-an-tip-names { font-weight: 600; }
+@media (max-width: 640px) {
+  .prop-an-map { height: 260px; }
+  .prop-an-row { grid-template-columns: 1fr; }
+  .prop-an-show { grid-column: 1; grid-row: auto; justify-self: start; }
+}
+/* end #1111 M2b */
+
+/* #1042 M3 — Tools › Network Digest: the area filter in the filter row, the
+   scope line and the regional sections (gone quiet, missing observers,
+   busiest repeaters). Lists read as 44 px tap rows, like the Areas tab's. */
+/* #1216 N1: on a phone the last row clears the bottom nav (0px on desktop),
+ * as .analytics-page and .compare-page do. */
+.network-digest-page { padding-bottom: calc(24px + var(--bottom-nav-reserve, 0px)); }
+.network-digest-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin: 12px 0 16px; }
+.network-digest-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.network-digest-scope:empty { display: none; }
+.network-digest-scope { margin: 0 0 8px; }
+.network-digest-scope-name { font-size: 16px; font-weight: var(--fw-medium); color: var(--text); overflow-wrap: anywhere; }
+.network-digest-scope-note { font-size: 12px; margin-top: 2px; }
+.network-digest-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; }
+.network-digest-sections > .network-digest-origin-note { grid-column: 1 / -1; margin: 0; }
+.network-digest-section-list { display: contents; }
+.network-digest-section { margin: 0; min-width: 0; }
+.network-digest-section-title { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 16px; color: var(--text); }
+.network-digest-section-note { margin: 0 0 8px; font-size: 12px; }
+.network-digest-empty { margin: 8px 0; font-size: 13px; }
+.network-digest-foot { margin: 8px 0 0; font-size: 12px; }
+.network-digest-list { margin: 0; padding: 0; list-style: none; }
+.network-digest-list li { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; border-bottom: 1px solid var(--border); }
+.network-digest-name { flex: 1 1 10em; display: flex; align-items: center; min-height: 44px; min-width: 0; color: var(--link-color); overflow-wrap: anywhere; }
+.network-digest-meta { flex: 1 1 100%; margin: -8px 0 8px; font-size: 12px; color: var(--text-muted); }
+.network-digest-rank { min-width: 1.5em; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.network-digest-count { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.network-digest-gap-link { color: var(--link-color); display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 600px) {
+  .network-digest-sections { grid-template-columns: minmax(0, 1fr); }
+}

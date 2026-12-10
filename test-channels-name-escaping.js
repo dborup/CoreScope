@@ -146,7 +146,7 @@ test('analytics channel table escapes a string channel hash', () => {
   const ctx = {
     console, Date, Math, JSON, Set, Map, Array, Object, Promise, Error, String, Number, RegExp, parseInt, isNaN,
     setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent,
-    document: { documentElement: {}, createElement: () => ({ style: {}, addEventListener: noop }), addEventListener: noop, removeEventListener: noop, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null },
+    document: { documentElement: {}, head: { appendChild: noop }, createElement: () => ({ style: {}, addEventListener: noop }), addEventListener: noop, removeEventListener: noop, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null },
     localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     registerPage: noop, api: async () => ({}), fetch: async () => ({ ok: true, json: async () => ({}) }),
@@ -154,6 +154,8 @@ test('analytics channel table escapes a string channel hash', () => {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  // index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
+  vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), ctx, { filename: 'public/roles.js' });
   try { vm.runInContext(fs.readFileSync('public/analytics.js', 'utf8'), ctx, { filename: 'public/analytics.js' }); } catch (e) { /* exported helpers suffice */ }
   const tbody = ctx._analyticsChannelTbodyHtml;
   assert.strictEqual(typeof tbody, 'function', '_analyticsChannelTbodyHtml not exported');

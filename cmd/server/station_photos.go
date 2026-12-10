@@ -3,7 +3,9 @@ package main
 // Station photos (#1017 M5) — the read-only server side.
 //
 // An owner uploads a photo with the request id of their claim (the
-// capability they already hold) within the upload window after its proof.
+// capability they already hold) within the upload window after its proof,
+// or (#1145) signed in, through an active verified link, to the details in
+// force with no window (station_photos_owner.go).
 // The server checks the claim, refuses an oversize upload or a header that
 // would decode too large before any pixel is decoded, re-encodes the image
 // in memory (station_photo_image.go) and writes the two JPEG files only
@@ -195,6 +197,62 @@ func (c *antennaClaimService) nodePhotos(ctx context.Context, pubkey string, pt 
 	return set.list
 }
 
+// shownStation is the approved station of node pubkey standing at pt, as
+// /station shows it: ok is false with station details off or none; stale
+// is true when the node moved away from where they were proven, and then
+// nothing of them is shown. The caller has already refused hidden, unknown
+// and unpositioned nodes.
+func (c *antennaClaimService) shownStation(ctx context.Context, pubkey string, pt dhm.LatLon) (st ownerStation, stale, ok bool) {
+	if !c.detailsEnabled {
+		return ownerStation{}, false, false
+	}
+	st, ok = c.ownerStations(ctx)[pubkey]
+	if !ok {
+		return ownerStation{}, false, false
+	}
+	if st.staleAt(c, pt) {
+		return ownerStation{}, true, false
+	}
+	return st, false, true
+}
+
+// shownPhotoSet is what shownPhotos answers.
+type shownPhotoSet struct {
+	list  []antennaclaim.StationPhoto // what /station lists, approval order
+	cover *antennaclaim.StationPhoto  // the newest of list; nil when list is empty
+}
+
+// shownPhotos (#1146 D3) is the one place that says which photos of node
+// pubkey standing at pt are shown: the approved photos /station lists
+// (details on, approved and not stale, then nodePhotos), and its cover
+// photo, the newest approved of them (owner decision 4). The Map popup and
+// the share card both show the cover, so they cannot disagree. The caller
+// has already refused hidden, unknown and unpositioned nodes.
+func (c *antennaClaimService) shownPhotos(ctx context.Context, pubkey string, pt dhm.LatLon) shownPhotoSet {
+	if _, _, ok := c.shownStation(ctx, pubkey, pt); !ok {
+		return shownPhotoSet{}
+	}
+	list := c.nodePhotos(ctx, pubkey, pt)
+	return shownPhotoSet{list: list, cover: coverPhoto(list)}
+}
+
+// coverPhoto is the newest approved photo of list, by ApprovedAt; of equal
+// times the later in the list (the snapshot orders ties by photo id). Nil
+// for an empty list.
+func coverPhoto(list []antennaclaim.StationPhoto) *antennaclaim.StationPhoto {
+	best := -1
+	for i := range list {
+		if best < 0 || list[i].ApprovedAt >= list[best].ApprovedAt {
+			best = i
+		}
+	}
+	if best < 0 {
+		return nil
+	}
+	p := list[best]
+	return &p
+}
+
 // photoFileName is the file of a size query value: "" and "full" are the
 // full image, "thumb" the thumbnail; anything else is no file.
 func photoFileName(size string) string {
@@ -341,13 +399,8 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid request id")
 		return
 	}
-	declared, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if declared != photoFormatJPEG && declared != photoFormatPNG {
-		writeError(w, http.StatusUnsupportedMediaType, errPhotoFormat.Error())
-		return
-	}
-	if r.ContentLength > p.limits.MaxUploadBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "the photo is too large to upload")
+	declared, ok := p.uploadHeaders(w, r)
+	if !ok {
 		return
 	}
 	row, ok, err := s.visibleClaim(r.Context(), id)
@@ -364,6 +417,31 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, errPhotoClaimClosed.Error())
 		return
 	}
+	s.uploadStationPhoto(w, r, antennaclaim.Command{ClaimID: row.ID}, declared)
+}
+
+// uploadHeaders checks what can be checked before the body is read: the
+// declared type (image/jpeg or image/png, which it returns) and a declared
+// length over the cap.
+func (p *photoService) uploadHeaders(w http.ResponseWriter, r *http.Request) (string, bool) {
+	declared, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if declared != photoFormatJPEG && declared != photoFormatPNG {
+		writeError(w, http.StatusUnsupportedMediaType, errPhotoFormat.Error())
+		return "", false
+	}
+	if r.ContentLength > p.limits.MaxUploadBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "the photo is too large to upload")
+		return "", false
+	}
+	return declared, true
+}
+
+// uploadStationPhoto is the tail both upload routes share once they know
+// the claim: the per-IP budget, a decode slot, then acceptStationPhoto.
+// target carries the claim id and, for an owner (#1145), the account and
+// its session generation.
+func (s *Server) uploadStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) {
+	p := &s.antennaClaims().photos
 	if ok, wait := p.perIP.allow(r); !ok {
 		writeRateLimited(w, wait)
 		return
@@ -377,7 +455,7 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusServiceUnavailable, "photo processing is busy, please try again shortly")
 		return
 	}
-	status, msg, resp, decoded := s.acceptStationPhoto(w, r, row, declared)
+	status, msg, resp, decoded := s.acceptStationPhoto(w, r, target, declared)
 	if status != http.StatusAccepted {
 		if !decoded {
 			p.perIP.refund(r)
@@ -396,7 +474,7 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 // upload inside a decode slot. It returns the status to answer, for a
 // refusal the message ("" when the response was already written), and
 // whether the decode ran.
-func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row claimRow, declared string) (status int, msg string, resp StationPhotoUploadResponse, decoded bool) {
+func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, target antennaclaim.Command, declared string) (status int, msg string, resp StationPhotoUploadResponse, decoded bool) {
 	c := s.antennaClaims()
 	p := &c.photos
 	var none StationPhotoUploadResponse
@@ -429,7 +507,7 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, row 
 		FullBytes: len(out.full), ThumbBytes: len(out.thumb), Width: out.width, Height: out.height,
 		ThumbWidth: out.thumbWidth, ThumbHeight: out.thumbH}
 	cmd := antennaclaim.Command{RequestID: photoID, Op: antennaclaim.OpPhotoSubmit, PhotoID: photoID,
-		ClaimID: row.ID, Photo: &files, CreatedAt: c.now().UnixMilli()}
+		ClaimID: target.ClaimID, AccountID: target.AccountID, AccountGen: target.AccountGen, Photo: &files, CreatedAt: c.now().UnixMilli()}
 	if !c.enqueue(w, cmd) {
 		removePhotoInbox(p.root, photoID)
 		return http.StatusServiceUnavailable, "", none, true

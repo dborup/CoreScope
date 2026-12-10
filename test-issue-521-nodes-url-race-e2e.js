@@ -82,13 +82,14 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.waitForFunction(() => location.hash === '#/nodes?tab=repeater');
   });
 
-  await step('a selected node keeps its subpath when the tab writes the hash', async () => {
+  // #1033 E: the pane's URL is #/nodes?node=<key>; a tab change keeps it.
+  await step('a selected node keeps its node= when the tab writes the hash', async () => {
     await openNodes();
     const key = await page.locator('#nodesBody tr[data-key]').first().getAttribute('data-key');
     await page.click('#nodesBody tr[data-key="' + key + '"]');
-    await page.waitForFunction((k) => location.hash === '#/nodes/' + k, key);
+    await page.waitForFunction((k) => location.hash === '#/nodes?node=' + k, key);
     await page.click('#nodeTabs .node-tab[data-tab="repeater"]');
-    await page.waitForFunction((k) => location.hash === '#/nodes/' + k + '?tab=repeater', key);
+    await page.waitForFunction((k) => location.hash === '#/nodes?tab=repeater&node=' + k, key);
   });
 
   await step('no page errors', async () => {

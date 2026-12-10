@@ -247,7 +247,7 @@ test('mount: one request, fills and shows the card, DAGI credit appended', async
   assert.strictEqual(box.hidden, false);
   assert.ok(box.find('scope-check').length === 1);
   assert.ok(box.contains(credit));
-  assert.strictEqual(box.scrolls, undefined, 'no scroll without the deep link');
+  assert.strictEqual(box.scrolls, undefined, 'the card scrolled itself');
 });
 
 // Review F3 on #1106: the credit must not depend on the Nodes list having
@@ -257,7 +257,7 @@ test('mount: a cold deep link loads the DAGI config and shows the credit', async
   const dagi = coldDagi(true, credit);
   const { M, doc, calls } = world({ dagi });
   const box = doc.createElement('div'); box.hidden = true;
-  assert.strictEqual(await M.mount(box, repeater(), { scroll: true }), true);
+  assert.strictEqual(await M.mount(box, repeater()), true);
   assert.strictEqual(dagi.enabledCalls, 1);
   assert.ok(box.contains(credit), 'credit on a cold deep link');
   assert.deepStrictEqual(calls, ['/api/nodes/' + PK + '/scope-check']);
@@ -272,11 +272,15 @@ test('mount: DAGI off makes no request and keeps the card hidden', async () => {
   assert.strictEqual(box.hidden, true);
 });
 
-test('mount: ?section=node-scope-check scrolls once filled', async () => {
+// #1106: the card's own scroll ran before the paths list above it came in,
+// which then pushed the card off screen. The node page's deep-link scroll
+// (deep-link-scroll.js) now reaches it, and holds it while the page fills.
+test('mount never scrolls: the node page\'s deep-link scroll reaches the card', async () => {
   const { M, doc } = world();
   const box = doc.createElement('div'); box.hidden = true;
-  await M.mount(box, repeater(), { scroll: true });
-  assert.strictEqual(box.scrolls.length, 1);
+  assert.strictEqual(await M.mount(box, repeater()), true);
+  assert.strictEqual(box.hidden, false);
+  assert.strictEqual(box.scrolls, undefined);
 });
 
 test('mount: companions and unpositioned nodes make no request', async () => {
@@ -345,8 +349,10 @@ test('mount: a late answer for another node is dropped', async () => {
 test('wiring: nodes.js mounts the card and index.html loads the module before it', () => {
   const nodes = fs.readFileSync(path.join(__dirname, 'public/nodes.js'), 'utf8');
   assert.ok(/\$\{window\.NodeScopeCheck && window\.NodeScopeCheck\.applies\(n\) \? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden><\/div>'/.test(nodes));
-  assert.ok(/NodeScopeCheck\.mount\(document\.getElementById\('node-scope-check'\), n, \{/.test(nodes));
-  assert.ok(/get\('section'\) === 'node-scope-check'/.test(nodes));
+  assert.ok(/NodeScopeCheck\.mount\(document\.getElementById\('node-scope-check'\), n\)/.test(nodes));
+  // #1106: ?section=node-scope-check goes through the page's one deep-link
+  // scroll, like every other section, not a scroll of the card's own.
+  assert.ok(!/get\('section'\) === 'node-scope-check'/.test(nodes));
   const html = fs.readFileSync(path.join(__dirname, 'public/index.html'), 'utf8');
   const a = html.indexOf('src="node-scope-check.js'), b = html.indexOf('src="nodes.js');
   assert.ok(a > 0 && a < b, 'node-scope-check.js loads before nodes.js');

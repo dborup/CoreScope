@@ -187,8 +187,16 @@ async function waitSettled(page, root) {
     await page.click(pane + ' [data-adverts-tab="mixed"]');
     s = await panelState(page, pane);
     assert(selectedTab(s) === 'mixed' && s.entries === 2, 'pane Mixed');
-    assert(new URL(page.url()).hash === '#/nodes/' + MIX + '?adverts=mixed', 'pane hash: ' + new URL(page.url()).hash);
+    // #1033 E: the pane's URL is the list's with node=<key>; #/nodes/<key>
+    // is the full page. A reload of it restores the pane on the Mixed tab.
+    const paneHash = '#/nodes?search=Route%20Mix%20E2E&node=' + MIX + '&adverts=mixed';
+    assert(new URL(page.url()).hash === paneHash, 'pane hash: ' + new URL(page.url()).hash);
     await shot(page, 'pane-mixed-light');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitSettled(page, pane);
+    s = await panelState(page, pane);
+    assert(selectedTab(s) === 'mixed' && s.entries === 2, 'pane Mixed after a reload');
+    assert(await page.locator('#nodeFullBody').count() === 0, 'a reload of the pane URL is the list, not the full page');
   });
 
   await step('opt-in: the node page asks for the breakdown, the plain URL stays master-shaped', async () => {

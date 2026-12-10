@@ -254,7 +254,8 @@ test('live.js applies the display on mount and on theme-changed, and clears it o
   assert.ok(/removeEventListener\('theme-changed', applyKioskDisplay\)/.test(destroy));
   assert.ok(/clearDisplay\(document\.body/.test(destroy), 'inline vars left on body');
   const kInit = live.slice(live.indexOf('async function initKiosk('), live.indexOf('function setKioskAutoReload('));
-  assert.ok(/insetPx\(/.test(kInit) && !/0\.03 \*/.test(kInit), 'the fly padding ignores the inset');
+  // #1040 M1: the fit goes through LiveKiosk.fitOptions (insetPx + maxZoom).
+  assert.ok(/fitOptions\(kioskDisplay\(\)\.safeInsetVmin,/.test(kInit) && !/0\.03 \*/.test(kInit), 'the fly padding ignores the inset');
 });
 
 test('the customizer has no colour of its own for the section', () => {

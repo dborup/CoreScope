@@ -10,8 +10,11 @@ package main
 //     companion's next new, signature-valid companion advert with the code
 //     in its on-air name proves it (observeAdvert → proveIdentity).
 //   - identity-add-signed carries the companion's signature over an
-//     add-companion challenge (account.AddIDPrefix), checked by Validate
-//     here again, and is proven at once (insertSignedIdentity).
+//     add-companion challenge (account.AddIDPrefix, bound to the public
+//     host, #1170), checked by Validate here again, and is proven at once
+//     (insertSignedIdentity). The server gives that challenge only to a
+//     known companion (heard on air, not blacklisted). Owner decision
+//     2026-12-05 keeps this path; it only ever adds to an existing account.
 //
 // Either way a key in nodeBlacklist is refused when the proof arrives, even
 // if it was blacklisted after the server issued the code or challenge (the
@@ -207,7 +210,7 @@ func (r *accountRunner) proveIdentity(ctx context.Context, id, pubkey, hash stri
 // is answered with the stored status.
 func (s *Store) insertSignedIdentity(ctx context.Context, cmd account.Command, l account.Limits, nowMs int64,
 	blacklisted func(string) bool) (string, error) {
-	_, nonce, exp, ok := account.ParseAddIdentityChallenge(cmd.Challenge)
+	_, _, nonce, exp, ok := account.ParseAddIdentityChallenge(cmd.Challenge)
 	if !ok {
 		return "", account.ErrInvalidCommand
 	}

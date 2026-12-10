@@ -431,6 +431,29 @@
 
   window.ROLE_SORT = ['repeater', 'companion', 'room', 'sensor', 'observer'];
 
+  // #1219 — Intl.Collator throws RangeError on a non-BCP-47 tag. Some browsers
+  // report a POSIX-style language (Chromium on arm64 Linux with LANG=C.UTF-8
+  // reports "en-US@posix"). Keep every valid tag as given, repair a POSIX
+  // suffix ("en-US@posix" → "en-US"), drop what is still invalid, and fall back
+  // to the default locale. Validation needs no Collator, so it is cheap.
+  function _validLocaleTag(tag) {
+    if (typeof tag !== 'string' || !tag) return null;
+    var candidates = [tag, tag.replace(/[.@].*$/, '').replace(/_/g, '-')];
+    for (var i = 0; i < candidates.length; i++) {
+      try { Intl.getCanonicalLocales(candidates[i]); return candidates[i]; } catch (e) { /* try next */ }
+    }
+    return null;
+  }
+  window.safeCollator = function (locales, opts) {
+    var list = locales == null ? [] : (typeof locales === 'string' ? [locales] : Array.prototype.slice.call(locales));
+    var valid = [];
+    for (var i = 0; i < list.length; i++) {
+      var tag = _validLocaleTag(list[i]);
+      if (tag) valid.push(tag);
+    }
+    return new Intl.Collator(valid.length ? valid : undefined, opts);
+  };
+
   // ─── Health thresholds (ms) ───
   window.HEALTH_THRESHOLDS = {
     infraDegradedMs: 86400000,   // 24h
@@ -805,12 +828,36 @@
   // One operator-owned policy for every estimated-position surface. Local
   // preferences and deep links cannot enable it; older servers default on.
   var estimatedPositionsEnabled = true;
+  // #1122: the postnummer placement of observers has its own switch,
+  // estimatedPositions.observers (missing: it follows enabled), so an
+  // instance can place observers and show no other estimate.
+  var observerPlacementEnabled = true;
   window.EstimatedPositions = {
     enabled: function (response) {
       return estimatedPositionsEnabled && (!response || response.estimatedPositionsEnabled !== false);
     },
+    observersEnabled: function () {
+      return observerPlacementEnabled;
+    },
     disabledMessage: 'Estimated positions are disabled by the instance operator.',
-    disabledNoticeHTML: '<p class="text-muted estimated-positions-note" data-estimated-positions-disabled>Estimated positions are disabled by the instance operator.</p>'
+    // #1033 E: every surface says it neutrally to visitors; an admin who
+    // unlocked the customizer (SiteAdmin, in admin-key.js) reads the
+    // operator explanation. `where` picks the visitor text: 'node' (node
+    // page/pane), 'path' (relay path) or 'feature' (Areas, the tools, the
+    // map's ?estimatedNodes=1 label).
+    disabledText: function (where) {
+      if (window.SiteAdmin && window.SiteAdmin.isAdmin()) return window.EstimatedPositions.disabledMessage;
+      return ESTIMATE_VISITOR_TEXT[where] || ESTIMATE_VISITOR_TEXT.node;
+    },
+    disabledHTML: function (where) {
+      return '<p class="text-muted estimated-positions-note" data-estimated-positions-disabled>' + window.EstimatedPositions.disabledText(where) + '</p>';
+    }
+  };
+  // Constant strings only: disabledHTML puts them into markup unescaped.
+  var ESTIMATE_VISITOR_TEXT = {
+    node: 'Position unknown',
+    path: 'Position unknown for hops that send no GPS position.',
+    feature: 'Estimated positions are not shown on this site.'
   };
 
   // ─── #969 Operator display defaults ───
@@ -860,7 +907,9 @@
 
   // ─── Fetch server overrides ───
   window.MeshConfigReady = fetch('/api/config/client').then(function (r) { return r.json(); }).then(function (cfg) {
-    estimatedPositionsEnabled = !cfg.estimatedPositions || cfg.estimatedPositions.enabled !== false;
+    var ep = cfg.estimatedPositions;
+    estimatedPositionsEnabled = !ep || ep.enabled !== false;
+    observerPlacementEnabled = ep && typeof ep.observers === 'boolean' ? ep.observers : estimatedPositionsEnabled;
     window.MC_CLIENT_RX_COVERAGE = cfg.clientRxCoverage === true;
     // Coverage is opt-in: the nav link is NOT in static HTML (so the default-off
     // nav matches upstream and the nav-overflow tests). Inject it after Analytics
@@ -913,6 +962,8 @@
       if (cfg.roles.sort) window.ROLE_SORT = cfg.roles.sort;
     }
     if (cfg.healthThresholds) Object.assign(HEALTH_THRESHOLDS, cfg.healthThresholds);
+    // #1183: the observer score's weights and thresholds (public/observer-score.js).
+    window.OBSERVER_SCORE_CONFIG = cfg.observerScore || null;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
@@ -938,6 +989,8 @@
     // #811 M4 — node share links (public/node-share.js); absent unless
     // share.nodes.enabled is on.
     window.MC_SHARE_CFG = cfg.share || null;
+    // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
+    window.MC_DAGI = cfg.dagi === true;
     // #723 — protected ancient monuments overlay; absent unless map.heritage is on.
     window.MC_HERITAGE_CFG = cfg.heritage || null;
     // #724 — antenna sites overlay; absent unless map.masts is on.
@@ -997,6 +1050,10 @@
     // Sync ROLE_STYLE colors with ROLE_COLORS
     // #1407 — both are now live getters; no manual sync needed. Kept as no-op for clarity.
   }).catch(function () { /* use defaults */ });
+  // Set as soon as the config above has settled (it never rejects). This
+  // callback is registered first, so it runs before anyone else's.
+  var meshConfigSettled = false;
+  Promise.resolve(window.MeshConfigReady).then(function () { meshConfigSettled = true; });
 
   /* Node actions owned by other modules: #681 M5 "Terrain profile"
    * (terrain-profile.js) and #941 "Predicted reach" (coverage.js), in node
@@ -1018,14 +1075,25 @@
 
   /* mountConfigAction waits for the client config and appends what build()
    * hands back. A row that left the page, or already holds that test id,
-   * gets nothing. Resolves to the appended action, or null. */
+   * gets nothing. Resolves to the appended action, or null.
+   * Once the config has settled the action goes in at once, in the caller's
+   * task: a re-render of the node page (theme-refresh, which only fires
+   * after the config) puts the reader's scrollTop back at its end, and a
+   * chip that came a microtask later wrapped the phone's action row onto a
+   * new line above the reader and moved the page under them. */
   window.mountConfigAction = function (row, testid, build) {
-    return Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+    function append() {
       if (!row.isConnected || row.querySelector('[data-testid="' + testid + '"]')) return null;
       var action = build();
       if (action) row.appendChild(action);
       return action || null;
-    });
+    }
+    if (meshConfigSettled) {
+      // A build() that throws rejects the mount, as it did when the append
+      // always came a microtask later; the caller's task goes on.
+      try { return Promise.resolve(append()); } catch (e) { return Promise.reject(e); }
+    }
+    return Promise.resolve(window.MeshConfigReady).catch(function () {}).then(append);
   };
 
   // ─── Built-in IATA airport code → city name mapping ───

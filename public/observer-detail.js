@@ -74,6 +74,7 @@ window.ObserverDetailNaiveBanner = {
   function init(app, routeParam) {
     currentDays = 7; // the selector always renders 7 days on a new visit
     currentId = routeParam;
+    placementHashWritten = null;
     titleVisit = window.PageTitle ? window.PageTitle.visit() : -1;
     if (!currentId) {
       app.innerHTML = '<div class="text-center text-muted" style="padding:40px">No observer ID specified.</div>';
@@ -140,6 +141,7 @@ window.ObserverDetailNaiveBanner = {
 
   function destroy() {
     detailGeneration++;
+    if (deepLinkScroll) deepLinkScroll.reset();
     destroyCharts();
     currentId = null;
     airtimeSeq++;
@@ -157,8 +159,13 @@ window.ObserverDetailNaiveBanner = {
       // Analytics, clock skew and neighbors fill their own regions, in any order.
       const obsP = api('/observers/' + encodeURIComponent(loadId));
       const analyticsP = api('/observers/' + encodeURIComponent(loadId) + '/analytics?days=' + days);
-      const skewP = api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; });
-      const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return { neighbors: [], reportedAt: '' }; });
+      // #1183 M3: the shared clock-skew call (the list's cached request),
+      // [] on failure. It also feeds the Score card: no request of its own.
+      // Guarded like fillScoreCard: without observer-score.js the page still
+      // renders (Clock without data, no score), not its error view.
+      const skewP = window.ObserverScore ? window.ObserverScore.loadCalibrations(api) : Promise.resolve([]);
+      // null: no answer, which is no evidence of an empty report (#633 M2).
+      const neighborsP = api('/observers/' + encodeURIComponent(loadId) + '/neighbors').catch(function() { return null; });
       // A rejection must not go unhandled while the observer request is pending.
       analyticsP.catch(function() {});
       const obs = await obsP;
@@ -176,12 +183,23 @@ window.ObserverDetailNaiveBanner = {
         });
         var region = document.getElementById('obsClockRegion');
         if (region) region.innerHTML = renderClockSection(obsSkew);
+        fillScoreCard(obs, arr);
       });
       neighborsP.then(function(neighborsData) {
         if (generation !== detailGeneration) return;
         var region = document.getElementById('obsNeighborsRegion');
-        if (region) region.innerHTML = renderDirectNeighbors(neighborsData);
+        if (region) region.innerHTML = renderDirectNeighbors(neighborsData, obs);
+        var summary = document.getElementById('obsNeighborsSummary');
+        if (summary) summary.textContent = directNeighborsHeading(neighborsData, obs);
+        var nbTable = document.getElementById('obsNeighborsTable');
+        if (nbTable && window.TableResponsive) window.TableResponsive.register(nbTable);
         loadNeighborSnrSparklines(loadId, neighborsData);
+      });
+      // #633 M2: ?section=neighbors, once the regions above it have their
+      // final height (the clock region fills in asynchronously too).
+      Promise.all([skewP, neighborsP]).then(function() {
+        if (generation !== detailGeneration) return;
+        scheduleSectionScroll(loadId);
       });
       try {
         const analytics = await analyticsP;
@@ -243,26 +261,51 @@ window.ObserverDetailNaiveBanner = {
     }
   }
 
+  // "As of 3h ago" under the Direct Neighbors table or note.
+  function directNeighborsAsOf(reportedAt) {
+    return reportedAt ? '<div class="text-muted obs-dn-asof">As of ' + timeAgo(reportedAt) + '</div>' : '';
+  }
+
   // #1865 follow-up (cwichura, PR #1867): renders the observer's own
   // firmware-reported zero-hop neighbor set -- ground truth, distinct from
   // the packet-path-inferred neighbor graph elsewhere in the app. Absence
   // is normal (opt-in firmware, unavailable on non-PSRAM hardware) and
   // renders a plain explanatory note, never an error/warning treatment.
-  function renderDirectNeighbors(neighborsData) {
-    const neighbors = (neighborsData && Array.isArray(neighborsData.neighbors)) ? neighborsData.neighbors : [];
+  // #633 M2: SNR and Last heard come from the report itself (the server's
+  // metrics row at reported_at); rows are sorted by SNR, strongest first.
+  // Hidden neighbours are never in the response (#633 M1), and nothing here
+  // adds a row or a number for them. observer (the /api/observers/{id} row)
+  // dates a report that lists no neighbour (#1212 review F4).
+  function renderDirectNeighbors(neighborsData, observer) {
+    const NR = window.ObserverNeighborReport;
+    const neighbors = (neighborsData && Array.isArray(neighborsData.neighbors)) ? NR.sortBySnr(neighborsData.neighbors) : [];
     if (neighbors.length === 0) {
-      return '<div class="text-muted" style="font-size:12px" title="/neighbors reports are opt-in firmware and unavailable on non-PSRAM hardware">No direct-neighbor data reported yet.</div>';
+      const report = NR.pageSummary(neighborsData, observer);
+      if (report.reported) {
+        return '<div class="text-muted obs-dn-note">The latest report lists no neighbors.</div>' + directNeighborsAsOf(report.at);
+      }
+      return '<div class="text-muted obs-dn-note" title="/neighbors reports are opt-in firmware and unavailable on non-PSRAM hardware">No direct-neighbor data reported yet.</div>';
     }
+    const reportedAt = neighborsData.reportedAt || '';
     const rows = neighbors.map(function(n) {
       const shortPubkey = escapeHtml(String(n.pubkey || '').slice(0, 12)) + '…';
       const label = n.name ? escapeHtml(n.name) : shortPubkey;
       const nameCell = n.name
-        ? '<a href="#/nodes/' + encodeURIComponent(n.pubkey) + '">' + directNeighborRoleIcon(n.role) + ' ' + label + '</a>'
+        ? '<a class="obs-dn-link" href="#/nodes/' + encodeURIComponent(n.pubkey) + '">' + directNeighborRoleIcon(n.role) + ' ' + label + '</a>'
         : directNeighborRoleIcon(n.role) + ' <span class="mono">' + label + '</span>';
+      const snr = NR.snrOf(n);
+      const snrValueCell = snr != null
+        ? '<span class="obs-dn-snr">' + snr.toFixed(1) + ' dB</span>'
+        : '<span class="text-muted" title="No SNR in this report">—</span>';
+      const heardMs = NR.neighborHeardAt(reportedAt, n.heardSecsAgo);
+      const heardCell = heardMs != null
+        ? '<span title="' + escapeHtml(new Date(heardMs).toLocaleString()) + '">' + timeAgo(new Date(heardMs).toISOString()) + '</span>'
+        : '<span class="text-muted" title="' + NR.HEARD_UNKNOWN_TITLE + '">unknown</span>';
+      const note = NR.statusNote(n.status);
       const scopeCell = n.scopes
         ? '<span class="badge-region">' + escapeHtml(n.scopes) + '</span>'
-        : (n.status === 'timeout'
-          ? '<span class="text-muted" title="Scope query timed out">no reply</span>'
+        : (note
+          ? '<span class="text-muted" title="' + note.title + '">' + note.text + '</span>'
           : '<span class="text-muted">—</span>');
       // Cross-reference against the packet-derived neighbor_edges graph.
       // false is a diagnostic signal (coverage gap / packet loss / just
@@ -270,20 +313,104 @@ window.ObserverDetailNaiveBanner = {
       // rather than as an error since it's not necessarily a problem.
       const evidenceCell = n.seenViaPackets
         ? '<span class="text-muted" title="A packet path connecting this station and the observer has been resolved">confirmed</span>'
-        : '<span style="color:var(--text-muted)" title="Firmware reports this as a direct RF neighbor, but no packet path between the two has been resolved yet -- possible coverage gap, packet loss, or the neighbor simply hasn\'t transmitted recently.">not seen yet</span>';
+        : '<span class="text-muted" title="Firmware reports this as a direct RF neighbor, but no packet path between the two has been resolved yet -- possible coverage gap, packet loss, or the neighbor simply hasn\'t transmitted recently.">not seen yet</span>';
       // Sparkline is loaded async (loadNeighborSnrSparklines) once this
       // table is in the DOM -- placeholder id keyed by pubkey.
       const snrCell = n.pubkey
-        ? '<span id="nb-spark-' + escapeHtml(n.pubkey) + '" class="text-muted" style="font-size:10px">…</span>'
+        ? '<span id="nb-spark-' + escapeHtml(n.pubkey) + '" class="text-muted obs-dn-spark">…</span>'
         : '<span class="text-muted">—</span>';
-      return '<tr><td>' + nameCell + '</td><td class="col-scope-list">' + scopeCell + '</td><td>' + evidenceCell + '</td><td>' + snrCell + '</td></tr>';
+      return '<tr><td>' + nameCell + '</td><td data-testid="obs-dn-snr">' + snrValueCell + '</td><td data-testid="obs-dn-heard">' + heardCell + '</td><td class="col-scope-list">' + scopeCell + '</td><td>' + evidenceCell + '</td><td>' + snrCell + '</td></tr>';
     }).join('');
-    const asOf = neighborsData.reportedAt
-      ? '<div class="text-muted" style="font-size:11px;margin-top:6px">As of ' + timeAgo(neighborsData.reportedAt) + '</div>'
-      : '';
-    return '<div class="table-fluid-wrap"><table class="data-table"><thead><tr><th scope="col">Neighbor</th><th scope="col">Configured Scope</th><th scope="col" title="Cross-referenced against the packet-derived neighbor graph">Packet Evidence</th><th scope="col" title="SNR trend from this observer\'s /neighbors reports, most recent 30 days">SNR Trend</th></tr></thead><tbody>' + rows + '</tbody></table></div>' + asOf;
+    // data-priority (TableResponsive breakpoints): 5 hides at <= 768 px, so
+    // Packet Evidence and the SNR trend go behind "+N hidden" on phones, and
+    // the other four fit the card at 360 px (#1212 review F3).
+    return '<div class="table-fluid-wrap"><table class="data-table obs-dn-table" id="obsNeighborsTable"><thead><tr>' +
+      '<th scope="col" data-priority="1">Neighbor</th>' +
+      '<th scope="col" data-priority="1" title="Latest SNR, from the observer\'s last /neighbors report">SNR</th>' +
+      '<th scope="col" data-priority="1" title="When the observer last heard this neighbor: the report time minus its heard_secs_ago">Last heard</th>' +
+      '<th scope="col" data-priority="1">Configured Scope</th>' +
+      '<th scope="col" data-priority="5" title="Cross-referenced against the packet-derived neighbor graph">Packet Evidence</th>' +
+      '<th scope="col" data-priority="5" title="SNR trend from this observer\'s /neighbors reports, most recent 30 days">SNR Trend</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' + directNeighborsAsOf(reportedAt);
   }
   window.renderDirectNeighbors = renderDirectNeighbors;
+
+  // #633 M2: the Direct Neighbors heading's summary, "12 neighbors · report
+  // 3h ago" or "12 of 34 listed · report 3h ago". The count is the rows the
+  // server sent (hidden ones are never among them); the total is the
+  // server's, which already leaves the hidden out.
+  function directNeighborsHeading(neighborsData, observer) {
+    const NR = window.ObserverNeighborReport;
+    return NR.headingText(NR.pageSummary(neighborsData, observer), timeAgo);
+  }
+  window.directNeighborsHeading = directNeighborsHeading;
+
+  // #633 M2, #1183 M3 (score): #/observers/{id}?section=<name> -> the id of
+  // the element to scroll to and focus, or null. Only known sections, so a crafted link
+  // cannot aim the scroll at an arbitrary element.
+  const SECTION_IDS = { neighbors: 'obsNeighborsHeading', score: 'obsScoreHeading' };
+  function observerDetailSectionId(hash) {
+    const s = String(hash || '');
+    const i = s.indexOf('?');
+    if (i < 0) return null;
+    const name = new URLSearchParams(s.slice(i + 1)).get('section');
+    return Object.prototype.hasOwnProperty.call(SECTION_IDS, name) ? SECTION_IDS[name] : null;
+  }
+  window.observerDetailSectionId = observerDetailSectionId;
+
+  // #1197 M2: ?section=obs-placement opens the Position card's "Estimated
+  // from N neighbours" list and scrolls to it.
+  SECTION_IDS['obs-placement'] = 'obs-placement';
+  function observerPlacementOpen(hash) { return observerDetailSectionId(hash) === 'obs-placement'; }
+  window.observerPlacementOpen = observerPlacementOpen;
+
+  // #1197 review N1: the URL follows the list, so the days selector's
+  // reload (it renders the card again from the hash) and a copied link keep
+  // it as the reader left it. placementSectionHash(hash, open) is the hash
+  // with ?section=obs-placement set (open) or dropped (closed), or null when
+  // the hash already says so, or is not an observer's detail page. Closing
+  // leaves another ?section= alone.
+  function placementSectionHash(hash, open) {
+    const s = String(hash || '');
+    if (!/^#\/observers\/[^/?]+(\?|$)/.test(s) || observerPlacementOpen(s) === !!open) return null;
+    return window.ObserverPosition.withHashParams(s, { section: open ? 'obs-placement' : null });
+  }
+  window.observerPlacementSectionHash = placementSectionHash;
+
+  // The hash the list's toggle last wrote. It is no arrival, so the
+  // ?section= it carries does not scroll the page on the days selector's
+  // reload.
+  let placementHashWritten = null;
+  function followPlacementToggle(details) {
+    details.addEventListener('toggle', function () {
+      if (!details.isConnected) return;
+      const next = placementSectionHash(location.hash, details.open);
+      if (next == null) return;
+      // replaceState: no history entry and no hashchange (no re-route).
+      history.replaceState(history.state, '', next);
+      placementHashWritten = next;
+    });
+  }
+
+  // The ?section= scroll, once per arrival (deep-link-scroll.js): a reload
+  // of the detail (the days selector) or a reader who already touched the
+  // page does not scroll it back.
+  let deepLinkScroll = null;
+  function scheduleSectionScroll(observerId) {
+    const targetId = observerDetailSectionId(location.hash);
+    if (!targetId || location.hash === placementHashWritten) return;
+    const scroll = function () {
+      const el = document.getElementById(targetId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      try { el.focus({ preventScroll: true }); } catch (_) { /* old browsers */ }
+    };
+    if (!window.DeepLinkScroll) { setTimeout(scroll, 300); return; }
+    if (!deepLinkScroll) {
+      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: function (f, ms) { return setTimeout(f, ms); }, clearTimeout: function (t) { clearTimeout(t); }, delayMs: 300 });
+    }
+    deepLinkScroll.schedule(observerId + '|' + targetId, scroll);
+  }
 
   // #1865 follow-up: lightweight inline-SVG sparkline, same technique as
   // the RF Health tab's rfNFSparkline (public/analytics.js) -- no Chart.js
@@ -311,33 +438,43 @@ window.ObserverDetailNaiveBanner = {
   // expanded chart (openNeighborSnrModal) doesn't need a second fetch.
   const _neighborMetricsCache = {};
 
-  // Fetched per-row, after the Direct Neighbors table is in the DOM --
-  // mirrors the RF Health grid's loadRFSparkline pattern (async, non-fatal
-  // on failure, since the sparkline is a nice-to-have, not core content).
+  // One row's SNR-trend cell from its points (oldest first).
+  function renderNeighborSpark(container, n, metrics) {
+    _neighborMetricsCache[n.pubkey] = { metrics: metrics, label: n.name || n.pubkey };
+    const values = metrics.map(function(m) { return m.snr; }).filter(function(v) { return v != null; });
+    const clickable = values.length > 0 ? ' class="nb-spark-clickable" data-nb-pubkey="' + escapeHtml(n.pubkey) + '" style="cursor:pointer" title="Click for a larger chart"' : '';
+    if (values.length > 1) {
+      const latest = values[values.length - 1];
+      container.outerHTML = '<span' + clickable + '>' + neighborSnrSparkline(values, 80, 20) + ' <span class="text-muted" style="font-size:10px">' + latest.toFixed(1) + ' dB</span></span>';
+    } else if (values.length === 1) {
+      container.outerHTML = '<span' + clickable + '><span class="text-muted" style="font-size:10px">' + values[0].toFixed(1) + ' dB</span></span>';
+    } else {
+      container.outerHTML = '<span class="text-muted" style="font-size:10px">no data</span>';
+    }
+  }
+
+  // #633 M3: every row's series in ONE request (it was one per row), after
+  // the Direct Neighbors table is in the DOM. Async and non-fatal on
+  // failure: the sparkline is a nice-to-have, not core content. A row the
+  // response has no series for shows "no data".
   async function loadNeighborSnrSparklines(observerId, neighborsData) {
     const neighbors = (neighborsData && Array.isArray(neighborsData.neighbors)) ? neighborsData.neighbors : [];
-    for (const n of neighbors) {
-      if (!n.pubkey) continue;
-      const container = document.getElementById('nb-spark-' + n.pubkey);
-      if (!container) continue;
-      try {
-        const data = await api('/observers/' + encodeURIComponent(observerId) + '/neighbors/' + encodeURIComponent(n.pubkey) + '/metrics');
-        const metrics = data.metrics || [];
-        _neighborMetricsCache[n.pubkey] = { metrics: metrics, label: n.name || n.pubkey };
-        const values = metrics.map(function(m) { return m.snr; }).filter(function(v) { return v != null; });
-        const clickable = values.length > 0 ? ' class="nb-spark-clickable" data-nb-pubkey="' + escapeHtml(n.pubkey) + '" style="cursor:pointer" title="Click for a larger chart"' : '';
-        if (values.length > 1) {
-          const latest = values[values.length - 1];
-          container.outerHTML = '<span' + clickable + '>' + neighborSnrSparkline(values, 80, 20) + ' <span class="text-muted" style="font-size:10px">' + latest.toFixed(1) + ' dB</span></span>';
-        } else if (values.length === 1) {
-          container.outerHTML = '<span' + clickable + '><span class="text-muted" style="font-size:10px">' + values[0].toFixed(1) + ' dB</span></span>';
-        } else {
-          container.outerHTML = '<span class="text-muted" style="font-size:10px">no data</span>';
-        }
-      } catch (e) {
-        if (container) container.outerHTML = '<span class="text-muted" style="font-size:10px">—</span>';
-      }
+    const rows = [];
+    neighbors.forEach(function(n) {
+      const container = n.pubkey ? document.getElementById('nb-spark-' + n.pubkey) : null;
+      if (container) rows.push({ n: n, container: container });
+    });
+    if (!rows.length) return;
+    let byKey;
+    try {
+      const data = await api('/observers/' + encodeURIComponent(observerId) + '/neighbors/metrics');
+      byKey = new Map();
+      ((data && data.series) || []).forEach(function(s) { if (s && s.pubkey) byKey.set(s.pubkey, s.points || []); });
+    } catch (e) {
+      rows.forEach(function(r) { r.container.outerHTML = '<span class="text-muted" style="font-size:10px">—</span>'; });
+      return;
     }
+    rows.forEach(function(r) { renderNeighborSpark(r.container, r.n, byKey.get(r.n.pubkey) || []); });
   }
   window.loadNeighborSnrSparklines = loadNeighborSnrSparklines;
 
@@ -458,6 +595,7 @@ window.ObserverDetailNaiveBanner = {
 
     el.innerHTML = `
       ${window.ObserverDetailNaiveBanner.render(obs)}
+      <div id="obsScoreRegion"></div>
       <div class="obs-info-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:20px">
         <div class="stat-card">
           <div class="stat-label">Status</div>
@@ -467,7 +605,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
         </div>
-        <div class="stat-card">
+        <div class="stat-card" data-obs-card="region">
           <div class="stat-label">Region</div>
           <div class="stat-value">${obs.iata ? '<span class="badge-region">' + escapeHtml(obs.iata) + '</span>' : '—'}</div>
         </div>
@@ -537,8 +675,8 @@ window.ObserverDetailNaiveBanner = {
       </div>
       <div id="obsClockRegion"></div>
       <div class="node-full-card" style="margin-bottom:20px;padding:12px">
-        <h4 style="margin:0 0 6px"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors</h4>
-        <div id="obsNeighborsRegion"><div class="text-muted" style="font-size:12px">Loading…</div></div>
+        <h4 class="obs-dn-heading" id="obsNeighborsHeading" tabindex="-1"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-share-network"/></svg> Direct Neighbors <span class="text-muted obs-dn-summary" id="obsNeighborsSummary" data-testid="obs-neighbors-summary"></span></h4>
+        <div id="obsNeighborsRegion"><div class="text-muted obs-dn-note">Loading…</div></div>
       </div>
       <div id="obsChartsRegion" class="obs-charts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px">
         <div class="chart-card" style="padding:12px">
@@ -562,6 +700,73 @@ window.ObserverDetailNaiveBanner = {
         <h3 style="font-size:0.95em">Recent Packets</h3>
         <div id="obsRecentPackets"><div class="text-muted">Loading…</div></div>
       </div>`;
+    // The card is an extra: a failure in it must never swap the whole
+    // observer page for the error view.
+    try { appendPositionCard(el, obs); }
+    catch (e) { console.warn('[observer-detail] Position card skipped:', e); }
+    try { fillScoreCard(obs, null); }
+    catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
+  }
+
+  // #1183 M3: the Score card at the top of the page, with the same
+  // breakdown as the Observers list (ObserverScoreUI.scoreCard). It is
+  // scored from this observer's own response and the shared clock-skew
+  // answer the page already loads (calibrations: null while that is on its
+  // way, so the card says Loading… instead of a score that changes). Each
+  // deduction opens its help; focus returns to that button.
+  function fillScoreCard(obs, calibrations) {
+    var U = window.ObserverScoreUI, S = window.ObserverScore;
+    var region = document.getElementById('obsScoreRegion');
+    if (!U || !S || !region || !obs) return;
+    var result = calibrations ? S.computeAll([obs], { calibrations: calibrations }).get(obs.id) || null : null;
+    var card = U.scoreCard(result, obs, document, {
+      headingId: 'obsScoreHeading',
+      loading: !calibrations,
+      onHelp: function (topic, btn) { U.openHelp(btn, topic, obs); },
+    });
+    region.textContent = '';
+    region.appendChild(card);
+  }
+
+  // #1182: the Position card next to Region, for every observer: GPS, the
+  // #1122 "≈ <code> <town>" chip with "Estimated from N neighbours (no
+  // GPS)" spelled out (touch has no hover title), or the None button. The
+  // state comes from this response's hasPosition and positionSource (the
+  // detail sends no lat/lon), so the list is not fetched. Built as DOM by
+  // observer-approx.js; None and the chip open the same help as the list.
+  function appendPositionCard(el, obs) {
+    var P = window.ObserverPosition;
+    if (!P || !el || typeof el.querySelector !== 'function') return;
+    var grid = el.querySelector('.obs-info-grid');
+    if (!grid) return;
+    var card = document.createElement('div');
+    card.className = 'stat-card';
+    card.setAttribute('data-testid', 'obs-detail-position');
+    card.setAttribute('data-obs-card', 'position');
+    var label = document.createElement('div');
+    label.className = 'stat-label';
+    label.textContent = 'Position';
+    var value = document.createElement('div');
+    value.className = 'stat-value';
+    value.appendChild(P.positionCell(obs, document));
+    card.appendChild(label);
+    card.appendChild(value);
+    if (P.positionState(obs) === 'approx') {
+      // #1197 M2: the neighbours behind the estimate, from this response's
+      // approxNeighbors; a withheld list keeps the count only.
+      var list = P.placementList(obs, document, { open: observerPlacementOpen(location.hash) });
+      if (list) {
+        followPlacementToggle(list);
+        card.appendChild(list);
+      } else {
+        var note = document.createElement('div');
+        note.className = 'text-muted obs-approx-note';
+        note.textContent = P.estimateNote(obs);
+        card.appendChild(note);
+      }
+    }
+    var region = grid.querySelector('[data-obs-card="region"]');
+    grid.insertBefore(card, region ? region.nextSibling : grid.firstChild);
   }
 
   function renderAnalytics(analytics) {

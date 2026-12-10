@@ -32,7 +32,8 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -86,7 +87,7 @@ async function main() {
   fs.copyFileSync(FIXTURE_DB, db);
   const owners = RUNS.map(() => companion());
   const stranger = companion();
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN }, antennaClaims: { enabled: true, detailsEnabled: true }, branding: { publicBaseUrl: base } }; // #1172: signature sign-in needs it
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
@@ -105,6 +106,7 @@ async function main() {
     const now = new Date().toISOString();
     owners.concat([stranger]).forEach((o, i) => {
       sql(`INSERT INTO nodes (public_key, name, role, last_seen, first_seen, advert_count) VALUES ('${o.pk}', 'E2E Companion ${i}', 'companion', '${now}', '${now}', 1)`);
+      seedAccount(sql, o.pk); // #1170 M2: a signature signs in, never creates an account
     });
     RUNS.forEach((r, i) => {
       sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.rep}', '${r.name}', 'repeater', ${55.70 + i / 100}, ${12.50 + i / 100}, '${now}', '${now}', 1)`);
@@ -138,14 +140,7 @@ async function main() {
     }, [method, p, body]);
     const signIn = async (page, api, me) => {
       await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
-      const ch = await api('POST', '/account/login/challenge', { pubkey: me.pk });
-      assert.strictEqual(ch.status, 200, JSON.stringify(ch));
-      const sig = crypto.sign(null, Buffer.from(ch.body.challenge), me.privateKey).toString('hex');
-      const signed = await api('POST', '/account/login/signed', { challengeId: ch.body.challengeId, signature: sig });
-      assert.strictEqual(signed.status, 202, JSON.stringify(signed));
-      await waitFor('the sign-in proven', async () => (await api('GET', '/account/login/' + signed.body.requestId)).body.status === 'proven');
-      const sess = await api('POST', '/account/session', { requestId: signed.body.requestId, redeemSecret: signed.body.redeemSecret });
-      assert.strictEqual(sess.status, 200, JSON.stringify(sess));
+      await signInSigned(api, me); // #1170 M2: the account is seeded
     };
 
     const OWNER = '#node-antenna';
@@ -219,6 +214,10 @@ async function main() {
         try {
           await page.reload({ waitUntil: 'domcontentloaded' });
           await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+          // The deep link scrolls the page to the section on its own, 300 ms after
+          // it renders; a tap aimed before that scroll lands on the wrong
+          // element. Tap once the page is still (tests/e2e-tap.js).
+          if (run.phone) await waitForArrivalScroll(page);
           await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
           await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]').catch(() => page.click(OWNER + ' [data-testid="ac-gain"]'));
           await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');
@@ -314,6 +313,10 @@ async function main() {
         await page.goto(nodeUrl, { waitUntil: 'domcontentloaded' });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector(OWNER + ' [data-testid="acst-remove"]');
+        // The deep link scrolls the page to the section on its own, 300 ms
+        // after it renders; a tap aimed before that scroll lands on the wrong
+        // element. Tap once the page is still (tests/e2e-tap.js).
+        if (run.phone) await waitForArrivalScroll(page);
         assert.ok(/no position/.test(await page.locator(OWNER).textContent()));
         const posts = [];
         const onReq = (r) => { if (r.method() === 'POST') posts.push({ url: r.url(), body: r.postData() || '' }); };

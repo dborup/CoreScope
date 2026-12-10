@@ -113,7 +113,7 @@
           areaRows = [];
           estimatedRows = [];
           if (statusEl) statusEl.textContent = '';
-          if (contentEl) contentEl.innerHTML = window.EstimatedPositions.disabledNoticeHTML;
+          if (contentEl) contentEl.innerHTML = window.EstimatedPositions.disabledHTML('feature');
           return;
         }
         areaRows = (data && Array.isArray(data.positionGaps)) ? data.positionGaps : [];

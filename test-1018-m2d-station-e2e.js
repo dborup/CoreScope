@@ -9,9 +9,9 @@
  * position. For each viewport (375x560 light with real taps; 1280x900 dark
  * with the mouse), one owner:
  *
- *   1. signs in with a signed challenge (#1018 M1b, done through the API in
- *      the page: the sign-in UI has its own suite) and has the repeater in
- *      My nodes;
+ *   1. signs in with a signed challenge (#1170 M2: the account is seeded and
+ *      the sign-in done through the API, tests/e2e-account-signin.js; the
+ *      sign-in UI has its own suite) and has the repeater in My nodes;
  *   2. links it on the Account page with the one-click admin login (#1018
  *      M2b) through the fake companion of tests/fake-companion.js: the real
  *      server queues it and the real ingestor links it self-reported;
@@ -56,7 +56,8 @@ const os = require('os');
 const path = require('path');
 const { chromium } = require('playwright');
 const { startFakeBroker, portFrom, createProcesses, waitFor } = require('./tests/e2e-real-stack');
-const { tapWhenSettled } = require('./tests/e2e-tap');
+const { COMPANION_SIGNIN, seedAccount, signInSigned } = require('./tests/e2e-account-signin');
+const { tapWhenSettled, waitForArrivalScroll } = require('./tests/e2e-tap');
 
 const ROOT = __dirname;
 const SERVER_BIN = path.resolve(process.env.CORESCOPE_SERVER_BIN || path.join(ROOT, 'corescope-server'));
@@ -112,7 +113,7 @@ async function main() {
   // The ingestor migrates the database first (it owns every write); the
   // seed rows go in after, before the server reads its node cache.
   const owners = RUNS.map(() => companion());
-  const cfg = { apiKey: API_KEY, accounts: { enabled: true }, antennaClaims: { enabled: true, detailsEnabled: true } };
+  const cfg = { apiKey: API_KEY, accounts: { enabled: true, companionSignIn: COMPANION_SIGNIN }, antennaClaims: { enabled: true, detailsEnabled: true }, branding: { publicBaseUrl: base } }; // #1172: signature sign-in needs it
   const serverDir = path.join(dir, 'server');
   fs.mkdirSync(serverDir);
   fs.writeFileSync(path.join(serverDir, 'config.json'), JSON.stringify(cfg));
@@ -131,6 +132,7 @@ async function main() {
     const now = new Date().toISOString();
     owners.forEach((o, i) => {
       sql(`INSERT INTO nodes (public_key, name, role, last_seen, first_seen, advert_count) VALUES ('${o.pk}', 'E2E Companion ${i}', 'companion', '${now}', '${now}', 1)`);
+      seedAccount(sql, o.pk); // #1170 M2: a signature signs in, never creates an account
     });
     RUNS.forEach((r, i) => {
       sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.rep}', '${r.name}', 'repeater', ${55.70 + i / 100}, ${12.50 + i / 100}, '${now}', '${now}', 1)`);
@@ -178,14 +180,7 @@ async function main() {
 
       await step(`${run.label}: sign in with the companion and put the repeater in My nodes`, async () => {
         await page.goto(base + '/#/home', { waitUntil: 'domcontentloaded' });
-        const ch = await api('POST', '/account/login/challenge', { pubkey: me.pk });
-        assert.strictEqual(ch.status, 200, JSON.stringify(ch));
-        const sig = crypto.sign(null, Buffer.from(ch.body.challenge), me.privateKey).toString('hex');
-        const signed = await api('POST', '/account/login/signed', { challengeId: ch.body.challengeId, signature: sig });
-        assert.strictEqual(signed.status, 202, JSON.stringify(signed));
-        await waitFor('the sign-in proven', async () => (await api('GET', '/account/login/' + signed.body.requestId)).body.status === 'proven');
-        const sess = await api('POST', '/account/session', { requestId: signed.body.requestId, redeemSecret: signed.body.redeemSecret });
-        assert.strictEqual(sess.status, 200, JSON.stringify(sess));
+        await signInSigned(api, me); // #1170 M2: the account is seeded
         const add = await api('POST', '/account/my-nodes', { op: 'add', nodes: [{ pubkey: run.rep, name: run.name }] });
         assert.strictEqual(add.status, 202, JSON.stringify(add));
         await waitFor('My nodes saved', async () => (await api('GET', '/account/requests/' + add.body.requestId)).body.status === 'done');
@@ -211,10 +206,65 @@ async function main() {
       await step(`${run.label}: "Edit station data" opens the node page's owner form: no code, a Save button`, async () => {
         await tap(`[data-testid="account-owner-card"][data-pubkey="${run.rep}"] [data-testid="account-edit-station"]`);
         await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+        // The deep link scrolls the page to the section on its own, 300 ms
+        // after it renders; a tap aimed before that scroll lands on the wrong
+        // element. Tap once the page is still (tests/e2e-tap.js).
+        if (run.phone) await waitForArrivalScroll(page);
         assert.ok(new RegExp('#/nodes/' + run.rep + '\\?section=node-antenna$').test(page.url()), 'deep link: ' + page.url());
         const hint = await page.locator(OWNER + ' [data-testid="acst-owner-hint"]').textContent();
         assert.ok(/You own this node \(linked by an admin login\)/.test(hint) && /no code/.test(hint), 'hint: ' + hint);
         assert.strictEqual((await page.locator(OWNER + ' [data-testid="ac-submit"]').textContent()).trim(), 'Save');
+      });
+
+      // Review PR#1148 J2: while /history is slow the hint makes no promise;
+      // for a held link it never reads "used straight away" at all.
+      await step(`${run.label}: the owner hint stays neutral until /history answers (J2)`, async () => {
+        const HIST = '**/account/nodes/*/history';
+        const hintSel = OWNER + ' [data-testid="acst-owner-hint"]';
+        for (const held of [false, true]) {
+          let release;
+          const gate = new Promise((res) => { release = res; });
+          const seen = [];
+          const handler = async (r) => {
+            await gate;
+            if (!held) return r.continue().catch(() => {});
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ entries: [], review: 'objection' }) });
+          };
+          await page.route(HIST, handler);
+          try {
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await page.waitForSelector(hintSel);
+            seen.push(await page.locator(hintSel).textContent());
+            await page.waitForTimeout(400);
+            seen.push(await page.locator(hintSel).textContent());
+            release();
+            const want = held ? /waits for the administrator/ : /used straight away/;
+            await page.waitForFunction(([sel, re]) => new RegExp(re).test(document.querySelector(sel).textContent), [hintSel, want.source], { timeout: 10000 });
+          } finally { release(); await page.unroute(HIST, handler); }
+          for (const t of seen) {
+            assert.ok(/You own this node/.test(t) && !/straight away|waits for the administrator/.test(t), (held ? 'held: ' : 'free: ') + 'hint before /history: ' + t);
+          }
+        }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(hintSel);
+      });
+
+      // Review PR#1177 #3: a failed /history settles to the default hint (the
+      // pre-PR behaviour) instead of staying neutral for good.
+      await step(`${run.label}: the owner hint settles to the default when /history fails (500)`, async () => {
+        const HIST = '**/account/nodes/*/history';
+        const hintSel = OWNER + ' [data-testid="acst-owner-hint"]';
+        const handler = (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' });
+        await page.route(HIST, handler);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await page.waitForSelector(hintSel);
+          await page.waitForFunction((sel) => /used straight away/.test(document.querySelector(sel).textContent), hintSel, { timeout: 10000 });
+          const t = await page.locator(hintSel).textContent();
+          assert.ok(/You own this node/.test(t) && !/waits for the administrator/.test(t), 'hint after failed /history: ' + t);
+        } finally { await page.unroute(HIST, handler); }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(hintSel);
       });
 
       await step(`${run.label}: everything in one go — Save applies it and the Station block shows it at once`, async () => {
@@ -238,6 +288,10 @@ async function main() {
         await page.fill(OWNER + ' [data-testid="ac-contact-public"]', 'OZ1ABC');
         await page.fill(OWNER + ' [data-testid="ac-contact-admin"]', ADMIN_CONTACT);
         if (run.phone) await shot('m2d-1-form-' + run.theme);
+        // Scroll anchoring off until the next load: where it works it hides a
+        // "Saved." line pushed under the bottom nav by a block drawn above it
+        // later, and on CI it did not (review PR#1148 round 3, H1).
+        await page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
         await tap(OWNER + ' [data-testid="ac-submit"]');
         await page.waitForFunction((sel) => {
           const s = document.querySelector(sel + ' [data-testid="ac-form-status"]');
@@ -260,7 +314,9 @@ async function main() {
         assert.ok(block.includes(HW_MODEL), 'the hardware model is not shown at once: ' + block);
         // The "Saved." line is in view, not under the bottom nav or the top
         // bar, once the Station block above it has been drawn (review
-        // PR#1095 F7).
+        // PR#1095 F7), and the owner photo block too, which waits for the
+        // change log and is drawn last (review PR#1148 round 3, H1).
+        await page.waitForSelector(OWNER + ' [data-testid="ac-owner-photo"]:not([hidden])', { timeout: 15000 });
         const seen = await page.waitForFunction((sel) => {
           const r = document.querySelector(sel + ' [data-testid="ac-form-status"]').getBoundingClientRect();
           const nav = document.querySelector('.bottom-nav');
@@ -386,6 +442,9 @@ async function main() {
           try {
             await page.reload({ waitUntil: 'domcontentloaded' });
             await page.waitForSelector(OWNER + ' [data-testid="acst-owner-hint"]');
+            // The deep link scrolls on its own 300 ms after the page renders
+            // (see above): tap once the page is still.
+            await waitForArrivalScroll(page);
             await tap(OWNER + ' label:has([data-testid="ac-details-set"])');
             await tapWhenSettled(page, OWNER + ' [data-testid="ac-gain"]');
             await page.fill(OWNER + ' [data-testid="ac-gain"]', '7');

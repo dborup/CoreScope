@@ -163,6 +163,26 @@ test('names are text, never markup', async () => {
   assert.strictEqual(w.find('analytics-dagi-busiest-name')[0].href, '#/nodes/x%22%3E%3Cscript%3E');
 });
 
+test('#1042 M3: the card links to the area\'s 7-day Network Digest', async () => {
+  const w = world();
+  const done = w.render();
+  await settle();
+  w.reply(0, answer());
+  await done;
+  const links = w.find('analytics-dagi-digest-link');
+  assert.strictEqual(links.length, 1);
+  assert.strictEqual(links[0].tagName, 'A');
+  assert.strictEqual(links[0].textContent, 'Digest for this area →');
+  assert.strictEqual(links[0].href, '#/tools/network-digest?window=7d&kommune=0751');
+  // A street-postcode group: the entry's param and its group key, encoded.
+  const g = world({ entry: { layer: 'postnummer', param: 'postnr', code: '1050&x=1', name: 'København K', label: '1050–1473 København K', title: 'Postnr' } });
+  const gDone = g.render();
+  await settle();
+  g.reply(0, answer({ layer: 'postnummer', param: 'postnr' }));
+  await gDone;
+  assert.strictEqual(g.find('analytics-dagi-digest-link')[0].href, '#/tools/network-digest?window=7d&postnr=1050%26x%3D1');
+});
+
 test('no busiest repeaters: says so', async () => {
   const w = world();
   const done = w.render();

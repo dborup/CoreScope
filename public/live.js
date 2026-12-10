@@ -864,11 +864,53 @@
     return `<span class="timestamp-text" title="${escapeHtml(f.tooltip)}">${escapeHtml(f.text)}</span>${warn}`;
   }
 
+  // #1160: tell the map its container changed size. Every refit keeps the
+  // centre (pan:true), the same as Leaflet's own trackResize does for width
+  // changes. Leaflet still fires a moveend; _fittingMap tells the
+  // live-map-view saver that this move is not the viewer's.
+  //
+  // pan:false (keep the top-left corner) moved the centre by half the
+  // height change without saving it: the map is created in the 668 px CSS
+  // box and refitted to the 720 px JS one at 1280x720, so the restored
+  // view was shown 26 px south and the viewer's first pan saved that,
+  // drifting 26 px on every visit; and a height-only window resize while
+  // on Live left the saved view 60 px (half of 120 px) behind the shown
+  // one. A width change was saved by trackResize's debounced moveend, so
+  // only height changes hit this. A 0x0 box (hidden by CSS) is skipped:
+  // leaflet.heat cannot draw a 0-wide canvas, and the observer refits
+  // when the box returns.
+  let _fittingMap = false;
+  function fitMapToContainer() {
+    if (!map) return;
+    const el = map.getContainer();
+    if (!el.clientWidth || !el.clientHeight) return;
+    _fittingMap = true;
+    try { map.invalidateSize({ animate: false, pan: true }); } finally { _fittingMap = false; }
+  }
+  // #1160: _onResize refits in the task that writes the height, but under
+  // prefers-reduced-motion the global `transition-duration: 0.01ms` rule
+  // turns that write into a transition, so the map still read the old
+  // height and kept it (668 px in a 720 px box: no tiles in the bottom
+  // strip). Nothing else tells the map when CSS alone (kiosk, fullscreen,
+  // the pill row) changes its box. A ResizeObserver sees every final size;
+  // it reports at most once per frame, after layout, so a burst of sizes
+  // costs one refit. destroy() disconnects it.
+  let _mapResizeObs = null;
+  function observeMapContainer() {
+    if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
+    if (!map || typeof ResizeObserver !== 'function') return;
+    _mapResizeObs = new ResizeObserver(fitMapToContainer);
+    _mapResizeObs.observe(map.getContainer());
+  }
+
   function initResizeHandler() {
     let resizeTimer = null;
     _onResize = function() {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
+      // #1160: armed through liveLater(), so destroy() clears it: a pending
+      // one fired after teardown and left Live's height on the next page's
+      // #app (and wrote the next mount's page before its map existed).
+      if (resizeTimer) { clearTimeout(resizeTimer); liveTimeouts.delete(resizeTimer); }
+      resizeTimer = liveLater(() => {
         // Set live-page height from JS — most reliable across all mobile browsers
         const page = document.querySelector('.live-page');
         const appEl = document.getElementById('app');
@@ -902,9 +944,7 @@
         const h = Math.max(0, window.innerHeight - reserve - pills);
         if (page) page.style.height = h + 'px';
         if (appEl) appEl.style.height = h + 'px';
-        if (map) {
-          map.invalidateSize({ animate: false, pan: false });
-        }
+        fitMapToContainer();
       }, 50);
     };
     // Run immediately to set correct initial height
@@ -916,7 +956,7 @@
     // Store it so destroy() removes the actual listener.
     _onOrientationChange = () => {
       // Orientation change is async — viewport dimensions settle late
-      [50, 200, 500, 1000, 2000].forEach(ms => setTimeout(_onResize, ms));
+      [50, 200, 500, 1000, 2000].forEach(ms => liveLater(_onResize, ms));
     };
     window.addEventListener('orientationchange', _onOrientationChange);
     window.addEventListener('warmup-pills-resize', _onResize);
@@ -935,6 +975,8 @@
   // listeners on SPA page navigation (otherwise re-mounts of /live would
   // accumulate observers forever — same leak class as #1180).
   var _vcrHeightCleanup = null;
+  // The tracker's publish(), for the fullscreen toggle (null when unmounted).
+  var _vcrHeightPublish = null;
   function initVCRHeightTracker() {
     // #1206 r1 (adversarial should-fix): guard against double-init —
     // if a prior tracker is still active (re-mount race, dev hot-reload),
@@ -950,9 +992,10 @@
     // the same overlays clear it and never cover the credit.
     var credit = document.querySelector('#liveMap .leaflet-control-attribution');
     function publish() {
-      // #883: kiosk hides the bar; the 58px fallback would float the map
-      // credit above the bottom edge.
-      var h = kioskOn ? 0 : (Math.ceil(bar.getBoundingClientRect().height) || 58);
+      // A hidden bar (fullscreen, kiosk, any display:none) takes no room,
+      // so it publishes 0: a fallback height would float the map credit
+      // and the bottom overlays where the bar used to be (#883, #1055).
+      var h = bar.getClientRects().length ? Math.ceil(bar.getBoundingClientRect().height) : 0;
       page.style.setProperty('--vcr-bar-height', h + 'px');
       page.style.setProperty('--live-credit-height', (credit ? Math.ceil(credit.getBoundingClientRect().height) : 0) + 'px');
       // #1568 round-2: also publish on :root so JS reading
@@ -963,6 +1006,7 @@
       try { document.documentElement.style.setProperty('--vcr-bar-height', h + 'px'); } catch (_) {}
     }
     publish();
+    _vcrHeightPublish = publish;
     var ro = null;
     if (typeof ResizeObserver === 'function') {
       try { ro = new ResizeObserver(publish); ro.observe(bar); if (credit) ro.observe(credit); } catch (_) { ro = null; }
@@ -972,6 +1016,7 @@
       window.visualViewport.addEventListener('resize', publish);
     }
     _vcrHeightCleanup = function() {
+      if (_vcrHeightPublish === publish) _vcrHeightPublish = null;
       if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
       window.removeEventListener('resize', publish);
       if (window.visualViewport) {
@@ -2280,11 +2325,26 @@
     if (!kioskDisplayListening) { window.addEventListener('theme-changed', applyKioskDisplay); kioskDisplayListening = true; }
   }
 
+  // #1040 M1: a kiosk link's DAGI area, {label, bounds}, once its outline
+  // has loaded. The outline's fit lands here (DagiOutline fitTo) and goes to
+  // the kiosk controller, which fits it with its own inset and refits on
+  // resize; kept for a controller that is made later (initKiosk waits for
+  // the operator preset).
+  // A container size change reaches the controller through #1160's map
+  // observer (observeMapContainer): Leaflet fires the resize it refits on.
+  let kioskArea = null;
+  function fitKioskArea(bounds) {
+    const e = window.DagiFilter && DagiFilter.selectedEntry();
+    kioskArea = { label: e ? e.label : '', bounds: bounds };
+    if (kiosk) kiosk.showArea(kioskArea);
+  }
+
   // #1055 M2: the Danish areas (DAGI) filter on Live. A link's param is
   // already the selection (the router's DagiFilter.syncFromUrl); a saved
-  // choice is written into the hash, beside kiosk= and follow=. A pick or a
-  // clear reloads the map's nodes and the member sets and redraws the
-  // outline; only a user's pick fits the map to it, never in kiosk mode.
+  // choice is written into the hash, beside follow= (never in kiosk, whose
+  // area is the link's only: #1040 M1). A pick or a clear reloads the map's
+  // nodes and the member sets and redraws the outline; a user's pick fits
+  // the map to it, and in kiosk the link's area is fitted by the kiosk.
   function initLiveDagi(generation) {
     if (!window.DagiFilter) return;
     DagiFilter.writeHash();
@@ -2302,6 +2362,7 @@
         decode: DagiFilter.decodeRings,
         color: function () { return cssVar('--geo-filter-color'); },
         escape: escapeHtml,
+        fitTo: kioskOn ? fitKioskArea : null,
       });
     }
     dagiChangeHandler = DagiFilter.onChange(function () {
@@ -2309,12 +2370,12 @@
       renderLiveScopeNotice();
       revealLiveScopeAfterPick();
       loadNodes();
-      refreshLiveBoundary(!kioskOn);
+      refreshLiveBoundary(true);
       // On a phone the open controls cover the map (#740 M3b review F1).
       if (DagiFilter.polygonQuery()) collapseControlsOnPhone();
     });
     DagiFilter.ready().then(function () {
-      if (generation === liveGeneration) refreshLiveBoundary(false);
+      if (generation === liveGeneration) refreshLiveBoundary(kioskOn);
     });
   }
 
@@ -2455,6 +2516,7 @@
         <div class="live-overlay live-feed" id="liveFeed">
           <div class="panel-header">
             <button class="panel-corner-btn" data-panel="liveFeed" title="Move panel to next corner" aria-label="Move panel to next corner">◫</button>
+            <span id="liveFeedHeld" class="live-feed-held" title="Feed paused while the pointer is over it; new packets show when it leaves" hidden></span>
             <button type="button" id="liveFeedFollowNextBtn" class="live-follow-next live-follow-next--feed" aria-pressed="false" title="Follow next packet: replay how the next visible packet spreads through the mesh" aria-label="Follow next packet"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-crosshair"/></svg></button>
             <button class="feed-hide-btn" id="feedHideBtn" title="Hide feed" aria-label="Hide feed"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-x"/></svg></button>
           </div>
@@ -2569,6 +2631,7 @@
       markerZoomAnimation: true,
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
+    observeMapContainer();
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');
@@ -3283,6 +3346,7 @@
 
     // Feed show/hide
     const feedEl = document.getElementById('liveFeed');
+    wireFeedHold(feedEl);
     // Keyboard support for feed items (event delegation)
     feedEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -3297,6 +3361,7 @@
       feedShowBtn.classList.remove('hidden');
     }
     feedHideBtn.addEventListener('click', () => {
+      releaseFeedHold(); // a hidden panel gets no pointerleave
       feedEl.classList.add('hidden'); feedShowBtn.classList.remove('hidden');
       localStorage.setItem('live-feed-hidden', 'true');
     });
@@ -3422,6 +3487,9 @@
       if (btn) btn.addEventListener('click', function () { toggleFullscreen(); });
       function setFullscreen(on) {
         document.body.classList.toggle('live-fullscreen', !!on);
+        // Fullscreen hides the VCR bar: republish its height now (0 in,
+        // the real height out), not only when a ResizeObserver fires.
+        if (_vcrHeightPublish) _vcrHeightPublish();
         if (btn) {
           btn.setAttribute('aria-pressed', on ? 'true' : 'false');
           btn.innerHTML = on ? '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrows-out"/></svg>' : '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-arrows-out"/></svg>';
@@ -3620,7 +3688,11 @@
       // viewer's own saved view.
       const savedView = localStorage.getItem('live-map-view');
       if (savedView) {
-        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom); } catch {}
+        // #1160: no animation. A saved view less than a screen from the
+        // default centre at the same zoom was restored as a 250 ms pan; the
+        // mount's first refit landed inside it, and the pan's moveend (not
+        // a refit, so saved) stored a centre 26 px off on every visit.
+        try { const v = JSON.parse(savedView); map.setView([v.lat, v.lng], v.zoom, { animate: false }); } catch {}
       }
     }
     map.on('moveend', () => {
@@ -3630,6 +3702,8 @@
       // #883: the tour moves the map every step; the viewer's saved view
       // stays as it was before kiosk.
       if (kioskOn) return;
+      // #1160: a container resize moved the centre, not the viewer.
+      if (_fittingMap) return;
       const c = map.getCenter();
       localStorage.setItem('live-map-view', JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom() }));
     });
@@ -4372,6 +4446,9 @@
     if (!feedContent) return;
     feedContent.querySelectorAll('.live-feed-item').forEach(el => el.remove());
     feedDedup.clear();
+    // #1033 C: the VCR buffer below already holds every held packet.
+    feedHold.drop();
+    updateFeedHeldCount();
     // #1207: ensure empty-state placeholder is present (re-add if a prior
     // rebuild wiped everything). CSS hides it when items exist.
     if (!feedContent.querySelector('.live-feed-empty')) {
@@ -4908,8 +4985,7 @@
         if (!map) return;
         // The safe-area inset (3 % of the short side unless set, #968 M2)
         // keeps the area clear of TV overscan.
-        const pad = K.insetPx(kioskDisplay().safeInsetVmin, window.innerWidth, window.innerHeight);
-        const opts = { padding: [pad, pad], maxZoom: 12 };
+        const opts = K.fitOptions(kioskDisplay().safeInsetVmin, window.innerWidth, window.innerHeight);
         if (o.animate) map.flyToBounds(bounds, Object.assign(opts, { duration: 2.5 }));
         else map.fitBounds(bounds, Object.assign(opts, { animate: false }));
       },
@@ -4940,6 +5016,12 @@
       wakeLock: (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') ? navigator.wakeLock : null,
       setAutoReload: setKioskAutoReload,
     });
+    if (kioskArea) kiosk.showArea(kioskArea);
+  }
+
+  // #1040 M1: destroy() forgets the area.
+  function releaseKioskArea() {
+    kioskArea = null;
   }
 
   // #998 — the TV mode dialog (live-tv-mode.js): it builds the kiosk link
@@ -5195,17 +5277,10 @@
           });
         }
       }
-      addFeedItem(icon, typeName, payload, feedHops, color, consolidated);
-      // Store all observation packets in dedup entry for replay tree
-      if (consolidated.hash && feedDedup.has(consolidated.hash)) {
-        const entry = feedDedup.get(consolidated.hash);
-        // Append observations — don't overwrite (each renderPacketTree call may have 1 or many)
-        for (const p of packets) {
-          if (!entry.packets.some(ep => ep.path_json === p.path_json && ep.observer === p.observer)) {
-            entry.packets.push(p);
-          }
-        }
-      }
+      // #1033 C: held while a mouse is over the feed, shown on leave.
+      const feedArgs = [icon, typeName, payload, feedHops, color, consolidated, packets];
+      if (feedHold.hold(feedHoldKey(consolidated), feedArgs)) updateFeedHeldCount();
+      else showFeedGroup.apply(null, feedArgs);
     }
 
     // --- Rain drops: one per observation ---
@@ -6298,6 +6373,92 @@
     while (feedDedup.size > FEED_DEDUP_MAX) feedDedup.delete(feedDedup.keys().next().value);
   }
 
+  // #1033 C: the feed holds still while a mouse is over it, so a row can't
+  // slide away from under the pointer before the click. Feed work that
+  // arrives meanwhile is held here (args in arrival order) behind an "N new"
+  // counter and replayed when the pointer leaves. Bounded: past `max` calls
+  // the oldest are dropped and release() reports an overflow, so the caller
+  // rebuilds once from the VCR buffer instead (nothing is lost; the buffer
+  // holds every packet). `key` names the feed row a call would add (null for
+  // an update of a row already shown); count() is the distinct keys, capped
+  // at max too.
+  function createFeedHold(max) {
+    var calls = [];
+    var keys = new Set();
+    var overflow = false;
+    var frozen = false;
+    return {
+      get frozen() { return frozen; },
+      freeze: function () { frozen = true; },
+      hold: function (key, args) {
+        if (!frozen) return false;
+        calls.push(args);
+        if (calls.length > max) { calls.shift(); overflow = true; }
+        if (key != null && keys.size < max) keys.add(key);
+        return true;
+      },
+      count: function () { return keys.size; },
+      overflowed: function () { return overflow; },
+      release: function () {
+        var out = { calls: calls, overflow: overflow };
+        frozen = false; calls = []; keys = new Set(); overflow = false;
+        return out;
+      },
+      drop: function () { calls = []; keys = new Set(); overflow = false; }
+    };
+  }
+  const FEED_HOLD_MAX = 200;
+  let feedHold = createFeedHold(FEED_HOLD_MAX);
+
+  // The row key a held packet counts as: none when it only updates a row the
+  // feed shows (same hash inside the dedup window), else its hash (or a
+  // fresh object for a hashless packet).
+  function feedHoldKey(pkt) {
+    const entry = pkt.hash ? feedDedup.get(pkt.hash) : null;
+    if (entry && (Date.now() - entry.createdAt) < DEDUP_WINDOW) return null;
+    return pkt.hash || {};
+  }
+
+  function updateFeedHeldCount() {
+    const el = document.getElementById('liveFeedHeld');
+    if (!el) return;
+    const n = feedHold.count();
+    el.hidden = n === 0;
+    el.textContent = n === 0 ? '' : (feedHold.overflowed() ? n + '+ new' : n + ' new');
+  }
+
+  function releaseFeedHold() {
+    if (!feedHold.frozen) return;
+    const held = feedHold.release();
+    if (held.overflow) rebuildFeedList();
+    else for (const args of held.calls) showFeedGroup.apply(null, args);
+    updateFeedHeldCount();
+  }
+
+  // Bound once per mount on the feed panel (destroy() removes #app's subtree).
+  function wireFeedHold(feedEl) {
+    feedEl.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return; // desktop only: a tap must not freeze the feed
+      feedHold.freeze();
+    });
+    feedEl.addEventListener('pointerleave', releaseFeedHold);
+  }
+
+  // One hash group into the feed: the row, then every observation stored on
+  // its dedup entry for the replay tree.
+  function showFeedGroup(icon, typeName, payload, hops, color, pkt, packets) {
+    addFeedItem(icon, typeName, payload, hops, color, pkt);
+    if (pkt.hash && feedDedup.has(pkt.hash)) {
+      const entry = feedDedup.get(pkt.hash);
+      // Append observations — don't overwrite (each renderPacketTree call may have 1 or many)
+      for (const p of packets) {
+        if (!entry.packets.some(ep => ep.path_json === p.path_json && ep.observer === p.observer)) {
+          entry.packets.push(p);
+        }
+      }
+    }
+  }
+
   function addFeedItem(icon, typeName, payload, hops, color, pkt) {
     const feedPanel = document.getElementById('liveFeed');
     const feed = feedPanel ? feedPanel.querySelector('.panel-content') : null;
@@ -6996,6 +7157,7 @@
     const handover = !!(kiosk && kiosk.handingOver());
     if (kiosk) { kiosk.destroy(); kiosk = null; }
     else if (kioskHandover) setKioskAutoReload(false); // left before its controller came up
+    releaseKioskArea();
     kioskHandover = handover;
     if (kioskThemeRestore && !handover) { kioskThemeRestore(); kioskThemeRestore = null; }
     if (!handover) kioskThemeShown = null;
@@ -7018,6 +7180,7 @@
     releaseLiveMemberScopes();
     areaOutlinePending = false;
     liveNoticeGeneration++;
+    if (_mapResizeObs) { _mapResizeObs.disconnect(); _mapResizeObs = null; }
     if (map) { map.remove(); map = null; }
     if (_onResize) {
       window.removeEventListener('resize', _onResize);
@@ -7082,6 +7245,7 @@
     packetCount = 0; activeAnims = 0;
     nodeActivity = {}; pktTimestamps = [];
     feedDedup.clear();
+    feedHold = createFeedHold(FEED_HOLD_MAX);
     VCR.buffer = []; VCR.playhead = -1; VCR.mode = 'LIVE'; VCR.missedCount = 0; VCR.speed = _initialSpeed; VCR.replayGen = 0;
   }
 

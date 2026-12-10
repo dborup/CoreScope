@@ -376,6 +376,23 @@ func (li *dagiLayerIndex) filterKey(code string) (string, bool) {
 	return li.features[i].key, true
 }
 
+// decodeDagiRing decodes one asset ring — the first vertex absolute, then
+// int64 deltas, the closing vertex implicit — into vertices multiplied by
+// quantum: 1 keeps quantum units (the DAGI lookup), file.Quantum gives
+// degrees (#1123's land clip).
+func decodeDagiRing(ring []int64, quantum float64) ([][2]float64, error) {
+	if len(ring)%2 != 0 || len(ring) < 6 {
+		return nil, fmt.Errorf("%d values, want an even count of at least 6", len(ring))
+	}
+	pts := make([][2]float64, 0, len(ring)/2)
+	var x, y int64
+	for i := 0; i < len(ring); i += 2 {
+		x, y = x+ring[i], y+ring[i+1]
+		pts = append(pts, [2]float64{float64(x) * quantum, float64(y) * quantum})
+	}
+	return pts, nil
+}
+
 func dagiCell(v float64) int { return int(math.Floor(v / dagiCellUnits)) }
 
 func buildDagiFeature(af dagiAssetFeature) (dagiFeature, error) {
@@ -393,14 +410,9 @@ func buildDagiFeature(af dagiAssetFeature) (dagiFeature, error) {
 	}
 	f.minX, f.minY, f.maxX, f.maxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for ri, ring := range af.Rings {
-		if len(ring)%2 != 0 || len(ring) < 6 {
-			return f, fmt.Errorf("ring %d: %d values, want an even count of at least 6", ri, len(ring))
-		}
-		var x, y int64
-		var pts [][2]float64
-		for i := 0; i < len(ring); i += 2 {
-			x, y = x+ring[i], y+ring[i+1]
-			pts = append(pts, [2]float64{float64(x), float64(y)})
+		pts, err := decodeDagiRing(ring, 1)
+		if err != nil {
+			return f, fmt.Errorf("ring %d: %w", ri, err)
 		}
 		for i, p := range pts {
 			q := pts[(i+1)%len(pts)]

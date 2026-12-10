@@ -256,7 +256,22 @@ async function render(page, responses, width, height) {
       for (const i of [0, 1, 2]) await cards.nth(i).locator('.mnc-evidence summary').click();
 
       const heights = await cards.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
-      assert(heights[0] < 350, `repeater card too tall: ${heights[0]} at ${width}px`);
+      // #304 compactness, two independent bounds:
+      // 1. Absolute: 350 px, unchanged on Linux. macOS resolves the page's
+      //    `-apple-system` font to San Francisco, whose taller rows make the same
+      //    card 355.8 px, so darwin gets 366 px (measured 355.8; Verdana, the
+      //    tallest of six fonts tried, gives 359.8 at this width).
+      // 2. Relative, font-independent: the 51-observer repeater card (heights[0])
+      //    may exceed the observer-less repeater card (heights[2], same font and
+      //    viewport) only by the content it legitimately adds. That difference is
+      //    46-58 px at 1280 and 63-75 px at 375 across the system font, Arial,
+      //    Helvetica, Verdana, Times New Roman and DejaVu Sans, while listing all
+      //    51 observers adds about 800 px. Bound 64 / 80.
+      const maxHeight = process.platform === 'darwin' ? 366 : 350;
+      assert(heights[0] < maxHeight, `repeater card too tall: ${heights[0]} at ${width}px`);
+      const maxExtra = width < 500 ? 80 : 64;
+      assert(heights[0] - heights[2] < maxExtra,
+        `repeater card too tall against the observer-less card: ${heights[0]} vs ${heights[2]} (extra ${heights[0] - heights[2]}, max ${maxExtra}) at ${width}px`);
       const open = large.locator('.mnc-view-all');
       await open.focus();
       await page.keyboard.press('Enter');
