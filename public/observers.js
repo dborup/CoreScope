@@ -335,7 +335,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
         api('/observers', { ttl: CLIENT_TTL.observers, bust: bust }),
         api('/observers/clock-skew', { ttl: 30000 }).catch(function() { return []; }),
         // #479 — rolling 1 h TX airtime; one bulk call, not per observer.
-        api('/observers/metrics/summary?window=1h', { ttl: 30000 }).catch(function() { return {}; })
+        api('/observers/metrics/summary?window=1h', { ttl: 30000 }).catch(function() { return {}; }),
+        // #1183 M4: the score and the Status column use the operator's
+        // observerScore and healthThresholds from /api/config/client
+        // (roles.js). A cold load that beat it scored with the built-ins
+        // until the 30 s refresh. The request is already in flight, and
+        // MeshConfigReady never rejects.
+        window.MeshConfigReady
       ]);
       if (myId !== _loadObserversReqId) return; // stale resolve, newer in-flight
       observers = data.observers || [];
