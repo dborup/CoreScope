@@ -554,6 +554,7 @@
     const drawable = DagiOutline.applyBoundary({
       map: map, areaLayer: selectedAreaLayer, areaPending: areaOutlinePending, outline: dagiOutline,
       dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on: on, fit: fit,
+      linkArea: linkSlot,
     });
     const label = document.getElementById('liveSelectedAreaLabel');
     const checkbox = document.getElementById('liveSelectedAreaToggle');
@@ -2334,11 +2335,15 @@
   // A container size change reaches the controller through #1160's map
   // observer (observeMapContainer): Leaflet fires the resize it refits on.
   let kioskArea = null;
-  // #740 (owner decision 2026-12-10): this mount's link names an area that
-  // its first outline fits (DagiOutline.fitOnLoad). The saved view is then
-  // not restored, as in kiosk: init() restores it after its node load, which
-  // an outline fitted from the cache beats on an in-app link.
-  let linkFit = false;
+  // #740 (owner decision 2026-12-10, "the address always decides"):
+  // linkSlot: this mount's link names a Danish area, whose outline holds the
+  // slot over a saved Area (not in the address) until the viewer picks an
+  // Area. outlineFitted: the outline has fitted the map. init() restores the
+  // saved view after its first node load only if not, as an outline fitted
+  // from the cache on an in-app link comes first; one that did not fit (it
+  // failed, or the link has its own view) leaves the saved view to apply.
+  let linkSlot = false;
+  let outlineFitted = false;
   function fitKioskArea(bounds) {
     const e = window.DagiFilter && DagiFilter.selectedEntry();
     kioskArea = { label: e ? e.label : '', bounds: bounds };
@@ -2354,12 +2359,13 @@
   // decision 2026-12-10) unless it has its own view (lat/lon/zoom, a
   // followed packet); in kiosk the link's area is fitted by the kiosk.
   function initLiveDagi(generation) {
-    linkFit = false;
+    linkSlot = outlineFitted = false;
     if (!window.DagiFilter) return;
     // Asked of the link before writeHash() puts a saved choice in the hash.
-    linkFit = !!window.DagiOutline && DagiOutline.fitOnLoad({
+    linkSlot = DagiFilter.inHash(location.hash);
+    const linkFit = !!window.DagiOutline && DagiOutline.fitOnLoad({
       kiosk: kioskOn,
-      linkArea: DagiFilter.inHash(location.hash),
+      linkArea: linkSlot,
       ownView: !!(typeof parseViewportHash === 'function' && parseViewportHash(location.hash))
         || !!(typeof getHashParams === 'function' && window.LiveFollow && getHashParams().has(window.LiveFollow.HASH_PARAM)),
     });
@@ -2379,6 +2385,7 @@
         color: function () { return cssVar('--geo-filter-color'); },
         escape: escapeHtml,
         fitTo: kioskOn ? fitKioskArea : null,
+        onFit: function () { outlineFitted = true; },
       });
     }
     dagiChangeHandler = DagiFilter.onChange(function () {
@@ -3306,7 +3313,8 @@
           refreshLiveBoundary(false);
         });
       }
-      areaOutlineChangeHandler = AreaFilter.onChange(refresh);
+      // A viewer's Area pick takes the slot back from the link's area.
+      areaOutlineChangeHandler = AreaFilter.onChange(function () { linkSlot = false; refresh(); });
       refresh();
     })();
 
@@ -3699,10 +3707,10 @@
       ? parseViewportHash(location.hash) : null;
     if (urlVp) {
       map.setView([urlVp.lat, urlVp.lon], urlVp.zoom);
-    } else if (!kioskOn && !linkFit) {
+    } else if (!kioskOn && !outlineFitted) {
       // #883: kiosk starts from the hash or the map defaults, never from the
-      // viewer's own saved view; nor does a link that names an area (#740),
-      // which its outline fits.
+      // viewer's own saved view; nor does a map the link's outline has
+      // already fitted (#740). An outline that fits later moves it anyway.
       const savedView = localStorage.getItem('live-map-view');
       if (savedView) {
         // #1160: no animation. A saved view less than a screen from the

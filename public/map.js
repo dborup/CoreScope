@@ -47,6 +47,10 @@
   // Area outline while an Area with an outline is selected (or still loading
   // it), otherwise the DAGI outline. One checkbox and storage key for both.
   let areaBoundaryPending = false;
+  // #740 (owner decision 2026-12-10, "the address always decides"): this
+  // mount's link names a Danish area, whose outline then holds the slot
+  // over a saved Area (not in the address) until the viewer picks an Area.
+  let dagiLinkSlot = false;
   const BOUNDARY_KEY = 'meshcore-map-selected-area-outline';
   let mapThemeObs = null;        // theme observer and tile-provider listener
   let tileProviderHandler = null; // of this mount, removed by destroy()
@@ -379,10 +383,14 @@
     targetNodeKey = urlParams.get('node') || null;
     // #740 (owner decision 2026-12-10): a link naming a Danish area fits
     // the map to it once its outline has loaded, unless the link has a view
-    // of its own (a viewport, a node, a path profile or a reach).
-    const dagiLinkFit = !!(window.DagiFilter && window.DagiOutline) && DagiOutline.fitOnLoad({
-      linkArea: DagiFilter.inHash(location.hash),
-      ownView: !!vp || ['node', 'profile', 'reach'].some(p => urlParams.has(p)),
+    // of its own: a viewport, a node, a path profile, a reach, a packet's
+    // route (packet=/obs=), the estimated nodes, a path inspector's
+    // prefixes, or a route or GPS trail handed over in sessionStorage.
+    dagiLinkSlot = !!window.DagiFilter && DagiFilter.inHash(location.hash);
+    const dagiLinkFit = !!window.DagiOutline && DagiOutline.fitOnLoad({
+      linkArea: dagiLinkSlot,
+      ownView: !!vp || ['node', 'profile', 'reach', 'packet', 'obs', 'estimatedNodes', 'prefixes'].some(p => urlParams.has(p))
+        || ['map-route-hops', 'map-gps-trail'].some(k => { try { return !!sessionStorage.getItem(k); } catch (_) { return false; } }),
     });
 
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark' ||
@@ -869,7 +877,8 @@
           refreshBoundary(false);
         });
       }
-      areaOutlineHandler = AreaFilter.onChange(refresh);
+      // A viewer's Area pick takes the slot back from the link's area.
+      areaOutlineHandler = AreaFilter.onChange(function () { dagiLinkSlot = false; refresh(); });
       refresh();
     })();
 
@@ -1957,7 +1966,8 @@
   }
 
   // The one selected boundary (#740 plan §4.6): the Area outline if an Area
-  // is set, otherwise the DAGI one (polygonQuery() is '' for none or an
+  // is set (unless the link names a Danish area: dagiLinkSlot), otherwise
+  // the DAGI one (polygonQuery() is '' for none or an
   // unchecked code), shown or hidden by the one checkbox. fit: a user's
   // DAGI pick or a link's area (dagiLinkFit), and only when the DAGI outline
   // is the one drawn.
@@ -1966,7 +1976,7 @@
     const on = localStorage.getItem(BOUNDARY_KEY) !== 'false';
     const drawable = DagiOutline.applyBoundary({
       map, areaLayer: selectedAreaLayer, areaPending: areaBoundaryPending, outline: dagiOutline,
-      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on, fit,
+      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on, fit, linkArea: dagiLinkSlot,
     });
     const label = document.getElementById('mcSelectedAreaLabel');
     const checkbox = document.getElementById('mcSelectedArea');
@@ -3831,6 +3841,7 @@
     if (dagiOutline) dagiOutline.clear();
     dagiOutline = null;
     areaBoundaryPending = false;
+    dagiLinkSlot = false;
     // #123: one theme observer and tile-provider listener per mount; before
     // this every mount added both for good, and each kept setting URLs on
     // its removed map's tile layer.

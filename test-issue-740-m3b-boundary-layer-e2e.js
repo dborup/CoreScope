@@ -6,11 +6,14 @@
  * so the two Area endpoints (/api/config/areas and /api/config/areas/polygons)
  * are fulfilled here with one Area near Aarhus; nothing else is mocked.
  *
- *  1. 1440x900, light and dark (plan §4.6, review F2): with an Area and a
- *     DAGI code both set, only the Area outline shows and no polygon is
- *     asked for; Area "All" brings the DAGI outline; the one "Selected area
- *     outline" checkbox and its storage key hide and show whichever outline
- *     is chosen, with no new request; the Area again replaces the DAGI one.
+ *  1. 1440x900, light and dark (plan §4.6, review F2): a saved Area plus a
+ *     link naming a DAGI area draws the link's outline (#740 review F1: the
+ *     address decides); a viewer's Area pick takes the layer back; Area
+ *     "All" brings the DAGI outline; the one "Selected area outline"
+ *     checkbox and its storage key hide and show whichever outline is
+ *     chosen, with no new request; the Area again replaces the DAGI one; a
+ *     return to #/map with the Area and the saved DAGI choice (not in the
+ *     link) draws only the Area outline and asks for no polygon.
  *     Both outlines are in --geo-filter-color, and the DAGI credit is shown
  *     as text, never as HTML (review F3, mutants O3 and O4).
  *  2. 1440x600 (review F6): the popover beside the Map Controls panel stays
@@ -104,28 +107,37 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       });
       await page.goto(BASE + '/#/map?kommune=0751', { waitUntil: 'domcontentloaded' });
       await mapLoaded(page);
-      await waitCount(page, 1, 0);
+      // #740 review F1 (owner decision 2026-12-10, the address decides): the
+      // link's area holds the one layer over the saved Area, which is not
+      // in the address.
+      await waitCount(page, 0, 1);
       await page.waitForFunction(() => window.DagiFilter && DagiFilter.polygonQuery() === 'layer=kommune&code=0751');
       await page.waitForTimeout(500);
       let c = await count(page);
-      assert(c.area === 1 && c.dagi === 0, 'Area and DAGI set: ' + JSON.stringify(c));
-      assert(polygons.length === 0, 'the Area wins, yet a DAGI polygon was fetched: ' + polygons.join(' '));
+      assert(c.area === 0 && c.dagi === 1, 'a saved Area plus a link naming an area: ' + JSON.stringify(c));
+      assert(polygons.join(' ') === 'layer=kommune&code=0751', 'polygon requests: ' + polygons.join(' '));
       assert(await page.isVisible('#mcSelectedAreaLabel'), 'no outline checkbox');
       assert(await page.isChecked('#mcSelectedArea'), 'the checkbox is not checked by default');
       let s = await strokes(page);
+      assert(s.want && s.dagi === s.want, 'the DAGI outline is not --geo-filter-color: ' + JSON.stringify(s));
+      const text = await credit(page);
+      assert(text.includes(HOSTILE) && /Klimadatastyrelsen, DAGI/.test(text), 'the credit is not shown as text: ' + text);
+      assert(await page.locator('#e2e-credit-html').count() === 0, 'the credit\'s markup was rendered as HTML');
+
+      // A viewer's Area pick takes the layer back (plan §4.6).
+      await pickArea(page, '__all__');
+      await waitCount(page, 0, 1);
+      await pickArea(page, AREA.key);
+      await waitCount(page, 1, 0);
+      s = await strokes(page);
       assert(s.want && s.area === s.want, 'the Area outline is not --geo-filter-color: ' + JSON.stringify(s));
       assert(!/DAGI/.test(await credit(page)), 'a DAGI credit with no DAGI outline');
 
-      // Area "All": the DAGI outline takes the layer.
+      // Area "All": the DAGI outline takes the layer, from its cache.
       await pickArea(page, '__all__');
       await waitCount(page, 0, 1);
       assert(polygons.join(' ') === 'layer=kommune&code=0751', 'polygon requests: ' + polygons.join(' '));
       assert(await page.isVisible('#mcSelectedAreaLabel'), 'the checkbox went away with the Area');
-      s = await strokes(page);
-      assert(s.dagi === s.want, 'the DAGI outline is not --geo-filter-color: ' + JSON.stringify(s));
-      const text = await credit(page);
-      assert(text.includes(HOSTILE) && /Klimadatastyrelsen, DAGI/.test(text), 'the credit is not shown as text: ' + text);
-      assert(await page.locator('#e2e-credit-html').count() === 0, 'the credit\'s markup was rendered as HTML');
 
       // The one checkbox and storage key hide and show the chosen outline.
       await page.uncheck('#mcSelectedArea');
@@ -147,6 +159,19 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       await waitCount(page, 1, 0);
       assert(!/DAGI/.test(await credit(page)), 'the DAGI credit stayed under the Area outline');
       assert(polygons.length === 1, 'polygon requests: ' + polygons.join(' '));
+
+      // A link that names no area: the saved Area keeps the layer over the
+      // saved DAGI choice, and no DAGI polygon is asked for.
+      await page.evaluate(() => { location.hash = '#/packets'; });
+      await page.waitForFunction(() => !document.getElementById('leaflet-map'));
+      await page.evaluate(() => { location.hash = '#/map'; });
+      await mapLoaded(page);
+      await waitCount(page, 1, 0);
+      await page.waitForTimeout(800);
+      c = await count(page);
+      assert(c.area === 1 && c.dagi === 0, 'a saved Area and a saved DAGI choice: ' + JSON.stringify(c));
+      assert(await page.evaluate(() => { const g = window.DagiFilter && DagiFilter.getSelected(); return !!g && g.code === '0751'; }), 'the DAGI choice was not kept');
+      assert(polygons.length === 1, 'the Area wins, yet a DAGI polygon was fetched: ' + polygons.join(' '));
       await ctx.close();
     });
   }

@@ -524,12 +524,19 @@ function liveDagi(kioskOn, withKiosk, net, hash, stored) {
     LiveFollow: { HASH_PARAM: 'follow' },
     kiosk: withKiosk ? { showArea: (a) => shown.push(JSON.parse(JSON.stringify(a))) } : null,
     kioskArea: null, dagiOutline: null, dagiChangeHandler: null, selectedAreaLayer: null, areaOutlinePending: false,
+    linkSlot: false, outlineFitted: false,
     localStorage: { getItem: (k) => (stored && k in stored ? stored[k] : null) },
     document: { getElementById: () => null },
     fetch: () => (net ? net.fetchJson() : Promise.resolve({})).then((b) => ({ ok: true, json: () => Promise.resolve(b) })),
     cssVar: () => '', escapeHtml: (s) => s,
     DagiFilter: {
-      writeHash() {}, init() {}, onChange: (fn) => fn,
+      // As DagiFilter's: the saved choice (kommune 0751) goes into a hash
+      // that names no area, so a mount that asked the hash after this
+      // would see a link that names one (#740 review F3).
+      writeHash() {
+        if (!ctx.DagiFilter.inHash(location.hash)) location.hash += (location.hash.indexOf('?') < 0 ? '?' : '&') + 'kommune=0751';
+      },
+      init() {}, onChange: (fn) => fn,
       inHash: (h) => /[?&](postnr|kommune|landsdel|dkregion)=[^&]/.test(h),
       ready: () => new Promise((r) => { ready = r; }),
       decodeRings: () => POLY,
@@ -586,8 +593,49 @@ test('not kiosk: a saved Live and Map view does not stop a link\'s area from fit
   t.ready();
   await flush();
   assert.strictEqual(t.map.fits.length, 1, 'a saved view blocked the fit');
-  const src = read('public/live.js');
-  assert.ok(/\} else if \(!kioskOn && !linkFit\) \{/.test(src), 'Live restores its saved view over the link\'s fit');
+  // init() restores the saved view only while outlineFitted is false.
+  assert.strictEqual(t.ctx.outlineFitted, true, 'the fit is not recorded, so the saved view would undo it');
+});
+
+test('not kiosk: an outline that does not load fits nothing, which leaves the saved view to apply (#740 review F1)', async () => {
+  const net = { fetchJson: () => Promise.reject(new Error('HTTP 500')) };
+  const t = liveDagi(false, false, net, '#/live?postnr=7620');
+  t.ready();
+  await flush();
+  assert.strictEqual(t.map.fits.length, 0);
+  assert.strictEqual(t.ctx.outlineFitted, false, 'a failed outline counts as fitted: the saved view is skipped');
+});
+
+test('not kiosk: the link\'s area holds the slot over a saved Area, drawn and fitted, whichever loads first (#740 review F1)', async () => {
+  for (const areaFirst of [false, true]) {
+    const t = liveDagi(false, false, null, '#/live?postnr=7620');
+    const areaLayer = { addTo(m) { m.layers.add(this); return this; } };
+    // The saved Area's outline init: loading, then in (live.js's refresh()).
+    const area = () => { t.ctx.areaOutlinePending = false; t.ctx.selectedAreaLayer = areaLayer; t.ctx.refreshLiveBoundary(false); };
+    t.ctx.areaOutlinePending = true;
+    t.ctx.refreshLiveBoundary(false);
+    if (areaFirst) area();
+    t.ready();
+    await flush();
+    if (!areaFirst) { area(); await flush(); }
+    assert.strictEqual(t.map.fits.length, 1, 'areaFirst=' + areaFirst + ': the link\'s area did not fit');
+    assert.strictEqual(t.map.layers.size, 1, 'areaFirst=' + areaFirst + ': one boundary');
+    assert.ok(!t.map.layers.has(areaLayer), 'areaFirst=' + areaFirst + ': the saved Area took the slot');
+    // A viewer's Area pick (live.js's Area onChange) gives the slot back.
+    t.ctx.linkSlot = false;
+    t.ctx.refreshLiveBoundary(false);
+    assert.ok(t.map.layers.has(areaLayer) && t.map.layers.size === 1, 'areaFirst=' + areaFirst + ': the Area pick did not take the slot');
+  }
+});
+
+test('not kiosk: a saved Area keeps the slot when the link names no area (#740 plan §4.6)', async () => {
+  const t = liveDagi(false, false, null, '#/live');
+  const areaLayer = { addTo(m) { m.layers.add(this); return this; } };
+  t.ctx.selectedAreaLayer = areaLayer;
+  t.ready();
+  await flush();
+  assert.ok(t.map.layers.has(areaLayer) && t.map.layers.size === 1, 'the saved DAGI choice took the slot from the Area');
+  assert.strictEqual(t.map.fits.length, 0);
 });
 
 test('not kiosk: a saved choice the link did not carry, or a link with its own view, draws without a fit (#740)', async () => {
@@ -600,15 +648,20 @@ test('not kiosk: a saved choice the link did not carry, or a link with its own v
   }
 });
 
-test('not kiosk: the link is read before writeHash() puts a saved choice in it (#740)', async () => {
-  const t = liveDagi(false, false, null, '#/live');
+test('not kiosk: the link is read before writeHash() puts a saved choice in it; a reload of that address fits (#740 review F2, F3)', async () => {
+  const view = JSON.stringify({ lat: 55.68, lng: 12.57, zoom: 11 });
+  const t = liveDagi(false, false, null, '#/live', { 'live-map-view': view });
   t.ready();
   await flush();
-  assert.strictEqual(t.map.fits.length, 0);
-  const src = read('public/live.js');
-  const init = src.slice(src.indexOf('function initLiveDagi('), src.indexOf('async function init(app)'));
-  assert.ok(init.indexOf('DagiFilter.inHash(location.hash)') > 0 && init.indexOf('DagiFilter.inHash(location.hash)') < init.indexOf('DagiFilter.writeHash()'),
-    'initLiveDagi asks the hash after writeHash() has written the saved choice into it');
+  assert.strictEqual(t.ctx.location.hash, '#/live?kommune=0751', 'the fake writeHash() did not write the saved choice');
+  assert.strictEqual(t.map.fits.length, 0, 'the saved choice written by writeHash() was taken for the link');
+  assert.strictEqual(t.ctx.outlineFitted, false);
+  // The owner decision (the address always decides): the next load of that
+  // address, e.g. a reload, fits.
+  const r = liveDagi(false, false, null, t.ctx.location.hash, { 'live-map-view': view });
+  r.ready();
+  await flush();
+  assert.strictEqual(r.map.fits.length, 1, 'a reload of an address naming the area did not fit');
 });
 
 test('kiosk: the Area outline\'s init redrawing the slot while the area loads keeps the fit (#1040 review F1)', async () => {

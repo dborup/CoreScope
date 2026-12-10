@@ -83,6 +83,23 @@ test('inHash: any of postnr, kommune, landsdel, dkregion with a value; nothing e
   for (const h of no) assert.strictEqual(DF.inHash(h), false, JSON.stringify(h));
 });
 
+/* ---------- chooseBoundary: the link's area holds the slot ---------- */
+
+test('chooseBoundary: a link naming an area holds the slot over a saved Area; without one the Area keeps it (#740 review F1)', () => {
+  const choose = loadModules('#/map').DO.chooseBoundary;
+  assert.strictEqual(choose({ area: true, dagi: 'layer=postnummer&code=7620', linkArea: true }), 'dagi');
+  assert.strictEqual(choose({ area: true, dagi: 'layer=postnummer&code=7620' }), 'area', 'plan §4.6 without a link');
+  assert.strictEqual(choose({ area: true, dagi: '', linkArea: true }), 'area', 'an unknown code has no outline: the Area keeps the slot');
+  assert.strictEqual(choose({ area: false, dagi: '', linkArea: true }), 'none');
+});
+
+test('map.js: the slot follows the link until the viewer picks an Area (#740 review F1)', () => {
+  const refresh = slice(MAP_SRC, 'function refreshBoundary(fit) {', '\n  }');
+  assert.ok(/linkArea: dagiLinkSlot/.test(refresh), 'refreshBoundary does not pass the link\'s area: ' + refresh);
+  assert.ok(/areaOutlineHandler = AreaFilter\.onChange\(function \(\) \{ dagiLinkSlot = false; refresh\(\); \}\)/.test(MAP_SRC),
+    'an Area pick does not take the slot back');
+});
+
 /* ---------- map.js: the mount's decision, the real expression ---------- */
 
 const MAP_SRC = fs.readFileSync('public/map.js', 'utf8');
@@ -92,7 +109,7 @@ const MAP_CODE = MAP_SRC.split('\n').filter((l) => !/^\s*(\/\/|\/?\*)/.test(l)).
 /** map.js's dagiLinkFit for a link, as the mount computes it: vp is
  *  parseViewportHash's answer (null without lat/lon/zoom), urlParams the
  *  link's query. A saved map view sits in localStorage throughout. */
-function mapLinkFit(hash) {
+function mapLinkFit(hash, session) {
   const m = loadModules(hash);
   m.storage['map-view'] = JSON.stringify({ lat: 37.6, lng: -122.1, zoom: 9 });
   m.storage['meshcore-dagi-filter'] = JSON.stringify({ param: 'kommune', code: '0751' });
@@ -102,8 +119,11 @@ function mapLinkFit(hash) {
   m.ctx.DagiFilter = m.DF;
   m.ctx.DagiOutline = m.DO;
   m.ctx.location = m.location;
-  const expr = slice(MAP_SRC, 'const dagiLinkFit = ', '\n    });');
-  return vm.runInContext(expr.replace('const dagiLinkFit = ', '(').replace(/;$/, '') + ')', m.ctx);
+  const store = session || {};
+  m.ctx.sessionStorage = { getItem: (k) => (k in store ? store[k] : null) };
+  // From dagiLinkSlot's assignment to the end of dagiLinkFit's statement.
+  const code = slice(MAP_SRC, 'dagiLinkSlot = !!window.DagiFilter', '\n    });');
+  return vm.runInContext('(function () { var dagiLinkSlot; ' + code + ' return dagiLinkFit; })()', m.ctx);
 }
 
 test('map.js: a link naming an area fits, over a saved map view; a saved choice alone or a link\'s own view does not', () => {
@@ -115,6 +135,14 @@ test('map.js: a link naming an area fits, over a saved map view; a saved choice 
   assert.strictEqual(mapLinkFit('#/map?node=abc&postnr=7620'), false, 'a node deep link');
   assert.strictEqual(mapLinkFit('#/map?profile=a,b&kommune=0751'), false, 'a path profile link');
   assert.strictEqual(mapLinkFit('#/map?reach=node:abc&kommune=0751'), false, 'a reach link');
+  // #740 review F5: the other links that carry a view of their own.
+  assert.strictEqual(mapLinkFit('#/map?packet=abcd&postnr=7620'), false, 'a packet route link');
+  assert.strictEqual(mapLinkFit('#/map?packet=abcd&obs=42&postnr=7620'), false, 'a packet route link with obs=');
+  assert.strictEqual(mapLinkFit('#/map?estimatedNodes=1&postnr=7620'), false, 'the estimated nodes link');
+  assert.strictEqual(mapLinkFit('#/map?prefixes=ab,cd&postnr=7620'), false, 'a path inspector link');
+  assert.strictEqual(mapLinkFit('#/map?postnr=7620', { 'map-route-hops': '[]' }), false, 'a route handed over in sessionStorage');
+  assert.strictEqual(mapLinkFit('#/map?postnr=7620', { 'map-gps-trail': '{}' }), false, 'a GPS trail handed over in sessionStorage');
+  assert.strictEqual(mapLinkFit('#/map?postnr=7620', { 'other-key': '1' }), true, 'an unrelated sessionStorage key');
 });
 
 test('map.js: the link\'s fit goes to the first outline only; a pick fits; nothing else refits', () => {
