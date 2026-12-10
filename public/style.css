@@ -3093,6 +3093,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 
   /* Nodes */
   .nodes-topbar { flex-direction: column; gap: 8px; padding: 10px; }
+  /* #1033 5b: the bar keeps align-items:center from desktop, which left the
+     input at its intrinsic ~200px and cut off the placeholder. Scoped to
+     the bar: the Reach leaderboard's #rrSearch is a .nodes-search too. */
+  .nodes-topbar .nodes-search { align-self: stretch; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
@@ -3609,6 +3613,13 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   background: var(--card-bg); border-radius: 8px; padding: 16px;
   margin-bottom: 12px; border: 1px solid var(--border);
 }
+/* #1150 node load-error card. #1033 5c: the detail names the API path, a
+   64-hex pubkey with no break point, so it wraps anywhere. */
+.node-full-card.node-load-error { padding: 24px; margin: 16px auto; max-width: 560px; text-align: center; }
+.node-load-error-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+.node-load-error-key { font-size: 11px; color: var(--text-muted); word-break: break-all; margin-bottom: 12px; }
+.node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
+.node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
 /* #254: the Affinity Debug heading is a disclosure button. It keeps the h4
  * look and spans the heading, so the whole row toggles as before. */
