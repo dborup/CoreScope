@@ -31,8 +31,10 @@
  *      row, the slide-over's "Open full detail →", then a tap on the Score
  *      card where it sits, not centred) at 375x560 and 360x640: the panel
  *      scrolls into view (block 'nearest'), clear of the top bar and the
- *      bottom nav, and its heading takes focus. Also with the card at the
- *      bottom edge, right above the nav, and instantly under
+ *      bottom nav, and its heading takes focus, and the card's value stays
+ *      clear of the top bar. Also from a position the card never lands on:
+ *      half under the bottom nav (375x560, tapped on the strip above it)
+ *      and right under the top bar (360x640); and instantly under
  *      prefers-reduced-motion. A press while the score is Loading… moves
  *      focus to the heading, and the filled panel's heading keeps it.
  *   7. Fix round 2, finding 1: on a second server seeded with
@@ -369,9 +371,13 @@ async function revealed(page) {
 
 // A finger on the Score card where it is: no centring. If the card is not
 // wholly between the top bar and the bottom nav, scroll the least a user
-// would (atBottom: always put the card's bottom edge right above the nav,
-// the worst place for a panel that opens below it).
-async function tapInPlace(page, atBottom) {
+// would. edge (review nit 3), a position the card never lands on:
+// 'nav': its lower half is under the bottom nav and the finger lands on the
+// strip right above the nav, the worst place for a panel that opens below
+// it (the least scroll leaves the card wholly above the nav). 'top': its
+// top edge right under the top bar, for a size where the card lands on the
+// nav's edge at scroll 0 and cannot be pushed lower (360x640).
+async function tapInPlace(page, edge) {
   let prev = null, b = null;
   for (let n = 0; n < 50; n++) {
     b = await page.$eval(STAT, e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; });
@@ -379,7 +385,7 @@ async function tapInPlace(page, atBottom) {
     prev = b;
     await page.waitForTimeout(100);
   }
-  const moved = await page.evaluate(([sel, atBottom]) => {
+  const moved = await page.evaluate(([sel, edge]) => {
     const card = document.querySelector(sel);
     const r = card.getBoundingClientRect();
     const top = document.querySelector('.top-nav');
@@ -387,26 +393,38 @@ async function tapInPlace(page, atBottom) {
     const ceil = top ? top.getBoundingClientRect().bottom : 0;
     const floor = nav && nav.getClientRects().length && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
     let dy = 0;
-    if (atBottom) dy = r.bottom - (floor - 2);
+    if (edge === 'nav') dy = r.top + r.height / 2 - floor;
+    else if (edge === 'top') dy = r.top - (ceil + 2);
     else if (r.bottom > floor) dy = r.bottom - (floor - 2);
     else if (r.top < ceil) dy = r.top - (ceil + 2);
     if (dy) window.scrollBy({ top: dy, behavior: 'instant' });
     return Math.round(dy);
-  }, [STAT, !!atBottom]);
+  }, [STAT, edge || '']);
   await page.waitForTimeout(150);
   const at = await page.$eval(STAT, e => {
     const r = e.getBoundingClientRect();
-    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const nav = document.querySelector('.bottom-nav');
+    const floor = nav && nav.getClientRects().length && getComputedStyle(nav).display !== 'none' ? nav.getBoundingClientRect().top : innerHeight;
+    // The middle of the card's uncovered part.
+    const x = r.left + r.width / 2, y = (r.top + Math.min(r.bottom, floor)) / 2;
     const hit = document.elementFromPoint(x, y);
-    return { x, y, onCard: !!hit && e.contains(hit), top: Math.round(r.top), bottom: Math.round(r.bottom) };
+    const top = document.querySelector('.top-nav');
+    return { x, y, onCard: !!hit && e.contains(hit), top: Math.round(r.top), bottom: Math.round(r.bottom), floor: Math.round(floor), ceil: top ? Math.round(top.getBoundingClientRect().bottom) : 0 };
   });
-  assert.ok(at.onCard, 'the Score card is uncovered where it sits: ' + JSON.stringify(at));
+  assert.ok(at.onCard, 'the Score card is uncovered where the finger lands: ' + JSON.stringify(at));
+  if (edge === 'nav') {
+    assert.ok(at.bottom > at.floor && at.floor - at.top >= 44, 'the card straddles the bottom nav, a 44 px strip above it: ' + JSON.stringify(at));
+  } else if (edge === 'top') {
+    assert.ok(Math.abs(at.top - at.ceil - 2) <= 1 && at.bottom < at.floor - 100, 'the card is right under the top bar, well above the nav: ' + JSON.stringify(at));
+  } else {
+    assert.ok(at.bottom <= at.floor, 'where it lands, the card is wholly above the bottom nav: ' + JSON.stringify(at));
+  }
   await page.touchscreen.tap(at.x, at.y);
   return Object.assign(at, { moved });
 }
 
 // Finding 2: the real phone path, cold, and a tap on the card where it is.
-async function coldPhonePath(page, base, atBottom) {
+async function coldPhonePath(page, base, edge) {
   await page.goto(base + '/#/observers');
   const row = '#obsTable tbody tr[data-observer-id="' + LAG + '"]';
   await page.waitForSelector(row, { timeout: 20000 });
@@ -419,7 +437,7 @@ async function coldPhonePath(page, base, atBottom) {
   await page.waitForFunction(id => location.hash === '#/observers/' + id, LAG, { timeout: 5000 });
   await page.waitForFunction(() => !window.SlideOver || !window.SlideOver.isOpen(), null, { timeout: 5000 });
   await waitValue(page, '60 %');
-  const at = await tapInPlace(page, atBottom);
+  const at = await tapInPlace(page, edge);
   await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
   const spot = await revealed(page);
   // A panel that fits between the top bar and the bottom nav is wholly
@@ -429,6 +447,10 @@ async function coldPhonePath(page, base, atBottom) {
     assert.ok(box.top >= spot.ceil - 1 && box.bottom <= spot.floor + 1, 'the whole panel is clear of the top bar and the bottom nav: ' + JSON.stringify({ box, spot }));
   }
   spot.panel = box;
+  // Review note 4: the card above the panel may be partly under the top
+  // bar, but its value stays readable.
+  spot.value = await page.$eval(STAT + ' .obs-score-stat-value', e => { const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom) }; });
+  assert.ok(spot.value.top >= spot.ceil - 1, 'the card\'s value is clear of the top bar: ' + JSON.stringify(spot));
   const l = await layout(page);
   assert.equal(l.expanded, 'true');
   assert.ok(l.panelAfterCard, 'the breakdown follows the Score card: ' + JSON.stringify(l));
@@ -441,13 +463,38 @@ async function coldPhonePath(page, base, atBottom) {
 async function reducedMotionTap(page, base) {
   await page.goto(base + '/#/observers/' + LAG);
   await waitValue(page, '60 %');
-  await tapInPlace(page, true);
+  await tapInPlace(page, 'nav');
   await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
   const spot = await page.evaluate(() => new Promise(r => requestAnimationFrame(() => r(scrollY))));
   const first = await headingSpot(page);
   assert.ok(first.clear && first.focused, 'in view on the first frame: ' + JSON.stringify({ spot, first }));
   await page.waitForTimeout(500);
   assert.equal((await headingSpot(page)).y, first.y, 'no scroll after the first frame');
+}
+
+// Review nit 1 (block 'nearest', not 'start'): where the opened panel
+// already fits on screen (1280x800, 768x1024), a click scrolls nothing and
+// the clicked card stays in view. With block 'start' the page scrolls
+// ~240-280 px and the card goes under the top bar.
+async function noScrollWhenItFits(page, base) {
+  await page.goto(base + '/#/observers/' + LAG);
+  await waitValue(page, '60 %');
+  const y0 = await page.evaluate(() => scrollY);
+  await page.click(STAT);
+  await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
+  const spot = await revealed(page);
+  // A smooth scroll would have started by now; give it time to move.
+  await page.waitForTimeout(400);
+  const after = await page.evaluate(([stat, panel, ceilSel]) => {
+    const c = document.querySelector(stat).getBoundingClientRect();
+    const r = document.querySelector(panel).getBoundingClientRect();
+    const top = document.querySelector(ceilSel);
+    return { y: scrollY, card: { top: Math.round(c.top), bottom: Math.round(c.bottom) }, panelBottom: Math.round(r.bottom), ceil: top ? Math.round(top.getBoundingClientRect().bottom) : 0, vh: innerHeight };
+  }, [STAT, PANEL, '.top-nav']);
+  assert.ok(after.panelBottom <= after.vh, 'the panel fits without a scroll at this size: ' + JSON.stringify(after));
+  assert.equal(after.y, y0, 'the click scrolls nothing (block nearest): ' + JSON.stringify(Object.assign({ y0 }, after, { spot })));
+  assert.ok(after.card.top >= after.ceil && after.card.bottom <= after.vh, 'the clicked card stays in view: ' + JSON.stringify(after));
+  assert.deepEqual(page._errors, []);
 }
 
 // A press while the score is Loading…: the heading takes focus, and keeps
@@ -590,13 +637,14 @@ async function main() {
       try { await perfect(page, srv.base); }
       finally { await page.context().close(); }
     });
-    for (const [vp, theme, atBottom] of [[PHONE, 'light', false], [SMALL, 'dark', false], [PHONE, 'dark', true], [SMALL, 'light', true]]) {
-      await step('cold phone path ' + vp.width + 'x' + vp.height + ' ' + theme + (atBottom ? ', card right above the bottom nav' : ', card where it lands') + ': the tapped panel scrolls into view and takes focus', async () => {
+    const EDGE = { '': ', card where it lands', nav: ', card half under the bottom nav', top: ', card right under the top bar' };
+    for (const [vp, theme, edge] of [[PHONE, 'light', ''], [SMALL, 'dark', ''], [PHONE, 'dark', 'nav'], [SMALL, 'light', 'top']]) {
+      await step('cold phone path ' + vp.width + 'x' + vp.height + ' ' + theme + EDGE[edge] + ': the tapped panel scrolls into view and takes focus', async () => {
         const page = await newPage(browser, theme, vp, true);
         try {
-          const r = await coldPhonePath(page, srv.base, atBottom);
-          console.log('     tap at card ' + r.at.top + '-' + r.at.bottom + ' (scrolled ' + r.at.moved + ' px first); heading ' + r.spot.head.top + '-' + r.spot.head.bottom + ', panel ' + r.spot.panel.top + '-' + r.spot.panel.bottom + ', between ' + r.spot.ceil + ' and ' + r.spot.floor);
-          await shot(page, 'cold-' + vp.width + '-' + theme + (atBottom ? '-edge' : ''));
+          const r = await coldPhonePath(page, srv.base, edge);
+          console.log('     tap at card ' + r.at.top + '-' + r.at.bottom + ' (scrolled ' + r.at.moved + ' px first); heading ' + r.spot.head.top + '-' + r.spot.head.bottom + ', panel ' + r.spot.panel.top + '-' + r.spot.panel.bottom + ', between ' + r.spot.ceil + ' and ' + r.spot.floor + '; card value ' + r.spot.value.top + '-' + r.spot.value.bottom);
+          await shot(page, 'cold-' + vp.width + '-' + theme + (edge ? '-' + edge : ''));
         } finally { await page.context().close(); }
       });
     }
@@ -605,6 +653,13 @@ async function main() {
       try { await reducedMotionTap(page, srv.base); }
       finally { await page.context().close(); }
     });
+    for (const vp of [DESK, { width: 768, height: 1024 }]) {
+      await step(vp.width + 'x' + vp.height + ': a click on the card scrolls nothing when the panel fits (block nearest)', async () => {
+        const page = await newPage(browser, 'light', vp, false);
+        try { await noScrollWhenItFits(page, srv.base); }
+        finally { await page.context().close(); }
+      });
+    }
     await step('1280x800: a press while Loading… focuses the heading, and the filled panel keeps it', async () => {
       await pressWhileLoading(browser, srv.base);
     });
