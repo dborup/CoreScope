@@ -12,6 +12,8 @@
  *                     Leaflet's default.
  *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
  *                     control renders as HTML.
+ *   className         optional (#1221): the path's class, 'dagi-outline'
+ *                     by default (the Map's link outline adds its own).
  *   fitTo(bounds)     optional (#1040 M1): does the fit in place of the
  *                     map's own fitBounds with 24 px padding (Live's kiosk
  *                     fits with its safe-area inset and refits on resize).
@@ -29,6 +31,9 @@
  *   query()             the area drawn or loading, '' for none.
  *   setVisible(v)       the Map's "Selected area outline" checkbox: a hidden
  *                       outline is still loaded and fitted, but off the map.
+ *   bounds()            a Promise of the drawn area's [[s, w], [n, e]] once
+ *                       the load in flight has settled; null for none or a
+ *                       failed load (#1221: the Map's ?observer= fit).
  *
  * chooseBoundary({ area, dagi, linkArea }) — the Map draws one selected
  * boundary at a time (#740 plan §4.6): 'area' when an Area with an outline
@@ -96,7 +101,7 @@
     }
 
     function draw(area) {
-      var style = { weight: 2, opacity: 0.9, fillOpacity: 0.06, interactive: false, className: 'dagi-outline' };
+      var style = { weight: 2, opacity: 0.9, fillOpacity: 0.06, interactive: false, className: opts.className || 'dagi-outline' };
       var c = opts.color();
       if (c) { style.color = c; style.fillColor = c; }
       if (area.credit) style.attribution = opts.escape(area.credit);
@@ -157,9 +162,20 @@
       remove();
     }
 
+    // #1221: the drawn area's bounds ([[s, w], [n, e]]) once the load in
+    // flight (if any) has settled; null with no area or a failed load.
+    function bounds() {
+      var wait = pending ? pending.done : Promise.resolve();
+      return wait.then(function () {
+        var area = current && cache.get(current);
+        return (area && area.bounds) || null;
+      });
+    }
+
     return {
       show: show,
       clear: clear,
+      bounds: bounds,
       setVisible: setVisible,
       query: function () { return current; },
       cacheSize: function () { return cache.size; },

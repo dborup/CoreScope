@@ -91,6 +91,9 @@
     dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
     // #1034 M2 — the same map's gap mode: the areas of the gap list.
     dagiGap: '--dagi-gap',
+    // #1221 review r2 — the Map's dashed outline of the area a Position
+    // link only shows (apart from the selected area's outline).
+    geoShowColor: '--geo-show-color',
     // #1017 M7 — the Analytics Hardware groups and Power cut classes
     // (public/analytics-stations.js).
     hwEsp: '--hw-esp', hwNrf: '--hw-nrf', hwOther: '--hw-other', hwUnknown: '--hw-unknown',
@@ -173,6 +176,8 @@
     'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
   // #1111 M2b — likewise outside preset detection: no preset defines them.
   var PROP_COLOR_KEYS = ['propLifted', 'propEdge', 'propEdgeSuspect', 'propEdgePersistent', 'propEdgeSelected'];
+  // #1221 review r2 — likewise outside preset detection: no preset defines it.
+  var MAP_AREA_COLOR_KEYS = ['geoShowColor'];
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -185,7 +190,8 @@
       OWNER_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
-      STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1;
+      STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1 &&
+      MAP_AREA_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -485,6 +491,7 @@
     powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
     propLifted: 'Lifted Hours', propEdge: 'Long Link', propEdgeSuspect: 'Suspect Link',
     propEdgePersistent: 'Persistent Link', propEdgeSelected: 'Selected Link',
+    geoShowColor: 'Shown Area',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -562,6 +569,7 @@
     propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
     propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
     propEdgeSelected: 'Analytics, Propagation map: the selected link and its row',
+    geoShowColor: 'Map: the dashed outline of the area an observer\u2019s Position link shows (not a selected area)',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -2593,6 +2601,11 @@
       var pck = PROP_COLOR_KEYS[pci];
       propRows += _renderColorRow(pck, section, current[pck] || _cssVarValue(pck), serverCurrent[pck]);
     }
+    var mapAreaRows = '';
+    for (var mai = 0; mai < MAP_AREA_COLOR_KEYS.length; mai++) {
+      var mak = MAP_AREA_COLOR_KEYS[mai];
+      mapAreaRows += _renderColorRow(mak, section, current[mak] || _cssVarValue(mak), serverCurrent[mak]);
+    }
     var choroRows = '';
     for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
       var dck = DAGI_CHORO_COLOR_KEYS[dci];
@@ -2620,6 +2633,7 @@
       '<details class="cust-kiosk-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live kiosk tiles (' + KIOSK_COLOR_KEYS.length + ' options)</summary>' + kioskRows + '</details>' +
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
+      '<details class="cust-map-area-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Map shown area (' + MAP_AREA_COLOR_KEYS.length + ' option)</summary>' + mapAreaRows + '</details>' +
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
       '<details class="cust-prop-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics propagation (' + PROP_COLOR_KEYS.length + ' options)</summary>' + propRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
@@ -5346,6 +5360,7 @@
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
     PROP_COLOR_KEYS: PROP_COLOR_KEYS,
+    MAP_AREA_COLOR_KEYS: MAP_AREA_COLOR_KEYS,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,

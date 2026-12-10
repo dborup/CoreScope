@@ -548,7 +548,15 @@
    *  code is known; '' for none. A street-postcode member asks for its
    *  group, so the group is fetched (and cached) once. */
   function polygonQuery() {
-    var e = _valid ? findEntry(_sel) : null;
+    return _valid ? polygonQueryFor(_sel) : '';
+  }
+
+  /** #1221: polygonQuery() for any {param, code}, for a page that shows an
+   *  area without selecting it (the Map's ?showpostnr=, a Position link).
+   *  '' before the config or for an unknown code; the selection, the
+   *  storage and the URL are never touched. */
+  function polygonQueryFor(sel) {
+    var e = findEntry(cleanSel(sel));
     return e ? 'layer=' + encodeURIComponent(e.layer) + '&code=' + encodeURIComponent(e.code) : '';
   }
 
@@ -1230,6 +1238,7 @@
     writeHash: writeHash,
     queryString: queryString,
     polygonQuery: polygonQuery,
+    polygonQueryFor: polygonQueryFor,
     decodeRings: decodeRings,
     triggerLabel: triggerLabel,
     enabled: enabled,

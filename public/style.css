@@ -432,6 +432,9 @@
   --accent-bg: rgba(59, 130, 246, 0.12);
   --accent-border: rgba(59, 130, 246, 0.25);
   --geo-filter-color: #3b82f6;
+  /* #1221 review r2: the area a Position link only shows (dashed), told
+     apart from a selected area's --geo-filter-color outline. */
+  --geo-show-color: #c026d3;
   --status-green: #22c55e;
   /* #1719 — `--status-green` (#22c55e) is the BACKGROUND swatch hue
      (used as `background:` on badges + dots over white card surfaces).
@@ -647,6 +650,7 @@
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
     --dagi-gap: #fb7185;
+    --geo-show-color: #e879f9;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -781,6 +785,7 @@
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
   --dagi-gap: #fb7185;
+  --geo-show-color: #e879f9;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -8625,6 +8630,22 @@ p.scope-check-note { margin: 6px 0 0; }
   background: none; color: inherit; font: inherit; cursor: pointer;
 }
 .obs-position-help-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* #1221: the GPS town (or "GPS") on the detail card and the slide-over is a
+ * link to the Map. The text keeps its colour (contrast); the accent
+ * underline says it is a link. Vertical padding on the inline box makes the
+ * tap area 44 px tall without changing the line, so the card keeps its
+ * height: the text box is about 1.1em, so 22px - 0.55em a side gives 44 px
+ * at the card's 24 px and the slide-over's 14 px alike. */
+.obs-position-map-link {
+  color: inherit; padding-block: max(4px, calc(22px - 0.55em)); border-radius: 4px;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px;
+}
+.obs-position-map-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1221 review F3: in the slide-over's tight list (6 px between rows) the
+ * padding would reach into the Region row above, so there the link is a
+ * 44 px box of its own (an inline-block, no flex: #1182 F1) and its row
+ * grows to fit it. */
+.slide-over-dl .obs-position-map-link { display: inline-block; line-height: 1.25; padding-block: calc((44px - 1.25em) / 2); }
 .obs-position-help-btn .obs-approx-badge { cursor: pointer; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
@@ -8913,3 +8934,13 @@ p.scope-check-note { margin: 6px 0 0; }
 @media (max-width: 600px) {
   .network-digest-sections { grid-template-columns: minmax(0, 1fr); }
 }
+/* #1221: the observer a Position link opened the Map at, marked beside its
+ * open popup. */
+.leaflet-marker-icon.map-link-target { filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 6px var(--accent)); z-index: 1000 !important; }
+/* #1221 review F2: the dashed leader from the link's popup (above the
+ * area) down to the observer. */
+path.map-link-leader { stroke: var(--accent); }
+/* #1221 review r2 R4: the area the link only shows is drawn dashed in its
+ * own colour, so it reads apart from a selected area's solid outline
+ * (--geo-filter-color) when both are on the map. */
+path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }
