@@ -4012,6 +4012,8 @@
         // #902: the cached bulk roster, for observer credit. Never per node.
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
+      // Another node was opened (or the pane closed) while this one loaded.
+      if (activeNodeDetailKey !== pubkey) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const n = data.node;
       const h = healthData || {};

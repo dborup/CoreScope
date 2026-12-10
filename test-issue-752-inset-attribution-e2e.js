@@ -357,11 +357,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         localStorage.setItem('meshcore-my-nodes', JSON.stringify([{ pubkey: pk, name: 'Attr756', addedAt: new Date().toISOString() }]));
       }, key);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      // home.js closes an open health panel on 'theme-refresh' (a full
-      // renderHome), and every page load schedules exactly one of those
-      // ~300ms after the theme customizer's init dispatches
-      // 'theme-changed' (app.js). Clearing that one-shot window before
-      // opening the panel keeps the assertions below from racing it.
+      // Before #1248, home.js closed an open health panel on the
+      // 'theme-refresh' every page load schedules ~300ms after the theme
+      // customizer's init dispatches 'theme-changed' (app.js). The wait
+      // past that one-shot window stays as a settle guard.
       await page.waitForTimeout(1000);
       await page.waitForSelector('.my-node-card', { timeout: 10000 });
       await page.click('.my-node-card');

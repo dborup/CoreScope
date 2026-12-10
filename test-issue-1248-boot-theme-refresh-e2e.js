@@ -8,20 +8,26 @@
  * (THEME_DELAY_MS) so the visitor's action lands before the refresh every
  * time, not only on a fast machine.
  *
+ *   - Home does not rebuild on theme-refresh: the boot refresh leaves its
+ *     elements in place and only updates the config text that changed.
  *   - Home at 375x560 (touch) and 1280x800: Full health tapped before the
  *     boot refresh is still open 1 s after it; text typed into the search
  *     and a postcode typed into Find your area (within 200 ms of the field
  *     appearing; the fixture server has DAGI on) keep value, focus and caret.
+ *     An unfocused postcode keeps its hint; so does an edited postcode in
+ *     the first-visit chooser (#/home?postnr=).
  *   - The boot refresh still brings the server's home config to Home.
  *   - A real customizer theme change re-colours Home (the --accent the page
  *     reads) and keeps the open health card.
- *   - Home: removing the last My Mesh node closes its health card; closing
- *     the observer list carried over the refresh returns focus to its
- *     opener; open checklist answers follow their question, not their place.
+ *   - Home: the packet journey and the observer list (still modal) stay
+ *     open; removing the last My Mesh node closes its health card, also for
+ *     a node claimed from that card; open checklist answers follow their
+ *     question, not their place.
  *   - Analytics Prefix Tool: a typed and checked prefix survives a refresh,
  *     and the result stays the one for the checked text.
  *   - Live: the open node pane re-renders without a "Loading…" flash and
- *     its scroll never moves, sampled at every swap.
+ *     its scroll never moves, sampled at every swap; a slow response for a
+ *     node opened earlier does not draw over the node opened after it.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1248-boot-theme-refresh-e2e.js
  */
@@ -56,11 +62,12 @@ function countRefreshes() {
   });
 }
 
-async function newPage(browser, vp, { nodes, heroTitle, level, home } = {}) {
+async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName } = {}) {
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.hasTouch, isMobile: vp.isMobile });
   await ctx.addInitScript(countRefreshes);
   await ctx.addInitScript(([myNodes, lvl]) => {
-    localStorage.setItem('meshcore-user-level', lvl);
+    if (lvl === 'none') localStorage.removeItem('meshcore-user-level');
+    else localStorage.setItem('meshcore-user-level', lvl);
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(myNodes));
   }, [nodes || [], level || 'experienced']);
   await ctx.route('**/api/config/theme', async (route) => {
@@ -69,6 +76,7 @@ async function newPage(browser, vp, { nodes, heroTitle, level, home } = {}) {
     await new Promise(r => setTimeout(r, THEME_DELAY_MS));
     if (heroTitle) body.home = Object.assign({}, body.home, { heroTitle });
     if (home) body.home = Object.assign({}, body.home, typeof home === 'function' ? home() : home);
+    if (siteName) body.branding = Object.assign({}, body.branding, { siteName });
     await route.fulfill({ response: res, json: body });
   });
   const page = await ctx.newPage();
@@ -181,8 +189,122 @@ async function tap(page, vp, selector) {
 
   const desktop = VIEWPORTS[1];
 
+  await step('Home: the boot refresh does not rebuild Home', async () => {
+    const { ctx, page } = await newPage(browser, desktop, { nodes: myNodes, level: 'new', heroTitle: 'Boot hero 1248' });
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#myNodesGrid .my-node-card');
+      assert(!(await bootRefreshed(page)), 'the boot refresh came before the elements were marked');
+      await page.evaluate(() => {
+        window.__kept1248 = ['homeSearch', 'homeAreaSlot', 'myNodesGrid', 'homeHealth', 'homeJourney', 'homeObserversDialog', 'homeStats']
+          .map(id => document.getElementById(id));
+      });
+      await waitForBootRefresh(page);
+      const gone = await page.evaluate(() => window.__kept1248
+        .filter(el => !el || !el.isConnected || document.getElementById(el.id) !== el).map(el => el && el.id));
+      assert(gone.length === 0, 'rebuilt by the boot refresh: ' + gone.join(', '));
+    } finally { await ctx.close(); }
+  });
+
+  await step('Home: an unfocused postcode keeps its value and hint across the boot refresh', async () => {
+    const { ctx, page } = await newPage(browser, desktop);
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#homeAreaInput');
+      await page.click('#homeAreaInput');
+      await page.keyboard.type('800');
+      await page.evaluate(() => document.getElementById('homeAreaInput').blur());
+      assert(!(await bootRefreshed(page)), 'the boot refresh came before typing');
+      const hintBefore = await page.textContent('#homeAreaHint');
+      assert(hintBefore.trim(), 'no hint for the typed postcode');
+      await waitForBootRefresh(page);
+      const s = await page.evaluate(() => {
+        const input = document.getElementById('homeAreaInput');
+        return input && { value: input.value, focused: document.activeElement === input,
+          hint: document.getElementById('homeAreaHint').textContent };
+      });
+      assert(s, 'the area block is gone after the boot refresh');
+      assert(s.value === '800', 'postcode lost: ' + JSON.stringify(s.value));
+      assert(!s.focused, 'the field took focus');
+      assert(s.hint === hintBefore, `hint changed: ${JSON.stringify(hintBefore)} → ${JSON.stringify(s.hint)}`);
+    } finally { await ctx.close(); }
+  });
+
+  for (const vp of VIEWPORTS) {
+    await step(`Home chooser ${vp.name}: a first-time visitor's edited postcode survives the boot refresh`, async () => {
+      const { ctx, page } = await newPage(browser, vp, { level: 'none', siteName: 'Boot site 1248' });
+      try {
+        await page.goto(BASE + '/#/home?postnr=8000', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('.home-chooser');
+        await page.waitForFunction(() => document.getElementById('homeAreaInput')?.value === '8000');
+        assert(!(await bootRefreshed(page)), 'the boot refresh came before editing');
+        await tap(page, vp, '#homeAreaInput');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.type('2');
+        await waitForBootRefresh(page);
+        const s = await page.evaluate(() => {
+          const input = document.getElementById('homeAreaInput');
+          return input && { value: input.value, focused: document.activeElement === input,
+            chooser: !!document.querySelector('.home-chooser'),
+            title: document.querySelector('.home-chooser > h1')?.textContent };
+        });
+        assert(s && s.chooser, 'the chooser or its area block is gone');
+        assert(s.title === 'Welcome to Boot site 1248', 'chooser title after boot: ' + s.title);
+        assert(s.value === '802', 'edited postcode lost: ' + JSON.stringify(s.value));
+        assert(s.focused, 'postcode field lost focus');
+      } finally { await ctx.close(); }
+    });
+  }
+
+  await step('Home: a packet journey opened before the boot refresh stays open', async () => {
+    const { ctx, page } = await newPage(browser, desktop, { nodes: myRepeater });
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.mnc-btn[data-action="health"]');
+      await page.click('.mnc-btn[data-action="health"]');
+      await page.waitForSelector('#homeHealth.visible .timeline-item');
+      await page.click('#homeHealth .timeline-item');
+      await page.waitForSelector('#homeJourney.visible');
+      assert(!(await bootRefreshed(page)), 'the boot refresh came before the journey was opened');
+      const journey = await page.textContent('#homeJourney');
+      await waitForBootRefresh(page);
+      const s = await page.evaluate(() => {
+        const el = document.getElementById('homeJourney');
+        return { open: !!el && el.classList.contains('visible'), text: el && el.textContent };
+      });
+      assert(s.open, 'the packet journey closed on the boot refresh');
+      assert(s.text === journey, 'the packet journey changed');
+    } finally { await ctx.close(); }
+  });
+
+  await step('Home: removing the last node closes a health card claimed from that card', async () => {
+    const { ctx, page } = await newPage(browser, desktop);
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await waitForBootRefresh(page);
+      await page.click('#homeSearch');
+      await page.keyboard.type(repeater.public_key.slice(0, 12));
+      const item = `.suggest-item[data-key="${repeater.public_key}"] .suggest-main`;
+      await page.waitForSelector(item);
+      await page.click(item);
+      await page.waitForSelector('#homeHealth.visible .health-claim');
+      await page.click('#homeHealth .health-claim');
+      await page.waitForSelector('#myNodesGrid .my-node-card .mnc-remove');
+      await page.click('#myNodesGrid .mnc-remove');
+      await page.waitForFunction(() => {
+        const o = document.querySelector('.onboarding-prompt');
+        return o && o.style.display !== 'none';
+      });
+      const open = await page.evaluate(() => !!document.querySelector('#homeHealth.visible'));
+      assert(!open, 'the stale health card of the removed node stayed open');
+    } finally { await ctx.close(); }
+  });
+
   await step('Home: the boot refresh still brings the server home config', async () => {
-    const { ctx, page } = await newPage(browser, desktop, { heroTitle: 'Boot hero 1248' });
+    const { ctx, page } = await newPage(browser, desktop, { heroTitle: 'Boot hero 1248',
+      home: { heroSubtitle: 'Boot subtitle 1248', footerLinks: [{ label: 'Boot link 1248', url: '#/packets' }] } });
     try {
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.home-hero h1');
@@ -192,6 +314,10 @@ async function tap(page, vp, selector) {
       await page.waitForTimeout(1300);
       const h1 = await page.textContent('.home-hero h1');
       assert(h1.trim() === 'Boot hero 1248', 'hero title after boot: ' + h1);
+      const sub = await page.textContent('.home-hero > p');
+      assert(sub.trim() === 'Boot subtitle 1248', 'hero subtitle after boot: ' + sub);
+      const links = await page.textContent('.home-footer-links');
+      assert(links.trim() === 'Boot link 1248', 'footer links after boot: ' + links.trim().replace(/\s+/g, ' '));
     } finally { await ctx.close(); }
   });
 
@@ -230,7 +356,7 @@ async function tap(page, vp, selector) {
     } finally { await ctx.close(); }
   });
 
-  await step('Home: closing the observer list carried over the boot refresh returns focus to its opener', async () => {
+  await step('Home: the observer list stays open and modal over the boot refresh, and closing it returns focus to its opener', async () => {
     const { ctx, page } = await newPage(browser, desktop, { nodes: myRepeater });
     try {
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
@@ -240,7 +366,12 @@ async function tap(page, vp, selector) {
       await page.click(sel);
       await page.waitForSelector('#homeObserversDialog[open]');
       await waitForBootRefresh(page);
-      assert(await page.evaluate(() => document.getElementById('homeObserversDialog').open), 'the observer list closed on the refresh');
+      const d = await page.evaluate(() => {
+        const el = document.getElementById('homeObserversDialog');
+        return { open: el.open, modal: el.matches(':modal') };
+      });
+      assert(d.open, 'the observer list closed on the refresh');
+      assert(d.modal, 'the observer list is no longer modal after the refresh');
       await page.click('#homeObserversDialog .mnc-dialog-close');
       // The close event, which moves focus, fires a task after close().
       await page.waitForFunction(() => !document.getElementById('homeObserversDialog').open);
@@ -375,6 +506,33 @@ async function tap(page, vp, selector) {
       assert(after.samples.length > 0, 'the pane was not re-rendered');
       assert(after.samples.every(t => t === scrolled.top), 'scroll jumped during the re-render: ' + after.samples.join(', '));
       assert(after.top === scrolled.top, `scroll moved ${scrolled.top} → ${after.top}`);
+    } finally { await ctx.close(); }
+  });
+
+  await step('Live: a slow response for the node opened first does not replace the node opened after it', async () => {
+    const { ctx, page } = await newPage(browser, desktop);
+    try {
+      const requested = [];
+      await ctx.route('**/api/nodes/*', async (route) => {
+        const key = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop());
+        requested.push(key);
+        if (requested.length === 1) await new Promise(r => setTimeout(r, 1500));
+        await route.continue();
+      });
+      await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+      await waitForBootRefresh(page);
+      await page.waitForSelector('#liveMap .live-node-marker');
+      const markers = page.locator('#liveMap .live-node-marker');
+      assert(await markers.count() >= 2, 'fewer than two node markers');
+      await markers.nth(0).dispatchEvent('click');
+      await markers.nth(1).dispatchEvent('click');
+      await page.waitForTimeout(2500);
+      assert(requested.length >= 2 && requested[0] !== requested[1], 'requests: ' + requested.join(', '));
+      const second = (await (await fetch(BASE + '/api/nodes/' + encodeURIComponent(requested[1]))).json()).node;
+      const first = (await (await fetch(BASE + '/api/nodes/' + encodeURIComponent(requested[0]))).json()).node;
+      assert((second.name || '') !== (first.name || ''), 'the two nodes share a name; the step proves nothing');
+      const shown = await page.textContent('#nodeDetailContent h3');
+      assert(shown.trim() === (second.name || 'Unknown'), `pane shows ${JSON.stringify(shown)}, not the node opened last (${JSON.stringify(second.name)})`);
     } finally { await ctx.close(); }
   });
 
