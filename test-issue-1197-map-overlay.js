@@ -113,7 +113,7 @@ console.log('\n=== #1197 M3 observer-approx-overlay ===');
 
 t('module loads and exports its API', () => {
   assert.ok(O, 'window.ObserverApproxOverlay missing');
-  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'chooseFit', 'circleExtent', 'fitPadding', 'useSheet', 'sheetOffset', 'deepLinkTarget', 'create', 'requestPath']) {
+  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'chooseFit', 'circleExtent', 'fitPadding', 'useSheet', 'sheetMode', 'sidePadding', 'sheetOffset', 'deepLinkTarget', 'create', 'requestPath']) {
     assert.strictEqual(typeof O[k] === 'function' || typeof O[k] === 'object', true, k);
   }
 });
@@ -330,6 +330,41 @@ t('sheetOffset: the popup\'s bottom centre goes to the map\'s bottom centre, gap
   assert.strictEqual(196 + 0 + ox, 188, 'centred (rounded)');
   assert.strictEqual(280 - 12 + oy, 426, 'bottom at the gap');
   assert.deepStrictEqual(Array.from(O.sheetOffset(100, 100, { x: 50, y: 50 }, null, 0)), [0, 50], 'no anchor');
+});
+
+t('sheetOffset with sideW: the popup goes to the map\'s right edge, SHEET_EDGE px in (review N2)', () => {
+  // A 640x250 map (a landscape phone), the sheet 270 px wide: its bottom
+  // centre at x = 640 - 8 - 135 = 497, its bottom gap px above the edge.
+  const [ox, oy] = O.sheetOffset(640, 250, { x: 300, y: 120 }, { x: 0, y: -12 }, 21, 270);
+  assert.strictEqual(O.SHEET_EDGE, 8);
+  assert.strictEqual(300 + ox, 497, 'right edge');
+  assert.strictEqual(120 - 12 + oy, 229, 'bottom at the gap');
+  assert.deepStrictEqual(Array.from(O.sheetOffset(640, 250, { x: 300, y: 120 }, null, 0, 0)), [20, 130], 'sideW 0: centred');
+});
+
+t('sheetMode: side on a short wide map, full on a phone, centre on a desktop (review N2)', () => {
+  // The review's maps: 640x250 and 560x265 (landscape phones), a 190 px
+  // sheet (169 + its gap) 270 px wide.
+  assert.strictEqual(O.sheetMode(640, 250, 270, 190, true), 'side', 'landscape phone');
+  assert.strictEqual(O.sheetMode(560, 265, 270, 190, true), 'side', 'landscape phone, 560');
+  assert.strictEqual(O.sheetMode(812, 338, 270, 190, false), 'side', 'wider than 768: a landscape phone too');
+  assert.strictEqual(O.sheetMode(375, 450, 270, 190, true), 'full', 'portrait phone');
+  assert.strictEqual(O.sheetMode(1248, 748, 270, 190, false), 'centre', 'desktop');
+  assert.strictEqual(O.sheetMode(1248, 468, 270, 190, false), 'centre', 'a short desktop: under half the height');
+  // The boundaries: more than half the height, and 40% of the width left.
+  assert.strictEqual(O.sheetMode(1000, 380, 270, 190, false), 'centre', 'exactly half: bottom');
+  assert.strictEqual(O.sheetMode(1000, 378, 270, 190, false), 'side');
+  assert.strictEqual(O.sheetMode(463, 250, 270, 190, true), 'full', 'side would leave 185 < 40% of 463');
+  assert.strictEqual(O.sheetMode(464, 250, 270, 190, true), 'side', 'side leaves 186 >= 185.6');
+  assert.strictEqual(O.sheetMode(NaN, NaN, NaN, NaN, false), 'centre');
+});
+
+t('sidePadding: the side sheet and its edge kept free at the right, capped at 60% of the map', () => {
+  const p = O.sidePadding(640, 270);
+  assert.deepStrictEqual(Array.from(p.paddingTopLeft), [24, 24]);
+  assert.deepStrictEqual(Array.from(p.paddingBottomRight), [24 + 278, 24]);
+  assert.deepStrictEqual(Array.from(O.sidePadding(400, 9999).paddingBottomRight), [24 + 240, 24], 'capped');
+  assert.deepStrictEqual(Array.from(O.sidePadding(640, NaN).paddingBottomRight), [24 + 8, 24]);
 });
 
 t('build: the popup count is neighborCount when the served list is shorter (review F4)', () => {

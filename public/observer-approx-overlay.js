@@ -32,6 +32,7 @@
 
   var LIMIT = 20;
   var KM_PER_DEG_LAT = 111.32;
+  var SHEET_EDGE = 8; // px between a docked sheet and the map's side edge
 
   function num(v) {
     var n = Number(v);
@@ -231,20 +232,48 @@
   // (the popup's finger-size width, style.css), where it is shorter so. A
   // popup sits above its marker, so it covers whatever lies north of it,
   // whatever the zoom: on a phone's short map that was most of the lines
-  // (PR#1240 review F2), so it docks at the map's bottom on every screen.
+  // (PR#1240 review F2), so it docks on every screen: at the map's bottom,
+  // or at its right edge on a short wide map (sheetMode).
   function useSheet(win) {
     var w = win || (typeof window !== 'undefined' ? window : null);
     return !!(w && typeof w.matchMedia === 'function' && w.matchMedia('(max-width: 768px)').matches);
   }
 
+  // sheetMode is where the docked popup goes on a mapW x mapH map, from
+  // its own size as laid out at its usual width (sheetW x sheetH, the gap
+  // under it included):
+  //   'side'   at the map's right edge, the overlay fitted to its left,
+  //            when a bottom sheet would take more than half the map's
+  //            height and the side still leaves 40% of its width: a
+  //            landscape phone, where a bottom sheet left the lines a
+  //            strip of a few px (PR#1240 review N2);
+  //   'full'   a bottom sheet across the map's width, on a phone (useSheet);
+  //   'centre' a bottom sheet of its own width, centred.
+  function sheetMode(mapW, mapH, sheetW, sheetH, phone) {
+    var w = num(mapW), h = num(mapH);
+    if (num(sheetH) > h * 0.5 && w - num(sheetW) - SHEET_EDGE >= w * 0.4) return 'side';
+    return phone ? 'full' : 'centre';
+  }
+
+  // sidePadding is the fitBounds padding beside a side sheet sheetW px
+  // wide on a map mapW px wide: the sheet's band and its edge are kept
+  // free at the right, at most 60% of the map.
+  function sidePadding(mapW, sheetW) {
+    var pad = 24;
+    var cover = Math.max(0, Math.min(Math.floor(num(sheetW)) + SHEET_EDGE, Math.floor(num(mapW) * 0.6)));
+    return { paddingTopLeft: [pad, pad], paddingBottomRight: [pad + cover, pad] };
+  }
+
   // sheetOffset is the popup offset that puts a popup anchored at marker
-  // (container px; anchor is its marker's popup anchor) centred at the
-  // bottom of a mapW x mapH map, its bottom gap px above the map's bottom
-  // edge. Leaflet places a popup's bottom centre at marker + anchor +
+  // (container px; anchor is its marker's popup anchor) at the bottom of a
+  // mapW x mapH map, its bottom gap px above the map's bottom edge:
+  // centred, or with sideW (its width, px) at the right edge, SHEET_EDGE
+  // px in. Leaflet places a popup's bottom centre at marker + anchor +
   // offset.
-  function sheetOffset(mapW, mapH, marker, anchor, gap) {
+  function sheetOffset(mapW, mapH, marker, anchor, gap, sideW) {
     var ax = anchor ? num(anchor.x) : 0, ay = anchor ? num(anchor.y) : 0;
-    return [Math.round(num(mapW) / 2 - num(marker.x) - ax), Math.round(num(mapH) - num(gap) - num(marker.y) - ay)];
+    var cx = num(sideW) > 0 ? num(mapW) - SHEET_EDGE - num(sideW) / 2 : num(mapW) / 2;
+    return [Math.round(cx - num(marker.x) - ax), Math.round(num(mapH) - num(gap) - num(marker.y) - ay)];
   }
 
   // deepLinkTarget is the approximate observer #/map?node=<key> names, as
@@ -300,7 +329,8 @@
 
   var api = {
     LIMIT: LIMIT, requestPath: requestPath, findSet: findSet, build: build, popupRow: popupRow, addPopupRow: addPopupRow, removePopupRow: removePopupRow,
-    colors: colors, draw: draw, chooseFit: chooseFit, circleExtent: circleExtent, fitPadding: fitPadding, useSheet: useSheet, sheetOffset: sheetOffset,
+    colors: colors, draw: draw, chooseFit: chooseFit, circleExtent: circleExtent, fitPadding: fitPadding, useSheet: useSheet, sheetMode: sheetMode, sidePadding: sidePadding,
+    sheetOffset: sheetOffset, SHEET_EDGE: SHEET_EDGE,
     deepLinkTarget: deepLinkTarget, create: create,
   };
   if (typeof window !== 'undefined') window.ObserverApproxOverlay = api;

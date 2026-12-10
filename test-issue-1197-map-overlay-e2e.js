@@ -53,6 +53,16 @@
  * the sheet is docked again; the x clears everything and the marker's
  * popup is plain again.
  *
+ * A docked sheet ends above the map credit (review N3). On a short wide
+ * map (a landscape phone) it docks at the map's right edge and the
+ * overlay is fitted to its left (review N2). When the phone turns (review
+ * N1), by real taps and clustering on: 640x360 -> 360x640 light (the
+ * review's repro) and 375x560 -> 560x375 dark, the sheet is laid out again
+ * for the new map (side <-> full width), the x on screen, nothing drawn
+ * under it and no second request. A map box that shrinks with no window
+ * resize follows on an orientationchange; at 560x280 the side sheet is
+ * capped and scrolls. A real tap on the x then clears everything.
+ *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
  *   (cd cmd/migrate && go build -o ../../corescope-migrate .)
@@ -252,8 +262,10 @@ function overlayGeometry(page) {
     })(window.__mc_routeLayer);
     const one = (sel) => { const e = document.querySelector(sel); return e ? box(e.getBoundingClientRect()) : null; };
     const pop = document.querySelector('.leaflet-popup');
+    const close = pop && pop.querySelector('a.leaflet-popup-close-button');
     return {
-      zoom: map.getZoom(), ends, centre, circle,
+      zoom: map.getZoom(), ends, centre, circle, attr: one('#leaflet-map .leaflet-control-attribution'),
+      close: close && box(close.getBoundingClientRect()),
       label: one('.leaflet-tooltip.obs-approx-spread-label'), dot: one('path.obs-approx-nb-dot'), dotName: one('.leaflet-tooltip.obs-approx-nb-label'),
       popup: pop && box(pop.getBoundingClientRect()), docked: !!(pop && pop.classList.contains('obs-approx-sheet')),
       tip: !!(pop && pop.querySelector('.leaflet-popup-tip-container') && getComputedStyle(pop.querySelector('.leaflet-popup-tip-container')).display !== 'none'),
@@ -266,27 +278,43 @@ const centreOf = (b) => ({ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 
 const boxInside = (b, outer) => b.left >= outer.left - 1 && b.right <= outer.right + 1 && b.top >= outer.top - 1 && b.bottom <= outer.bottom + 1;
 const boxesOverlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-// The phone's docked sheet: at the map's bottom, near full width, and
-// nothing the overlay draws is under it (review F2). The circle may lose
-// its lower edge to the sheet when showing all of it needs a zoom that
-// clusters the marker; 85% of its height stays above.
-function assertSheetClear(g, tag, fullWidth) {
+// The docked sheet (review F2, N1-N3), by mode: 'full' (a phone: at the
+// map's bottom, near full width), 'centre' (a desktop: at the bottom,
+// centred) or 'side' (a short wide map: at the right edge, review N2).
+// Always inside the map and ending above the map credit (N3), and nothing
+// the overlay draws under it. At the bottom the circle may lose its lower
+// edge to the sheet when showing all of it needs a zoom that clusters the
+// marker (85% of its height stays above); at the side it gives way to the
+// lines (chooseFit), so it is not asserted there.
+function assertSheetClear(g, tag, mode) {
   const j = JSON.stringify;
   assert.ok(g.docked, tag + ': popup not docked as a sheet');
   assert.equal(g.tip, false, tag + ': the docked sheet shows a tip');
   assert.ok(boxInside(g.popup, g.map), tag + ': sheet off the map ' + j(g.popup) + ' map ' + j(g.map));
-  assert.ok(g.map.bottom - g.popup.bottom <= 40, tag + ': sheet not at the map bottom ' + j(g.popup));
-  if (fullWidth) assert.ok(g.popup.right - g.popup.left >= g.vw - 24, tag + ': sheet not full width ' + j(g.popup));
-  else assert.ok(Math.abs((g.popup.left + g.popup.right) / 2 - (g.map.left + g.map.right) / 2) <= 2, tag + ': sheet not centred ' + j(g.popup));
+  assert.ok(g.close && boxInside(g.close, g.map) && g.close.right <= g.vw, tag + ': the x is off the map ' + j(g.close));
+  assert.ok(g.attr, tag + ': no map credit');
+  assert.ok(g.popup.bottom <= g.attr.top, tag + ': the sheet covers the map credit ' + j(g.popup) + ' credit ' + j(g.attr));
+  assert.ok(g.attr.top - g.popup.bottom <= 8, tag + ': sheet not just above the map credit ' + j(g.popup) + ' credit ' + j(g.attr));
+  if (mode === 'full') assert.ok(g.popup.right - g.popup.left >= g.vw - 24, tag + ': sheet not full width ' + j(g.popup));
+  else if (mode === 'centre') assert.ok(Math.abs((g.popup.left + g.popup.right) / 2 - (g.map.left + g.map.right) / 2) <= 2, tag + ': sheet not centred ' + j(g.popup));
+  else {
+    assert.ok(Math.abs(g.map.right - g.popup.right - 8) <= 2, tag + ': sheet not at the right edge ' + j(g.popup) + ' map ' + j(g.map));
+    assert.ok(g.popup.left - g.map.left >= 0.4 * (g.map.right - g.map.left) - 1, tag + ': side sheet leaves under 40% ' + j(g.popup));
+  }
+  const side = mode === 'side';
   const clear = (p, what) => {
     assert.ok(within(p, g.map), tag + ': ' + what + ' off the map ' + j(p));
-    assert.ok(p.y < g.popup.top, tag + ': ' + what + ' under the sheet ' + j(p) + ' sheet ' + j(g.popup));
+    assert.ok(side ? p.x < g.popup.left : p.y < g.popup.top, tag + ': ' + what + ' under the sheet ' + j(p) + ' sheet ' + j(g.popup));
   };
   assert.equal(g.ends.length, 3, tag + ': lines');
   g.ends.forEach((p, i) => clear(p, 'line end ' + i));
   clear(g.centre, 'marker');
   clear(centreOf(g.dot), 'dot');
   assert.ok(boxInside(g.dotName, g.map) && !boxesOverlap(g.dotName, g.popup), tag + ': dot name ' + j(g.dotName));
+  if (side) {
+    assert.ok(!boxesOverlap(g.label, g.popup), tag + ': spread label under the sheet ' + j(g.label));
+    return;
+  }
   assert.ok(boxInside(g.label, g.map) && !boxesOverlap(g.label, g.popup), tag + ': spread label ' + j(g.label));
   assert.ok(g.circle.top >= g.map.top - 1, tag + ': circle top off the map ' + j(g.circle));
   const above = Math.min(g.circle.bottom, g.popup.top) - g.circle.top;
@@ -302,7 +330,7 @@ async function tapBox(page, b) {
 
 // The default phone path: cold Home, the Map tab, the clusters down to the
 // Aarhus marker and the marker, all real taps, clustering on.
-async function clusterPathCase(page, base, theme, label) {
+async function openViaClusters(page, base) {
   page._stage = 'home';
   await page.goto(base + '/#/home');
   await page.waitForSelector('[data-bottom-nav-tab="map"]', { state: 'visible', timeout: 20000 });
@@ -335,9 +363,26 @@ async function clusterPathCase(page, base, theme, label) {
   await page.waitForSelector('.leaflet-popup .obs-approx-popup', { timeout: 5000 });
   await waitShapes(page, 3);
   await page.waitForTimeout(1200); // a clustering re-render would close the popup by now
-  const g = await overlayGeometry(page);
   assert.equal(page._nbReqs.length, 1, 'one request per open');
-  assertSheetClear(g, label, true);
+}
+
+// The Aarhus marker's popup options, read from the marker (in its cluster
+// group): back to Leaflet's and map.js's after the sheet.
+function aarhusPopupOptions(page) {
+  return page.evaluate(k => {
+    let mk = null;
+    window.__mc_map.eachLayer(l => { if (l.getVisibleParent) l.eachLayer(x => { if (x._nodeKey === k) mk = x; }); });
+    const pp = mk && mk.getPopup();
+    return pp && { offset: [pp.options.offset[0], pp.options.offset[1]], maxWidth: pp.options.maxWidth, maxHeight: pp.options.maxHeight,
+      autoPan: pp.options.autoPan, cls: !!(pp.getElement() && pp.getElement().classList.contains('obs-approx-sheet')) };
+  }, AAR);
+}
+const PLAIN = { offset: [0, 7], maxWidth: 280, maxHeight: null, autoPan: true, cls: false };
+
+async function clusterPathCase(page, base, theme, label) {
+  await openViaClusters(page, base);
+  const g = await overlayGeometry(page);
+  assertSheetClear(g, label, 'full');
   assert.deepEqual(await page.$eval('[data-testid="obs-approx-placed-from"]', e => e.textContent), '3 neighbours');
   await assertNoSecrets(page);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -357,15 +402,75 @@ async function clusterPathCase(page, base, theme, label) {
   page._stage = 'close';
   await closePopup(page, true);
   await waitShapes(page, 0);
-  const plain = await page.evaluate(k => {
-    let mk = null;
-    window.__mc_map.eachLayer(l => { if (l.getVisibleParent) l.eachLayer(x => { if (x._nodeKey === k) mk = x; }); });
-    const pp = mk && mk.getPopup();
-    return pp && { offset: [pp.options.offset[0], pp.options.offset[1]], maxWidth: pp.options.maxWidth, autoPan: pp.options.autoPan,
-      cls: !!(pp.getElement() && pp.getElement().classList.contains('obs-approx-sheet')) };
-  }, AAR);
-  assert.deepEqual(plain, { offset: [0, 7], maxWidth: 280, autoPan: true, cls: false }, 'the popup kept its sheet options');
+  assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
   assert.equal(await page.$$eval('.obs-approx-spread-label, .obs-approx-nb-label, path.obs-approx-spread', l => l.length), 0);
+  assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
+}
+
+// Retries an assertion while the map settles (Leaflet measures a resized
+// window a frame later, and the moveend comes 200 ms after).
+async function settled(page, fn, ms = 4000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try { return await fn(); }
+    catch (e) { if (Date.now() > end) throw e; await page.waitForTimeout(150); }
+  }
+}
+
+// A docked sheet when the phone turns (review N1, the review's repro):
+// opened by real taps at `from`, the viewport turned to `to`, the sheet is
+// laid out for the new map: no sheet off the screen, the x on it, nothing
+// drawn under it, no second request. Then, with `shrink`, the map's box
+// alone gets shorter (no window resize, so Leaflet does not see it) and
+// only an orientationchange is dispatched: the sheet follows the new
+// bottom. With `short`, the viewport then gets so short that the side
+// sheet is taller than the map leaves: its content is capped and scrolls,
+// the sheet stays on the map above the credit, the x on it. A real tap on
+// the x clears everything.
+async function rotateCase(page, base, theme, from, to, shrink, short) {
+  const tag = (vp, m) => vp.width + 'x' + vp.height + ' ' + m;
+  await openViaClusters(page, base);
+  assertSheetClear(await overlayGeometry(page), tag(from.vp, from.mode), from.mode);
+  await shot(page, 'turn-' + from.vp.width + 'x' + from.vp.height + '-' + theme);
+
+  page._stage = 'turn';
+  await page.setViewportSize(to.vp);
+  await settled(page, async () => assertSheetClear(await overlayGeometry(page), tag(to.vp, to.mode), to.mode));
+  assert.equal(page._nbReqs.length, 1, 'a turn makes no request');
+  await shot(page, 'turn-' + from.vp.width + 'x' + from.vp.height + '-to-' + to.vp.width + 'x' + to.vp.height + '-' + theme);
+
+  if (shrink) {
+    page._stage = 'orientationchange';
+    const before = await overlayGeometry(page);
+    await page.evaluate(px => {
+      const el = document.getElementById('leaflet-map');
+      el.style.setProperty('height', (el.getBoundingClientRect().height - px) + 'px', 'important');
+      el.style.setProperty('bottom', 'auto', 'important');
+    }, shrink);
+    await page.waitForTimeout(400);
+    assert.ok((await overlayGeometry(page)).map.bottom <= before.map.bottom - shrink + 1, 'the map box did not shrink');
+    await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+    await settled(page, async () => assertSheetClear(await overlayGeometry(page), tag(to.vp, 'orientationchange'), to.mode));
+  }
+
+  if (short) {
+    page._stage = 'short';
+    await page.setViewportSize(short);
+    await settled(page, async () => {
+      const g = await overlayGeometry(page), j = JSON.stringify, t = tag(short, 'side, capped');
+      assert.ok(g.docked && boxInside(g.popup, g.map), t + ': sheet off the map ' + j(g.popup) + ' map ' + j(g.map));
+      assert.ok(Math.abs(g.map.right - g.popup.right - 8) <= 2, t + ': sheet not at the right edge ' + j(g.popup));
+      assert.ok(g.popup.bottom <= g.attr.top, t + ': the sheet covers the map credit ' + j(g.popup));
+      assert.ok(g.close && boxInside(g.close, g.map), t + ': the x is off the map ' + j(g.close));
+      assert.ok(await page.$('.leaflet-popup.obs-approx-sheet .leaflet-popup-content.leaflet-popup-scrolled'), t + ': the content is not capped to scroll');
+    });
+    await shot(page, 'turn-short-' + short.width + 'x' + short.height + '-' + theme);
+  }
+
+  page._stage = 'close';
+  await closePopup(page, true);
+  await waitShapes(page, 0);
+  assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
   assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
 }
 
@@ -408,7 +513,7 @@ async function overlayCase(page, base, theme, label, touch) {
   if (s.popupBox) assert.ok(!within(s.dotBox, s.popupBox), 'neighbour dot under the popup');
   // The popup docks at the map's bottom, full width on a phone, and the
   // overlay is fitted above it.
-  assertSheetClear(await overlayGeometry(page), label, touch);
+  assertSheetClear(await overlayGeometry(page), label, touch ? 'full' : 'centre');
   await assertNoSecrets(page);
   assert.ok(s.overflow <= 1, 'sideways scroll ' + s.overflow);
   // The hostile name is a line end and a node marker, never parsed.
@@ -536,6 +641,24 @@ async function main() {
         try { await clusterPathCase(page, srv.base, theme, label); }
         catch (e) {
           const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), hash: location.hash }; }).catch(() => null);
+          e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;
+          throw e;
+        }
+        finally { await page.context().close(); }
+      });
+    }
+    // A docked sheet when the phone turns (review N1, N2): the review's
+    // repro, landscape to portrait, and back the other way.
+    for (const [theme, from, to, shrink, short] of [
+      ['light', { vp: { width: 640, height: 360 }, mode: 'side' }, { vp: { width: 360, height: 640 }, mode: 'full' }, 60, null],
+      ['dark', { vp: { width: 375, height: 560 }, mode: 'full' }, { vp: { width: 560, height: 375 }, mode: 'side' }, 0, { width: 560, height: 280 }],
+    ]) {
+      const label = from.vp.width + 'x' + from.vp.height + ' -> ' + to.vp.width + 'x' + to.vp.height;
+      await step('turn ' + label + ' ' + theme + ': the docked sheet is laid out again (' + from.mode + ' -> ' + to.mode + '), the x on screen', async () => {
+        const page = await newPage(browser, theme, from.vp, true, true);
+        try { await rotateCase(page, srv.base, theme, from, to, shrink, short); }
+        catch (e) {
+          const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), size: m.getSize(), hash: location.hash }; }).catch(() => null);
           e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;
           throw e;
         }

@@ -18,7 +18,8 @@
   let approxOverlay = null; // #1197 M3: ObserverApproxOverlay lifecycle (one per map)
   let approxGroup = null;   // its shapes: a LayerGroup inside routeLayer
   let approxRowBox = null;   // the popup content holding its "Placed from" row
-  let approxSheet = null;    // a phone's docked popup: { popup, gap, saved options }
+  let approxSheet = null;    // the docked approx popup: { popup, fits, mode, w, h, gap, saved options }
+  let approxOrientationHandler = null; // its window orientationchange listener, while the map is up
   let geoFilterLayer = null;
   let selectedAreaLayer = null;
   let affinityLayer = null;
@@ -385,6 +386,9 @@
     map.on('popupopen', onApproxPopupOpen);
     map.on('popupclose', onApproxPopupClose);
     map.on('moveend', placeApproxSheet);
+    map.on('resize', redockApproxSheet);
+    approxOrientationHandler = onApproxOrientation;
+    window.addEventListener('orientationchange', approxOrientationHandler);
     // #982: a finger beside a marker closes the open popup (onMapNearMiss).
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
@@ -2928,15 +2932,16 @@
     var box = popup.getElement() && popup.getElement().querySelector('.obs-approx-popup');
     approxRowBox = box;
     var added = O.addPopupRow(box, model, document);
-    var size = map.getSize();
-    // The popup docks as a sheet at the map's bottom (full width on a
-    // phone) and the overlay is fitted above its measured height: above its
-    // marker it covered whatever lay north of it (PR#1240 review F2).
-    var sheetPx = dockApproxSheet(popup, O.useSheet(window));
-    if (!sheetPx && added) popupRefit(popup);
-    var band = sheetPx ? sheetPx + approxSheet.gap : approxPopupBand(popup);
-    fitApproxOverlay(fits, O.fitPadding(size.y, band, !!sheetPx), approxMinZoom(popup));
-    placeApproxSheet();
+    // The popup docks as a sheet (at the map's bottom, or its right edge
+    // on a short wide map) and the overlay is fitted beside its measured
+    // box: above its marker it covered whatever lay north of it, on a
+    // desktop too (PR#1240 review F2, N4).
+    if (dockApproxSheet(popup, fits)) {
+      fitApproxSheet();
+      return;
+    }
+    if (added) popupRefit(popup);
+    fitApproxOverlay(fits, O.fitPadding(map.getSize().y, approxPopupBand(popup)), approxMinZoom(popup));
   }
   // fitApproxOverlay fits the first point set that needs no zoom below
   // minZoom (ObserverApproxOverlay.chooseFit); the last one is centred in
@@ -2964,28 +2969,98 @@
     var parent = src && clusterGroup && map.hasLayer(clusterGroup) && clusterGroup.hasLayer(src) ? src.__parent : null;
     return parent && typeof parent._zoom === 'number' ? parent._zoom + 1 : -Infinity;
   }
-  // dockApproxSheet makes the open popup a sheet (no tip, no autopan; full
-  // width when fullWidth) and returns its height in px, measured after the
-  // relayout; 0 when it cannot. undockApproxSheet puts the options back
-  // for its next open (Leaflet lays a popup out again on every open).
-  function dockApproxSheet(popup, fullWidth) {
+  /* The docked sheet (PR#1240 review F2, N1, N2) leans on Leaflet 1.9.4
+   * and Leaflet.markercluster internals (public/vendor). On a vendor update
+   * check that each still exists and does the same:
+   *   popup._updateLayout()   lays the content out again from the options
+   *                           minWidth / maxWidth / maxHeight (sets the
+   *                           content's width and height, and the class
+   *                           leaflet-popup-scrolled over maxHeight);
+   *   popup._updatePosition() places the popup from options.offset: its
+   *                           bottom centre at marker + _getAnchor() +
+   *                           offset (the sheet's offset is from its marker);
+   *   popup._getAnchor()      the marker's popup anchor, in px;
+   *   popup._contentNode, popup._wrapper
+   *                           the content and the white box around it, to
+   *                           measure the box's padding;
+   *   marker.__parent._zoom   (markercluster) the deepest zoom a cluster
+   *                           still holds the marker at (approxMinZoom).
+   * popupRefit uses the first two as well. The public events used are the
+   * map's moveend (place again) and resize (lay out again; Leaflet fires it
+   * from invalidateSize on a window resize, and orientationchange calls
+   * that, onApproxOrientation). */
+
+  // dockApproxSheet makes the open popup a sheet (no tip, no autopan) and
+  // lays it out (layoutApproxSheet); false when it cannot. fits are the
+  // overlay's point sets (draw), refitted when the map changes size.
+  // undockApproxSheet puts the options back for its next open (Leaflet
+  // lays a popup out again on every open).
+  function dockApproxSheet(popup, fits) {
     var el = popup.getElement();
-    if (!el || !popup._contentNode || !popup._wrapper) return 0;
+    if (!el || !popup._contentNode || !popup._wrapper) return false;
     var o = popup.options;
-    var attr = map.getContainer().querySelector('.leaflet-control-attribution');
-    approxSheet = { popup: popup, gap: 6 + (attr ? attr.offsetHeight : 0),
-      saved: { offset: o.offset, minWidth: o.minWidth, maxWidth: o.maxWidth, autoPan: o.autoPan } };
+    approxSheet = { popup: popup, fits: fits, mode: 'centre', w: 0, h: 0, gap: 0,
+      saved: { offset: o.offset, minWidth: o.minWidth, maxWidth: o.maxWidth, maxHeight: o.maxHeight, autoPan: o.autoPan } };
     el.classList.add('obs-approx-sheet');
-    if (fullWidth) {
+    o.autoPan = false;
+    layoutApproxSheet(approxSheet);
+    return true;
+  }
+  // layoutApproxSheet sizes the docked popup for the map as it is now:
+  // laid out at its usual width first, then the mode (sheetMode) sets a
+  // full width on a phone, or a height cap at the side; s gets the mode,
+  // the gap under it (6 px and the map credit, so the credit stays
+  // visible) and its measured width and height.
+  function layoutApproxSheet(s) {
+    var O = window.ObserverApproxOverlay, popup = s.popup, o = popup.options, el = popup.getElement();
+    var size = map.getSize();
+    var attr = map.getContainer().querySelector('.leaflet-control-attribution');
+    s.gap = 6 + (attr ? attr.offsetHeight : 0);
+    o.minWidth = s.saved.minWidth;
+    o.maxWidth = s.saved.maxWidth;
+    o.maxHeight = s.saved.maxHeight;
+    popup._updateLayout();
+    s.mode = O.sheetMode(size.x, size.y, el.offsetWidth, el.offsetHeight + s.gap, O.useSheet(window));
+    if (s.mode === 'full') {
       // The wrapper's padding and the content's margins, as laid out now.
       var chrome = popup._wrapper.offsetWidth - popup._contentNode.offsetWidth;
-      var w = Math.max(0, map.getSize().x - 16 - chrome);
+      var w = Math.max(0, size.x - 2 * O.SHEET_EDGE - chrome);
       o.minWidth = w;
       o.maxWidth = w;
+    } else if (s.mode === 'side') {
+      // As tall as the map leaves above the gap; the content scrolls.
+      var chromeH = el.offsetHeight - popup._contentNode.offsetHeight;
+      o.maxHeight = Math.max(60, size.y - s.gap - O.SHEET_EDGE - chromeH);
     }
-    o.autoPan = false;
     popup._updateLayout();
-    return el.offsetHeight;
+    s.w = el.offsetWidth;
+    s.h = el.offsetHeight;
+  }
+  // fitApproxSheet fits the overlay beside the docked sheet and places it.
+  function fitApproxSheet() {
+    var O = window.ObserverApproxOverlay, s = approxSheet, size = map.getSize();
+    var pad = s.mode === 'side' ? O.sidePadding(size.x, s.w) : O.fitPadding(size.y, s.h + s.gap, true);
+    fitApproxOverlay(s.fits, pad, approxMinZoom(s.popup));
+    placeApproxSheet();
+  }
+  // redockApproxSheet lays the docked sheet out again when the map changes
+  // size (a phone turned, a window resized; PR#1240 review N1): its width
+  // was the old map's, so after landscape -> portrait it ran off the
+  // screen with its x. The overlay is fitted again for the new shape.
+  function redockApproxSheet() {
+    var s = approxSheet;
+    if (!s || !map || !s.popup.isOpen()) return;
+    layoutApproxSheet(s);
+    // Only while its lines are still drawn: a route view that cleared
+    // routeLayer since keeps its own view.
+    if (approxGroup && routeLayer && routeLayer.hasLayer(approxGroup)) fitApproxSheet();
+    else placeApproxSheet();
+  }
+  // A turned phone: Leaflet sees the window's resize, but on some phones
+  // the layout settles after it; a frame later the map measures again,
+  // and a changed size fires resize (redockApproxSheet).
+  function onApproxOrientation() {
+    requestAnimationFrame(function () { if (map) map.invalidateSize({ debounceMoveend: true }); });
   }
   function undockApproxSheet() {
     var s = approxSheet;
@@ -2995,15 +3070,16 @@
     var el = s.popup.getElement();
     if (el) el.classList.remove('obs-approx-sheet');
   }
-  // placeApproxSheet keeps the docked popup at the map's bottom: after the
-  // fit and after every pan or zoom (moveend), as the offset is in px from
-  // its marker.
+  // placeApproxSheet keeps the docked popup at the map's bottom (or its
+  // right edge): after the fit and after every pan or zoom (moveend), as
+  // the offset is in px from its marker.
   function placeApproxSheet() {
     var s = approxSheet;
     if (!s || !map || !s.popup.isOpen()) return;
     var size = map.getSize();
     var at = map.latLngToContainerPoint(s.popup.getLatLng());
-    s.popup.options.offset = window.ObserverApproxOverlay.sheetOffset(size.x, size.y, at, s.popup._getAnchor(), s.gap);
+    s.popup.options.offset = window.ObserverApproxOverlay.sheetOffset(size.x, size.y, at, s.popup._getAnchor(), s.gap,
+      s.mode === 'side' ? s.w : 0);
     s.popup._updatePosition();
   }
   // Only its own group goes, and the overlays come back only while the
@@ -3990,6 +4066,8 @@
     // its removed map's tile layer.
     if (mapThemeObs) mapThemeObs.disconnect();
     if (tileProviderHandler) window.removeEventListener('mc-tile-provider-changed', tileProviderHandler);
+    if (approxOrientationHandler) window.removeEventListener('orientationchange', approxOrientationHandler);
+    approxOrientationHandler = null;
     mapThemeObs = tileProviderHandler = null;
     if (creditObs) creditObs.disconnect();
     creditObs = null;
