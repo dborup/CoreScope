@@ -166,28 +166,54 @@
   // after the first paint, when the server theme and home config arrive;
   // again on every customizer change), the level toggle and a My Mesh
   // change. The rebuild must not undo what the visitor did: the open health
-  // card and packet journey, an open observer list, the search text, focus
-  // and caret, and the open checklist answers. The two detail panes and the
-  // dialog are carried over as they are (their content does not depend on
-  // the config, and a health request still in flight fills the moved card);
-  // the rest is copied onto the new page.
+  // card and packet journey, an open observer list, the search text, the
+  // Find your area postcode (each with focus and caret), and the open
+  // checklist answers. The two detail panes and the dialog are carried over
+  // as they are (their content does not depend on the config, and a health
+  // request still in flight fills the moved card); the rest is copied onto
+  // the new page.
+  //
+  // Skipping the boot refresh instead is not an option: it is what brings
+  // the server's home and branding config to a Home first rendered without
+  // SITE_CONFIG, so on a server with a home block it must rebuild.
   const CARRIED_IDS = ['homeHealth', 'homeJourney', 'homeObserversDialog'];
+  function inputState(input) {
+    if (!input) return null;
+    const focused = document.activeElement === input;
+    return { value: input.value, focused, selection: focused ? [input.selectionStart, input.selectionEnd] : null };
+  }
+  function applyInputState(input, st) {
+    input.value = st.value;
+    if (!st.focused) return;
+    input.focus({ preventScroll: true });
+    if (st.selection) input.setSelectionRange(st.selection[0], st.selection[1]);
+  }
   function captureHomeState(container) {
     const carried = {};
     CARRIED_IDS.forEach(id => {
       const el = container.querySelector('#' + id);
       if (el) carried[id] = el;
     });
-    const input = container.querySelector('#homeSearch');
-    const active = document.activeElement;
+    // A health card opened for a claimed node that has just left My Mesh
+    // (#1033: removing the last node rebuilds Home) is stale: it has no
+    // "Add to My Mesh". Close it, with its journey, as before #1248.
+    const health = carried.homeHealth;
+    if (health && health.dataset.claimed === '1' && !isMyNode(health.dataset.pubkey)) {
+      delete carried.homeHealth;
+      delete carried.homeJourney;
+    }
+    const search = inputState(container.querySelector('#homeSearch'));
     return {
       carried,
       dialogOpen: !!carried.homeObserversDialog?.open,
-      search: input ? input.value : '',
-      searchFocused: !!input && active === input,
-      selection: input && active === input ? [input.selectionStart, input.selectionEnd] : null,
+      search,
+      area: inputState(container.querySelector('#homeAreaInput')),
       suggestOpen: !!container.querySelector('#homeSuggest.open'),
-      openChecklist: Array.from(container.querySelectorAll('.checklist-item')).map(item => item.classList.contains('open')),
+      // By question text, not position: the boot refresh can swap the
+      // built-in list for the server's, and the same index is then another
+      // question.
+      openChecklist: new Set(Array.from(container.querySelectorAll('.checklist-item.open'))
+        .map(item => item.querySelector('.checklist-q')?.textContent || '')),
     };
   }
   function restoreHomeState(container, state) {
@@ -203,24 +229,21 @@
       dialog.showModal();
     }
     if (miniMap) miniMap.invalidateSize();
-    const items = container.querySelectorAll('.checklist-item');
-    if (items.length === state.openChecklist.length) {
-      items.forEach((item, i) => {
-        if (!state.openChecklist[i]) return;
+    if (state.openChecklist.size) {
+      container.querySelectorAll('.checklist-item').forEach(item => {
+        const q = item.querySelector('.checklist-q');
+        if (!q || !state.openChecklist.has(q.textContent)) return;
         item.classList.add('open');
-        item.querySelector('.checklist-q')?.setAttribute('aria-expanded', 'true');
+        q.setAttribute('aria-expanded', 'true');
       });
     }
     const input = container.querySelector('#homeSearch');
-    if (!input || !state.search && !state.searchFocused) return;
-    input.value = state.search;
-    if (state.searchFocused) {
-      input.focus({ preventScroll: true });
-      if (state.selection) input.setSelectionRange(state.selection[0], state.selection[1]);
-    }
+    const s = state.search;
+    if (!input || !s || !s.value && !s.focused) return;
+    applyInputState(input, s);
     // The old input's pending or shown suggestions went with it; ask again
     // for the same text (a cached request).
-    if (state.search.trim() && (state.suggestOpen || state.searchFocused)) input.dispatchEvent(new Event('input'));
+    if (s.value.trim() && (state.suggestOpen || s.focused)) input.dispatchEvent(new Event('input'));
   }
 
   function renderHome(container) {
@@ -306,7 +329,8 @@
     });
 
     setupSearch(container);
-    mountArea(document.getElementById('homeAreaSlot'), false);
+    // The area block is mounted asynchronously; it takes the postcode over.
+    mountArea(document.getElementById('homeAreaSlot'), false, kept.area);
     loadStats();
     if (hasNodes) loadMyNodes();
     // #1018 M1: the sign-in entry, and a re-render once the account's list
@@ -529,7 +553,9 @@
     safeLink: (u) => (window.AnalyticsDagiAreas ? AnalyticsDagiAreas.safeLink(u) : ''),
   };
 
-  function mountArea(slot, chooser) {
+  // `typed` (renderHome's carry-over, #1248) puts back the postcode the
+  // visitor had typed, with focus and caret, when the block is rebuilt.
+  function mountArea(slot, chooser, typed) {
     if (!slot || !window.HomeArea || !window.DagiFilter) return;
     const code = HomeArea.hashCode(location.hash);
     if (chooser && !code) return;
@@ -539,9 +565,15 @@
       const ui = buildAreaBlock();
       slot.appendChild(ui.section);
       wireArea(ui, gen);
+      // A ?postnr= lookup is mounted again from the hash; the input still
+      // shows what the visitor had typed since.
       if (code) {
         ui.input.value = code;
         runAreaLookup(ui, gen, code, false);
+      }
+      if (typed && (typed.value || typed.focused)) {
+        applyInputState(ui.input, typed);
+        if (!code) updateAreaPreview(ui);
       }
     });
   }
@@ -1094,7 +1126,14 @@
       const rect = dialog.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
     };
-    dialog.onclose = () => { if (trigger.isConnected) trigger.focus(); };
+    // A Home rebuild (#1248) carries the open dialog over but rebuilds the
+    // grid, so focus returns to the new button for the same node.
+    const key = trigger.dataset.key;
+    dialog.onclose = () => {
+      const opener = trigger.isConnected ? trigger
+        : document.querySelector(`.mnc-view-all[data-key="${CSS.escape(key || '')}"]`);
+      if (opener) opener.focus();
+    };
     dialog.showModal();
   }
 
@@ -1185,6 +1224,8 @@
     const card = document.getElementById('homeHealth');
     const journey = document.getElementById('homeJourney');
     if (!card) return;
+    card.dataset.pubkey = pubkey;
+    card.dataset.claimed = isMyNode(pubkey) ? '1' : '0';
     card.innerHTML = '<p style="color:var(--text-muted);padding:12px">Loading…</p>';
     card.classList.add('visible');
     if (journey) journey.classList.remove('visible');

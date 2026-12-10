@@ -4272,7 +4272,10 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       value: oldInput.value,
       focused: document.activeElement === oldInput,
       selection: [oldInput.selectionStart, oldInput.selectionEnd],
-      checked: !!el.querySelector('#ptCheckerResults')?.childElementCount,
+      // The text the shown result was checked for, not the input's current
+      // text: the visitor may have edited it after checking.
+      checked: el.querySelector('#ptCheckerResults')?.childElementCount
+        ? el.querySelector('#ptCheckerResults').dataset.checked : null,
     } : null;
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
 
@@ -4577,6 +4580,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     function doCheck(raw) {
       const resultsEl = document.getElementById('ptCheckerResults');
       if (!resultsEl) return;
+      resultsEl.dataset.checked = raw;
       const input = raw.trim().toUpperCase();
       if (!input) { resultsEl.innerHTML = ''; return; }
 
@@ -4746,13 +4750,13 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
     });
 
     // A re-render puts back what the visitor had; it does not scroll.
+    // Otherwise auto-run from the URL params.
     if (typed) {
-      if (typed.checked) doCheck(typed.value);
+      if (typed.checked != null) doCheck(typed.checked);
       if (typed.focused) {
         prefixInput.focus({ preventScroll: true });
         prefixInput.setSelectionRange(typed.selection[0], typed.selection[1]);
       }
-    // Auto-run from URL params
     } else if (initPrefix) {
       doCheck(initPrefix);
       setTimeout(() => { document.getElementById('ptChecker')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 150);

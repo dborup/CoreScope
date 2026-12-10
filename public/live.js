@@ -3993,20 +3993,17 @@
 
   // #1248: `refresh` re-renders the node already shown (theme-refresh, once
   // on every cold load and on each customizer change). It keeps the current
-  // content on screen until the new one is ready and keeps the scroll
-  // position, instead of a "Loading…" flash that scrolls the pane to the top.
+  // content on screen until the new one is ready, instead of a "Loading…"
+  // flash that scrolls the pane to the top. The paths section already shown
+  // stays in the new render until the fresh one arrives: a "Loading paths…"
+  // line in its place would make the pane shorter for a moment and pull a
+  // scrolled pane up. Replacing the content keeps scrollTop otherwise.
   async function showNodeDetail(pubkey, refresh) {
     activeNodeDetailKey = pubkey;
     const panel = document.getElementById('liveNodeDetail');
     const content = document.getElementById('nodeDetailContent');
     panel.classList.remove('hidden');
     document.getElementById('nodeDetailBackdrop').classList.add('active');
-    const keepScroll = refresh ? [panel.scrollTop, content.scrollTop] : null;
-    const restoreScroll = () => {
-      if (!keepScroll || activeNodeDetailKey !== pubkey) return;
-      panel.scrollTop = keepScroll[0];
-      content.scrollTop = keepScroll[1];
-    };
     if (!refresh) content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
     try {
       const [data, healthData, observersResp] = await Promise.all([
@@ -4081,8 +4078,11 @@
         <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" style="font-size:12px;color:var(--link-color);"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
       </div></div>`;
 
+      const shownPaths = refresh ? document.getElementById('liveNodePaths') : null;
       content.innerHTML = html;
-      restoreScroll();
+      if (shownPaths && shownPaths.querySelector('#livePathsList')) {
+        document.getElementById('liveNodePaths').replaceWith(shownPaths);
+      }
 
       // Fetch paths asynchronously
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300 }).then(pathData => {
@@ -4124,7 +4124,6 @@
           renderPathList(pathData.paths.slice(0, COLLAPSE)) +
           (pathData.paths.length > COLLAPSE ? `<button id="showMorePaths" style="font-size:11px;color:var(--link-color);background:none;border:none;cursor:pointer;padding:4px 0;">Show all ${pathData.paths.length} paths</button>` : '') +
           '</div>';
-        restoreScroll(); // the paths make the pane taller than the first render
         const moreBtn = document.getElementById('showMorePaths');
         if (moreBtn) moreBtn.addEventListener('click', () => {
           document.getElementById('livePathsList').innerHTML = renderPathList(pathData.paths);
