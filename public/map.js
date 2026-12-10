@@ -4231,9 +4231,10 @@
     var roleOrder = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     // #1356 V2: pill background uses the --mc-role-* Wong palette (CSS var),
     // pill text is the role letter (primary, monochrome-safe carrier).
-    // #1407: pill text COLOR now comes from --mc-role-X-text (set by
-    // cb-presets.js + style.css :root defaults), paired per-bg to clear
-    // WCAG 1.4.3 AA on every preset (achromat / trit needed the flip).
+    // #1407: pill text COLOR now comes from --mc-role-X-text, paired
+    // per-bg to clear WCAG 1.4.3 AA. #1265: roles.js syncRoleTextColors()
+    // derives it from the role colour in effect, so server nodeColors and
+    // customizer picks get AA text too, not only the presets.
     var ROLE_BG_VAR = {
       repeater:  'var(--mc-role-repeater)',
       companion: 'var(--mc-role-companion)',

@@ -2050,12 +2050,18 @@
   function renderCounts() {
     const el = document.getElementById('nodeCounts');
     if (!el) return;
+    // ROLE_COLORS reads the live CSS vars on every access: read it once.
+    const rc = ROLE_COLORS;
+    // #1265: the text is black or white, whichever is AA on the role colour
+    // (server nodeColors, a preset or a customizer pick); the old fixed
+    // white was 3.2-3.3:1 on the default room/sensor colours.
+    const textOn = (bg) => (window.MCContrast && window.MCContrast.readableTextOn(bg)) || '#fff';
     el.innerHTML = [
-      { k: 'repeaters', l: 'Repeaters', c: ROLE_COLORS.repeater },
-      { k: 'rooms', l: 'Rooms', c: ROLE_COLORS.room || '#6b7280' },
-      { k: 'companions', l: 'Companions', c: ROLE_COLORS.companion },
-      { k: 'sensors', l: 'Sensors', c: ROLE_COLORS.sensor },
-    ].map(r => `<span class="node-count-pill" style="background:${r.c}">${counts[r.k] || 0} ${r.l}</span>`).join('');
+      { k: 'repeaters', l: 'Repeaters', c: rc.repeater },
+      { k: 'rooms', l: 'Rooms', c: rc.room || '#6b7280' },
+      { k: 'companions', l: 'Companions', c: rc.companion },
+      { k: 'sensors', l: 'Sensors', c: rc.sensor },
+    ].map(r => `<span class="node-count-pill" style="background:${r.c};color:${textOn(r.c)}">${counts[r.k] || 0} ${r.l}</span>`).join('');
   }
 
   function renderLeft() {

@@ -22,9 +22,46 @@
     observer:  '#CC79A7',
     unknown:   '#6b7280'
   };
-  var WONG_ROLE_TEXT_DEFAULTS = {
-    repeater: '#1a1a1a', companion: '#1a1a1a', room: '#1a1a1a',
-    sensor: '#1a1a1a', observer: '#1a1a1a', unknown: '#1a1a1a'
+  var PILL_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
+
+  // #1265 — the ONE WCAG contrast helper for colours known only at run
+  // time (server-config nodeColors, a customizer pick, a CB preset).
+  // _parseColor takes #rgb, #rrggbb and rgb()/rgba() (alpha ignored: the
+  // role fills are opaque); anything else returns null.
+  function _parseColor(c) {
+    var s = String(c == null ? '' : c).trim().toLowerCase();
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+    if (m) {
+      var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    m = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/.exec(s);
+    if (m) return [Math.min(255, +m[1]), Math.min(255, +m[2]), Math.min(255, +m[3])];
+    return null;
+  }
+  function _relLum(rgb) {
+    var lin = function (v) { var s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  }
+  function _contrastRgb(a, b) {
+    var l1 = _relLum(a), l2 = _relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+  // Text colour for an opaque background: black or white, whichever
+  // contrasts more. One of the two always reaches √21 ≈ 4.58:1, so every
+  // background gets AA text (4.5:1). null for an unparsable colour.
+  function readableTextOn(bg) {
+    var rgb = _parseColor(bg);
+    if (!rgb) return null;
+    return _contrastRgb([255, 255, 255], rgb) > _contrastRgb([0, 0, 0], rgb) ? '#ffffff' : '#000000';
+  }
+  window.MCContrast = {
+    parse: _parseColor,
+    ratio: function (a, b) {
+      var x = _parseColor(a), y = _parseColor(b);
+      return x && y ? _contrastRgb(x, y) : null;
+    },
+    readableTextOn: readableTextOn
   };
 
   function _readCssVar(name, fallback) {
@@ -44,6 +81,51 @@
       v = (v || '').trim();
       return v || fallback;
     } catch (e) { return fallback; }
+  }
+
+  // #1265 — derive every --mc-role-X-text from the role colour actually in
+  // effect, so the map's cluster pills (and anything else reading the var)
+  // stay AA for server-config nodeColors, a customizer pick or a CB preset.
+  // Written inline on <body>: that beats the body[data-cb-preset] rules in
+  // style.css, and every pill is a descendant. A colour that is not hex or
+  // rgb() (a CSS name) is resolved through a probe element; an unresolvable
+  // one drops the inline value so the style.css default applies again.
+  // Five getComputedStyle reads, run only when role colours change.
+  function syncRoleTextColors() {
+    if (typeof document === 'undefined' || !document.body) return;
+    var style = document.body.style;
+    if (!style || typeof style.setProperty !== 'function' || typeof style.removeProperty !== 'function') return;
+    for (var i = 0; i < PILL_ROLES.length; i++) {
+      var name = '--mc-role-' + PILL_ROLES[i];
+      var bg = _readCssVar(name, '');
+      var text = readableTextOn(bg) || readableTextOn(_resolveNamedColor(bg));
+      // !important like the #1446 role-colour write, so the inline value
+      // also beats body[data-cb-preset="X"] { --mc-role-X-text: … }.
+      if (text) style.setProperty(name + '-text', text, 'important');
+      else style.removeProperty(name + '-text');
+    }
+  }
+  function _resolveNamedColor(c) {
+    if (!c || typeof getComputedStyle !== 'function' || !document.createElement) return null;
+    try {
+      var probe = document.createElement('span');
+      probe.style.color = c;
+      if (!probe.style.color) return null;
+      probe.style.display = 'none';
+      document.body.appendChild(probe);
+      var out = getComputedStyle(probe).color;
+      document.body.removeChild(probe);
+      return out;
+    } catch (e) { return null; }
+  }
+  window.syncRoleTextColors = syncRoleTextColors;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('cb-preset-changed', syncRoleTextColors);
+    if (typeof document !== 'undefined' && document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', syncRoleTextColors);
+    } else {
+      syncRoleTextColors();
+    }
   }
 
   // Server-config overrides go into this object; the getter prefers them
@@ -126,6 +208,7 @@
       } else {
         targets.forEach(function (s) { s.removeProperty(varName); });
       }
+      syncRoleTextColors();
       return;
     }
     // Capture the current per-target CSS var values before overwriting,
@@ -159,6 +242,7 @@
         s.setProperty(varName, hex);
       }
     });
+    syncRoleTextColors();
   };
   // Back-compat: also export the writable override map so customize.js's
   // `window.ROLE_COLORS[key] = inp.value` style mutation works.
@@ -206,15 +290,7 @@
     function rgbToHex(rgb) {
       return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
     }
-    function relLum(rgb) {
-      var lin = function(v){ var s=v/255; return s<=0.03928 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); };
-      return 0.2126*lin(rgb[0]) + 0.7152*lin(rgb[1]) + 0.0722*lin(rgb[2]);
-    }
-    function contrast(a, b) {
-      var l1 = relLum(a), l2 = relLum(b);
-      var hi = l1>l2?l1:l2, lo = l1>l2?l2:l1;
-      return (hi+0.05) / (lo+0.05);
-    }
+    var contrast = _contrastRgb; // #1265: the shared WCAG ratio
     function readableFg(rgb) {
       // perceived luminance (Rec.601) — matches the M4 test's pick
       var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
@@ -261,15 +337,7 @@
     function rgbToHex(rgb) {
       return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
     }
-    function relLum(rgb) {
-      var lin = function(v){ var s=v/255; return s<=0.03928 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); };
-      return 0.2126*lin(rgb[0]) + 0.7152*lin(rgb[1]) + 0.0722*lin(rgb[2]);
-    }
-    function contrast(a, b) {
-      var l1 = relLum(a), l2 = relLum(b);
-      var hi = l1>l2?l1:l2, lo = l1>l2?l2:l1;
-      return (hi+0.05) / (lo+0.05);
-    }
+    var contrast = _contrastRgb; // #1265: the shared WCAG ratio
     function readableFg(rgb) {
       var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
       return lum > 0.55 ? [26,26,46] : [255,255,255];
