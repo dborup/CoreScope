@@ -490,6 +490,10 @@ func main() {
 		log.Printf("[neighbor-prune] auto-prune enabled: edges older than %d days", nDays)
 	}
 
+	// #1226 M3a: peer CoreScope node lists into peer_nodes. Removes the
+	// rows of unconfigured sources; starts nothing when none is configured.
+	stopPeerNodes, _ := startPeerNodeFetcher(cfg, store)
+
 	// Periodic stats logging (every 5 minutes)
 	statsTicker := time.NewTicker(5 * time.Minute)
 	go func() {
@@ -600,6 +604,7 @@ func main() {
 	pruneQueueTicker.Stop()
 	walCheckpointTicker.Stop()
 	stopWatchdog()
+	stopPeerNodes()
 	store.LogStats() // final stats on shutdown
 	for _, c := range clients {
 		c.Disconnect(5000) // 5s to allow in-flight messages to drain
