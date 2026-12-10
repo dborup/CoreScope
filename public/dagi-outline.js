@@ -12,6 +12,8 @@
  *                     Leaflet's default.
  *   escape(s)         HTML-escapes the credit, which Leaflet's attribution
  *                     control renders as HTML.
+ *   className         optional (#1221): the path's class, 'dagi-outline'
+ *                     by default (the Map's link outline adds its own).
  *   fitTo(bounds)     optional (#1040 M1): does the fit in place of the
  *                     map's own fitBounds with 24 px padding (Live's kiosk
  *                     fits with its safe-area inset and refits on resize).
@@ -75,7 +77,7 @@
     }
 
     function draw(area) {
-      var style = { weight: 2, opacity: 0.9, fillOpacity: 0.06, interactive: false, className: 'dagi-outline' };
+      var style = { weight: 2, opacity: 0.9, fillOpacity: 0.06, interactive: false, className: opts.className || 'dagi-outline' };
       var c = opts.color();
       if (c) { style.color = c; style.fillColor = c; }
       if (area.credit) style.attribution = opts.escape(area.credit);

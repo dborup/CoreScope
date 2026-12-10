@@ -11,11 +11,15 @@
   // #1221: ?observer=<id>, the observer a Position link is about. linkObserverId
   // is the link's id until the observer has been focused once; linkObserver
   // its /api/observers record, drawn whatever the filters and scope for the
-  // rest of this mount; linkObserverArea: the link named the area too, so
-  // the fit takes in its outline.
+  // rest of this mount. ?showpostnr=<code> (F5, owner decision): the area
+  // the link only shows. linkOutline draws it, apart from the one-boundary
+  // slot (a saved Area or DAGI choice keeps the slot, #740 §4.6), and
+  // linkAreaBounds is a Promise of its bounds (null for none); nothing is
+  // selected, saved or scoped by it.
   let linkObserverId = null;
   let linkObserver = null;
-  let linkObserverArea = false;
+  let linkOutline = null;
+  let linkAreaBounds = null;
   let observers = [];
   let filters = { repeater: true, companion: true, room: true, sensor: true, observer: true, lastHeard: '30d', neighbors: false, clustering: localStorage.getItem('meshcore-map-clustering') !== 'false', hashLabels: localStorage.getItem('meshcore-map-hash-labels') !== 'false', statusFilter: localStorage.getItem('meshcore-map-status-filter') || 'all', byteSize: localStorage.getItem('meshcore-map-byte-filter') || 'all', multiByteOverlay: localStorage.getItem('meshcore-map-multibyte-overlay') === 'true', scope: localStorage.getItem('meshcore-map-scope-filter') || 'all', relayedScope: localStorage.getItem('meshcore-map-relayed-scope-filter') || 'all', configuredScope: localStorage.getItem('meshcore-map-configured-scope-filter') || 'all' };
   let selectedReferenceNode = null;  // pubkey of the reference node for neighbor filtering
@@ -383,14 +387,11 @@
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
 
-    // #1221: ?observer=<id> (a Position link), focused after markers load.
+    // #1221: ?observer=<id> (a Position link), focused after markers load;
+    // its ?showpostnr= area starts loading now.
     linkObserverId = urlParams.get('observer') || null;
     linkObserver = null;
-    // The router applied the link's DAGI param before init(): the link names
-    // the area when the selection's own param is in it (a saved choice the
-    // link did not carry is not fitted).
-    const dagiSel = window.DagiFilter ? DagiFilter.getSelected() : null;
-    linkObserverArea = !!(linkObserverId && dagiSel && urlParams.get(dagiSel.param));
+    linkAreaBounds = linkObserverId ? showLinkArea(urlParams.get('showpostnr')) : null;
 
     // If navigated with ?node=PUBKEY, highlight that node after markers load
     targetNodeKey = urlParams.get('node') || null;
@@ -723,16 +724,7 @@
     // may carry its own view (#740 owner decision 7).
     if (window.DagiFilter && window.DagiOutline) {
       DagiFilter.init(document.getElementById('mapDagiFilter'), { beside: document.getElementById('mapControls') });
-      dagiOutline = DagiOutline.create({
-        L, map,
-        fetchJson: function (q) {
-          return fetch('/api/config/dagi/polygons?' + q)
-            .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
-        },
-        decode: DagiFilter.decodeRings,
-        color: boundaryColor,
-        escape: safeEsc,
-      });
+      dagiOutline = createDagiOutline();
       dagiChangeHandler = DagiFilter.onChange(function () {
         loadNodes(); refreshBoundary(true);
         // On a phone the open controls panel covers the whole map, so the
@@ -1983,25 +1975,63 @@
     if (checkbox) checkbox.checked = on;
   }
 
-  // openMarkerPopup(key) opens the popup of the marker drawn for key (a node
-  // public key or an observer id, any case), on the plain layer or in a
-  // cluster; false when there is none.
-  function openMarkerPopup(key) {
+  // A DAGI outline on this map (#740 M3b): the selected area's, or a
+  // Position link's shown area (#1221).
+  function createDagiOutline(className) {
+    return DagiOutline.create({
+      L, map, className,
+      fetchJson: function (q) {
+        return fetch('/api/config/dagi/polygons?' + q)
+          .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
+      },
+      decode: DagiFilter.decodeRings,
+      color: boundaryColor,
+      escape: safeEsc,
+    });
+  }
+
+  // #1221 F5: draws the postnummer a Position link names (?showpostnr=) in
+  // its own outline and resolves to its bounds once loaded; null for none,
+  // an unknown code or DAGI off. The DAGI selection, its storage and the
+  // node scope are left alone.
+  async function showLinkArea(code) {
+    if (!code || !window.DagiFilter || !window.DagiOutline) return null;
+    const mine = map;
+    try {
+      // A page left (or left and re-entered) meanwhile draws nothing.
+      if (!(await DagiFilter.enabled()) || !mine || map !== mine) return null;
+      const q = DagiFilter.polygonQueryFor({ param: 'postnr', code: String(code) });
+      if (!q) return null;
+      if (!linkOutline) linkOutline = createDagiOutline('dagi-outline dagi-outline-link');
+      linkOutline.show(q, { fit: false });
+      return await linkOutline.bounds();
+    } catch (_) { return null; }
+  }
+
+  // findMarker(key): the marker drawn for key (a node public key or an
+  // observer id, any case), on the plain layer or in a cluster; null when
+  // there is none.
+  function findMarker(key) {
     const want = String(key || '').toLowerCase();
-    let found = false;
+    let found = null;
     const findIn = function (layer) {
       if (found || !layer || !layer.eachLayer) return;
       layer.eachLayer(m => {
-        if (found) return;
-        if (m._nodeKey && String(m._nodeKey).toLowerCase() === want && m.openPopup) {
-          m.openPopup();
-          found = true;
-        }
+        if (!found && m._nodeKey && String(m._nodeKey).toLowerCase() === want) found = m;
       });
     };
     findIn(markerLayer);
-    if (!found) findIn(clusterGroup);
+    findIn(clusterGroup);
     return found;
+  }
+
+  // openMarkerPopup(key) opens the popup of findMarker(key); false when
+  // there is none.
+  function openMarkerPopup(key) {
+    const m = findMarker(key);
+    if (!m || !m.openPopup) return false;
+    m.openPopup();
+    return true;
   }
 
   // #1221: the record of the linked observer with a position: from the map's
@@ -2029,16 +2059,57 @@
   // observer, or centre on the observer alone, then open its popup.
   async function focusLinkObserver(obs, current) {
     const at = L.latLng(obs.lat, obs.lon);
-    let area = null;
-    if (linkObserverArea && dagiOutline) {
-      area = await dagiOutline.bounds();
-      if (!current()) return;
-    }
-    if (area) map.fitBounds(L.latLngBounds(area).extend(at), { padding: [40, 40], maxZoom: 14 });
-    else map.setView(at, 14);
+    const area = linkAreaBounds ? await linkAreaBounds : null;
+    if (!current()) return;
+    if (area) { fitLinkArea(obs, at, area); return; }
+    map.setView(at, 14);
     mapTimeout(() => {
       if (!openMarkerPopup(obs.id)) console.warn('[map] Linked observer marker not found:', obs.id);
     }, 500);
+  }
+
+  // #1221: the link's popup names the observer (bold) and what it is
+  // ("Observer · 8200 Aarhus N"); a tap on the marker opens its full popup.
+  // Built as DOM, no HTML parsed.
+  function linkPopupContent(obs) {
+    const box = document.createElement('div');
+    box.className = 'map-popup map-link-popup-body';
+    const name = document.createElement('strong');
+    name.textContent = obs.name || obs.id || 'Unknown';
+    const what = document.createElement('div');
+    what.className = 'text-muted';
+    const pn = obs.postnummer && typeof obs.postnummer === 'object' && obs.postnummer.code
+      ? ' · ' + obs.postnummer.code + (obs.postnummer.name ? ' ' + obs.postnummer.name : '') : '';
+    what.textContent = 'Observer' + pn;
+    box.appendChild(name);
+    box.appendChild(what);
+    return box;
+  }
+
+  // #1221 F2: the area and the observer in view, and the observer's popup
+  // beside the area, not over it. The popup is measured first; the fit
+  // keeps a band that tall free above the area (paddingTopLeft), and the
+  // popup opens in that band above the observer (inside the map sideways),
+  // with no autopan, a dashed leader down to the marker. A tap on the
+  // marker opens the marker's own popup, which closes this one and its
+  // leader.
+  function fitLinkArea(obs, at, area) {
+    const popup = L.popup({ autoPan: false, maxWidth: 280, className: 'map-link-popup' })
+      .setLatLng(at).setContent(linkPopupContent(obs)).openOn(map);
+    const el = popup.getElement();
+    const h = (el ? el.offsetHeight : 160) + 20; // + the tip below the box
+    const w = el ? el.offsetWidth : 280;
+    const pad = 24;
+    const bounds = L.latLngBounds(area).extend(at);
+    map.fitBounds(bounds, { paddingTopLeft: [pad, h + pad + 8], paddingBottomRight: [pad, pad], maxZoom: 14, animate: false });
+    const size = map.getSize();
+    const top = map.latLngToContainerPoint(L.latLng(bounds.getNorth(), obs.lon)).y;
+    const mx = map.latLngToContainerPoint(at).x;
+    const x = Math.min(Math.max(mx, w / 2 + 8), Math.max(w / 2 + 8, size.x - w / 2 - 8));
+    const anchor = map.containerPointToLatLng(L.point(x, top - 8));
+    popup.setLatLng(anchor);
+    const leader = L.polyline([anchor, at], { weight: 2, dashArray: '4 4', interactive: false, className: 'map-link-leader' }).addTo(map);
+    popup.on('remove', () => { if (map) map.removeLayer(leader); });
   }
 
   async function loadNodesRequest(req, alive) {
@@ -3903,7 +3974,8 @@
     if (window.DagiFilter) DagiFilter.release(document.getElementById('mapDagiFilter'));
     if (dagiOutline) dagiOutline.clear();
     dagiOutline = null;
-    linkObserverId = linkObserver = null;
+    if (linkOutline) linkOutline.clear();
+    linkObserverId = linkObserver = linkOutline = linkAreaBounds = null;
     areaBoundaryPending = false;
     // #123: one theme observer and tile-provider listener per mount; before
     // this every mount added both for good, and each kept setting URLs on

@@ -4,9 +4,16 @@
  * public/observer-approx.js in a vm sandbox with a tiny fake DOM that throws
  * on innerHTML, so the link is built with createElement + textContent.
  *
- *   GPS with a postnummer -> #/map?postnr=<code>&observer=<id>
+ *   GPS with a postnummer -> #/map?observer=<id>&showpostnr=<code>
+ *                            (show only: never a DAGI filter param, F5)
  *   GPS without a town    -> #/map?observer=<id> (no area)
  *   ≈ estimate, None      -> null; the cell keeps its help button
+ *
+ * The owner guide documents the link (review F6).
+ *
+ * And public/dagi-outline.js (review F1): bounds() waits for the load in
+ * flight (the Map's fit must not run before the outline is in), is null
+ * for none or a failed load, and create({ className }) names the path.
  */
 'use strict';
 
@@ -69,13 +76,21 @@ t('positionMapHash is exported', () => {
 });
 
 t('GPS with a postnummer: #/map with the area and the observer', () => {
-  assert.strictEqual(P.positionMapHash(town), '#/map?postnr=4760&observer=' + ID);
+  assert.strictEqual(P.positionMapHash(town), '#/map?observer=' + ID + '&showpostnr=4760');
+});
+
+t('F5: the link only shows the area: it carries no DAGI filter param', () => {
+  // postnr/kommune/landsdel/dkregion are the DAGI filter's own params
+  // (dagi-filter.js PARAMS); the router would select and save them.
+  const q = params(P.positionMapHash(town));
+  for (const k of ['postnr', 'kommune', 'landsdel', 'dkregion']) assert.ok(!q.has(k), k + ' in ' + q);
+  assert.strictEqual(q.get('showpostnr'), '4760');
 });
 
 t('GPS without a postnummer: the observer, no area', () => {
   const h = P.positionMapHash(plain);
   assert.strictEqual(h, '#/map?observer=abc');
-  assert.ok(!params(h).has('postnr'));
+  assert.ok(!params(h).has('postnr') && !params(h).has('showpostnr'));
   // An empty or malformed postnummer is the same as none.
   assert.strictEqual(P.positionMapHash(Object.assign({}, plain, { postnummer: { code: '', name: 'x' } })), '#/map?observer=abc');
   assert.strictEqual(P.positionMapHash(Object.assign({}, plain, { postnummer: 'oops' })), '#/map?observer=abc');
@@ -93,7 +108,7 @@ t('the id and the code are URL-encoded, never raw', () => {
   const h = P.positionMapHash({ id: 'a&b=c#d', hasPosition: true, postnummer: { code: '47&60', name: 'x' } });
   const q = params(h);
   assert.strictEqual(q.get('observer'), 'a&b=c#d');
-  assert.strictEqual(q.get('postnr'), '47&60');
+  assert.strictEqual(q.get('showpostnr'), '47&60');
   assert.ok(!/#d/.test(h.slice(1)), 'a raw # would end the hash: ' + h);
 });
 
@@ -102,7 +117,7 @@ t('positionCell { mapLink: true }: GPS town is an <a href> with the town as its 
   const links = all(cell, n => n.tagName === 'A');
   assert.strictEqual(links.length, 1);
   const a = links[0];
-  assert.strictEqual(a.getAttribute('href'), '#/map?postnr=4760&observer=' + ID);
+  assert.strictEqual(a.getAttribute('href'), '#/map?observer=' + ID + '&showpostnr=4760');
   assert.strictEqual(a.textContent, '4760 Vordingborg');
   assert.strictEqual(cell.textContent, '4760 Vordingborg');
   assert.strictEqual(cell.getAttribute('data-position'), 'gps');
@@ -144,5 +159,86 @@ t('the detail card and the slide-over ask for the link', () => {
   assert.ok(/positionCell\(o, document, null, \{ mapLink: true \}\)/.test(obs), 'observers.js slide-over');
 });
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-if (failed) process.exit(1);
+t('F6: the owner guide documents the clickable town and ?observer=', () => {
+  const g = fs.readFileSync(path.join(__dirname, 'docs/user-guide/owner-guide.md'), 'utf8');
+  const sec = g.slice(g.indexOf("## Set your observer's position"), g.indexOf('## Observer score'));
+  assert.ok(sec.length > 100, 'no position section');
+  assert.ok(sec.includes('#/map?observer=<id>&showpostnr=<postnummer>'), 'the link');
+  assert.ok(sec.includes('#/map?observer=<id>`'), 'the observer-only link');
+  assert.ok(/only shows the area/.test(sec), 'show only (F5)');
+  assert.ok(/\*\*GPS\*\*/.test(sec) && /8200 Aarhus N/.test(sec), 'the town label');
+});
+
+// ---- dagi-outline.js bounds() (review F1) ----
+const octx = { window: {}, Promise, Map };
+vm.createContext(octx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/dagi-outline.js'), 'utf8'), octx);
+const DO = octx.window.DagiOutline;
+const B8200 = [[56.17, 10.12], [56.24, 10.22]];
+function outlineWith(fetchJson, extra) {
+  const onMap = new Set();
+  const polys = [];
+  const map = { removeLayer(l) { onMap.delete(l); }, hasLayer(l) { return onMap.has(l); }, fitBounds() { throw new Error('bounds() must not fit'); } };
+  const L = { polygon(rings, style) { const p = { rings, style, addTo() { onMap.add(p); return p; } }; polys.push(p); return p; } };
+  const o = DO.create(Object.assign({ L, map, fetchJson, decode: r => ({ rings: r.rings, bounds: r.bounds }), color: () => '', escape: x => x }, extra));
+  return { o, polys, onMap };
+}
+function deferred() { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); return { p, res, rej }; }
+const tests = [];
+function ta(name, fn) { tests.push([name, fn]); }
+
+ta('bounds() with no area: null', async () => {
+  const { o } = outlineWith(() => { throw new Error('no fetch'); });
+  assert.strictEqual(await o.bounds(), null);
+});
+
+ta('bounds() waits for the load in flight, then gives the area\'s bounds', async () => {
+  const d = deferred();
+  const { o, polys } = outlineWith(() => d.p);
+  o.show('layer=postnr&code=8200', { fit: false });
+  let got = 'pending';
+  const b = o.bounds().then(v => { got = v; });
+  await new Promise(r => setTimeout(r, 20));
+  assert.strictEqual(got, 'pending', 'bounds() settled before the outline loaded');
+  d.res({ rings: [[[56.17, 10.12], [56.24, 10.22], [56.2, 10.15]]], bounds: B8200 });
+  await b;
+  assert.deepStrictEqual(got, B8200);
+  assert.strictEqual(polys.length, 1, 'the outline is drawn by the time bounds() resolves');
+});
+
+ta('bounds() after a failed load: null', async () => {
+  const { o } = outlineWith(() => Promise.reject(new Error('HTTP 502')));
+  o.show('layer=postnr&code=8200');
+  assert.strictEqual(await o.bounds(), null);
+});
+
+ta('bounds() of a cached area: at once, no new request', async () => {
+  let calls = 0;
+  const { o } = outlineWith(() => { calls++; return Promise.resolve({ rings: [[[1, 2], [3, 4], [5, 6]]], bounds: B8200 }); });
+  await o.show('layer=postnr&code=8200');
+  assert.deepStrictEqual(await o.bounds(), B8200);
+  o.clear();
+  assert.strictEqual(await o.bounds(), null, 'cleared: none');
+  await o.show('layer=postnr&code=8200');
+  assert.deepStrictEqual(await o.bounds(), B8200);
+  assert.strictEqual(calls, 1);
+});
+
+ta('create({ className }) names the path; the default stays dagi-outline', async () => {
+  const resp = { rings: [[[1, 2], [3, 4], [5, 6]]], bounds: B8200 };
+  const a = outlineWith(() => Promise.resolve(resp));
+  await a.o.show('q');
+  assert.strictEqual(a.polys[0].style.className, 'dagi-outline');
+  const b = outlineWith(() => Promise.resolve(resp), { className: 'dagi-outline dagi-outline-link' });
+  await b.o.show('q');
+  assert.strictEqual(b.polys[0].style.className, 'dagi-outline dagi-outline-link');
+});
+
+(async () => {
+  for (const [name, fn] of tests) {
+    try { await fn(); passed++; console.log('  ✓ ' + name); }
+    catch (e) { failed++; console.error('  ✗ ' + name + ': ' + e.message); }
+  }
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) process.exit(1);
+})();

@@ -3,22 +3,32 @@
  * its own Go server through the #1055 harness (tests/e2e-1055-live.js), over
  * a migrated copy of the fixture seeded with
  * test-fixtures/seed-1221-gps-postnummer.sql (a GPS observer in 8200 Aarhus
- * N, one in Berlin with no postnummer, one #1122 estimate).
+ * N, one in Berlin with no postnummer, one #1122 estimate) and
+ * test-fixtures/seed-1221-position-map.sql (a repeater 15 m from the Aarhus
+ * N observer, so clustering would take the observer in), with one test
+ * Area AARHUS.
  *
  *   1. API: the Aarhus N observer has lat/lon on /api/observers (the detail
  *      sends none, so the Map reads the list) and is in ?postnr=8200.
  *   2. 1280x800 and 375x560 (touch, real taps), light and dark: on the
  *      detail page the Position card's "8200 Aarhus N" is a link
- *      (#/map?postnr=8200&observer=<id>); following it opens the Map with
- *      the 8200 outline drawn and in view, the observer's marker in view and
- *      marked (.map-link-target) with its popup open; Back returns to the
- *      observer page. The slide-over's link does the same (phone). The ≈
- *      estimate keeps its help button, no link.
+ *      (#/map?observer=<id>&showpostnr=8200); following it opens the Map
+ *      with the 8200 outline drawn and in view, the observer's marker in
+ *      view, unclustered and marked (.map-link-target) and its popup open
+ *      above the area, not over it (review F2); nothing is selected, saved
+ *      or scoped (F5); Back returns to the observer page. The slide-over's
+ *      link does the same (phone) and does not reach into the Region row
+ *      above it (F3). The ≈ estimate keeps its help button, no link.
  *   3. The Observer and Repeater filters off (the Map keeps them for the
  *      session; the observer page is reached in-app), the link still shows
  *      the observer, marked, with its popup.
  *   4. Plain GPS (Berlin, no postnummer): "GPS" links to #/map?observer=<id>
  *      with no area; the map centres on it, popup open.
+ *   5. Review F1/F4/F5: a saved DAGI choice of 8000 stays selected and saved
+ *      and keeps the node scope (the observer comes from the unscoped list);
+ *      a saved Area keeps its slot and the link's outline is still drawn;
+ *      the polygons held back 3 s are still fitted; the focus runs once (a
+ *      pan, then a Last heard reload, keeps the view).
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, SCREENSHOT_DIR, CHROMIUM_PATH, E2E_PORT_BASE.
@@ -39,7 +49,11 @@ const GPS_IN = '1221c10000000000000000000000000000000000000000000000000000000001
 const GPS_OUT = '1221c20000000000000000000000000000000000000000000000000000000002';
 const APPROX = '1221c30000000000000000000000000000000000000000000000000000000003';
 const NAME = 'E2E 1221 Aarhus N';
-const SEED = 'test-fixtures/seed-1221-gps-postnummer.sql';
+const SEED = ['test-fixtures/seed-1221-gps-postnummer.sql', 'test-fixtures/seed-1221-position-map.sql'];
+const AREAS = { AARHUS: { label: 'Aarhus test area', latMin: 56.0, latMax: 56.3, lonMin: 10.0, lonMax: 10.4 } };
+const HREF = '#/map?observer=' + GPS_IN + '&showpostnr=8200';
+const DAGI_KEY = 'meshcore-dagi-filter';
+const AREA_KEY = 'meshcore-area-filter';
 const CARD = '[data-testid="obs-detail-position"]';
 const LINK = CARD + ' a.obs-position-map-link';
 
@@ -63,6 +77,9 @@ async function newPage(browser, theme, viewport, touch, storage) {
   const page = await context.newPage();
   page._errors = [];
   page.on('pageerror', e => page._errors.push(String(e)));
+  // The node list requests (the map's and the lists'), for the scope.
+  page._nodeReqs = [];
+  page.on('request', r => { const u = new URL(r.url()); if (u.pathname === '/api/nodes') page._nodeReqs.push(u.searchParams); });
   return page;
 }
 
@@ -83,8 +100,8 @@ async function mapState(page, wantOutline) {
   await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 20000 });
   await page.waitForSelector('.leaflet-marker-icon.map-link-target', { timeout: 15000 });
   await page.waitForSelector('.leaflet-popup', { timeout: 15000 });
-  if (wantOutline) await page.waitForSelector('path.dagi-outline', { timeout: 15000 });
-  await page.waitForTimeout(600); // the popup's autopan
+  if (wantOutline) await page.waitForSelector('path.dagi-outline-link', { timeout: 15000 });
+  await page.waitForTimeout(600);
   return page.evaluate(() => {
     const box = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
     const marked = document.querySelectorAll('.leaflet-marker-icon.map-link-target');
@@ -93,26 +110,62 @@ async function mapState(page, wantOutline) {
       map: box(document.getElementById('leaflet-map')),
       marker: box(marked[0]),
       markedCount: marked.length,
-      outline: box(document.querySelector('path.dagi-outline')),
+      outline: box(document.querySelector('path.dagi-outline-link')),
+      slotOutline: box(document.querySelector('path.dagi-outline:not(.dagi-outline-link)')),
+      leader: box(document.querySelector('path.map-link-leader')),
+      popupBox: box(document.querySelector('.leaflet-popup')),
+      popups: document.querySelectorAll('.leaflet-popup').length,
       popup: (document.querySelector('.leaflet-popup') || {}).textContent || '',
+      clustered: !!document.querySelector('.leaflet-marker-icon.map-link-target.marker-cluster'),
+      dagi: window.DagiFilter ? window.DagiFilter.getSelected() : 'no DagiFilter',
+      dagiSaved: localStorage.getItem('meshcore-dagi-filter'),
+      areaSaved: localStorage.getItem('meshcore-area-filter'),
     };
   });
 }
 
 const inside = (b, m, slack) => b && b.l >= m.l - slack && b.r <= m.r + slack && b.t >= m.t - slack && b.b <= m.b + slack;
+const overlap = (a, b) => !!(a && b) && a.l < b.r - 1 && b.l < a.r - 1 && a.t < b.b - 1 && b.t < a.b - 1;
+
+// Review F2: the whole area is in view and the popup is outside it (above
+// it, with its leader down to the marker), inside the map, and not over
+// the marker.
+function assertAreaView(s, where) {
+  assert.ok(s.outline && s.outline.w > 20 && s.outline.h > 20, where + ': the outline is drawn: ' + JSON.stringify(s.outline));
+  assert.ok(inside(s.outline, s.map, 2), where + ': the 8200 outline is not in view: ' + JSON.stringify(s));
+  assert.ok(s.outline.w * s.outline.h > 0.05 * s.map.w * s.map.h, where + ': the area is too small to see: ' + JSON.stringify(s));
+  assert.equal(s.popups, 1, where + ': one popup');
+  assert.ok(!overlap(s.popupBox, s.outline), where + ': the popup covers the area outline: ' + JSON.stringify({ popup: s.popupBox, outline: s.outline }));
+  assert.ok(inside(s.popupBox, s.map, 1), where + ': the popup is not inside the map: ' + JSON.stringify({ popup: s.popupBox, map: s.map }));
+  assert.ok(!overlap(s.popupBox, s.marker), where + ': the popup covers the marker');
+  assert.ok(s.leader && s.leader.h > 4, where + ': no leader from the popup to the marker: ' + JSON.stringify(s.leader));
+}
+
+// Review F5: the link selected, saved and scoped nothing; `saved` is the
+// viewer's own DAGI choice before the tap (or null), which stays.
+function assertShowOnly(page, s, saved, where) {
+  const q = new URLSearchParams(s.hash.split('?')[1] || '');
+  assert.notEqual(q.get('postnr'), '8200', where + ': the link selected 8200: ' + s.hash);
+  assert.equal(s.dagiSaved, saved ? JSON.stringify(saved) : null, where + ': the saved DAGI choice changed');
+  assert.deepEqual(s.dagi, saved, where + ': the DAGI selection changed');
+  const scoped = page._nodeReqs.map(p => p.get('postnr'));
+  assert.ok(page._nodeReqs.length > 0, where + ': no node list request');
+  assert.ok(scoped.every(v => v === (saved ? saved.code : null)), where + ': the node scope changed: ' + JSON.stringify(scoped));
+}
 
 function assertArea(s, where) {
   assert.ok(s.marker && s.marker.w > 0, where + ': no marked marker');
   assert.equal(s.markedCount, 1, where + ': one marked marker');
   assert.ok(inside(s.marker, s.map, 0), where + ': the observer marker is outside the map: ' + JSON.stringify(s));
   assert.ok(s.popup.includes(NAME), where + ': the open popup is not the observer\'s: ' + s.popup.slice(0, 120));
+  assert.ok(!s.clustered, where + ': the linked observer is in a cluster');
 }
 
 async function viaDetail(page, base, theme, label, touch) {
   await page.goto(base + '/#/observers/' + GPS_IN);
   await page.waitForSelector(LINK, { timeout: 20000 });
   const link = await page.$eval(LINK, a => ({ href: a.getAttribute('href'), text: a.textContent, label: a.getAttribute('aria-label') }));
-  assert.equal(link.href, '#/map?postnr=8200&observer=' + GPS_IN);
+  assert.equal(link.href, HREF);
   assert.equal(link.text, '8200 Aarhus N');
   assert.ok(/map/i.test(link.label), 'aria-label: ' + link.label);
   const tall = await page.$eval(LINK, a => a.getBoundingClientRect().height);
@@ -127,16 +180,11 @@ async function viaDetail(page, base, theme, label, touch) {
   await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
   const s = await mapState(page, true);
   const q = new URLSearchParams(s.hash.split('?')[1] || '');
-  assert.equal(q.get('postnr'), '8200', s.hash);
+  assert.equal(q.get('showpostnr'), '8200', s.hash);
   assert.equal(q.get('observer'), GPS_IN, s.hash);
   assertArea(s, label + ' ' + theme);
-  // The area is in view: the fit put the whole outline on the map (the
-  // popup's autopan may shift it by the popup's height, so a phone allows
-  // that much).
-  const slack = touch ? 200 : 2;
-  assert.ok(s.outline && s.outline.w > 20 && s.outline.h > 20, 'the outline is drawn: ' + JSON.stringify(s.outline));
-  assert.ok(inside(s.outline, s.map, slack), label + ': the 8200 outline is not in view: ' + JSON.stringify(s));
-  assert.ok(s.outline.w * s.outline.h > 0.05 * s.map.w * s.map.h, label + ': the area is too small to see: ' + JSON.stringify(s));
+  assertAreaView(s, label + ' ' + theme);
+  assertShowOnly(page, s, null, label + ' ' + theme);
   await shot(page, label + '-map-' + theme);
   await page.goBack();
   await page.waitForFunction(id => location.hash === '#/observers/' + id, GPS_IN, { timeout: 10000 });
@@ -148,7 +196,7 @@ async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1221-map-'));
   console.log('\n=== #1221 Position opens the Map E2E ===');
-  const srv = await startServer(serverBin, dir, {}, SEED);
+  const srv = await startServer(serverBin, dir, AREAS, SEED);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
     await step('API: the GPS observer has lat/lon on the list (none on the detail) and is in ?postnr=8200', async () => {
@@ -183,10 +231,34 @@ async function main() {
         await page.waitForSelector('#obsTable tbody tr[data-observer-id="' + GPS_IN + '"]', { timeout: 20000 });
         await tapWhenSettled(page, '#obsTable tbody tr[data-observer-id="' + GPS_IN + '"] [data-testid="obs-cell-name"]', { minHeight: 20 });
         await page.waitForSelector(SLIDE_LINK, { timeout: 10000 });
-        assert.equal(await page.$eval(SLIDE_LINK, a => a.getAttribute('href')), '#/map?postnr=8200&observer=' + GPS_IN);
+        assert.equal(await page.$eval(SLIDE_LINK, a => a.getAttribute('href')), HREF);
+        // Review F3: the 44 px tap box stays out of the Region row above.
+        const rows = await page.$eval(SLIDE_LINK, a => {
+          const dd = a.closest('dd');
+          const prev = dd.previousElementSibling && dd.previousElementSibling.previousElementSibling; // the Region <dd>
+          const box = el => { const r = el.getBoundingClientRect(); return { t: r.top, b: r.bottom, h: r.height }; };
+          return { link: box(a), prev: box(prev), prevLabel: dd.previousElementSibling.previousElementSibling.previousElementSibling.textContent };
+        });
+        assert.equal(rows.prevLabel, 'Region', JSON.stringify(rows));
+        assert.ok(rows.link.h >= 43.5, 'the slide-over link is ' + rows.link.h + ' px tall');
+        assert.ok(rows.link.t >= rows.prev.b, 'the link reaches into the Region row: ' + JSON.stringify(rows));
+        // Every point of the Region row is the Region row's, not the link.
+        const hits = await page.$eval(SLIDE_LINK, a => {
+          const prev = a.closest('dd').previousElementSibling.previousElementSibling;
+          const r = prev.getBoundingClientRect();
+          const out = [];
+          for (let i = 0; i < 10; i++) {
+            const el = document.elementFromPoint(r.left + 4 + (i % 5) * 12, r.top + 1 + Math.floor(i / 5) * (r.height - 2));
+            out.push(!!(el && el.closest('a.obs-position-map-link')));
+          }
+          return out;
+        });
+        assert.ok(hits.every(h => !h), 'Region-row points that open the Map: ' + JSON.stringify(hits));
         await follow(page, SLIDE_LINK, true);
         await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
-        assertArea(await mapState(page, true), 'slide-over');
+        const s = await mapState(page, true);
+        assertArea(s, 'slide-over');
+        assertAreaView(s, 'slide-over');
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });
@@ -216,6 +288,87 @@ async function main() {
         assert.deepEqual(off, [false, false], 'the filters are not off on the Map: ' + JSON.stringify(off));
         assertArea(s, 'filters off');
         await shot(page, 'filters-off-dark');
+      } finally { await page.context().close(); }
+    });
+    await step('F5: a saved choice of 8000 stays selected, saved and scoping; the link only shows 8200', async () => {
+      const saved = { param: 'postnr', code: '8000' };
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 }, false, { [DAGI_KEY]: JSON.stringify(saved) });
+      try {
+        await page.goto(srv.base + '/#/observers/' + GPS_IN);
+        await page.waitForSelector(LINK, { timeout: 20000 });
+        page._nodeReqs.length = 0;
+        await follow(page, LINK, false);
+        await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
+        const s = await mapState(page, true);
+        // The 8000-scoped observer list leaves the 8200 observer out: it
+        // comes from the unscoped one.
+        assertArea(s, 'saved 8000');
+        assertAreaView(s, 'saved 8000');
+        assertShowOnly(page, s, saved, 'saved 8000');
+        assert.ok(s.slotOutline, 'the saved choice\'s own outline is drawn too');
+        await shot(page, 'saved-8000');
+        // The lists: the Nodes list is still scoped to 8000, not 8200.
+        page._nodeReqs.length = 0;
+        const listed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/nodes', { timeout: 20000 });
+        await page.goto(srv.base + '/#/nodes');
+        await listed;
+        const after = await page.evaluate(k => [localStorage.getItem(k), window.DagiFilter.getSelected()], DAGI_KEY);
+        assert.deepEqual(after, [JSON.stringify(saved), saved]);
+        assert.ok(page._nodeReqs.every(q => q.get('postnr') === '8000'), 'the Nodes list scope: ' + JSON.stringify(page._nodeReqs.map(q => q.get('postnr'))));
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
+    });
+    await step('F4: a saved Area keeps its slot and the link\'s 8200 outline is still drawn and fitted', async () => {
+      const page = await newPage(browser, 'dark', { width: 375, height: 560 }, true, { [AREA_KEY]: 'AARHUS' });
+      try {
+        await page.goto(srv.base + '/#/observers/' + GPS_IN);
+        await page.waitForSelector(LINK, { timeout: 20000 });
+        await follow(page, LINK, true);
+        await page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 10000 });
+        const s = await mapState(page, true);
+        assertArea(s, 'saved Area');
+        assertAreaView(s, 'saved Area');
+        assert.equal(s.areaSaved, 'AARHUS', 'the saved Area changed');
+        assert.equal(s.slotOutline, null, 'the Area keeps the slot: no selected DAGI outline');
+        await shot(page, 'saved-area-dark');
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
+    });
+    await step('F1: the polygons held back 3 s: the fit waits for the outline', async () => {
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+      try {
+        await page.route('**/api/config/dagi/polygons*', async route => {
+          await new Promise(r => setTimeout(r, 3000));
+          await route.continue();
+        });
+        await page.goto(srv.base + '/#/observers/' + GPS_IN);
+        await page.waitForSelector(LINK, { timeout: 20000 });
+        await follow(page, LINK, false);
+        const s = await mapState(page, true);
+        assertArea(s, 'held polygons');
+        assertAreaView(s, 'held polygons');
+      } finally { await page.context().close(); }
+    });
+    await step('F1: the focus runs once: a pan, then a Last heard reload, keeps the view', async () => {
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+      try {
+        await page.goto(srv.base + '/' + HREF);
+        await mapState(page, true);
+        const m = await page.$eval('#leaflet-map', el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height * 0.75 }; });
+        const before = await page.evaluate(() => localStorage.getItem('map-view'));
+        await page.mouse.move(m.x, m.y);
+        await page.mouse.down();
+        await page.mouse.move(m.x - 150, m.y - 60, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(500);
+        const panned = await page.evaluate(() => localStorage.getItem('map-view'));
+        assert.notEqual(panned, before, 'the drag did not move the map');
+        const reload = page.waitForResponse(r => new URL(r.url()).pathname === '/api/nodes' && new URL(r.url()).searchParams.get('lastHeard') === '7d', { timeout: 15000 });
+        await page.evaluate(() => { const sel = document.getElementById('mcLastHeard'); sel.value = '7d'; sel.dispatchEvent(new Event('change', { bubbles: true })); });
+        await reload;
+        await page.waitForTimeout(1500);
+        assert.equal(await page.evaluate(() => localStorage.getItem('map-view')), panned, 'the reload moved the view back');
+        assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });
     await step('plain GPS (Berlin): "GPS" opens the Map at the observer, no area', async () => {

@@ -348,17 +348,19 @@
   }
 
   // positionMapHash(o) -> the Map link for a GPS observer (#1221): the
-  // postnummer area it is in and the observer itself
-  // ("#/map?postnr=4760&observer=<id>"), or only the observer when it has no
-  // postnummer ("#/map?observer=<id>"); null for ≈, None or no id. The Map
-  // fits the area and the observer and opens the observer's popup (map.js
-  // ?observer=).
+  // observer itself and the postnummer area it is in
+  // ("#/map?observer=<id>&showpostnr=4760"), or only the observer when it
+  // has no postnummer ("#/map?observer=<id>"); null for ≈, None or no id.
+  // The Map fits the area and the observer and opens the observer's popup
+  // (map.js ?observer=). showpostnr only shows the area (owner decision,
+  // review F5): unlike ?postnr= it is not the DAGI filter, so the viewer's
+  // saved area and the node scope stay as they were.
   function positionMapHash(o) {
     if (!o || o.id == null || o.id === '' || positionState(o) !== 'gps') return null;
     var q = new URLSearchParams();
     var code = o.postnummer && typeof o.postnummer === 'object' ? String(o.postnummer.code || '') : '';
-    if (code) q.set('postnr', code);
     q.set('observer', String(o.id));
+    if (code) q.set('showpostnr', code);
     return '#/map?' + q.toString();
   }
 

@@ -8601,6 +8601,11 @@ p.scope-check-note { margin: 6px 0 0; }
   text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px;
 }
 .obs-position-map-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1221 review F3: in the slide-over's tight list (6 px between rows) the
+ * padding would reach into the Region row above, so there the link is a
+ * 44 px box of its own (an inline-block, no flex: #1182 F1) and its row
+ * grows to fit it. */
+.slide-over-dl .obs-position-map-link { display: inline-block; line-height: 1.25; padding-block: calc((44px - 1.25em) / 2); }
 .obs-position-help-btn .obs-approx-badge { cursor: pointer; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
@@ -8862,3 +8867,6 @@ p.scope-check-note { margin: 6px 0 0; }
 /* #1221: the observer a Position link opened the Map at, marked beside its
  * open popup. */
 .leaflet-marker-icon.map-link-target { filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 6px var(--accent)); z-index: 1000 !important; }
+/* #1221 review F2: the dashed leader from the link's popup (above the
+ * area) down to the observer. */
+path.map-link-leader { stroke: var(--accent); }
