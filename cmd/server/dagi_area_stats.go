@@ -528,7 +528,7 @@ func (b *dagiAreaBuilder) addTx(tx *StoreTx, relayHashes []uint64) {
 		return
 	}
 	b.seq++
-	hops := len(txGetParsedPath(tx))
+	hops := len(hopStatsPath(tx)) // firmware path limits, TRACE completed hops (#1033)
 	for _, o := range tx.Observations {
 		an := b.observerNode(o)
 		if an == nil {

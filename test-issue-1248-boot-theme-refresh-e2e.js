@@ -17,6 +17,9 @@
  *     An unfocused postcode keeps its hint; so does an edited postcode in
  *     the first-visit chooser (#/home?postnr=).
  *   - The boot refresh still brings the server's home config to Home.
+ *   - The Home recruiting card (#1034 M3) stays drawn over the boot refresh
+ *     with no second comparison request, and a refresh with other gap links
+ *     replaces only its recruiting links.
  *   - A real customizer theme change re-colours Home (the --accent the page
  *     reads) and keeps the open health card.
  *   - Home: the packet journey and the observer list (still modal) stay
@@ -62,7 +65,7 @@ function countRefreshes() {
   });
 }
 
-async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName } = {}) {
+async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName, gapLinks } = {}) {
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.hasTouch, isMobile: vp.isMobile });
   await ctx.addInitScript(countRefreshes);
   await ctx.addInitScript(([myNodes, lvl]) => {
@@ -79,6 +82,17 @@ async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName } 
     if (siteName) body.branding = Object.assign({}, body.branding, { siteName });
     await route.fulfill({ response: res, json: body });
   });
+  // gapLinks: dagiGapLinks routed into the real client config, which turns
+  // on the Home recruiting card (#1034 M3; the fixture server has DAGI on).
+  if (gapLinks) {
+    await ctx.route(/\/api\/config\/client$/, async (route) => {
+      try {
+        const real = await (await route.fetch()).json();
+        real.dagiGapLinks = gapLinks;
+        await route.fulfill({ json: real });
+      } catch (_) { /* the context closed while this was in flight */ }
+    });
+  }
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
@@ -204,6 +218,46 @@ async function tap(page, vp, selector) {
         .filter(el => !el || !el.isConnected || document.getElementById(el.id) !== el).map(el => el && el.id));
       assert(gone.length === 0, 'rebuilt by the boot refresh: ' + gone.join(', '));
     } finally { await ctx.close(); }
+  });
+
+  await step('Home: the recruiting card stays drawn over the boot refresh, and a refresh patches its links in place', async () => {
+    const { ctx, page } = await newPage(browser, desktop,
+      { gapLinks: { observerGuideUrl: '/observer/', hardwareUrl: 'https://example.org/hardware/' } });
+    const cmpReqs = [];
+    page.on('request', (r) => { if (/\/api\/analytics\/dagi-areas\?/.test(r.url())) cmpReqs.push(r.url()); });
+    const card = () => page.evaluate(() => {
+      const c = document.getElementById('homeGapCard');
+      const kept = window.__gap1248.every((el) => el && el.isConnected);
+      return { kept, hidden: c.hidden, links: [...c.querySelectorAll('a')].map(a => [a.textContent, a.getAttribute('href')]) };
+    });
+    try {
+      await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#homeGapCard:not([hidden]) .home-gap-title');
+      assert(!(await bootRefreshed(page)), 'the boot refresh came before the card was drawn');
+      await page.evaluate(() => {
+        const c = document.getElementById('homeGapCard');
+        window.__gap1248 = [c, c.querySelector('.home-gap-title'), c.querySelector('.home-gap-links'), ...c.querySelectorAll('a')];
+      });
+      const before = await card();
+      await waitForBootRefresh(page);
+      const after = await card();
+      assert(after.kept && !after.hidden, 'the boot refresh rebuilt or hid the card');
+      assert(JSON.stringify(after.links) === JSON.stringify(before.links), 'links changed: ' + JSON.stringify(after.links));
+      // A refresh with other gap links (as a changed client config would
+      // bring): only the recruiting links change; the card is not redrawn.
+      await page.evaluate(() => {
+        const c = document.getElementById('homeGapCard');
+        window.__gap1248 = [c, c.querySelector('.home-gap-title'), c.querySelector('.home-gap-links'), ...c.querySelectorAll('.home-gap-view')];
+        window.MC_DAGI_GAP_LINKS = { observerGuideUrl: '/observer-1248/', hardwareUrl: '' };
+        window.dispatchEvent(new CustomEvent('theme-refresh'));
+      });
+      const patched = await card();
+      assert(patched.kept && !patched.hidden, 'the refresh rebuilt or hid the card');
+      const recruit = patched.links.filter(l => !l[1].startsWith('#'));
+      assert(JSON.stringify(recruit) === JSON.stringify([['Set up an observer', '/observer-1248/']]),
+        'recruiting links after the refresh: ' + JSON.stringify(recruit));
+      assert(cmpReqs.length === 1, 'comparison requests: ' + cmpReqs.length);
+    } finally { await ctx.unrouteAll({ behavior: 'ignoreErrors' }); await ctx.close(); }
   });
 
   await step('Home: an unfocused postcode keeps its value and hint across the boot refresh', async () => {

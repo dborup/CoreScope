@@ -1,5 +1,5 @@
 /**
- * #1221 — a GPS observer's Position reads "GPS · <code> <town>": the
+ * #1221 — a GPS observer's Position reads "<code> <town>" (no "GPS ·"): the
  * Observers table, the slide-over and the observer detail page, on its own Go
  * server through the #1055 harness (tests/e2e-1055-live.js), over a migrated
  * copy of the fixture seeded with test-fixtures/seed-1221-gps-postnummer.sql
@@ -20,7 +20,7 @@
  *      row opens the detail page, whose Position card reads the same;
  *      Berlin's card reads "GPS"; Flensburg's cell reads "GPS".
  *   3. 375x560 with touch, light and dark, from a cold start: a real tap on
- *      the row opens the slide-over with "GPS · 8200 Aarhus N" (and the
+ *      the row opens the slide-over with "8200 Aarhus N" (and the
  *      longest town, inside the screen); the estimate row's slide-over is
  *      unchanged; the detail page cards hold their text; no sideways scroll
  *      anywhere.
@@ -45,7 +45,7 @@ const GPS_OUT = '1221c2000000000000000000000000000000000000000000000000000000000
 const APPROX = '1221c30000000000000000000000000000000000000000000000000000000003';
 const LONGEST = '1221c40000000000000000000000000000000000000000000000000000000004'; // 2665 Vallensbæk Strand
 const FLENSBURG = '1221c50000000000000000000000000000000000000000000000000000000005'; // within 10 km of 6340 Kruså
-const LONGEST_TEXT = 'GPS · 2665 Vallensbæk Strand';
+const LONGEST_TEXT = '2665 Vallensbæk Strand';
 const SEED = 'test-fixtures/seed-1221-gps-postnummer.sql';
 
 let passed = 0, failed = 0;
@@ -83,7 +83,7 @@ function stateOf(o) {
 // The text the Position content must read, from the API record.
 function expectedText(o) {
   const s = stateOf(o);
-  if (s === 'gps') return o.postnummer ? 'GPS · ' + o.postnummer.code + ' ' + o.postnummer.name : 'GPS';
+  if (s === 'gps') return o.postnummer ? o.postnummer.code + ' ' + o.postnummer.name : 'GPS';
   if (s === 'approx') return '≈ ' + o.approxPostnummer.code + ' ' + o.approxPostnummer.name;
   return 'None';
 }
@@ -150,7 +150,7 @@ async function desktop(page, base, api, theme) {
   }
   assert.ok(withTown >= 1, 'no GPS row with a town');
   const gpsIn = cells.find(c => c.id === GPS_IN);
-  assert.equal(gpsIn.text, 'GPS · 8200 Aarhus N');
+  assert.equal(gpsIn.text, '8200 Aarhus N');
   assert.ok(!gpsIn.cut, 'the GPS cell is cut by its column');
   assert.equal(cells.find(c => c.id === GPS_OUT).text, 'GPS');
   assert.equal(cells.find(c => c.id === FLENSBURG).text, 'GPS', 'Flensburg reads a Danish town');
@@ -163,7 +163,7 @@ async function desktop(page, base, api, theme) {
   await page.click(rowSel(GPS_IN) + ' [data-testid="obs-cell-name"]');
   await page.waitForFunction(id => location.hash === '#/observers/' + id, GPS_IN, { timeout: 5000 });
   await page.waitForSelector(CARD + ' .obs-position', { timeout: 20000 });
-  assertGpsIn(await positionContent(page, CARD), 'GPS · 8200 Aarhus N', 'detail page');
+  assertGpsIn(await positionContent(page, CARD), '8200 Aarhus N', 'detail page');
   await shot(page, 'detail-' + theme);
   // Berlin's detail page: plain "GPS".
   await page.goto(base + '/#/observers/' + GPS_OUT);
@@ -177,7 +177,7 @@ async function phone(page, base, theme) {
   await tableReady(page);
   await noSidewaysScroll(page, 'list');
   for (const [id, check] of [
-    [GPS_IN, c => assertGpsIn(c, 'GPS · 8200 Aarhus N', 'phone slide-over')],
+    [GPS_IN, c => assertGpsIn(c, '8200 Aarhus N', 'phone slide-over')],
     [GPS_OUT, c => assertGpsIn(c, 'GPS', 'phone slide-over, Berlin')],
     [LONGEST, c => assertGpsIn(c, LONGEST_TEXT, 'phone slide-over, the longest town')],
     [APPROX, c => assert.ok(c.state === 'approx' && c.chip && c.text.startsWith('≈ 8000 Aarhus C') && !c.text.includes('GPS'), 'the estimate changed: ' + JSON.stringify(c))],
@@ -193,7 +193,7 @@ async function phone(page, base, theme) {
     await page.waitForFunction(() => !window.SlideOver.isOpen(), null, { timeout: 5000 });
   }
 
-  for (const [id, want] of [[GPS_IN, 'GPS · 8200 Aarhus N'], [LONGEST, LONGEST_TEXT]]) {
+  for (const [id, want] of [[GPS_IN, '8200 Aarhus N'], [LONGEST, LONGEST_TEXT]]) {
     await page.goto(base + '/#/observers/' + id);
     await page.waitForSelector(CARD + ' .obs-position', { timeout: 20000 });
     await page.$eval(CARD, c => c.scrollIntoView({ block: 'center' }));
@@ -258,7 +258,7 @@ async function main() {
       assert.ok(scoped.every(o => o.postnummer && o.postnummer.code === '8200'), 'a ?postnr=8200 row with another code: ' + JSON.stringify(scoped.map(o => [o.id, o.postnummer])));
     });
     for (const theme of ['light', 'dark']) {
-      await step('1280x800 ' + theme + ': table cells match the API, the detail page reads "GPS · 8200 Aarhus N", estimate unchanged', async () => {
+      await step('1280x800 ' + theme + ': table cells match the API, the detail page reads "8200 Aarhus N", estimate unchanged', async () => {
         const page = await newPage(browser, theme, { width: 1280, height: 800 });
         try { await desktop(page, srv.base, api, theme); }
         finally { await page.context().close(); }

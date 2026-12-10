@@ -489,8 +489,9 @@ function profileAnswer(q, o) {
     await gotoNode(page, PK);
     await page.evaluate(() => {
       window.__panned = [];
-      const orig = L.Map.prototype.panTo;
-      L.Map.prototype.panTo = function (ll) { const p = L.latLng(ll); window.__panned.push([p.lat, p.lng]); return orig.apply(this, arguments); };
+      // #1033: the move to A is a setView (street zoom), not a panTo.
+      const orig = L.Map.prototype.setView;
+      L.Map.prototype.setView = function (ll) { const p = L.latLng(ll); window.__panned.push([p.lat, p.lng]); return orig.apply(this, arguments); };
     });
     await page.click('.node-full-card ' + ACTION);
     await page.waitForSelector(PANEL + '.is-open', { timeout: 30000 });
@@ -501,7 +502,7 @@ function profileAnswer(q, o) {
       assert(s.nameA === nodes.fixed.name, `A = "${s.nameA}", want "${nodes.fixed.name}"`);
       const panned = await page.evaluate(() => window.__panned.slice());
       assert(panned.some(p => Math.abs(p[0] - nodes.fixed.lat) < 1e-6 && Math.abs(p[1] - nodes.fixed.lon) < 1e-6),
-        'panTo calls ' + JSON.stringify(panned) + ', want ' + [nodes.fixed.lat, nodes.fixed.lon]);
+        'setView calls ' + JSON.stringify(panned) + ', want ' + [nodes.fixed.lat, nodes.fixed.lon]);
       assert(rec.profile.length === 0, 'measured half a path');
       assert(rec.errors.length === 0, rec.errors.join(' | '));
     });

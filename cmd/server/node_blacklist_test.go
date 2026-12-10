@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -312,5 +313,91 @@ func TestBlacklistConcurrentIsBlacklisted(t *testing.T) {
 		default:
 			done = true
 		}
+	}
+}
+
+// #1232: blacklisted rows must not use up the 10-row cap. With 10 blacklisted
+// newest namesakes and 2 visible older ones, the search must still return the
+// 2 visible ones (filtering after LIMIT 10 returned none, so "My packets"
+// took an empty page for a complete answer and missed the namesakes).
+func TestBlacklistFiltersNodeSearchBeforeLimit(t *testing.T) {
+	db := setupTestDB(t)
+	var bad []string
+	for i := 0; i < 10; i++ {
+		pk := fmt.Sprintf("bad%02d", i)
+		bad = append(bad, pk)
+		db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES (?, 'Twin', 'companion', datetime('now'))", pk)
+	}
+	db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES ('good01', 'Twin', 'companion', datetime('now', '-1 day'))")
+	db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES ('good02', 'Twin', 'companion', datetime('now', '-2 day'))")
+	srv := NewServer(db, &Config{NodeBlacklist: bad}, NewHub())
+	srv.RegisterRoutes(setupTestRouter(srv))
+
+	req := httptest.NewRequest("GET", "/api/nodes/search?q=Twin", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var resp NodeSearchResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := map[string]bool{}
+	for _, n := range resp.Nodes {
+		pk, _ := n["public_key"].(string)
+		got[pk] = true
+	}
+	if len(resp.Nodes) != 2 || !got["good01"] || !got["good02"] {
+		t.Fatalf("want good01+good02 past the 10 blacklisted rows, got %v", got)
+	}
+}
+
+// Hidden-prefix rows are dropped before the cap too (#1232): 10 newer
+// "🚫Twin" rows must not fill the page and hide the older visible "Twin".
+func TestHiddenNamesFilteredFromNodeSearchBeforeLimit(t *testing.T) {
+	db := setupTestDB(t)
+	for i := 0; i < 10; i++ {
+		db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES (?, '🚫Twin', 'companion', datetime('now'))", fmt.Sprintf("hid%02d", i))
+	}
+	db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES ('shown01', 'Twin', 'companion', datetime('now', '-1 day'))")
+	srv := NewServer(db, &Config{HiddenNamePrefixes: []string{"🚫"}}, NewHub())
+	srv.RegisterRoutes(setupTestRouter(srv))
+
+	req := httptest.NewRequest("GET", "/api/nodes/search?q=Twin", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var resp NodeSearchResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(resp.Nodes) != 1 {
+		t.Fatalf("want only shown01 past the 10 hidden rows, got %v", resp.Nodes)
+	}
+	if pk, _ := resp.Nodes[0]["public_key"].(string); pk != "shown01" {
+		t.Fatalf("want shown01, got %v", resp.Nodes[0])
+	}
+}
+
+// The cap still holds with a filter: 12 visible matches return 10 rows.
+func TestNodeSearchFilteredStillCapsAtTen(t *testing.T) {
+	db := setupTestDB(t)
+	for i := 0; i < 12; i++ {
+		db.conn.Exec("INSERT OR IGNORE INTO nodes (public_key, name, role, last_seen) VALUES (?, 'Many', 'companion', datetime('now'))", fmt.Sprintf("ok%02d", i))
+	}
+	srv := NewServer(db, &Config{NodeBlacklist: []string{"elsewhere"}}, NewHub())
+	srv.RegisterRoutes(setupTestRouter(srv))
+	req := httptest.NewRequest("GET", "/api/nodes/search?q=Many", nil)
+	w := httptest.NewRecorder()
+	srv.router.ServeHTTP(w, req)
+	var resp NodeSearchResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(resp.Nodes) != 10 {
+		t.Fatalf("want 10 rows, got %d", len(resp.Nodes))
 	}
 }

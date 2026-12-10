@@ -151,10 +151,10 @@ async function desktop(page, base, api, theme) {
     const before = el => el && getComputedStyle(el, '::before').content;
     return { text: c.innerText.trim(), button: btn && btn.getAttribute('aria-label'), lean: c.classList.contains('obs-position-lean') && !c.querySelector('.obs-position'), icon: [before(c), before(btn)].some(v => v && v !== 'none'), svg: !!c.querySelector('svg'), w: c.scrollWidth <= c.clientWidth + 1 };
   }), [GPS, ZERO, APPROX]);
-  // #1221: a GPS observer in Denmark reads "GPS · <code> <town>".
+  // #1221: a GPS observer in Denmark reads "<code> <town>" (no "GPS ·").
   const gpsApi = api.find(o => o.id === GPS);
   assert.ok(gpsApi.postnummer && gpsApi.postnummer.code, 'the Copenhagen GPS observer has no postnummer: ' + JSON.stringify(gpsApi.postnummer));
-  assert.equal(cells[0].text, 'GPS · ' + gpsApi.postnummer.code + ' ' + gpsApi.postnummer.name);
+  assert.equal(cells[0].text, gpsApi.postnummer.code + ' ' + gpsApi.postnummer.name);
   assert.equal(cells[0].button, null, 'GPS is not a button');
   assert.equal(cells[1].text, 'None');
   assert.equal(cells[1].button, 'No position — how to set it');
@@ -375,7 +375,12 @@ async function detailPage(page, base, theme, phoneView) {
     if (state !== 'approx') assert.ok(c.icon, id + ': the ' + state + ' icon');
     assert.ok(c.afterRegion, 'the Position card sits right after Region');
     assert.equal(c.n, 1);
-    if (state === 'gps') assert.ok(c.text.includes('GPS'), c.text);
+    // #1221: the town, from the detail response, without "GPS ·".
+    if (state === 'gps') {
+      const pn = (await (await fetch(base + '/api/observers/' + id)).json()).postnummer;
+      assert.ok(pn && pn.code, id + ': no postnummer on the detail');
+      assert.ok(c.text.includes(pn.code + ' ' + pn.name) && !c.text.includes('GPS ·'), c.text);
+    }
     // #1197 M2: the neighbour list's summary ("Estimated from 2 neighbours ·
     // spread X km", the spread as served) replaces the "(no GPS)" note on
     // the detail page.

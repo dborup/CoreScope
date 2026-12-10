@@ -154,13 +154,14 @@ function extractUpdatePacketsUrl() {
 // Since #121 the handler empties the closure selection Sets and rebuilds
 // both menus through the multi-select helpers in the same scope. Since #180
 // it also closes the packet detail (closeDetailPanel, selectedObservationId).
+// Since #1232 M3 it also resets the "My packets" picker (minePicker).
 const MENU_PARAMS = ['selectedObservers', 'buildObserverMenu', 'updateObsTrigger',
-  'selectedTypes', 'buildTypeMenu', 'updateTypeTrigger', 'closeDetailPanel', 'selectedObservationId'];
-function menuStubs() {
+  'selectedTypes', 'buildTypeMenu', 'updateTypeTrigger', 'closeDetailPanel', 'selectedObservationId', 'minePicker'];
+function menuStubs(picker) {
   const s = { selectedObservers: new Set(['obs1']), selectedTypes: new Set(['4']), rebuilt: [], detailClosed: 0 };
   s.args = [s.selectedObservers, () => s.rebuilt.push('observerMenu'), () => s.rebuilt.push('observerTrigger'),
     s.selectedTypes, () => s.rebuilt.push('typeMenu'), () => s.rebuilt.push('typeTrigger'),
-    () => { s.detailClosed++; }, '123'];
+    () => { s.detailClosed++; }, '123', picker || null];
   return s;
 }
 
@@ -174,7 +175,7 @@ test('clear handler resets all filter keys to undefined/null/false', () => {
   const filters = {
     hash: 'abc123', node: 42, nodeName: 'Test', observer: 'obs1',
     channel: 3, type: 'IDENT', _filterExpr: 'src==5', _packetFilter: () => true,
-    myNodes: true,
+    myNodes: true, mine: 'a1'.repeat(32), minePossible: true,
   };
   let savedTimeWindowMin = 60;
   const DEFAULT_TIME_WINDOW = 15;
@@ -194,6 +195,8 @@ test('clear handler resets all filter keys to undefined/null/false', () => {
     ...menuStubs().args
   );
 
+  assert.strictEqual(filters.mine, undefined, 'mine not cleared');
+  assert.strictEqual(filters.minePossible, false, 'minePossible not cleared');
   assert.strictEqual(filters.hash, undefined, 'hash not cleared');
   assert.strictEqual(filters.node, undefined, 'node not cleared');
   assert.strictEqual(filters.nodeName, undefined, 'nodeName not cleared');
@@ -203,6 +206,27 @@ test('clear handler resets all filter keys to undefined/null/false', () => {
   assert.strictEqual(filters._filterExpr, undefined, '_filterExpr not cleared');
   assert.strictEqual(filters._packetFilter, null, '_packetFilter not cleared');
   assert.strictEqual(filters.myNodes, false, 'myNodes not cleared');
+});
+
+test('#1232 M3: clear handler turns the "My packets" picker off, silently (loadPackets re-renders)', () => {
+  const { ctx } = makeSandbox();
+  const filters = { mine: 'a1'.repeat(32), minePossible: true };
+  const calls = [];
+  const picker = {
+    setPossible: (on, silent) => calls.push(['setPossible', on, silent]),
+    set: (key, name, silent) => calls.push(['set', key, name, silent]),
+  };
+  let loads = 0;
+  const fn = new Function(
+    'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW', '_observerFilterSet',
+    'localStorage', 'document', 'RegionFilter', 'updatePacketsUrl', 'loadPackets', ...MENU_PARAMS,
+    `${clearBody};`
+  );
+  fn(filters, 60, 15, null, ctx.localStorage, ctx.document, ctx.RegionFilter, () => {}, () => { loads++; }, ...menuStubs(picker).args);
+  assert.deepStrictEqual(calls, [['setPossible', false, true], ['set', null, '', true]]);
+  assert.strictEqual(filters.mine, undefined);
+  assert.strictEqual(filters.minePossible, false);
+  assert.strictEqual(loads, 1, 'one reload renders the rows');
 });
 
 test('clear handler resets savedTimeWindowMin to DEFAULT_TIME_WINDOW', () => {
@@ -312,6 +336,19 @@ test('updatePacketsUrl hides clear button when all filters default', () => {
   );
   fn(filters, 15, 15, ctx.document, ctx.history, ctx.RegionFilter, () => '', ctx.location);
   assert.strictEqual(elements['clearFiltersBtn'].style.display, 'none', 'clear button should be hidden');
+});
+
+test('#1232 M3: updatePacketsUrl shows clear button when "My packets" is the only filter', () => {
+  const { ctx, elements, regionState } = makeSandbox();
+  regionState.selected = [];
+  const filters = { mine: 'a1'.repeat(32) };
+  const fn = new Function(
+    'filters', 'savedTimeWindowMin', 'DEFAULT_TIME_WINDOW',
+    'document', 'history', 'RegionFilter', 'buildPacketsQuery', 'location', 'detail',
+    updateUrlBody
+  );
+  fn(filters, 15, 15, ctx.document, ctx.history, ctx.RegionFilter, () => '', ctx.location);
+  assert.strictEqual(elements['clearFiltersBtn'].style.display, '', 'clear button should be visible with only mine set');
 });
 
 // Summary

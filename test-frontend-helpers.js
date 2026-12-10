@@ -6490,17 +6490,26 @@ console.log('\n=== app.js: formatDistance ===');
     const ctx = makeDistCtx('en-BE', 'mi');
     assert.strictEqual(ctx.formatDistance(12.3), '7.6 mi');
   });
-  test('formatDistance: auto + en-US locale → mi', () => {
-    const ctx = makeDistCtx('en-US', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'mi');
+  // #1033: km is the default for every locale; only a stored 'mi' gives miles.
+  for (const lang of ['en-US', 'en-GB', 'da-DK']) {
+    test('getDistanceUnit: no stored unit + ' + lang + ' → km (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang).getDistanceUnit(), 'km');
+    });
+    test('getDistanceUnit: auto + ' + lang + ' → km (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang, 'auto').getDistanceUnit(), 'km');
+    });
+    test('getDistanceUnit: stored mi + ' + lang + ' → mi (#1033)', () => {
+      assert.strictEqual(makeDistCtx(lang, 'mi').getDistanceUnit(), 'mi');
+    });
+  }
+  test('formatDistance: no stored unit + en-US → km (#1033)', () => {
+    assert.strictEqual(makeDistCtx('en-US').formatDistance(12.3), '12.3 km');
   });
-  test('formatDistance: auto + en-GB locale → mi', () => {
-    const ctx = makeDistCtx('en-GB', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'mi');
-  });
-  test('formatDistance: auto + fr-BE locale → km', () => {
-    const ctx = makeDistCtx('fr-BE', 'auto');
-    assert.strictEqual(ctx.getDistanceUnit(), 'km');
+  test('distanceInUnit: km stays km, mi converts (#1033)', () => {
+    assert.strictEqual(makeDistCtx('en-US').distanceInUnit(12.3), 12.3);
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit(16.0934).toFixed(3), '10.000');
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit(null), null);
+    assert.strictEqual(makeDistCtx('en-US', 'mi').distanceInUnit('abc'), null);
   });
   test('formatDistance: null input returns —', () => {
     const ctx = makeDistCtx('en-BE', 'km');
@@ -6549,6 +6558,38 @@ console.log('\n=== app.js: formatDistance ===');
   test('formatDistance: mi mode sub-0.1mi shows feet', () => {
     const ctx = makeDistCtx('en-BE', 'mi');
     assert.strictEqual(ctx.formatDistance(0.01), '33 ft');
+  });
+}
+
+// ===== analytics.js: distance histogram follows the unit (#1033) =====
+console.log('\n=== analytics.js: distHistogramSection (#1033) ===');
+{
+  function histCtx(unit) {
+    const ctx = makeSandbox();
+    if (unit) ctx.localStorage.setItem('meshcore-distance-unit', unit);
+    ctx.navigator = { language: 'en-US' };
+    ctx.getComputedStyle = () => ({ getPropertyValue: () => '' }); // statusGreen() reads a CSS var
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    try { loadInCtx(ctx, 'public/analytics.js'); } catch (e) { /* IIFE side-effects ok */ }
+    return ctx.window._analyticsDistHistogram;
+  }
+  const hist = { bins: [{ x: 0, w: 16.0934, count: 3 }, { x: 16.0934, w: 16.0934, count: 5 }, { x: 32.1868, w: 16.0934, count: 1 }] };
+  const labels = (html) => Array.from(html.matchAll(/<text[^>]*font-size="9"[^>]*>([^<]*)<\/text>/g)).map((m) => m[1]);
+  test('distHistogramSection is exposed', () => assert.ok(histCtx(), '_analyticsDistHistogram must be exposed'));
+  test('distHistogramSection: default unit labels in km and says (km)', () => {
+    const html = histCtx()(hist);
+    assert.deepStrictEqual(labels(html), ['0.0', '16.1', '32.2']);
+    assert.ok(/Hop Distance Distribution \(km\)/.test(html), html.slice(0, 200));
+  });
+  test('distHistogramSection: stored mi converts labels and says (mi)', () => {
+    const html = histCtx('mi')(hist);
+    assert.deepStrictEqual(labels(html), ['0.0', '10.0', '20.0']);
+    assert.ok(/Hop Distance Distribution \(mi\)/.test(html), html.slice(0, 200));
+  });
+  test('distHistogramSection: no bins → empty string', () => {
+    assert.strictEqual(histCtx()(null), '');
+    assert.strictEqual(histCtx()({}), '');
   });
 }
 
@@ -8218,7 +8259,7 @@ console.log('\n=== observers.js: healthStatus (configurable thresholds) ===');
 }
 
 // ===== observer-approx.js: GPS postnummer and town (#1221) =====
-console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
+console.log('\n=== observer-approx.js: GPS postnummer town (#1221) ===');
 {
   // The real module in a sandbox whose DOM throws on every HTML sink, so
   // the cell must be built with createElement + textContent.
@@ -8250,16 +8291,24 @@ console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
   const gpsBare = { id: 'b', hasPosition: true };
   const approx = { id: 'a', hasPosition: false, positionSource: 'postnummer', approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2, approxLat: 56.15, approxLon: 10.2 };
 
-  test('#1221 GPS cell with a postnummer reads "GPS · <code> <town>", wrapper and table form', () => {
+  test('#1221 GPS cell with a postnummer reads "<code> <town>" (no "GPS ·"), wrapper and table form', () => {
     const cell = P.positionCell(gpsAt, doc);
-    assert.strictEqual(cell.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.textContent, '8200 Aarhus N');
     assert.strictEqual(cell.getAttribute('data-position'), 'gps');
     assert.strictEqual(cell.className, 'obs-position obs-position-is-gps');
     const td = doc.createElement('td');
     assert.strictEqual(P.positionCell(gpsAt, doc, td), td);
-    assert.strictEqual(td.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(td.textContent, '8200 Aarhus N');
     assert.strictEqual(td.className, 'obs-position-lean');
-    assert.strictEqual(P.gpsLabel(gpsAt), 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.getAttribute('title'), 'Position from the observer’s own adverts');
+  });
+
+  test('#1221 gpsLabel: the town without "GPS" when there is a postnummer, else plain "GPS"', () => {
+    assert.strictEqual(P.gpsLabel(gpsAt), '8200 Aarhus N');
+    assert.ok(!/GPS/.test(P.gpsLabel(gpsAt)), 'no "GPS" before the town');
+    for (const o of [gpsBare, null, undefined, { postnummer: null }, { postnummer: {} }, { postnummer: 'x' }, { postnummer: { code: '', name: '' } }]) {
+      assert.strictEqual(P.gpsLabel(o), 'GPS', JSON.stringify(o));
+    }
   });
 
   test('#1221 GPS cell without a postnummer (outside Denmark, hidden, DAGI off) stays "GPS"', () => {
@@ -8271,7 +8320,7 @@ console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
   test('#1221 a hostile town name stays text', () => {
     const o = { id: 'h', hasPosition: true, postnummer: { code: '9999', name: '<img src=x onerror=alert(1)>' } };
     const cell = P.positionCell(o, doc);
-    assert.strictEqual(cell.textContent, 'GPS · 9999 <img src=x onerror=alert(1)>');
+    assert.strictEqual(cell.textContent, '9999 <img src=x onerror=alert(1)>');
     assert.strictEqual(cell.children.length, 0, 'no element built from the name');
   });
 

@@ -1384,26 +1384,44 @@ func (db *DB) GetNodes(limit, offset int, role, search, before, lastHeard, sortB
 	return nodes, total, counts, nil
 }
 
-// SearchNodes searches nodes by name or pubkey prefix.
-func (db *DB) SearchNodes(query string, limit int) ([]map[string]interface{}, error) {
+// SearchNodes searches nodes by name or pubkey prefix, newest first.
+// keep (may be nil) drops rows the caller must not show (blacklist, hidden
+// names) BEFORE the limit counts them (#1232): filtering a LIMITed page
+// afterwards could return fewer than `limit` rows while more matches exist,
+// so a caller could not tell a complete answer from a truncated one. With
+// keep the rows stream in last_seen order and reading stops at `limit` kept.
+func (db *DB) SearchNodes(query string, limit int, keep func(pubkey, name string) bool) ([]map[string]interface{}, error) {
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := db.conn.Query(fmt.Sprintf("SELECT %s FROM nodes WHERE name LIKE ? OR public_key LIKE ? ORDER BY last_seen DESC LIMIT ?", db.nodeSelectCols()),
-		"%"+query+"%", query+"%", limit)
+	qs := fmt.Sprintf("SELECT %s FROM nodes WHERE name LIKE ? OR public_key LIKE ? ORDER BY last_seen DESC", db.nodeSelectCols())
+	args := []interface{}{"%" + query + "%", query + "%"}
+	if keep == nil {
+		qs += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := db.conn.Query(qs, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	nodes := make([]map[string]interface{}, 0)
-	for rows.Next() {
+	for len(nodes) < limit && rows.Next() {
 		n := db.scanNodeRow(rows)
-		if n != nil {
-			nodes = append(nodes, n)
+		if n == nil {
+			continue
 		}
+		if keep != nil {
+			pk, _ := n["public_key"].(string)
+			name, _ := n["name"].(string)
+			if !keep(pk, name) {
+				continue
+			}
+		}
+		nodes = append(nodes, n)
 	}
-	return nodes, nil
+	return nodes, rows.Err()
 }
 
 // GetNodeByPrefix resolves a hex prefix (>=8 chars) to a unique node.

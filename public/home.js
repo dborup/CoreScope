@@ -169,10 +169,10 @@
   // needs a rebuild for it. Colours are CSS variables and follow on their
   // own, and timeAgo does not depend on the timestamp mode. What the refresh
   // can change is the config text: the hero title and subtitle, the
-  // checklist, the footer links and the chooser's site name. Those are
-  // updated in place, each only when it changed, so the boot refresh still
-  // brings the server's home and branding config to a Home first rendered
-  // without it.
+  // checklist, the footer links, the recruiting card's links (#1034 M3) and
+  // the chooser's site name. Those are updated in place, each only when it
+  // changed, so the boot refresh still brings the server's home and
+  // branding config to a Home first rendered without it.
   function refreshHome(container) {
     if (!localStorage.getItem(PREF_KEY)) {
       const h1 = container.querySelector('.home-chooser > h1');
@@ -194,6 +194,9 @@
       shownChecklist = listHtml;
       wireChecklist(container);
     }
+    // #1034 M3: the recruiting card patches its own links (config text).
+    const gap = container.querySelector('#homeGapCard');
+    if (gap && window.HomeGapCard) window.HomeGapCard.refresh(gap);
     const links = container.querySelector('.home-footer-links');
     const linksHtml = footerLinks(homeCfg);
     if (links && linksHtml !== shownFooterLinks) {
@@ -288,6 +291,8 @@
 
       <div class="home-stats" id="homeStats"></div>
 
+      <section class="home-gap-card" id="homeGapCard" aria-label="Missing observers and repeaters" hidden></section>
+
       ${exp ? '' : shownChecklist}
 
       <section class="home-footer">
@@ -310,6 +315,8 @@
     setupSearch(container);
     mountArea(document.getElementById('homeAreaSlot'), false);
     loadStats();
+    // #1034 M3: the recruiting card (hidden unless DAGI and gap links are on).
+    if (window.HomeGapCard) window.HomeGapCard.mount(document.getElementById('homeGapCard'));
     if (hasNodes) loadMyNodes();
     // #1018 M1: the sign-in entry, and a re-render once the account's list
     // arrives (or changes from another page's add/remove).
@@ -407,6 +414,7 @@
 
   function destroy() {
     clearTimeout(searchTimeout);
+    if (window.HomeGapCard) window.HomeGapCard.stop();
     if (searchAbort) { searchAbort.abort(); searchAbort = null; }
     if (miniMap) { miniMap.remove(); miniMap = null; }
     const observersDialog = document.getElementById('homeObserversDialog');

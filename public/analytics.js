@@ -3597,6 +3597,16 @@
   }
   // === REPEATER METRICS BLOCK END (test harness slices the renderer block to here) ===
 
+  // Hop distance histogram (#1033). The server bins in km; the bin labels
+  // are converted to the viewer's unit, which the heading names (a unit on
+  // each of the 25 labels would overlap on a phone).
+  function distHistogramSection(hist) {
+    if (!hist || !Array.isArray(hist.bins)) return '';
+    const buckets = hist.bins.map(b => b.count);
+    const labels = hist.bins.map(b => distanceInUnit(b.x).toFixed(1));
+    return `<div class="analytics-section"><h3>Hop Distance Distribution (${getDistanceUnit()})</h3>${barChart(buckets, labels, statusGreen())}</div>`;
+  }
+
   async function renderDistanceTab(el) {
     // A new render supersedes any earlier one and its pending retry (#120).
     _leaveDistanceTab();
@@ -3626,7 +3636,7 @@
 
       // Category stats
       const cats = data.catStats;
-      const distUnitLabel = getDistanceUnit() === 'mi' ? 'mi' : 'km';
+      const distUnitLabel = getDistanceUnit();
       html += `<div class="analytics-section"><h3>Distance by Link Type</h3><div class="analytics-table-scroll"><table class="data-table"><thead><tr><th scope="col">Type</th><th scope="col">Count</th><th scope="col">Avg (${distUnitLabel})</th><th scope="col">Median (${distUnitLabel})</th><th scope="col">Min (${distUnitLabel})</th><th scope="col">Max (${distUnitLabel})</th></tr></thead><tbody>`;
       for (const [cat, st] of Object.entries(cats)) {
         if (!st.count) continue;
@@ -3634,12 +3644,7 @@
       }
       html += `</tbody></table></div></div>`;
 
-      // Histogram
-      if (data.distHistogram && data.distHistogram.bins) {
-        const buckets = data.distHistogram.bins.map(b => b.count);
-        const labels = data.distHistogram.bins.map(b => b.x.toFixed(1));
-        html += `<div class="analytics-section"><h3>Hop Distance Distribution</h3>${barChart(buckets, labels, statusGreen())}</div>`;
-      }
+      html += distHistogramSection(data.distHistogram);
 
       // Distance over time
       if (data.distOverTime && data.distOverTime.length > 1) {
@@ -3702,6 +3707,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
   // Expose for testing
   if (typeof window !== 'undefined') {
+    window._analyticsDistHistogram = distHistogramSection;
     window._analyticsAssignTableIds = assignAnalyticsTableIds;
     window._analyticsRenderScopesTab = renderScopesTab;
     window._analyticsWithQuery = withQuery;
