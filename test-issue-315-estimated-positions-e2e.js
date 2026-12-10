@@ -28,6 +28,13 @@ const MISSING = '3152' + '0'.repeat(60);
 const UNKNOWN = '3155' + '0'.repeat(60);
 const HASH = 'e2e3150000000001';
 const DISABLED = 'Estimated positions are disabled by the instance operator.';
+// #1033 E: visitors read neutral text on the node page and the path; an
+// admin who unlocked the customizer with the key reads DISABLED there.
+const VISITOR_NODE = 'Position unknown';
+const VISITOR_PATH = 'Position unknown for hops that send no GPS position.';
+// #1033 E F3: Areas, the two tools and the map's ?estimatedNodes=1 label.
+const VISITOR_FEATURE = 'Estimated positions are not shown on this site.';
+const ADMIN_KEY = 'e2e-315-admin-key-strong-1033';
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 function requiredFile(variable, suffix = '') {
@@ -148,14 +155,45 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
   async function screenshot(name) {
     if (shots) await page.screenshot({ path: path.join(shots, '315-' + mode + '-' + name + '.png'), fullPage: false, animations: 'disabled' });
   }
-  async function nodeState(selector, hasGPS) {
+  // Visitor: the neutral text and never the operator one; admin: the operator text.
+  function featureText(text, admin) {
+    if (admin) assert(text.includes(DISABLED), 'an admin reads the operator text: ' + text);
+    else assert(text.includes(VISITOR_FEATURE) && !text.includes(DISABLED), 'a visitor reads neutral text: ' + text);
+  }
+  async function featurePages(admin) {
+    await go('#/map?estimatedNodes=1');
+    await page.waitForSelector('.mc-estimated-nodes-label');
+    featureText(await page.textContent('.mc-estimated-nodes-label'), admin);
+    await go('#/tools/position-gaps');
+    await page.waitForFunction(() => !document.querySelector('#position-gaps-content').textContent.includes('Loading'));
+    featureText(await page.textContent('#position-gaps-content'), admin);
+    await go('#/tools/gps-sanity');
+    await page.waitForFunction(() => !document.querySelector('#gps-sanity-content').textContent.includes('Loading'));
+    featureText(await page.textContent('#gps-sanity-content'), admin);
+    await go('#/analytics?tab=areas');
+    await page.waitForSelector('#areasPositionGaps');
+    featureText(await page.textContent('#areasPositionGaps'), admin);
+  }
+  async function nodeState(selector, hasGPS, admin) {
     await page.waitForSelector(selector);
     if (enabled) {
       await page.waitForFunction(sel => document.querySelector(sel).textContent.includes('(estimated)'), selector);
-    } else {
+    } else if (admin) {
+      await page.waitForFunction(([sel, t]) => document.querySelector(sel).textContent.includes(t), [selector, DISABLED]);
       await page.waitForSelector(selector + ' [data-estimated-positions-disabled]');
-      assert((await page.textContent(selector)).includes(DISABLED));
       assert(!(await page.textContent(selector)).includes('Neighbor Estimate'));
+    } else {
+      // Settle first: the policy row renders with the body.
+      await page.waitForFunction(sel => /Last Heard/.test(document.querySelector(sel).textContent), selector);
+      const text = await page.textContent(selector);
+      assert(!text.includes(DISABLED), 'a visitor read the operator text');
+      assert(!text.includes('Neighbor Estimate'));
+      const notes = page.locator(selector + ' [data-estimated-positions-disabled]');
+      if (hasGPS) assert.equal(await notes.count(), 0, 'a node with a GPS fix needs no position note');
+      else {
+        await notes.first().waitFor();
+        assert.equal((await notes.first().textContent()).trim(), VISITOR_NODE);
+      }
     }
     const mapSelector = selector === '#nodeFullBody' ? '#nodeFullMap' : '#nodeMap';
     if (hasGPS || enabled) {
@@ -185,7 +223,8 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
     await page.waitForSelector('#packetPathModal .leaflet-container');
     await page.waitForSelector('#packetPathModal path.leaflet-interactive');
     if (!enabled) {
-      assert((await page.textContent('#packetPathEstimatePolicy')).includes(DISABLED));
+      const policy = await page.textContent('#packetPathEstimatePolicy');
+      assert.equal(policy, VISITOR_PATH, 'a visitor reads neutral text on the path: ' + policy);
       assert.equal(await page.locator('#packetPathApproxLegend').isVisible(), false);
       assert.equal(await page.locator('#packetPathModal path[stroke-dasharray]').count(), 0);
     } else {
@@ -196,8 +235,8 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
     await go('#/map?estimatedNodes=1');
     await page.waitForSelector('.mc-estimated-nodes-label');
     const label = await page.textContent('.mc-estimated-nodes-label');
-    if (!enabled) assert(label.includes(DISABLED));
-    else assert(!label.includes(DISABLED));
+    if (!enabled) featureText(label, false);
+    else assert(!label.includes(DISABLED) && !label.includes(VISITOR_FEATURE));
     const markers = await page.evaluate(() => {
       const out = []; window.__mc_map.eachLayer(l => {
         if (l instanceof L.CircleMarker || l instanceof L.Marker) out.push({ lat: l.getLatLng().lat, approx: Boolean(l.options.dashArray) });
@@ -209,30 +248,58 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
     await go('#/tools/position-gaps');
     await page.waitForFunction(() => !document.querySelector('#position-gaps-content').textContent.includes('Loading'));
     if (!enabled) {
-      assert((await page.textContent('#position-gaps-content')).includes(DISABLED));
+      featureText(await page.textContent('#position-gaps-content'), false);
       assert.equal(await page.locator('#position-gaps-est-table').count(), 0);
     } else await page.waitForSelector('#position-gaps-est-table');
     await screenshot('position-gaps');
     await go('#/tools/gps-sanity');
     await page.waitForFunction(() => !document.querySelector('#gps-sanity-content').textContent.includes('Loading'));
     if (!enabled) {
-      assert((await page.textContent('#gps-sanity-content')).includes(DISABLED));
+      featureText(await page.textContent('#gps-sanity-content'), false);
       assert.equal(await page.locator('#gps-sanity-table').count(), 0);
     } else await page.waitForSelector('#gps-sanity-table');
     await screenshot('gps-sanity');
     await go('#/analytics?tab=areas');
     await page.waitForSelector('#areasDensity table');
     if (!enabled) {
-      assert((await page.textContent('#areasPositionGaps')).includes(DISABLED));
+      featureText(await page.textContent('#areasPositionGaps'), false);
       assert.equal(await page.locator('#areasViewEstimatedNodes').count(), 0);
     } else await page.waitForSelector('#areasViewEstimatedNodes');
     await screenshot('areas');
     if (!enabled) {
       await page.setViewportSize({ width: 390, height: 844 });
-      await go('#/nodes/' + REPORTED);
-      await nodeState('#nodeFullBody', true);
+      await go('#/nodes/' + MISSING);
+      await nodeState('#nodeFullBody', false);
       await page.locator('[data-estimated-positions-disabled]').scrollIntoViewIfNeeded();
-      await screenshot('reported-mobile');
+      await screenshot('missing-mobile');
+      await page.setViewportSize({ width: 1360, height: 980 });
+      // #1033 E: an admin unlocks with the real key against the real
+      // GET /api/admin/check, then reads the operator text.
+      await go('#/nodes/' + REPORTED);
+      await nodeState('#nodeFullBody', true, false);
+      await page.click('#customizeToggle');
+      await page.click('.cust-tab[data-tab="export"]');
+      await page.fill('#cv2AdminKey', 'not-the-key-1033-xx');
+      await page.click('#cv2AdminForm button[type="submit"]');
+      await page.waitForFunction(() => /not accepted/.test((document.getElementById('cv2AdminStatus') || {}).textContent || ''));
+      assert.equal(await page.locator('.cust-tab[data-tab="branding"]').count(), 0, 'a wrong key shows no admin tab');
+      await page.fill('#cv2AdminKey', ADMIN_KEY);
+      await page.click('#cv2AdminForm button[type="submit"]');
+      await page.waitForSelector('.cust-tab[data-tab="branding"]');
+      // The open node page re-renders with the operator text.
+      await nodeState('#nodeFullBody', true, true);
+      await page.click('#customizeToggle');
+      await go('#/nodes/' + MISSING);
+      await nodeState('#nodeFullBody', false, true);
+      await go('#/nodes?search=Position%20Policy');
+      await page.click('tr[data-key="' + MISSING + '"]');
+      await nodeState('.node-detail', false, true);
+      await go('#/packets/' + HASH + '?viewPath=1');
+      await page.waitForSelector('#packetPathModal path.leaflet-interactive');
+      await page.waitForFunction(t => (document.getElementById('packetPathEstimatePolicy') || {}).textContent === t, DISABLED);
+      await screenshot('admin-packet-path');
+      await featurePages(true);
+      await screenshot('admin-areas');
     }
     assert.deepEqual(errors, [], 'browser runtime errors');
   } catch (error) {
@@ -275,6 +342,7 @@ async function browserChecks(browser, base, enabled, mode, assets, shots) {
         mapDefaults: { center: [55.7, 12], zoom: 7 }, mqtt: { brokers: [] },
       };
       if (mode !== 'default') config.estimatedPositions = { enabled };
+      if (mode === 'disabled') config.apiKey = ADMIN_KEY;
       fs.writeFileSync(path.join(scratch, 'config.json'), JSON.stringify(config));
       const port = await freePort();
       const base = 'http://127.0.0.1:' + port;

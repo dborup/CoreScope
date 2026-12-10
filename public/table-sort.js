@@ -70,6 +70,8 @@ window.TableSort = (function() {
    * @param {string} [options.defaultColumn] - data-sort-key of initial sort column
    * @param {string} [options.defaultDirection='asc'] - 'asc' or 'desc'
    * @param {string} [options.storageKey] - localStorage key for persistence
+   * @param {string} [options.initialColumn] - overrides the stored column for this init (a deep link)
+   * @param {string} [options.initialDirection] - its direction
    * @param {Object} [options.comparators] - custom comparator functions keyed by column key
    * @param {Function} [options.onSort] - callback(column, direction) after sort
    * @param {boolean} [options.domReorder=true] - if false, skip DOM reorder (for virtual scroll tables)
@@ -93,6 +95,12 @@ window.TableSort = (function() {
           state.direction = saved.direction || 'asc';
         }
       } catch(e) { /* ignore */ }
+    }
+    // #1183: a deep link (e.g. #/observers?sort=score) wins over the stored
+    // sort for this init, without overwriting it.
+    if (options.initialColumn) {
+      state.column = options.initialColumn;
+      if (options.initialDirection) state.direction = options.initialDirection;
     }
 
     var ths = thead.querySelectorAll('th[data-sort-key]');

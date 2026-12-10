@@ -329,7 +329,8 @@ func TestOwnerAdminSummary1114_AccountsOff(t *testing.T) {
 	o := newOwners1114(t, false)
 	got := o.admin()
 	want := OwnerAdminSummaryResponse{OpenObjections: OwnerAdminObjections{Rows: []OwnerAdminObjection{}},
-		PendingPhotos: OwnerAdminPendingPhotos{Rows: []OwnerAdminPendingPhoto{}}, RecentChanges: []OwnerAdminChange{}, GeneratedAt: got.GeneratedAt}
+		PendingPhotos: OwnerAdminPendingPhotos{Rows: []OwnerAdminPendingPhoto{}}, RecentChanges: []OwnerAdminChange{},
+		Trend: AdminOwnerTrend{ReconstructDays: 180, MaxDays: 730, Points: []AdminOwnerTrendPoint{}}, GeneratedAt: got.GeneratedAt} // #1114 M4: an empty trend
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("accounts off: %+v", got)
 	}

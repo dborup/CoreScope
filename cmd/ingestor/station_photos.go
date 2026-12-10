@@ -3,7 +3,9 @@ package main
 // Station photos (#1017 M5) — the writer side.
 //
 // The read-only server re-encodes an upload and writes the two JPEG files
-// to antennaclaim.PhotoDir/inbox/<photoId>/, then queues OpPhotoSubmit. This
+// to antennaclaim.PhotoDir/inbox/<photoId>/, then queues OpPhotoSubmit: for
+// a claim's request id within the upload window, or (#1145) for a signed-in
+// owner's verified link with no window. This
 // file owns everything after that: it re-checks the claim, the files and the
 // caps, moves the directory to PhotoDir/<photoId>/ and inserts the row; it
 // applies the administrator's decisions; and it deletes rows and files.
@@ -57,6 +59,8 @@ func isPhotoRefusal(err error) bool {
 var (
 	errPhotosDisabled  = photoRefusal("station photos are disabled")
 	errPhotoClaim      = photoRefusal("a photo can be added only to a proven or approved claim that sets station details, within the upload window after its proof")
+	errPhotoOwner      = photoRefusal("a photo can be added only by a verified owner of the node, to the station details in force")
+	errPhotoOwnerHeld  = photoRefusal(antennaclaim.OwnerPhotoHeldRefusal)
 	errPhotoNotServed  = photoRefusal("approve the claim before its photo: a photo is shown only with approved station details")
 	errPhotoFiles      = photoRefusal("the photo could not be verified")
 	errPhotosPending   = photoRefusal("too many photos are waiting for review, please try again later")
@@ -180,6 +184,20 @@ func (s *Store) submitPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 	return status, nil
 }
 
+// ownerDetailsHeld says whether a refused owner upload was refused because
+// a claim of the claim's node that sets or clears details waits for the
+// administrator (review PR#1148 G1; owner decisions 2026-12-04, any
+// owner's link edit, and 2026-12-05, an advert claim too): only to word
+// the refusal; PhotoOwnerUploadSQL has already decided.
+func ownerDetailsHeld(ctx context.Context, tx *sql.Tx, claimID string) bool {
+	var pk string
+	if tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ?`, claimID).Scan(&pk) != nil {
+		return false
+	}
+	var held bool
+	return tx.QueryRowContext(ctx, antennaclaim.OwnerDetailsHeldSQL, pk).Scan(&held) == nil && held
+}
+
 func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p photoPolicy, nowMs int64) (string, []string, error) {
 	if !p.on {
 		return "", nil, errPhotosDisabled
@@ -189,11 +207,19 @@ func (s *Store) insertPhoto(ctx context.Context, cmd antennaclaim.Command, p pho
 		return "", nil, err
 	}
 	defer tx.Rollback()
+	// An anonymous upload holds the claim's request id and has the upload
+	// window; a signed-in owner's (#1145) has their verified link and none.
+	cond, args, refusal := antennaclaim.PhotoUploadSQL, []interface{}{cmd.ClaimID, nowMs - p.limits.UploadWindow.Milliseconds()}, errPhotoClaim
+	if cmd.AccountID != "" {
+		cond, args, refusal = antennaclaim.PhotoOwnerUploadSQL, []interface{}{cmd.ClaimID, cmd.AccountID, cmd.AccountGen}, errPhotoOwner
+	}
 	var pubkey string
-	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+antennaclaim.PhotoUploadSQL,
-		cmd.ClaimID, nowMs-p.limits.UploadWindow.Milliseconds()).Scan(&pubkey)
+	err = tx.QueryRowContext(ctx, `SELECT pubkey FROM node_antenna_claims WHERE request_id = ? AND `+cond, args...).Scan(&pubkey)
 	if err == sql.ErrNoRows {
-		return "", nil, errPhotoClaim
+		if cmd.AccountID != "" && ownerDetailsHeld(ctx, tx, cmd.ClaimID) {
+			return "", nil, errPhotoOwnerHeld
+		}
+		return "", nil, refusal
 	}
 	if err != nil {
 		return "", nil, err

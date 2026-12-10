@@ -50,6 +50,7 @@
  */
 'use strict';
 const { chromium } = require('playwright');
+const { unlockSiteAdmin } = require('./tests/e2e-site-admin'); // #1033 E: admin tabs
 
 const BASE = process.env.BASE_URL || 'http://localhost:13800';
 const CARTO_HOST = 'basemaps.cartocdn.com';
@@ -304,6 +305,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         // customizer previews alone.
         await page.waitForTimeout(1200);
         tiles.length = 0;
+        await unlockSiteAdmin(page);
         await page.click('#customizeToggle');
         const gfTab = page.locator('.cust-tab[data-tab="geofilter"]');
         await gfTab.waitFor({ timeout: 15000 });

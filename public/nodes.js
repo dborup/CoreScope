@@ -102,13 +102,21 @@
     antennaClaimView = null;
   }
   // The full page's ?section= scroll, once per arrival (deep-link-scroll.js).
+  // It holds the section in place while the parts that fill in after their
+  // own request (paths, neighbours, the scope card) come in (#1106).
+  // DEEP_LINK_HOLD_MS is a constant for now (rule 8: customizer later).
+  const DEEP_LINK_HOLD_MS = 10000;
   let deepLinkScroll = null;
-  function scheduleDeepLinkScroll(key, scroll) {
-    if (!deepLinkScroll) {
-      if (!window.DeepLinkScroll) { setTimeout(scroll, 300); return; }
-      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), delayMs: 300 });
+  function scheduleDeepLinkScroll(key, sectionId) {
+    const find = () => ({ box: document.getElementById('nodeFullBody'), el: document.getElementById(sectionId) });
+    if (!window.DeepLinkScroll) {
+      setTimeout(() => { const el = find().el; if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 300);
+      return;
     }
-    deepLinkScroll.schedule(key, scroll);
+    if (!deepLinkScroll) {
+      deepLinkScroll = window.DeepLinkScroll.create({ win: window, setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), delayMs: 300, holdMs: DEEP_LINK_HOLD_MS, checkMs: 250 });
+    }
+    deepLinkScroll.schedule(key, window.DeepLinkScroll.aligner(find));
   }
 
   // Disposes the detail map together with its pending resize, so the timer
@@ -225,7 +233,9 @@
   window.buildNodesQuery = buildNodesQuery;
 
   function updateNodesUrl() {
-    // Preserve subpath (e.g. #/nodes/<pubkey>) so this doesn't break detail deep-links.
+    // Preserve a subpath (the full page's #/nodes/<pubkey>) so this doesn't
+    // break detail deep-links. The side pane's URL is the list URL with
+    // node=<key> (paneHash).
     var cur = String(location.hash || '');
     var subpath = '';
     var m = cur.match(/^#\/nodes(\/[^?]*)?/);
@@ -234,7 +244,34 @@
     // filters then replaces that hash and the router re-opens Nodes.
     if (!m) return;
     if (m[1]) subpath = m[1];
+    if (!subpath && selectedKey) { history.replaceState(null, '', paneHash(selectedKey)); return; }
     history.replaceState(null, '', '#/nodes' + subpath + buildNodesQuery(activeTab, search));
+  }
+
+  // #1033 E: the side pane's URL. #/nodes/<key> always opens the full node
+  // page; the pane a row click opens is the list's own URL with
+  // node=<key>, so a link to #/nodes/<key> is never the current hash on the
+  // list and always reaches the router (a same-hash link fires no
+  // hashchange and used to leave the pane in place).
+  // selectNode() writes it only when the hash does not already name the
+  // node, so a reload keeps the pane's own params (?adverts=, #2073).
+  function paneHash(pubkey) {
+    var q = buildNodesQuery(activeTab, search);
+    return '#/nodes' + q + (q ? '&' : '?') + 'node=' + encodeURIComponent(pubkey);
+  }
+
+  // #1033 E: the node status row while estimated positions are off.
+  // Visitors read a neutral "Position unknown", and only for a node without
+  // a GPS fix; an admin (SiteAdmin) reads the operator explanation.
+  // full: a <tr> of the full page's table, else a <dt>/<dd> of the pane.
+  function renderEstimatePolicy(hasLoc, full) {
+    var EP = window.EstimatedPositions;
+    if (!EP || EP.enabled() !== false) return '';
+    var admin = !!(window.SiteAdmin && window.SiteAdmin.isAdmin());
+    if (!admin && hasLoc) return '';
+    var label = admin ? 'Position estimates' : 'Location';
+    var html = EP.disabledHTML('node');
+    return full ? '<tr><td>' + label + '</td><td>' + html + '</td></tr>' : '<dt>' + label + '</dt><dd>' + html + '</dd>';
   }
 
   function renderNodeTimestampHtml(isoString) {
@@ -473,6 +510,33 @@
     return { status, statusLabel, statusTooltip, statusAge, explanation, roleColor, role };
   }
 
+  // #1127: the owner badge (owner-badge.js). The header line holds the
+  // badge and the public owner name; a repeater or room with no owner gets
+  // the claim link instead, shown only once accounts are known to be on.
+  function renderOwnerHeader(n) {
+    var ob = window.OwnerBadge;
+    if (!ob) return '';
+    var html = ob.tier(n) ? ob.header(n) + ' ' + ob.note(n) + (ob.ownerName(n) ? ' ' + ob.ownerName(n) : '') : '';
+    if (!html) {
+      var claim = ob.claimLink(n);
+      return claim ? '<div class="owner-line owner-claim-line" hidden>' + claim + '</div>' : '';
+    }
+    return '<div class="owner-line">' + html + '</div>';
+  }
+
+  function showOwnerClaim(scope) {
+    var line = scope && scope.querySelector('.owner-claim-line');
+    var acc = window.Account;
+    if (!line || !acc || typeof acc.boot !== 'function') return;
+    Promise.resolve(acc.boot()).then(function () {
+      if (line.isConnected && acc.enabled()) line.hidden = false;
+    }).catch(function () { /* no claim link */ });
+  }
+
+  function ownerCompact(n) {
+    return window.OwnerBadge && window.OwnerBadge.tier(n) ? ' ' + window.OwnerBadge.compact(n) : '';
+  }
+
   function renderNodeBadges(n, roleColor) {
     // Returns HTML for: role badge, hash prefix badge, hash inconsistency link, status label
     const info = getStatusInfo(n);
@@ -495,7 +559,7 @@
       html += ' ' + renderPathHashSize(1, 'Recommended: 2- or 3-byte path hash', { block: 'node-path-hash-badge', cls: 'badge', recInLabel: true });
     }
     if (n.hash_size_inconsistent) {
-      html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
+      html += ` <a href="#/nodes/${encodeURIComponent(n.public_key)}?section=node-packets" data-section-link class="badge" style="background:var(--status-yellow);color:#000;font-size:10px;cursor:pointer;text-decoration:none"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg> variable hash size</a>`;
     }
     html += ` <span title="${info.statusTooltip}">${info.statusLabel}</span>`;
     return html;
@@ -751,6 +815,13 @@
     }
   }
 
+  // #1127 F6: a second tap on a section link to the hash the page is already
+  // on (the owner badge, "variable hash size") scrolls to the section.
+  // Module level, so a repeat add is a no-op and destroy() removes it.
+  function _onSectionLinkRetap(e) {
+    if (window.DeepLinkScroll) window.DeepLinkScroll.retap(e, { hash: location.hash, doc: document });
+  }
+
   // #259: the list view's Escape-to-close-the-detail-panel handler, same class
   // of leak. It used to be a fresh closure registered inside renderLeft(), and
   // renderLeft() runs on every load of the list -- a visit, a region change, a
@@ -773,7 +844,23 @@
   let dagiChangeHandler = null;
   let packetCountHelpCleanup = null;
 
+  // A phone has no side pane: a node opens as the full page. init (a shared
+  // pane URL) and selectNode (a row tap) must agree on that width, or a
+  // phone could push the full page from a pane URL again (review N6).
+  function isPhoneLayout() { return window.innerWidth <= 640; }
+
   function init(app, routeParam) {
+    // #1033 E F2: a phone has no side pane, so a shared pane URL
+    // (#/nodes?node=<key>) opens the full page. Replace, not push: a pushed
+    // #/nodes/<key> made Back land on ?node= again, which pushed the full
+    // page again, so Back never left the node.
+    if (!routeParam && isPhoneLayout()) {
+      const paneNode = getHashParams().get('node');
+      if (paneNode) {
+        history.replaceState(null, '', '#/nodes/' + encodeURIComponent(paneNode));
+        routeParam = paneNode;
+      }
+    }
     directNode = routeParam || null;
     if (packetCountHelpCleanup) packetCountHelpCleanup();
     packetCountHelpCleanup = setupPacketCountHelp(app);
@@ -803,6 +890,7 @@
       // same hash three times. _nodesEsc is a stable module-level reference, so
       // a repeat add is a DOM no-op, and destroy() takes it off again.
       document.addEventListener('keydown', _nodesEsc);
+      document.addEventListener('click', _onSectionLinkRetap);
       return;
     }
 
@@ -814,6 +902,7 @@
     const _urlSearch = _listUrlParams.get('search');
     if (_urlTab && TABS.some(function(t) { return t.key === _urlTab; })) activeTab = _urlTab;
     if (_urlSearch) search = _urlSearch;
+    const _urlNode = _listUrlParams.get('node');
     // #749 — restore sort from URL (overrides localStorage persistence).
     var _urlSort = _listUrlParams.get('sort');
     if (_urlSort && window.URLState) {
@@ -870,7 +959,8 @@
     });
 
     loadNodes();
-    if (directNode) selectNode(directNode);
+    // #1033 E: a reload or a shared link of the pane (#/nodes?node=<key>).
+    if (_urlNode) selectNode(_urlNode);
     // Auto-refresh when ADVERT packets arrive via WebSocket (fixes #131)
     wsHandler = debouncedOnWS(function (msgs) {
       const advertMsgs = msgs.filter(isAdvertMessage);
@@ -1081,6 +1171,29 @@
     };
   }
 
+  // The full node page's parts that fill in after a request and that a
+  // re-render of the same node keeps until their answer comes (paths, clock
+  // skew). Neighbors render again from their cache in the same task.
+  const FULL_NODE_LATE_PARTS = ['fullPathsSection', 'node-clock-skew'];
+
+  // What a render of the full node page keeps from the page it replaces:
+  // the reader's scrollTop and the parts above (byId looks them up). Only a
+  // re-render of the node already shown keeps anything; a first render and
+  // another node start fresh (null).
+  function fullNodeKeep(body, pubkey, byId) {
+    if (body.getAttribute('data-node') !== pubkey) return null;
+    return { scrollTop: body.scrollTop, parts: FULL_NODE_LATE_PARTS.map(byId) };
+  }
+
+  // The heading of #fullPathsSection for an answer of /nodes/<pk>/paths (null
+  // when it failed). Written for every answer: a re-render keeps the section,
+  // so an empty or failed answer must not leave the old counts in place.
+  function fullPathsHeading(pathData) {
+    const title = 'Paths Through This Node';
+    if (!pathData || !pathData.paths || !pathData.paths.length) return title;
+    return `${title} (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
+  }
+
   async function loadFullNode(pubkey) {
     const body = document.getElementById('nodeFullBody');
     const viewSeq = ++detailViewSeq;
@@ -1125,10 +1238,24 @@
       const dupKeys = n.name && dupMap[n.name.toLowerCase()] ? dupMap[n.name.toLowerCase()].filter(function(k) { return k !== n.public_key; }) : [];
       const dupSection = dupKeys.length ? '<div class="dup-also-known" style="font-size:11px;color:var(--text-muted);margin-top:4px">Also known as: ' + dupKeys.map(function(k) { return '<a href="#/nodes/' + encodeURIComponent(k) + '" class="mono" style="font-size:11px">' + escapeHtml(k.slice(0, 12)) + '…</a>'; }).join(', ') + '</div>' : '';
 
+      // A re-render of the node already shown (the load-time theme-refresh, a
+      // customizer or timestamp-mode change) keeps the reader's place. The
+      // detail map below reads the layout while the owner section is still
+      // empty, which clamped scrollTop: the page jumped by hundreds of px
+      // under the reader (and under a tap). So the scroll position is put
+      // back once the page is in, and the parts that fill in after a request
+      // keep what they show until their answer replaces it, so the page has
+      // its old height by then.
+      const keep = fullNodeKeep(body, pubkey, id => document.getElementById(id));
+      // The ?section= hold (#1106) checks the page before it is replaced,
+      // since the re-render moves the box too (#1184 review F1, F3).
+      if (keep && deepLinkScroll) deepLinkScroll.rerender();
       removeDetailMap();
+      body.setAttribute('data-node', pubkey);
       body.innerHTML = `
         <div class="node-full-card" style="padding:12px 16px;margin-bottom:8px">
           <div class="node-detail-name" style="font-size:20px">${escapeHtml(n.name || '(unnamed)')}${dupBadge}</div>
+          ${renderOwnerHeader(n)}
           ${dupSection}
           <div style="margin:4px 0 6px">${renderNodeBadges(n, roleColor)}</div>
           ${renderHashInconsistencyWarning(n)}
@@ -1196,9 +1323,11 @@
           ${stats.avgHops ? `<tr><td>Avg Hops</td><td>${stats.avgHops}</td></tr>` : ''}
           ${hasLoc ? `<tr><td>Location</td><td>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</td></tr>` : ''}
           ${hasEstLoc ? `<tr><td>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></td><td>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></td></tr>` : ''}
-          ${!estimatesEnabled ? `<tr><td>Position estimates</td><td>${window.EstimatedPositions.disabledNoticeHTML}</td></tr>` : ''}
+          ${renderEstimatePolicy(hasLoc, true)}
           ${renderHashPrefix(n, true)}
         </table>
+
+        ${(n.role === 'repeater' || n.role === 'room') ? (window.OwnerBadge ? window.OwnerBadge.upgradeHint(n) : '') + '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
 
         <div class="node-full-card" id="node-packets">
           ${NodeAdverts.render({ recentAdverts: adverts, recentAdvertsByRoute: nodeData.recentAdvertsByRoute, advertCounts: nodeData.advertCounts, advertIntervals: nodeData.advertIntervals }, {
@@ -1224,8 +1353,11 @@
 
         <div class="node-full-card skew-detail-section" id="node-clock-skew" style="display:none"></div>
 
-        ${(n.role === 'repeater' || n.role === 'room') ? '<div class="node-full-card node-owners" id="node-owners" hidden></div><div class="node-full-card" id="node-antenna" hidden></div>' : ''}
         ${window.NodeScopeCheck && window.NodeScopeCheck.applies(n) ? '<div class="node-full-card node-scope-check" id="node-scope-check" hidden></div>' : ''}`;
+      if (keep) keep.parts.forEach(old => {
+        const fresh = old && document.getElementById(old.id);
+        if (fresh) fresh.replaceWith(old);
+      });
 
       // Map -- shows the real fix (solid pin), the neighbor estimate
       // (dashed pin), or both at once (connected by a dashed line, fit to
@@ -1276,6 +1408,7 @@
       });
 
       mountNodeActions(body.querySelector('.node-full-actions'), n);
+      showOwnerClaim(body);
 
       // #789 M2b: shown only while owner claims are open on this site. A
       // re-render of the same node keeps the owner's flow where it was.
@@ -1284,30 +1417,24 @@
       // #1018 M2a: "N verified owners", once an owner opted in.
       if (window.AccountLinks) window.AccountLinks.mountNodeOwners(document.getElementById('node-owners'), n);
       // #1035 M2: meshguide.dk's recommended scopes for where the node stands
-      // (info only). Filled after one request; scrolls itself into view for
-      // ?section=node-scope-check, since it is still hidden at the generic
-      // deep-link scroll below.
-      if (window.NodeScopeCheck) {
-        window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n, {
-          scroll: new URLSearchParams(location.hash.split('?')[1] || '').get('section') === 'node-scope-check',
-        });
-      }
+      // (info only). Filled after one request; ?section=node-scope-check
+      // reaches it through the deep-link scroll below, which holds on until
+      // the card is shown (#1106).
+      if (window.NodeScopeCheck) window.NodeScopeCheck.mount(document.getElementById('node-scope-check'), n);
 
       bindNodeAdverts(document.getElementById('node-packets'));
 
       // Deep-link scroll: ?section=node-antenna, ?highlight= (node-packets).
       // Once per arrival: the page's own re-renders (the load-time
       // theme-refresh) and a reader who already touched the page do not
-      // scroll it back (deep-link-scroll.js). The section is looked up when
-      // the scroll runs, since a re-render may have replaced it.
+      // scroll it back (deep-link-scroll.js). The section is looked up on
+      // every run, since a re-render may have replaced it, and is held in
+      // place while the late parts of the page come in (#1106).
       const hashParams = location.hash.split('?')[1] || '';
       const urlParams = new URLSearchParams(hashParams);
       const scrollTarget = urlParams.get('section') || (urlParams.has('highlight') ? 'node-packets' : null);
       if (scrollTarget && document.getElementById(scrollTarget)) {
-        scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, () => {
-          const targetEl = document.getElementById(scrollTarget);
-          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        });
+        scheduleDeepLinkScroll(pubkey + '|' + scrollTarget, scrollTarget);
       }
 
       // QR code for full-screen view
@@ -1438,14 +1565,18 @@
       })();
 
       // Fetch paths through this node (full-screen view)
+      const setPathsHeading = pathData => {
+        const head = document.querySelector('#fullPathsSection h4');
+        if (head) head.textContent = fullPathsHeading(pathData);
+      };
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: CLIENT_TTL.nodeDetail }).then(pathData => {
         const el = document.getElementById('fullPathsContent');
         if (!el) return;
+        setPathsHeading(pathData);
         if (!pathData || !pathData.paths || !pathData.paths.length) {
           el.innerHTML = '<div class="text-muted" style="padding:8px">No paths observed through this node</div>';
           return;
         }
-        document.querySelector('#fullPathsSection h4').textContent = `Paths Through This Node (${pathData.totalPaths} unique, ${pathData.totalTransmissions} transmissions)`;
         const COLLAPSE_LIMIT = 10;
         const currentPubkey = n.public_key.toLowerCase();
         function renderPaths(paths) {
@@ -1477,9 +1608,12 @@
         }
       }).catch(() => {
         const el = document.getElementById('fullPathsContent');
-        if (el) el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
+        if (!el) return;
+        setPathsHeading(null);
+        el.innerHTML = '<div class="text-muted" style="padding:8px">Failed to load paths</div>';
       });
 
+      if (keep) body.scrollTop = keep.scrollTop;
     } catch (e) {
       // A failure for a view that has since been replaced or closed must not
       // touch the current page.
@@ -1538,6 +1672,7 @@
     // full-screen view, _nodesPanelEsc for the list view.
     document.removeEventListener('keydown', _nodesEsc);
     document.removeEventListener('keydown', _nodesPanelEsc);
+    document.removeEventListener('click', _onSectionLinkRetap);
     closeDetailView();
     destroyAntennaClaimView();
     // Coming back to the same deep link later scrolls to it again.
@@ -1628,7 +1763,8 @@
     if (!container) return;
     try {
       var cs = await api('/nodes/' + encodeURIComponent(pubkey) + '/clock-skew', { ttl: 30000 });
-      if (!cs || !cs.severity) return;
+      // Hidden again: a re-render may have kept the section shown before.
+      if (!cs || !cs.severity) { container.style.display = 'none'; return; }
       container.style.display = '';
       var driftHtml = cs.driftPerDaySec ? '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">Drift: ' + formatDrift(cs.driftPerDaySec) + '</div>' : '';
       var sparkHtml = renderSkewSparkline(cs.samples, 200, 32);
@@ -2115,7 +2251,7 @@
       const cs = _fleetSkew && _fleetSkew[n.public_key];
       const skewBadgeHtml = cs && cs.severity && cs.severity !== 'ok' ? renderSkewBadge(cs.severity, window.currentSkewValue(cs), cs) : '';
       return `<tr data-key="${n.public_key}" data-action="select" data-value="${n.public_key}" tabindex="0" role="row" class="${selectedKey === n.public_key ? 'selected' : ''}${isClaimed ? ' claimed-row' : ''}">
-        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}</td>
+        <td>${favStar(n.public_key, 'node-fav')}${isClaimed ? '<span class="claimed-badge" title="My Mesh"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg></span> ' : ''}<strong>${escapeHtml(n.name || '(unnamed)')}</strong>${ownerCompact(n)}${dupNameBadge(n.name, n.public_key, dupMap)}${skewBadgeHtml}</td>
         <td class="mono col-pubkey">${truncate(n.public_key, 16)}</td>
         <td><span class="badge" style="${(window.aaBadgeStyle && window.aaBadgeStyle(roleColor)) || ('background:'+roleColor+';color:#fff')}">${n.role}</span></td>
         <td style="font-family:var(--mono);font-size:12px">${n.default_scope ? escapeHtml(n.default_scope) : ''}</td>
@@ -2169,17 +2305,17 @@
     init(appEl, pubkey);
   }
 
-  // Whether `hash` is the URL selectNode() writes for `pubkey`
-  // (#/nodes/<key>, any query after it).
+  // Whether `hash` is the URL selectNode() writes for `pubkey`: the list's
+  // URL with node=<key> (#1033 E), whatever list params sit beside it.
   function hashNamesNode(hash, pubkey) {
-    const want = '#/nodes/' + encodeURIComponent(pubkey);
     const h = String(hash || '');
-    return h === want || h.indexOf(want + '?') === 0;
+    if (!/^#\/nodes(\?|$)/.test(h)) return false;
+    return new URLSearchParams(h.split('?')[1] || '').get('node') === pubkey;
   }
 
   async function selectNode(pubkey) {
     // On mobile, navigate to full-screen node view
-    if (window.innerWidth <= 640) {
+    if (isPhoneLayout()) {
       location.hash = '#/nodes/' + encodeURIComponent(pubkey);
       return;
     }
@@ -2189,7 +2325,7 @@
     // #1056 AC#4: narrow desktop/tablet (641–1023) — open detail in slide-over.
     if (window.SlideOver && window.SlideOver.shouldUse()) {
       selectedKey = pubkey;
-      history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
+      if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
       renderRows();
       const so = window.SlideOver.open({
         title: 'Node detail',
@@ -2220,7 +2356,7 @@
       return;
     }
     selectedKey = pubkey;
-    history.replaceState(null, '', '#/nodes/' + encodeURIComponent(pubkey));
+    if (!hashNamesNode(location.hash, pubkey)) history.replaceState(null, '', paneHash(pubkey));
     renderRows();
     const panel = document.getElementById('nodesRight');
     panel.classList.remove('empty');
@@ -2303,7 +2439,7 @@
             ${stats.avgHops ? `<dt>Avg Hops</dt><dd>${stats.avgHops}</dd>` : ''}
             ${hasLoc ? `<dt>Location</dt><dd>${Number(n.lat).toFixed(5)}, ${Number(n.lon).toFixed(5)}</dd>` : ''}
             ${hasEstLoc ? `<dt>${hasLoc ? 'Neighbor Estimate' : 'Location'} <span class="text-muted" style="font-size:10px">(estimated)</span></dt><dd>~${Number(n.estimated_lat).toFixed(5)}, ~${Number(n.estimated_lon).toFixed(5)} <span class="text-muted" style="font-size:11px">(from ${n.estimated_contributor_count} neighbor${n.estimated_contributor_count === 1 ? '' : 's'}${hasLoc ? ', ' + Number(n.estimated_distance_km).toFixed(1) + ' km from reported position' : ', no real GPS fix'})</span></dd>` : ''}
-            ${!estimatesEnabled ? `<dt>Position estimates</dt><dd>${window.EstimatedPositions.disabledNoticeHTML}</dd>` : ''}
+            ${renderEstimatePolicy(hasLoc, false)}
             ${renderHashPrefix(n, false)}
           </dl>
         </div>
@@ -2479,7 +2615,7 @@
         if (directNode) loadFullNode(directNode);
         else {
           renderRows();
-          // selectNode() writes #/nodes/<key>. A theme-refresh (a 300 ms
+          // selectNode() writes the pane URL (#/nodes?…&node=<key>). A theme-refresh (a 300 ms
           // timer, app.js) can run after a navigation has put its new hash
           // in place but before its hashchange: re-selecting then rewrote
           // the hash and the router opened that node's full page instead
@@ -2489,10 +2625,12 @@
         }
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
+      // #1033 E: an admin unlock or Lock changes the operator notices.
+      window.addEventListener('site-admin-changed', _themeRefreshHandler);
       return init(app, routeParam);
     },
     destroy: function() {
-      if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); _themeRefreshHandler = null; }
+      if (_themeRefreshHandler) { window.removeEventListener('theme-refresh', _themeRefreshHandler); window.removeEventListener('site-admin-changed', _themeRefreshHandler); _themeRefreshHandler = null; }
       return destroy();
     }
   });
@@ -2500,6 +2638,8 @@
   // Test hooks
   window._nodesIsAdvertMessage = isAdvertMessage;
   window._nodesHashNamesNode = hashNamesNode;
+  window._nodesPaneHash = paneHash;
+  window._nodesRenderEstimatePolicy = renderEstimatePolicy;
   window._nodesIsHiddenNodeName = isHiddenNodeName;
   window._nodesMissingNodeView = missingNodeView;
   window._nodesGetAllNodes = function() { return _allNodes; };
@@ -2544,6 +2684,9 @@
   window._nodesRenderRelayActivity = renderRelayActivity;
   window._nodesRenderNodeTimestampText = renderNodeTimestampText;
   window._nodesGetStatusInfo = getStatusInfo;
+  window._nodesFullNodeKeep = fullNodeKeep;
+  window._nodesFullPathsHeading = fullPathsHeading;
+  window._nodesLoadClockSkewInto = loadClockSkewInto;
   window._nodesGetStatusTooltip = getStatusTooltip;
   window._nodesRenderAffinityDebugCard = renderAffinityDebugCard;
   window._nodesToggleAffinityDebug = toggleAffinityDebug;

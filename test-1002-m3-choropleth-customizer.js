@@ -31,6 +31,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 const TOKENS = {
   dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
   dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
+  dagiGap: '--dagi-gap', // #1034 M2: the map's gap mode
 };
 const css = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
 const src = fs.readFileSync(path.join(__dirname, 'public/customize-v2.js'), 'utf8');
@@ -97,6 +98,9 @@ test('style.css: each token once in :root, the ramp in both dark blocks, no data
     assert.ok(a && b, '--dagi-choro-' + i + ' missing in a dark block');
     assert.strictEqual(a[1], b[1], '--dagi-choro-' + i + ': the dark blocks differ');
   }
+  // #1034 M2: the gap colour, in both dark blocks alike.
+  const g1 = darkMedia.match(/^\s*--dagi-gap: (#[0-9a-f]{6});/m), g2 = darkAttr.match(/^\s*--dagi-gap: (#[0-9a-f]{6});/m);
+  assert.ok(g1 && g2 && g1[1] === g2[1], '--dagi-gap missing or different in the dark blocks');
 });
 
 test('the ramp runs from light to dark in light mode and from dark to bright in dark mode', () => {

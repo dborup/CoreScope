@@ -16,7 +16,8 @@
 //   POST /api/admin/link-objections/{id}/decide {decision: upheld|dismissed}   → 202 {requestId}
 //   GET  /api/account/requests/{id}                                            → {status, error}
 //   GET  /api/admin/owner-analytics → {enabled, totals, openObjections: {count, rows}, pendingPhotos: {count, nodes, rows},
-//                                       recentChanges} (#1114 M3; each list at most 50 rows, newest first)
+//                                       recentChanges, trend} (#1114 M3; each list at most 50 rows, newest first;
+//                                       trend: #1114 M4, drawn by analytics-owners.js trendSection)
 //
 // The key lives only in this module's memory (admin-key.js). Every server
 // string reaches the page through textContent or a non-URL attribute.
@@ -98,8 +99,9 @@
     var page = el('div', 'tools-landing ac-admin');
     page.setAttribute('data-testid', 'owners-admin');
     page.appendChild(el('h2', null, 'Node Owners'));
-    page.appendChild(el('p', 'help-text', 'Owners link a repeater or room server to their account by putting a code in its name and sending an advert. ' +
-      'A node can have several owners; no owner can remove another. The other owners are told when one joins, and those who were there first can object here within the objection window.'));
+    var help = el('p', 'help-text', 'Owners link a repeater or room server to their account by putting a code in its name and sending an advert. ' +
+      'A node can have several owners; no owner can remove another. The other owners are told when one joins, and those who were there first can object here within the objection window.');
+    page.appendChild(help);
     var st = el('div', 'ac-status ac-admin-status');
     st.id = 'ownersAdminStatus';
     st.setAttribute('role', 'status');
@@ -109,7 +111,17 @@
     body.id = 'ownersAdminBody';
     page.appendChild(body);
     container.appendChild(page);
-    renderBody();
+    // With owner accounts off there is nothing to unlock (#1170).
+    var mine = view;
+    var acct = root.Account;
+    (acct && acct.isOn ? acct.isOn() : Promise.resolve(false)).then(function (on) {
+      if (view !== mine) return;
+      if (on) { renderBody(); return; }
+      if (help.parentNode) help.parentNode.removeChild(help);
+      var off = el('p', 'text-muted', 'Owner accounts are not switched on for this site.');
+      off.setAttribute('data-testid', 'owners-admin-off');
+      body.appendChild(off);
+    });
   }
 
   function destroy() {
@@ -280,6 +292,14 @@
       main.appendChild(el('span', 'ac-item-meta', changeText(c) + ' · ' + fmt(c.at)));
       if (c.accountId) main.appendChild(el('span', 'ac-item-meta mono', 'Account ' + account(c.accountId, c.displayName)));
     }, 'No changes yet.');
+
+    // Trends (#1114 M4): the public charts plus the admin-only one, drawn by
+    // analytics-owners.js from this answer's trend (no extra request).
+    if (root.AnalyticsOwners && typeof root.AnalyticsOwners.trendSection === 'function') {
+      var tr = root.AnalyticsOwners.trendSection(d.trend || {}, { admin: true });
+      tr.setAttribute('data-testid', 'owners-summary-trends');
+      box.appendChild(tr);
+    }
   }
 
   function load(append) {

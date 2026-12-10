@@ -36,8 +36,8 @@
     'meshcore-live-heatmap-opacity'
   ];
 
-  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope'];
-  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope'];
+  var VALID_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'heatmapOpacity', 'liveHeatmapOpacity', 'distanceUnit', 'favorites', 'myNodes', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
+  var OBJECT_SECTIONS = ['branding', 'theme', 'themeDark', 'nodeColors', 'typeColors', 'home', 'timestamps', 'markerStroke', 'terrain', 'masts', 'dhmOverlays', 'heritage', 'skraafoto', 'moments', 'reach', 'kiosk', 'follow', 'liveScope', 'dagi'];
   var SCALAR_SECTIONS = ['heatmapOpacity', 'liveHeatmapOpacity'];
   var DISTANCE_UNIT_VALUES = ['km', 'mi', 'auto'];
 
@@ -52,7 +52,8 @@
     sectionBg: '--section-bg',
     cardBg: '--card-bg', contentBg: '--content-bg', detailBg: '--detail-bg',
     inputBg: '--input-bg', rowStripe: '--row-stripe', rowHover: '--row-hover', selectedBg: '--selected-bg',
-    pathHashWarn: '--path-hash-warn',
+    pathHashWarn: '--path-hash-warn', obsPositionNone: '--obs-position-none',
+    obsScoreGood: '--obs-score-good', obsScoreWarn: '--obs-score-warn', obsScoreBad: '--obs-score-bad',
     // #681 M6 — the terrain-profile chart. These live in the theme /
     // themeDark sections like every other colour, so light and dark are
     // edited separately and _resetAll strips them with the rest.
@@ -64,6 +65,9 @@
     // #789 M3 — the badge of a height the node's owner set (Path profile and
     // the node page's antenna section).
     ownerBadge: '--owner-badge',
+    // #1127 — the owner badge next to a node's name: verified (filled) and
+    // self-reported (outlined).
+    ownerVerified: '--owner-verified', ownerSelf: '--owner-self',
     // #724 M3 — the antenna sites map layer (canvas markers + popup).
     mastSite: '--mast-site', mastInterference: '--mast-interference',
     // #914 — the node heat map's five-stop gradient (violet -> magenta).
@@ -83,12 +87,18 @@
     // low to high, and the no-data fill (public/dagi-choropleth.js).
     dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
     dagiChoro4: '--dagi-choro-4', dagiChoro5: '--dagi-choro-5', dagiChoroNone: '--dagi-choro-none',
+    // #1034 M2 — the same map's gap mode: the areas of the gap list.
+    dagiGap: '--dagi-gap',
     // #1017 M7 — the Analytics Hardware groups and Power cut classes
     // (public/analytics-stations.js).
     hwEsp: '--hw-esp', hwNrf: '--hw-nrf', hwOther: '--hw-other', hwUnknown: '--hw-unknown',
     powerIndependent: '--power-independent', powerRidesThrough: '--power-rides-through',
     powerBatteryOnly: '--power-battery-only', powerDaylightOnly: '--power-daylight-only',
     powerGoesDown: '--power-goes-down', powerUnknown: '--power-unknown',
+    // #1111 M2b — the Analytics Propagation tab: lifted hours / opening
+    // bands and the map's long links (public/analytics-propagation.js).
+    propLifted: '--prop-lifted', propEdge: '--prop-edge', propEdgeSuspect: '--prop-edge-suspect',
+    propEdgePersistent: '--prop-edge-persistent', propEdgeSelected: '--prop-edge-selected',
     // #882 M2 — the Live "Color by scope" palette: 12 slots, then no scope,
     // unknown scope and the overflow colour (public/live-scope-color.js).
     scope1: '--scope-1', scope2: '--scope-2', scope3: '--scope-3', scope4: '--scope-4',
@@ -105,6 +115,8 @@
     'terrainBuilding', 'terrainVegetation', 'ownerBadge'];
   // #724 M3 — likewise outside preset detection: no preset defines them.
   var MASTS_COLOR_KEYS = ['mastSite', 'mastInterference'];
+  // #1127 — likewise: the owner badge.
+  var OWNER_COLOR_KEYS = ['ownerVerified', 'ownerSelf'];
   // #914 — likewise: the heat map gradient; colour-blind presets set it
   // through --mc-heat-{light,dark}-N, not through these keys.
   var HEAT_COLOR_KEYS = ['heat1', 'heat2', 'heat3', 'heat4', 'heat5'];
@@ -153,10 +165,12 @@
   // colourblind preset (cb-presets.js followAccents), not the theme preset.
   var FOLLOW_COLOR_KEYS = ['followRing', 'followRelay', 'followObserver', 'followFlag'];
   // #1002 M3 — likewise outside preset detection: no preset defines them.
-  var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone'];
+  var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone', 'dagiGap'];
   // #1017 M7 — likewise outside preset detection: no preset defines them.
   var STATION_AN_COLOR_KEYS = ['hwEsp', 'hwNrf', 'hwOther', 'hwUnknown', 'powerIndependent', 'powerRidesThrough',
     'powerBatteryOnly', 'powerDaylightOnly', 'powerGoesDown', 'powerUnknown'];
+  // #1111 M2b — likewise outside preset detection: no preset defines them.
+  var PROP_COLOR_KEYS = ['propLifted', 'propEdge', 'propEdgeSuspect', 'propEdgePersistent', 'propEdgeSelected'];
   // #882 M2 — the Live scope palette. Unlike the groups above these ARE in
   // THEME_COLOR_KEYS: every theme preset carries a light and a dark value
   // (SCOPE_PRESET_COLORS, below PRESETS). A colourblind preset's palette
@@ -166,9 +180,10 @@
 
   var THEME_COLOR_KEYS = Object.keys(THEME_CSS_MAP).filter(function (k) {
     return k !== 'font' && k !== 'mono' && TERRAIN_COLOR_KEYS.indexOf(k) === -1 && MASTS_COLOR_KEYS.indexOf(k) === -1 &&
+      OWNER_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
       FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
-      STATION_AN_COLOR_KEYS.indexOf(k) === -1;
+      STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1;
   });
 
   // ── Brand logo swap helper (PR #1137) ──
@@ -446,12 +461,14 @@
     statusGreen: 'Healthy', statusYellow: 'Warning', statusRed: 'Error',
     surface1: 'Cards', surface2: 'Panels', surface3: 'Tertiary Surface', sectionBg: 'Section Header', cardBg: 'Card Fill', contentBg: 'Content Area',
     detailBg: 'Detail Panels', inputBg: 'Inputs', rowStripe: 'Table Stripe',
-    rowHover: 'Row Hover', selectedBg: 'Selected', pathHashWarn: '1-byte Path Hash',
+    rowHover: 'Row Hover', selectedBg: 'Selected', pathHashWarn: '1-byte Path Hash', obsPositionNone: 'Observer No Position',
+    obsScoreGood: 'Observer Score Good', obsScoreWarn: 'Observer Score Fair', obsScoreBad: 'Observer Score Poor',
     terrainFill: 'Terrain (DTM)', terrainClutter: 'Trees & Buildings (DSM)',
     losLine: 'Line of Sight', fresnel100: 'Fresnel Zone', fresnel60: 'Fresnel 60 %',
     profileBlocked: 'Obstruction',
     terrainBuilding: 'Buildings (DSM)', terrainVegetation: 'Trees/other (DSM)',
     ownerBadge: 'Owner Height Badge',
+    ownerVerified: 'Verified Owner Badge', ownerSelf: 'Self-reported Owner Badge',
     mastSite: 'Antenna Site', mastInterference: 'Interference Ring',
     heat1: 'Heat: low', heat2: 'Heat: low-mid', heat3: 'Heat: mid', heat4: 'Heat: high', heat5: 'Heat: peak',
     momentCardBg: 'Card Fill', momentNewNode: 'New Node', momentBackOnline: 'Back Online',
@@ -459,10 +476,12 @@
     kioskTileBg: 'Tile Fill', kioskNumber: 'Numbers',
     followRing: 'Rings and Card', followRelay: 'Relays', followObserver: 'Observers', followFlag: 'Clock Flag',
     dagiChoro1: 'Step 1 (lowest)', dagiChoro2: 'Step 2', dagiChoro3: 'Step 3', dagiChoro4: 'Step 4',
-    dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data',
+    dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data', dagiGap: 'Gap Areas',
     hwEsp: 'ESP32', hwNrf: 'nRF52', hwOther: 'Other Chip', hwUnknown: 'Hardware Not Given',
     powerIndependent: 'Independent', powerRidesThrough: 'Rides Through', powerBatteryOnly: 'Battery Only',
     powerDaylightOnly: 'Daylight Only', powerGoesDown: 'Goes Down', powerUnknown: 'Power Unknown',
+    propLifted: 'Lifted Hours', propEdge: 'Long Link', propEdgeSuspect: 'Suspect Link',
+    propEdgePersistent: 'Persistent Link', propEdgeSelected: 'Selected Link',
     scope1: 'Scope 1', scope2: 'Scope 2', scope3: 'Scope 3', scope4: 'Scope 4', scope5: 'Scope 5', scope6: 'Scope 6',
     scope7: 'Scope 7', scope8: 'Scope 8', scope9: 'Scope 9', scope10: 'Scope 10', scope11: 'Scope 11', scope12: 'Scope 12',
     scopeNone: 'No Scope', scopeUnknown: 'Unknown Scope', scopeOther: 'Other Scopes',
@@ -484,6 +503,10 @@
     detailBg: 'Modal, packet detail, side panels', inputBg: 'Text inputs, dropdowns',
     rowStripe: 'Alternating table rows', rowHover: 'Table row hover', selectedBg: 'Selected/active rows',
     pathHashWarn: 'Amber accent recommending a 2/3-byte over a 1-byte path hash (channels, packet detail, node badge)',
+    obsPositionNone: 'Amber “None” on the Observers list, detail page and My Mesh: the observer has no position (#1182)',
+    obsScoreGood: 'Observer score bar at 90 % or more (#1183)',
+    obsScoreWarn: 'Observer score bar from 60 to 89 % (#1183)',
+    obsScoreBad: 'Observer score bar below 60 % (#1183)',
     terrainFill: 'Path profile: the bare ground from the terrain model',
     terrainClutter: 'Path profile: what the surface model adds over the ground — canopy, rooftops',
     losLine: 'Path profile: the straight line between the two antennas, and the map line while picking',
@@ -493,6 +516,8 @@
     terrainBuilding: 'Path profile: the surface inside a building footprint, where buildings are told from trees',
     terrainVegetation: 'Path profile: the raised surface with no building footprint — trees or other',
     ownerBadge: 'Path profile and node page: the badge on an antenna height the node\u2019s owner set',
+    ownerVerified: 'Node page, Nodes list and map: the filled badge of an owner the node\u2019s own advert proved',
+    ownerSelf: 'Node page, Nodes list and map: the outlined badge of an owner who signed in to the node as admin',
     mastSite: 'Map: every Mastedatabasen antenna site (mast, tower or rooftop)',
     mastInterference: 'Map: the ring around sites with a 700/800/900 MHz transmitter',
     heat1: 'Map and Live heat map: the faintest areas (violet by default)',
@@ -516,6 +541,7 @@
     dagiChoro4: 'Analytics, Areas (DAGI) map: quantile step 4',
     dagiChoro5: 'Analytics, Areas (DAGI) map: the highest of five quantile steps',
     dagiChoroNone: 'Analytics, Areas (DAGI) map: an area with no value, and Christiansø (outside the scale)',
+    dagiGap: 'Analytics, Areas (DAGI) map with a Gaps filter: the areas without a repeater or observer (the rest use No Data)',
     hwEsp: 'Analytics, Hardware: ESP32 boards (bars, legend, device chips)',
     hwNrf: 'Analytics, Hardware: nRF52 boards',
     hwOther: 'Analytics, Hardware: other chips (RP2040/RP2350, Other / not listed)',
@@ -526,6 +552,11 @@
     powerDaylightOnly: 'Analytics, Power cut: solar without a battery',
     powerGoesDown: 'Analytics, Power cut: mains only',
     powerUnknown: 'Analytics, Power cut: no power sources given',
+    propLifted: 'Analytics, Propagation: lifted hours in the timeline, opening bands and cards',
+    propEdge: 'Analytics, Propagation map: a long link (also the link ends)',
+    propEdgeSuspect: 'Analytics, Propagation map: a suspect link (dotted) and its badge',
+    propEdgePersistent: 'Analytics, Propagation map: a persistent link (dashed) and its badge',
+    propEdgeSelected: 'Analytics, Propagation map: the selected link and its row',
     scope1: 'Live, Color by scope: one of 12 colours a scope name is given (lines, feed stripe, legend)',
     scope2: 'Live, Color by scope: palette slot 2', scope3: 'Live, Color by scope: palette slot 3',
     scope4: 'Live, Color by scope: palette slot 4', scope5: 'Live, Color by scope: palette slot 5',
@@ -597,7 +628,7 @@
   }
 
   var BASIC_KEYS = ['accent', 'navBg', 'navText', 'background', 'text', 'statusGreen', 'statusYellow', 'statusRed'];
-  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn'];
+  var ADVANCED_KEYS = ['accentHover', 'navBg2', 'navTextMuted', 'navActiveBg', 'textMuted', 'border', 'surface1', 'surface2', 'cardBg', 'contentBg', 'detailBg', 'inputBg', 'rowStripe', 'rowHover', 'selectedBg', 'pathHashWarn', 'obsPositionNone', 'obsScoreGood', 'obsScoreWarn', 'obsScoreBad'];
   var FONT_KEYS = ['font', 'mono'];
 
   // ── #681 M6 — terrain-profile defaults ──
@@ -753,6 +784,34 @@
     var R = _heritageRule();
     if (!R) return null;
     var sec = effectiveConfig && effectiveConfig.heritage;
+    return R.resolve(sec && typeof sec === 'object' ? sec : {});
+  }
+
+  // ── #740 M3d — Danish areas (DAGI) filter settings ──
+  // Whether the filter control is shown (off: a link's DAGI param is
+  // stripped and ignored) and whether the "no position" notice is. The
+  // keys and defaults are the rule in public/dagi-filter.js
+  // (DagiFilter.SETTINGS), which the filter reads back, so the customizer
+  // stores exactly what it uses. That file loads after this one, hence the
+  // lazy lookup; without it no value is accepted.
+  var _lastDagi = null;
+
+  function _dagiRule() {
+    var R = window.DagiFilter && window.DagiFilter.SETTINGS;
+    return R && typeof R.resolve === 'function' && typeof R.valid === 'function' ? R : null;
+  }
+
+  function isValidDagiSetting(key, val) {
+    var R = _dagiRule();
+    return !!R && R.KEYS.indexOf(key) >= 0 && R.valid(key, val);
+  }
+
+  /** The effective DAGI filter settings (this section over the defaults),
+   *  or null without the rule. */
+  function dagiSettings(effectiveConfig) {
+    var R = _dagiRule();
+    if (!R) return null;
+    var sec = effectiveConfig && effectiveConfig.dagi;
     return R.resolve(sec && typeof sec === 'object' ? sec : {});
   }
 
@@ -1240,6 +1299,16 @@
           else console.warn('[customizer-v2] Invalid ancient monuments setting rejected:', 'heritage.' + hk2, hIn[hk2]);
         }
         if (Object.keys(hOut).length) clean[key] = hOut;
+      } else if (key === 'dagi' && typeof delta[key] === 'object' && delta[key] !== null) {
+        // #740 M3d — the DAGI filter switches, each by the filter's rule.
+        var dIn = delta[key], dOut = {}, dRule = _dagiRule(), dKeys = dRule ? dRule.KEYS : [];
+        for (var dki = 0; dki < dKeys.length; dki++) {
+          var dk2 = dKeys[dki];
+          if (!_own(dIn, dk2) || dIn[dk2] == null) continue;
+          if (isValidDagiSetting(dk2, dIn[dk2])) dOut[dk2] = dIn[dk2];
+          else console.warn('[customizer-v2] Invalid Danish area filter setting rejected:', 'dagi.' + dk2, dIn[dk2]);
+        }
+        if (Object.keys(dOut).length) clean[key] = dOut;
       } else if (key === 'moments' && typeof delta[key] === 'object' && delta[key] !== null) {
         // #881 M3 — the Live Moments settings, each by the module's rule.
         var moIn = delta[key], moOut = {}, moRule = _momentsRule(), moKeys = moRule ? moRule.KEYS : [];
@@ -1620,6 +1689,15 @@
       } catch (_e) { /* no CustomEvent: the next map reads them anyway */ }
     }
     _lastHeritage = heritageNow;
+    /* #740 M3d — the DAGI filter shows or hides its control (and drops or
+     * restores the selection) on this event. */
+    var dagiNow = JSON.stringify(dagiSettings(effectiveConfig));
+    if (_lastDagi !== null && _lastDagi !== dagiNow) {
+      try {
+        window.dispatchEvent(new CustomEvent('dagi-settings-changed'));
+      } catch (_e) { /* no CustomEvent: the next page reads them anyway */ }
+    }
+    _lastDagi = dagiNow;
     /* #881 M3 — the Live page re-fits its Moments stack and, when the
      * on/off default moved, its checkbox. */
     var momentsNow = JSON.stringify(momentsSettings(effectiveConfig));
@@ -1906,6 +1984,19 @@
             var hlim = hrule && hrule.LIMITS[hsk];
             errors.push('Invalid ancient monuments setting: heritage.' + hsk + ' = "' + obj[key][hsk] + '" \u2014 must be ' +
               (!hrule ? 'unavailable without the monuments overlay' : hlim ? 'a whole number ' + hlim[0] + '-' + hlim[1] : 'true or false'));
+          }
+        }
+      }
+      // #740 M3d — dagi: two switches.
+      if (key === 'dagi' && typeof obj[key] === 'object' && obj[key] !== null) {
+        var drule = _dagiRule();
+        for (var dsk in obj[key]) {
+          if (!_own(obj[key], dsk)) continue;
+          if (drule && drule.KEYS.indexOf(dsk) === -1) {
+            console.warn('[customizer-v2] Unknown dagi key in import:', dsk);
+          } else if (!isValidDagiSetting(dsk, obj[key][dsk])) {
+            errors.push('Invalid Danish area filter setting: dagi.' + dsk + ' = "' + obj[key][dsk] + '" \u2014 must be ' +
+              (drule ? 'true or false' : 'unavailable without the Danish area filter'));
           }
         }
       }
@@ -2196,6 +2287,13 @@
       '.cust-dl-btn:hover{background:var(--surface-3)}',
       '.cust-reset-all{background:var(--surface-2);color:#ef4444;border:1px solid #ef4444!important}',
       '.cust-reset-all:hover{background:#ef4444;color:#fff}',
+      '.cv2-admin-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
+      '.cv2-admin-label{flex-basis:100%;font-size:12px;font-weight:600}',
+      '.cv2-admin-form input{flex:1 1 160px;min-width:0;min-height:44px;box-sizing:border-box;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--input-bg);color:var(--text);font-size:13px}',
+      '.cv2-admin-btn{min-height:44px;padding:6px 16px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);color:var(--text);cursor:pointer;font-size:13px}',
+      '.cv2-admin-btn:hover{background:var(--surface-3)}',
+      '.cv2-admin-msg{font-size:12px;color:var(--text-muted);margin:0 0 8px}',
+      '.cv2-admin-msg.error{color:var(--status-red)}',
       '.cust-section-title{font-size:16px;font-weight:600;margin:0 0 12px}',
       '.cust-preset-btn{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 10px;border:2px solid var(--border);border-radius:8px;background:var(--surface-1);cursor:pointer;min-width:72px;color:var(--text)}',
       '.cust-preset-btn.active{border-color:var(--accent);background:var(--selected-bg)}',
@@ -2210,24 +2308,41 @@
     return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : '';
   }
 
+  // #1033 E: Branding, Home and GeoFilter are operator settings: shown only
+  // to an admin who unlocked them with the admin key (SiteAdmin, in
+  // admin-key.js). Visitors keep their own display choices (theme, colours,
+  // units, map backgrounds) in the other tabs.
+  var ADMIN_TABS = ['branding', 'home', 'geofilter'];
+  var ALL_TAB_IDS = ['branding', 'theme', 'nodes', 'home', 'display', 'geofilter', 'export'];
+  function _isSiteAdmin() {
+    return !!(typeof window !== 'undefined' && window.SiteAdmin && window.SiteAdmin.isAdmin());
+  }
+  // The tabs this viewer gets, in order: the operator's disabledTabs (#1508)
+  // apply to everyone, the admin tabs only with the key.
+  function _visibleTabIds() {
+    var disabled = (typeof window !== 'undefined' && window.MC_CUSTOMIZER_CFG && window.MC_CUSTOMIZER_CFG.disabledTabs) || [];
+    var admin = _isSiteAdmin();
+    return ALL_TAB_IDS.filter(function (id) {
+      return disabled.indexOf(id) === -1 && (admin || ADMIN_TABS.indexOf(id) === -1);
+    });
+  }
+
   function _renderTabs() {
     var tabs = [
       { id: 'branding', glyph: 'ph:tag', title: 'Branding', badge: _tabBadge('branding') },
       { id: 'theme', glyph: 'ph:palette', title: 'Theme', badge: _tabBadge(isDarkMode() ? 'themeDark' : 'theme') },
       { id: 'nodes', glyph: 'ph:target', title: 'Colors', badge: (function () { var n = _countOverrides('nodeColors') + _countOverrides('typeColors'); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'home', glyph: 'ph:house', title: 'Home', badge: _tabBadge('home') },
-      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
+      { id: 'display', glyph: 'ph:monitor', title: 'Display', badge: (function () { var n = _countOverrides('timestamps') + _countOverrides('terrain') + _countOverrides('masts') + _countOverrides('dhmOverlays') + _countOverrides('heritage') + _countOverrides('skraafoto') + _countOverrides('reach') + _countOverrides('moments') + _countOverrides('kiosk') + _countOverrides('follow') + _countOverrides('liveScope') + _countOverrides('dagi') + (_isOverridden(null, 'distanceUnit') ? 1 : 0); return n ? ' <span class="cv2-tab-badge">' + n + '</span>' : ''; })() },
       { id: 'geofilter', glyph: 'ph:map-trifold', title: 'GeoFilter' },
       { id: 'export', glyph: 'ph:download-simple', title: 'Export' }
     ];
     // #1508 — operators can hide individual tabs server-side via
     // config.customizer.disabledTabs. The list arrives on
     // window.MC_CUSTOMIZER_CFG (set by roles.js after /api/config/client).
-    // Default empty so behavior is unchanged when the field is absent.
-    var disabled = (typeof window !== 'undefined' && window.MC_CUSTOMIZER_CFG && window.MC_CUSTOMIZER_CFG.disabledTabs) || [];
-    if (disabled.length) {
-      tabs = tabs.filter(function (t) { return disabled.indexOf(t.id) === -1; });
-    }
+    // #1033 E — and the admin tabs need the admin key (_visibleTabIds).
+    var visible = _visibleTabIds();
+    tabs = tabs.filter(function (t) { return visible.indexOf(t.id) !== -1; });
     return '<div class="cust-tabs">' + tabs.map(function (t) {
       return '<button class="cust-tab' + (t.id === _activeTab ? ' active' : '') + '" data-tab="' + t.id + '" title="' + t.title + '">' +
         renderConfigGlyph(t.glyph) + ' <span class="cust-tab-text">' + t.title + '</span>' + (t.badge || '') + '</button>';
@@ -2432,6 +2547,11 @@
       // actually drawing with (style.css), not to an empty black swatch.
       terrainRows += _renderColorRow(tk, section, current[tk] || _cssVarValue(tk), serverCurrent[tk]);
     }
+    var ownerRows = '';
+    for (var oi = 0; oi < OWNER_COLOR_KEYS.length; oi++) {
+      var owk = OWNER_COLOR_KEYS[oi];
+      ownerRows += _renderColorRow(owk, section, current[owk] || _cssVarValue(owk), serverCurrent[owk]);
+    }
     var mastsRows = '';
     for (var mi = 0; mi < MASTS_COLOR_KEYS.length; mi++) {
       var mk = MASTS_COLOR_KEYS[mi];
@@ -2463,6 +2583,11 @@
       var sak = STATION_AN_COLOR_KEYS[sai];
       stationAnRows += _renderColorRow(sak, section, current[sak] || _cssVarValue(sak), serverCurrent[sak]);
     }
+    var propRows = '';
+    for (var pci = 0; pci < PROP_COLOR_KEYS.length; pci++) {
+      var pck = PROP_COLOR_KEYS[pci];
+      propRows += _renderColorRow(pck, section, current[pck] || _cssVarValue(pck), serverCurrent[pck]);
+    }
     var choroRows = '';
     for (var dci = 0; dci < DAGI_CHORO_COLOR_KEYS.length; dci++) {
       var dck = DAGI_CHORO_COLOR_KEYS[dci];
@@ -2483,6 +2608,7 @@
       basicRows +
       '<details class="cust-advanced"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Advanced (' + ADVANCED_KEYS.length + ' options)</summary>' + advancedRows + '</details>' +
       '<details class="cust-terrain-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Terrain profile chart (' + TERRAIN_COLOR_KEYS.length + ' options)</summary>' + terrainRows + '</details>' +
+      '<details class="cust-owner-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Owner badge (' + OWNER_COLOR_KEYS.length + ' options)</summary>' + ownerRows + '</details>' +
       '<details class="cust-masts-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Antenna sites map layer (' + MASTS_COLOR_KEYS.length + ' options)</summary>' + mastsRows + '</details>' +
       '<details class="cust-heat-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Heat map (' + HEAT_COLOR_KEYS.length + ' options)</summary>' + heatRows + '</details>' +
       '<details class="cust-moments-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live moments cards (' + MOMENTS_COLOR_KEYS.length + ' options)</summary>' + momentsRows + '</details>' +
@@ -2490,6 +2616,7 @@
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
+      '<details class="cust-prop-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics propagation (' + PROP_COLOR_KEYS.length + ' options)</summary>' + propRows + '</details>' +
       '<details class="cust-scope-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live scope colours (' + SCOPE_COLOR_KEYS.length + ' options)</summary>' + scopeRows + '</details>' +
       '<details class="cust-fonts" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Fonts</summary>' + fontRows + '</details>' +
     '</div>';
@@ -2754,6 +2881,7 @@
       _renderMastsSettings() +
       _renderDHMOverlaySettings() +
       _renderHeritageSettings() +
+      _renderDagiSettings() +
       _renderSkraafotoSettings() +
       _renderReachSettings() +
       _renderMomentsSettings() +
@@ -3323,6 +3451,35 @@
             '<span>Draw the line of sight from a Path profile' + _overrideDot('skraafoto', 'lineOfSight') + '</span></label>' +
             '<div class="cust-hint">Off: the photo shows only the point.</div></div>'
         : '');
+  }
+
+  // ── #740 M3d Danish areas (DAGI) filter settings ──
+  // Shown only where the server offers DAGI (MC_DAGI). A value back at its
+  // default is a cleared override.
+  /** #740 M3d: stores a viewer's Danish area filter setting from its
+   *  checkbox. A value back at its default is a cleared override; an
+   *  invalid one (or no rule on the page) stores nothing. */
+  function _saveDagiSetting(key, v) {
+    var R = _dagiRule();
+    if (!R || !isValidDagiSetting(key, v)) return;
+    if (v === R.DEFAULTS[key]) clearOverride('dagi', key);
+    else setOverride('dagi', key, v);
+  }
+
+  function _renderDagiSettings() {
+    if (!_dagiRule() || window.MC_DAGI !== true) return '';
+    var d = dagiSettings(_getEffective());
+    var check = function (key, label, hint) {
+      var id = 'cv2-dagi-' + key;
+      return '<div class="cust-field"><label class="cust-check" for="' + id + '" style="display:flex;align-items:center;gap:8px;min-height:48px;cursor:pointer">' +
+        '<input type="checkbox" id="' + id + '" data-cv2-dagi="' + key + '"' + (d[key] ? ' checked' : '') + ' style="width:20px;height:20px">' +
+        '<span>' + label + _overrideDot('dagi', key) + '</span></label>' +
+        '<div class="cust-hint">' + hint + '</div></div>';
+    };
+    return '<p class="cust-section-title" style="font-size:14px;margin:16px 0 8px">Danish Areas</p>' +
+      '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">The Danish area filter (kommune, landsdel, region, postnummer) on Nodes, Packets, Map, Live and Analytics.</p>' +
+      check('showControl', 'Show the Danish area filter', 'Off: the control is hidden, and a link\u2019s area (kommune=, postnr=, \u2026) is removed and not applied. Your saved area comes back when you turn it on.') +
+      check('showHiddenNotice', 'Show the note about nodes with no position', 'The line that says how many nodes no area filter can include, because they have no position.');
   }
 
   /* One monuments input: the checkbox, or a whole number by the rule; an
@@ -3958,24 +4115,86 @@
       '<details style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted)">Raw JSON</summary>' +
         '<textarea id="cv2ExportJson" style="width:100%;min-height:200px;font-family:var(--mono);font-size:12px;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;padding:12px;color:var(--text);resize:vertical;box-sizing:border-box;margin-top:8px">' + esc(json) + '</textarea>' +
       '</details>' +
-      '<p class="cust-section-title" style="margin-top:20px">Tools</p>' +
-      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">Server-side configuration helpers.</p>' +
-      '<a href="/geofilter-builder.html" target="_blank" style="display:inline-block;padding:7px 14px;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;color:var(--link-color);font-size:13px;text-decoration:none;font-weight:500"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> GeoFilter Builder →</a>' +
-      '<p style="font-size:11px;color:var(--text-muted);margin-top:6px">Draw a polygon on the map to generate a <code style="font-family:var(--mono)">geo_filter</code> block for <code style="font-family:var(--mono)">config.json</code>.</p>' +
+      _renderServerTools() +
+      _renderAdminSection() +
     '</div>';
   }
 
+  // #1033 E: the server-side config helpers (GeoFilter Builder, config.json
+  // keys) are operator tools, so only an admin sees them.
+  function _renderServerTools() {
+    if (!_isSiteAdmin()) return '';
+    return '<p class="cust-section-title" style="margin-top:20px">Tools</p>' +
+      '<p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">Server-side configuration helpers.</p>' +
+      '<a href="/geofilter-builder.html" target="_blank" style="display:inline-block;padding:7px 14px;background:var(--surface-1);border:1px solid var(--border);border-radius:6px;color:var(--link-color);font-size:13px;text-decoration:none;font-weight:500"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> GeoFilter Builder →</a>' +
+      '<p style="font-size:11px;color:var(--text-muted);margin-top:6px">Draw a polygon on the map to generate a <code style="font-family:var(--mono)">geo_filter</code> block for <code style="font-family:var(--mono)">config.json</code>.</p>';
+  }
+
+  // #1033 E: the admin key unlocks Branding, Home and GeoFilter for this
+  // tab. The server checks the key (GET /api/admin/check); it is not kept.
+  function _renderAdminSection() {
+    if (!window.SiteAdmin) return '';
+    if (_isSiteAdmin()) {
+      return '<div class="cv2-admin" data-cv2-admin="unlocked">' +
+        '<p class="cust-section-title" style="margin-top:20px">Site admin</p>' +
+        '<p class="cv2-admin-msg">Unlocked: Branding, Home and GeoFilter are shown. Lock or reload to hide them.</p>' +
+        '<button type="button" class="cv2-admin-btn" id="cv2AdminLock">Lock</button>' +
+      '</div>';
+    }
+    return '<div class="cv2-admin" data-cv2-admin="locked">' +
+      '<p class="cust-section-title" style="margin-top:20px">Site admin</p>' +
+      '<p class="cv2-admin-msg">Branding, Home and GeoFilter are operator settings. Unlock them with the admin key; the server checks it, and it is not kept.</p>' +
+      '<form class="cv2-admin-form" id="cv2AdminForm" novalidate>' +
+        '<label for="cv2AdminKey" class="cv2-admin-label">Admin API key</label>' +
+        '<input type="password" id="cv2AdminKey" autocomplete="off">' +
+        '<button type="submit" class="cv2-admin-btn">Unlock</button>' +
+      '</form>' +
+      '<p class="cv2-admin-msg" id="cv2AdminStatus" role="status"></p>' +
+    '</div>';
+  }
+
+  function _bindAdminSection(container) {
+    var form = container.querySelector('#cv2AdminForm');
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var input = container.querySelector('#cv2AdminKey');
+        var status = container.querySelector('#cv2AdminStatus');
+        var key = input ? input.value : '';
+        if (!key) { if (status) { status.textContent = 'Enter the admin key.'; status.classList.add('error'); } return; }
+        if (status) { status.textContent = 'Checking\u2026'; status.classList.remove('error'); }
+        window.SiteAdmin.unlock(key).then(function (ok) {
+          if (input) input.value = '';
+          if (ok) return; // site-admin-changed re-renders the panel
+          if (status) { status.textContent = 'That key was not accepted.'; status.classList.add('error'); }
+        });
+      });
+    }
+    var lock = container.querySelector('#cv2AdminLock');
+    if (lock) lock.addEventListener('click', function () { window.SiteAdmin.lock(); });
+  }
+  // An unlock or Lock (from this panel or elsewhere) shows or hides the
+  // admin tabs of an open panel at once.
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('site-admin-changed', function () { _refreshPanel(); });
+  }
+
   function _renderPanel(container) {
+    // #1033 E: a hidden tab is not rendered at all, and the open tab falls
+    // back to the first visible one (Theme for visitors).
+    var visible = _visibleTabIds();
+    if (visible.length && visible.indexOf(_activeTab) === -1) _activeTab = visible[0];
+    var show = function (id, render) { return visible.indexOf(id) !== -1 ? render() : ''; };
     container.innerHTML =
       _renderTabs() +
       '<div class="cust-body">' +
-        _renderBranding() +
-        _renderTheme() +
-        _renderNodes() +
-        _renderHome() +
-        _renderDisplay() +
-        _renderGeoFilter() +
-        _renderExport() +
+        show('branding', _renderBranding) +
+        show('theme', _renderTheme) +
+        show('nodes', _renderNodes) +
+        show('home', _renderHome) +
+        show('display', _renderDisplay) +
+        show('geofilter', _renderGeoFilter) +
+        show('export', _renderExport) +
       '</div>';
     var lsMount = container.querySelector('[data-cv2-live-scope-mount]');
     var lsEl = lsMount ? _buildLiveScopeSettings(document) : null;
@@ -4090,6 +4309,7 @@
 
     // GeoFilter tab init
     if (_activeTab === 'geofilter') _initGeoFilterTab(container);
+    _bindAdminSection(container);
 
     // #1361 Colorblind preset radio — switches preset via MeshCorePresets.applyPreset
     // #1446 — empty-value radio = "no preset" → clearPreset(), then re-run
@@ -4229,6 +4449,13 @@
         // A new default applies to the next map, not one the viewer chose.
         if (key === 'enabled' && window.MC_forgetOverlayPref) window.MC_forgetOverlayPref('heritage-monuments');
       });
+    });
+
+    // #740 M3d — Danish area filter settings. A value back at its default
+    // is a cleared override.
+    container.querySelectorAll('[data-cv2-dagi]').forEach(function (inp) {
+      var key = inp.dataset.cv2Dagi;
+      inp.addEventListener('change', function () { _saveDagiSetting(key, !!inp.checked); });
     });
 
     // #881 M3 — Live Moments settings. A value back at the server default
@@ -5058,6 +5285,7 @@
     TERRAIN_OWNER_KEY: TERRAIN_OWNER_KEY,
     ownerSettings: ownerSettings,
     MASTS_COLOR_KEYS: MASTS_COLOR_KEYS,
+    OWNER_COLOR_KEYS: OWNER_COLOR_KEYS,
     HEAT_COLOR_KEYS: HEAT_COLOR_KEYS,
     VALID_SECTIONS: VALID_SECTIONS,
     isValidAntennaHeight: isValidAntennaHeight,
@@ -5065,6 +5293,9 @@
     // #724 M5 — exposed for tests; see test-issue-724-m5-masts-customizer.js.
     MASTS_SETTING_KEYS: MASTS_SETTING_KEYS,
     isValidMastsSetting: isValidMastsSetting,
+    // #1033 E — exposed for tests; see test-1033-e-visitor.js.
+    visibleTabIds: _visibleTabIds,
+    renderServerTools: _renderServerTools,
     mastsSettings: mastsSettings,
     renderMastsSettings: _renderMastsSettings,
     // #734 — exposed for tests; see test-issue-734-customizer-overlays.js.
@@ -5076,6 +5307,13 @@
     isValidHeritageSetting: isValidHeritageSetting,
     heritageSettings: heritageSettings,
     renderHeritageSettings: _renderHeritageSettings,
+    // #740 M3d — exposed for tests; see test-issue-740-m3d-dagi-customizer.js.
+    // A getter: public/dagi-filter.js loads after this file (index.html).
+    get DAGI_SETTING_KEYS() { var R = _dagiRule(); return R ? R.KEYS.slice() : []; },
+    isValidDagiSetting: isValidDagiSetting,
+    dagiSettings: dagiSettings,
+    renderDagiSettings: _renderDagiSettings,
+    saveDagiSetting: _saveDagiSetting,
     // #737 — exposed for tests; see test-issue-737-customizer-skraafoto.js.
     // A getter: public/skraafoto.js loads after this file (index.html).
     get SKRAAFOTO_SETTING_KEYS() { var R = _skraafotoRule(); return R ? R.KEYS.slice() : []; },
@@ -5102,6 +5340,7 @@
     FOLLOW_COLOR_KEYS: FOLLOW_COLOR_KEYS,
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
+    PROP_COLOR_KEYS: PROP_COLOR_KEYS,
     get FOLLOW_SETTING_KEYS() { var R = _followRule(); return R ? R.KEYS.slice() : []; },
     isValidFollowSetting: isValidFollowSetting,
     followSettings: followSettings,

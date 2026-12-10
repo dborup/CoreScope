@@ -627,6 +627,39 @@ Omitting the section or its `enabled` field preserves existing behavior
 (`true`). Use a JSON boolean, not the string `"false"`; invalid policy types
 are rejected at startup.
 
+#### Place observers at their postnummer, with no other estimate
+
+The postnummer placement of observers without GPS (#1122: the dashed
+"≈ 8000 Aarhus C" observer on the Map, its chip on the Observers page and in
+Analytics → Wardriving) has its own switch, `estimatedPositions.observers`.
+To place observers while every other estimate stays off:
+
+```json
+{
+  "estimatedPositions": {
+    "enabled": false,
+    "observers": true
+  }
+}
+```
+
+| `enabled` | `observers` | Observer placement | Other estimates |
+|---|---|---|---|
+| missing or `true` | missing | on | on |
+| `false` | missing | off | off |
+| any | `true` | on | as `enabled` |
+| any | `false` | off | as `enabled` |
+
+A missing `observers` key follows `enabled`, so an existing config behaves
+as before. It must be a JSON boolean too. At startup the server logs one
+line naming the effective observer placement and the key that decided it,
+for example `[config] estimatedPositions: observer postnummer placement ON
+(estimatedPositions.observers=true; other estimates OFF)`. The hidden-name
+prefixes and the node blacklist still apply to the placement under every
+combination. With the placement off, `/api/observers` and the wardriving
+observer rows carry no `positionSource: "postnummer"` and no `approx*`
+fields.
+
 Restart the **Go server** after changing this setting, then refresh open
 browser tabs. The policy is fixed for the lifetime of each server instance;
 SIGHUP does not reload it. No ingestor change or database migration is needed.

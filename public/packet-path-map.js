@@ -377,7 +377,8 @@
       var estimatePolicy = document.getElementById('packetPathEstimatePolicy');
       if (estimatePolicy) {
         estimatePolicy.style.display = 'block';
-        estimatePolicy.textContent = window.EstimatedPositions.disabledMessage;
+        // #1033 E: neutral for visitors, the operator wording for an admin.
+        estimatePolicy.textContent = window.EstimatedPositions.disabledText('path');
       }
     }
 

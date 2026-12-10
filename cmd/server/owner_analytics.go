@@ -12,14 +12,15 @@ package main
 //     show_public_consent = account.ConsentOwnerList). Opt-ins given under
 //     the old "Show 'N verified owners'" label do not: the list starts
 //     empty. The aggregates count every active link, opted in or not.
-//   - An owner's public name comes only from the nodes the owner opted in
-//     to show: the contact text of the newest in-force station claim that
-//     the account itself saved through a link on such a node, when GET
-//     /api/nodes/{pk}/station serves it. When that newest claim has no
-//     contact text, the owner is anonymous: an older text never names them.
-//     Without such a claim, the owner is a row of its own with no name.
-//     Account names, companion keys and account ids are never in the
-//     answer.
+//   - An owner's public name (#1186, owner decision of 2026-12-05): the
+//     account's display name when the account opted in to show it
+//     (accounts.show_name_public, account-wide) and it is not empty;
+//     otherwise the contact text of the newest in-force station claim with
+//     a non-empty contact that the account itself saved through a link on
+//     a node the owner opted in to show, when GET /api/nodes/{pk}/station
+//     serves it; otherwise none, an anonymous row of its own. The display
+//     names of accounts that did not opt in, companion keys and account
+//     ids are never in the answer.
 //   - "Active" is the Areas (DAGI) tab's rule (classifyNodeHealthAt).
 //     Owned repeaters and rooms that are degraded or silent are a separate
 //     number.
@@ -40,8 +41,9 @@ package main
 // nodeListHidden, so a node that only the observer blacklist or an
 // observer's name hides is in the Areas tab's counts but not in these.
 //
-// Cost: one pass every ownerAnalyticsTTL. It runs two bounded SELECTs (the
-// active and recent links, and the station edits of the last 30 days), reads
+// Cost: one pass every ownerAnalyticsTTL. It runs three bounded SELECTs (the
+// active and recent links, the display names of the accounts that opted in
+// to show them (#1186), and the station edits of the last 30 days), reads
 // the claim, height and photo snapshots the station endpoints already cache,
 // the observer roster, the cached node list and the DAGI membership
 // snapshot, and makes one hidden-name lookup. It never walks the
@@ -68,6 +70,7 @@ import (
 
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/dhm"
 )
 
@@ -245,6 +248,9 @@ type ownerAnalyticsPass struct {
 	base   OwnerAnalyticsResponse
 	byNode []PublicOwnerRow
 	byName []PublicOwnerRow
+	// trend and adminTrend are the daily trends (#1114 M4).
+	trend      OwnerTrendResponse
+	adminTrend AdminOwnerTrend
 	// names is the visible nodes whose hidden names this pass looked up, by
 	// key, with their names: the admin summary's rows (#1114 M3) show only
 	// these. Never serialised.
@@ -388,15 +394,18 @@ type ownerLink struct {
 	public bool
 }
 
-// readOwnerLinks reads the active links and every link created or upgraded
-// within the long activity window (idx_links_node_active,
-// idx_links_created). A missing table (an ingestor older than #1018) is none.
-func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since int64) ([]ownerLink, error) {
+// readOwnerLinks reads the active links, every link created or upgraded
+// within the long activity window, and every link that ended since
+// trendSince, the start of the trend's reconstruction (#1114 M4): each link
+// active at the end of a reconstructed day. A missing table (an ingestor
+// older than #1018) is none. The ingestor keeps ended links
+// LinkHistoryRetentionDays, so the rows are bounded by the link caps.
+func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since, trendSince int64) ([]ownerLink, error) {
 	rows, err := queryLinks(ctx, db, `SELECT l.account_id, l.pubkey, l.tier, l.method, l.status, l.created_at, COALESCE(l.ended_at, 0),
 		l.show_public = 1 AND `+linkConsentCol+` >= ?3
 		FROM account_node_links l
-		WHERE l.status = 'active' OR l.created_at >= ?1 OR (l.status = 'upgraded' AND l.ended_at >= ?1)
-		LIMIT ?2`, since, maxOwnerAnalyticsRows, account.ConsentOwnerList)
+		WHERE l.status = 'active' OR l.created_at >= ?1 OR (l.status = 'upgraded' AND l.ended_at >= ?1) OR l.ended_at >= ?4
+		LIMIT ?2`, since, maxOwnerAnalyticsRows, account.ConsentOwnerList, trendSince)
 	if isMissingAccountTable(err) {
 		return nil, nil
 	}
@@ -412,6 +421,34 @@ func (s *Server) readOwnerLinks(ctx context.Context, db *sql.DB, since int64) ([
 		}
 		l.pubkey = strings.ToLower(l.pubkey)
 		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// readShownOwnerNames is the display names the accounts opted in to show on
+// the public owner list (#1186), by account id: one SELECT of the opted-in
+// accounts only, so no other display name is read. A table from an
+// ingestor older than #1186 (no show_name_public yet: it adds it at
+// start-up) has none; the column is looked for again on every pass.
+func readShownOwnerNames(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT account_id, display_name FROM accounts
+		WHERE show_name_public = 1 AND display_name IS NOT NULL LIMIT ?`, maxOwnerAnalyticsRows)
+	if isMissingAccountTable(err) || isMissingNamePublicColumn(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			out[id] = name
+		}
 	}
 	return out, rows.Err()
 }
@@ -457,10 +494,9 @@ func readOwnerEdits(ctx context.Context, db *sql.DB, since int64) ([]ownerEdit, 
 // ownerOf is one account during a pass.
 type ownerOf struct {
 	public []PublicOwnerNode
-	// The name's claim: the newest in-force claim this account saved
-	// through a link, on a node it opted in to show in the list, that is
-	// served. Its contact may be empty: the owner is then anonymous.
-	named       bool
+	// The name's claim: the newest served in-force claim with a non-empty
+	// contact that this account saved through a link, on a node it opted
+	// in to show in the list.
 	name        string
 	nameAt      int64
 	nameRequest string
@@ -482,6 +518,7 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		Owners:      OwnerListPage{Rows: []PublicOwnerRow{}},
 		GeneratedAt: now.UTC().Format(time.RFC3339),
 	}, byNode: []PublicOwnerRow{}, byName: []PublicOwnerRow{}}
+	p.trend, p.adminTrend = emptyOwnerTrend(now)
 	for i, m := range ownerMethods {
 		p.base.Methods[i].Method = m
 	}
@@ -493,7 +530,12 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 	nowMs := now.UnixMilli()
 	since := now.Add(-ownerActivityLong).UnixMilli()
 
-	links, err := s.readOwnerLinks(ctx, a.db, since)
+	trendSince := ownertrend.DayStart(nowMs) - ownerTrendReconstructDays*ownertrend.DayMs
+	links, err := s.readOwnerLinks(ctx, a.db, since, trendSince)
+	if err != nil {
+		return nil, err
+	}
+	shownNames, err := readShownOwnerNames(ctx, a.db)
 	if err != nil {
 		return nil, err
 	}
@@ -639,11 +681,11 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		}
 		t.PublicLinks++
 		o.public = append(o.public, PublicOwnerNode{PubKey: l.pubkey, Name: n.Name, Role: normalizeRole(n.Role), Tier: l.tier})
-		// The public name: the newest served claim this account saved
-		// through a link on a node it opted in to show.
-		if st, ok := served(l.pubkey); ok && st.via == "link" && st.accountID == l.accountID &&
-			(!o.named || st.approvedAt > o.nameAt || (st.approvedAt == o.nameAt && st.requestID > o.nameRequest)) {
-			o.named, o.name, o.nameAt, o.nameRequest = true, st.details.ContactPublic, st.approvedAt, st.requestID
+		// The contact name: the newest served claim with a contact that
+		// this account saved through a link on a node it opted in to show.
+		if st, ok := served(l.pubkey); ok && st.via == "link" && st.accountID == l.accountID && strings.TrimSpace(st.details.ContactPublic) != "" &&
+			(o.name == "" || st.approvedAt > o.nameAt || (st.approvedAt == o.nameAt && st.requestID > o.nameRequest)) {
+			o.name, o.nameAt, o.nameRequest = st.details.ContactPublic, st.approvedAt, st.requestID
 		}
 	}
 	p.base.Totals.Owners = len(owners)
@@ -799,8 +841,25 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 		}
 	}
 
+	// The trends (#1114 M4): the links and edits on visible nodes.
+	trendLinks := make([]ownertrend.Link, 0, len(links))
+	for i := range links {
+		if l := &links[i]; visible[l.pubkey] != nil {
+			trendLinks = append(trendLinks, ownertrend.Link{AccountID: l.accountID, PubKey: l.pubkey, Tier: l.tier, Method: l.method, Created: l.created, Ended: l.ended})
+		}
+	}
+	trendEdits := make([]ownerEdit, 0, len(edits))
+	for i := range edits {
+		if visible[edits[i].pubkey] != nil {
+			trendEdits = append(trendEdits, edits[i])
+		}
+	}
+	if p.trend, p.adminTrend, err = buildOwnerTrend(ctx, a.db, trendLinks, trendEdits, since, now); err != nil {
+		return nil, err
+	}
+
 	// The owner list: one row per owner with an opted-in visible node.
-	for _, o := range owners {
+	for id, o := range owners {
 		if len(o.public) == 0 {
 			continue
 		}
@@ -811,7 +870,13 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 			}
 			return a.PubKey < b.PubKey
 		})
-		row := PublicOwnerRow{Name: o.name, Anonymous: o.name == "", NodeCount: len(o.public), Nodes: o.public}
+		// The display name the account opted in to show, ahead of the
+		// contact (#1186).
+		name := shownNames[id]
+		if name == "" {
+			name = o.name
+		}
+		row := PublicOwnerRow{Name: name, Anonymous: name == "", NodeCount: len(o.public), Nodes: o.public}
 		if row.Anonymous {
 			p.base.Owners.Anonymous++
 		} else {
@@ -822,8 +887,8 @@ func (s *Server) buildOwnerAnalytics(ctx context.Context, now time.Time) (*owner
 	p.base.Totals.PublicOwners = len(p.byNode)
 	p.base.Owners.Total = len(p.byNode)
 	p.byName = append([]PublicOwnerRow(nil), p.byNode...)
-	sort.Slice(p.byNode, func(i, j int) bool { return ownerRowLess(p.byNode[i], p.byNode[j], OwnerSortNodes) })
-	sort.Slice(p.byName, func(i, j int) bool { return ownerRowLess(p.byName[i], p.byName[j], OwnerSortName) })
+	sortOwnerRows(p.byNode, OwnerSortNodes)
+	sortOwnerRows(p.byName, OwnerSortName)
 	return p, nil
 }
 
@@ -837,11 +902,39 @@ func isRepeaterOrRoom(role string) bool {
 	return false
 }
 
-// ownerRowLess orders the owner list. By nodes: most nodes first, then
-// named before anonymous, then by name. By name: named first by name
-// (case-insensitive), anonymous last, then most nodes. Both end with the
-// rows' node keys, so equal rows are identical and the order is fixed.
-func ownerRowLess(a, b PublicOwnerRow, by string) bool {
+// sortOwnerRows orders rows by ownerRowLess. Each name is lowered once, not
+// per comparison: with most owners named (#1186), lowering in the
+// comparison allocated twice per compare.
+func sortOwnerRows(rows []PublicOwnerRow, by string) {
+	s := ownerRowSorter{rows: rows, lower: make([]string, len(rows)), by: by}
+	for i := range rows {
+		s.lower[i] = strings.ToLower(rows[i].Name)
+	}
+	sort.Sort(s)
+}
+
+// ownerRowSorter sorts rows with their lowered names alongside.
+type ownerRowSorter struct {
+	rows  []PublicOwnerRow
+	lower []string
+	by    string
+}
+
+func (s ownerRowSorter) Len() int { return len(s.rows) }
+func (s ownerRowSorter) Swap(i, j int) {
+	s.rows[i], s.rows[j] = s.rows[j], s.rows[i]
+	s.lower[i], s.lower[j] = s.lower[j], s.lower[i]
+}
+func (s ownerRowSorter) Less(i, j int) bool {
+	return ownerRowLess(s.rows[i], s.rows[j], s.lower[i], s.lower[j], s.by)
+}
+
+// ownerRowLess orders the owner list; la and lb are a's and b's names
+// lowered. By nodes: most nodes first, then named before anonymous, then
+// by name. By name: named first by name (case-insensitive), anonymous
+// last, then most nodes. Both end with the rows' node keys, so equal rows
+// are identical and the order is fixed.
+func ownerRowLess(a, b PublicOwnerRow, la, lb, by string) bool {
 	nameCmp := func() int {
 		if a.Anonymous != b.Anonymous {
 			if b.Anonymous {
@@ -849,7 +942,7 @@ func ownerRowLess(a, b PublicOwnerRow, by string) bool {
 			}
 			return 1
 		}
-		if la, lb := strings.ToLower(a.Name), strings.ToLower(b.Name); la != lb {
+		if la != lb {
 			if la < lb {
 				return -1
 			}

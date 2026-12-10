@@ -127,7 +127,8 @@ func TestHealSchemaFlagsLatchesProposalApprovedBy(t *testing.T) {
 	mustExecDB(t, db, proposalTableApprovedByDDL)
 	for _, f := range []*schemaFlag{&db.isV3Flag, &db.hasResolvedPathFlag, &db.hasObsRawHexFlag, &db.hasScopeNameFlag,
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
-		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag, &db.hasClientDeclaredRegionsFlag} {
+		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag, &db.hasClientDeclaredRegionsFlag, &db.hasObserverMetricsFlag,
+		&db.hasNeighborsTotalFlag} {
 		f.forceTrue()
 	}
 	db.schemaHealerStop = make(chan struct{})

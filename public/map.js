@@ -1920,7 +1920,7 @@
       label.style.cssText = 'position:absolute;top:10px;left:50px;right:10px;z-index:1000;background:var(--input-bg);color:var(--text);padding:4px 10px;border-radius:4px;font-size:12px';
       container.appendChild(label);
     }
-    label.textContent = window.EstimatedPositions.disabledMessage;
+    label.textContent = window.EstimatedPositions.disabledText('feature');
   }
 
   // #123: every call is a new request generation; only the newest request
@@ -1984,14 +1984,17 @@
         if (!current()) return stale();
       }
       const dqs = window.DagiFilter ? DagiFilter.queryString() : '';
+      // #1217: the node list and the observers take the same scope; the
+      // server keeps an observer when its own node is in it.
+      const scopeQs = aqs + dqs;
       // Paginate past the server's per-request node cap (listLimits.nodesMax)
       // so actively-relaying repeaters that last advertised hours ago still
       // appear instead of being truncated by the top-N window. See fetchAllNodes.
-      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${aqs}${dqs}`, { ttl: CLIENT_TTL.nodeList });
+      const data = await fetchAllNodes(`&lastHeard=${filters.lastHeard}${scopeQs}`, { ttl: CLIENT_TTL.nodeList });
       if (!current()) return stale();
 
-      // Load observers for jump buttons + map markers
-      const obsData = await api('/observers', { ttl: CLIENT_TTL.observers });
+      // Load observers for jump buttons + map markers (scoped, #1217)
+      const obsData = await api('/observers' + (scopeQs ? '?' + scopeQs.slice(1) : ''), { ttl: CLIENT_TTL.observers });
       if (!current()) return stale();
       nodes = data.nodes || [];
       observers = obsData.observers || [];
@@ -2616,6 +2619,24 @@
         const latLng = L.latLng(obs.lat, obs.lon);
         allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
       }
+      // #1122: an observer with no position of its own, placed by the server
+      // on its postnummer's label point: a dashed, see-through marker with
+      // "≈ <code> <town>", built as DOM (no HTML parsed), no coordinates.
+      if (window.ObserverApprox) {
+        for (const e of window.ObserverApprox.mapEntries(observers, displayedNodePubkeys)) {
+          const obs = e.obs;
+          const icon = L.divIcon({
+            html: window.ObserverApprox.markerElement(obs, document),
+            className: 'meshcore-marker obs-approx-icon',
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+            popupAnchor: [0, -12],
+          });
+          allMarkers.push({ latLng: L.latLng(e.lat, e.lon), node: obs, icon, isLabel: false, approx: true,
+            popupFn: function() { return window.ObserverApprox.popupElement(obs, timeAgo, document); },
+            alt: (obs.name || obs.id || 'Unknown') + ' (observer, approximate ' + window.ObserverApprox.label(obs) + ')' });
+        }
+      }
     }
 
     // Ensure map has correct pixel dimensions before deconfliction
@@ -2759,6 +2780,8 @@
   // Expose for testing
   window._mapSelectRefNode = selectReferenceNode;
   window._mapGetNeighborPubkeys = function() { return neighborPubkeys ? Array.from(neighborPubkeys) : []; };
+  // #1217: the drawn markers' labels (a divIcon's alt never reaches the DOM).
+  window._mapDrawnMarkers = function() { return _currentMarkerData.map(function (m) { return { alt: m.alt, approx: !!m.approx }; }); };
 
   function buildPopup(node) {
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
@@ -2786,7 +2809,7 @@
 
     return `
       <div class="map-popup" data-node-popup style="font-family:var(--font);min-width:180px;">
-        <h3 style="font-weight:700;font-size:14px;margin:0 0 4px;">${safeEsc(node.name || 'Unknown')}</h3>
+        <h3 style="font-weight:700;font-size:14px;margin:0 0 4px;">${safeEsc(node.name || 'Unknown')}${window.OwnerBadge && window.OwnerBadge.tier(node) ? ' ' + window.OwnerBadge.compact(node) : ''}</h3>
         ${roleBadge}${obsBadge}
         <dl style="margin-top:8px;font-size:12px;">
           ${hashPrefixRow}
@@ -2828,6 +2851,7 @@
     if (!box || !key || typeof window.nodeToolActions !== 'function') return;
     var node = findNodeByKey(key);
     if (!node) return;
+    addPopupPhoto(e.popup, box, node);
     var popup = e.popup, row = document.createElement('div');
     row.className = 'map-popup-tools';
     box.appendChild(row);
@@ -2839,6 +2863,24 @@
       });
     })).then(function () {
       if (row.firstChild && popup.isOpen()) popupRefit(popup);
+    });
+  }
+
+  /* #1146: the node's station photo (the newest approved) as a thumbnail
+   * linked to its Station block. antenna-claims.js asks /station once per
+   * node per session, on this open only; the photo goes in when the answer
+   * comes, unless this popup has closed since. A reopen or a content
+   * refresh (#979) draws a new box, so the old one is no longer in the page
+   * and gets nothing, not even a thumbnail request. No photo: nothing is
+   * inserted and nothing refits. */
+  function addPopupPhoto(popup, box, node) {
+    var AC = window.AntennaClaims, SP = window.MCStationPhotos;
+    if (!AC || !SP || typeof AC.popupStation !== 'function') return;
+    AC.popupStation(node).then(function (r) {
+      if (!popup.isOpen() || !box.isConnected) return;
+      SP.insertPopupPhoto(box, node.public_key, r, AC.claimHash(node.public_key), function () {
+        if (popup.isOpen()) popupRefit(popup);
+      });
     });
   }
 
@@ -3232,7 +3274,10 @@
       var mk = m._leafletMarker;
       if (!mk) continue;
       mk.off('click', onProfileMarkerPick);
-      if (on) {
+      // #1122: an approximate observer marker stands on its postnummer's
+      // label point, not where the radio is: it is never an endpoint. It
+      // keeps its popup, and a click on it picks nothing.
+      if (on && !m.approx) {
         mk.unbindPopup();
         mk.on('click', onProfileMarkerPick);
       } else if (!mk.getPopup() && typeof m.popupFn === 'function') {
@@ -3480,12 +3525,15 @@
     if (!moved) profileDrawLine();
   }
 
-  /* profileSnapCandidates lists the node markers drawn on screen right now:
+  /* profileSnapCandidates lists the node markers drawn on screen right now
+   * (approximate observer markers excluded):
    * one pass over the rendered markers, once per drop. A marker folded into
    * a cluster has no icon and cannot be dropped on. */
   function profileSnapCandidates() {
     var out = [];
     for (var i = 0; i < _currentMarkerData.length; i++) {
+      // #1122: never snap onto an approximate (postnummer) observer marker.
+      if (_currentMarkerData[i].approx) continue;
       var mk = _currentMarkerData[i]._leafletMarker;
       if (!mk || !mk._icon || !mk._nodeKey) continue;
       var ll = mk.getLatLng(), p = map.latLngToContainerPoint(ll);
@@ -4129,7 +4177,7 @@
       console.warn('[map] L.markerClusterGroup not loaded — clustering disabled');
       return null;
     }
-    return L.markerClusterGroup({
+    return keepPopupMarkerShown(L.markerClusterGroup({
       chunkedLoading: true,
       chunkInterval: 100,
       chunkDelay: 25,
@@ -4143,7 +4191,31 @@
       animate: !isMobileForClustering(),
       animateAddingMarkers: false,
       iconCreateFunction: makeClusterIcon,
-    });
+    }));
+  }
+
+  /* #1146: markercluster takes the markers outside its bounds off the map
+   * on every move, and on a phone (L.Browser.mobile) those bounds are the
+   * view itself, not padded by a screen. A popup taller than the room above
+   * its marker (a station photo, the #959 actions) is panned into view with
+   * its marker below the edge, and Leaflet's remove handler closed it about
+   * 300 ms after the tap. The bounds take in the open popup's marker while
+   * it is within a screen of the view, so it stays on the map off screen as
+   * it does on a desktop; one more point per move, and a zoom out that
+   * clusters it still closes the popup (#979). */
+  function keepPopupMarkerShown(group) {
+    var bounds = group._getExpandedVisibleBounds;
+    if (typeof bounds !== 'function') return group;
+    group._getExpandedVisibleBounds = function () {
+      var b = bounds.call(this), keep = openPopupMarker();
+      if (!keep || b === this._mapBoundsInfinite) return b;
+      // At most a screen of grace, as a desktop has (pad(1)): panned
+      // further, the marker is culled and its popup closes, and the shown
+      // markers stay bounded by the view (review #1168 F1).
+      if (!this._map.getBounds().pad(1).contains(keep.getLatLng())) return b;
+      return L.latLngBounds(b.getSouthWest(), b.getNorthEast()).extend(keep.getLatLng());
+    };
+    return group;
   }
 
   function makeClusterIcon(cluster) {

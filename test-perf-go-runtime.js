@@ -15,7 +15,7 @@ function makeSandbox() {
   let capturedHtml = '';
   const pages = {};
   const ctx = {
-    window: { addEventListener: () => {}, apiPerf: null },
+    window: { addEventListener: () => {}, apiPerf: null, SOURCE_REPO_URL: 'https://github.com/dborup/CoreScope' },
     document: {
       getElementById: (id) => {
         if (id === 'perfContent') return { set innerHTML(v) { capturedHtml = v; } };
@@ -398,7 +398,20 @@ test('perf.js: no upstream repo or derived release/commit links in source', () =
   assert.ok(!/kpa-clawbot/i.test(src), 'should not reference the upstream repo');
   assert.ok(!src.includes('releases/tag'), 'should not build release-tag links');
   assert.ok(!src.includes('/commit/'), 'should not build commit links');
-  assert.ok(src.includes("'" + SOURCE_REPO + "'"), 'should use the fork repo URL');
+  assert.ok(!src.includes(SOURCE_REPO), 'perf.js reads window.SOURCE_REPO_URL, it does not define it again (#1182 review N2)');
+  assert.ok(fs.readFileSync('public/nav-drawer.js', 'utf8').includes("window.SOURCE_REPO_URL = '" + SOURCE_REPO + "'"), 'nav-drawer.js defines the fork repo URL');
+});
+
+test('renderVersionCard: no SOURCE_REPO_URL (nav-drawer.js missing) drops the link, never href="undefined" (#1182 review r3 R2)', () => {
+  for (const bad of [undefined, null, '', 'javascript:alert(1)', 42]) {
+    const sb = loadPerf();
+    if (bad === undefined) delete sb.ctx.window.SOURCE_REPO_URL; else sb.ctx.window.SOURCE_REPO_URL = bad;
+    const card = sb.ctx.renderVersionCard({ version: 'v3.9.2', commit: MASTER_SHA });
+    assert.ok(card.includes('<div class="perf-label">Version</div>'), 'the card still renders: ' + card);
+    assert.ok(card.includes('v3.9.2'), card);
+    assert.ok(!/<a\b/.test(card), String(bad) + ': no link without a repository URL: ' + card);
+    assert.ok(!card.includes('undefined'), card);
+  }
 });
 
 test('renderVersionCard: returns empty string for null health', () => {

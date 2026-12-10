@@ -35,7 +35,10 @@ function makeCtx() {
   ctx.api = () => Promise.resolve({ observers: [] });
   ctx.CLIENT_TTL = {};
   ctx.location = { hash: '' };
+  ctx.escapeHtml = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   vm.createContext(ctx);
+  // #633 M2: the badge text comes from the shared report helper.
+  vm.runInContext(fs.readFileSync('public/observer-neighbor-report.js', 'utf8'), ctx);
   return ctx;
 }
 

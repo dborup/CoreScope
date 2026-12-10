@@ -434,6 +434,10 @@ const (
 	PositionSourceIATA PositionSource = "iata"
 	// PositionSourceNone means no position is known at all.
 	PositionSourceNone PositionSource = "none"
+	// PositionSourcePostnummer is the label point of the postnummer a
+	// neighbour estimate falls in (#1122). Only /api/observers uses it, and
+	// there the point is approxLat/approxLon, never lat/lon.
+	PositionSourcePostnummer PositionSource = "postnummer"
 )
 
 // WardrivingObserverCoverage is how much wardriving traffic a given observer
@@ -449,13 +453,22 @@ type WardrivingObserverCoverage struct {
 	Lat          *float64 `json:"lat,omitempty"`
 	Lon          *float64 `json:"lon,omitempty"`
 	// PositionSource is "real" when Lat/Lon came from the observer's own
-	// node position, "iata" when it's the configured IATA centroid used
-	// as a fallback (no real position known), or "none" when neither is
-	// available (#381: a real position must never be dropped just because
-	// the observer's IATA code isn't in the static table).
-	PositionSource   PositionSource `json:"positionSource"`
-	ObservationCount int            `json:"observationCount"`
-	MessageCount     int            `json:"messageCount"` // distinct transmissions this observer heard
+	// node position, "postnummer" when it has none but its neighbours place
+	// it in a postnummer (#1122 M3: ApproxPostnummer, no Lat/Lon), "iata"
+	// when it's the configured IATA centroid used as the last resort (no
+	// real position, no placement), or "none" when nothing is available
+	// (#381: a real position must never be dropped just because the
+	// observer's IATA code isn't in the static table).
+	PositionSource PositionSource `json:"positionSource"`
+	// ApproxPostnummer and ApproxNeighborCount are the #1122 placement,
+	// set only with PositionSource "postnummer" (see ObserverResp).
+	ApproxPostnummer    *DagiArea `json:"approxPostnummer,omitempty"`
+	ApproxNeighborCount int       `json:"approxNeighborCount,omitempty"`
+	ObservationCount    int       `json:"observationCount"`
+	MessageCount        int       `json:"messageCount"` // distinct transmissions this observer heard
+	// observerPubkey is obs.id, the key the #1122 placement is stored
+	// under (ObserverID is obs.rowid on v3). Never serialised.
+	observerPubkey string
 }
 
 // WardrivingSignalPoint is one time bucket of average signal quality across
@@ -1550,10 +1563,21 @@ type ObserverResp struct {
 	// MQTT report. nil means never reported -- opt-in firmware feature,
 	// unavailable on non-PSRAM hardware, NOT a fault (cwichura on PR #1867).
 	LastNeighborsReportAt interface{} `json:"last_neighbors_report_at"`
-	PacketsLastHour       int         `json:"packetsLastHour"`
-	Lat                   interface{} `json:"lat"`
-	Lon                   interface{} `json:"lon"`
-	NodeRole              interface{} `json:"nodeRole"`
+	// #633: how many neighbours the latest /neighbors snapshot lists,
+	// hidden identities (#1023) not counted; absent when the observer never
+	// reported. NeighborsTotal is the report's own total_neighbors minus the
+	// hidden stored entries, present only when above NeighborsCount (the
+	// firmware lists at most 20 of its neighbours).
+	NeighborsCount  *int        `json:"neighbors_count,omitempty"`
+	NeighborsTotal  *int        `json:"neighbors_total,omitempty"`
+	PacketsLastHour int         `json:"packetsLastHour"`
+	Lat             interface{} `json:"lat"`
+	Lon             interface{} `json:"lon"`
+	NodeRole        interface{} `json:"nodeRole"`
+	// #1182: the observer's own node row holds a real position
+	// (observerHasRealPosition: not 0,0, NaN or out of range). Set on the
+	// list and the detail; the detail still sends no lat/lon.
+	HasPosition bool `json:"hasPosition"`
 	// Issue #1478: surface naive-clock observers to the UI.
 	// `clock_naive` is derived from clock_last_naive_at being within the
 	// last 24h; once decayed, all three skew fields read as zero/null so the
@@ -1570,6 +1594,50 @@ type ObserverResp struct {
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
+	// #1221: the postnummer the observer's own GPS position (HasPosition)
+	// is in, or, off the coast within 250 m of Danish land, the nearest
+	// (dagiIndex.gpsPostnummer); absent at sea and abroad, for a hidden
+	// observer, with DAGI off, and for every observer without a position
+	// of its own (an estimate has ApproxPostnummer instead).
+	Postnummer *DagiArea `json:"postnummer,omitempty"`
+	// #1122: an observer with no position of its own and no IATA fix,
+	// placed at the postnummer its neighbours put it in. All five are
+	// absent otherwise. approxLat/approxLon is the code's label point, not
+	// the estimate; lat/lon stay the observer's own (none), so distance
+	// and coverage features keep ignoring it.
+	PositionSource      PositionSource `json:"positionSource,omitempty"`
+	ApproxPostnummer    *DagiArea      `json:"approxPostnummer,omitempty"`
+	ApproxNeighborCount int            `json:"approxNeighborCount,omitempty"`
+	ApproxLat           *float64       `json:"approxLat,omitempty"`
+	ApproxLon           *float64       `json:"approxLon,omitempty"`
+	// #1197: what the placement rests on, on the detail only.
+	ApproxNeighbors []ObserverApproxNeighbor `json:"approxNeighbors,omitempty"`
+	ApproxSpreadKm  *float64                 `json:"approxSpreadKm,omitempty"`
+}
+
+// ObserverNeighborsResp is GET /api/observers/{id}/neighbors (#633): the
+// visible rows of the observer's latest /neighbors snapshot, the report
+// time ("" when never reported) and, only when above len(Neighbors), the
+// report's total_neighbors minus the hidden stored entries.
+type ObserverNeighborsResp struct {
+	Neighbors      []ObserverNeighbor `json:"neighbors"`
+	ReportedAt     string             `json:"reportedAt"`
+	TotalNeighbors *int               `json:"totalNeighbors,omitempty"`
+}
+
+// servedNeighborsTotal is the total an observer's neighbour lists may
+// serve (#633): the stored report total minus the hidden stored entries,
+// nil unless it is above the visible count. A hidden neighbour beyond the
+// firmware's 20-entry list is part of the observer's own number and names
+// nobody; one in the list is subtracted, so the total does not reveal it.
+func servedNeighborsTotal(total *int, visible, hidden int) *int {
+	if total == nil {
+		return nil
+	}
+	if t := *total - hidden; t > visible {
+		return &t
+	}
+	return nil
 }
 
 type ObserverListResponse struct {
@@ -1747,6 +1815,16 @@ type ClientConfigResponse struct {
 	// renames it into hiding instead of showing that advert's name and
 	// position (#1023 M4). Always present; [] when hiding by name is off.
 	HiddenNamePrefixes []string `json:"hiddenNamePrefixes"`
+
+	// ObserverScore is the #1183 observer score's weights and thresholds
+	// (observer_score_config.go). Always present: the defaults when
+	// config.json has no usable observerScore section.
+	ObserverScore ObserverScoreConfig `json:"observerScore"`
+	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
+	// on) and an embedded asset that loads (Server.dagiIndex). Home's
+	// "Find your area" (#1039) hides on false without fetching the 29 KB
+	// /api/config/dagi.
+	Dagi bool `json:"dagi"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

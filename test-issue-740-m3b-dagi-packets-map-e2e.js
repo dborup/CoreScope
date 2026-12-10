@@ -347,7 +347,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     // out: it adds a document click listener per Packets visit, before this
     // change too (the #740 M3a review's P2), and is not this change's code.
     async function listeners() {
-      const out = { window: 0, document: 0, dagi: 0 };
+      const out = { window: 0, document: 0, dagi: 0, settings: 0 };
       for (const expr of ['window', 'document']) {
         const { result } = await cdp.send('Runtime.evaluate', { expression: expr });
         const { listeners: l } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
@@ -355,6 +355,9 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           const file = (scripts.get(x.scriptId) || '').replace(/[?#].*$/, '').split('/').pop();
           if (file === 'filter-ux.js') return;
           out[expr]++;
+          // #740 M3d: dagi-filter.js follows the customizer through one
+          // window listener added at load, not per picker (pinned below).
+          if (x.type === 'dagi-settings-changed' && file === 'dagi-filter.js') { out.settings++; return; }
           if (/^dagi-/.test(file)) out.dagi++;
         });
       }
@@ -375,6 +378,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
       if (i === 0) first = now;
       else assert(now.window === first.window && now.document === first.document, `listeners grew: ${JSON.stringify(first)} → ${JSON.stringify(now)}`);
       assert(now.dagi === 0, 'a closed DAGI picker left ' + now.dagi + ' window/document listeners');
+      assert(now.settings === 1, 'dagi-settings-changed listeners: ' + now.settings);
     }
     // A return to the Map is no pick: the map stays where the user left it.
     const cover = await outlineCover(page);

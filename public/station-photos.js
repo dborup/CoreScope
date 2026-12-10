@@ -8,6 +8,9 @@
  *        (image/jpeg) → 202 {photoId, status: queued, width, height}
  *        403 off · 404 hidden/unknown · 409 not proven/approved details or
  *        outside the upload window · 413/415/422 the image · 429/503
+ *   POST /api/account/nodes/{pk}/photo (#1145)   the same, for a signed-in
+ *        verified owner, no window: 403 not one · 409 no details in force,
+ *        or while an owner's details edit waits for the administrator
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
  *        approved|error, error?}; 404 once rejected, replaced or, still
  *        pending, deleted after the upload window (M5 N1)
@@ -89,6 +92,18 @@
     return out;
   }
 
+  // popupPhoto (#1146) is the photo the Map popup shows: the cover photo a
+  // /station answer names (coverPhotoId, the newest approved; the server's
+  // shownPhotos decides it, so the popup and the share card agree), when it
+  // is one of the photos stationPhotos keeps. Null otherwise.
+  function popupPhoto(r) {
+    var id = r && r.coverPhotoId;
+    if (typeof id !== 'string' || !PHOTO_ID_RE.test(id)) return null;
+    var list = stationPhotos(r);
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
   function fmtBytes(n) {
     if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
     return Math.max(1, Math.round(n / 1024)) + ' kB';
@@ -102,8 +117,21 @@
     return s;
   }
 
-  // uploadErrorText explains a refused upload.
-  function uploadErrorText(err) {
+  // uploadErrorText explains a refused upload; owner is the signed-in
+  // owner's route (#1145), whose 403, 404 and 409 mean something else.
+  function uploadErrorText(err, owner) {
+    if (owner) {
+      switch (err && err.status) {
+        case 403: return /disabled/i.test((err && err.message) || '') ? 'Station photos are closed on this site.'
+          : 'Only a signed-in, verified owner of this node can add a photo. Sign in again if your session ended.';
+        case 404: return 'This node cannot take a photo now (it may have no position).';
+        // 409 also while an owner's edit of the details waits for the
+        // administrator (review PR#1148 G1): the server says so.
+        case 409: return /administrator/i.test((err && err.message) || '')
+          ? 'Station details for this node wait for the administrator. A photo can be added once they are decided.'
+          : 'Save station details first.';
+      }
+    }
     switch (err && err.status) {
       case 403: return 'Station photos are closed on this site.';
       case 404: return 'This claim is no longer available.';
@@ -239,9 +267,16 @@
     });
   }
 
+  // uploadPathOf is where an uploader sends its photo: opts.uploadPath (the
+  // signed-in owner's route, #1145), else the route of claim opts.requestId.
+  function uploadPathOf(opts) {
+    return opts.uploadPath || '/antenna-claims/requests/' + encodeURIComponent(opts.requestId) + '/photo';
+  }
+
   // mountUploader puts the owner's photo upload into host for claim
-  // opts.requestId. opts.request is the page's API call (admin-key.js
-  // request), opts.createStatusPoller the claim page's poller.
+  // opts.requestId, or for opts.uploadPath with opts.owner (#1145).
+  // opts.request is the page's API call (admin-key.js request),
+  // opts.createStatusPoller the claim page's poller.
   var uploaderSeq = 0;
   function mountUploader(host, opts) {
     // A page can hold more than one upload (the claim view, the owner's
@@ -338,7 +373,7 @@
       send.disabled = true;
       choose.disabled = true;
       setStatus(status, { text: 'Uploading…', kind: 'info' });
-      opts.request('POST', '/antenna-claims/requests/' + encodeURIComponent(opts.requestId) + '/photo', { raw: r.blob, contentType: OUTPUT_TYPE }).then(function (res) {
+      opts.request('POST', uploadPathOf(opts), { raw: r.blob, contentType: OUTPUT_TYPE }).then(function (res) {
         if (!isAlive()) return;
         choose.disabled = false;
         if (!res || !PHOTO_ID_RE.test(res.photoId)) {
@@ -355,7 +390,7 @@
         if (!isAlive()) return;
         send.disabled = false;
         choose.disabled = false;
-        setStatus(status, { text: uploadErrorText(err), kind: 'error' });
+        setStatus(status, { text: uploadErrorText(err, !!opts.owner), kind: 'error' });
       });
     });
     return {
@@ -392,6 +427,46 @@
       box.appendChild(fig);
     });
     return box.childNodes.length ? box : null;
+  }
+
+  // renderPopupPhoto (#1146) is the Map popup's thumbnail: a link to href
+  // (the node page's Station block) around the photo's thumbnail at its
+  // size. Null when the key or id is malformed: no URL is built from
+  // anything else.
+  function renderPopupPhoto(pubkey, photo, href) {
+    var thumb = photo ? photoUrl(pubkey, photo.id, 'thumb') : '';
+    if (!thumb) return null;
+    var a = el('a', 'map-popup-photo');
+    a.setAttribute('data-testid', 'map-popup-photo');
+    a.href = href;
+    a.setAttribute('aria-label', 'Station photo: open the station details');
+    var img = el('img');
+    img.decoding = 'async';
+    img.width = photo.width;
+    img.height = photo.height;
+    img.alt = 'Station photo';
+    img.src = thumb;
+    a.appendChild(img);
+    return a;
+  }
+
+  // insertPopupPhoto (#1146) adds the cover photo of /station answer r to
+  // the popup box, between the badges and the <dl>, and calls refit; a
+  // thumbnail that fails to load (rejected meanwhile: 404) is taken out
+  // again and refit called. Without a photo the box is left exactly as it
+  // is and refit is not called: nothing jumps. Answers the link or null.
+  function insertPopupPhoto(box, pubkey, r, href, refit) {
+    var photo = popupPhoto(r);
+    var link = photo && renderPopupPhoto(pubkey, photo, href);
+    if (!link) return null;
+    box.insertBefore(link, box.querySelector('dl'));
+    link.querySelector('img').addEventListener('error', function () {
+      if (!link.parentNode) return;
+      link.remove();
+      refit();
+    });
+    refit();
+    return link;
   }
 
   // renderChecklist is the review checklist above the admin's photo list.
@@ -529,8 +604,12 @@
     fitSize: fitSize,
     photoUrl: photoUrl,
     stationPhotos: stationPhotos,
+    popupPhoto: popupPhoto,
+    renderPopupPhoto: renderPopupPhoto,
+    insertPopupPhoto: insertPopupPhoto,
     sizeText: sizeText,
     uploadErrorText: uploadErrorText,
+    uploadPathOf: uploadPathOf,
     photoStatusInfo: photoStatusInfo,
     keepPolling: keepPolling,
     photoDecisions: photoDecisions,

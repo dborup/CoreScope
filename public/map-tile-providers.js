@@ -730,6 +730,14 @@
         cfg.maxNativeZoom = e.maxZoom;
         if (_isZoom(c.maxZoom) && c.maxZoom <= 19 && c.maxZoom > e.maxZoom) cfg.maxZoom = c.maxZoom;
       }
+      // #1123: the server clips this overlay to Danish land, so the tiles
+      // dhm.seaMask skips would come back empty: they are not requested.
+      // Its style is the clip's version, sent as the tile's WMS styles
+      // like the ramp id, so no browser keeps a tile from before the clip.
+      cfg.skipMask = e.skipSea === true ? decodeTileMask(c.seaMask) : null;
+      if (e.skipSea === true && id !== 'elevation' && typeof e.style === 'string' && RAMP_STYLE_RE.test(e.style)) {
+        cfg.style = e.style;
+      }
       cfg.label = DHM_OVERLAY_LABELS[id](cfg);
       return cfg;
     }
@@ -1027,7 +1035,9 @@
       customDefault: function () { return dhmOverlaySettings().hillshade === 'terrain'; },
       config: function () { return getDHMOverlayConfig('terrain'); },
       label: function (cfg) { return cfg.label; },
-      layers: function (cfg) { return cfg.layers; }
+      layers: function (cfg) { return cfg.layers; },
+      // #1123: the sea clip's version, or '' (getDHMOverlayConfig).
+      styles: function (cfg) { return cfg.style || ''; }
     },
     {
       // #734 M2: the surface hillshade, the terrain one's either-or twin
@@ -1039,7 +1049,9 @@
       customDefault: function () { return dhmOverlaySettings().hillshade === 'surface'; },
       config: function () { return getDHMOverlayConfig('surface'); },
       label: function (cfg) { return cfg.label; },
-      layers: function (cfg) { return cfg.layers; }
+      layers: function (cfg) { return cfg.layers; },
+      // #1123: the sea clip's version, or '' (getDHMOverlayConfig).
+      styles: function (cfg) { return cfg.style || ''; }
     },
     {
       // #734 M2: contour lines, drawn as served (opacity 1) between the
@@ -1465,8 +1477,9 @@
     // #792: a GridLayer option, so never a WMS parameter.
     if (cfg.maxNativeZoom) opts.maxNativeZoom = cfg.maxNativeZoom;
     // #1124 M2: an overlay may draw its tiles itself (null keeps the
-    // image tiles); its placeholders get the same one retry.
-    var layer = (o.layerFactory && o.layerFactory(cfg, opts)) || L.tileLayer.wms(cfg.url, opts);
+    // image tiles); its placeholders get the same one retry. #1123: either
+    // way the tiles the sea mask skips are not requested.
+    var layer = skipMaskedTiles((o.layerFactory && o.layerFactory(cfg, opts)) || L.tileLayer.wms(cfg.url, opts), cfg.skipMask);
     if (o.settingsEvent) _followSettings(layer, o);
     return o.retryPlaceholders ? retryPlaceholderTiles(map, layer) : layer;
   }
@@ -1750,6 +1763,20 @@
     return any;
   }
 
+  // Keeps `layer` from requesting any tile `mask` skips (orthoTileSkipped).
+  // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
+  // tile in range, and that is where `bounds` is applied; extending it is
+  // the one way to keep a tile from being requested at all. No mask: the
+  // layer as it was.
+  function skipMaskedTiles(layer, mask) {
+    if (!mask) return layer;
+    var inBounds = layer._isValidTile;
+    layer._isValidTile = function (coords) {
+      return inBounds.call(this, coords) && !orthoTileSkipped(mask, coords.z, coords.x, coords.y);
+    };
+    return layer;
+  }
+
   function _createOrthoLayer(map, cfg) {
     var mask = decodeTileMask(cfg.foreignMask);
     if (!map.getPane(ORTHO_PANE)) {
@@ -1770,13 +1797,9 @@
       attribution: buildCredit(cfg.attribution, sourceCreditLinks(cfg)),
       className: 'mc-ortho-tiles'
     });
-    // Leaflet 1.9.4 (vendored, pinned) asks GridLayer._isValidTile for every
-    // tile in range, and that is where `bounds` is applied; extending it is
-    // the one way to keep a tile from being requested at all.
-    var inBounds = ortho._isValidTile;
-    ortho._isValidTile = function (coords) {
-      return inBounds.call(this, coords) && !orthoTileSkipped(mask, coords.z, coords.x, coords.y);
-    };
+    // #1123: the mask is the server's sea mask, so the sea beyond the
+    // buffer is skipped as well as foreign land.
+    skipMaskedTiles(ortho, mask);
     retryPlaceholderTiles(map, ortho);
     var esri = _hasId('esri-imagery') ? REGISTRY['esri-imagery'] : null;
     if (!esri) return ortho;

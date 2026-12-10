@@ -43,7 +43,10 @@ async function run() {
   // The disabled notice must read as the muted explanatory note it sits
   // beside (Areas -> Position-Fix Coverage Gaps), not as body copy. The
   // size comes from a class in public/style.css, never an inline literal.
-  const notice = off.ctx.window.EstimatedPositions.disabledNoticeHTML;
+  const notice = off.ctx.window.EstimatedPositions.disabledHTML('feature');
+  // #1033 E F3: visitors read neutral text; the operator sentence is for admins.
+  assert.ok(notice.includes('Estimated positions are not shown on this site.') && !/operator/.test(notice), notice);
+  assert.strictEqual(off.ctx.window.EstimatedPositions.disabledNoticeHTML, undefined, 'one helper, no second operator-only notice');
   assert.ok(/class="[^"]*\bestimated-positions-note\b/.test(notice), 'disabled notice carries the muted-note class');
   assert.ok(!/font-size/.test(notice), 'disabled notice must not hardcode a font size inline');
   const noticeRule = fs.readFileSync('public/style.css', 'utf8').match(/\.estimated-positions-note\s*\{[^}]*\}/);
@@ -64,7 +67,7 @@ async function run() {
       s.ctx.window[tool].init({ innerHTML: '' });
       await new Promise(resolve => setTimeout(resolve, 0));
       const html = s.element(prefix + '-content').innerHTML;
-      assert.ok(html.includes('disabled by the instance operator'), file + ' explains disabled state');
+      assert.ok(html.includes('not shown on this site') && !html.includes('operator'), file + ' explains disabled state neutrally to visitors');
       assert.ok(!html.includes('No suspicious GPS') && !html.includes('No Areas'), file + ' must not claim no evidence');
       assert.strictEqual(s.element(prefix + '-status').textContent, '', file + ' must not report manufactured zero counts');
     }
@@ -76,7 +79,7 @@ async function run() {
     assert.ok(pending.element(prefix + '-content').innerHTML.includes('Loading'), file + ' waits for operator policy');
     finishConfig({ json: () => Promise.resolve({ estimatedPositions: { enabled: false } }) });
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.ok(pending.element(prefix + '-content').innerHTML.includes('disabled by the instance operator'), file + ' delayed false policy wins');
+    assert.ok(pending.element(prefix + '-content').innerHTML.includes('not shown on this site'), file + ' delayed false policy wins');
   }
   console.log('Estimated-position policy and disabled tool states passed.');
 }

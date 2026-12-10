@@ -1956,32 +1956,70 @@ console.log('\n=== nodes.js: isAdvertMessage ===');
   });
 
   // #315: theme-refresh re-selects the node only while the URL names it.
+  // #1033 E: the side pane's URL is #/nodes?node=<key>; #/nodes/<key> is
+  // always the full node page, so it never names the pane's selection.
   const hashNames = ctx._nodesHashNamesNode;
   const key = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
   const other = '11' + key.slice(2);
 
-  test('hashNamesNode: #/nodes/<key> names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key, key), true);
+  test('hashNamesNode: #/nodes?node=<key> names the node', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + key, key), true);
   });
 
-  test('hashNamesNode: #/nodes/<key>?section=x names the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), true);
+  test('hashNamesNode: the list params beside node= do not matter', () => {
+    assert.strictEqual(hashNames('#/nodes?tab=repeater&search=ab&node=' + key, key), true);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + '&adverts=flood', key), true);
   });
 
-  test('hashNamesNode: #/nodes/<otherkey>?x does not name the node', () => {
-    assert.strictEqual(hashNames('#/nodes/' + other + '?x', key), false);
+  test('hashNamesNode: #/nodes/<key> is the full page, not the pane', () => {
+    assert.strictEqual(hashNames('#/nodes/' + key, key), false);
+    assert.strictEqual(hashNames('#/nodes/' + key + '?section=x', key), false);
   });
 
-  test('hashNamesNode: a longer key that starts with <key> does not name it', () => {
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff?x', key), false);
-    assert.strictEqual(hashNames('#/nodes/' + key + 'ff', key), false);
+  test('hashNamesNode: another or a longer key does not name it', () => {
+    assert.strictEqual(hashNames('#/nodes?node=' + other, key), false);
+    assert.strictEqual(hashNames('#/nodes?node=' + key + 'ff', key), false);
   });
 
-  test('hashNamesNode: list and search hashes do not name the node', () => {
+  test('hashNamesNode: list, search and other pages do not name the node', () => {
     assert.strictEqual(hashNames('#/nodes?search=' + key, key), false);
     assert.strictEqual(hashNames('#/nodes', key), false);
+    assert.strictEqual(hashNames('#/map?node=' + key, key), false);
+    assert.strictEqual(hashNames('#/nodesx?node=' + key, key), false);
     assert.strictEqual(hashNames('', key), false);
     assert.strictEqual(hashNames(null, key), false);
+  });
+
+  test('paneHash: the list URL plus node=<key>, never #/nodes/<key>', () => {
+    const h = ctx._nodesPaneHash(key);
+    assert.strictEqual(h, '#/nodes?node=' + key);
+    assert.strictEqual(hashNames(h, key), true);
+    assert.strictEqual(ctx._nodesPaneHash('a b/c'), '#/nodes?node=a%20b%2Fc');
+  });
+
+  // #1033 E: the node status row when estimated positions are off.
+  test('estimate policy row: visitors read "Position unknown" only without a fix', () => {
+    const policy = ctx._nodesRenderEstimatePolicy;
+    ctx.window.EstimatedPositions = {
+      enabled: () => false,
+      disabledHTML: (w) => '<p data-estimated-positions-disabled>' + (ctx.window.SiteAdmin && ctx.window.SiteAdmin.isAdmin() ? 'OPERATOR' : 'Position unknown') + '-' + w + '</p>',
+    };
+    delete ctx.window.SiteAdmin;
+    assert.strictEqual(policy(true, true), '', 'a node with a GPS fix has no row for visitors');
+    assert.strictEqual(policy(true, false), '');
+    const full = policy(false, true);
+    assert.ok(/^<tr><td>Location<\/td><td><p data-estimated-positions-disabled>Position unknown-node<\/p><\/td><\/tr>$/.test(full), full);
+    const pane = policy(false, false);
+    assert.ok(/^<dt>Location<\/dt><dd><p data-estimated-positions-disabled>Position unknown-node<\/p><\/dd>$/.test(pane), pane);
+    ctx.window.SiteAdmin = { isAdmin: () => true };
+    for (const hasLoc of [true, false]) {
+      assert.ok(policy(hasLoc, true).startsWith('<tr><td>Position estimates</td><td><p data-estimated-positions-disabled>OPERATOR'), 'admin full ' + hasLoc);
+      assert.ok(policy(hasLoc, false).startsWith('<dt>Position estimates</dt><dd><p data-estimated-positions-disabled>OPERATOR'), 'admin pane ' + hasLoc);
+    }
+    ctx.window.EstimatedPositions.enabled = () => true;
+    assert.strictEqual(policy(false, true), '', 'estimates on: no row');
+    delete ctx.window.SiteAdmin;
+    delete ctx.window.EstimatedPositions;
   });
 }
 
@@ -4807,6 +4845,67 @@ function makeNodesSandbox(opts) {
   ctx.Set = Set;
   loadInCtx(ctx, 'public/nodes.js');
   return ctx;
+}
+
+// ===== NODES.JS: full node page re-render guards (#1017, review of PR #1153) =====
+console.log('\n=== nodes.js: full node page re-render (fullNodeKeep / fullPathsHeading / loadClockSkewInto) ===');
+{
+  const fakeBody = (node, scrollTop) => ({
+    scrollTop,
+    getAttribute: (k) => (k === 'data-node' && node != null ? node : null),
+    hasAttribute: (k) => k === 'data-node' && node != null,
+  });
+  const byId = (id) => ({ id });
+
+  test('fullNodeKeep: a re-render of the node shown keeps its scrollTop and late parts', () => {
+    const ctx = makeNodesSandbox();
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'aa11', byId);
+    assert.ok(keep, 'same node must count as a re-render');
+    assert.strictEqual(keep.scrollTop, 1492);
+    assert.deepStrictEqual(Array.from(keep.parts, p => p.id), ['fullPathsSection', 'node-clock-skew']);
+  });
+
+  test('fullNodeKeep: another node keeps neither the parts nor the scroll', () => {
+    const ctx = makeNodesSandbox();
+    let looked = 0;
+    const keep = ctx.window._nodesFullNodeKeep(fakeBody('aa11', 1492), 'bb22', (id) => { looked++; return { id }; });
+    assert.strictEqual(keep, null, 'a body that showed node A must not count as a re-render of node B');
+    assert.strictEqual(looked, 0, 'no part of node A may be looked up for node B');
+  });
+
+  test('fullNodeKeep: a first render (no data-node) keeps nothing', () => {
+    const ctx = makeNodesSandbox();
+    assert.strictEqual(ctx.window._nodesFullNodeKeep(fakeBody(null, 300), 'aa11', byId), null);
+  });
+
+  test('fullPathsHeading: counts only for an answer with paths', () => {
+    const ctx = makeNodesSandbox();
+    const h = ctx.window._nodesFullPathsHeading;
+    assert.strictEqual(h({ paths: [{}], totalPaths: 1, totalTransmissions: 2 }),
+      'Paths Through This Node (1 unique, 2 transmissions)');
+    assert.strictEqual(h({ paths: [], totalPaths: 0, totalTransmissions: 0 }), 'Paths Through This Node');
+    assert.strictEqual(h({}), 'Paths Through This Node');
+    assert.strictEqual(h(null), 'Paths Through This Node');
+  });
+
+  for (const [label, answer] of [['{}', {}], ['null', null], ['no severity', { driftPerDaySec: 2 }]]) {
+    test('loadClockSkewInto: an answer without severity (' + label + ') hides a section a re-render kept shown', async () => {
+      const ctx = makeNodesSandbox();
+      ctx.api = () => Promise.resolve(answer);
+      const container = { style: { display: '' }, innerHTML: '<div>old skew</div>' };
+      await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+      assert.strictEqual(container.style.display, 'none');
+    });
+  }
+
+  test('loadClockSkewInto: an answer with severity shows the section', async () => {
+    const ctx = makeNodesSandbox();
+    ctx.api = () => Promise.resolve({ severity: 'warning', recentMedianSkewSec: 120, samples: [] });
+    const container = { style: { display: 'none' }, innerHTML: '' };
+    await ctx.window._nodesLoadClockSkewInto(container, 'aa11');
+    assert.strictEqual(container.style.display, '');
+    assert.ok(container.innerHTML.length > 0, 'section filled');
+  });
 }
 
 // ===== NODES.JS: toggleSort / sortNodes / sortArrow (P0 coverage) =====
@@ -7955,6 +8054,97 @@ console.log('\n=== analytics.js: Wardriving observer table IATA badge ===');
   });
 }
 
+// ===== roles.js safeCollator + analytics.js: POSIX browser locale (#1219) =====
+console.log('\n=== roles.js safeCollator / analytics.js POSIX locale (#1219) ===');
+{
+  const DK = ['Å', 'Ø', 'Æ', 'Z'];
+  const DK_ORDER = ['Z', 'Æ', 'Ø', 'Å'];
+  function analyticsCtx1219(languages) {
+    const ctx = makeSandbox();
+    ctx.navigator = { languages: languages };
+    loadInCtx(ctx, 'public/roles.js');
+    loadInCtx(ctx, 'public/app.js');
+    loadInCtx(ctx, 'public/analytics.js'); // must not throw
+    return ctx;
+  }
+  function sortedText(ctx, items) {
+    return Array.from(ctx.window._analyticsSortRows(items.map(v => ({ v })), r => r.v, 'text', 'asc'), r => r.v);
+  }
+  function rolesCtx1219() {
+    const ctx = makeSandbox();
+    loadInCtx(ctx, 'public/roles.js');
+    return ctx;
+  }
+  const defaultLocale = new Intl.Collator().resolvedOptions().locale;
+
+  test('analytics.js loads with navigator.languages = ["en-US@posix"] and still sorts', () => {
+    const ctx = analyticsCtx1219(['en-US@posix']);
+    assert.strictEqual(typeof ctx.window._analyticsSortRows, 'function');
+    assert.deepStrictEqual(sortedText(ctx, ['bravo', 'Alpha', 'charlie']), ['Alpha', 'bravo', 'charlie']);
+  });
+
+  test('analytics.js with a valid list ["da-DK","en"] keeps the Danish sort order', () => {
+    const ctx = analyticsCtx1219(['da-DK', 'en']);
+    assert.deepStrictEqual(sortedText(ctx, DK), DK_ORDER);
+  });
+
+  test('analytics.js loads with an empty or undefined language list', () => {
+    for (const langs of [[], undefined]) {
+      const ctx = analyticsCtx1219(langs);
+      assert.deepStrictEqual(sortedText(ctx, ['b', 'a']), ['a', 'b']);
+    }
+  });
+
+  // A non-default tag: if the repair dropped the tag instead, the collator
+  // would resolve to the default locale (en-US here and on CI) and sort Å first.
+  function assertDanish1219(c, input) {
+    assert.match(c.resolvedOptions().locale, /^da(-DK)?$/, JSON.stringify(input));
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER, JSON.stringify(input));
+  }
+
+  test('safeCollator strips the @posix suffix instead of dropping the tag', () => {
+    const c = rolesCtx1219().window.safeCollator(['da-DK@posix'], { sensitivity: 'base' });
+    assertDanish1219(c, ['da-DK@posix']);
+    assert.strictEqual(c.resolvedOptions().sensitivity, 'base');
+  });
+
+  test('safeCollator repairs a POSIX "_" separator (da_DK → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da_DK'], {}), ['da_DK']);
+  });
+
+  test('safeCollator strips a POSIX ".charset" suffix (da-DK.UTF-8 → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da-DK.UTF-8'], {}), ['da-DK.UTF-8']);
+  });
+
+  test('safeCollator repairs a full POSIX locale (da_DK.UTF-8 → da-DK)', () => {
+    assertDanish1219(rolesCtx1219().window.safeCollator(['da_DK.UTF-8'], {}), ['da_DK.UTF-8']);
+  });
+
+  test('safeCollator keeps a valid list unchanged (same locale and order as Intl.Collator)', () => {
+    const c = rolesCtx1219().window.safeCollator(['da-DK', 'en'], { sensitivity: 'base' });
+    const ref = new Intl.Collator(['da-DK', 'en'], { sensitivity: 'base' });
+    assert.strictEqual(c.resolvedOptions().locale, ref.resolvedOptions().locale);
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+
+  test('safeCollator drops an unrecoverable tag but keeps the valid ones after it', () => {
+    const c = rolesCtx1219().window.safeCollator(['!!', 'da'], {});
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+
+  test('safeCollator falls back to the default locale for empty, undefined or all-invalid input', () => {
+    const safeCollator = rolesCtx1219().window.safeCollator;
+    for (const langs of [[], undefined, null, ['!!']]) {
+      assert.strictEqual(safeCollator(langs, {}).resolvedOptions().locale, defaultLocale, JSON.stringify(langs));
+    }
+  });
+
+  test('safeCollator accepts a single string tag', () => {
+    const c = rolesCtx1219().window.safeCollator('da-DK@posix', {});
+    assert.deepStrictEqual(DK.slice().sort(c.compare), DK_ORDER);
+  });
+}
+
 // ===== SUMMARY =====
 Promise.allSettled(pendingTests).then(() => {
   console.log(`\n${'═'.repeat(40)}`);
@@ -8024,5 +8214,77 @@ console.log('\n=== observers.js: healthStatus (configurable thresholds) ===');
     const r = runHealthStatus(null, null);
     assert.strictEqual(r.cls, 'health-red');
     assert.strictEqual(r.label, 'Unknown');
+  });
+}
+
+// ===== observer-approx.js: GPS postnummer and town (#1221) =====
+console.log('\n=== observer-approx.js: GPS · postnummer town (#1221) ===');
+{
+  // The real module in a sandbox whose DOM throws on every HTML sink, so
+  // the cell must be built with createElement + textContent.
+  function fakeDoc1221() {
+    function el(tag) {
+      const node = {
+        tagName: tag.toUpperCase(), children: [], attrs: {}, className: '', _text: '',
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+        appendChild(c) { this.children.push(c); return c; },
+        addEventListener() {},
+        get textContent() { return this._text + this.children.map(c => c.textContent).join(''); },
+        set textContent(v) { this._text = String(v); this.children = []; },
+        insertAdjacentHTML() { throw new Error('insertAdjacentHTML used'); },
+      };
+      for (const k of ['innerHTML', 'outerHTML']) {
+        Object.defineProperty(node, k, { get() { throw new Error(k + ' read'); }, set() { throw new Error(k + ' set'); } });
+      }
+      return node;
+    }
+    return { createElement: el, createTextNode: s => ({ tagName: '#text', children: [], textContent: String(s) }) };
+  }
+  const doc = fakeDoc1221();
+  const ctx = { window: {}, document: doc, Number, Math, String, WeakMap, encodeURIComponent, decodeURIComponent, URLSearchParams };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync('public/observer-approx.js', 'utf8'), ctx);
+  const P = ctx.window.ObserverPosition;
+  const gpsAt = { id: 'g', hasPosition: true, postnummer: { code: '8200', name: 'Aarhus N' } };
+  const gpsBare = { id: 'b', hasPosition: true };
+  const approx = { id: 'a', hasPosition: false, positionSource: 'postnummer', approxPostnummer: { code: '8000', name: 'Aarhus C' }, approxNeighborCount: 2, approxLat: 56.15, approxLon: 10.2 };
+
+  test('#1221 GPS cell with a postnummer reads "GPS · <code> <town>", wrapper and table form', () => {
+    const cell = P.positionCell(gpsAt, doc);
+    assert.strictEqual(cell.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(cell.getAttribute('data-position'), 'gps');
+    assert.strictEqual(cell.className, 'obs-position obs-position-is-gps');
+    const td = doc.createElement('td');
+    assert.strictEqual(P.positionCell(gpsAt, doc, td), td);
+    assert.strictEqual(td.textContent, 'GPS · 8200 Aarhus N');
+    assert.strictEqual(td.className, 'obs-position-lean');
+    assert.strictEqual(P.gpsLabel(gpsAt), 'GPS · 8200 Aarhus N');
+  });
+
+  test('#1221 GPS cell without a postnummer (outside Denmark, hidden, DAGI off) stays "GPS"', () => {
+    for (const o of [gpsBare, Object.assign({}, gpsBare, { postnummer: null }), Object.assign({}, gpsBare, { postnummer: {} }), Object.assign({}, gpsBare, { postnummer: 'x' })]) {
+      assert.strictEqual(P.positionCell(o, doc).textContent, 'GPS');
+    }
+  });
+
+  test('#1221 a hostile town name stays text', () => {
+    const o = { id: 'h', hasPosition: true, postnummer: { code: '9999', name: '<img src=x onerror=alert(1)>' } };
+    const cell = P.positionCell(o, doc);
+    assert.strictEqual(cell.textContent, 'GPS · 9999 <img src=x onerror=alert(1)>');
+    assert.strictEqual(cell.children.length, 0, 'no element built from the name');
+  });
+
+  test('#1221 the estimate cell is unchanged: ≈ chip, no "GPS", the GPS field never read', () => {
+    const cell = P.positionCell(Object.assign({}, approx, { postnummer: { code: '1111', name: 'Wrong' } }), doc);
+    assert.strictEqual(cell.getAttribute('data-position'), 'approx');
+    assert.ok(cell.textContent.indexOf('≈ 8000 Aarhus C') >= 0, cell.textContent);
+    assert.ok(!/GPS|1111|Wrong/.test(cell.textContent), cell.textContent);
+  });
+
+  test('#1221 opts.gpsArea === false keeps plain "GPS" (the home card)', () => {
+    assert.strictEqual(P.positionCell(gpsAt, doc, null, { gpsArea: false }).textContent, 'GPS');
+    const home = fs.readFileSync('public/home.js', 'utf8');
+    assert.match(home, /P\.positionCell\(observer, document, null, \{ gpsArea: false \}\)/);
   });
 }

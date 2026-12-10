@@ -173,6 +173,7 @@ func main() {
 		return
 	}
 	cfg.logf("[config] port=%d db=%s public=%s", cfg.Port, resolvedDB, publicDir)
+	log.Print(cfg.observerPlacementLogLine())
 	if len(cfg.NodeBlacklist) > 0 {
 		log.Printf("[config] nodeBlacklist: %d node(s) will be hidden from API", len(cfg.NodeBlacklist))
 		for _, pk := range cfg.NodeBlacklist {
@@ -730,10 +731,14 @@ func newHTTPRouter(srv *Server, hub *Hub, publicDir string) *mux.Router {
 		doc := newIndexDoc(absPublic, ogMetaFromConfig(srv.cfg, absPublic, "."))
 		// /p must be matched before the SPA catch-all (#727).
 		srv.registerShareRoutes(router, doc)
+		// Signature challenges name the configured public host (#1170);
+		// without one they are off (#1172 F1).
+		srv.accountsSvc().setPublicHost(doc.og.publicHost())
 		router.PathPrefix("/").Handler(wsOrStatic(hub, spaHandlerDoc(absPublic, fs, doc)))
 		log.Printf("[static] serving %s", absPublic)
 	} else {
 		log.Printf("[static] directory %s not found — API-only mode", absPublic)
+		srv.accountsSvc().setPublicHost("")
 		router.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html")
 			w.Write([]byte(`<!DOCTYPE html><html><body><h1>CoreScope</h1><p>Frontend not found. API available at /api/spec (interactive docs: /api/docs, needs internet).</p></body></html>`))

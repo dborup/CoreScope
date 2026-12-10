@@ -1,7 +1,7 @@
-/* === CoreScope — account.js (#1018 M1, M1b, M2a) === */
+/* === CoreScope — account.js (#1018 M1, M2a; #1170 M1, M2) === */
 'use strict';
 
-// Owner account: sign in with your companion, and the synced My nodes list.
+// Owner account: sign in (companion or passkey), and the synced My nodes list.
 //
 // Route #/account. Signed out it is the sign-in card: choose the companion
 // (search or paste its key), get a code, put it in the companion's name and
@@ -22,16 +22,26 @@
 // so the link picker (which needs the server's roles) follows the list
 // without a reload (review PR#1062 F4, F5).
 //
-// Sign in with Bluetooth/USB (#1018 M1b): where the browser has Web
-// Bluetooth or Web Serial, the card first offers to connect to the
-// companion (companion-link.js), read its key, have it sign the server's
-// challenge and send the signature back; the proven sign-in is then polled
-// and redeemed as a code one. No rename and no advert. Elsewhere (Safari,
-// Firefox, iPhone) the card says so, and the code flow stays as it is.
+// Sign in with Bluetooth/USB (#1170 M2, replacing #1018 M1b): with
+// accounts.companionSignIn on (config companionSignIn) and a browser with
+// Web Bluetooth or Web Serial, the card first offers to connect to the
+// companion (companion-link.js), read its key from SELF_INFO, have it sign
+// the server's one-time challenge and post {challengeId, pubkey,
+// signature}; a 200 sets the session cookie at once (no polling, no
+// redeem). Only a companion already on an account signs in this way: it
+// proves itself once with the code in its name first. Every refusal is one
+// identical 401. With the switch on but no Web Bluetooth or Web Serial
+// (Safari, Firefox, iPhone) the card says so; with it off the card is the
+// code flow alone.
 //
-// The pending sign-in (request id, code, redeem secret) is kept in
+// Passkeys (#1170 M1, account-passkeys.js): with the operator's
+// accounts.passkeys on, the card starts with "Sign in with passkey" and the
+// account page lists the login methods, where passkeys are added and
+// removed.
+//
+// The pending code sign-in (request id, code, redeem secret) is kept in
 // sessionStorage so a reload resumes it; never in the URL, never in
-// localStorage. The pure helpers at the top have no DOM or network access
+// localStorage. A stored M1b signed sign-in ({signed: true}) is dropped. The pure helpers at the top have no DOM or network access
 // and are tested in Node.
 
 (function (root) {
@@ -82,18 +92,10 @@
     return r.bytes + ' / ' + r.budget + ' bytes: the code fits.';
   }
 
-  // statusLine is the owner-facing line for a sign-in status; done stops
-  // polling, redeem says the session can be taken now. signed: the
-  // companion signed a challenge (M1b), so no advert is awaited.
-  function statusLine(st, signed) {
+  // statusLine is the owner-facing line for a code sign-in's status; done
+  // stops polling, redeem says the session can be taken now.
+  function statusLine(st) {
     var s = st && st.status;
-    if (signed) {
-      switch (s) {
-        case 'proven': return { text: 'Your companion signed the sign-in. Signing you in…', kind: 'success', done: true, redeem: true };
-        case 'queued': case 'pending': case undefined: return { text: 'Checking your companion’s signature…', kind: 'info', done: false };
-        case 'expired': return { text: 'The sign-in ran out of time. Try again.', kind: 'warn', done: true };
-      }
-    }
     switch (s) {
       case 'queued': return { text: 'Registering your sign-in…', kind: 'info', done: false };
       case 'pending': return { text: 'Waiting for a flood advert from your companion with the code in its name…', kind: 'info', done: false };
@@ -119,11 +121,17 @@
   // server's refusals, then the companion's (CompanionLink.errorText); ''
   // when the owner only closed the browser's picker. kind is the link's
   // kind, so a silent USB companion gets the hint to try Bluetooth when
-  // this browser offers it.
+  // this browser offers it. The server answers every refusal with one 401
+  // (a companion on no account, a bad signature, a spent challenge), so
+  // its text covers both.
+  var NOT_ACCEPTED_TEXT = 'Your companion’s signature was not accepted. Is this the first time it signs in here? ' +
+    'Prove it once with the code in the name below.';
   function signedError(err, kind) {
     var st = err && err.status;
-    if (st === 401) return 'Your companion’s signature was not accepted. Try again.';
+    if (st === 401) return NOT_ACCEPTED_TEXT;
+    if (st === 404) return 'Signing in with Bluetooth or USB is switched off on this site. Use the code below.';
     if (st) return loginError(err);
+    if (err && err.badChallenge) return challengeError(err);
     var CL = root.CompanionLink;
     return CL ? CL.errorText(err, kind) : 'The connection to your companion failed.';
   }
@@ -156,9 +164,180 @@
     return { pubkey: n.pubkey, name: n.name || '', addedAt: n.addedAt ? new Date(n.addedAt).toISOString() : null };
   }
 
-  // pendingUsable: a stored sign-in can still be polled or redeemed.
+  // profileBody is the POST /api/account/profile body (#1186): the trimmed
+  // display name and the opt-in to show it on the public owner list, which
+  // needs a name (the server refuses one without).
+  function profileBody(name, showPublic) {
+    var n = String(name == null ? '' : name).trim();
+    return { displayName: n, showNamePublic: !!showPublic && n !== '' };
+  }
+
+  // profileSaved is the status line once the ingestor applied body.
+  function profileSaved(body) {
+    return body.showNamePublic ? 'Saved. Your name is shown on the public owner list.' : 'Saved. Your name is not shown publicly.';
+  }
+
+  // profileOutcome is the page's answer to a profile write once polled
+  // (out: AccountLinks.writeOutcome of its status). Applied: saved. The
+  // ingestor refused it: its reason, and the box goes back. Not confirmed
+  // (the poll gave up, the request is gone): the write may still be
+  // applied, so the box keeps the choice and the page says so.
+  function profileOutcome(out, body) {
+    if (out.ok) return { text: profileSaved(body), kind: 'success', revert: false };
+    if (out.unknown) return { text: 'Not confirmed yet: the name may still be saved. Reload the page in a moment.', kind: 'warn', revert: false };
+    return { text: 'Could not save the name' + (out.error ? ': ' + out.error + '.' : '. Try again.'), kind: 'error', revert: true };
+  }
+
+  // pendingUsable: a stored code sign-in can still be polled or redeemed.
+  // A signed one ({signed: true}) is the retired M1b flow: never resumed.
   function pendingUsable(p, nowMs) {
-    return !!(p && typeof p.requestId === 'string' && typeof p.redeemSecret === 'string' && p.expiresAt + REDEEM_WINDOW_MS > nowMs);
+    return !!(p && !p.signed && typeof p.requestId === 'string' && typeof p.redeemSecret === 'string' && p.expiresAt + REDEEM_WINDOW_MS > nowMs);
+  }
+
+  // loginChallengeOk checks the server's sign-in challenge before the
+  // companion signs it (#1170 M2): a 32 hex id and the ASCII text
+  // "CoreScope-login-v1\n" + host + "\n" + nonce(32 hex) + "\n" + expiresAt
+  // (ms), whose host is host, this page's location.host (#1172 F7).
+  // Anything else is not signed: the radio's key signs only what this page
+  // means to sign.
+  var LOGIN_CHALLENGE_RE = /^CoreScope-login-v1\n([\x21-\x7e]+)\n[0-9a-f]{32}\n[0-9]{1,16}$/;
+  function loginChallengeOk(c, host) {
+    var m = c && typeof c.challengeId === 'string' && /^[0-9a-f]{32}$/.test(c.challengeId) &&
+      typeof c.challenge === 'string' && LOGIN_CHALLENGE_RE.exec(c.challenge);
+    return !!m && sameHost(m[1], host);
+  }
+
+  // addChallengeOk is the same check for an add-companion challenge
+  // (#1129): "CoreScope-addid-v1\n" + host + "\n" + pubkey + "\n" + nonce +
+  // "\n" + expiresAt, naming this page's host and the companion that is
+  // asked to sign it (its SELF_INFO key).
+  var ADD_CHALLENGE_RE = /^CoreScope-addid-v1\n([\x21-\x7e]+)\n([0-9a-f]{64})\n[0-9a-f]{32}\n[0-9]{1,16}$/;
+  function addChallengeOk(c, host, pubkey) {
+    var m = c && typeof c.challengeId === 'string' && /^[0-9a-f]{32}$/.test(c.challengeId) &&
+      typeof c.challenge === 'string' && ADD_CHALLENGE_RE.exec(c.challenge);
+    return !!m && sameHost(m[1], host) && typeof pubkey === 'string' && m[2] === pubkey.toLowerCase();
+  }
+
+  // sameHost: a challenge's host line is the page's host (location.host,
+  // with its port), compared lower-cased as the server writes it.
+  function sameHost(line, host) {
+    return typeof host === 'string' && host !== '' && line === host.toLowerCase();
+  }
+
+  // challengeError is the text for a challenge this page refused to sign,
+  // else ''. Nothing was signed then.
+  function challengeError(err) {
+    if (!err || !err.badChallenge) return '';
+    if (err.otherHost) return 'This site’s challenge names another address than this page, so your companion signed nothing. Open the site at its public address and try again.';
+    return 'The server sent a challenge this page does not sign. Reload the page and try again.';
+  }
+
+  // refuseChallenge is the error for a challenge that failed its check:
+  // otherHost when only its host line differs from this page's.
+  function refuseChallenge(c, host, prefix) {
+    var e = new Error('not a ' + prefix + ' challenge');
+    e.badChallenge = true;
+    var lines = c && typeof c.challenge === 'string' ? c.challenge.split('\n') : [];
+    e.otherHost = lines[0] === prefix && lines.length > 1 && !sameHost(lines[1], host);
+    return e;
+  }
+
+  // dateText is the account pages' one date format (#1170 I2): day, month
+  // name and year in the viewer's locale ("5 Dec 2026", "Dec 5, 2026"),
+  // never the all-number form whose day and month order depends on the
+  // locale. '' for no date. The account modules use it too.
+  function dateText(ms) {
+    var d = new Date(ms);
+    if (!ms || !isFinite(d.getTime())) return '';
+    try { return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return ''; }
+  }
+
+  // ── Focus and confirm (#1170 F1, F2) ──────────────────────────────────
+
+  // landFocus puts focus back on the page after a re-render took it away:
+  // on target, else the first status line that says something (the
+  // outcome; each is a live region), else the first heading, made
+  // focusable with tabindex="-1". Focus on a live element elsewhere (the
+  // nav, a field) is left alone. Returns the element focused, or null.
+  function landFocus(scope, target) {
+    var doc = root.document;
+    if (!scope || !doc) return null;
+    var a = doc.activeElement;
+    if (a && a !== doc.body && a.isConnected !== false && doc.contains(a)) return null;
+    var t = target || outcomeLine(scope) || scope.querySelector('h1, h2');
+    if (!t) return null;
+    // A control (a button pressed again) keeps its place in the Tab order.
+    if (t.getAttribute('tabindex') == null && !/^(BUTTON|INPUT|SELECT|TEXTAREA|A)$/.test(t.tagName)) t.setAttribute('tabindex', '-1');
+    t.focus();
+    return t;
+  }
+  function outcomeLine(scope) {
+    var lines = scope.querySelectorAll('.acct-status');
+    for (var i = 0; i < lines.length; i++) if (String(lines[i].textContent || '').trim()) return lines[i];
+    return null;
+  }
+
+  // openConfirm opens the yes/Keep question next to the control that asked
+  // for it: inside the opener's list item, else right after its row of
+  // buttons. Focus goes to Keep; Keep and Escape close it and give focus
+  // back to the opener. One box at a time in scope. Built with DOM calls:
+  // the question can hold a passkey's or a companion's name.
+  function openConfirm(scope, opener, question, action) {
+    var doc = root.document;
+    var old = scope.querySelector('#acctConfirm');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    function make(tag, cls, text) {
+      var e = doc.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+    var box = make('div', 'acct-confirm');
+    box.id = 'acctConfirm';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-labelledby', 'acctConfirmQ');
+    var q = make('p', null, question);
+    q.id = 'acctConfirmQ';
+    var row = make('div', 'acct-actions');
+    var yes = make('button', 'btn btn-secondary acct-btn-danger acct-confirm-yes', action);
+    yes.type = 'button';
+    yes.setAttribute('data-testid', 'account-confirm-yes');
+    var no = make('button', 'btn btn-secondary acct-confirm-no', 'Keep');
+    no.type = 'button';
+    no.setAttribute('data-testid', 'account-confirm-no');
+    var line = make('p', 'acct-status');
+    line.setAttribute('data-testid', 'account-confirm-status');
+    line.setAttribute('aria-live', 'polite');
+    row.appendChild(yes);
+    row.appendChild(no);
+    box.appendChild(q);
+    box.appendChild(row);
+    box.appendChild(line);
+
+    var li = opener && opener.closest('li');
+    var after = opener && (opener.closest('.acct-actions') || opener);
+    if (li) li.insertBefore(box, li.contains(after) ? after.nextSibling : null);
+    else if (after && after.parentNode) after.parentNode.insertBefore(box, after.nextSibling);
+    else scope.appendChild(box);
+
+    var c = { box: box, yes: yes, no: no, line: line, running: false };
+    c.busy = function (on) { c.running = !!on; yes.disabled = no.disabled = !!on; };
+    c.close = function () {
+      if (!box.parentNode) return;
+      box.parentNode.removeChild(box);
+      if (opener && opener.isConnected) opener.focus();
+    };
+    no.addEventListener('click', c.close);
+    box.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || c.running) return;
+      e.preventDefault();
+      c.close();
+    });
+    // At phone height the box can open under the fold (and the bottom nav):
+    // bring the question to the middle of the screen (#1020 review N4).
+    if (typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'center' });
+    no.focus({ preventScroll: true });
+    return c;
   }
 
   // ── Network ───────────────────────────────────────────────────────────
@@ -347,7 +526,7 @@
       } else {
         el.innerHTML = '<a class="home-account-link" href="#/account" data-testid="home-account">' +
           '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-key"/></svg> ' +
-          'Sign in with your companion to keep My Mesh on every device</a>';
+          'Sign in to keep My Mesh on every device</a>';
       }
     });
   }
@@ -358,7 +537,15 @@
 
   function init(container, param) {
     destroy();
-    view = { container: container, alive: true, poller: null, hintTimer: null };
+    view = { container: container, alive: true, poller: null, hintTimer: null, hadFocus: false };
+    // hadFocus: the owner is working on this page, so a re-render that
+    // drops focus puts it back (refocus). Not on the first draw or a
+    // background sync while focus is elsewhere.
+    var v = view;
+    v.onFocusIn = function () { v.hadFocus = true; };
+    v.onFocusOut = function (e) { if (e.relatedTarget && !container.contains(e.relatedTarget)) v.hadFocus = false; };
+    container.addEventListener('focusin', v.onFocusIn);
+    container.addEventListener('focusout', v.onFocusOut);
     container.innerHTML = '<div class="acct-page" data-testid="account-page"><p class="acct-muted">Loading…</p></div>';
     // Booted earlier in this page load (SPA navigation): the account may
     // have changed since, so read it again once the page is drawn.
@@ -373,6 +560,8 @@
   function destroy() {
     if (!view) return;
     view.alive = false;
+    view.container.removeEventListener('focusin', view.onFocusIn);
+    view.container.removeEventListener('focusout', view.onFocusOut);
     if (view.poller) view.poller.cancel();
     if (view.linkPoller) view.linkPoller.cancel();
     if (view.hintTimer) clearTimeout(view.hintTimer);
@@ -380,6 +569,11 @@
   }
 
   function page() { return view && view.container.querySelector('.acct-page'); }
+
+  // refocus: after a re-render of the page the owner was working on, focus
+  // goes to the outcome or the heading instead of falling to <body> (F1).
+  // target (optional) is where it goes instead.
+  function refocus(el, target) { if (view && view.hadFocus) landFocus(el, target); }
 
   function hashParam(name) {
     var q = (root.location.hash.split('?')[1] || '');
@@ -396,32 +590,100 @@
     }
     if (state.account) { renderAccount(); return; }
     var p = readPending();
-    if (pendingUsable(p, Date.now())) { if (p.signed) renderSigned(p); else renderCode(p); return; }
+    if (pendingUsable(p, Date.now())) { renderCode(p); return; }
     writePending(null);
     renderChoose(normalizeKey(hashParam('pubkey')));
   }
 
-  // Step 1: which companion?
-  function renderChoose(prefill) {
+  // Step 1: which companion? line (optional) is the outcome of what came
+  // before (sign out everywhere, delete, a removal).
+  function renderChoose(prefill, line) {
     var el = page();
     el.innerHTML =
       '<section class="acct-card" data-testid="account-signin">' +
-        '<h1>Sign in with your companion</h1>' +
-        '<p class="acct-lead">Your companion radio is your account: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
-        deviceBlock() +
+        '<h1>Sign in</h1>' +
+        '<p class="acct-lead">Your companion radio is your account’s identity: no password and no e-mail. Your My Mesh list then follows you to every device.</p>' +
         '<label class="acct-label" for="acctSearch">Which companion?</label>' +
         '<input id="acctSearch" class="input acct-input" type="text" autocomplete="off" spellcheck="false" placeholder="Companion name or public key" value="' + esc(prefill) + '">' +
         '<ul class="acct-results" id="acctResults" aria-live="polite"></ul>' +
         '<p class="acct-status" id="acctError" role="alert"></p>' +
         '<p class="acct-note">Only a companion can sign in. Which nodes are on your list, and that your companion has an account, is never shown publicly.</p>' +
       '</section>';
-    var dev = el.querySelector('.acct-device');
-    if (dev) dev.addEventListener('click', function (e) {
-      var b = e.target.closest('.acct-device-btn');
-      if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
-    });
+    var dev = deviceBlock();
+    if (dev) {
+      var label = el.querySelector('.acct-label');
+      label.parentNode.insertBefore(dev, label);
+      dev.addEventListener('click', function (e) {
+        var b = e.target.closest('.acct-device-btn');
+        if (b && !b.disabled) signInWithDevice(b.getAttribute('data-kind'));
+      });
+    }
+    slotCompanionSignIn(el);
+    renderPasskeySignIn(el);
     var update = searchCompanions(el.querySelector('#acctSearch'), el.querySelector('#acctResults'), startSignIn);
     if (prefill) update();
+    var out = line && line.text && el.querySelector('#acctError');
+    if (out) {
+      out.textContent = line.text;
+      out.setAttribute('data-kind', line.kind);
+      out.setAttribute('data-testid', 'account-outcome');
+    }
+    refocus(el);
+  }
+
+  // slotCompanionSignIn wraps the Bluetooth/USB block (deviceBlock) in the
+  // companion sign-in slot. #1170 M2 puts its "Sign in with companion"
+  // button here.
+  function slotCompanionSignIn(el) {
+    var dev = el.querySelector('.acct-device');
+    if (!dev) return;
+    var or = dev.nextElementSibling;
+    var slot = root.document.createElement('div');
+    slot.className = 'acct-companion-slot';
+    slot.setAttribute('data-slot', 'companion-signin');
+    slot.setAttribute('data-testid', 'account-companion-slot');
+    dev.parentNode.insertBefore(slot, dev);
+    slot.appendChild(dev);
+    if (or && or.classList.contains('acct-or')) slot.appendChild(or);
+  }
+
+  // renderPasskeySignIn puts "Sign in with passkey" at the top of the
+  // sign-in card (#1170 M1, account-passkeys.js), then a separator before
+  // the companion. Only when the operator switched passkeys on and this
+  // browser has WebAuthn.
+  function renderPasskeySignIn(el) {
+    var AP = root.AccountPasskeys;
+    var card = el.querySelector('.acct-card');
+    if (!card || !AP || !state.config || !state.config.passkeys || !AP.supported(root)) return;
+    var lead = card.querySelector('.acct-lead');
+    var host = root.document.createElement('div');
+    host.className = 'acct-passkey-host';
+    var sep = root.document.createElement('hr');
+    sep.className = 'acct-sep';
+    var at = lead ? lead.nextSibling : card.firstChild;
+    card.insertBefore(host, at);
+    card.insertBefore(sep, at);
+    var v = view;
+    AP.renderSignIn(host, {
+      call: call,
+      get: function (opts) { return root.navigator.credentials.get(opts); },
+      onSignedIn: function () { return passkeySignedIn(v); }
+    });
+  }
+
+  // passkeySignedIn: the session cookie is set, so read the account again
+  // (boot caches its first answer) and draw it. No "This is me" step: the
+  // passkey was added from inside this account. Resolves false when the
+  // account could not be read.
+  function passkeySignedIn(v) {
+    writePending(null);
+    state.boot = null;
+    return boot().then(function () {
+      if (view !== v || !v.alive) return true;
+      if (!state.account) return false;
+      render();
+      return true;
+    });
   }
 
   // searchCompanions wires a search box to its result list: a pasted key is
@@ -469,24 +731,39 @@
     return 'USB needs USB firmware; most companion builds have either Bluetooth or USB. On Bluetooth firmware, use the code below.';
   }
 
-  // deviceBlock is the Bluetooth/USB offer above the code flow: one button
-  // per transport this browser has, or the line saying why there is none.
+  // deviceBlock is the Bluetooth/USB offer above the code flow, built with
+  // createElement: one button per transport this browser has, or the line
+  // saying why there is none; null when the site has companionSignIn off.
   // The status line sits right under the buttons, so a failure and its hint
   // stay in view on a short phone (above the bottom menu).
+  function domEl(tag, cls, text, attrs) {
+    var e = root.document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    if (attrs) for (var k in attrs) if (Object.prototype.hasOwnProperty.call(attrs, k)) e.setAttribute(k, attrs[k]);
+    return e;
+  }
   function deviceBlock() {
+    if (!state.config || !state.config.companionSignIn) return null;
     var CL = root.CompanionLink;
     var sup = CL ? CL.support() : { any: false };
-    var body = sup.any
-      ? '<div class="acct-actions">' +
-          (sup.bluetooth ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="bluetooth" data-testid="account-sign-bluetooth">Sign in with Bluetooth</button>' : '') +
-          (sup.serial ? '<button type="button" class="btn btn-primary acct-device-btn" data-kind="serial" data-testid="account-sign-usb">Sign in with USB</button>' : '') +
-        '</div>' +
-        '<p class="acct-status" id="acctDeviceStatus" aria-live="polite" data-testid="account-device-status"></p>' +
-        '<p class="acct-note" data-testid="account-device-firmware">' + esc(firmwareNote(sup)) + '</p>' +
-        '<p class="acct-note">Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. Close the MeshCore app first: a companion talks to one app at a time.</p>'
-      : '<p class="acct-note" data-testid="account-device-unsupported">' + esc(CL ? CL.UNSUPPORTED_TEXT : '') + '</p>';
-    return '<div class="acct-device" data-testid="account-device">' + body + '</div>' +
-      '<p class="acct-or">' + (sup.any ? 'Or sign in with a code in your companion’s name:' : 'Sign in with a code in your companion’s name:') + '</p>';
+    var wrap = domEl('div', 'acct-device-wrap');
+    var box = domEl('div', 'acct-device', null, { 'data-testid': 'account-device' });
+    if (sup.any) {
+      var row = domEl('div', 'acct-actions');
+      if (sup.bluetooth) row.appendChild(domEl('button', 'btn btn-primary acct-device-btn', 'Sign in with Bluetooth', { type: 'button', 'data-kind': 'bluetooth', 'data-testid': 'account-sign-bluetooth' }));
+      if (sup.serial) row.appendChild(domEl('button', 'btn btn-primary acct-device-btn', 'Sign in with USB', { type: 'button', 'data-kind': 'serial', 'data-testid': 'account-sign-usb' }));
+      box.appendChild(row);
+      box.appendChild(domEl('p', 'acct-status', null, { id: 'acctDeviceStatus', 'aria-live': 'polite', 'data-testid': 'account-device-status' }));
+      box.appendChild(domEl('p', 'acct-note', firmwareNote(sup), { 'data-testid': 'account-device-firmware' }));
+      box.appendChild(domEl('p', 'acct-note', 'Your companion signs a one-time challenge. Its private key never leaves the radio, and nothing is renamed or sent on air. ' +
+        'The first time, prove it with the code in its name below. Close the MeshCore app first: a companion talks to one app at a time.'));
+    } else {
+      box.appendChild(domEl('p', 'acct-note', CL ? CL.UNSUPPORTED_TEXT : '', { 'data-testid': 'account-device-unsupported' }));
+    }
+    wrap.appendChild(box);
+    wrap.appendChild(domEl('p', 'acct-or', sup.any ? 'Or sign in with a code in your companion’s name:' : 'Sign in with a code in your companion’s name:'));
+    return wrap;
   }
 
   function deviceStatus(text, kind) {
@@ -503,75 +780,78 @@
     return out;
   }
 
-  // signInWithDevice runs the Bluetooth/USB sign-in from a button tap: the
-  // companion's key from SELF_INFO, the server's challenge for that key,
-  // the companion's signature over it, then the signed sign-in to poll and
-  // redeem. The link is closed whatever happens.
+  // signInWithDevice runs the Bluetooth/USB sign-in from a button tap
+  // (#1170 M2): the companion's key from SELF_INFO, a challenge from the
+  // server, the companion's signature over its ASCII bytes, then POST
+  // /api/account/login/signed {challengeId, pubkey, signature}. A 200 has
+  // set the session cookie: straight to "Signed in as …". The link is
+  // closed whatever happens; on a failure the buttons work again and a
+  // closed picker says nothing.
   function signInWithDevice(kind) {
     var v = view;
     var el = page();
     if (!root.CompanionLink || !v || !el) return;
     var btns = el.querySelectorAll('.acct-device-btn');
+    var opener = el.querySelector('.acct-device-btn[data-kind="' + kind + '"]');
     function busy(on) { for (var i = 0; i < btns.length; i++) btns[i].disabled = on; }
     busy(true);
-    signWithCompanion(kind, '/account/login/challenge', '/account/login/signed', deviceStatus).then(function (r) {
-      var p = { requestId: r.res.requestId, redeemSecret: r.res.redeemSecret, expiresAt: r.res.expiresAt, signed: true,
-        name: r.info.name || '', startedAt: Date.now() };
-      writePending(p);
-      if (view === v) renderSigned(p);
+    withCompanion(kind, deviceStatus, function (link, info) {
+      return call('POST', '/account/login/challenge', {}).then(function (c) {
+        if (!loginChallengeOk(c, root.location && root.location.host)) throw refuseChallenge(c, root.location && root.location.host, 'CoreScope-login-v1');
+        return root.CompanionLink.sign(link, asciiBytes(c.challenge)).then(function (sig) {
+          return call('POST', '/account/login/signed', { challengeId: c.challengeId, pubkey: info.pubkey, signature: root.CompanionLink.hex(sig) });
+        });
+      });
+    }).then(function (who) {
+      writePending(null);
+      if (view === v) renderConfirm(who, true);
     }, function (e) {
+      if (view !== v) return;
       busy(false);
       var text = signedError(e, kind);
-      if (text) deviceStatus(text, 'error');
-      else deviceStatus('', 'info');
+      deviceStatus(text, text ? 'error' : 'info');
+      // The disabled button dropped focus (#1170 F1): onto the refusal, or
+      // back to the button when a closed picker says nothing.
+      refocus(el, text ? null : opener);
     });
   }
 
-  // signWithCompanion is one Bluetooth/USB signature (#1018 M1b, shared with
-  // adding a companion, #1129): connect, read the companion's key from
-  // SELF_INFO, ask the server for a challenge at challengePath, have the
-  // companion sign it and send the signature to signedPath. status(text)
-  // reports each step. Resolves with {info, res}; the link is closed
-  // whatever happens.
-  function signWithCompanion(kind, challengePath, signedPath, status) {
+  // withCompanion is one Bluetooth/USB session: connect, read the
+  // companion's key and name from SELF_INFO, then run(link, info). status
+  // (text) reports each step. Resolves with run's result; the link is
+  // closed whatever happens.
+  function withCompanion(kind, status, run) {
     var CL = root.CompanionLink;
     var link = kind === 'serial' ? CL.serial() : CL.bluetooth();
-    var info = null, ch = null;
     status('Connecting to your companion…');
-    var run = link.connect().then(function () {
+    var done = link.connect().then(function () {
       return CL.selfInfo(link);
     }).then(function (i) {
-      info = i;
       status('Connected to ' + (i.name || 'your companion') + ' (' + i.pubkey.slice(0, 8) + '…). Asking it to sign…');
-      return call('POST', challengePath, { pubkey: i.pubkey });
-    }).then(function (c) {
-      ch = c;
-      return CL.sign(link, asciiBytes(c.challenge));
-    }).then(function (sig) {
-      return call('POST', signedPath, { challengeId: ch.challengeId, signature: CL.hex(sig) });
-    }).then(function (res) { return { info: info, res: res }; });
+      return run(link, i);
+    });
     function close() { try { return Promise.resolve(link.close()).catch(function () {}); } catch (e) { return Promise.resolve(); } }
-    return run.then(function (r) { return close().then(function () { return r; }); },
+    return done.then(function (r) { return close().then(function () { return r; }); },
       function (e) { return close().then(function () { throw e; }); });
   }
 
-  // The Bluetooth/USB sign-in after the signature: waiting for the
-  // ingestor to store it, then the redeem.
-  function renderSigned(p) {
-    var el = page();
-    el.innerHTML =
-      '<section class="acct-card" data-testid="account-signed-wait">' +
-        '<h1>Signing you in</h1>' +
-        '<p>Your companion <strong>' + esc(p.name || '') + '</strong> signed the sign-in. Nothing was renamed or sent on air.</p>' +
-        '<p class="acct-status" id="acctStatus" aria-live="polite" data-testid="account-status"></p>' +
-        '<div class="acct-actions"><button type="button" class="btn btn-secondary acct-cancel" data-testid="account-cancel">Cancel</button></div>' +
-      '</section>';
-    el.querySelector('.acct-cancel').addEventListener('click', function () {
-      if (view && view.poller) view.poller.cancel();
-      writePending(null);
-      renderChoose('');
-    });
-    pollSignIn(p);
+  // signWithCompanion is the Bluetooth/USB proof for adding a companion
+  // (#1129, account-identities.js): post {pubkey} to challengePath, have
+  // the companion sign the challenge and post {challengeId, signature} to
+  // signedPath. Resolves with {info, res}.
+  function signWithCompanion(kind, challengePath, signedPath, status) {
+    var CL = root.CompanionLink;
+    var info = null;
+    return withCompanion(kind, status, function (link, i) {
+      info = i;
+      return call('POST', challengePath, { pubkey: i.pubkey }).then(function (c) {
+        var host = root.location && root.location.host;
+        if (!addChallengeOk(c, host, i.pubkey)) throw refuseChallenge(c, host, 'CoreScope-addid-v1');
+        return CL.sign(link, asciiBytes(c.challenge)).then(function (sig) {
+          return call('POST', signedPath, { challengeId: c.challengeId, signature: CL.hex(sig) });
+        });
+      });
+    }).then(function (res) { return { info: info, res: res }; });
   }
 
   function startSignIn(pubkey) {
@@ -624,6 +904,7 @@
       var h = page() && page().querySelector('#acctHint');
       if (h) h.hidden = false;
     }, wait);
+    refocus(el);
     pollSignIn(p);
   }
 
@@ -641,33 +922,33 @@
       settings: AC.DEFAULT_SETTINGS,
       isAlive: function () { return v.alive; },
       fetchStatus: function (id) { return call('GET', '/account/login/' + encodeURIComponent(id)); },
-      keepGoing: function (st) { return !statusLine(st, p.signed).done; },
+      keepGoing: function (st) { return !statusLine(st).done; },
       onUpdate: function (st) {
-        var line = statusLine(st, p.signed);
+        var line = statusLine(st);
         showStatus(line);
         if (line.redeem) redeem(p);
         else if (line.done) writePending(null);
       },
       onGiveUp: function () {
-        showStatus(p.signed ? { text: 'Still waiting for the server. Reload this page in a minute.', kind: 'warn' }
-          : { text: 'Still waiting. Send the flood advert again, then reload this page.', kind: 'warn' });
+        showStatus({ text: 'Still waiting. Send the flood advert again, then reload this page.', kind: 'warn' });
       }
     });
-    showStatus(statusLine({ status: 'queued' }, p.signed));
+    showStatus(statusLine({ status: 'queued' }));
     v.poller.start(p.requestId);
   }
 
   function redeem(p) {
     call('POST', '/account/session', { requestId: p.requestId, redeemSecret: p.redeemSecret }).then(function (who) {
       writePending(null);
-      if (view) renderConfirm(who, p.signed);
+      if (view) renderConfirm(who, false);
     }, function () {
       writePending(null);
-      showStatus({ text: p.signed ? 'The sign-in could not be completed. Try again.' : 'The sign-in could not be completed. Ask for a new code.', kind: 'error' });
+      showStatus({ text: 'The sign-in could not be completed. Ask for a new code.', kind: 'error' });
     });
   }
 
   // Step 4: who signed in, so a wrong companion can still be backed out of.
+  // signed: Bluetooth/USB, so there is no name to give back.
   function renderConfirm(who, signed) {
     var el = page();
     var name = who && who.identityName ? who.identityName : 'your companion';
@@ -691,6 +972,7 @@
         if (view) renderChoose('');
       });
     });
+    refocus(el);
   }
 
   // The signed-in account.
@@ -717,7 +999,7 @@
       '<section class="acct-card" data-testid="account-signed-in">' +
         '<h1>Your account</h1>' +
         '<p>Signed in as <strong>' + esc(acc.displayName || who) + '</strong> <span class="acct-muted">(' + esc(acc.identityPrefix) + '…)</span>' +
-          (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(new Date(acc.signedInAt).toLocaleDateString()) + '</span>' : '') + '</p>' +
+          (acc.signedInAt ? ' <span class="acct-muted">since ' + esc(dateText(acc.signedInAt)) + '</span>' : '') + '</p>' +
         banner +
         '<h2 class="acct-h2">My nodes <span class="acct-muted" data-testid="account-node-count">' + nodes.length + (max ? ' / ' + max : '') + '</span></h2>' +
         (rows ? '<ul class="acct-nodes" data-testid="account-nodes">' + rows + '</ul>'
@@ -726,20 +1008,63 @@
         '<div class="acct-links-host" id="acctLinksHost"></div>' +
         '<div class="acct-ids-host" id="acctIdsHost"></div>' +
         '<h2 class="acct-h2">Display name</h2>' +
-        '<form class="acct-row acct-profile"><label class="acct-sr" for="acctName">Display name</label>' +
-          '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional, not shown publicly">' +
-          '<button type="submit" class="btn btn-secondary">Save</button></form>' +
+        '<form class="acct-profile" data-testid="account-profile">' +
+          '<div class="acct-row"><label class="acct-sr" for="acctName">Display name</label>' +
+            '<input id="acctName" class="input acct-input" maxlength="32" autocomplete="off" value="' + esc(acc.displayName || '') + '" placeholder="Optional">' +
+            '<button type="submit" class="btn btn-secondary" data-testid="account-profile-save">Save</button></div>' +
+          '<label class="acct-check"><input type="checkbox" id="acctNamePublic" data-testid="account-show-name-public" aria-describedby="acctNamePublicHint"' +
+            (acc.showNamePublic && acc.displayName ? ' checked' : '') + (acc.displayName ? '' : ' disabled') + '> Show my name on the public owner list</label>' +
+          '<p class="acct-hint acct-muted" id="acctNamePublicHint">Off by default. When on, Analytics → Owners shows this name for you instead of a node contact. Set a name first.</p>' +
+        '</form>' +
         '<p class="acct-status" id="acctStatus" aria-live="polite"></p>' +
         '<div class="acct-actions acct-danger-zone">' +
           '<button type="button" class="btn btn-secondary acct-signout" data-testid="account-sign-out">Sign out</button>' +
           '<button type="button" class="btn btn-secondary acct-signout-all" data-testid="account-sign-out-all">Sign out everywhere</button>' +
           '<button type="button" class="btn btn-secondary acct-delete" data-testid="account-delete">Delete account</button>' +
         '</div>' +
-        '<div class="acct-confirm" id="acctConfirm" hidden></div>' +
       '</section>';
     wireAccount(el, max);
     renderLinks(el);
     renderIdentities(el);
+    renderMethods(el);
+    refocus(el);
+  }
+
+  // renderMethods fills "Login methods" (#1170 M1, account-passkeys.js)
+  // right after "Your companions", only with passkeys switched on.
+  function renderMethods(el) {
+    var AP = root.AccountPasskeys;
+    var ids = el.querySelector('#acctIdsHost');
+    if (!ids || !AP || !view || !state.config || !state.config.passkeys) return;
+    var host = root.document.createElement('div');
+    host.className = 'acct-methods-host';
+    host.id = 'acctMethodsHost';
+    ids.parentNode.insertBefore(host, ids.nextSibling);
+    var v = view;
+    var flash = v.pkFlash || null;
+    v.pkFlash = null;
+    var AI = root.AccountIdentities;
+    AP.render(host, {
+      call: call,
+      account: state.account,
+      flash: flash,
+      supported: AP.supported(root),
+      defaultName: AP.defaultName(root.navigator && root.navigator.userAgent),
+      title: AI ? AI.title : null,
+      create: function (opts) { return root.navigator.credentials.create(opts); },
+      waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
+      refresh: function (outcome) {
+        v.pkFlash = outcome || null;
+        refreshAccount().then(function () { if (view === v && v.alive && state.account) renderAccount(); });
+      },
+      confirmRemove: function (k, opener) {
+        confirmStep(opener, 'Remove the passkey “' + String(k.name || 'Passkey') + '” from your account? Every session of your account ends, this one too: ' +
+          'sign in again with a companion or another passkey.',
+          'Remove passkey', function () {
+            return call('DELETE', '/account/passkeys/credentials/' + encodeURIComponent(k.id));
+          }, REVOKE_TEXT.removePasskey, function (e) { return AP.errorText(e, 'remove'); });
+      }
+    });
   }
 
   // renderIdentities fills "Your companions" (#1129, account-identities.js).
@@ -774,10 +1099,11 @@
       stopPoll: function () { if (v.idPoller) v.idPoller.cancel(); },
       waitApplied: function (id, onDone) { waitApplied(id, function () { return v.alive; }, onDone); },
       signWithCompanion: signWithCompanion,
+      signatureAdd: !!(state.config && state.config.signatureAdd),
       searchCompanions: searchCompanions,
-      confirmRemove: function (id) {
+      confirmRemove: function (id, opener) {
         var AI = root.AccountIdentities;
-        confirmStep('Remove ' + AI.title(id) + ' (' + id.prefix + '…) from your account? Every session of your account ends, this one too: sign in again with one of your other companions.',
+        confirmStep(opener, 'Remove ' + AI.title(id) + ' (' + id.prefix + '…) from your account? Every session of your account ends, this one too: sign in again with one of your other companions.',
           'Remove companion', function () {
             return call('DELETE', '/account/identities/' + encodeURIComponent(id.id));
           }, REVOKE_TEXT.removeCompanion, AI.removeError);
@@ -847,27 +1173,68 @@
       MyNodes.remove(b.getAttribute('data-key'));
       renderAccount();
     });
-    el.querySelector('.acct-profile').addEventListener('submit', function (e) {
-      e.preventDefault();
-      var name = el.querySelector('#acctName').value.trim();
-      call('POST', '/account/profile', { displayName: name }).then(function () {
-        state.account.displayName = name;
-        showStatus({ text: 'Saved.', kind: 'success' });
+    // The display name and its owner-list opt-in (#1186) save together:
+    // Save or a tick. The saved state is shown once the ingestor applied
+    // it; that read also drops the server's owner list, so the name
+    // appears or goes at once.
+    var profile = el.querySelector('.acct-profile');
+    var nameInput = profile.querySelector('#acctName');
+    var namePublic = profile.querySelector('#acctNamePublic');
+    var profileSave = profile.querySelector('[data-testid="account-profile-save"]');
+    function nameChanged() {
+      var empty = nameInput.value.trim() === '';
+      namePublic.disabled = empty;
+      if (empty) namePublic.checked = false;
+    }
+    // opener is the control that started the save: disabling it dropped
+    // focus to <body>, so settle gives it back, or puts it on the status
+    // line when the save failed and the box went back (#1190).
+    function saveProfile(opener) {
+      var v = view;
+      var body = profileBody(nameInput.value, namePublic.checked);
+      var was = { show: !!state.account.showNamePublic };
+      function settle(revert) {
+        profileSave.disabled = nameInput.disabled = false;
+        if (revert) namePublic.checked = was.show;
+        nameChanged();
+        if (v.alive) landFocus(el, revert || opener.disabled ? el.querySelector('#acctStatus') : opener);
+      }
+      profileSave.disabled = nameInput.disabled = namePublic.disabled = true;
+      showStatus({ text: 'Saving…', kind: 'info' });
+      call('POST', '/account/profile', body).then(function (res) {
+        waitApplied(res && res.requestId, function () { return v.alive; }, function (st) {
+          var out = root.AccountLinks ? root.AccountLinks.writeOutcome(st) : { ok: false, unknown: true, error: '' };
+          var o = profileOutcome(out, body);
+          if (out.ok) {
+            state.account.displayName = body.displayName;
+            state.account.showNamePublic = body.showNamePublic;
+          }
+          showStatus(o);
+          settle(o.revert);
+        });
       }, function (er) {
         writeFailed(er);
         showStatus({ text: er && er.status === 400 ? 'Use 1-32 printable characters.' : 'Could not save the name.', kind: 'error' });
+        settle(true);
       });
+    }
+    nameInput.addEventListener('input', nameChanged);
+    namePublic.addEventListener('change', function () { saveProfile(namePublic); });
+    profile.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var a = root.document.activeElement;
+      saveProfile(a && a !== profile && profile.contains(a) ? a : profileSave);
     });
     el.querySelector('.acct-signout').addEventListener('click', function () {
       call('DELETE', '/account/session').catch(function () {}).then(afterSignOut);
     });
     el.querySelector('.acct-signout-all').addEventListener('click', function () {
-      confirmStep('End every session of this account, on all devices?', 'Sign out everywhere', function () {
+      confirmStep(this, 'End every session of this account, on all devices?', 'Sign out everywhere', function () {
         return call('POST', '/account/sign-out-all');
       }, REVOKE_TEXT.signOutAll);
     });
     el.querySelector('.acct-delete').addEventListener('click', function () {
-      confirmStep('Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
+      confirmStep(this, 'Delete your account and its My nodes list? This browser keeps its own saved nodes.', 'Delete account', function () {
         return call('DELETE', '/account');
       }, REVOKE_TEXT.del);
     });
@@ -878,6 +1245,11 @@
       waiting: 'Removing the companion…',
       done: 'The companion is removed and every session of your account has ended. Sign in again with one of your other companions.',
       failed: 'The companion was not removed. Sign in again and retry.'
+    },
+    removePasskey: {
+      waiting: 'Removing the passkey…',
+      done: 'The passkey is removed and every session of your account has ended. Sign in again with a companion or another passkey.',
+      failed: 'The passkey was not removed. Sign in again and retry.'
     },
     signOutAll: {
       waiting: 'Signing out everywhere…',
@@ -903,25 +1275,17 @@
     return { done: true, ok: false, text: text.failed + why, kind: 'error' };
   }
 
-  // errorText (optional) is the line for a refused request.
-  function confirmStep(question, action, run, text, errorText) {
-    var box = page() && page().querySelector('#acctConfirm');
-    if (!box) return;
-    box.hidden = false;
-    box.innerHTML = '<p>' + esc(question) + '</p><div class="acct-actions">' +
-      '<button type="button" class="btn btn-secondary acct-btn-danger acct-confirm-yes" data-testid="account-confirm-yes">' + esc(action) + '</button>' +
-      '<button type="button" class="btn btn-secondary acct-confirm-no">Keep</button></div>' +
-      '<p class="acct-status" data-testid="account-confirm-status" aria-live="polite"></p>';
-    // At phone height the box opens under the fold (and the bottom nav):
-    // bring the question to the middle of the screen (#1020 review N4).
-    if (typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'center' });
-    var yes = box.querySelector('.acct-confirm-yes');
-    var no = box.querySelector('.acct-confirm-no');
-    var line = box.querySelector('.acct-status');
-    function show(l) { line.textContent = l.text; line.setAttribute('data-kind', l.kind); }
-    no.addEventListener('click', function () { box.hidden = true; box.innerHTML = ''; });
-    yes.addEventListener('click', function () {
-      yes.disabled = no.disabled = true;
+  // confirmStep asks before a request that ends every session (remove a
+  // passkey or a companion, sign out everywhere, delete), in a box next to
+  // opener (openConfirm). errorText (optional) is the line for a refused
+  // request.
+  function confirmStep(opener, question, action, run, text, errorText) {
+    var el = page();
+    if (!el) return;
+    var c = openConfirm(el, opener, question, action);
+    function show(l) { c.line.textContent = l.text; c.line.setAttribute('data-kind', l.kind); }
+    c.yes.addEventListener('click', function () {
+      c.busy(true);
       show({ text: text.waiting, kind: '' });
       run().then(function (res) {
         // The server ended this browser's cookie already; the others end
@@ -929,7 +1293,7 @@
         signedOut();
         waitForRevocation(res && res.requestId, text, show);
       }, function (e) {
-        yes.disabled = no.disabled = false;
+        c.busy(false);
         writeFailed(e);
         show({ text: (e && e.status === 401) ? 'This session has already ended. Sign in again.' : (errorText ? errorText(e) : 'That did not work. Try again.'), kind: 'error' });
       });
@@ -961,13 +1325,7 @@
   function afterSignOut(line) {
     signedOut();
     if (!view) return;
-    renderChoose('');
-    var p = line && line.text && page() && page().querySelector('#acctError');
-    if (p) {
-      p.textContent = line.text;
-      p.setAttribute('data-kind', line.kind);
-      p.setAttribute('data-testid', 'account-outcome');
-    }
+    renderChoose('', line);
   }
 
   if (typeof root.registerPage === 'function') root.registerPage('account', { init: init, destroy: destroy });
@@ -976,6 +1334,8 @@
   root.Account = {
     boot: boot,
     enabled: function () { return !!(state.config && state.config.enabled); },
+    // isOn resolves true once boot knows that owner accounts are switched on.
+    isOn: function () { return boot().then(function () { return !!(state.config && state.config.enabled); }); },
     call: call,
     waitApplied: waitApplied,
     linkFor: linkFor,
@@ -989,11 +1349,22 @@
     REVOKE_TEXT: REVOKE_TEXT,
     loginError: loginError,
     signedError: signedError,
+    NOT_ACCEPTED_TEXT: NOT_ACCEPTED_TEXT,
+    loginChallengeOk: loginChallengeOk,
+    addChallengeOk: addChallengeOk,
+    challengeError: challengeError,
+    refuseChallenge: refuseChallenge,
     firmwareNote: firmwareNote,
     normalizeKey: normalizeKey,
     companions: companions,
     toServerNode: toServerNode,
     fromServerNode: fromServerNode,
-    pendingUsable: pendingUsable
+    pendingUsable: pendingUsable,
+    profileBody: profileBody,
+    profileSaved: profileSaved,
+    profileOutcome: profileOutcome,
+    dateText: dateText,
+    landFocus: landFocus,
+    openConfirm: openConfirm
   };
 })(typeof window !== 'undefined' ? window : this);

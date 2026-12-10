@@ -12,6 +12,7 @@ import (
 	"github.com/meshcore-analyzer/channelregistry"
 	"github.com/meshcore-analyzer/channelregistry/account"
 	"github.com/meshcore-analyzer/channelregistry/antennaclaim"
+	"github.com/meshcore-analyzer/channelregistry/ownertrend"
 	"github.com/meshcore-analyzer/configkey"
 	"github.com/meshcore-analyzer/dbconfig"
 	"github.com/meshcore-analyzer/geofilter"
@@ -76,6 +77,13 @@ type Config struct {
 	ValidateSignatures *bool                   `json:"validateSignatures,omitempty"`
 	DB                 *DBConfig               `json:"db,omitempty"`
 
+	// Propagation holds the ingestor side of the Propagation detector's
+	// inputs: peerNodeSources, the peer CoreScope instances whose node
+	// lists are fetched into peer_nodes (#1226 M3a). Off and empty by
+	// default, so no network traffic happens unless it is configured.
+	// See peer_nodes.go.
+	Propagation *PropagationConfig `json:"propagation,omitempty"`
+
 	// HashRegionsPath optionally points at a JSON array of region-scope
 	// names merged with the inline HashRegions list above (#360). A real
 	// deployment configures ~1100 regions: a large, machine-maintained
@@ -115,6 +123,13 @@ type Config struct {
 	// no UpsertObserver, no observations, no metrics.
 	ObserverBlacklist []string `json:"observerBlacklist,omitempty"`
 
+	// HiddenNamePrefixes and HealthThresholds are the server's config.json
+	// keys, read here only for the daily owner snapshot (#1114 M4b), so its
+	// coverage hides and counts nodes by the server's rules (it also reads
+	// NodeBlacklist below).
+	HiddenNamePrefixes []string                    `json:"hiddenNamePrefixes,omitempty"`
+	HealthThresholds   *ownertrend.ThresholdConfig `json:"healthThresholds,omitempty"`
+
 	// obsBlacklistSetCached is the lazily-built lowercase set for O(1) lookups.
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
@@ -123,7 +138,8 @@ type Config struct {
 	// config. The ingestor uses it only to refuse adding a blacklisted
 	// companion to an owner account at the moment the add is proven
 	// (#1129), so a key blacklisted after its add code was issued is
-	// never added.
+	// never added. The daily owner snapshot (#1114 M4b) hides these
+	// nodes too.
 	NodeBlacklist []string `json:"nodeBlacklist,omitempty"`
 
 	nodeBlacklistSetCached map[string]bool
@@ -318,6 +334,9 @@ type RetentionConfig struct {
 	InactiveNodeDays  int `json:"inactiveNodeDays"`
 	NodeChangeDays    int `json:"nodeChangeDays"`
 	ObserverPurgeDays int `json:"observerPurgeDays"`
+	// OwnerSnapshotDays keeps the daily owner snapshots (#1114 M4b) for
+	// this many days; 0 or unset keeps defaultOwnerSnapshotDays (730).
+	OwnerSnapshotDays int `json:"ownerSnapshotDays"`
 }
 
 // TableRetention holds the opt-in retention windows, in days, of the tables

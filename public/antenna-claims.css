@@ -6,9 +6,15 @@
 .ac-body [hidden] { display: none !important; }
 .ac-hint, .ac-what { margin: 0 0 8px; font-size: 13px; }
 /* #789 M3 — the node's current antenna height, above the claim. */
-.ac-current { margin: 0 0 8px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+/* #1033 E: one sentence (height, source, badge) that wraps like text. */
+/* The ⓘ keeps a 44 px tap box without growing the line: its negative
+   margins let the box reach over the next line, so it stacks above it
+   (z-index) and a tap anywhere in the box hits the button (review N5). */
+.ac-current { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .ac-current-source { color: var(--text-muted); }
-.ac-current-viewer { flex-basis: 100%; color: var(--text-muted); font-size: 12px; }
+.ac-current-info { background: none; border: 0; padding: 0 4px; font: inherit; line-height: 1; color: var(--text-muted); cursor: pointer; -webkit-tap-highlight-color: transparent; min-width: 44px; min-height: 44px; margin: -14px -12px -14px -4px; vertical-align: middle; position: relative; z-index: 1; }
+.ac-current-info:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.ac-current-note { margin: -4px 0 8px; font-size: 12px; color: var(--text-muted); }
 /* A line focused from code (focusQuietly) after the control that had the
    focus was replaced; keyboard focus still shows its ring. */
 .ac-body [tabindex="-1"]:focus:not(:focus-visible), .ac-status[tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
@@ -156,6 +162,12 @@ a.ac-item-name, .ac-item-proof { display: flex; align-items: center; align-self:
 .ac-photo-caption, .ac-photo-size { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
 /* The owner's upload in the claim view. */
 .ac-photo-upload { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+/* #1145: the signed-in owner's permanent photo upload under the Station block. */
+.ac-owner-photo { margin: 0 0 10px; }
+.ac-owner-photo[hidden], .ac-owner-photo [hidden] { display: none !important; }
+.ac-owner-photo-open { min-height: 44px; }
+.ac-owner-photo-reason { margin: 4px 0 0; color: var(--text-muted); }
+.ac-owner-photo .ac-photo-upload { margin-top: 0; }
 .ac-photo-title { margin: 0 0 4px; font-size: 13px; }
 .ac-photo-upload [hidden] { display: none !important; }
 .ac-photo-actions .btn { min-height: 44px; }

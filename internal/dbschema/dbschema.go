@@ -23,8 +23,10 @@ package dbschema
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -106,8 +108,14 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureLastNeighborsReportAtColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure observers.last_neighbors_report_at: %w", err)
 	}
+	if err := ensureLastNeighborsTotalColumn(rw, logf); err != nil {
+		return fmt.Errorf("ensure observers.last_neighbors_total: %w", err)
+	}
 	if err := ensureObserverNeighborsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbors: %w", err)
+	}
+	if err := ensureObserverNeighborsPubkeyIndex(rw, logf); err != nil {
+		return fmt.Errorf("ensure %s: %w", ObserverNeighborsPubkeyIndex, err)
 	}
 	if err := ensureObserverNeighborMetricsTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure observer_neighbor_metrics: %w", err)
@@ -160,14 +168,23 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureAntennaClaimLinkColumns(rw, logf); err != nil {
 		return fmt.Errorf("ensure node_antenna_claims link columns: %w", err)
 	}
+	if err := ensureAntennaClaimInstallations(rw, logf); err != nil {
+		return fmt.Errorf("ensure node_antenna_claims installations: %w", err)
+	}
 	if err := EnsureAccounts(rw); err != nil {
 		return fmt.Errorf("ensure accounts: %w", err)
+	}
+	if err := EnsureOwnerSnapshots(rw); err != nil {
+		return fmt.Errorf("ensure owner_daily_snapshots: %w", err)
 	}
 	if err := ensureTransmissionsRouteMaskColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure transmissions.route_mask: %w", err)
 	}
 	if err := ensureRouteMaskChangesTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure route_mask_changes: %w", err)
+	}
+	if err := ensurePeerNodesTable(rw, logf); err != nil {
+		return fmt.Errorf("ensure peer_nodes: %w", err)
 	}
 	return nil
 }
@@ -230,7 +247,7 @@ func (e *NotReadyError) Transient() bool {
 	for _, m := range e.Missing {
 		switch {
 		case m == AntennaClaimPartsItem, m == AntennaClaimHardwareItem, m == AntennaClaimStationFieldsItem,
-			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem:
+			m == AntennaClaimPhotosItem, m == AntennaClaimLinkItem, m == AntennaClaimInstallationsItem:
 			// The ingestor runs them at start-up, each in one transaction.
 		case m == "table:route_mask_changes":
 		case m == "transmissions.route_mask" && tableUnknown:
@@ -414,6 +431,10 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 	// firmware feature). Owned by ingestor — TouchObserverNeighborsReport
 	// is the only writer.
 	mustCol("observers", "last_neighbors_report_at")
+	// #633 M0: observers.last_neighbors_total is NOT asserted. The server
+	// detects it through a self-healing schema flag and leaves the
+	// neighbour total out until the ingestor has added it, so a server
+	// that starts first does not exit (#1208 review N1).
 	mustTable("observer_neighbors")
 	mustTable("observer_neighbor_metrics")
 	// #898: the claims table itself stays optional (a server treats a
@@ -484,6 +505,18 @@ func assertReady(ro *sql.DB, probed func(item string)) error {
 				} else {
 					for _, c := range antennaClaimLinkColumns {
 						mustCol("node_antenna_claims", c.name)
+					}
+					// #1150: the wider installation CHECK and the
+					// note, added after the link columns.
+					in, err := migrationRecorded(tx, AntennaClaimInstallationsMigration)
+					if err != nil {
+						probeFailed(AntennaClaimInstallationsItem, err)
+					} else if !in {
+						missing = append(missing, AntennaClaimInstallationsItem)
+					} else {
+						for _, c := range antennaClaimInstallationColumns {
+							mustCol("node_antenna_claims", c.name)
+						}
 					}
 				}
 			}
@@ -693,6 +726,25 @@ func ensureLastNeighborsReportAtColumn(rw *sql.DB, logf Logger) error {
 		return err
 	}
 	logf("[dbschema] added last_neighbors_report_at column to observers")
+	return nil
+}
+
+// ensureLastNeighborsTotalColumn adds observers.last_neighbors_total (#633
+// M0). Nullable with no default: NULL means the observer never sent a
+// believable total, which the UI must not render as 0. Optional for the
+// server, which detects it through a self-healing schema flag.
+func ensureLastNeighborsTotalColumn(rw *sql.DB, logf Logger) error {
+	has, err := TableHasColumn(rw, "observers", "last_neighbors_total")
+	if err != nil {
+		return err
+	}
+	if has {
+		return nil
+	}
+	if _, err := rw.Exec("ALTER TABLE observers ADD COLUMN last_neighbors_total INTEGER"); err != nil {
+		return err
+	}
+	logf("[dbschema] added last_neighbors_total column to observers")
 	return nil
 }
 
@@ -981,6 +1033,73 @@ func ensureRouteMaskChangesTable(rw *sql.DB, logf Logger) error {
 		return fmt.Errorf("commit route_mask_changes: %w", err)
 	}
 	logf("[dbschema] created route_mask_changes table (#89)")
+	return nil
+}
+
+// PeerNodesMigration records that peer_nodes and peer_node_fetches exist
+// (#1226 M3a).
+const PeerNodesMigration = "peer_nodes_v1"
+
+// CreatePeerNodesTableSQL is peer_nodes: the node lists the ingestor
+// fetches from peer CoreScope instances (propagation.peerNodeSources), one
+// set of rows per configured source, replaced whole in one transaction on
+// every good fetch. fetched_at (RFC 3339, UTC) is when that set was
+// fetched; the ingestor reads it back to keep a minimum interval across
+// restarts. The primary key serves the per-source delete and replace.
+//
+// The table is optional for the server: AssertReady does not require it,
+// so a server that starts before the ingestor has created it does not
+// exit. A reader detects it like the other optional tables.
+const CreatePeerNodesTableSQL = `CREATE TABLE IF NOT EXISTS peer_nodes (
+	source TEXT NOT NULL,
+	public_key TEXT NOT NULL,
+	name TEXT,
+	role TEXT NOT NULL,
+	lat REAL,
+	lon REAL,
+	last_seen TEXT,
+	fetched_at TEXT NOT NULL,
+	PRIMARY KEY (source, public_key)
+)`
+
+// CreatePeerNodeFetchesTableSQL is peer_node_fetches: per source, when a
+// sweep was started and has not yet succeeded. The ingestor writes it
+// before every sweep and deletes it in the transaction that stores a good
+// set, so a failed or interrupted sweep still counts against the minimum
+// interval when the ingestor restarts. At most one row per source.
+const CreatePeerNodeFetchesTableSQL = `CREATE TABLE IF NOT EXISTS peer_node_fetches (
+	source TEXT PRIMARY KEY,
+	attempted_at TEXT NOT NULL
+)`
+
+// ensurePeerNodesTable creates peer_nodes and peer_node_fetches (#1226 M3a). A new, empty table:
+// no scan of existing data.
+func ensurePeerNodesTable(rw *sql.DB, logf Logger) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	var one int
+	if err := rw.QueryRow(`SELECT 1 FROM _migrations WHERE name = ?`, PeerNodesMigration).Scan(&one); err == nil {
+		return nil // already applied
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return fmt.Errorf("begin peer_nodes: %w", err)
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	if _, err := tx.Exec(CreatePeerNodesTableSQL); err != nil {
+		return fmt.Errorf("create peer_nodes: %w", err)
+	}
+	if _, err := tx.Exec(CreatePeerNodeFetchesTableSQL); err != nil {
+		return fmt.Errorf("create peer_node_fetches: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`, PeerNodesMigration); err != nil {
+		return fmt.Errorf("record %s: %w", PeerNodesMigration, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit peer_nodes: %w", err)
+	}
+	logf("[dbschema] created peer_nodes and peer_node_fetches tables (#1226)")
 	return nil
 }
 
@@ -1305,6 +1424,30 @@ func ensureObserverNeighborsTable(rw *sql.DB, logf Logger) error {
 	return nil
 }
 
+// ObserverNeighborsPubkeyIndex lets the server count the snapshot rows of
+// hidden neighbour keys (#633) without scanning observer_neighbors: its
+// primary key starts with observer_id.
+const ObserverNeighborsPubkeyIndex = "idx_observer_neighbors_neighbor"
+
+// ensureObserverNeighborsPubkeyIndex adds ObserverNeighborsPubkeyIndex on
+// every Apply, outside observer_neighbors_v1, so databases that already
+// recorded that migration get it too. The table is a current-only snapshot
+// (at most 256 rows per observer), so the build is cheap.
+func ensureObserverNeighborsPubkeyIndex(rw *sql.DB, logf Logger) error {
+	var n int
+	if err := rw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, ObserverNeighborsPubkeyIndex).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := rw.Exec(`CREATE INDEX IF NOT EXISTS ` + ObserverNeighborsPubkeyIndex + ` ON observer_neighbors(neighbor_pubkey)`); err != nil {
+		return err
+	}
+	logf("[dbschema] created %s on observer_neighbors(neighbor_pubkey)", ObserverNeighborsPubkeyIndex)
+	return nil
+}
+
 // ensureObserverNeighborMetricsTable creates observer_neighbor_metrics: an
 // APPEND-ONLY SNR/heard_secs_ago history per observer<->neighbor pair,
 // unlike observer_neighbors' current-only snapshot. Every report is valid
@@ -1536,7 +1679,10 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 	if err := ensureAntennaClaimPhotos(rw, func(string, ...interface{}) {}); err != nil {
 		return err
 	}
-	return ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {})
+	if err := ensureAntennaClaimLinkColumns(rw, func(string, ...interface{}) {}); err != nil {
+		return err
+	}
+	return ensureAntennaClaimInstallations(rw, func(string, ...interface{}) {})
 }
 
 // AccountTables are the owner-account tables (#1018 M1), in creation order.
@@ -1546,17 +1692,20 @@ func EnsureNodeAntennaClaims(rw *sql.DB) error {
 // user agent is stored.
 // #1018 M2a adds the node links, the notices to co-owners and the
 // objections to the administrator.
-var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections"}
+// #1170 M1 adds the account's passkeys.
+var AccountTables = []string{"accounts", "account_identities", "account_proofs", "account_my_nodes", "account_node_links", "account_notices", "link_objections", "account_passkeys"}
 
 // accountsTableDDL is the accounts table as of #1129, %s its name: the
 // account's companions live in account_identities, so it has no key of its
 // own (the #1018 identity_pubkey column is retired, migrateAccountIdentities).
+// #1186 adds show_name_public (AccountNamePublicColumnDDL).
 const accountsTableDDL = `CREATE TABLE IF NOT EXISTS %s (
 		account_id TEXT PRIMARY KEY CHECK(length(account_id) = 32),
 		display_name TEXT NULL CHECK(display_name IS NULL OR length(display_name) BETWEEN 1 AND 32),
 		session_gen INTEGER NOT NULL DEFAULT 1 CHECK(session_gen >= 1),
 		created_at INTEGER NOT NULL,
-		last_login_at INTEGER NOT NULL
+		last_login_at INTEGER NOT NULL,
+		` + AccountNamePublicColumnDDL + `
 	)`
 
 // accountProofsTableDDL is account_proofs as of #1129, %s its name. One row
@@ -1685,6 +1834,25 @@ var accountDDL = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_objection ON link_objections(link_id, by_account) WHERE status = 'open'`,
 	`CREATE INDEX IF NOT EXISTS idx_objections_by ON link_objections(by_account, status)`,
+	// #1170 M1: an account's passkeys, at most account.MaxPasskeys each
+	// (the ingestor counts them in the add's transaction). credential_id and
+	// public_key are unpadded base64url; user_handle is the account's random
+	// WebAuthn user id (never the account id or a key); flags are
+	// go-webauthn's credential flags (it checks backup eligibility at each
+	// sign-in). sign_count and last_used_at are written at most once a day
+	// per passkey (account.PasskeyUseInterval).
+	`CREATE TABLE IF NOT EXISTS account_passkeys (
+		credential_id TEXT PRIMARY KEY CHECK(length(credential_id) BETWEEN 22 AND 1364),
+		account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+		user_handle TEXT NOT NULL CHECK(length(user_handle) = 32),
+		public_key TEXT NOT NULL CHECK(length(public_key) BETWEEN 2 AND 2731),
+		sign_count INTEGER NOT NULL DEFAULT 0 CHECK(sign_count >= 0),
+		flags INTEGER NOT NULL DEFAULT 0 CHECK(flags BETWEEN 0 AND 255),
+		name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 32),
+		created_at INTEGER NOT NULL,
+		last_used_at INTEGER NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_account_passkeys_account ON account_passkeys(account_id, created_at)`,
 }
 
 // EnsureAccounts creates the account tables exactly as Apply does, also for
@@ -1729,7 +1897,20 @@ func EnsureAccounts(rw *sql.DB) error {
 	if _, err = rw.Exec(accountProofsIndexes[2]); err != nil {
 		return err
 	}
-	return migrateAccountIdentities(rw)
+	if err := migrateAccountIdentities(rw); err != nil {
+		return err
+	}
+	// #1186: the display-name opt-in, after the #1129 rebuild (which makes
+	// the table with it). Every existing account starts opted out.
+	if has, err = TableHasColumn(rw, "accounts", "show_name_public"); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := rw.Exec(`ALTER TABLE accounts ADD COLUMN ` + AccountNamePublicColumnDDL); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateAccountIdentities is the #1129 migration of a #1018 database: every
@@ -1813,9 +1994,53 @@ func migrateAccountIdentities(rw *sql.DB) error {
 	return tx.Commit()
 }
 
+// OwnerSnapshotColumns are the counts of owner_daily_snapshots (#1114 M4b),
+// in table order after day and taken_at. The ingestor writes them and the
+// server reads them by this list, so the two never disagree on a name.
+//   - links .. linked_nodes: the active links on visible nodes at the end of
+//     the day (ownertrend.At), by tier and method, their distinct owners and
+//     nodes.
+//   - public_owners, public_links: the links opted in to the public owner
+//     list (consent account.ConsentOwnerList) and their owners, when the row
+//     was taken.
+//   - link_edits, advert_edits: the approved station edits made during the
+//     day, through a link or by a code in the name.
+//   - active_repeaters .. owned_not_active: the overall coverage when the
+//     row was taken, as the #1114 M1 pass counts it.
+//   - accounts, open_objections, pending_photos: admin only, never served
+//     publicly.
+var OwnerSnapshotColumns = []string{
+	"links", "links_verified", "links_self_reported", "links_manual", "links_admin_login", "owners", "linked_nodes",
+	"public_owners", "public_links", "link_edits", "advert_edits",
+	"active_repeaters", "owned_active_repeaters", "active_rooms", "owned_active_rooms", "verified_active", "owned_not_active",
+	"accounts", "open_objections", "pending_photos",
+}
+
+// EnsureOwnerSnapshots creates owner_daily_snapshots (#1114 M4b): one row a
+// UTC day (day = YYYY-MM-DD, the primary key), written once by the
+// ingestor and kept for its own retention (retention.ownerSnapshotDays).
+// taken_at is when the row was taken (unix ms). The table is new and small
+// (one row a day), so it needs no index beyond its key.
+func EnsureOwnerSnapshots(rw *sql.DB) error {
+	cols := make([]string, len(OwnerSnapshotColumns))
+	for i, c := range OwnerSnapshotColumns {
+		cols[i] = c + " INTEGER NOT NULL DEFAULT 0 CHECK(" + c + " >= 0)"
+	}
+	_, err := rw.Exec(`CREATE TABLE IF NOT EXISTS owner_daily_snapshots (
+		day TEXT PRIMARY KEY CHECK(length(day) = 10),
+		taken_at INTEGER NOT NULL,
+		` + strings.Join(cols, ",\n\t\t") + `
+	) WITHOUT ROWID`)
+	return err
+}
+
 // LinkConsentColumnDDL is account_node_links.show_public_consent as
 // EnsureAccounts adds it to an older table (#1114).
 const LinkConsentColumnDDL = `show_public_consent INTEGER NOT NULL DEFAULT 0 CHECK(show_public_consent >= 0)`
+
+// AccountNamePublicColumnDDL is accounts.show_name_public (#1186): the
+// account-wide opt-in to show the display name on the public owner list.
+const AccountNamePublicColumnDDL = `show_name_public INTEGER NOT NULL DEFAULT 0 CHECK(show_name_public IN (0, 1))`
 
 // AntennaClaimPartsMigration records the #898 combined-claim migration:
 // the per-part ops, in-force flags, station details and contacts, and the
@@ -1844,7 +2069,7 @@ var antennaClaimPartColumns = []struct{ name, ddl string }{
 	{"antenna_type", `antenna_type TEXT NULL CHECK(antenna_type IS NULL OR (details_op IS 'set' AND antenna_type IN ('omni','yagi','panel','other')))`},
 	{"gain_dbi", `gain_dbi REAL NULL CHECK(gain_dbi IS NULL OR (details_op IS 'set' AND gain_dbi >= -5 AND gain_dbi <= 20))`},
 	{"power_mask", `power_mask INTEGER NULL CHECK(power_mask IS NULL OR (details_op IS 'set' AND power_mask BETWEEN 1 AND 7))`},
-	{"installation", `installation TEXT NULL CHECK(installation IS NULL OR (details_op IS 'set' AND installation IN ('roof','mast','indoor','portable')))`},
+	{"installation", `installation TEXT NULL CHECK(installation IS NULL OR (details_op IS 'set' AND installation IN (` + installationCheckIn() + `)))`},
 	{"contact_public", `contact_public TEXT NULL CHECK(contact_public IS NULL OR (details_op IS 'set' AND length(contact_public) BETWEEN 1 AND 32))`},
 }
 
@@ -2092,4 +2317,298 @@ func addAntennaClaimColumns(rw *sql.DB, logf Logger, migration string, cols []st
 		logf("[dbschema] node_antenna_claims: added %d %s column(s)", added, what)
 	}
 	return nil
+}
+
+// InstallationValues are the installation values the claims table's CHECK
+// allows (#1150), in the canonical order. It is a copy of
+// antennaclaim.Installations, because dbschema depends on nothing of
+// ours; cmd/server/installations_sync_1150_test.go keeps the two equal.
+// Values are only ever added: rebuildAntennaClaimInstallations refuses a
+// stored list that is not a subset of this one.
+var InstallationValues = []string{
+	"roof", "chimney", "wall", "balcony",
+	"attic", "window", "indoor",
+	"mast", "tower", "tree",
+	"vehicle", "portable",
+	"other",
+}
+
+// installationCheckIn is the SQL IN list of InstallationValues.
+func installationCheckIn() string {
+	return "'" + strings.Join(InstallationValues, "','") + "'"
+}
+
+// AntennaClaimInstallationsMigration records #1150: node_antenna_claims
+// rebuilt with the InstallationValues CHECK, and installation_note added.
+const AntennaClaimInstallationsMigration = "antenna_claim_installations_v1"
+
+// AntennaClaimInstallationsItem is AssertReady's item for a claims table
+// the ingestor has not migrated for #1150 yet: transient.
+const AntennaClaimInstallationsItem = "migration:" + AntennaClaimInstallationsMigration
+
+// antennaClaimInstallationColumns: installation_note is the free-text note
+// under installation 'other' (#1150), with antennaclaim's rune bound (the
+// allow-list is Go's, as for hardware_model).
+var antennaClaimInstallationColumns = []struct{ name, ddl string }{
+	{"installation_note", `installation_note TEXT NULL CHECK(installation_note IS NULL OR (details_op IS 'set' AND installation IS 'other' AND length(installation_note) BETWEEN 1 AND 32))`},
+}
+
+// installationInRe finds the installation CHECK's IN list in the stored DDL.
+var installationInRe = regexp.MustCompile(`installation IN \(([^)]*)\)`)
+
+// claimsTableHeadRe is the head of the stored claims DDL: the name is
+// quoted once the table has been renamed (our own rebuild does that).
+var claimsTableHeadRe = regexp.MustCompile(`^CREATE TABLE\s+(?:"node_antenna_claims"|node_antenna_claims)\s*\(`)
+
+// rebuildHook runs inside the rebuild's transaction, right before its
+// checks; tests use it to break the rebuild. nil in production.
+var rebuildHook func(tx *sql.Tx)
+
+// restoreForeignKeys is the deferred PRAGMA foreign_keys restore of the
+// rebuild; a variable so a test can make it fail.
+var restoreForeignKeys = defaultRestoreForeignKeys
+
+func defaultRestoreForeignKeys(ctx context.Context, conn *sql.Conn, fk int) error {
+	_, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA foreign_keys = %d`, fk))
+	return err
+}
+
+// ensureAntennaClaimInstallations widens the installation CHECK when the
+// stored one is older (a table rebuild), then adds installation_note and
+// records AntennaClaimInstallationsMigration. The two steps are separate
+// transactions; after a crash between them the next start finds the CHECK
+// current, skips the rebuild and adds the column.
+func ensureAntennaClaimInstallations(rw *sql.DB, logf Logger) error {
+	rebuilt, err := rebuildAntennaClaimInstallations(rw)
+	if err != nil {
+		return err
+	}
+	if rebuilt {
+		logf("[dbschema] node_antenna_claims: rebuilt for the #1150 installation values")
+	}
+	return addAntennaClaimColumns(rw, logf, AntennaClaimInstallationsMigration, antennaClaimInstallationColumns, "#1150 installation")
+}
+
+// storedInstallations is the stored claims DDL and its installation IN
+// list as values; an error unless there is exactly one list.
+func storedInstallations(q querier) (ddl string, values []string, err error) {
+	if err := q.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'node_antenna_claims'`).Scan(&ddl); err != nil {
+		return "", nil, err
+	}
+	m := installationInRe.FindAllStringSubmatch(ddl, -1)
+	if len(m) != 1 {
+		return "", nil, fmt.Errorf("node_antenna_claims: %d installation IN lists in the stored DDL, want 1", len(m))
+	}
+	for _, v := range strings.Split(m[0][1], ",") {
+		v = strings.TrimSpace(v)
+		if len(v) < 3 || v[0] != '\'' || v[len(v)-1] != '\'' {
+			return "", nil, fmt.Errorf("node_antenna_claims: unexpected installation value %s", v)
+		}
+		values = append(values, v[1:len(v)-1])
+	}
+	return ddl, values, nil
+}
+
+// rebuildAntennaClaimInstallations rebuilds node_antenna_claims with the
+// InstallationValues CHECK when the stored list differs, and reports
+// whether it did. SQLite cannot change a CHECK, so this is the documented
+// rebuild (https://sqlite.org/lang_altertable.html, "Making Other Kinds Of
+// Table Schema Changes"), as migrateAccountIdentities does it:
+//
+//  1. On one pinned connection, foreign_keys is turned OFF outside the
+//     transaction. The ingestor's connections run with it ON, and then
+//     DROP TABLE would cascade-delete every admin contact and photo row
+//     (and the photo sweep would delete the files).
+//  2. In one transaction: the stored DDL with the new list and a scratch
+//     name, a copy of every row by an explicit column list, DROP, RENAME,
+//     and the table's indexes and triggers re-created from their stored DDL.
+//  3. Before the commit: the claim count and the row count of every table
+//     that references the claims are unchanged, and foreign_key_check finds
+//     no violation that was not there before. Otherwise nothing is kept.
+//
+// Detection reads the stored DDL, so it is idempotent and a fresh database
+// (whose CHECK is already current) needs no rebuild.
+func rebuildAntennaClaimInstallations(rw *sql.DB) (rebuilt bool, err error) {
+	_, stored, err := storedInstallations(rw)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := checkInstallationSubset(stored); err != nil {
+		return false, err
+	}
+	if strings.Join(stored, ",") == strings.Join(InstallationValues, ",") {
+		return false, nil
+	}
+	ctx := context.Background()
+	conn, err := rw.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	var fk int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		return false, err
+	}
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return false, err
+	}
+	// Put foreign_keys back. If that fails, the connection must not go back
+	// to the pool with it OFF: discard it and report the error.
+	defer func() {
+		if rerr := restoreForeignKeys(ctx, conn, fk); rerr != nil {
+			_ = conn.Raw(func(interface{}) error { return driver.ErrBadConn })
+			err = errors.Join(err, fmt.Errorf("#1150 rebuild: restoring foreign_keys = %d: %w", fk, rerr))
+		}
+	}()
+	var off int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&off); err != nil || off != 0 {
+		return false, fmt.Errorf("#1150 rebuild: foreign_keys still %d (%v)", off, err)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	ddl, stored, err := storedInstallations(tx)
+	if err != nil {
+		return false, err
+	}
+	if err := checkInstallationSubset(stored); err != nil {
+		return false, err
+	}
+	if !claimsTableHeadRe.MatchString(ddl) {
+		return false, fmt.Errorf("#1150 rebuild: unexpected node_antenna_claims DDL head: %.60s", ddl)
+	}
+	newDDL := claimsTableHeadRe.ReplaceAllLiteralString(ddl, "CREATE TABLE node_antenna_claims_1150 (")
+	newDDL = installationInRe.ReplaceAllLiteralString(newDDL, "installation IN ("+installationCheckIn()+")")
+	// The table's indexes and triggers (autoindexes have no DDL and come
+	// back with the table).
+	var aux []string
+	rows, err := tx.QueryContext(ctx, `SELECT sql FROM sqlite_master WHERE tbl_name = 'node_antenna_claims' AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name`)
+	if err != nil {
+		return false, err
+	}
+	for rows.Next() {
+		var q string
+		if err := rows.Scan(&q); err != nil {
+			rows.Close()
+			return false, err
+		}
+		aux = append(aux, q)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	cols, err := tableColumns(tx, "node_antenna_claims")
+	if err != nil {
+		return false, err
+	}
+	colList := strings.Join(cols, ", ")
+	before, err := claimFamilyCounts(tx)
+	if err != nil {
+		return false, err
+	}
+	steps := []string{
+		newDDL,
+		`INSERT INTO node_antenna_claims_1150 (` + colList + `) SELECT ` + colList + ` FROM node_antenna_claims`,
+		`DROP TABLE node_antenna_claims`,
+		`ALTER TABLE node_antenna_claims_1150 RENAME TO node_antenna_claims`,
+	}
+	for _, q := range append(steps, aux...) {
+		// PREFLIGHT: async=false reason="rebuild of node_antenna_claims only (#1150); the claim caps keep it to a few thousand rows; never transmissions"
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return false, fmt.Errorf("#1150 rebuild: %w", err)
+		}
+	}
+	if rebuildHook != nil {
+		rebuildHook(tx)
+	}
+	after, err := claimFamilyCounts(tx)
+	if err != nil {
+		return false, err
+	}
+	if fmt.Sprint(after) != fmt.Sprint(before) {
+		return false, fmt.Errorf("#1150 rebuild: row counts changed %v → %v; nothing kept", before, after)
+	}
+	if _, now, err := storedInstallations(tx); err != nil || strings.Join(now, ",") != strings.Join(InstallationValues, ",") {
+		return false, fmt.Errorf("#1150 rebuild: installation list after rebuild %v (%v)", now, err)
+	}
+	return true, tx.Commit()
+}
+
+// checkInstallationSubset refuses a stored list with a value the new list
+// does not have: values are never removed.
+func checkInstallationSubset(stored []string) error {
+	known := map[string]bool{}
+	for _, v := range InstallationValues {
+		known[v] = true
+	}
+	for _, v := range stored {
+		if !known[v] {
+			return fmt.Errorf("node_antenna_claims: stored installation %q is not in the new list; values are never removed", v)
+		}
+	}
+	return nil
+}
+
+// tableColumns is a table's column names, in order.
+func tableColumns(q querier, table string) ([]string, error) {
+	rows, err := q.Query(fmt.Sprintf("SELECT name FROM pragma_table_info('%s') ORDER BY cid", table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// claimFamilyCounts is the row count of node_antenna_claims and of every
+// table that references it, and each child's foreign_key_check violations,
+// keyed by table: what the rebuild must leave unchanged.
+func claimFamilyCounts(tx *sql.Tx) (map[string]int, error) {
+	tables := []string{"node_antenna_claims"}
+	rows, err := tx.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'node_antenna_claims' AND sql LIKE '%REFERENCES node_antenna_claims%' ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var children []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		children = append(children, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, t := range append(tables, children...) {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM "` + t + `"`).Scan(&n); err != nil {
+			return nil, err
+		}
+		out[t] = n
+	}
+	for _, t := range children {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check('` + t + `')`).Scan(&n); err != nil {
+			return nil, err
+		}
+		out["fk:"+t] = n
+	}
+	return out, nil
 }

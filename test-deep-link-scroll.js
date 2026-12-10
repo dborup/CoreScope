@@ -48,11 +48,18 @@ function fakeClock() {
   return {
     setTimeout(fn, ms) { const id = ++seq; timers.set(id, { fn, at: now + ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
+    // Fires every timer due by now + ms in time order, including timers a
+    // fired one sets (the #1106 hold re-arms itself).
     advance(ms) {
-      now += ms;
-      for (const [id, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
-        if (t.at <= now && timers.has(id)) { timers.delete(id); t.fn(); }
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
       }
+      now = end;
     },
     pending() { return timers.size; },
   };
@@ -60,7 +67,7 @@ function fakeClock() {
 
 function load() {
   const win = fakeWindow();
-  const ctx = vm.createContext({ window: win });
+  const ctx = vm.createContext({ window: win, URLSearchParams });
   vm.runInContext(SRC, ctx, { filename: 'deep-link-scroll.js' });
   assert.ok(win.DeepLinkScroll, 'window.DeepLinkScroll');
   const clock = fakeClock();
@@ -132,7 +139,7 @@ test('the input listeners are capturing and passive (they never block a scroll o
   const seen = [];
   const add = win.addEventListener;
   win.addEventListener = (type, fn, opts) => { seen.push([type, opts && opts.capture, opts && opts.passive]); add(type, fn, opts); };
-  const ctx = vm.createContext({ window: win });
+  const ctx = vm.createContext({ window: win, URLSearchParams });
   vm.runInContext(SRC, ctx);
   const clock = fakeClock();
   win.DeepLinkScroll.create({ win, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, delayMs: 300 }).schedule('k', () => {});
@@ -165,6 +172,376 @@ test('reset() (the page left) cancels a pending scroll and lets the same link sc
   dls.schedule('#/nodes/ab?section=node-antenna', () => scrolls++);
   clock.advance(300);
   assert.strictEqual(scrolls, 1);
+});
+
+// #1106: the parts of the node page that fill in after their own request
+// (paths, neighbours, the scope card) arrive after the arrival scroll. It
+// was clamped to the short page, or the section was pushed down later. With
+// deps.holdMs the scroll runs again every deps.checkMs until holdMs after
+// the first run, so it can put the section back; the reader's input ends it.
+function loadHold() {
+  const win = fakeWindow();
+  const ctx = vm.createContext({ window: win, URLSearchParams });
+  vm.runInContext(SRC, ctx, { filename: 'deep-link-scroll.js' });
+  const clock = fakeClock();
+  const dls = win.DeepLinkScroll.create({ win, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, delayMs: 300, holdMs: 1000, checkMs: 250 });
+  return { win, clock, dls, api: win.DeepLinkScroll };
+}
+
+test('#1106 with holdMs the scroll runs again every checkMs until holdMs after the first run', () => {
+  const { win, clock, dls } = loadHold();
+  let runs = 0;
+  dls.schedule('k', () => runs++);
+  clock.advance(300);
+  assert.strictEqual(runs, 1);
+  clock.advance(250);
+  assert.strictEqual(runs, 2);
+  clock.advance(750);
+  assert.strictEqual(runs, 5, 'runs at 300, 550, 800, 1050, 1300');
+  clock.advance(5000);
+  assert.strictEqual(runs, 5, 'ran after the hold');
+  assert.strictEqual(clock.pending(), 0);
+  assert.strictEqual(win.count(), 0, 'input listeners left after the hold');
+});
+
+test('#1106 without holdMs the scroll runs once (the default)', () => {
+  const { clock, dls } = load();
+  let runs = 0;
+  dls.schedule('k', () => runs++);
+  clock.advance(10000);
+  assert.strictEqual(runs, 1);
+  assert.strictEqual(clock.pending(), 0);
+});
+
+for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+  test(`#1106 ${type} during the hold ends it`, () => {
+    const { win, clock, dls } = loadHold();
+    let runs = 0;
+    dls.schedule('k', () => runs++);
+    clock.advance(550);
+    assert.strictEqual(runs, 2);
+    win.fire(type);
+    clock.advance(5000);
+    assert.strictEqual(runs, 2, 'scrolled after the reader took over');
+    assert.strictEqual(clock.pending(), 0);
+    assert.strictEqual(win.count(), 0);
+  });
+}
+
+test('#1106 a re-render during the hold neither restarts nor ends it', () => {
+  const { clock, dls } = loadHold();
+  const calls = [];
+  dls.schedule('k', () => calls.push('first'));
+  clock.advance(550);
+  assert.strictEqual(dls.schedule('k', () => calls.push('second')), false);
+  clock.advance(5000);
+  assert.deepStrictEqual(calls, ['first', 'first', 'first', 'first', 'first']);
+});
+
+test('#1106 reset() and another deep link end the hold', () => {
+  const { win, clock, dls } = loadHold();
+  const calls = [];
+  dls.schedule('a', () => calls.push('a'));
+  clock.advance(550);
+  dls.reset();
+  clock.advance(5000);
+  assert.deepStrictEqual(calls, ['a', 'a']);
+  assert.strictEqual(win.count(), 0);
+  dls.schedule('a', () => calls.push('a2'));
+  clock.advance(300);
+  dls.schedule('b', () => calls.push('b'));
+  clock.advance(300);
+  assert.deepStrictEqual(calls, ['a', 'a', 'a2', 'b']);
+  clock.advance(5000);
+  assert.ok(!calls.slice(4).includes('a2'), 'the old link still held: ' + calls);
+});
+
+test('#1106 a scroll() that returns false ends the hold (the page was scrolled away)', () => {
+  const { win, clock, dls } = loadHold();
+  let runs = 0;
+  dls.schedule('k', () => { runs++; return runs < 2; });
+  clock.advance(5000);
+  assert.strictEqual(runs, 2);
+  assert.strictEqual(clock.pending(), 0);
+  assert.strictEqual(win.count(), 0);
+  assert.strictEqual(dls.schedule('k', () => runs++), false, 'a re-render of the same link starts it again');
+});
+
+// aligner(find): one run of the hold. find() returns { box, el }: the scroll
+// box and the section, looked up on each run (a re-render replaces them).
+// scroll(true) runs just before a re-render.
+function fakeBox(o) {
+  return Object.assign({ scrollTop: 0, scrollHeight: 3000, clientHeight: 600, getBoundingClientRect() { return { top: 100 }; } }, o);
+}
+function fakeSection(box, docTop, o) {
+  const el = Object.assign({
+    hidden: false, docTop, scrolls: [],
+    getClientRects() { return [{}]; },
+    getBoundingClientRect() { return { top: 100 + this.docTop - box.scrollTop }; },
+    scrollIntoView(opts) { this.scrolls.push(opts); },
+  }, o);
+  return el;
+}
+
+test('#1106 aligner scrolls a section that is not at the top of the box', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1139 });
+  const el = fakeSection(box, 1550);
+  api.aligner(() => ({ box, el }))();
+  assert.strictEqual(JSON.stringify(el.scrolls), JSON.stringify([{ behavior: 'smooth', block: 'start' }]));
+});
+
+test('#1106 aligner leaves a section at the top (within 3 px) alone', () => {
+  const { api } = loadHold();
+  for (const docTop of [1550, 1552, 1547]) {
+    const box = fakeBox({ scrollTop: 1550 });
+    const el = fakeSection(box, docTop);
+    api.aligner(() => ({ box, el }))();
+    assert.deepStrictEqual(el.scrolls, [], 'drift ' + (docTop - 1550));
+  }
+});
+
+test('#1106 aligner leaves the box alone at its end (the last section) until it grows', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 });
+  const el = fakeSection(box, 2800);
+  const run = api.aligner(() => ({ box, el }));
+  run();
+  assert.deepStrictEqual(el.scrolls, [], 'scrolled at the end of the box');
+  box.scrollHeight = 4000; // the late paths list came in below
+  run();
+  assert.strictEqual(el.scrolls.length, 1);
+});
+
+test('#1106 aligner waits while the box is still moving (a smooth scroll on its way)', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1550);
+  const run = api.aligner(() => ({ box, el }));
+  run();
+  assert.strictEqual(el.scrolls.length, 1);
+  box.scrollTop = 700; // half way
+  run();
+  assert.strictEqual(el.scrolls.length, 1, 'interrupted its own smooth scroll');
+  box.scrollTop = 1139; // clamped: the page was short
+  run();
+  assert.strictEqual(el.scrolls.length, 1);
+  run(); // still, and the section is not at the top
+  assert.strictEqual(el.scrolls.length, 2);
+  // The first scroll is smooth, as the arrival scroll always was; a
+  // correction is instant, so none is still running when the reader takes
+  // over (the hold ends, a running smooth scroll would not).
+  assert.strictEqual(JSON.stringify(el.scrolls), JSON.stringify([{ behavior: 'smooth', block: 'start' }, { behavior: 'auto', block: 'start' }]));
+});
+
+test('#1106 aligner lets go when the page is scrolled by someone else (no input event)', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  const el = fakeSection(box, 1550);
+  const run = api.aligner(() => ({ box, el }));
+  assert.notStrictEqual(run(), false); // in place
+  box.scrollTop = 0; // a page script (or a scrollbar drag) scrolls away; the section did not move
+  assert.strictEqual(run(), false, 'held on after the page was scrolled away');
+  assert.deepStrictEqual(el.scrolls, []);
+});
+
+test('#1106 aligner keeps holding when the section moves in the page (late content above)', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  const el = fakeSection(box, 1550);
+  const run = api.aligner(() => ({ box, el }));
+  run();
+  el.docTop = 1900; // the paths list above came in
+  assert.notStrictEqual(run(), false);
+  assert.strictEqual(el.scrolls.length, 1, 'not put back');
+  // Scroll anchoring moves the box along with the section: still in place.
+  el.docTop = 2100; box.scrollTop = 1750;
+  assert.notStrictEqual(run(), false);
+  assert.strictEqual(el.scrolls.length, 1);
+});
+
+test('#1106 aligner keeps holding across a re-render of the same node (new section element, other scrollTop)', () => {
+  // loadFullNode replaces #nodeFullBody on theme-refresh / timestamp-mode-changed /
+  // site-admin-changed and restores (or the shorter page clamps) scrollTop. It
+  // calls scroll(true) first; the box moving after that is not someone else's scroll.
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  const run = api.aligner(() => ({ box, el }));
+  assert.notStrictEqual(run(), false); // in place
+  assert.notStrictEqual(run(true), false, 'let go before a re-render of a page in place');
+  assert.deepStrictEqual(el.scrolls, [], 'scroll(true) scrolled');
+  el = fakeSection(box, 1550); // the re-render: same box, new section element
+  box.scrollTop = 1303; // restored / clamped by the re-render
+  assert.notStrictEqual(run(), false, 'let go after a re-render of the same node');
+  assert.strictEqual(el.scrolls.length, 1, 'did not put the section back after the re-render');
+});
+
+// #1184 review F1 (test-1018-m2d-clear-only-e2e.js): a page script scrolls
+// the box away and the page re-renders before the next 250 ms run. The
+// re-render keeps the scrolled-away scrollTop and replaces the section; the
+// hold must not put the section back.
+test('#1184 F1 a foreign scroll and a re-render inside one run end the hold', () => {
+  const { win, clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  const first = el;
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  box.scrollTop = 0; // the script scrolls away; no run sees it before…
+  dls.rerender(); // …the re-render, which keeps scrollTop 0
+  el = fakeSection(box, 1550);
+  clock.advance(5000);
+  assert.deepStrictEqual(first.scrolls.concat(el.scrolls), [], 'scrolled back after the page was scrolled away');
+  assert.strictEqual(box.scrollTop, 0);
+  assert.strictEqual(clock.pending(), 0, 'the hold went on');
+  assert.strictEqual(win.count(), 0, 'input listeners left behind');
+});
+
+test('#1184 F1 rerender(): a re-render that puts back a clamped scrollTop (new section element) keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  dls.rerender();
+  el = fakeSection(box, 1550);
+  box.scrollTop = 1303; // the new page was still short when scrollTop was put back
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+// #1184 round 2 F3: the re-render keeps the paths list and the clock skew
+// card (FULL_NODE_LATE_PARTS), so ?section=fullPathsSection is the same
+// element before and after. The new page has no scope card yet, so the
+// scrollTop it puts back is clamped while the section keeps its place in
+// the page: the same signs as someone else's scroll.
+test('#1184 F3 a re-render that keeps the section element and clamps scrollTop keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 913, scrollHeight: 1513, clientHeight: 600 });
+  const el = fakeSection(box, 1084);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // the box is at its end, the section on screen: waits
+  assert.deepStrictEqual(el.scrolls, []);
+  dls.rerender();
+  box.scrollTop = 665; // put back on the shorter new page
+  box.scrollHeight = 2000; // the scope card and the paths are in again
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+// Why the check runs before the re-render: scroll anchoring moves the box
+// with the section when content above it comes in. Comparing only the
+// scrollTop the re-render keeps with the last run's would read that as
+// someone else's scroll and let go; the section's place in the page, still
+// measurable before the re-render, tells them apart.
+test('#1184 F1 scroll anchoring just before a re-render keeps the hold', () => {
+  const { clock, dls, api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  let el = fakeSection(box, 1550);
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(300); // in place
+  el.docTop = 1750; box.scrollTop = 1750; // content above came in, anchored
+  dls.rerender();
+  el = fakeSection(box, 1750);
+  box.scrollTop = 1500; // restored, then clamped by the shorter new page
+  clock.advance(250);
+  assert.strictEqual(el.scrolls.length, 1, 'let go: the section was not put back');
+  assert.ok(clock.pending() > 0, 'the hold ended');
+});
+
+test('#1184 F1 rerender() with no pending scroll or hold does nothing; during the delay it only looks', () => {
+  const { clock, dls, api } = loadHold();
+  dls.rerender(); // nothing scheduled
+  const box = fakeBox({ scrollTop: 0 });
+  const el = fakeSection(box, 1550, { scrollIntoView(opts) { this.scrolls.push(opts); box.scrollTop = this.docTop; } });
+  dls.schedule('k', api.aligner(() => ({ box, el })));
+  clock.advance(100);
+  dls.rerender(); // inside the delay: no scroll yet
+  assert.deepStrictEqual(el.scrolls, []);
+  clock.advance(200);
+  assert.strictEqual(el.scrolls.length, 1, 'the first run did not scroll');
+  clock.advance(20000);
+  dls.rerender(); // after the hold
+  assert.strictEqual(el.scrolls.length, 1);
+  assert.strictEqual(clock.pending(), 0);
+});
+
+test('#1106 aligner: an instant correction is its own scroll, not someone else\'s', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 1550 });
+  const el = fakeSection(box, 1550, { scrollIntoView(opts) { this.scrolls.push(opts); if (opts.behavior === 'auto') box.scrollTop = this.docTop; } });
+  const run = api.aligner(() => ({ box, el }));
+  run();
+  el.docTop = 1900;
+  run(); // first scroll: smooth (the fake does not move)
+  box.scrollTop = 1700; run(); // on its way
+  box.scrollTop = 1800; run(); // stopped short (clamped)
+  run(); // still: an instant correction
+  assert.strictEqual(box.scrollTop, 1900);
+  assert.notStrictEqual(run(), false, 'let go after its own correction');
+  assert.strictEqual(el.scrolls.length, 2);
+});
+
+test('#1106 aligner does nothing for a missing, hidden or not laid out section', () => {
+  const { api } = loadHold();
+  const box = fakeBox({ scrollTop: 0 });
+  api.aligner(() => ({ box, el: null }))();
+  api.aligner(() => null)();
+  const hidden = fakeSection(box, 900, { hidden: true });
+  api.aligner(() => ({ box, el: hidden }))();
+  const none = fakeSection(box, 900, { getClientRects() { return []; } });
+  api.aligner(() => ({ box, el: none }))();
+  assert.deepStrictEqual(hidden.scrolls.concat(none.scrolls), []);
+});
+
+// F6 (review PR#1166): a link to the hash the page is already on fires no
+// hashchange, so a second tap did nothing. retap() scrolls instead.
+function retapFixture(href, hash, withSection, extra) {
+  const scrolled = [];
+  const link = { getAttribute: (n) => (n === 'href' ? href : null) };
+  const ev = Object.assign({ button: 0, target: { closest: (sel) => (sel === 'a[data-section-link]' ? link : null) }, prevented: false, preventDefault() { this.prevented = true; } }, extra);
+  const doc = { getElementById: (id) => (withSection === id ? { scrollIntoView: (o) => scrolled.push([id, o]) } : null) };
+  const win = load().win;
+  return { ev, scrolled, run: () => win.DeepLinkScroll.retap(ev, { hash, doc }) };
+}
+
+test('retap: a tap on a section link to the current hash scrolls to the section and cancels the no-op navigation', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-antenna', 'node-antenna');
+  assert.strictEqual(f.run(), true);
+  assert.strictEqual(f.ev.prevented, true);
+  assert.strictEqual(JSON.stringify(f.scrolled), JSON.stringify([['node-antenna', { behavior: 'smooth', block: 'start' }]]));
+});
+
+test('retap: a link to another hash is left to the router', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-packets', 'node-antenna');
+  assert.strictEqual(f.run(), false);
+  assert.strictEqual(f.ev.prevented, false);
+  assert.strictEqual(f.scrolled.length, 0);
+  const g = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/cd?section=node-antenna', 'node-antenna');
+  assert.strictEqual(g.run(), false, 'another node, same section');
+});
+
+test('retap: no section element (or a click elsewhere) is left alone', () => {
+  const f = retapFixture('#/nodes/ab?section=node-antenna', '#/nodes/ab?section=node-antenna', null);
+  assert.strictEqual(f.run(), false);
+  assert.strictEqual(f.ev.prevented, false);
+  const win = load().win;
+  assert.strictEqual(win.DeepLinkScroll.retap({ target: { closest: () => null }, preventDefault() { throw new Error('x'); } }, { hash: '', doc: {} }), false);
+});
+
+// F3 (review PR#1174): a modified click (new tab, new window, download) or
+// a middle/right button is the browser's, never a re-tap.
+test('retap: a modifier key or a non-primary button is left to the browser', () => {
+  const H = '#/nodes/ab?section=node-antenna';
+  for (const extra of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { button: 2 }]) {
+    const f = retapFixture(H, H, 'node-antenna', extra);
+    assert.strictEqual(f.run(), false, JSON.stringify(extra));
+    assert.strictEqual(f.ev.prevented, false, 'preventDefault on ' + JSON.stringify(extra));
+    assert.strictEqual(f.scrolled.length, 0, 'scrolled on ' + JSON.stringify(extra));
+  }
 });
 
 console.log(`\ntest-deep-link-scroll.js: ${passed} passed, ${failed} failed`);

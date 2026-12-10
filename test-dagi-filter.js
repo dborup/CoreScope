@@ -240,6 +240,45 @@ test('a link param wins over the saved choice and is saved like a pick', async (
   same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
 });
 
+test('#1039 nit 3: keep names a param the page owns: the rest is applied and saved, the kept one stays in the URL', async () => {
+  const s = load({ hash: '#/home?postnr=8000&kommune=0751' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), true);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' });
+  assert(/postnr=8000/.test(s.location.hash), 'postnr stays in the hash: ' + s.location.hash);
+  assert(/kommune=0751/.test(s.location.hash), 'kommune stays in the hash: ' + s.location.hash);
+});
+
+test('#1039 keep + #1040 putInUrl: a rewritten link keeps the page\'s own param where it was written', async () => {
+  // Two DAGI params besides postnr, so the link is rewritten (not "alone").
+  const s = load({ hash: '#/home?postnr=8000&landsdel=1081&kommune=0751&tab=x' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), true);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000&kommune=0751&tab=x');
+});
+
+test('#1211 H1: leaving kiosk onto a kept-param link keeps that param when the restored choice is unknown', async () => {
+  // A stale saved choice, never checked: the config loads while a kiosk
+  // link shows its own area. Home's link then restores it, validate()
+  // drops it, and the URL rewrite must leave postnr= for Home's init().
+  const s = load({ stored: { param: 'kommune', code: '9999' }, hash: '#/live?kiosk=1&kommune=0751' });
+  s.DF.syncFromUrl(s.location.hash);
+  await s.DF.enabled();
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' });
+  s.location.hash = '#/home?postnr=8000';
+  s.DF.syncFromUrl(s.location.hash, 'postnr');
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000');
+});
+
+test('#1039 nit 3: a link with only the kept param sets and saves nothing', async () => {
+  const s = load({ hash: '#/home?postnr=8000' });
+  assert.strictEqual(s.DF.syncFromUrl(s.location.hash, 'postnr'), false);
+  assert.strictEqual(s.DF.getSelected(), null);
+  assert.strictEqual(s.storage['meshcore-dagi-filter'], undefined);
+  assert.strictEqual(s.location.hash, '#/home?postnr=8000');
+});
+
 test('no DAGI param in the link keeps the saved choice', async () => {
   const s = load({ stored: { param: 'dkregion', code: '1082' } });
   assert.strictEqual(s.DF.syncFromUrl('#/nodes?tab=repeater&region=AAR'), false);
@@ -446,6 +485,22 @@ test('enabled(): true with layers, false when off or the request fails', async (
   assert.strictEqual(await load().DF.enabled(), true);
   assert.strictEqual(await load({ response: { enabled: false, layers: [] } }).DF.enabled(), false);
   assert.strictEqual(await load({ response: new Error('offline') }).DF.enabled(), false);
+});
+
+test('#1034 gapLinks(): the config\'s dagi.gapLinks, strings only; empty by default and before the config', async () => {
+  const none = load();
+  same(none.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'before the config');
+  await none.DF.enabled();
+  same(none.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'no gapLinks in the config');
+  const set = load({ response: Object.assign(makeConfig(), { gapLinks: { observerGuideUrl: '/observer/', hardwareUrl: 'https://x.example/hw' } }) });
+  await set.DF.enabled();
+  same(set.DF.gapLinks(), { observerGuideUrl: '/observer/', hardwareUrl: 'https://x.example/hw' });
+  const bad = load({ response: Object.assign(makeConfig(), { gapLinks: { observerGuideUrl: 7, hardwareUrl: { x: 1 } } }) });
+  await bad.DF.enabled();
+  same(bad.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' }, 'a non-string kept');
+  const notObj = load({ response: Object.assign(makeConfig(), { gapLinks: 'javascript:alert(1)' }) });
+  await notObj.DF.enabled();
+  same(notObj.DF.gapLinks(), { observerGuideUrl: '', hardwareUrl: '' });
 });
 
 test('selectedEntry(): null before the check, then the entry; a street member gives its group', async () => {
@@ -984,6 +1039,11 @@ test('XSS: a hostile name is text, never markup', async () => {
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(src), 'an HTML sink in the source');
 });
 
+// #740 M3d: the module listens for the customizer's settings event once, at
+// load, for the page's life; every other window listener is the panel's.
+const SETTINGS_EVENT = 'dagi-settings-changed';
+const panelCount = (win) => win.listeners.filter((l) => l.t !== SETTINGS_EVENT).length;
+
 test('release(): document and window listeners go, the container is let go, a later init() works', async () => {
   const s = load();
   const c = await mount(s);
@@ -992,7 +1052,8 @@ test('release(): document and window listeners go, the container is let go, a la
   assert.strictEqual(s.win.count('resize'), 1);
   s.DF.release(c);
   assert.strictEqual(s.doc.count(), 0);
-  assert.strictEqual(s.win.count(), 0);
+  assert.strictEqual(panelCount(s.win), 0);
+  assert.strictEqual(s.win.count(SETTINGS_EVENT), 1, 'the module\'s settings listener is one, for the page\'s life');
   assert.strictEqual(s.clock.size, 0, 'a pending timer outlived release()');
   // a sync after release must not touch the old DOM
   s.DF.syncFromUrl('#/nodes?kommune=0751');
@@ -1006,7 +1067,7 @@ test('close() drops the listeners open() added; reopening does not stack them', 
   const c = await mount(s);
   for (let i = 0; i < 3; i++) { s.dispatch(one(c, 'dagi-trigger'), 'click'); s.dispatch(s.doc.body, 'click'); }
   assert.strictEqual(s.doc.count(), 0);
-  assert.strictEqual(s.win.count(), 0);
+  assert.strictEqual(panelCount(s.win), 0);
   s.dispatch(one(c, 'dagi-trigger'), 'click');
   s.dispatch(s.win, 'resize');
   assert.strictEqual(s.clock.size, 1);
@@ -1072,7 +1133,7 @@ test('perf: parsing and normalising 720 areas, and one search over them, each un
 test('app.js: the router syncs DAGI links right after the region links, before init()', () => {
   const src = fs.readFileSync('public/app.js', 'utf8');
   const region = src.indexOf('RegionFilter.syncFromUrl(location.hash)');
-  const dagi = src.indexOf('DagiFilter.syncFromUrl(location.hash)');
+  const dagi = src.indexOf('DagiFilter.syncFromUrl(location.hash, ');
   const init = src.indexOf('pages[basePage].init(app, routeParam)');
   assert.ok(region > 0 && dagi > region && dagi < init, `region ${region}, dagi ${dagi}, init ${init}`);
 });
@@ -1277,6 +1338,43 @@ test('Share: a failed copy shows no check', async () => {
   assert.strictEqual(s.copied.length, 1);
   assert.strictEqual(iconOf(one(c, 'dagi-share')), SHARE_ICON);
   assert.strictEqual(one(c, 'dagi-share-status').textContent, '');
+});
+
+/* ---------- #1039 M1: entryFor and shareOrCopy, for Home's Find your area ---------- */
+
+test('#1039 entryFor: any code to its entry without touching the selection; a member gives its group', async () => {
+  const s = load({ stored: { param: 'kommune', code: '0751' } });
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '8000' }), null, 'null before the config');
+  await s.DF.enabled();
+  same(s.DF.entryFor({ param: 'postnr', code: '8000' }),
+    { layer: 'postnummer', param: 'postnr', code: '8000', name: 'Aarhus C', label: '8000 Aarhus C', title: 'Postnr', codes: null });
+  const g = s.DF.entryFor({ param: 'postnr', code: '1200' });
+  assert.strictEqual(g.code, '1050', 'a street-postcode member gives its group key');
+  assert.ok(g.label.startsWith('1050–') && g.label.endsWith(' København K'), g.label);
+  assert.ok(Array.isArray(g.codes) && g.codes.includes('1200'));
+  assert.strictEqual(s.DF.entryFor({ param: 'postnr', code: '9999' }), null);
+  assert.strictEqual(s.DF.entryFor({ param: 'nope', code: '8000' }), null);
+  assert.strictEqual(s.DF.entryFor(null), null);
+  same(s.DF.getSelected(), { param: 'kommune', code: '0751' }, 'the selection is untouched');
+  same(JSON.parse(s.storage['meshcore-dagi-filter']), { param: 'kommune', code: '0751' }, 'the storage is untouched');
+  same(s.replaced, [], 'the URL is untouched');
+});
+
+test('#1039 shareOrCopy: copies with a callback on desktop; touch with navigator.share opens the sheet', async () => {
+  const s = load();
+  let ok = 0;
+  s.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  same(s.copied, ['https://mesh.example/p?postnr=8000']);
+  assert.strictEqual(ok, 1);
+  const t = load({ touch: true, share: () => Promise.resolve() });
+  t.DF.shareOrCopy('https://mesh.example/p?postnr=8000', '8000 Aarhus C', () => { ok++; });
+  await flush();
+  same(t.shared, [{ title: '8000 Aarhus C', url: 'https://mesh.example/p?postnr=8000' }]);
+  same(t.copied, []);
+  const f = load({ touch: true, share: () => Promise.reject(new Error('no')) });
+  f.DF.shareOrCopy('https://mesh.example/p?postnr=8000', 'x', null);
+  await flush();
+  same(f.copied, ['https://mesh.example/p?postnr=8000'], 'a failed sheet copies');
 });
 
 /* ---------- run ---------- */

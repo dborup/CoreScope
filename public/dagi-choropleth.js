@@ -34,12 +34,31 @@
  * with no value, and Christiansø (outsideKommune: 0.35 km², one node there
  * is 286 per 100 km²), are left out of the scale and drawn in the no-data
  * colour (#1002 owner decision 5). Zero is a value.
+ *
+ * #1034 M2, the gap mode: show() and restyle() take a fifth argument
+ * {gap: true}. Then valueOf(r) is 1 for an area of the gap list and 0 for
+ * any other, and the map has two colours: --dagi-gap for the gap areas
+ * (Christiansø too: it is a kommune like any other here) and the no-data
+ * colour for the rest. The same shapes are restyled; nothing is fetched.
+ *
+ * #1119: the tooltip's third line is the area's population ("Population:
+ * 63,214", "—" when unknown), from the rows' `population` (the server sums
+ * landsdel and region from their kommuner): no request of its own.
  */
 (function () {
   var STEPS = 5;
   var NO_DATA = '--dagi-choro-none';
+  // #1034 M2: the gap mode's one colour, and its slot (not a ramp step).
+  var GAP_VAR = '--dagi-gap';
+  var GAP_SLOT = 'gap';
 
   /* ---------- pure helpers (tested) ---------- */
+
+  /** The tooltip's population line: grouped as en-US, a dash for none. */
+  function popText(v) {
+    var n = num(v);
+    return 'Population: ' + (n == null || n < 0 ? '\u2014' : Math.round(n).toLocaleString('en-US'));
+  }
 
   function num(v) {
     if (v == null || v === '' || typeof v === 'boolean') return null;
@@ -76,6 +95,7 @@
   }
 
   function colorVar(slot) {
+    if (slot === GAP_SLOT) return GAP_VAR;
     return slot >= 1 && slot <= STEPS && slot === Math.floor(slot) ? '--dagi-choro-' + slot : NO_DATA;
   }
 
@@ -106,9 +126,26 @@
     return { values: values, edges: edges, classes: classes, max: max, lows: lows, highs: highs, slotOf: slotOf };
   }
 
+  /** #1034 M2: the gap mode's scale: a gap area (valueOf 1) takes
+   *  GAP_SLOT, any other area the no-data slot. count: the gap areas. */
+  function gapScale(rows, valueOf) {
+    var slotOf = new Map(), count = 0;
+    (rows || []).forEach(function (r) {
+      var on = num(valueOf(r)) > 0;
+      if (on) count++;
+      slotOf.set(rowKey(r), on ? GAP_SLOT : 0);
+    });
+    return { gap: true, count: count, values: [], edges: [], classes: 0, max: null, lows: [], highs: [], slotOf: slotOf };
+  }
+
   /** Legend items [{cssVar, from, to, label}], one per class, then no data.
-   *  fmt is the metric's own format (the comparison's convention). */
+   *  fmt is the metric's own format (the comparison's convention). In the
+   *  gap mode: the gap colour (fmt(1) and how many), then the rest (fmt(0)). */
   function legend(s, fmt) {
+    if (s.gap) {
+      return [{ cssVar: GAP_VAR, from: 1, to: 1, label: fmt(1) + ' (' + s.count + ')' },
+        { cssVar: NO_DATA, from: 0, to: 0, label: fmt(0) }];
+    }
     var out = [];
     for (var c = 0; c < s.classes; c++) {
       var from = s.lows[c], to = s.highs[c];
@@ -124,7 +161,7 @@
   var THEME_VARS = (function () {
     var v = [];
     for (var i = 1; i <= STEPS; i++) v.push(colorVar(i));
-    return v.concat([NO_DATA, '--border', '--text-muted']);
+    return v.concat([NO_DATA, GAP_VAR, '--border', '--text-muted']);
   })();
 
   /* ---------- the layer ---------- */
@@ -198,6 +235,11 @@
     return { Shape: Shape, Group: Group };
   }
 
+  /** The scale for a draw: the gap mode's two colours, else the quantiles. */
+  function scaleFor(rows, valueOf, mode) {
+    return mode && mode.gap ? gapScale(rows, valueOf) : scale(rows, valueOf);
+  }
+
   function now() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
   }
@@ -241,13 +283,14 @@
 
     /** The tooltip of shape sh, built when it opens (Leaflet calls the
      *  group's content function then, with the shape under the pointer),
-     *  so a draw makes no tooltip DOM: name and value as textContent, so an
-     *  area name cannot inject markup. */
+     *  so a draw makes no tooltip DOM: name, value and population (#1119)
+     *  as textContent, so an area name cannot inject markup. */
     function tooltipOf(sh) {
       var tip = doc.createElement('div');
       tip.className = 'dagi-choro-tip';
       tip.appendChild(doc.createElement('strong')).textContent = sh.name;
       tip.appendChild(doc.createElement('div')).textContent = sh.label;
+      tip.appendChild(doc.createElement('div')).textContent = popText(sh.pop);
       return tip;
     }
 
@@ -257,6 +300,7 @@
     function colours() {
       var pal = [];
       for (var i = 0; i <= STEPS; i++) pal.push(color(i));
+      pal[GAP_SLOT] = color(GAP_SLOT);
       return { pal: pal, line: outline() };
     }
 
@@ -281,7 +325,7 @@
       var list = [];
       var s = Infinity, w = Infinity, n = -Infinity, ea = -Infinity;
       decoded.forEach(function (x) {
-        var sh = { poly: null, name: x.name, label: '' };
+        var sh = { poly: null, name: x.name, label: '', pop: null };
         var p = sh.poly = new cls.Shape(x.d.rings, { weight: 0.6, opacity: 0.9, fillOpacity: 0.72, className: 'dagi-choro-shape dagi-choro-k-' + String(x.key).replace(/[^\w-]/g, ''), color: col.line, fillColor: col.pal[sc.slotOf.get(x.key) || 0] }, x.d.bounds);
         p.key = x.key;
         p.on('click', function () { if (opts.onPick) opts.onPick(x.key); });
@@ -314,9 +358,10 @@
         var r = byKey.get(k);
         var v = r ? num(valueOf(r)) : null;
         var label = v == null ? 'No data' : fmt(v);
-        if (r && r.outsideKommune) label += ' (outside the colour scale)';
+        if (r && r.outsideKommune && !sc.gap) label += ' (outside the colour scale)';
         sh.name = (r && r.name) || sh.name;
         sh.label = label;
+        sh.pop = r ? r.population : null;
       });
       lastScale = sc;
       return sc;
@@ -324,18 +369,18 @@
 
     /** A metric or theme change: every colour is read again (the fills and
      *  the outline), so the map and the legend use the same ramp. */
-    function restyle(rows, valueOf, fmt) {
-      return apply(rows, valueOf, fmt, scale(rows, valueOf), colours());
+    function restyle(rows, valueOf, fmt, mode) {
+      return apply(rows, valueOf, fmt, scaleFor(rows, valueOf, mode), colours());
     }
 
-    function show(layer, rows, valueOf, fmt) {
+    function show(layer, rows, valueOf, fmt, mode) {
       var gen = ++generation;
-      if (layer === current && group) { restyle(rows, valueOf, fmt); return Promise.resolve(); }
+      if (layer === current && group) { restyle(rows, valueOf, fmt, mode); return Promise.resolve(); }
       remove();
       current = layer;
       return load(layer).then(function (resp) {
         if (gen !== generation) return;
-        var sc = scale(rows, valueOf);
+        var sc = scaleFor(rows, valueOf, mode);
         draw(layer, resp, colours(), sc);
         apply(rows, valueOf, fmt, sc, null);
       }, function (err) {
@@ -358,6 +403,6 @@
   window.DagiChoropleth = {
     create: create,
     THEME_VARS: THEME_VARS,
-    _test: { shapeClasses: shapeClasses, quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend },
+    _test: { popText: popText, shapeClasses: shapeClasses, quantileEdges: quantileEdges, classOf: classOf, rampSlot: rampSlot, colorVar: colorVar, scale: scale, legend: legend, gapScale: gapScale, scaleFor: scaleFor },
   };
 })();

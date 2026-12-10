@@ -256,6 +256,14 @@ type Command struct {
 	// also the request id, ClaimID the claim and Photo its files.
 	PhotoID string      `json:"photoId,omitempty"`
 	Photo   *PhotoFiles `json:"photo,omitempty"`
+	// AccountID and AccountGen (#1145, OpPhotoSubmit only, both or
+	// neither): a signed-in owner's upload, from the account and the
+	// session generation of its token. The ingestor then takes the photo
+	// for the claim whose details are in force while the account still has
+	// an active verified link to the node (PhotoOwnerUploadSQL), with no
+	// upload window.
+	AccountID  string `json:"accountId,omitempty"`
+	AccountGen int64  `json:"accountGen,omitempty"`
 }
 
 // ErrInvalidCommand is a command that breaks the shared rules.
@@ -375,6 +383,10 @@ func (e Edit) ClearOnly() bool {
 // every file it reads: it never trusts the queue.
 func (c Command) Validate() error {
 	if !validID(c.RequestID) {
+		return ErrInvalidCommand
+	}
+	if (c.AccountID != "" || c.AccountGen != 0) &&
+		(c.Op != OpPhotoSubmit || len(c.AccountID) != ownerAccountIDLen || !validID(c.AccountID) || c.AccountGen < 1) {
 		return ErrInvalidCommand
 	}
 	switch c.Op {

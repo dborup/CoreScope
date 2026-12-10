@@ -32,6 +32,11 @@
  */
 'use strict';
 
+// The repository's URL, the one place every link to it is built from: the
+// drawer's releases link below and the observer Position help's owner-guide
+// link (observer-approx.js, #1182).
+window.SOURCE_REPO_URL = 'https://github.com/dborup/CoreScope';
+
 (function () {
   if (typeof document === 'undefined') return;
 
@@ -99,7 +104,7 @@
   // #614), cached for the page lifetime -- failures included -- so opening
   // or re-opening the drawer adds no requests. Values are written
   // with textContent / title only.
-  var RELEASES_URL = 'https://github.com/dborup/CoreScope/releases';
+  var RELEASES_URL = window.SOURCE_REPO_URL + '/releases';
   var versionRequested = false;
 
   function healthField(h, k) {

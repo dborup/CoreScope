@@ -176,11 +176,12 @@ test('currentHeight: the profile badge and wording for each source', () => {
     sourceLabel: (s) => ({ owner: 'set by the node owner', 'dsm-estimate': 'estimated from surface model' })[s] || '' };
   const o = AC.currentHeight({ antennaM: 18.5, antennaSource: 'owner', assumed: false }, TP);
   eq([o.height, o.label, o.badge.key], ['18.5 m', 'set by the node owner', 'owner']);
-  assert.ok(o.text.startsWith('This site\u2019s height: 18.5 m, set by the node owner. Your own path profiles may use another height'), o.text);
+  // #1033 E: one sentence naming the source; the viewer note is the tooltip.
+  assert.strictEqual(o.text, 'This site\u2019s height: 18.5 m, source: set by the node owner.');
   const e = AC.currentHeight({ antennaM: 22, antennaSource: 'dsm-estimate', assumed: true }, TP);
   eq([e.height, e.badge.key], ['22 m', 'estimate']);
   const p = AC.currentHeight({ antennaM: 10, antennaSource: 'role-default', assumed: true, estimatePending: true }, null);
-  assert.ok(/^This site\u2019s height: 10 m, role-default\. A path profile may still raise it/.test(p.text), p.text);
+  assert.strictEqual(p.text, 'This site\u2019s height: 10 m, source: role-default (a path profile may raise it to a surface estimate).');
   for (const bad of [null, {}, { antennaM: '18', antennaSource: 'owner' }, { antennaM: 18 }, { antennaM: NaN, antennaSource: 'owner' }]) {
     assert.strictEqual(AC.currentHeight(bad, TP), null, JSON.stringify(bad));
   }
@@ -439,7 +440,7 @@ test('buildClaimBody: a details set sends only the given fields, both contacts i
   const empty = AC.buildClaimBody({ height: KEEP, details: DET({}) });
   assert.ok(empty.error && !empty.body && empty.field === 'details', JSON.stringify(empty));
   // Unknown enum values are not sent.
-  eq(AC.buildClaimBody({ details: DET({ antennaType: 'dish', installation: 'tree', power: { wind: true }, gainRaw: '3' }) }).body, { details: { gainDbi: 3 } });
+  eq(AC.buildClaimBody({ details: DET({ antennaType: 'dish', installation: 'garage', power: { wind: true }, gainRaw: '3' }) }).body, { details: { gainDbi: 3 } });
 });
 
 test('buildClaimBody: a bad value is refused with the field to focus, nothing sent', () => {
@@ -502,7 +503,7 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
   assert.ok(!/ZZADMIN9/.test(v) && /ZZPUBLIC7/.test(v), v);
   const pf = AC.stationPrefill(leaked);
   assert.ok(!/ZZADMIN9/.test(JSON.stringify(pf)) && !('contactAdmin' in pf), JSON.stringify(pf));
-  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: 'ZZPUBLIC7', hardware: '', hardwareModel: '' });
+  eq(AC.stationPrefill(leaked), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: 'ZZPUBLIC7', hardware: '', hardwareModel: '' });
   // The public contact empty or missing: no `contactPublic || contactAdmin`
   // fallback, in the block or in the pre-fill (which would then publish the
   // admin contact). Review PR#908 F2.
@@ -511,13 +512,13 @@ test('stationView and stationPrefill never carry contactAdmin, even if a respons
     const sv = AC.stationView(r);
     eq(sv.rows, [['Antenna', 'Omni']]);
     assert.ok(!/ZZADMIN9/.test(JSON.stringify(sv)), JSON.stringify(sv));
-    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
+    eq(AC.stationPrefill(r), { antennaType: 'omni', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: '', hardware: '', hardwareModel: '' });
     // Only the admin contact: nothing to show at all.
     assert.strictEqual(AC.stationView({ details: Object.assign({ contactAdmin: 'ZZADMIN9' }, pub) }), null);
   }
   eq(AC.stationPrefill({ details: { gainDbi: 6, power: ['mains', 'wind'] } }).gainRaw, '6.0');
   eq(AC.stationPrefill({ details: { power: ['mains', 'wind'] } }).power, { mains: true });
-  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', contactPublic: '', hardware: '', hardwareModel: '' });
+  eq(AC.stationPrefill(null), { antennaType: '', gainRaw: '', power: {}, installation: '', installationNote: '', contactPublic: '', hardware: '', hardwareModel: '' });
 });
 
 test('storedInfo keeps the code, parts and height only: no detail, no contact (U4)', () => {

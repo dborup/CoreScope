@@ -26,10 +26,11 @@ package main
 // session is only handed to the browser that holds the redeem secret, whose
 // hash alone is stored here.
 //
-// Sign-in by signature (#1018 M1b): the server checked the companion's
-// ed25519 signature over its challenge and queued login-signed; Validate
-// checks it again here, and insertSignedLogin stores the sign-in proven at
-// once (an unexpired challenge, used once), for the same redeem.
+// Sign-in by signature (#1170 M2) never reaches this file: the server
+// checks the signature and signs a companion that is already on an account
+// in by itself, with no command and no write. A signature never creates an
+// account (owner decision 2026-12-05); #1018 M1b's login-signed op is gone,
+// so an old queued file of it is refused by Validate as an unknown op.
 //
 // Writes carry the session generation of the token that asked for them; a
 // command whose generation is no longer the account's is refused, so nothing
@@ -64,7 +65,7 @@ var (
 	errTooManyMyNodes    = errors.New("the list has reached its maximum number of nodes")
 	errAccountReqExpired = errors.New("the request expired before it could be processed")
 	errAccountStorage    = errors.New("the request could not be saved")
-	errChallengeUsed     = errors.New("this challenge was used already, please sign in again")
+	errChallengeUsed     = errors.New("this challenge was used already, please try again")
 )
 
 // pendingLogin is one code waiting for its companion's advert: a sign-in,
@@ -100,6 +101,12 @@ type accountRunner struct {
 	// insert; rebuilt with pending.
 	links  pendingCodes[pendingLink]
 	loaded bool
+	// passkeys is accounts.passkeys.enabled (#1170): a passkey-add is
+	// refused while it is off; removing or recording use still applies.
+	passkeys bool
+	// snapshot is the daily owner snapshot's config (#1114 M4b); nil while
+	// owner accounts are off, and then no snapshot is written.
+	snapshot *ownerSnapshotConfig
 }
 
 // isBlacklisted reports whether pubkey is in nodeBlacklist.
@@ -109,12 +116,13 @@ func (r *accountRunner) isBlacklisted(pubkey string) bool {
 
 func newAccountRunner(store *Store, cfg *account.Config) *accountRunner {
 	return &accountRunner{
-		store:   store,
-		queue:   channelregistry.NewQueue(account.QueueDir(store.path)),
-		limits:  cfg.Limits(),
-		now:     time.Now,
-		pending: pendingCodes[pendingLogin]{},
-		links:   pendingCodes[pendingLink]{},
+		store:    store,
+		queue:    channelregistry.NewQueue(account.QueueDir(store.path)),
+		limits:   cfg.Limits(),
+		passkeys: cfg.PasskeysRequested(),
+		now:      time.Now,
+		pending:  pendingCodes[pendingLogin]{},
+		links:    pendingCodes[pendingLink]{},
 	}
 }
 
@@ -228,8 +236,8 @@ func (s *Store) proveLogin(ctx context.Context, id, pubkey, hash string, nowMs i
 // lands on the same account. An unknown companion creates a new account
 // with it as the first companion; a known one refreshes the account's and
 // the companion's last sign-in. Three statements either way, one indexed
-// lookup among them. Shared by both proofs: an advert with the code
-// (proveLogin) and a signed challenge (insertSignedLogin).
+// lookup among them. Used by the advert proof with the code
+// (proveLogin), the only way an account is created.
 func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (string, int64, error) {
 	var aid, iid string
 	gen := int64(1) // a new account's first generation (the column default)
@@ -261,59 +269,6 @@ func signInAccount(ctx context.Context, q queryer, pubkey string, nowMs int64) (
 		}
 	}
 	return aid, gen, nil
-}
-
-// insertSignedLogin stores a sign-in the companion proved by signing the
-// server's challenge (#1018 M1b): proven at once, under the account's
-// current generation, for the server to redeem as any proven sign-in.
-// Validate checked the signature already; here the challenge must not have
-// expired, and must not have proven a sign-in before (the challenge's
-// nonce is kept as the row's code). A replayed command (its request id) is
-// answered with the stored status.
-func (s *Store) insertSignedLogin(ctx context.Context, cmd account.Command, _ account.Limits, nowMs int64) (string, error) {
-	_, nonce, exp, ok := account.ParseSignChallenge(cmd.Challenge)
-	if !ok {
-		return "", account.ErrInvalidCommand
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM account_proofs WHERE request_id = ?`, cmd.RequestID).Scan(&status)
-	if err == nil {
-		return status, nil
-	}
-	if err != sql.ErrNoRows {
-		return "", err
-	}
-	if nowMs > exp {
-		return "", errAccountReqExpired
-	}
-	var used int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_proofs WHERE pubkey = ? AND kind = 'login' AND code = ?`,
-		cmd.PubKey, nonce).Scan(&used); err != nil {
-		return "", err
-	}
-	if used > 0 {
-		return "", errChallengeUsed
-	}
-	aid, gen, err := signInAccount(ctx, tx, cmd.PubKey, nowMs)
-	if err != nil {
-		return "", err
-	}
-	created := cmd.CreatedAt
-	if created <= 0 {
-		created = nowMs
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO account_proofs
-		(request_id, kind, account_id, pubkey, code, redeem_hash, status, created_at, expires_at, proven_at, proven_gen)
-		VALUES (?, 'login', ?, ?, ?, ?, 'proven', ?, ?, ?, ?)`,
-		cmd.RequestID, aid, cmd.PubKey, nonce, cmd.RedeemHash, created, exp, nowMs, gen); err != nil {
-		return "", err
-	}
-	return account.StatusProven, tx.Commit()
 }
 
 // insertLogin stores a new pending sign-in, or reports the stored status of
@@ -416,8 +371,14 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 			return err
 		}
 	case account.OpProfileSet:
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET display_name = ? WHERE account_id = ?`,
-			nullString(*cmd.DisplayName), aid); err != nil {
+		// #1186: show_name_public is the opt-in to show the name on the
+		// public owner list. A write without it keeps it; clearing the name
+		// turns it off, so a later name is never shown without a new opt-in.
+		// A nil ShowNamePublic is bound as NULL (database/sql), so
+		// COALESCE keeps the stored flag.
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET display_name = ?1,
+			show_name_public = CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(?2, show_name_public) END WHERE account_id = ?3`,
+			nullString(*cmd.DisplayName), cmd.ShowNamePublic, aid); err != nil {
 			return err
 		}
 	case account.OpRedeem:
@@ -434,6 +395,10 @@ func (s *Store) applyAccountWrite(ctx context.Context, cmd account.Command, l ac
 		}
 	case account.OpIdentityRemove, account.OpIdentityLabel:
 		if err := applyIdentityWrite(ctx, tx, cmd); err != nil {
+			return err
+		}
+	case account.OpPasskeyAdd, account.OpPasskeyRemove, account.OpPasskeyUsed:
+		if err := applyPasskeyWrite(ctx, tx, cmd, nowMs); err != nil {
 			return err
 		}
 	case account.OpDelete:
@@ -484,6 +449,9 @@ func deleteAccounts(ctx context.Context, tx *sql.Tx, nowMs int64, where string, 
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM account_proofs WHERE account_id IN (`+sel+`)`, args...); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM account_passkeys WHERE account_id IN (`+sel+`)`, args...); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE `+where, args...)
@@ -622,13 +590,14 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 	if cmd.CreatedAt > 0 && nowMs-cmd.CreatedAt > ttl.Milliseconds() {
 		return fail(errAccountReqExpired)
 	}
+	if cmd.Op == account.OpPasskeyAdd && !r.passkeys {
+		return fail(errPasskeysOff)
+	}
 	switch {
-	case cmd.Op == account.OpLogin || cmd.Op == account.OpLoginSigned || cmd.Op == account.OpLink ||
+	case cmd.Op == account.OpLogin || cmd.Op == account.OpLink ||
 		cmd.Op == account.OpIdentityAdd || cmd.Op == account.OpIdentityAddSigned:
 		insert := r.store.insertLogin
 		switch cmd.Op {
-		case account.OpLoginSigned:
-			insert = r.store.insertSignedLogin
 		case account.OpLink:
 			insert = r.store.insertLinks
 		case account.OpIdentityAdd:
@@ -644,6 +613,10 @@ func (r *accountRunner) apply(ctx context.Context, data []byte) account.Result {
 		}
 		res.Status = status
 		return res
+	case cmd.Op == account.OpSignInTouch:
+		if err := r.store.touchSignIn(ctx, cmd, nowMs, r.isBlacklisted); err != nil {
+			return fail(err)
+		}
 	case account.IsAdminOp(cmd.Op):
 		if err := r.store.applyAdminLink(ctx, cmd, nowMs); err != nil {
 			return fail(err)
@@ -663,7 +636,7 @@ func userFacingAccountError(err error) string {
 	switch {
 	case errors.Is(err, errTooManyLogins), errors.Is(err, errTooManyKeyLogins), errors.Is(err, errAccountNotFound),
 		errors.Is(err, errSessionEnded), errors.Is(err, errTooManyMyNodes), errors.Is(err, errAccountReqExpired),
-		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err):
+		errors.Is(err, errChallengeUsed), errors.Is(err, account.ErrInvalidCommand), isLinkOutcome(err), isIdentityOutcome(err), isPasskeyOutcome(err):
 		return err.Error()
 	}
 	log.Printf("[accounts] command failed: %v", err)
@@ -683,6 +656,7 @@ func (r *accountRunner) Prune(ctx context.Context) {
 	if _, err := r.queue.Prune(now, r.limits.ResultTTL, r.limits.MaxResults); err != nil {
 		log.Printf("[accounts] queue prune failed: %v", err)
 	}
+	r.snapshotOwners(ctx)
 }
 
 // Start runs RunOnce every tick and Prune every pruneEvery. The returned func
