@@ -6,8 +6,9 @@
  *
  * The real roles.js and observers.js run in a vm sandbox (the #1563 test's
  * pattern, with a seam that exposes loadObservers); /api/config/client and
- * the limit's timer are held by the test. ObserverScore.computeAll is a spy
- * that records the client config it scored with.
+ * the limit's timer are held by the test. observer-score.js is the real
+ * module; only ObserverScore.computeAll is a spy that records the client
+ * config it scored with.
  *
  * Run: node test-issue-1243-observers-config-wait.js
  */
@@ -91,9 +92,12 @@ function sandbox() {
       ? { observers: [{ id: 'OBS1', name: 'One', last_seen: new Date().toISOString() }] }
       : (url.indexOf('clock-skew') >= 0 ? [] : {})),
   });
-  ctx.window.ObserverScore = {
+  // The real observer-score.js (loadObservers also calls its
+  // loadCalibrations since #1183 M3); only computeAll is swapped for the spy.
+  run('observer-score.js');
+  ctx.window.ObserverScore = Object.assign({}, ctx.window.ObserverScore, {
     computeAll: (list) => { scored.push(ctx.window.OBSERVER_SCORE_CONFIG); return new Map(); },
-  };
+  });
   const src = fs.readFileSync(path.join(__dirname, 'public', 'observers.js'), 'utf8');
   const lastClose = src.lastIndexOf('})();');
   run(null, src.slice(0, lastClose) + '\n  window.__test_loadObservers = loadObservers;\n})();\n');
