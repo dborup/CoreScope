@@ -29,14 +29,20 @@ func path1225(prefixes ...string) string {
 // feed1225 adds transmissions to a test store, one per path, with
 // increasing IDs.
 type feed1225 struct {
-	s  *PacketStore
-	r  *propResolver
-	id int
+	s     *PacketStore
+	r     *propResolver
+	id    int
+	after func() // when set, called after each transmission
 }
 
 func (f *feed1225) tx(at time.Time, observer string, prefixes ...string) {
 	f.id++
+	f.s.prop.mu.Lock() // as ingest does (propIngestTxsLocked): requests may run concurrently
 	f.s.prop.addTx(f.r, propTx(f.id, RouteFlood, at, propObs(observer, path1225(prefixes...))))
+	f.s.prop.mu.Unlock()
+	if f.after != nil {
+		f.after()
+	}
 }
 
 func kmOf(a, b nodeInfo) float64 { return haversineKm(a.Lat, a.Lon, b.Lat, b.Lon) }
@@ -52,51 +58,7 @@ func kmOf(a, b nodeInfo) float64 { return haversineKm(a.Lat, a.Lon, b.Lat, b.Lon
 // the observer end (never judged). The B repeaters have a local neighbour
 // that hears nothing far, so they are not isolated.
 func TestPropagation_CoMovingClusterIsSuspect_1225(t *testing.T) {
-	a := []nodeInfo{
-		n1225("c001", "repeater", 59.07, 10.65), // M
-		n1225("c002", "repeater", 59.10, 10.66), // O, also an observer
-		n1225("c003", "repeater", 59.40, 10.74), // S
-		n1225("c004", "room", 59.08, 10.65),     // R
-	}
-	bLat := []float64{56.02, 55.78, 55.80, 56.05, 55.90, 55.75, 55.98, 55.85}
-	bLon := []float64{12.31, 12.57, 13.00, 12.70, 12.45, 12.85, 12.55, 12.35}
-	var b []nodeInfo
-	for i := range bLat {
-		b = append(b, n1225("d00"+string(rune('0'+i)), "repeater", bLat[i], bLon[i]))
-	}
-	bl := n1225("d0ff", "repeater", 55.85, 12.60) // B's local neighbour
-	nodes := append(append(append([]nodeInfo{}, a...), b...), bl)
-	for _, x := range a {
-		for _, y := range b {
-			if km := kmOf(x, y); km < 330 || km > 430 {
-				t.Fatalf("test shape: %s-%s %.0f km", x.PublicKey[:4], y.PublicKey[:4], km)
-			}
-		}
-	}
-	obsO := strings.ToUpper(propKey("c002"))
-	s, r := propTestStore(nodes, []string{obsO})
-	f := &feed1225{s: s, r: r}
-	pk := func(n nodeInfo) string { return n.PublicKey[:4] }
-	tIdx := 0
-	for _, d := range []int{1, 3, 5, 7, 9} {
-		for _, hr := range []int{8, 9, 10} {
-			at := time.Date(2026, 12, 4-d, hr, 20, 0, 0, time.UTC)
-			// on board: M-O-S and R-M are relay neighbours under 100 km
-			f.tx(at, "x", pk(a[0]), pk(a[1]), pk(a[2]))
-			f.tx(at, "x", pk(a[3]), pk(a[0]))
-			// at B: every B repeater next to its local neighbour
-			for _, y := range b {
-				f.tx(at, "x", pk(y), pk(bl))
-			}
-			// long edges heard by O: M, S, R relay a B repeater ...
-			for ai, x := range []nodeInfo{a[0], a[2], a[3]} {
-				f.tx(at, obsO, pk(b[(tIdx+3*ai)%len(b)]), pk(x))
-			}
-			// ... and O hears one directly (O is the observer end)
-			f.tx(at, obsO, pk(b[(tIdx+5)%len(b)]))
-			tIdx++
-		}
-	}
+	s := feedCoMovingCluster1225(t, nil)
 	resp := s.GetPropagation(propMaxHours)
 	isA := func(p string) bool { return strings.HasPrefix(p, "c00") }
 	n, maxHours, direct := 0, 0, 0
@@ -127,6 +89,61 @@ func TestPropagation_CoMovingClusterIsSuspect_1225(t *testing.T) {
 	if len(resp.SuspectEdges) != n {
 		t.Fatalf("suspectEdges %d, want the %d A<->B edges", len(resp.SuspectEdges), n)
 	}
+}
+
+// feedCoMovingCluster1225 is the store of CoMovingClusterIsSuspect_1225,
+// fed one transmission at a time; after (when set) runs after each.
+func feedCoMovingCluster1225(t *testing.T, after func(s *PacketStore)) *PacketStore {
+	t.Helper()
+	a := []nodeInfo{
+		n1225("c001", "repeater", 59.07, 10.65), // M
+		n1225("c002", "repeater", 59.10, 10.66), // O, also an observer
+		n1225("c003", "repeater", 59.40, 10.74), // S
+		n1225("c004", "room", 59.08, 10.65),     // R
+	}
+	bLat := []float64{56.02, 55.78, 55.80, 56.05, 55.90, 55.75, 55.98, 55.85}
+	bLon := []float64{12.31, 12.57, 13.00, 12.70, 12.45, 12.85, 12.55, 12.35}
+	var b []nodeInfo
+	for i := range bLat {
+		b = append(b, n1225("d00"+string(rune('0'+i)), "repeater", bLat[i], bLon[i]))
+	}
+	bl := n1225("d0ff", "repeater", 55.85, 12.60) // B's local neighbour
+	nodes := append(append(append([]nodeInfo{}, a...), b...), bl)
+	for _, x := range a {
+		for _, y := range b {
+			if km := kmOf(x, y); km < 330 || km > 430 {
+				t.Fatalf("test shape: %s-%s %.0f km", x.PublicKey[:4], y.PublicKey[:4], km)
+			}
+		}
+	}
+	obsO := strings.ToUpper(propKey("c002"))
+	s, r := propTestStore(nodes, []string{obsO})
+	f := &feed1225{s: s, r: r}
+	if after != nil {
+		f.after = func() { after(s) }
+	}
+	pk := func(n nodeInfo) string { return n.PublicKey[:4] }
+	tIdx := 0
+	for _, d := range []int{1, 3, 5, 7, 9} {
+		for _, hr := range []int{8, 9, 10} {
+			at := time.Date(2026, 12, 4-d, hr, 20, 0, 0, time.UTC)
+			// on board: M-O-S and R-M are relay neighbours under 100 km
+			f.tx(at, "x", pk(a[0]), pk(a[1]), pk(a[2]))
+			f.tx(at, "x", pk(a[3]), pk(a[0]))
+			// at B: every B repeater next to its local neighbour
+			for _, y := range b {
+				f.tx(at, "x", pk(y), pk(bl))
+			}
+			// long edges heard by O: M, S, R relay a B repeater ...
+			for ai, x := range []nodeInfo{a[0], a[2], a[3]} {
+				f.tx(at, obsO, pk(b[(tIdx+3*ai)%len(b)]), pk(x))
+			}
+			// ... and O hears one directly (O is the observer end)
+			f.tx(at, obsO, pk(b[(tIdx+5)%len(b)]))
+			tIdx++
+		}
+	}
+	return s
 }
 
 // Control: a genuine opening. A hilltop repeater (H) with five local

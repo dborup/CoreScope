@@ -14,14 +14,20 @@ import (
 // the 14-day snapshot of a short window (finding 2) and the snapshot's
 // buffer sizing (finding 3).
 
-// propRunTreeMin is the JSON response with propCoMovingTreeMin set to min.
+// propRunTreeMin is the JSON response with propCoMovingTreeMin set to min,
+// judged afresh (the shared verdicts of round 3 are dropped first).
 func propRunTreeMin(t *testing.T, s *PacketStore, min int) string {
 	t.Helper()
 	defer func(v int) { propCoMovingTreeMin = v }(propCoMovingTreeMin)
 	propCoMovingTreeMin = min
+	s.prop.judged.Store(nil)
+	runs := s.prop.judgeRuns.Load()
 	js, err := json.Marshal(s.GetPropagation(propMaxHours))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.prop.judgeRuns.Load() != runs+1 {
+		t.Fatal("the request did not judge the index")
 	}
 	return string(js)
 }
@@ -200,11 +206,11 @@ func TestPropagation_SnapshotSizedFromLastCopy_1228(t *testing.T) {
 	f.tx(at, "x", "f002", "f001", "f003") // X=f001 near f002, long edge to f003
 	ix := s.prop
 	from := propTestNow.Add(-24 * time.Hour).Unix()
-	first := ix.snapshot(from)
+	first := ix.snapshot(from, true)
 	if len(first.b.rowData) == 0 || ix.nbrN <= 2*len(first.b.nbrs) {
 		t.Fatalf("test shape: copied %d rows, %d neighbours of %d", len(first.b.rowData), len(first.b.nbrs), ix.nbrN)
 	}
-	second := ix.snapshot(from)
+	second := ix.snapshot(from, true)
 	if n := len(first.b.nbrs); cap(second.b.nbrs) > n+n/8+propNbrCap {
 		t.Errorf("second snapshot: neighbour buffer cap %d for %d copied (all rows hold %d)", cap(second.b.nbrs), n, ix.nbrN)
 	}
@@ -215,10 +221,10 @@ func TestPropagation_SnapshotSizedFromLastCopy_1228(t *testing.T) {
 	for i := 0; i < 60; i += 2 {
 		f.tx(at, "x", "f004", hx4(0x4000, i))
 	}
-	grown := ix.snapshot(from)
+	grown := ix.snapshot(from, true)
 	ix.snapRows.Store(0)
 	ix.snapNbrs.Store(0)
-	fresh := ix.snapshot(from)
+	fresh := ix.snapshot(from, true)
 	if len(grown.b.rowData) <= len(first.b.rowData) || len(grown.b.rows) != len(fresh.b.rows) {
 		t.Fatalf("test shape: %d rows grown from %d, %d unsized", len(grown.b.rowData), len(first.b.rowData), len(fresh.b.rowData))
 	}

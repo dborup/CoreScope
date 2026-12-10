@@ -27,7 +27,7 @@ import "math"
 // put in a tree: it is tested pair by pair, so haversineKm decides it too.
 //
 // Cost: building is O(n log n) per neighbour with n long edges, once per
-// request; a query visits O(log n) nodes plus the leaves near the 100 km
+// judgement (judgedFor: once per index generation and hour); a query visits O(log n) nodes plus the leaves near the 100 km
 // boundary that still miss hours.
 
 // propFarLeaf is the most points a tree leaf holds.

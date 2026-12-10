@@ -236,6 +236,16 @@ type propagationIndex struct {
 	snapRows, snapNbrs atomic.Int64
 	evicted            uint64 // edges dropped by the LRU cap
 	minHour            int32  // oldest hour of any transmission classified, 0 = none (indexFrom, #1111 M2a)
+	// gen counts the changes the suspect rule can see: a new or evicted
+	// edge, a new hour or observer end on one, a new or evicted neighbour
+	// row, neighbour or neighbour hour, a new resolver. Bumped under mu;
+	// a snapshot carries it (#1228 round 3).
+	gen uint64
+	// judged is the suspect rule's verdicts of the last generation judged;
+	// judgeMu lets one request at a time compute them (judgedFor).
+	judged    atomic.Pointer[propJudged]
+	judgeMu   sync.Mutex
+	judgeRuns atomic.Int64 // propJudge runs (tests, benches)
 }
 
 func newPropagationIndex() *propagationIndex {
@@ -452,6 +462,7 @@ func (s *PacketStore) propResolverLocked(nodes []nodeInfo) *propResolver {
 	r := newPropResolver(nodes, ids, extra)
 	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(s.byObserver), hidEpoch, hidKeys, vis, s.config != nil
 	ix.r = r
+	ix.gen++ // positions and identities may have changed
 	return r
 }
 
@@ -699,12 +710,17 @@ func (ix *propagationIndex) applyPairs(r *propResolver, pairs []propPair, hour i
 		if ts > e.last {
 			e.last = ts
 		}
-		e.hours.set(hour)
+		if e.hours.set(hour) { // a new edge's first hour too
+			ix.gen++
+		}
 		if p.obsEdge {
+			side := uint8(2)
 			if swapped {
-				e.obsSide |= 1 // b (the observer) sorted first
-			} else {
-				e.obsSide |= 2
+				side = 1 // b (the observer) sorted first
+			}
+			if e.obsSide&side == 0 {
+				e.obsSide |= side
+				ix.gen++
 			}
 			if p.hasSNR {
 				bin := int(math.Round(p.snr)) - propSNRMin
@@ -775,14 +791,19 @@ func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
 		row = &propNbrRow{}
 		ix.short[pk] = row
 	}
+	// A new hour of the row is a new hour of nbr in it (below): that bumps
+	// the generation.
 	row.any.set(hour)
 	p := propKeyPfx(&nbr)
 	for i, x := range row.pfx[:len(row.nbrs)] {
 		if x == p && row.nbrs[i].k == nbr {
-			row.nbrs[i].hours.set(hour)
+			if row.nbrs[i].hours.set(hour) {
+				ix.gen++
+			}
 			return
 		}
 	}
+	ix.gen++ // a new neighbour, or one replacing the least recently heard
 	i := len(row.nbrs)
 	if i < propNbrCap {
 		row.nbrs = append(row.nbrs, propNbr{k: nbr})
@@ -823,6 +844,7 @@ func (ix *propagationIndex) evictEdges(n int) {
 	for i := 0; i < n && i < len(all); i++ {
 		delete(ix.edges, all[i].k)
 		ix.evicted++
+		ix.gen++
 	}
 }
 
@@ -839,6 +861,7 @@ func (ix *propagationIndex) evictShort(n int) {
 	for i := 0; i < n && i < len(all); i++ {
 		ix.nbrN -= len(ix.short[all[i].k].nbrs)
 		delete(ix.short, all[i].k)
+		ix.gen++
 	}
 }
 
@@ -1159,9 +1182,10 @@ type propSnapshot struct {
 	r       *propResolver
 	ring    [propRingHours]propBucket
 	edges   []propSnapEdge
-	b       *propSnapBufs // the non-observer ends' neighbour rows
+	b       *propSnapBufs // the non-observer ends' neighbour rows; nil unless copied for propJudge
 	tracked int
 	evicted uint64
+	gen     uint64 // the index generation copied
 	minHour int32
 }
 
@@ -1200,12 +1224,23 @@ func (e *propEdge) median() (float64, bool) {
 // snapshot copies what a request needs: the hour ring, every edge last
 // seen since fromUnix (an older edge has no hour in the window or the 14
 // judged days, so it is in no bucket, no list, no judgement and not
-// withheld) and the neighbour row of each non-observer end. Per edge that
+// withheld) and, with rows (for propJudge only), the neighbour row of each
+// non-observer end. Per edge that
 // is a fixed-size copy, the SNR median (at most propSNRBins steps) and per
 // new end one row lookup plus at most propNbrCap neighbours, so the read
 // lock is held for O(edges), never for the per-hour walk. The edge slice and
 // the row buffers are allocated before the lock.
-func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
+func (ix *propagationIndex) snapshot(fromUnix int64, rows bool) propSnapshot {
+	if !rows {
+		ix.mu.RLock()
+		n := len(ix.edges)
+		ix.mu.RUnlock()
+		snap := propSnapshot{edges: make([]propSnapEdge, 0, n)} // sized before the lock
+		ix.mu.RLock()
+		defer ix.mu.RUnlock()
+		ix.copyEdges(&snap, fromUnix, nil)
+		return snap
+	}
 	// Sized before the lock. A snapshot copies only the rows of its edges'
 	// non-observer ends, usually far fewer than all rows, and nearly the
 	// same ones each time (the 14 judged days): the buffers take what the
@@ -1228,8 +1263,7 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	snap.r, snap.ring, snap.tracked, snap.evicted, snap.minHour = ix.r, ix.ring, len(ix.edges), ix.evicted, ix.minHour
-	row := func(k propNodeKey) {
+	ix.copyEdges(&snap, fromUnix, func(k propNodeKey) {
 		if _, done := sb.rows[k]; done {
 			return
 		}
@@ -1241,7 +1275,17 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 		sb.nbrs = append(sb.nbrs, nr.nbrs...)
 		sb.rows[k] = int32(len(sb.rowData))
 		sb.rowData = append(sb.rowData, propSnapRow{any: nr.any, lo: lo, hi: int32(len(sb.nbrs))})
-	}
+	})
+	ix.snapRows.Store(int64(len(sb.rowData)))
+	ix.snapNbrs.Store(int64(len(sb.nbrs)))
+	return snap
+}
+
+// copyEdges fills snap under ix.mu (read): the plain values, every edge
+// last seen since fromUnix and, when row is set, row of each of its
+// non-observer ends.
+func (ix *propagationIndex) copyEdges(snap *propSnapshot, fromUnix int64, row func(k propNodeKey)) {
+	snap.r, snap.ring, snap.tracked, snap.evicted, snap.gen, snap.minHour = ix.r, ix.ring, len(ix.edges), ix.evicted, ix.gen, ix.minHour
 	for k, e := range ix.edges {
 		if e.last < fromUnix {
 			continue
@@ -1250,6 +1294,9 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 			km: e.km, packets: e.packets, snrN: e.snrN, obsSide: e.obsSide})
 		v := &snap.edges[len(snap.edges)-1]
 		v.median, v.hasMedian = e.median()
+		if row == nil {
+			continue
+		}
 		if e.obsSide&1 == 0 {
 			row(k.a)
 		}
@@ -1257,9 +1304,6 @@ func (ix *propagationIndex) snapshot(fromUnix int64) propSnapshot {
 			row(k.b)
 		}
 	}
-	ix.snapRows.Store(int64(len(sb.rowData)))
-	ix.snapNbrs.Store(int64(len(sb.nbrs)))
-	return snap
 }
 
 // ---- the suspect rule (#1225) ----
@@ -1391,12 +1435,17 @@ type propVerdict struct {
 // neighbour with at most propCoMovingTreeMin long edges is compared pair by
 // pair (|X's edges| x at most 16 distance tests); a bigger one is looked up
 // through a k-d tree of its far ends (propFarForest), built once per
-// request, so each of X's edges visits O(log |N's edges|) tree nodes plus
-// the leaves near the 100 km boundary, not every edge of N: |X's edges| x
-// |N's edges| was 315 ms per request for two neighbours with 2,499 edges
-// each (#1228 review finding 1), and a 100 km cell grid still 170 ms when
-// the far ends were 111 km apart (re-review finding 1). Both paths give
-// every pair haversineKm's answer, so the result is the same.
+// judgement, so each of X's edges visits O(log |N's edges|) tree nodes plus
+// the leaves near the 100 km boundary that still miss hours. Both paths
+// give every pair haversineKm's answer, so the result is the same.
+//
+// The worst case is still |X's edges| x |N's edges|: X's far ends at one
+// point, N's on a circle just over 100 km around it (every tree box
+// straddles the boundary, no pair is near, no hour is ever found). With
+// 2 x 2,499 edges at the 5,000-edge cap that is about 0.37 s here
+// (BenchmarkPropagation_1228_JudgePrecompute). So propJudge never runs
+// per request: judgedFor runs it once per index generation and hour, one
+// at a time, and requests share the result (#1228 round 3).
 func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	out := make([]propVerdict, len(snap.edges))
 	r := snap.r
@@ -1635,6 +1684,63 @@ func propJudge(snap *propSnapshot, w propWindow) []propVerdict {
 	return out
 }
 
+// propJudged is the suspect rule's verdicts for one index generation and
+// nowHour (#1228 round 3, #1111 owner decision 4: never per request).
+// propJudge's cost depends on the geometry of the far ends: a crafted one
+// costs hundreds of ms (BenchmarkPropagation_1228_JudgePrecompute), so it
+// runs once per generation and hour, and requests share the result.
+type propJudged struct {
+	gen     uint64
+	nowHour int32
+	edges   map[propEdgeKey]propEdgeJudge // the edges with an isolated hour; every other edge has none and is not suspect
+}
+
+// propEdgeJudge is the verdict of one edge with an isolated hour.
+type propEdgeJudge struct {
+	isol    int32
+	suspect bool
+}
+
+// fits reports whether j judges a snapshot of generation gen at w: the
+// same hour and that generation or a newer one (an index change between
+// the request's copy and the judgement's).
+func (j *propJudged) fits(gen uint64, w propWindow) bool {
+	return j != nil && j.gen >= gen && j.nowHour == w.nowHour
+}
+
+// judgedFor returns the verdicts for a snapshot of generation gen at w.
+// The last ones are reused while they fit; otherwise one request at a time
+// computes them (the others wait under judgeMu and take its result, so a
+// burst of requests computes once), from its own copy of the 14 judged
+// days with the neighbour rows.
+func (ix *propagationIndex) judgedFor(gen uint64, w propWindow) *propJudged {
+	if j := ix.judged.Load(); j.fits(gen, w) {
+		return j
+	}
+	ix.judgeMu.Lock()
+	defer ix.judgeMu.Unlock()
+	if j := ix.judged.Load(); j.fits(gen, w) {
+		return j
+	}
+	snap := ix.snapshot(int64(w.persistFrom)*3600, true)
+	vs := propJudge(&snap, w)
+	ix.judgeRuns.Add(1)
+	n := 0
+	for i := range vs {
+		if vs[i].isol > 0 {
+			n++
+		}
+	}
+	j := &propJudged{gen: snap.gen, nowHour: w.nowHour, edges: make(map[propEdgeKey]propEdgeJudge, n)}
+	for i := range vs {
+		if vs[i].isol > 0 { // a suspect edge has an isolated hour
+			j.edges[snap.edges[i].k] = propEdgeJudge{isol: int32(vs[i].isol), suspect: vs[i].suspect}
+		}
+	}
+	ix.judged.Store(j)
+	return j
+}
+
 // propNewResponse is the empty response and the hour window of a request
 // for the last hours UTC hours (clamped to 1..propMaxHours) at now.
 func propNewResponse(hours int, now time.Time) (PropagationResponse, propWindow) {
@@ -1687,8 +1793,8 @@ func (s *PacketStore) propServe(resp PropagationResponse, w propWindow) Propagat
 		return resp
 	}
 	hidden := s.hiddenRowPredicate()
-	snap := s.prop.snapshot(w.snapFrom())
-	propBuild(&resp, &snap, hidden, w)
+	snap := s.prop.snapshot(w.snapFrom(), false)
+	propBuild(&resp, &snap, s.prop.judgedFor(snap.gen, w), hidden, w)
 	return resp
 }
 
@@ -1701,10 +1807,10 @@ type propEdgeView struct {
 	persistent, suspect bool
 }
 
-// propBuild fills resp from a snapshot. It takes no lock: the per-edge
-// hour walk, the isolation tests, the hidden check, the endpoint lookups,
-// sorting and formatting all read the snapshot only.
-func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPredicate, w propWindow) {
+// propBuild fills resp from a snapshot and the verdicts judged for it. It
+// takes no lock: the per-edge hour walk, the hidden check, the endpoint
+// lookups, sorting and formatting all read the snapshot and jd only.
+func propBuild(resp *PropagationResponse, snap *propSnapshot, jd *propJudged, hidden *hiddenPredicate, w propWindow) {
 	resp.TrackedEdges = snap.tracked
 	resp.EvictedEdges = snap.evicted
 	if snap.minHour != 0 {
@@ -1722,7 +1828,6 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 		}
 	}
 	r := snap.r
-	verdicts := propJudge(snap, w)
 	views := make([]propEdgeView, 0, 64)
 	for i := range snap.edges {
 		e := &snap.edges[i]
@@ -1735,11 +1840,15 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 		// Hidden identities (#1023) are left out of every list, of the
 		// hourly edges / maxKm / hubEdges and of openings; uniquePackets
 		// still counts their packets.
-		vd := &verdicts[i]
-		ia, ib := vd.ia, vd.ib
-		if !vd.ok || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
+		ia, okA := propNodeIndex(r, e.k.a)
+		ib, okB := propNodeIndex(r, e.k.b)
+		if !okA || !okB || hidden.hidesIdentity(r.pks[ia], r.nodes[ia].Name) || hidden.hidesIdentity(r.pks[ib], r.nodes[ib].Name) {
 			resp.WithheldEdges++
 			continue
+		}
+		var vd propEdgeJudge
+		if len(jd.edges) > 0 {
+			vd = jd.edges[e.k]
 		}
 		days := 0
 		lastDay := int32(-1)
@@ -1763,7 +1872,7 @@ func propBuild(resp *PropagationResponse, snap *propSnapshot, hidden *hiddenPred
 				hb.MaxKm = km
 			}
 		})
-		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: vd.isol, persistent: persistent,
+		views = append(views, propEdgeView{e: e, ia: ia, ib: ib, km: km, days: days, hours: hoursN, isol: int(vd.isol), persistent: persistent,
 			suspect: vd.suspect})
 	}
 	propFillHours(resp.Buckets, w.fromHour)

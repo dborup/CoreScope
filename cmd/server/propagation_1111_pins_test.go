@@ -210,7 +210,9 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	want, _ := json.Marshal(s.GetPropagation(propDefaultHours))
 
 	resp, w := propNewResponse(propDefaultHours, s.propNow())
-	snap := s.prop.snapshot(w.snapFrom())
+	snap := s.prop.snapshot(w.snapFrom(), false)
+	// judged (or reused) before ingest takes the lock
+	jd := s.prop.judgedFor(snap.gen, w)
 	s.prop.mu.Lock() // ingest holds the write lock for the whole build
 	for h := 6; h <= 9; h++ {
 		s.prop.addTx(r, propTx(h, RouteFlood, propTestNow.Add(-time.Duration(h)*time.Hour), propObs("x", `["A1B2","C3D4"]`)))
@@ -218,7 +220,7 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		propBuild(&resp, &snap, s.hiddenRowPredicate(), w)
+		propBuild(&resp, &snap, jd, s.hiddenRowPredicate(), w)
 	}()
 	select {
 	case <-done:
