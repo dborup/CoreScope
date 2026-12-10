@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"math"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -475,39 +476,71 @@ func BenchmarkElevationRaw1124(b *testing.B) {
 	}
 }
 
-// The raw tile's CPU on a miss stays inside the elevation tile's #792
-// budget (50 ms limit, 25 ms target), best of 7, and its PNG at most
-// four times the coloured one's. Skipped under -race; CI runs it without
-// (deploy.yml, next to TestElevation792_CPUWithinBudget).
+// The raw tile's CPU on a miss, measured against the coloured elevation
+// tile as a calibration on the same host (#1141 F2): both are rendered
+// from the same raster, interleaved, 9 times, and their best times
+// compared (interference only adds time, so the best is the cost; a
+// median moved by up to 2x on a busy host).
+//
+//   - Relative budget, on any host: the raw tile costs at most
+//     rawVsColourMax times the coloured one. On this body it is 3.5x on
+//     Apple silicon's performance cores (3.4x as amd64 under Rosetta) and
+//     2.8-4.0x on its efficiency cores, a slow host's stand-in; the
+//     ceiling is 1.5x the worst of those.
+//   - Absolute budget, the #792 one (50 ms limit, 25 ms target), in
+//     GitHub-runner time: the limit is scaled by how much slower than the
+//     runner this host renders the coloured tile (colourOnRunner), never
+//     below 50 ms. On the runner it is 50 ms; on a host 10x slower it is
+//     10x that, where a fixed 50 ms failed on host speed alone (68-79 ms).
+//
+// And the raw PNG is at most four times the coloured one's bytes.
+// Skipped under -race; CI runs it without (deploy.yml, next to
+// TestElevation792_CPUWithinBudget).
 func TestElevationRaw1124_CPUWithinBudget(t *testing.T) {
 	if raceEnabled {
 		t.Skip("timing is meaningless under -race")
 	}
 	const target, limit = 25 * time.Millisecond, 50 * time.Millisecond
+	// The coloured tile of this body on the GitHub runner, rounded up:
+	// about 3.2 ms from TestElevation792_CPUWithinBudget's 3.84 ms there
+	// (this body takes 0.83x of that one's time on Apple silicon). The
+	// "Go Libraries & CLI" job logs the real figure.
+	const colourOnRunner = 3500 * time.Microsecond
+	const rawVsColourMax = 6.0
 	r, _ := ElevationRaster(elevTileZ13)
 	body := rawBenchBody(r.Width)
-	best := time.Duration(math.MaxInt64)
-	var rawN, colN int
-	for i := 0; i < 7; i++ {
+	render := func(fn func(*Grid, TileKey) ([]byte, error)) (time.Duration, int) {
 		start := time.Now()
 		g, err := rasterGrid(body, r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := RenderElevationRawTile(&g, elevTileZ13)
+		data, err := fn(&g, elevTileZ13)
 		if err != nil {
 			t.Fatal(err)
 		}
-		best = min(best, time.Since(start))
-		rawN = len(data)
-		col, _ := RenderElevationTile(&g, elevTileZ13)
-		colN = len(col)
+		return time.Since(start), len(data)
 	}
-	if best > limit {
-		t.Errorf("%v per tile, limit %v (target %v)", best, limit, target)
+	const runs = 9
+	raw, col := make([]time.Duration, runs), make([]time.Duration, runs)
+	var rawN, colN int
+	for i := 0; i < runs; i++ {
+		col[i], colN = render(RenderElevationTile)
+		raw[i], rawN = render(RenderElevationRawTile)
+	}
+	rawBest, colBest := slices.Min(raw), slices.Min(col)
+	ratio := float64(rawBest) / float64(colBest)
+	scale := max(1, float64(colBest)/float64(colourOnRunner))
+	scaled := time.Duration(float64(limit) * scale)
+	t.Logf("per tile: %v raw, %v coloured (best of %d): %.2fx (max %.1fx); limit %v (%v x %.2f, this host against the runner), target %v; png %d bytes raw, %d elevation",
+		rawBest, colBest, runs, ratio, rawVsColourMax, scaled, limit, scale, target, rawN, colN)
+	if ratio > rawVsColourMax {
+		t.Errorf("raw tile %v is %.2fx the coloured tile's %v: more than %.1fx", rawBest, ratio, colBest, rawVsColourMax)
+	}
+	if rawBest > scaled {
+		t.Errorf("%v per tile, limit %v (%v scaled by %.2f for this host)", rawBest, scaled, limit, scale)
 	}
 	if rawN > 4*colN {
 		t.Errorf("raw tile %d bytes, elevation %d: more than 4x", rawN, colN)
 	}
-	t.Logf("per tile: %v (target %v, limit %v); png %d bytes raw, %d elevation", best, target, limit, rawN, colN)
 }
