@@ -223,9 +223,23 @@
       .map(function (x) { return x.c; });
   }
 
+  // #1183 M3: the ONE clock-skew call the score uses, on the Observers
+  // list, the detail page and My Mesh alike. The same path and TTL make the
+  // three one cached request (app.js api()). A failed or odd answer is [],
+  // so Clock is n/a, never a deduction.
+  var CLOCK_SKEW_PATH = '/observers/clock-skew';
+  var CLOCK_SKEW_TTL = 30000;
+  function loadCalibrations(apiFn) {
+    if (typeof apiFn !== 'function') return Promise.resolve([]);
+    var req;
+    try { req = apiFn(CLOCK_SKEW_PATH, { ttl: CLOCK_SKEW_TTL }); } catch (e) { return Promise.resolve([]); }
+    return Promise.resolve(req).then(function (arr) { return Array.isArray(arr) ? arr : []; }, function () { return []; });
+  }
+
   var api = {
     DEFAULTS: DEFAULTS, compute: compute, computeAll: computeAll, deductions: deductions,
     indexCalibrations: indexCalibrations, resolveConfig: resolveConfig,
+    CLOCK_SKEW_PATH: CLOCK_SKEW_PATH, loadCalibrations: loadCalibrations,
   };
   if (typeof window !== 'undefined') window.ObserverScore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

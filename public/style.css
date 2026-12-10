@@ -8648,6 +8648,12 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-score-ded-detail { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .obs-score-rest li { margin: 0 0 4px; overflow-wrap: anywhere; }
 .slide-over-dl [data-testid="obs-score-detail"] { min-width: 0; }
+/* #1183 M3: the detail page's Score card (inline breakdown). */
+.obs-score-card { margin-bottom: 20px; padding: 12px; min-width: 0; }
+.obs-score-card-heading { margin: 0 0 8px; font-size: 1rem; scroll-margin-top: 64px; }
+.obs-score-card-heading:focus { outline: none; }
+.obs-score-card .obs-score-breakdown { max-width: 640px; }
+.obs-score-card .obs-pos-help-links { margin: 10px 0 0; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }
