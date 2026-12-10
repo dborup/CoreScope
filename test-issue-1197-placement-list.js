@@ -180,6 +180,14 @@ t('opened: the deep link opens it (open: true)', () => {
   assert.strictEqual(P.placementList(approxObs(), doc, { open: true }).open, true);
 });
 
+// #1197 review N2: the deep link focuses #obs-placement; a <details> takes
+// focus from a script only with a tabindex.
+t('the list can take focus from the deep link (tabindex -1)', () => {
+  const det = P.placementList(approxObs(), doc);
+  assert.strictEqual(det.id, 'obs-placement');
+  assert.strictEqual(det.getAttribute('tabindex'), '-1');
+});
+
 // The deep link in observer-detail.js: the same SECTION_IDS map as
 // ?section=neighbors, loaded from the real file.
 console.log('\n=== #1197 M2 ?section=obs-placement ===');
@@ -202,6 +210,27 @@ t('placementOpenFromHash: only ?section=obs-placement opens the list', () => {
   assert.strictEqual(dctx.window.observerPlacementOpen('#/observers/abc?section=obs-placement'), true);
   assert.strictEqual(dctx.window.observerPlacementOpen('#/observers/abc?section=neighbors'), false);
   assert.strictEqual(dctx.window.observerPlacementOpen('#/observers/abc'), false);
+});
+
+// #1197 review N1: the URL follows the list, through replaceState.
+dctx.window.ObserverPosition = P;
+const sectionHash = dctx.window.observerPlacementSectionHash;
+t('opening the list sets ?section=obs-placement, closing drops it', () => {
+  assert.strictEqual(sectionHash('#/observers/abc', true), '#/observers/abc?section=obs-placement');
+  assert.strictEqual(sectionHash('#/observers/abc?section=obs-placement', false), '#/observers/abc');
+  assert.strictEqual(sectionHash('#/observers/abc?x=1&section=obs-placement', false), '#/observers/abc?x=1', 'other params stay');
+  assert.strictEqual(sectionHash('#/observers/abc?section=neighbors', true), '#/observers/abc?section=obs-placement', 'the open list is the section now');
+});
+t('the hash already says so: no write', () => {
+  assert.strictEqual(sectionHash('#/observers/abc?section=obs-placement', true), null);
+  assert.strictEqual(sectionHash('#/observers/abc', false), null);
+  assert.strictEqual(sectionHash('#/observers/abc?section=neighbors', false), null, 'closing leaves another section alone');
+});
+t('not an observer detail page: no write', () => {
+  assert.strictEqual(sectionHash('#/observers', true), null);
+  assert.strictEqual(sectionHash('#/observers?position=approx', true), null);
+  assert.strictEqual(sectionHash('#/nodes/abc', true), null);
+  assert.strictEqual(sectionHash('', true), null);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

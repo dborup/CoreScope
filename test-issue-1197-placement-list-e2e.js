@@ -20,6 +20,15 @@
  *      and scrolls it into view, and again after a reload (both sizes).
  *   4. A withheld list (approxNeighbors absent, the count kept): the card
  *      shows the count note only, no list.
+ *   5. The URL follows the list (review N1): opening it sets
+ *      ?section=obs-placement and closing drops it, with replaceState (no
+ *      history entry), so the days selector's reload keeps it open or
+ *      closed and does not scroll the page to it (both sizes). The deep
+ *      link focuses the list (review N2).
+ *   6. Privacy (plan §5): the seed's hidden-prefix neighbour and
+ *      blacklisted neighbour, both stronger than two visible ones, never
+ *      appear in any /api/* body or in the page, on the observers list, the
+ *      detail with the list open and the strongest neighbour's node page.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -38,6 +47,10 @@ const { requiredFile, stop, startServer } = require('./tests/e2e-1055-live');
 const SHOTS = process.env.SCREENSHOT_DIR || '';
 const APPROX = '1197c10000000000000000000000000000000000000000000000000000000001';
 const STRONG = '1197b10000000000000000000000000000000000000000000000000000000001';
+// The seed's two neighbours that must stay out (plan §5).
+const HIDDEN = { key: '1197d10000000000000000000000000000000000000000000000000000000001', name: 'HIDE1197 Secret' };
+const BANNED = { key: '1197d20000000000000000000000000000000000000000000000000000000002', name: 'E2E 1197 Banned' };
+const SERVER_CONFIG = { hiddenNamePrefixes: ['HIDE1197'], nodeBlacklist: [BANNED.key] };
 const SEED = 'test-fixtures/seed-1197-placement-list.sql';
 const CARD = '[data-testid="obs-detail-position"]';
 const LIST = CARD + ' details[data-testid="obs-placement"]';
@@ -167,6 +180,9 @@ async function deepLink(page, base, phoneView) {
     // Wait out the smooth scroll: scrollY unchanged for 400 ms.
     await page.waitForFunction(() => new Promise(r => { const y = scrollY; setTimeout(() => r(scrollY === y && y > 0 || innerHeight > 700), 400); }), null, { timeout: 8000 });
     assert.ok(await inView(page, LIST), pass + ': scrolled into view');
+    // The scroll focuses the list (review N2): it needs its tabindex.
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'obs-placement', null, { timeout: 5000 })
+      .catch(async () => { throw new Error(pass + ': focus is on ' + await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName))); });
     // The summary is not left under the sticky top bar.
     const hit = await page.$eval(LIST + ' summary', s => { const r = s.getBoundingClientRect(); const e = document.elementFromPoint(r.left + r.width / 2, r.top + 2); return { top: r.top, on: !!e && s.contains(e), at: e && (e.className || e.tagName) }; });
     assert.ok(hit.on, pass + ': the summary is under another element: ' + JSON.stringify(hit));
@@ -197,11 +213,97 @@ async function withheld(page, base) {
   assert.deepEqual(page._errors, []);
 }
 
+async function tapOrClick(page, sel, phoneView) {
+  if (!phoneView) return page.click(sel);
+  await page.$eval(sel, e => e.scrollIntoView({ block: 'center' }));
+  await tapWhenSettled(page, sel, { minHeight: 44 });
+}
+
+// The days selector reloads the detail, which renders the card again.
+async function daysReload(page, value) {
+  const detailCalls = () => page._api.filter(u => u === '/api/observers/' + APPROX).length;
+  const before = detailCalls();
+  await page.$eval(LIST, d => { d.dataset.stale = '1'; });
+  await page.selectOption('#obsDaysSelect', value);
+  await page.waitForFunction(sel => { const d = document.querySelector(sel); return d && !d.dataset.stale; }, LIST, { timeout: 10000 });
+  assert.equal(detailCalls(), before + 1, 'one detail request per reload');
+}
+
+async function followsToggle(page, base, phoneView) {
+  const route = '#/observers/' + APPROX;
+  const hash = () => page.evaluate(() => location.hash);
+  const isOpen = () => page.$eval(LIST, d => d.open);
+  // Opened by the reader: the URL takes the section, without a history entry.
+  await page.goto(base + '/' + route);
+  await page.waitForSelector(LIST, { timeout: 20000 });
+  const entries = await page.evaluate(() => history.length);
+  await tapOrClick(page, LIST + ' summary', phoneView);
+  await page.waitForFunction(r => location.hash === r + '?section=obs-placement', route, { timeout: 5000 });
+  // Back up to the selector; the reload keeps the list open and, the
+  // section being the reader's own, does not scroll the page down to it.
+  await page.evaluate(() => scrollTo(0, 0));
+  await daysReload(page, '1');
+  assert.equal(await isOpen(), true, 'opened, then the days changed: ' + await hash());
+  await page.waitForTimeout(1200);
+  assert.equal(await page.evaluate(() => scrollY), 0, 'the reload scrolled the page to the list');
+  // Closed by the reader: the section goes, and the reload keeps it closed.
+  await tapOrClick(page, LIST + ' summary', phoneView);
+  await page.waitForFunction(r => location.hash === r, route, { timeout: 5000 });
+  await daysReload(page, '7');
+  assert.equal(await isOpen(), false, 'closed, then the days changed: ' + await hash());
+  assert.equal(await page.evaluate(() => history.length), entries, 'the toggle added history entries');
+  // Arrived through the deep link and closed: the section goes too.
+  await page.goto(base + '/' + route + '?section=obs-placement');
+  await page.waitForSelector(LIST + '[open]', { timeout: 20000 });
+  await tapOrClick(page, LIST + ' summary', phoneView);
+  await page.waitForFunction(r => location.hash === r, route, { timeout: 5000 });
+  await daysReload(page, '1');
+  assert.equal(await isOpen(), false, 'deep link closed, then the days changed: ' + await hash());
+  assert.deepEqual(page._errors, []);
+}
+
+// Every /api/* body the page loads, and the page itself, for the two
+// neighbours that must stay out. The configured prefix itself is served in
+// /api/config/client, so the scan is for the full names and the keys.
+async function privacy(page, base) {
+  const bodies = [];
+  page.on('response', r => {
+    if (!new URL(r.url()).pathname.startsWith('/api/')) return;
+    bodies.push(r.text().then(t => ({ url: r.url(), t }), () => ({ url: r.url(), t: '' })));
+  });
+  const needles = [HIDDEN.key, HIDDEN.key.slice(0, 8), HIDDEN.name, BANNED.key, BANNED.key.slice(0, 8), BANNED.name];
+  const pageHits = async where => {
+    const html = await page.evaluate(() => document.documentElement.outerHTML + '\n' + document.body.innerText);
+    return needles.filter(n => html.includes(n)).map(n => where + ': ' + n);
+  };
+  const hits = [];
+  await page.goto(base + '/#/observers');
+  await page.waitForSelector('tr[data-id="' + APPROX + '"], [data-id="' + APPROX + '"]', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(800);
+  hits.push(...await pageHits('observers list'));
+  await page.goto(base + '/#/observers/' + APPROX + '?section=obs-placement');
+  await page.waitForSelector(LIST + '[open]', { timeout: 20000 });
+  await page.waitForTimeout(1500);
+  const rows = await page.$$eval(LIST + ' .obs-placement-row a', l => l.map(a => a.textContent));
+  assert.equal(rows.length, 3, 'visible neighbours only: ' + rows.join(' | '));
+  hits.push(...await pageHits('observer detail'));
+  await page.click(LIST + ' .obs-placement-row a[href="#/nodes/' + STRONG + '"]');
+  await page.waitForFunction(pk => location.hash === '#/nodes/' + pk, STRONG, { timeout: 5000 });
+  await page.waitForTimeout(2000);
+  hits.push(...await pageHits('node page'));
+  const all = await Promise.all(bodies);
+  assert.ok(all.some(b => b.url.includes('/api/observers/' + APPROX)), 'the detail body was scanned');
+  for (const b of all) for (const n of needles) if (b.t.includes(n)) hits.push(new URL(b.url).pathname + ': ' + n);
+  assert.deepEqual(hits, [], 'hidden or blacklisted neighbour leaked');
+  console.log('    scanned ' + all.length + ' /api/* bodies and 3 pages');
+  assert.deepEqual(page._errors, []);
+}
+
 async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1197-'));
   console.log('\n=== #1197 M2 placement list E2E ===');
-  const srv = await startServer(serverBin, dir, {}, SEED);
+  const srv = await startServer(serverBin, dir, {}, SEED, SERVER_CONFIG);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
     const detailApi = await (await fetch(srv.base + '/api/observers/' + APPROX)).json();
@@ -214,6 +316,8 @@ async function main() {
       assert.ok(Number.isFinite(detailApi.approxSpreadKm) && detailApi.approxSpreadKm > 0, 'spread ' + detailApi.approxSpreadKm);
       const list = (await (await fetch(srv.base + '/api/observers')).json()).observers.find(o => o.id === APPROX);
       assert.ok(list && !('approxNeighbors' in list), 'the list carries no neighbours');
+      const keys = detailApi.approxNeighbors.map(n => n.pubkey);
+      assert.ok(!keys.includes(HIDDEN.key) && !keys.includes(BANNED.key), 'hidden or blacklisted neighbour served: ' + keys);
     });
     for (const theme of ['light', 'dark']) {
       for (const phoneView of [false, true]) {
@@ -233,6 +337,18 @@ async function main() {
         finally { await page.context().close(); }
       });
     }
+    for (const phoneView of [false, true]) {
+      await step((phoneView ? '375x560 touch' : '1280x800') + ': the URL follows the list, and the days selector keeps it open or closed', async () => {
+        const page = await newPage(browser, 'light', phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView);
+        try { await followsToggle(page, srv.base, phoneView); }
+        finally { await page.context().close(); }
+      });
+    }
+    await step('privacy: the hidden-prefix and blacklisted neighbours are in no /api/* body and not on the page', async () => {
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 });
+      try { await privacy(page, srv.base); }
+      finally { await page.context().close(); }
+    });
     await step('a withheld list: the count note only, no rows', async () => {
       const page = await newPage(browser, 'light', { width: 1280, height: 800 });
       try { await withheld(page, srv.base); }
