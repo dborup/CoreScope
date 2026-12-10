@@ -14,6 +14,8 @@
  *      "Failed to load node": no element and no text line of the error card
  *      runs past the card's right edge, and the page has no sideways scroll.
  *      A tap on "Try again" keeps it so.
+ *  5b guard: on the Reach leaderboard the search input (#rrSearch, also
+ *      .nodes-search) keeps align-self auto and the full width of its form.
  * 1280x800 guard: the desktop layout of the three places is unchanged
  * (metrics in a wrapping row, search on one row with the export button,
  * the error card centred at max 560 px).
@@ -52,6 +54,14 @@ async function newCtx(browser, vp, touch, theme, mine) {
       localStorage.setItem('meshcore-my-nodes', m);
     } catch (e) {}
   }, [theme, mine]);
+  // Every document: app.js debounces the boot's theme-changed events into one
+  // theme-refresh about 300 ms later, and Home answers it with renderHome,
+  // which empties #homeHealth. Record both, so waitHomeReady can wait it out.
+  await ctx.addInitScript(() => {
+    window.__t1033pChanged = 0; window.__t1033pRefreshed = 0; window.__t1033pRefreshes = 0;
+    window.addEventListener('theme-changed', () => { window.__t1033pChanged = performance.now(); });
+    window.addEventListener('theme-refresh', () => { window.__t1033pRefreshed = performance.now(); window.__t1033pRefreshes++; });
+  });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -68,6 +78,7 @@ async function fail502(page) {
 function measureHealth(page) {
   return page.evaluate(() => {
     const grid = document.querySelector('#homeHealth .health-metrics');
+    if (!grid) throw new Error('#homeHealth .health-metrics is missing (Home re-rendered after the tap?)');
     const boxes = [...grid.querySelectorAll('.health-metric')].map((b) => {
       const r = b.getBoundingClientRect();
       return { h: Math.round(r.height), left: r.left, right: r.right };
@@ -147,6 +158,37 @@ async function waitConfig(page) {
   await page.evaluate(() => window.MeshConfigReady);
 }
 
+// Home is ready for a tap once the customizer's boot init has run (it fires
+// the last boot theme-changed, then sets initDone; a data-theme observer may
+// fire one earlier) and no theme-changed is still waiting for its debounced
+// theme-refresh, so no boot re-render can empty #homeHealth after the tap.
+async function waitHomeReady(page) {
+  await waitConfig(page);
+  await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone &&
+    window.__t1033pRefreshes > 0 && window.__t1033pChanged <= window.__t1033pRefreshed, null, { timeout: 15000 });
+}
+
+// Opens Full health and waits until its metric boxes are laid out with the
+// final fonts. loadHealth writes the whole grid in one innerHTML.
+async function openHealth(page, how) {
+  await page.locator('.mnc-btn[data-action="health"]').first()[how]({ timeout: 15000 });
+  await page.waitForSelector('#homeHealth .health-metric', { state: 'visible', timeout: 15000 });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+}
+
+function measureReachSearch(page) {
+  return page.evaluate(() => {
+    const inp = document.getElementById('rrSearch');
+    const form = inp.closest('.rr-search');
+    const cf = getComputedStyle(form);
+    return {
+      alignSelf: getComputedStyle(inp).alignSelf, width: inp.getBoundingClientRect().width,
+      formInner: form.clientWidth - parseFloat(cf.paddingLeft) - parseFloat(cf.paddingRight),
+      docScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+}
+
 (async () => {
   const res = await fetch(BASE + '/api/nodes?limit=5');
   const list = ((await res.json()).nodes || []).filter((x) => x.public_key);
@@ -159,12 +201,10 @@ async function waitConfig(page) {
       const tag = vp.width + 'x' + vp.height + ' ' + theme;
       const { ctx, page, errors } = await newCtx(browser, vp, true, theme, mine);
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-      await waitConfig(page);
+      await waitHomeReady(page);
 
       await step(tag + ': 5a Home → Full health: boxes ≤ ' + MAX_METRIC_PX + ' px, grid fits the screen, no sideways scroll', async () => {
-        await page.locator('.mnc-btn[data-action="health"]').first().tap({ timeout: 15000 });
-        await page.waitForSelector('#homeHealth .health-metric', { state: 'visible', timeout: 15000 });
-        await page.waitForTimeout(300);
+        await openHealth(page, 'tap');
         const m = await measureHealth(page);
         await shot(page, `1033-5a-${vp.width}-${theme}`);
         assert(m.boxes.length === 5, 'boxes: ' + m.boxes.length);
@@ -210,6 +250,15 @@ async function waitConfig(page) {
         assert(m && m.offenders.length === 0 && m.docScroll <= 0, 'after Try again: ' + JSON.stringify(m && m.offenders));
       });
 
+      await step(tag + ': 5b guard: the Reach leaderboard search is unchanged', async () => {
+        await page.goto(BASE + '/#/reach-rank', { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('#rrSearch', { state: 'visible', timeout: 15000 });
+        const m = await measureReachSearch(page);
+        assert(m.alignSelf === 'auto', 'rrSearch align-self ' + m.alignSelf);
+        assert(Math.abs(m.width - m.formInner) <= 1, 'rrSearch ' + Math.round(m.width) + ' px of a ' + Math.round(m.formInner) + ' px form');
+        assert(m.docScroll <= 0, 'sideways scroll ' + m.docScroll);
+      });
+
       await step(tag + ': no page errors', async () => { assert(errors.length === 0, errors.join(' | ')); });
       await ctx.close();
     }
@@ -220,11 +269,9 @@ async function waitConfig(page) {
     const tag = '1280x800 ' + theme;
     const { ctx, page, errors } = await newCtx(browser, { width: 1280, height: 800 }, false, theme, mine);
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-    await waitConfig(page);
+    await waitHomeReady(page);
     await step(tag + ': Home health metrics stay a wrapping row of short boxes', async () => {
-      await page.locator('.mnc-btn[data-action="health"]').first().click({ timeout: 15000 });
-      await page.waitForSelector('#homeHealth .health-metric', { state: 'visible', timeout: 15000 });
-      await page.waitForTimeout(300);
+      await openHealth(page, 'click');
       const m = await measureHealth(page);
       await shot(page, `1033-5a-1280-${theme}`);
       assert(m.display === 'flex' && m.dir === 'row', 'layout ' + m.display + ' ' + m.dir);

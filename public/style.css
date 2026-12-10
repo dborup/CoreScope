@@ -3088,8 +3088,9 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   /* Nodes */
   .nodes-topbar { flex-direction: column; gap: 8px; padding: 10px; }
   /* #1033 5b: the bar keeps align-items:center from desktop, which left the
-     input at its intrinsic ~200px and cut off the placeholder. */
-  .nodes-search { align-self: stretch; }
+     input at its intrinsic ~200px and cut off the placeholder. Scoped to
+     the bar: the Reach leaderboard's #rrSearch is a .nodes-search too. */
+  .nodes-topbar .nodes-search { align-self: stretch; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
