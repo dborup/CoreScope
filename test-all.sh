@@ -364,6 +364,7 @@ run test-issue-1183-observer-score.js
 run test-issue-1183-score-column.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js
+run test-issue-1197-map-overlay.js
 run test-issue-479-observer-airtime.js
 run test-issue-497-observer-rx-airtime.js
 run test-issue-1509-nav-active-bg.js

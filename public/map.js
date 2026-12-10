@@ -15,6 +15,9 @@
   let wsHandler = null;
   let heatLayer = null;
   let routeViewOpen = false; // a route-style view hides the overlays (#929)
+  let approxOverlay = null; // #1197 M3: ObserverApproxOverlay lifecycle (one per map)
+  let approxGroup = null;   // its shapes: a LayerGroup inside routeLayer
+  let approxRowBox = null;   // the popup content holding its "Placed from" row
   let geoFilterLayer = null;
   let selectedAreaLayer = null;
   let affinityLayer = null;
@@ -371,6 +374,15 @@
     // #959: the node popup's Terrain profile and Predicted reach, on open.
     map.on('popupopen', onNodePopupOpen);
     map.on('popupopen popupclose', onPopupSheet);
+    // #1197 M3: an approximate observer's lines and spread circle.
+    approxOverlay = window.ObserverApproxOverlay ? window.ObserverApproxOverlay.create({
+      fetchSet: function (id) { return api(window.ObserverApproxOverlay.requestPath(id), { retry503: false }); },
+      onMapKeys: approxOverlayMapKeys,
+      show: showApproxOverlay,
+      clear: clearApproxOverlay,
+    }) : null;
+    map.on('popupopen', onApproxPopupOpen);
+    map.on('popupclose', onApproxPopupClose);
     // #982: a finger beside a marker closes the open popup (onMapNearMiss).
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
@@ -1008,10 +1020,12 @@
   // drawEstimatedNodes) hide the node overlays while they are open, and their
   // close buttons restore them. The heat layer stays built off the map in
   // between; toggleHeatmap keeps a rebuilt one off too.
-  function hideRouteViewOverlays() {
+  // #1197 M3: keepMarkers leaves the node markers up, for an overlay drawn
+  // from an open popup (removing its marker's layer would close it).
+  function hideRouteViewOverlays(keepMarkers) {
     routeViewOpen = true;
-    if (markerLayer) map.removeLayer(markerLayer);
-    if (clusterGroup) map.removeLayer(clusterGroup);
+    if (!keepMarkers && markerLayer) map.removeLayer(markerLayer);
+    if (!keepMarkers && clusterGroup) map.removeLayer(clusterGroup);
     if (heatLayer) map.removeLayer(heatLayer);
   }
   function restoreRouteViewOverlays() {
@@ -2024,12 +2038,16 @@
       // If navigated with ?node=PUBKEY, center on and highlight that node
       if (targetNodeKey) {
         const targetNode = nodes.find(n => n.public_key === targetNodeKey);
-        if (targetNode && targetNode.lat && targetNode.lon) {
+        // #1197 M3: an approximate observer too; its popup draws its lines.
+        const target = targetNode && targetNode.lat && targetNode.lon
+          ? { id: targetNode.public_key, lat: targetNode.lat, lon: targetNode.lon }
+          : (window.ObserverApproxOverlay ? window.ObserverApproxOverlay.deepLinkTarget(targetNodeKey, observers) : null);
+        if (target) {
           // #979: once. A later reload (every ADVERT batch) would move the
           // view back and take over the popup the user has opened since.
-          const targetKey = targetNodeKey;
+          const targetKey = target.id;
           targetNodeKey = null;
-          map.setView([targetNode.lat, targetNode.lon], 14);
+          map.setView([target.lat, target.lon], 14);
           // Delay popup open slightly — Leaflet needs the map to settle after setView
           mapTimeout(() => {
             let found = false;
@@ -2864,6 +2882,71 @@
     })).then(function () {
       if (row.firstChild && popup.isOpen()) popupRefit(popup);
     });
+  }
+
+  /* #1197 M3: an approximate observer's popup draws what its placement
+   * rests on (observer-approx-overlay.js): one request per open, cleared on
+   * close or when another popup opens, a late answer dropped. Lines start at
+   * the marker the user sees (its deconflicted position, if moved). */
+  function onApproxPopupOpen(e) {
+    if (!approxOverlay) return;
+    var popup = e && e.popup, src = popup && popup._source;
+    var box = popup && popup.getElement() && popup.getElement().querySelector('.obs-approx-popup');
+    var obs = box && src && src._nodeKey ? approxObserverByKey(src._nodeKey) : null;
+    var ll = obs && src.getLatLng ? src.getLatLng() : null;
+    approxOverlay.open(popup, obs, ll ? { lat: ll.lat, lon: ll.lng } : null);
+  }
+  function onApproxPopupClose(e) {
+    if (approxOverlay) approxOverlay.close(e && e.popup);
+  }
+  function approxObserverByKey(key) {
+    var OA = window.ObserverApprox;
+    for (var i = 0; OA && i < observers.length; i++) {
+      if (observers[i] && observers[i].id === key && OA.isApprox(observers[i])) return observers[i];
+    }
+    return null;
+  }
+  // The lowercase keys of the markers on the map now: one pass per open.
+  function approxOverlayMapKeys() {
+    var keys = new Set();
+    for (var i = 0; i < _currentMarkerData.length; i++) {
+      var n = _currentMarkerData[i].node;
+      var k = n && (n.public_key || n.id);
+      if (k) keys.add(String(k).toLowerCase());
+    }
+    return keys;
+  }
+  function showApproxOverlay(model, popup) {
+    if (!map || !routeLayer || routeViewOpen) return;
+    var O = window.ObserverApproxOverlay;
+    hideRouteViewOverlays(true);
+    routeLayer.clearLayers();
+    approxGroup = L.layerGroup().addTo(routeLayer);
+    var pts = O.draw(L, approxGroup, model, O.colors(document), document);
+    var box = popup.getElement() && popup.getElement().querySelector('.obs-approx-popup');
+    approxRowBox = box;
+    if (O.addPopupRow(box, model, document)) popupRefit(popup);
+    var size = map.getSize();
+    map.fitBounds(L.latLngBounds(pts), Object.assign(O.fitPadding(size.y, approxPopupBand(popup)), { maxZoom: 14, animate: false }));
+  }
+  // Only its own group goes, and the overlays come back only while the
+  // group is still there: a route view opened since (drawPacketRoute and
+  // the others clear routeLayer) keeps its route and its hidden overlays.
+  function clearApproxOverlay() {
+    // The popup keeps its content between opens: the row goes too.
+    if (approxRowBox) window.ObserverApproxOverlay.removePopupRow(approxRowBox);
+    approxRowBox = null;
+    var group = approxGroup;
+    approxGroup = null;
+    if (!group || !routeLayer || !routeLayer.hasLayer(group)) return;
+    routeLayer.removeLayer(group);
+    if (map) restoreRouteViewOverlays();
+  }
+  // approxPopupBand is the height the open popup takes above its marker:
+  // the popup, its tip and the marker's popupAnchor (12 px), in px.
+  function approxPopupBand(popup) {
+    var el = popup && popup.getElement();
+    return el ? el.offsetHeight + 24 : 0;
   }
 
   /* #1146: the node's station photo (the newest approved) as a thumbnail
@@ -3839,6 +3922,11 @@
     // between now and that check for a request that resumes mid-teardown.
     invalidateTopRoutesRequests();
     topRoutesLayer = null;
+    // #1197 M3: drop an answer still on its way; the layer goes with the map.
+    approxGroup = null; // nothing to restore: the map goes
+    approxRowBox = null;
+    if (approxOverlay) approxOverlay.clear();
+    approxOverlay = null;
     topRoutesEdges = null;
     if (map) {
       // Leaflet 1.9.4 ends an animated zoom from a 250 ms setTimeout that
