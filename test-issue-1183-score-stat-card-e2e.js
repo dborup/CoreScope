@@ -6,19 +6,24 @@
  * calculated by hand in its header). /api/observers/clock-skew is stubbed
  * with page.route (the fixture cannot calibrate clocks).
  *
- *   1. 1280x800 and 375x560 with touch (real taps), light and dark, cold
- *      start: no Score panel above the grid and none open on load; the
+ *   1. 1280x800 and 375x560 with touch (real taps), light and dark, and
+ *      360x640 with touch, light, cold start: no Score panel above the grid
+ *      and none open on load; the
  *      Score card is a <button> in .obs-info-grid right after Status, with
  *      "Score", "60 %", the band's bar (--obs-score-warn) and "3 things to
  *      fix", aria-expanded false and aria-controls the panel; a press opens
- *      the breakdown below the grid, as wide as the grid, writes
+ *      the breakdown inside the grid right after the card, on the row below
+ *      it, as wide as the grid and with its heading on screen (review
+ *      finding 1: on a one-column phone grid it opened ~1,300 px below the
+ *      screen), writes
  *      ?section=score with no history entry; a deduction opens its help and
  *      Escape returns focus to it; a second press closes the panel and drops
  *      ?section=score. On the phone the card sits inside its grid column and
  *      the open panel scrolls nothing sideways.
  *   2. Keyboard (1280x800): Enter and Space toggle the card.
- *   3. #/observers/{id}?section=score, both sizes: the panel is open, the
- *      card says so, the panel heading has focus and is in view.
+ *   3. #/observers/{id}?section=score, both sizes: the panel is open right
+ *      below the card, the card says so, the panel heading has focus and is
+ *      in view.
  *   4. A held clock-skew answer: the card says Loading…, the deep-linked
  *      panel stays open while the score fills in, and the card keeps focus.
  *   5. PERFECT: "100 %", "Nothing to fix".
@@ -52,6 +57,7 @@ const BREAKDOWN = '[data-testid="obs-detail-score"]';
 const HELP = 'dialog[data-testid="obs-help"]';
 const ANY_DLG = 'dialog.obs-pos-help';
 const PHONE = { width: 375, height: 560 };
+const SMALL = { width: 360, height: 640 };
 const DESK = { width: 1280, height: 800 };
 
 let passed = 0, failed = 0;
@@ -108,6 +114,8 @@ async function layout(page) {
     const region = document.querySelector(panel);
     const g = grid.getBoundingClientRect(), c = card.getBoundingClientRect(), r = region.getBoundingClientRect();
     const prev = card.previousElementSibling;
+    const head = region.querySelector('h3');
+    const h = head ? head.getBoundingClientRect() : null;
     return {
       inGrid: card.parentElement === grid,
       tag: card.tagName,
@@ -121,7 +129,12 @@ async function layout(page) {
       scoreAbove: [...document.querySelectorAll('.obs-score-card, ' + panel)]
         .some(e => !!(e.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING)),
       panelVisible: !region.hidden && r.height > 0 && getComputedStyle(region).display !== 'none',
-      panelBelow: r.top >= g.bottom - 1,
+      // Next to the card: the grid item right after it, starting on the row
+      // below it (one 12 px grid gap under the card's row).
+      panelAfterCard: region.parentElement === grid && card.nextElementSibling === region,
+      panelGap: Math.round(r.top - c.bottom),
+      headingInView: !!h && h.top >= 0 && h.bottom <= innerHeight,
+      panelTop: Math.round(r.top), vh: innerHeight,
       panelWidth: Math.round(r.width), gridWidth: Math.round(g.width),
       card: { left: c.left, right: c.right, width: c.width, height: c.height, scroll: card.scrollWidth - card.clientWidth },
       vw: document.documentElement.clientWidth,
@@ -165,8 +178,16 @@ async function fitsScreen(page) {
 }
 const pageWidth = page => page.evaluate(() => document.documentElement.scrollWidth);
 
-async function cardFlow(page, base, theme, touch) {
-  const tag = (touch ? 'phone-' : 'desktop-') + theme;
+// The open panel sits right below the card, its heading on screen.
+function assertNextToCard(l) {
+  assert.ok(l.panelVisible, 'the breakdown is open: ' + JSON.stringify(l));
+  assert.ok(l.headingInView, 'the breakdown heading is in the viewport: ' + JSON.stringify(l));
+  assert.ok(l.panelGap >= 0 && l.panelGap <= 13, 'the breakdown starts right below the card: ' + JSON.stringify(l));
+  assert.ok(l.panelAfterCard, 'the breakdown follows the Score card in the grid: ' + JSON.stringify(l));
+}
+
+async function cardFlow(page, base, theme, touch, vp) {
+  const tag = (touch ? 'phone-' + (vp && vp.width !== PHONE.width ? vp.width + '-' : '') : 'desktop-') + theme;
   await page.goto(base + '/#/observers/' + LAG);
   await waitValue(page, '60 %');
   let l = await layout(page);
@@ -188,7 +209,7 @@ async function cardFlow(page, base, theme, touch) {
   await page.waitForFunction(s => !document.querySelector(s).hidden, PANEL, { timeout: 5000 });
   l = await layout(page);
   assert.equal(l.expanded, 'true');
-  assert.ok(l.panelVisible && l.panelBelow, 'the breakdown opens below the grid: ' + JSON.stringify(l));
+  assertNextToCard(l);
   assert.ok(Math.abs(l.panelWidth - l.gridWidth) <= 1, 'the panel is as wide as the grid: ' + l.panelWidth + ' vs ' + l.gridWidth);
   assert.ok((await page.evaluate(() => location.hash)).endsWith('?section=score'), 'the link says the panel is open');
   assert.equal(await page.evaluate(() => history.length), hist, 'no history entry');
@@ -241,7 +262,7 @@ async function deepLink(page, base, tag) {
   await waitValue(page, '50 %');
   const l = await layout(page);
   assert.equal(l.expanded, 'true');
-  assert.ok(l.panelVisible && l.panelBelow, JSON.stringify(l));
+  assertNextToCard(l);
   assert.equal(l.hint, '3 things to fix');
   await fitsScreen(page);
   await shot(page, 'deeplink-' + tag);
@@ -290,25 +311,22 @@ async function main() {
   const srv = await startServer(serverBin, dir, {}, SEED);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   try {
-    for (const theme of ['light', 'dark']) {
-      for (const touch of [false, true]) {
-        const vp = touch ? PHONE : DESK;
-        await step(vp.width + 'x' + vp.height + (touch ? ' touch ' : ' ') + theme + ': the card in the grid, the breakdown on demand, help and focus', async () => {
-          const page = await newPage(browser, theme, vp, touch);
-          try { await cardFlow(page, srv.base, theme, touch); }
-          finally { await page.context().close(); }
-        });
-      }
+    for (const [vp, touch, theme] of [[DESK, false, 'light'], [PHONE, true, 'light'], [DESK, false, 'dark'], [PHONE, true, 'dark'], [SMALL, true, 'light']]) {
+      await step(vp.width + 'x' + vp.height + (touch ? ' touch ' : ' ') + theme + ': the card in the grid, the breakdown on demand next to it, help and focus', async () => {
+        const page = await newPage(browser, theme, vp, touch);
+        try { await cardFlow(page, srv.base, theme, touch, vp); }
+        finally { await page.context().close(); }
+      });
     }
     await step('1280x800 keyboard: Enter and Space toggle the card', async () => {
       const page = await newPage(browser, 'light', DESK, false);
       try { await keyboard(page, srv.base); }
       finally { await page.context().close(); }
     });
-    for (const [vp, touch, theme] of [[DESK, false, 'dark'], [PHONE, true, 'light']]) {
+    for (const [vp, touch, theme] of [[DESK, false, 'dark'], [PHONE, true, 'light'], [SMALL, true, 'dark']]) {
       await step('deep link ' + vp.width + 'x' + vp.height + ' ' + theme + ': ?section=score opens the breakdown and focuses it', async () => {
         const page = await newPage(browser, theme, vp, touch);
-        try { await deepLink(page, srv.base, (touch ? 'phone-' : 'desktop-') + theme); }
+        try { await deepLink(page, srv.base, (touch ? 'phone-' + vp.width + '-' : 'desktop-') + theme); }
         finally { await page.context().close(); }
       });
     }

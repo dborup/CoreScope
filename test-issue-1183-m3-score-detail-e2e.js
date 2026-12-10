@@ -9,9 +9,9 @@
  * /api request is counted.
  *
  *   1. Detail page, 1280x800 and 375x560 with touch, light and dark, cold
- *      start: the breakdown panel is below the stat grid, closed until the
- *      Score card in the grid is pressed (the follow-up; the card itself is
- *      test-issue-1183-score-stat-card-e2e.js); LAG's total, band (the computed --obs-score-warn) and deductions; one
+ *      start: the breakdown panel opens in the stat grid right after the
+ *      Score card, closed until that card is pressed (the follow-up; the
+ *      card itself is test-issue-1183-score-stat-card-e2e.js); LAG's total, band (the computed --obs-score-warn) and deductions; one
  *      clock-skew request, the one the page already made; a deduction
  *      (≥ 44 px, real tap on the phone) opens its help and Escape returns
  *      focus to it; NEVER, OFFLINE (capped) and PERFECT read right; no
@@ -132,7 +132,8 @@ async function cardOf(page) {
     none: !!c.querySelector('.obs-score-none'),
     deds: [...c.querySelectorAll('.obs-score-ded')].map(b => [b.querySelector('.obs-score-ded-label').textContent, b.getAttribute('data-help')]),
     minH: Math.min(...[...c.querySelectorAll('.obs-score-ded')].map(b => b.getBoundingClientRect().height), 999),
-    belowGrid: !!(c.compareDocumentPosition(document.querySelector('.obs-info-grid')) & Node.DOCUMENT_POSITION_PRECEDING),
+    afterCard: c.parentElement.parentElement === document.querySelector('.obs-info-grid') &&
+      c.parentElement.previousElementSibling === document.querySelector('[data-testid="obs-detail-score-card"]'),
     open: !c.parentElement.hidden,
     img: !!c.querySelector('img'),
   }));
@@ -160,7 +161,7 @@ async function detail(page, base, theme, touch) {
   await page.waitForSelector(CARD + ' .obs-score-total', { timeout: 5000 });
   const c = await cardOf(page);
   assert.equal(c.heading, 'Score breakdown');
-  assert.ok(c.belowGrid, 'the breakdown is below the stat grid');
+  assert.ok(c.afterCard, 'the breakdown opens in the stat grid right after the Score card');
   assert.equal(c.total, '60 %');
   assert.deepEqual(c.deds, LAG_DEDS);
   assert.ok(c.minH >= 44, 'deduction under 44 px: ' + c.minH);

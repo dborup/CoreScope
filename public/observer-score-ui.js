@@ -15,7 +15,8 @@
  *   - The sheet is #1182's (ObserverPosition.openSheet); the Position topic
  *     is #1182's help, unchanged.
  *   - scoreStatCard is the detail page's Score card in its stat grid; the
- *     card opens scoreCard, the same breakdown inline below the grid.
+ *     card opens scoreCard, the same breakdown inline on the grid row
+ *     right below the card.
  * Help texts were checked against the uploaders' sources (the ESP32
  * observer firmware's MQTT docs, meshcoretomqtt, meshcore-packet-capture)
  * and CoreScope's ingestor; see the PR for the citations.

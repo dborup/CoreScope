@@ -348,8 +348,8 @@ window.ObserverDetailNaiveBanner = {
   // #633 M2, #1183 M3 (score): #/observers/{id}?section=<name> -> the id of
   // the element to scroll to and focus, or null. Only known sections, so a
   // crafted link cannot aim the scroll at an arbitrary element.
-  // ?section=score also opens the score breakdown below the stat grid
-  // (scoreOpenFromHash).
+  // ?section=score also opens the score breakdown, the stat grid's
+  // full-width row right below the Score card (scoreOpenFromHash).
   const SECTION_IDS = { neighbors: 'obsNeighborsHeading', score: 'obsScoreHeading' };
   function observerDetailSectionId(hash) {
     const s = String(hash || '');
@@ -609,6 +609,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-label">Status</div>
           <div class="stat-value"><span class="health-dot ${statusCls}"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"></use></svg></span> ${statusLabel}</div>
         </div>
+        <div id="obsScoreRegion" class="obs-score-region" hidden></div>
         <div class="stat-card">
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
@@ -678,7 +679,6 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-value" style="font-size:0.85em">${obs.last_neighbors_report_at ? timeAgo(obs.last_neighbors_report_at) + '<br><span style="font-size:0.8em;color:var(--text-muted)">' + new Date(obs.last_neighbors_report_at).toLocaleString() + '</span>' : '<span style="color:var(--text-muted)">never</span>'}</div>
         </div>
       </div>
-      <div id="obsScoreRegion" class="obs-score-region" hidden></div>
       <div class="mono" style="font-size:0.75em;color:var(--text-muted);margin-bottom:20px;word-break:break-all">
         ID: ${escapeHtml(obs.id)}
       </div>
@@ -721,9 +721,12 @@ window.ObserverDetailNaiveBanner = {
   }
 
   // #1183 M3 and its follow-up: the Score card in the stat grid, right
-  // after Status (ObserverScoreUI.scoreStatCard), and below the grid the
-  // same breakdown as the Observers list (ObserverScoreUI.scoreCard),
+  // after Status (ObserverScoreUI.scoreStatCard), and right after the card
+  // the same breakdown as the Observers list (ObserverScoreUI.scoreCard),
   // collapsed until the card is pressed or the link says ?section=score.
+  // The breakdown is a grid item spanning the full row (.obs-score-region),
+  // so it opens directly below the card at every width: on a one-column
+  // phone grid, below the whole grid would be ~1,300 px off-screen.
   // It is scored from this observer's own response and the shared
   // clock-skew answer the page already loads (calibrations: null while that
   // is on its way, so the card says Loading… instead of a score that
@@ -731,7 +734,7 @@ window.ObserverDetailNaiveBanner = {
   function fillScoreCard(obs, calibrations) {
     var U = window.ObserverScoreUI, S = window.ObserverScore;
     var region = document.getElementById('obsScoreRegion');
-    var grid = region && region.parentNode && region.parentNode.querySelector('.obs-info-grid');
+    var grid = region && region.parentNode;
     if (!U || !S || !region || !grid || !obs) return;
     var result = calibrations ? S.computeAll([obs], { calibrations: calibrations }).get(obs.id) || null : null;
     var open = !region.hidden;
@@ -748,8 +751,8 @@ window.ObserverDetailNaiveBanner = {
       grid.replaceChild(stat, old);
       if (hadFocus) stat.focus();
     } else {
-      var status = grid.querySelector('[data-obs-card="status"]');
-      grid.insertBefore(stat, status ? status.nextSibling : grid.firstChild);
+      // The region sits right after Status, so the card goes between them.
+      grid.insertBefore(stat, region);
     }
     region.textContent = '';
     region.appendChild(U.scoreCard(result, obs, document, {
