@@ -371,6 +371,8 @@
     // #959: the node popup's Terrain profile and Predicted reach, on open.
     map.on('popupopen', onNodePopupOpen);
     map.on('popupopen popupclose', onPopupSheet);
+    // #1256: after onPopupSheet, so the buttons it hides take no room.
+    map.on('popupopen', onMarkerPopupFit);
     // #982: a finger beside a marker closes the open popup (onMapNearMiss).
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
@@ -2903,6 +2905,22 @@
   function onPopupSheet(e) {
     var wrap = document.getElementById('map-wrap');
     if (wrap) wrap.classList.toggle('has-map-popup', e.type === 'popupopen');
+  }
+
+  /* #1256: a node or observer popup's content is at most as tall as the
+   * map has room for (MapChromeFit, as for the antenna and monument
+   * popups). On a landscape phone the map is about 250 px tall and a node
+   * popup with its actions is taller, so the popup ran past the map's
+   * bottom edge and its actions lay under the bottom nav. The content now
+   * scrolls there, with the actions kept in view (style.css). Only the
+   * height: Leaflet's own auto-pan is kept, so a popup that fits is placed
+   * as before. Run on open, after onPopupSheet has hidden the map buttons
+   * (they take no room), and laid out and panned again. */
+  function onMarkerPopupFit(e) {
+    var popup = e.popup, src = popup && popup._source;
+    if (!src || !('_nodeKey' in src) || !popup.isOpen() || !window.MapChromeFit) return;
+    popup.options.maxHeight = window.MapChromeFit.popupRoomAt(map, popup, popup.getLatLng(), true).maxHeight;
+    popupRefit(popup);
   }
 
   /* #982: a phone's browser moves a tap that lands beside a tappable

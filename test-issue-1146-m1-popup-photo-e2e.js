@@ -32,10 +32,12 @@
  *      the 120 px photo and a landscape phone 932x430 with the 72 px one:
  *      every control is inside the map after the autopan and the popup
  *      stays open on its marker;
- *   6. phone 375x560 touch with clustering on (the default): the photo's
- *      refit pans the marker out of view and the popup stays open with its
- *      marker on the map; panned back it is the same popup, and a zoom out
- *      that clusters the marker still closes it (#979);
+ *   6. phone 375x560 touch with clustering on (the default): after the
+ *      photo's refit the popup fits the map with its marker in view
+ *      (#1256); a pan that takes the marker out of view (less than a
+ *      screen) leaves the popup open with its marker on the map; panned
+ *      back it is the same popup, and a zoom out that clusters the marker
+ *      still closes it (#979);
  *   7. desktop 1280x800 and phone 375x560 touch, clustering on: a popup's
  *      marker panned more than a screen away is culled and the popup closes
  *      exactly once (desktop as on master), and every marker the cluster
@@ -531,13 +533,15 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     });
   }
 
-  // ── 6. Phone, clustering on: the photo's refit pan keeps the popup ─────
+  // ── 6. Phone, clustering on: a pan off the marker keeps the popup ──────
   // markercluster takes markers outside the view off the map on every
   // moveend, and on a phone (L.Browser.mobile) the view is not padded. The
-  // photo makes the popup taller than the room above its marker, the refit
-  // pans the popup's top into view and the marker out of it, and Leaflet's
-  // remove handler closed the popup ~300 ms after the tap.
-  await step('phone 375x560 touch, clustering on: the photo refit pans the marker out of view and the popup stays open', async () => {
+  // photo made the popup taller than the room above its marker, the refit
+  // panned the popup's top into view and the marker out of it, and
+  // Leaflet's remove handler closed the popup ~300 ms after the tap. Since
+  // #1256 the popup's content scrolls inside the map and that refit keeps
+  // the marker in view, so the pan that takes it out is made here.
+  await step('phone 375x560 touch, clustering on: the photo refit keeps the marker in view; a pan that takes it out leaves the popup open', async () => {
     const { ctx, page, rec } = await newCtx({ viewport: { width: 375, height: 560 }, touch: true, theme: 'light', tools: true, cluster: true });
     await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
     await mapReady(page);
@@ -545,6 +549,19 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     await openPopup(page, A, true);
     await settleAfterPhoto(page);
     await assertSettled(page);
+    const fit = await page.evaluate(() => {
+      const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+      const p = m._popup;
+      return { open: !!(p && p.isOpen()), markerInView: !!(p && p._source && m.getBounds().contains(p._source.getLatLng())) };
+    });
+    assert(fit.open && fit.markerInView, 'after the photo the popup does not fit the map with its marker: ' + JSON.stringify(fit));
+    // The marker just below the map's bottom edge: off the view, within a screen.
+    await page.evaluate(() => {
+      const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
+      const y = m.latLngToContainerPoint(m._popup._source.getLatLng()).y;
+      m.panBy([0, -(m.getSize().y - y + 40)], { animate: false });
+    });
+    await page.waitForTimeout(600);
     const st = await page.evaluate((sel) => {
       const m = window.__maps.find(x => x.getContainer().id === 'leaflet-map');
       const p = m._popup;
@@ -555,7 +572,7 @@ const noPhoto = { details: { antennaType: 'omni' }, approvedAt: Date.UTC(2026, 1
     assert(st.closes === 0 && st.open && st.inDom, 'the popup closed after the photo came: ' + JSON.stringify(st));
     // The case is only met when the pan took the marker out of the view; it
     // stays on the map off screen, as on a desktop.
-    assert(!st.markerInView, 'the refit pan left the marker in view: ' + JSON.stringify(st));
+    assert(!st.markerInView, 'the pan left the marker in view: ' + JSON.stringify(st));
     assert(st.markerOnMap, 'markercluster took the popup\'s marker off the map: ' + JSON.stringify(st));
     await shot(page, 'popup-phone-clustered');
 
