@@ -18,8 +18,9 @@
  *
  * The instance:
  *   show(query, {fit})  draws query's area, replacing any other outline at
- *                       once. fit: zoom to it (a user's pick only, never a
- *                       cold link, #740 owner decision 7). Only the latest
+ *                       once. fit: zoom to it, once it has loaded (a user's
+ *                       pick, or the first outline of a page that fitOnLoad()
+ *                       says fits). Only the latest
  *                       area draws or fits; a call for the area still
  *                       loading joins that load, and a fit asked by either
  *                       call is kept.
@@ -37,8 +38,20 @@
  * puts chooseBoundary's answer on a map (Map and Live, #1055 M2): the Area
  * layer (a Leaflet layer or null) is added or removed, the DAGI outline (a
  * create() instance or null) shown or cleared; on is the outline checkbox,
- * fit a user's pick. Returns whether a boundary is drawable, i.e. whether
- * the checkbox should show.
+ * fit a user's pick or fitOnLoad()'s answer. Returns whether a boundary is
+ * drawable, i.e. whether the checkbox should show.
+ *
+ * fitOnLoad({ linkArea, ownView, kiosk }) — whether the first outline a Map
+ * or Live mount draws (after DagiFilter.ready()) fits the map to the area.
+ * #740 owner decision of 2026-12-10, which replaces decision 7: yes when
+ * the link the page was opened with names an area (linkArea, so on a cold
+ * start and an in-app link alike), even over a saved map view and with the
+ * outline hidden; not when that link also carries a view of its own
+ * (ownView: lat/lon/zoom, a node, a path profile, a reach, a followed
+ * packet), which it states more precisely; always in Live's kiosk, whose
+ * fitTo does the fit. A saved choice the link did not carry draws where the
+ * map already looks. Later refreshes pass fit false, so a pan or zoom after
+ * the fit is never undone.
  *
  * One request per area: decoded areas are kept (at most CACHE_MAX), and
  * nothing is fetched on a pan or a zoom.
@@ -147,6 +160,10 @@
     return 'none';
   }
 
+  function fitOnLoad(o) {
+    return !!(o && (o.kiosk || (o.linkArea && !o.ownView)));
+  }
+
   function applyBoundary(o) {
     var which = chooseBoundary({ area: !!o.areaLayer || !!o.areaPending, dagi: o.dagiQuery });
     if (o.areaLayer) {
@@ -164,5 +181,5 @@
     return which === 'dagi' || (which === 'area' && !!o.areaLayer);
   }
 
-  window.DagiOutline = { create: create, chooseBoundary: chooseBoundary, applyBoundary: applyBoundary };
+  window.DagiOutline = { create: create, chooseBoundary: chooseBoundary, applyBoundary: applyBoundary, fitOnLoad: fitOnLoad };
 })();

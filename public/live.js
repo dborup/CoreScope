@@ -546,7 +546,8 @@
 
   // #1055 M2: one selected boundary in the Live map's slot (#740 plan §4.6):
   // the Area outline when an Area has one, else the DAGI outline, shown or
-  // hidden by the one "Selected area outline" checkbox. fit: a user's pick.
+  // hidden by the one "Selected area outline" checkbox. fit: a user's pick,
+  // or the mount's first outline when DagiOutline.fitOnLoad says so.
   function refreshLiveBoundary(fit) {
     if (!map) return;
     const on = localStorage.getItem('meshcore-map-selected-area-outline') !== 'false';
@@ -2333,6 +2334,11 @@
   // A container size change reaches the controller through #1160's map
   // observer (observeMapContainer): Leaflet fires the resize it refits on.
   let kioskArea = null;
+  // #740 (owner decision 2026-12-10): this mount's link names an area that
+  // its first outline fits (DagiOutline.fitOnLoad). The saved view is then
+  // not restored, as in kiosk: init() restores it after its node load, which
+  // an outline fitted from the cache beats on an in-app link.
+  let linkFit = false;
   function fitKioskArea(bounds) {
     const e = window.DagiFilter && DagiFilter.selectedEntry();
     kioskArea = { label: e ? e.label : '', bounds: bounds };
@@ -2344,9 +2350,19 @@
   // choice is written into the hash, beside follow= (never in kiosk, whose
   // area is the link's only: #1040 M1). A pick or a clear reloads the map's
   // nodes and the member sets and redraws the outline; a user's pick fits
-  // the map to it, and in kiosk the link's area is fitted by the kiosk.
+  // the map to it, and so does a link that names the area (once, #740 owner
+  // decision 2026-12-10) unless it has its own view (lat/lon/zoom, a
+  // followed packet); in kiosk the link's area is fitted by the kiosk.
   function initLiveDagi(generation) {
+    linkFit = false;
     if (!window.DagiFilter) return;
+    // Asked of the link before writeHash() puts a saved choice in the hash.
+    linkFit = !!window.DagiOutline && DagiOutline.fitOnLoad({
+      kiosk: kioskOn,
+      linkArea: DagiFilter.inHash(location.hash),
+      ownView: !!(typeof parseViewportHash === 'function' && parseViewportHash(location.hash))
+        || !!(typeof getHashParams === 'function' && window.LiveFollow && getHashParams().has(window.LiveFollow.HASH_PARAM)),
+    });
     DagiFilter.writeHash();
     // #1030 M3's Share hands out a /p link that lands on #/map (a preview
     // card for Map, Nodes and Packets); Live has no card, and its own link
@@ -2375,7 +2391,7 @@
       if (DagiFilter.polygonQuery()) collapseControlsOnPhone();
     });
     DagiFilter.ready().then(function () {
-      if (generation === liveGeneration) refreshLiveBoundary(kioskOn);
+      if (generation === liveGeneration) refreshLiveBoundary(linkFit);
     });
   }
 
@@ -3683,9 +3699,10 @@
       ? parseViewportHash(location.hash) : null;
     if (urlVp) {
       map.setView([urlVp.lat, urlVp.lon], urlVp.zoom);
-    } else if (!kioskOn) {
+    } else if (!kioskOn && !linkFit) {
       // #883: kiosk starts from the hash or the map defaults, never from the
-      // viewer's own saved view.
+      // viewer's own saved view; nor does a link that names an area (#740),
+      // which its outline fits.
       const savedView = localStorage.getItem('live-map-view');
       if (savedView) {
         // #1160: no animation. A saved view less than a screen from the

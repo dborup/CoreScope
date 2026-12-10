@@ -14,7 +14,8 @@
  * Asserts:
  *   1. Desktop 1440x900, a cold #/live?kommune=0751 link: the trigger reads
  *      "Kommune: Aarhus", the map's node request carries kommune=0751 and
- *      shows the 2 Aarhus nodes, the outline is drawn (not fitted), the
+ *      shows the 2 Aarhus nodes, the outline is drawn and the map fitted to
+ *      it (#740 owner decision of 2026-12-10, replacing decision 7), the
  *      notice says only adverts are shown, and one member request
  *      (kommune=0751&geoFilter=0) is made. A member ADVERT (pubKey, and
  *      public_key) is shown; a non-member ADVERT and a non-advert are
@@ -213,7 +214,11 @@ async function main() {
       assert.equal(req.members.length, 1, 'member requests: ' + req.members.length);
       assert.equal(req.members[0].get('kommune'), '0751');
       await page.waitForFunction(() => { let n = 0; window._liveGetMap().eachLayer(l => { if (l.options && l.options.className === 'dagi-outline') n++; }); return n === 1; }, null, { timeout: 8000 });
-      assert(await page.evaluate(() => !window._liveGetMap().getBounds().contains([56.1572, 10.2107])), 'a cold link moved the map');
+      // #740 owner decision of 2026-12-10 (replacing decision 7, which this
+      // step asserted as "a cold link moved the map"): a link that names an
+      // area fits the map to it once its outline has loaded.
+      await page.waitForFunction(() => window._liveGetMap().getBounds().contains([56.1572, 10.2107]), null, { timeout: 8000 })
+        .catch(() => { throw new Error('a cold area link did not fit the map to Aarhus'); });
       await page.waitForFunction(t => document.getElementById('liveScopeWhy').textContent.startsWith(t), NOTICE_DAGI);
       assert.equal(await page.evaluate(() => document.getElementById('liveScopeNotice').hidden), false);
     });

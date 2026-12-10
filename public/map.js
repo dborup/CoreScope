@@ -377,6 +377,13 @@
 
     // If navigated with ?node=PUBKEY, highlight that node after markers load
     targetNodeKey = urlParams.get('node') || null;
+    // #740 (owner decision 2026-12-10): a link naming a Danish area fits
+    // the map to it once its outline has loaded, unless the link has a view
+    // of its own (a viewport, a node, a path profile or a reach).
+    const dagiLinkFit = !!(window.DagiFilter && window.DagiOutline) && DagiOutline.fitOnLoad({
+      linkArea: DagiFilter.inHash(location.hash),
+      ownView: !!vp || ['node', 'profile', 'reach'].some(p => urlParams.has(p)),
+    });
 
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark' ||
       (document.documentElement.getAttribute('data-theme') !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -701,9 +708,9 @@
     areaNodesHandler = AreaFilter.onChange(function () { loadNodes(); });
 
     // #740 M3b: the Danish areas filter and its selected area's outline. A
-    // pick reloads the nodes and fits the map to the area; a cold link (or a
-    // return to the page) draws it where the map already looks, as the link
-    // may carry its own view (#740 owner decision 7).
+    // pick reloads the nodes and fits the map to the area; so does a link
+    // that names the area (dagiLinkFit, once). A saved choice the link did
+    // not name draws where the map already looks.
     if (window.DagiFilter && window.DagiOutline) {
       DagiFilter.init(document.getElementById('mapDagiFilter'), { beside: document.getElementById('mapControls') });
       dagiOutline = DagiOutline.create({
@@ -727,7 +734,7 @@
           if (inPanel) document.getElementById('mapControlsToggle').focus();
         }
       });
-      DagiFilter.ready().then(function () { if (alive()) refreshBoundary(false); });
+      DagiFilter.ready().then(function () { if (alive()) refreshBoundary(dagiLinkFit); });
     }
 
     // Status filter buttons
@@ -1951,8 +1958,9 @@
 
   // The one selected boundary (#740 plan §4.6): the Area outline if an Area
   // is set, otherwise the DAGI one (polygonQuery() is '' for none or an
-  // unchecked code), shown or hidden by the one checkbox. fit: only on a
-  // user's DAGI pick, and only when the DAGI outline is the one drawn.
+  // unchecked code), shown or hidden by the one checkbox. fit: a user's
+  // DAGI pick or a link's area (dagiLinkFit), and only when the DAGI outline
+  // is the one drawn.
   function refreshBoundary(fit) {
     if (!map) return;
     const on = localStorage.getItem(BOUNDARY_KEY) !== 'false';

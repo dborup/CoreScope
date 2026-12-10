@@ -527,6 +527,12 @@
 
   function getSelected() { return _sel ? { param: _sel.param, code: _sel.code } : null; }
 
+  /** Whether a hash names a Danish area (a DAGI param with a value). The
+   *  Map and Live ask it of the link they were opened with, before any
+   *  saved choice is written into the hash (#740 owner decision of
+   *  2026-12-10: such a link fits the map to the area). */
+  function inHash(hash) { return !!parseUrl(hash).sel; }
+
   /** "kommune=0751" for a page's own URL builder (even before the check, so
    *  a rewrite keeps a pending link), '' for none. */
   function hashParam() {
@@ -1219,6 +1225,7 @@
     ready: ready,
     syncFromUrl: syncFromUrl,
     getSelected: getSelected,
+    inHash: inHash,
     hashParam: hashParam,
     writeHash: writeHash,
     queryString: queryString,
