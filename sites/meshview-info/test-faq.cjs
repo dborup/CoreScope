@@ -171,6 +171,13 @@ const timeout = setTimeout(() => { console.error('TIMEOUT'); process.exit(1); },
   assert(/navn, nøgle og sidste position gemmes stadig/.test(data) && /Ping Scores gemmer navnet/.test(data), 'says what is kept');
   assert(/En observer, der ikke har sendt data i 7 dage, vises ikke længere/.test(data), 'observer hide threshold');
   assert(/Node Changes\. Det slettes ikke automatisk/.test(data), 'name and position history is kept (nodeChangeDays 0)');
+  // Owner 2026-12-10: MeshView cannot delete node data, so no answer offers deletion on request.
+  const allAnswers = await page.locator('details.faq-item').evaluateAll(ds => ds.map(d => d.textContent.replace(/\s+/g, ' ')).join(' '));
+  assert(!/slettet, så skriv/.test(allAnswers) && !/Vil du have den væk med det samme/.test(allAnswers), 'no answer offers deletion on request');
+  assert(/MeshView kan ikke slette data om enkelte noder/.test(data) && /udløber som beskrevet ovenfor/.test(data), 'privacy: data cannot be deleted, it expires');
+  assert(/MeshView kan ikke slette data om enkelte noder/.test(hide), 'hiding: deletion is not possible');
+  const ghost = await text('spoegelse');
+  assert(/kan ikke fjernes før tid/.test(ghost) && !/med det samme/.test(ghost), 'a ghost node cannot be removed early');
   assert(/genkende den i en pakkes rute/.test(await text('set-hoert')), 'last seen also moves on a recognised hop');
   const gone = await text('repeater-forsvinder');
   assert(/i 7 dage, forsvinder den fra kortet/.test(gone) && !/grå/.test(gone), 'repeater removal matches #graa-noder (removed before it greys)');
