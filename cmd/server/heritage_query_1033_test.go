@@ -122,3 +122,46 @@ func TestHeritageQuery_ZonesShape(t *testing.T) {
 		}
 	}
 }
+
+// Inside and outside zones mixed, more than the list holds: every listed
+// zone carries every field, not only zones[0] (#1255 review F2). Two
+// squares hold the point (70 m and 50 m deep); four lie east of it, their
+// west edges 30, 60, 90 and 95 m away, all within the 100 m radius. The
+// upstream order is shuffled so only the ranking orders the list.
+func TestHeritageQuery_EveryListedZoneCarriesEveryField(t *testing.T) {
+	square := func(e0, n0, e1, n1 float64) [][][][2]float64 {
+		return [][][][2]float64{{{{e0, n0}, {e1, n0}, {e1, n1}, {e0, n1}, {e0, n0}}}}
+	}
+	inside := func(name, sys string, w float64) heritage.Zone {
+		return heritage.Zone{Type: name, Dating: "Oldtid " + sys, Status: "Fredet " + sys, ProtectionNo: "1:" + sys,
+			SystemNo: sys, Polygons: square(overlapE-w, overlapN-w, overlapE+w, overlapN+w)}
+	}
+	east := func(name, sys string, d float64) heritage.Zone {
+		return heritage.Zone{Type: name, Dating: "Middelalder " + sys, Status: "Fredet " + sys, ProtectionNo: "2:" + sys,
+			SystemNo: sys, Polygons: square(overlapE+d, overlapN-20, overlapE+d+40, overlapN+20)}
+	}
+	page := heritage.Page{Zones: []heritage.Zone{
+		east("out 60", "306", 60), inside("in 50", "102", 50), east("out 95", "308", 95),
+		east("out 30", "304", 30), inside("in 70", "101", 70), east("out 90", "307", 90),
+	}}
+	env := newHeritageEnv(t, HeritageConfig{}, &fakeHeritage{page: page})
+	resp := decodeHeritage(t, env.get(at(overlapE, overlapN)))
+	want := []HeritageMonument{
+		{Type: "in 70", Dating: "Oldtid 101", Status: "Fredet 101", ProtectionNumber: "1:101", SystemNumber: "101", DistanceM: 0, InsideZone: true},
+		{Type: "in 50", Dating: "Oldtid 102", Status: "Fredet 102", ProtectionNumber: "1:102", SystemNumber: "102", DistanceM: 0, InsideZone: true},
+		{Type: "out 30", Dating: "Middelalder 304", Status: "Fredet 304", ProtectionNumber: "2:304", SystemNumber: "304", DistanceM: 30, InsideZone: false},
+		{Type: "out 60", Dating: "Middelalder 306", Status: "Fredet 306", ProtectionNumber: "2:306", SystemNumber: "306", DistanceM: 60, InsideZone: false},
+		{Type: "out 90", Dating: "Middelalder 307", Status: "Fredet 307", ProtectionNumber: "2:307", SystemNumber: "307", DistanceM: 90, InsideZone: false},
+	}
+	if resp.Count != 6 || len(resp.Zones) != len(want) {
+		t.Fatalf("count %d, %d zones: %+v", resp.Count, len(resp.Zones), resp.Zones)
+	}
+	for i := range want {
+		if resp.Zones[i] != want[i] {
+			t.Errorf("zone %d = %+v, want %+v", i, resp.Zones[i], want[i])
+		}
+	}
+	if resp.Nearest == nil || *resp.Nearest != want[0] {
+		t.Fatalf("nearest %+v", resp.Nearest)
+	}
+}

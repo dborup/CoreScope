@@ -23,10 +23,9 @@
 //   - Parse: a strict reader of the GeoJSON FeatureCollection into Zones,
 //     keeping only the dataset fields the server reports (parse.go). The
 //     geometry itself is read by dhm.PolygonReader.
-//   - Nearest: which zone a point belongs to — the one that holds it, or
-//     else the nearest one within a radius — and Ranked, every zone at the
-//     point best first, over dhm.Locate's point-in-polygon and edge
-//     distance in EPSG:25832 metres (nearest.go).
+//   - Ranked: every zone at a point best first — the ones that hold it,
+//     then the nearest ones within a radius — over dhm.Locate's
+//     point-in-polygon and edge distance in EPSG:25832 metres (nearest.go).
 //
 // Coordinates are projected with the internal/dhm UTM 32N code, and the
 // polygon reading and maths are internal/dhm's too (polygon.go, #730 M1a),

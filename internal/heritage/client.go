@@ -18,7 +18,7 @@ import (
 // There is deliberately no filter: cql_filter=DWITHIN(...) does not work
 // on this service (#723 research: a lat/lon point returned nonsensical
 // reprojected coordinates, a native point returned nothing in either axis
-// order). The client asks for a bbox and Nearest tests the geometry.
+// order). The client asks for a bbox and Ranked tests the geometry.
 const fixedQuery = "service=WFS&version=2.0.0&request=GetFeature" +
 	"&typeNames=" + TypeName +
 	"&outputFormat=application/json&srsName=" + CRS +

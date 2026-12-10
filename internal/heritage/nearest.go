@@ -4,32 +4,12 @@ import (
 	"github.com/meshcore-analyzer/dhm"
 )
 
-// Result is the zone Nearest picked for a point.
-type Result struct {
-	Zone      *Zone   // nil: no zone holds the point or lies within the radius
-	DistanceM float64 // from the point to the zone's edge; 0 inside
-	Inside    bool    // the point lies inside Zone
-	Count     int     // zones holding the point or within the radius of it
-}
-
 // Hit is one zone Ranked lists for a point.
 type Hit struct {
 	Zone      *Zone
 	DistanceM float64 // from the point to the zone's edge; 0 inside
 	Inside    bool    // the point lies inside Zone
 	key       float64 // depth inside (positive) or −distance outside
-}
-
-// Nearest picks, for the point (e, n) in EPSG:25832 metres, the zone that
-// holds it, or else the nearest one whose edge lies within radiusM: the
-// first zone Ranked lists.
-func Nearest(zones []Zone, e, n, radiusM float64) Result {
-	hits, count := Ranked(zones, e, n, radiusM, 1)
-	r := Result{Count: count}
-	if len(hits) > 0 {
-		r.Zone, r.DistanceM, r.Inside = hits[0].Zone, hits[0].DistanceM, hits[0].Inside
-	}
-	return r
 }
 
 // Ranked lists, for the point (e, n) in EPSG:25832 metres, the zones that

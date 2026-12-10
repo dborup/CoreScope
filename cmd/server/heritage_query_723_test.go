@@ -650,7 +650,7 @@ func TestHeritageQuery_OpenAPI(t *testing.T) {
 }
 
 // BenchmarkHeritageQuery_CacheHit is the hot path of a click in a cached
-// cell: parse, project, decode the cached page, Nearest, encode.
+// cell: parse, project, decode the cached page, Ranked, encode.
 func BenchmarkHeritageQuery_CacheHit(b *testing.B) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "heritage", "testdata", "zones_two.json"))
 	if err != nil {

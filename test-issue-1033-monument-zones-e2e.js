@@ -19,8 +19,8 @@
  *   3. 375x560 touch, Map and Live: a tap opens the popup; every one of
  *      the five zones and the "+2 more zones" line can be brought into
  *      view inside the popup (it scrolls within the map) and lies on
- *      screen, the close button stays 44x44 and closes it, and the page
- *      has no horizontal scroll;
+ *      screen, no title reaches under the close button, the close button
+ *      stays 44x44 and closes it, and the page has no horizontal scroll;
  *   4. hostile text in every zone is shown as text and never runs;
  *   5. no console errors.
  *
@@ -246,6 +246,12 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         assert((await page.$eval('.mc-heritage-popup .mc-heritage-more', e => e.textContent)) === '+2 more zones', 'more line');
         const box = await page.$eval('.mc-heritage-popup .leaflet-popup-close-button', el => { const r = el.getBoundingClientRect(); return { w: r.width, h: r.height, x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
         assert(box.w >= 44 && box.h >= 44, 'close button ' + JSON.stringify(box));
+        // Every title, not only the first, keeps clear of the close button's
+        // column, so a title scrolled to the top never passes under it
+        // (#1255 review F3).
+        const closeLeft = box.x - box.w / 2;
+        const rights = await page.$$eval('.mc-heritage-popup .mc-heritage-title', els => els.map(e => e.getBoundingClientRect().right));
+        assert(rights.every(r => r <= closeLeft + 0.5), 'titles under the close button: rights ' + JSON.stringify(rights) + ', close left ' + closeLeft);
         assert(!(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), 'horizontal page scroll');
         await page.touchscreen.tap(box.x, box.y);
         await page.waitForTimeout(400);

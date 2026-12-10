@@ -6,7 +6,7 @@ import (
 )
 
 // #1033 item 2: the monument popup lists every zone at a point, not only
-// the one Nearest picks. Ranked returns them best first, at most limit.
+// the best one. Ranked returns them best first, at most limit.
 
 // nested is n square zones centred on (0, 0), zone i half-width 100+10i,
 // system number "s<i>". The centre lies inside all of them, deepest inside
@@ -101,7 +101,7 @@ func TestRankedNone(t *testing.T) {
 	}
 }
 
-// Equal depth: the lower system number first, numerically, as Nearest.
+// Equal depth: the lower system number first, numerically.
 func TestRankedTiesFollowSystemNumber(t *testing.T) {
 	sq := [][][][2]float64{{rect(0, 0, 100, 100)}}
 	zones := []Zone{{Type: "ten", SystemNo: "10", Polygons: sq}, {Type: "nine", SystemNo: "9", Polygons: sq}, {Type: "a", SystemNo: "A", Polygons: sq}}
@@ -111,18 +111,8 @@ func TestRankedTiesFollowSystemNumber(t *testing.T) {
 	}
 }
 
-// Nearest is the head of the ranked list.
-func TestNearestIsTheFirstRankedZone(t *testing.T) {
-	zones := nested(8)
-	zones[1], zones[6] = zones[6], zones[1]
-	hits, count := Ranked(zones, 30, -20, 100, ListedZones)
-	r := Nearest(zones, 30, -20, 100)
-	if r.Zone != hits[0].Zone || r.Inside != hits[0].Inside || r.DistanceM != hits[0].DistanceM || r.Count != count {
-		t.Fatalf("Nearest %+v, Ranked[0] %+v count %d", r, hits[0], count)
-	}
-}
-
-// BenchmarkRankedFullPage is BenchmarkNearestFullPage with the list.
+// BenchmarkRankedFullPage is BenchmarkRankedFullPage48gon with every
+// zone holding the point, so the list is always full.
 func BenchmarkRankedFullPage(b *testing.B) {
 	zones := make([]Zone, MaxFeatures)
 	for i := range zones {
