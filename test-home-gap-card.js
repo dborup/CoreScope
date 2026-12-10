@@ -252,6 +252,65 @@ test('stop() before the answer: the old answer is not drawn', async () => {
   assert.strictEqual(w.el.children.length, 0);
 });
 
+/* ---------- the default deps: /api/config/client, never /api/config/dagi ---------- */
+
+// Home must not fetch the 29 KB /api/config/dagi before the postnummer field
+// is touched (#1039 M1). Without a `dagi` dep the card reads DAGI on/off and
+// the gap links from /api/config/client (MC_DAGI, MC_DAGI_GAP_LINKS) once
+// MeshConfigReady settles, and never calls DagiFilter.enabled().
+function defaultWorld(flags, ready) {
+  const { doc, win } = sandbox();
+  let enabledCalls = 0;
+  win.DagiFilter.enabled = () => { enabledCalls++; return Promise.resolve(true); };
+  win.MeshConfigReady = ready || Promise.resolve();
+  Object.assign(win, flags);
+  const el = doc.createElement('div');
+  const calls = [];
+  const api = (p, opts) => { calls.push([p, opts]); return Promise.resolve(cmpResp()); };
+  const p = win.HomeGapCard.mount(el, { doc, api, ttl: 300000 });
+  return { win, el, calls, p, enabledCalls: () => enabledCalls };
+}
+
+test('default deps: DAGI on and gap links from /api/config/client: the card, one comparison request, no DagiFilter.enabled()', async () => {
+  const w = defaultWorld({ MC_DAGI: true, MC_DAGI_GAP_LINKS: LINKS });
+  await w.p; await flush();
+  assert.strictEqual(w.el.hidden, false);
+  assert.strictEqual(w.calls.length, 1);
+  assert.strictEqual(w.enabledCalls(), 0, 'the card fetched /api/config/dagi on Home');
+  const hrefs = w.el.all().filter((e) => e.tagName === 'A').map((a) => a.href);
+  assert.ok(hrefs.includes('/observer/') && hrefs.includes('https://example.org/hardware/'), 'links: ' + hrefs.join(' '));
+});
+
+test('default deps: DAGI off (MC_DAGI false) with gap links: hidden, no request of any kind', async () => {
+  const w = defaultWorld({ MC_DAGI: false, MC_DAGI_GAP_LINKS: LINKS });
+  await w.p; await flush();
+  assert.strictEqual(w.el.hidden, true);
+  assert.strictEqual(w.calls.length, 0);
+  assert.strictEqual(w.enabledCalls(), 0);
+});
+
+test('default deps: DAGI on, no dagiGapLinks: hidden, no request of any kind', async () => {
+  const w = defaultWorld({ MC_DAGI: true });
+  await w.p; await flush();
+  assert.strictEqual(w.el.hidden, true);
+  assert.strictEqual(w.calls.length, 0);
+  assert.strictEqual(w.enabledCalls(), 0);
+});
+
+test('default deps: waits for MeshConfigReady before reading the flags', async () => {
+  let release;
+  const ready = new Promise((r) => { release = r; });
+  const w = defaultWorld({}, ready);
+  await flush();
+  assert.strictEqual(w.calls.length, 0, 'asked before the client config arrived');
+  w.win.MC_DAGI = true;
+  w.win.MC_DAGI_GAP_LINKS = LINKS;
+  release();
+  await w.p; await flush();
+  assert.strictEqual(w.calls.length, 1);
+  assert.strictEqual(w.el.hidden, false);
+});
+
 test('a second mount (Home re-rendered) drops the first one\'s answer', async () => {
   const { doc, win } = sandbox();
   const resolvers = [];

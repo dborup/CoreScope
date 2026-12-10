@@ -829,6 +829,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		HiddenNamePrefixes:  hiddenPrefixesForClient(s.cfg),
 		ObserverScore:       s.cfg.observerScoreClientConfig(),
 		Dagi:                s.dagiIndex() != nil,
+		DagiGapLinks:        s.dagiGapLinks(),
 	})
 }
 

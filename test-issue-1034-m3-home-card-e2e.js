@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /* Issue #1034 M3 — the Home page recruiting card (public/home-gap-card.js).
  *
- * Against the real Go server: its real GET /api/config/dagi (gapLinks added
- * by a route where a step needs them; the fixture server has none) and its
- * real GET /api/analytics/dagi-areas?layer=kommune. The fixture has no node
+ * Against the real Go server: its real GET /api/config/client (dagi true;
+ * dagiGapLinks added by a route where a step needs them, as the server
+ * sends them when dagi.gapLinks is set; the fixture server has none) and
+ * its real GET /api/analytics/dagi-areas?layer=kommune. Home never asks
+ * for the 29 KB GET /api/config/dagi for the card (#1039 M1 fetches it
+ * only once the postnummer field is touched): every step checks that. The fixture has no node
  * inside Denmark, so every real kommune is empty; where a step needs a mix,
  * the real rows (real codes and names) get synthetic numbers and gaps in
  * the server's shape (one definition, #1117), as the M2 suite does.
@@ -21,8 +24,8 @@
  *     noopener); a javascript: link is dropped. A click on "See them"
  *     opens the No repeater gap list.
  *  3. Hidden, 375x560 light and 1440x900 dark: the real config (no
- *     gapLinks) and a DAGI-off config (enabled: false, with gapLinks) leave
- *     the card hidden and send no comparison request.
+ *     dagiGapLinks) and a DAGI-off client config (dagi: false, with
+ *     dagiGapLinks) leave the card hidden and send no comparison request.
  *  4. The real rows, unrouted (every fixture kommune is empty): the card
  *     counts all of them as observer gaps and lists the first 3 in Danish
  *     name order.
@@ -98,13 +101,14 @@ function expected(rows) {
     return j;
   };
   const realKommune = await realGet('/api/analytics/dagi-areas?layer=kommune');
-  const realConfig = await realGet('/api/config/dagi');
-  assert(realConfig.enabled === true, 'the test server has DAGI off');
-  assert(!realConfig.gapLinks, 'the test server has gapLinks: the hidden step needs none');
+  const realConfig = await realGet('/api/config/client');
+  assert(realConfig.dagi === true, 'the test server has DAGI off');
+  assert(!realConfig.dagiGapLinks, 'the test server has dagi.gapLinks: the hidden step needs none');
   const synth = expected(populate(JSON.parse(JSON.stringify(realKommune))).rows);
   assert(synth.obs > 3 && synth.rep > 0, 'the synthetic rows have too few gaps');
 
-  // o.links: gapLinks routed into the real config; o.dagiOff: enabled false;
+  // o.links: dagiGapLinks routed into the real client config; o.dagiOff:
+  // dagi false (the links left in, so the card's own DAGI check is tested);
   // o.real: the real comparison rows.
   async function cold(viewport, touch, theme, o) {
     o = o || {};
@@ -124,8 +128,10 @@ function expected(rows) {
     page.on('pageerror', (e) => errors.push(String(e)));
     const cmpReqs = [];
     let configDone = false;
+    const dagiCfgReqs = []; // GET /api/config/dagi: Home must send none (#1039)
     page.on('request', (r) => { if (/\/api\/analytics\/dagi-areas\?/.test(r.url())) cmpReqs.push(r.url()); });
-    page.on('requestfinished', (r) => { if (/\/api\/config\/dagi$/.test(r.url())) configDone = true; });
+    page.on('request', (r) => { if (/\/api\/config\/dagi(\?|$)/.test(r.url())) dagiCfgReqs.push(r.url()); });
+    page.on('requestfinished', (r) => { if (/\/api\/config\/client$/.test(r.url())) configDone = true; });
     if (!o.real) {
       await ctx.route(/\/api\/analytics\/dagi-areas\?/, async (route) => {
         try {
@@ -135,15 +141,16 @@ function expected(rows) {
       });
     }
     if (o.links || o.dagiOff) {
-      await ctx.route(/\/api\/config\/dagi$/, async (route) => {
+      await ctx.route(/\/api\/config\/client$/, async (route) => {
         try {
           const real = await (await route.fetch()).json();
-          if (o.links) real.gapLinks = o.links;
-          await route.fulfill({ json: o.dagiOff ? { enabled: false, gapLinks: o.links } : real });
+          if (o.links) real.dagiGapLinks = o.links;
+          if (o.dagiOff) real.dagi = false;
+          await route.fulfill({ json: real });
         } catch (_) { /* the context closed while this was in flight */ }
       });
     }
-    return { ctx, page, cmpReqs, configDone: () => configDone };
+    return { ctx, page, cmpReqs, dagiCfgReqs, configDone: () => configDone };
   }
   // A route still in flight when the context closes is dropped quietly.
   async function done(ctx) { await ctx.unrouteAll({ behavior: 'ignoreErrors' }); await ctx.close(); }
@@ -195,9 +202,10 @@ function expected(rows) {
 
   for (const theme of ['light', 'dark']) {
     await step(`375x560 ${theme}, cold start, real tap: the card, one request, its tokens; See all gaps opens the No observer list; Back sends nothing`, async () => {
-      const { ctx, page, cmpReqs } = await cold({ width: 375, height: 560 }, true, theme, { links: LINKS });
+      const { ctx, page, cmpReqs, dagiCfgReqs } = await cold({ width: 375, height: 560 }, true, theme, { links: LINKS });
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await shown(page);
+      assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
       checkCard(await card(page), LINKS);
       assert(cmpReqs.length === 1, 'comparison requests from Home: ' + cmpReqs.length);
       assert(/layer=kommune$/.test(cmpReqs[0]), cmpReqs[0]);
@@ -234,9 +242,10 @@ function expected(rows) {
   for (const theme of ['light', 'dark']) {
     const links = theme === 'light' ? LINKS : { observerGuideUrl: 'javascript:alert(1)', hardwareUrl: '/hardware/' };
     await step(`1440x900 ${theme}: the card and its recruiting links${theme === 'dark' ? ' (a javascript: link dropped)' : ''}; See them opens the No repeater list`, async () => {
-      const { ctx, page, cmpReqs } = await cold({ width: 1440, height: 900 }, false, theme, { links });
+      const { ctx, page, cmpReqs, dagiCfgReqs } = await cold({ width: 1440, height: 900 }, false, theme, { links });
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await shown(page);
+      assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
       const c = await card(page);
       checkCard(c, links);
       assert(!c.links.some((l) => /javascript:/i.test(l.href)), 'a javascript: link');
@@ -261,17 +270,18 @@ function expected(rows) {
   ];
   for (const [name, vp, touch, theme, o] of hiddenCases) {
     await step(`${name}: the card stays hidden and no comparison is requested`, async () => {
-      const { ctx, page, cmpReqs, configDone } = await cold(vp, touch, theme, o);
+      const { ctx, page, cmpReqs, dagiCfgReqs, configDone } = await cold(vp, touch, theme, o);
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#homeGapCard', { state: 'attached' });
       await page.waitForFunction(() => document.querySelector('#homeStats .home-stat'));
       const t0 = Date.now();
       while (!configDone() && Date.now() - t0 < 10000) await page.waitForTimeout(50);
-      assert(configDone(), 'the DAGI config was never fetched');
+      assert(configDone(), 'the client config was never fetched');
       await page.waitForTimeout(500); // room for a request the card should not send
       const c = await card(page);
       assert(c && c.hidden && c.display === 'none', 'the card shows: ' + JSON.stringify(c));
       assert(cmpReqs.length === 0, 'comparison requests ' + cmpReqs.length);
+      assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi: ' + dagiCfgReqs.length);
       await shot(page, `m3-hidden-${theme}-${vp.width}`);
       await done(ctx);
     });
@@ -279,9 +289,10 @@ function expected(rows) {
 
   await step('the real rows, unrouted: every empty kommune is an observer gap; the first 3 in Danish name order', async () => {
     const real = expected(realKommune.rows);
-    const { ctx, page, cmpReqs } = await cold({ width: 1440, height: 900 }, false, 'light', { links: LINKS, real: true });
+    const { ctx, page, cmpReqs, dagiCfgReqs } = await cold({ width: 1440, height: 900 }, false, 'light', { links: LINKS, real: true });
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
     await shown(page);
+    assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
     const c = await card(page);
     assert(c.title === `We are missing observers in ${real.obs} kommuner`, c.title);
     assert(JSON.stringify(c.items) === JSON.stringify(real.top), c.items.join(' | ') + ' vs ' + real.top.join(' | '));

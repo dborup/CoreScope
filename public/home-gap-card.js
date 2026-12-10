@@ -10,7 +10,10 @@
  *
  * Shown only when DAGI is on and at least one gap link is configured (and
  * passes M2's URL check). Otherwise the card stays hidden and the
- * comparison is never requested. With both it makes ONE request to the
+ * comparison is never requested. Both come from /api/config/client
+ * (MC_DAGI, MC_DAGI_GAP_LINKS, read once MeshConfigReady settles), so Home
+ * never fetches the 29 KB /api/config/dagi before the postnummer field of
+ * Find your area is touched (#1039 M1). With both it makes ONE request to the
  * comparison endpoint M2 reads (GET /api/analytics/dagi-areas?layer=kommune)
  * through api() with the client TTL (CLIENT_TTL.analyticsDagiAreas), so a
  * Home re-render or a return within the TTL sends nothing.
@@ -31,6 +34,18 @@
   var DEFAULT_TTL = 300000;
 
   var _token = 0; // the latest mount; an older answer is dropped
+
+  /** DAGI on/off and the gap links from /api/config/client (roles.js sets
+   *  MC_DAGI and MC_DAGI_GAP_LINKS), and the real Danish name order. */
+  function clientDagi() {
+    return {
+      enabled: function () {
+        return Promise.resolve(window.MeshConfigReady).then(function () { return window.MC_DAGI === true; });
+      },
+      gapLinks: function () { return window.MC_DAGI_GAP_LINKS || { observerGuideUrl: '', hardwareUrl: '' }; },
+      compareNames: window.DagiFilter && window.DagiFilter.compareNames,
+    };
+  }
 
   function helpers() {
     return (window.AnalyticsDagiAreas && window.AnalyticsDagiAreas.gapHelpers) || null;
@@ -107,13 +122,14 @@
   }
 
   /** Fill `el` (hidden until then) once the gaps are known. deps (tests):
-   *  doc, dagi (DagiFilter), api, ttl. Resolves when done; a later mount
-   *  or stop() drops this one's answer. */
+   *  doc, dagi ({ enabled, gapLinks, compareNames }; default clientDagi),
+   *  api, ttl. Resolves when done; a later mount or stop() drops this one's
+   *  answer. */
   function mount(el, deps) {
     deps = deps || {};
     var my = ++_token;
     var doc = deps.doc || document;
-    var dagi = deps.dagi || window.DagiFilter;
+    var dagi = deps.dagi || (window.DagiFilter ? clientDagi() : null);
     /* global api, CLIENT_TTL */
     var get = deps.api || (typeof api === 'function' ? api : null);
     var ttl = deps.ttl || (typeof CLIENT_TTL !== 'undefined' && CLIENT_TTL.analyticsDagiAreas) || DEFAULT_TTL;

@@ -694,7 +694,7 @@
     "gapLinks": {
       "observerGuideUrl": "",
       "hardwareUrl": "",
-      "_comment": "#1034: the recruiting links the Areas (DAGI) gap list shows next to an area without a repeater or observer: an observer guide and hardware recommendations. The Home page recruiting card (#1034 M3) shows only when DAGI is on and at least one of these is set. Each is an absolute http(s) URL or a path on this site (e.g. /observer/); empty or left out = no link (the default). A bad value logs a warning and is left out. Served on GET /api/config/dagi as gapLinks (absent when none). Requires a server restart."
+      "_comment": "#1034: the recruiting links the Areas (DAGI) gap list shows next to an area without a repeater or observer: an observer guide and hardware recommendations. The Home page recruiting card (#1034 M3) shows only when DAGI is on and at least one of these is set. Each is an absolute http(s) URL or a path on this site (e.g. /observer/); empty or left out = no link (the default). A bad value logs a warning and is left out. Served on GET /api/config/dagi as gapLinks and on GET /api/config/client as dagiGapLinks (absent when none). Requires a server restart."
     }
   },
   "scopeCheck": {
