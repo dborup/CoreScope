@@ -431,6 +431,29 @@
 
   window.ROLE_SORT = ['repeater', 'companion', 'room', 'sensor', 'observer'];
 
+  // #1219 — Intl.Collator throws RangeError on a non-BCP-47 tag. Some browsers
+  // report a POSIX-style language (Chromium on arm64 Linux with LANG=C.UTF-8
+  // reports "en-US@posix"). Keep every valid tag as given, repair a POSIX
+  // suffix ("en-US@posix" → "en-US"), drop what is still invalid, and fall back
+  // to the default locale. Validation needs no Collator, so it is cheap.
+  function _validLocaleTag(tag) {
+    if (typeof tag !== 'string' || !tag) return null;
+    var candidates = [tag, tag.replace(/[.@].*$/, '').replace(/_/g, '-')];
+    for (var i = 0; i < candidates.length; i++) {
+      try { Intl.getCanonicalLocales(candidates[i]); return candidates[i]; } catch (e) { /* try next */ }
+    }
+    return null;
+  }
+  window.safeCollator = function (locales, opts) {
+    var list = locales == null ? [] : (typeof locales === 'string' ? [locales] : Array.prototype.slice.call(locales));
+    var valid = [];
+    for (var i = 0; i < list.length; i++) {
+      var tag = _validLocaleTag(list[i]);
+      if (tag) valid.push(tag);
+    }
+    return new Intl.Collator(valid.length ? valid : undefined, opts);
+  };
+
   // ─── Health thresholds (ms) ───
   window.HEALTH_THRESHOLDS = {
     infraDegradedMs: 86400000,   // 24h

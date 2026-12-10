@@ -78,10 +78,13 @@ function analyticsEnvironment() {
     localStorage: { getItem: () => null, setItem() {} }, CLIENT_TTL: {}, RegionFilter, AreaFilter, initTabBar() {},
     registerPage: (_name, p) => { page = p; },
     api: path => { const request = { path, ...deferred() }; requests.push(request); return request.promise; },
-    fetchAllNodes: () => new Promise(() => {}),
+    fetchAllNodes: () => new Promise(() => {}), fetch: () => new Promise(() => {}),
   };
   context.window = context;
-  vm.runInNewContext(fs.readFileSync('public/analytics.js', 'utf8'), context);
+  vm.createContext(context);
+  // index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
+  vm.runInContext(fs.readFileSync('public/roles.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync('public/analytics.js', 'utf8'), context);
   return { page, app, requests, el, RegionFilter, AreaFilter, context, windowListeners };
 }
 

@@ -30,6 +30,7 @@ function assert(cond, msg) {
 global.window = global;
 global.document = {
   documentElement: {},
+  head: { appendChild() {} },
   createElement: () => ({ style: {}, addEventListener() {} }),
   addEventListener() {},
   removeEventListener() {},
@@ -52,6 +53,10 @@ global.RegionFilter = { getRegionParam: () => '' };
 global.Storage = function () {};
 global.timeAgo = () => '';
 global.histogram = () => ({ svg: '' });
+
+// index.html loads roles.js (window.safeCollator, #1219) before analytics.js.
+// eslint-disable-next-line no-eval
+eval(fs.readFileSync(path.join(__dirname, 'public/roles.js'), 'utf8'));
 
 // Load analytics.js — it self-registers global helpers we test.
 const analyticsSrc = fs.readFileSync(
