@@ -4,7 +4,8 @@
 /*
  * "We are missing observers in N kommuner": the kommuner with no observer
  * (the server's one gap definition, #1117), the top 3 by active repeaters
- * (an observer there hears the most traffic, #1034 M0 §4 M3), a line on
+ * (an observer there hears the most traffic, #1034 M0 §4 M3; a kommune
+ * with 0 active repeaters is counted but never listed), a line on
  * the kommuner with no repeater, a link to the Gaps view in Analytics ›
  * Areas (DAGI) (#1034 M2) and the recruiting links from dagi.gapLinks.
  *
@@ -52,16 +53,18 @@
   }
 
   /** The card's numbers from the comparison rows: the observer gaps (count
-   *  and the top 3 by active repeaters, ties in Danish name order) and the
-   *  repeater gaps (count). */
+   *  and the top 3 by active repeaters, ties in Danish name order; one with
+   *  0 active repeaters counts but is not listed, since an observer there
+   *  would hear nothing yet) and the repeater gaps (count). */
   function select(rows, compareNames) {
     var H = helpers();
     rows = Array.isArray(rows) ? rows : [];
     var obs = rows.filter(function (r) { return H.inGap(r, 'observer'); });
     var rep = rows.filter(function (r) { return H.inGap(r, 'repeater'); });
-    var order = H.sortOrder(obs, 'activeRepeaters', compareNames);
+    var active = obs.filter(function (r) { return Number(r && r.activeRepeaters) > 0; });
+    var order = H.sortOrder(active, 'activeRepeaters', compareNames);
     return {
-      observer: { count: obs.length, top: order.slice(0, TOP).map(function (i) { return obs[i]; }) },
+      observer: { count: obs.length, top: order.slice(0, TOP).map(function (i) { return active[i]; }) },
       repeater: { count: rep.length },
     };
   }
@@ -96,7 +99,7 @@
     frag.appendChild(make(doc, 'h2', 'home-gap-title',
       'We are missing ' + (obs ? 'observers' : 'repeaters') + ' in ' + areas(s[lead].count)));
     if (obs && s.observer.top.length) {
-      frag.appendChild(make(doc, 'p', 'home-gap-lead text-muted', 'The most active repeaters without an observer:'));
+      frag.appendChild(make(doc, 'p', 'home-gap-lead text-muted', 'Kommuner with the most active repeaters and no observer:'));
       var ol = make(doc, 'ol', 'home-gap-list');
       s.observer.top.forEach(function (r) {
         ol.appendChild(make(doc, 'li', 'home-gap-item',

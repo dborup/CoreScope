@@ -13,7 +13,8 @@
  *
  *  1. Phone 375x560 (touch), light and dark, cold start on #/home: the card
  *     shows "We are missing observers in N kommuner" (N = the observer
- *     gaps), the top 3 by active repeaters (ties in Danish name order), the
+ *     gaps), the top 3 by active repeaters (ties in Danish name order; one
+ *     with 0 active repeaters is never listed), the
  *     repeater line and the configured links, from ONE comparison request.
  *     Its colours are the theme's tokens; nothing scrolls sideways. A real
  *     tap on "See all gaps" opens Analytics › Areas (DAGI) with the No
@@ -27,8 +28,15 @@
  *     dagiGapLinks) and a DAGI-off client config (dagi: false, with
  *     dagiGapLinks) leave the card hidden and send no comparison request.
  *  4. The real rows, unrouted (every fixture kommune is empty): the card
- *     counts all of them as observer gaps and lists the first 3 in Danish
- *     name order.
+ *     counts all of them as observer gaps and lists none, since a kommune
+ *     with 0 active repeaters is never in the top 3 (review N1).
+ *  5. Phone 375x560 (touch), the default `new` level from a truly cold
+ *     start: the level chooser shows with no card and no comparison
+ *     request; a real tap on "I'm new" draws Home with the card between the
+ *     stats and the checklist, no overlap and no sideways scroll (review N4).
+ *  6. Phone 375x560 (touch), dark, a returning visitor with a My Mesh node:
+ *     the card below the My Mesh cards and the stats, no overlap, one
+ *     comparison request (review N4).
  *
  * Screenshots go to DAGI_SHOTS_DIR when set.
  * Defaults to localhost:13581 — NEVER point at prod (AGENTS.md). CI sets BASE_URL.
@@ -79,7 +87,7 @@ function populate(resp) {
 function expected(rows) {
   const has = (r, f) => Array.isArray(r.gaps) && r.gaps.includes(f);
   const obs = rows.filter((r) => has(r, 'no-observer'));
-  const top = obs.slice().sort((a, b) => (b.activeRepeaters || 0) - (a.activeRepeaters || 0) || COLLATOR.compare(a.name, b.name) || (a.code < b.code ? -1 : 1))
+  const top = obs.filter((r) => (r.activeRepeaters || 0) > 0).sort((a, b) => (b.activeRepeaters || 0) - (a.activeRepeaters || 0) || COLLATOR.compare(a.name, b.name) || (a.code < b.code ? -1 : 1))
     .slice(0, 3).map((r) => `${r.name} · ${r.activeRepeaters} active repeater${r.activeRepeaters === 1 ? '' : 's'}`);
   return { obs: obs.length, rep: rows.filter((r) => has(r, 'no-repeater')).length, top };
 }
@@ -106,22 +114,32 @@ function expected(rows) {
   assert(!realConfig.dagiGapLinks, 'the test server has dagi.gapLinks: the hidden step needs none');
   const synth = expected(populate(JSON.parse(JSON.stringify(realKommune))).rows);
   assert(synth.obs > 3 && synth.rep > 0, 'the synthetic rows have too few gaps');
+  assert(synth.top.length === 3, 'the synthetic rows have fewer than 3 observer gaps with active repeaters');
+  // N1: the synthetic observer gaps include some with 0 active repeaters,
+  // so the top 3 really skips them.
+  assert(populate(JSON.parse(JSON.stringify(realKommune))).rows.some((r) => Array.isArray(r.gaps) && r.gaps.includes('no-observer') && !r.activeRepeaters),
+    'no observer gap with 0 active repeaters in the synthetic rows');
 
   // o.links: dagiGapLinks routed into the real client config; o.dagiOff:
   // dagi false (the links left in, so the card's own DAGI check is tested);
-  // o.real: the real comparison rows.
+  // o.real: the real comparison rows; o.level: the stored user level
+  // ('experienced' when left out, null for none: the level chooser);
+  // o.myNodes: My Mesh entries for a returning visitor.
   async function cold(viewport, touch, theme, o) {
     o = o || {};
     const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
-    await ctx.addInitScript((t) => {
+    await ctx.addInitScript((a) => {
       try {
-        localStorage.setItem('meshcore-theme', t);
-        localStorage.setItem('meshcore-user-level', 'experienced');
+        localStorage.setItem('meshcore-theme', a.theme);
+        if (a.level) localStorage.setItem('meshcore-user-level', a.level);
+        else localStorage.removeItem('meshcore-user-level');
+        if (a.myNodes) localStorage.setItem('meshcore-my-nodes', JSON.stringify(a.myNodes));
+        else localStorage.removeItem('meshcore-my-nodes');
         localStorage.removeItem('meshcore-dagi-filter');
         ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
           .forEach((k) => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
       } catch (_) {}
-    }, theme);
+    }, { theme, level: o.level === undefined ? 'experienced' : o.level, myNodes: o.myNodes || null });
     const page = await ctx.newPage();
     page.setDefaultTimeout(20000);
     page.on('console', (m) => { if (m.type() === 'error' && !/tile|net::ERR|Failed to load resource/i.test(m.text())) errors.push(m.text()); });
@@ -162,6 +180,7 @@ function expected(rows) {
       hidden: c.hidden,
       display: getComputedStyle(c).display,
       title: (c.querySelector('.home-gap-title') || {}).textContent || '',
+      lead: (c.querySelector('.home-gap-lead') || {}).textContent || '',
       items: Array.from(c.querySelectorAll('.home-gap-item')).map((li) => li.textContent),
       rep: (c.querySelector('.home-gap-repeaters') || {}).textContent || '',
       links: Array.from(c.querySelectorAll('a')).map((a) => ({ text: a.textContent, href: a.getAttribute('href'), target: a.target, rel: a.rel })),
@@ -184,6 +203,7 @@ function expected(rows) {
   function checkCard(c, links) {
     assert(c && !c.hidden && c.display !== 'none', 'the card is hidden');
     assert(c.title === `We are missing observers in ${synth.obs} kommuner`, c.title);
+    assert(c.lead === 'Kommuner with the most active repeaters and no observer:', 'lead: ' + c.lead);
     assert(JSON.stringify(c.items) === JSON.stringify(synth.top), 'top 3: ' + c.items.join(' | ') + ' vs ' + synth.top.join(' | '));
     assert(c.rep === `${synth.rep} kommuner have no repeater. See them`, c.rep);
     const want = [
@@ -287,16 +307,71 @@ function expected(rows) {
     });
   }
 
-  await step('the real rows, unrouted: every empty kommune is an observer gap; the first 3 in Danish name order', async () => {
+  await step('the real rows, unrouted: every empty kommune is an observer gap in the title, and none is listed (0 active repeaters)', async () => {
     const real = expected(realKommune.rows);
+    assert(real.obs > 0 && real.top.length === 0, 'the fixture rows changed: ' + JSON.stringify(real));
     const { ctx, page, cmpReqs, dagiCfgReqs } = await cold({ width: 1440, height: 900 }, false, 'light', { links: LINKS, real: true });
     await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
     await shown(page);
     assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
     const c = await card(page);
     assert(c.title === `We are missing observers in ${real.obs} kommuner`, c.title);
-    assert(JSON.stringify(c.items) === JSON.stringify(real.top), c.items.join(' | ') + ' vs ' + real.top.join(' | '));
+    assert(c.items.length === 0 && c.lead === '', 'a 0-repeater kommune listed: ' + c.lead + ' ' + c.items.join(' | '));
     assert(cmpReqs.length === 1, 'comparison requests ' + cmpReqs.length);
+    await done(ctx);
+  });
+
+  // N4: where the card sits on a phone, as a box below `above` and above
+  // `below` (either may be absent), with nothing overlapping it.
+  const placement = (page, above, below) => page.evaluate(([a, b]) => {
+    const box = (sel) => { const e = sel && document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { top: r.top + scrollY, bottom: r.bottom + scrollY, h: r.height }; };
+    return { card: box('#homeGapCard'), above: a.map(box), below: box(b) };
+  }, [above, below]);
+  function checkPlacement(p) {
+    assert(p.card && p.card.h > 0, 'the card has no height');
+    p.above.forEach((a, i) => assert(a && a.h > 0 && a.bottom <= p.card.top + 0.5, `block ${i} above the card overlaps it: ` + JSON.stringify(p)));
+    if (p.below) assert(p.below.top >= p.card.bottom - 0.5, 'the block below overlaps the card: ' + JSON.stringify(p));
+  }
+
+  await step('375x560 light, the default new level from a truly cold start: no card on the chooser; a real tap on I\'m new draws the card between the stats and the checklist', async () => {
+    const { ctx, page, cmpReqs, dagiCfgReqs, configDone } = await cold({ width: 375, height: 560 }, true, 'light', { links: LINKS, level: null });
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#chooseNew');
+    const t0 = Date.now();
+    while (!configDone() && Date.now() - t0 < 10000) await page.waitForTimeout(50);
+    await page.waitForTimeout(500); // room for a request the chooser should not send
+    assert(!(await page.$('#homeGapCard')), 'the card on the level chooser');
+    assert(cmpReqs.length === 0, 'comparison requests from the chooser: ' + cmpReqs.length);
+    await tapWhenSettled(page, '#chooseNew');
+    await shown(page);
+    assert(await page.evaluate(() => localStorage.getItem('meshcore-user-level')) === 'new', 'the level is not new');
+    assert(await page.$('.home-checklist'), 'no checklist on the new level');
+    checkCard(await card(page), LINKS);
+    checkPlacement(await placement(page, ['.onboarding-prompt', '#homeStats'], '.home-checklist'));
+    assert(cmpReqs.length === 1, 'comparison requests ' + cmpReqs.length);
+    assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
+    assert(await noSideways(page, 375), 'sideways scroll');
+    await shot(page, 'm3-phone-light-new');
+    await done(ctx);
+  });
+
+  await step('375x560 dark, a returning visitor with a My Mesh node: the card below the My Mesh cards and the stats, one request', async () => {
+    const nodes = await realGet('/api/nodes?limit=1');
+    const n = (nodes.nodes || nodes)[0];
+    assert(n && n.public_key, 'the fixture has no node');
+    const { ctx, page, cmpReqs, dagiCfgReqs } = await cold({ width: 375, height: 560 }, true, 'dark',
+      { links: LINKS, level: 'new', myNodes: [{ pubkey: n.public_key, name: n.name || 'Node', addedAt: '2026-01-01T00:00:00Z' }] });
+    await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#myNodesGrid .my-node-card'));
+    await shown(page);
+    assert(await page.evaluate(() => document.querySelector('.home-hero h1').textContent) === 'My Mesh', 'not the My Mesh Home');
+    assert(!(await page.$('.onboarding-prompt')), 'the first-node prompt for a returning visitor');
+    checkCard(await card(page), LINKS);
+    checkPlacement(await placement(page, ['#myNodesGrid', '#homeStats'], '.home-checklist'));
+    assert(cmpReqs.length === 1, 'comparison requests ' + cmpReqs.length);
+    assert(dagiCfgReqs.length === 0, 'Home fetched /api/config/dagi for the card');
+    assert(await noSideways(page, 375), 'sideways scroll');
+    await shot(page, 'm3-phone-dark-returning');
     await done(ctx);
   });
 

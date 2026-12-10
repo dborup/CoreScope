@@ -111,6 +111,18 @@ test('select: fewer than 3 gaps gives fewer; no gaps gives 0 and none', () => {
   assert.strictEqual(s.observer.count, 0);
 });
 
+test('select: a kommune with 0 active repeaters never enters the top 3 (N1); the count keeps it', () => {
+  const { win } = sandbox();
+  const rs = [
+    row('1', 'Aarhus', { repeaters: 3, activeRepeaters: 3, gaps: ['no-observer'] }),
+    row('2', 'Albertslund', { repeaters: 0, activeRepeaters: 0, gaps: ['no-observer', 'no-repeater'] }),
+    row('3', 'Allerød', { repeaters: 1, activeRepeaters: 0, gaps: ['no-observer'] }),
+  ];
+  const s = win.HomeGapCard._test.select(rs, win.DagiFilter.compareNames);
+  assert.strictEqual(s.observer.count, 3);
+  assert.deepStrictEqual(Array.from(s.observer.top, (r) => r.name), ['Aarhus']);
+});
+
 test('the Gaps view deep link is M2\'s: tab, layer, gap; the default sort is left out', () => {
   const { win } = sandbox();
   const H = win.AnalyticsDagiAreas.gapHelpers;
@@ -207,6 +219,27 @@ test('a single gap reads in the singular; no repeater gap leaves its line out', 
   assert.strictEqual(w.el.find('home-gap-title')[0].textContent, 'We are missing observers in 1 kommune');
   assert.deepStrictEqual(w.el.find('home-gap-item').map((li) => li.textContent), ['Gribskov · 1 active repeater']);
   assert.strictEqual(w.el.find('home-gap-repeaters').length, 0);
+});
+
+test('the lead names kommuner, not repeaters (N1)', async () => {
+  const w = mountWorld({ links: LINKS });
+  await w.p; await flush();
+  assert.strictEqual(w.el.find('home-gap-lead')[0].textContent, 'Kommuner with the most active repeaters and no observer:');
+});
+
+test('observer gaps that all have 0 active repeaters: the title counts them, with no lead or top list (N1)', async () => {
+  const rs = [
+    row('1', 'Albertslund', { gaps: ['no-observer', 'no-repeater'] }),
+    row('2', 'Allerød', { repeaters: 1, activeRepeaters: 0, gaps: ['no-observer'] }),
+    row('3', 'Aarhus', { observersListed: 2, repeaters: 3, activeRepeaters: 3 }),
+  ];
+  const w = mountWorld({ links: LINKS, resp: cmpResp(rs) });
+  await w.p; await flush();
+  assert.strictEqual(w.el.hidden, false);
+  assert.strictEqual(w.el.find('home-gap-title')[0].textContent, 'We are missing observers in 2 kommuner');
+  assert.strictEqual(w.el.find('home-gap-lead').length, 0);
+  assert.strictEqual(w.el.find('home-gap-item').length, 0);
+  assert.strictEqual(w.el.find('home-gap-repeaters')[0].textContent, '1 kommune has no repeater. See them');
 });
 
 test('only repeater gaps: the title says repeaters, with no observer list', async () => {
