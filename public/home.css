@@ -42,12 +42,12 @@
      the rest of the UI on light AND dark themes. No baked background
      rect — the SVG is transparent and sits on .home-hero's surface. */
 }
-.home-hero h1 {
+.home-hero > h1 {
   font: 700 1.5rem/1.2 var(--font);
   color: var(--text);
   margin: 0 0 4px;
 }
-.home-hero p {
+.home-hero > p {
   color: var(--text-muted);
   margin: 0 0 16px;
   font-size: .85rem;
@@ -346,7 +346,7 @@
 /* Responsive */
 @media (max-width: 640px) {
   .home-hero { padding: 32px 16px 24px; }
-  .home-hero h1 { font-size: 1.5rem; }
+  .home-hero > h1 { font-size: 1.5rem; }
   .home-stats { gap: 8px; padding: 16px; }
   .home-stat { padding: 12px 16px; }
   .home-stat .val { font-size: 1.2rem; }
@@ -763,12 +763,21 @@
 .home-area-share-status { display: block; min-height: 1.2em; margin-top: 4px; font-size: .8rem; color: var(--text-muted); }
 .home-area-card .dagi-credit,
 .home-area-card .analytics-dagi-pop-credit { margin: 10px 0 0; font-size: .75rem; color: var(--text-muted); }
+/* In the hero, under My Mesh: the search's column (.home-search-wrap),
+   centred, with the hero's own side padding, and read left to right. */
+.home-hero .home-area {
+  max-width: 480px;
+  padding: 0;
+  text-align: left;
+}
+.home-hero .home-area-row { max-width: none; }
 /* Above the chooser (a shared #/home?postnr= link on a cold start). */
 .home-area-slot:has(+ .home-chooser) .home-area { margin-top: 16px; }
 .home-area-slot:has(.home-area) + .home-chooser { margin-top: 32px; }
 
 @media (max-width: 640px) {
   .home-area { padding: 0 16px; }
+  .home-hero .home-area { padding: 0; }
   .home-area-row { max-width: none; }
   .home-area-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* The gap call to action ("Set up an observer") is a 44 px tap target. */

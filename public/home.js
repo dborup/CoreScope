@@ -190,8 +190,8 @@
           <div class="home-suggest" id="homeSuggest" role="listbox"></div>
         </div>
         <div class="home-account" id="homeAccount"></div>
+        <div class="home-area-slot" id="homeAreaSlot"></div>
       </section>
-      <div class="home-area-slot" id="homeAreaSlot"></div>
 
       ${hasNodes ? '<div class="my-nodes-grid" id="myNodesGrid"><div class="my-nodes-loading">Loading your nodes…</div></div>' : '<div class="my-nodes-grid" id="myNodesGrid"></div>'}
       <dialog class="mnc-observers-dialog" id="homeObserversDialog" aria-labelledby="homeObserversTitle">
@@ -652,8 +652,8 @@
     const myNodes = page.visible;
 
     // Update hero text dynamically
-    const h1 = document.querySelector('.home-hero h1');
-    const heroP = document.querySelector('.home-hero p');
+    const h1 = document.querySelector('.home-hero > h1');
+    const heroP = document.querySelector('.home-hero > p');
     if (myNodes.length) {
       if (h1) h1.textContent = 'My Mesh';
       if (heroP) heroP.textContent = 'Your nodes at a glance. Add more by searching below.';
@@ -1203,7 +1203,7 @@
         addMyNode(pubkey, node.name); // MyNodes.onChange re-renders the grid
         e.target.remove();
         fillHealthRecAdverts(card.querySelector('.health-rec-adverts'), pubkey, node.role, recAdvertsCfg);
-        const h1 = document.querySelector('.home-hero h1');
+        const h1 = document.querySelector('.home-hero > h1');
         if (h1) h1.textContent = 'My Mesh';
       });
 

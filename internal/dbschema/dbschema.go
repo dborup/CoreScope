@@ -183,6 +183,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureRouteMaskChangesTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure route_mask_changes: %w", err)
 	}
+	if err := ensurePeerNodesTable(rw, logf); err != nil {
+		return fmt.Errorf("ensure peer_nodes: %w", err)
+	}
 	return nil
 }
 
@@ -1030,6 +1033,73 @@ func ensureRouteMaskChangesTable(rw *sql.DB, logf Logger) error {
 		return fmt.Errorf("commit route_mask_changes: %w", err)
 	}
 	logf("[dbschema] created route_mask_changes table (#89)")
+	return nil
+}
+
+// PeerNodesMigration records that peer_nodes and peer_node_fetches exist
+// (#1226 M3a).
+const PeerNodesMigration = "peer_nodes_v1"
+
+// CreatePeerNodesTableSQL is peer_nodes: the node lists the ingestor
+// fetches from peer CoreScope instances (propagation.peerNodeSources), one
+// set of rows per configured source, replaced whole in one transaction on
+// every good fetch. fetched_at (RFC 3339, UTC) is when that set was
+// fetched; the ingestor reads it back to keep a minimum interval across
+// restarts. The primary key serves the per-source delete and replace.
+//
+// The table is optional for the server: AssertReady does not require it,
+// so a server that starts before the ingestor has created it does not
+// exit. A reader detects it like the other optional tables.
+const CreatePeerNodesTableSQL = `CREATE TABLE IF NOT EXISTS peer_nodes (
+	source TEXT NOT NULL,
+	public_key TEXT NOT NULL,
+	name TEXT,
+	role TEXT NOT NULL,
+	lat REAL,
+	lon REAL,
+	last_seen TEXT,
+	fetched_at TEXT NOT NULL,
+	PRIMARY KEY (source, public_key)
+)`
+
+// CreatePeerNodeFetchesTableSQL is peer_node_fetches: per source, when a
+// sweep was started and has not yet succeeded. The ingestor writes it
+// before every sweep and deletes it in the transaction that stores a good
+// set, so a failed or interrupted sweep still counts against the minimum
+// interval when the ingestor restarts. At most one row per source.
+const CreatePeerNodeFetchesTableSQL = `CREATE TABLE IF NOT EXISTS peer_node_fetches (
+	source TEXT PRIMARY KEY,
+	attempted_at TEXT NOT NULL
+)`
+
+// ensurePeerNodesTable creates peer_nodes and peer_node_fetches (#1226 M3a). A new, empty table:
+// no scan of existing data.
+func ensurePeerNodesTable(rw *sql.DB, logf Logger) error {
+	if err := ensureMigrationsTable(rw); err != nil {
+		return err
+	}
+	var one int
+	if err := rw.QueryRow(`SELECT 1 FROM _migrations WHERE name = ?`, PeerNodesMigration).Scan(&one); err == nil {
+		return nil // already applied
+	}
+	tx, err := rw.Begin()
+	if err != nil {
+		return fmt.Errorf("begin peer_nodes: %w", err)
+	}
+	defer tx.Rollback() // no-op after a successful Commit
+	if _, err := tx.Exec(CreatePeerNodesTableSQL); err != nil {
+		return fmt.Errorf("create peer_nodes: %w", err)
+	}
+	if _, err := tx.Exec(CreatePeerNodeFetchesTableSQL); err != nil {
+		return fmt.Errorf("create peer_node_fetches: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO _migrations (name) VALUES (?)`, PeerNodesMigration); err != nil {
+		return fmt.Errorf("record %s: %w", PeerNodesMigration, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit peer_nodes: %w", err)
+	}
+	logf("[dbschema] created peer_nodes and peer_node_fetches tables (#1226)")
 	return nil
 }
 
