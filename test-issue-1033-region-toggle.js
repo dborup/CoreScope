@@ -10,7 +10,9 @@
  *   - "All" selects all regions; each row's "Only this" selects one;
  *   - a change keeps the menu open: the checks, the trigger label and the
  *     quick picks are updated in place instead of a full re-render, which
- *     rebuilt the menu hidden.
+ *     rebuilt the menu hidden;
+ *   - syncUrlRegion({ add: true }) (Channels) adds ?region= to a hash that
+ *     has none; a plain sync only follows one that is already there.
  * The pill bar (4 regions or fewer) keeps its gesture: from All, a pill
  * click selects that region only.
  *
@@ -236,6 +238,22 @@ test('the URL ?region= follows each toggle', async () => {
   tick(t.container, 'BLL');
   const params = new URLSearchParams(String(t.ctx.location.hash).split('?')[1] || '');
   assert.strictEqual(params.get('region'), 'AAR,CPH,BLL');
+});
+
+test('syncUrlRegion({ add: true }) adds ?region= that a plain sync leaves out', async () => {
+  const t = load({ stored: ['AAR', 'CPH'], hash: '#/channels/%23test?node=Bob' });
+  await t.RF.init(t.container);
+  t.RF.syncUrlRegion();
+  assert.strictEqual(t.ctx.location.hash, '#/channels/%23test?node=Bob', 'without add, a hash with no region is left alone');
+  t.RF.syncUrlRegion({ add: true });
+  const params = new URLSearchParams(String(t.ctx.location.hash).split('?')[1] || '');
+  assert.strictEqual(params.get('region'), 'AAR,CPH');
+  assert.strictEqual(params.get('node'), 'Bob', 'other parameters are kept');
+  assert.ok(String(t.ctx.location.hash).startsWith('#/channels/%23test?'), 'route kept: ' + t.ctx.location.hash);
+  const all = load({ hash: '#/channels' });
+  await all.RF.init(all.container);
+  all.RF.syncUrlRegion({ add: true });
+  assert.strictEqual(all.ctx.location.hash, '#/channels', 'all regions adds no parameter');
 });
 
 test('quick picks follow a toggle in place', async () => {

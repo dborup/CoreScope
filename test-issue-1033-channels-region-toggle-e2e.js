@@ -12,7 +12,9 @@
  *   - "Only this" selects one region.
  * At 1280x800 (mouse clicks) and 375x560 (touch, real taps), light and dark.
  * Plus one step each on Packets and Nodes: their dropdowns toggle the same
- * way and stay open.
+ * way and stay open. A selection saved in storage is in ?region= as soon as
+ * Channels opens from the nav. On a 375x560 phone the Nodes and Packets menus
+ * show all 6 regions above the bottom nav, in 44 px rows.
  *
  * The fixture has 4 regions (pill mode), so /api/config/regions is stubbed
  * with 6: the fixture's 4 observer IATAs, which the server filters on, plus
@@ -151,6 +153,13 @@ async function channelsCase(browser, opts) {
     }, SEL);
     assert(missed.length === 0, 'not hit at their centre (clipped or covered): ' + missed.join(', '));
     assert(await page.evaluate(() => document.querySelector('.ch-sidebar').scrollLeft) === 0, 'the sidebar scrolled sideways');
+    // The menu keeps the 8 px gutter inside the sidebar's edges too (nit F5).
+    const edge = await page.evaluate((s) => {
+      const m = document.querySelector(s + ' .region-dropdown-menu').getBoundingClientRect();
+      const sb = document.querySelector('.ch-sidebar').getBoundingClientRect();
+      return { left: m.left - sb.left, right: sb.right - m.right };
+    }, SEL);
+    assert(edge.left >= 7.5 && edge.right >= 7.5, 'the menu touches the sidebar edge: ' + JSON.stringify(edge));
   });
 
   await step(tag + ': untick SFO keeps the other five; list, hash and storage follow', async () => {
@@ -208,14 +217,77 @@ async function channelsCase(browser, opts) {
     assert(await hashRegion(page) === 'SFO', 'hash region=' + await hashRegion(page));
     await waitListMatchesServer(page);
     if (touch) {
+      // Both tap targets are 44 px and share one 44 px row (#1033 nit F1).
       const box = await only.boundingBox();
-      assert(box && box.height >= 47.5, '"Only this" is ' + (box && box.height) + 'px tall on touch, want 48');
+      const lab = await rowLabel(page, SEL, 'SFO').boundingBox();
+      assert(box && box.height >= 43.5 && box.height <= 44.5, '"Only this" is ' + (box && box.height) + 'px tall on touch, want 44');
+      assert(lab && lab.height >= 43.5 && lab.height <= 44.5, 'the SFO label is ' + (lab && lab.height) + 'px tall on touch, want 44');
     }
   });
 
   await step(tag + ': no page errors', async () => {
     assert(errors.length === 0, errors.join(' | '));
   });
+  await ctx.close();
+}
+
+// #1033 nit F2: a selection saved in storage shows as ?region= as soon as
+// Channels opens from the nav, before any change in the control.
+async function savedSelectionFromNav(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  await stubRegions(page);
+  await page.goto(BASE + '/#/', { waitUntil: 'domcontentloaded' });
+  await page.evaluate((k) => localStorage.setItem(k, JSON.stringify(['SJC', 'OAK'])), LS_KEY);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await step('Channels from the nav: a saved selection is put in ?region=', async () => {
+    await page.locator('.top-nav a[href="#/channels"]:visible').first().click();
+    await page.waitForSelector('#chRegionFilter .region-dropdown-trigger', { timeout: 15000 });
+    try {
+      await page.waitForFunction(() => /^#\/channels\?(?:.*&)?region=/.test(location.hash), null, { timeout: 8000 });
+    } catch (e) {
+      throw new Error('no ?region= after opening Channels, hash ' + await page.evaluate(() => location.hash));
+    }
+    const hr = await hashRegion(page);
+    assert(hr && same(hr.split(','), ['SJC', 'OAK']), 'hash region=' + hr);
+  });
+  await ctx.close();
+}
+
+// #1033 nit F1: on a 375x560 phone the dropdown on Nodes (trigger low on the
+// page) and Packets (inside the filter bar) shows "All" and all 6 regions
+// above the bottom nav, with no scrolling, in 44 px rows.
+async function phoneMenuFits(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  await stubRegions(page);
+  for (const [route, sel] of [['nodes', '#nodesRegionFilter'], ['packets', '#packetsRegionFilter']]) {
+    await step('375x560 ' + route + ': All and 6 regions visible above the bottom nav, no scrolling', async () => {
+      await page.goto(BASE + '/#/' + route, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(sel + ' .region-dropdown-trigger', { state: 'attached', timeout: 15000 });
+      const trigger = page.locator(sel + ' .region-dropdown-trigger');
+      if (!(await trigger.isVisible())) await page.locator('.filter-toggle-btn-mirror:visible').first().tap();
+      await trigger.tap();
+      const r = await page.evaluate((s) => {
+        const menu = document.querySelector(s + ' .region-dropdown-menu');
+        const m = menu.getBoundingClientRect();
+        const nav = document.querySelector('[data-bottom-nav]');
+        const floor = nav && nav.getBoundingClientRect().height > 0 ? nav.getBoundingClientRect().top : innerHeight;
+        const rows = [...menu.querySelectorAll('.region-dropdown-menu > .region-dropdown-item, .region-dropdown-row')];
+        return {
+          open: !menu.hidden, floor, top: m.top, bottom: m.bottom,
+          scrolls: menu.scrollHeight > menu.clientHeight + 1,
+          rows: rows.map((el) => { const b = el.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; }),
+        };
+      }, sel);
+      assert(r.open, route + ': the menu did not open');
+      assert(r.rows.length === 7, route + ': ' + r.rows.length + ' rows, want All + 6');
+      assert(!r.scrolls, route + ': the menu scrolls ' + JSON.stringify(r));
+      assert(r.top >= 0 && r.bottom <= r.floor + 0.5, route + ': the menu runs under the bottom nav or off the screen ' + JSON.stringify(r));
+      // Every row, "All" included, is a 44 px tap target and no taller.
+      assert(r.rows.every(([t, b]) => b - t >= 43 && b - t <= 45 && t >= r.top - 0.5 && b <= r.floor + 0.5), route + ': rows ' + JSON.stringify(r));
+    });
+  }
   await ctx.close();
 }
 
@@ -261,6 +333,8 @@ async function run() {
       await channelsCase(browser, { width: 375, height: 560, touch: true, scheme });
     }
     await otherPages(browser);
+    await savedSelectionFromNav(browser);
+    await phoneMenuFits(browser);
   } finally {
     await browser.close();
   }

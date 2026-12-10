@@ -83,7 +83,6 @@ const BUTTON_SELECTORS = [
   ['.tab-btn',               'button', 'tab-btn'],
   ['.region-pill',           'button', 'region-pill'],
   ['.region-dropdown-trigger','button', 'region-dropdown-trigger'],
-  ['.region-only-btn',       'button', 'region-only-btn'],
   ['.multi-select-trigger',  'button', 'multi-select-trigger'],
   ['.node-count-pill',       'span',   'node-count-pill'],
   ['.analytics-time-range button', 'button', '', '<div class="analytics-time-range">{}</div>'],
@@ -125,6 +124,15 @@ const FIELD_SELECTORS = [
   // In its real context: .live-toggles label must not override it (#239 F2).
   ['.live-toggles .live-node-filter-hitarea', 'label', 'live-node-filter-hitarea', 'x', null, '<div class="live-toggles"><div class="live-node-filter-wrap">{}</div></div>'],
 ];
+
+// #1033: a region dropdown row on touch. The checkbox label and the "Only
+// this" button are each a 44 px tap target (WCAG 2.5.5) and share one 44 px
+// row, so a 6-region menu fits a phone screen. It sits in the Packets filter
+// bar, whose 48 px input minimum once made every row 60 px tall.
+const REGION_ROW_MIN = 44;
+const REGION_ROW_HTML = '<div class="filter-bar filters-expanded"><div class="region-dropdown-menu" style="position:static">' +
+  '<div class="region-dropdown-row" id="regionRow"><label class="region-dropdown-item"><input type="checkbox" checked> SJC - San Jose</label>' +
+  '<button type="button" class="region-only-btn">Only this</button></div></div></div>';
 
 // Invisible ::after tap pads that give a compact control its hit area.
 // Entry: [name, control markup with data-pad on the padded element].
@@ -180,6 +188,7 @@ function buildSampleHtml() {
     ${fields}
     ${pads}
     ${dialog}
+    ${REGION_ROW_HTML}
     <span class="sort-help" id="sortHelp" tabindex="0" role="button" aria-label="Sort help">ⓘ
       <span class="sort-help-tip">Tip body</span>
     </span>
@@ -288,6 +297,16 @@ async function run() {
            d.w >= DEFAULT_MIN && d.h >= DEFAULT_MIN && Math.abs(d.dx) <= 1 && Math.abs(d.dy) <= 1 && d.inside,
            `expected >=${DEFAULT_MIN}x${DEFAULT_MIN}, label centred within 1px and inside the dialog, got ${JSON.stringify(d)}`);
   }
+
+  // #1033: region dropdown row (see REGION_ROW_HTML).
+  const rr = await page.$eval('#regionRow', (row) => {
+    const box = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height }; };
+    return { row: box(row), label: box(row.querySelector('label')), btn: box(row.querySelector('button')), box: box(row.querySelector('input')) };
+  });
+  record(`.region-dropdown-row: row ${rr.row.h.toFixed(1)}, label ${rr.label.h.toFixed(1)}, "Only this" ${rr.btn.w.toFixed(1)}x${rr.btn.h.toFixed(1)}, checkbox ${rr.box.h.toFixed(1)}`,
+         rr.label.h >= REGION_ROW_MIN && rr.btn.h >= REGION_ROW_MIN && rr.btn.w >= DEFAULT_MIN &&
+         rr.row.h <= REGION_ROW_MIN + 0.5 && rr.box.h < REGION_ROW_MIN,
+         `expected label and button >=${REGION_ROW_MIN} tall (button >=${DEFAULT_MIN} wide) in a row no taller than ${REGION_ROW_MIN}, got ${JSON.stringify(rr)}`);
 
   // #239 F2: the hit area keeps the text cursor it had as an inline style
   // before #235; .live-toggles label (cursor: pointer) must not win over it.

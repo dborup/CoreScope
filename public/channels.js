@@ -1158,12 +1158,10 @@
 
   // #1033: put the current selection in the hash (removed for all regions),
   // keeping the route and any other parameter. Runs on the page's first
-  // render and after each change in the control.
+  // render and after each change in the control; the route check covers a
+  // region load that finishes after the user has left Channels.
   function syncRegionInUrl() {
-    if (!window.URLState) return;
-    if (!/^#\/channels(?:[/?]|$)/.test(String(location.hash || ''))) return;
-    var next = URLState.updateHashParams({ region: RegionFilter.getRegionParam() }, location.hash);
-    if (next !== location.hash) history.replaceState(history.state, '', next);
+    if (/^#\/channels(?:[/?]|$)/.test(String(location.hash || ''))) RegionFilter.syncUrlRegion({ add: true });
   }
 
   function init(app, routeParam) {

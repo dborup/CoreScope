@@ -214,7 +214,7 @@ function makeHarness() {
   ctx.ROLE_LABELS = {};
   ctx.RegionFilter = {
     init: noop, onChange: (fn) => fn, offChange: noop,
-    getRegionParam: () => '', getSelected: () => null,
+    getRegionParam: () => '', getSelected: () => null, syncUrlRegion: noop,
   };
   ctx.ChannelColors = { get: () => null, remove: noop };
   ctx.ChannelColorPicker = { open: noop, show: noop };

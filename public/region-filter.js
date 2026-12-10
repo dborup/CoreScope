@@ -205,11 +205,12 @@
   /** #531: after a change in the control, a `region` parameter already in the
    *  hash follows the selection (removed for all regions), with replaceState
    *  and the other parameters kept, so a stale link value cannot override the
-   *  choice on Back or reload. A hash without one is left alone. */
-  function syncUrlRegion() {
+   *  choice on Back or reload. A hash without one is left alone, unless
+   *  `opts.add` is set (#1033: Channels always carries its selection). */
+  function syncUrlRegion(opts) {
     if (!window.URLState || !window.location || !window.history) return;
     var hash = window.location.hash;
-    if (!Object.prototype.hasOwnProperty.call(URLState.parseHash(hash).params, 'region')) return;
+    if (!(opts && opts.add) && !Object.prototype.hasOwnProperty.call(URLState.parseHash(hash).params, 'region')) return;
     var next = URLState.updateHashParams({ region: getRegionParam() }, hash);
     if (next === hash) return;
     try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
@@ -418,10 +419,42 @@
     return null;
   }
 
-  function placeMenu(menu) {
+  /** #1033: the band of the viewport a menu may use vertically: below the
+   *  sticky top nav and above the phone bottom nav, each with the gutter. */
+  function verticalBand(gutter) {
+    var top = gutter;
+    var bottom = window.innerHeight - gutter;
+    var nav = document.querySelector('.top-nav');
+    var bn = document.querySelector('[data-bottom-nav]');
+    var r;
+    if (nav && (r = nav.getBoundingClientRect()).height > 0) top = Math.max(top, r.bottom + gutter);
+    if (bn && (r = bn.getBoundingClientRect()).height > 0 && r.top < window.innerHeight) bottom = Math.min(bottom, r.top - gutter);
+    return { top: top, bottom: bottom };
+  }
+
+  /** #1033: with `fitHeight`, a menu that would run under the bottom nav or
+   *  off the screen moves up (over its trigger if it must) and scrolls
+   *  inside only when it is taller than the whole band. The region dropdown
+   *  passes it; a menu that fits is left where CSS puts it. */
+  function fitMenuHeight(menu, wrap, gutter) {
+    var band = verticalBand(gutter);
+    var m = menu.getBoundingClientRect();
+    if (m.bottom <= band.bottom) return;
+    var room = band.bottom - band.top;
+    if (room <= 0) return;
+    if (m.height > room) menu.style.maxHeight = room + 'px';
+    var top = Math.max(band.top, band.bottom - Math.min(m.height, room));
+    menu.style.top = (top - wrap.getBoundingClientRect().top) + 'px';
+  }
+
+  function placeMenu(menu, opts) {
     if (!menu || !menu.parentNode || !menu.getBoundingClientRect) return;
     var wrap = menu.parentNode;
     menu.style.left = '';
+    if (opts && opts.fitHeight) {
+      menu.style.top = '';
+      menu.style.maxHeight = '';
+    }
     var vw = document.documentElement.clientWidth;
     var gutter = menuGutter();
     var w = wrap.getBoundingClientRect();
@@ -430,22 +463,26 @@
     var hi = vw - gutter;
     var clip = clipBox(wrap);
     if (clip) {
-      lo = Math.max(lo, clip.left);
-      hi = Math.min(hi, clip.right);
+      // The gutter inside the clip box too, when the menu fits with it; a
+      // menu as wide as the box (Live's Area menu) keeps the box's edges.
+      var g = clip.right - clip.left - m.width >= 2 * gutter ? gutter : 0;
+      lo = Math.max(lo, clip.left + g);
+      hi = Math.min(hi, clip.right - g);
     }
     var left = Math.min(w.left, hi - m.width);
     left = Math.max(left, lo);
     menu.style.left = (left - w.left) + 'px';
+    if (opts && opts.fitHeight) fitMenuHeight(menu, wrap, gutter);
   }
 
   /** #620: re-place an open menu when the viewport changes under it (window
    *  resize, device rotation). Debounced, so a drag-resize costs one layout
    *  read; a closed menu is left alone. Returns the disposer. */
-  function watchMenu(menu) {
+  function watchMenu(menu, opts) {
     var timer = null;
     function onViewportChange() {
       clearTimeout(timer);
-      timer = setTimeout(function () { if (!menu.hidden) placeMenu(menu); }, 100);
+      timer = setTimeout(function () { if (!menu.hidden) placeMenu(menu, opts); }, 100);
     }
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('orientationchange', onViewportChange);
@@ -456,6 +493,8 @@
     };
   }
 
+  var REGION_MENU_PLACEMENT = { fitHeight: true };
+
   /** Wire the dropdown control after its markup is in the container. */
   function wireDropdown(container, codes) {
     var trigger = container.querySelector('.region-dropdown-trigger');
@@ -465,7 +504,7 @@
       var open = !menu.hidden;
       menu.hidden = open;
       trigger.setAttribute('aria-expanded', String(!open));
-      if (!open) placeMenu(menu);
+      if (!open) placeMenu(menu, REGION_MENU_PLACEMENT);
     };
 
     menu.onchange = function (e) {
@@ -482,7 +521,7 @@
       }
     }
     document.addEventListener('click', onDocClick, true);
-    var unwatch = watchMenu(menu);
+    var unwatch = watchMenu(menu, REGION_MENU_PLACEMENT);
     container._regionCleanup = function () {
       document.removeEventListener('click', onDocClick, true);
       unwatch();
@@ -684,6 +723,7 @@
     fetchRegions: fetchRegions,
     setSelected: setSelected,
     syncFromUrl: syncFromUrl,
+    syncUrlRegion: syncUrlRegion,
     getGroups: getGroups,
     placeMenu: placeMenu,
     watchMenu: watchMenu

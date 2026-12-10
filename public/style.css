@@ -5570,7 +5570,6 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .region-pill,
   .region-quick-pick,
   .region-dropdown-trigger,
-  .region-only-btn,
   .multi-select-trigger,
   .node-count-pill,
   .analytics-time-range button,
@@ -5589,8 +5588,27 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .multi-select-trigger {
     height: 48px;
   }
-  /* #1033: each region row holds a 48px "Only this" button, so the menu
-     gets the room to show a 6-region list without scrolling on a phone. */
+  /* #1033: a region row is 44 px on touch. Its checkbox label fills the row
+     (the tap target was the 28 px text line), and "Only this" stretches to
+     the row's height instead of adding a taller 48 px box to every row.
+     The menu gets room for "All" plus 6 regions; placeMenu() keeps it above
+     the bottom nav and only scrolls it when the screen is too short. */
+  .region-dropdown-item { min-height: 44px; }
+  /* The 44px label is the tap target, so the box keeps its 14px size, also
+     inside the Packets filter bar, whose 48px input minimum above made every
+     row 60px tall. */
+  .region-dropdown-item input[type="checkbox"] { min-height: 0; min-width: 0; }
+  .region-dropdown-row { align-items: stretch; }
+  .region-only-btn {
+    min-height: 44px; min-width: 48px; margin: 0;
+    /* The frame is drawn 3px inside the 44px hit area, so stacked rows'
+       buttons do not touch. */
+    border: solid transparent; border-width: 3px 0;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .region-only-btn:hover, .region-only-btn:focus-visible {
+    border-color: transparent; box-shadow: inset 0 0 0 1px var(--accent);
+  }
   .region-dropdown-menu { max-height: min(420px, 60vh); }
   /* #314: two controls the #239 sweep did not cover. Measured at 375x812
      with a touch user agent, the swipe tip's "Got it" was 26 px tall and
