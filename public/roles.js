@@ -47,16 +47,27 @@
     var l1 = _relLum(a), l2 = _relLum(b);
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
   }
+  // The one text pick: white or `dark`, whichever contrasts more with the
+  // opaque background rgb. Every fg pick in this codebase goes through it.
+  var _WHITE = [255, 255, 255], _BLACK = [0, 0, 0];
+  function _pickTextRgb(bgRgb, dark) {
+    return _contrastRgb(_WHITE, bgRgb) > _contrastRgb(dark, bgRgb) ? _WHITE : dark;
+  }
   // Text colour for an opaque background: black or white, whichever
   // contrasts more. One of the two always reaches √21 ≈ 4.58:1, so every
-  // background gets AA text (4.5:1). null for an unparsable colour.
-  function readableTextOn(bg) {
+  // background gets AA text (4.5:1). `fallback` (default null) for an
+  // unparsable colour.
+  function readableTextOn(bg, fallback) {
     var rgb = _parseColor(bg);
-    if (!rgb) return null;
-    return _contrastRgb([255, 255, 255], rgb) > _contrastRgb([0, 0, 0], rgb) ? '#ffffff' : '#000000';
+    if (!rgb) return fallback === undefined ? null : fallback;
+    return _pickTextRgb(rgb, _BLACK) === _WHITE ? '#ffffff' : '#000000';
   }
   window.MCContrast = {
     parse: _parseColor,
+    luminance: function (c) {
+      var rgb = _parseColor(c);
+      return rgb ? _relLum(rgb) : null;
+    },
     ratio: function (a, b) {
       var x = _parseColor(a), y = _parseColor(b);
       return x && y ? _contrastRgb(x, y) : null;
@@ -99,9 +110,9 @@
       var name = '--mc-role-' + PILL_ROLES[i];
       var bg = _readCssVar(name, '');
       var text = readableTextOn(bg) || readableTextOn(_resolveNamedColor(bg));
-      // !important like the #1446 role-colour write, so the inline value
-      // also beats body[data-cb-preset="X"] { --mc-role-X-text: … }.
-      if (text) style.setProperty(name + '-text', text, 'important');
+      // A plain inline declaration on <body> already beats the
+      // body[data-cb-preset="X"] rules (none of them is !important).
+      if (text) style.setProperty(name + '-text', text);
       else style.removeProperty(name + '-text');
     }
   }
@@ -273,89 +284,51 @@
     UNKNOWN: 'unknown'
   };
 
-  // Generate badge CSS from TYPE_COLORS — single source of truth.
-  // #1668-M4: pick a readable foreground per badge background, and DARKEN
-  // the bg (only for the badge — TYPE_COLORS itself is untouched, so map
-  // dots / markers / live-feed dots keep their full-saturation hue) until
-  // the fg/bg pair clears WCAG AA (≥4.5:1). The legacy translucent wash
-  // `${color}20` with `color: ${color}` failed AA for all 14 payload types
-  // (M1 audit; ratios 1.0–4.25, BLOCKER).
+  // #1668-M4 / #1668 M5 — an AA-safe badge colour pair for one colour:
+  // the text is white or a near-black (#1a1a2e), whichever contrasts more
+  // (the shared WCAG pick above); if even that stays under 4.5:1 the badge
+  // background — never the source colour — is darkened (white text) or
+  // lightened (dark text) in 8% steps until it clears AA. Preserves hue.
+  // An unparsable colour badges as mid-grey.
+  var _BADGE_DARK = [26, 26, 46];
+  function _rgbToHex(rgb) {
+    return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
+  }
+  function _aaBadgePair(color) {
+    var bg = _parseColor(color) || [128, 128, 128];
+    var fg = _pickTextRgb(bg, _BADGE_DARK);
+    var darkening = fg === _WHITE;
+    for (var i = 0; i < 12 && _contrastRgb(fg, bg) < 4.5; i++) {
+      bg = bg.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
+    }
+    return { bg: _rgbToHex(bg), fg: 'rgb(' + fg.join(',') + ')' };
+  }
+
+  // Generate badge CSS from TYPE_COLORS — single source of truth. The
+  // legacy translucent wash `${color}20` with `color: ${color}` failed AA
+  // for all 14 payload types (M1 audit; ratios 1.0–4.25, BLOCKER). Only
+  // the badge gets the adjusted bg: TYPE_COLORS itself is untouched, so
+  // map dots / markers / live-feed dots keep their full-saturation hue.
   window.syncBadgeColors = function() {
     var el = document.getElementById('type-color-badges');
     if (!el) { el = document.createElement('style'); el.id = 'type-color-badges'; document.head.appendChild(el); }
-    function hexToRgb(hex) {
-      var h = hex.replace('#','');
-      return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
-    }
-    function rgbToHex(rgb) {
-      return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
-    }
-    var contrast = _contrastRgb; // #1265: the shared WCAG ratio
-    function readableFg(rgb) {
-      // perceived luminance (Rec.601) — matches the M4 test's pick
-      var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
-      return lum > 0.55 ? [26,26,46] : [255,255,255];
-    }
-    function adjustForAA(bg, fg) {
-      // Darken (when white fg) or lighten (when dark fg) the bg until
-      // contrast >= 4.5, max 12 steps of 8%. Preserves hue.
-      var c = contrast(fg, bg);
-      if (c >= 4.5) return bg;
-      var darkening = fg[0] > 128; // white fg → darken bg
-      var out = bg.slice();
-      for (var i=0; i<12 && contrast(fg, out) < 4.5; i++) {
-        out = out.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
-      }
-      return out.map(function(v){ return Math.round(v); });
-    }
     var css = '';
     for (var type in TYPE_BADGE_MAP) {
       var color = window.TYPE_COLORS[type];
       if (!color) continue;
-      var cls = TYPE_BADGE_MAP[type];
-      var bg = hexToRgb(color);
-      var fg = readableFg(bg);
-      var adj = adjustForAA(bg, fg);
-      css += '.badge-' + cls + ' { background: ' + rgbToHex(adj) + '; color: rgb(' + fg.join(',') + '); }\n';
+      var pair = _aaBadgePair(color);
+      css += '.badge-' + TYPE_BADGE_MAP[type] + ' { background: ' + pair.bg + '; color: ' + pair.fg + '; }\n';
     }
     el.textContent = css;
   };
 
-  // #1668 M5 — public helper for callers that render a badge INLINE
-  // (analytics.js / nodes.js role badges where the color isn't known at
-  // CSS-author time, e.g. role colors come from server config). Returns
-  // "background:#xxx;color:#xxx" with AA-safe pairing — same algorithm
-  // as syncBadgeColors above. Avoids the legacy 20%-alpha-on-tinted-bg
-  // pattern that fails AA (M5 axe gate caught 90+ instances).
+  // #1668 M5 — the same pair as an inline style, for callers that render a
+  // badge whose colour is known only at run time (analytics.js / nodes.js
+  // role badges; role colours come from server config).
   window.aaBadgeStyle = function(color) {
     if (!color) return '';
-    function hexToRgb(hex) {
-      var h = String(hex).replace('#','');
-      if (h.length !== 6) return [128,128,128];
-      return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
-    }
-    function rgbToHex(rgb) {
-      return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
-    }
-    var contrast = _contrastRgb; // #1265: the shared WCAG ratio
-    function readableFg(rgb) {
-      var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
-      return lum > 0.55 ? [26,26,46] : [255,255,255];
-    }
-    function adjustForAA(bg, fg) {
-      var c = contrast(fg, bg);
-      if (c >= 4.5) return bg;
-      var darkening = fg[0] > 128;
-      var out = bg.slice();
-      for (var i=0; i<12 && contrast(fg, out) < 4.5; i++) {
-        out = out.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
-      }
-      return out.map(function(v){ return Math.round(v); });
-    }
-    var bg = hexToRgb(color);
-    var fg = readableFg(bg);
-    var adj = adjustForAA(bg, fg);
-    return 'background:' + rgbToHex(adj) + ';color:rgb(' + fg.join(',') + ')';
+    var pair = _aaBadgePair(color);
+    return 'background:' + pair.bg + ';color:' + pair.fg;
   };
 
   // Auto-sync on load

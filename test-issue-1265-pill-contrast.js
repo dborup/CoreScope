@@ -94,7 +94,8 @@ function makeStyle() {
     _props: props,
     color: '',
     display: '',
-    setProperty(n, v) { props[n] = String(v); },
+    _prio: {},
+    setProperty(n, v, prio) { props[n] = String(v); this._prio[n] = prio || ''; },
     removeProperty(n) { delete props[n]; },
     getPropertyValue(n) { return props[n] || ''; },
   };
@@ -301,6 +302,90 @@ test('an unresolvable colour drops the inline text so the style.css default appl
   env.rootStyle.setProperty('--mc-role-repeater', 'not-a-colour');
   env.win.syncRoleTextColors();
   assert.strictEqual(env.bodyStyle.getPropertyValue('--mc-role-repeater-text'), '');
+});
+
+// ── review nits (#1266) ──────────────────────────────────────────────────
+
+test('one WCAG implementation: no Rec.601 pick in roles.js, cb-presets.js wraps MCContrast', () => {
+  const roles = read('public/roles.js'), presets = read('public/cb-presets.js');
+  assert(!/0\.299\s*\*/.test(roles), 'roles.js still has a Rec.601 perceived-luminance pick');
+  assert.strictEqual((roles.match(/0\.03928/g) || []).length, 1, 'roles.js has one sRGB linearisation');
+  assert(!/0\.03928|0\.2126/.test(presets), 'cb-presets.js has its own luminance copy');
+  const env = makeEnv('dark');
+  const MCP = env.win.MeshCorePresets, MC = env.win.MCContrast;
+  for (const [a, b] of [['#000000', '#ffffff'], ['#777777', '#ffffff'], ['#d55e00', '#1a1a1a'], ['#f2efe9', '#56b4e9']]) {
+    assert(Math.abs(MCP.wcag.contrast(a, b) - MC.ratio(a, b)) < 1e-12, a + '/' + b);
+    assert(Math.abs(MC.ratio(a, b) - ratio(a, b)) < 1e-9, 'MCContrast.ratio ' + a + '/' + b);
+  }
+  assert.strictEqual(MCP.wcag.relativeLuminance('nope'), 0, 'unparsable counts as luminance 0, as before');
+});
+
+// The badge pick is the shared WCAG pick (white or #1a1a2e, whichever
+// contrasts more). A badge whose text already met AA on its own colour
+// keeps exactly that colour and text; one whose old (Rec.601) text failed
+// on its own colour now gets the better text instead of a darkened hue.
+function parseBadge(style) {
+  const m = /^background:(#[0-9a-f]{6});color:rgb\((\d+),(\d+),(\d+)\)$/.exec(style);
+  assert(m, 'badge style shape: ' + style);
+  return { bg: m[1], fg: '#' + [m[2], m[3], m[4]].map((n) => (+n).toString(16).padStart(2, '0')).join('') };
+}
+test('aaBadgeStyle: every type, role and preset colour is ≥ 4.5:1; a colour that already passes keeps its hue', () => {
+  const env = makeEnv('dark');
+  const colours = new Set(Object.values(env.win.TYPE_COLORS).concat(Object.values(SERVER_NODE_COLORS)));
+  env.win.MeshCorePresets.list.forEach((p) => Object.values(p.roleColors).forEach((c) => colours.add(c)));
+  for (const c of colours) {
+    const b = parseBadge(env.win.aaBadgeStyle(c));
+    assert(ratio(b.fg, b.bg) >= 4.5, c + ' → ' + b.fg + ' on ' + b.bg + ' = ' + ratio(b.fg, b.bg).toFixed(2));
+    const best = Math.max(ratio('#ffffff', c.toLowerCase()), ratio('#1a1a2e', c.toLowerCase()));
+    if (best >= 4.5) assert.strictEqual(b.bg, c.toLowerCase(), c + ' was recoloured although its text passes');
+  }
+  // white already passed on these: unchanged output
+  assert.strictEqual(env.win.aaBadgeStyle('#2563eb'), 'background:#2563eb;color:rgb(255,255,255)');
+  assert.strictEqual(env.win.aaBadgeStyle('#dc2626'), 'background:#dc2626;color:rgb(255,255,255)');
+  // white failed on room green (3.30:1): dark text on the real colour now
+  assert.strictEqual(env.win.aaBadgeStyle('#16a34a'), 'background:#16a34a;color:rgb(26,26,46)');
+  const grey = parseBadge(env.win.aaBadgeStyle('var(--x)'));
+  assert.strictEqual(grey.bg, parseBadge(env.win.aaBadgeStyle('#808080')).bg, 'unparsable badges as mid-grey');
+  assert(ratio(grey.fg, grey.bg) >= 4.5, 'unparsable grey badge is AA');
+});
+
+test('syncBadgeColors writes the same pair as aaBadgeStyle for every payload type', () => {
+  const env = makeEnv('dark');
+  let cssText = '';
+  env.ctx.document.getElementById = () => ({ set textContent(v) { cssText = v; } });
+  env.win.syncBadgeColors();
+  for (const [type, c] of Object.entries(env.win.TYPE_COLORS)) {
+    const p = parseBadge(env.win.aaBadgeStyle(c));
+    const cls = type.toLowerCase().replace(/_/g, '-');
+    const m = new RegExp('\\.badge-' + cls + ' \\{ background: (#[0-9a-f]{6}); color: (rgb\\([^)]*\\)); \\}').exec(cssText);
+    assert(m, 'rule for ' + cls);
+    assert.strictEqual(m[1], p.bg, cls + ' bg');
+  }
+});
+
+test('syncRoleTextColors writes without !important; no --mc-role-* rule in style.css needs beating', () => {
+  const env = boot('dark');
+  env.win.MeshCorePresets.applyPreset('prot', { skipPersist: true });
+  for (const role of ROLES) {
+    const n = '--mc-role-' + role + '-text';
+    assert(env.bodyStyle.getPropertyValue(n), n + ' written');
+    assert.strictEqual(env.bodyStyle._prio[n], '', n + ' written with priority ' + env.bodyStyle._prio[n]);
+  }
+  const imp = css.match(/--mc-role-[a-z-]+\s*:[^;]*!important/g) || [];
+  assert.deepStrictEqual(imp, [], 'an !important --mc-role-* declaration would beat the inline value');
+});
+
+test('popup and detail role badges no longer hard-code white text on a role colour', () => {
+  for (const f of ['public/map.js', 'public/live.js']) {
+    const hits = read(f).match(/background:\$\{(?:ROLE_COLORS|roleColor|roleBg)[^}]*\};color:#fff/g) || [];
+    assert.deepStrictEqual(hits, [], f);
+  }
+  assert(!/\(ROLE_COLORS\[nb\.role\] \|\| 'var\(--surface-2\)'\) \+ ';color:#fff/.test(read('public/nodes.js')), 'nodes.js neighbour badge');
+  // the server-default observer badge (white was 4.23:1) gets AA text
+  const env = makeEnv('dark');
+  const t = env.win.MCContrast.readableTextOn(SERVER_NODE_COLORS.observer, '#fff');
+  assert(ratio(t, SERVER_NODE_COLORS.observer.toLowerCase()) >= 4.5);
+  assert.strictEqual(env.win.MCContrast.readableTextOn('var(--x)', '#fff'), '#fff', 'fallback for an unparsable colour');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
