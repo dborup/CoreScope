@@ -270,7 +270,7 @@ func TestHeritageQuery_FieldsShapeAndNothingEchoed(t *testing.T) {
 		sort.Strings(ks)
 		return strings.Join(ks, ",")
 	}
-	if got := keys(top); got != "attribution,count,nearest,radiusM,truncated" {
+	if got := keys(top); got != "attribution,count,nearest,radiusM,truncated,zones" {
 		t.Fatalf("top-level keys %s", got)
 	}
 	if got := keys(nearest); got != "dating,distanceM,insideZone,protectionNumber,status,systemNumber,type" {
