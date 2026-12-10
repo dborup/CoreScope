@@ -4264,6 +4264,16 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
   let _prefixToolGen = 0; // as _repeaterMetricsGen
   async function renderPrefixTool(el) {
     const myGen = ++_prefixToolGen;
+    // #1248: a re-render of the open tool (theme-refresh, once on every cold
+    // load and on each customizer change) keeps the prefix the visitor typed,
+    // its focus and caret, and the check result it showed.
+    const oldInput = el.querySelector('#ptPrefixInput');
+    const typed = oldInput ? {
+      value: oldInput.value,
+      focused: document.activeElement === oldInput,
+      selection: [oldInput.selectionStart, oldInput.selectionEnd],
+      checked: !!el.querySelector('#ptCheckerResults')?.childElementCount,
+    } : null;
     el.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-muted)">Loading prefix data…</div>';
 
     const rq = RegionFilter.regionQueryString() + _nodeScopeQs();
@@ -4406,7 +4416,7 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
 
     // URL params for pre-fill / auto-run
     const hashParams = new URLSearchParams((location.hash.split('?')[1] || ''));
-    const initPrefix = hashParams.get('prefix') || '';
+    const initPrefix = typed ? typed.value : (hashParams.get('prefix') || '');
     const initGenerate = hashParams.get('generate') || '';
 
     const regionNote = regionLabel
@@ -4735,8 +4745,15 @@ function destroy() { if (window.AnalyticsDagiAreas) AnalyticsDagiAreas.leave(); 
       });
     });
 
+    // A re-render puts back what the visitor had; it does not scroll.
+    if (typed) {
+      if (typed.checked) doCheck(typed.value);
+      if (typed.focused) {
+        prefixInput.focus({ preventScroll: true });
+        prefixInput.setSelectionRange(typed.selection[0], typed.selection[1]);
+      }
     // Auto-run from URL params
-    if (initPrefix) {
+    } else if (initPrefix) {
       doCheck(initPrefix);
       setTimeout(() => { document.getElementById('ptChecker')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 150);
     } else if (initGenerate) {

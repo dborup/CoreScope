@@ -161,12 +161,75 @@
     mountArea(document.getElementById('homeAreaSlot'), true);
   }
 
+  // #1248: renderHome rebuilds the whole page, and it runs again while the
+  // visitor is on it: theme-refresh (once on every cold load, ~0.3–0.4 s
+  // after the first paint, when the server theme and home config arrive;
+  // again on every customizer change), the level toggle and a My Mesh
+  // change. The rebuild must not undo what the visitor did: the open health
+  // card and packet journey, an open observer list, the search text, focus
+  // and caret, and the open checklist answers. The two detail panes and the
+  // dialog are carried over as they are (their content does not depend on
+  // the config, and a health request still in flight fills the moved card);
+  // the rest is copied onto the new page.
+  const CARRIED_IDS = ['homeHealth', 'homeJourney', 'homeObserversDialog'];
+  function captureHomeState(container) {
+    const carried = {};
+    CARRIED_IDS.forEach(id => {
+      const el = container.querySelector('#' + id);
+      if (el) carried[id] = el;
+    });
+    const input = container.querySelector('#homeSearch');
+    const active = document.activeElement;
+    return {
+      carried,
+      dialogOpen: !!carried.homeObserversDialog?.open,
+      search: input ? input.value : '',
+      searchFocused: !!input && active === input,
+      selection: input && active === input ? [input.selectionStart, input.selectionEnd] : null,
+      suggestOpen: !!container.querySelector('#homeSuggest.open'),
+      openChecklist: Array.from(container.querySelectorAll('.checklist-item')).map(item => item.classList.contains('open')),
+    };
+  }
+  function restoreHomeState(container, state) {
+    Object.keys(state.carried).forEach(id => {
+      const fresh = container.querySelector('#' + id);
+      if (fresh) fresh.replaceWith(state.carried[id]);
+    });
+    // The observer list is only opened with showModal(), and a detached
+    // modal dialog leaves the top layer while it keeps its open attribute.
+    const dialog = state.carried.homeObserversDialog;
+    if (dialog && state.dialogOpen) {
+      dialog.removeAttribute('open');
+      dialog.showModal();
+    }
+    if (miniMap) miniMap.invalidateSize();
+    const items = container.querySelectorAll('.checklist-item');
+    if (items.length === state.openChecklist.length) {
+      items.forEach((item, i) => {
+        if (!state.openChecklist[i]) return;
+        item.classList.add('open');
+        item.querySelector('.checklist-q')?.setAttribute('aria-expanded', 'true');
+      });
+    }
+    const input = container.querySelector('#homeSearch');
+    if (!input || !state.search && !state.searchFocused) return;
+    input.value = state.search;
+    if (state.searchFocused) {
+      input.focus({ preventScroll: true });
+      if (state.selection) input.setSelectionRange(state.selection[0], state.selection[1]);
+    }
+    // The old input's pending or shown suggestions went with it; ask again
+    // for the same text (a cached request).
+    if (state.search.trim() && (state.suggestOpen || state.searchFocused)) input.dispatchEvent(new Event('input'));
+  }
+
   function renderHome(container) {
     const exp = isExperienced();
     const myNodes = getMyNodes();
     const hasNodes = myNodes.length > 0;
     const homeCfg = window.SITE_CONFIG?.home || null;
     const siteName = window.SITE_CONFIG?.branding?.siteName || 'CoreScope';
+    const kept = captureHomeState(container);
 
     container.innerHTML = `
       <section class="home-hero">
@@ -266,6 +329,7 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
       });
     });
+    restoreHomeState(container, kept);
   }
 
   function setupSearch(container) {

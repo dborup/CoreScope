@@ -3991,13 +3991,23 @@
     return { status, heardAt, dotClass, label };
   }
 
-  async function showNodeDetail(pubkey) {
+  // #1248: `refresh` re-renders the node already shown (theme-refresh, once
+  // on every cold load and on each customizer change). It keeps the current
+  // content on screen until the new one is ready and keeps the scroll
+  // position, instead of a "Loading…" flash that scrolls the pane to the top.
+  async function showNodeDetail(pubkey, refresh) {
     activeNodeDetailKey = pubkey;
     const panel = document.getElementById('liveNodeDetail');
     const content = document.getElementById('nodeDetailContent');
     panel.classList.remove('hidden');
     document.getElementById('nodeDetailBackdrop').classList.add('active');
-    content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
+    const keepScroll = refresh ? [panel.scrollTop, content.scrollTop] : null;
+    const restoreScroll = () => {
+      if (!keepScroll || activeNodeDetailKey !== pubkey) return;
+      panel.scrollTop = keepScroll[0];
+      content.scrollTop = keepScroll[1];
+    };
+    if (!refresh) content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
     try {
       const [data, healthData, observersResp] = await Promise.all([
         api('/nodes/' + encodeURIComponent(pubkey), { ttl: 30 }),
@@ -4072,6 +4082,7 @@
       </div></div>`;
 
       content.innerHTML = html;
+      restoreScroll();
 
       // Fetch paths asynchronously
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300 }).then(pathData => {
@@ -4113,6 +4124,7 @@
           renderPathList(pathData.paths.slice(0, COLLAPSE)) +
           (pathData.paths.length > COLLAPSE ? `<button id="showMorePaths" style="font-size:11px;color:var(--link-color);background:none;border:none;cursor:pointer;padding:4px 0;">Show all ${pathData.paths.length} paths</button>` : '') +
           '</div>';
+        restoreScroll(); // the paths make the pane taller than the first render
         const moreBtn = document.getElementById('showMorePaths');
         if (moreBtn) moreBtn.addEventListener('click', () => {
           document.getElementById('livePathsList').innerHTML = renderPathList(pathData.paths);
@@ -7277,7 +7289,7 @@
     init: function(app, routeParam) {
       _themeRefreshHandler = () => {
         rebuildFeedList();
-        if (activeNodeDetailKey) showNodeDetail(activeNodeDetailKey);
+        if (activeNodeDetailKey) showNodeDetail(activeNodeDetailKey, true);
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
       // #914: a theme, customizer or colour-blind preset change that moves
