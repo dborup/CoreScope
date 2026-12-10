@@ -720,6 +720,22 @@ window.ObserverDetailNaiveBanner = {
     catch (e) { console.warn('[observer-detail] Score card skipped:', e); }
   }
 
+  // revealScorePanel(region): after a press opens the breakdown, scroll it
+  // into view only as far as needed (block 'nearest'; its scroll-margin
+  // clears the top bar and the phone's bottom nav, so a card tapped near
+  // the bottom does not open the panel under the nav) and move focus to its
+  // heading, which is focusable but not tabbable. Instant under
+  // prefers-reduced-motion.
+  function revealScorePanel(region) {
+    var reduce = false;
+    try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (_) { /* no media queries */ }
+    try { region.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' }); } catch (_) { region.scrollIntoView(false); }
+    var heading = document.getElementById('obsScoreHeading');
+    if (heading) {
+      try { heading.focus({ preventScroll: true }); } catch (_) { /* old browsers */ }
+    }
+  }
+
   // #1183 M3 and its follow-up: the Score card in the stat grid, right
   // after Status (ObserverScoreUI.scoreStatCard), and right after the card
   // the same breakdown as the Observers list (ObserverScoreUI.scoreCard),
@@ -744,6 +760,7 @@ window.ObserverDetailNaiveBanner = {
       region.hidden = !next;
       stat.setAttribute('aria-expanded', next ? 'true' : 'false');
       writeSectionHash(scoreSectionHash(location.hash, next));
+      if (next) revealScorePanel(region);
     });
     var old = grid.querySelector('[data-obs-card="score"]');
     if (old) {
@@ -754,6 +771,9 @@ window.ObserverDetailNaiveBanner = {
       // The region sits right after Status, so the card goes between them.
       grid.insertBefore(stat, region);
     }
+    // A panel opened while Loading… has focus on its heading; the filled
+    // panel's heading takes it over.
+    var headingHadFocus = !!document.activeElement && document.activeElement.id === 'obsScoreHeading' && region.contains(document.activeElement);
     region.textContent = '';
     region.appendChild(U.scoreCard(result, obs, document, {
       headingId: 'obsScoreHeading',
@@ -761,6 +781,10 @@ window.ObserverDetailNaiveBanner = {
       loading: !calibrations,
       onHelp: function (topic, btn) { U.openHelp(btn, topic, obs); },
     }));
+    if (headingHadFocus) {
+      var heading = document.getElementById('obsScoreHeading');
+      try { if (heading) heading.focus({ preventScroll: true }); } catch (_) { /* old browsers */ }
+    }
   }
 
   // #1182: the Position card next to Region, for every observer: GPS, the

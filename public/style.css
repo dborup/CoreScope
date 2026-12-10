@@ -8684,11 +8684,20 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-score-stat-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-muted); }
 .obs-score-stat-caret { transition: transform 0.15s; }
 .obs-score-stat[aria-expanded="true"] .obs-score-stat-caret { transform: rotate(180deg); }
-/* The breakdown is the grid item after the card and spans the full row, so
- * it opens on the row right below the card at every width; dense packing
- * lets the cards after it fill the rest of the card's row. */
-.obs-info-grid { grid-auto-flow: row dense; }
-.obs-score-region { grid-column: 1 / -1; min-width: 0; }
+/* The breakdown opens on the full row right below the Score card at every
+ * width, and no card changes order (#1183 fix round 2: no dense packing,
+ * which pulled Model ahead of an open #1197 Position card). One column: it
+ * is the grid item after the card, so it follows it. Two or more columns
+ * (the inline repeat(auto-fit, minmax(200px, 1fr)) with a 12 px gap fits
+ * two from 200 + 12 + 200 = 412 px): Status and Score fill row 1, so the
+ * panel is placed on row 2 and the cards flow round it in DOM order,
+ * Relay, Region and Position staying on the card's row. The grid is its
+ * own size container; its width comes from its parent, not its content.
+ * scroll-margin keeps the scrolled-to panel clear of the sticky top bar
+ * and the phone's bottom nav. */
+.obs-info-grid { container: obs-info-grid / inline-size; }
+.obs-score-region { grid-column: 1 / -1; min-width: 0; scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
+@container obs-info-grid (min-width: 412px) { .obs-score-region { grid-row: 2; } }
 .obs-score-region .obs-score-card { margin-bottom: 0; }
 .obs-score-region[hidden] { display: none; }
 
