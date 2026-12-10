@@ -78,9 +78,8 @@
   }
 
   // #1076: the cards whose advert settings check the user opened. A grid
-  // re-render (theme-refresh rebuilds the whole page shortly after load,
-  // MyNodes.onChange) must not close it again. Keys are My Mesh pubkeys, so
-  // the set is bounded by the My Mesh list.
+  // re-render (MyNodes.onChange, the level toggle) must not close it again.
+  // Keys are My Mesh pubkeys, so the set is bounded by the My Mesh list.
   const openRecAdverts = new Set();
   function keepRecAdvertsOpen(grid) {
     grid.querySelectorAll('.my-node-card').forEach(card => {
@@ -430,11 +429,11 @@
 
   // ==================== FIND YOUR AREA (#1039 M1) ====================
   // One GET /api/analytics/dagi-area per lookup (a slot lookup in the
-  // background pass, ~2 KB), cached by the api helper for AREA_TTL_MS so a page
-  // re-render (theme-refresh) asks nothing again. /api/config/dagi (29 KB,
-  // once per page session, shared with the DAGI filter) is fetched on the
-  // first focus or keystroke, or for a #/home?postnr= link; never on a
-  // plain Home render. The block is shown only when /api/config/client
+  // background pass, ~2 KB), cached by the api helper for AREA_TTL_MS so a
+  // Home re-render (the level toggle, a My Mesh change) asks nothing again.
+  // /api/config/dagi (29 KB, once per page session, shared with the DAGI
+  // filter) is fetched on the first focus or keystroke, or for a
+  // #/home?postnr= link; never on a plain Home render. The block is shown only when /api/config/client
   // says DAGI is on. Everything is built with createElement and
   // textContent: no area name, code or node name reaches an HTML sink.
   const AREA_TTL_MS = 60000;
@@ -573,7 +572,7 @@
     const p = HomeArea.parse(raw);
     if (p.state === 'ok') {
       areaHint(ui, 'Looking up ' + p.code + '…', false);
-      // In the hash at once, so a re-render (theme-refresh) during the
+      // In the hash at once, so a re-render (the level toggle) during the
       // request mounts the same lookup again; an unknown code leaves it below.
       writeAreaHash(p.code);
     }

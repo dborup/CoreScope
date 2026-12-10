@@ -9,7 +9,8 @@
  * time, not only on a fast machine.
  *
  *   - Home does not rebuild on theme-refresh: the boot refresh leaves its
- *     elements in place and only updates the config text that changed.
+ *     elements in place and only updates the config text that changed. With
+ *     a node in My Mesh the hero stays "My Mesh" over a server heroTitle.
  *   - Home at 375x560 (touch) and 1280x800: Full health tapped before the
  *     boot refresh is still open 1 s after it; text typed into the search
  *     and a postcode typed into Find your area (within 200 ms of the field
@@ -209,14 +210,23 @@ async function tap(page, vp, selector) {
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#myNodesGrid .my-node-card');
       assert(!(await bootRefreshed(page)), 'the boot refresh came before the elements were marked');
+      const hero = () => page.evaluate(() => [document.querySelector('.home-hero > h1').textContent,
+        document.querySelector('.home-hero > p').textContent]);
+      const heroBefore = await hero();
+      assert(heroBefore[0] === 'My Mesh', 'hero before the boot refresh: ' + heroBefore[0]);
       await page.evaluate(() => {
-        window.__kept1248 = ['homeSearch', 'homeAreaSlot', 'myNodesGrid', 'homeHealth', 'homeJourney', 'homeObserversDialog', 'homeStats']
+        window.__kept1248 = ['homeSearch', 'homeAreaSlot', 'myNodesGrid', 'homeHealth', 'homeJourney', 'homeObserversDialog', 'homeStats', 'homeGapCard']
           .map(id => document.getElementById(id));
       });
       await waitForBootRefresh(page);
       const gone = await page.evaluate(() => window.__kept1248
         .filter(el => !el || !el.isConnected || document.getElementById(el.id) !== el).map(el => el && el.id));
       assert(gone.length === 0, 'rebuilt by the boot refresh: ' + gone.join(', '));
+      // With a node in My Mesh the hero stays "My Mesh": the server's
+      // heroTitle (Boot hero 1248) must not replace it (review R1).
+      const heroAfter = await hero();
+      assert(JSON.stringify(heroAfter) === JSON.stringify(heroBefore),
+        'hero changed by the boot refresh: ' + JSON.stringify(heroBefore) + ' → ' + JSON.stringify(heroAfter));
     } finally { await ctx.close(); }
   });
 
