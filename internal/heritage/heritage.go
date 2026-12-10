@@ -23,8 +23,8 @@
 //   - Parse: a strict reader of the GeoJSON FeatureCollection into Zones,
 //     keeping only the dataset fields the server reports (parse.go). The
 //     geometry itself is read by dhm.PolygonReader.
-//   - Nearest: which zone a point belongs to — the one that holds it, or
-//     else the nearest one within a radius — over dhm.Locate's
+//   - Ranked: every zone at a point best first — the ones that hold it,
+//     then the nearest ones within a radius — over dhm.Locate's
 //     point-in-polygon and edge distance in EPSG:25832 metres (nearest.go).
 //
 // Coordinates are projected with the internal/dhm UTM 32N code, and the
@@ -58,6 +58,10 @@ const MaxFeatures = 100
 // MaxVertices bounds the vertices of one page, so a hostile or broken
 // response cannot make the point-in-polygon work unbounded.
 const MaxVertices = 50000
+
+// ListedZones is the most zones one answer lists (#1033): the monument
+// popup shows them and says how many more there are.
+const ListedZones = 5
 
 // MaxTextRunes bounds every text field taken from the dataset.
 const MaxTextRunes = 120

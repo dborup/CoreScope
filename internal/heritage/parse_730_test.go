@@ -6,7 +6,7 @@ import (
 )
 
 // TestParseVertexBudgetIsPerDocument (#730 M1a): MaxVertices bounds the
-// whole page, not one feature, so a response cannot make the Nearest work
+// whole page, not one feature, so a response cannot make the Ranked work
 // unbounded by spreading its vertices over many features. The budget moved
 // into dhm.PolygonReader with the geometry reading; this pins that one
 // reader still covers every feature of the page.

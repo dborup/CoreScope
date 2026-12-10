@@ -991,6 +991,9 @@
     window.MC_SHARE_CFG = cfg.share || null;
     // #1039 M1 — whether the DAGI endpoints answer (Home's Find your area).
     window.MC_DAGI = cfg.dagi === true;
+    // #1034 M3 — dagi.gapLinks for the Home recruiting card; absent unless
+    // DAGI is on and a link is set (checked again by the card).
+    window.MC_DAGI_GAP_LINKS = cfg.dagiGapLinks || null;
     // #723 — protected ancient monuments overlay; absent unless map.heritage is on.
     window.MC_HERITAGE_CFG = cfg.heritage || null;
     // #724 — antenna sites overlay; absent unless map.masts is on.

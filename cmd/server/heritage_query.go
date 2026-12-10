@@ -9,8 +9,11 @@ package main
 // The answer is the protection zone holding the point, or else the
 // nearest one within map.heritage.radiusM: its anlaegstype, datering,
 // fred_status, frednr and systemnr exactly as the dataset has them, the
-// distance to its edge and whether the point lies inside it. Nothing from
-// the request is echoed. internal/heritage asks the agency's WFS for one
+// distance to its edge and whether the point lies inside it. zones lists
+// every zone at the point the same way, best first, at most
+// heritage.ListedZones of them, and count says how many there are (#1033):
+// the list comes from the one cell page already fetched, never from a
+// further query. Nothing from the request is echoed. internal/heritage asks the agency's WFS for one
 // fixed 250 m cell grown by the radius and computes the rest locally.
 //
 // Properties, each pinned by heritage_query_723_test.go:
@@ -208,8 +211,12 @@ type HeritageInfoResponse struct {
 	// answer may miss one.
 	Truncated bool `json:"truncated"`
 	// Nearest is null when no zone holds the point or lies within RadiusM.
-	Nearest     *HeritageMonument `json:"nearest"`
-	Attribution string            `json:"attribution"`
+	Nearest *HeritageMonument `json:"nearest"`
+	// Zones lists the zones Count counts, best first, at most
+	// heritage.ListedZones of them (#1033): Zones[0] is Nearest. Never
+	// null; Count − len(Zones) is how many more there are.
+	Zones       []HeritageMonument `json:"zones"`
+	Attribution string             `json:"attribution"`
 }
 
 // HeritageMonument is one protection zone as the dataset describes it.
@@ -228,13 +235,18 @@ type HeritageMonument struct {
 }
 
 func (q *heritageQuery) response(page heritage.Page, e, n float64) HeritageInfoResponse {
-	resp := HeritageInfoResponse{RadiusM: q.set.radiusM, Truncated: page.Truncated, Attribution: heritageAttribution}
-	r := heritage.Nearest(page.Zones, e, n, float64(q.set.radiusM))
-	resp.Count = r.Count
-	if z := r.Zone; z != nil {
-		resp.Nearest = &HeritageMonument{Type: z.Type, Dating: z.Dating, Status: z.Status,
+	hits, count := heritage.Ranked(page.Zones, e, n, float64(q.set.radiusM), heritage.ListedZones)
+	resp := HeritageInfoResponse{RadiusM: q.set.radiusM, Count: count, Truncated: page.Truncated,
+		Zones: make([]HeritageMonument, len(hits)), Attribution: heritageAttribution}
+	for i, h := range hits {
+		z := h.Zone
+		resp.Zones[i] = HeritageMonument{Type: z.Type, Dating: z.Dating, Status: z.Status,
 			ProtectionNumber: z.ProtectionNo, SystemNumber: z.SystemNo,
-			DistanceM: int(math.Round(r.DistanceM)), InsideZone: r.Inside}
+			DistanceM: int(math.Round(h.DistanceM)), InsideZone: h.Inside}
+	}
+	if len(resp.Zones) > 0 {
+		first := resp.Zones[0]
+		resp.Nearest = &first
 	}
 	return resp
 }
