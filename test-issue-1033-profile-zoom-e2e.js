@@ -10,7 +10,12 @@
  * Same harness as test-issue-959-popup-actions-e2e.js: the client config
  * gets the `dhm` block the Go server sends when the profile is on, and
  * nothing reaches a real network. Real clicks on a 1280x800 desktop and
- * real taps on a 375x560 touch phone. Asserts, per viewport:
+ * real taps on a 375x560 touch phone (light) and a 360x640 touch phone
+ * (dark). Asserts, per viewport:
+ *   0. the issue's own path: node page → the "Terrain profile" chip
+ *      (#/map?profile=<key>, no lat/lon/zoom) from a stored view at zoom 7
+ *      opens at zoom ≥ 11, centred on A, A clear of the panel, and the
+ *      viewer's stored view untouched;
  *   1. from a stored view at zoom 7: popup → Terrain profile → zoom ≥ 11,
  *      the map centred on A, the A marker inside the map and clear of the
  *      panel and the map's buttons, the picker armed for B ("Now pick
@@ -22,6 +27,9 @@
  *      fits both ends (both inside the map, zoom below 11 for ends ~280 km
  *      apart), not the street zoom of a single node;
  *   5. no page error.
+ *
+ * Every navigation and wait runs inside a step, so a timeout fails that
+ * step (and the steps that need its result), not the whole suite.
  *
  * Usage:
  *   BASE_URL=http://localhost:13581 node test-issue-1033-profile-zoom-e2e.js
@@ -42,6 +50,7 @@ const PNG_1X1 = Buffer.from(
   'base64');
 const PROFILE = '.leaflet-popup [data-testid="node-terrain-profile"]';
 const PANEL = '[data-testid="tp-panel"]';
+const CHIP = '.node-full-card [data-testid="node-terrain-profile"]';
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -88,14 +97,14 @@ function samePlace(a, b, z) { const p = px(a, z), q = px(b, z); return Math.hypo
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
     await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
-    await ctx.addInitScript(() => {
+    await ctx.addInitScript((theme) => {
       try {
-        localStorage.setItem('meshcore-theme', 'light');
+        localStorage.setItem('meshcore-theme', theme);
         localStorage.setItem('meshcore-map-clustering', 'false');
         ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
           .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
       } catch (_) {}
-    });
+    }, o.theme || 'light');
     const page = await ctx.newPage();
     page.on('pageerror', e => rec.errors.push(String(e)));
     return { ctx, page, rec };
@@ -162,6 +171,7 @@ function samePlace(a, b, z) { const p = px(a, z), q = px(b, z); return Math.hypo
     }
   }
   async function tap(page, sel, touch) {
+    await page.$eval(sel, e => e.scrollIntoView({ block: 'center' }));
     const b = await settledBox(page, sel);
     if (touch) await page.touchscreen.tap(b.x, b.y); else await page.mouse.click(b.x, b.y);
   }
@@ -225,26 +235,68 @@ function samePlace(a, b, z) { const p = px(a, z), q = px(b, z); return Math.hypo
     }, side);
   }
 
+  /* zoomedOnA asserts the map at zoom ≥ START_ZOOM, centred on node. */
+  async function zoomedOnA(page, node) {
+    const v = await liveView(page);
+    assert(v.zoom >= START_ZOOM, 'zoom ' + v.zoom + ', want ≥ ' + START_ZOOM);
+    assert(samePlace(v, { lat: node.lat, lng: node.lon }, v.zoom), 'map at ' + JSON.stringify(v) + ', A at ' + [node.lat, node.lon]);
+  }
+  function need(x, what) { assert(x, 'not run: ' + what + ' failed'); return x; }
+
   for (const o of [
     { label: '1280x800', viewport: { width: 1280, height: 800 }, touch: false },
     { label: '375x560 touch', viewport: { width: 375, height: 560 }, touch: true },
+    { label: '360x640 touch dark', viewport: { width: 360, height: 640 }, touch: true, theme: 'dark' },
   ]) {
     const { ctx, page, rec } = await newCtx(o);
     try {
-      // 1. From a country view.
       const V7 = JSON.stringify({ lat: mid.lat, lng: mid.lng, zoom: 7 });
-      await openMap(page, '#/map', V7);
+      const V13 = JSON.stringify({ lat: nodes[0].lat, lng: nodes[0].lon, zoom: 13 });
+      const n0 = nodes[0];
+
+      // 0. The issue's path: node page → Terrain profile chip.
+      let chipped = false;
+      await step(`${o.label}: node page → Terrain profile chip (#/map?profile=<key>) from zoom 7 opens at zoom ≥ ${START_ZOOM}, centred on A`, async () => {
+        await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
+        await page.evaluate((v) => localStorage.setItem('map-view', v), V7);
+        await page.goto(`${BASE}/#/nodes/${n0.pk}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector(CHIP, { timeout: 30000 });
+        await page.evaluate(() => window.MeshConfigReady);
+        const href = await page.$eval(CHIP, e => e.getAttribute('href'));
+        assert(href === '#/map?profile=' + n0.pk, 'chip href = ' + href);
+        await tap(page, CHIP, o.touch);
+        await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
+        await page.waitForSelector(PANEL + '.is-open', { timeout: 15000 });
+        await page.waitForFunction(() => !(window.__mc_map._panAnim && window.__mc_map._panAnim._inProgress), null, { timeout: 5000 });
+        await page.waitForTimeout(500);
+        chipped = true;
+        await zoomedOnA(page, n0);
+      });
+      await step(`${o.label}: after the chip, A is inside the map, clear of the panel, and the stored view is untouched`, async () => {
+        need(chipped, 'the chip step');
+        const a = await endBox(page, 'a');
+        assert(a && a.inMap && a.clear, 'A marker: ' + JSON.stringify(a));
+        const s = await storedView(page);
+        assert(s === V7, 'stored view = ' + s + ', want ' + V7);
+        if (o.theme === 'dark') {
+          const t = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+          assert(t === 'dark', 'theme = ' + t);
+        }
+      });
+
+      // 1. From a country view, through the popup.
+      let popped = null;
       await step(`${o.label}: setup — the map opens at the stored zoom 7`, async () => {
+        await openMap(page, '#/map', V7);
         const v = await liveView(page);
         assert(v.zoom === 7, 'zoom ' + v.zoom);
       });
-      const { node, before } = await profileFromPopup(page, o.touch);
       await step(`${o.label}: popup → Terrain profile from zoom 7 opens at zoom ≥ ${START_ZOOM}, centred on A`, async () => {
-        const v = await liveView(page);
-        assert(v.zoom >= START_ZOOM, 'zoom ' + v.zoom + ', want ≥ ' + START_ZOOM);
-        assert(samePlace(v, { lat: node.lat, lng: node.lon }, v.zoom), 'map at ' + JSON.stringify(v) + ', A at ' + [node.lat, node.lon]);
+        popped = await profileFromPopup(page, o.touch);
+        await zoomedOnA(page, popped.node);
       });
       await step(`${o.label}: A is marked inside the map, clear of the panel, and the picker waits for B`, async () => {
+        const { node } = need(popped, 'the popup step');
         const a = await endBox(page, 'a');
         assert(a && a.inMap && a.clear, 'A marker: ' + JSON.stringify(a));
         const s = await page.evaluate(() => {
@@ -257,25 +309,24 @@ function samePlace(a, b, z) { const p = px(a, z), q = px(b, z); return Math.hypo
         assert(rec.profile === 0, 'a profile request before B');
       });
       await step(`${o.label}: the zoom to A is not saved over the viewer's stored view (#794)`, async () => {
+        const { before } = need(popped, 'the popup step');
         const s = await storedView(page);
         assert(s === before && JSON.parse(s).zoom === 7, 'stored view = ' + s + ', want ' + before);
       });
 
       // 2. A viewer already closer in.
-      const V13 = JSON.stringify({ lat: nodes[0].lat, lng: nodes[0].lon, zoom: 13 });
-      await openMap(page, '#/map', V13);
-      await profileFromPopup(page, o.touch);
       await step(`${o.label}: a viewer at zoom 13 is not zoomed out`, async () => {
+        await openMap(page, '#/map', V13);
+        await profileFromPopup(page, o.touch);
         const v = await liveView(page);
         assert(v.zoom === 13, 'zoom ' + v.zoom + ', want 13');
       });
 
       // 3. A link with its own view.
-      const n0 = nodes[0];
-      await openMap(page, `#/map?profile=${n0.pk}&lat=${n0.lat}&lon=${n0.lon}&zoom=9`, V7);
-      await page.waitForSelector(PANEL + '.is-open', { timeout: 10000 });
-      await page.waitForTimeout(500);
       await step(`${o.label}: a half link with lat/lon/zoom=9 keeps zoom 9`, async () => {
+        await openMap(page, `#/map?profile=${n0.pk}&lat=${n0.lat}&lon=${n0.lon}&zoom=9`, V7);
+        await page.waitForSelector(PANEL + '.is-open', { timeout: 10000 });
+        await page.waitForTimeout(500);
         const v = await liveView(page);
         assert(v.zoom === 9, 'zoom ' + v.zoom + ', want 9');
         const a = await endBox(page, 'a');
@@ -285,10 +336,10 @@ function samePlace(a, b, z) { const p = px(a, z), q = px(b, z); return Math.hypo
       // 4. Two picked points: the fit is unchanged.
       const south = nodes.reduce((p, n) => (n.lat < p.lat ? n : p));
       const north = nodes.reduce((p, n) => (n.lat > p.lat ? n : p));
-      await openMap(page, `#/map?profile=${south.pk},${north.pk}`, V13);
-      await page.waitForSelector(PANEL + '.is-open', { timeout: 10000 });
-      await page.waitForTimeout(800);
       await step(`${o.label}: a two-point profile still fits both ends, not a node's street zoom`, async () => {
+        await openMap(page, `#/map?profile=${south.pk},${north.pk}`, V13);
+        await page.waitForSelector(PANEL + '.is-open', { timeout: 10000 });
+        await page.waitForTimeout(800);
         const v = await liveView(page);
         assert(v.zoom < START_ZOOM, 'zoom ' + v.zoom + ' for ends ' + [south.lat, north.lat] + ' apart');
         for (const side of ['a', 'b']) {
