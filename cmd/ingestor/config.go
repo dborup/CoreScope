@@ -77,6 +77,13 @@ type Config struct {
 	ValidateSignatures *bool                   `json:"validateSignatures,omitempty"`
 	DB                 *DBConfig               `json:"db,omitempty"`
 
+	// Propagation holds the ingestor side of the Propagation detector's
+	// inputs: peerNodeSources, the peer CoreScope instances whose node
+	// lists are fetched into peer_nodes (#1226 M3a). Off and empty by
+	// default, so no network traffic happens unless it is configured.
+	// See peer_nodes.go.
+	Propagation *PropagationConfig `json:"propagation,omitempty"`
+
 	// HashRegionsPath optionally points at a JSON array of region-scope
 	// names merged with the inline HashRegions list above (#360). A real
 	// deployment configures ~1100 regions: a large, machine-maintained
