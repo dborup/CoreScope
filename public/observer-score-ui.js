@@ -14,8 +14,9 @@
  *     textContent only, and only when opened.
  *   - The sheet is #1182's (ObserverPosition.openSheet); the Position topic
  *     is #1182's help, unchanged.
- *   - scoreCard is the detail page's Score card (#1183 M3): the same
- *     breakdown, inline.
+ *   - scoreStatCard is the detail page's Score card in its stat grid; the
+ *     card opens scoreCard, the same breakdown inline on the grid row
+ *     right below the card.
  * Help texts were checked against the uploaders' sources (the ESP32
  * observer firmware's MQTT docs, meshcoretomqtt, meshcore-packet-capture)
  * and CoreScope's ingestor; see the PR for the citations.
@@ -286,8 +287,8 @@
   var OVERVIEW_ANCHOR = 'observer-score';
   var GUIDE_ANCHORS = [OVERVIEW_ANCHOR].concat(Object.keys(TOPIC_TEXT).map(function (k) { return TOPIC_TEXT[k].anchor; }));
 
-  // scoreCard(result, o, doc, {headingId, loading, onHelp(topic, button)})
-  // -> DOM: the detail page's Score card. The heading is the ?section=score
+  // scoreCard(result, o, doc, {headingId, title, loading, onHelp(topic, button)})
+  // -> DOM: the detail page's score breakdown panel. The heading is the ?section=score
   // target (focusable, not tabbable); below it the same breakdown as the
   // list's sheet and slide-over, then a link to the guide's overview. With
   // no result: "Loading…" while the clock data is on its way, else a plain
@@ -297,7 +298,7 @@
     opts = opts || {};
     var card = mk(d, 'section', 'node-full-card obs-score-card');
     card.setAttribute('data-testid', 'obs-detail-score');
-    var h = mk(d, 'h3', 'obs-score-card-heading', 'Score');
+    var h = mk(d, 'h3', 'obs-score-card-heading', opts.title || 'Score');
     h.setAttribute('tabindex', '-1');
     if (opts.headingId) {
       h.id = opts.headingId;
@@ -320,8 +321,54 @@
     return card;
   }
 
+  // statHint(result) -> the one line under the score on the stat card.
+  function statHint(result) {
+    if (result.capped) return 'Offline, capped';
+    var n = deductionCount(result);
+    return n === 0 ? 'Nothing to fix' : n === 1 ? '1 thing to fix' : n + ' things to fix';
+  }
+
+  // scoreStatCard(result, doc, {loading, expanded, controls}) -> DOM: the
+  // detail page's Score card in .obs-info-grid, a stat card like Status:
+  // "Score", the score with the band's bar under it (as in the breakdown)
+  // and one hint line. The whole card is ONE <button> that shows or hides
+  // the breakdown panel (controls: the panel's id, aria-expanded from
+  // expanded); the caller wires the click. Numbers and fixed words only.
+  function scoreStatCard(result, doc, opts) {
+    var d = doc || document;
+    opts = opts || {};
+    var btn = mk(d, 'button', 'stat-card obs-score-stat');
+    btn.type = 'button';
+    btn.setAttribute('data-testid', 'obs-detail-score-card');
+    btn.setAttribute('data-obs-card', 'score');
+    btn.setAttribute('aria-expanded', opts.expanded ? 'true' : 'false');
+    if (opts.controls) btn.setAttribute('aria-controls', opts.controls);
+    btn.appendChild(mk(d, 'span', 'stat-label', 'Score'));
+    var hint;
+    if (result && isFinite(result.score)) {
+      var s = Math.max(0, Math.min(100, Math.round(result.score)));
+      btn.appendChild(mk(d, 'span', 'stat-value obs-score-stat-value obs-score-' + band(s), s + ' %'));
+      hint = statHint(result);
+    } else {
+      btn.appendChild(mk(d, 'span', 'stat-value obs-score-stat-value text-muted', opts.loading ? 'Loading…' : '—'));
+      hint = opts.loading ? '' : 'No score';
+    }
+    var foot = mk(d, 'span', 'obs-score-stat-hint');
+    if (hint) foot.appendChild(d.createTextNode(hint + ' '));
+    var svg = d.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'ph-icon obs-score-stat-caret');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var use = d.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '/icons/phosphor-sprite.svg#ph-caret-down');
+    svg.appendChild(use);
+    foot.appendChild(svg);
+    btn.appendChild(foot);
+    return btn;
+  }
+
   var api = {
-    TOPICS: TOPICS, GUIDE_ANCHORS: GUIDE_ANCHORS, scoreCard: scoreCard, band: band, ariaLabel: ariaLabel, cellHtml: cellHtml, deductionText: deductionText,
+    TOPICS: TOPICS, GUIDE_ANCHORS: GUIDE_ANCHORS, scoreCard: scoreCard, scoreStatCard: scoreStatCard, band: band, ariaLabel: ariaLabel, cellHtml: cellHtml, deductionText: deductionText,
     breakdownContent: breakdownContent, openBreakdown: openBreakdown, topicContent: topicContent, openHelp: openHelp,
     parseSortLink: parseSortLink, withSortLink: withSortLink,
   };
