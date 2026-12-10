@@ -4181,6 +4181,7 @@ func (s *Server) buildObserversDefaultResponse() (ObserverListResponse, error) {
 			CanRelay:    o.CanRelay,
 			Hardware:    observerHardware(o.Model),
 		}
+		applyObserverRole(&resp, o, s.cfg)
 		if t, ok := tallies[o.ID]; tallies != nil && (ok || o.LastNeighborsReportAt != nil) {
 			n := t.Visible
 			resp.NeighborsCount = &n
@@ -4243,6 +4244,7 @@ func (s *Server) handleObserverDetail(w http.ResponseWriter, r *http.Request) {
 			CanRelay:              obs.CanRelay,
 			Hardware:              observerHardware(obs.Model),
 		}
+		applyObserverRole(&resp, obs, s.cfg)
 		// #1221: the GPS position's postnummer, from the cached list
 		// entry (where this observer's own lat/lon are served).
 		if hasPosition {

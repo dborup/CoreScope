@@ -363,6 +363,7 @@ run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1247-observer-role.js
 run test-issue-1182-observer-position.js
 run test-issue-1197-placement-list.js
 run test-issue-1183-observer-score.js

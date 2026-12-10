@@ -1591,6 +1591,12 @@ type ObserverResp struct {
 	// field). UI tri-state badge renders nothing when nil so legacy
 	// rows don't masquerade as confirmed repeaters (PR #1624 MAJOR-2).
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// #1247: "exitnode" or null, and where it came from: "device" (its
+	// own status `role`, which wins, also when it cleared it), "rule"
+	// (the operator's firmware rule) or null. Both keys are always sent.
+	// A label only; independent of CanRelay.
+	Role       *string             `json:"role"`
+	RoleSource *ObserverRoleSource `json:"role_source"`
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`

@@ -1887,6 +1887,9 @@ body.scroll-locked { overflow: hidden; }
 .badge-repeater {
   background: var(--nav-bg); color: var(--nav-text);
 }
+/* #1247: the source line under "Exit node" in the observer detail page's
+ * Type card ("reported by the device" / "by firmware rule"). */
+.obs-role-source { font-size: 0.7em; font-weight: 400; margin-top: 2px; }
 /* Observer IATA pill rendered inline next to observer name on packets (#1188).
  * Visually similar to .badge-region but distinct so the row badge and the
  * inline-with-observer badge can be styled independently in future themes. */
