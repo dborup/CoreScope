@@ -2343,7 +2343,7 @@ func (s *Server) handleNodeSearch(w http.ResponseWriter, r *http.Request) {
 	// Blacklisted and hidden-prefix nodes are dropped before the 10-row cap
 	// (#1181, #1232), so 10 rows means "maybe more", fewer means "all".
 	var keep func(pubkey, name string) bool
-	if s.cfg.HasNodeBlacklist() || len(s.cfg.HiddenNamePrefixes) > 0 {
+	if s.cfg.HasNodeBlacklist() || len(s.cfg.EnforcedHiddenNamePrefixes()) > 0 {
 		keep = func(pubkey, name string) bool {
 			return !s.cfg.IsBlacklisted(pubkey) && !s.cfg.IsNameHidden(name)
 		}

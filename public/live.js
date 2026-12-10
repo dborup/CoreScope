@@ -2206,7 +2206,10 @@
       // phone that is under the panel's fold, so the capped panel scrolls
       // just enough to show it and its note (nothing moves when it fits).
       onPicked: () => { if (_controlsRevealMine) _controlsRevealMine(); },
-      onOpen: () => document.getElementById('liveMineDropdown').dispatchEvent(new Event('live-menu-open', { bubbles: true })),
+      onOpen: () => {
+        placeMineList();
+        document.getElementById('liveMineDropdown').dispatchEvent(new Event('live-menu-open', { bubbles: true }));
+      },
     });
     syncMineUI();
   }
@@ -2217,6 +2220,32 @@
     for (const [name, value] of minePicker.hashParams()) setLiveHashParam(name, value);
     const legend = document.getElementById('liveMineLegend');
     if (legend) legend.hidden = !(minePicker.node() && minePicker.possible());
+  }
+
+  // The field ends the panel, so on a short window a panel that fits can
+  // leave too little room below it, and the VCR bar covers the list
+  // (1024x500 with 16 region groups). The list then opens upward, over
+  // the panel's own controls, when there is more room there; either way
+  // it is no taller than its room. A capped panel scrolls the list into
+  // view instead ('live-menu-open', #671).
+  function placeMineList() {
+    const input = document.getElementById('liveMineInput');
+    const dropdown = document.getElementById('liveMineDropdown');
+    if (!input || !dropdown) return;
+    dropdown.classList.remove('live-mine-up');
+    dropdown.style.maxHeight = '';
+    const controls = document.getElementById('liveControls');
+    if (controls && controls.classList.contains('is-capped')) return;
+    const vcr = document.getElementById('vcrBar');
+    const vr = vcr ? vcr.getBoundingClientRect() : null;
+    const floor = vr && vr.height ? Math.min(window.innerHeight, vr.top) : window.innerHeight;
+    const ir = input.getBoundingClientRect();
+    const below = floor - ir.bottom - 6;
+    if (dropdown.offsetHeight <= below) return;
+    const header = document.getElementById('liveHeader');
+    const above = ir.top - (header ? header.getBoundingClientRect().top : 0) - 6;
+    if (above > below) dropdown.classList.add('live-mine-up');
+    dropdown.style.maxHeight = Math.max(Math.min(240, Math.max(above, below)), 60) + 'px';
   }
 
   // O(observations); only the advert's own key and name.
@@ -2574,21 +2603,6 @@
                 <button type="button" role="radio" data-rule="touches" aria-checked="false" tabindex="-1" aria-label="Touches the area" title="Any packet whose sender, a relay on its path or the observer is in the area">Touches<span class="live-area-rule-more"> the area</span></button>
               </div>
             </div>
-            <!-- #1232: "My packets", after the region and DAGI controls so none
-                 of them moves (#670/#671; #1055: the DAGI popover still hangs
-                 over the feed). Collapsed to one narrow field while nothing
-                 is picked, it ends their row (1024x500 included) instead of
-                 adding one. Its option row comes after the scope toggles. -->
-            <div class="live-toggles live-mine-row">
-              <div class="live-node-filter-wrap live-mine-wrap" id="liveMineWrap">
-                <label class="live-node-filter-hitarea live-mine-hitarea"><span class="live-mine-label">My packets</span>
-                  <input type="text" id="liveMineInput" class="live-node-filter-input live-mine-input" placeholder="My packets…" aria-label="My packets" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="liveMineDropdown" aria-autocomplete="list" aria-activedescendant="" aria-describedby="liveMineDesc">
-                </label>
-                <div id="liveMineDropdown" class="live-node-filter-dropdown hidden" role="listbox" aria-label="Your node"></div>
-                <button type="button" id="liveMineClear" class="vcr-btn live-mine-clear" title="Show every packet again" aria-label="Clear My packets" hidden>×</button>
-              </div>
-              <span id="liveMineDesc" class="sr-only">Show only the packets your own node sent or received. Pick it from My Mesh or search by name.</span>
-            </div>
             <!-- #882: appended after every existing control so none of them moves
                  (the desktop row, the capped phone panel and the node-filter
                  typeahead keep their geometry, #670/#671). -->
@@ -2606,6 +2620,21 @@
               <span id="colorScopeDesc" class="sr-only">Color packet routes by their scope (region). Takes precedence over Color by hash; foreign-origin red still wins</span>
               <label title="Show only scoped packets"><input type="checkbox" id="liveScopedOnlyToggle" aria-describedby="scopedOnlyDesc"> Scoped only</label>
               <span id="scopedOnlyDesc" class="sr-only">Show only scoped packets (transport routes, including an unknown scope); hide plain flood and direct packets</span>
+            </div>
+            <!-- #1232: "My packets", after every existing control (the #882
+                 scope row included) so none of them moves (#670/#671; #1055:
+                 the DAGI popover still hangs over the feed). Collapsed to one
+                 narrow field while nothing is picked, it ends the scope row on
+                 a wide screen; on a phone it is the last row. -->
+            <div class="live-toggles live-mine-row">
+              <div class="live-node-filter-wrap live-mine-wrap" id="liveMineWrap">
+                <label class="live-node-filter-hitarea live-mine-hitarea"><span class="live-mine-label">My packets</span>
+                  <input type="text" id="liveMineInput" class="live-node-filter-input live-mine-input" placeholder="My packets…" aria-label="My packets" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="liveMineDropdown" aria-autocomplete="list" aria-activedescendant="" aria-describedby="liveMineDesc">
+                </label>
+                <div id="liveMineDropdown" class="live-node-filter-dropdown hidden" role="listbox" aria-label="Your node"></div>
+                <button type="button" id="liveMineClear" class="vcr-btn live-mine-clear" title="Show every packet again" aria-label="Clear My packets" hidden>×</button>
+              </div>
+              <span id="liveMineDesc" class="sr-only">Show only the packets your own node sent or received. Pick it from My Mesh or search by name.</span>
             </div>
             <!-- #1232: the "My packets" option, shown once a node is picked. -->
             <div class="live-toggles live-mine-possible" id="liveMinePossible" hidden>
