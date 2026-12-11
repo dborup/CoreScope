@@ -509,14 +509,27 @@
   // "Online" classifier (observers.js healthStatus), so both pages agree.
   var OBSERVER_REPORT_TOLERANCE_MS = 30000;
   var OBSERVER_ONLINE_DEFAULT_MS = 3600000;
+  var OBSERVER_STALE_DEFAULT_MS = 86400000;
+
+  // The observer Online/Stale thresholds: the operator's
+  // (healthThresholds.observerOnlineMinutes / observerStaleMinutes, merged
+  // into HEALTH_THRESHOLDS from /api/config/client) or the defaults, 60 min
+  // and 24 h, resolved as observers.js healthStatus does for any value the
+  // server sends. Used by the credit below and the customizer's read-only
+  // Observer score block (#1183 M4).
+  window.observerStatusThresholds = function () {
+    var th = window.HEALTH_THRESHOLDS || {};
+    var on = Number(th.observerOnlineMs);
+    var stale = Number(th.observerStaleMs);
+    return { onlineMs: on > 0 ? on : OBSERVER_ONLINE_DEFAULT_MS, staleMs: stale > 0 ? stale : OBSERVER_STALE_DEFAULT_MS };
+  };
 
   window.getObserverReportCredit = function (reportedAt, nowMs) {
     var stamp = _healthTimestamp(reportedAt);
     if (stamp === null) return null;
     var now = _resolveNow(nowMs);
     if (stamp > now + NODE_FRESHNESS_FUTURE_TOLERANCE_MS) return null;
-    var onlineMs = Number(HEALTH_THRESHOLDS.observerOnlineMs);
-    if (!(onlineMs > 0)) onlineMs = OBSERVER_ONLINE_DEFAULT_MS;
+    var onlineMs = window.observerStatusThresholds().onlineMs;
     return now - stamp < onlineMs + OBSERVER_REPORT_TOLERANCE_MS ? reportedAt : null;
   };
 
@@ -964,6 +977,9 @@
     if (cfg.healthThresholds) Object.assign(HEALTH_THRESHOLDS, cfg.healthThresholds);
     // #1183: the observer score's weights and thresholds (public/observer-score.js).
     window.OBSERVER_SCORE_CONFIG = cfg.observerScore || null;
+    // #1243 N1: whether config.json has a usable observerScore section;
+    // the block above is the defaults whenever it is false.
+    window.OBSERVER_SCORE_SET = cfg.observerScoreSet === true;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
@@ -1057,6 +1073,20 @@
   // callback is registered first, so it runs before anyone else's.
   var meshConfigSettled = false;
   Promise.resolve(window.MeshConfigReady).then(function () { meshConfigSettled = true; });
+
+  /* #1243 N2 — MeshConfigReady, but given up after ms (default
+   * MESH_CONFIG_WAIT_MS): resolves true once the client config has settled,
+   * false when ms passed first. MeshConfigReady never rejects, but its fetch
+   * has no deadline, so a page that must not wait forever on a hanging
+   * /api/config/client (the Observers table) waits through this. */
+  var MESH_CONFIG_WAIT_MS = 8000;
+  window.meshConfigReadyWithin = function (ms) {
+    if (meshConfigSettled) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(false); }, ms > 0 ? ms : MESH_CONFIG_WAIT_MS);
+      Promise.resolve(window.MeshConfigReady).then(function () { clearTimeout(timer); resolve(true); });
+    });
+  };
 
   /* Node actions owned by other modules: #681 M5 "Terrain profile"
    * (terrain-profile.js) and #941 "Predicted reach" (coverage.js), in node
@@ -1453,10 +1483,15 @@
     return '<span class="' + cls + '" title="Clock skew: ' + window.formatSkew(skewSec) + ' (' + (SKEW_SEVERITY_LABELS[severity] || severity) + ')">' + label + '</span>';
   };
 
+  /** The clock badge's limits (seconds), also the observer score's Clock
+   *  deductions and shown in the customizer (#1183 M4). */
+  window.OBSERVER_SKEW_LIMITS_SEC = { warning: 300, critical: 3600 };
+
   /** Compute severity for an observer's clock offset (seconds). */
   window.observerSkewSeverity = function(offsetSec) {
     var abs = Math.abs(offsetSec);
-    return abs >= 3600 ? 'critical' : abs >= 300 ? 'warning' : 'ok';
+    var lim = window.OBSERVER_SKEW_LIMITS_SEC;
+    return abs >= lim.critical ? 'critical' : abs >= lim.warning ? 'warning' : 'ok';
   };
 
   /** Render a skew sparkline SVG (inline, word-sized) */

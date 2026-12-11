@@ -1820,6 +1820,9 @@ type ClientConfigResponse struct {
 	// (observer_score_config.go). Always present: the defaults when
 	// config.json has no usable observerScore section.
 	ObserverScore ObserverScoreConfig `json:"observerScore"`
+	// ObserverScoreSet is whether config.json has a usable observerScore
+	// section; false means observerScore is the defaults (#1243 N1).
+	ObserverScoreSet bool `json:"observerScoreSet"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
