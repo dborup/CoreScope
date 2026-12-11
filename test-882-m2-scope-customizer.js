@@ -175,9 +175,14 @@ test('applyCSS: the default comparison ignores case (an imported #0072B2 is stil
 function loadPresets() {
   const props = {};
   const style = { setProperty: (k, v) => { props[k] = v; }, removeProperty: (k) => { delete props[k]; }, getPropertyValue: (k) => props[k] || '' };
-  const ctx = { window: { dispatchEvent() {}, CustomEvent: class {}, addEventListener() {} }, document: { body: { setAttribute() {}, removeAttribute() {} }, documentElement: { style } },
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, console };
+  const ctx = { window: { dispatchEvent() {}, CustomEvent: class {}, addEventListener() {} },
+    document: { readyState: 'complete', getElementById: () => null, createElement: () => ({ style: {} }), head: { appendChild() {} },
+      body: { setAttribute() {}, removeAttribute() {} }, documentElement: { style } },
+    fetch: () => new Promise(() => {}), localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, console };
   vm.createContext(ctx);
+  // #1265 — cb-presets.js's wcag helpers wrap window.MCContrast (roles.js,
+  // loaded before it in index.html).
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/roles.js'), 'utf8'), ctx, { filename: 'roles.js' });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/cb-presets.js'), 'utf8'), ctx, { filename: 'cb-presets.js' });
   return { MCP: ctx.window.MeshCorePresets, props };
 }

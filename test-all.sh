@@ -362,6 +362,7 @@ run test-issue-1364-pill-no-clamp.js
 run test-issue-1375-scope-stats-fetch.js
 run test-issue-1361-cb-presets.js
 run test-issue-1407-cb-preset-propagation.js
+run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js

@@ -4198,7 +4198,7 @@
             <h3 style="margin:0;font-size:16px;font-weight:700;">${escapeHtml(n.name || 'Unknown')}</h3>
           </div>
           <div style="margin-bottom:12px;">
-            <span style="display:inline-block;padding:2px 10px;border-radius:12px;font-size:11px;font-weight:600;background:${roleColor};color:#fff;">${roleLabel.toUpperCase()}</span>
+            <span style="display:inline-block;padding:2px 10px;border-radius:12px;font-size:11px;font-weight:600;background:${roleColor};color:${window.MCContrast.readableTextOn(roleColor, '#fff')};">${roleLabel.toUpperCase()}</span>
             <span style="color:var(--text-muted);font-size:12px;margin-left:8px;"><span class="sr-only">Status: </span>${statusLabel}</span>
           </div>
           <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">
@@ -4921,6 +4921,8 @@
   // Expose for testing
   window._livePruneStaleNodes = pruneStaleNodes;
   window._liveNodeHealthView = liveNodeHealthView;
+  // #1265: the node detail panel, rendered by the role-badge contrast test.
+  window._liveShowNodeDetail = showNodeDetail;
   window._liveBuildClickablePathPopupHtml = buildClickablePathPopupHtml;
   window._livePruneClickablePaths = pruneClickablePaths;
   window._liveClickablePaths = clickablePaths;

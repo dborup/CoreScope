@@ -2897,7 +2897,7 @@
     const lastSeen = obs.last_seen ? timeAgo(obs.last_seen) : '—';
     const packets = (obs.packet_count || 0).toLocaleString();
     const loc = `${obs.lat.toFixed(5)}, ${obs.lon.toFixed(5)}`;
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:#fff;">OBSERVER</span>`;
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer, '#fff')};">OBSERVER</span>`;
 
     return `
       <div class="map-popup" style="font-family:var(--font);min-width:180px;">
@@ -2985,10 +2985,11 @@
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
     const loc = (node.lat && node.lon) ? `${node.lat.toFixed(5)}, ${node.lon.toFixed(5)}` : '—';
     const lastAdvert = node.last_seen ? timeAgo(node.last_seen) : '—';
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS[node.role] || '#4b5563'};color:#fff;">${(node.role || 'unknown').toUpperCase()}</span>`;
+    const roleBg = ROLE_COLORS[node.role] || '#4b5563';
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${roleBg};color:${window.MCContrast.readableTextOn(roleBg, '#fff')};">${(node.role || 'unknown').toUpperCase()}</span>`;
     // Check if this node is also an observer (combined repeater+observer)
     const matchingObs = node.public_key ? _observerByPubkey.get(node.public_key.toLowerCase()) : null;
-    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:#fff;">OBSERVER</span>` : '';
+    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer || '#f1c40f', '#fff')};">OBSERVER</span>` : '';
     // #807: unknown size shows the 1-byte prefix and says the size is unknown.
     const knownHs = getKnownHashSize(node);
     const hs = knownHs || 1;
@@ -4711,9 +4712,10 @@
     var roleOrder = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     // #1356 V2: pill background uses the --mc-role-* Wong palette (CSS var),
     // pill text is the role letter (primary, monochrome-safe carrier).
-    // #1407: pill text COLOR now comes from --mc-role-X-text (set by
-    // cb-presets.js + style.css :root defaults), paired per-bg to clear
-    // WCAG 1.4.3 AA on every preset (achromat / trit needed the flip).
+    // #1407: pill text COLOR now comes from --mc-role-X-text, paired
+    // per-bg to clear WCAG 1.4.3 AA. #1265: roles.js syncRoleTextColors()
+    // derives it from the role colour in effect, so server nodeColors and
+    // customizer picks get AA text too, not only the presets.
     var ROLE_BG_VAR = {
       repeater:  'var(--mc-role-repeater)',
       companion: 'var(--mc-role-companion)',
@@ -4780,6 +4782,8 @@
       nodePassesByteSizeFilter: nodePassesByteSizeFilter,
       // #807: label + popup rendering for unknown hash sizes.
       makeRepeaterLabelIcon: makeRepeaterLabelIcon, buildPopup: buildPopup,
+      // #1265: the observer popup badge, rendered by the contrast unit test.
+      buildObserverPopup: buildObserverPopup,
       nodePassesScopeFilter: nodePassesScopeFilter, buildScopeOptions: buildScopeOptions,
       nodePassesRelayedScopeFilter: nodePassesRelayedScopeFilter, buildRelayedScopeOptions: buildRelayedScopeOptions,
       nodePassesConfiguredScopeFilter: nodePassesConfiguredScopeFilter, buildConfiguredScopeOptions: buildConfiguredScopeOptions,
@@ -4799,6 +4803,8 @@
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
       setMapForTesting: function (m) { map = m; },
       setNodesForTesting: function (n) { nodes = n; },
+      // #1265: the observers a node popup looks up for its OBSERVER badge.
+      setObserverIndexForTesting: function (list) { _observerByPubkey = new Map(list.map(function (o) { return [o.id.toLowerCase(), o]; })); },
       setFiltersForTesting: function (f) { Object.assign(filters, f); },
       destroyForTesting: function () { return destroy(); },
       // #608: the real loadRouteFromDeepLink raw_hex slicing, not a replica.
