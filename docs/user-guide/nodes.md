@@ -8,7 +8,7 @@ The top of the page holds:
 
 - **Search** ("Search by name or pubkey prefix…"): filters as you type. It matches part of a name or the start of a public key.
 - **Role counts**: one coloured pill each for **Repeaters**, **Rooms**, **Companions** and **Sensors**.
-- **Export JSON (N)**: downloads the nodes you see, in the order you see them, as a contacts file for the MeshCore companion app.
+- **Export JSON (N)**: downloads the nodes you see, in the order you see them, as a contacts file for the MeshCore companion app. Only nodes with a name, a valid public key, a known role and a position (not 0,0) can be exported, so N can be smaller than the number of rows. With nothing to export the button is disabled.
 - **Region filter**: shows only nodes heard by observers in the chosen regions. It works as on the [Channels](channels.md#region-filter) page, and the choice is shared between pages.
 - **Area and Danish area filters**, when the site has them: see [Area Filter](area-filter.md) and [Danish areas](area-filter.md#danish-areas-dagi).
 
@@ -44,13 +44,13 @@ The page address keeps the role tab, the search and the sort, for example `#/nod
 
 ## The side pane
 
-Click a row to open the side pane on the right. The address changes to `#/nodes?node=<public key>`, so a reload or a shared link opens the same pane. The **×** closes it.
+Click a row to open the side pane. From 1024 px wide it opens on the right of the list; between 641 and 1023 px it slides in over the list. The address gets `node=<public key>` added, for example `#/nodes?tab=repeater&node=<public key>`, so a reload or a shared link opens the same pane. The **×** closes it.
 
-The pane shows a short version of the [node page](#the-node-page): the name and badges, the status with its last activity, a map, the public key with **Copy URL**, an **Overview** of the main facts, **Recent Adverts**, **Heard By**, **Neighbors** and **Paths Through This Node**.
+The pane shows a short version of the [node page](#the-node-page): the name and badges, the status with its last activity, a map (when the node has a position) and a QR code, the public key with **Copy URL**, an **Overview** of the main facts, **Recent Adverts**, **Heard By** (when an observer heard it), **Neighbors**, **Paths Through This Node** and, when known, its clock skew.
 
 Three buttons at the top go further: **Details** opens the full node page, **Analytics** the node's charts and **Reach** the node's links map.
 
-On a phone there is no side pane: tapping a row opens the full node page.
+At 640 px wide or less (a phone) there is no side pane: tapping a row opens the full node page.
 
 ## The node page
 
@@ -69,7 +69,7 @@ The node's name and its badges:
 
 Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
 
-Next comes a map with the node's position, and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
+Next comes a map with the node's position (when it has one), and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
 
 ### Overview
 
@@ -93,7 +93,10 @@ The table under the map can hold:
 
 ### Owners and antenna
 
-For repeaters and rooms, two optional cards can follow: verified owners of the node, and its antenna details. They only appear when the site has these features on and an owner took part. See the [Owner guide](owner-guide.md) and [Antenna height claims](antenna-height-claims.md).
+For repeaters and rooms, two optional cards can follow:
+
+- **Owners**: how many verified owners the node has. Only shown when the site has accounts turned on and at least one owner proved control of the node. See the [Owner guide](owner-guide.md).
+- **Antenna**: the node's antenna details. Shown on every repeater and room page whenever the site has antenna height claims turned on, whether or not an owner took part. See [Antenna height claims](antenna-height-claims.md).
 
 ### Recent Adverts
 
@@ -103,11 +106,11 @@ The adverts this node sent, newest first. The counts show how many were heard in
 - **Zero-hop**: sent only to nodes in direct range.
 - **Mixed**: the same advert was seen both ways.
 
-The tabs **All**, **Flood**, **Zero-hop** and **Mixed** filter the list. Under the counts, CoreScope estimates how often the node sends each kind of advert; with too few adverts it says so. Each advert says which node it was heard through, and **Analyze →** opens it on the Packets page.
+The tabs **All**, **Flood**, **Zero-hop** and **Mixed** (and **Unknown**, when some adverts have no known route) filter the list. Under the counts, CoreScope estimates how often the node sends flood and zero-hop adverts; with too few adverts it says so. Each advert says which observer heard it ("via <observer>"), and **Analyze →** opens it on the Packets page.
 
 ### Heard By
 
-The observers that heard this node, in two groups:
+The observers that heard this node, in two groups (the section is hidden when no observer heard it):
 
 - **Heard directly**: observers that received this node's own transmission over the air. Only adverts can prove that, so the list may be short. SNR and RSSI here are this node's signal.
 - **Heard via relay**: observers that saw traffic from, to or through this node, but not its own transmission. They show only a packet count.
@@ -125,7 +128,7 @@ The nodes this node exchanges packets with directly, worked out from the paths o
 | **Obs** | How many times the link was seen. |
 | **Last Seen** | When it was last seen. |
 | **Distance** | Between the two nodes, when both have a position. |
-| **Conf** | The confidence of the link: green (high), yellow (medium) or red (low). Low means the link was seen only once, or only through hash prefixes that other nodes share; it grows as more clear sightings come in. |
+| **Conf** | The confidence of the link, as a coloured dot: red (low) means the link was seen only once; green (high) needs at least three sightings plus either a score of 0.5 or more, or enough sightings through longer hash prefixes; yellow (medium) is everything in between. A warning sign instead of a dot means the link is ambiguous: its hash prefix matches more than one node, so the neighbour may be a different node. Hover the mark for its label. |
 
 **Map** opens the neighbour on the map. In the side pane a long list shows its first rows, with **Show all N neighbors** for the rest.
 
@@ -143,7 +146,7 @@ On sites with the Danish areas on: for repeaters and rooms with a position, the 
 
 ### Affinity Debug
 
-A technical card about how neighbour links were worked out. It only appears when the operator turned it on.
+A technical card about how neighbour links were worked out. It only appears when the operator turned it on (`debugAffinity`), or in a browser where the local storage key `meshcore-affinity-debug` is set to `true`.
 
 ### Links to a section
 
@@ -161,7 +164,7 @@ Add `?section=` to a node page link to open the page scrolled to one section:
 | Antenna | `?section=node-antenna` |
 | Recommended scopes | `?section=node-scope-check` |
 
-For example `#/nodes/<public key>?section=node-neighbors`. A section the node does not have is ignored. `?adverts=flood`, `?adverts=zero_hop` or `?adverts=mixed` opens the Recent Adverts tab of that name.
+For example `#/nodes/<public key>?section=node-neighbors`. A section the node does not have is ignored. `?adverts=flood`, `?adverts=zero_hop`, `?adverts=mixed` or `?adverts=unknown` opens the Recent Adverts tab of that name, when that tab is there.
 
 ### A node that is not listed
 
