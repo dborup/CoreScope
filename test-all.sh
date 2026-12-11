@@ -353,6 +353,7 @@ run test-analytics-dagi-areas-map.js
 run test-1002-m3-choropleth-customizer.js
 run test-1002-perf-helper-cleanup.js
 run test-issue-740-m3b-dagi-packets-map.js
+run test-issue-740-fit-area-links.js
 run test-issue-740-m3c-dagi-analytics.js
 run test-issue-1293-marker-shapes.js
 run test-issue-1356-map-a11y.js
@@ -361,14 +362,19 @@ run test-issue-1364-pill-no-clamp.js
 run test-issue-1375-scope-stats-fetch.js
 run test-issue-1361-cb-presets.js
 run test-issue-1407-cb-preset-propagation.js
+run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
+run test-issue-1247-observer-role.js
 run test-issue-1182-observer-position.js
+run test-issue-1221-position-map-link.js
 run test-issue-1197-placement-list.js
 run test-issue-1183-observer-score.js
 run test-issue-1183-score-column.js
+run test-issue-1183-m4-score-readonly.js
+run test-issue-1243-observers-config-wait.js
 run test-issue-1183-m3-score-detail.js
 run test-issue-1122-observer-setting.js
 run test-issue-1122-coverage-script-postnummer.js

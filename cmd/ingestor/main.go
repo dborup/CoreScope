@@ -1557,6 +1557,16 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 		}
 	}
 
+	// Issue #1247: the device's own role ("exitnode"). Unlike the strings
+	// above, present-but-empty is not missing: `"role": ""` withdraws the
+	// role, while a message without the key keeps the stored one. A value
+	// that is not a string (null, a number) counts as missing.
+	if v, ok := msg["role"].(string); ok {
+		r := strings.TrimSpace(v)
+		meta.Role = &r
+		hasData = true
+	}
+
 	if !hasData {
 		return nil
 	}

@@ -8,6 +8,18 @@
   let clusterGroup = null;
   let nodes = [];
   let targetNodeKey = null;
+  // #1221: ?observer=<id>, the observer a Position link is about. linkObserverId
+  // is the link's id until the observer has been focused once; linkObserver
+  // its /api/observers record, drawn whatever the filters and scope for the
+  // rest of this mount. ?showpostnr=<code> (F5, owner decision): the area
+  // the link only shows. linkOutline draws it, apart from the one-boundary
+  // slot (a saved Area or DAGI choice keeps the slot, #740 §4.6), and
+  // linkAreaBounds is a Promise of its bounds (null for none); nothing is
+  // selected, saved or scoped by it.
+  let linkObserverId = null;
+  let linkObserver = null;
+  let linkOutline = null;
+  let linkAreaBounds = null;
   let observers = [];
   let filters = { repeater: true, companion: true, room: true, sensor: true, observer: true, lastHeard: '30d', neighbors: false, clustering: localStorage.getItem('meshcore-map-clustering') !== 'false', hashLabels: localStorage.getItem('meshcore-map-hash-labels') !== 'false', statusFilter: localStorage.getItem('meshcore-map-status-filter') || 'all', byteSize: localStorage.getItem('meshcore-map-byte-filter') || 'all', multiByteOverlay: localStorage.getItem('meshcore-map-multibyte-overlay') === 'true', scope: localStorage.getItem('meshcore-map-scope-filter') || 'all', relayedScope: localStorage.getItem('meshcore-map-relayed-scope-filter') || 'all', configuredScope: localStorage.getItem('meshcore-map-configured-scope-filter') || 'all' };
   let selectedReferenceNode = null;  // pubkey of the reference node for neighbor filtering
@@ -52,6 +64,10 @@
   // Area outline while an Area with an outline is selected (or still loading
   // it), otherwise the DAGI outline. One checkbox and storage key for both.
   let areaBoundaryPending = false;
+  // #740 (owner decision 2026-12-10, "the address always decides"): this
+  // mount's link names a Danish area, whose outline then holds the slot
+  // over a saved Area (not in the address) until the viewer picks an Area.
+  let dagiLinkSlot = false;
   const BOUNDARY_KEY = 'meshcore-map-selected-area-outline';
   let mapThemeObs = null;        // theme observer and tile-provider listener
   let tileProviderHandler = null; // of this mount, removed by destroy()
@@ -376,6 +392,10 @@
     // #959: the node popup's Terrain profile and Predicted reach, on open.
     map.on('popupopen', onNodePopupOpen);
     map.on('popupopen popupclose', onPopupSheet);
+    // #1256: after onPopupSheet, so the buttons it hides take no room.
+    map.on('popupopen', onMarkerPopupFit);
+    // Before redockApproxSheet (below): a docked sheet lays out from the cap.
+    map.on('resize', onMarkerPopupResize);
     // #1197 M3: an approximate observer's lines and spread circle.
     approxOverlay = window.ObserverApproxOverlay ? window.ObserverApproxOverlay.create({
       fetchSet: function (id) { return api(window.ObserverApproxOverlay.requestPath(id), { retry503: false }); },
@@ -393,8 +413,25 @@
     map.getContainer().addEventListener('pointerdown', onMapPointerDown, true);
     map.getContainer().addEventListener('click', onMapNearMiss, true);
 
+    // #1221: ?observer=<id> (a Position link), focused after markers load;
+    // its ?showpostnr= area starts loading now.
+    linkObserverId = urlParams.get('observer') || null;
+    linkObserver = null;
+    linkAreaBounds = linkObserverId ? showLinkArea(urlParams.get('showpostnr')) : null;
+
     // If navigated with ?node=PUBKEY, highlight that node after markers load
     targetNodeKey = urlParams.get('node') || null;
+    // #740 (owner decision 2026-12-10): a link naming a Danish area fits
+    // the map to it once its outline has loaded, unless the link has a view
+    // of its own: a viewport, a node, a path profile, a reach, a packet's
+    // route (packet=/obs=), the estimated nodes, a path inspector's
+    // prefixes, or a route or GPS trail handed over in sessionStorage.
+    dagiLinkSlot = !!window.DagiFilter && DagiFilter.inHash(location.hash);
+    const dagiLinkFit = !!window.DagiOutline && DagiOutline.fitOnLoad({
+      linkArea: dagiLinkSlot,
+      ownView: !!vp || ['node', 'profile', 'reach', 'packet', 'obs', 'estimatedNodes', 'prefixes'].some(p => urlParams.has(p))
+        || ['map-route-hops', 'map-gps-trail'].some(k => { try { return !!sessionStorage.getItem(k); } catch (_) { return false; } }),
+    });
 
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark' ||
       (document.documentElement.getAttribute('data-theme') !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -719,21 +756,12 @@
     areaNodesHandler = AreaFilter.onChange(function () { loadNodes(); });
 
     // #740 M3b: the Danish areas filter and its selected area's outline. A
-    // pick reloads the nodes and fits the map to the area; a cold link (or a
-    // return to the page) draws it where the map already looks, as the link
-    // may carry its own view (#740 owner decision 7).
+    // pick reloads the nodes and fits the map to the area; so does a link
+    // that names the area (dagiLinkFit, once). A saved choice the link did
+    // not name draws where the map already looks.
     if (window.DagiFilter && window.DagiOutline) {
       DagiFilter.init(document.getElementById('mapDagiFilter'), { beside: document.getElementById('mapControls') });
-      dagiOutline = DagiOutline.create({
-        L, map,
-        fetchJson: function (q) {
-          return fetch('/api/config/dagi/polygons?' + q)
-            .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
-        },
-        decode: DagiFilter.decodeRings,
-        color: boundaryColor,
-        escape: safeEsc,
-      });
+      dagiOutline = createDagiOutline();
       dagiChangeHandler = DagiFilter.onChange(function () {
         loadNodes(); refreshBoundary(true);
         // On a phone the open controls panel covers the whole map, so the
@@ -745,7 +773,7 @@
           if (inPanel) document.getElementById('mapControlsToggle').focus();
         }
       });
-      DagiFilter.ready().then(function () { if (alive()) refreshBoundary(false); });
+      DagiFilter.ready().then(function () { if (alive()) refreshBoundary(dagiLinkFit); });
     }
 
     // Status filter buttons
@@ -880,7 +908,8 @@
           refreshBoundary(false);
         });
       }
-      areaOutlineHandler = AreaFilter.onChange(refresh);
+      // A viewer's Area pick takes the slot back from the link's area.
+      areaOutlineHandler = AreaFilter.onChange(function () { dagiLinkSlot = false; refresh(); });
       refresh();
     })();
 
@@ -1970,20 +1999,159 @@
   }
 
   // The one selected boundary (#740 plan §4.6): the Area outline if an Area
-  // is set, otherwise the DAGI one (polygonQuery() is '' for none or an
-  // unchecked code), shown or hidden by the one checkbox. fit: only on a
-  // user's DAGI pick, and only when the DAGI outline is the one drawn.
+  // is set (unless the link names a Danish area: dagiLinkSlot), otherwise
+  // the DAGI one (polygonQuery() is '' for none or an
+  // unchecked code), shown or hidden by the one checkbox. fit: a user's
+  // DAGI pick or a link's area (dagiLinkFit), and only when the DAGI outline
+  // is the one drawn.
   function refreshBoundary(fit) {
     if (!map) return;
     const on = localStorage.getItem(BOUNDARY_KEY) !== 'false';
     const drawable = DagiOutline.applyBoundary({
       map, areaLayer: selectedAreaLayer, areaPending: areaBoundaryPending, outline: dagiOutline,
-      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on, fit,
+      dagiQuery: dagiOutline && window.DagiFilter ? DagiFilter.polygonQuery() : '', on, fit, linkArea: dagiLinkSlot,
     });
     const label = document.getElementById('mcSelectedAreaLabel');
     const checkbox = document.getElementById('mcSelectedArea');
     if (label) label.style.display = drawable ? '' : 'none';
     if (checkbox) checkbox.checked = on;
+  }
+
+  // A DAGI outline on this map (#740 M3b): the selected area's, or a
+  // Position link's shown area (#1221).
+  function createDagiOutline(className) {
+    return DagiOutline.create({
+      L, map, className,
+      fetchJson: function (q) {
+        return fetch('/api/config/dagi/polygons?' + q)
+          .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)); });
+      },
+      decode: DagiFilter.decodeRings,
+      color: boundaryColor,
+      escape: safeEsc,
+    });
+  }
+
+  // #1221 F5: draws the postnummer a Position link names (?showpostnr=) in
+  // its own outline and resolves to its bounds once loaded; null for none,
+  // an unknown code or DAGI off. The DAGI selection, its storage and the
+  // node scope are left alone.
+  async function showLinkArea(code) {
+    if (!code || !window.DagiFilter || !window.DagiOutline) return null;
+    const mine = map;
+    try {
+      // A page left (or left and re-entered) meanwhile draws nothing.
+      if (!(await DagiFilter.enabled()) || !mine || map !== mine) return null;
+      const q = DagiFilter.polygonQueryFor({ param: 'postnr', code: String(code) });
+      if (!q) return null;
+      if (!linkOutline) linkOutline = createDagiOutline('dagi-outline dagi-outline-link');
+      linkOutline.show(q, { fit: false });
+      return await linkOutline.bounds();
+    } catch (_) { return null; }
+  }
+
+  // findMarker(key): the marker drawn for key (a node public key or an
+  // observer id, any case), on the plain layer or in a cluster; null when
+  // there is none.
+  function findMarker(key) {
+    const want = String(key || '').toLowerCase();
+    let found = null;
+    const findIn = function (layer) {
+      if (found || !layer || !layer.eachLayer) return;
+      layer.eachLayer(m => {
+        if (!found && m._nodeKey && String(m._nodeKey).toLowerCase() === want) found = m;
+      });
+    };
+    findIn(markerLayer);
+    findIn(clusterGroup);
+    return found;
+  }
+
+  // openMarkerPopup(key) opens the popup of findMarker(key); false when
+  // there is none.
+  function openMarkerPopup(key) {
+    const m = findMarker(key);
+    if (!m || !m.openPopup) return false;
+    m.openPopup();
+    return true;
+  }
+
+  // #1221: the record of the linked observer with a position: from the map's
+  // own (scoped) list, else from the unscoped list (one cached request), as
+  // the scope or the area filter may have left it out. null without one.
+  async function findLinkObserver(id, list) {
+    const want = String(id).toLowerCase();
+    const pick = arr => (arr || []).find(o => o && o.id != null && String(o.id).toLowerCase() === want && o.lat && o.lon) || null;
+    let hit = pick(list);
+    if (hit) return hit;
+    try { hit = pick((await api('/observers', { ttl: CLIENT_TTL.observers })).observers); } catch {}
+    return hit;
+  }
+
+  function markLinkTarget(e) {
+    const el = e.target.getElement && e.target.getElement();
+    if (el) el.classList.add('map-link-target');
+  }
+
+  function isLinkObserverKey(key) {
+    return !!(linkObserver && key != null && String(key).toLowerCase() === String(linkObserver.id).toLowerCase());
+  }
+
+  // #1221: fit the link's area (its outline's bounds, once loaded) and the
+  // observer, or centre on the observer alone, then open its popup.
+  async function focusLinkObserver(obs, current) {
+    const at = L.latLng(obs.lat, obs.lon);
+    const area = linkAreaBounds ? await linkAreaBounds : null;
+    if (!current()) return;
+    if (area) { fitLinkArea(obs, at, area); return; }
+    map.setView(at, 14);
+    mapTimeout(() => {
+      if (!openMarkerPopup(obs.id)) console.warn('[map] Linked observer marker not found:', obs.id);
+    }, 500);
+  }
+
+  // #1221: the link's popup names the observer (bold) and what it is
+  // ("Observer · 8200 Aarhus N"); a tap on the marker opens its full popup.
+  // Built as DOM, no HTML parsed.
+  function linkPopupContent(obs) {
+    const box = document.createElement('div');
+    box.className = 'map-popup map-link-popup-body';
+    const name = document.createElement('strong');
+    name.textContent = obs.name || obs.id || 'Unknown';
+    const what = document.createElement('div');
+    what.className = 'text-muted';
+    const pn = obs.postnummer && typeof obs.postnummer === 'object' && obs.postnummer.code
+      ? ' · ' + obs.postnummer.code + (obs.postnummer.name ? ' ' + obs.postnummer.name : '') : '';
+    what.textContent = 'Observer' + pn;
+    box.appendChild(name);
+    box.appendChild(what);
+    return box;
+  }
+
+  // #1221 F2: the area and the observer in view, and the observer's popup
+  // beside the area, not over it. The popup is measured first; the fit
+  // keeps a band that tall free above the area (paddingTopLeft), and the
+  // popup opens in that band above the observer (inside the map sideways),
+  // with no autopan, a dashed leader down to the marker. A tap on the
+  // marker opens the marker's own popup, which closes this one and its
+  // leader.
+  function fitLinkArea(obs, at, area) {
+    const popup = L.popup({ autoPan: false, maxWidth: 280, className: 'map-link-popup' })
+      .setLatLng(at).setContent(linkPopupContent(obs)).openOn(map);
+    const el = popup.getElement();
+    const h = (el ? el.offsetHeight : 160) + 20; // + the tip below the box
+    const w = el ? el.offsetWidth : 280;
+    const pad = 24;
+    const bounds = L.latLngBounds(area).extend(at);
+    map.fitBounds(bounds, { paddingTopLeft: [pad, h + pad + 8], paddingBottomRight: [pad, pad], maxZoom: 14, animate: false });
+    const size = map.getSize();
+    const top = map.latLngToContainerPoint(L.latLng(bounds.getNorth(), obs.lon)).y;
+    const mx = map.latLngToContainerPoint(at).x;
+    const x = Math.min(Math.max(mx, w / 2 + 8), Math.max(w / 2 + 8, size.x - w / 2 - 8));
+    const anchor = map.containerPointToLatLng(L.point(x, top - 8));
+    popup.setLatLng(anchor);
+    const leader = L.polyline([anchor, at], { weight: 2, dashArray: '4 4', interactive: false, className: 'map-link-leader' }).addTo(map);
+    popup.on('remove', () => { if (map) map.removeLayer(leader); });
   }
 
   async function loadNodesRequest(req, alive) {
@@ -2018,6 +2186,10 @@
       if (!current()) return stale();
       nodes = data.nodes || [];
       observers = obsData.observers || [];
+      if (linkObserverId && !linkObserver) {
+        linkObserver = await findLinkObserver(linkObserverId, observers);
+        if (!current()) return stale();
+      }
 
       buildRoleChecks(data.counts || {});
       buildJumpButtons();
@@ -2056,22 +2228,17 @@
           map.setView([target.lat, target.lon], 14);
           // Delay popup open slightly — Leaflet needs the map to settle after setView
           mapTimeout(() => {
-            let found = false;
-            const findIn = function (layer) {
-              if (found || !layer || !layer.eachLayer) return;
-              layer.eachLayer(m => {
-                if (found) return;
-                if (m._nodeKey === targetKey && m.openPopup) {
-                  m.openPopup();
-                  found = true;
-                }
-              });
-            };
-            findIn(markerLayer);
-            if (!found) findIn(clusterGroup);
-            if (!found) console.warn('[map] Target node marker not found:', targetKey);
+            if (!openMarkerPopup(targetKey)) console.warn('[map] Target node marker not found:', targetKey);
           }, 500);
         }
+      }
+
+      // #1221: ?observer=<id>, once: the link's area and the observer in view,
+      // its popup open.
+      if (linkObserverId) {
+        linkObserverId = null;
+        if (linkObserver) focusLinkObserver(linkObserver, current);
+        else console.warn('[map] Linked observer has no position on the map');
       }
 
       // Check for pending path inspector route (cross-page navigation from Path Inspector).
@@ -2634,15 +2801,19 @@
     // Add observer markers (skip observers already represented as a node marker)
     // Build set of node pubkeys that are displayed on the map
     const displayedNodePubkeys = new Set(filtered.map(n => (n.public_key || '').toLowerCase()));
+    // #1221: the linked observer is drawn even when the Observer filter is
+    // off or the scope left it out of the list.
+    let obsList = filters.observer ? observers : [];
+    if (linkObserver && !obsList.some(o => isLinkObserverKey(o.id))) obsList = obsList.concat([linkObserver]);
+    for (const obs of obsList) {
+      if (!obs.lat || !obs.lon) continue;
+      // Skip observers whose pubkey matches a displayed node — they're shown as combined markers
+      if (obs.id && displayedNodePubkeys.has(obs.id.toLowerCase())) continue;
+      const icon = makeMarkerIcon('observer');
+      const latLng = L.latLng(obs.lat, obs.lon);
+      allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
+    }
     if (filters.observer) {
-      for (const obs of observers) {
-        if (!obs.lat || !obs.lon) continue;
-        // Skip observers whose pubkey matches a displayed node — they're shown as combined markers
-        if (obs.id && displayedNodePubkeys.has(obs.id.toLowerCase())) continue;
-        const icon = makeMarkerIcon('observer');
-        const latLng = L.latLng(obs.lat, obs.lon);
-        allMarkers.push({ latLng, node: obs, icon, isLabel: false, popupFn: function() { return buildObserverPopup(obs); }, alt: (obs.name || obs.id || 'Unknown') + ' (observer)' });
-      }
       // #1122: an observer with no position of its own, placed by the server
       // on its postnummer's label point: a dashed, see-through marker with
       // "≈ <code> <town>", built as DOM (no HTML parsed), no coordinates.
@@ -2701,11 +2872,14 @@
         marker._role = (m.node && m.node.role) || 'companion';
         marker.bindPopup(m.popupFn(), { maxWidth: 280 });
       }
+      // #1221: the linked observer's marker is marked (.map-link-target).
+      if (isLinkObserverKey(key) && !marker._linkTarget) { marker._linkTarget = true; marker.on('add', markLinkTarget); }
       m._leafletMarker = marker;
       m._leafletLine = null;
       m._leafletDot = null;
 
-      if (useCluster) {
+      // #1221: the linked observer stays its own marker, never in a cluster.
+      if (useCluster && !isLinkObserverKey(key)) {
         clusterMarkers.push(marker);
       } else {
         markerLayer.addLayer(marker);
@@ -2723,7 +2897,7 @@
     const lastSeen = obs.last_seen ? timeAgo(obs.last_seen) : '—';
     const packets = (obs.packet_count || 0).toLocaleString();
     const loc = `${obs.lat.toFixed(5)}, ${obs.lon.toFixed(5)}`;
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:#fff;">OBSERVER</span>`;
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer, '#fff')};">OBSERVER</span>`;
 
     return `
       <div class="map-popup" style="font-family:var(--font);min-width:180px;">
@@ -2811,10 +2985,11 @@
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
     const loc = (node.lat && node.lon) ? `${node.lat.toFixed(5)}, ${node.lon.toFixed(5)}` : '—';
     const lastAdvert = node.last_seen ? timeAgo(node.last_seen) : '—';
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS[node.role] || '#4b5563'};color:#fff;">${(node.role || 'unknown').toUpperCase()}</span>`;
+    const roleBg = ROLE_COLORS[node.role] || '#4b5563';
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${roleBg};color:${window.MCContrast.readableTextOn(roleBg, '#fff')};">${(node.role || 'unknown').toUpperCase()}</span>`;
     // Check if this node is also an observer (combined repeater+observer)
     const matchingObs = node.public_key ? _observerByPubkey.get(node.public_key.toLowerCase()) : null;
-    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:#fff;">OBSERVER</span>` : '';
+    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer || '#f1c40f', '#fff')};">OBSERVER</span>` : '';
     // #807: unknown size shows the 1-byte prefix and says the size is unknown.
     const knownHs = getKnownHashSize(node);
     const hs = knownHs || 1;
@@ -2847,9 +3022,11 @@
           <dt style="color:var(--text-muted);float:left;clear:left;width:80px;padding:2px 0;">Adverts</dt>
           <dd style="margin-left:88px;padding:2px 0;">${node.advert_count || 0}</dd>
         </dl>
-        <div class="map-popup-links" style="margin-top:8px;clear:both;">
-          <a href="#/nodes/${node.public_key}" style="color:var(--link-color);font-size:12px;">View Node →</a>
-          ${node.public_key ? ` · <a href="javascript:void(0)" role="button" data-show-neighbors data-pubkey="${escapeHtml(node.public_key)}" data-name="${escapeHtml(node.name || 'Unknown')}" style="color:var(--link-color);font-size:12px;cursor:pointer;">Show Neighbors</a>` : ''}
+        <div class="map-popup-foot" style="margin-top:8px;clear:both;">
+          <div class="map-popup-links">
+            <a href="#/nodes/${node.public_key}" style="color:var(--link-color);font-size:12px;">View Node →</a>
+            ${node.public_key ? ` · <a href="javascript:void(0)" role="button" data-show-neighbors data-pubkey="${escapeHtml(node.public_key)}" data-name="${escapeHtml(node.name || 'Unknown')}" style="color:var(--link-color);font-size:12px;cursor:pointer;">Show Neighbors</a>` : ''}
+          </div>
         </div>
       </div>`;
   }
@@ -2878,7 +3055,9 @@
     addPopupPhoto(e.popup, box, node);
     var popup = e.popup, row = document.createElement('div');
     row.className = 'map-popup-tools';
-    box.appendChild(row);
+    // #1256: in the footer with View Node and Show Neighbors, which a
+    // scrolled popup keeps in view (style.css).
+    (box.querySelector('.map-popup-foot') || box).appendChild(row);
     Promise.all(window.nodeToolActions(node).map(function (a) {
       return window.mountConfigAction(row, a.testid, function () {
         var action = a.build();
@@ -3141,6 +3320,46 @@
   function onPopupSheet(e) {
     var wrap = document.getElementById('map-wrap');
     if (wrap) wrap.classList.toggle('has-map-popup', e.type === 'popupopen');
+  }
+
+  /* #1256: a node or observer popup's content is at most as tall as the
+   * map has room for (MapChromeFit, as for the antenna and monument
+   * popups). On a landscape phone the map is about 250 px tall and a node
+   * popup with its actions is taller, so the popup ran past the map's
+   * bottom edge and its actions lay under the bottom nav. The content now
+   * scrolls there, with its footer (View Node, Show Neighbors and the
+   * actions) kept in view (style.css). Only the height: Leaflet's own
+   * auto-pan is kept, so a popup that fits is placed as before. Run on
+   * open, after onPopupSheet has hidden the map buttons (they take no
+   * room), and laid out and panned again; the cap goes when the popup is
+   * removed (after #1197's sheet has put its options back), so the popup
+   * is a plain one between opens (PR#1264 review F2). */
+  function onMarkerPopupFit(e) {
+    var popup = e.popup, src = popup && popup._source;
+    if (!src || !('_nodeKey' in src) || !popup.isOpen() || !window.MapChromeFit) return;
+    if (!('_plainMaxHeight' in popup)) {
+      popup._plainMaxHeight = popup.options.maxHeight;
+      popup.once('remove', function () {
+        popup.options.maxHeight = popup._plainMaxHeight;
+        delete popup._plainMaxHeight;
+      });
+    }
+    popup.options.maxHeight = markerPopupCap(popup);
+    popupRefit(popup);
+  }
+  function markerPopupCap(popup) {
+    return window.MapChromeFit.popupRoomAt(map, popup, popup.getLatLng(), true).maxHeight;
+  }
+  // A phone turned or a window resized with the popup open: the cap is the
+  // new map's (PR#1264 review N1). A docked #1197 sheet lays itself out
+  // from its saved options (redockApproxSheet, next).
+  function onMarkerPopupResize() {
+    var popup = map && map._popup;
+    if (!popup || !('_plainMaxHeight' in popup) || !popup.isOpen()) return;
+    var cap = markerPopupCap(popup);
+    if (approxSheet && approxSheet.popup === popup) { approxSheet.saved.maxHeight = cap; return; }
+    popup.options.maxHeight = cap;
+    popupRefit(popup);
   }
 
   /* #982: a phone's browser moves a tap that lands beside a tappable
@@ -4073,7 +4292,10 @@
     if (window.DagiFilter) DagiFilter.release(document.getElementById('mapDagiFilter'));
     if (dagiOutline) dagiOutline.clear();
     dagiOutline = null;
+    if (linkOutline) linkOutline.clear();
+    linkObserverId = linkObserver = linkOutline = linkAreaBounds = null;
     areaBoundaryPending = false;
+    dagiLinkSlot = false;
     // #123: one theme observer and tile-provider listener per mount; before
     // this every mount added both for good, and each kept setting URLs on
     // its removed map's tile layer.
@@ -4490,9 +4712,10 @@
     var roleOrder = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     // #1356 V2: pill background uses the --mc-role-* Wong palette (CSS var),
     // pill text is the role letter (primary, monochrome-safe carrier).
-    // #1407: pill text COLOR now comes from --mc-role-X-text (set by
-    // cb-presets.js + style.css :root defaults), paired per-bg to clear
-    // WCAG 1.4.3 AA on every preset (achromat / trit needed the flip).
+    // #1407: pill text COLOR now comes from --mc-role-X-text, paired
+    // per-bg to clear WCAG 1.4.3 AA. #1265: roles.js syncRoleTextColors()
+    // derives it from the role colour in effect, so server nodeColors and
+    // customizer picks get AA text too, not only the presets.
     var ROLE_BG_VAR = {
       repeater:  'var(--mc-role-repeater)',
       companion: 'var(--mc-role-companion)',
@@ -4559,6 +4782,8 @@
       nodePassesByteSizeFilter: nodePassesByteSizeFilter,
       // #807: label + popup rendering for unknown hash sizes.
       makeRepeaterLabelIcon: makeRepeaterLabelIcon, buildPopup: buildPopup,
+      // #1265: the observer popup badge, rendered by the contrast unit test.
+      buildObserverPopup: buildObserverPopup,
       nodePassesScopeFilter: nodePassesScopeFilter, buildScopeOptions: buildScopeOptions,
       nodePassesRelayedScopeFilter: nodePassesRelayedScopeFilter, buildRelayedScopeOptions: buildRelayedScopeOptions,
       nodePassesConfiguredScopeFilter: nodePassesConfiguredScopeFilter, buildConfiguredScopeOptions: buildConfiguredScopeOptions,
@@ -4578,6 +4803,8 @@
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
       setMapForTesting: function (m) { map = m; },
       setNodesForTesting: function (n) { nodes = n; },
+      // #1265: the observers a node popup looks up for its OBSERVER badge.
+      setObserverIndexForTesting: function (list) { _observerByPubkey = new Map(list.map(function (o) { return [o.id.toLowerCase(), o]; })); },
       setFiltersForTesting: function (f) { Object.assign(filters, f); },
       destroyForTesting: function () { return destroy(); },
       // #608: the real loadRouteFromDeepLink raw_hex slicing, not a replica.

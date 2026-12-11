@@ -53,8 +53,11 @@ async function startServer(serverBin, dir, areas, seed, extra) {
   const db = path.join(dir, 'fixture.db');
   fs.copyFileSync(process.env.E2E_FIXTURE_DB || path.join(ROOT, 'test-fixtures/e2e-fixture.db'), db);
   execFileSync(requiredFile('CORESCOPE_MIGRATE_BIN'), ['-db', db], { stdio: 'pipe' });
-  execFileSync('sqlite3', ['-cmd', '.timeout 5000', db],
-    { input: fs.readFileSync(path.join(ROOT, seed || 'test-fixtures/seed-1055-live-dagi-nodes.sql')), stdio: ['pipe', 'pipe', 'pipe'] });
+  // seed: one SQL file, or a list applied in order (#1221 review F1).
+  for (const f of [].concat(seed || 'test-fixtures/seed-1055-live-dagi-nodes.sql')) {
+    execFileSync('sqlite3', ['-cmd', '.timeout 5000', db],
+      { input: fs.readFileSync(path.join(ROOT, f)), stdio: ['pipe', 'pipe', 'pipe'] });
+  }
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign({ mqtt: { brokers: [] }, areas }, extra)));
   const port = await freePort();
   const base = 'http://127.0.0.1:' + port;

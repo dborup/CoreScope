@@ -22,9 +22,57 @@
     observer:  '#CC79A7',
     unknown:   '#6b7280'
   };
-  var WONG_ROLE_TEXT_DEFAULTS = {
-    repeater: '#1a1a1a', companion: '#1a1a1a', room: '#1a1a1a',
-    sensor: '#1a1a1a', observer: '#1a1a1a', unknown: '#1a1a1a'
+  var PILL_ROLES = ['repeater', 'companion', 'room', 'sensor', 'observer'];
+
+  // #1265 — the ONE WCAG contrast helper for colours known only at run
+  // time (server-config nodeColors, a customizer pick, a CB preset).
+  // _parseColor takes #rgb, #rrggbb and rgb()/rgba() (alpha ignored: the
+  // role fills are opaque); anything else returns null.
+  function _parseColor(c) {
+    var s = String(c == null ? '' : c).trim().toLowerCase();
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+    if (m) {
+      var h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    m = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/.exec(s);
+    if (m) return [Math.min(255, +m[1]), Math.min(255, +m[2]), Math.min(255, +m[3])];
+    return null;
+  }
+  function _relLum(rgb) {
+    var lin = function (v) { var s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  }
+  function _contrastRgb(a, b) {
+    var l1 = _relLum(a), l2 = _relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+  // The one text pick: white or `dark`, whichever contrasts more with the
+  // opaque background rgb. Every fg pick in this codebase goes through it.
+  var _WHITE = [255, 255, 255], _BLACK = [0, 0, 0];
+  function _pickTextRgb(bgRgb, dark) {
+    return _contrastRgb(_WHITE, bgRgb) > _contrastRgb(dark, bgRgb) ? _WHITE : dark;
+  }
+  // Text colour for an opaque background: black or white, whichever
+  // contrasts more. One of the two always reaches √21 ≈ 4.58:1, so every
+  // background gets AA text (4.5:1). `fallback` (default null) for an
+  // unparsable colour.
+  function readableTextOn(bg, fallback) {
+    var rgb = _parseColor(bg);
+    if (!rgb) return fallback === undefined ? null : fallback;
+    return _pickTextRgb(rgb, _BLACK) === _WHITE ? '#ffffff' : '#000000';
+  }
+  window.MCContrast = {
+    parse: _parseColor,
+    luminance: function (c) {
+      var rgb = _parseColor(c);
+      return rgb ? _relLum(rgb) : null;
+    },
+    ratio: function (a, b) {
+      var x = _parseColor(a), y = _parseColor(b);
+      return x && y ? _contrastRgb(x, y) : null;
+    },
+    readableTextOn: readableTextOn
   };
 
   function _readCssVar(name, fallback) {
@@ -44,6 +92,51 @@
       v = (v || '').trim();
       return v || fallback;
     } catch (e) { return fallback; }
+  }
+
+  // #1265 — derive every --mc-role-X-text from the role colour actually in
+  // effect, so the map's cluster pills (and anything else reading the var)
+  // stay AA for server-config nodeColors, a customizer pick or a CB preset.
+  // Written inline on <body>: that beats the body[data-cb-preset] rules in
+  // style.css, and every pill is a descendant. A colour that is not hex or
+  // rgb() (a CSS name) is resolved through a probe element; an unresolvable
+  // one drops the inline value so the style.css default applies again.
+  // Five getComputedStyle reads, run only when role colours change.
+  function syncRoleTextColors() {
+    if (typeof document === 'undefined' || !document.body) return;
+    var style = document.body.style;
+    if (!style || typeof style.setProperty !== 'function' || typeof style.removeProperty !== 'function') return;
+    for (var i = 0; i < PILL_ROLES.length; i++) {
+      var name = '--mc-role-' + PILL_ROLES[i];
+      var bg = _readCssVar(name, '');
+      var text = readableTextOn(bg) || readableTextOn(_resolveNamedColor(bg));
+      // A plain inline declaration on <body> already beats the
+      // body[data-cb-preset="X"] rules (none of them is !important).
+      if (text) style.setProperty(name + '-text', text);
+      else style.removeProperty(name + '-text');
+    }
+  }
+  function _resolveNamedColor(c) {
+    if (!c || typeof getComputedStyle !== 'function' || !document.createElement) return null;
+    try {
+      var probe = document.createElement('span');
+      probe.style.color = c;
+      if (!probe.style.color) return null;
+      probe.style.display = 'none';
+      document.body.appendChild(probe);
+      var out = getComputedStyle(probe).color;
+      document.body.removeChild(probe);
+      return out;
+    } catch (e) { return null; }
+  }
+  window.syncRoleTextColors = syncRoleTextColors;
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('cb-preset-changed', syncRoleTextColors);
+    if (typeof document !== 'undefined' && document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', syncRoleTextColors);
+    } else {
+      syncRoleTextColors();
+    }
   }
 
   // Server-config overrides go into this object; the getter prefers them
@@ -126,6 +219,7 @@
       } else {
         targets.forEach(function (s) { s.removeProperty(varName); });
       }
+      syncRoleTextColors();
       return;
     }
     // Capture the current per-target CSS var values before overwriting,
@@ -159,6 +253,7 @@
         s.setProperty(varName, hex);
       }
     });
+    syncRoleTextColors();
   };
   // Back-compat: also export the writable override map so customize.js's
   // `window.ROLE_COLORS[key] = inp.value` style mutation works.
@@ -189,105 +284,58 @@
     UNKNOWN: 'unknown'
   };
 
-  // Generate badge CSS from TYPE_COLORS — single source of truth.
-  // #1668-M4: pick a readable foreground per badge background, and DARKEN
-  // the bg (only for the badge — TYPE_COLORS itself is untouched, so map
-  // dots / markers / live-feed dots keep their full-saturation hue) until
-  // the fg/bg pair clears WCAG AA (≥4.5:1). The legacy translucent wash
-  // `${color}20` with `color: ${color}` failed AA for all 14 payload types
-  // (M1 audit; ratios 1.0–4.25, BLOCKER).
+  // #1668-M4 / #1668 M5 — an AA-safe badge colour pair for one colour:
+  // the text is white or a near-black (#1a1a2e), whichever contrasts more
+  // (the shared WCAG pick above); if even that stays under 4.5:1 the badge
+  // background — never the source colour — is darkened (white text) or
+  // lightened (dark text) in 8% steps until it clears AA. Preserves hue.
+  // The ratio is checked on the rounded colour that is painted, not on the
+  // float step: a step at 4.50 as floats can round to 4.49 (#1265 nit).
+  // An unparsable colour badges as mid-grey.
+  var _BADGE_DARK = [26, 26, 46];
+  function _roundRgb(rgb) {
+    return rgb.map(function(v){ return Math.max(0, Math.min(255, Math.round(v))); });
+  }
+  function _rgbToHex(rgb) {
+    return '#' + _roundRgb(rgb).map(function(v){ var s = v.toString(16); return s.length===1?'0'+s:s; }).join('');
+  }
+  function _aaBadgePair(color) {
+    var bg = _parseColor(color) || [128, 128, 128];
+    var fg = _pickTextRgb(bg, _BADGE_DARK);
+    var darkening = fg === _WHITE;
+    var painted = bg;
+    for (var i = 0; i < 12 && _contrastRgb(fg, painted) < 4.5; i++) {
+      bg = bg.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
+      painted = _roundRgb(bg);
+    }
+    return { bg: _rgbToHex(painted), fg: 'rgb(' + fg.join(',') + ')' };
+  }
+
+  // Generate badge CSS from TYPE_COLORS — single source of truth. The
+  // legacy translucent wash `${color}20` with `color: ${color}` failed AA
+  // for all 14 payload types (M1 audit; ratios 1.0–4.25, BLOCKER). Only
+  // the badge gets the adjusted bg: TYPE_COLORS itself is untouched, so
+  // map dots / markers / live-feed dots keep their full-saturation hue.
   window.syncBadgeColors = function() {
     var el = document.getElementById('type-color-badges');
     if (!el) { el = document.createElement('style'); el.id = 'type-color-badges'; document.head.appendChild(el); }
-    function hexToRgb(hex) {
-      var h = hex.replace('#','');
-      return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
-    }
-    function rgbToHex(rgb) {
-      return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
-    }
-    function relLum(rgb) {
-      var lin = function(v){ var s=v/255; return s<=0.03928 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); };
-      return 0.2126*lin(rgb[0]) + 0.7152*lin(rgb[1]) + 0.0722*lin(rgb[2]);
-    }
-    function contrast(a, b) {
-      var l1 = relLum(a), l2 = relLum(b);
-      var hi = l1>l2?l1:l2, lo = l1>l2?l2:l1;
-      return (hi+0.05) / (lo+0.05);
-    }
-    function readableFg(rgb) {
-      // perceived luminance (Rec.601) — matches the M4 test's pick
-      var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
-      return lum > 0.55 ? [26,26,46] : [255,255,255];
-    }
-    function adjustForAA(bg, fg) {
-      // Darken (when white fg) or lighten (when dark fg) the bg until
-      // contrast >= 4.5, max 12 steps of 8%. Preserves hue.
-      var c = contrast(fg, bg);
-      if (c >= 4.5) return bg;
-      var darkening = fg[0] > 128; // white fg → darken bg
-      var out = bg.slice();
-      for (var i=0; i<12 && contrast(fg, out) < 4.5; i++) {
-        out = out.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
-      }
-      return out.map(function(v){ return Math.round(v); });
-    }
     var css = '';
     for (var type in TYPE_BADGE_MAP) {
       var color = window.TYPE_COLORS[type];
       if (!color) continue;
-      var cls = TYPE_BADGE_MAP[type];
-      var bg = hexToRgb(color);
-      var fg = readableFg(bg);
-      var adj = adjustForAA(bg, fg);
-      css += '.badge-' + cls + ' { background: ' + rgbToHex(adj) + '; color: rgb(' + fg.join(',') + '); }\n';
+      var pair = _aaBadgePair(color);
+      css += '.badge-' + TYPE_BADGE_MAP[type] + ' { background: ' + pair.bg + '; color: ' + pair.fg + '; }\n';
     }
     el.textContent = css;
   };
 
-  // #1668 M5 — public helper for callers that render a badge INLINE
-  // (analytics.js / nodes.js role badges where the color isn't known at
-  // CSS-author time, e.g. role colors come from server config). Returns
-  // "background:#xxx;color:#xxx" with AA-safe pairing — same algorithm
-  // as syncBadgeColors above. Avoids the legacy 20%-alpha-on-tinted-bg
-  // pattern that fails AA (M5 axe gate caught 90+ instances).
+  // #1668 M5 — the same pair as an inline style, for callers that render a
+  // badge whose colour is known only at run time (analytics.js / nodes.js
+  // role badges; role colours come from server config).
   window.aaBadgeStyle = function(color) {
     if (!color) return '';
-    function hexToRgb(hex) {
-      var h = String(hex).replace('#','');
-      if (h.length !== 6) return [128,128,128];
-      return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
-    }
-    function rgbToHex(rgb) {
-      return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
-    }
-    function relLum(rgb) {
-      var lin = function(v){ var s=v/255; return s<=0.03928 ? s/12.92 : Math.pow((s+0.055)/1.055, 2.4); };
-      return 0.2126*lin(rgb[0]) + 0.7152*lin(rgb[1]) + 0.0722*lin(rgb[2]);
-    }
-    function contrast(a, b) {
-      var l1 = relLum(a), l2 = relLum(b);
-      var hi = l1>l2?l1:l2, lo = l1>l2?l2:l1;
-      return (hi+0.05) / (lo+0.05);
-    }
-    function readableFg(rgb) {
-      var lum = (0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]) / 255;
-      return lum > 0.55 ? [26,26,46] : [255,255,255];
-    }
-    function adjustForAA(bg, fg) {
-      var c = contrast(fg, bg);
-      if (c >= 4.5) return bg;
-      var darkening = fg[0] > 128;
-      var out = bg.slice();
-      for (var i=0; i<12 && contrast(fg, out) < 4.5; i++) {
-        out = out.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
-      }
-      return out.map(function(v){ return Math.round(v); });
-    }
-    var bg = hexToRgb(color);
-    var fg = readableFg(bg);
-    var adj = adjustForAA(bg, fg);
-    return 'background:' + rgbToHex(adj) + ';color:rgb(' + fg.join(',') + ')';
+    var pair = _aaBadgePair(color);
+    return 'background:' + pair.bg + ';color:' + pair.fg;
   };
 
   // Auto-sync on load
@@ -509,14 +557,27 @@
   // "Online" classifier (observers.js healthStatus), so both pages agree.
   var OBSERVER_REPORT_TOLERANCE_MS = 30000;
   var OBSERVER_ONLINE_DEFAULT_MS = 3600000;
+  var OBSERVER_STALE_DEFAULT_MS = 86400000;
+
+  // The observer Online/Stale thresholds: the operator's
+  // (healthThresholds.observerOnlineMinutes / observerStaleMinutes, merged
+  // into HEALTH_THRESHOLDS from /api/config/client) or the defaults, 60 min
+  // and 24 h, resolved as observers.js healthStatus does for any value the
+  // server sends. Used by the credit below and the customizer's read-only
+  // Observer score block (#1183 M4).
+  window.observerStatusThresholds = function () {
+    var th = window.HEALTH_THRESHOLDS || {};
+    var on = Number(th.observerOnlineMs);
+    var stale = Number(th.observerStaleMs);
+    return { onlineMs: on > 0 ? on : OBSERVER_ONLINE_DEFAULT_MS, staleMs: stale > 0 ? stale : OBSERVER_STALE_DEFAULT_MS };
+  };
 
   window.getObserverReportCredit = function (reportedAt, nowMs) {
     var stamp = _healthTimestamp(reportedAt);
     if (stamp === null) return null;
     var now = _resolveNow(nowMs);
     if (stamp > now + NODE_FRESHNESS_FUTURE_TOLERANCE_MS) return null;
-    var onlineMs = Number(HEALTH_THRESHOLDS.observerOnlineMs);
-    if (!(onlineMs > 0)) onlineMs = OBSERVER_ONLINE_DEFAULT_MS;
+    var onlineMs = window.observerStatusThresholds().onlineMs;
     return now - stamp < onlineMs + OBSERVER_REPORT_TOLERANCE_MS ? reportedAt : null;
   };
 
@@ -964,6 +1025,9 @@
     if (cfg.healthThresholds) Object.assign(HEALTH_THRESHOLDS, cfg.healthThresholds);
     // #1183: the observer score's weights and thresholds (public/observer-score.js).
     window.OBSERVER_SCORE_CONFIG = cfg.observerScore || null;
+    // #1243 N1: whether config.json has a usable observerScore section;
+    // the block above is the defaults whenever it is false.
+    window.OBSERVER_SCORE_SET = cfg.observerScoreSet === true;
     if (cfg.map) {
       window.MC_MAP_CFG = cfg.map;
     } else {
@@ -1057,6 +1121,20 @@
   // callback is registered first, so it runs before anyone else's.
   var meshConfigSettled = false;
   Promise.resolve(window.MeshConfigReady).then(function () { meshConfigSettled = true; });
+
+  /* #1243 N2 — MeshConfigReady, but given up after ms (default
+   * MESH_CONFIG_WAIT_MS): resolves true once the client config has settled,
+   * false when ms passed first. MeshConfigReady never rejects, but its fetch
+   * has no deadline, so a page that must not wait forever on a hanging
+   * /api/config/client (the Observers table) waits through this. */
+  var MESH_CONFIG_WAIT_MS = 8000;
+  window.meshConfigReadyWithin = function (ms) {
+    if (meshConfigSettled) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(false); }, ms > 0 ? ms : MESH_CONFIG_WAIT_MS);
+      Promise.resolve(window.MeshConfigReady).then(function () { clearTimeout(timer); resolve(true); });
+    });
+  };
 
   /* Node actions owned by other modules: #681 M5 "Terrain profile"
    * (terrain-profile.js) and #941 "Predicted reach" (coverage.js), in node
@@ -1453,10 +1531,15 @@
     return '<span class="' + cls + '" title="Clock skew: ' + window.formatSkew(skewSec) + ' (' + (SKEW_SEVERITY_LABELS[severity] || severity) + ')">' + label + '</span>';
   };
 
+  /** The clock badge's limits (seconds), also the observer score's Clock
+   *  deductions and shown in the customizer (#1183 M4). */
+  window.OBSERVER_SKEW_LIMITS_SEC = { warning: 300, critical: 3600 };
+
   /** Compute severity for an observer's clock offset (seconds). */
   window.observerSkewSeverity = function(offsetSec) {
     var abs = Math.abs(offsetSec);
-    return abs >= 3600 ? 'critical' : abs >= 300 ? 'warning' : 'ok';
+    var lim = window.OBSERVER_SKEW_LIMITS_SEC;
+    return abs >= lim.critical ? 'critical' : abs >= lim.warning ? 'warning' : 'ok';
   };
 
   /** Render a skew sparkline SVG (inline, word-sized) */

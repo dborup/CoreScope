@@ -415,6 +415,15 @@ type Config struct {
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
 
+	// ObserverRoleRules label observers by their firmware string (#1247),
+	// e.g. [{"firmwarePrefix": "meshmaster-agent", "role": "exitnode"}].
+	// They apply only to an observer that never reported a role itself.
+	// Absent: the default rule (defaultObserverRoleRules); []: none.
+	ObserverRoleRules []ObserverRoleRule `json:"observerRoleRules,omitempty"`
+
+	observerRoleOnce       sync.Once
+	observerRoleMatcherVal *observerRoleMatcher
+
 	Compression *CompressionConfig `json:"compression,omitempty"`
 
 	// ClientRxCoverage gates the opt-in mobile client-RX coverage feature

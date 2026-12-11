@@ -614,6 +614,7 @@ window.ObserverDetailNaiveBanner = {
           <div class="stat-label">Relay</div>
           <div class="stat-value">${obs.can_relay === false ? '<span class="badge-listener" title="Firmware reported repeat:off — excluded from path-hop disambiguator (#1290)">listener</span>' : (obs.can_relay === true ? '<span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '<span class="text-muted" title="No repeat field received yet — unknown until firmware publishes a /status">—</span>')}</div>
         </div>
+        ${window.ObserverRole ? window.ObserverRole.renderCard(obs) : '' /* #1247: guarded like ObserverScore; no card without the module */}
         <div class="stat-card" data-obs-card="region">
           <div class="stat-label">Region</div>
           <div class="stat-value">${obs.iata ? '<span class="badge-region">' + escapeHtml(obs.iata) + '</span>' : '—'}</div>
@@ -807,7 +808,7 @@ window.ObserverDetailNaiveBanner = {
     label.textContent = 'Position';
     var value = document.createElement('div');
     value.className = 'stat-value';
-    value.appendChild(P.positionCell(obs, document));
+    value.appendChild(P.positionCell(obs, document, null, { mapLink: true }));
     card.appendChild(label);
     card.appendChild(value);
     if (P.positionState(obs) === 'approx') {
