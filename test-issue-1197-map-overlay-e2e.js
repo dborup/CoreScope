@@ -42,16 +42,22 @@
  *   8-character prefix and its name are in no approx-neighbors body and
  *   nowhere in the DOM.
  *
- * The default phone path (PR#1240 review F2, F3), at 375x560 light and
- * 360x640 dark with touch and clustering on (the default), every step a
+ * The default phone path (PR#1240 review F2, F3), at 375x560 light,
+ * 360x640 dark, 640x360 dark and 740x360 light (landscape phones, #1271)
+ * with touch and clustering on (the default), every step a
  * real tap: cold #/home, the bottom bar's Map tab, the clusters down to
  * the Aarhus marker, the marker. The popup docks as a sheet at the map's
- * bottom and the overlay is fitted above it: every line end, the dot and
+ * bottom (its right edge on a landscape phone) and the overlay is fitted
+ * above (to the left of) it: every line end, the dot and
  * its name, the spread label and the marker are on the map and not under
  * the sheet, and 85% or more of the circle's height is above it (zooming
  * out further would cluster the marker and close the popup). After a pan
- * the sheet is docked again; the x clears everything and the marker's
- * popup is plain again.
+ * the sheet is docked again; a real tap on the x clears everything and
+ * the marker's popup is plain again.
+ *
+ * Wherever a sheet docks, the x is on top: the element at its centre
+ * (elementFromPoint) is the x, so no map control covers it (#1271: at
+ * 740x360 the open Map Controls panel lay over it).
  *
  * A docked sheet ends above the map credit (review N3). On a short wide
  * map (a landscape phone) it docks at the map's right edge and the
@@ -266,6 +272,13 @@ function overlayGeometry(page) {
     return {
       zoom: map.getZoom(), ends, centre, circle, attr: one('#leaflet-map .leaflet-control-attribution'),
       close: close && box(close.getBoundingClientRect()),
+      // #1271: what a tap at the x's centre lands on.
+      closeHit: close && (() => {
+        const r = close.getBoundingClientRect();
+        const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { onTop: !!t && close.contains(t), at: t ? t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') +
+          (typeof t.className === 'string' && t.className ? '.' + t.className.trim().split(/\s+/).join('.') : '') : null };
+      })(),
       label: one('.leaflet-tooltip.obs-approx-spread-label'), dot: one('path.obs-approx-nb-dot'), dotName: one('.leaflet-tooltip.obs-approx-nb-label'),
       popup: pop && box(pop.getBoundingClientRect()), docked: !!(pop && pop.classList.contains('obs-approx-sheet')),
       tip: !!(pop && pop.querySelector('.leaflet-popup-tip-container') && getComputedStyle(pop.querySelector('.leaflet-popup-tip-container')).display !== 'none'),
@@ -292,6 +305,7 @@ function assertSheetClear(g, tag, mode) {
   assert.equal(g.tip, false, tag + ': the docked sheet shows a tip');
   assert.ok(boxInside(g.popup, g.map), tag + ': sheet off the map ' + j(g.popup) + ' map ' + j(g.map));
   assert.ok(g.close && boxInside(g.close, g.map) && g.close.right <= g.vw, tag + ': the x is off the map ' + j(g.close));
+  assert.ok(g.closeHit.onTop, tag + ': the x is covered by ' + g.closeHit.at + ' ' + j(g.close));
   assert.ok(g.attr, tag + ': no map credit');
   assert.ok(g.popup.bottom <= g.attr.top, tag + ': the sheet covers the map credit ' + j(g.popup) + ' credit ' + j(g.attr));
   assert.ok(g.attr.top - g.popup.bottom <= 8, tag + ': sheet not just above the map credit ' + j(g.popup) + ' credit ' + j(g.attr));
@@ -379,10 +393,10 @@ function aarhusPopupOptions(page) {
 }
 const PLAIN = { offset: [0, 7], maxWidth: 280, maxHeight: null, autoPan: true, cls: false };
 
-async function clusterPathCase(page, base, theme, label) {
+async function clusterPathCase(page, base, theme, label, mode) {
   await openViaClusters(page, base);
   const g = await overlayGeometry(page);
-  assertSheetClear(g, label, 'full');
+  assertSheetClear(g, label, mode);
   assert.deepEqual(await page.$eval('[data-testid="obs-approx-placed-from"]', e => e.textContent), '3 neighbours');
   await assertNoSecrets(page);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -398,11 +412,16 @@ async function clusterPathCase(page, base, theme, label) {
   assert.ok(p.docked && Math.abs(p.popup.bottom - g.popup.bottom) <= 1 && Math.abs(p.popup.left - g.popup.left) <= 1,
     'sheet moved with the pan: ' + JSON.stringify([g.popup, p.popup]));
 
-  // The x clears it all, and the marker's popup is a plain one again.
+  // A real tap on the x clears it all (#1271: on a landscape phone too),
+  // and the marker's popup is a plain one again.
   page._stage = 'close';
+  assert.ok(p.closeHit.onTop, 'after the pan the x is covered by ' + p.closeHit.at);
   await closePopup(page, true);
   await waitShapes(page, 0);
   assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
+  // The map chrome that stepped aside for a side sheet is back (#1271).
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('map-wrap').classList.contains('has-approx-side-sheet'),
+    getComputedStyle(document.getElementById('mapControls')).visibility]), [false, 'visible'], 'the map controls did not come back');
   assert.equal(await page.$$eval('.obs-approx-spread-label, .obs-approx-nb-label, path.obs-approx-spread', l => l.length), 0);
   assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
 }
@@ -634,11 +653,15 @@ async function main() {
       const raw = JSON.stringify(nb).toLowerCase();
       for (const sec of SECRETS) assert.ok(!raw.includes(sec.toLowerCase()), 'served: ' + sec);
     });
-    for (const [theme, viewport] of [['light', { width: 375, height: 560 }], ['dark', { width: 360, height: 640 }]]) {
+    // 640x360 and 740x360: landscape phones, a side sheet. At 740x360 the
+    // Map Controls panel starts open (wider than a phone's 640 px) and lay
+    // over the sheet's x (#1271): it is closed by a real tap there too.
+    for (const [theme, viewport, mode] of [['light', { width: 375, height: 560 }, 'full'], ['dark', { width: 360, height: 640 }, 'full'],
+      ['dark', { width: 640, height: 360 }, 'side'], ['light', { width: 740, height: 360 }, 'side']]) {
       const label = 'phone-' + viewport.width + 'x' + viewport.height;
-      await step(label + ' ' + theme + ': clustering on, Home -> Map tab -> cluster taps -> marker; the sheet clears the overlay', async () => {
+      await step(label + ' ' + theme + ': clustering on, Home -> Map tab -> cluster taps -> marker; the sheet clears the overlay, a tap on its x closes it', async () => {
         const page = await newPage(browser, theme, viewport, true, true);
-        try { await clusterPathCase(page, srv.base, theme, label); }
+        try { await clusterPathCase(page, srv.base, theme, label, mode); }
         catch (e) {
           const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), hash: location.hash }; }).catch(() => null);
           e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;

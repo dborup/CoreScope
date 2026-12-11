@@ -3191,6 +3191,7 @@
     o.maxHeight = s.saved.maxHeight;
     popup._updateLayout();
     s.mode = O.sheetMode(size.x, size.y, el.offsetWidth, el.offsetHeight + s.gap, O.useSheet(window));
+    setApproxSideSheet(s.mode === 'side');
     if (s.mode === 'full') {
       // The wrapper's padding and the content's margins, as laid out now.
       var chrome = popup._wrapper.offsetWidth - popup._contentNode.offsetWidth;
@@ -3239,6 +3240,19 @@
     Object.assign(s.popup.options, s.saved);
     var el = s.popup.getElement();
     if (el) el.classList.remove('obs-approx-sheet');
+    setApproxSideSheet(false);
+  }
+  /* #1271: the map's chrome (the Map Controls panel, its gear and the
+   * other map buttons) sits above Leaflet's container in #map-wrap's
+   * stacking (.map-controls z-index 1000, the container 1), so no popup
+   * can stack above it. On a landscape phone wider than 640 px the panel
+   * starts open and #982's hiding (max-width: 640px) does not apply, and
+   * a side sheet's x lay under the panel. #map-wrap is marked while a side
+   * sheet is docked, and on a touch screen the chrome steps aside
+   * (style.css) until it closes or turns into a bottom sheet. */
+  function setApproxSideSheet(on) {
+    var wrap = document.getElementById('map-wrap');
+    if (wrap) wrap.classList.toggle('has-approx-side-sheet', on);
   }
   // placeApproxSheet keeps the docked popup at the map's bottom (or its
   // right edge): after the fit and after every pan or zoom (moveend), as
