@@ -121,8 +121,7 @@ async function open(browser, viewport, opts) {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-  // Cards rendered (after any theme-refresh rebuild) and no theme change
-  // in the last second.
+  // Cards rendered and no theme change in the last second.
   await page.waitForFunction(want => performance.now() - window.__lastThemeChange > 1000 &&
     document.querySelectorAll('.my-node-card .mnc-advert-cadence').length === want - 1 &&
     document.querySelectorAll('.my-node-card').length === want, opts.withoutK2 ? 2 : 3, { timeout: 20000, polling: 100 });

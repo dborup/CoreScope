@@ -36,7 +36,7 @@
  *   4. Desktop 1280x800: the lookup, the Live and Area analytics chips land
  *      on #/live?postnr=8000 and #/analytics?tab=dagi-areas&postnr=8000; a
  *      7620 card lists every gap, links the observer guide and drops the
- *      javascript: hardware link; a page re-render (theme-refresh) asks
+ *      javascript: hardware link; a Home re-render (the level toggle) asks
  *      nothing again; deep links #/home?postnr=9999 and ?postnr=abc show the
  *      error, lose postnr and send nothing.
  *   5. Light and dark at 375x560 and 1280x800: axe (wcag2a, wcag2aa) finds

@@ -4,29 +4,32 @@
  * Every cold load ends with one theme-refresh: app.js fetches
  * /api/config/theme, the customizer pipeline emits theme-changed, and app.js
  * turns that into theme-refresh 300 ms later. Pages that rebuild on it threw
- * away an open card or typed text. The theme request is held back here
- * (THEME_DELAY_MS) so the visitor's action lands before the refresh every
- * time, not only on a fast machine.
+ * away an open card or typed text. The theme response is held back here
+ * until the step releases it (releaseTheme, waitForBootRefresh), so the
+ * visitor's action lands before the refresh every time, on any machine,
+ * with no time budget.
  *
  *   - Home does not rebuild on theme-refresh: the boot refresh leaves its
  *     elements in place and only updates the config text that changed. With
  *     a node in My Mesh the hero stays "My Mesh" over a server heroTitle.
  *   - Home at 375x560 (touch) and 1280x800: Full health tapped before the
  *     boot refresh is still open 1 s after it; text typed into the search
- *     and a postcode typed into Find your area (within 200 ms of the field
- *     appearing; the fixture server has DAGI on) keep value, focus and caret.
- *     An unfocused postcode keeps its hint; so does an edited postcode in
- *     the first-visit chooser (#/home?postnr=).
- *   - The boot refresh still brings the server's home config to Home.
+ *     and a postcode typed into Find your area (the fixture server has DAGI
+ *     on) keep value, focus and caret, the postcode in the same field. An
+ *     unfocused postcode keeps its value and hint. In the first-visit
+ *     chooser (#/home?postnr=) an edited postcode keeps value and focus
+ *     while the boot refresh brings the server's site name to its title.
+ *   - The boot refresh still brings the server's hero and footer links to
+ *     Home.
  *   - The Home recruiting card (#1034 M3) stays drawn over the boot refresh
  *     with no second comparison request, and a refresh with other gap links
  *     replaces only its recruiting links.
  *   - A real customizer theme change re-colours Home (the --accent the page
  *     reads) and keeps the open health card.
- *   - Home: the packet journey and the observer list (still modal) stay
- *     open; removing the last My Mesh node closes its health card, also for
- *     a node claimed from that card; open checklist answers follow their
- *     question, not their place.
+ *   - Home: the packet journey and the observer list (still modal; closing
+ *     it returns focus to its opener) stay open; removing the last My Mesh
+ *     node closes its health card, also for a node claimed from that card;
+ *     open checklist answers follow their question, not their place.
  *   - Analytics Prefix Tool: a typed and checked prefix survives a refresh,
  *     and the result stays the one for the checked text.
  *   - Live: the open node pane re-renders without a "Loading…" flash and
@@ -39,7 +42,6 @@
 const { chromium } = require('playwright');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
-const THEME_DELAY_MS = 2500;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -56,7 +58,8 @@ const VIEWPORTS = [
 // Counts theme-refresh events from the first script on. The boot refresh is
 // the one after the customizer took the server config (initDone): a refresh
 // before that (the data-theme set at startup runs the pipeline too) carries
-// no server config yet. A step waits for it and proves its action came first.
+// no server config yet. The theme response is held until the step releases
+// it, so no boot refresh can come before the step's action.
 function countRefreshes() {
   window.__refreshes1248 = 0;
   window.__bootRefreshed1248 = false;
@@ -66,8 +69,13 @@ function countRefreshes() {
   });
 }
 
+// page → the function that lets its held theme response go.
+const themeGates = new WeakMap();
+
 async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName, gapLinks } = {}) {
   const ctx = await browser.newContext({ viewport: vp.viewport, hasTouch: vp.hasTouch, isMobile: vp.isMobile });
+  let release;
+  const released = new Promise(r => { release = r; });
   await ctx.addInitScript(countRefreshes);
   await ctx.addInitScript(([myNodes, lvl]) => {
     if (lvl === 'none') localStorage.removeItem('meshcore-user-level');
@@ -75,13 +83,15 @@ async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName, g
     localStorage.setItem('meshcore-my-nodes', JSON.stringify(myNodes));
   }, [nodes || [], level || 'experienced']);
   await ctx.route('**/api/config/theme', async (route) => {
-    const res = await route.fetch();
-    const body = await res.json().catch(() => ({}));
-    await new Promise(r => setTimeout(r, THEME_DELAY_MS));
-    if (heroTitle) body.home = Object.assign({}, body.home, { heroTitle });
-    if (home) body.home = Object.assign({}, body.home, typeof home === 'function' ? home() : home);
-    if (siteName) body.branding = Object.assign({}, body.branding, { siteName });
-    await route.fulfill({ response: res, json: body });
+    try {
+      const res = await route.fetch();
+      const body = await res.json().catch(() => ({}));
+      await released;
+      if (heroTitle) body.home = Object.assign({}, body.home, { heroTitle });
+      if (home) body.home = Object.assign({}, body.home, typeof home === 'function' ? home() : home);
+      if (siteName) body.branding = Object.assign({}, body.branding, { siteName });
+      await route.fulfill({ response: res, json: body });
+    } catch (_) { /* the context closed while this was held */ }
   });
   // gapLinks: dagiGapLinks routed into the real client config, which turns
   // on the Home recruiting card (#1034 M3; the fixture server has DAGI on).
@@ -97,14 +107,25 @@ async function newPage(browser, vp, { nodes, heroTitle, level, home, siteName, g
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
+  themeGates.set(page, release);
   return { ctx, page };
 }
 
 async function refreshes(page) { return page.evaluate(() => window.__refreshes1248); }
 async function bootRefreshed(page) { return page.evaluate(() => window.__bootRefreshed1248); }
+// Lets the held theme response go: the boot refresh follows it.
+function releaseTheme(page) { themeGates.get(page)(); }
+// Releases the theme response and waits for the boot refresh, then 1 s
+// more in which nothing may undo what the step checks.
 async function waitForBootRefresh(page) {
-  await page.waitForFunction(() => window.__bootRefreshed1248, null, { timeout: THEME_DELAY_MS + 10000 });
+  releaseTheme(page);
+  await page.waitForFunction(() => window.__bootRefreshed1248);
   await page.waitForTimeout(1000);
+}
+// Resolves (to true) once the condition holds, or to false at the timeout,
+// so the step's own assertions name what is wrong.
+function settled(page, fn, arg) {
+  return page.waitForFunction(fn, arg, { timeout: 10000 }).then(() => true, () => false);
 }
 async function tap(page, vp, selector) {
   if (vp.hasTouch) await page.tap(selector); else await page.click(selector);
@@ -179,25 +200,30 @@ async function tap(page, vp, selector) {
       try {
         await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#homeAreaInput');
-        const t0 = Date.now();
+        await page.evaluate(() => { window.__areaInput1248 = document.getElementById('homeAreaInput'); });
         await tap(page, vp, '#homeAreaInput');
         await page.keyboard.type('800');
         await page.keyboard.press('ArrowLeft');
-        const typedMs = Date.now() - t0;
-        assert(typedMs < 200, `typing took ${typedMs} ms, not within 200 ms of the field appearing`);
         assert(!(await bootRefreshed(page)), 'the boot refresh came before typing');
-        const hintBefore = await page.textContent('#homeAreaHint');
-        await waitForBootRefresh(page);
-        const s = await page.evaluate(() => {
+        // The app's state, not the harness's speed: the postcode landed in
+        // the field that appeared first, and that field is the one that has
+        // to come through the boot refresh.
+        const area = () => page.evaluate(() => {
           const input = document.getElementById('homeAreaInput');
           return input && { value: input.value, focused: document.activeElement === input, caret: input.selectionStart,
-            hint: document.getElementById('homeAreaHint').textContent };
+            same: input === window.__areaInput1248, hint: document.getElementById('homeAreaHint').textContent };
         });
+        const typed = await area();
+        assert(typed && typed.same && typed.value === '800' && typed.focused && typed.caret === 2,
+          'typing did not land in the first area field: ' + JSON.stringify(typed));
+        await waitForBootRefresh(page);
+        const s = await area();
         assert(s, 'the area block is gone after the boot refresh');
         assert(s.value === '800', 'postcode lost: ' + JSON.stringify(s.value));
         assert(s.focused, 'postcode field lost focus');
         assert(s.caret === 2, 'caret moved to ' + s.caret);
-        assert(s.hint === hintBefore, `hint changed: ${JSON.stringify(hintBefore)} → ${JSON.stringify(s.hint)}`);
+        assert(s.same, 'the boot refresh replaced the area field');
+        assert(s.hint === typed.hint, `hint changed: ${JSON.stringify(typed.hint)} → ${JSON.stringify(s.hint)}`);
       } finally { await ctx.close(); }
     });
   }
@@ -373,9 +399,12 @@ async function tap(page, vp, selector) {
       await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.home-hero h1');
       // Not waitForBootRefresh: this step must fail on its content when the
-      // boot refresh is suppressed, not on a missing event.
-      await page.waitForFunction(() => window._customizerV2 && window._customizerV2.initDone, null, { timeout: THEME_DELAY_MS + 10000 });
-      await page.waitForTimeout(1300);
+      // boot refresh is suppressed, not on a missing event. It waits for the
+      // content and, if it never comes, says which part is missing.
+      releaseTheme(page);
+      await settled(page, () => document.querySelector('.home-hero h1')?.textContent.trim() === 'Boot hero 1248' &&
+        document.querySelector('.home-hero > p')?.textContent.trim() === 'Boot subtitle 1248' &&
+        document.querySelector('.home-footer-links')?.textContent.trim() === 'Boot link 1248');
       const h1 = await page.textContent('.home-hero h1');
       assert(h1.trim() === 'Boot hero 1248', 'hero title after boot: ' + h1);
       const sub = await page.textContent('.home-hero > p');
@@ -439,7 +468,7 @@ async function tap(page, vp, selector) {
       await page.click('#homeObserversDialog .mnc-dialog-close');
       // The close event, which moves focus, fires a task after close().
       await page.waitForFunction(() => !document.getElementById('homeObserversDialog').open);
-      await page.waitForTimeout(200);
+      await settled(page, () => document.activeElement?.matches('.mnc-view-all'));
       const f = await page.evaluate((key) => {
         const a = document.activeElement;
         return { ok: !!a && a.isConnected && a.matches('.mnc-view-all') && a.dataset.key === key, what: a && (a.className || a.tagName) };
@@ -537,7 +566,11 @@ async function tap(page, vp, selector) {
         const c = document.getElementById('nodeDetailContent');
         return c && c.textContent.trim() && !/Loading…/.test(c.textContent);
       });
-      await page.waitForTimeout(800); // the paths section fills in
+      // The paths section fills in (or empties: no paths through the node).
+      await page.waitForFunction(() => {
+        const p = document.getElementById('liveNodePaths');
+        return p && !/Loading paths/.test(p.textContent);
+      });
       const scrolled = await page.evaluate(() => {
         const panel = document.getElementById('liveNodeDetail');
         const content = document.getElementById('nodeDetailContent');
@@ -560,7 +593,11 @@ async function tap(page, vp, selector) {
       const before = await refreshes(page);
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('theme-changed')));
       await page.waitForFunction((n) => window.__refreshes1248 > n, before);
-      await page.waitForTimeout(1000);
+      // The re-render is done once it swapped the content and no node
+      // request is in flight (its paths request included): the api()
+      // callers run in the same task as the response, before this polls.
+      await settled(page, () => window.__scrollSamples1248.length > 0 &&
+        ![..._inflight.keys()].some(k => k.startsWith('/nodes/')));
       const after = await page.evaluate((id) => ({
         loading: window.__sawLoading1248,
         top: document.getElementById(id).scrollTop,
@@ -576,12 +613,15 @@ async function tap(page, vp, selector) {
   await step('Live: a slow response for the node opened first does not replace the node opened after it', async () => {
     const { ctx, page } = await newPage(browser, desktop);
     try {
+      // The first node's response is held until the second node is drawn.
       const requested = [];
+      let releaseFirst;
+      const firstHeld = new Promise(r => { releaseFirst = r; });
       await ctx.route('**/api/nodes/*', async (route) => {
         const key = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop());
         requested.push(key);
-        if (requested.length === 1) await new Promise(r => setTimeout(r, 1500));
-        await route.continue();
+        if (requested.length === 1) await firstHeld;
+        await route.continue().catch(() => { /* the context closed */ });
       });
       await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
       await waitForBootRefresh(page);
@@ -590,11 +630,20 @@ async function tap(page, vp, selector) {
       assert(await markers.count() >= 2, 'fewer than two node markers');
       await markers.nth(0).dispatchEvent('click');
       await markers.nth(1).dispatchEvent('click');
-      await page.waitForTimeout(2500);
+      await page.waitForFunction(() => document.querySelector('#nodeDetailContent h3'));
       assert(requested.length >= 2 && requested[0] !== requested[1], 'requests: ' + requested.join(', '));
       const second = (await (await fetch(BASE + '/api/nodes/' + encodeURIComponent(requested[1]))).json()).node;
       const first = (await (await fetch(BASE + '/api/nodes/' + encodeURIComponent(requested[0]))).json()).node;
       assert((second.name || '') !== (first.name || ''), 'the two nodes share a name; the step proves nothing');
+      const shownFirst = await page.textContent('#nodeDetailContent h3');
+      assert(shownFirst.trim() === (second.name || 'Unknown'), `pane shows ${JSON.stringify(shownFirst)} before the slow response, not the node opened last`);
+      // Now the slow response: once no request for the first node is in
+      // flight, its caller has run (same task), and the pane must still
+      // show the second node.
+      releaseFirst();
+      const firstPath = '/nodes/' + encodeURIComponent(requested[0]);
+      await page.waitForFunction((p) => _apiPerf.log.some(e => e.path === p && !e.cached) &&
+        ![..._inflight.keys()].some(k => k.startsWith(p)), firstPath);
       const shown = await page.textContent('#nodeDetailContent h3');
       assert(shown.trim() === (second.name || 'Unknown'), `pane shows ${JSON.stringify(shown)}, not the node opened last (${JSON.stringify(second.name)})`);
     } finally { await ctx.close(); }
