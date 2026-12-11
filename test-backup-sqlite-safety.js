@@ -844,15 +844,26 @@ test('a signal during a stale-lock reclaim waits until the lock state is consist
   assert.deepStrictEqual(touched(f), []);
 }));
 
+// An injected clock for the lock wait (#1285): a sleep(1) shim, first on PATH,
+// that logs each requested delay and returns at once. The bound is then the
+// helper's own count of waited seconds, not wall-clock time, which a loaded
+// host stretches. A wait that never gives up is stopped after 100 sleeps.
+function sleepClock(f) {
+  const dir = fs.mkdtempSync(path.join(f.dir, 'clock-')), log = path.join(dir, 'slept');
+  fs.writeFileSync(path.join(dir, 'sleep'), `#!/bin/sh\necho "$*" >>${quote(log)}\n` +
+    `n=0; while read -r _; do n=$((n + 1)); done <${quote(log)}; [ "$n" -le 100 ] || kill -TERM "$PPID"\n`, {mode:0o700});
+  return {dir, slept:() => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []};
+}
+
 // The test runner itself, and PID 1, which belongs to another user unless the
 // tests run as root (kill -0 then fails with EPERM, yet the owner is alive).
 for (const [who, owner] of [['this user', process.pid], ['PID 1', 1], ['an unknown owner', undefined]])
   test('a mkdir lock held by ' + who + ' is never reclaimed and the wait is bounded', () => fixture(f => {
     plantLock(f, owner);
-    const started = Date.now();
-    const result = f.backup({PATH:pathWithout(f, ['flock']), CORESCOPE_BACKUP_LOCK_WAIT:'1'});
+    const clock = sleepClock(f);
+    const result = f.backup({PATH:clock.dir + path.delimiter + pathWithout(f, ['flock']), CORESCOPE_BACKUP_LOCK_WAIT:'1'});
+    assert.deepStrictEqual(clock.slept(), ['1'], 'the wait is not bounded by CORESCOPE_BACKUP_LOCK_WAIT=1');
     assert.strictEqual(result.status, 75, result.stderr);
-    assert(Date.now() - started < 8000, 'the wait is not bounded');
     assert.match(result.stderr, /Waiting up to 1s for another backup of corescope-test/);
     assert.match(result.stderr, /still holds .*nothing was stopped/);
     assert.deepStrictEqual(touched(f), [], 'the running state was read or the container touched');
