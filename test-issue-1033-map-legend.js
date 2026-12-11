@@ -186,6 +186,74 @@ test('drawGlyph leaves the site\'s centre unpainted (a filled dot would not)', (
     'the only fill is the antenna at the top');
 });
 
+console.log('\n=== 1: the site symbol is painted from a cached sprite (perf) ===');
+// A sandbox whose document makes canvases with a recording 2D context.
+function spriteSandbox() {
+  const made = [];
+  const s = makeSandbox({});
+  s.document.createElement = (tag) => {
+    if (tag !== 'canvas') return fakeEl();
+    const c = { width: 0, height: 0, _ctx: Object.assign(recordingCtx(), { scale(x, y) { this.scaled = [x, y]; } }) };
+    c.getContext = () => c._ctx;
+    made.push(c);
+    return c;
+  };
+  return { ML: s.MastsLayer, made };
+}
+test('one sprite per size, colour, halo and pixel ratio, reused for every site', () => {
+  const { ML: M, made } = spriteSandbox();
+  const a = M.glyphSprite(16, '#0e7490', '#fff', 1);
+  assert.ok(a && a.canvas === made[0], 'a sprite is a canvas');
+  assert.strictEqual(M.glyphSprite(16, '#0e7490', '#fff', 1), a, 'the same key reuses the sprite');
+  assert.strictEqual(made.length, 1, 'no second canvas for the same key');
+  for (const args of [[16, '#ff0000', '#fff', 1], [16, '#0e7490', '#000', 1], [16, '#0e7490', '#fff', 2], [20, '#0e7490', '#fff', 1]]) {
+    assert.notStrictEqual(M.glyphSprite(...args), a, 'a new sprite for ' + args.join(' '));
+  }
+  assert.strictEqual(made.length, 5);
+  const big = M.glyphSprite(16, '#0e7490', '#fff', 2);
+  assert.strictEqual(big.canvas.width, Math.ceil(big.size * 2), 'drawn at the pixel ratio');
+  assert.deepStrictEqual(big.canvas._ctx.scaled, [2, 2]);
+  assert.ok(big.size > 16, 'padded so the halo and arcs are not clipped');
+});
+test('the sprite holds the same strokes, centred in it', () => {
+  const { ML: M } = spriteSandbox();
+  const sp = M.glyphSprite(16, '#0e7490', '#fff', 1);
+  const direct = recordingCtx();
+  const off = (16 - sp.size) / 2; // drawGlyph at the box centre vs the sprite centre
+  M.drawGlyph(direct, 8 - off, 8 - off, 16, '#0e7490', '#fff');
+  assert.deepStrictEqual(sp.canvas._ctx.ops, direct.ops);
+});
+test('the sprite cache is bounded', () => {
+  const { ML: M, made } = spriteSandbox();
+  for (let i = 0; i < 3 * M.SPRITE_CAP; i++) M.glyphSprite(16, 'rgb(' + i + ',0,0)', '#fff', 1);
+  const first = M.glyphSprite(16, 'rgb(0,0,0)', '#fff', 1);
+  assert.strictEqual(made[made.length - 1], first.canvas, 'an old key was evicted and redrawn');
+});
+test('paintSite copies the sprite once, snapped to a device pixel, centred on the site', () => {
+  const { ML: M } = spriteSandbox();
+  const calls = [];
+  const target = { drawImage(...a) { calls.push(a); } };
+  M.paintSite(target, 100.3, 50.6, 16, '#0e7490', '#fff', 2);
+  assert.strictEqual(calls.length, 1, 'one drawImage per site');
+  const [img, x, y, w, h] = calls[0];
+  assert.strictEqual(img, M.glyphSprite(16, '#0e7490', '#fff', 2).canvas);
+  assert.strictEqual(w, h);
+  assert.ok(Math.abs(x + w / 2 - 100.3) <= 0.25 && Math.abs(y + h / 2 - 50.6) <= 0.25, 'centred on the site');
+  assert.strictEqual((x * 2) % 1, 0, 'x on a device pixel');
+  assert.strictEqual((y * 2) % 1, 0, 'y on a device pixel');
+});
+test('paintSite falls back to the strokes without a canvas', () => {
+  const c = recordingCtx();
+  ML.paintSite(c, 100, 50, 16, '#0e7490', '#fff', 1); // the main sandbox has no canvas
+  assert.ok(c.ops.some((o) => o.kind === 'stroke' && o.color === '#0e7490'));
+});
+test('the map\'s site marker paints through paintSite, not the strokes', () => {
+  const src = read('masts-layer.js');
+  const body = src.slice(src.indexOf('MastMarker = L.CircleMarker.extend('), src.indexOf('return new MastMarker('));
+  assert.ok(/paintSite\(ctx,/.test(body), 'the marker must use the sprite');
+  assert.ok(!/drawGlyph\(/.test(body), 'the marker must not trace the strokes per site');
+});
+
 console.log('\n=== 1: the legend\'s "Antenna sites" row ===');
 test('hidden while the sites overlay is off, shown with the zoom gate while on', () => {
   const row = fakeEl();

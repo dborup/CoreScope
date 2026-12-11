@@ -10,12 +10,15 @@
  * every role has a drawn marker (the fixture's nodes are in California).
  * Clustering and hash labels are off, so each marker shows its shape.
  *
- * At 1280x800 (mouse) and 375x560 (touch, real taps), light and dark:
- *   1. each role's legend icon has the shape of that role's drawn marker
- *      (circle, square, hexagon, triangle, diamond), read from the DOM;
+ * At 1280x800 (mouse) and 375x560 (touch, real taps), light and dark, and
+ * at 1280x800 light with the deuteranopia colour-blind preset:
+ *   1. each role's legend icon has the shape and the colour of that role's
+ *      drawn marker (circle, square, hexagon, triangle, diamond), read from
+ *      the DOM; with the preset, both are the preset's --mc-role-* colour;
  *   2. the "Antenna sites" legend row is shown, with "zoom 13+" and the
- *      mast symbol, while the sites overlay is on, and hidden with
- *      ?masts=0 and after the overlay is switched off;
+ *      mast symbol, while the sites overlay is on, and hidden after the
+ *      overlay is switched off; in a fresh browser context, hidden on a
+ *      cold ?masts=0 load and on Home -> Map with the overlay stored off;
  *   3. the antenna symbol differs from every role marker: each marker
  *      is filled at its centre, while a site's centre pixel on the canvas
  *      is unpainted and its antenna (top) pixel is --mast-site; the legend
@@ -87,7 +90,7 @@ function syntheticNode(role) {
   });
   console.log(`\n=== #1033 map legend + antenna-site symbol against ${BASE} ===\n`);
 
-  async function newCtx({ theme, phone }) {
+  async function newCtx({ theme, phone, preset, mastsOff }) {
     const ctx = await browser.newContext(phone
       ? { viewport: { width: 375, height: 560 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }
       : { viewport: { width: 1280, height: 800 } });
@@ -130,9 +133,12 @@ function syntheticNode(role) {
       if (route.request().resourceType() !== 'image') { await route.abort(); return; }
       await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
     });
-    await ctx.addInitScript(({ t }) => {
+    await ctx.addInitScript(({ t, p, off }) => {
       try {
         localStorage.setItem('meshcore-theme', t);
+        if (p) localStorage.setItem('meshcore-cb-preset', p); else localStorage.removeItem('meshcore-cb-preset');
+        // The overlay switched off in an earlier visit (the layer control's own key).
+        if (off && !sessionStorage.getItem('e2e1033-seeded')) { localStorage.setItem('mc-masts', '0'); sessionStorage.setItem('e2e1033-seeded', '1'); }
         localStorage.setItem('meshcore-map-clustering', 'false');
         localStorage.setItem('meshcore-map-hash-labels', 'false');
       } catch (_) {}
@@ -148,7 +154,7 @@ function syntheticNode(role) {
           try { v.Map.addInitHook(function () { (window.__mcMaps = window.__mcMaps || []).push(this); }); } catch (_) {}
         },
       });
-    }, { t: theme });
+    }, { t: theme, p: preset || '', off: !!mastsOff });
     const page = await ctx.newPage();
     page.on('console', (m) => { if (m.type() === 'error') rec.consoleErrors.push(m.text()); });
     page.on('pageerror', (e) => rec.consoleErrors.push(String(e)));
@@ -202,7 +208,7 @@ function syntheticNode(role) {
             const p = svg.createSVGPoint(); p.x = vb.width / 2; p.y = vb.height / 2;
             filledCentre = el.getAttribute('fill') !== 'none' && el.isPointInFill(p);
           }
-          out[role] = { shape: shape(svg), filledCentre };
+          out[role] = { shape: shape(svg), filledCentre, fill: el ? getComputedStyle(el).fill : 'none' };
         }
       });
       return out;
@@ -219,6 +225,40 @@ function syntheticNode(role) {
       }
       return out;
     }, SHAPE_OF);
+  }
+
+  // Each role's legend icon fill and its --mc-role-* colour, as computed rgb().
+  async function legendColours(page) {
+    return page.evaluate(() => {
+      const out = {};
+      for (const role of ['repeater', 'companion', 'room', 'sensor', 'observer']) {
+        const el = document.querySelector(`#mcRoleChecks label[for="mcRole_${role}"] .mc-legend-icon svg`);
+        const g = el && el.querySelector('circle, rect, polygon');
+        const tmp = document.createElement('span');
+        tmp.style.color = `var(--mc-role-${role})`;
+        document.body.appendChild(tmp);
+        out[role] = { legend: g ? getComputedStyle(g).fill : 'missing', role: getComputedStyle(tmp).color };
+        tmp.remove();
+      }
+      return out;
+    });
+  }
+
+  // Waits for the map, then checks the legend row stays hidden.
+  async function expectRowHidden(page, phone, why) {
+    await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 20000 });
+    await page.waitForSelector('.leaflet-control-layers', { timeout: 20000 });
+    await openControls(page, phone);
+    await page.waitForTimeout(400);
+    const on = await page.evaluate(() => {
+      const m = (window.__mcMaps || []).filter((x) => x._container && x._container.id === 'leaflet-map').pop();
+      return !!(m && m._mcMastsSitesLayer && m.hasLayer(m._mcMastsSitesLayer));
+    });
+    assert(!on, 'the sites overlay is on ' + why);
+    const row = await mastsRow(page);
+    assert(row && row.hidden && !row.shown, 'row shown ' + why + ': ' + JSON.stringify(row));
+    const legend = await legendShapes(page);
+    assert(!Object.values(legend).includes('missing'), 'role legend missing');
   }
 
   async function mastsRow(page) {
@@ -265,89 +305,122 @@ function syntheticNode(role) {
     });
   }
 
-  for (const phone of [false, true]) {
-    for (const theme of ['light', 'dark']) {
-      const tag = `${phone ? '375x560 touch' : '1280x800'} ${theme}`;
-      const { ctx, page, rec } = await newCtx({ theme, phone });
-      try {
-        await gotoMap(page);
-        await page.waitForFunction(() => {
-          const m = (window.__mcMaps || []).filter((x) => x._mcMasts).pop();
-          return m && m._mcMasts.stats().attached > 0;
-        }, null, { timeout: 15000 });
-        await page.waitForTimeout(400);
-        await openControls(page, phone);
+  const CASES = [
+    { phone: false, theme: 'light' }, { phone: false, theme: 'dark' },
+    { phone: true, theme: 'light' }, { phone: true, theme: 'dark' },
+    { phone: false, theme: 'light', preset: 'deut' },
+  ];
+  for (const { phone, theme, preset } of CASES) {
+    const tag = `${phone ? '375x560 touch' : '1280x800'} ${theme}${preset ? ' ' + preset : ''}`;
+    const { ctx, page, rec } = await newCtx({ theme, phone, preset });
+    const coldErrors = []; // from the fresh contexts below
+    try {
+      await gotoMap(page);
+      await page.waitForFunction(() => {
+        const m = (window.__mcMaps || []).filter((x) => x._mcMasts).pop();
+        return m && m._mcMasts.stats().attached > 0;
+      }, null, { timeout: 15000 });
+      await page.waitForTimeout(400);
+      await openControls(page, phone);
 
-        await step(`${tag}: each legend icon has its drawn marker's shape`, async () => {
-          const drawn = await drawnMarkers(page);
-          const legend = await legendShapes(page);
-          for (const role of Object.keys(SPOTS)) {
-            assert(drawn[role], `no drawn ${role} marker`);
-            assert(legend[role] === drawn[role].shape, `${role}: legend ${legend[role]} vs marker ${drawn[role].shape}`);
-          }
-          assert(new Set(Object.values(legend)).size === 5, 'legend shapes are not five different ones: ' + JSON.stringify(legend));
-        });
+      await step(`${tag}: each legend icon has its drawn marker's shape`, async () => {
+        const drawn = await drawnMarkers(page);
+        const legend = await legendShapes(page);
+        for (const role of Object.keys(SPOTS)) {
+          assert(drawn[role], `no drawn ${role} marker`);
+          assert(legend[role] === drawn[role].shape, `${role}: legend ${legend[role]} vs marker ${drawn[role].shape}`);
+        }
+        assert(new Set(Object.values(legend)).size === 5, 'legend shapes are not five different ones: ' + JSON.stringify(legend));
+      });
 
-        await step(`${tag}: the "Antenna sites" row is shown with the layer on`, async () => {
-          const row = await mastsRow(page);
-          assert(row && row.shown, 'row not shown: ' + JSON.stringify(row));
-          assert(row.text === 'Antenna sites (zoom 13+)', 'row text: ' + row.text);
-          assert(row.glyph, 'row has no mast symbol');
-        });
+      await step(`${tag}: each legend icon has its drawn marker's colour`, async () => {
+        if (preset) {
+          const on = await page.evaluate(() => document.body.getAttribute('data-cb-preset'));
+          assert(on === preset, 'the preset is not applied: ' + on);
+        }
+        const drawn = await drawnMarkers(page);
+        const cols = await legendColours(page);
+        for (const role of Object.keys(SPOTS)) {
+          assert(cols[role].legend === drawn[role].fill, `${role}: legend ${cols[role].legend} vs marker ${drawn[role].fill}`);
+          assert(cols[role].legend === cols[role].role, `${role}: legend ${cols[role].legend} vs --mc-role-${role} ${cols[role].role}`);
+        }
+        assert(new Set(Object.values(cols).map((c) => c.legend)).size >= 4, 'legend colours collapse: ' + JSON.stringify(cols));
+      });
 
-        await step(`${tag}: the antenna symbol differs from every role marker`, async () => {
-          const drawn = await drawnMarkers(page);
-          for (const role of Object.keys(SPOTS)) assert(drawn[role].filledCentre, `${role} marker is not filled at its centre`);
-          const p = await sitePixels(page);
-          assert(!p.error, p.error);
-          assert(p.centre[3] < 40, `the site's centre is painted (rgba ${p.centre})`);
-          assert(p.antenna[3] > 150, `the antenna is not painted (rgba ${p.antenna})`);
-          const d = Math.max(...[0, 1, 2].map((i) => Math.abs(p.antenna[i] - p.site[i])));
-          assert(d <= 40, `the antenna is not --mast-site: rgba ${p.antenna} vs ${p.site}`);
-          const legend = await legendShapes(page);
-          const row = await mastsRow(page);
-          assert(row.centreFilled === false, 'the legend symbol is filled at its centre');
-          assert(!Object.values(legend).includes('path'), 'a role legend icon is drawn like the mast symbol');
-        });
+      await step(`${tag}: the "Antenna sites" row is shown with the layer on`, async () => {
+        const row = await mastsRow(page);
+        assert(row && row.shown, 'row not shown: ' + JSON.stringify(row));
+        assert(row.text === 'Antenna sites (zoom 13+)', 'row text: ' + row.text);
+        assert(row.glyph, 'row has no mast symbol');
+      });
 
-        if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, `legend-${phone ? 'phone' : 'desk'}-${theme}.png`) });
+      await step(`${tag}: the antenna symbol differs from every role marker`, async () => {
+        const drawn = await drawnMarkers(page);
+        for (const role of Object.keys(SPOTS)) assert(drawn[role].filledCentre, `${role} marker is not filled at its centre`);
+        const p = await sitePixels(page);
+        assert(!p.error, p.error);
+        assert(p.centre[3] < 40, `the site's centre is painted (rgba ${p.centre})`);
+        assert(p.antenna[3] > 150, `the antenna is not painted (rgba ${p.antenna})`);
+        const d = Math.max(...[0, 1, 2].map((i) => Math.abs(p.antenna[i] - p.site[i])));
+        assert(d <= 40, `the antenna is not --mast-site: rgba ${p.antenna} vs ${p.site}`);
+        const legend = await legendShapes(page);
+        const row = await mastsRow(page);
+        assert(row.centreFilled === false, 'the legend symbol is filled at its centre');
+        assert(!Object.values(legend).includes('path'), 'a role legend icon is drawn like the mast symbol');
+      });
 
-        await step(`${tag}: switching the sites overlay off hides the row`, async () => {
-          const toggle = page.locator('.leaflet-control-layers');
-          if (phone) {
-            // Map Controls covers the layer list on a phone; fold it first.
-            await page.locator('#mapControlsToggle').tap();
-            await page.locator('#mcRoleChecks').waitFor({ state: 'hidden', timeout: 5000 });
-            await toggle.locator('.leaflet-control-layers-toggle').tap();
-          } else {
-            await toggle.hover();
-          }
-          const input = page.locator(SITE_LABEL + ' input');
-          await input.waitFor({ state: 'visible', timeout: 5000 });
-          if (phone) await input.tap(); else await input.click();
-          await page.waitForFunction(() => document.getElementById('mcLegendMasts').hidden, null, { timeout: 5000 });
-          const row = await mastsRow(page);
-          assert(!row.shown, 'row still shown after the overlay was switched off');
-        });
+      if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, `legend-${phone ? 'phone' : 'desk'}-${theme}.png`) });
 
-        await step(`${tag}: ?masts=0 starts without the row`, async () => {
-          await gotoMap(page, '&masts=0');
-          await openControls(page, phone);
-          await page.waitForTimeout(400);
-          const row = await mastsRow(page);
-          assert(row && row.hidden && !row.shown, 'row shown with ?masts=0: ' + JSON.stringify(row));
-          const legend = await legendShapes(page);
-          assert(!Object.values(legend).includes('missing'), 'role legend missing');
-        });
+      await step(`${tag}: switching the sites overlay off hides the row`, async () => {
+        const toggle = page.locator('.leaflet-control-layers');
+        if (phone) {
+          // Map Controls covers the layer list on a phone; fold it first.
+          await page.locator('#mapControlsToggle').tap();
+          await page.locator('#mcRoleChecks').waitFor({ state: 'hidden', timeout: 5000 });
+          await toggle.locator('.leaflet-control-layers-toggle').tap();
+        } else {
+          await toggle.hover();
+        }
+        const input = page.locator(SITE_LABEL + ' input');
+        await input.waitFor({ state: 'visible', timeout: 5000 });
+        if (phone) await input.tap(); else await input.click();
+        await page.waitForFunction(() => document.getElementById('mcLegendMasts').hidden, null, { timeout: 5000 });
+        const row = await mastsRow(page);
+        assert(!row.shown, 'row still shown after the overlay was switched off');
+      });
 
-        await step(`${tag}: no console errors`, async () => {
-          const errs = rec.consoleErrors.filter((e) => !/Failed to load resource|net::ERR_/.test(e));
-          assert(errs.length === 0, errs.join(' | '));
-        });
-      } finally {
-        await ctx.close();
-      }
+    } finally {
+      await ctx.close();
     }
+
+    // A fresh context each, so nothing the steps above stored (the
+    // layer control writes mc-masts=0) hides the row for them.
+    if (!preset) {
+      await step(`${tag}: a cold ?masts=0 load starts without the row`, async () => {
+        const c = await newCtx({ theme, phone });
+        try {
+          await c.page.goto(`${BASE}/#/map?lat=${VIEW.lat}&lon=${VIEW.lon}&zoom=${VIEW.zoom}&masts=0`, { waitUntil: 'domcontentloaded' });
+          await expectRowHidden(c.page, phone, 'on a cold ?masts=0 load');
+        } finally { coldErrors.push(...c.rec.consoleErrors); await c.ctx.close(); }
+      });
+
+      await step(`${tag}: Home -> Map with the overlay stored off starts without the row`, async () => {
+        const c = await newCtx({ theme, phone, mastsOff: true });
+        try {
+          await c.page.goto(`${BASE}/#/home`, { waitUntil: 'domcontentloaded' });
+          const link = phone ? c.page.locator('[data-bottom-nav-tab="map"]') : c.page.locator('.nav-link[data-route="map"]');
+          await link.waitFor({ state: 'visible', timeout: 15000 });
+          if (phone) await link.tap(); else await link.click();
+          await c.page.waitForFunction(() => location.hash.startsWith('#/map'), null, { timeout: 5000 });
+          await expectRowHidden(c.page, phone, 'on Home -> Map with the overlay off');
+        } finally { coldErrors.push(...c.rec.consoleErrors); await c.ctx.close(); }
+      });
+    }
+
+    await step(`${tag}: no console errors`, async () => {
+      const errs = rec.consoleErrors.concat(coldErrors).filter((e) => !/Failed to load resource|net::ERR_/.test(e));
+      assert(errs.length === 0, errs.join(' | '));
+    });
   }
 
   await browser.close();

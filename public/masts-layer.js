@@ -548,6 +548,42 @@
     }
   }
 
+  // #1033 perf: tracing GLYPH's strokes for every site on every redraw cost
+  // about 6x a dot. The glyph is painted once per size, colour, halo and
+  // pixel ratio onto a small offscreen canvas (a sprite) and each site is
+  // one drawImage. Only a theme change makes a new key, so the cache is
+  // tiny; it is cleared when it reaches SPRITE_CAP all the same.
+  var SPRITE_PAD = 2;   // px around the box: the halo and the arcs reach past it
+  var SPRITE_CAP = 8;
+  var sprites = new Map();
+  /** The cached sprite {canvas, size} for these colours, or null without a canvas. */
+  function glyphSprite(size, color, halo, ratio) {
+    var key = size + '|' + ratio + '|' + color + '|' + (halo || '');
+    var s = sprites.get(key);
+    if (s) return s;
+    if (typeof document === 'undefined' || !document.createElement) return null;
+    var c = document.createElement('canvas');
+    var full = size + 2 * SPRITE_PAD;
+    var ctx = c && c.getContext ? c.getContext('2d') : null;
+    if (!ctx) return null;
+    c.width = c.height = Math.ceil(full * ratio);
+    ctx.scale(ratio, ratio);
+    drawGlyph(ctx, full / 2, full / 2, size, color, halo);
+    if (sprites.size >= SPRITE_CAP) sprites.clear();
+    s = { canvas: c, size: full };
+    sprites.set(key, s);
+    return s;
+  }
+
+  /** Paints the site symbol centred on (x, y): the cached sprite, or the strokes. */
+  function paintSite(ctx, x, y, size, color, halo, ratio) {
+    var s = glyphSprite(size, color, halo, ratio);
+    if (!s) { drawGlyph(ctx, x, y, size, color, halo); return; }
+    // Snapped to a device pixel, so the copy stays as sharp as the sprite.
+    var left = Math.round((x - s.size / 2) * ratio) / ratio, top = Math.round((y - s.size / 2) * ratio) / ratio;
+    ctx.drawImage(s.canvas, left, top, s.size, s.size);
+  }
+
   // One canvas marker per site: Leaflet's CircleMarker (hit test, bounds,
   // popup, setStyle) with GLYPH painted in place of the circle. Built on
   // first use, because Leaflet is not loaded where this file is unit-tested.
@@ -562,7 +598,8 @@
           var o = this.options, ctx = r._ctx;
           ctx.save();
           ctx.globalAlpha = o.opacity;
-          drawGlyph(ctx, this._point.x, this._point.y, this._radius * 2, o.color, o.haloColor);
+          // Leaflet's canvas renderer draws at 2x on a retina screen.
+          paintSite(ctx, this._point.x, this._point.y, this._radius * 2, o.color, o.haloColor, L.Browser && L.Browser.retina ? 2 : 1);
           ctx.restore();
         }
       });
@@ -810,6 +847,9 @@
     glyphSVG: glyphSVG,
     glyphPath: glyphPath,
     drawGlyph: drawGlyph,
+    glyphSprite: glyphSprite,
+    paintSite: paintSite,
+    SPRITE_CAP: SPRITE_CAP,
     styles: styles,
     HINT_DISTANCE_M: HINT_DISTANCE_M,
     HINT_STRONG_M: HINT_STRONG_M,
