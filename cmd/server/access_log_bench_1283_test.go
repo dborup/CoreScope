@@ -132,17 +132,28 @@ func BenchmarkAccessLogWriteLine(b *testing.B) {
 }
 
 // TestAccessLogLoad2000RPS (#1283): 2,000 requests a second through a real
-// HTTP server with the log writing to a real file loses no line. The
-// default run is 2 s so it fits the test shards; set
-// CORESCOPE_ACCESSLOG_LOAD_SECONDS for a longer proof run.
+// HTTP server with the log writing to a real file loses no line, and the
+// test fails if the client did not actually reach that rate, so a slow
+// machine cannot pass it without the proof. The default run is 2 s so it
+// fits the test shards; set CORESCOPE_ACCESSLOG_LOAD_SECONDS for a longer
+// proof run.
+//
+// Under -race (the CI shards) the target is 500 req/s (#1284 review F5):
+// the race instrumentation of net/http, not the access log, caps the
+// client and server at about 720 req/s on a slow 4-vCPU machine, so 2,000
+// cannot be reached there. 500 still checks that the log keeps up with a
+// sustained load and that its counters add up; the 2,000 req/s claim is
+// proved by the run without -race.
 func TestAccessLogLoad2000RPS(t *testing.T) {
 	seconds := 2
 	if v, err := strconv.Atoi(os.Getenv("CORESCOPE_ACCESSLOG_LOAD_SECONDS")); err == nil && v > 0 {
 		seconds = v
 	}
-	const rps = 2000
+	rps := 2000
+	if raceBuild {
+		rps = 500
+	}
 	const tick = 10 * time.Millisecond
-	perTick := rps / int(time.Second/tick)
 	total := rps * seconds
 
 	set := testAccessLogSettings(t)
@@ -174,13 +185,16 @@ func TestAccessLogLoad2000RPS(t *testing.T) {
 			}
 		}()
 	}
+	// Paced by the wall clock, not by counting ticks: a Ticker drops ticks
+	// when this goroutine is late, which would slow the sender, not the
+	// server, and fail the rate check below for the wrong reason.
 	start := time.Now()
 	ticker := time.NewTicker(tick)
 	for sent := 0; sent < total; {
 		<-ticker.C
-		for i := 0; i < perTick && sent < total; i++ {
+		due := int(float64(rps) * time.Since(start).Seconds())
+		for ; sent < due && sent < total; sent++ {
 			jobs <- sent
-			sent++
 		}
 	}
 	ticker.Stop()
@@ -191,13 +205,19 @@ func TestAccessLogLoad2000RPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := l.Stats()
-	t.Logf("access log load: %d requests in %v (%.0f req/s), written %d, dropped %d, write errors %d, failed requests %d",
-		total, elapsed.Round(time.Millisecond), float64(total)/elapsed.Seconds(), st.Written, st.Dropped, st.WriteErrors, failed.Load())
+	reached := float64(total) / elapsed.Seconds()
+	t.Logf("access log load (target %d req/s, race %v): %d requests in %v (%.0f req/s), written %d, dropped %d, lost %d, write errors %d, failed requests %d",
+		rps, raceBuild, total, elapsed.Round(time.Millisecond), reached, st.Written, st.Dropped, st.Lost, st.WriteErrors, failed.Load())
 	if failed.Load() != 0 {
 		t.Fatalf("%d requests failed", failed.Load())
 	}
-	if st.Dropped != 0 || st.WriteErrors != 0 || st.Written != uint64(total) {
-		t.Errorf("at %d req/s: written %d of %d, dropped %d, write errors %d", rps, st.Written, total, st.Dropped, st.WriteErrors)
+	// The ticker paces the sends, so a run that keeps up takes the planned
+	// time; 10% slack covers the first tick and the drain at the end.
+	if reached < 0.9*float64(rps) {
+		t.Errorf("reached only %.0f req/s of the %d req/s target: the run proves nothing about that rate", reached, rps)
+	}
+	if st.Dropped != 0 || st.Lost != 0 || st.WriteErrors != 0 || st.Written != uint64(total) {
+		t.Errorf("at %d req/s: written %d of %d, dropped %d, lost %d, write errors %d", rps, st.Written, total, st.Dropped, st.Lost, st.WriteErrors)
 	}
 	if fi, err := os.Stat(set.path); err != nil || fi.Size() == 0 {
 		t.Errorf("log file: %v", err)

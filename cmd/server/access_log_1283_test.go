@@ -243,7 +243,12 @@ func TestAccessLogRotatesAtSizeAndGzips(t *testing.T) {
 			waitAccessLog(t, func() bool { return l.Stats().Written == uint64(i+1) })
 		}
 	}
-	if err := l.Close(); err != nil { // waits for the gzip of the last roll
+	// Every line on disk (the last roll's maintenance was kicked before
+	// the last line was counted), and the gzip of that roll done: Close
+	// would cancel it (#1284 F6).
+	waitAccessLog(t, func() bool { return l.Stats().Written == n })
+	waitAccessLogMaintenance(t, l)
+	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if l.Stats().Rotations == 0 {
@@ -320,7 +325,8 @@ func TestAccessLogDeletesAfterKeepDays(t *testing.T) {
 	write("other.log.20261120T000000.000Z.gz", 100*day)  // not ours: untouched
 
 	l := newTestAccessLogger(t, set) // starts a maintenance run
-	l.Close()                        // and waits for it
+	waitAccessLogMaintenance(t, l)   // Close would cancel it (#1284 F6)
+	l.Close()
 
 	var names []string
 	ents, _ := os.ReadDir(dir)
@@ -340,9 +346,22 @@ func TestAccessLogDeletesAfterKeepDays(t *testing.T) {
 	}
 	// The gzip keeps the roll time, so retention counts from the roll.
 	st, err := os.Stat(filepath.Join(dir, "access.log.20261210T000000.000Z-1.gz"))
-	if err != nil || !st.ModTime().Equal(now.Add(-day)) {
-		t.Errorf("gzipped file mtime %v (err %v), want %v", st.ModTime(), err, now.Add(-day))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !st.ModTime().Equal(now.Add(-day)) {
+		t.Errorf("gzipped file mtime %v, want %v", st.ModTime(), now.Add(-day))
+	}
+}
+
+// waitAccessLogMaintenance waits until no maintenance run is in flight.
+func waitAccessLogMaintenance(t *testing.T, l *accessLogger) {
+	t.Helper()
+	waitAccessLog(t, func() bool {
+		l.maintMu.Lock()
+		defer l.maintMu.Unlock()
+		return !l.maintRunning
+	})
 }
 
 // A full queue drops the line and counts it; the handler never waits.

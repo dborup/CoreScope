@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -28,15 +29,22 @@ const accessLogBufSize = 64 << 10
 const accessLogMaxFileAge = 24 * time.Hour
 
 // accessLogFile is used by the writer goroutine only, except for the
-// rotations counter.
+// counters.
 type accessLogFile struct {
 	path     string
 	maxBytes int64
 	now      func() time.Time
+	// sink, when set, is what the buffer writes to instead of the file
+	// itself: tests put a failing writer there.
+	sink func(*os.File) io.Writer
 
 	f    *os.File
 	bw   *bufio.Writer
 	size int64
+	// pending is the number of lines in bw that have not reached the file
+	// yet. A line counts as written only once it has (#1284 review F1): a
+	// failed write or flush moves pending into lost instead.
+	pending uint64
 	// since is when the oldest line in the live file was written.
 	since time.Time
 	// rollAt is the size from which the next roll is tried; after a failed
@@ -47,14 +55,22 @@ type accessLogFile struct {
 	// that triggered it was still written.
 	rollErr error
 
-	rotations atomic.Uint64
+	// written counts lines that reached the file; lost counts lines that
+	// reached the writer but not the file (a full disk, a write error).
+	rotations, written, lost atomic.Uint64
 }
 
 func openAccessLogFile(path string, maxBytes int64, now func() time.Time) (*accessLogFile, error) {
+	return openAccessLogFileWith(path, maxBytes, now, nil)
+}
+
+// openAccessLogFileWith is openAccessLogFile with the buffer writing through
+// sink(file) instead of the file (see accessLogFile.sink).
+func openAccessLogFileWith(path string, maxBytes int64, now func() time.Time, sink func(*os.File) io.Writer) (*accessLogFile, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
-	a := &accessLogFile{path: path, maxBytes: maxBytes, now: now}
+	a := &accessLogFile{path: path, maxBytes: maxBytes, now: now, sink: sink}
 	if err := a.open(); err != nil {
 		return nil, err
 	}
@@ -76,10 +92,14 @@ func (a *accessLogFile) open() error {
 	if a.size > 0 {
 		a.since = oldestAccessLogLine(a.path, st.ModTime())
 	}
+	var w io.Writer = f
+	if a.sink != nil {
+		w = a.sink(f)
+	}
 	if a.bw == nil {
-		a.bw = bufio.NewWriterSize(f, accessLogBufSize)
+		a.bw = bufio.NewWriterSize(w, accessLogBufSize)
 	} else {
-		a.bw.Reset(f)
+		a.bw.Reset(w)
 	}
 	return nil
 }
@@ -90,24 +110,45 @@ func (a *accessLogFile) open() error {
 // A failed roll is kept in rollErr and the line is still written. A failed
 // write drops the file, so the next line reopens it instead of hitting the
 // error bufio.Writer would otherwise return forever (a full disk recovers).
+// Every line ends up in written or in lost: written once it reached the
+// file, lost when this write, or the flush that would have taken it there,
+// failed.
 func (a *accessLogFile) write(p []byte) (rotated bool, err error) {
 	if a.f == nil {
 		if err := a.open(); err != nil {
+			a.lost.Add(1)
 			return false, err
 		}
 	}
 	if a.size > 0 && (a.maxBytes > 0 && a.size+int64(len(p)) > a.rollAt || a.now().Sub(a.since) >= accessLogMaxFileAge) {
 		rotated = a.roll()
 		if a.f == nil {
+			a.lost.Add(1)
 			return false, a.takeRollErr()
+		}
+	}
+	// Flush what is buffered before a line that does not fit, so the
+	// buffer never reaches the file half a line at a time and a line is
+	// never in two states at once: then pending is exact.
+	if a.bw.Buffered() > 0 && len(p) > a.bw.Available() {
+		if err := a.flush(); err != nil {
+			a.lost.Add(1)
+			return rotated, err
 		}
 	}
 	n, err := a.bw.Write(p)
 	a.size += int64(n)
 	if err != nil {
+		a.lost.Add(1)
 		a.drop()
+		return rotated, err
 	}
-	return rotated, err
+	if a.bw.Buffered() == 0 {
+		a.written.Add(1) // longer than the buffer: it went straight through
+	} else {
+		a.pending++
+	}
+	return rotated, nil
 }
 
 // roll rotates and reports whether it did; a failure is kept in rollErr.
@@ -141,21 +182,29 @@ func (a *accessLogFile) takeRollErr() error {
 }
 
 // drop closes the file after a failed write or flush, discarding what the
-// buffer still holds, so the next line starts over with a fresh writer.
+// buffer still holds (counted as lost), so the next line starts over with a
+// fresh writer.
 func (a *accessLogFile) drop() {
 	if a.f != nil {
 		a.f.Close()
 		a.f = nil
 	}
 	a.bw.Reset(io.Discard)
+	a.lost.Add(a.pending)
+	a.pending = 0
+}
+
+// flushed moves the buffered lines to written after a successful flush.
+func (a *accessLogFile) flushed() {
+	a.written.Add(a.pending)
+	a.pending = 0
 }
 
 // rotate closes the file, renames it to its rolled name and opens a fresh
 // one. When the rename fails the old file is reopened and appended to, so
 // no line is lost.
 func (a *accessLogFile) rotate() error {
-	if err := a.bw.Flush(); err != nil {
-		a.drop()
+	if err := a.flush(); err != nil {
 		return err
 	}
 	err := a.f.Close()
@@ -196,8 +245,10 @@ func (a *accessLogFile) flush() error {
 	err := a.bw.Flush()
 	if err != nil {
 		a.drop()
+		return err
 	}
-	return err
+	a.flushed()
+	return nil
 }
 
 // oldestAccessLogLine reads the ts of the first line of an existing log;
@@ -228,10 +279,10 @@ func (a *accessLogFile) close() error {
 	if a.f == nil {
 		return nil
 	}
-	err := a.bw.Flush()
-	if cerr := a.f.Close(); err == nil {
-		err = cerr
+	if err := a.flush(); err != nil {
+		return err // flush dropped the file and counted the lines lost
 	}
+	err := a.f.Close()
 	a.f = nil
 	return err
 }
@@ -270,10 +321,18 @@ func (l *accessLogger) kickMaintenance() {
 	}()
 }
 
+// errAccessLogClosing aborts a maintenance step because the logger is
+// closing; it is not a failure, and the step runs again on the next start.
+var errAccessLogClosing = errors.New("access log closing")
+
 // maintain deletes rolled files older than keepDays (by modification time,
 // which a gzip keeps) and gzips the rest. Errors are logged once and left
-// for the next run.
+// for the next run. Close stops it between files and inside a gzip, so a
+// shutdown never waits for a large file to compress (#1284 review F6).
 func (l *accessLogger) maintain() {
+	if l.closing() {
+		return
+	}
 	dir, base := filepath.Split(l.set.path)
 	if dir == "" {
 		dir = "."
@@ -286,6 +345,9 @@ func (l *accessLogger) maintain() {
 	re := rolledAccessLogRe(base)
 	cutoff := l.set.now().Add(-time.Duration(l.set.keepDays) * 24 * time.Hour)
 	for _, de := range ents {
+		if l.closing() {
+			return
+		}
 		name := de.Name()
 		if !de.Type().IsRegular() || !re.MatchString(name) {
 			continue
@@ -306,16 +368,45 @@ func (l *accessLogger) maintain() {
 			continue
 		}
 		if !strings.HasSuffix(name, ".gz") {
-			if err := gzipAccessLogFile(full, info.ModTime()); err != nil {
+			if err := l.set.gzip(full, info.ModTime(), l.stop); errors.Is(err, errAccessLogClosing) {
+				return
+			} else if err != nil {
 				l.fail(err)
 			}
 		}
 	}
 }
 
+func (l *accessLogger) closing() bool {
+	select {
+	case <-l.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopReader fails with errAccessLogClosing once stop is closed, so a copy
+// through it ends within one read.
+type stopReader struct {
+	r    io.Reader
+	stop <-chan struct{}
+}
+
+func (s stopReader) Read(p []byte) (int, error) {
+	select {
+	case <-s.stop:
+		return 0, errAccessLogClosing
+	default:
+		return s.r.Read(p)
+	}
+}
+
 // gzipAccessLogFile replaces src with src.gz, written through a temporary
 // file and given src's modification time, so retention counts from the roll.
-func gzipAccessLogFile(src string, mtime time.Time) error {
+// When stop closes it gives up with errAccessLogClosing: the temporary file
+// is removed and src is kept for the next run.
+func gzipAccessLogFile(src string, mtime time.Time, stop <-chan struct{}) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -327,7 +418,7 @@ func gzipAccessLogFile(src string, mtime time.Time) error {
 		return err
 	}
 	zw := gzip.NewWriter(out)
-	_, err = io.Copy(zw, in)
+	_, err = io.Copy(zw, stopReader{r: in, stop: stop})
 	if cerr := zw.Close(); err == nil {
 		err = cerr
 	}

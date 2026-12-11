@@ -21,7 +21,8 @@ package main
 // resolve the address that is then masked, and Upgrade only to set ws.
 // Cookie, Authorization and Sec-WebSocket-Key are never read, nor are
 // response headers or bodies. The values of secret query keys (accessLogSecretQueryKeys) are
-// replaced with REDACTED, in the URI and the Referer alike.
+// replaced with REDACTED, in the URI and the Referer alike, and the userinfo
+// (user:pass@) of an absolute URL is dropped from both.
 
 import (
 	"bufio"
@@ -34,6 +35,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -108,6 +110,8 @@ type AccessLogConfig struct {
 	KeepDays int `json:"keepDays,omitempty"`
 	// ClientIPHeader names a header carrying the client address (e.g.
 	// CF-Connecting-IP), believed only from a webSocket.trustedProxies peer.
+	// When it arrives as several lines only the last one is read: that is
+	// the one the trusted proxy added, the earlier ones came from the client.
 	ClientIPHeader string `json:"clientIPHeader,omitempty"`
 }
 
@@ -124,6 +128,11 @@ type accessLogSettings struct {
 	flushEvery     time.Duration
 	maintainEvery  time.Duration
 	now            func() time.Time
+	// gzip compresses one rolled file (gzipAccessLogFile); tests replace it.
+	gzip func(src string, mtime time.Time, stop <-chan struct{}) error
+	// sink wraps the file the buffer writes to; nil in production, a
+	// failing writer in tests.
+	sink func(*os.File) io.Writer
 }
 
 // accessLogSettings resolves the accessLog block; ok is false when the log
@@ -226,9 +235,17 @@ type accessLogLine struct {
 }
 
 // AccessLogStats is the /api/perf accessLog block; absent when the log is off.
+// A recorded line ends up in one of written (it reached the file), dropped
+// (the queue was full, or the logger closed) or lost (it reached the writer
+// but a write or flush failed, e.g. a full disk). The one exception is a
+// request that records in the instant Close finishes draining the queue:
+// its line is in none of them.
+// writeErrors counts failed file operations, not lines: one failed flush
+// can lose many lines, and a failed roll, gzip or prune loses none.
 type AccessLogStats struct {
 	Written     uint64 `json:"written"`
 	Dropped     uint64 `json:"dropped"`
+	Lost        uint64 `json:"lost"`
 	WriteErrors uint64 `json:"writeErrors"`
 	Rotations   uint64 `json:"rotations"`
 	Queued      int    `json:"queued"`
@@ -248,7 +265,9 @@ type accessLogger struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	written, dropped, writeErrors atomic.Uint64
+	// written and lost live on out, which knows when a line reached the
+	// file.
+	dropped, writeErrors atomic.Uint64
 
 	// maintenance (compress + prune rolled files) runs on a goroutine of its
 	// own, started on demand, so a 50 MB gzip never stalls the writer.
@@ -286,7 +305,10 @@ func newAccessLogger(set accessLogSettings, logf func(string, ...interface{})) (
 	if set.maintainEvery <= 0 {
 		set.maintainEvery = accessLogMaintainEvery
 	}
-	out, err := openAccessLogFile(set.path, set.maxBytes, set.now)
+	if set.gzip == nil {
+		set.gzip = gzipAccessLogFile
+	}
+	out, err := openAccessLogFileWith(set.path, set.maxBytes, set.now, set.sink)
 	if err != nil {
 		return nil, fmt.Errorf("access log: %w", err)
 	}
@@ -323,8 +345,9 @@ func (l *accessLogger) Stats() *AccessLogStats {
 		return nil
 	}
 	return &AccessLogStats{
-		Written:     l.written.Load(),
+		Written:     l.out.written.Load(),
 		Dropped:     l.dropped.Load(),
+		Lost:        l.out.lost.Load(),
 		WriteErrors: l.writeErrors.Load(),
 		Rotations:   l.out.rotations.Load(),
 		Queued:      len(l.ch),
@@ -333,8 +356,9 @@ func (l *accessLogger) Stats() *AccessLogStats {
 }
 
 // Close writes what is queued, flushes and closes the file, and waits for a
-// maintenance run in flight. Lines recorded afterwards are dropped. Safe to
-// call twice and on the off logger.
+// maintenance run in flight, which closing l.stop cancels within one read
+// (a gzip in progress is abandoned and redone on the next start). Lines
+// recorded afterwards are dropped. Safe to call twice and on the off logger.
 func (l *accessLogger) Close() error {
 	if l == nil {
 		return nil
@@ -398,20 +422,19 @@ func (l *accessLogger) write(buf *bytes.Buffer, enc *json.Encoder, e *accessLogE
 	buf.Reset()
 	line := l.line(e)
 	if err := enc.Encode(&line); err != nil {
+		l.out.lost.Add(1)
 		l.fail(err)
 		return
 	}
-	rotated, err := l.out.write(buf.Bytes())
+	rotated, err := l.out.write(buf.Bytes()) // counts the line written or lost
 	if rerr := l.out.takeRollErr(); rerr != nil {
 		l.fail(rerr)
 	}
+	if rotated { // also when the line then failed: the rolled file is there
+		l.kickMaintenance()
+	}
 	if err != nil {
 		l.fail(err)
-		return
-	}
-	l.written.Add(1)
-	if rotated {
-		l.kickMaintenance()
 	}
 }
 
@@ -421,8 +444,10 @@ func (l *accessLogger) flushOut() {
 	}
 }
 
-// fail counts a lost line and logs the first error only, so a full disk
-// does not flood the server log as well.
+// fail counts one failed file operation (an encode, write, flush, roll,
+// gzip or prune) in writeErrors and logs the first error only, so a full
+// disk does not flood the server log as well. It does not count lines: the
+// lines an operation lost are counted in lost where they were lost.
 func (l *accessLogger) fail(err error) {
 	l.writeErrors.Add(1)
 	l.errOnce.Do(func() {
@@ -439,12 +464,12 @@ func (l *accessLogger) line(e *accessLogEntry) accessLogLine {
 		IP:      maskClientIP(ip, l.set.v4Bits, l.set.v6Bits),
 		Method:  clipString(e.method, accessLogMaxShort),
 		Host:    clipString(e.host, accessLogMaxHost),
-		URI:     clipString(redactQuery(e.uri), accessLogMaxURI),
+		URI:     clipString(redactQuery(stripUserinfo(e.uri)), accessLogMaxURI),
 		Status:  e.status,
 		Bytes:   e.bytes,
 		DurMS:   math.Round(float64(e.dur)/float64(time.Microsecond)) / 1000,
 		UA:      clipString(e.ua, accessLogMaxUA),
-		Referer: clipString(redactQuery(e.referer), accessLogMaxReferer),
+		Referer: clipString(redactQuery(stripUserinfo(e.referer)), accessLogMaxReferer),
 		Proto:   clipString(e.proto, accessLogMaxShort),
 		WS:      e.ws,
 	}
@@ -486,6 +511,33 @@ func maskClientIP(ip net.IP, v4Bits, v6Bits int) string {
 		return v6.Mask(net.CIDRMask(v6Bits, 128)).String() + "/" + strconv.Itoa(v6Bits)
 	}
 	return ""
+}
+
+// stripUserinfo drops the userinfo (user:pass@) of an absolute URL, as in an
+// absolute-form request target (GET http://user:pass@host/x HTTP/1.1, which
+// Go accepts) or a Referer. Anything else is returned as is, without
+// allocating.
+func stripUserinfo(s string) string {
+	i := strings.Index(s, "://")
+	if i <= 0 {
+		return s
+	}
+	for j := 0; j < i; j++ { // a scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+		c := s[j]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || j > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			return s
+		}
+	}
+	auth := i + 3
+	end := len(s)
+	if k := strings.IndexAny(s[auth:], "/?#"); k >= 0 {
+		end = auth + k
+	}
+	at := strings.LastIndexByte(s[auth:end], '@')
+	if at < 0 {
+		return s
+	}
+	return s[:auth] + s[auth+at+1:]
 }
 
 // redactQuery replaces the value of every secret query key in s (a request
@@ -586,7 +638,7 @@ func (l *accessLogger) wrap(next http.Handler) http.Handler {
 		e.remoteAddr = r.RemoteAddr
 		e.xff = r.Header["X-Forwarded-For"]
 		if hdrKey != "" {
-			e.hdrIP = firstHeader(r.Header[hdrKey])
+			e.hdrIP = lastHeader(r.Header[hdrKey])
 		}
 		e.method, e.host, e.uri, e.proto = r.Method, r.Host, r.RequestURI, r.Proto
 		e.ua = firstHeader(r.Header["User-Agent"])
@@ -608,6 +660,19 @@ func firstHeader(v []string) string {
 		return ""
 	}
 	return v[0]
+}
+
+// lastHeader is the last line of a header. For clientIPHeader it is the one
+// to believe (#1284 review F4): a trusted proxy that appends its line
+// rather than replacing the header leaves the client's own lines before
+// it, so a first-line rule would let a client spoof its address past the
+// proxy. A proxy that replaces the header sends one line, which is also the
+// last.
+func lastHeader(v []string) string {
+	if len(v) == 0 {
+		return ""
+	}
+	return v[len(v)-1]
 }
 
 // accessLogWriter records the status and the bytes written, and passes

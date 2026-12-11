@@ -105,7 +105,7 @@
     "keepDays": 14,
     "_comment_keepDays": "Rolled files are deleted this many days after they rolled (1-366, default 14). Checked at startup, after every roll and hourly. With the daily roll, no line is kept much longer than keepDays plus one day.",
     "clientIPHeader": "",
-    "_comment_clientIPHeader": "Optional header with the client address set by a CDN, e.g. CF-Connecting-IP. Believed ONLY when the request comes from an address in webSocket.trustedProxies, the same rule as X-Forwarded-For; from anyone else it is ignored. Without it, the client is resolved like the per-IP limits: X-Forwarded-For from a trusted proxy, walked from the right."
+    "_comment_clientIPHeader": "Optional header with the client address set by a CDN, e.g. CF-Connecting-IP. Believed ONLY when the request comes from an address in webSocket.trustedProxies, the same rule as X-Forwarded-For; from anyone else it is ignored. Sent as several header lines, only the last one is read (the one the proxy added). Without it, the client is resolved like the per-IP limits: X-Forwarded-For from a trusted proxy, walked from the right."
   },
   "https": {
     "cert": "/path/to/cert.pem",
