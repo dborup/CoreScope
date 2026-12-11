@@ -1898,6 +1898,9 @@ body.scroll-locked { overflow: hidden; }
 .badge-repeater {
   background: var(--nav-bg); color: var(--nav-text);
 }
+/* #1247: the source line under "Exit node" in the observer detail page's
+ * Type card ("reported by the device" / "by firmware rule"). */
+.obs-role-source { font-size: 0.7em; font-weight: 400; margin-top: 2px; }
 /* Observer IATA pill rendered inline next to observer name on packets (#1188).
  * Visually similar to .badge-region but distinct so the row badge and the
  * inline-with-observer badge can be styled independently in future themes. */
@@ -2547,7 +2550,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   font-family: var(--font); transition: all .15s;
 }
 .node-tab:hover { color: var(--text); }
-.node-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+/* #1265: the text uses --link-color (the AA text blue of each theme); the
+ * --accent underline stays the operator's brand. #4a9eff text on the light
+ * page background was 2.52:1. */
+.node-tab.active { color: var(--link-color); border-bottom-color: var(--accent); font-weight: 600; }
 .nodes-filters { display: flex; gap: 8px; align-items: center; }
 .nodes-filters select {
   padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
@@ -3512,6 +3518,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .col-resize-handle:hover::after, .col-resize-handle.active::after {
   background: var(--accent); opacity: 0.6;
 }
+/* #1265: app.js gives the last th no handle; when priority hiding
+ * (.col-hidden) leaves an earlier th last on screen, its handle stuck 4px
+ * out of the table. That made .table-fluid-wrap a 4px horizontal scroller
+ * inside the page's own scroller, which crashed axe's color-contrast rule
+ * (nested scroll-region grid) on /nodes, so the page went unchecked. */
+.data-table th:not(.col-hidden):not(:has(~ th:not(.col-hidden))) > .col-resize-handle { display: none; }
 
 /* Encrypted channels de-emphasized */
 button.ch-item.ch-item-encrypted { opacity: 0.5; }
@@ -4374,7 +4386,8 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 
 .meshcore-marker { background: none !important; border: none !important; }
 .marker-stale { opacity: 0.7; filter: grayscale(90%) brightness(0.8); }
-.last-seen-active { color: var(--status-green); }
+/* #1265: text variant (#1719); --status-green is the swatch hue, 2.1:1 on light. */
+.last-seen-active { color: var(--status-green-text); }
 .last-seen-stale { color: var(--text-muted); }
 
 /* === Node Analytics === */
@@ -5872,7 +5885,10 @@ th.sort-active { color: var(--accent, #60a5fa); }
   /* #1407 — per-role text colors paired with each --mc-role-X bg so
    * .mc-pill (and any badge using the var) hits WCAG 1.4.3 AA against
    * the active preset. Wong defaults all clear 4.5:1 with dark text;
-   * preset overrides live in body[data-cb-preset="..."] blocks below. */
+   * preset overrides live in body[data-cb-preset="..."] blocks below.
+   * #1265: these are the pre-script values only. roles.js
+   * syncRoleTextColors() re-derives each one on <body> from the role
+   * colour in effect (server nodeColors, a customizer pick, a preset). */
   --mc-role-repeater-text:  #1a1a1a;
   --mc-role-companion-text: #1a1a1a;
   --mc-role-room-text:      #1a1a1a;
@@ -7860,6 +7876,18 @@ body.embed .warmup-pills { display: none !important; }
    is set again here. */
 .map-popup-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: flex-start; }
 .map-popup-tools:empty { display: none; }
+/* #1256: a popup too tall for the map scrolls (MapChromeFit maxHeight); its
+   footer (View Node, Show Neighbors and the actions) stays at the bottom of
+   what shows, so none of them is scrolled out of reach, and its top line
+   shows that the content goes on above it (PR#1264 review F1). Only a
+   scrolled popup is changed. */
+.leaflet-popup-scrolled .map-popup-foot {
+  position: sticky; bottom: 0; z-index: 1;
+  padding-bottom: 2px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border);
+}
+.leaflet-popup-scrolled .map-popup-foot .map-popup-tools { margin-top: 2px; }
 /* #1146: the station photo in a node popup, as wide as the popup's text
  * (the percentage width adds nothing to Leaflet's width measurement; the
  * E2E pins that the popup keeps its width). The fixed height keeps it from

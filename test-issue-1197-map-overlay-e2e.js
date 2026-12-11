@@ -43,7 +43,8 @@
  *   nowhere in the DOM.
  *
  * The default phone path (PR#1240 review F2, F3), at 375x560 light,
- * 360x640 dark, 640x360 dark and 740x360 light (landscape phones, #1271)
+ * 360x640 dark, 640x360 dark and 740x360 light (landscape phones, #1271;
+ * at 740x360 #1256 caps a marker popup's height on open, PR#1264)
  * with touch and clustering on (the default), every step a
  * real tap: cold #/home, the bottom bar's Map tab, the clusters down to
  * the Aarhus marker, the marker. The popup docks as a sheet at the map's
@@ -653,9 +654,10 @@ async function main() {
       const raw = JSON.stringify(nb).toLowerCase();
       for (const sec of SECRETS) assert.ok(!raw.includes(sec.toLowerCase()), 'served: ' + sec);
     });
-    // 640x360 and 740x360: landscape phones, a side sheet. At 740x360 the
-    // Map Controls panel starts open (wider than a phone's 640 px) and lay
-    // over the sheet's x (#1271): it is closed by a real tap there too.
+    // 640x360 and 740x360: landscape phones, a side sheet. At 740x360
+    // #1256 caps a marker popup's height on open (PR#1264), and the Map
+    // Controls panel starts open (wider than a phone's 640 px) and lay over
+    // the sheet's x (#1271): it is closed by a real tap there too.
     for (const [theme, viewport, mode] of [['light', { width: 375, height: 560 }, 'full'], ['dark', { width: 360, height: 640 }, 'full'],
       ['dark', { width: 640, height: 360 }, 'side'], ['light', { width: 740, height: 360 }, 'side']]) {
       const label = 'phone-' + viewport.width + 'x' + viewport.height;

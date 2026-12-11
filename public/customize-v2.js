@@ -1585,6 +1585,10 @@
         }
       }
     }
+    // #1265 — pair each role colour now in effect with AA pill text
+    // (roles.js). Runs on every pipeline pass, so a server palette, a
+    // customizer pick and a reset all re-derive it.
+    if (typeof window.syncRoleTextColors === 'function') window.syncRoleTextColors();
 
     // Type colors → CSS vars + global objects
     var tc = effectiveConfig.typeColors;
@@ -2268,6 +2272,8 @@
       '.cust-terrain-row label{font-size:12px;font-weight:600;margin:0;display:block}',
       '.cust-terrain-row input[type="number"]{width:88px;min-height:48px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--input-bg);color:var(--text);box-sizing:border-box;touch-action:manipulation}',
       '.cust-terrain-row input[type="number"]:focus{outline:none;border-color:var(--accent)}',
+      // #1183 M4 — the read-only Observer score values.
+      '.cust-score-val{font-size:13px;color:var(--text);white-space:nowrap}',
       '#cv2-terrain-model{min-height:48px;touch-action:manipulation}',
       // Colour swatches are a compact 40x32 on a pointer device. On touch
       // they are the tap target, so they take the 48px floor there.
@@ -2901,6 +2907,7 @@
       _renderDHMOverlaySettings() +
       _renderHeritageSettings() +
       _renderDagiSettings() +
+      '<div data-cv2-observer-score-mount></div>' +
       _renderSkraafotoSettings() +
       _renderReachSettings() +
       _renderMomentsSettings() +
@@ -3499,6 +3506,121 @@
       '<p class="cust-hint" style="font-size:12px;color:var(--text-muted);margin-bottom:8px">The Danish area filter (kommune, landsdel, region, postnummer) on Nodes, Packets, Map, Live and Analytics.</p>' +
       check('showControl', 'Show the Danish area filter', 'Off: the control is hidden, and a link\u2019s area (kommune=, postnr=, \u2026) is removed and not applied. Your saved area comes back when you turn it on.') +
       check('showHiddenNotice', 'Show the note about nodes with no position', 'The line that says how many nodes no area filter can include, because they have no position.');
+  }
+
+  // ── #1183 M4 Observer score (read-only) ──
+  // The operator's observerScore (window.OBSERVER_SCORE_CONFIG, from
+  // /api/config/client) as observer-score.js resolves it, the Online/Stale
+  // thresholds and the clock limits. Informational only: no control, no
+  // storage, no import/export key and no badge (the owner decision on the
+  // M4 plan). Built with createElement/textContent; doc is the document (a
+  // fake in tests). null without the score module.
+  function _scoreDuration(ms) {
+    return ms % 3600000 === 0 ? ms / 3600000 + ' h' : Math.round(ms / 60000) + ' min';
+  }
+
+  function _buildObserverScoreSettings(doc) {
+    var S = window.ObserverScore;
+    if (!S || typeof S.resolveConfig !== 'function') return null;
+    var fromServer = !!(window.OBSERVER_SCORE_CONFIG && typeof window.OBSERVER_SCORE_CONFIG === 'object');
+    var cfg = S.resolveConfig(window.OBSERVER_SCORE_CONFIG);
+    var th = typeof window.observerStatusThresholds === 'function' ? window.observerStatusThresholds() : null;
+    var clock = window.OBSERVER_SKEW_LIMITS_SEC;
+    var UI = window.ObserverScoreUI;
+    var guide = UI && typeof UI.guideUrl === 'function' ? UI.guideUrl('observer-score') : '';
+    var el = function (tag, cls, text) {
+      var n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    };
+    var note = function (text) {
+      var p = el('p', 'cust-hint', text);
+      p.style.fontSize = '12px';
+      p.style.color = 'var(--text-muted)';
+      p.style.marginBottom = '8px';
+      return p;
+    };
+    var sec = el('div');
+    sec.setAttribute('data-cv2-observer-score-section', '');
+    var row = function (key, label, value) {
+      var r = el('div', 'cust-terrain-row');
+      var left = el('div');
+      var lab = el('span', null, label);
+      lab.style.fontSize = '12px';
+      lab.style.fontWeight = '600';
+      left.appendChild(lab);
+      r.appendChild(left);
+      var v = el('span', 'cust-score-val', value);
+      v.setAttribute('data-cv2-observer-score', key);
+      r.appendChild(v);
+      sec.appendChild(r);
+    };
+    var title = el('p', 'cust-section-title', 'Observer score');
+    title.style.fontSize = '14px';
+    title.style.margin = '16px 0 8px';
+    sec.appendChild(title);
+    sec.appendChild(note('How the Observers list scores an observer out of 100. Each item costs at most its points.'));
+    // #1243 N1: the server always sends the block (the defaults when its
+    // config has no usable observerScore), so only OBSERVER_SCORE_SET says
+    // whether the operator set it.
+    var src = note(!fromServer
+      ? 'The server has not sent its score settings, so these are the built-in defaults.'
+      : window.OBSERVER_SCORE_SET === true
+        ? 'Set by the operator in the server config; anything it leaves out is the built-in default. Shown here for reference; it cannot be changed in this browser.'
+        : 'The built-in defaults: the operator has not set them in the server config. Shown here for reference; they cannot be changed in this browser.');
+    src.setAttribute('data-cv2-observer-score-source', '');
+    sec.appendChild(src);
+    var W = cfg.weights;
+    row('weights.reporting', 'Reporting', W.reporting + ' points');
+    row('weights.position', 'Position', W.position + ' points');
+    row('weights.packets', 'Packets', W.packets + ' points');
+    row('weights.clock', 'Clock', W.clock + ' points');
+    row('weights.neighbors', 'Neighbour reports', W.neighbors + ' points');
+    row('packetGapMinutes', 'Packets lag the status after', cfg.packetGapMinutes + ' min');
+    row('neighborsStaleHours', 'Neighbour reports stopped after', cfg.neighborsStaleHours + ' h');
+    row('offlineCap', 'Offline observers score at most', cfg.offlineCap + ' %');
+    if (th || clock) sec.appendChild(note('Shared with the Status column and the clock badge:'));
+    if (th) {
+      row('onlineMs', 'Online up to', _scoreDuration(th.onlineMs));
+      row('staleMs', 'Stale up to', _scoreDuration(th.staleMs));
+    }
+    if (clock) {
+      row('clockWarningSec', 'Clock warning from', _scoreDuration(clock.warning * 1000));
+      row('clockCriticalSec', 'Clock critical from', _scoreDuration(clock.critical * 1000));
+    }
+    if (guide) {
+      var p = note('');
+      var a = el('a', null, 'Observer score in the owner guide');
+      a.setAttribute('href', guide);
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener');
+      a.setAttribute('data-cv2-observer-score-guide', '');
+      // A tap target on a phone: the house's 44 px floor.
+      a.style.display = 'inline-flex';
+      a.style.alignItems = 'center';
+      a.style.minHeight = '44px';
+      a.style.fontSize = '13px';
+      a.style.color = 'var(--link-color)';
+      p.appendChild(a);
+      sec.appendChild(p);
+    }
+    return sec;
+  }
+
+  /** Fills the block into mount. A panel opened before /api/config/client
+   *  has landed shows the built-in defaults, so it is filled again once the
+   *  client config is in (if the panel is still open); a config that never
+   *  brings the block leaves the defaults. */
+  function _fillObserverScoreSettings(mount, doc) {
+    var sec = _buildObserverScoreSettings(doc);
+    mount.textContent = '';
+    if (!sec) return;
+    mount.appendChild(sec);
+    if (window.OBSERVER_SCORE_CONFIG) return;
+    Promise.resolve(window.MeshConfigReady).catch(function () {}).then(function () {
+      if (window.OBSERVER_SCORE_CONFIG && mount.isConnected) _fillObserverScoreSettings(mount, doc);
+    });
   }
 
   /* One monuments input: the checkbox, or a whole number by the rule; an
@@ -4218,6 +4340,8 @@
     var lsMount = container.querySelector('[data-cv2-live-scope-mount]');
     var lsEl = lsMount ? _buildLiveScopeSettings(document) : null;
     if (lsEl) lsMount.appendChild(lsEl);
+    var osMount = container.querySelector('[data-cv2-observer-score-mount]');
+    if (osMount) _fillObserverScoreSettings(osMount, document);
     _bindEvents(container);
   }
 
@@ -5388,6 +5512,9 @@
     isValidLiveScopeSetting: isValidLiveScopeSetting,
     liveScopeSettings: liveScopeSettings,
     setLiveScopeSetting: setLiveScopeSetting,
-    buildLiveScopeSettings: _buildLiveScopeSettings
+    buildLiveScopeSettings: _buildLiveScopeSettings,
+    // #1183 M4 — exposed for tests; see test-issue-1183-m4-score-readonly.js.
+    buildObserverScoreSettings: _buildObserverScoreSettings,
+    fillObserverScoreSettings: _fillObserverScoreSettings
   };
 })();

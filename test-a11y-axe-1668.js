@@ -39,6 +39,7 @@ const path = require('path');
 // (e.g. CI lint passes, or the sanity self-test below).
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const BASE_ORIGIN = new URL(BASE).origin;
 const ROUTES_FILTER = (process.env.AXE_ROUTES_ONLY || '').split(',').filter(Boolean);
 const SHOT_DIR = process.env.AXE_SCREENSHOT_DIR || '/tmp/axe-1668';
 const ALLOWLIST_PATH = path.join(__dirname, 'tests', 'a11y-allowlist.yaml');
@@ -341,6 +342,77 @@ function reportStaleAllowlist(allowlist, cfg) {
   return { stale, fail: !!(cfg && cfg.strict_unused) };
 }
 
+// #1265: axe reports a rule that THREW as `incomplete`, with an
+// `error-occurred` check on its node (and `error` on the rule), and with no
+// passes or violations. On /map the color-contrast rule threw on Leaflet's
+// `mix-blend-mode: plus-lighter` tiles, so a page with 20 failing pills
+// scanned clean. An errored rule is an unevaluated rule: list it so the
+// cell fails.
+function axeRuleErrors(result) {
+  const out = [];
+  for (const r of (result && result.incomplete) || []) {
+    let msg = r.error ? (r.error.message || String(r.error)) : null;
+    for (const node of r.nodes || []) {
+      for (const c of [].concat(node.any || [], node.all || [], node.none || [])) {
+        if (c && c.id === 'error-occurred') {
+          msg = msg || (c.data && c.data.message) || c.message || 'error-occurred';
+        }
+      }
+    }
+    if (msg) out.push({ rule: r.id, error: String(msg).slice(0, 300) });
+  }
+  return out;
+}
+
+// Score one cell: allowlist-filtered violations PLUS every errored rule.
+// Pure, so the selftest can prove an axe error fails the cell.
+function scoreCell(route, result, rules, allowlist) {
+  let raw = 0, suppressed = 0, net = 0;
+  const details = [];
+  for (const v of (result && result.violations) || []) {
+    if (!rules.includes(v.id)) continue; // narrow safeguard
+    for (const node of v.nodes) {
+      raw++;
+      const m = matchViolation(route, v.id, node, allowlist);
+      if (m.allowed && !m.overflow) {
+        suppressed++;
+      } else if (m.allowed && m.overflow) {
+        // #1706 finding 1: count_max breached → unbounded growth.
+        // Fail the gate so the allowlist re-trips CI for a human review.
+        net++;
+        details.push({
+          rule: v.id,
+          selector: node.target,
+          overflow: `count_max=${m.entry.count_max} exceeded (matched=${m.entry._matchCount}) for pattern=${m.entry.selector_pattern} issue=#${m.entry.issue}`,
+        });
+      } else {
+        net++;
+        details.push({
+          rule: v.id,
+          selector: node.target,
+          html: node.html && node.html.slice(0, 200),
+          message: node.failureSummary,
+        });
+      }
+    }
+  }
+  for (const e of axeRuleErrors(result)) {
+    if (!rules.includes(e.rule)) continue;
+    net++;
+    details.push({ rule: e.rule, axeError: e.error });
+  }
+  return { raw, suppressed, net, details };
+}
+
+// #1265: basemap tiles come from external hosts. Whether they have loaded
+// when axe scans decided whether color-contrast evaluated /map (tiles
+// absent) or threw (tiles present). Every cross-origin image is aborted in
+// the gate, so the scan is the same on every run and every host. Pure.
+function isStubbedExternalImage(url, resourceType, baseOrigin) {
+  if (resourceType !== 'image') return false;
+  try { return new URL(url).origin !== baseOrigin; } catch (_) { return false; }
+}
+
 // ---------------------------------------------------------------------------
 
 async function setTheme(page, theme) {
@@ -468,6 +540,9 @@ async function main() {
           contentType: 'application/json',
           body: JSON.stringify({ sources: [], sampleAt: '' }),
         }));
+        await context.route((url) => url.origin !== BASE_ORIGIN, (route) => (
+          isStubbedExternalImage(route.request().url(), route.request().resourceType(), BASE_ORIGIN)
+            ? route.abort() : route.continue()));
         await context.addInitScript((t) => {
           try {
             localStorage.setItem('meshcore-theme', t);
@@ -480,36 +555,10 @@ async function main() {
         for (const route of routesToRun) {
           const page = await context.newPage();
           let raw = 0, suppressed = 0, net = 0;
-          const violationsDetail = [];
+          let violationsDetail = [];
           try {
             const result = await runRoute(page, route, theme, vp.rules, AxeBuilder);
-            for (const v of result.violations) {
-              if (!vp.rules.includes(v.id)) continue; // narrow safeguard
-              for (const node of v.nodes) {
-                raw++;
-                const m = matchViolation(route, v.id, node, allowlist);
-                if (m.allowed && !m.overflow) {
-                  suppressed++;
-                } else if (m.allowed && m.overflow) {
-                  // #1706 finding 1: count_max breached → unbounded growth.
-                  // Fail the gate so the allowlist re-trips CI for a human review.
-                  net++;
-                  violationsDetail.push({
-                    rule: v.id,
-                    selector: node.target,
-                    overflow: `count_max=${m.entry.count_max} exceeded (matched=${m.entry._matchCount}) for pattern=${m.entry.selector_pattern} issue=#${m.entry.issue}`,
-                  });
-                } else {
-                  net++;
-                  violationsDetail.push({
-                    rule: v.id,
-                    selector: node.target,
-                    html: node.html && node.html.slice(0, 200),
-                    message: node.failureSummary,
-                  });
-                }
-              }
-            }
+            ({ raw, suppressed, net, details: violationsDetail } = scoreCell(route, result, vp.rules, allowlist));
           } catch (err) {
             // Probe errors should NOT silently pass — treat as a hard failure
             // so route regressions (server 500, hash route 404, JS crash) surface.
@@ -585,6 +634,9 @@ module.exports = {
   violationAllowed,
   matchViolation,
   reportStaleAllowlist,
+  axeRuleErrors,
+  scoreCell,
+  isStubbedExternalImage,
   analyticsTabOf,
   ROUTES,
   THEMES,
