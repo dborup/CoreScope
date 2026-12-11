@@ -7,7 +7,7 @@ The customizer changes how CoreScope looks and behaves in your browser: colours,
 - **On a computer:** click the palette button (**Customize**) at the top right, next to search and favorites.
 - **On a phone:** tap **More** in the bottom bar, then **Customize**.
 
-The panel opens on the **Theme** tab. Close it with the **×** in its header.
+The first time, the panel opens on the **Theme** tab. After that it opens on the tab you used last, until you reload the page. Close it with the **×** in its header.
 
 Your changes show at once and are kept in this browser only. Other visitors do not see them, and another browser or device starts from the site's own settings.
 
@@ -23,7 +23,7 @@ The operator can hide tabs for everyone (see [For operators](#for-operators)). T
 
 Eight ready-made themes: **Default** (MeshCore blue), **Ocean**, **Forest**, **Sunset**, **Monochrome**, **High Contrast**, **Midnight** and **Ember**. The one in use is highlighted.
 
-A preset sets the page colours for light and dark mode together. Picking one **replaces most of your other customizer changes**, including Display settings such as timestamps and the distance unit. **Default** removes them. Your [colour-blind pick](#colour-blind-palettes), base map, **Show encrypted channels** and **Path Display** choices stay. To keep your changes, [download them](#export) first.
+A preset sets the page colours for light and dark mode together. **High Contrast** also sets the [node role colours](#node-role-colours) and the packet type colours. Picking one **replaces most of your other customizer changes**, including Display settings such as timestamps and the distance unit. **Default** removes them. Your [colour-blind pick](#colour-blind-palettes), base map, **Show encrypted channels** and **Path Display** choices stay. To keep your changes, [download them](#export) first.
 
 ### Colours
 
@@ -47,7 +47,7 @@ One colour per role: **Repeater**, **Companion**, **Room Server**, **Sensor** an
 
 ### Colour-blind palettes
 
-Under **Optional: Colorblind-Safe Preset** you can swap the role and status colours for a palette made for colour vision deficiency:
+Under **Optional: Colorblind-Safe Preset** you can swap the map and chart colours for a palette made for colour vision deficiency: the five node role colours, the confirmed / suspected / unknown colours of multi-byte paths, the route and heat map ramps, and the Live moments, follow and scope colours. The page's **Healthy**, **Warning** and **Error** colours stay as they are.
 
 - **No preset (use operator / custom colors)**: the default.
 - **Default (Wong 2011)**

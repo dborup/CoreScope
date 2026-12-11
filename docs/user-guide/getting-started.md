@@ -32,6 +32,9 @@ Each card shows:
 - **Status**: **Active**, **Degraded** or **Silent**, with how long ago the node was heard. Companions and sensors are not expected to transmit all the time, so they show **Quiet** instead of Degraded.
 - **All traffic · 24 h**, **Direct observers** and **Direct SNR**.
 - **Heard directly by**: the observers that heard the node without a relay in between, and how many heard it via a relay.
+- **Status evidence**, a folded list: when the node last sent an advert and last relayed, the 24-hour window, the change against the day before, and its hops.
+- For a repeater: its observed advert intervals, **Zero-hop** and **Flood**. These are estimates from received adverts, not the node's settings. **Route classes provisional** means the split between the two may still change.
+- For a repeater or room server, on a site with recommended advert settings: an **Advert settings** line that says whether the intervals differ from what the site recommends.
 - A bar chart of the node's transmissions over the last 24 hours.
 - Buttons: **Node page →**, **Full health →** and **View packets →**. A node that is also an observer has an **Observer page →** button too.
 
@@ -49,7 +52,14 @@ Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Ob
 
 On a site that has the Danish areas turned on, Home has a **Find your area** box. Type a four-digit **Postnummer** (for example 8000) and click **Find**.
 
-The answer shows the area's name and population, and counts for the last 24 hours: **Repeaters active**, **Companions**, **Rooms**, **Observers heard**, **Heard, 24 h** and **Relayed, 24 h**. It lists the busiest repeaters and notes what the area is missing, such as "No observer here yet".
+The answer shows the area's name and population, then:
+
+- **Repeaters active**: how many of the repeaters placed in the area are active, out of all of them.
+- **Companions** and **Rooms**: every node of that role placed in the area, heard recently or not.
+- **Observers heard**: the area's observers that heard something in the last 24 hours, out of all of them.
+- **Heard, 24 h** and **Relayed, 24 h**: the transmissions heard in the area, and relayed by its nodes, in the last 24 hours.
+
+The answer also lists the busiest repeaters and notes what the area is missing, such as "No observer here yet".
 
 The page address changes to `#/home?postnr=8000`, so you can bookmark the answer. Links under it open the **Map**, **Live**, **Nodes** and **Area analytics** pages filtered to that area. **Share** copies a link to the area; on a phone or tablet it opens the share sheet instead.
 
