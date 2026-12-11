@@ -236,6 +236,7 @@ function makeHarness() {
   load('public/channels.js');
 
   h.page = pageMod;
+  h.ctx = ctx;
   h.errors = errors;
   h.msgEl = () => el('chMessages');
   h.scrollBtn = () => el('chScrollBtn');
@@ -252,7 +253,7 @@ function makeHarness() {
   return h;
 }
 
-console.log('\n=== #314 channels: the message scroll listener survives teardown ===');
+if (require.main === module) console.log('\n=== #314 channels: the message scroll listener survives teardown ===');
 
 test('channels.js registers a page with init and destroy', () => {
   const h = makeHarness();
@@ -347,7 +348,12 @@ test('the listener still works on a page opened after a destroy', async () => {
     'the reopened page still toggles the button');
 });
 
-runQueue().then(() => {
-  console.log(`\n${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
-});
+// test-issue-1033-region-toggle.js drives channels.js through this harness.
+module.exports = { makeHarness };
+
+if (require.main === module) {
+  runQueue().then(() => {
+    console.log(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed === 0 ? 0 : 1);
+  });
+}

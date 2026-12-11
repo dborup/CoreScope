@@ -15,6 +15,8 @@
  * way and stay open. A selection saved in storage is in ?region= as soon as
  * Channels opens from the nav. On a 375x560 phone the Nodes and Packets menus
  * show all 6 regions above the bottom nav, in 44 px rows.
+ * A change does not move the open menu: two quick taps at the spots
+ * measured when it opened hit the rows they aimed at (Packets, Channels).
  *
  * The fixture has 4 regions (pill mode), so /api/config/regions is stubbed
  * with 6: the fixture's 4 observer IATAs, which the server filters on, plus
@@ -291,6 +293,61 @@ async function phoneMenuFits(browser) {
   await ctx.close();
 }
 
+// #1033 G1: a change must not move the open menu. On Packets the first
+// untick shows the filter bar's "Clear" button above the trigger, and on
+// Channels the right-aligned trigger changes width with its label; both
+// used to carry the menu with them, so a quick second tap landed on the
+// wrong row ("Only this" on MRY selected OAK). Two quick real taps, or
+// clicks, at the spots measured when the menu opened.
+async function menuHoldsStill(browser) {
+  const cases = [];
+  for (const [w, h] of [[375, 560], [360, 640]]) {
+    cases.push(['packets', '#packetsRegionFilter', w, h, true]);
+    cases.push(['channels', '#chRegionFilter', w, h, true]);
+  }
+  cases.push(['channels', '#chRegionFilter', 1280, 800, false]);
+  for (const [route, sel, w, h, touch] of cases) {
+    const tag = w + 'x' + h + ' ' + route;
+    const ctx = await browser.newContext(Object.assign({ viewport: { width: w, height: h } }, touch ? { hasTouch: true, isMobile: true } : {}));
+    const page = await ctx.newPage();
+    await stubRegions(page);
+    await step(tag + ': untick SFO then "Only this" on MRY, tapped quickly at the measured spots, selects MRY; the menu does not move', async () => {
+      await page.goto(BASE + '/#/' + route, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(sel + ' .region-dropdown-trigger', { state: 'attached', timeout: 15000 });
+      const trigger = page.locator(sel + ' .region-dropdown-trigger');
+      if (!(await trigger.isVisible())) await page.locator('.filter-toggle-btn-mirror:visible').first().tap();
+      await press(page, touch, trigger);
+      const spots = () => page.evaluate((s) => {
+        const menu = document.querySelector(s + ' .region-dropdown-menu');
+        const mid = (el) => { const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; };
+        const m = menu.getBoundingClientRect();
+        const nav = document.querySelector('[data-bottom-nav]');
+        return {
+          open: !menu.hidden, vw: document.documentElement.clientWidth,
+          floor: nav && nav.getBoundingClientRect().height > 0 ? nav.getBoundingClientRect().top : innerHeight,
+          menu: [m.left, m.top, m.right, m.bottom].map(Math.round),
+          sfo: mid(menu.querySelector('input[data-region="SFO"]').closest('label')),
+          mry: mid(menu.querySelector('[data-region-only="MRY"]')),
+        };
+      }, sel);
+      const before = await spots();
+      assert(before.open, 'the menu did not open');
+      const hit = (p) => (touch ? page.touchscreen.tap(p.x, p.y) : page.mouse.click(p.x, p.y));
+      await hit(before.sfo);
+      await hit(before.mry);
+      await page.waitForTimeout(300); // a page that re-lays out a frame or two later
+      const after = await spots();
+      const got = await page.evaluate(() => RegionFilter.getSelected());
+      assert(after.open, 'the menu closed');
+      assert(same(got || [], ['MRY']), 'selected ' + JSON.stringify(got) + ', want ["MRY"]');
+      assert(JSON.stringify(after.menu) === JSON.stringify(before.menu), 'the menu moved ' + JSON.stringify(before.menu) + ' -> ' + JSON.stringify(after.menu));
+      const [l, , r, b] = after.menu;
+      assert(l >= 0 && r <= after.vw && b <= after.floor + 0.5, 'the menu is off the screen or under the bottom nav ' + JSON.stringify(after));
+    });
+    await ctx.close();
+  }
+}
+
 async function otherPages(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
@@ -335,6 +392,7 @@ async function run() {
     await otherPages(browser);
     await savedSelectionFromNav(browser);
     await phoneMenuFits(browser);
+    await menuHoldsStill(browser);
   } finally {
     await browser.close();
   }

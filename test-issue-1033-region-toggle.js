@@ -13,6 +13,11 @@
  *     rebuilt the menu hidden;
  *   - syncUrlRegion({ add: true }) (Channels) adds ?region= to a hash that
  *     has none; a plain sync only follows one that is already there.
+ *   - a change does not move the open menu on the screen, even when the
+ *     page re-lays out around its trigger (G1);
+ *   - Channels puts the selection in ?region= when its region load ends,
+ *     but not after the user has left Channels (G2, real channels.js in
+ *     the #314 harness).
  * The pill bar (4 regions or fewer) keeps its gesture: from All, a pill
  * click selects that region only.
  *
@@ -64,6 +69,7 @@ function makeContainer() {
       if (sel === '[data-region-group]') return this._picks || [];
       return [];
     },
+    contains(el) { return !!el && el === this._menu; },
   };
   return c;
 }
@@ -273,6 +279,83 @@ test('pill bar keeps its gesture: from All, a pill selects that region only', as
   assert.deepStrictEqual(sel(t.RF), ['OAK']);
   pill(t.container, 'SJC');
   assert.deepStrictEqual(sel(t.RF), ['OAK', 'SJC']);
+});
+
+// #1033 G1: the menu's spot on the screen, modelled as where CSS puts it
+// (100, 200) plus how far the trigger has moved plus the menu's own
+// left/top offsets, as getBoundingClientRect() reports it in a browser.
+function placeableMenu(t) {
+  const menu = t.container._menu;
+  const moved = { x: 0, y: 0 };
+  menu.style = {};
+  menu.getBoundingClientRect = () => ({
+    left: 100 + moved.x + (parseFloat(menu.style.left) || 0),
+    top: 200 + moved.y + (parseFloat(menu.style.top) || 0),
+  });
+  t.ctx.getComputedStyle = (el) => ({
+    left: (el.style && el.style.left) || '0px',
+    top: (el.style && el.style.top) || '0px',
+    getPropertyValue: () => '8',
+  });
+  const spot = () => { const r = menu.getBoundingClientRect(); return [r.left, r.top]; };
+  return { moved, spot };
+}
+
+test('an open menu stays put when a change moves its trigger (G1)', async () => {
+  const t = await openDropdown();
+  const m = placeableMenu(t);
+  // A page listener re-lays out around the trigger: Packets shows "Clear"
+  // (48 px down), Channels' right-aligned trigger narrows (32 px across).
+  t.RF.onChange(() => { m.moved.x += 32; m.moved.y += 48; });
+  tick(t.container, 'AAR');
+  assert.deepStrictEqual(m.spot(), [100, 200], 'after a toggle');
+  only(t.container, 'CPH');
+  assert.deepStrictEqual(m.spot(), [100, 200], 'after "Only this"');
+  assert.deepStrictEqual(sel(t.RF), ['CPH']);
+});
+
+test('a closed menu is not moved by a change (G1)', async () => {
+  const t = await openDropdown();
+  const m = placeableMenu(t);
+  t.container._menu.hidden = true;
+  t.RF.onChange(() => { m.moved.y += 48; });
+  tick(t.container, 'AAR');
+  assert.strictEqual(t.container._menu.style.top, undefined, 'no offset written on a closed menu');
+});
+
+// #1033 G2: Channels puts the selection in ?region= once the region list has
+// loaded, but only while Channels is still the route. Driven through the
+// real channels.js in the #314 harness, with a region load that the test
+// finishes by hand.
+const { makeHarness } = require('./test-issue-314-chscroll-listener.js');
+async function settle() { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); }
+async function channelsWithSlowRegions() {
+  const h = makeHarness();
+  const syncs = [];
+  let finish = null;
+  h.ctx.RegionFilter.init = () => new Promise((r) => { finish = r; });
+  h.ctx.RegionFilter.syncUrlRegion = (o) => syncs.push({ hash: h.ctx.location.hash, add: !!(o && o.add) });
+  await h.init();
+  assert.ok(finish, 'Channels asked RegionFilter to load');
+  return { h, syncs, finish: async () => { finish(); await settle(); } };
+}
+
+test('Channels: a region load that ends on Channels puts the selection in the URL (G2)', async () => {
+  const c = await channelsWithSlowRegions();
+  c.h.ctx.location.hash = '#/channels/%23test?node=Bob';
+  await c.finish();
+  assert.deepStrictEqual(c.syncs, [{ hash: '#/channels/%23test?node=Bob', add: true }]);
+});
+
+test('Channels: a region load that ends after leaving Channels leaves the URL alone (G2)', async () => {
+  const c = await channelsWithSlowRegions();
+  c.h.page.destroy();
+  c.h.navigateAway();
+  for (const hash of ['#/packets', '#/channel-stats?x=1', '#/nodes/abc']) {
+    c.h.ctx.location.hash = hash;
+    await c.finish();
+  }
+  assert.deepStrictEqual(c.syncs, [], 'synced on another page: ' + JSON.stringify(c.syncs));
 });
 
 (async () => {

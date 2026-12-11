@@ -261,16 +261,41 @@
     // #556: every user choice counts, changed or not, so an older entry's
     // link cannot override it on Back.
     noteChoice();
-    if (sameSelection(_selected, next)) {
+    return holdMenuDuring(container, function () {
+      if (sameSelection(_selected, next)) {
+        refresh(container);
+        return false;
+      }
+      _selected = next;
+      saveToStorage();
       refresh(container);
-      return false;
-    }
-    _selected = next;
-    saveToStorage();
-    refresh(container);
-    syncUrlRegion();
-    notify();
-    return true;
+      syncUrlRegion();
+      notify();
+      return true;
+    });
+  }
+
+  /**
+   * #1033: keep an open dropdown menu where it is on the screen while a
+   * change made in it runs. The change can move the trigger: the trigger
+   * label changes width (Channels' trigger is right-aligned, so the menu
+   * slid sideways), and a page's listener can re-lay out around it
+   * (Packets shows its "Clear" button, which pushed the menu 48 px down).
+   * Either way the rows moved under the finger, and a quick second tap hit
+   * the wrong row. The page listeners re-lay out synchronously, so the menu
+   * is put back right after the change, before the next paint. A resize
+   * still re-places it from scratch (watchMenu).
+   */
+  function holdMenuDuring(container, change) {
+    var menu = container && container.querySelector ? container.querySelector('.region-dropdown-menu') : null;
+    var before = menu && !menu.hidden && menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
+    var result = change();
+    if (!before || menu.hidden || !container.contains(menu)) return result;
+    var now = menu.getBoundingClientRect();
+    var cs = getComputedStyle(menu);
+    if (Math.abs(now.left - before.left) > 0.5) menu.style.left = (parseFloat(cs.left) + before.left - now.left) + 'px';
+    if (Math.abs(now.top - before.top) > 0.5) menu.style.top = (parseFloat(cs.top) + before.top - now.top) + 'px';
+    return result;
   }
 
   /** #416: what picking `group` selects — its codes, or all regions (null)
