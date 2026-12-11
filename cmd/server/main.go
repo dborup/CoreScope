@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -68,6 +69,10 @@ var (
 	shutdownDrainTimeout = 15 * time.Second
 	shutdownTimeout      = 25 * time.Second
 )
+
+// listenHTTP opens the HTTP listener. A variable so the server-process tests
+// can let the server pick and report its own port (#1254).
+var listenHTTP = net.Listen
 
 func main() {
 	// pprof profiling — off by default; the bind address, and the port that
@@ -695,10 +700,14 @@ func main() {
 		migrateContentHashesAsync(store, 5000, 100*time.Millisecond)
 	}()
 
-	if err := httpServer.ListenAndServe(); err != http.ErrServerClosed {
+	ln, err := listenHTTP("tcp", httpServer.Addr)
+	if err != nil {
 		log.Fatalf("[server] %v", err)
 	}
-	// #577: ListenAndServe returns ErrServerClosed as soon as Shutdown closes
+	if err := httpServer.Serve(ln); err != http.ErrServerClosed {
+		log.Fatalf("[server] %v", err)
+	}
+	// #577: Serve returns ErrServerClosed as soon as Shutdown closes
 	// the listener, before the drain, the hub close, the history worker stop
 	// and dbClose have run. Returning here would exit mid-sequence, so wait
 	// for the shutdown goroutine, bounded so a hung step cannot hold the
