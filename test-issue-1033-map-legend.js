@@ -198,7 +198,7 @@ function spriteSandbox() {
     made.push(c);
     return c;
   };
-  return { ML: s.MastsLayer, made };
+  return { ML: s.MastsLayer, made, s };
 }
 test('one sprite per size, colour, halo and pixel ratio, reused for every site', () => {
   const { ML: M, made } = spriteSandbox();
@@ -253,6 +253,39 @@ test('the map\'s site marker paints through paintSite, not the strokes', () => {
   assert.ok(/paintSite\(ctx,/.test(body), 'the marker must use the sprite');
   assert.ok(!/drawGlyph\(/.test(body), 'the marker must not trace the strokes per site');
 });
+
+// A stand-in for Leaflet's CircleMarker: enough for MastMarker's
+// _updatePath (the real canvas renderer is in the E2E).
+function fakeLeaflet(retina) {
+  function CircleMarker() {}
+  CircleMarker.prototype._updatePath = function () { throw new Error('the circle was drawn'); };
+  CircleMarker.extend = (proto) => {
+    function M(ll, opts) { this.options = opts; }
+    M.prototype = Object.assign(Object.create(CircleMarker.prototype), proto);
+    return M;
+  };
+  return { CircleMarker, Browser: { retina } };
+}
+for (const retina of [true, false]) {
+  const ratio = retina ? 2 : 1;
+  test(`the site marker paints a ${ratio}x sprite on a ${retina ? 'retina' : 'standard'} screen (the renderer's ratio)`, () => {
+    const { ML: M, made, s } = spriteSandbox();
+    s.L = fakeLeaflet(retina);
+    const calls = [];
+    const m = M.mastMarker([56.45, 9.4], M.styles().sites);
+    m._renderer = { _drawing: true, _ctx: { save() {}, restore() {}, drawImage(...a) { calls.push(a); } } };
+    m._empty = () => false;
+    m._point = { x: 100, y: 50 };
+    m._radius = M.GLYPH_BOX / 2;
+    m._updatePath();
+    assert.strictEqual(calls.length, 1, 'one drawImage');
+    const sp = made.find((c) => c === calls[0][0]);
+    assert.ok(sp, 'the image is a sprite');
+    assert.deepStrictEqual(sp._ctx.scaled, [ratio, ratio], 'sprite drawn at ' + ratio + 'x');
+    assert.strictEqual(calls[0][3], M.GLYPH_BOX + 4, 'copied at its CSS size');
+    assert.strictEqual(sp.width, Math.ceil(calls[0][3] * ratio), 'backed at ' + ratio + ' device px per CSS px');
+  });
+}
 
 console.log('\n=== 1: the legend\'s "Antenna sites" row ===');
 test('hidden while the sites overlay is off, shown with the zoom gate while on', () => {

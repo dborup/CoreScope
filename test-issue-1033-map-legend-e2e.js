@@ -369,6 +369,24 @@ function syntheticNode(role) {
         assert(!Object.values(legend).includes('path'), 'a role legend icon is drawn like the mast symbol');
       });
 
+      await step(`${tag}: the row's zoom hint follows a raised gate`, async () => {
+        // What customize-v2 does when the gate moves: new settings on
+        // SITE_CONFIG.masts, then masts-defaults-changed.
+        const setGate = (z) => page.evaluate((zoom) => {
+          window.SITE_CONFIG = window.SITE_CONFIG || {};
+          window.SITE_CONFIG.masts = Object.assign({}, window.SITE_CONFIG.masts, { minZoom: zoom });
+          window.dispatchEvent(new CustomEvent('masts-defaults-changed'));
+        }, z);
+        const rowText = (t) => page.waitForFunction((want) => {
+          const el = document.getElementById('mcLegendMasts');
+          return el && !el.hidden && el.textContent.replace(/\s+/g, ' ').trim() === want;
+        }, t, { timeout: 5000 });
+        await setGate(15);
+        await rowText('Antenna sites (zoom 15+)').catch(async () => { throw new Error('row text after a raise to 15: ' + (await mastsRow(page)).text); });
+        await setGate(13);
+        await rowText('Antenna sites (zoom 13+)').catch(async () => { throw new Error('row text after a return to 13: ' + (await mastsRow(page)).text); });
+      });
+
       if (SHOT_DIR) await page.screenshot({ path: path.join(SHOT_DIR, `legend-${phone ? 'phone' : 'desk'}-${theme}.png`) });
 
       await step(`${tag}: switching the sites overlay off hides the row`, async () => {

@@ -849,6 +849,7 @@
     drawGlyph: drawGlyph,
     glyphSprite: glyphSprite,
     paintSite: paintSite,
+    mastMarker: mastMarker,
     SPRITE_CAP: SPRITE_CAP,
     styles: styles,
     HINT_DISTANCE_M: HINT_DISTANCE_M,
