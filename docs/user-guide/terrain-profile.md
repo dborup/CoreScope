@@ -14,7 +14,7 @@ There are two ways to start: from a node, or between any two points.
    - in a node popup on the Map, or
    - on its node page or in the side pane on the Nodes page.
 2. Click **Terrain profile**. The button only appears for nodes with a real position.
-3. The Map opens on the node, which becomes end **A**. The hint says "Now pick the other end: a node marker or any point."
+3. The Map centres on the node, which becomes end **A**, and zooms in to street level (zoom 11) so you can pick the other end nearby. If you were already zoomed in closer, the zoom stays. The hint says "Now pick the other end: a node marker or any point."
 4. Click (or tap) a node marker or any point on the map. That becomes end **B**, and the profile is measured.
 
 ### Between two points
@@ -47,7 +47,8 @@ The **first Fresnel zone** is the football-shaped space around the straight line
 
 - **The verdict is always about the terrain.** Forest in the surface model would otherwise mark most rural links as blocked.
 - **A second chip, Buildings/trees: …,** appears when buildings or trees make the link worse than the terrain does, for example "Blocked by building" or "Through trees". Buildings block the signal. Trees mostly weaken it, so a link through forest can still work.
-- **The assumed heights chip** appears when at least one antenna height is a default rather than a measured value.
+- **The assumed heights chip** appears when at least one antenna height is still a guess: a default (built in, the operator's default for that kind of node, or your own default from Customize), or an **estimate** from the surface model. A height you typed, one from a link, one the operator set for this node, and an owner's height do not count as guesses.
+- **A Cell transmitter chip**, for example "Cell transmitter ~120 m", comes last in the same row when a mobile transmitter is close to either end, on sites with the antenna-site layer (see [Antenna sites](antenna-sites.md)). Its note sits under the sentence that explains the verdict.
 
 ### Chart
 
@@ -57,7 +58,7 @@ The chart runs from **A** on the left to **B** on the right. The distance is on 
 - the surface above it, with buildings and trees;
 - the straight line of sight between the two antennas;
 - the first Fresnel zone around it, in full and at 60 %;
-- red marks where something rises into the zone.
+- red marks where the terrain rises into the zone. They appear only with a **Marginal** or **Blocked** verdict.
 
 Gaps without height data are labelled "no data". The calculation allows for the curve of the earth.
 
@@ -69,11 +70,8 @@ Gaps without height data are labelled "no data". The calculation allows for the 
 
 - **Oblique photo: A, B, Chart point:** opens [oblique aerial photos](oblique-photos.md) of either end, or of the point you clicked or tapped on the chart. These appear on sites that offer oblique photos.
 - **The credit line** for the height data.
-- **A sentence** that explains the verdict.
-- **Nearby hazards**, on sites that have the matching layers:
-  - a note when either end lies in or near the protection zone of a protected ancient monument;
-  - a chip when a mobile transmitter is close to either end, for example "Cell transmitter ~120 m" (see [Antenna sites](antenna-sites.md)).
-- **When the site can work out a link budget,** a line with the path loss and the margin each way, for example "Path loss 118 dB · margin A→B +12 dB, B→A +9 dB".
+- **A sentence** that explains the verdict, followed by the note of a **Cell transmitter** chip, if there is one (see [Verdict](#verdict)).
+- **A protected ancient monument:** on sites with that layer, a chip and a note when either end lies in or near the protection zone of a protected ancient monument.
 
 ## Change the ends and heights
 
@@ -87,7 +85,7 @@ Each end has its own box:
 | Badge | Source |
 |-------|--------|
 | **default** | A built-in or site default for this kind of node or point, not a measured height |
-| **operator** | Set by the site operator for this node |
+| **operator** | Set by the site operator, for this node or as the default for its kind of node |
 | **owner** | Set by the node's owner and approved by the site (see [Antenna height claims](antenna-height-claims.md)) |
 | **estimate** | Estimated from the roof or treetop around the node, plus 2 m |
 | **yours** | A height you typed earlier, remembered in this browser |
@@ -100,7 +98,9 @@ Under the two ends:
 - **Swap A/B:** swaps the ends.
 - **Model:** **Terrain + surface** (the default) also measures buildings and trees. **Terrain only** measures the bare ground, which needs one request less.
 
-The last line shows the radio frequency used, the earth-curvature factor k, and the widest radius of the Fresnel zone. The frequency says where it comes from, for example "MeshCore firmware default" or "operator configuration".
+The next line shows the radio frequency used, the earth-curvature factor k, and the widest radius of the Fresnel zone. The frequency says where it comes from, for example "MeshCore firmware default" or "operator configuration".
+
+When the site can work out a link budget, a last line gives the path loss and the margin each way, for example "Path loss 118 dB · margin A→B +12 dB, B→A +9 dB".
 
 ## Copy, fold and close
 

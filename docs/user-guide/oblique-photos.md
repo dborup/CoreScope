@@ -22,7 +22,7 @@ The viewer opens over the page. At the top are the title **Oblique photo** and t
 - **Full resolution** opens the same photo in the agency's own viewer, in a new tab.
 - Below are a note about the photos and the credit with the licence.
 
-The point is marked on the photo. A line under the photo says where the mark is, for example "Point marked at the centre". When the point is not in the photo, it says "The point is outside this photo." When you open the photos from a terrain profile, the photo also shows the line of sight towards the other end, drawn at antenna height.
+The point is marked on the photo. When the point is outside the photo, or out of view while you are zoomed in, there is no mark. A screen reader reads out where the mark is, for example "Point marked at the centre", or "The point is outside this photo." When you open the photos from a terrain profile, the photo also shows the line of sight towards the other end, drawn at antenna height. A note under the photo explains that the line therefore passes above the point on the ground.
 
 Close the viewer with the ✕ button (**Close oblique photo**), with **Escape**, or by clicking outside it.
 
@@ -38,7 +38,7 @@ From a terrain profile, the first photo is the one that looks across the path, s
 
 ## Links
 
-While the viewer is open, the page's address carries `skraafoto=<lat>,<lon>,<direction>` (and the year, if you picked one). Copy the address to share the same photo. Closing the viewer removes it.
+While the viewer is open, the page's address carries `skraafoto=<lat>,<lon>,<direction>,<year>`: the year of the photos shown is added once they have loaded, also when you have not picked one. Copy the address to share the same photo. Closing the viewer removes it.
 
 ## When something goes wrong
 

@@ -226,6 +226,7 @@ run test-issue-812-m4-packet-share.js
 run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
 run test-issue-1018-owner-guide-docs.js
+run test-issue-1033-map-guide-stale.js
 run test-issue-727-m4-share-customizer.js
 run test-issue-789-m3-customizer.js
 run test-issue-781-profile-cursor.js

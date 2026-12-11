@@ -17,8 +17,19 @@ Each role has its own shape and colour, so you can tell roles apart without rely
 - **Size:** repeaters, companions and sensors are drawn slightly smaller than room servers and observers.
 - **Stale nodes** are drawn faded and greyed out (see [Status](#status)).
 - **A node that is also an observer** gets a small star in the corner of its marker.
-- **Observers without a position of their own** are placed at their postcode area. They are drawn dashed and see-through, with a label such as "≈ 8000 Aarhus C".
+- **Observers without a position of their own** are placed at their postcode area, estimated from their neighbours, where the operator has turned this on. They are drawn dashed and see-through, with a label such as "≈ 8000 Aarhus C". Their popup shows what the estimate rests on (see [Estimated observer positions](#estimated-observer-positions)).
 - **Colours** can be changed in [Customize](customization.md).
+
+### Estimated observer positions
+
+Open the popup of an observer with an estimated position ("≈") to see the neighbours it was placed from:
+
+- **A dashed line** runs from the marker to each neighbour.
+- **A circle** labelled, for example, "Neighbours spread over 5.2 km" appears when there are two or more neighbours. It shows how far apart the neighbours are, not how exact the position is.
+- **A small dot with a name** marks a neighbour that is not on the map, for example because your filters hide it.
+- **The popup** gets a **Placed from** row, for example "3 neighbours". It docks at the bottom of the map, or at its right edge on a short, wide screen such as a phone turned sideways, and the map moves so the lines are in view beside it.
+
+Closing the popup removes the lines, the circle and the dots.
 
 ### Hash prefix labels
 
@@ -111,6 +122,8 @@ Links and tools at the bottom:
 - **Terrain profile** starts a [terrain profile](terrain-profile.md) from this node. It is offered on sites with the Danish height model, for nodes with a real position.
 - **Predicted reach** draws the node's predicted coverage, on sites where the operator has turned it on.
 
+When a popup is taller than the map has room for, for example on a phone turned sideways, it scrolls, and its links and tools stay in view at its bottom edge.
+
 On a phone, a tap on bare map next to a marker closes an open popup.
 
 ## Packet routes
@@ -183,11 +196,13 @@ The address of the Map page can carry the view and the layers, so a link opens t
 
 - `#/map?lat=56.15&lon=10.2&zoom=12`: the centre and zoom.
 - `#/map?node=<public key>`: zooms to that node and opens its popup.
+- `#/map?observer=<id>&showpostnr=<postnummer>`: an observer and the postnummer area it is in. The map draws the area's dashed outline, fits the area and the observer into view, and opens a small box with the observer's name above the area. Tap the observer's marker for its full popup. The area is only shown: your selected Danish area, your **Area** and your filters stay as they were. Without `showpostnr`, the map centres on the observer and opens its popup. The town (or **GPS**) in an observer's **Position**, on its own page and in its panel on the Observers page, links here (see the [Owner guide](owner-guide.md#set-your-observers-position)).
 - `#/map?packet=<hash>`: a packet's route.
 - `#/map?profile=<A>,<B>`: a terrain profile (see [Terrain profile](terrain-profile.md#links)).
+- `#/map?kommune=0751`, and likewise `landsdel=`, `dkregion=` or `postnr=`: filters the map to that Danish area and fits the view to it (see the [Area Filter](area-filter.md#links-and-saved-choice) guide).
 - Layers: `masts=0` turns antenna sites off and `mastsInt=1` turns the interference rings on. `terrain=terrain` or `terrain=surface` picks a hillshade. `contours=1`, `elevation=1` and `heritage=1` turn on contour lines, elevation colours and ancient monuments.
 
-Without a view in the link, the map opens where you left it last time, or at the site's default view.
+Without a view in the link, the map opens where you left it last time, or at the site's default view. A link that names a Danish area is the exception: it fits the map to the area, even over the view you left. When the link also carries a view of its own (`lat`, `lon` and `zoom`, a node, a packet's route or a profile), that view wins and the area's outline is drawn without moving the map.
 
 ## Tips
 
