@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -111,11 +112,15 @@ var (
 // returned alongside it — those rows are gone, so reporting 0 would be
 // wrong.
 func (s *Store) PruneOldPackets(days int) (int64, error) {
+	return s.pruneOldPackets(context.Background(), days)
+}
+
+func (s *Store) pruneOldPackets(ctx context.Context, days int) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
-	total, err := s.pruneBatches("prune_packets", pruneAgedBatch, nil, cutoff)
+	total, err := s.pruneBatches(ctx, "prune_packets", pruneAgedBatch, nil, cutoff)
 	if total > 0 {
 		log.Printf("[prune] deleted %d transmissions older than %d days", total, days)
 	}
@@ -141,9 +146,12 @@ type PruneResult struct {
 //
 // The packet prune walks every kept channel message between its floor and
 // the packet cutoff, under writerMu. The first run in a process starts at the
-// bottom; the startup prune runs before ingest opens, so that one long walk
-// stalls nothing. A completed run records its packet cutoff as the floor of
-// the next, so the daily run walks one day, not channelDays.
+// bottom. That run is the startup pass, which runs next to live ingest since
+// #1253: the walk is spread over its batches, but a batch that finds fewer
+// than a full batch to delete walks the kept messages up to the cutoff in one
+// writer transaction, and ingest (buffered by IngestBuffer) waits for it. A
+// completed run records its packet cutoff as the floor of the next, so the
+// daily run walks one day, not channelDays.
 //
 // first_seen is not the ingest time: it is the observer's receive time,
 // which resolveRxTime accepts up to 30 days old, and a later observation can
@@ -152,9 +160,16 @@ type PruneResult struct {
 // each run starts at that or the floor, whichever is lower. A failed run
 // keeps its start as the floor, so nothing it took is lost.
 func (s *Store) PruneTransmissions(packetDays, channelDays int) (PruneResult, error) {
+	return s.PruneTransmissionsCtx(context.Background(), packetDays, channelDays)
+}
+
+// PruneTransmissionsCtx is PruneTransmissions, stopped at the next batch
+// boundary when ctx is done (#1253: shutdown during the startup pass). The
+// committed batches stay deleted; the error is ctx.Err(), with their count.
+func (s *Store) PruneTransmissionsCtx(ctx context.Context, packetDays, channelDays int) (PruneResult, error) {
 	var r PruneResult
 	if channelDays <= packetDays || packetDays <= 0 {
-		n, err := s.PruneOldPackets(packetDays)
+		n, err := s.pruneOldPackets(ctx, packetDays)
 		r.Packets = n
 		return r, err
 	}
@@ -171,7 +186,7 @@ func (s *Store) PruneTransmissions(packetDays, channelDays int) (PruneResult, er
 		start = low
 	}
 	lower := start
-	n, err := s.pruneBatches("prune_packets", pruneAgedPacketBatch, &lower, packetCutoff)
+	n, err := s.pruneBatches(ctx, "prune_packets", pruneAgedPacketBatch, &lower, packetCutoff)
 	r.Packets = n
 	if n > 0 {
 		log.Printf("[prune] deleted %d transmissions older than %d days (channel messages kept %d days)", n, packetDays, channelDays)
@@ -181,7 +196,7 @@ func (s *Store) PruneTransmissions(packetDays, channelDays int) (PruneResult, er
 		return r, err
 	}
 	s.packetPruneFloor = packetCutoff
-	n, err = s.pruneBatches("prune_channel_messages", pruneAgedChannelBatch, nil, channelCutoff)
+	n, err = s.pruneBatches(ctx, "prune_channel_messages", pruneAgedChannelBatch, nil, channelCutoff)
 	r.ChannelMessages = n
 	if n > 0 {
 		log.Printf("[prune] deleted %d channel messages older than %d days", n, channelDays)
@@ -218,9 +233,21 @@ func (s *Store) takeFirstSeenLow() string {
 //
 // Every statement of a batch embeds stmts.ids, so they resolve the same set:
 // nothing modifies `transmissions` between them inside the transaction.
-func (s *Store) pruneBatches(tag string, stmts pruneBatchStatements, cursor *string, args ...any) (int64, error) {
+//
+// ctx is checked before each batch: a cancelled pass returns ctx.Err() and
+// the count of the batches it committed, which stay deleted (#1253). A pass
+// that runs longer than pruneProgressInterval logs its running count.
+func (s *Store) pruneBatches(ctx context.Context, tag string, stmts pruneBatchStatements, cursor *string, args ...any) (int64, error) {
 	var total int64
+	nextProgress := time.Now().Add(pruneProgressInterval)
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		if time.Now().After(nextProgress) {
+			log.Printf("[prune] %s: %d transmissions deleted so far", tag, total)
+			nextProgress = time.Now().Add(pruneProgressInterval)
+		}
 		params := make([]any, 0, len(args)+2)
 		if cursor != nil {
 			params = append(params, *cursor)
@@ -228,8 +255,10 @@ func (s *Store) pruneBatches(tag string, stmts pruneBatchStatements, cursor *str
 		params = append(append(params, args...), pruneBatchTransmissions)
 
 		var batch int64
+		var holdStart time.Time
 		// Tagged for writer-perf visibility (#1340).
 		err := s.WriterTx(tag, func(tx *sql.Tx) error {
+			holdStart = time.Now()
 			if cursor != nil {
 				var newest sql.NullString
 				if err := tx.QueryRow(stmts.newest, params...).Scan(&newest); err != nil {
@@ -255,14 +284,84 @@ func (s *Store) pruneBatches(tag string, stmts pruneBatchStatements, cursor *str
 		if err != nil {
 			return total, err
 		}
+		hold := time.Since(holdStart) // before the hook: a test hook that parks is not hold
 		total += batch
+		if pruneBatchCommittedHook != nil {
+			pruneBatchCommittedHook()
+		}
 		// A short batch proves nothing is left below the cutoff: the subquery
 		// found fewer rows than it was allowed to take. Only a batch that came
 		// back exactly full needs another pass.
 		if batch < pruneBatchTransmissions {
 			return total, nil
 		}
+		s.yieldToIngest(ctx, hold)
 	}
+}
+
+// pruneYieldRatio bounds how long a prune waits between batches while
+// ingest has work: up to pruneYieldRatio times the hold of the batch it just
+// committed (#1253). At 5, a pass that runs while ingest is saturated holds
+// the writer at most 1/6 of the time: measured, ingest keeps 78-80 % of its
+// throughput and the backlog drains at ~15 % of the unthrottled rate
+// (TestIssue1253IngestThroughputDuringStartupPass). With ingest idle the
+// pass does not wait at all, so on a live instance, whose traffic is far
+// below ingest capacity, it drains close to full speed. A var so tests can
+// change it.
+var pruneYieldRatio = 5
+
+// pruneYieldPoll is how often yieldToIngest rechecks whether ingest still
+// has work.
+const pruneYieldPoll = 2 * time.Millisecond
+
+// yieldToIngest waits, after a prune batch that held the writer for hold,
+// while ingest has work (s.ingestBusy), for at most pruneYieldRatio*hold or
+// until ctx is done. The prune holds the writer for a whole batch, and
+// handleMessage takes it several times per message, so without the wait
+// ingest got one writer call per batch: 313 -> 4.1 messages/s during a
+// 25k-row pass (PR #1260 review). It returns at once when no ingest probe
+// is set or ingest is idle, so an idle instance drains at full speed.
+func (s *Store) yieldToIngest(ctx context.Context, hold time.Duration) {
+	busy := s.ingestBusy
+	if busy == nil || hold <= 0 || pruneYieldRatio <= 0 {
+		return
+	}
+	deadline := time.Now().Add(time.Duration(pruneYieldRatio) * hold)
+	for busy() {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return
+		}
+		t := time.NewTimer(min(left, pruneYieldPoll))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// pruneProgressInterval is how often a long prune pass logs its running
+// count (#1253: a startup pass after days of downtime takes minutes).
+const pruneProgressInterval = 30 * time.Second
+
+// pruneBatchCommittedHook, when set (tests only), is called after each
+// committed prune batch.
+var pruneBatchCommittedHook func()
+
+// TransmissionRetentionBacklog counts the transmissions older than packetDays:
+// what the next retention pass deletes, or, when retention.channelDays keeps
+// channel messages longer, an upper bound on it. One COUNT over
+// idx_transmissions_first_seen; it takes no writer lock.
+func (s *Store) TransmissionRetentionBacklog(packetDays int) (int64, error) {
+	if packetDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -packetDays).Format(time.RFC3339)
+	var n int64
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM transmissions WHERE first_seen < ?`, cutoff).Scan(&n)
+	return n, err
 }
 
 // routeMaskOrphanPruneBatch bounds one orphan-prune transaction. A var so
@@ -283,12 +382,22 @@ var routeMaskOrphanPruneBatch = 1000
 // 496,798-transmission staging copy; at most three per transmission, one per
 // route bit it can gain). Returns the number of rows deleted.
 func (s *Store) PruneOrphanRouteMaskChanges() (int64, error) {
+	return s.PruneOrphanRouteMaskChangesCtx(context.Background())
+}
+
+// PruneOrphanRouteMaskChangesCtx is PruneOrphanRouteMaskChanges, stopped
+// before the next batch when ctx is done (#1253: shutdown during the startup
+// pass). The deleted batches stay deleted; the error is ctx.Err().
+func (s *Store) PruneOrphanRouteMaskChangesCtx(ctx context.Context) (int64, error) {
 	batch := routeMaskOrphanPruneBatch
 	if batch <= 0 {
 		batch = 1000
 	}
 	var total, after int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 		var examined, deleted int64
 		err := s.WriterTx("prune_route_mask_changes", func(tx *sql.Tx) error {
 			var last sql.NullInt64

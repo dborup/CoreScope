@@ -544,7 +544,8 @@ async function runViewport(browser, vp, base, seed) {
 
   await step(vp.name + ': the conversation stayed open on the same PSK channel (not closed/reset)', async () => {
     const s = await messagePaneState(page);
-    ok(s.urlHash === '#/channels/' + encodeURIComponent(seed.hash), 'URL must stay on the PSK channel, got ' + s.urlHash);
+    // #1033: the Channels URL carries the selected region as ?region=.
+    ok(s.urlHash === '#/channels/' + encodeURIComponent(seed.hash) + '?region=SFO', 'URL must stay on the PSK channel, got ' + s.urlHash);
     ok(s.text.indexOf('Choose a channel') === -1, 'conversation must not have closed');
     ok(s.rowSelectedHash === seed.hash, 'the PSK row must still be selected, got ' + s.rowSelectedHash);
   });
@@ -568,7 +569,7 @@ async function runViewport(browser, vp, base, seed) {
       'OAK (no traffic) must not show the SFO-region cached message, got: ' + JSON.stringify(s.text.slice(0, 200)));
     ok(s.text.indexOf(seed.sjc.text) === -1,
       'OAK (no traffic) must not show the SJC-region cached message, got: ' + JSON.stringify(s.text.slice(0, 200)));
-    ok(s.urlHash === '#/channels/' + encodeURIComponent(seed.hash), 'URL must stay on the PSK channel, got ' + s.urlHash);
+    ok(s.urlHash === '#/channels/' + encodeURIComponent(seed.hash) + '?region=OAK', 'URL must stay on the PSK channel, got ' + s.urlHash);
   });
 
   // R4-1 (#153 review round 4, P2): the decrypt cache is region-scoped

@@ -123,7 +123,11 @@ async function runViewport(browser, vp) {
     await step(vp.name + ': region change to ' + code + ' keeps the PSK conversation and My Channels', async () => {
       await switchRegion(page, code);
       const s = await conversationState(page);
-      assert(s.urlHash === before.urlHash, 'URL must stay on the PSK channel, got ' + s.urlHash);
+      // #1033: the Channels URL carries the selection as ?region=; the route
+      // (the PSK channel) must not change.
+      assert(s.urlHash.split('?')[0] === before.urlHash.split('?')[0], 'URL must stay on the PSK channel, got ' + s.urlHash);
+      const region = new URLSearchParams(s.urlHash.split('?')[1] || '').get('region');
+      assert(region === await page.evaluate(() => RegionFilter.getRegionParam()), 'URL ?region= must be the selection, got ' + s.urlHash);
       assert(s.header.indexOf(PSK_LABEL) !== -1, 'header must still name the PSK channel, got ' + JSON.stringify(s.header));
       assert(s.messagesText.indexOf('Choose a channel') === -1, 'conversation must not close, got ' + JSON.stringify(s.messagesText.slice(0, 120)));
       assert(s.messagesText === before.messagesText, 'message pane must be unchanged: ' + JSON.stringify([before.messagesText.slice(0,120), s.messagesText.slice(0,120)]));

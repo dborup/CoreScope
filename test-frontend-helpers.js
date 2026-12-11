@@ -3678,7 +3678,8 @@ console.log('\n=== channels.js: WS batch + region snapshot integration ===');
     ctx.window._channelsReconcileSelectionForTest();
     const state = ctx.window._channelsGetStateForTest();
     assert.strictEqual(state.selectedHash, null, 'selection should clear when channel disappears after region update');
-    assert.ok(historyCalls.includes('#/channels'), 'should route back to channels root');
+    // #1033: the Channels URL carries the region selection (the stub's SJC).
+    assert.ok(historyCalls.includes('#/channels?region=SJC'), 'should route back to channels root: ' + JSON.stringify(historyCalls));
   });
 }
 // ===== CHANNELS.JS: #781 encrypted channel without key shows lock message =====

@@ -1589,6 +1589,10 @@
         }
       }
     }
+    // #1265 — pair each role colour now in effect with AA pill text
+    // (roles.js). Runs on every pipeline pass, so a server palette, a
+    // customizer pick and a reset all re-derive it.
+    if (typeof window.syncRoleTextColors === 'function') window.syncRoleTextColors();
 
     // Type colors → CSS vars + global objects
     var tc = effectiveConfig.typeColors;

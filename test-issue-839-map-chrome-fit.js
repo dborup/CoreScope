@@ -96,7 +96,9 @@ const LAND_CHROME = [R(10, 10, 62, 110), R(10, 120, 58, 168), LAND_GEAR, LAND_RU
 
 test('popupRoom 640x360: the tall left column is a wall; the right buttons cost a popup on the left nothing', () => {
   const left = F.popupRoom(LAND, LAND_CHROME, 200, 327);
-  assert.strictEqual(left.autoPanPaddingTopLeft[0], 58 + F.GAP);
+  // The zoom and layers controls are one column (#1269), so the wall
+  // ends at the wider zoom control.
+  assert.strictEqual(left.autoPanPaddingTopLeft[0], 62 + F.GAP);
   assert.strictEqual(left.autoPanPaddingTopLeft[1], F.GAP, 'the gear far right padded a popup on the left');
   assert.strictEqual(left.autoPanPaddingBottomRight[0], F.GAP, 'the buttons far right narrowed a popup on the left');
 });

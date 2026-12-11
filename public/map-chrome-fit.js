@@ -31,6 +31,43 @@
 
   function overlapsX(r, x0, x1) { return r.left < x1 && x0 < r.right; }
 
+  /* `chrome` with every column of narrow controls stacked on top of each
+   * other (at least half the narrower one's width shared, at most 2 * GAP
+   * between them) joined into one rectangle. Leaflet stacks its controls
+   * as separate boxes 10 px apart; Live's right column (zoom, layers,
+   * fullscreen, controls) reaches past the middle of a phone's map, and
+   * taken one by one its upper boxes padded a popup from above and its
+   * lowest box from below, leaving the 96 px minimum (#1269). Joined, the
+   * column is the wall it looks like. A handful of rectangles, so the
+   * pairwise passes cost nothing. */
+  function stackColumns(size, chrome) {
+    var out = [], narrow = [], i, j, a, b;
+    for (i = 0; i < chrome.length; i++) {
+      a = chrome[i];
+      if (a.right - a.left > size.x / 4) out.push(a);
+      else narrow.push({ left: a.left, top: a.top, right: a.right, bottom: a.bottom });
+    }
+    var joined = true;
+    while (joined) {
+      joined = false;
+      for (i = 0; i < narrow.length && !joined; i++) {
+        for (j = i + 1; j < narrow.length && !joined; j++) {
+          a = narrow[i]; b = narrow[j];
+          var shared = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          var gap = Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom);
+          if (shared * 2 < Math.min(a.right - a.left, b.right - b.left) || gap > 2 * GAP) continue;
+          narrow[i] = {
+            left: Math.min(a.left, b.left), top: Math.min(a.top, b.top),
+            right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom)
+          };
+          narrow.splice(j, 1);
+          joined = true;
+        }
+      }
+    }
+    return out.concat(narrow);
+  }
+
   /* The height a list that starts at `box.top` and spans box.left..right
    * may take before it reaches chrome below it or the map's bottom edge.
    * `padBottom` is what the list's own container adds under the list. */
@@ -56,9 +93,11 @@
    * buttons instead of under them, where the close button of a popup for a
    * site on the right used to land on the ruler (#841 F1). Only the chrome the
    * popup will overlap after Leaflet's horizontal auto-pan counts, so a
-   * button on the far side of a wide map costs nothing. */
+   * button on the far side of a wide map costs nothing. Controls stacked
+   * in a column count as that column (stackColumns, #1269). */
   function popupRoom(size, chrome, anchorX, boxW) {
     var mid = size.y / 2, walls = [], flat = [], i, r;
+    chrome = stackColumns(size, chrome);
     for (i = 0; i < chrome.length; i++) {
       r = chrome[i];
       if (r.top < mid && r.bottom > mid) walls.push(r); else flat.push(r);
@@ -102,13 +141,16 @@
   // ── Leaflet glue (browser only) ─────────────────────────────────────────
 
   // The page's own buttons and panels that float over the map (the gear,
-  // its panel, the path-profile ruler under the gear, the bottom nav);
+  // its panel, the path-profile ruler under the gear, the bottom nav, and
+  // any page overlay marked data-map-chrome, such as Live's header, #1269);
   // Leaflet's controls are found by class.
-  var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .bottom-nav';
+  var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .bottom-nav, [data-map-chrome]';
 
   /* Map-relative rectangles of every visible piece of chrome over `map`,
-   * except `skip` (the element being fitted) and anything inside it. */
-  function chromeRects(map, skip) {
+   * except `skip` (the element being fitted) and anything inside it, and,
+   * with `skipHidden`, chrome hidden with visibility: hidden (it still has
+   * a box). */
+  function chromeRects(map, skip, skipHidden) {
     var c = map.getContainer(), doc = c.ownerDocument;
     var mr = c.getBoundingClientRect();
     var els = Array.prototype.slice.call(c.querySelectorAll('.leaflet-control'))
@@ -119,6 +161,7 @@
       if (skip && (el === skip || skip.contains(el) || el.contains(skip))) continue;
       var b = el.getBoundingClientRect();
       if (!b.width || !b.height) continue;
+      if (skipHidden && doc.defaultView.getComputedStyle(el).visibility === 'hidden') continue;
       var r = {
         left: Math.max(0, b.left - mr.left), top: Math.max(0, b.top - mr.top),
         right: Math.min(mr.width, b.right - mr.left), bottom: Math.min(mr.height, b.bottom - mr.top)
@@ -177,16 +220,23 @@
     return control;
   }
 
+  /* popupRoom for `popup` on `map` with its tip at `latlng`, measured from
+   * the page. With `skipHidden`, chrome hidden while the popup is open
+   * takes no room from it (map.js node popups, #1256). */
+  function popupRoomAt(map, popup, latlng, skipHidden) {
+    var c = map.getContainer(), mr = c.getBoundingClientRect();
+    var size = { x: mr.width, y: mr.height };
+    var x = map.latLngToContainerPoint(latlng).x;
+    var boxW = Math.min(size.x, (popup.options.maxWidth || 300) + POPUP_EXTRA_W);
+    return popupRoom(size, chromeRects(map, null, skipHidden), x, boxW);
+  }
+
   /* Sets `popup`'s auto-pan padding and maxHeight from the chrome over
    * `map`, for a popup whose tip is at `latlng`. Call it before the popup
    * lays itself out (e.g. from its content function). */
   function fitPopup(map, popup, latlng) {
     if (!map || !popup || !latlng) return;
-    var c = map.getContainer(), mr = c.getBoundingClientRect();
-    var size = { x: mr.width, y: mr.height };
-    var x = map.latLngToContainerPoint(latlng).x;
-    var boxW = Math.min(size.x, (popup.options.maxWidth || 300) + POPUP_EXTRA_W);
-    var room = popupRoom(size, chromeRects(map, null), x, boxW);
+    var room = popupRoomAt(map, popup, latlng, false);
     popup.options.autoPanPaddingTopLeft = room.autoPanPaddingTopLeft;
     popup.options.autoPanPaddingBottomRight = room.autoPanPaddingBottomRight;
     popup.options.maxHeight = room.maxHeight;
@@ -202,6 +252,7 @@
     popupRoom: popupRoom,
     fitLayerControl: fitLayerControl,
     fitList: fitList,
-    fitPopup: fitPopup
+    fitPopup: fitPopup,
+    popupRoomAt: popupRoomAt
   };
 })(typeof window !== 'undefined' ? window : this);
