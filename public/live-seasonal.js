@@ -2,9 +2,12 @@
 /* Live's seasonal overlay: now and then a small sleigh with Santa follows a
  * packet with a long hop along that packet's route on the map.
  *
- * Activation: config.json live.seasonal { enabled } (served as
- * /api/config/client `seasonal`, window.MC_SEASONAL_CFG), off unless the
- * operator sets it to true. Off: live.js creates nothing at all (no toggle,
+ * Activation: config.json live.seasonal { enabled, minGapMinutes, minHopKm }
+ * (served as /api/config/client `seasonal`, window.MC_SEASONAL_CFG), off
+ * unless the operator sets enabled to true. minHopKm and minGapMinutes
+ * (validated and clamped by the server) become this mount's long-hop
+ * threshold and gap (resolveConfig); SANTA's values are only the fallback
+ * when a value is missing. Off: live.js creates nothing at all (no toggle,
  * pane, rAF or listener). On: the sleigh toggle shows and the viewer may
  * turn Santa off (localStorage live-seasonal-off). Under reduced motion the
  * toggle shows off and disabled, with the reason, and nothing flies; live.js
@@ -14,10 +17,12 @@
  * two consecutive known positions on its route (longestHop: both ends known,
  * neither a ghost nor an uncertain 1-byte hop, adjacent on the route by the
  * `seq` live.js resolveHopPositions puts on each entry) of at least
- * SANTA.longHopKm. One sleigh at a time, at least SANTA.minGapMs between
+ * the configured long-hop threshold (default SANTA.longHopKm). One sleigh at
+ * a time, at least the configured gap (default SANTA.minGapMs) between
  * starts. On staging (72 h, Denmark) long links come in bursts: >= 100 km
- * is a median 14 packets an hour but 80 at p90, so the 10 min gap is what
- * holds it to about 2-6 flights an hour (mean 4.2, max 6).
+ * is a median 14 packets an hour but 80 at p90, so the gap is what sets
+ * the rate: 5 min about 8-10 flights an hour, 10 min about 4, 15 min about
+ * 3, 30 min about 2.
  *
  * Flight: the sleigh follows the packet. onPacket returns { path, onHop }
  * and live.js passes onHop to animatePath for that path (the one with the
@@ -35,7 +40,7 @@
  * Cost: no canvas, and no loop while no sleigh flies. Per packet group
  * onPacket is one pass over that group's resolved positions (already built
  * for the packet animation) and a few comparisons. A flight moves one marker
- * with one rAF, at most once per SANTA.minGapMs: one DOM node at a time.
+ * with one rAF, at most once per gap: one DOM node at a time.
  *
  * Every dependency is injected so the logic runs in a vm sandbox
  * (test-live-seasonal.js). Customizer settings for these values come later
@@ -47,9 +52,17 @@
   var SANTA = { longHopKm: 100, minGapMs: 600000, legMs: 660, landMs: 400, stallMs: 4000 };
 
   // ── Activation ───────────────────────────────────────────────────────────
-  // resolveConfig: only a boolean true switches it on.
+  // resolveConfig: only a boolean true switches it on. longHopKm and
+  // minGapMs from the served minHopKm and minGapMinutes; a missing value
+  // (or one that is not a positive number) falls back to SANTA's.
+  function positive(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
   function resolveConfig(raw) {
-    return { enabled: !!(raw && typeof raw === 'object' && raw.enabled === true) };
+    var o = raw && typeof raw === 'object' ? raw : {};
+    return {
+      enabled: o.enabled === true,
+      longHopKm: positive(o.minHopKm) ? o.minHopKm : SANTA.longHopKm,
+      minGapMs: positive(o.minGapMinutes) ? o.minGapMinutes * 60000 : SANTA.minGapMs,
+    };
   }
 
   // decide: visible = the toggle shows; animate = Santa may fly;
@@ -70,7 +83,7 @@
 
   // ── Trigger ──────────────────────────────────────────────────────────────
   // createSantaGate: offer() once per packet group with its longest hop in
-  // km; true = fly now.
+  // km; true = fly now. opts { longHopKm, minGapMs } override SANTA's.
   function createSantaGate(opts) {
     var o = Object.assign({}, SANTA, opts || {});
     var flying = false, lastStart = -Infinity, prevStart = -Infinity;
@@ -266,13 +279,17 @@
   }
 
   // create: the effect for one Live mount. Nothing flies before start() or
-  // after stop(); stop() lands a sleigh that is in the air.
+  // after stop(); stop() lands a sleigh that is in the air. deps.cfg is
+  // resolveConfig's result: its longHopKm and minGapMs (SANTA's without).
   function create(deps) {
+    var cfg = deps.cfg || resolveConfig(null);
+    var longHopKm = positive(cfg.longHopKm) ? cfg.longHopKm : SANTA.longHopKm;
+    var minGapMs = positive(cfg.minGapMs) ? cfg.minGapMs : SANTA.minGapMs;
     var now = deps.now || function () { return performance.now(); };
     // canAnimate: the packet's path will be drawn (animatePath skips a path
     // past its concurrency cap, and the sleigh only moves with the packet).
     var canAnimate = deps.canAnimate || function () { return true; };
-    var gate = createSantaGate();
+    var gate = createSantaGate({ longHopKm: longHopKm, minGapMs: minGapMs });
     var flight = null, on = false;
     return {
       start: function () { on = true; },
@@ -285,7 +302,7 @@
       // paths. Returns { path, onHop } when the sleigh is to follow
       // paths[path]: live.js passes onHop to that path's animatePath.
       onPacket: function (hop, paths) {
-        if (!on || !hop || !(hop.km >= SANTA.longHopKm) || gate.flying()) return null;
+        if (!on || !hop || !(hop.km >= longHopKm) || gate.flying()) return null;
         var hp = paths && paths[hop.path] && paths[hop.path].hopPositions;
         var points = [];
         for (var i = 0; hp && i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);

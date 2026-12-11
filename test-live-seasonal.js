@@ -1,8 +1,9 @@
 /* test-live-seasonal.js
  * Live seasonal overlay (Santa): unit tests for the real
  * public/live-seasonal.js: activation (live.seasonal.enabled only, off by
- * default; the old from/to keys ignored), the viewer toggle and reduced
- * motion, the long-hop trigger (threshold edges, short, unresolved, ghost,
+ * default; the old from/to keys ignored), the configurable Santa frequency
+ * (minHopKm / minGapMinutes, SANTA's values as the fallback), the viewer
+ * toggle and reduced motion, the long-hop trigger (threshold edges, short, unresolved, ghost,
  * uncertain and non-adjacent hops), the rate limit, and the flight that
  * follows the packet's route leg by leg in step with animatePath's per-hop
  * calls (speed, pause, stall watchdog, facing, own pane under the popups,
@@ -57,10 +58,30 @@ test('off by default: no config, an empty block, or anything but true', () => {
 });
 
 test('the old from/to keys are ignored, whatever their value', () => {
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ enabled: true, from: '12-01', to: '01-06' }))), { enabled: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ enabled: true, from: '12-01', to: '01-06' }))),
+    { enabled: true, longHopKm: 100, minGapMs: 600000 });
   assert.strictEqual(S.resolveConfig({ from: '01-01', to: '12-31' }).enabled, false);
   const d = S.decide({ cfg: S.resolveConfig({ enabled: true, from: '01-01', to: '01-02' }), userOff: false, reducedMotion: false });
   assert.strictEqual(d.animate, true, 'no date window decides anything');
+});
+
+test('frequency: the served minHopKm and minGapMinutes (fractions too) are used', () => {
+  const c = S.resolveConfig({ enabled: true, minGapMinutes: 0.5, minHopKm: 40 });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { enabled: true, longHopKm: 40, minGapMs: 30000 });
+  assert.strictEqual(S.resolveConfig({ enabled: true, minGapMinutes: 2.25 }).minGapMs, 135000);
+});
+
+test('frequency: a missing or unusable value falls back to SANTA', () => {
+  for (const raw of [null, undefined, {}, { enabled: true }, 'on', [],
+    { minGapMinutes: '5', minHopKm: '40' }, { minGapMinutes: null, minHopKm: null },
+    { minGapMinutes: 0, minHopKm: -1 }, { minGapMinutes: NaN, minHopKm: Infinity }]) {
+    const c = S.resolveConfig(raw);
+    assert.strictEqual(c.longHopKm, S.SANTA.longHopKm, JSON.stringify(raw));
+    assert.strictEqual(c.minGapMs, S.SANTA.minGapMs, JSON.stringify(raw));
+  }
+  // One value missing: only that one falls back.
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ minHopKm: 250 }))), { enabled: false, longHopKm: 250, minGapMs: 600000 });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ minGapMinutes: 15 }))), { enabled: false, longHopKm: 100, minGapMs: 900000 });
 });
 
 test('operator off: nothing shows and nothing flies', () => {
@@ -511,6 +532,60 @@ test('a flight that never starts gives its gap back; one that flew does not', ()
   run(e, S.SANTA.stallMs + 50); // stalls after starting
   paths = LONG_PATHS();
   assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'a flight that showed keeps the gap');
+});
+
+// A two-entry path whose one hop is km long (on the equator).
+const hopPath = (km) => [{ hopPositions: [at(0, 0, 0), at(1, 0, east(km))] }];
+// flyAndLand: one flight over paths, flown to the end.
+function flyAndLand(e, s, paths) {
+  const r = s.onPacket(S.longestHop(paths), paths);
+  assert.ok(r, 'it flies');
+  r.onHop(0, 2); run(e, 700);
+  r.onHop(1, 2); run(e, 700);
+  assert.strictEqual(s.santaFlying(), false, 'landed');
+}
+
+test('a custom threshold is honoured: 40.5 km flies, 39.9 km does not', () => {
+  const e = flightEnv();
+  const s = S.create(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, minHopKm: 40 }) }));
+  s.start();
+  assert.strictEqual(s.onPacket(S.longestHop(hopPath(39.9)), hopPath(39.9)), null);
+  flyAndLand(e, s, hopPath(40.5));
+  const dflt = S.create(e.deps());
+  dflt.start();
+  assert.strictEqual(dflt.onPacket(S.longestHop(hopPath(60)), hopPath(60)), null, 'the default threshold (100 km) blocks 60 km');
+});
+
+test('a custom gap is honoured: 30 s instead of 10 min', () => {
+  const e = flightEnv();
+  const s = S.create(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, minGapMinutes: 0.5 }) }));
+  const dflt = S.create(e.deps());
+  s.start(); dflt.start();
+  const t0 = e.now();
+  flyAndLand(e, s, LONG_PATHS());
+  flyAndLand(e, dflt, LONG_PATHS());
+  e.tick(30000 - (e.now() - t0) - 1);
+  assert.strictEqual(s.onPacket(S.longestHop(LONG_PATHS()), LONG_PATHS()), null, 'just under 30 s');
+  e.tick(1);
+  const paths = LONG_PATHS();
+  assert.ok(s.onPacket(S.longestHop(paths), paths), '30 s after the last start');
+  const other = LONG_PATHS();
+  assert.strictEqual(dflt.onPacket(S.longestHop(other), other), null, 'the default gap still blocks it');
+});
+
+test('no cfg (or an incomplete one): the SANTA defaults', () => {
+  for (const cfg of [undefined, { enabled: true }, { longHopKm: 0, minGapMs: NaN }]) {
+    const e = flightEnv();
+    const s = S.create(Object.assign(e.deps(), { cfg }));
+    s.start();
+    assert.strictEqual(s.onPacket(S.longestHop(hopPath(99.9)), hopPath(99.9)), null, JSON.stringify(cfg) + ': under 100 km');
+    const t0 = e.now();
+    flyAndLand(e, s, hopPath(100.5));
+    e.tick(600000 - (e.now() - t0) - 1);
+    assert.strictEqual(s.onPacket(S.longestHop(hopPath(150)), hopPath(150)), null, JSON.stringify(cfg) + ': under 10 min');
+    e.tick(1);
+    assert.ok(s.onPacket(S.longestHop(hopPath(150)), hopPath(150)), JSON.stringify(cfg) + ': 10 min');
+  }
 });
 
 test('stop() lands a sleigh in flight and stops packets sending another', () => {

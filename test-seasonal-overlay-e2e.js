@@ -25,8 +25,13 @@
  *   6. The toggle off removes a sleigh in flight and its rAF; it is saved,
  *      so a reload starts off and a long hop flies nothing.
  *   7. Leaving Live with a sleigh in flight removes it; no page error.
- *   8. The default (no live.seasonal) and enabled:false: no toggle, no
+ *   8. The default (no live.seasonal; served as enabled:false with
+ *      minGapMinutes 10 and minHopKm 100) and enabled:false: no toggle, no
  *      controller, no pane, no sleigh. The old from/to keys are ignored.
+ *  8b. A configured frequency (minGapMinutes 0.5, minHopKm 40): a 45-90 km
+ *      hop, which the default 100 km ignores, flies; a second one right
+ *      after it waits; one 30 s after the first start flies again, inside
+ *      the 10 min the default would block.
  *   9. Reduced motion: the toggle shows off and disabled with the reason,
  *      nothing flies; switching the media query off and on again turns
  *      Santa on and off live.
@@ -397,7 +402,9 @@ async function checkFollows(page, tr, r) {
   await step('the default (no live.seasonal on the server): nothing at all', async () => {
     const h = await open(browser, { seasonal: null });
     await h.goto();
-    assert(await h.page.evaluate(() => window.MC_SEASONAL_CFG && window.MC_SEASONAL_CFG.enabled === false), 'the server serves enabled:false');
+    const cfg = await h.page.evaluate(() => window.MC_SEASONAL_CFG);
+    assert(cfg && cfg.enabled === false && cfg.minGapMinutes === 10 && cfg.minHopKm === 100,
+      'the server serves enabled:false with the default frequency: ' + JSON.stringify(cfg));
     const s = await longHopFliesNothing(h);
     assert(!s.label && !s.controller && !s.santas && !s.pane && !s.canvas, JSON.stringify(s));
     assert(await h.page.evaluate(() => window.__santaRaf) === 0, 'no rAF');
@@ -417,6 +424,29 @@ async function checkFollows(page, tr, r) {
     await h.goto();
     await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
     await flyRoute(h, await pickRoute(h.page));
+    await h.ctx.close();
+  });
+
+  await step('a configured short gap and low threshold: two flights 30 s apart on a sub-100 km hop', async () => {
+    const h = await open(browser, { seasonal: { enabled: true, minGapMinutes: 0.5, minHopKm: 40 } });
+    await h.goto();
+    await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
+    await h.spy();
+    const r = await pickRoute(h.page, { minKm: 45, maxKm: 90 });
+    await flyRoute(h, r);
+    const t0 = Date.now();
+    const first = await h.page.evaluate(() => window.__seasonalCalls.slice(-1)[0]);
+    assert(first.km >= 40 && first.km < 100, 'a hop the default threshold ignores flew: ' + JSON.stringify(first));
+    await h.page.waitForFunction(() => document.querySelectorAll('.live-santa').length === 0, null, { timeout: 10000 });
+    await h.send(packet(r.hops));
+    await h.page.waitForTimeout(700);
+    assert((await h.page.evaluate(state)).santas === 0, 'inside the 30 s gap: no second flight yet');
+    await h.page.waitForTimeout(Math.max(0, 30500 - (Date.now() - t0)));
+    await flyRoute(h, r);
+    const dt = Date.now() - t0;
+    assert(dt < 600000, 'the second flight came ' + dt + ' ms after the first');
+    console.log('    hop ' + r.km.toFixed(0) + ' km, second flight ' + (dt / 1000).toFixed(1) + ' s after the first');
+    assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
     await h.ctx.close();
   });
 

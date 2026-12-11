@@ -654,9 +654,11 @@
   },
   "live": {
     "seasonal": {
-      "enabled": false
+      "enabled": false,
+      "minGapMinutes": 10,
+      "minHopKm": 100
     },
-    "_comment_seasonal": "Live page seasonal overlay: when a packet takes a long hop (a resolved link of 100 km or more between two consecutive known positions), a small sleigh with Santa follows that packet along its route on the map, leg by leg in step with the packet; one at a time, at least 10 minutes apart (about 2-6 an hour on busy Danish traffic). Off by default: set enabled to true to switch it on for every viewer; false creates nothing at all. Each viewer can still turn Santa off with the sleigh toggle in Live's options; under reduced motion the toggle shows off and disabled. The old from/to keys of an earlier draft are ignored with one warning. The key is case-sensitive; a value that is not true or false logs a warning and keeps it off."
+    "_comment_seasonal": "Live page seasonal overlay: when a packet takes a long hop (a resolved link of at least minHopKm between two consecutive known positions), a small sleigh with Santa follows that packet along its route on the map, leg by leg in step with the packet; one at a time, at least minGapMinutes apart. Off by default: set enabled to true to switch it on for every viewer; false creates nothing at all. minGapMinutes (default 10, 0.5-120, fractions allowed) sets how often Santa comes; measured on busy Danish traffic with minHopKm 100: 5 min is about 8-10 flights an hour, 10 about 4, 15 about 3, 30 about 2. minHopKm (default 100, 20-1000) sets what counts as a long hop; a lower value makes more packets qualify, but the gap still caps the rate. A value outside its bounds is clamped to the nearest bound with one warning; a value that is not a number logs one warning and keeps the default. Each viewer can still turn Santa off with the sleigh toggle in Live's options; under reduced motion the toggle shows off and disabled. The old from/to keys of an earlier draft are ignored with one warning. The keys are case-sensitive; an enabled value that is not true or false logs a warning and keeps it off. Customizer settings for these values come in a later milestone."
   },
   "timestamps": {
     "defaultMode": "ago",

@@ -5208,6 +5208,8 @@
     if (seasonal || !map || !window.LiveSeasonal) return;
     seasonal = window.LiveSeasonal.create({
       doc: document, L, map,
+      // The operator's long-hop threshold and gap (live.seasonal).
+      cfg: window.LiveSeasonal.resolveConfig(window.MC_SEASONAL_CFG),
       // In step with the packet's dot (renderAnimations, tickDt).
       speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
