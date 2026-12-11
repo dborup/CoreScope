@@ -2543,7 +2543,7 @@
     app.innerHTML = `
       <div class="live-page">
         <div id="liveMap" style="width:100%;height:100%;position:absolute;top:0;left:0;z-index:1"></div>
-        <div class="live-overlay live-header" id="liveHeader">
+        <div class="live-overlay live-header" id="liveHeader" data-map-chrome>
           <div class="live-header-body" data-live-header-body id="liveHeaderBody">
             <div class="live-title">
               MESH LIVE
