@@ -1,110 +1,542 @@
 # Analytics
 
-The Analytics page provides deep-dive charts and tables about your mesh network. Select a tab to explore different aspects.
+The Analytics page (**Mesh Analytics**) has charts and tables about the whole mesh: signal, routes, hash sizes, nodes, repeaters, scopes, areas and stations. Each topic has its own tab.
 
-[Screenshot: analytics page with tab bar]
+## Opening the page
+
+- **On a computer:** open **More ▾** in the top bar and pick **Analytics**. The top bar shows as many pages as fit and moves the rest into **More ▾**, so on a wide screen (about 1600 px and up) **Analytics** is in the bar itself. While you are on the page, its link stays in the bar.
+- **On a phone or a narrow window** (768 px wide or less): tap **More** in the bar at the bottom of the screen, then **Analytics**.
+- **By link:** `#/analytics` opens the Overview tab. `#/analytics?tab=<name>` opens another tab; the names are in the [list of tabs](#the-tabs).
+
+## The tabs
+
+A visitor sees **25 tabs**. One more, **Owners**, appears only when the site has owner accounts turned on. The tabs are in this order:
+
+| Tab | What it covers | Link name (`tab=`) |
+|---|---|---|
+| [Overview](#overview) | Key numbers and the main charts | `overview` |
+| [RF / Signal](#rf--signal) | SNR, RSSI and packet sizes | `rf` |
+| [Topology](#topology) | Hops, top repeaters, reach from each observer | `topology` |
+| [Channels](#channels) | Channel activity and senders | `channels` |
+| [Hash Stats](#hash-stats) | Which hash sizes (1, 2 or 3 bytes) are in use | `hashsizes` |
+| [Hash Issues](#hash-issues) | Hash prefixes that collide in real traffic | `collisions` |
+| [Route Patterns](#route-patterns) | Relay chains that come up again and again | `subpaths` |
+| [Nodes](#nodes) | Node status and the most active nodes | `nodes` |
+| [My Repeaters](#my-repeaters) | The repeaters you have starred | `my-repeaters` |
+| [Repeater Metrics](#repeater-metrics) | Repeaters compared, and the busiest ones | `repeater-metrics` |
+| [Distance](#distance) | How far the hops reach | `distance` |
+| [Propagation](#propagation) | Long links in lifted conditions (ducting) | `propagation` |
+| [Neighbor Graph](#neighbor-graph) | Which nodes hear each other | `neighbor-graph` |
+| [RF Health](#rf-health) | Noise floor and airtime at each observer | `rf-health` |
+| [Clock Health](#clock-health) | How far node clocks are off | `clock-health` |
+| [Roles](#roles) | Node roles, with clock posture per role | `roles` |
+| [Advert Intervals](#advert-intervals) | How often nodes send adverts | `advert-intervals` |
+| [Scopes](#scopes) | Region scopes, hop depth and the scope audit | `scopes` |
+| [Foreign Traffic](#foreign-traffic) | Unscoped relaying and nodes outside the site's area | `foreign-traffic` |
+| [Wardriving](#wardriving) | Coverage-mapping traffic on `#wardriving` | `wardriving` |
+| [Areas](#areas) | Node health per configured area | `areas` |
+| [Hardware](#hardware) | Which boards the stations run | `hardware` |
+| [Power cut](#power-cut) | Which stations keep running without mains | `power` |
+| [Owners](#owners) | Node owners and coverage (only with owner accounts) | `owners` |
+| [Areas (DAGI)](#areas-dagi) | Danish municipalities, regions and postcodes compared | `dagi-areas` |
+| [Prefix Tool](#prefix-tool) | Check or pick a hash prefix | `prefix-tool` |
+
+**Areas (DAGI)** is on by default. It is missing when the site has turned the Danish areas off (`dagi.enabled: false`).
+
+Click a tab to open it. With the keyboard, the arrow keys move between tabs, and **Home** and **End** jump to the first and last tab. On a phone the tab row does not wrap: swipe it sideways to reach the other tabs.
+
+## Filters
+
+The filters sit under the page title. Not every tab uses every filter.
+
+- **Region:** observer regions. With four regions or fewer they are buttons; with more, a dropdown with a checkbox for each. A region filter limits the data to what observers in those regions heard.
+- **Area:** shown only when the site has [areas](area-filter.md) configured. An area limits the data to nodes whose own position is inside it.
+- **Denmark:** the Danish area filter (municipality, region, landsdel or postcode). See [Danish areas](area-filter.md#danish-areas-dagi). You can turn the control off under Customize › Display.
+- **Time window:** **All data**, **Last 1 hour**, **Last 24 hours**, **Last 7 days** or **Last 30 days**.
+
+Which tabs use which filter:
+
+| Filter | Tabs |
+|---|---|
+| Region | Overview, RF / Signal, Topology, Channels, Hash Stats, Hash Issues, Route Patterns, Nodes, My Repeaters, Repeater Metrics, Distance, Neighbor Graph, RF Health, Advert Intervals, Prefix Tool, and the Transport view of the Scope Audit |
+| Area and Denmark | Overview, RF / Signal, Topology, Hash Stats, Hash Issues, Nodes, My Repeaters, Repeater Metrics, Clock Health, Advert Intervals, Prefix Tool |
+| Time window | Overview, RF / Signal, Topology, Channels, Route Patterns |
+
+On the Prefix Tool the Area control is hidden, but an area picked on another tab still applies there.
+
+On the Overview tab, the time window applies to every card and chart. The **Active Channels** card ignores the Area and Denmark filters, like the Channels tab. Hash Stats and Hash Issues ignore the time window: they always cover all data.
+
+Several tabs have their own window buttons instead, for example Scopes (**1h**, **24h**, **7d**), Propagation and RF Health.
+
+When you pick a Danish area on a tab that does not use it, a note under the filters says so: "The Danish area filter (…) does not apply to this tab: it shows data from all areas."
+
+The tab, the time window and most of each tab's own settings are kept in the address, so you can bookmark or share the view. Example: `#/analytics?tab=rf&window=7d`.
 
 ## Overview
 
-Summary dashboard with key network metrics at a glance. Quick sparklines and counts across all data dimensions.
+The Overview tab shows the network at a glance.
+
+**Cards:**
+- **Total Transmissions**, with a small trend line.
+- **Observations with Signal**.
+- **Unique Nodes**.
+- **Avg SNR** and **Avg RSSI**, each with the lowest and highest value.
+- **Avg Hops**, with the maximum.
+- **Active Channels**, with how many can be decrypted.
+- **Avg Packet Size**, with the smallest and largest.
+- **Data Span**: how many hours of data the numbers cover.
+
+**Charts:**
+- **Packets / Hour:** one bar per hour.
+- **Payload Type Mix:** the share of each packet type.
+- **Hop Count Distribution:** how many packets took each number of hops.
+- **Relay Airtime Share:** one row per packet type, most airtime first, with two dots:
+  - the grey dot is the type's share of the packet count (**cnt %**);
+  - the coloured dot is its share of the relay airtime (**air %**).
+
+  Adverts get a row per route: **ADVERT (flood)**, **ADVERT (zero-hop)**, and **ADVERT (mixed)** for an advert heard on both kinds of route. A plain **ADVERT** row holds adverts whose route is not known.
+
+  A type whose coloured dot sits far right of its grey dot uses more airtime than its packet count suggests. Airtime is the packet's LoRa time on air multiplied by the number of repeaters that forwarded it. It is computed with the LoRa preset named above the rows, so it cannot be compared with another mesh. Hover over a row for the exact numbers.
 
 ## RF / Signal
 
-Radio frequency analysis:
+- **SNR Distribution:** a histogram of signal-to-noise ratios. Higher is cleaner. Under it: Min, Mean, Median, Max and σ (spread).
+- **RSSI Distribution:** a histogram of received signal strength. Closer to 0 is stronger. Same figures under it.
+- **SNR vs RSSI Scatter:** one dot per packet. Dots high and to the right are strong, clean links.
+- **SNR by Payload Type:** the average SNR for each packet type.
+- **Signal Quality Over Time:** how SNR changes through the period.
+- **Packet Size Distribution:** a histogram of raw packet length in bytes, with Min, Avg and Max.
 
-- **SNR distribution** — histogram of signal-to-noise ratios across all packets
-- **RSSI distribution** — histogram of received signal strength
-- **SNR by observer** — which observers are getting the best signals
-- **Signal trends** — how signal quality changes over time
-
-Use this to identify weak links or noisy observers.
+Use this tab to spot weak links or a noisy period.
 
 ## Topology
 
-Network structure analysis:
-
-- **Hop count distribution** — how many relay hops packets typically take
-- **Top relay nodes** — which repeaters handle the most traffic
-- **Node connectivity** — how well-connected each node is
+- **Hop Count Distribution:** how many repeater hops packets take, with Avg, Median, Max and **1-hop direct**.
+- **Top Repeaters:** the nodes that appear most often in packet paths.
+- **Repeater Pair Heatmap:** a table of repeater pairs that often appear together in paths (**Node A**, **Node B**, **Co-appearances**).
+- **Hops vs SNR:** average SNR at each hop count, as bubbles. It answers "does more hops mean a worse signal?".
+- **Best Path to Each Node:** the shortest hop distance any observer has seen for each node, grouped by hop count. Each group shows up to 10 names, then "+N more".
+- **Per-Observer Reachability:** the nodes at each hop distance as seen from one observer, up to 10 names per distance. With more than one observer, pick one with the buttons, or **All Observers**.
+- **Cross-Observer Comparison:** nodes heard by several observers, and their hop distance from each. Shown only when such nodes exist.
 
 ## Channels
 
-Channel message statistics:
-
-- **Messages per channel** — which channels are most active
-- **Channel activity over time** — traffic trends by channel
-- **Top senders** — most active nodes per channel
+- **Channel Activity:** a table of every channel seen, grouped as **My Channels** (channels whose key you have added on the [Channels](channels.md) page), **Network** and **Encrypted**.
+  - Columns: **Channel**, **Hash**, **Messages**, **Unique Senders**, **Last Activity** and **Decrypted**.
+  - Click a column header to sort. Your sort is kept in this browser.
+  - Click a row to open that channel on the Channels page.
+- **Messages / Hour by Channel:** a line per channel over time.
+- **Top Senders:** the nodes that sent the most channel messages.
+- **Message Length Distribution:** the length of decrypted messages. Encrypted messages cannot be counted here.
 
 ## Hash Stats
 
-Mesh hash size analysis:
+Every node has an ID, and a packet's path names each hop by the first 1, 2 or 3 bytes of that ID (the hash size). This tab shows which sizes are in use.
 
-- **Hash size distribution** — how many bytes nodes use for addressing
-- **Hash sizes by role** — do repeaters use different hash sizes than companions?
+- **Hash Size Distribution:** the packets with path hops, by hash size. 1 byte gives 256 possible IDs, 2 bytes 65,536 and 3 bytes 16,777,216.
+- **By Repeaters:** the same split, counting repeaters instead of packets.
+- **Hash Size Over Time:** how the mix changes.
+- **Multi-Byte Hash Adopters:** nodes that use 2- or 3-byte hashes.
+  - Filter buttons: **All**, **Confirmed** (seen advertising with a multi-byte hash), **Suspected** (its prefix appeared in a multi-byte path) and **Unknown** (no evidence yet).
+  - Columns: **Node**, **Role**, **Status**, **Hash Size**, **Adverts** and **Last Seen**. Click a header to sort.
+- **Top Path Hops:** the hop prefixes that appear most in paths, with the node they belong to, if known.
 
 ## Hash Issues
 
-Potential hash collision detection:
+This tab shows hash prefix collisions **actually seen in traffic**: two or more repeaters that share a prefix at the size they use. For the "what if" question (would two repeaters collide if they used a given size?), use the [Prefix Tool](#prefix-tool).
 
-- **Collision pairs** — nodes whose short hash prefixes overlap
-- **Risk assessment** — how likely collisions are at current hash sizes
+At the top:
+- **Jump to** links: **Inconsistent Sizes**, **Hash Matrix**, **Collision Risk** and **Check a prefix →**. Each section has an **↑ top** link back.
+- **1-Byte**, **2-Byte** and **3-Byte** buttons pick the size for the matrix and the risk list.
 
-Hash collisions can cause packet misrouting. If you see collisions here, consider increasing hash sizes on affected nodes.
+**Sections:**
+- **Inconsistent Hash Sizes:** repeaters and room servers that sent adverts with different hash sizes in the last 7 days. Companions are left out. This was mostly a firmware bug, fixed in repeater v1.14.1. Columns: **Node**, **Role**, **Current Hash** and **Sizes Seen**. Click a name to see the node's packets.
+- **Hash Usage Matrix:** a grid of prefixes.
+  - For 1 byte, each cell is one prefix. It counts every repeater's first byte, including repeaters that use 2 or 3 bytes, so it shows real conflicts in the 1-byte space.
+  - For 2 bytes, each cell groups the prefixes that share a first byte, and its colour shows the worst collision in the group.
+  - For 3 bytes there is no grid: the 16.7 million prefixes are too many to draw. The cards and the Collision Risk list are still shown.
+  - Click a cell to see the nodes. Above the grid, cards show **Nodes tracked**, **Using N-byte ID**, **Prefix space used** and **Prefix collisions**.
+- **Collision Risk:** the prefixes that collide, worst first.
+  - Columns: **Prefix**, **Appearances** (1- and 2-byte only), **Max Distance**, **Assessment** and **Colliding Nodes**.
+  - The assessment uses the distance between the colliding nodes:
+    - **Local**: within 50 km. They share a radio neighbourhood, so this is most likely a real collision.
+    - **Regional**: 50–200 km apart. At the edge of LoRa range.
+    - **Distant**: more than 200 km apart. Probably separate meshes, or traffic bridged over the internet.
+    - **Unknown**: not enough positions to tell.
+  - The distances follow your distance unit (see [Distance](#distance)).
 
-## Route Patterns (Subpaths)
+A collision means a path hop could belong to more than one repeater. If you see local collisions, consider a larger hash size on the affected repeaters.
 
-Common routing paths through the mesh:
+## Route Patterns
 
-- **Frequent subpaths** — which relay chains appear most often
-- **Path reliability** — how consistently each path is used
-- **Path detail** — click a subpath to see every packet that used it
+The most common relay chains inside packet paths: backbone routes, bottlenecks and preferred chains.
+
+- Four tables: **Pairs (2-hop links)**, **Triples (3-hop chains)**, **Quads (4-hop chains)** and **Long chains (5+ hops)**. **Jump to:** links at the top lead to each.
+- Columns: **#**, **Route**, **Occurrences**, **% of paths** and **Frequency** (a bar). The line under each title says how many paths with 2+ hops were counted.
+- **Hide likely prefix collisions (self-loops):** hides routes where a hop seems to repeat itself, which usually means two repeaters share a prefix. Your choice is kept in this browser.
+- If **Short (1-byte) path-hash hops** is set to **Hide** under Customize › Display › Path Display, routes with a 1-byte hop are left out.
+
+**Click a route** to open its detail beside the tables:
+- **Hop Distances:** the distance of each hop, and the total, with a small map of the route. Shown when at least two of the nodes have a position.
+- **Observer Receive Signal:** the SNR at the observers. This is the last hop to the observer only, not the links inside the route.
+- **Activity by Hour (UTC)**.
+- **Timeline:** first and last seen.
+- **Observers:** which observers heard the route, and how often.
+- **Full Paths Containing This Route**, with a count for each.
 
 ## Nodes
 
-Per-node analytics with sortable metrics across the fleet.
+- **Network Status:** cards for **Active**, **Degraded / quiet**, **Silent** and **Total Nodes**. The limits depend on the role (see [Health thresholds](configuration.md#health-thresholds)). An observer that reported recently counts as active.
+- **Role Breakdown:** a badge with the count of each role.
+- **My Claimed Nodes:** shown only when you have claimed nodes on the Home page. It shows each node's packets, direct SNR, direct and relayed observers, and when it was last heard.
+- **Most Active Nodes**, **Best Signal Quality**, **Most Observed Nodes** and **Recently Active:** top lists of up to 15 nodes each.
+  - They are picked from the 50 most recently seen nodes (with a Region filter, the 50 most recent in the region). Only with an Area or Denmark filter are they picked from every node inside it. My Claimed Nodes uses the same set, so a claimed node outside it is missing there.
+  - **Direct SNR** and **Direct observers** count only observers that heard the node without a repeater in between. **Via relay** counts the others.
+  - Your claimed nodes are marked **MINE**.
+  - A node's name opens its analytics page.
+
+If the site has more nodes than the page loads, a warning says the list was truncated and the counts may be incomplete.
+
+## My Repeaters
+
+A watch-list of the repeaters you have starred. Star a repeater with the ☆ on the Nodes page or on its node page. The stars are kept in this browser only.
+
+- With no starred repeaters, the tab tells you how to add one.
+- Cards: **My Repeaters**, **Active**, **Degraded**, **Silent**, **Clock OK** and **Relays (24h)**.
+- With a filter on, a note says how many starred repeaters the filter hides.
+- **My Repeaters:** one row per starred repeater or room server.
+  - Columns: **Repeater**, **Role**, **Status**, **Clock**, **Traffic**, **Bridge**, **Relays 1h**, **Relays 24h**, **Last Relayed**, **Last Heard** and **Battery**.
+  - Click the star in a row to remove it from the list.
+- **Links Between My Repeaters:** how much traffic flows directly between your starred repeaters. If none is seen yet, they may be too far apart, or too little shared traffic has been heard.
+
+## Repeater Metrics
+
+- **Repeater Metric Scatter:** one point per repeater or room server.
+  - Pick what to compare with **X axis** and **Y axis**: **Traffic share**, **Usefulness**, **Bridge**, **Coverage**, **Redundancy**, **Relays (1h)**, **Relays (24h)** or **Adverts**. The default is Traffic share against Usefulness. Your choice is kept in this browser.
+  - Colours follow the node role; your starred repeaters are ringed. Click a point to open that repeater's analytics.
+  - The units are explained under the chart. Usefulness combines bridge, coverage, redundancy and traffic. Bridge, Coverage and Redundancy run from 0 to 100 % and are scaled to this network.
+- **Busiest Repeaters:** repeaters ranked by the packets they relayed.
+  - **Sort by:** **Relayed 24h**, **Relayed 1h** or **Busiest hour (seen airtime)**.
+  - **Include observer repeaters (N):** a repeater that is also an observer reports its real airtime under [RF Health](#rf-health), so it is hidden here unless you tick this.
+  - The table shows 50 rows; **Show all N** shows the rest, and **Show top 50** goes back.
+  - Columns: **#**, **Repeater**, **Relayed**, **Seen airtime**, **Relayed 24h**, **Relayed 1h**, **24h** and **Busiest hour**.
+
+**How to read Busiest Repeaters:** both counts are lower bounds. A packet no observer heard is missing, and a hop sent as a 1-byte prefix can be credited to the wrong repeater.
+
+Seen airtime is shown as "≥" for the same reason. It leaves out the repeater's own adverts, direct-routed traffic and packets no observer heard. A low value therefore does not prove a repeater is under the 10 % per-hour duty-cycle limit. A value flagged at the limit does mean it is over.
+
+The relayed count is not the same number as "All traffic · 24 h" on Home › My Mesh, which also counts the repeater's own adverts and traffic addressed to it.
 
 ## Distance
 
-Estimated distances between nodes based on GPS coordinates, correlated with signal quality.
+Hop distances, worked out from the positions of the two nodes at each end of a hop. Hops longer than 300 km are left out as unreliable.
+
+Right after the server starts, the tab first says "Building the distance index…" and tries again by itself.
+
+- Cards: **Total Hops Analyzed**, **Paths Analyzed**, **Avg Hop Distance** and **Max Hop Distance**.
+- **Distance by Link Type:** count, average, median, minimum and maximum for each link type:
+  - **R↔R**: repeater to repeater;
+  - **C↔R**: a repeater and a node that is not a repeater;
+  - **C↔C**: two nodes that are not repeaters.
+- **Hop Distance Distribution:** a histogram of hop lengths.
+- **Average Distance Over Time**.
+- **Top 20 Longest Hops:** **From**, **To**, **Distance**, **Type**, **Obs** (observations), **Best SNR**, **Median SNR** and the **Packet**. Hover over a row for the time of the best observation.
+- **Top 10 Longest Multi-Hop Paths:** total distance, hops and the route.
+
+The **View path** button in a row shows that packet's route on a map.
+
+Distances are in kilometres by default. Change it with **Distance Unit** under Customize › Display.
+
+## Propagation
+
+Long links heard in lifted conditions (temperature inversions, tropospheric ducting). At 869 MHz radio normally reaches a few tens of kilometres; in lifted conditions a hop of 150 km or more can be real. The tab shows when that happened, which links opened, and how sure we are of each link.
+
+This tab covers the whole network: the filters above do not apply. Pick the period with its own buttons: **24 h**, **72 h**, **7 days** (the default) or **14 days**.
+
+**The status line** says how many openings there were and the longest link. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
+
+**Hours:** one bar per hour.
+- Bar height is the number of distinct long links in that hour, leaving out the 2 busiest nodes.
+- Coloured bars are lifted hours: at least 10 packets and 5 links (the dashed line).
+- Shaded bands are opening periods. Click or tap one to select it.
+
+**Opening periods:** a card per opening, newest first, with its time, length, peak hour and number of links. Select a card to show only the links of that opening; **Show the whole window** goes back.
+
+**Map:** a line for each link. Thicker lines carried more packets. On a screen 640 px wide or less, the map is behind a **Show map** button.
+- Solid lines are ordinary long links.
+- Dotted lines are suspect links.
+- Faded, dashed lines are persistent links.
+- Hover over a line for the two nodes, the distance and the packet count. Click a line to select it.
+
+**Long links:** a list with three buttons, **Openings**, **Suspect** and **Persistent**, each with its count.
+- Each row shows the two nodes (each links to its node page), the distance, the packets, when it was last heard, on how many days, and the SNR.
+- **Show on map** highlights the link on the map.
+- **Hide suspect links** hides suspect links from the Openings list and the map.
+- Packets and first and last heard are totals since the link was first tracked, not counts inside the window.
+
+**How we filter** (fold-out) explains the rules. In short:
+- **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.
+- **Suspect:** in at least 80 % of at least 4 hours, one end had no neighbour under 100 km. Often a moved or ship-borne node, sometimes a real far node.
+
+The tab reloads every 5 minutes while it is open.
 
 ## Neighbor Graph
 
-Interactive visualization of which nodes can directly hear each other. Shows the mesh topology as a network graph.
+An interactive picture of which nodes hear each other directly, built from the paths in packets. Each line is a link between two nodes. Its score says how sure the site is that the two nodes really are neighbours.
+
+**Controls:**
+- **Roles:** checkboxes for repeater, companion, room, sensor and observer. Observer is off at first.
+- **Min Score:** a slider from 0 to 1 (0.70 at first). Links below it are hidden. Your setting is kept in this browser.
+- **Confidence:** **Show All**, **High Only** or **Hide Ambiguous**. A link is ambiguous when a hop prefix could belong to more than one node.
+
+**Cards:** **Nodes**, **Edges**, **Avg Score**, **Resolved** and **Ambiguous**.
+
+**Using the graph:**
+- Drag an empty spot to move the view, drag a node to move it, and use the mouse wheel to zoom.
+- With the keyboard, select the graph (click it, or move to it with Tab). Then use the arrow keys to move, **+** and **−** to zoom, and **0** to reset.
+- Hover over a node to see its name, role and number of neighbours. Click a node to open its node page.
+- The graph is made for a mouse. On a touch screen, tap a node to open its node page.
+
+**Text-based neighbor list (accessible alternative):** a fold-out list of each node and its neighbours.
 
 ## RF Health
 
-Per-observer signal health over time. Identifies observers with degrading reception.
+The radio health of each observer, from the status messages observers send about every 5 minutes.
 
-## Scopes: Scope Audit
+- Pick the period: **1h**, **3h**, **6h**, **12h**, **24h**, **3d**, **7d**, **30d** or **Custom**. Custom shows two date-and-time fields and **Apply**. It changes only the detail charts: the cards then show the last 24 hours.
+- Each observer gets a card with:
+  - its current noise floor in dBm, and its battery voltage if it reports one;
+  - a small noise-floor trend line;
+  - the average and maximum, and the number of samples;
+  - **TX 1h** and **RX 1h**: how much of the last hour it spent transmitting and receiving.
+- The noise floor is marked as a warning at −100 dBm or more and as critical at −85 dBm or more. A higher (less negative) noise floor means more interference.
+- Click a card to open its detail. The detail shows charts for the noise floor and, when the observer reports them, airtime, error rate and battery. Restarts are marked on the charts.
 
-Open **Scopes → Scope Audit** to compare each node's confirmed observer declaration with flood forwarding seen in the last **1h, 24h or 7d**. The audit covers the whole network; its own window controls the observations, independently of the global analytics filters.
+Only observers with at least two noise-floor values in the period are shown. With none, the tab says "No RF metrics data available yet."
 
-The table shows declared regions, observed regions and counts, unscoped traffic, undeclared regions and unscoped forwarding without a declared `*`. Search by node name, public key or declared region. Search, window and pagination are shareable, for example `#/analytics?tab=scopes&sub=audit&swin=7d&saq=dk`.
+## Clock Health
 
-**Not observed** means no attributable forwarding was recorded in this window. It does not prove that the node is configured incorrectly: quiet regions, limited observer coverage, hop limits and configuration changes can explain the gap. Declarations older than seven days, unknown declaration timestamps, ambiguous hop prefixes, unknown scoped traffic or legacy observations without their own raw header make the evidence incomplete. A node with no attributable forwarding is shown as **No forwarding evidence**, never as consistent.
+How far each node's clock is off, measured from the time stamps in its adverts.
 
-Only nodes with a confirmed declaration are included. An unanswered node is different from an answered empty list. Observer firmware exports flood-allowed regions; an empty list therefore means no flood-allowed regions, rather than proving that the node has no region definitions. Observer reports can omit names when their response buffer fills, without reporting truncation. Treat undeclared forwarding as a finding to investigate.
+- Filter buttons: **All**, **OK**, **Warning**, **Critical**, **Absurd** and **No Clock**.
+- Table columns: **Name**, **Skew**, **Severity**, **Drift Rate** and **Last Advert**.
 
-Counts deduplicate a node/transmission pair across observers and repeated path hops. A transmission observed under several scope states contributes to each state's count, so those counts can sum above the unique forwarded total. Direct routes are excluded. Only an exact identity or uniquely matching supported hop prefix is attributed; heuristic path resolution is not evidence.
+**Severity:**
+- **OK**: under 5 minutes.
+- **Warning**: 5 minutes to 1 hour.
+- **Critical**: 1 hour to 30 days.
+- **Absurd**: more than 30 days.
+- **No Clock**: more than a year off, or almost never right. The clock was probably never set.
 
-This first version uses observer declarations already collected by CoreScope. It does not collect configuration itself, ingest CoreDrive declarations or verify unknown region codes against declared names.
+A node whose clock is sometimes right and sometimes far off is shown as **Bimodal**. It has no filter button, so it is listed under **All** only.
 
-### Initial limits and customizer follow-up
+A wrong clock does not stop a node from relaying, but its messages carry wrong times.
 
-The initial defaults are 50 visible rows, a 150ms search debounce, the existing 60s refresh interval, a seven-day declaration-age threshold, a 30s backend cache and a 20s query deadline. Expose operator-adjustable display and freshness limits in a later customizer milestone. The resolver memo is capped at 4096 tokens and the cache at the three supported windows; those implementation bounds stay internal.
+## Roles
+
+How many nodes of each role there are, and how their clocks look.
+
+- Columns: **Role**, **Count**, **Share**, **Distribution** (a bar), **w/ Skew** (nodes with clock data), **Median |skew|**, **Mean |skew|** and **Severity**.
+- **Severity** gives the OK / Warning / Critical / Absurd / No-clock counts, with the same limits as [Clock Health](#clock-health).
+
+The tab updates itself every minute.
+
+## Advert Intervals
+
+How often nodes send their adverts, estimated from the adverts the site heard. These are estimates, not the settings in the node.
+
+- Cards: **Nodes with adverts**, **Flood interval estimated**, **Zero-hop interval estimated**, **Zero-hop not observed** and **Outliers**.
+- **Flood advert interval** and **Zero-hop advert interval:** a bar per interval value. The line under each says how many nodes were estimated, had low confidence, were irregular, had too few adverts, or were not observed. Zero-hop adverts are only heard by an observer in direct range, so "not observed" can also mean no observer nearby.
+- **Click a bar** to list the nodes with that interval. **Close** hides the list again. The open bar is kept in the address (`bucket=`).
+- Values outside what the firmware allows are marked "(outside the settable range)". The flood interval can be 3–168 h. The zero-hop interval can be 60–240 min in 2-minute steps, or 2 min on a new install.
+- **Flood timer and zero-hop:** explains how the two timers affect each other.
+- **By role** and **By region:** the same counts per role and per observer region. A node heard in two regions counts in both.
+- **Outliers: very frequent adverts:** nodes that advertise faster than the firmware can be set to, or at the 2-minute default of a new install. **Why** gives the reason. If the site hides some nodes, a note says how many outliers are not listed.
+
+Each node is estimated from its newest 20 flood and 20 zero-hop adverts, as on the node page. The distributions count only medium and high confidence estimates. The numbers are recomputed in the background.
+
+## Scopes
+
+A region scope limits how far a flood message travels. Only packets sent as TRANSPORT_FLOOD or TRANSPORT_DIRECT carry a scope. Plain FLOOD and DIRECT packets are always unscoped.
+
+The tab has five views. Pick one with the buttons under **Scope Statistics**:
+
+**Overview** (window **1h**, **24h** or **7d**):
+- Cards: **Transport Total**, **Scoped**, **Unscoped** and **Unknown Scope** cover the window. **Regions Used**, **Bridge Repeaters**, **Nodes W/O Default Scope** and **Never Relaying Scope** are all-time.
+- **Activity by Hour of Day:** a row per region, by hour of the day (UTC), added up over the window. Each row is shaded against its own busiest hour.
+- **Channel Messages:** the same split for channel messages only.
+- **Scope Adoption by Channel:** which channels use scopes. Filter with **All**, **Unencrypted** and **Encrypted**.
+- **Region Breakdown & Trend** (fold-out): messages per region.
+
+**Hop Depth** (same windows):
+- Cards: **Scoped Median Hop**, **Unscoped Median Hop** and **Suggested flood.max.unscoped**.
+- **Flood Containment: Scoped vs Unscoped Hop Depth:** how many hops packets travel, with and without a scope. If scoping works, scoped packets stop after fewer hops.
+- **Median Hop Depth Over Time:** whether containment is getting better or worse. A gap in a line means no traffic of that kind.
+- The suggested `flood.max.unscoped` is the 95th percentile of unscoped hop depth.
+
+**Regions** (all-time, not limited to a window):
+- **Scope Adoption by Area:** for each configured area, how many of its nodes support the region linked to it. An area with no linked region is listed with a note that it has none.
+- **Region Utilization:** how many of the configured regions have been used, with the used and unused ones listed.
+- **Repeaters by Region:** which repeaters relayed each region's traffic. A region carried by only one repeater depends on that one node.
+- **Nodes Running This Region:** nodes whose own scope is that region.
+- **Bridge Repeaters:** repeaters that relayed traffic for more than one region.
+
+**Hygiene:**
+- **Nodes Without a Default Scope:** nodes that never set a region in their own adverts.
+  - Filter by role, and by **All**, **Domestic** or **Foreign**.
+  - Search by name or key.
+  - The list shows the most recently active first, up to 100.
+- **Repeaters Never Relaying Any Scope:** repeaters and rooms that never carried a scoped packet. The busiest are listed first, because they matter most, up to 100. Filter with **All**, **Domestic** or **Foreign**.
+
+**Scope Audit:** compares what nodes say they are set up for with the forwarding observers actually saw. It has three views:
+- **Declarations:** repeaters with a confirmed declaration from an observer report.
+  - Columns: **Repeater**, **Declaration / age**, **Declared scopes**, **Observed forwarding** and **Assessment**.
+  - Search by name, public key or scope.
+- **Transport:** every repeater seen forwarding flood traffic in the window, including repeaters never asked for a declaration.
+  - Type a scope in **Scope** to see who was seen carrying it.
+  - This view follows the Region filter.
+- **Location:** every repeater and room with a position in Denmark, next to the scopes meshguide.dk recommends where it stands.
+  - **Show** filters the list and **Sort by** orders it by **Postnummer** or **Name**.
+  - It needs the Danish areas. The site can keep this list private (`scopeCheck.publicList: false`), and then the view says so.
+
+The audit has **1h**, **24h** and **7d** buttons (not in the Location view), a **Refresh** button and **Previous** / **Next** pages. Its window is the same as the Overview and Hop Depth window: changing one changes the others. The global filters do not change it, except Region in the Transport view.
+
+**How to read the audit:** "Not observed" or "Not seen carrying" a scope is never proof of a configuration fault. Quiet regions, observer coverage, hop limits and configuration changes can explain it. Evidence is incomplete when a declaration is older than 7 days or has no time, when a scope is unknown, or when a hop prefix is ambiguous. A node with no forwarding at all is shown as **No forwarding evidence**, never as consistent. An unanswered node is not the same as one that answered with an empty list.
+
+The tab updates every minute.
+
+## Foreign Traffic
+
+- **Foreign-Flagged Nodes:** nodes whose latest advert gave a position outside the site's [geographic filter](geofilter.md). The list fills only when the site has a geographic filter set. It shows 10 rows; **Show all N nodes** shows the rest.
+- **Repeaters Relaying Unscoped Traffic:** repeaters and rooms that relayed plain FLOOD packets in the last 24 hours, busiest first.
+  - Columns: **Repeater**, **Role**, **Unscoped Relays (24h)**, **Total Relays (24h)**, **% Unscoped**, and **Min Hops**, **Median Hops** and **Max Hops**.
+  - **Show all N repeaters** lists them all.
+
+Some unscoped traffic is normal: the firmware's `flood.max.unscoped` setting limits it rather than blocking it. A repeater with a much larger volume or share than the rest is worth a look.
+
+The tab updates every minute.
+
+## Wardriving
+
+Coverage-mapping traffic on the `#wardriving` channel. The wardriving app's message carries an anonymous token, not the sender's position. What the site can see is who is active, which repeater first relayed each message, and which observers heard it.
+
+Pick the window with **1h**, **24h** or **7d**.
+
+- Cards: **Messages**, **Active Senders**, **Entry-Point Repeaters**, **Observers Reached**, **Avg SNR**, **Avg RSSI**, **Sessions** and **GPS Shared**.
+- A chart of the number of messages over time.
+- **Signal Quality Trends:** average SNR and RSSI over time, across all observers.
+- **Top Senders:** senders by message count.
+- **Sessions:** each sender's messages split into runs. A gap of more than 15 minutes starts a new session.
+- **Entry Points:** the local repeater that first relayed each message.
+- **Coverage by Observer:** which observers heard wardriving traffic. Observers sit at known places, so this is the reliable part of "how far did it reach".
+- **GPS Sharing:** senders who chose to add their own position to the message.
+
+**Click a sender's name** to list their messages.
+- Columns: **Time**, **Path (path[0] first)**, **Heard By (SNR / RSSI)** and **Shared Position**.
+- When there is enough data, buttons show the trail on the map: **View path on map**, **View approximate path via entry points** and **Compare shared position vs. entry point**.
+
+The tab updates every minute.
+
+## Areas
+
+Node health per [configured area](area-filter.md). The tab needs at least one area in the site's configuration. Without one, it says "No Areas are configured".
+
+- **Node Density & Health by Area:** **Total**, **Active**, **Degraded / quiet**, **Silent** and the **Role Mix** for each area. It counts nodes with a real position inside the area. A node in a smaller area also counts in a larger area that contains it. The worst health comes first.
+- **Cross-Area Bridge Nodes:** nodes whose neighbours reach into another area. Columns: **Node**, **Home Area**, **Cross-Area Edges**, **Other Areas Reached** and **Which Areas**.
+- **Position-Fix Coverage Gaps by Area:** for each area, how many nodes have a **Real GPS Fix** and how many were placed by an estimate from their neighbours (**Estimated (via Neighbors)**, **% Estimated**). **View Estimated Nodes on Map** shows the estimated ones. When the site has turned position estimates off, this section says so instead.
+
+Click a column header to sort. Long tables show 10 rows; **Show all** shows the rest. The filters do not apply. The tab updates every minute.
+
+## Hardware
+
+What the network runs on: ESP32 boards (WiFi, often observers), nRF52 boards (low power, often solar repeaters) and others. Hidden nodes are not counted. The filters do not apply.
+
+- **Owner-confirmed stations:** the hardware owners gave in approved station details (see [Station details](antenna-height-claims.md#station-details)). Empty until the site accepts station details and some are approved.
+- **Observers:** the model each observer reports, matched to the MeshCore device list. A node can be in both sections.
+
+Each section has:
+- a bar per role (**Repeaters**, **Room servers**, **Companions**, **Sensors**), split into **ESP32**, **nRF52**, **Other**, and **Not given** or **Model not in the list**;
+- a **By device** table: **Device**, **Chip** and **Count**.
+
+## Power cut
+
+Which owner-confirmed stations keep running when the mains fails, from the power sources the owner gave. The site measures no consumption, so there is no runtime estimate. Hidden nodes are not counted. The filters do not apply.
+
+| Class | Power sources |
+|---|---|
+| **Independent** | solar and battery |
+| **Rides through** | mains and battery, no solar |
+| **Battery only** | battery, no mains or solar |
+| **Daylight only** | solar without a battery |
+| **Goes down** | mains only |
+| **Unknown** | no power sources given |
+
+- A bar for **All stations**, and a bar per role.
+- **Stations:** a table with **Station**, **Class**, **Battery** (Wh) and **Solar** (W), best class first.
+
+The tab is empty until owners have approved station details with power sources. See the [owner guide](owner-guide.md#analytics-hardware-power-cut-and-owners).
+
+## Owners
+
+Shown only when the site has [owner accounts](configuration.md#owner-accounts) turned on. It shows who owns the repeaters and room servers, and how much of the network has an owner. Hidden nodes are not counted. The filters do not apply.
+
+- **Summary cards:** **Owners**, **Listed owners**, **Nodes with an owner** and **Coverage**.
+- **Owner list:** owners who chose to be listed, with the nodes they chose to show.
+  - Sort with **Most nodes** or **Name**.
+  - Each node is marked **Verified** or **Self-reported**.
+  - An owner with many nodes shows a few; **Show all N nodes** shows the rest.
+  - A long list is split into pages: **Previous** and **Next**.
+  - **Add your own node** opens your account page.
+- **Coverage:** the share of active repeaters and room servers with at least one owner.
+  - With the Danish areas on, it also shows **Areas with an owner**, by **Kommune**, **Landsdel** or **Region**.
+  - The fold-out table lists every area. **Show the N kommuner without an owner** adds the areas with no owner.
+- **Station data** (fold-out): how many owned nodes show hardware, antenna, antenna height, power sources, TX power and approved photos.
+- **Trends** (fold-out): links, coverage and station edits per day. A chart appears once it has 7 days of data.
+- **More numbers** (fold-out): how links were proved, how they were made, owners per node, and the activity of the last 7 and 30 days.
+
+To appear on the list, see [Your owner account](owner-account.md).
+
+## Areas (DAGI)
+
+Compares Danish municipalities (kommuner), landsdele, regions and postcodes, using the official boundaries. The numbers cover the whole network and the last 24 hours: the Region and Area filters and the time window do not apply. Pick an area with the **Denmark** filter above, or click one in the table or on the map.
+
+**The picked area:**
+- Cards for its nodes by role, how many are active and quiet, new nodes, observers, repeaters per 100 km², average hops, and packets heard and relayed in 24 hours.
+- Click a card to list those nodes.
+- Charts of the packets heard and relayed per hour, and the busiest repeaters.
+- **Digest for this area →** opens the network digest for it.
+
+**Compare:**
+- Pick the level with **Region**, **Landsdel**, **Kommune** or **Postnummer**.
+- The table shows nodes, repeaters, repeaters per 100 km², active nodes, observers, packets heard and relayed, hops and population. Click a column header to sort.
+- **Gaps** shows **All areas**, or only areas with **No repeater** or **No observer**. It then adds the distance to the nearest repeater or observer.
+- **Show map** colours each area by the sorted column.
+
+Notes under the table say how many nodes have no position, or are outside Denmark, and so count in no area. Postcodes have no density, because most are too small for a fair number.
+
+On a phone, each row shows the area and the sorted value; pick the column with the **Sort** list.
+
+[Area Filter › Analytics › Areas (DAGI)](area-filter.md#analytics--areas-dagi) has the full description.
 
 ## Prefix Tool
 
-Test hash prefix lengths to see how many collisions different sizes would produce. Useful for deciding on hash_size settings.
+Helps you pick a hash prefix for a new repeater, or check an existing one. It answers "would this collide **if** we used this size?". For collisions actually seen in traffic, see [Hash Issues](#hash-issues).
 
-## Region filter
+- **Network Overview** (fold-out, closed at first: click its title): a **Total repeaters** card, and a card each for 1-, 2- and 3-byte prefixes. Each shows how many repeaters are set to that size and whether they have address conflicts, and, under **Theoretical**, how many would collide if every repeater used that size. **Show … →** lists the colliding prefixes. A recommended size follows the cards.
+- **Check a Prefix:** type 2, 4 or 6 hex characters (1, 2 or 3 bytes), or paste a full public key, and click **Check** (or press Enter). The result lists the repeaters that share it; for a full key, at each of the three sizes.
+- **Generate Available Prefix:** pick **1-byte**, **2-byte (recommended)** or **3-byte** and click **Generate** for a prefix no node uses yet. **Try another** gives a new one. A link opens a web key generator with that prefix.
+  - 00 and FF are never offered as a first byte. The repeater firmware treats them as reserved: when it makes a new key that starts with one of them, it makes another.
+- The tool counts repeaters only. The Region, Area and Denmark filters apply: the counts, the check and the generator see only the repeaters inside them. With a Region filter on, the open Network Overview names the region. To check all repeaters, pick **All** in the Region filter. The Area control is hidden on this tab, so clear an area on another tab.
 
-All analytics tabs respect the **region filter** at the top. Select a region to scope the data to observers in that area.
+You can link straight to a check with `#/analytics?tab=prefix-tool&prefix=A3F1`, or to a generated prefix with `&generate=2`.
 
-## Area filter
+The hash size is set in each node's firmware settings.
 
-If [areas are configured](area-filter.md), an area pill bar also appears. Selecting an area scopes all analytics to nodes whose GPS position falls within that area. This is based on the transmitting node's own coordinates — not the observer's location — so it avoids cross-region pollution from distant observers.
+## On a phone
 
-## Deep linking
-
-Each tab is deep-linkable. Share a URL like `#/analytics?tab=collisions` to point someone directly at hash issues.
+- Open the page with **More** in the bottom bar.
+- The filters wrap onto several lines, and the tab row scrolls sideways.
+- Wide tables scroll sideways inside their own box. The page itself does not scroll sideways.
+- Charts shrink to the screen width.
+- **Propagation:** the map is behind a **Show map** button. **Show on map** opens it. One finger scrolls the page past the map; zoom with the + and − buttons.
+- **Areas (DAGI):** each row in the compare table is reduced to the area and the sorted value.

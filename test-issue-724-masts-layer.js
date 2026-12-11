@@ -521,7 +521,9 @@ test('cell diffing: markers built once, detached off-view, re-attached without a
   assert.strictEqual(markers.length, first * 2, 'one site and one ring per cell');
   const ring = markers.find((m) => m.options.radius === 10);
   assert.strictEqual(ring.options.color, 'rgb(4, 5, 6)');
-  assert(markers.some((m) => m.options.fillColor === 'rgb(1, 2, 3)'));
+  // #1033: a site is the open mast symbol in --mast-site, not a filled dot.
+  assert(markers.some((m) => m.mast && m.options.color === 'rgb(1, 2, 3)' && m.options.fill === false));
+  assert(markers.filter((m) => m.mast).length === first, 'one mast symbol per site');
   assert(/LTE/.test(ring.popup()), 'popup is the site popup');
   // #758 F3: the width every other map popup uses, so it fits a 375 px phone.
   assert(markers.every((m) => m.popupOptions && m.popupOptions.maxWidth === 280), 'popup maxWidth is not 280');

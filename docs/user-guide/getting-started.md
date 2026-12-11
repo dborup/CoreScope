@@ -4,67 +4,97 @@
 
 CoreScope is a web-based analyzer for **MeshCore LoRa mesh networks**. It shows you every node, packet, and signal path in your mesh — in real time.
 
-Use it to monitor node health, debug connectivity, view decrypted channel messages, and understand how your mesh is performing.
+Use it to see whether your own nodes are heard, find out what the mesh looks like where you live, read channel messages, and understand how your mesh is performing.
 
-## What you need
+This guide is for visitors. To run your own CoreScope server, see [Running your own instance](#running-your-own-instance).
 
-- A running CoreScope server (Go binary + SQLite database)
-- An MQTT broker feeding mesh packets into the CoreScope ingestor
-- A modern web browser
+## Your first visit
 
-## Quick start
+The first time you open the site, Home asks **How familiar are you with MeshCore?**
 
-### 1. Configure
+- **I’m new** shows setup guides and tips on Home, under **Getting on the mesh**. The site's operator can set these steps and the FAQ.
+- **I know what I’m doing** shows just the analyzer, without the guides.
 
-Copy `config.example.json` to `config.json` and edit it:
+Your answer is kept in this browser. To change it later, use the link at the bottom of Home: **Hide guides** or **Show new user tips**.
 
-```json
-{
-  "port": 3000,
-  "apiKey": "pick-a-secret-key",
-  "mqtt": {
-    "broker": "mqtt://your-broker:1883",
-    "topic": "meshcore/+/+/packets"
-  }
-}
-```
+## Home
 
-See [Configuration](configuration.md) for all options.
+### Claim your nodes
 
-### 2. Run
+Type a node's name or public key in the search box. Each match has a **+ Claim** button: click it to add the node to **My Mesh**. A node you have claimed shows **Mine**.
 
-Start both the ingestor (reads MQTT → writes to SQLite) and the server (serves the UI + API):
+Once you have claimed a node, the heading changes to **My Mesh** and each node gets a card. Your list is kept in this browser. If the site offers [owner accounts](owner-account.md) and you sign in, the list follows your account instead.
 
-```bash
-./corescope-ingestor &
-./corescope-server
-```
+### The My Mesh cards
 
-### 3. Open the UI
+Each card shows:
 
-Go to `http://localhost:3000`. You'll see the **Home** page.
+- **Status**: **Active**, **Degraded** or **Silent**, with how long ago the node was heard. Companions and sensors are not expected to transmit all the time, so they show **Quiet** instead of Degraded.
+- **All traffic · 24 h**, **Direct observers** and **Direct SNR**.
+- **Heard directly by**: the observers that heard the node without a relay in between, and how many heard it via a relay.
+- **Status evidence**, a folded list: when the node last sent an advert and last relayed, the 24-hour window, the change against the day before, and its hops.
+- For a repeater: its observed advert intervals, **Zero-hop** and **Flood**. These are estimates from received adverts, not the node's settings. **Route classes provisional** means the split between the two may still change.
+- For a repeater or room server, on a site with recommended advert settings: an **Advert settings** line that says whether the intervals differ from what the site recommends.
+- A bar chart of the node's transmissions over the last 24 hours.
+- Buttons: **Node page →**, **Full health →** and **View packets →**. A node that is also an observer has an **Observer page →** button too.
 
-- **New to MeshCore?** Choose "I'm new" for setup guides and tips.
-- **Already set up?** Choose "I know what I'm doing" to jump straight in.
+The **×** on a card removes the node from My Mesh.
 
-Search for your node by name or public key, then click **+ Claim** to add it to your personal dashboard.
+### Full health
 
-## What's on each page
+Click a card, or **Full health →**, to open the node's health below the cards. It adds **Last seen**, **Avg observed path length** (in hops), the observers that heard it via a relay, a small map when the node has a position, and **Recent Activity**: the node's latest packets. Click a packet there to see its **Packet Journey**, from the sender to the observer that heard it.
+
+### Network stats
+
+Home also shows totals for the whole network: **Transmissions**, **Nodes**, **Observers** and **Last 24h**.
+
+## Find your area
+
+On a site that has the Danish areas turned on, Home has a **Find your area** box. Type a four-digit **Postnummer** (for example 8000) and click **Find**.
+
+The answer shows the area's name and population, then:
+
+- **Repeaters active**: how many of the repeaters placed in the area are active, out of all of them.
+- **Companions** and **Rooms**: every node of that role placed in the area, heard recently or not.
+- **Observers heard**: the area's observers that heard something in the last 24 hours, out of all of them.
+- **Heard, 24 h** and **Relayed, 24 h**: the transmissions heard in the area, and relayed by its nodes, in the last 24 hours.
+
+The answer also lists the busiest repeaters and notes what the area is missing, such as "No observer here yet".
+
+The page address changes to `#/home?postnr=8000`, so you can bookmark the answer. Links under it open the **Map**, **Live**, **Nodes** and **Area analytics** pages filtered to that area. **Share** copies a link to the area; on a phone or tablet it opens the share sheet instead.
+
+To filter other pages by area, see [Area Filter](area-filter.md).
+
+## The main pages
+
+The menu at the top has **Home**, **Packets**, **Map**, **Regions**, **Live**, **Channels**, **Nodes**, **Tools**, **Observers**, **Analytics**, **Perf** and **Lab**. Links that do not fit move into **More ▾** on the right; on a laptop screen Analytics is usually there.
+
+On a phone, the bottom bar has **Home**, **Packets**, **Live**, **Map** and **Channels**. Tap **More** for the other pages, search, favorites, the customizer and dark mode.
 
 | Page | What it does |
 |------|-------------|
-| [Home](getting-started.md) | Your personal mesh dashboard — claimed nodes, health, stats |
+| [Home](#home) | Your nodes at a glance, your area, and network totals |
 | [Nodes](nodes.md) | Browse all nodes with status, role, and filters |
 | [Packets](packets.md) | Inspect every packet — grouped or raw, with hex breakdown |
-| [Map](map.md) | See node locations on a live map |
+| [Map](map.md) | See node locations, packet routes and map layers |
+| [Terrain profile](terrain-profile.md) | Map tool (Denmark): hills, buildings and trees between two points |
+| [Oblique photos](oblique-photos.md) | Aerial photos of a node's position from four sides and straight down (Denmark) |
+| [Antenna sites](antenna-sites.md) | Map layer (Denmark): mobile and broadcast antennas from Mastedatabasen |
 | [Live](live.md) | Watch packets flow in real time with map animations |
-| [Analytics](analytics.md) | Deep-dive charts: RF, topology, routes, hash stats |
-| [Channels](channels.md) | Read decrypted channel messages |
+| [Analytics](analytics.md) | Charts and tables about the radio, the network, routes and areas |
+| [Channels](channels.md) | Read channel messages |
 
-## Home page features
+To change colours, timestamps, distance units and more in your browser, see [Customization](customization.md).
 
-- **Claim nodes** — search and add nodes to "My Mesh" for at-a-glance status cards
-- **Node cards** — show status (🟢 Active / 🟡 Degraded / 🔴 Silent), SNR, hops, packet count, and 24h sparkline
-- **Health detail** — click a card to see full health: observers, recent packets, mini map
-- **Packet journey** — click a recent packet to see sender → observer flow
-- **Network stats** — total transmissions, nodes, observers, and 24h activity
+More guides:
+
+- [Live Moments](moments.md): the short cards on the Live map for a new node, a repeater back online, a record link or the busiest repeater.
+- [Protected ancient monuments](ancient-monuments.md): the Denmark-only map layer and its Path profile warning.
+
+## Running your own instance
+
+Installing and running a CoreScope server is covered in the deployment guides:
+
+- [Deploy CoreScope](../../DEPLOY.md): quick start with Docker.
+- [Deployment Guide](../deployment.md): the full guide, including MQTT, TLS, backups and troubleshooting.
+- [Configuration](configuration.md): the settings in `config.json`.

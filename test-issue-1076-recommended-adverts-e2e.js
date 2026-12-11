@@ -87,9 +87,8 @@ async function open(browser, viewport, opts) {
     // re-render (a pop-in).
     window.__firstCardHadCheck = null;
     // The client config's theme fires theme-changed, and 300 ms later a
-    // theme-refresh rebuilds the whole home page (search box, health panel
-    // and cards). Interactions wait until that has settled, or a tap lands
-    // on a page that is about to be replaced.
+    // theme-refresh. Before #1248 that rebuilt the whole home page;
+    // interactions still wait until it has settled.
     window.__lastThemeChange = 0;
     window.addEventListener('theme-changed', () => { window.__lastThemeChange = performance.now(); });
     new MutationObserver((_, obs) => {
@@ -122,8 +121,7 @@ async function open(browser, viewport, opts) {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto(BASE + '/#/home', { waitUntil: 'domcontentloaded' });
-  // Cards rendered (after any theme-refresh rebuild) and no theme change
-  // in the last second.
+  // Cards rendered and no theme change in the last second.
   await page.waitForFunction(want => performance.now() - window.__lastThemeChange > 1000 &&
     document.querySelectorAll('.my-node-card .mnc-advert-cadence').length === want - 1 &&
     document.querySelectorAll('.my-node-card').length === want, opts.withoutK2 ? 2 : 3, { timeout: 20000, polling: 100 });
@@ -217,16 +215,17 @@ async function deviations(browser, viewport) {
   const fix = squash(await b1.locator('.rec-adverts-line').first().locator('.rec-adverts-fix').innerText());
   check(fix === 'Recommended by Example guide: every 240 min · set advert.interval 240', `fix text: "${fix}"`);
   await sourceLinkTarget(viewport, page, ctx, b1);
-  // A re-render of the page (theme-refresh rebuilds it after load) keeps it open.
+  // A re-render of the grid (a My Mesh change, here the same list written
+  // again; theme-refresh no longer rebuilds Home, #1248) keeps it open.
   await b1.evaluate(el => { el.__beforeRerender = true; });
-  await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+  await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
   await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
   check(await b1.evaluate(el => el.open), 'an opened check stays open across a page re-render');
   await tapOrClick(viewport, b1.locator('summary'));
   check(await b1.evaluate(el => !el.open), 'a second tap closes it again');
   // #1076 M2 nit 2: and a closed check stays closed across the next re-render.
   await b1.evaluate(el => { el.__beforeRerender = true; });
-  await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+  await page.evaluate(() => MyNodes.importLocal(MyNodes.exportLocal()));
   await page.waitForFunction(k => { const d = document.querySelector(`.my-node-card[data-key="${k}"] .rec-adverts`); return d && !d.__beforeRerender; }, K1, { timeout: 10000 });
   await page.waitForTimeout(100); // a queued toggle event would land here
   check(await b1.evaluate(el => !el.open), 'a closed check stays closed across a page re-render');

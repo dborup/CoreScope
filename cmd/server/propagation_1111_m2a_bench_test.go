@@ -43,7 +43,7 @@ func propBenchOpeningIndex(now time.Time) *PacketStore {
 	}
 	for i := 0; i < propNodeCap; i++ {
 		for h := nowHour - span + 1; h <= nowHour; h++ {
-			ix.markShort(r.raw[i], h)
+			ix.markShort(r.raw[i], r.raw[(i+2)%len(r.raw)], h)
 		}
 	}
 	return &PacketStore{prop: ix, propClock: func() time.Time { return now }}

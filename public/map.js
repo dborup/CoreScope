@@ -269,6 +269,7 @@
           <fieldset class="mc-section">
             <legend class="mc-label">Node Types</legend>
             <div id="mcRoleChecks"></div>
+            <div id="mcLegendMasts" class="mc-legend-masts" hidden></div>
           </fieldset>
           <fieldset class="mc-section">
             <legend class="mc-label">Byte Size</legend>
@@ -502,9 +503,11 @@
     if (typeof window.MC_applyTileFilter === 'function') window.MC_applyTileFilter();
     
     // Add Layer Control, passing 'topleft' to put it on the left
+    map.on('mcmastssites', function (e) { renderMastsLegend(e.on, e.minZoom); });
     if (typeof window.MC_createLayerControl === 'function') {
       window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
     }
+    syncMastsLegend();
     // #723 M2: click-for-info on the monuments overlay. The profile
     // tool's picking and A/B dragging win over it.
     if (window.HeritageInfo) {
@@ -2272,6 +2275,43 @@
     }
   }
 
+  // #1033 — a legend icon is the marker's own shape (roles.js ROLE_SHAPES,
+  // drawn by makeRoleMarkerSVG in the role's live colour), so the legend
+  // can never describe a shape the map does not draw.
+  const LEGEND_ICON_PX = 14;
+  function roleLegendIcon(role) {
+    return window.makeRoleMarkerSVG(role, null, LEGEND_ICON_PX);
+  }
+
+  // #1033 — the legend's "Antenna sites" row: the sites' own symbol and
+  // zoom gate, shown only while the sites overlay is on. Fed by the masts
+  // layer's `mcmastssites` map event, and read once after the controls are
+  // built. Constant markup plus text nodes; no server text.
+  function renderMastsLegend(on, minZoom) {
+    const el = document.getElementById('mcLegendMasts');
+    if (!el) return;
+    el.hidden = !on;
+    if (!on || !window.MastsLayer) return;
+    const hint = 'zoom ' + minZoom + '+';
+    if (el.dataset.hint === hint) return;
+    el.dataset.hint = hint;
+    el.textContent = '';
+    const icon = document.createElement('span');
+    icon.className = 'mc-legend-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = window.MastsLayer.glyphSVG(LEGEND_ICON_PX);
+    const muted = document.createElement('span');
+    muted.className = 'mc-legend-hint';
+    muted.textContent = '(' + hint + ')';
+    el.append(icon, ' Antenna sites ', muted);
+  }
+  function syncMastsLegend() {
+    const layer = map && map._mcMastsSitesLayer;
+    const on = !!(layer && map.hasLayer(layer));
+    const cfg = window.MC_getMastsConfig ? window.MC_getMastsConfig() : null;
+    renderMastsLegend(on, window.MastsLayer ? window.MastsLayer.settings(cfg).minZoom : 13);
+  }
+
   function buildRoleChecks(counts) {
     const el = document.getElementById('mcRoleChecks');
     if (!el) return;
@@ -2279,7 +2319,6 @@
     const nodePubkeys = new Set(nodes.map(n => (n.public_key || '').toLowerCase()));
     const obsCount = observers.filter(o => o.lat && o.lon && !(o.id && nodePubkeys.has(o.id.toLowerCase()))).length;
     const roles = ['repeater', 'companion', 'room', 'sensor', 'observer'];
-    const shapeMap = { repeater: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-diamond"/></svg>', companion: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg>', room: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-square-fill"/></svg>', sensor: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-triangle"/></svg>', observer: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg>' };
 
     // Count active/stale per role from loaded nodes
     const roleCounts = {};
@@ -2297,7 +2336,7 @@
       const cbId = 'mcRole_' + role;
       const lbl = document.createElement('label');
       lbl.setAttribute('for', cbId);
-      const shape = shapeMap[role] || '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg>';
+      const shape = roleLegendIcon(role);
       let countStr;
       if (role === 'observer') {
         countStr = `(${obsCount})`;
@@ -2309,7 +2348,7 @@
         const staleTip = 'Stale \u2014 not heard for over ' + thresh;
         countStr = `(<span title="${activeTip}">${rc.active} active</span>, <span title="${staleTip}">${rc.stale} stale</span>)`;
       }
-      lbl.innerHTML = `<input type="checkbox" id="${cbId}" data-role="${role}" ${filters[role] ? 'checked' : ''}> <span style="color:${ROLE_COLORS[role]};font-weight:600;" aria-hidden="true">${shape}</span> ${ROLE_LABELS[role]} <span style="color:var(--text-muted)">${countStr}</span>`;
+      lbl.innerHTML = `<input type="checkbox" id="${cbId}" data-role="${role}" ${filters[role] ? 'checked' : ''}> <span class="mc-legend-icon" aria-hidden="true">${shape}</span> ${ROLE_LABELS[role]} <span style="color:var(--text-muted)">${countStr}</span>`;
       lbl.querySelector('input').addEventListener('change', e => {
         filters[e.target.dataset.role] = e.target.checked;
         renderMarkers();
@@ -3214,6 +3253,7 @@
     popup._updateLayout();
     s.w = el.offsetWidth;
     s.h = el.offsetHeight;
+    stepApproxChromeAside(s);
   }
   // fitApproxSheet fits the overlay beside the docked sheet and places it.
   function fitApproxSheet() {
@@ -3248,6 +3288,43 @@
     Object.assign(s.popup.options, s.saved);
     var el = s.popup.getElement();
     if (el) el.classList.remove('obs-approx-sheet');
+    clearApproxChromeAside();
+  }
+  /* #1271: the map's chrome (the Map Controls panel, its gear, the other
+   * map buttons) sits above Leaflet's container in #map-wrap's stacking
+   * (.map-controls z-index 1000, the container 1), so no popup can stack
+   * above it, and a docked sheet under any of it had its x covered: under
+   * the open panel on a landscape phone wider than 640 px (where #982's
+   * hiding does not apply), after a turn to portrait with the panel still
+   * open, or in a short desktop window. Each time the sheet is laid out
+   * (docked, a turn, a resize), where it will dock (sheetBox, in page px
+   * like the chrome's boxes) is checked against the chrome as laid out
+   * now. Only the chrome it overlaps steps aside (.approx-sheet-aside,
+   * style.css; PR#1272 review I2), until the sheet closes or a layout
+   * finds it clear: the zoom buttons left of a side sheet stay. The panel
+   * and its gear step aside together (a gear left over a hidden panel
+   * would toggle nothing to see). A visibility-hidden control keeps its
+   * box, so a later layout measures the same. The user opening the panel
+   * over a sheet is not undone: only a layout looks. */
+  var APPROX_SHEET_CHROME = '.map-profile-toggle, .map-reach-toggle, .leaflet-top .leaflet-control';
+  function stepApproxChromeAside(s) {
+    var wrap = document.getElementById('map-wrap');
+    if (!wrap || !map) return;
+    var O = window.ObserverApproxOverlay, size = map.getSize(), at = map.getContainer().getBoundingClientRect();
+    var b = O.sheetBox(size.x, size.y, s.w, s.h, s.gap, s.mode === 'side');
+    var sheet = { left: at.left + b.left, top: at.top + b.top, right: at.left + b.right, bottom: at.top + b.bottom };
+    var groups = [Array.prototype.slice.call(wrap.querySelectorAll('.map-controls, .map-controls-toggle'))];
+    var els = wrap.querySelectorAll(APPROX_SHEET_CHROME), i, j;
+    for (i = 0; i < els.length; i++) groups.push([els[i]]);
+    // Every box is read before any class changes.
+    var aside = groups.map(function (g) { return O.coversAny(sheet, g.map(function (e) { return e.getBoundingClientRect(); })); });
+    for (i = 0; i < groups.length; i++) {
+      for (j = 0; j < groups[i].length; j++) groups[i][j].classList.toggle('approx-sheet-aside', aside[i]);
+    }
+  }
+  function clearApproxChromeAside() {
+    var els = document.querySelectorAll('#map-wrap .approx-sheet-aside');
+    for (var i = 0; i < els.length; i++) els[i].classList.remove('approx-sheet-aside');
   }
   // placeApproxSheet keeps the docked popup at the map's bottom (or its
   // right edge): after the fit and after every pan or zoom (moveend), as
@@ -4776,6 +4853,8 @@
   if (typeof window !== 'undefined') {
     window.__meshcoreMapInternals = {
       createClusterGroup: createClusterGroup, makeClusterIcon: makeClusterIcon,
+      // #1033: the legend's icons and its antenna-sites row.
+      makeMarkerIcon: makeMarkerIcon, roleLegendIcon: roleLegendIcon, renderMastsLegend: renderMastsLegend,
       // #673 — route hops for inferred paths and the shared 1-byte hop filter.
       inferredRouteHops: inferredRouteHops, hide1ByteRoutePositions: hide1ByteRoutePositions,
       tagPathHopTokens: tagPathHopTokens, routeEdgeCounts: routeEdgeCounts,

@@ -2730,7 +2730,7 @@
 
         <!-- VCR Bar -->
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
-        <div class="vcr-bar" id="vcrBar">
+        <div class="vcr-bar" id="vcrBar" data-map-chrome data-map-yield>
           <div class="vcr-controls">
             <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>
@@ -2799,8 +2799,9 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
-    // #1280: the feed (data-map-yield) gives way to a map popup it would
-    // cover, such as on a landscape phone, until the popup closes.
+    // #1273: on a short landscape screen the VCR bar and the map credit
+    // (data-map-yield) give way to a map popup they would cover, until the
+    // popup closes; on a taller one they pad the popup as chrome.
     if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
@@ -3006,6 +3007,11 @@
     // #723 M2: click-for-info on the monuments overlay. Live has no map
     // click mode of its own; markers and clickable paths win by target.
     if (window.HeritageInfo) window.HeritageInfo.attach(map);
+    // #1273: the map credit sits on the VCR bar; on a short landscape
+    // screen it gives way to a popup it would cover, like the bar (a
+    // fitted popup carries its own credit line).
+    var liveCredit = map.attributionControl && map.attributionControl.getContainer();
+    if (liveCredit) liveCredit.setAttribute('data-map-yield', '');
 
     // Add custom Leaflet Control for Fullscreen
     const LiveFullscreenControl = L.Control.extend({
@@ -4163,13 +4169,20 @@
     return { status, heardAt, dotClass, label };
   }
 
-  async function showNodeDetail(pubkey) {
+  // #1248: `refresh` re-renders the node already shown (theme-refresh, once
+  // on every cold load and on each customizer change). It keeps the current
+  // content on screen until the new one is ready, instead of a "Loading…"
+  // flash that scrolls the pane to the top. The paths section already shown
+  // stays in the new render until the fresh one arrives: a "Loading paths…"
+  // line in its place would make the pane shorter for a moment and pull a
+  // scrolled pane up. Replacing the content keeps scrollTop otherwise.
+  async function showNodeDetail(pubkey, refresh) {
     activeNodeDetailKey = pubkey;
     const panel = document.getElementById('liveNodeDetail');
     const content = document.getElementById('nodeDetailContent');
     panel.classList.remove('hidden');
     document.getElementById('nodeDetailBackdrop').classList.add('active');
-    content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
+    if (!refresh) content.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Loading…</div>';
     try {
       const [data, healthData, observersResp] = await Promise.all([
         api('/nodes/' + encodeURIComponent(pubkey), { ttl: 30 }),
@@ -4177,6 +4190,8 @@
         // #902: the cached bulk roster, for observer credit. Never per node.
         api('/observers', { ttl: CLIENT_TTL.observers }).catch(() => null)
       ]);
+      // Another node was opened (or the pane closed) while this one loaded.
+      if (activeNodeDetailKey !== pubkey) return;
       const observerIdx = MyMeshObservers.index(observersResp);
       const n = data.node;
       const h = healthData || {};
@@ -4243,7 +4258,11 @@
         <a href="#/nodes/${encodeURIComponent(n.public_key)}/analytics" style="font-size:12px;color:var(--link-color);"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chart-bar"/></svg> Analytics</a>
       </div></div>`;
 
+      const shownPaths = refresh ? document.getElementById('liveNodePaths') : null;
       content.innerHTML = html;
+      if (shownPaths && shownPaths.querySelector('#livePathsList')) {
+        document.getElementById('liveNodePaths').replaceWith(shownPaths);
+      }
 
       // Fetch paths asynchronously
       api('/nodes/' + encodeURIComponent(n.public_key) + '/paths', { ttl: 300 }).then(pathData => {
@@ -7469,7 +7488,7 @@
     init: function(app, routeParam) {
       _themeRefreshHandler = () => {
         rebuildFeedList();
-        if (activeNodeDetailKey) showNodeDetail(activeNodeDetailKey);
+        if (activeNodeDetailKey) showNodeDetail(activeNodeDetailKey, true);
       };
       window.addEventListener('theme-refresh', _themeRefreshHandler);
       // #914: a theme, customizer or colour-blind preset change that moves

@@ -272,8 +272,35 @@
   // offset.
   function sheetOffset(mapW, mapH, marker, anchor, gap, sideW) {
     var ax = anchor ? num(anchor.x) : 0, ay = anchor ? num(anchor.y) : 0;
-    var cx = num(sideW) > 0 ? num(mapW) - SHEET_EDGE - num(sideW) / 2 : num(mapW) / 2;
-    return [Math.round(cx - num(marker.x) - ax), Math.round(num(mapH) - num(gap) - num(marker.y) - ay)];
+    return [Math.round(sheetCentreX(mapW, sideW) - num(marker.x) - ax), Math.round(num(mapH) - num(gap) - num(marker.y) - ay)];
+  }
+  // sheetCentreX is the x (container px) of a docked sheet's centre on a
+  // map mapW px wide: the map's centre, or with sideW (the sheet's width)
+  // SHEET_EDGE px in from its right edge.
+  function sheetCentreX(mapW, sideW) {
+    return num(sideW) > 0 ? num(mapW) - SHEET_EDGE - num(sideW) / 2 : num(mapW) / 2;
+  }
+
+  // sheetBox is the box (container px) a sheet sheetW x sheetH px takes
+  // once docked (sheetOffset) on a mapW x mapH map, its bottom gap px
+  // above the map's bottom edge: centred, or at the right edge with side.
+  function sheetBox(mapW, mapH, sheetW, sheetH, gap, side) {
+    var w = num(sheetW), cx = sheetCentreX(mapW, side ? w : 0), bottom = num(mapH) - num(gap);
+    return { left: cx - w / 2, top: bottom - num(sheetH), right: cx + w / 2, bottom: bottom };
+  }
+
+  // coversAny is whether any of boxes ({left, top, right, bottom}, in the
+  // same px as box) overlaps box. A box with no area (an element that is
+  // not laid out, such as a collapsed panel) covers nothing, nor does one
+  // that only touches box's edge. #1271: the map's chrome stacks above
+  // every popup, so a docked sheet under any of it had its x covered.
+  function coversAny(box, boxes) {
+    for (var i = 0; i < (boxes ? boxes.length : 0); i++) {
+      var b = boxes[i];
+      if (!b || !(b.right > b.left) || !(b.bottom > b.top)) continue;
+      if (b.left < box.right && b.right > box.left && b.top < box.bottom && b.bottom > box.top) return true;
+    }
+    return false;
   }
 
   // deepLinkTarget is the approximate observer #/map?node=<key> names, as
@@ -330,7 +357,7 @@
   var api = {
     LIMIT: LIMIT, requestPath: requestPath, findSet: findSet, build: build, popupRow: popupRow, addPopupRow: addPopupRow, removePopupRow: removePopupRow,
     colors: colors, draw: draw, chooseFit: chooseFit, circleExtent: circleExtent, fitPadding: fitPadding, useSheet: useSheet, sheetMode: sheetMode, sidePadding: sidePadding,
-    sheetOffset: sheetOffset, SHEET_EDGE: SHEET_EDGE,
+    sheetOffset: sheetOffset, sheetBox: sheetBox, coversAny: coversAny, SHEET_EDGE: SHEET_EDGE,
     deepLinkTarget: deepLinkTarget, create: create,
   };
   if (typeof window !== 'undefined') window.ObserverApproxOverlay = api;

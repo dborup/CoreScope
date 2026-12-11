@@ -196,6 +196,7 @@ run test-issue-332-tile-provider-fallback.js
 run test-issue-680-dhm-terrain.js
 run test-issue-723-heritage-overlay.js
 run test-issue-724-masts-layer.js
+run test-issue-1033-map-legend.js
 run test-issue-914-heat-gradient.js
 run test-issue-929-route-overlays.js
 run test-issue-724-masts-hint.js
@@ -219,6 +220,8 @@ run test-issue-1030-m1-area-share-handoff.js
 run test-issue-1030-m1-share-customizer.js
 run test-issue-1030-m3-area-share.js
 run test-issue-1030-m1-docs.js
+run test-issue-1033-d3-analytics-docs.js
+run test-docs-stale-strings.js
 run test-issue-811-m4-node-share.js
 run test-issue-811-m4-share-customizer.js
 run test-issue-811-m4-docs.js
@@ -226,6 +229,8 @@ run test-issue-812-m4-packet-share.js
 run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
 run test-issue-1018-owner-guide-docs.js
+run test-issue-1033-map-guide-stale.js
+run test-docs-links.js
 run test-issue-727-m4-share-customizer.js
 run test-issue-789-m3-customizer.js
 run test-issue-781-profile-cursor.js
@@ -267,6 +272,8 @@ run test-issue-839-map-chrome-fit.js
 run test-issue-1269-popup-room-stack.js
 run test-issue-1280-map-yield.js
 run test-issue-839-map-polish.js
+run test-issue-1273-vcr-chrome-room.js
+run test-issue-1273-map-yield.js
 run test-issue-845-layer-groups.js
 run test-issue-859-layer-control.js
 run test-issue-873-base-deep-link.js
@@ -335,6 +342,7 @@ run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
 run test-live-region-filter.js
 run test-issue-416-region-quick-picks.js
+run test-issue-1033-region-toggle.js
 run test-issue-1136-observer-iata-map.js
 run test-channel-issue-1101.js
 run test-observer-iata-1188.js
@@ -370,6 +378,7 @@ run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js
 run test-issue-1122-observer-approx.js
 run test-issue-1247-observer-role.js
+run test-issue-1247-m3-observer-role-list.js
 run test-issue-1182-observer-position.js
 run test-issue-1221-position-map-link.js
 run test-issue-1197-placement-list.js

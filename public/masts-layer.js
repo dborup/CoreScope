@@ -36,7 +36,7 @@
  *     so memory is bounded however far the viewer pans;
  *   - draws on one canvas renderer per map, with colours from the CSS
  *     variables --mast-site and --mast-interference (re-read on a theme
- *     change).
+ *     change); a site is a small mast symbol (GLYPH, #1033), not a dot.
  *
  * Popups show published fields only (address, station names, technology,
  * band, service, commissioning date), every one escaped with the shared
@@ -93,6 +93,51 @@
     hintDistanceM: [100, 990],
     hintStrongM: [0, 990]
   };
+
+  /* #1033 — the antenna-site symbol: a lattice mast (two legs, two
+   * braces) with the antenna and two radio arcs on top, in a
+   * GLYPH_BOX × GLYPH_BOX box
+   * centred on the site. It is open line work, so it never reads as a node
+   * marker, which is always a filled shape (roles.js ROLE_SHAPES). The
+   * map's canvas marker (drawGlyph) and the legend's icon (glyphSVG) both
+   * draw these strokes, in --mast-site with a --mc-marker-stroke-color
+   * halo, like the node markers. The centre of the box is left empty. */
+  var GLYPH_BOX = 16;
+  var GLYPH = {
+    lines: [[8, 3, 2, 15], [8, 3, 14, 15], [6.75, 5.5, 9.25, 5.5], [4, 11, 12, 11]],
+    // [cx, cy, r, from°, to°], clockwise on screen (y down).
+    arcs: [[8, 3, 3.6, 145, 215], [8, 3, 3.6, -35, 35]],
+    dot: [8, 3, 1.6],
+    width: 1.6,
+    halo: 0.75
+  };
+
+  /** The symbol as a small inline SVG for the legend; a constant string. */
+  function arcEnd(a, deg) {
+    var t = deg * Math.PI / 180;
+    return [+(a[0] + a[2] * Math.cos(t)).toFixed(2), +(a[1] + a[2] * Math.sin(t)).toFixed(2)];
+  }
+  /** GLYPH's lines and arcs as one SVG path. */
+  function glyphPath() {
+    return GLYPH.lines.map(function (l) { return 'M' + l[0] + ' ' + l[1] + 'L' + l[2] + ' ' + l[3]; }).join('') +
+      GLYPH.arcs.map(function (a) {
+        var p = arcEnd(a, a[3]), q = arcEnd(a, a[4]);
+        return 'M' + p[0] + ' ' + p[1] + 'A' + a[2] + ' ' + a[2] + ' 0 0 1 ' + q[0] + ' ' + q[1];
+      }).join('');
+  }
+
+  function glyphSVG(size) {
+    var d = glyphPath();
+    var p = GLYPH.dot;
+    return '<svg class="mc-mast-glyph" width="' + size + '" height="' + size +
+      '" viewBox="0 0 ' + GLYPH_BOX + ' ' + GLYPH_BOX + '" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+      '<path d="' + d + '" fill="none" stroke="var(--mc-marker-stroke-color)" stroke-width="' + (GLYPH.width + 2 * GLYPH.halo) +
+      '" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path class="mc-mast-glyph-frame" d="' + d + '" fill="none" stroke="var(--mast-site)" stroke-width="' + GLYPH.width +
+      '" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<circle class="mc-mast-glyph-antenna" cx="' + p[0] + '" cy="' + p[1] + '" r="' + p[2] +
+      '" fill="var(--mast-site)" stroke="var(--mc-marker-stroke-color)" stroke-width="' + GLYPH.halo + '"/></svg>';
+  }
 
   /** Whether `v` is a usable value of setting `key`; integers only. */
   function validSetting(key, v) {
@@ -457,9 +502,109 @@
   function styles() {
     var site = cssColor('--mast-site'), int = cssColor('--mast-interference');
     return {
-      sites: { radius: 5, weight: 1, color: site, fillColor: site, fillOpacity: 0.85 },
+      // #1033: drawn as GLYPH (mastMarker), not as a dot, so no node role
+      // looks like it. The radius is half the glyph and the hit area.
+      sites: { radius: GLYPH_BOX / 2, weight: 2, fill: false, opacity: 0.95, color: site, haloColor: cssColor('--mc-marker-stroke-color') },
       interference: { radius: 10, weight: 2.5, color: int, fillColor: int, fillOpacity: 0.15 }
     };
+  }
+
+  /** #1033: draws GLYPH, `size` px wide, centred on (x, y), on a canvas. */
+  function drawGlyph(ctx, x, y, size, color, halo) {
+    var k = size / GLYPH_BOX, ox = x - size / 2, oy = y - size / 2;
+    var lines = GLYPH.lines, arcs = GLYPH.arcs, dot = GLYPH.dot;
+    function trace() {
+      ctx.beginPath();
+      for (var i = 0; i < lines.length; i++) {
+        ctx.moveTo(ox + lines[i][0] * k, oy + lines[i][1] * k);
+        ctx.lineTo(ox + lines[i][2] * k, oy + lines[i][3] * k);
+      }
+      for (var j = 0; j < arcs.length; j++) {
+        var a = arcs[j], p = arcEnd(a, a[3]);
+        ctx.moveTo(ox + p[0] * k, oy + p[1] * k);
+        ctx.arc(ox + a[0] * k, oy + a[1] * k, a[2] * k, a[3] * Math.PI / 180, a[4] * Math.PI / 180);
+      }
+    }
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (halo) {
+      trace();
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = (GLYPH.width + 2 * GLYPH.halo) * k;
+      ctx.stroke();
+    }
+    trace();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = GLYPH.width * k;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ox + dot[0] * k, oy + dot[1] * k, dot[2] * k, 0, 2 * Math.PI);
+    ctx.fillStyle = color;
+    ctx.fill();
+    if (halo) {
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = GLYPH.halo * k;
+      ctx.stroke();
+    }
+  }
+
+  // #1033 perf: tracing GLYPH's strokes for every site on every redraw cost
+  // about 6x a dot. The glyph is painted once per size, colour, halo and
+  // pixel ratio onto a small offscreen canvas (a sprite) and each site is
+  // one drawImage. Only a theme change makes a new key, so the cache is
+  // tiny; it is cleared when it reaches SPRITE_CAP all the same.
+  var SPRITE_PAD = 2;   // px around the box: the halo and the arcs reach past it
+  var SPRITE_CAP = 8;
+  var sprites = new Map();
+  /** The cached sprite {canvas, size} for these colours, or null without a canvas. */
+  function glyphSprite(size, color, halo, ratio) {
+    var key = size + '|' + ratio + '|' + color + '|' + (halo || '');
+    var s = sprites.get(key);
+    if (s) return s;
+    if (typeof document === 'undefined' || !document.createElement) return null;
+    var c = document.createElement('canvas');
+    var full = size + 2 * SPRITE_PAD;
+    var ctx = c && c.getContext ? c.getContext('2d') : null;
+    if (!ctx) return null;
+    c.width = c.height = Math.ceil(full * ratio);
+    ctx.scale(ratio, ratio);
+    drawGlyph(ctx, full / 2, full / 2, size, color, halo);
+    if (sprites.size >= SPRITE_CAP) sprites.clear();
+    s = { canvas: c, size: full };
+    sprites.set(key, s);
+    return s;
+  }
+
+  /** Paints the site symbol centred on (x, y): the cached sprite, or the strokes. */
+  function paintSite(ctx, x, y, size, color, halo, ratio) {
+    var s = glyphSprite(size, color, halo, ratio);
+    if (!s) { drawGlyph(ctx, x, y, size, color, halo); return; }
+    // Snapped to a device pixel, so the copy stays as sharp as the sprite.
+    var left = Math.round((x - s.size / 2) * ratio) / ratio, top = Math.round((y - s.size / 2) * ratio) / ratio;
+    ctx.drawImage(s.canvas, left, top, s.size, s.size);
+  }
+
+  // One canvas marker per site: Leaflet's CircleMarker (hit test, bounds,
+  // popup, setStyle) with GLYPH painted in place of the circle. Built on
+  // first use, because Leaflet is not loaded where this file is unit-tested.
+  var MastMarker = null;
+  function mastMarker(latlng, opts) {
+    if (!MastMarker) {
+      MastMarker = L.CircleMarker.extend({
+        _updatePath: function () {
+          var r = this._renderer;
+          if (!r || !r._ctx) { L.CircleMarker.prototype._updatePath.call(this); return; }
+          if (!r._drawing || this._empty()) return;
+          var o = this.options, ctx = r._ctx;
+          ctx.save();
+          ctx.globalAlpha = o.opacity;
+          // Leaflet's canvas renderer draws at 2x on a retina screen.
+          paintSite(ctx, this._point.x, this._point.y, this._radius * 2, o.color, o.haloColor, L.Browser && L.Browser.retina ? 2 : 1);
+          ctx.restore();
+        }
+      });
+    }
+    return new MastMarker(latlng, opts);
   }
 
   /**
@@ -541,7 +686,7 @@
         var ll = [site.lat, site.lon];
         // 280, like every other map popup: it fits a 375 px phone (#758 F3).
         var popupOpts = { maxWidth: 280, className: 'mc-masts-popup' };
-        c.sites.addLayer(L.circleMarker(ll, Object.assign({ renderer: renderer }, st.sites)).bindPopup(popupFor(site), popupOpts));
+        c.sites.addLayer(mastMarker(ll, Object.assign({ renderer: renderer }, st.sites)).bindPopup(popupFor(site), popupOpts));
         if (site.interference) {
           c.interference.addLayer(L.circleMarker(ll, Object.assign({ renderer: renderer }, st.interference)).bindPopup(popupFor(site), popupOpts));
         }
@@ -645,6 +790,13 @@
     window.addEventListener('theme-refresh', restyle);
     // #724 M5: a new zoom gate applies to the view at once.
     window.addEventListener('masts-defaults-changed', schedule);
+    // #1033: the map legend's "Antenna sites" row follows the sites
+    // overlay and its zoom gate.
+    function announce() {
+      map.fire('mcmastssites', { on: map.hasLayer(groups.sites), minZoom: settings(cfg).minZoom });
+    }
+    window.addEventListener('masts-defaults-changed', announce);
+    groups.sites.on('add remove', announce);
 
     map.on('moveend zoomend', schedule);
     groups.sites.on('add remove', schedule);
@@ -655,6 +807,7 @@
       if (themeObs) themeObs.disconnect();
       window.removeEventListener('theme-refresh', restyle);
       window.removeEventListener('masts-defaults-changed', schedule);
+      window.removeEventListener('masts-defaults-changed', announce);
       map._mcMasts = null;
     });
 
@@ -689,6 +842,16 @@
     CONCURRENCY: CONCURRENCY,
     SOURCE_HEADER: SOURCE_HEADER,
     STALE_HEADER: STALE_HEADER,
+    GLYPH: GLYPH,
+    GLYPH_BOX: GLYPH_BOX,
+    glyphSVG: glyphSVG,
+    glyphPath: glyphPath,
+    drawGlyph: drawGlyph,
+    glyphSprite: glyphSprite,
+    paintSite: paintSite,
+    mastMarker: mastMarker,
+    SPRITE_CAP: SPRITE_CAP,
+    styles: styles,
     HINT_DISTANCE_M: HINT_DISTANCE_M,
     HINT_STRONG_M: HINT_STRONG_M,
     MIN_ZOOM: MIN_ZOOM,

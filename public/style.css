@@ -418,6 +418,13 @@
   --obs-score-good: var(--status-green);
   --obs-score-warn: var(--status-amber);
   --obs-score-bad: var(--status-red);
+  /* #1247 M3 — the "Exit node" badge on the Observers list. One fill for
+     both themes; the text is white, 5.36:1 on it (WCAG AA). Themeable via the
+     customizer (obsExitNode); observers.js then re-derives the text (black
+     or white) through roles.js syncTextColorVar, so a custom fill keeps AA
+     text. */
+  --obs-exitnode: #0e7490;
+  --obs-exitnode-text: #ffffff;
   /* #1197 M3 — the Map's dashed lines from an approximate observer to its
      neighbours, and its spread circle. They follow the observer role colour
      (nodeColors.observer); themeable on their own via the customizer
@@ -1886,7 +1893,8 @@ body.scroll-locked { overflow: hidden; }
  * candidates; this badge surfaces the same hint to operators. Colors use
  * existing theme vars so the badge tracks the active palette. */
 .badge-listener,
-.badge-repeater {
+.badge-repeater,
+.badge-exitnode {
   display: inline-block; padding: 1px 5px; border-radius: 4px;
   font-size: 10px; font-weight: 700; font-family: var(--mono);
   letter-spacing: .5px; margin-left: 4px; vertical-align: middle;
@@ -1898,6 +1906,19 @@ body.scroll-locked { overflow: hidden; }
 .badge-repeater {
   background: var(--nav-bg); color: var(--nav-text);
 }
+/* #1247 M3: the Exit node badge (observer-role.js badge()); its colours are
+ * the customizer's obsExitNode and the text derived from it. */
+.badge-exitnode { background: var(--obs-exitnode); color: var(--obs-exitnode-text); white-space: nowrap; }
+/* In the Observers list's Name cell (a data-table td: nowrap, max-width 0,
+ * ellipsis) an inline badge after the name is cut off with it. On its own
+ * line it stays visible however narrow the column gets. */
+.obs-table td[data-testid="obs-cell-name"] .badge-exitnode {
+  display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
+  margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis;
+}
+/* #1247 M3: the summary's "N exit nodes" link, like the position link. */
+.obs-role-stat { color: var(--link-color); text-decoration: none; font-weight: 600; }
+.obs-role-stat:hover, .obs-role-stat:focus-visible { text-decoration: underline; }
 /* #1247: the source line under "Exit node" in the observer detail page's
  * Type card ("reported by the device" / "by firmware rule"). */
 .obs-role-source { font-size: 0.7em; font-weight: 400; margin-top: 2px; }
@@ -2255,6 +2276,12 @@ body.scroll-locked { overflow: hidden; }
 .mc-section { margin-bottom: 10px; }
 .mc-label { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; color: var(--text-muted); margin-bottom: 4px; }
 .mc-section label { display: block; padding: 2px 0; cursor: pointer; }
+/* #1033: legend icons are the markers' own shapes (inline SVG). */
+.mc-legend-icon { display: inline-flex; vertical-align: -2px; }
+.mc-legend-icon svg { display: block; overflow: visible; }
+.mc-legend-masts { padding: 2px 0 2px 20px; }
+.mc-legend-masts[hidden] { display: none; }
+.mc-legend-hint { color: var(--text-muted); }
 .mc-section select { width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 .mc-jumps { display: flex; flex-wrap: wrap; gap: 4px; }
 .mc-jump-btn {
@@ -4597,6 +4624,14 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   width: 14px; height: 14px; margin: 0; flex-shrink: 0;
 }
 .region-dropdown-item:hover { background: var(--row-hover, #f5f5f5); }
+/* #1033: a region row is its checkbox label plus an "Only this" shortcut. */
+.region-dropdown-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
+.region-dropdown-row .region-dropdown-item { flex: 1 1 auto; min-width: 0; }
+.region-only-btn {
+  flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; font-size: 11px; cursor: pointer;
+  border: 1px solid var(--border); background: transparent; color: var(--text-muted); white-space: nowrap;
+}
+.region-only-btn:hover, .region-only-btn:focus-visible { border-color: var(--accent); color: var(--accent); }
 
 /* ─── #740 M3a — Danish areas (DAGI) filter (public/dagi-filter.js) ───
    A popover under its trigger on desktop; at 600 px and below the same
@@ -5622,6 +5657,28 @@ button.region-pill-active:hover { opacity: 0.85; color: var(--text-on-accent); }
   .multi-select-trigger {
     height: 48px;
   }
+  /* #1033: a region row is 44 px on touch. Its checkbox label fills the row
+     (the tap target was the 28 px text line), and "Only this" stretches to
+     the row's height instead of adding a taller 48 px box to every row.
+     The menu gets room for "All" plus 6 regions; placeMenu() keeps it above
+     the bottom nav and only scrolls it when the screen is too short. */
+  .region-dropdown-item { min-height: 44px; }
+  /* The 44px label is the tap target, so the box keeps its 14px size, also
+     inside the Packets filter bar, whose 48px input minimum above made every
+     row 60px tall. */
+  .region-dropdown-item input[type="checkbox"] { min-height: 0; min-width: 0; }
+  .region-dropdown-row { align-items: stretch; }
+  .region-only-btn {
+    min-height: 44px; min-width: 48px; margin: 0;
+    /* The frame is drawn 3px inside the 44px hit area, so stacked rows'
+       buttons do not touch. */
+    border: solid transparent; border-width: 3px 0;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .region-only-btn:hover, .region-only-btn:focus-visible {
+    border-color: transparent; box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .region-dropdown-menu { max-height: min(420px, 60vh); }
   /* #314: two controls the #239 sweep did not cover. Measured at 375x812
      with a touch user agent, the swipe tip's "Got it" was 26 px tall and
      the packets reveal pill 18 px. Both are compact by design on desktop
@@ -8624,6 +8681,16 @@ p.scope-check-note { margin: 6px 0 0; }
  * there) and no margin under it, so its measured height is all it covers. */
 .leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
 .leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
+/* #1271: the map's chrome stacks above every popup (#map-wrap
+ * .leaflet-container is z-index 1, the panel 1000), so a docked sheet
+ * under it had its x covered: under the open Map Controls panel on a
+ * landscape phone, after a turn to portrait, or in a short desktop window.
+ * The chrome the sheet overlaps (map.js stepApproxChromeAside marks it)
+ * steps aside while the sheet is docked, as #982 does for any popup on a
+ * phone, and comes back when it closes. The rest stays (PR#1272 review
+ * I2), as does all of it where the sheet clears it (a desktop's centred
+ * sheet). */
+#map-wrap .approx-sheet-aside { visibility: hidden; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the

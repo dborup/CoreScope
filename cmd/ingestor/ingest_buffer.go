@@ -27,6 +27,7 @@ type IngestBuffer struct {
 	stop      chan struct{}
 	done      chan struct{}
 	dropped   atomic.Int64
+	running   atomic.Int32 // 1 while a job runs (Busy, #1253)
 	startOnce sync.Once
 	readyOnce sync.Once
 	stopOnce  sync.Once
@@ -151,7 +152,9 @@ func (b *IngestBuffer) Start() {
 			for {
 				select {
 				case job := <-b.jobs:
+					b.running.Store(1)
 					job()
+					b.running.Store(0)
 				case <-b.stop:
 					// Stop after Ready — drain whatever is queued so
 					// shutdown is graceful, then exit. b.jobs is never
@@ -186,6 +189,11 @@ func (b *IngestBuffer) Dropped() int64 { return b.dropped.Load() }
 
 // Pending returns the current queue depth (best-effort; for observability).
 func (b *IngestBuffer) Pending() int { return len(b.jobs) }
+
+// Busy reports whether ingest has work: a job running or one queued. The
+// startup retention pass yields the writer while it is true (#1253,
+// Store.yieldToIngest). Best-effort, like Pending.
+func (b *IngestBuffer) Busy() bool { return b.running.Load() != 0 || len(b.jobs) > 0 }
 
 // Stop signals the consumer goroutine to exit. Test-hygiene helper so unit
 // tests don't leak the goroutine that Start() spawns. Idempotent / safe to
