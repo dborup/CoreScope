@@ -2276,6 +2276,12 @@ body.scroll-locked { overflow: hidden; }
 .mc-section { margin-bottom: 10px; }
 .mc-label { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .3px; color: var(--text-muted); margin-bottom: 4px; }
 .mc-section label { display: block; padding: 2px 0; cursor: pointer; }
+/* #1033: legend icons are the markers' own shapes (inline SVG). */
+.mc-legend-icon { display: inline-flex; vertical-align: -2px; }
+.mc-legend-icon svg { display: block; overflow: visible; }
+.mc-legend-masts { padding: 2px 0 2px 20px; }
+.mc-legend-masts[hidden] { display: none; }
+.mc-legend-hint { color: var(--text-muted); }
 .mc-section select { width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 .mc-jumps { display: flex; flex-wrap: wrap; gap: 4px; }
 .mc-jump-btn {

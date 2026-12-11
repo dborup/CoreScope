@@ -196,6 +196,7 @@ run test-issue-332-tile-provider-fallback.js
 run test-issue-680-dhm-terrain.js
 run test-issue-723-heritage-overlay.js
 run test-issue-724-masts-layer.js
+run test-issue-1033-map-legend.js
 run test-issue-914-heat-gradient.js
 run test-issue-929-route-overlays.js
 run test-issue-724-masts-hint.js

@@ -269,6 +269,7 @@
           <fieldset class="mc-section">
             <legend class="mc-label">Node Types</legend>
             <div id="mcRoleChecks"></div>
+            <div id="mcLegendMasts" class="mc-legend-masts" hidden></div>
           </fieldset>
           <fieldset class="mc-section">
             <legend class="mc-label">Byte Size</legend>
@@ -502,9 +503,11 @@
     if (typeof window.MC_applyTileFilter === 'function') window.MC_applyTileFilter();
     
     // Add Layer Control, passing 'topleft' to put it on the left
+    map.on('mcmastssites', function (e) { renderMastsLegend(e.on, e.minZoom); });
     if (typeof window.MC_createLayerControl === 'function') {
       window.MC_createLayerControl(map, autoLayerGroup, 'topleft');
     }
+    syncMastsLegend();
     // #723 M2: click-for-info on the monuments overlay. The profile
     // tool's picking and A/B dragging win over it.
     if (window.HeritageInfo) {
@@ -2272,6 +2275,43 @@
     }
   }
 
+  // #1033 — a legend icon is the marker's own shape (roles.js ROLE_SHAPES,
+  // drawn by makeRoleMarkerSVG in the role's live colour), so the legend
+  // can never describe a shape the map does not draw.
+  const LEGEND_ICON_PX = 14;
+  function roleLegendIcon(role) {
+    return window.makeRoleMarkerSVG(role, null, LEGEND_ICON_PX);
+  }
+
+  // #1033 — the legend's "Antenna sites" row: the sites' own symbol and
+  // zoom gate, shown only while the sites overlay is on. Fed by the masts
+  // layer's `mcmastssites` map event, and read once after the controls are
+  // built. Constant markup plus text nodes; no server text.
+  function renderMastsLegend(on, minZoom) {
+    const el = document.getElementById('mcLegendMasts');
+    if (!el) return;
+    el.hidden = !on;
+    if (!on || !window.MastsLayer) return;
+    const hint = 'zoom ' + minZoom + '+';
+    if (el.dataset.hint === hint) return;
+    el.dataset.hint = hint;
+    el.textContent = '';
+    const icon = document.createElement('span');
+    icon.className = 'mc-legend-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = window.MastsLayer.glyphSVG(LEGEND_ICON_PX);
+    const muted = document.createElement('span');
+    muted.className = 'mc-legend-hint';
+    muted.textContent = '(' + hint + ')';
+    el.append(icon, ' Antenna sites ', muted);
+  }
+  function syncMastsLegend() {
+    const layer = map && map._mcMastsSitesLayer;
+    const on = !!(layer && map.hasLayer(layer));
+    const cfg = window.MC_getMastsConfig ? window.MC_getMastsConfig() : null;
+    renderMastsLegend(on, window.MastsLayer ? window.MastsLayer.settings(cfg).minZoom : 13);
+  }
+
   function buildRoleChecks(counts) {
     const el = document.getElementById('mcRoleChecks');
     if (!el) return;
@@ -2279,7 +2319,6 @@
     const nodePubkeys = new Set(nodes.map(n => (n.public_key || '').toLowerCase()));
     const obsCount = observers.filter(o => o.lat && o.lon && !(o.id && nodePubkeys.has(o.id.toLowerCase()))).length;
     const roles = ['repeater', 'companion', 'room', 'sensor', 'observer'];
-    const shapeMap = { repeater: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-diamond"/></svg>', companion: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg>', room: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-square-fill"/></svg>', sensor: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-triangle"/></svg>', observer: '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-star-fill"/></svg>' };
 
     // Count active/stale per role from loaded nodes
     const roleCounts = {};
@@ -2297,7 +2336,7 @@
       const cbId = 'mcRole_' + role;
       const lbl = document.createElement('label');
       lbl.setAttribute('for', cbId);
-      const shape = shapeMap[role] || '<svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-circle-fill"/></svg>';
+      const shape = roleLegendIcon(role);
       let countStr;
       if (role === 'observer') {
         countStr = `(${obsCount})`;
@@ -2309,7 +2348,7 @@
         const staleTip = 'Stale \u2014 not heard for over ' + thresh;
         countStr = `(<span title="${activeTip}">${rc.active} active</span>, <span title="${staleTip}">${rc.stale} stale</span>)`;
       }
-      lbl.innerHTML = `<input type="checkbox" id="${cbId}" data-role="${role}" ${filters[role] ? 'checked' : ''}> <span style="color:${ROLE_COLORS[role]};font-weight:600;" aria-hidden="true">${shape}</span> ${ROLE_LABELS[role]} <span style="color:var(--text-muted)">${countStr}</span>`;
+      lbl.innerHTML = `<input type="checkbox" id="${cbId}" data-role="${role}" ${filters[role] ? 'checked' : ''}> <span class="mc-legend-icon" aria-hidden="true">${shape}</span> ${ROLE_LABELS[role]} <span style="color:var(--text-muted)">${countStr}</span>`;
       lbl.querySelector('input').addEventListener('change', e => {
         filters[e.target.dataset.role] = e.target.checked;
         renderMarkers();
@@ -4814,6 +4853,8 @@
   if (typeof window !== 'undefined') {
     window.__meshcoreMapInternals = {
       createClusterGroup: createClusterGroup, makeClusterIcon: makeClusterIcon,
+      // #1033: the legend's icons and its antenna-sites row.
+      makeMarkerIcon: makeMarkerIcon, roleLegendIcon: roleLegendIcon, renderMastsLegend: renderMastsLegend,
       // #673 — route hops for inferred paths and the shared 1-byte hop filter.
       inferredRouteHops: inferredRouteHops, hide1ByteRoutePositions: hide1ByteRoutePositions,
       tagPathHopTokens: tagPathHopTokens, routeEdgeCounts: routeEdgeCounts,
