@@ -347,10 +347,29 @@
     return area || 'GPS';
   }
 
+  // positionMapHash(o) -> the Map link for a GPS observer (#1221): the
+  // observer itself and the postnummer area it is in
+  // ("#/map?observer=<id>&showpostnr=4760"), or only the observer when it
+  // has no postnummer ("#/map?observer=<id>"); null for ≈, None or no id.
+  // The Map fits the area and the observer and opens the observer's popup
+  // (map.js ?observer=). showpostnr only shows the area (owner decision,
+  // review F5): unlike ?postnr= it is not the DAGI filter, so the viewer's
+  // saved area and the node scope stay as they were.
+  function positionMapHash(o) {
+    if (!o || o.id == null || o.id === '' || positionState(o) !== 'gps') return null;
+    var q = new URLSearchParams();
+    var code = o.postnummer && typeof o.postnummer === 'object' ? String(o.postnummer.code || '') : '';
+    q.set('observer', String(o.id));
+    if (code) q.set('showpostnr', code);
+    return '#/map?' + q.toString();
+  }
+
   // positionCell(o, doc, host?, opts?) -> the Position content: the GPS
   // position's postnummer and town, else "GPS" (gpsLabel; opts.gpsArea ===
   // false keeps plain "GPS"), the ≈ chip (opens the help) or the None button (opens the
-  // help). Built as DOM.
+  // help). Built as DOM. opts.mapLink: the GPS text is a link to the Map
+  // (positionMapHash, #1221); only where the surrounding element is not
+  // itself a link or a row that navigates (the detail card, the slide-over).
   // The GPS and warning icons are a CSS mask on a ::before (style.css), not
   // an <svg><use>. With `host` (an Observers table cell, one per row) the
   // content goes straight into host, with no wrapper and no icons
@@ -364,7 +383,19 @@
     wrap.setAttribute('data-position', state);
     if (state === 'gps') {
       wrap.setAttribute('title', 'Position from the observer’s own adverts');
-      wrap.textContent = opts && opts.gpsArea === false ? 'GPS' : gpsLabel(o);
+      var text = opts && opts.gpsArea === false ? 'GPS' : gpsLabel(o);
+      var href = opts && opts.mapLink ? positionMapHash(o) : null;
+      if (href) {
+        var a = d.createElement('a');
+        a.className = 'obs-position-map-link';
+        a.setAttribute('href', href);
+        a.setAttribute('aria-label', text + ' — show on the map');
+        a.textContent = text;
+        wrap.textContent = '';
+        wrap.appendChild(a);
+      } else {
+        wrap.textContent = text;
+      }
     } else if (state === 'approx') {
       var ab = helpButton(d, o, 'obs-position-approx-btn');
       ab.setAttribute('title', 'Estimated position — how to set a real one');
@@ -620,7 +651,7 @@
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,
     parsePositionFilter: parsePositionFilter, withPositionFilter: withPositionFilter, withHashParams: withHashParams,
-    positionCell: positionCell, gpsLabel: gpsLabel, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
+    positionCell: positionCell, gpsLabel: gpsLabel, positionMapHash: positionMapHash, helpContent: helpContent, openPositionHelp: openPositionHelp, openSheet: openSheet,
     guideUrl: guideUrl, GUIDE_PATH: GUIDE_PATH, NONE_LABEL: NONE_LABEL,
     _open: openPositionHelp, _onHelpEvent: onHelpEvent,
   };

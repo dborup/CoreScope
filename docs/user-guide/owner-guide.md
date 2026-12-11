@@ -220,11 +220,15 @@ There is no runtime in hours: the site does not measure consumption. The station
 
 An observer is a device that uploads what it hears (an MQTT uplink). The **Observers** page has a **Position** column, and the observer's own page and its My Mesh card show the same thing:
 
-- **GPS**: the observer's node sends its own position in its adverts.
+- **8200 Aarhus N** (an example): the observer's node sends its own position in its adverts, and the site names the postnummer that position is in. A position outside Denmark, or one with no postnummer, reads **GPS**.
 - **≈ 8000 Aarhus C** (an example): no position of its own, so the site estimates the postnummer from the observer's neighbours. Shown only where the operator turned the estimate on.
 - **None**: no position. The observer is not on the map, and distance and coverage features leave it out.
 
 Tap **None** or the **≈** chip for these steps. `#/observers?position=none` lists the observers without a position (in the region you have selected, if any).
+
+On the observer's own page, and in the panel that opens from its row on the **Observers** page, the town (or **GPS**) is a link to the **Map**. The Map draws the postnummer's outline, fits the view to the area and the observer, and opens a small box with the observer's name above the area. Tap the observer's marker for its full details. The link only shows the area: it does not change the Danish area or **Area** you have selected, and the map and the node lists stay as you had them. Back returns to the observer.
+
+The link is `#/map?observer=<id>&showpostnr=<postnummer>`. Without `showpostnr`, `#/map?observer=<id>` centres the Map on the observer with no area. `<id>` is the observer's id as on its own page (`#/observers/<id>`).
 
 CoreScope takes an observer's position **only from its own node adverts**. A position of `0, 0` counts as none: that is the firmware default before anyone sets one.
 
@@ -263,7 +267,7 @@ At the default weights:
 | Clock | 20 | Timestamps without a time zone cost half; a clock 5 minutes off costs half, 1 hour off all of it (at most 20) |
 | Neighbour reports | 10 | Reports that used to arrive but stopped for 48 hours. An observer that never sent one loses nothing |
 
-An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`).
+An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`); **Customize › Display › Observer score** shows the values this instance uses.
 
 ### Score: reporting
 

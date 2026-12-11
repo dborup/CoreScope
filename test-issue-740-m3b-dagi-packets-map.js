@@ -393,7 +393,7 @@ test('packets.js: the live member set is keyed on the sent query, through the sh
   assert.ok(!/ScopeMemberFilter\.create\(|emptyMatchesAll|geoFilter=0/.test(src), 'a copy of the member-set rules is left in packets.js');
 });
 
-test('map.js: the control in the map controls, the node fetch after ready(), the outline fitted only on a pick, and destroy() clears it', () => {
+test('map.js: the control in the map controls, the node fetch after ready(), the outline fitted on a pick or a link\'s area, and destroy() clears it', () => {
   const src = fs.readFileSync('public/map.js', 'utf8');
   assert.ok(/<div id="mapAreaFilter"><\/div>\s*<div id="mapDagiFilter"/.test(src), 'the control is not beside Area');
   assert.ok(/DagiFilter\.init\(document\.getElementById\('mapDagiFilter'\), \{ beside: document\.getElementById\('mapControls'\) \}\)/.test(src),
@@ -404,7 +404,9 @@ test('map.js: the control in the map controls, the node fetch after ready(), the
   const fetch = req.indexOf('await fetchAllNodes(');
   assert.ok(ready > 0 && qs > ready && fetch > qs, `ready ${ready}, queryString ${qs}, fetch ${fetch}`);
   assert.ok(/DagiFilter\.onChange\(function \(\) \{[^}]*refreshBoundary\(true\)/.test(src), 'a pick does not fit');
-  assert.ok(/refreshBoundary\(false\)/.test(src), 'a cold link must draw without a fit');
+  // #740 owner decision of 2026-12-10 (replacing decision 7): a link that
+  // names an area fits once (test-issue-740-fit-area-links.js).
+  assert.ok(/DagiFilter\.ready\(\)\.then\(function \(\) \{ if \(alive\(\)\) refreshBoundary\(dagiLinkFit\); \}\)/.test(src), 'the first outline does not take the link\'s fit');
   const destroy = slice(src, '  function destroy() {', 'registerPage(\'map\'');
   assert.ok(/dagiOutline\.clear\(\)/.test(destroy) && /DagiFilter\.release\(/.test(destroy) && /DagiFilter\.offChange\(/.test(destroy), 'destroy() keeps the outline or the control');
   assert.ok(!/moveend[^\n]*refreshBoundary|zoomend[^\n]*refreshBoundary/.test(src), 'a request per pan');

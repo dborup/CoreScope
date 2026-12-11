@@ -3,7 +3,8 @@
  * viewer's saved Map view.
  *
  * "Terrain profile" on node detail opens #/map?profile=<one key>: A is
- * filled in, the picker is armed for B and the map pans to A. That pan is
+ * filled in, the picker is armed for B and the map moves to A (#1033: at
+ * zoom 11 or closer). That move is
  * the link's view, not the viewer's, so — like the full-profile fit (#765)
  * — it must not be written to localStorage["map-view"]. A pan the viewer
  * makes afterwards is theirs, and is saved.
@@ -13,9 +14,9 @@
  * nothing reaches a real network.
  *
  * Each case runs at 1440x900 (mouse) and on a 375x560 touch phone, from a
- * stored view either near A (the pan animates: the moveend comes after
- * panTo has returned) or far from it (Leaflet resets the view at once and
- * moveend fires inside panTo). Asserts:
+ * stored view either near A at zoom 12 (the pan animates: the moveend
+ * comes after setView has returned) or far from it at zoom 6 (the zoom to
+ * 11 resets the view at once and moveend fires inside setView). Asserts:
  *   1. entering through the real node-detail action leaves the stored view
  *      untouched, once the pan to A has finished;
  *   2. a plain #/map afterwards opens the stored view;
@@ -132,23 +133,26 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   const near = (a, b) => !!a && !!b && a.zoom === b.zoom && samePlace(a, b, a.zoom);
 
   /* Enters the half profile through the node-detail action, and waits until
-   * the pan to A has ended (its moveend has run). panTo is wrapped to
-   * record whether Leaflet animated it, so each case proves which path it
-   * took. */
+   * the move to A has ended (its moveend has run). setView is wrapped to
+   * record whether Leaflet animated the call that targets A, so each case
+   * proves which path it took. */
   async function enterHalfProfile(page, touch) {
     await gotoNode(page);
-    await page.evaluate(() => {
+    await page.evaluate((a) => {
       window.__pans = [];
       // Same-document navigations keep the wrapper; wrap only once.
-      const orig = window.__origPanTo || (window.__origPanTo = L.Map.prototype.panTo);
-      L.Map.prototype.panTo = function () {
+      const orig = window.__origSetView || (window.__origSetView = L.Map.prototype.setView);
+      L.Map.prototype.setView = function (center) {
+        const c = L.latLng(center);
+        // Only the move to A: the map's own first view is a setView too.
+        if (Math.abs(c.lat - a.lat) > 1e-6 || Math.abs(c.lng - a.lon) > 1e-6) return orig.apply(this, arguments);
         const r = orig.apply(this, arguments);
         const rec = { animated: !!(this._panAnim && this._panAnim._inProgress), ended: false };
         window.__pans.push(rec);
         if (rec.animated) this.once('moveend', () => { rec.ended = true; }); else rec.ended = true;
         return r;
       };
-    });
+    }, { lat: node.lat, lon: node.lon });
     if (touch) await page.tap(ACTION); else await page.click(ACTION);
     await page.waitForSelector('#leaflet-map[data-loaded="true"]', { timeout: 30000 });
     await page.waitForSelector(PANEL + '.is-open', { timeout: 15000 });
@@ -214,7 +218,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     await page.evaluate((vs) => localStorage.setItem('map-view', vs), VS);
 
     const pans = await enterHalfProfile(page, o.touch);
-    await step(`${label}: the map pans to A (${o.near ? 'animated' : 'instant'})`, async () => {
+    await step(`${label}: the map moves to A (${o.near ? 'animated' : 'instant'})`, async () => {
       assert(pans.length === 1 && pans[0].animated === !!o.near, 'pans = ' + JSON.stringify(pans));
       const v = await liveView(page);
       assert(samePlace(v, { lat: node.lat, lng: node.lon }, v.zoom), 'map at ' + JSON.stringify(v) + ', A at ' + [node.lat, node.lon]);

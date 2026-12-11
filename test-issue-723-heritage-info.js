@@ -486,6 +486,65 @@ test('distance is a whole number; a non-numeric one is not shown', async () => {
   assert(!t.includes('x<b>') && !/Distance/.test(t), t);
 });
 
+// ── Every zone at the point (#1033 item 2) ─────────────────────────────────
+
+function zoneAnswer(n, listed) {
+  const zones = [];
+  for (let i = 0; i < Math.min(n, listed == null ? 5 : listed); i++) {
+    zones.push({ type: 'Høj ' + i, dating: 'Oldtid', status: 'Fredet', systemNumber: String(1000 + i), distanceM: i < 2 ? 0 : 10 * i, insideZone: i < 2 });
+  }
+  return { radiusM: 100, count: n, truncated: false, attribution: 'x', nearest: zones[0] || null, zones };
+}
+const zoneTitles = (el) => el.all().filter(e => (e.className || '').split(/\s+/).includes('mc-heritage-title')).map(e => e.textContent);
+const moreLine = (el) => el.all().filter(e => (e.className || '').split(/\s+/).includes('mc-heritage-more')).map(e => e.textContent);
+
+test('#1033: overlapping zones are all listed, best first, with their own fields', async () => {
+  const el = await rendered(200, zoneAnswer(3));
+  assert.deepStrictEqual(zoneTitles(el), ['Høj 0', 'Høj 1', 'Høj 2']);
+  const t = el.textContent;
+  assert(/3 protection zones within 100 m/.test(t), t);
+  assert(t.includes('1002') && t.includes('20 m'), 'the third zone\'s own fields: ' + t);
+  assert.deepStrictEqual(moreLine(el), [], 'no "+N more" when all are listed');
+});
+
+test('#1033: exactly five zones, no "+N more"', async () => {
+  const el = await rendered(200, zoneAnswer(5));
+  assert.strictEqual(zoneTitles(el).length, 5);
+  assert.deepStrictEqual(moreLine(el), []);
+});
+
+test('#1033: more than five: five listed, then "+N more"', async () => {
+  let el = await rendered(200, zoneAnswer(8));
+  assert.deepStrictEqual(zoneTitles(el), ['Høj 0', 'Høj 1', 'Høj 2', 'Høj 3', 'Høj 4']);
+  assert.deepStrictEqual(moreLine(el), ['+3 more zones']);
+  el = await rendered(200, zoneAnswer(6));
+  assert.deepStrictEqual(moreLine(el), ['+1 more zone']);
+  // A list longer than five is still cut at five, and the rest counted.
+  el = await rendered(200, zoneAnswer(9, 9));
+  assert.strictEqual(zoneTitles(el).length, 5);
+  assert.deepStrictEqual(moreLine(el), ['+4 more zones']);
+});
+
+test('#1033: one zone reads as before; none says so', async () => {
+  let el = await rendered(200, zoneAnswer(1));
+  assert.deepStrictEqual(zoneTitles(el), ['Høj 0']);
+  assert(!/protection zones within/.test(el.textContent) && moreLine(el).length === 0, el.textContent);
+  el = await rendered(200, zoneAnswer(0));
+  assert(/No protection zone within 100 m/.test(el.textContent), el.textContent);
+  // An answer without zones (an older server) still shows nearest.
+  el = await rendered(200, INSIDE);
+  assert.deepStrictEqual(zoneTitles(el), ['Rundhøj']);
+});
+
+test('#1033: every listed zone\'s text is set as text (XSS)', async () => {
+  const evil = '<img src=x onerror="window.__xss=1">';
+  const body = zoneAnswer(7);
+  body.zones.forEach(z => { z.type = evil; z.dating = evil; });
+  const el = await rendered(200, body);
+  assert(el.all().every(e => e.tagName !== 'IMG'), 'an <img> element was created');
+  assert.strictEqual(el.textContent.split(evil).length - 1, 10, 'payload not shown as text in every zone');
+});
+
 // ── Wiring and CSS ─────────────────────────────────────────────────────────
 
 test('Map and Live attach it; index.html loads it before map.js and live.js', () => {

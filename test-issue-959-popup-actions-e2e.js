@@ -24,8 +24,8 @@
  *      a finger (on a phone the reach sheet steps aside while the popup is
  *      open and comes back when it closes), and its Terrain profile starts
  *      the tool with that node as A and the picker armed for B: no
- *      hashchange, the same map, profile=<key> in the address bar, no
- *      profile request yet, and the reach put away;
+ *      hashchange, the same map, profile=<key> in the address bar, zoom 11
+ *      or closer (#1033), no profile request yet, and the reach put away;
  *   4b. on the desktop, a click with Ctrl, Meta, Shift or Alt, or with a
  *      button other than the primary one, is left to the link: the popup
  *      is not taken over and no tool opens;
@@ -548,7 +548,8 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
         const v1 = await view(page);
         assert(v1.hashchanges === v0.hashchanges, 'a hashchange: the page was rebuilt');
         assert(v1.maps === 1 && v1.keep === '1', 'the map was rebuilt: ' + JSON.stringify(v1));
-        assert(v1.zoom === v0.zoom, 'the zoom changed: ' + JSON.stringify([v0, v1]));
+        // #1033: the map comes in to street zoom on A, never farther out.
+        assert(v1.zoom === Math.max(v0.zoom, 11), 'zoom ' + v1.zoom + ', want ' + Math.max(v0.zoom, 11) + ': ' + JSON.stringify([v0, v1]));
         assert(!(await page.$('.leaflet-popup')), 'the popup stayed open');
         await shot(page, `959-profile-${o.shot}.jpg`);
         clean(rec);

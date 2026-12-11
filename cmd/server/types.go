@@ -1591,6 +1591,12 @@ type ObserverResp struct {
 	// field). UI tri-state badge renders nothing when nil so legacy
 	// rows don't masquerade as confirmed repeaters (PR #1624 MAJOR-2).
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// #1247: "exitnode" or null, and where it came from: "device" (its
+	// own status `role`, which wins, also when it cleared it), "rule"
+	// (the operator's firmware rule) or null. Both keys are always sent.
+	// A label only; independent of CanRelay.
+	Role       *string             `json:"role"`
+	RoleSource *ObserverRoleSource `json:"role_source"`
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
@@ -1820,11 +1826,19 @@ type ClientConfigResponse struct {
 	// (observer_score_config.go). Always present: the defaults when
 	// config.json has no usable observerScore section.
 	ObserverScore ObserverScoreConfig `json:"observerScore"`
+	// ObserverScoreSet is whether config.json has a usable observerScore
+	// section; false means observerScore is the defaults (#1243 N1).
+	ObserverScoreSet bool `json:"observerScoreSet"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
 	// /api/config/dagi.
 	Dagi bool `json:"dagi"`
+	// DagiGapLinks is dagi.gapLinks (the same as /api/config/dagi's
+	// gapLinks), present only when Dagi is true and a link is set. The Home
+	// recruiting card (#1034 M3) decides from it whether to show, again
+	// without the 29 KB /api/config/dagi.
+	DagiGapLinks *DagiGapLinks `json:"dagiGapLinks,omitempty"`
 }
 
 // PrivacyClientConfig is the privacy block of /api/config/client. It carries

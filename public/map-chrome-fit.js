@@ -107,8 +107,10 @@
   var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .bottom-nav';
 
   /* Map-relative rectangles of every visible piece of chrome over `map`,
-   * except `skip` (the element being fitted) and anything inside it. */
-  function chromeRects(map, skip) {
+   * except `skip` (the element being fitted) and anything inside it, and,
+   * with `skipHidden`, chrome hidden with visibility: hidden (it still has
+   * a box). */
+  function chromeRects(map, skip, skipHidden) {
     var c = map.getContainer(), doc = c.ownerDocument;
     var mr = c.getBoundingClientRect();
     var els = Array.prototype.slice.call(c.querySelectorAll('.leaflet-control'))
@@ -119,6 +121,7 @@
       if (skip && (el === skip || skip.contains(el) || el.contains(skip))) continue;
       var b = el.getBoundingClientRect();
       if (!b.width || !b.height) continue;
+      if (skipHidden && doc.defaultView.getComputedStyle(el).visibility === 'hidden') continue;
       var r = {
         left: Math.max(0, b.left - mr.left), top: Math.max(0, b.top - mr.top),
         right: Math.min(mr.width, b.right - mr.left), bottom: Math.min(mr.height, b.bottom - mr.top)
@@ -177,16 +180,23 @@
     return control;
   }
 
+  /* popupRoom for `popup` on `map` with its tip at `latlng`, measured from
+   * the page. With `skipHidden`, chrome hidden while the popup is open
+   * takes no room from it (map.js node popups, #1256). */
+  function popupRoomAt(map, popup, latlng, skipHidden) {
+    var c = map.getContainer(), mr = c.getBoundingClientRect();
+    var size = { x: mr.width, y: mr.height };
+    var x = map.latLngToContainerPoint(latlng).x;
+    var boxW = Math.min(size.x, (popup.options.maxWidth || 300) + POPUP_EXTRA_W);
+    return popupRoom(size, chromeRects(map, null, skipHidden), x, boxW);
+  }
+
   /* Sets `popup`'s auto-pan padding and maxHeight from the chrome over
    * `map`, for a popup whose tip is at `latlng`. Call it before the popup
    * lays itself out (e.g. from its content function). */
   function fitPopup(map, popup, latlng) {
     if (!map || !popup || !latlng) return;
-    var c = map.getContainer(), mr = c.getBoundingClientRect();
-    var size = { x: mr.width, y: mr.height };
-    var x = map.latLngToContainerPoint(latlng).x;
-    var boxW = Math.min(size.x, (popup.options.maxWidth || 300) + POPUP_EXTRA_W);
-    var room = popupRoom(size, chromeRects(map, null), x, boxW);
+    var room = popupRoomAt(map, popup, latlng, false);
     popup.options.autoPanPaddingTopLeft = room.autoPanPaddingTopLeft;
     popup.options.autoPanPaddingBottomRight = room.autoPanPaddingBottomRight;
     popup.options.maxHeight = room.maxHeight;
@@ -202,6 +212,7 @@
     popupRoom: popupRoom,
     fitLayerControl: fitLayerControl,
     fitList: fitList,
-    fitPopup: fitPopup
+    fitPopup: fitPopup,
+    popupRoomAt: popupRoomAt
   };
 })(typeof window !== 'undefined' ? window : this);

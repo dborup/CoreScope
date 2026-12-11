@@ -94,6 +94,7 @@ type DB struct {
 	hasProposalApprovedByFlag      schemaFlag    // channel_proposals.approved_by (#616) -- read via hasProposalApprovedBy()
 	hasObserverMetricsFlag         schemaFlag    // observer_metrics table (#1196) -- read via hasObserverMetrics()
 	hasNeighborsTotalFlag          schemaFlag    // observers.last_neighbors_total (#633) -- read via hasNeighborsTotal()
+	hasObserverRoleFlag            schemaFlag    // observers.role + role_seen_at (#1247) -- read via hasObserverRole()
 	schemaHealerStop               chan struct{} // closed by Close() to stop healSchemaFlags; nil if OpenDB never started it
 
 	// route_mask backfill status cache (#89), see route_mask.go. Its queries
@@ -224,6 +225,22 @@ func (db *DB) hasObserverMetrics() bool { return db.hasObserverMetricsFlag.get()
 // starts without the column instead of failing AssertReady.
 func (db *DB) hasNeighborsTotal() bool { return db.hasNeighborsTotalFlag.get() }
 
+// hasObserverRole reports whether the ingestor has added observers.role and
+// role_seen_at (#1247; role_seen_at is added second, so it is the one
+// probed). Same contract as the other flags: until it latches, observers
+// read as never having reported a role, and the firmware rule applies.
+func (db *DB) hasObserverRole() bool { return db.hasObserverRoleFlag.get() }
+
+// observerRoleCols is the SELECT tail and nothing else for the #1247
+// columns: the stored role and whether the device ever sent the key. One
+// flag read per query, so the SELECT list and the Scan always agree.
+func (db *DB) observerRoleCols() string {
+	if db.hasObserverRole() {
+		return "role, role_seen_at IS NOT NULL"
+	}
+	return "NULL, 0"
+}
+
 // ingestCols is one reading of the optional-column flags an ingest query
 // depends on. A caller takes ONE snapshot and uses it for both the SELECT
 // list and the Scan destinations: the flags are atomics that the schema
@@ -287,7 +304,7 @@ func (db *DB) healSchemaFlags() {
 		&db.hasDefaultScopeFlag, &db.hasConfiguredScopeFlag, &db.hasDefaultScopeConfirmedAtFlag,
 		&db.hasMultibyteSupColsFlag, &db.hasLastSeenFlag, &db.hasRouteMaskFlag,
 		&db.hasClientDeclaredRegionsFlag, &db.hasProposalApprovedByFlag, &db.hasObserverMetricsFlag,
-		&db.hasNeighborsTotalFlag,
+		&db.hasNeighborsTotalFlag, &db.hasObserverRoleFlag,
 	}
 	allTrue := func() bool {
 		for _, f := range flags {
@@ -337,26 +354,29 @@ func (db *DB) detectSchema() {
 	}
 	// Probed first and closed at once: the PRAGMA passes below can return
 	// early, and these are independent of them. One query and one Scan
-	// destination for all four probes, so the healer's tick costs no extra
+	// destination for every probe here, so the healer's tick costs no extra
 	// round trip or allocation for any of them
 	// (TestDetectSchemaApprovedByAddsNoQueryToHealerTick):
 	// client_declared_regions (#126), channel_proposals.approved_by (#616;
 	// added by the ingestor, absent together with the whole table on an older
 	// database — a missing table is an empty pragma_table_info, not an
-	// error), the observer_metrics table (#1196) and
-	// observers.last_neighbors_total (#633).
+	// error), the observer_metrics table (#1196),
+	// observers.last_neighbors_total (#633) and observers.role_seen_at
+	// (#1247).
 	const (
 		probeDeclaredRegions = 1 << iota
 		probeApprovedBy
 		probeObserverMetrics
 		probeNeighborsTotal
+		probeObserverRole
 	)
 	var found int
 	if db.conn.QueryRow(`SELECT
 		  EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'client_declared_regions')
 		+ EXISTS(SELECT 1 FROM pragma_table_info('channel_proposals') WHERE name = 'approved_by') * 2
 		+ EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observer_metrics') * 4
-		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'last_neighbors_total') * 8`).Scan(&found) == nil {
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'last_neighbors_total') * 8
+		+ EXISTS(SELECT 1 FROM pragma_table_info('observers') WHERE name = 'role_seen_at') * 16`).Scan(&found) == nil {
 		if found&probeDeclaredRegions != 0 {
 			db.hasClientDeclaredRegionsFlag.forceTrue()
 		}
@@ -368,6 +388,9 @@ func (db *DB) detectSchema() {
 		}
 		if found&probeNeighborsTotal != 0 {
 			db.hasNeighborsTotalFlag.forceTrue()
+		}
+		if found&probeObserverRole != 0 {
+			db.hasObserverRoleFlag.forceTrue()
 		}
 	}
 
@@ -586,6 +609,11 @@ type Observer struct {
 	// repeaters). The ingestor sets can_relay_seen=1 only when it has
 	// an explicit value; the read layer returns nil when seen=0.
 	CanRelay *bool `json:"can_relay,omitempty"`
+	// #1247: the device's own status `role` as stored (nil: none or
+	// cleared) and whether it ever sent the key (role_seen_at non-NULL).
+	// Raw inputs to resolveObserverRole, never served as they are.
+	ReportedRole *string `json:"-"`
+	RoleReported bool    `json:"-"`
 }
 
 // Transmission represents a row from the transmissions table.
@@ -1663,7 +1691,7 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
 		last_neighbors_report_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		` + canRelayClause + `, ` + canRelaySeenClause + `
+		` + canRelayClause + `, ` + canRelaySeenClause + `, ` + db.observerRoleCols() + `
 		FROM observers WHERE inactive IS NULL OR inactive = 0 ORDER BY last_seen DESC`)
 	if err != nil {
 		return nil, err
@@ -1680,7 +1708,8 @@ func (db *DB) GetObservers() ([]Observer, error) {
 		if err := rows.Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
 			&o.LastNeighborsReportAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen); err != nil {
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen,
+			&o.ReportedRole, &o.RoleReported); err != nil {
 			continue
 		}
 		if canRelaySeen != 0 {
@@ -1802,12 +1831,13 @@ func (db *DB) GetObserverByID(id string) (*Observer, error) {
 		model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, last_packet_at,
 		last_neighbors_report_at,
 		clock_skew_seconds, clock_skew_count_24h, clock_last_naive_at,
-		`+canRelayClause+`, `+canRelaySeenClause+`
+		`+canRelayClause+`, `+canRelaySeenClause+`, `+db.observerRoleCols()+`
 		FROM observers WHERE id = ?`, id).
 		Scan(&o.ID, &o.Name, &o.IATA, &o.LastSeen, &o.FirstSeen, &o.PacketCount,
 			&o.Model, &o.Firmware, &o.ClientVersion, &o.Radio, &batteryMv, &uptimeSecs, &noiseFloor, &o.LastPacketAt,
 			&o.LastNeighborsReportAt,
-			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen)
+			&clockSkewSec, &clockSkewCount, &o.ClockLastNaiveAt, &canRelay, &canRelaySeen,
+			&o.ReportedRole, &o.RoleReported)
 	if err != nil {
 		return nil, err
 	}

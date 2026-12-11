@@ -418,6 +418,12 @@
   --obs-score-good: var(--status-green);
   --obs-score-warn: var(--status-amber);
   --obs-score-bad: var(--status-red);
+  /* #1197 M3 — the Map's dashed lines from an approximate observer to its
+     neighbours, and its spread circle. They follow the observer role colour
+     (nodeColors.observer); themeable on their own via the customizer
+     (obsApproxLine/obsApproxSpread). map.js reads them when it draws. */
+  --obs-approx-line: var(--mc-role-observer);
+  --obs-approx-spread: var(--mc-role-observer);
   /* Its icons (the Phosphor sprite's map-pin and warning paths) as CSS masks,
      like --owner-icon-*: no <svg><use> per Observers table row. */
   --obs-icon-gps: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M128,64a40,40,0,1,0,40,40A40,40,0,0,0,128,64Zm0,64a24,24,0,1,1,24-24A24,24,0,0,1,128,128Zm0-112a88.1,88.1,0,0,0-88,88c0,31.4,14.51,64.68,42,96.25a254.19,254.19,0,0,0,41.45,38.3,8,8,0,0,0,9.18,0A254.19,254.19,0,0,0,174,200.25c27.45-31.57,42-64.85,42-96.25A88.1,88.1,0,0,0,128,16Zm0,206c-16.53-13-72-60.75-72-118a72,72,0,0,1,144,0C200,161.23,144.53,209,128,222Z'/%3E%3C/svg%3E");
@@ -426,6 +432,9 @@
   --accent-bg: rgba(59, 130, 246, 0.12);
   --accent-border: rgba(59, 130, 246, 0.25);
   --geo-filter-color: #3b82f6;
+  /* #1221 review r2: the area a Position link only shows (dashed), told
+     apart from a selected area's --geo-filter-color outline. */
+  --geo-show-color: #c026d3;
   --status-green: #22c55e;
   /* #1719 — `--status-green` (#22c55e) is the BACKGROUND swatch hue
      (used as `background:` on badges + dots over white card surfaces).
@@ -641,6 +650,7 @@
     --dagi-choro-4: #74c69d;
     --dagi-choro-5: #f1f5a3;
     --dagi-gap: #fb7185;
+    --geo-show-color: #e879f9;
     /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
     --hw-esp: #f59e0b;
     --hw-nrf: #60a5fa;
@@ -775,6 +785,7 @@
   --dagi-choro-4: #74c69d;
   --dagi-choro-5: #f1f5a3;
   --dagi-gap: #fb7185;
+  --geo-show-color: #e879f9;
   /* #1017 M7 — the Hardware groups and Power cut classes on dark surfaces. */
   --hw-esp: #f59e0b;
   --hw-nrf: #60a5fa;
@@ -1887,6 +1898,9 @@ body.scroll-locked { overflow: hidden; }
 .badge-repeater {
   background: var(--nav-bg); color: var(--nav-text);
 }
+/* #1247: the source line under "Exit node" in the observer detail page's
+ * Type card ("reported by the device" / "by firmware rule"). */
+.obs-role-source { font-size: 0.7em; font-weight: 400; margin-top: 2px; }
 /* Observer IATA pill rendered inline next to observer name on packets (#1188).
  * Visually similar to .badge-region but distinct so the row badge and the
  * inline-with-observer badge can be styled independently in future themes. */
@@ -2536,7 +2550,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   font-family: var(--font); transition: all .15s;
 }
 .node-tab:hover { color: var(--text); }
-.node-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+/* #1265: the text uses --link-color (the AA text blue of each theme); the
+ * --accent underline stays the operator's brand. #4a9eff text on the light
+ * page background was 2.52:1. */
+.node-tab.active { color: var(--link-color); border-bottom-color: var(--accent); font-weight: 600; }
 .nodes-filters { display: flex; gap: 8px; align-items: center; }
 .nodes-filters select {
   padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
@@ -3087,6 +3104,10 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 
   /* Nodes */
   .nodes-topbar { flex-direction: column; gap: 8px; padding: 10px; }
+  /* #1033 5b: the bar keeps align-items:center from desktop, which left the
+     input at its intrinsic ~200px and cut off the placeholder. Scoped to
+     the bar: the Reach leaderboard's #rrSearch is a .nodes-search too. */
+  .nodes-topbar .nodes-search { align-self: stretch; }
   .nodes-tabs-bar { flex-direction: column; }
   .nodes-counts { flex-wrap: wrap; }
   .node-count-pill { font-size: 11px; padding: 2px 8px; }
@@ -3450,6 +3471,13 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .mc-heritage-fields dt { color: var(--text-muted); }
 .mc-heritage-fields dd { margin: 0; overflow-wrap: anywhere; }
 .mc-heritage-msg { margin-right: 18px; }
+/* #1033: every zone at the point, one list item each. Every zone title
+   keeps .mc-heritage-title's right margin, so one scrolled to the top of
+   the popup never passes under the close button. */
+.mc-heritage-count { margin: 0 24px 6px 0; color: var(--text-muted); }
+.mc-heritage-zones { list-style: none; margin: 0; padding: 0; }
+.mc-heritage-zone + .mc-heritage-zone { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.mc-heritage-more { margin-top: 8px; color: var(--text-muted); }
 .mc-heritage-note { margin-top: 6px; color: var(--text-muted); font-style: italic; }
 .mc-heritage-credit { margin-top: 8px; font-size: 11px; color: var(--text-muted); }
 /* Leaflet styles the button as .leaflet-container a.leaflet-popup-close-button,
@@ -3459,7 +3487,7 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
   .leaflet-container .mc-heritage-popup a.leaflet-popup-close-button {
     width: 44px; height: 44px; line-height: 44px; font-size: 24px;
   }
-  .mc-heritage-title, .mc-heritage-msg { margin-right: 40px; }
+  .mc-heritage-title, .mc-heritage-msg, .mc-heritage-count { margin-right: 40px; }
 }
 /* end #723 M2 heritage popup */
 
@@ -3490,6 +3518,12 @@ button.ch-item:hover .ch-icon-btn { opacity: 1; }
 .col-resize-handle:hover::after, .col-resize-handle.active::after {
   background: var(--accent); opacity: 0.6;
 }
+/* #1265: app.js gives the last th no handle; when priority hiding
+ * (.col-hidden) leaves an earlier th last on screen, its handle stuck 4px
+ * out of the table. That made .table-fluid-wrap a 4px horizontal scroller
+ * inside the page's own scroller, which crashed axe's color-contrast rule
+ * (nested scroll-region grid) on /nodes, so the page went unchecked. */
+.data-table th:not(.col-hidden):not(:has(~ th:not(.col-hidden))) > .col-resize-handle { display: none; }
 
 /* Encrypted channels de-emphasized */
 button.ch-item.ch-item-encrypted { opacity: 0.5; }
@@ -3596,6 +3630,13 @@ button.ch-item.ch-item-encrypted .ch-badge { filter: grayscale(0.6); }
   background: var(--card-bg); border-radius: 8px; padding: 16px;
   margin-bottom: 12px; border: 1px solid var(--border);
 }
+/* #1150 node load-error card. #1033 5c: the detail names the API path, a
+   64-hex pubkey with no break point, so it wraps anywhere. */
+.node-full-card.node-load-error { padding: 24px; margin: 16px auto; max-width: 560px; text-align: center; }
+.node-load-error-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+.node-load-error-key { font-size: 11px; color: var(--text-muted); word-break: break-all; margin-bottom: 12px; }
+.node-load-error-detail { color: var(--text-muted); margin-bottom: 16px; overflow-wrap: anywhere; }
+.node-load-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .node-full-card h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .5px; }
 /* #254: the Affinity Debug heading is a disclosure button. It keeps the h4
  * look and spans the heading, so the whole row toggles as before. */
@@ -4345,7 +4386,8 @@ tr[data-hops]:hover { background: rgba(59,130,246,0.1); }
 
 .meshcore-marker { background: none !important; border: none !important; }
 .marker-stale { opacity: 0.7; filter: grayscale(90%) brightness(0.8); }
-.last-seen-active { color: var(--status-green); }
+/* #1265: text variant (#1719); --status-green is the swatch hue, 2.1:1 on light. */
+.last-seen-active { color: var(--status-green-text); }
 .last-seen-stale { color: var(--text-muted); }
 
 /* === Node Analytics === */
@@ -5843,7 +5885,10 @@ th.sort-active { color: var(--accent, #60a5fa); }
   /* #1407 — per-role text colors paired with each --mc-role-X bg so
    * .mc-pill (and any badge using the var) hits WCAG 1.4.3 AA against
    * the active preset. Wong defaults all clear 4.5:1 with dark text;
-   * preset overrides live in body[data-cb-preset="..."] blocks below. */
+   * preset overrides live in body[data-cb-preset="..."] blocks below.
+   * #1265: these are the pre-script values only. roles.js
+   * syncRoleTextColors() re-derives each one on <body> from the role
+   * colour in effect (server nodeColors, a customizer pick, a preset). */
   --mc-role-repeater-text:  #1a1a1a;
   --mc-role-companion-text: #1a1a1a;
   --mc-role-room-text:      #1a1a1a;
@@ -7831,6 +7876,18 @@ body.embed .warmup-pills { display: none !important; }
    is set again here. */
 .map-popup-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: flex-start; }
 .map-popup-tools:empty { display: none; }
+/* #1256: a popup too tall for the map scrolls (MapChromeFit maxHeight); its
+   footer (View Node, Show Neighbors and the actions) stays at the bottom of
+   what shows, so none of them is scrolled out of reach, and its top line
+   shows that the content goes on above it (PR#1264 review F1). Only a
+   scrolled popup is changed. */
+.leaflet-popup-scrolled .map-popup-foot {
+  position: sticky; bottom: 0; z-index: 1;
+  padding-bottom: 2px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border);
+}
+.leaflet-popup-scrolled .map-popup-foot .map-popup-tools { margin-top: 2px; }
 /* #1146: the station photo in a node popup, as wide as the popup's text
  * (the percentage width adds nothing to Leaflet's width measurement; the
  * E2E pins that the popup keeps its width). The fixed height keeps it from
@@ -8556,6 +8613,17 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-approx-popup dt { color: var(--text-muted); }
 .obs-approx-popup dd { margin: 0; }
 .obs-approx-link { display: block; margin-top: 8px; font-size: 12px; color: var(--link-color); }
+/* #1197 M3: the spread circle's label and an off-map neighbour's name on
+ * the Map (permanent Leaflet tooltips, text only), on the theme's surfaces. */
+.leaflet-tooltip.obs-approx-spread-label, .leaflet-tooltip.obs-approx-nb-label { background: var(--card-bg); color: var(--text);
+  border: 1px solid var(--border); box-shadow: none; font-size: 11px; padding: 2px 6px; }
+.leaflet-tooltip.obs-approx-spread-label::before, .leaflet-tooltip.obs-approx-nb-label::before { display: none; }
+/* The popup docks as a sheet at the map's bottom while its overlay is
+ * drawn (map.js dockApproxSheet; full width on a phone), so the lines
+ * north of the marker are not under it: no tip (it points at nothing
+ * there) and no margin under it, so its measured height is all it covers. */
+.leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
+.leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the
@@ -8590,6 +8658,22 @@ p.scope-check-note { margin: 6px 0 0; }
   background: none; color: inherit; font: inherit; cursor: pointer;
 }
 .obs-position-help-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* #1221: the GPS town (or "GPS") on the detail card and the slide-over is a
+ * link to the Map. The text keeps its colour (contrast); the accent
+ * underline says it is a link. Vertical padding on the inline box makes the
+ * tap area 44 px tall without changing the line, so the card keeps its
+ * height: the text box is about 1.1em, so 22px - 0.55em a side gives 44 px
+ * at the card's 24 px and the slide-over's 14 px alike. */
+.obs-position-map-link {
+  color: inherit; padding-block: max(4px, calc(22px - 0.55em)); border-radius: 4px;
+  text-decoration: underline; text-decoration-color: var(--accent); text-decoration-thickness: 2px; text-underline-offset: 3px;
+}
+.obs-position-map-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* #1221 review F3: in the slide-over's tight list (6 px between rows) the
+ * padding would reach into the Region row above, so there the link is a
+ * 44 px box of its own (an inline-block, no flex: #1182 F1) and its row
+ * grows to fit it. */
+.slide-over-dl .obs-position-map-link { display: inline-block; line-height: 1.25; padding-block: calc((44px - 1.25em) / 2); }
 .obs-position-help-btn .obs-approx-badge { cursor: pointer; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; }
 .obs-position-none { color: var(--obs-position-none); font-weight: 600; text-decoration: underline dotted; text-underline-offset: 2px; }
 .obs-position-stat { color: var(--obs-position-none); text-decoration: none; font-weight: 600; }
@@ -8713,6 +8797,36 @@ p.scope-check-note { margin: 6px 0 0; }
 .obs-score-card-heading:focus { outline: none; }
 .obs-score-card .obs-score-breakdown { max-width: 640px; }
 .obs-score-card .obs-pos-help-links { margin: 10px 0 0; }
+/* The detail page's Score card in .obs-info-grid: a stat card that is ONE
+ * button opening the breakdown panel right after it. The value carries the
+ * band's bar under it, as the breakdown's total does. */
+.obs-score-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  width: 100%; min-width: 0; min-height: 44px; font: inherit; color: var(--text); cursor: pointer;
+}
+.obs-score-stat:hover { border-color: var(--accent); }
+.obs-score-stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.obs-score-stat-value { padding-bottom: 2px; border-bottom: 3px solid var(--obs-score-band, transparent); font-variant-numeric: tabular-nums; }
+.obs-score-stat-value.text-muted { color: var(--text-muted); }
+.obs-score-stat-hint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.obs-score-stat-caret { transition: transform 0.15s; }
+.obs-score-stat[aria-expanded="true"] .obs-score-stat-caret { transform: rotate(180deg); }
+/* The breakdown opens on the full row right below the Score card at every
+ * width, and no card changes order (#1183 fix round 2: no dense packing,
+ * which pulled Model ahead of an open #1197 Position card). One column: it
+ * is the grid item after the card, so it follows it. Two or more columns
+ * (the inline repeat(auto-fit, minmax(200px, 1fr)) with a 12 px gap fits
+ * two from 200 + 12 + 200 = 412 px): Status and Score fill row 1, so the
+ * panel is placed on row 2 and the cards flow round it in DOM order,
+ * Relay, Region and Position staying on the card's row. The grid is its
+ * own size container; its width comes from its parent, not its content.
+ * scroll-margin keeps the scrolled-to panel clear of the sticky top bar
+ * and the phone's bottom nav. */
+.obs-info-grid { container: obs-info-grid / inline-size; }
+.obs-score-region { grid-column: 1 / -1; min-width: 0; scroll-margin: 64px 0 calc(12px + var(--bottom-nav-reserve, 0px)); }
+@container obs-info-grid (min-width: 412px) { .obs-score-region { grid-row: 2; } }
+.obs-score-region .obs-score-card { margin-bottom: 0; }
+.obs-score-region[hidden] { display: none; }
 
 /* #1127 — the owner badge (owner-badge.js). */
 .owner-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 2px; font-size: 13px; }
@@ -8848,3 +8962,13 @@ p.scope-check-note { margin: 6px 0 0; }
 @media (max-width: 600px) {
   .network-digest-sections { grid-template-columns: minmax(0, 1fr); }
 }
+/* #1221: the observer a Position link opened the Map at, marked beside its
+ * open popup. */
+.leaflet-marker-icon.map-link-target { filter: drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 6px var(--accent)); z-index: 1000 !important; }
+/* #1221 review F2: the dashed leader from the link's popup (above the
+ * area) down to the observer. */
+path.map-link-leader { stroke: var(--accent); }
+/* #1221 review r2 R4: the area the link only shows is drawn dashed in its
+ * own colour, so it reads apart from a selected area's solid outline
+ * (--geo-filter-color) when both are on the map. */
+path.dagi-outline-link { stroke: var(--geo-show-color); fill: var(--geo-show-color); stroke-dasharray: 8 6; }

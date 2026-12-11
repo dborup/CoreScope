@@ -1797,7 +1797,9 @@ List all observers with packet counts.
       "packetsLastHour": number,             // computed, not from DB
       "lat":             number | null,      // from matched node
       "lon":             number | null,      // from matched node
-      "nodeRole":        string | null       // from matched node
+      "nodeRole":        string | null,      // from matched node
+      "role":            "exitnode" | null,  // #1247, see below
+      "role_source":     "device" | "rule" | null
     }
   ],
   "server_time": string (ISO)                // server's current time
@@ -1827,9 +1829,20 @@ Single observer detail.
   "battery_mv":      number | null,
   "uptime_secs":     number | null,
   "noise_floor":     number | null,
-  "packetsLastHour": number
+  "packetsLastHour": number,
+  "role":            "exitnode" | null,
+  "role_source":     "device" | "rule" | null
 }
 ```
+
+`role` / `role_source` (#1247, list and detail): an Exit node is an observer
+that bridges the mesh to the internet. `"device"`: the observer sent `role`
+in its MQTT `/status` JSON. It wins over every rule, also when it sent
+`"role": ""` to withdraw it (then `role` is null), and a value other than
+`exitnode` is served as null. `"rule"`: the device never sent the key and its
+`firmware` starts with a `firmwarePrefix` of the server's `observerRoleRules`
+(default `meshmaster-agent`). Both keys are always present. A label only: it
+grants no access and does not change how packets are trusted.
 
 ### Response `404`
 
@@ -3196,6 +3209,11 @@ Client-side configuration values.
   "propagationBufferMs": number,         // default: 5000
   "estimatedPositions": { "enabled": boolean, "observers": boolean }, // default: true; operator policy (observers follows enabled unless set, #1122)
   "hiddenNamePrefixes": string[],        // #1023 M4; the hidden-name prefixes the server enforces, [] when off
+  "dagi":               boolean,         // #1039; whether the DAGI endpoints answer (dagi.enabled and the embedded asset)
+  "dagiGapLinks": {                      // #1034 M3; omitted unless dagi is true and dagi.gapLinks sets a link
+    "observerGuideUrl": string,          // optional; the same links as GET /api/config/dagi's gapLinks
+    "hardwareUrl":      string           // optional
+  },
   "customizer": {
     "disabledTabs":       string[],      // default: []
     "oneByteHopsDefault": "show" | "mark" | "hide" // optional; only when configured, #912 M2
@@ -3251,6 +3269,10 @@ enforces (empty entries dropped). The Nodes page uses it for one thing: a
 WebSocket advert whose name starts with one of them drops that node from the
 cached list at once, without a request, and its name and position are never
 shown. The marker is the public convention operators rename to, not a secret.
+
+`dagiGapLinks` (#1034 M3) lets the Home recruiting card decide whether to
+show without fetching the 29 KB `GET /api/config/dagi`, which Home leaves
+alone until the Find your area field is touched (#1039).
 ---
 
 ## GET /api/config/cache
