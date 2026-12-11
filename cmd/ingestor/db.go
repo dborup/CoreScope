@@ -116,6 +116,12 @@ type Store struct {
 	firstSeenLowMu sync.Mutex
 	firstSeenLow   string
 
+	// ingestBusy reports whether the ingest path has work waiting (#1253:
+	// IngestBuffer.Busy). The transmission prune yields the writer to it
+	// between batches (yieldToIngest); nil: it never yields. Set by
+	// openIngest before any prune runs next to ingest.
+	ingestBusy func() bool
+
 	// prefixIdx holds the prefix → pubkey index used by the
 	// resolved_path writer (#1547). Rebuilt on startup and once per
 	// neighbor-edges builder tick (60s).
@@ -358,7 +364,9 @@ func applySchema(db *sql.DB) error {
 			clock_skew_count_24h INTEGER DEFAULT 0,
 			clock_last_naive_at TEXT DEFAULT NULL,
 			can_relay INTEGER DEFAULT 1,
-			can_relay_seen INTEGER DEFAULT 0
+			can_relay_seen INTEGER DEFAULT 0,
+			role TEXT,
+			role_seen_at TEXT
 		);
 
 		CREATE INDEX IF NOT EXISTS idx_nodes_last_seen ON nodes(last_seen);
@@ -1035,8 +1043,8 @@ func (s *Store) prepareStatements() error {
 	}
 
 	s.stmtUpsertObserver, err = s.db.Prepare(`
-		INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count, model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, can_relay, can_relay_seen)
-		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
+		INSERT INTO observers (id, name, iata, last_seen, first_seen, packet_count, model, firmware, client_version, radio, battery_mv, uptime_secs, noise_floor, can_relay, can_relay_seen, role, role_seen_at)
+		VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1), CASE WHEN ? IS NULL THEN 0 ELSE 1 END, NULLIF(?, ''), ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = COALESCE(?, name),
 			iata = COALESCE(?, iata),
@@ -1050,7 +1058,9 @@ func (s *Store) prepareStatements() error {
 			uptime_secs = COALESCE(?, uptime_secs),
 			noise_floor = COALESCE(?, noise_floor),
 			can_relay = COALESCE(?, can_relay),
-			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END
+			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END,
+			role = CASE WHEN ? IS NULL THEN role ELSE NULLIF(?, '') END,
+			role_seen_at = COALESCE(?, role_seen_at)
 	`)
 	if err != nil {
 		return err
@@ -1569,6 +1579,12 @@ type ObserverMeta struct {
 	// (`repeat:off`), which causes the server-side disambiguator to
 	// exclude this observer's pubkey from path-hop candidate sets.
 	CanRelay *bool
+	// Role is the device's own `role` key (#1247), trimmed and bounded.
+	// nil: the key was missing (or not a string), keep the stored value;
+	// "": the device withdrew its role, clear it; anything else is stored
+	// as-is (the server shows only "exitnode"). A label only: it never
+	// changes how packets are trusted or weighted.
+	Role *string
 }
 
 // UpsertObserver inserts or updates an observer using the current wall-clock
@@ -1600,10 +1616,11 @@ func (s *Store) UpsertObserverAt(id, name, iata string, meta *ObserverMeta, last
 	meta = boundObserverMeta(meta)
 
 	model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay := observerMetaColumns(meta)
+	role, roleSeenAt := observerRoleColumns(meta, ingestNow)
 
 	_, err := s.stmtUpsertObserver.Exec(
-		id, name, normalizedIATA, lastSeen, lastSeen, model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay,
-		name, normalizedIATA, ingestNow, lastSeen, model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay,
+		id, name, normalizedIATA, lastSeen, lastSeen, model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay, role, roleSeenAt,
+		name, normalizedIATA, ingestNow, lastSeen, model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay, role, role, roleSeenAt,
 	)
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
@@ -1636,6 +1653,9 @@ func (s *Store) UpsertObserverRetained(id, name, iata string, meta *ObserverMeta
 	normalizedIATA := normalizeObserverRegion(iata)
 	meta = boundObserverMeta(meta)
 	model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay := observerMetaColumns(meta)
+	// #1247: a replay applies the role but is not a sign of life, so it
+	// stamps role_seen_at only when the device's key was never seen.
+	role, roleSeenAt := observerRoleColumns(meta, time.Now().UTC().Format(time.RFC3339))
 
 	_, err := s.db.Exec(`
 		UPDATE observers SET
@@ -1649,10 +1669,12 @@ func (s *Store) UpsertObserverRetained(id, name, iata string, meta *ObserverMeta
 			uptime_secs = COALESCE(?, uptime_secs),
 			noise_floor = COALESCE(?, noise_floor),
 			can_relay = COALESCE(?, can_relay),
-			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END
+			can_relay_seen = CASE WHEN ? IS NULL THEN can_relay_seen ELSE 1 END,
+			role = CASE WHEN ? IS NULL THEN role ELSE NULLIF(?, '') END,
+			role_seen_at = COALESCE(role_seen_at, ?)
 		WHERE id = ?`,
 		name, normalizedIATA, model, firmware, clientVersion, radio,
-		batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay, id,
+		batteryMv, uptimeSecs, noiseFloor, canRelay, canRelay, role, role, roleSeenAt, id,
 	)
 	if err != nil {
 		s.Stats.WriteErrors.Add(1)
@@ -1700,6 +1722,17 @@ func observerMetaColumns(meta *ObserverMeta) (model, firmware, clientVersion, ra
 		}
 	}
 	return model, firmware, clientVersion, radio, batteryMv, uptimeSecs, noiseFloor, canRelay
+}
+
+// observerRoleColumns flattens meta.Role (#1247) into the upserts' driver
+// args: role is nil when the key was missing (the SQL keeps the column) and
+// otherwise the string, where "" clears the column through NULLIF;
+// roleSeenAt is seenAt whenever the key was present, nil otherwise.
+func observerRoleColumns(meta *ObserverMeta, seenAt string) (role, roleSeenAt interface{}) {
+	if meta == nil || meta.Role == nil {
+		return nil, nil
+	}
+	return *meta.Role, seenAt
 }
 
 // Close checkpoints the WAL and closes the database.

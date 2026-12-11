@@ -57,7 +57,10 @@ function makeSandbox() {
       body: body,
       getElementById(id) { return null; },
       createElement() { return { setAttribute() {}, appendChild() {}, style: {} }; },
+      head: { appendChild() {} },
+      readyState: 'complete',
     },
+    fetch: () => new Promise(() => {}), // roles.js asks for /api/config/client; never answers here
     localStorage: storage,
     console: console,
     setTimeout: setTimeout,
@@ -76,6 +79,9 @@ let envOK = false, env;
 try {
   env = makeSandbox();
   vm.createContext(env.sandbox);
+  // #1265 — cb-presets.js's wcag helpers wrap window.MCContrast from
+  // roles.js, which index.html loads first; load it the same way here.
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'roles.js'), 'utf8'), env.sandbox);
   vm.runInContext(presetsSrc, env.sandbox);
   envOK = true;
 } catch (e) {

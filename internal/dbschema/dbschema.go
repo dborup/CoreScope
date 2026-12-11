@@ -99,6 +99,9 @@ func Apply(rw *sql.DB, logf Logger) error {
 	if err := ensureObserverCanRelaySeenColumn(rw, logf); err != nil {
 		return fmt.Errorf("ensure observers.can_relay_seen: %w", err)
 	}
+	if err := ensureObserverRoleColumns(rw, logf); err != nil {
+		return fmt.Errorf("ensure observers.role: %w", err)
+	}
 	if err := ensurePingTriggersTable(rw, logf); err != nil {
 		return fmt.Errorf("ensure ping_triggers: %w", err)
 	}
@@ -1225,6 +1228,32 @@ func ensureObserverCanRelayColumn(rw *sql.DB, logf Logger) error {
 		return err
 	}
 	logf("[dbschema] added can_relay column to observers")
+	return nil
+}
+
+// ensureObserverRoleColumns adds the two #1247 columns for an observer's
+// self-reported `role` (its /status JSON). role is the value as the device
+// sent it (NULL: none, or cleared by `"role": ""`); role_seen_at is when
+// the ingestor last saw the key at all, NULL when the device never sent it.
+// The server lets a device that has spoken (role_seen_at non-NULL) win
+// over its firmware rule, even when it cleared the value. Both are
+// optional for the server (not in AssertReady): it probes role_seen_at,
+// which is added second, through a self-healing schema flag.
+func ensureObserverRoleColumns(rw *sql.DB, logf Logger) error {
+	for _, col := range []string{"role", "role_seen_at"} {
+		has, err := TableHasColumn(rw, "observers", col)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		// PREFLIGHT: async=false reason="nullable ADD COLUMN without a default on observers (~1k rows) is a metadata-only schema change, no row scan"
+		if _, err := rw.Exec("ALTER TABLE observers ADD COLUMN " + col + " TEXT"); err != nil {
+			return err
+		}
+		logf("[dbschema] added %s column to observers", col)
+	}
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -307,11 +308,6 @@ func main() {
 	if msg := channelDaysNoEffect(packetDays, channelDays); msg != "" {
 		log.Print(msg)
 	}
-	runTransmissionRetention(store, cfg, "startup")
-	// #89: route_mask_changes rows of transmissions deleted by any path.
-	if _, err := store.PruneOrphanRouteMaskChanges(); err != nil {
-		log.Printf("[prune] route_mask_changes error: %v", err)
-	}
 
 	// Client-RX coverage retention: bound the opt-in coverage tables (#1727).
 	// Independent of the feature flag, so data persists are reaped even after
@@ -332,8 +328,9 @@ func main() {
 		log.Printf("[prune] startup pruned %d client_declared_regions older than %d days", n, clientRegionsDays)
 	}
 
-	// Opt-in retention for the tables nothing else prunes (#329): after the
-	// observer soft-delete and the metrics and transmission prunes above, so
+	// Opt-in retention for the tables nothing else prunes (#329). Its startup
+	// pass runs in the background after the transmission prune (openIngest,
+	// #1253), after the observer soft-delete and the metrics prunes above, so
 	// the observer purge's reference guards see what they left. Every window
 	// unset (the default) = nothing deleted.
 	tableRetention := cfg.TableRetention()
@@ -341,38 +338,30 @@ func main() {
 		log.Printf("[prune] table retention enabled (0 = off): inactiveNodeDays=%d nodeChangeDays=%d observerPurgeDays=%d",
 			r.InactiveNodeDays, r.NodeChangeDays, r.ObserverPurgeDays)
 	}
-	runTableRetention(store, tableRetention, "startup")
 
+	// The incremental vacuum runs at the end of the startup retention pass,
+	// once the prunes have freed pages (#1253).
 	vacuumPages := cfg.IncrementalVacuumPages()
-	store.RunIncrementalVacuum(vacuumPages)
 
-	// Gate open: the synchronous startup writes above cannot return until the
-	// single SQLite writer is free, which means any blocking async migration
-	// (e.g. the CREATE INDEX) has finished. WaitForAsyncMigrations() makes that
-	// explicit. Now drain everything the subscription buffered during startup.
-	store.WaitForAsyncMigrations()
-	ingestBuffer.Ready()
-	if d := ingestBuffer.Dropped(); d > 0 {
-		log.Printf("[ingest-buffer] write path ready; draining backlog (dropped %d during startup — consider raising ingestBufferSize)", d)
-	} else {
-		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
-	}
-
-	// #89: route_mask backfill runs next to live ingest, after the buffer is
-	// draining, so its one-time pending-index build (~20 s on a staging-sized
-	// DB) is absorbed by IngestBuffer instead of delaying start-up. Cancelled
-	// on shutdown so store.Close() does not wait for it; it resumes on the
-	// next start.
+	startupRetentionCtx, stopStartupRetention := context.WithCancel(context.Background())
+	defer stopStartupRetention()
+	// #89: route_mask backfill and #215: content-hash migration (rehash rows
+	// older than the current formula and merge the duplicates that creates,
+	// once; recorded as done). Both run next to live ingest, so their
+	// one-time index builds are absorbed by IngestBuffer instead of delaying
+	// start-up, and both start only after the startup retention pass (#1253):
+	// a #215 merge lowers first_seen to MIN(winner, loser), so merging into an
+	// aged row the pass is about to delete would take recent observations
+	// with it. Cancelled on shutdown so store.Close() does not wait for them;
+	// they resume on the next start.
 	routeMaskCtx, stopRouteMaskBackfill := context.WithCancel(context.Background())
 	defer stopRouteMaskBackfill()
-	store.StartRouteMaskBackfill(routeMaskCtx)
-
-	// #215: rehash rows older than the current content-hash formula and merge
-	// the duplicates that creates, once (it is recorded as done). Same
-	// placement and shutdown as the route_mask backfill above.
 	contentHashCtx, stopContentHashMigration := context.WithCancel(context.Background())
 	defer stopContentHashMigration()
-	store.StartContentHashMigration(contentHashCtx)
+	startupRetentionDone := openIngest(startupRetentionCtx, store, cfg, tableRetention, vacuumPages, ingestBuffer, func() {
+		store.StartRouteMaskBackfill(routeMaskCtx)
+		store.StartContentHashMigration(contentHashCtx)
+	})
 
 	// Daily ticker for node retention
 	retentionTicker := time.NewTicker(1 * time.Hour)
@@ -390,11 +379,11 @@ func main() {
 	go func() {
 		time.Sleep(90 * time.Second) // stagger after metrics prune
 		store.RemoveStaleObservers(observerDays)
-		runTableRetention(store, tableRetention, "daily")
+		runTableRetention(context.Background(), store, tableRetention, "daily")
 		store.RunIncrementalVacuum(vacuumPages)
 		for range observerRetentionTicker.C {
 			store.RemoveStaleObservers(observerDays)
-			runTableRetention(store, tableRetention, "daily")
+			runTableRetention(context.Background(), store, tableRetention, "daily")
 			store.RunIncrementalVacuum(vacuumPages)
 		}
 	}()
@@ -416,7 +405,7 @@ func main() {
 		packetRetentionTicker = time.NewTicker(24 * time.Hour)
 		go func() {
 			for range packetRetentionTicker.C {
-				if r := runTransmissionRetention(store, cfg, "daily"); r.Packets+r.ChannelMessages > 0 {
+				if r := runTransmissionRetention(context.Background(), store, cfg, "daily"); r.Packets+r.ChannelMessages > 0 {
 					store.RunIncrementalVacuum(vacuumPages)
 				}
 				if _, err := store.PruneOrphanRouteMaskChanges(); err != nil {
@@ -593,6 +582,8 @@ func main() {
 	<-sig
 
 	log.Println("Shutting down...")
+	stopStartupRetention()
+	<-startupRetentionDone
 	stopRouteMaskBackfill()
 	stopContentHashMigration()
 	retentionTicker.Stop()
@@ -612,6 +603,99 @@ func main() {
 	log.Println("Done.")
 }
 
+// openIngest opens the ingest buffer, then starts the startup retention
+// pass in the background (#1253), and returns a channel that is closed when
+// that pass has finished or stopped. afterPass (may be nil) runs on the
+// pass's goroutine once every step of a completed pass is done; a pass
+// stopped by ctx never calls it.
+//
+// The pass used to run before the buffer opened, so a large backlog (an
+// instance stopped for days, or a lowered packetDays) kept ingest closed
+// until every aged row was deleted: ~35 min for ~185k transmissions on a test
+// instance. It now shares the writer with ingest through the bounded prune
+// batches (pruneBatches), and yields it between batches while ingest has
+// work (Store.yieldToIngest, buf.Busy), so ingest keeps ~80 % of its
+// throughput during the pass instead of one writer call per batch.
+// Cancelling ctx (shutdown) stops the transmission and route_mask_changes
+// prunes at the next batch boundary, and the table retention before its next
+// table; the committed batches stay deleted and the rest goes on the next
+// pass. The incremental vacuum is one PRAGMA bounded by vacuumPages and is
+// not interrupted.
+func openIngest(ctx context.Context, store *Store, cfg *Config, tableRetention TableRetention, vacuumPages int, buf *IngestBuffer, afterPass func()) <-chan struct{} {
+	// Gate open: the synchronous startup writes before this cannot return
+	// until the single SQLite writer is free, which means any blocking async
+	// migration (e.g. the CREATE INDEX) has finished. WaitForAsyncMigrations()
+	// makes that explicit. Now drain everything the subscription buffered
+	// during startup.
+	store.WaitForAsyncMigrations()
+	// Set before the pass starts (the go statement orders it before every
+	// prune), never changed after.
+	store.ingestBusy = buf.Busy
+	buf.Ready()
+	if d := buf.Dropped(); d > 0 {
+		log.Printf("[ingest-buffer] write path ready; draining backlog (dropped %d during startup — consider raising ingestBufferSize)", d)
+	} else {
+		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if runStartupRetention(ctx, store, cfg, tableRetention, vacuumPages) && afterPass != nil {
+			afterPass()
+		}
+	}()
+	return done
+}
+
+// startupRetentionStepHook, when set (tests only), is called with each
+// step's name just before runStartupRetention runs it.
+var startupRetentionStepHook func(step string)
+
+// runStartupRetention is the startup transmission retention pass and the
+// steps that depend on its deletions, in order: the route_mask_changes
+// orphan prune (#89), the opt-in table retention (#329), whose observer
+// purge must see what the transmission prune left, and the incremental
+// vacuum, which returns the pages they freed. It reports whether every step
+// ran: a cancelled pass skips the steps it has not started, and the daily
+// passes run them again.
+func runStartupRetention(ctx context.Context, store *Store, cfg *Config, tableRetention TableRetention, vacuumPages int) bool {
+	for _, step := range []struct {
+		name string
+		run  func()
+	}{
+		{"transmissions", func() {
+			if days := cfg.PacketDaysOrZero(); days > 0 {
+				if n, err := store.TransmissionRetentionBacklog(days); err != nil {
+					log.Printf("[prune] startup backlog estimate error: %v", err)
+				} else if n > 0 {
+					log.Printf("[prune] startup pass started in the background: up to %d transmissions older than %d days to delete", n, days)
+				}
+			}
+			r := runTransmissionRetention(ctx, store, cfg, "startup")
+			if ctx.Err() != nil {
+				log.Printf("[prune] startup pass stopped by shutdown after deleting %d transmissions; the rest is deleted by the next pass", r.Packets+r.ChannelMessages)
+			}
+		}},
+		{"route_mask_orphans", func() {
+			if _, err := store.PruneOrphanRouteMaskChangesCtx(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[prune] route_mask_changes error: %v", err)
+			}
+		}},
+		{"table_retention", func() { runTableRetention(ctx, store, tableRetention, "startup") }},
+		{"vacuum", func() { store.RunIncrementalVacuum(vacuumPages) }},
+	} {
+		if ctx.Err() != nil {
+			return false
+		}
+		if startupRetentionStepHook != nil {
+			startupRetentionStepHook(step.name)
+		}
+		step.run()
+	}
+	return ctx.Err() == nil
+}
+
 // channelDaysNoEffect returns the startup warning for a retention.channelDays
 // that is set but changes nothing (#296), or "" when it applies or is unset.
 func channelDaysNoEffect(packetDays, channelDays int) string {
@@ -629,10 +713,10 @@ func channelDaysNoEffect(packetDays, channelDays int) string {
 // runTransmissionRetention runs one transmission retention pass
 // (retention.packetDays, #1283; retention.channelDays, #296) and logs what it
 // removed. when names the pass in the log ("startup", "daily").
-func runTransmissionRetention(store *Store, cfg *Config, when string) PruneResult {
+func runTransmissionRetention(ctx context.Context, store *Store, cfg *Config, when string) PruneResult {
 	packetDays, channelDays := cfg.PacketDaysOrZero(), cfg.ChannelDaysOrZero()
-	r, err := store.PruneTransmissions(packetDays, channelDays)
-	if err != nil {
+	r, err := store.PruneTransmissionsCtx(ctx, packetDays, channelDays)
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("[prune] error: %v", err)
 	}
 	if r.Packets > 0 {
@@ -1555,6 +1639,16 @@ func extractObserverMeta(msg map[string]interface{}) *ObserverMeta {
 			meta.CanRelay = &b
 			hasData = true
 		}
+	}
+
+	// Issue #1247: the device's own role ("exitnode"). Unlike the strings
+	// above, present-but-empty is not missing: `"role": ""` withdraws the
+	// role, while a message without the key keeps the stored one. A value
+	// that is not a string (null, a number) counts as missing.
+	if v, ok := msg["role"].(string); ok {
+		r := strings.TrimSpace(v)
+		meta.Role = &r
+		hasData = true
 	}
 
 	if !hasData {

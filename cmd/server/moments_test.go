@@ -757,7 +757,7 @@ func TestMomentsExampleAndDocsMatchDefaults_881(t *testing.T) {
 		{"busyWindowMinutes", "10"}, {"busyMinRelays", "20"}, {"maxPerMinute", "6"}, {"historySize", "50"},
 	} {
 		row := "| `" + p.field + "` | `" + p.def + "` |"
-		for _, f := range []string{"../../docs/moments.md"} {
+		for _, f := range []string{"../../docs/user-guide/moments.md"} {
 			doc, err := os.ReadFile(f)
 			if err != nil || !strings.Contains(string(doc), row) {
 				t.Errorf("%s has no row %q", f, row)

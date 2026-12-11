@@ -393,6 +393,10 @@
     // #959: the node popup's Terrain profile and Predicted reach, on open.
     map.on('popupopen', onNodePopupOpen);
     map.on('popupopen popupclose', onPopupSheet);
+    // #1256: after onPopupSheet, so the buttons it hides take no room.
+    map.on('popupopen', onMarkerPopupFit);
+    // Before redockApproxSheet (below): a docked sheet lays out from the cap.
+    map.on('resize', onMarkerPopupResize);
     // #1197 M3: an approximate observer's lines and spread circle.
     approxOverlay = window.ObserverApproxOverlay ? window.ObserverApproxOverlay.create({
       fetchSet: function (id) { return api(window.ObserverApproxOverlay.requestPath(id), { retry503: false }); },
@@ -2932,7 +2936,7 @@
     const lastSeen = obs.last_seen ? timeAgo(obs.last_seen) : '—';
     const packets = (obs.packet_count || 0).toLocaleString();
     const loc = `${obs.lat.toFixed(5)}, ${obs.lon.toFixed(5)}`;
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:#fff;">OBSERVER</span>`;
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer, '#fff')};">OBSERVER</span>`;
 
     return `
       <div class="map-popup" style="font-family:var(--font);min-width:180px;">
@@ -3020,10 +3024,11 @@
     const key = node.public_key ? truncate(node.public_key, 16) : '—';
     const loc = (node.lat && node.lon) ? `${node.lat.toFixed(5)}, ${node.lon.toFixed(5)}` : '—';
     const lastAdvert = node.last_seen ? timeAgo(node.last_seen) : '—';
-    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS[node.role] || '#4b5563'};color:#fff;">${(node.role || 'unknown').toUpperCase()}</span>`;
+    const roleBg = ROLE_COLORS[node.role] || '#4b5563';
+    const roleBadge = `<span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${roleBg};color:${window.MCContrast.readableTextOn(roleBg, '#fff')};">${(node.role || 'unknown').toUpperCase()}</span>`;
     // Check if this node is also an observer (combined repeater+observer)
     const matchingObs = node.public_key ? _observerByPubkey.get(node.public_key.toLowerCase()) : null;
-    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:#fff;">OBSERVER</span>` : '';
+    const obsBadge = matchingObs ? ` <span style="display:inline-block;padding:2px 8px;border-radius:12px;font-size:11px;font-weight:600;background:${ROLE_COLORS.observer || '#f1c40f'};color:${window.MCContrast.readableTextOn(ROLE_COLORS.observer || '#f1c40f', '#fff')};">OBSERVER</span>` : '';
     // #807: unknown size shows the 1-byte prefix and says the size is unknown.
     const knownHs = getKnownHashSize(node);
     const hs = knownHs || 1;
@@ -3056,9 +3061,11 @@
           <dt style="color:var(--text-muted);float:left;clear:left;width:80px;padding:2px 0;">Adverts</dt>
           <dd style="margin-left:88px;padding:2px 0;">${node.advert_count || 0}</dd>
         </dl>
-        <div class="map-popup-links" style="margin-top:8px;clear:both;">
-          <a href="#/nodes/${node.public_key}" style="color:var(--link-color);font-size:12px;">View Node →</a>
-          ${node.public_key ? ` · <a href="javascript:void(0)" role="button" data-show-neighbors data-pubkey="${escapeHtml(node.public_key)}" data-name="${escapeHtml(node.name || 'Unknown')}" style="color:var(--link-color);font-size:12px;cursor:pointer;">Show Neighbors</a>` : ''}
+        <div class="map-popup-foot" style="margin-top:8px;clear:both;">
+          <div class="map-popup-links">
+            <a href="#/nodes/${node.public_key}" style="color:var(--link-color);font-size:12px;">View Node →</a>
+            ${node.public_key ? ` · <a href="javascript:void(0)" role="button" data-show-neighbors data-pubkey="${escapeHtml(node.public_key)}" data-name="${escapeHtml(node.name || 'Unknown')}" style="color:var(--link-color);font-size:12px;cursor:pointer;">Show Neighbors</a>` : ''}
+          </div>
         </div>
       </div>`;
   }
@@ -3087,7 +3094,9 @@
     addPopupPhoto(e.popup, box, node);
     var popup = e.popup, row = document.createElement('div');
     row.className = 'map-popup-tools';
-    box.appendChild(row);
+    // #1256: in the footer with View Node and Show Neighbors, which a
+    // scrolled popup keeps in view (style.css).
+    (box.querySelector('.map-popup-foot') || box).appendChild(row);
     Promise.all(window.nodeToolActions(node).map(function (a) {
       return window.mountConfigAction(row, a.testid, function () {
         var action = a.build();
@@ -3350,6 +3359,46 @@
   function onPopupSheet(e) {
     var wrap = document.getElementById('map-wrap');
     if (wrap) wrap.classList.toggle('has-map-popup', e.type === 'popupopen');
+  }
+
+  /* #1256: a node or observer popup's content is at most as tall as the
+   * map has room for (MapChromeFit, as for the antenna and monument
+   * popups). On a landscape phone the map is about 250 px tall and a node
+   * popup with its actions is taller, so the popup ran past the map's
+   * bottom edge and its actions lay under the bottom nav. The content now
+   * scrolls there, with its footer (View Node, Show Neighbors and the
+   * actions) kept in view (style.css). Only the height: Leaflet's own
+   * auto-pan is kept, so a popup that fits is placed as before. Run on
+   * open, after onPopupSheet has hidden the map buttons (they take no
+   * room), and laid out and panned again; the cap goes when the popup is
+   * removed (after #1197's sheet has put its options back), so the popup
+   * is a plain one between opens (PR#1264 review F2). */
+  function onMarkerPopupFit(e) {
+    var popup = e.popup, src = popup && popup._source;
+    if (!src || !('_nodeKey' in src) || !popup.isOpen() || !window.MapChromeFit) return;
+    if (!('_plainMaxHeight' in popup)) {
+      popup._plainMaxHeight = popup.options.maxHeight;
+      popup.once('remove', function () {
+        popup.options.maxHeight = popup._plainMaxHeight;
+        delete popup._plainMaxHeight;
+      });
+    }
+    popup.options.maxHeight = markerPopupCap(popup);
+    popupRefit(popup);
+  }
+  function markerPopupCap(popup) {
+    return window.MapChromeFit.popupRoomAt(map, popup, popup.getLatLng(), true).maxHeight;
+  }
+  // A phone turned or a window resized with the popup open: the cap is the
+  // new map's (PR#1264 review N1). A docked #1197 sheet lays itself out
+  // from its saved options (redockApproxSheet, next).
+  function onMarkerPopupResize() {
+    var popup = map && map._popup;
+    if (!popup || !('_plainMaxHeight' in popup) || !popup.isOpen()) return;
+    var cap = markerPopupCap(popup);
+    if (approxSheet && approxSheet.popup === popup) { approxSheet.saved.maxHeight = cap; return; }
+    popup.options.maxHeight = cap;
+    popupRefit(popup);
   }
 
   /* #982: a phone's browser moves a tap that lands beside a tappable
@@ -4702,9 +4751,10 @@
     var roleOrder = ['repeater', 'companion', 'room', 'sensor', 'observer'];
     // #1356 V2: pill background uses the --mc-role-* Wong palette (CSS var),
     // pill text is the role letter (primary, monochrome-safe carrier).
-    // #1407: pill text COLOR now comes from --mc-role-X-text (set by
-    // cb-presets.js + style.css :root defaults), paired per-bg to clear
-    // WCAG 1.4.3 AA on every preset (achromat / trit needed the flip).
+    // #1407: pill text COLOR now comes from --mc-role-X-text, paired
+    // per-bg to clear WCAG 1.4.3 AA. #1265: roles.js syncRoleTextColors()
+    // derives it from the role colour in effect, so server nodeColors and
+    // customizer picks get AA text too, not only the presets.
     var ROLE_BG_VAR = {
       repeater:  'var(--mc-role-repeater)',
       companion: 'var(--mc-role-companion)',
@@ -4773,6 +4823,8 @@
       nodePassesByteSizeFilter: nodePassesByteSizeFilter,
       // #807: label + popup rendering for unknown hash sizes.
       makeRepeaterLabelIcon: makeRepeaterLabelIcon, buildPopup: buildPopup,
+      // #1265: the observer popup badge, rendered by the contrast unit test.
+      buildObserverPopup: buildObserverPopup,
       nodePassesScopeFilter: nodePassesScopeFilter, buildScopeOptions: buildScopeOptions,
       nodePassesRelayedScopeFilter: nodePassesRelayedScopeFilter, buildRelayedScopeOptions: buildRelayedScopeOptions,
       nodePassesConfiguredScopeFilter: nodePassesConfiguredScopeFilter, buildConfiguredScopeOptions: buildConfiguredScopeOptions,
@@ -4792,6 +4844,8 @@
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
       setMapForTesting: function (m) { map = m; },
       setNodesForTesting: function (n) { nodes = n; },
+      // #1265: the observers a node popup looks up for its OBSERVER badge.
+      setObserverIndexForTesting: function (list) { _observerByPubkey = new Map(list.map(function (o) { return [o.id.toLowerCase(), o]; })); },
       setFiltersForTesting: function (f) { Object.assign(filters, f); },
       destroyForTesting: function () { return destroy(); },
       // #608: the real loadRouteFromDeepLink raw_hex slicing, not a replica.

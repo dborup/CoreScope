@@ -381,6 +381,45 @@ assert.throws(
   'expires_at 2020-01-01 must hard-fail loader'
 );
 
+// ---- #1265: an axe rule that threw fails the cell ---------------------------
+// The shape axe-core 4.x returns for a rule whose evaluate threw
+// (createIncompleteErrorResult): one incomplete node with an
+// `error-occurred` check, `error` on the rule, zero passes/violations.
+const erroredContrast = {
+  violations: [],
+  passes: [],
+  incomplete: [{
+    id: 'color-contrast',
+    error: { message: '$h[r] is not a function' },
+    nodes: [{ any: [], all: [], none: [{ id: 'error-occurred', data: { message: '$h[r] is not a function' } }], target: ['html'] }],
+  }],
+};
+assert.deepStrictEqual(mod.axeRuleErrors(erroredContrast),
+  [{ rule: 'color-contrast', error: '$h[r] is not a function' }], 'axeRuleErrors lists the errored rule');
+const cellErr = mod.scoreCell('/map', erroredContrast, mod.RULES_DESKTOP, []);
+assert.strictEqual(cellErr.net, 1, `an axe error-occurred must fail the cell (net=${cellErr.net})`);
+assert.strictEqual(cellErr.details[0].rule, 'color-contrast');
+// Only the check id, no rule-level `error` (older axe builds): still a failure.
+const checkOnly = { violations: [], incomplete: [{ id: 'color-contrast', nodes: [{ none: [{ id: 'error-occurred', data: {} }] }] }] };
+assert.strictEqual(mod.scoreCell('/map', checkOnly, mod.RULES_DESKTOP, []).net, 1, 'error-occurred check alone fails the cell');
+// An ordinary incomplete (needs review, no error) is NOT a failure.
+const plainIncomplete = { violations: [], incomplete: [{ id: 'color-contrast', nodes: [{ any: [{ id: 'color-contrast', data: { messageKey: 'bgImage' } }], all: [], none: [] }] }] };
+assert.strictEqual(mod.scoreCell('/map', plainIncomplete, mod.RULES_DESKTOP, []).net, 0, 'a plain incomplete stays a pass');
+// A violation still counts, and an allowlisted one is suppressed.
+const oneViolation = { violations: [{ id: 'color-contrast', nodes: [{ target: ['.x'], html: '<i>', failureSummary: 'low' }] }], incomplete: [] };
+assert.deepStrictEqual(
+  (({ raw, suppressed, net }) => ({ raw, suppressed, net }))(mod.scoreCell('/map', oneViolation, mod.RULES_DESKTOP, [])),
+  { raw: 1, suppressed: 0, net: 1 }, 'violation counted');
+const allow = mod.filterAllowlist([{ route: '/map', selector: '.x', rule: 'color-contrast', issue: 1265, expires_at: '2099-01-01' }], '2026-12-10');
+assert.strictEqual(mod.scoreCell('/map', oneViolation, mod.RULES_DESKTOP, allow).net, 0, 'allowlisted violation suppressed');
+
+// ---- #1265: external basemap images are stubbed, the app's own are not ------
+const O = 'http://localhost:18700';
+assert.strictEqual(mod.isStubbedExternalImage('https://a.tile.openstreetmap.org/9/82/198.png', 'image', O), true, 'OSM tile stubbed');
+assert.strictEqual(mod.isStubbedExternalImage('https://server.arcgisonline.com/x/9/1/2', 'image', O), true, 'any external tile host stubbed');
+assert.strictEqual(mod.isStubbedExternalImage(O + '/img/logo.png', 'image', O), false, 'same-origin image kept');
+assert.strictEqual(mod.isStubbedExternalImage('https://fonts.example/x.css', 'stylesheet', O), false, 'non-image kept');
+
 // ---- repo allowlist file: shape sanity --------------------------------------
 const allowPath = path.join(__dirname, 'tests', 'a11y-allowlist.yaml');
 assert.ok(fs.existsSync(allowPath), `tests/a11y-allowlist.yaml missing at ${allowPath}`);

@@ -641,7 +641,7 @@
         : '<span class="text-muted">' + escapeHtml(name) + '</span>';
       var role = nb.role || '—';
       var roleBadge = nb.role
-        ? '<span class="badge" style="background:' + (ROLE_COLORS[nb.role] || 'var(--surface-2)') + ';color:#fff;font-size:10px">' + escapeHtml(role) + '</span>'
+        ? '<span class="badge" style="' + (ROLE_COLORS[nb.role] ? ((window.aaBadgeStyle && window.aaBadgeStyle(ROLE_COLORS[nb.role])) || 'background:' + ROLE_COLORS[nb.role] + ';color:#fff') : 'background:var(--surface-2);color:var(--text)') + ';font-size:10px">' + escapeHtml(role) + '</span>'
         : '<span class="text-muted">—</span>';
       var scoreTitle = 'Observations: ' + nb.count;
       if (nb.counts_by_mode) {
@@ -2050,12 +2050,18 @@
   function renderCounts() {
     const el = document.getElementById('nodeCounts');
     if (!el) return;
+    // ROLE_COLORS reads the live CSS vars on every access: read it once.
+    const rc = ROLE_COLORS;
+    // #1265: the text is black or white, whichever is AA on the role colour
+    // (server nodeColors, a preset or a customizer pick); the old fixed
+    // white was 3.2-3.3:1 on the default room/sensor colours.
+    const textOn = (bg) => (window.MCContrast ? window.MCContrast.readableTextOn(bg, '#fff') : '#fff');
     el.innerHTML = [
-      { k: 'repeaters', l: 'Repeaters', c: ROLE_COLORS.repeater },
-      { k: 'rooms', l: 'Rooms', c: ROLE_COLORS.room || '#6b7280' },
-      { k: 'companions', l: 'Companions', c: ROLE_COLORS.companion },
-      { k: 'sensors', l: 'Sensors', c: ROLE_COLORS.sensor },
-    ].map(r => `<span class="node-count-pill" style="background:${r.c}">${counts[r.k] || 0} ${r.l}</span>`).join('');
+      { k: 'repeaters', l: 'Repeaters', c: rc.repeater },
+      { k: 'rooms', l: 'Rooms', c: rc.room || '#6b7280' },
+      { k: 'companions', l: 'Companions', c: rc.companion },
+      { k: 'sensors', l: 'Sensors', c: rc.sensor },
+    ].map(r => `<span class="node-count-pill" style="background:${r.c};color:${textOn(r.c)}">${counts[r.k] || 0} ${r.l}</span>`).join('');
   }
 
   function renderLeft() {

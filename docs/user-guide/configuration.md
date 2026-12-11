@@ -404,7 +404,7 @@ Lower values = fresher data but more server load.
 
 Off by default. The detection thresholds, the rate limit and the history size
 are the operator's; a viewer only chooses how the cards look (Customize →
-Display). Full reference, including every range, in [Live Moments](../moments.md).
+Display). Full reference, including every range, in [Live Moments](moments.md).
 
 | Field | Default | Description |
 |-------|---------|-------------|

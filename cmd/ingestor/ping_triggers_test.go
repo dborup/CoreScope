@@ -6,6 +6,7 @@ package main
 // new ping-triggering CHAN transmission.
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -321,7 +322,7 @@ func TestRetentionRunKeepsPingTriggers(t *testing.T) {
 	seedRetentionTx(t, s, "run-advert-30d", intPtr(4), 30, 1)
 
 	cfg := retentionConfig(t, `{"retention":{"packetDays":14,"channelDays":90}}`)
-	got := runTransmissionRetention(s, cfg, "startup")
+	got := runTransmissionRetention(context.Background(), s, cfg, "startup")
 	if got.Packets != 1 || got.ChannelMessages != 1 {
 		t.Fatalf("pruned = %+v, want 1 packet (the aged advert) and 1 channel message", got)
 	}

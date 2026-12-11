@@ -267,7 +267,7 @@ At the default weights:
 | Clock | 20 | Timestamps without a time zone cost half; a clock 5 minutes off costs half, 1 hour off all of it (at most 20) |
 | Neighbour reports | 10 | Reports that used to arrive but stopped for 48 hours. An observer that never sent one loses nothing |
 
-An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`).
+An Offline observer's score is capped at 30 %. The operator can change the points and limits (`observerScore` in `config.json`); **Customize › Display › Observer score** shows the values this instance uses.
 
 ### Score: reporting
 

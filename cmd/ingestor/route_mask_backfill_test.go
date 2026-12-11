@@ -314,7 +314,7 @@ func TestMain_StartsRouteMaskBackfillAfterBufferReady(t *testing.T) {
 		t.Fatal("prepareMQTTSource no longer subscribes")
 	}
 	subscribe := strings.Index(s, "prepareMQTTSource(")
-	ready := strings.Index(s, "ingestBuffer.Ready()")
+	ready := strings.Index(s, "= openIngest(") // opens ingestBuffer (#1253)
 	start := strings.Index(s, "store.StartRouteMaskBackfill(")
 	shutdown := strings.Index(s, `log.Println("Shutting down...")`)
 	stop := strings.LastIndex(s, "stopRouteMaskBackfill()")
