@@ -1,0 +1,199 @@
+/**
+ * E2E (#1273): on Live at desktop sizes a map popup ends above the VCR bar.
+ *
+ * Live's VCR bar is drawn over the bottom of its map. MapChromeFit did not
+ * count it as chrome, so at 1280x800 a monument popup with five zones got
+ * a 736 px scroll box whose wrapper reached below the bar's top edge: the
+ * last zone, scrolled to, lay under the bar, and a click there landed on
+ * #vcrBar. The bar is now marked data-map-chrome, like Live's header
+ * (#1269), so the shared MapChromeFit pads the popup above it.
+ *
+ * Setup as in test-issue-1269-live-popup-phone-e2e.js: /api/config/client
+ * gets the `heritage` block, GET /api/terrain/heritage answers five
+ * overlapping zones, every third-party request is stubbed or refused.
+ *
+ * Asserts, for Live at 1280x800 and 1440x900, mouse, light and dark:
+ *   1. the popup wrapper ends above the VCR bar's top edge;
+ *   2. the scroll box is the room between GAP from the map's top and GAP
+ *      above the VCR bar (or the content's height, when that is smaller);
+ *   3. every zone lies whole inside the scroll box, at its top or once
+ *      scrolled to its end with the mouse wheel (the last zone there), and
+ *      a hit test at its left middle and just above its bottom edge lands
+ *      on the zone, never on #vcrBar;
+ *   4. no console errors.
+ * Phones (375x560, 360x640) and Map stay covered by the #1269 suite.
+ *
+ * Usage:
+ *   BASE_URL=http://localhost:13581 node test-issue-1273-live-vcr-chrome-e2e.js
+ */
+'use strict';
+const { chromium } = require('playwright');
+
+const BASE = process.env.BASE_URL || 'http://localhost:13581';
+const INFO_PATH = '/api/terrain/heritage';
+const HERITAGE_BLOCK = {
+  enabled: true, url: 'https://www.kulturarv.dk/ffgeoserver/public/wms',
+  layers: 'fundogfortidsminder_areal_beskyttelse,fundogfortidsminder_punkt_fredet',
+  minZoom: 12, maxZoom: 19, bounds: [[54.4646, 8.0899], [57.7289, 15.5689]],
+  attribution: '© Slots- og Kulturstyrelsen',
+};
+const LABEL = '.leaflet-control-layers-overlays label[data-overlay-id="heritage-monuments"]';
+const DK = { lat: 55.756, lon: 9.42, zoom: 13 };
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
+// MapChromeFit's constants (public/map-chrome-fit.js).
+const GAP = 8, POPUP_EXTRA_H = 48;
+
+// Five overlapping zones of neighbouring monuments, as the server ranks
+// them. Synthetic names and numbers.
+const ZONES = [
+  { type: 'Rundhøj', dating: 'Oldtid', status: 'Fredet', protectionNumber: '3624:15', systemNumber: '190001', distanceM: 0, insideZone: true },
+  { type: 'Langdysse', dating: 'Yngre stenalder', status: 'Fredet', protectionNumber: '3624:16', systemNumber: '190002', distanceM: 0, insideZone: true },
+  { type: 'Gravhøj', dating: 'Bronzealder', status: 'Fredet', protectionNumber: '3624:17', systemNumber: '190003', distanceM: 0, insideZone: true },
+  { type: 'Voldsted', dating: 'Middelalder', status: 'Fredet', systemNumber: '190004', distanceM: 18, insideZone: false },
+  { type: 'Skibssætning', dating: 'Vikingetid', status: 'Fredet', protectionNumber: '3624:19', systemNumber: '190005', distanceM: 37, insideZone: false },
+];
+const ANSWER = { radiusM: 100, count: 5, truncated: false, attribution: '© Slots- og Kulturstyrelsen', nearest: ZONES[0], zones: ZONES };
+
+const CONTENT = '.mc-heritage-popup .leaflet-popup-content';
+const WRAPPER = '.mc-heritage-popup .leaflet-popup-content-wrapper';
+
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { await fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + ': ' + e.message); }
+}
+function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
+
+(async () => {
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  });
+  console.log(`\n=== #1273 Live desktop popups end above the VCR bar against ${BASE} ===\n`);
+
+  async function newCtx(o) {
+    const ctx = await browser.newContext({ viewport: o.viewport });
+    const rec = { consoleErrors: [] };
+    await ctx.route(BASE + '/api/config/client', async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      config.heritage = HERITAGE_BLOCK;
+      delete config.dhm;
+      await route.fulfill({ response, json: config });
+    });
+    await ctx.route(url => new URL(url).pathname === INFO_PATH, route =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ANSWER) }).catch(() => {}));
+    await ctx.route(/^https?:\/\/(?!localhost|127\.0\.0\.1)/i, async (route) => {
+      if (route.request().resourceType() === 'image') { await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }); return; }
+      await route.abort();
+    });
+    // Registered last, so it runs first: the agency's host never sees a request.
+    await ctx.route(/^https?:\/\/www\.kulturarv\.dk\//i, route =>
+      route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: PNG_1X1 }));
+    await ctx.addInitScript((theme) => {
+      try { localStorage.setItem('meshcore-theme', theme); } catch (_) {}
+    }, o.theme);
+    const page = await ctx.newPage();
+    page.on('console', m => { if (m.type() === 'error') rec.consoleErrors.push(m.text()); });
+    page.on('pageerror', e => rec.consoleErrors.push(String(e)));
+    return { ctx, page, rec };
+  }
+
+  // Opens Live with the monument overlay on, clicks bare map below the
+  // centre and waits until the popup has stopped moving (auto-pan).
+  async function openPopup(page) {
+    await page.goto(`${BASE}/#/live?heritage=1&lat=${DK.lat}&lon=${DK.lon}&zoom=${DK.zoom}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector(LABEL, { state: 'attached', timeout: 20000 });
+    await page.waitForFunction(() => window.MeshConfigReady !== undefined, null, { timeout: 10000 });
+    await page.evaluate(() => window.MeshConfigReady).catch(() => {});
+    await page.waitForTimeout(900);
+    assert(await page.$eval(LABEL + ' input[type="checkbox"]', el => el.checked), 'heritage overlay not on from ?heritage=1');
+    const p = await page.$eval('.leaflet-container', (el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2 + 60;
+      const t = document.elementFromPoint(x, y);
+      return { x, y, ok: !!t && !!t.closest('.leaflet-container') && !t.closest('.leaflet-interactive, .leaflet-control, .leaflet-popup') };
+    });
+    assert(p.ok, 'the click point is not bare map');
+    await page.mouse.click(p.x, p.y);
+    await page.waitForSelector('.mc-heritage-popup .mc-heritage-zone', { timeout: 5000 });
+    await page.evaluate(() => { window.__popLast = null; });
+    await page.waitForFunction((sel) => {
+      const w = document.querySelector(sel);
+      if (!w) return false;
+      const r = w.getBoundingClientRect(), now = [r.left, r.top, r.width, r.height].map(Math.round).join(',');
+      const same = window.__popLast === now;
+      window.__popLast = now;
+      return same;
+    }, WRAPPER, { polling: 300, timeout: 5000 });
+  }
+
+  // Scrolls the popup to its end with the mouse wheel over it.
+  async function wheelToEnd(page) {
+    const b = await page.locator(CONTENT).boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    for (let i = 0; i < 20; i++) {
+      const done = await page.$eval(CONTENT, el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1);
+      if (done) return;
+      await page.mouse.wheel(0, 200);
+      await page.waitForTimeout(80);
+    }
+    throw new Error('the popup did not scroll to its end');
+  }
+
+  // Per zone: 'ok' when it lies whole inside the scroll box and a hit test
+  // at its left middle and just above its bottom edge lands on it, else
+  // why not (for a hit on the VCR bar, '#vcrBar').
+  const zoneHits = (page) => page.evaluate((content) => {
+    const b = document.querySelector(content).getBoundingClientRect();
+    return Array.from(document.querySelectorAll('.mc-heritage-popup .mc-heritage-zone')).map((li) => {
+      const r = li.getBoundingClientRect();
+      if (!(r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1)) return 'outside the box';
+      for (const y of [r.top + r.height / 2, r.bottom - 2]) {
+        const t = document.elementFromPoint(r.left + 12, y);
+        if (!t || !li.contains(t)) return `hit at y=${Math.round(y)} lands on ${t ? (t.id || t.className || t.tagName) : 'nothing'}${t && t.closest('#vcrBar') ? ' (#vcrBar)' : ''}`;
+      }
+      return 'ok';
+    });
+  }, CONTENT);
+
+  for (const vp of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }]) {
+    for (const theme of ['light', 'dark']) {
+      await step(`Live ${vp.width}x${vp.height} ${theme}, mouse: the popup ends above the VCR bar and every zone is clickable`, async () => {
+        const { ctx, page, rec } = await newCtx({ viewport: vp, theme });
+        try {
+          await openPopup(page);
+          const g = await page.evaluate(({ content, wrapper }) => {
+            const map = document.querySelector('#liveMap').getBoundingClientRect();
+            const c = document.querySelector(content);
+            return {
+              theme: document.documentElement.getAttribute('data-theme'),
+              mapTop: map.top, mapH: map.height,
+              vcrTop: document.getElementById('vcrBar').getBoundingClientRect().top,
+              wrapperBottom: document.querySelector(wrapper).getBoundingClientRect().bottom,
+              box: c.clientHeight, scrollH: c.scrollHeight,
+            };
+          }, { content: CONTENT, wrapper: WRAPPER });
+          assert(g.theme === theme, 'theme ' + g.theme);
+          assert(g.vcrTop < g.mapTop + g.mapH, `the VCR bar (top ${g.vcrTop}) does not lie over the map (bottom ${g.mapTop + g.mapH}): nothing to test`);
+          assert(g.wrapperBottom <= g.vcrTop, `popup bottom ${g.wrapperBottom} under the VCR bar (top ${g.vcrTop})`);
+          const room = Math.floor((g.vcrTop - g.mapTop) - 2 * GAP - POPUP_EXTRA_H);
+          assert(Math.abs(g.box - Math.min(room, g.scrollH)) <= 1, `scroll box ${g.box}px, expected min(${room}, ${g.scrollH}) (${JSON.stringify(g)})`);
+          const top = await zoneHits(page);
+          if (g.scrollH > g.box) await wheelToEnd(page);
+          const end = await zoneHits(page);
+          assert(end.length === ZONES.length, 'zones listed ' + end.length);
+          assert(end[end.length - 1] === 'ok', 'scrolled to the end, the last zone: ' + end[end.length - 1]);
+          assert(end.every((z, i) => z === 'ok' || top[i] === 'ok'), 'zones at the top ' + JSON.stringify(top) + ', at the end ' + JSON.stringify(end));
+          assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
+        } finally { await ctx.close(); }
+      });
+    }
+  }
+
+  await browser.close();
+  console.log(`\n${passed} passed, ${failed} failed\n`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

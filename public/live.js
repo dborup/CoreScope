@@ -2730,7 +2730,7 @@
 
         <!-- VCR Bar -->
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
-        <div class="vcr-bar" id="vcrBar">
+        <div class="vcr-bar" id="vcrBar" data-map-chrome>
           <div class="vcr-controls">
             <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>

@@ -142,7 +142,9 @@
 
   // The page's own buttons and panels that float over the map (the gear,
   // its panel, the path-profile ruler under the gear, the bottom nav, and
-  // any page overlay marked data-map-chrome, such as Live's header, #1269);
+  // any page overlay marked data-map-chrome, such as Live's header, #1269,
+  // and its VCR bar, which a desktop popup in the middle of the map would
+  // otherwise reach under, #1273);
   // Leaflet's controls are found by class.
   var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .bottom-nav, [data-map-chrome]';
 
