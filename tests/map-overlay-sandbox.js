@@ -185,6 +185,11 @@ function makeLeaflet() {
     m.bindPopup = (content, popupOpts) => { m.popup = content; m.popupOptions = popupOpts; return m; };
     return m;
   };
+  // #1033: an antenna site is a CircleMarker subclass that paints a mast
+  // symbol on the canvas; the fake keeps it a circleMarker, marked `mast`.
+  L.CircleMarker = {
+    extend: (proto) => function (ll, opts) { const m = L.circleMarker(ll, opts); m.mast = true; m.proto = proto; return m; },
+  };
   L.layerGroup = (layers, opts) => {
     const members = new Set(layers || []);
     const g = evented({ kind: 'layerGroup', options: opts || {}, members });

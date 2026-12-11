@@ -315,12 +315,14 @@
   // #1407 — ROLE_STYLE.color reads live (matches ROLE_COLORS getter).
   // The shape/radius/weight stay static. Stored overrides survive across
   // reads via the closure above.
+  // #1033 — the shape itself comes from ROLE_SHAPES (read on every build),
+  // so the map markers and the map legend can never disagree.
   var _styleShapes = {
-    repeater:  { shape: 'circle',   radius: 8, weight: 2 },
-    companion: { shape: 'square',   radius: 8, weight: 2 },
-    room:      { shape: 'hexagon',  radius: 9, weight: 2 },
-    sensor:    { shape: 'triangle', radius: 8, weight: 2 },
-    observer:  { shape: 'diamond',  radius: 9, weight: 2 }
+    repeater:  { radius: 8, weight: 2 },
+    companion: { radius: 8, weight: 2 },
+    room:      { radius: 9, weight: 2 },
+    sensor:    { radius: 8, weight: 2 },
+    observer:  { radius: 9, weight: 2 }
   };
   function _buildRoleStyle() {
     var out = {};
@@ -329,7 +331,7 @@
       var s = _styleShapes[role];
       out[role] = {
         color:  _roleOverrides[role] || live[role],
-        shape:  s.shape,
+        shape:  (window.ROLE_SHAPES && window.ROLE_SHAPES[role]) || 'circle',
         radius: s.radius,
         weight: s.weight
       };

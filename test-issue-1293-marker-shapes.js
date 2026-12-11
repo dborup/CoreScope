@@ -59,16 +59,15 @@ for (const role of Object.keys(expectedShapes)) {
 // ROLE_STYLE shape values match the new map.
 // #1407 refactored ROLE_STYLE into a live getter (over Object.defineProperty)
 // whose shape data lives in a _styleShapes literal — parse that instead.
-const styleBlockMatch =
-  rolesSrc.match(/window\.ROLE_STYLE\s*=\s*\{([\s\S]*?)\};/) ||
-  rolesSrc.match(/_styleShapes\s*=\s*\{([\s\S]*?)\};/);
+// #1033: the shape is no longer copied into _styleShapes; _buildRoleStyle
+// reads it from ROLE_SHAPES, so the two cannot drift (the map legend and the
+// markers share it; test-issue-1033-map-legend.js checks the behaviour).
+const styleBlockMatch = rolesSrc.match(/_styleShapes\s*=\s*\{([\s\S]*?)\};/);
 const styleBlock = styleBlockMatch ? styleBlockMatch[1] : '';
-for (const role of Object.keys(expectedShapes)) {
-  // crude per-line check
-  const lineRe = new RegExp(role + '\\s*:[^}]*shape:\\s*[\'\"]' + expectedShapes[role] + '[\'\"]');
-  assert(lineRe.test(styleBlock),
-    `ROLE_STYLE.${role}.shape === '${expectedShapes[role]}' (matches ROLE_SHAPES)`);
-}
+assert(styleBlock && !/shape\s*:/.test(styleBlock), '_styleShapes carries no copy of the shapes');
+const buildMatch = rolesSrc.match(/function _buildRoleStyle\(\)\s*\{[\s\S]*?\n  \}/);
+assert(buildMatch && /shape:\s*\(window\.ROLE_SHAPES && window\.ROLE_SHAPES\[role\]\)/.test(buildMatch[0]),
+  'ROLE_STYLE[role].shape is read from ROLE_SHAPES');
 
 console.log('\n=== #1293: shared SVG helper covers hexagon ===');
 
