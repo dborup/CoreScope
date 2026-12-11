@@ -12,7 +12,8 @@ import (
 // goroutine, so /api/healthz could answer 200 before that goroutine ran, and a
 // SIGTERM in that window took Go's default action: exit -1, no shutdown (#567,
 // TestServerProcess_NormalStartDoesNotWait in CI). The registration must be a
-// statement of main itself, in program order before ListenAndServe; inside a
+// statement of main itself, in program order before the listener opens
+// (listenHTTP, #1254; httpServer.ListenAndServe before it); inside a
 // func literal or a go statement it is not ordered before the bind.
 func TestMainRegistersShutdownSignalsBeforeListening_567(t *testing.T) {
 	fset := token.NewFileSet()
@@ -31,24 +32,24 @@ func TestMainRegistersShutdownSignalsBeforeListening_567(t *testing.T) {
 	}
 	notify, listen := shutdownNotifyAndListen(body)
 	if listen < 0 {
-		t.Fatal("httpServer.ListenAndServe() not found among main's statements: the guard is broken")
+		t.Fatal("listenHTTP() not found among main's statements: the guard is broken")
 	}
 	if notify < 0 || notify > listen {
 		t.Fatalf("main must call signal.Notify(…, SIGINT, SIGTERM) as its own statement before "+
-			"httpServer.ListenAndServe() (line %d); a registration inside the shutdown goroutine "+
+			"listenHTTP() opens the listener (line %d); a registration inside the shutdown goroutine "+
 			"races the listener (#567)", fset.Position(body[listen].Pos()).Line)
 	}
 }
 
 // shutdownNotifyAndListen returns the index in body of the first shutdown
-// signal registration and of the first ListenAndServe call, or -1.
+// signal registration and of the first call that opens the listener, or -1.
 func shutdownNotifyAndListen(body []ast.Stmt) (notify, listen int) {
 	notify, listen = -1, -1
 	for i, stmt := range body {
 		if notify < 0 && isShutdownNotify(stmt) {
 			notify = i
 		}
-		if listen < 0 && callsListenAndServe(stmt) {
+		if listen < 0 && opensListener(stmt) {
 			listen = i
 		}
 	}
@@ -74,16 +75,16 @@ func isShutdownNotify(stmt ast.Stmt) bool {
 	return false
 }
 
-// callsListenAndServe reports whether stmt contains a call to
+// opensListener reports whether stmt contains a call to listenHTTP or to
 // httpServer.ListenAndServe outside any func literal.
-func callsListenAndServe(stmt ast.Stmt) bool {
+func opensListener(stmt ast.Stmt) bool {
 	found := false
 	ast.Inspect(stmt, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
-			if isSelector(n.Fun, "httpServer", "ListenAndServe") {
+			if id, ok := n.Fun.(*ast.Ident); (ok && id.Name == "listenHTTP") || isSelector(n.Fun, "httpServer", "ListenAndServe") {
 				found = true
 			}
 		}
@@ -111,19 +112,19 @@ func TestShutdownSignalGuardControls_567(t *testing.T) {
 		{"before listen", `sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() { <-sigCh }()
-	if err := httpServer.ListenAndServe(); err != nil {}`, true},
+	ln, err := listenHTTP("tcp", httpServer.Addr)`, true},
 		{"inside goroutine", `go func() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 	}()
-	if err := httpServer.ListenAndServe(); err != nil {}`, false},
+	ln, err := listenHTTP("tcp", httpServer.Addr)`, false},
 		{"go statement", `sigCh := make(chan os.Signal, 1)
 	go signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	if err := httpServer.ListenAndServe(); err != nil {}`, false},
+	ln, err := listenHTTP("tcp", httpServer.Addr)`, false},
 		{"SIGINT only", `sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT)
-	if err := httpServer.ListenAndServe(); err != nil {}`, false},
+	ln, err := listenHTTP("tcp", httpServer.Addr)`, false},
 	}
 	for _, c := range cases {
 		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package p\nfunc main() {\n\t"+c.body+"\n}\n", 0)
