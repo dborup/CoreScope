@@ -161,7 +161,9 @@ func propBenchFillCaps(ix *propagationIndex, r *propResolver, now time.Time) {
 		}
 	}
 	for i := 0; len(ix.short) < propNodeCap && i < len(r.raw); i++ {
-		ix.markShort(r.raw[i], hour)
+		for j := 1; j <= propNbrCap; j++ { // every row full (#1225)
+			ix.markShort(r.raw[i], r.raw[(i+j)%len(r.raw)], hour)
+		}
 	}
 	for id := 1 << 30; len(ix.marks) < propTxMarkCap; id++ {
 		ix.remember(id, []propEdgeKey{any})
@@ -297,8 +299,7 @@ func BenchmarkPropagation_1111_Load(b *testing.B) {
 
 // propBenchDenseIndex is the request's worst case at the edge cap: 5,000
 // edges, each seen in every hour of the 14-day window, with SNR samples,
-// and the short-neighbour map at its cap with every hour set, so each
-// isolation test is two map lookups.
+// and the short-neighbour map at its cap with every hour set.
 func propBenchDenseIndex(now time.Time) *PacketStore {
 	nodes := make([]nodeInfo, 0, 2*propEdgeCap)
 	for i := 0; i < propEdgeCap; i++ {
@@ -318,9 +319,12 @@ func propBenchDenseIndex(now time.Time) *PacketStore {
 		}
 		ix.edges[k] = e
 	}
+	// Each a/b node's neighbour is the next a/b node, whose partner sits at
+	// the same place as its own (#1225): every neighbour travels with it,
+	// so the co-moving test runs for every node in every hour.
 	for i := 0; i < propNodeCap; i++ {
 		for h := nowHour - propMaxHours + 1; h <= nowHour; h++ {
-			ix.markShort(r.raw[i], h)
+			ix.markShort(r.raw[i], r.raw[(i+2)%len(r.raw)], h)
 		}
 	}
 	return &PacketStore{prop: ix, propClock: func() time.Time { return now }}

@@ -389,8 +389,8 @@ func TestPropagation_OpenAPIDocumentsM2a_1111(t *testing.T) {
 	}
 }
 
-// anyIn (word at a time) agrees with has() hour by hour, across the ring's
-// wrap, partial words and ranges outside it.
+// anyIn (word at a time) agrees with the hours set, hour by hour, across
+// the ring's wrap, partial words and ranges outside it.
 func TestPropagation_HourBitsAnyIn_1111(t *testing.T) {
 	const last = int32(500000)
 	var b propHourBits
@@ -401,7 +401,7 @@ func TestPropagation_HourBitsAnyIn_1111(t *testing.T) {
 	}
 	brute := func(from, to int32) bool {
 		for h := from; h <= to; h++ {
-			if b.has(h) {
+			if set[h] {
 				return true
 			}
 		}
