@@ -418,6 +418,13 @@
   --obs-score-good: var(--status-green);
   --obs-score-warn: var(--status-amber);
   --obs-score-bad: var(--status-red);
+  /* #1247 M3 — the "Exit node" badge on the Observers list. One fill for
+     both themes; the text is white, 5.36:1 on it (WCAG AA). Themeable via the
+     customizer (obsExitNode); observers.js then re-derives the text (black
+     or white) through roles.js syncTextColorVar, so a custom fill keeps AA
+     text. */
+  --obs-exitnode: #0e7490;
+  --obs-exitnode-text: #ffffff;
   /* #1197 M3 — the Map's dashed lines from an approximate observer to its
      neighbours, and its spread circle. They follow the observer role colour
      (nodeColors.observer); themeable on their own via the customizer
@@ -1886,7 +1893,8 @@ body.scroll-locked { overflow: hidden; }
  * candidates; this badge surfaces the same hint to operators. Colors use
  * existing theme vars so the badge tracks the active palette. */
 .badge-listener,
-.badge-repeater {
+.badge-repeater,
+.badge-exitnode {
   display: inline-block; padding: 1px 5px; border-radius: 4px;
   font-size: 10px; font-weight: 700; font-family: var(--mono);
   letter-spacing: .5px; margin-left: 4px; vertical-align: middle;
@@ -1898,6 +1906,19 @@ body.scroll-locked { overflow: hidden; }
 .badge-repeater {
   background: var(--nav-bg); color: var(--nav-text);
 }
+/* #1247 M3: the Exit node badge (observer-role.js badge()); its colours are
+ * the customizer's obsExitNode and the text derived from it. */
+.badge-exitnode { background: var(--obs-exitnode); color: var(--obs-exitnode-text); white-space: nowrap; }
+/* In the Observers list's Name cell (a data-table td: nowrap, max-width 0,
+ * ellipsis) an inline badge after the name is cut off with it. On its own
+ * line it stays visible however narrow the column gets. */
+.obs-table td[data-testid="obs-cell-name"] .badge-exitnode {
+  display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
+  margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis;
+}
+/* #1247 M3: the summary's "N exit nodes" link, like the position link. */
+.obs-role-stat { color: var(--link-color); text-decoration: none; font-weight: 600; }
+.obs-role-stat:hover, .obs-role-stat:focus-visible { text-decoration: underline; }
 /* #1247: the source line under "Exit node" in the observer detail page's
  * Type card ("reported by the device" / "by firmware rule"). */
 .obs-role-source { font-size: 0.7em; font-weight: 400; margin-top: 2px; }

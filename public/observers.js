@@ -87,7 +87,9 @@ window.ObserversSummary = (function () {
   // #1182: `position` is optional, {none, filter}: the count of observers
   // without a position, as a link to #/observers?position=none, and a Clear
   // chip while a ?position= filter is on.
-  function renderHeader(counts, fetchedAt, position) {
+  // #1247 M3: `role` is optional, {exitnode, filter}: the "N exit nodes"
+  // link to #/observers?role=exitnode and its Clear chip (ObserverRole).
+  function renderHeader(counts, fetchedAt, position, role) {
     var c = counts || { online: 0, stale: 0, offline: 0, total: 0 };
     var updatedHtml = '';
     if (fetchedAt) {
@@ -107,6 +109,7 @@ window.ObserversSummary = (function () {
       +   '<span class="obs-stat"><span class="health-dot health-red"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg></span> ' + c.offline + ' Offline</span>'
       +   '<span class="obs-stat"><svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-broadcast"></use></svg> ' + c.total + ' Total</span>'
       +   positionHtml(position)
+      +   (window.ObserverRole ? window.ObserverRole.summaryHtml(role) : '')
       +   updatedHtml
       + '</div>';
   }
@@ -172,6 +175,9 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
   let positionFilter = null; // #1182: 'gps' | 'approx' | 'none' | null, from #/observers?position=
   let scoreMap = new Map(); // #1183: observer id → ObserverScore result, rebuilt once per load
   let sortLink = null; // #1183: {column, direction} from #/observers?sort=&dir=, or the last header click
+  let roleFilter = null; // #1247 M3: 'exitnode' | null, from #/observers?role=
+  let badgeTextSync = null; // #1247 M3: re-derives the Exit node badge's text colour on a theme change
+  let themeObserver = null; // #1247 M3: watches <html data-theme> (the dark toggle fires no event)
 
   function init(app) {
     app.innerHTML = `
@@ -202,6 +208,8 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     positionFilter = window.ObserverPosition ? window.ObserverPosition.parsePositionFilter(location.hash) : null;
     // #1183: ?sort=<key>&dir=asc|desc wins over the stored sort for this load.
     sortLink = window.ObserverScoreUI ? window.ObserverScoreUI.parseSortLink(location.hash) : null;
+    // #1247 M3: ?role=exitnode, the same way.
+    roleFilter = window.ObserverRole ? window.ObserverRole.parseRoleFilter(location.hash) : null;
     // #1043: mount the MQTT source status panel above the observers
     // table. Self-refreshes every 10s; tear down in destroy() so the
     // SPA route change doesn't leak the timer.
@@ -219,6 +227,18 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // last-updated pill and the table rows — live inside .observers-page,
     // so delegation here still catches every event it did on #app.
     var pageEl = app.querySelector('.observers-page');
+    // #1247 M3: the Exit node badge's text follows its colour, through the
+    // shared roles.js syncTextColorVar (MCContrast, CSS colour names too).
+    // Once now, then on a customizer edit, a preset or a light/dark switch.
+    if (typeof window.syncTextColorVar === 'function') {
+      badgeTextSync = function () { window.syncTextColorVar('--obs-exitnode'); };
+      badgeTextSync();
+      ['theme-changed', 'theme-refresh', 'cb-preset-changed'].forEach(function (ev) { window.addEventListener(ev, badgeTextSync); });
+      if (typeof MutationObserver === 'function') {
+        themeObserver = new MutationObserver(badgeTextSync);
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
+    }
     // Event delegation for data-action buttons
     pageEl.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-action]');
@@ -233,6 +253,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       if (btn && (btn.dataset.action === 'obs-position-filter' || btn.dataset.action === 'obs-position-clear')) {
         e.preventDefault();
         setPositionFilter(btn.dataset.action === 'obs-position-filter' ? 'none' : null);
+        return;
+      }
+      if (btn && (btn.dataset.action === 'obs-role-filter' || btn.dataset.action === 'obs-role-clear')) {
+        e.preventDefault();
+        setRoleFilter(btn.dataset.action === 'obs-role-filter' ? 'exitnode' : null);
         return;
       }
       if (btn && btn.dataset.action === 'compare-observers') {
@@ -317,6 +342,13 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     _mqttPanelTeardown = null;
     observers = [];
     positionFilter = null;
+    roleFilter = null;
+    if (badgeTextSync) {
+      ['theme-changed', 'theme-refresh', 'cb-preset-changed'].forEach(function (ev) { window.removeEventListener(ev, badgeTextSync); });
+    }
+    badgeTextSync = null;
+    if (themeObserver) themeObserver.disconnect();
+    themeObserver = null;
     scoreMap = new Map();
     sortLink = null;
     obsSkewMap = {};
@@ -488,17 +520,22 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // The region filter, then the #1182 ?position= filter through the shared
     // ObserverPosition.positionPass: its counts are over the region's
     // observers, so "N without position" does not drop to 0 while another
-    // position filter is on. O(n) each.
+    // position filter is on. Then the #1247 ?role= filter (ObserverRole
+    // .rolePass), whose exit node count is over the same region's
+    // observers. O(n) each.
     const selectedRegions = RegionFilter.getSelected();
     const P = window.ObserverPosition;
+    const R = window.ObserverRole;
     const inRegion = selectedRegions ? observers.filter(o => o.iata && selectedRegions.includes(o.iata)) : observers;
     const pass = P ? P.positionPass(inRegion, positionFilter) : { rows: inRegion, counts: null };
-    const filtered = pass.rows;
     const positionSummary = pass.counts ? { none: pass.counts.none, filter: positionFilter } : null;
+    const roleCount = R ? R.rolePass(inRegion, null).counts.exitnode : 0;
+    const filtered = R && roleFilter ? R.rolePass(pass.rows, roleFilter).rows : pass.rows;
+    const roleSummary = { exitnode: roleCount, filter: roleFilter };
 
     if (filtered.length === 0) {
-      el.innerHTML = (positionFilter && positionSummary
-        ? window.ObserversSummary.renderHeader(window.ObserversSummary.computeCounts(filtered), _fetchedAt, positionSummary)
+      el.innerHTML = ((positionFilter && positionSummary) || roleFilter
+        ? window.ObserversSummary.renderHeader(window.ObserversSummary.computeCounts(filtered), _fetchedAt, positionSummary, roleSummary)
         : '') + '<div class="text-center text-muted" style="padding:40px">No observers found.</div>';
       return;
     }
@@ -508,7 +545,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // #1562 — Aggregate counts + "Last updated" freshness label come from the
     // pure ObserversSummary helper (unit-tested in test-issue-1562-*).
     const summaryCounts = window.ObserversSummary.computeCounts(filtered);
-    const summaryHtml = window.ObserversSummary.renderHeader(summaryCounts, _fetchedAt, positionSummary);
+    const summaryHtml = window.ObserversSummary.renderHeader(summaryCounts, _fetchedAt, positionSummary, roleSummary);
 
     el.innerHTML = `
       ${summaryHtml}
@@ -548,7 +585,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
           return `<tr style="cursor:pointer" tabindex="0" role="row" data-action="navigate" data-value="#/observers/${encodeURIComponent(o.id)}" data-observer-id="${escapeHtml(o.id)}">
             <td data-value="${_healthRank}"><span class="health-dot ${h.cls}" title="${h.label}">${shapeIcon}</span> ${h.label}</td>
             <td data-testid="obs-cell-score" data-value="${_score ? _score.score : ''}">${_scoreCell(_score)}</td>
-            <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}</td>
+            <td data-testid="obs-cell-name" data-value="${escapeHtml(String(o.name || o.id))}" class="mono">${escapeHtml(o.name || o.id)}${window.ObserversNaiveChip.render(o)}${o.can_relay === false ? ' <span class="badge-listener" title="Firmware reported repeat:off — listener-only; excluded from path-hop disambiguator (issue #1290)">listener</span>' : (o.can_relay === true ? ' <span class="badge-repeater" title="Firmware reported repeat:on — eligible as a path hop">repeater</span>' : '')}${window.ObserverRole ? window.ObserverRole.badge(o) : ''}</td>
             <td data-value="${escapeHtml(o.iata || '')}">${o.iata ? `<span class="badge-region">${escapeHtml(o.iata)}</span>` : '—'}</td>
             <td data-testid="obs-cell-position" data-value="${P ? P.positionRank(o) : 0}"></td>
             <td data-value="${_lastSeenMs}">${timeAgo(o.last_seen)}</td>
@@ -680,6 +717,18 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     if (!P) return;
     positionFilter = state || null;
     var next = P.withPositionFilter(location.hash || '#/observers', positionFilter);
+    if (next !== location.hash) {
+      try { history.replaceState(history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
+    }
+    render();
+  }
+
+  // #1247 M3: set or clear the ?role= filter the same way.
+  function setRoleFilter(role) {
+    var R = window.ObserverRole;
+    if (!R || !window.ObserverPosition) return;
+    roleFilter = role || null;
+    var next = R.withRoleFilter(location.hash || '#/observers', roleFilter);
     if (next !== location.hash) {
       try { history.replaceState(history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
     }
