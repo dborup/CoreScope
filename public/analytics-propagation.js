@@ -243,6 +243,32 @@
     };
   }
 
+  // sameDay: a and b on one calendar day, in UTC or the viewer's local zone.
+  function sameDay(a, b, utc) {
+    if (!isFinite(a.getTime()) || !isFinite(b.getTime())) return false;
+    if (utc) return a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+
+  // rangeText is the one "start – end" of this tab (#1295). The end is time
+  // only when it falls on the start's calendar day in the viewer's timezone
+  // (tz: 'utc' | 'local' or a getter for it, the app's
+  // getTimestampTimezone); otherwise it keeps its date. Without the app's
+  // formatter the fallback is UTC, so the day is the UTC day.
+  function rangeText(startIso, endIso, fmt, tz) {
+    var f = fmtTimeWith(fmt);
+    var zone = typeof tz === 'function' ? tz() : tz;
+    var utc = typeof fmt !== 'function' || zone === 'utc';
+    var same = sameDay(new Date(str(startIso)), new Date(str(endIso)), utc);
+    return f(startIso) + ' – ' + f(endIso, same);
+  }
+
+  // hourEnd: the end of the hour that starts at iso, '' when invalid.
+  function hourEnd(iso) {
+    var t = new Date(str(iso)).getTime();
+    return isFinite(t) ? new Date(t + 3600000).toISOString() : '';
+  }
+
   // edgeRow is one row of the links list. packets, first and last heard
   // are totals since the edge was first tracked, not counts in the window
   // (#1111 M1), and the row says so. Rows keep the server's order (never
@@ -268,14 +294,13 @@
   // openingCard is one opening period. Its "longest link" is the longest
   // link heard in it, which may be a hub-dropped one (#1200 review N4), and
   // its peak hour may be a merged gap hour (N3); the text says "heard".
-  function openingCard(o, fmt) {
+  // tz: see rangeText.
+  function openingCard(o, fmt, tz) {
     var x = obj(o), f = fmtTimeWith(fmt);
     var hours = pos(x.hours);
-    var endHour = new Date(str(x.end));
-    var endIso = isFinite(endHour.getTime()) ? new Date(endHour.getTime() + 3600000).toISOString() : '';
     return {
       key: openingKey(x),
-      when: f(x.start) + ' – ' + f(endIso, true),
+      when: rangeText(x.start, hourEnd(x.end), fmt, tz),
       duration: plural(hours, 'hour', 'hours'),
       peak: 'Peak ' + f(x.peakHour) + ': ' + plural(pos(x.peakHubEdges), 'link', 'links') + ', ' + plural(pos(x.peakPackets), 'packet', 'packets'),
       links: plural(pos(x.distinctEdges), 'distinct link', 'distinct links') + ' · longest heard ' + kmText(x.maxKm),
@@ -450,7 +475,7 @@
   // render draws the tab into el from fetchJSON(path, opts), the app's
   // api() in the page. Answers after the user left the tab (current()
   // false) or after a newer request are dropped. deps (tests): getHash,
-  // setHash, urlState, narrow, coarse, now, fmt, makeMap, doc.
+  // setHash, urlState, narrow, coarse, now, fmt, tz, makeMap, doc.
   function render(el, fetchJSON, current, deps) {
     deps = deps || {};
     var doc = deps.doc || root.document;
@@ -460,6 +485,9 @@
     var urlState = deps.urlState || root.URLState;
     var now = deps.now || function () { return Date.now(); };
     var fmt = deps.fmt !== undefined ? deps.fmt : (typeof root.formatChartAxisLabel === 'function' ? root.formatChartAxisLabel : null);
+    var tz = deps.tz !== undefined ? deps.tz : function () {
+      return typeof root.getTimestampTimezone === 'function' ? root.getTimestampTimezone() : 'local';
+    };
     var narrow = deps.narrow != null ? deps.narrow : media(NARROW_QUERY);
     var coarse = deps.coarse != null ? deps.coarse : media(COARSE_QUERY);
     var watch = deps.watchMedia || watchMedia;
@@ -646,7 +674,7 @@
         var r = svgEl(doc, 'rect', { x: b.x, y: 0, width: b.w, height: m.height, 'class': 'prop-an-band' + (b.key === st.view.open ? ' prop-an-band-selected' : '') });
         r.setAttribute('data-open', b.key);
         var t = svgEl(doc, 'title');
-        t.textContent = 'Opening period from ' + f(m.bars[b.i0].hour);
+        t.textContent = 'Opening period ' + rangeText(m.bars[b.i0].hour, hourEnd(m.bars[b.i1].hour), fmt, tz);
         r.appendChild(t);
         svg.appendChild(r);
         st.bands.push(r);
@@ -695,7 +723,7 @@
       }
       // Newest first: the server lists them oldest first.
       ops.slice().reverse().forEach(function (o) {
-        var c = openingCard(o, fmt);
+        var c = openingCard(o, fmt, tz);
         if (!c.key) return;
         var b = h('button', 'prop-an-card');
         b.type = 'button';
@@ -717,7 +745,7 @@
       s.textContent = '';
       var o = findOpening(obj(st.data).openings, st.view.open);
       if (!o) { s.hidden = true; return; }
-      var c = openingCard(o, fmt);
+      var c = openingCard(o, fmt, tz);
       s.hidden = false;
       s.appendChild(h('span', 'prop-an-selected-text', (st.range ? 'Showing the links heard in the opening ' : 'Loading the opening ') + c.when));
       var clr = h('button', 'prop-an-clear', 'Show the whole window');
@@ -1139,7 +1167,7 @@
     openingKey: openingKey, findOpening: findOpening,
     edgeKey: edgeKey, mergeEdges: mergeEdges, edgeIndex: edgeIndex, listEdges: listEdges, mapEdges: mapEdges, findEdge: findEdge,
     strokeWidth: strokeWidth, edgeClass: edgeClass,
-    kmText: kmText, snrText: snrText, edgeRow: edgeRow, openingCard: openingCard,
+    kmText: kmText, snrText: snrText, edgeRow: edgeRow, openingCard: openingCard, rangeText: rangeText,
     statusText: statusText, indexCaveat: indexCaveat,
     timelineModel: timelineModel, nearestOpening: nearestOpening, filterNotes: filterNotes,
     render: render,
