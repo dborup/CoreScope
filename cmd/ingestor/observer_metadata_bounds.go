@@ -141,6 +141,12 @@ const (
 	// 64 runes is 3x the longest observed.
 	maxObserverRadioRunes = 64
 
+	// maxObserverRoleRunes bounds observers.role, the device's self-reported
+	// `role` (#1247). The one value the server recognises is "exitnode" (8
+	// runes); unknown values are stored as-is, so 32 runes keeps a longer
+	// future label readable without storing an unbounded publisher string.
+	maxObserverRoleRunes = 32
+
 	// maxObserverTextScanRunes bounds how many runes normalizeObserverText
 	// EXAMINES, as opposed to how many it keeps (#395). The per-field rune caps
 	// above bound the output and, since F4, the allocation — but not the walk:
@@ -371,6 +377,12 @@ func boundObserverMeta(meta *ObserverMeta) *ObserverMeta {
 	out.Firmware = boundObserverMetaField(meta.Firmware, maxObserverFirmwareRunes)
 	out.ClientVersion = boundObserverMetaField(meta.ClientVersion, maxObserverClientVersionRunes)
 	out.Radio = boundObserverMetaField(meta.Radio, maxObserverRadioRunes)
+	// #1247: unlike the fields above, a role that normalizes to "" stays ""
+	// (present and empty clears the stored role); only nil means "keep".
+	if meta.Role != nil {
+		v := normalizeObserverText(*meta.Role, maxObserverRoleRunes)
+		out.Role = &v
+	}
 	return &out
 }
 

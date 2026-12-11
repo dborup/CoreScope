@@ -1797,7 +1797,9 @@ List all observers with packet counts.
       "packetsLastHour": number,             // computed, not from DB
       "lat":             number | null,      // from matched node
       "lon":             number | null,      // from matched node
-      "nodeRole":        string | null       // from matched node
+      "nodeRole":        string | null,      // from matched node
+      "role":            "exitnode" | null,  // #1247, see below
+      "role_source":     "device" | "rule" | null
     }
   ],
   "server_time": string (ISO)                // server's current time
@@ -1827,9 +1829,20 @@ Single observer detail.
   "battery_mv":      number | null,
   "uptime_secs":     number | null,
   "noise_floor":     number | null,
-  "packetsLastHour": number
+  "packetsLastHour": number,
+  "role":            "exitnode" | null,
+  "role_source":     "device" | "rule" | null
 }
 ```
+
+`role` / `role_source` (#1247, list and detail): an Exit node is an observer
+that bridges the mesh to the internet. `"device"`: the observer sent `role`
+in its MQTT `/status` JSON. It wins over every rule, also when it sent
+`"role": ""` to withdraw it (then `role` is null), and a value other than
+`exitnode` is served as null. `"rule"`: the device never sent the key and its
+`firmware` starts with a `firmwarePrefix` of the server's `observerRoleRules`
+(default `meshmaster-agent`). Both keys are always present. A label only: it
+grants no access and does not change how packets are trusted.
 
 ### Response `404`
 
