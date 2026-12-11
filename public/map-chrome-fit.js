@@ -141,18 +141,21 @@
   // ── Leaflet glue (browser only) ─────────────────────────────────────────
 
   // The page's own buttons and panels that float over the map (the gear,
-  // its panel, the path-profile ruler under the gear, the bottom nav, and
-  // any page overlay marked data-map-chrome, such as Live's header, #1269,
-  // and its VCR bar, which a desktop popup in the middle of the map would
-  // otherwise reach under, #1273);
-  // Leaflet's controls are found by class.
-  var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .bottom-nav, [data-map-chrome]';
+  // its panel, the path-profile ruler under the gear, the top and bottom
+  // nav, and any page overlay marked data-map-chrome, such as Live's
+  // header, #1269, and its VCR bar, which a desktop popup in the middle of
+  // the map would otherwise reach under, #1273). Live's desktop map starts
+  // at the top of the window, under the top nav, so a popup there put its
+  // close button under the nav (#1273); on Map the map starts below the nav
+  // and its clipped box is empty. Leaflet's controls are found by class.
+  var PAGE_CHROME = '#mapControlsToggle, .map-controls, .map-profile-toggle, .top-nav, .bottom-nav, [data-map-chrome]';
 
   /* Map-relative rectangles of every visible piece of chrome over `map`,
    * except `skip` (the element being fitted) and anything inside it, and,
    * with `skipHidden`, chrome hidden with visibility: hidden (it still has
-   * a box). */
-  function chromeRects(map, skip, skipHidden) {
+   * a box), and, with `skipYield`, chrome that gives way to a popup instead
+   * (data-map-yield, see yieldToPopups). */
+  function chromeRects(map, skip, skipHidden, skipYield) {
     var c = map.getContainer(), doc = c.ownerDocument;
     var mr = c.getBoundingClientRect();
     var els = Array.prototype.slice.call(c.querySelectorAll('.leaflet-control'))
@@ -161,6 +164,7 @@
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (skip && (el === skip || skip.contains(el) || el.contains(skip))) continue;
+      if (skipYield && el.hasAttribute(YIELD_ATTR)) continue;
       var b = el.getBoundingClientRect();
       if (!b.width || !b.height) continue;
       if (skipHidden && doc.defaultView.getComputedStyle(el).visibility === 'hidden') continue;
@@ -224,13 +228,14 @@
 
   /* popupRoom for `popup` on `map` with its tip at `latlng`, measured from
    * the page. With `skipHidden`, chrome hidden while the popup is open
-   * takes no room from it (map.js node popups, #1256). */
+   * takes no room from it (map.js node popups, #1256); neither does chrome
+   * that will give way to it (yieldsNow). */
   function popupRoomAt(map, popup, latlng, skipHidden) {
     var c = map.getContainer(), mr = c.getBoundingClientRect();
     var size = { x: mr.width, y: mr.height };
     var x = map.latLngToContainerPoint(latlng).x;
     var boxW = Math.min(size.x, (popup.options.maxWidth || 300) + POPUP_EXTRA_W);
-    return popupRoom(size, chromeRects(map, null, skipHidden), x, boxW);
+    return popupRoom(size, chromeRects(map, null, skipHidden, yieldsNow(map)), x, boxW);
   }
 
   /* Sets `popup`'s auto-pan padding and maxHeight from the chrome over
@@ -244,6 +249,89 @@
     popup.options.maxHeight = room.maxHeight;
   }
 
+  // ── Overlays that give way to a popup on a short screen (#1273) ────────
+  //
+  // On a landscape phone the map is about 300 px tall. Counted as chrome,
+  // Live's VCR bar left a popup at 568x320 a 115 px scroll box, less than
+  // one monument zone, so no zone could ever be seen whole. There a page
+  // overlay marked data-map-yield takes no room from a popup; instead,
+  // while an open popup overlaps it, it gets data-map-yielded (the page
+  // hides it) until the popup closes. On a taller screen it does nothing,
+  // and an overlay that is also data-map-chrome pads the popup as before.
+  // The layer list never makes anything give way, so it keeps its padding.
+
+  var YIELD_ATTR = 'data-map-yield', YIELDED = 'data-map-yielded';
+  // live.css's landscape-phone layout (also short desktop windows).
+  var SHORT_SCREEN = '(orientation: landscape) and (max-height: 500px)';
+
+  /* True when data-map-yield overlays give way to popups on `map` now:
+   * yieldToPopups is installed and the screen is short. */
+  function yieldsNow(map) {
+    if (!map || !map._mcYield) return false;
+    var w = map.getContainer().ownerDocument.defaultView;
+    return !!(w && w.matchMedia && w.matchMedia(SHORT_SCREEN).matches);
+  }
+
+  /* Indexes of the rectangles in `rects` that overlap `box` (viewport
+   * rectangles, {left, top, right, bottom}); an empty rectangle overlaps
+   * nothing. */
+  function covering(box, rects) {
+    var out = [];
+    if (box.right <= box.left || box.bottom <= box.top) return out;
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (r.right > r.left && r.bottom > r.top &&
+          r.left < box.right && box.left < r.right && r.top < box.bottom && box.top < r.bottom) out.push(i);
+    }
+    return out;
+  }
+
+  /* On a short screen, makes every data-map-yield overlay give way to an
+   * open popup on `map` that it overlaps. Checked when the popup opens,
+   * when its content changes and after the map moves (Leaflet's auto-pan);
+   * an overlay that gave way stays hidden until the popup closes, so it
+   * cannot flicker as the popup moves (one it overlapped only before the
+   * auto-pan stays hidden too). Closing restores only the overlays this
+   * map hid, and so does the screen turning tall (a phone rotated to
+   * portrait). Overlays are found page-wide: one map per page opts in. */
+  function yieldToPopups(map) {
+    if (!map || map._mcYield) return map;
+    map._mcYield = true;
+    var doc = map.getContainer().ownerDocument, open = null, marked = [];
+    function check() {
+      var el = open && open.isOpen() && open.getElement();
+      if (!el) return;
+      if (!yieldsNow(map)) { restore(); return; }
+      var els = doc.querySelectorAll('[' + YIELD_ATTR + ']'), rects = [];
+      for (var i = 0; i < els.length; i++) rects.push(els[i].getBoundingClientRect());
+      var hit = covering(el.getBoundingClientRect(), rects);
+      for (var j = 0; j < hit.length; j++) {
+        var o = els[hit[j]];
+        if (marked.indexOf(o) >= 0) continue;
+        o.setAttribute(YIELDED, '');
+        marked.push(o);
+      }
+    }
+    function restore() {
+      for (var i = 0; i < marked.length; i++) marked[i].removeAttribute(YIELDED);
+      marked = [];
+    }
+    map.on('popupopen', function (e) {
+      if (open) open.off('contentupdate', check);
+      open = e.popup;
+      open.on('contentupdate', check);
+      check();
+    });
+    map.on('popupclose', function (e) {
+      if (e.popup !== open) return;
+      open.off('contentupdate', check);
+      open = null;
+      restore();
+    });
+    map.on('moveend zoomend resize', check);
+    return map;
+  }
+
   global.MapChromeFit = {
     GAP: GAP,
     MIN_LIST: MIN_LIST,
@@ -255,6 +343,10 @@
     fitLayerControl: fitLayerControl,
     fitList: fitList,
     fitPopup: fitPopup,
-    popupRoomAt: popupRoomAt
+    popupRoomAt: popupRoomAt,
+    SHORT_SCREEN: SHORT_SCREEN,
+    covering: covering,
+    yieldsNow: yieldsNow,
+    yieldToPopups: yieldToPopups
   };
 })(typeof window !== 'undefined' ? window : this);

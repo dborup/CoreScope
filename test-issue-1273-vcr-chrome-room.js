@@ -1,12 +1,20 @@
 /**
- * #1273 — unit tests: on Live at 1280x800 a map popup reached under the
- * VCR bar.
+ * #1273 — unit tests: the geometry behind "a Live map popup ends above the
+ * VCR bar" on a taller screen.
  *
- * public/map-chrome-fit.js popupRoom only knew the chrome it was given.
+ * public/map-chrome-fit.js popupRoom only knows the chrome it is given.
  * Live's VCR bar (full width, drawn over the bottom of the map) was not
- * part of it, so a popup in the middle of the map was padded by GAP alone
- * and its 736 px scroll box ended 45 px under the bar. The bar is now
- * marked data-map-chrome in public/live.js, so the page glue passes it in.
+ * part of it, so at 1280x800 a popup in the middle of the map was padded
+ * by GAP alone and its 736 px scroll box ended 45 px under the bar. The
+ * bar is now marked data-map-chrome in public/live.js, so the page glue
+ * passes it in. (On a short landscape screen it is data-map-yield instead
+ * and gives way; test-issue-1273-map-yield.js.)
+ *
+ * Only the markup check is red on master: popupRoom and listRoom already
+ * handled a full-width bar at the bottom, and the other cases pin how
+ * they treat it now that it is passed in (padded from below, never a
+ * wall, a list stops above it). The E2E
+ * test-issue-1273-live-vcr-chrome-e2e.js is what reproduces the bug.
  *
  * The real files are read; nothing is copied. The rectangles are the ones
  * measured in Chromium on Live at 1280x800 (mouse), map-relative.
@@ -83,11 +91,21 @@ test('a list under the layers control stops GAP above the bar', () => {
   assert.strictEqual(room, VCR_BAR.top - F.GAP - 200);
 });
 
-test('public/live.js marks #vcrBar as map chrome', () => {
+test('public/live.js marks #vcrBar as map chrome that gives way on a short screen', () => {
   const src = fs.readFileSync(path.join(__dirname, 'public', 'live.js'), 'utf8');
   const tag = src.match(/<div[^>]*\bid="vcrBar"[^>]*>/);
   assert.ok(tag, '#vcrBar not found');
   assert.ok(/\sdata-map-chrome(\s|>|=)/.test(tag[0]), 'no data-map-chrome on ' + tag[0]);
+  assert.ok(/\sdata-map-yield(\s|>|=)/.test(tag[0]), 'no data-map-yield on ' + tag[0]);
+  assert.ok(/MapChromeFit\.yieldToPopups\(map\)/.test(src), 'yieldToPopups(map) is not installed on the Live map');
+  assert.ok(/liveCredit\.setAttribute\('data-map-yield', ''\)/.test(src), 'the Live map credit is not marked data-map-yield');
+});
+
+test('public/live.css hides the bar and the credit while they give way', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'live.css'), 'utf8');
+  const rule = css.match(/\.vcr-bar\[data-map-yielded\],\s*#liveMap \.leaflet-control-attribution\[data-map-yielded\]\s*\{([^}]*)\}/);
+  assert.ok(rule, 'no [data-map-yielded] rule for the bar and the credit');
+  assert.ok(/visibility:\s*hidden/.test(rule[1]) && /pointer-events:\s*none/.test(rule[1]), rule[1]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);
