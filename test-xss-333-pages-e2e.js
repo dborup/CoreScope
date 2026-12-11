@@ -188,10 +188,13 @@ function assertInert(r, label) {
       assert(b && b.text === BENIGN_REGION + ' - ' + BENIGN_REGION, 'benign item mangled: ' + JSON.stringify(b));
       assertInert(await injections(page), 'region dropdown');
 
+      // #1033: from all regions a checkbox click unticks only that region,
+      // so the row's "Only this" button (whose attributes carry the code
+      // too) is what selects the hostile code alone.
       await page.evaluate((code) => {
-        const input = Array.from(document.querySelectorAll('#obsRegionFilter input[data-region]'))
-          .find((i) => i.dataset.region === code);
-        input.click();
+        const btn = Array.from(document.querySelectorAll('#obsRegionFilter [data-region-only]'))
+          .find((b) => b.dataset.regionOnly === code);
+        btn.click();
       }, HOSTILE);
       await page.waitForFunction(() => document.querySelector('#obsRegionFilter .region-dropdown-trigger')
         .textContent !== 'All Regions ▾');
