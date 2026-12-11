@@ -11,9 +11,9 @@ import (
 )
 
 // Live seasonal overlay: config.json live.seasonal → the `seasonal` block
-// of /api/config/client. Always served, resolved: on by default for
-// 12-01..01-06; enabled:false is the operator's kill switch; a bad date
-// logs one warning and keeps the default.
+// of /api/config/client. Always served, resolved: off unless enabled is
+// true; a non-boolean logs one warning and stays off; the old from/to keys
+// are ignored with one warning, never an error.
 
 func seasonalClientFor(t *testing.T, cfgJSON string) (SeasonalClientConfig, string) {
 	t.Helper()
@@ -51,53 +51,78 @@ func seasonalWarnings(logs string) int {
 	return strings.Count(logs, "[config] live.seasonal.")
 }
 
-func TestSeasonalConfigDefaults(t *testing.T) {
-	want := SeasonalClientConfig{Enabled: true, From: "12-01", To: "01-06"}
+func TestSeasonalConfigDefaultsOff(t *testing.T) {
 	for name, body := range map[string]string{
 		"no config.json": "",
 		"no live block":  `{}`,
 		"empty seasonal": `{"live":{"seasonal":{}}}`,
 	} {
 		got, logs := seasonalClientFor(t, body)
-		if got != want {
-			t.Errorf("%s: got %+v, want %+v", name, got, want)
+		if got != (SeasonalClientConfig{}) {
+			t.Errorf("%s: got %+v, want off", name, got)
 		}
 		if n := seasonalWarnings(logs); n != 0 {
 			t.Errorf("%s: %d warnings: %s", name, n, logs)
 		}
 	}
-}
-
-func TestSeasonalConfigKillSwitchAndWindow(t *testing.T) {
-	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":false,"from":"11-20","to":"01-02"}}}`)
-	if got != (SeasonalClientConfig{Enabled: false, From: "11-20", To: "01-02"}) {
-		t.Fatalf("got %+v", got)
+	if (*Config)(nil).seasonalClientConfig().Enabled || (&Config{}).seasonalClientConfig().Enabled {
+		t.Fatal("a Config without LoadConfig must be off")
 	}
 }
 
-func TestSeasonalConfigInvalidValuesWarnOnce(t *testing.T) {
-	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":"no","from":"13-01","to":"02-30"}}}`)
-	if got != (SeasonalClientConfig{Enabled: true, From: "12-01", To: "01-06"}) {
-		t.Fatalf("got %+v", got)
+func TestSeasonalConfigEnabled(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"live":{"seasonal":{"enabled":true}}}`:  true,
+		`{"live":{"seasonal":{"enabled":false}}}`: false,
+	} {
+		got, logs := seasonalClientFor(t, body)
+		if got.Enabled != want {
+			t.Errorf("%s: got %+v", body, got)
+		}
+		if n := seasonalWarnings(logs); n != 0 {
+			t.Errorf("%s: %d warnings: %s", body, n, logs)
+		}
 	}
-	if n := seasonalWarnings(logs); n != 3 {
-		t.Fatalf("want 3 warnings, got %d: %s", n, logs)
+}
+
+func TestSeasonalConfigInvalidEnabledWarnsOnceAndStaysOff(t *testing.T) {
+	for _, v := range []string{`"true"`, `1`, `"yes"`} {
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":`+v+`}}}`)
+		if got.Enabled {
+			t.Errorf("enabled %s switched it on", v)
+		}
+		if n := seasonalWarnings(logs); n != 1 {
+			t.Errorf("enabled %s: want 1 warning, got %d: %s", v, n, logs)
+		}
+	}
+}
+
+func TestSeasonalConfigOldWindowKeysIgnoredWithOneWarning(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"live":{"seasonal":{"enabled":true,"from":"12-01","to":"01-06"}}}`: true,
+		`{"live":{"seasonal":{"enabled":false,"from":"11-20"}}}`:             false,
+		`{"live":{"seasonal":{"to":"13-99"}}}`:                               false,
+	} {
+		got, logs := seasonalClientFor(t, body)
+		if got.Enabled != want {
+			t.Errorf("%s: got %+v", body, got)
+		}
+		if n := seasonalWarnings(logs); n != 1 || !strings.Contains(logs, "ignored") {
+			t.Errorf("%s: want one 'ignored' warning, got %d: %s", body, n, logs)
+		}
+	}
+	w := httptest.NewRecorder()
+	_, router := setupTestServer(t)
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
+	if strings.Contains(w.Body.String(), `"from"`) {
+		t.Fatalf("the served block still carries from: %s", w.Body.String())
 	}
 }
 
 func TestSeasonalConfigCanonicalKeysOnly(t *testing.T) {
-	// A case variant of the gate is ignored (#884): it stays on.
-	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"Enabled":false}}}`)
-	if !got.Enabled {
-		t.Fatalf("a case-variant key switched it off: %+v", got)
-	}
-}
-
-func TestSeasonalMonthDay(t *testing.T) {
-	for s, ok := range map[string]bool{"12-01": true, "01-06": true, "02-29": true, "02-30": false,
-		"00-10": false, "1-06": false, "12-1": false, "12/01": false, "": false} {
-		if validSeasonalMonthDay(s) != ok {
-			t.Errorf("%q: want %v", s, ok)
-		}
+	// A case variant of the gate is ignored (#884): it stays off.
+	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"Enabled":true}}}`)
+	if got.Enabled {
+		t.Fatalf("a case-variant key switched it on: %+v", got)
 	}
 }

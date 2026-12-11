@@ -2843,10 +2843,9 @@ select.live-heard-select {
 
 /* Live seasonal overlay (live-seasonal.js): the sleigh is a Leaflet marker
    in its own pane under tooltips and popups; never interactive. Its SVG
-   faces west and is mirrored for an eastward leg. */
+   faces west; live-seasonal.js mirrors and rotates it onto its flight. */
 .live-santa { pointer-events: none !important; background: none; border: 0; }
 .live-santa-body { width: 120px; height: 40px; transform-origin: 50% 50%; }
-.live-santa-body.is-east { transform: scaleX(-1); }
 .live-santa-sprite { display: block; overflow: visible; filter: drop-shadow(0 1px 1.5px var(--shadow)); }
 .live-santa-deer { fill: var(--seasonal-deer); }
 .live-santa-deer-line { fill: none; stroke: var(--seasonal-deer); stroke-width: 1.6; stroke-linecap: round; }
@@ -2858,4 +2857,5 @@ select.live-heard-select {
 .live-santa-suit { fill: var(--seasonal-suit); }
 .live-santa-fur { fill: var(--seasonal-fur); }
 .live-santa-face { fill: var(--seasonal-face); }
+.live-seasonal-label.is-disabled { opacity: 0.55; cursor: not-allowed; }
 .live-seasonal-icon { width: 1em; height: 1em; vertical-align: -0.125em; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }

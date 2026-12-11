@@ -423,5 +423,41 @@ console.log('\n=== #912 M1: perf — filter + resolveHopPositions on 10k paths =
   });
 }
 
+// Seasonal Santa (live-seasonal.js longestHop) reads `seq`, each entry's
+// place on the route, to tell real neighbours from two known hops with an
+// unknown one dropped between them. A->B ~61 km, B->C ~54 km, C->D ~101 km.
+console.log('\n=== Seasonal: route positions for the long-hop trigger ===');
+{
+  const ctx = setup();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'live-seasonal.js'), 'utf8'), ctx, { filename: 'live-seasonal.js' });
+  const S = ctx.window.LiveSeasonal;
+  const resolve = (hops, rp, mode) => ctx.window._liveResolveHopPositions(hops, PAYLOAD, rp, mode || 'show');
+
+  test('every entry carries its route position, the sender first', () => {
+    const out = resolve(['18', 'C2C2', 'D3D3D3'], [B.public_key, C.public_key, D.public_key]);
+    assert.deepStrictEqual(keys(out), [A.public_key, B.public_key, C.public_key, D.public_key]);
+    assert.deepStrictEqual(out.map(p => p.seq), [0, 1, 2, 3]);
+  });
+
+  test('longestHop on a real route: C->D, about 101 km, in route order', () => {
+    const out = resolve(['18', 'C2C2', 'D3D3D3'], [B.public_key, C.public_key, D.public_key]);
+    const h = S.longestHop([{ hopPositions: out }]);
+    assert.ok(h.km > 100 && h.km < 103, String(h.km));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify([h.from, h.to])), [[C.lat, C.lon], [D.lat, D.lon]]);
+  });
+
+  test('an unresolved hop between B and D: no B->D link, and no link through the gap', () => {
+    const out = resolve(['18', 'EEEE', 'D3D3D3'], [B.public_key, null, D.public_key]);
+    const h = S.longestHop([{ hopPositions: out }]);
+    assert.ok(!h || h.km < 70, 'only A->B is a link: ' + JSON.stringify(h));
+  });
+
+  test('Mark: an uncertain 1-byte end is not a link', () => {
+    const out = resolve(['18', 'C2C2'], [B.public_key, C.public_key], 'mark');
+    assert.strictEqual(out[1].uncertain, true, 'B is marked');
+    assert.strictEqual(S.longestHop([{ hopPositions: out }]), null);
+  });
+}
+
 console.log('\n--- ' + passed + ' passed, ' + failed + ' failed ---\n');
 process.exit(failed > 0 ? 1 : 0);

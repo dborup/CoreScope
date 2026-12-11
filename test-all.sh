@@ -143,6 +143,7 @@ run test-1040-kiosk-area.js
 run test-958-movable-moments.js
 run test-969-operator-display-defaults.js
 run test-live-follow.js
+run test-live-overlay.js
 run test-live-seasonal.js
 run test-880-m3-follow-customizer.js
 run test-map-last-heard-options.js

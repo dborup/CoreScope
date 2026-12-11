@@ -654,11 +654,9 @@
   },
   "live": {
     "seasonal": {
-      "enabled": true,
-      "from": "12-01",
-      "to": "01-06"
+      "enabled": false
     },
-    "_comment_seasonal": "Live page seasonal overlay: snow that grows heavier with packet traffic, and now and then a sleigh flying a real packet's hop route. On for every viewer from 'from' to 'to' (MM-DD, both inclusive, by the viewer's local date; a 'to' before 'from' wraps the new year). Default 12-01 to 01-06. enabled: false switches it off for everyone (the kill switch). Inside the window each viewer can still turn it off with the snowflake toggle in Live's options; viewers who prefer reduced motion get no animation. Keys are case-sensitive; an invalid value logs a warning and takes the default."
+    "_comment_seasonal": "Live page seasonal overlay: when a packet takes a long hop (a resolved link of 100 km or more between two consecutive known positions), a small sleigh with Santa follows that packet along its route on the map, leg by leg in step with the packet; one at a time, at least 10 minutes apart (about 2-6 an hour on busy Danish traffic). Off by default: set enabled to true to switch it on for every viewer; false creates nothing at all. Each viewer can still turn Santa off with the sleigh toggle in Live's options; under reduced motion the toggle shows off and disabled. The old from/to keys of an earlier draft are ignored with one warning. The key is case-sensitive; a value that is not true or false logs a warning and keeps it off."
   },
   "timestamps": {
     "defaultMode": "ago",

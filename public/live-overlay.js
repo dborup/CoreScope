@@ -1,10 +1,13 @@
 /* === CoreScope — live-overlay.js === */
-/* A full-container canvas for Live's particle effects: Matrix Rain
- * (live.js) and the seasonal snow (live-seasonal.js) share it.
+/* A full-container canvas for Live's particle effects (Matrix Rain in
+ * live.js).
  *
  * What it owns, so no effect has to get it right on its own:
  *   - a hard particle cap (maxParticles, a number or a function read on
- *     every add, e.g. lower on a phone): extra adds are refused;
+ *     every add): at the cap the NEW particle is refused (add returns
+ *     false) and the ones already falling finish their run. That is on
+ *     purpose: dropping the newest is O(1), never cuts a falling drop off
+ *     mid-screen, and the next free slot takes the next packet;
  *   - one rAF loop that runs only while there is something to draw: it
  *     stops when no particle is left and isDue() says nothing is due, and
  *     pauses while document.hidden (adds are dropped, not queued);
@@ -16,7 +19,7 @@
  * The effect's draw(ctx, W, H, now, particles, dt) updates and paints the
  * particles; it marks a finished one `dead = true` and the overlay drops it
  * after the frame (one pass, no splice). Every dependency is injectable
- * (doc, win, raf, caf) for the vm tests in test-live-seasonal.js.
+ * (doc, win, raf, caf) for the vm tests in test-live-overlay.js.
  */
 'use strict';
 
@@ -49,7 +52,7 @@
       if (rafId != null) { caf(rafId); rafId = null; }
     }
     function wake() {
-      // An add from inside draw() (base snowfall) does not schedule: the
+      // An add from inside draw() (an isDue effect) does not schedule: the
       // frame decides that itself when it ends.
       if (!canvas || rafId != null || drawing || doc.hidden) return;
       if (!particles.length && !due()) return;

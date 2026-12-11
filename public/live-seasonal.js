@@ -1,27 +1,41 @@
 /* === CoreScope — live-seasonal.js === */
-/* Live's seasonal overlay: snow driven by packet activity and a small
- * sleigh that flies a real packet's hop route.
+/* Live's seasonal overlay: now and then a small sleigh with Santa follows a
+ * packet with a long hop along that packet's route on the map.
  *
- * Activation (decide): config.json live.seasonal { enabled, from, to }
- * (served as /api/config/client `seasonal`, window.MC_SEASONAL_CFG) by the
- * viewer's local date; enabled:false is the operator's kill switch. Inside
- * the window the snowflake toggle shows and the viewer may turn it off
- * (localStorage live-seasonal-off). Reduced motion: no falling snow, no
- * flight. Outside the window live.js creates nothing at all.
+ * Activation: config.json live.seasonal { enabled } (served as
+ * /api/config/client `seasonal`, window.MC_SEASONAL_CFG), off unless the
+ * operator sets it to true. Off: live.js creates nothing at all (no toggle,
+ * pane, rAF or listener). On: the sleigh toggle shows and the viewer may
+ * turn Santa off (localStorage live-seasonal-off). Under reduced motion the
+ * toggle shows off and disabled, with the reason, and nothing flies; live.js
+ * follows changes of the media query.
  *
- * Snow: a gentle base snowfall plus a burst per packet group. The burst
- * shrinks as the rate rises (burstSize) so busy traffic gives heavier snow
- * without slamming into the cap at once. Caps: 300 flakes, 120 on narrow or
- * touch-only screens. Drawn at most ~30 fps with one fill (and one stroke)
- * per frame. The canvas, the loop and its listeners are LiveCanvasOverlay's
- * (live-overlay.js).
+ * Trigger: only a packet group with a long hop, a resolved link between
+ * two consecutive known positions on its route (longestHop: both ends known,
+ * neither a ghost nor an uncertain 1-byte hop, adjacent on the route by the
+ * `seq` live.js resolveHopPositions puts on each entry) of at least
+ * SANTA.longHopKm. One sleigh at a time, at least SANTA.minGapMs between
+ * starts. On staging (72 h, Denmark) long links come in bursts: >= 100 km
+ * is a median 14 packets an hour but 80 at p90, so the 10 min gap is what
+ * holds it to about 2-6 flights an hour (mean 4.2, max 6).
  *
- * Santa: every SANTA.everyN-th packet, or one whose path has at least
- * SANTA.minHops hops (staging, 5000 packets: 16% have >= 8, 20% >= 4), flies
- * the packet's longest resolved route. One at a time, at least
- * SANTA.minGapMs between starts. A Leaflet marker in its own pane under the
- * tooltip and popup panes, never interactive. The sleigh is our own small
- * inline SVG (santaSvg), coloured by the --seasonal-* CSS variables.
+ * Flight: the sleigh follows the packet. onPacket returns { path, onHop }
+ * and live.js passes onHop to animatePath for that path (the one with the
+ * long hop), so the sleigh starts each leg when the packet does and takes
+ * the packet's own leg time (SANTA.legMs, scaled by the VCR speed, held
+ * while paused), straight in projected space as the packet's dot is. On
+ * each leg the sprite is mirrored and rotated to face its way. After the
+ * last hop it fades out. It only takes a packet whose path will be drawn
+ * (deps.canAnimate: animatePath skips a path past its concurrency cap); a
+ * watchdog lands it if the animation never starts (the gap is then given
+ * back) or stalls. A Leaflet marker in its own pane under the tooltip and popup panes,
+ * never interactive; our own small inline SVG (santaSvg), coloured by the
+ * --seasonal-* CSS variables only.
+ *
+ * Cost: no canvas, and no loop while no sleigh flies. Per packet group
+ * onPacket is one pass over that group's resolved positions (already built
+ * for the packet animation) and a few comparisons. A flight moves one marker
+ * with one rAF, at most once per SANTA.minGapMs: one DOM node at a time.
  *
  * Every dependency is injected so the logic runs in a vm sandbox
  * (test-live-seasonal.js). Customizer settings for these values come later
@@ -30,202 +44,87 @@
 'use strict';
 
 (function () {
-  var DEFAULTS = { enabled: true, from: '12-01', to: '01-06' };
-  var SNOW = { cap: 300, phoneCap: 120, phoneMaxWidth: 640, baseRate: 3, maxBurst: 4, rateTauMs: 5000, minFrameMs: 33 };
-  var SANTA = { everyN: 50, minHops: 8, minGapMs: 30000, segmentMs: 1200, minFlightMs: 4000, maxFlightMs: 10000 };
-  var DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  var SANTA = { longHopKm: 100, minGapMs: 600000, legMs: 660, landMs: 400, stallMs: 4000 };
 
-  // ── Date window ──────────────────────────────────────────────────────────
-  // parseMonthDay("12-01") -> 1201, or null when it is not a real MM-DD.
-  function parseMonthDay(s) {
-    var m = typeof s === 'string' && /^(\d{2})-(\d{2})$/.exec(s);
-    if (!m) return null;
-    var mo = Number(m[1]), d = Number(m[2]);
-    if (mo < 1 || mo > 12 || d < 1 || d > DAYS[mo - 1]) return null;
-    return mo * 100 + d;
-  }
-
+  // ── Activation ───────────────────────────────────────────────────────────
+  // resolveConfig: only a boolean true switches it on.
   function resolveConfig(raw) {
-    raw = raw && typeof raw === 'object' ? raw : {};
-    return {
-      enabled: raw.enabled !== false,
-      from: parseMonthDay(raw.from) != null ? raw.from : DEFAULTS.from,
-      to: parseMonthDay(raw.to) != null ? raw.to : DEFAULTS.to,
-    };
+    return { enabled: !!(raw && typeof raw === 'object' && raw.enabled === true) };
   }
 
-  // inWindow: the local calendar date of `date` lies in [from, to], both
-  // inclusive; a window whose end is before its start wraps the new year.
-  function inWindow(date, from, to) {
-    var f = parseMonthDay(from), t = parseMonthDay(to);
-    if (f == null || t == null) return false;
-    var k = (date.getMonth() + 1) * 100 + date.getDate();
-    return f <= t ? (k >= f && k <= t) : (k >= f || k <= t);
-  }
-
-  // decide: visible = the snowflake toggle shows; animate = snow and Santa run.
+  // decide: visible = the toggle shows; animate = Santa may fly;
+  // reduced = the toggle shows off and disabled.
   function decide(o) {
     var cfg = o.cfg || resolveConfig(null);
-    var visible = !!cfg.enabled && inWindow(o.date, cfg.from, cfg.to);
-    return { visible: visible, animate: visible && !o.userOff && !o.reducedMotion };
+    var visible = cfg.enabled;
+    return { visible: visible, animate: visible && !o.userOff && !o.reducedMotion, reduced: visible && !!o.reducedMotion };
   }
 
+  function reducedMotionQuery(win) {
+    return win && typeof win.matchMedia === 'function' ? win.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  }
   function prefersReducedMotion(win) {
-    return !!(win && typeof win.matchMedia === 'function' && win.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  }
-  function touchOnly(win) {
-    return !!(win && typeof win.matchMedia === 'function' && win.matchMedia('(hover: none) and (pointer: coarse)').matches);
+    var q = reducedMotionQuery(win);
+    return !!(q && q.matches);
   }
 
-  // ── Snow sizing ──────────────────────────────────────────────────────────
-  function flakeCap(width, coarse) {
-    return (coarse || width <= SNOW.phoneMaxWidth) ? SNOW.phoneCap : SNOW.cap;
-  }
-
-  // createRateMeter: an exponentially decaying packet rate (per second).
-  function createRateMeter(tauMs) {
-    var r = 0, last = null;
-    function decayed(now) { return last == null ? 0 : r * Math.exp(-Math.max(0, now - last) / tauMs); }
-    return {
-      hit: function (now) { r = decayed(now) + 1000 / tauMs; last = now; return r; },
-      rate: decayed,
-    };
-  }
-
-  // burstSize: flakes per packet group. 4 up to 1 pkt/s, then 4/sqrt(rate),
-  // at least 1: flakes per second (rate x burst) still rises with traffic.
-  function burstSize(rate) {
-    var r = rate > 1 ? rate : 1;
-    return Math.max(1, Math.min(SNOW.maxBurst, Math.round(SNOW.maxBurst / Math.sqrt(r))));
-  }
-
-  function createSnow(deps) {
-    var O = deps.overlay || window.LiveCanvasOverlay;
-    var now = deps.now || function () { return performance.now(); };
-    var baseRate = deps.baseRate == null ? SNOW.baseRate : deps.baseRate;
-    var meter = createRateMeter(SNOW.rateTauMs);
-    var color = '', edge = '', colorAt = -Infinity, acc = 0;
-    var ov = O.create({
-      container: deps.container, doc: deps.doc, win: deps.win, raf: deps.raf, caf: deps.caf,
-      id: 'liveSeasonalCanvas', zIndex: 450, minFrameMs: SNOW.minFrameMs,
-      maxParticles: function () { return flakeCap(deps.container.clientWidth, deps.coarse); },
-      isDue: function () { return baseRate > 0; },
-      draw: draw,
-    });
-
-    function flake(W, burst) {
-      var r = 1.4 + Math.random() * 2.4;
-      return {
-        x: Math.random() * W,
-        y: -r - Math.random() * (burst ? 40 : 10),
-        r: r,
-        vy: 20 + Math.random() * 28 + r * 4,  // px/s
-        drift: 6 + Math.random() * 14,        // px/s of sideways sway
-        phase: Math.random() * 6.283,
-        wave: 30 + Math.random() * 40,
-      };
-    }
-    // The colours are read at most once a second, not per frame, so a theme
-    // switch shows within a second without a getComputedStyle per frame.
-    function readColors(t) {
-      if (t - colorAt < 1000) return;
-      colorAt = t;
-      color = (deps.readVar('--seasonal-snow') || '').trim() || '#ffffff';
-      edge = (deps.readVar('--seasonal-snow-edge') || '').trim();
-    }
-    function draw(ctx, W, H, t, list, dt) {
-      acc += baseRate * dt / 1000;
-      while (acc >= 1) { acc -= 1; ov.add(flake(W, false)); }
-      readColors(t);
-      var s = dt / 1000;
-      ctx.beginPath();
-      for (var i = 0; i < list.length; i++) {
-        var p = list[i];
-        p.y += p.vy * s;
-        p.x += Math.sin(p.phase + p.y / p.wave) * p.drift * s;
-        if (p.y - p.r > H) { p.dead = true; continue; }
-        ctx.moveTo(p.x + p.r, p.y);
-        ctx.arc(p.x, p.y, p.r, 0, 6.283);
-      }
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = color;
-      ctx.fill();
-      if (edge) { ctx.lineWidth = 0.75; ctx.strokeStyle = edge; ctx.stroke(); }
-      ctx.globalAlpha = 1;
-    }
-
-    return {
-      start: function () { ov.start(); },
-      stop: function () { ov.stop(); acc = 0; },
-      onPacket: function () {
-        var c = ov.canvas();
-        if (!c) return;
-        var n = burstSize(meter.hit(now()));
-        for (var i = 0; i < n; i++) if (!ov.add(flake(c.width, true))) break;
-      },
-      count: ov.count,
-      running: ov.running,
-      canvas: ov.canvas,
-    };
-  }
-
-  // ── Santa ────────────────────────────────────────────────────────────────
-  // createSantaGate: offer() once per packet group; true = fly now.
+  // ── Trigger ──────────────────────────────────────────────────────────────
+  // createSantaGate: offer() once per packet group with its longest hop in
+  // km; true = fly now.
   function createSantaGate(opts) {
     var o = Object.assign({}, SANTA, opts || {});
-    var count = 0, flying = false, lastStart = -Infinity;
+    var flying = false, lastStart = -Infinity, prevStart = -Infinity;
     return {
-      offer: function (now, hops, canFly) {
-        count++;
-        if (flying || !canFly || now - lastStart < o.minGapMs) return false;
-        if (count < o.everyN && !(hops >= o.minHops)) return false;
-        flying = true; lastStart = now; count = 0;
+      offer: function (now, km, canFly) {
+        if (flying || !canFly || !(km >= o.longHopKm) || now - lastStart < o.minGapMs) return false;
+        flying = true; prevStart = lastStart; lastStart = now;
         return true;
       },
       land: function () { flying = false; },
+      // refund: the flight never started; the gap is not used up.
+      refund: function () { flying = false; lastStart = prevStart; },
       flying: function () { return flying; },
     };
   }
 
-  function longestRoute(paths) {
+  // hopKm: great-circle distance between two [lat, lng] points.
+  function hopKm(a, b) {
+    var r = Math.PI / 180;
+    var dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+
+  // longestHop: the longest resolved link of a packet group's paths
+  // ({ hopPositions } from live.js resolveHopPositions), or null. A link is
+  // two entries next to each other on the route (seq differs by one, so a
+  // dropped unknown hop between them breaks it), both known, neither a ghost
+  // nor uncertain. Returns { km, from, to, path } with [lat, lng] ends in
+  // the route's direction and the index of the path that holds it.
+  function longestHop(paths) {
     var best = null;
     for (var i = 0; i < (paths || []).length; i++) {
-      var hp = paths[i].hopPositions;
-      if (hp && hp.length >= 2 && (!best || hp.length > best.length)) best = hp;
+      var hp = paths[i].hopPositions || [];
+      for (var j = 1; j < hp.length; j++) {
+        var a = hp[j - 1], b = hp[j];
+        if (!a.known || !b.known || a.ghost || b.ghost || a.uncertain || b.uncertain) continue;
+        if (a.seq == null || b.seq !== a.seq + 1 || !a.pos || !b.pos) continue;
+        var from = [Number(a.pos[0]), Number(a.pos[1])], to = [Number(b.pos[0]), Number(b.pos[1])];
+        var km = hopKm(from, to);
+        if (isFinite(km) && (!best || km > best.km)) best = { km: km, from: from, to: to, path: i };
+      }
     }
     return best;
   }
 
-  // santaRoute: constant speed along the points ([lat, lng]), one
-  // SANTA.segmentMs per hop within [minFlightMs, maxFlightMs].
-  function santaRoute(points) {
-    var cum = [0];
-    for (var i = 1; i < points.length; i++) {
-      var dy = points[i][0] - points[i - 1][0], dx = points[i][1] - points[i - 1][1];
-      cum.push(cum[i - 1] + Math.sqrt(dx * dx + dy * dy));
-    }
-    var total = cum[cum.length - 1];
-    function seg(f) {
-      var dist = Math.max(0, Math.min(1, f)) * total;
-      var k = 1;
-      while (k < cum.length - 1 && cum[k] < dist) k++;
-      return { k: k, dist: dist };
-    }
-    return {
-      duration: Math.max(SANTA.minFlightMs, Math.min(SANTA.maxFlightMs, (points.length - 1) * SANTA.segmentMs)),
-      at: function (f) {
-        if (!(total > 0)) return points[0].slice();
-        var s = seg(f), a = points[s.k - 1], b = points[s.k];
-        var len = cum[s.k] - cum[s.k - 1];
-        var u = len > 0 ? (s.dist - cum[s.k - 1]) / len : 1;
-        return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
-      },
-      headingEast: function (f) {
-        if (!(total > 0)) return false;
-        var s = seg(f);
-        return points[s.k][1] > points[s.k - 1][1];
-      },
-    };
+  // ── The sleigh ───────────────────────────────────────────────────────────
+  // spriteTransform: the sprite faces west; mirror it for an eastward leg
+  // and rotate it onto the leg (screen angle in degrees, y down).
+  function spriteTransform(angle) {
+    if (Math.abs(angle) < 90) return 'rotate(' + angle.toFixed(1) + 'deg) scaleX(-1)';
+    var r = angle > 0 ? angle - 180 : angle + 180;
+    return 'rotate(' + r.toFixed(1) + 'deg)';
   }
 
   // santaSvg: two reindeer, reins, a sleigh and Santa, facing west (the
@@ -273,83 +172,141 @@
     return svg;
   }
 
-  // flySanta: one flight on the Leaflet map; onDone() when it has landed or
-  // was cancelled.
+  // flySanta: one flight along a packet's route (`points`, [lat, lng], the
+  // same positions animatePath walks). hop(i, n) is animatePath's per-hop
+  // call: the packet is at point i of n; the sleigh then flies leg i -> i+1
+  // in SANTA.legMs (x speed(), held while paused()), or fades out after the
+  // last point. No hop within SANTA.stallMs (not paused) lands it.
+  // onDone(started) when it has landed or was cancelled; started is false
+  // when the packet never reached its first hop.
   function flySanta(deps, points, onDone) {
     var L = deps.L, map = deps.map, doc = deps.doc;
     var raf = deps.raf || function (fn) { return requestAnimationFrame(fn); };
     var caf = deps.caf || function (id) { cancelAnimationFrame(id); };
-    var now = deps.now || function () { return performance.now(); };
-    var pane = map.getPane('seasonalSanta') || map.createPane('seasonalSanta');
-    pane.style.zIndex = '640'; // above markers (600), under tooltips (650) and popups (700)
-    pane.style.pointerEvents = 'none';
-    var route = santaRoute(points);
-    var el = doc.createElement('div');
-    el.className = 'live-santa-body';
-    el.appendChild(santaSvg(doc));
-    var marker = L.marker(route.at(0), {
-      icon: L.divIcon({ className: 'live-santa', html: el, iconSize: [120, 40], iconAnchor: [60, 20] }),
-      pane: 'seasonalSanta', interactive: false, keyboard: false,
-    }).addTo(map);
-    var t0 = now(), rafId = null, east = null, done = false;
+    var later = deps.setTimeout || function (fn, ms) { return setTimeout(fn, ms); };
+    var unlater = deps.clearTimeout || function (id) { clearTimeout(id); };
+    var speed = deps.speed || function () { return 1; };
+    var paused = deps.paused || function () { return false; };
+    var el = null, marker = null, rafId = null, timer = null, done = false;
+    var leg = null, landing = null, last = null;
+
+    function project(ll, z) { var p = map.project(ll, z); return [p.x, p.y]; }
+    function place(a, b, f) {
+      var z = map.getZoom(), p = project(a, z), q = project(b, z);
+      var ll = map.unproject([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f], z);
+      marker.setLatLng([ll.lat, ll.lng]);
+    }
+    function arm() {
+      if (timer != null) unlater(timer);
+      timer = later(function () {
+        timer = null;
+        if (paused()) arm(); else finish();
+      }, SANTA.stallMs);
+    }
+    function wake() { if (rafId == null && !done) { last = null; rafId = raf(frame); } }
     function finish() {
       if (done) return;
       done = true;
       if (rafId != null) caf(rafId);
-      rafId = null;
-      map.removeLayer(marker);
-      if (onDone) onDone();
+      if (timer != null) unlater(timer);
+      rafId = null; timer = null;
+      if (marker) map.removeLayer(marker);
+      if (onDone) onDone(!!marker);
     }
-    function frame() {
-      rafId = null;
-      var f = (now() - t0) / route.duration;
-      if (f >= 1) { finish(); return; }
-      marker.setLatLng(route.at(f));
-      var e = route.headingEast(f);
-      if (e !== east) { east = e; el.classList.toggle('is-east', e); }
-      el.style.opacity = String(Math.min(1, f / 0.08, (1 - f) / 0.08));
-      rafId = raf(frame);
+    function show(at) {
+      var pane = map.getPane('seasonalSanta') || map.createPane('seasonalSanta');
+      pane.style.zIndex = '640'; // above markers (600), under tooltips (650) and popups (700)
+      pane.style.pointerEvents = 'none';
+      el = doc.createElement('div');
+      el.className = 'live-santa-body';
+      el.appendChild(santaSvg(doc));
+      marker = L.marker(at, {
+        icon: L.divIcon({ className: 'live-santa', html: el, iconSize: [120, 40], iconAnchor: [60, 20] }),
+        pane: 'seasonalSanta', interactive: false, keyboard: false,
+      }).addTo(map);
     }
-    el.style.opacity = '0';
-    rafId = raf(frame);
-    return { cancel: finish, element: function () { return el; } };
+    function frame(now) {
+      rafId = null;
+      var dt = last == null ? 0 : Math.min(32, now - last);
+      last = now;
+      if (!paused()) {
+        if (leg) leg.f = Math.min(1, leg.f + dt * speed() / SANTA.legMs);
+        if (landing) landing.f = Math.min(1, landing.f + dt / SANTA.landMs);
+      }
+      if (leg) place(leg.a, leg.b, leg.f);
+      if (landing) {
+        el.style.opacity = String(1 - landing.f);
+        if (landing.f >= 1) { finish(); return; }
+      }
+      // Idle while it waits at a node for the packet's next hop.
+      if ((leg && leg.f < 1) || landing) rafId = raf(frame);
+    }
+
+    arm();
+    return {
+      hop: function (i, n) {
+        if (done || landing || !(i >= 0) || i >= points.length) return;
+        if (!marker) show(points[i]);
+        arm();
+        if (i >= n - 1 || i >= points.length - 1) {
+          leg = null;
+          marker.setLatLng(points[i]);
+          landing = { f: 0 };
+        } else {
+          leg = { a: points[i], b: points[i + 1], f: 0 };
+          var pa = map.latLngToContainerPoint(leg.a), pb = map.latLngToContainerPoint(leg.b);
+          el.style.transform = spriteTransform(Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI);
+          marker.setLatLng(leg.a);
+        }
+        wake();
+      },
+      cancel: finish,
+      element: function () { return el; },
+    };
   }
 
-  // create: the whole effect for one Live mount.
+  // create: the effect for one Live mount. Nothing flies before start() or
+  // after stop(); stop() lands a sleigh that is in the air.
   function create(deps) {
     var now = deps.now || function () { return performance.now(); };
-    var snow = createSnow(deps);
+    // canAnimate: the packet's path will be drawn (animatePath skips a path
+    // past its concurrency cap, and the sleigh only moves with the packet).
+    var canAnimate = deps.canAnimate || function () { return true; };
     var gate = createSantaGate();
-    var flight = null;
+    var flight = null, on = false;
     return {
-      start: function () { snow.start(); },
+      start: function () { on = true; },
       stop: function () {
-        snow.stop();
+        on = false;
         if (flight) flight.cancel();
         flight = null;
       },
-      // onPacket: once per packet group. hops = its longest path's hop
-      // count; route = the longest resolved hop positions ({pos}) or null.
-      onPacket: function (hops, route) {
-        snow.onPacket();
-        if (!snow.canvas()) return;
-        var canFly = !!(route && route.length >= 2 && deps.map && deps.L && !deps.doc.hidden);
-        if (!gate.offer(now(), hops, canFly)) return;
-        var pts = route.map(function (h) { return [Number(h.pos[0]), Number(h.pos[1])]; });
-        flight = flySanta(deps, pts, function () { flight = null; gate.land(); });
+      // onPacket: once per packet group, with longestHop(paths) and the
+      // paths. Returns { path, onHop } when the sleigh is to follow
+      // paths[path]: live.js passes onHop to that path's animatePath.
+      onPacket: function (hop, paths) {
+        if (!on || !hop || !(hop.km >= SANTA.longHopKm) || gate.flying()) return null;
+        var hp = paths && paths[hop.path] && paths[hop.path].hopPositions;
+        var points = [];
+        for (var i = 0; hp && i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
+        var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate();
+        if (!gate.offer(now(), hop.km, canFly)) return null;
+        var f = flySanta(deps, points, function (started) {
+          if (flight === f) flight = null;
+          if (started) gate.land(); else gate.refund();
+        });
+        flight = f;
+        return { path: hop.path, onHop: function (i, n) { f.hop(i, n); } };
       },
-      snowCount: snow.count,
-      snowRunning: snow.running,
       santaFlying: function () { return !!flight; },
     };
   }
 
   window.LiveSeasonal = {
-    DEFAULTS: DEFAULTS, SNOW: SNOW, SANTA: SANTA, STORAGE_KEY: 'live-seasonal-off',
-    resolveConfig: resolveConfig, inWindow: inWindow, decide: decide,
-    prefersReducedMotion: prefersReducedMotion, touchOnly: touchOnly,
-    flakeCap: flakeCap, createRateMeter: createRateMeter, burstSize: burstSize,
-    createSnow: createSnow, createSantaGate: createSantaGate, longestRoute: longestRoute,
-    santaRoute: santaRoute, flySanta: flySanta, create: create,
+    SANTA: SANTA, STORAGE_KEY: 'live-seasonal-off',
+    resolveConfig: resolveConfig, decide: decide,
+    prefersReducedMotion: prefersReducedMotion, reducedMotionQuery: reducedMotionQuery,
+    createSantaGate: createSantaGate, hopKm: hopKm, longestHop: longestHop,
+    spriteTransform: spriteTransform, santaSvg: santaSvg, flySanta: flySanta, create: create,
   };
 })();

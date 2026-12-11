@@ -1,32 +1,36 @@
 /**
- * E2E: Live seasonal overlay (snow + sleigh), live-seasonal.js and the
- * shared canvas overlay live-overlay.js.
+ * E2E: Live seasonal overlay, Santa (live-seasonal.js).
  *
- * The browser clock is installed at a fixed date (page.clock.install, then
- * running in real time), so the date window does not depend on when CI runs.
- * The app's WebSocket is replaced with page.routeWebSocket, which sends the
- * packet frames.
+ * The server's live.seasonal block is replaced per context through a route
+ * on /api/config/client (the fixture server has none, so it is off). The
+ * app's WebSocket is replaced with page.routeWebSocket, which sends the
+ * packet frames. Routes use 3-byte prefixes of fixture nodes, picked by
+ * distance (map.distance), so each hop's length is known.
  *
- *   1. Inside the window (Dec 15) at 1280x800: one canvas, pointer-events
- *      none, the ❄️ toggle visible and on; injected packets reach the
- *      effect (one onPacket per packet group) and raise the flake count; a
- *      flood stays at or under the 300 cap.
- *   2. A packet with 9 resolved hops flies the sleigh: one .live-santa in
- *      the seasonalSanta pane (pointer-events none, under the popup pane);
- *      a second long packet during the flight adds no second sleigh.
- *   3. Popups stay clickable: a Leaflet popup opened under the snow (and a
- *      flying sleigh) takes the click on its button.
- *   4. VCR: a rewind replays stubbed DB packets; they reach the effect in
+ *   1. enabled:true at 1280x800: the sleigh toggle visible and on with
+ *      Santa / sleigh labels, a controller, no overlay canvas.
+ *   2. Short hops and a far pair with an unresolved hop between them fly
+ *      nothing; the packets reach the effect.
+ *   3. A route a -> b -> c with a long a -> b hop: one sleigh in the
+ *      seasonalSanta pane (pointer-events none, under the popup pane) that
+ *      follows the packet: it starts on a, stays on the route (sampled every
+ *      frame), reaches b one packet leg (660 ms) later, ends on c and fades,
+ *      facing its way on each leg. A second long route during the flight
+ *      adds nothing; one right after it adds nothing either (10 min gap);
+ *      no rAF from live-seasonal.js once it has landed (idle).
+ *   4. Popups stay clickable: a Leaflet popup under a flying sleigh takes
+ *      the click on its button.
+ *   5. VCR: a rewind replays stubbed DB packets; they reach the effect in
  *      REPLAY mode.
- *   5. The toggle off removes the canvas and schedules no further rAF from
- *      the overlay; it is saved, so a reload starts off with no canvas and
- *      the toggle unchecked.
- *   6. Outside the window (Nov 15): no canvas, no toggle, no controller,
- *      even with packets. The kill switch (enabled:false) does the same
- *      inside the window.
- *   7. Reduced motion: the toggle shows, no canvas, no falling snow.
- *   8. A 375x560 touch phone: canvas, flood stays at or under 120.
- *   9. Leaving Live removes the canvas and the controller; no page error.
+ *   6. The toggle off removes a sleigh in flight and its rAF; it is saved,
+ *      so a reload starts off and a long hop flies nothing.
+ *   7. Leaving Live with a sleigh in flight removes it; no page error.
+ *   8. The default (no live.seasonal) and enabled:false: no toggle, no
+ *      controller, no pane, no sleigh. The old from/to keys are ignored.
+ *   9. Reduced motion: the toggle shows off and disabled with the reason,
+ *      nothing flies; switching the media query off and on again turns
+ *      Santa on and off live.
+ *  10. A 375x560 touch phone: the sleigh follows the route, no canvas.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-seasonal-overlay-e2e.js
  */
@@ -43,8 +47,8 @@ async function step(name, fn) {
 }
 function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
 
-const IN_WINDOW = new Date(2026, 11, 15, 12, 0, 0);   // Dec 15, local
-const OUT_WINDOW = new Date(2026, 10, 15, 12, 0, 0);  // Nov 15, local
+const ON = { enabled: true };
+const LEG_MS = 660;
 
 let seq = 0;
 function packet(hops, extra) {
@@ -58,23 +62,33 @@ function packet(hops, extra) {
   }, extra || {}) };
 }
 
+// open: a context whose /api/config/client carries `seasonal` (unless
+// opts.seasonal is null: the server's own block, off on the fixture).
 async function open(browser, opts) {
   opts = opts || {};
   const ctx = await browser.newContext(Object.assign({ viewport: opts.viewport || { width: 1280, height: 800 } },
     opts.touch ? { hasTouch: true, isMobile: true } : {}, opts.reducedMotion ? { reducedMotion: 'reduce' } : {}));
   const h = { ctx, sockets: [], errors: [] };
-  if (opts.seasonal) {
+  const seasonal = opts.seasonal === undefined ? ON : opts.seasonal;
+  if (seasonal) {
     await ctx.route(/\/api\/config\/client(\?|$)/, async (route) => {
       const res = await route.fetch();
       const body = await res.json();
-      body.seasonal = opts.seasonal;
+      body.seasonal = seasonal;
       await route.fulfill({ response: res, json: body });
     });
   }
   await ctx.routeWebSocket(/.*/, (ws) => { h.sockets.push(ws); });
   const page = await ctx.newPage();
-  await page.clock.install({ time: opts.time || IN_WINDOW });
-  if (opts.storageOff) await page.addInitScript(() => localStorage.setItem('live-seasonal-off', 'true'));
+  // Count requestAnimationFrame calls made from live-seasonal.js.
+  await page.addInitScript(() => {
+    window.__santaRaf = 0;
+    const orig = window.requestAnimationFrame;
+    window.requestAnimationFrame = function (fn) {
+      if (/live-seasonal\.js/.test(new Error().stack || '')) window.__santaRaf++;
+      return orig.call(window, fn);
+    };
+  });
   page.on('pageerror', (e) => h.errors.push(String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')));
   h.page = page;
   h.send = async (frames) => {
@@ -89,13 +103,14 @@ async function open(browser, opts) {
     await page.evaluate(() => window.MeshConfigReady);
     await page.waitForTimeout(300); // initSeasonal runs after the config promise
   };
-  // spy counts onPacket calls of the current controller, with the VCR mode.
+  // spy records onPacket calls of the current controller: the long hop's
+  // km (0 for none) and the VCR mode.
   h.spy = () => page.evaluate(() => {
     const s = window._liveSeasonal();
     window.__seasonalCalls = [];
     const orig = s.onPacket;
-    s.onPacket = function (hops, route) {
-      window.__seasonalCalls.push({ hops, route: route ? route.length : 0, mode: window._liveVCR().mode });
+    s.onPacket = function (hop) {
+      window.__seasonalCalls.push({ km: hop ? hop.km : 0, mode: window._liveVCR().mode });
       return orig.apply(this, arguments);
     };
   });
@@ -103,125 +118,224 @@ async function open(browser, opts) {
 }
 
 function state() {
-  const c = document.getElementById('liveSeasonalCanvas');
   const label = document.getElementById('liveSeasonalLabel');
   const toggle = document.getElementById('liveSeasonalToggle');
   const s = window._liveSeasonal && window._liveSeasonal();
   return {
-    canvas: !!c, pe: c ? getComputedStyle(c).pointerEvents : null,
-    canvases: document.querySelectorAll('#liveSeasonalCanvas').length,
+    canvas: !!document.getElementById('liveSeasonalCanvas'),
     label: !!label && getComputedStyle(label).display !== 'none',
+    title: label ? label.title : '',
     checked: !!toggle && toggle.checked,
-    controller: !!s, count: s ? s.snowCount() : 0, running: s ? s.snowRunning() : false,
+    disabled: !!toggle && toggle.disabled,
+    controller: !!s, flying: s ? s.santaFlying() : false,
     santas: document.querySelectorAll('.live-santa').length,
+    pane: !!(window._liveGetMap && window._liveGetMap() && window._liveGetMap().getPane('seasonalSanta')),
   };
 }
 
-// hopPrefixes: n positioned nodes' 3-byte prefixes, nearest the map centre
-// first so the route stays on screen.
-async function hopPrefixes(page, n) {
-  return page.evaluate((n) => {
+// pickRoute: positioned fixture nodes with unique 3-byte prefixes for a
+// route a -> b (minKm..maxKm) -> c (5..60 km from b), all inside the view
+// kept 80 px from its edges when `visible`; their container points. Under
+// ~180 km: the client's prefix resolver drops a hop past MAX_HOP_DIST (1.8
+// deg, ~200 km) as unreliable, and an unresolved hop is no link. It waits
+// for the node list, which a VCR resume-live clears and reloads.
+async function pickRoute(page, o) {
+  await page.waitForFunction(() => Object.values(window._liveNodeData() || {}).filter((x) => x.lat && x.lon && x.public_key).length >= 20, null, { timeout: 10000 });
+  const r = await page.evaluate((o) => {
     const map = window._liveGetMap();
-    const c = map.getCenter();
-    const nodes = Object.values(window._liveNodeData()).filter((x) => x.lat && x.lon && x.public_key)
-      .sort((a, b) => map.distance(c, [a.lat, a.lon]) - map.distance(c, [b.lat, b.lon]));
-    const seen = new Set(), out = [];
-    for (const x of nodes) {
-      const p = x.public_key.slice(0, 6).toLowerCase();
-      if (seen.has(p)) continue;
-      seen.add(p); out.push(p);
-      if (out.length === n) break;
+    const size = map.getSize();
+    const count = {};
+    const all = Object.values(window._liveNodeData()).filter((x) => x.lat && x.lon && x.public_key);
+    for (const x of all) { const p = x.public_key.slice(0, 6).toLowerCase(); count[p] = (count[p] || 0) + 1; }
+    const nodes = all.filter((x) => count[x.public_key.slice(0, 6).toLowerCase()] === 1).map((x) => {
+      const pt = map.latLngToContainerPoint([x.lat, x.lon]);
+      return { p: x.public_key.slice(0, 6).toLowerCase(), ll: [x.lat, x.lon], x: pt.x, y: pt.y };
+    });
+    const inside = (n) => n.x >= 80 && n.y >= 80 && n.x <= size.x - 80 && n.y <= size.y - 80;
+    const pool = o.visible ? nodes.filter(inside) : nodes;
+    const km = (a, b) => map.distance(a.ll, b.ll) / 1000;
+    for (const a of pool) {
+      for (const b of pool) {
+        const ab = km(a, b);
+        if (a === b || ab < o.minKm || ab >= o.maxKm) continue;
+        if (!o.third) return { km: ab, nodes: [a, b] };
+        const c = pool.find((x) => x !== a && x !== b && km(b, x) >= 5 && km(b, x) < 60);
+        if (c) return { km: ab, nodes: [a, b, c] };
+      }
     }
-    return out;
-  }, n);
+    return null;
+  }, Object.assign({ minKm: 110, maxKm: 180, visible: false, third: true }, o));
+  assert(r, 'the fixture has a route for ' + JSON.stringify(o));
+  r.hops = r.nodes.map((n) => n.p);
+  return r;
 }
+const pickShort = (page) => pickRoute(page, { minKm: 5, maxKm: 60, third: false });
 
-async function maxCountWhileFlooding(h, n, perBatch) {
-  let max = 0;
-  for (let sent = 0; sent < n; sent += perBatch) {
-    const batch = [];
-    for (let i = 0; i < perBatch; i++) batch.push(packet([]));
-    await h.send(batch);
-    await h.page.waitForTimeout(40);
-    max = Math.max(max, (await h.page.evaluate(state)).count);
+// startTrack samples the sleigh's centre (map container px) and its
+// transform every frame until it has come and gone.
+function startTrack(page) {
+  return page.evaluate(() => {
+    window.__track = { pts: [], done: false };
+    const box = () => window._liveGetMap().getContainer().getBoundingClientRect();
+    (function f() {
+      const el = document.querySelector('.live-santa');
+      if (el) {
+        const r = el.getBoundingClientRect(), b = box();
+        const body = document.querySelector('.live-santa-body');
+        window.__track.pts.push({ t: performance.now(), x: r.left + r.width / 2 - b.left, y: r.top + r.height / 2 - b.top,
+          tf: body.style.transform, op: Number(getComputedStyle(body).opacity) });
+      } else if (window.__track.pts.length) { window.__track.done = true; return; }
+      requestAnimationFrame(f);
+    })();
+  });
+}
+async function endTrack(page) {
+  await page.waitForFunction(() => window.__track && window.__track.done, null, { timeout: 15000 });
+  return page.evaluate(() => window.__track);
+}
+// flyRoute sends the route and waits for the one sleigh. It first waits
+// for earlier packet animations to drain: Santa only takes a packet whose
+// path animatePath will draw (below MAX_CONCURRENT_ANIMS).
+async function flyRoute(h, route) {
+  await h.page.waitForFunction(() => Number((document.getElementById('liveAnimCount') || {}).textContent || 0) < 5, null, { timeout: 10000 });
+  await h.send(packet(route.hops));
+  await h.page.waitForFunction(() => document.querySelectorAll('.live-santa').length === 1, null, { timeout: 5000 });
+}
+// toggleOffOn: a fresh controller (its 10 min gap starts over).
+async function toggleOffOn(page) {
+  await page.evaluate(() => { const t = document.getElementById('liveSeasonalToggle'); t.click(); t.click(); });
+  await page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 3000 });
+}
+// distToRoute: px from p to the polyline through pts.
+function distToRoute(p, pts) {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+    best = Math.min(best, Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy));
   }
-  for (let i = 0; i < 10; i++) { await h.page.waitForTimeout(100); max = Math.max(max, (await h.page.evaluate(state)).count); }
-  return max;
+  return best;
+}
+// checkFollows: the sampled flight followed route r leg by leg.
+async function checkFollows(page, tr, r) {
+  const pts = r.nodes;
+  const first = tr.pts[0];
+  assert(Math.hypot(first.x - pts[0].x, first.y - pts[0].y) < 6, 'starts on the first node: ' + JSON.stringify({ first, a: pts[0] }));
+  const worst = Math.max.apply(null, tr.pts.map((p) => distToRoute(p, pts)));
+  assert(worst < 6, 'stays on the route (no edge-to-edge path): worst ' + worst.toFixed(1) + ' px');
+  const end = pts[pts.length - 1], last = tr.pts[tr.pts.length - 1];
+  assert(Math.hypot(last.x - end.x, last.y - end.y) < 6, 'ends on the last node: ' + JSON.stringify({ last, end }));
+  // In step: it reaches node k about k packet legs after the start.
+  for (let k = 1; k < pts.length; k++) {
+    const hit = tr.pts.find((p) => Math.hypot(p.x - pts[k].x, p.y - pts[k].y) < 3);
+    assert(hit, 'reaches node ' + k);
+    const dt = hit.t - first.t;
+    assert(Math.abs(dt - k * LEG_MS) < 250, 'node ' + k + ' at ' + dt.toFixed(0) + ' ms, want ~' + k * LEG_MS);
+  }
+  const total = last.t - first.t;
+  assert(total > (pts.length - 1) * LEG_MS && total < (pts.length - 1) * LEG_MS + 1200, 'flight ' + total.toFixed(0) + ' ms');
+  assert(tr.pts.some((p) => p.op < 1), 'it fades out at the end');
+  // Faces its way on each leg.
+  const want = await page.evaluate((pts) => pts.slice(1).map((b, i) =>
+    window.LiveSeasonal.spriteTransform(Math.atan2(b.y - pts[i].y, b.x - pts[i].x) * 180 / Math.PI)), pts);
+  const seen = [];
+  for (const p of tr.pts) if (seen[seen.length - 1] !== p.tf) seen.push(p.tf);
+  assert(JSON.stringify(seen.slice(0, want.length)) === JSON.stringify(want), 'faces each leg: ' + JSON.stringify({ seen, want }));
+  return total;
 }
 
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
-  console.log('Live seasonal overlay E2E against ' + BASE);
+  console.log('Live seasonal overlay (Santa) E2E against ' + BASE);
 
-  // 1-5: desktop inside the window.
   const d = await open(browser, {});
   await d.goto();
 
-  await step('inside the window: one canvas, pointer-events none, the toggle on', async () => {
-    await d.page.waitForFunction(() => !!document.getElementById('liveSeasonalCanvas'), null, { timeout: 5000 });
+  await step('enabled: the sleigh toggle on, a controller, no overlay canvas', async () => {
+    await d.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
     const s = await d.page.evaluate(state);
-    assert(s.canvases === 1, 'one canvas: ' + JSON.stringify(s));
-    assert(s.pe === 'none', 'pointer-events ' + s.pe);
-    assert(s.label && s.checked, 'toggle visible and on: ' + JSON.stringify(s));
-    assert(s.running, 'base snowfall runs');
+    assert(s.label && s.checked && !s.disabled && s.controller, 'toggle visible and on: ' + JSON.stringify(s));
+    assert(!s.canvas, 'no overlay canvas: ' + JSON.stringify(s));
+    const t = await d.page.evaluate(() => ({ title: document.getElementById('liveSeasonalLabel').title,
+      aria: document.getElementById('liveSeasonalToggle').getAttribute('aria-label'), desc: document.getElementById('seasonalDesc').textContent }));
+    assert(/santa/i.test(t.title) && /sleigh/i.test(t.aria) && /sleigh/i.test(t.desc), 'labels say Santa / sleigh: ' + JSON.stringify(t));
+    assert(!/snow|❄/i.test(t.title + t.aria + t.desc), 'no snow in the labels: ' + JSON.stringify(t));
   });
 
-  await step('injected packets reach the effect and raise the flake count', async () => {
+  await step('short hops and an unresolved gap fly nothing; packets reach the effect', async () => {
     await d.spy();
-    await d.page.waitForTimeout(500);
-    const before = (await d.page.evaluate(state)).count;
+    const short = await pickShort(d.page);
+    const far = await pickRoute(d.page, { third: false });
     const batch = [];
-    for (let i = 0; i < 20; i++) batch.push(packet([]));
+    for (let i = 0; i < 30; i++) batch.push(packet(short.hops));
+    batch.push(packet([]));
+    batch.push(packet([far.hops[0], 'f0e1d2', far.hops[1]])); // the middle hop is no fixture node
     await d.send(batch);
-    await d.page.waitForFunction(() => window.__seasonalCalls.length >= 20, null, { timeout: 5000 });
-    const after = (await d.page.evaluate(state)).count;
-    assert(after >= before + 20, 'flakes ' + before + ' -> ' + after);
+    await d.page.waitForFunction(() => window.__seasonalCalls.length >= 32, null, { timeout: 5000 });
+    await d.page.waitForTimeout(400);
+    const calls = await d.page.evaluate(() => window.__seasonalCalls);
+    assert(calls.slice(0, 30).every((c) => c.km > 0 && c.km < 100), 'short hops measured: ' + JSON.stringify(calls.slice(0, 3)));
+    assert(calls[30].km === 0, 'no hop at all: ' + JSON.stringify(calls[30]));
+    assert(calls[31].km < 100, 'no long link across the unresolved hop: ' + JSON.stringify(calls[31]));
+    const s = await d.page.evaluate(state);
+    assert(s.santas === 0 && !s.flying && !s.pane, JSON.stringify(s));
+    assert(await d.page.evaluate(() => window.__santaRaf) === 0, 'no rAF while nothing flies');
   });
 
-  await step('a flood stays at or under the 300 cap', async () => {
-    const max = await maxCountWhileFlooding(d, 900, 30);
-    assert(max <= 300, 'max ' + max);
-    assert(max >= 200, 'heavy traffic gives heavy snow: ' + max);
-  });
-
-  await step('a 9-hop packet flies one sleigh in its own pane, under popups', async () => {
-    const hops = await hopPrefixes(d.page, 9);
-    assert(hops.length === 9, 'fixture has 9 positioned nodes: ' + hops.length);
-    await d.send(packet(hops));
-    await d.page.waitForFunction(() => document.querySelectorAll('.live-santa').length === 1, null, { timeout: 5000 });
-    const calls = await d.page.evaluate(() => window.__seasonalCalls.slice(-1)[0]);
-    assert(calls.hops >= 9 && calls.route >= 2, 'route passed: ' + JSON.stringify(calls));
+  await step('a long hop: one sleigh follows the packet along its route, leg by leg, in step', async () => {
+    const r = await pickRoute(d.page, { visible: true });
+    await startTrack(d.page);
+    await flyRoute(d, r);
+    const last = await d.page.evaluate(() => window.__seasonalCalls.slice(-1)[0]);
+    assert(last.km >= 100, 'the hop is long: ' + JSON.stringify(last));
     const pane = await d.page.evaluate(() => {
-      const p = window._liveGetMap().getPane('seasonalSanta');
-      const pop = window._liveGetMap().getPane('popupPane');
-      return { pe: getComputedStyle(p).pointerEvents, z: Number(getComputedStyle(p).zIndex), popZ: Number(getComputedStyle(pop).zIndex),
-        santaPe: getComputedStyle(document.querySelector('.live-santa')).pointerEvents };
+      const map = window._liveGetMap();
+      const p = map.getPane('seasonalSanta'), s = document.querySelector('.live-santa');
+      const z = (n) => Number(getComputedStyle(map.getPane(n)).zIndex);
+      return { pe: getComputedStyle(p).pointerEvents, z: Number(getComputedStyle(p).zIndex), popZ: z('popupPane'), tipZ: z('tooltipPane'),
+        santaPe: getComputedStyle(s).pointerEvents, inPane: p.contains(s), svg: !!s.querySelector('svg.live-santa-sprite') };
     });
     assert(pane.pe === 'none' && pane.santaPe === 'none', 'pointer-events: ' + JSON.stringify(pane));
-    assert(pane.z < pane.popZ, 'under the popup pane: ' + JSON.stringify(pane));
-    await d.send(packet(hops.slice().reverse()));
-    await d.page.waitForTimeout(300);
+    assert(pane.z < pane.tipZ && pane.z < pane.popZ, 'under the tooltip and popup panes: ' + JSON.stringify(pane));
+    assert(pane.inPane && pane.svg, 'the sprite in the pane: ' + JSON.stringify(pane));
+    await d.send(packet(r.hops.slice().reverse()));
+    await d.page.waitForTimeout(150);
     assert((await d.page.evaluate(state)).santas === 1, 'one sleigh at a time');
+    const tr = await endTrack(d.page);
+    const total = await checkFollows(d.page, tr, r);
+    console.log('    ' + r.nodes.length + ' nodes, long hop ' + r.km.toFixed(0) + ' km, flight ' + total.toFixed(0) + ' ms, ' + tr.pts.length + ' frames');
+    await d.page.evaluate(() => { window.__santaRaf = 0; });
+    await d.send(packet(r.hops));
+    await d.page.waitForTimeout(1000);
+    assert((await d.page.evaluate(state)).santas === 0, 'the 10 min gap: no second flight');
+    assert(await d.page.evaluate(() => window.__santaRaf) === 0, 'idle after landing: no rAF from live-seasonal.js');
   });
 
-  await step('popups stay clickable under the snow and the sleigh', async () => {
-    const r = await d.page.evaluate(() => {
+  await step('popups stay clickable under a flying sleigh', async () => {
+    await toggleOffOn(d.page);
+    const r = await pickRoute(d.page, { visible: true });
+    await flyRoute(d, r);
+    const p = await d.page.evaluate(() => {
       const map = window._liveGetMap();
+      const s = document.querySelector('.live-santa').getBoundingClientRect(), c = map.getContainer().getBoundingClientRect();
       const btn = document.createElement('button');
       btn.id = 'seasonalPopupBtn'; btn.textContent = 'Click me';
       btn.addEventListener('click', () => { window.__popupClicked = true; });
-      window.L.popup().setLatLng(map.getCenter()).setContent(btn).openOn(map);
+      // The popup's tip at the sleigh: the button sits right over it.
+      window.L.popup().setLatLng(map.containerPointToLatLng([s.left + s.width / 2 - c.left, s.top + s.height / 2 - c.top + 45])).setContent(btn).openOn(map);
       const b = btn.getBoundingClientRect();
-      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2, overlap: !(b.right < s.left || b.left > s.right || b.bottom < s.top || b.top > s.bottom) };
     });
-    const hit = await d.page.evaluate((p) => { const e = document.elementFromPoint(p.x, p.y); return e && e.id; }, r);
+    assert(p.overlap, 'the button lies under the sleigh');
+    const hit = await d.page.evaluate((q) => { const e = document.elementFromPoint(q.x, q.y); return e && e.id; }, p);
     assert(hit === 'seasonalPopupBtn', 'hit ' + hit);
-    await d.page.mouse.click(r.x, r.y);
+    await d.page.mouse.click(p.x, p.y);
     assert(await d.page.evaluate(() => window.__popupClicked === true), 'the popup button took the click');
     await d.page.evaluate(() => window._liveGetMap().closePopup());
   });
 
   await step('VCR rewind replays packets into the effect', async () => {
+    await d.spy();
     const now = await d.page.evaluate(() => Date.now());
     const rows = [];
     for (let i = 0; i < 12; i++) {
@@ -237,88 +351,105 @@ async function maxCountWhileFlooding(h, n, perBatch) {
     await d.page.unroute(/\/api\/packets\?.*since=/);
   });
 
-  await step('the toggle off removes the canvas and the rAF loop, and is saved', async () => {
-    await d.page.evaluate(() => {
-      window.__overlayRaf = 0;
-      const orig = window.requestAnimationFrame;
-      window.requestAnimationFrame = function (fn) {
-        const st = new Error().stack || '';
-        if (/live-overlay\.js|live-seasonal\.js/.test(st)) window.__overlayRaf++;
-        return orig.call(window, fn);
-      };
-    });
-    await d.page.waitForTimeout(300);
-    assert(await d.page.evaluate(() => window.__overlayRaf) > 0, 'the wrapper sees the overlay loop while on');
-    await d.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); });
-    await d.page.evaluate(() => { window.__overlayRaf = 0; });
-    await d.page.waitForTimeout(500);
+  await step('the toggle off removes a sleigh in flight and its rAF, and is saved', async () => {
+    await toggleOffOn(d.page);
+    const r = await pickRoute(d.page);
+    await flyRoute(d, r);
+    await d.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); window.__santaRaf = 0; });
+    await d.page.waitForTimeout(400);
     const s = await d.page.evaluate(state);
-    assert(!s.canvas && !s.controller && s.santas === 0, 'all gone: ' + JSON.stringify(s));
-    assert(await d.page.evaluate(() => window.__overlayRaf) === 0, 'no rAF from the overlay after off');
-    await d.send([packet([]), packet([])]);
-    await d.page.waitForTimeout(200);
-    assert(!(await d.page.evaluate(state)).canvas, 'packets do not bring it back');
+    assert(!s.controller && s.santas === 0 && !s.checked && !s.canvas, 'all gone: ' + JSON.stringify(s));
+    assert(await d.page.evaluate(() => window.__santaRaf) === 0, 'no rAF from the sleigh after off');
+    await d.send(packet(r.hops));
+    await d.page.waitForTimeout(400);
+    assert((await d.page.evaluate(state)).santas === 0, 'a long hop flies nothing while off');
     assert(await d.page.evaluate(() => localStorage.getItem('live-seasonal-off')) === 'true', 'saved');
     await d.page.reload({ waitUntil: 'domcontentloaded' });
-    await d.page.waitForFunction(() => window._liveGetMap && window._liveGetMap(), null, { timeout: 20000 });
+    await d.page.waitForFunction(() => window._liveGetMap && window._liveGetMap() && window._liveWSHandler && window._liveWSHandler(), null, { timeout: 20000 });
     await d.page.evaluate(() => window.MeshConfigReady);
     await d.page.waitForFunction(() => getComputedStyle(document.getElementById('liveSeasonalLabel')).display !== 'none', null, { timeout: 5000 });
-    const r = await d.page.evaluate(state);
-    assert(!r.canvas && !r.checked && r.label, 'reload starts off: ' + JSON.stringify(r));
+    const rr = await d.page.evaluate(state);
+    assert(!rr.controller && !rr.checked && rr.label && !rr.disabled, 'reload starts off: ' + JSON.stringify(rr));
+    await d.send(packet((await pickRoute(d.page)).hops));
+    await d.page.waitForTimeout(400);
+    assert((await d.page.evaluate(state)).santas === 0, 'no sleigh after the reload');
     await d.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); });
-    await d.page.waitForFunction(() => !!document.getElementById('liveSeasonalCanvas'), null, { timeout: 3000 });
+    await d.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 3000 });
+    assert(await d.page.evaluate(() => localStorage.getItem('live-seasonal-off')) === 'false', 'on is saved too');
   });
 
-  await step('leaving Live removes the canvas and the controller', async () => {
+  await step('leaving Live with a sleigh in flight removes it and the controller', async () => {
+    await flyRoute(d, await pickRoute(d.page));
     await d.page.evaluate(() => { location.hash = '#/packets'; });
     await d.page.waitForTimeout(800);
-    const s = await d.page.evaluate(() => ({ c: !!document.getElementById('liveSeasonalCanvas'), s: !!(window._liveSeasonal && window._liveSeasonal()), santa: document.querySelectorAll('.live-santa').length }));
-    assert(!s.c && !s.s && !s.santa, JSON.stringify(s));
+    const s = await d.page.evaluate(() => ({ s: !!(window._liveSeasonal && window._liveSeasonal()), santa: document.querySelectorAll('.live-santa').length }));
+    assert(!s.s && !s.santa, JSON.stringify(s));
     assert(d.errors.length === 0, 'page errors: ' + d.errors.join(' || '));
   });
   await d.ctx.close();
 
-  await step('outside the window: no canvas, no toggle, no controller', async () => {
-    const h = await open(browser, { time: OUT_WINDOW });
+  async function longHopFliesNothing(h) {
+    await h.send(packet((await pickRoute(h.page)).hops));
+    await h.page.waitForTimeout(700);
+    return h.page.evaluate(state);
+  }
+
+  await step('the default (no live.seasonal on the server): nothing at all', async () => {
+    const h = await open(browser, { seasonal: null });
     await h.goto();
-    await h.send([packet([]), packet([])]);
-    await h.page.waitForTimeout(500);
-    const s = await h.page.evaluate(state);
-    assert(!s.canvas && !s.label && !s.controller, JSON.stringify(s));
+    assert(await h.page.evaluate(() => window.MC_SEASONAL_CFG && window.MC_SEASONAL_CFG.enabled === false), 'the server serves enabled:false');
+    const s = await longHopFliesNothing(h);
+    assert(!s.label && !s.controller && !s.santas && !s.pane && !s.canvas, JSON.stringify(s));
+    assert(await h.page.evaluate(() => window.__santaRaf) === 0, 'no rAF');
     await h.ctx.close();
   });
 
-  await step('kill switch: enabled:false inside the window shows nothing', async () => {
-    const h = await open(browser, { seasonal: { enabled: false, from: '12-01', to: '01-06' } });
+  await step('enabled:false: nothing at all', async () => {
+    const h = await open(browser, { seasonal: { enabled: false } });
     await h.goto();
-    const s = await h.page.evaluate(state);
-    assert(!s.canvas && !s.label && !s.controller, JSON.stringify(s));
+    const s = await longHopFliesNothing(h);
+    assert(!s.label && !s.controller && !s.santas && !s.pane, JSON.stringify(s));
     await h.ctx.close();
   });
 
-  await step('a configured window is honoured (11-01..11-30 on Nov 15)', async () => {
-    const h = await open(browser, { time: OUT_WINDOW, seasonal: { enabled: true, from: '11-01', to: '11-30' } });
+  await step('old from/to keys are ignored: enabled:true with a past window still flies', async () => {
+    const h = await open(browser, { seasonal: { enabled: true, from: '01-01', to: '01-02' } });
     await h.goto();
-    await h.page.waitForFunction(() => !!document.getElementById('liveSeasonalCanvas'), null, { timeout: 5000 });
+    await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
+    await flyRoute(h, await pickRoute(h.page));
     await h.ctx.close();
   });
 
-  await step('reduced motion: the toggle shows, no falling snow', async () => {
+  await step('reduced motion: the toggle off and disabled with the reason; the media query is followed live', async () => {
     const h = await open(browser, { reducedMotion: true });
     await h.goto();
-    await h.send([packet([]), packet([])]);
-    await h.page.waitForTimeout(400);
-    const s = await h.page.evaluate(state);
-    assert(s.label && !s.canvas && !s.controller, JSON.stringify(s));
+    let s = await longHopFliesNothing(h);
+    assert(s.label && s.disabled && !s.checked && !s.controller && !s.santas, 'off and disabled: ' + JSON.stringify(s));
+    assert(/reduced motion/i.test(s.title), 'says why: ' + s.title);
+    assert(/reduced motion/i.test(await h.page.evaluate(() => document.getElementById('seasonalDesc').textContent)), 'for screen readers too');
+    await h.page.emulateMedia({ reducedMotion: 'no-preference' });
+    await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 3000 });
+    s = await h.page.evaluate(state);
+    assert(s.checked && !s.disabled && !/reduced/i.test(s.title), 'back on when the preference goes: ' + JSON.stringify(s));
+    await flyRoute(h, await pickRoute(h.page));
+    await h.page.emulateMedia({ reducedMotion: 'reduce' });
+    await h.page.waitForTimeout(300);
+    s = await h.page.evaluate(state);
+    assert(s.disabled && !s.checked && !s.controller && !s.santas, 'off again, the sleigh in flight gone: ' + JSON.stringify(s));
+    assert(await h.page.evaluate(() => localStorage.getItem('live-seasonal-off')) === null, 'the saved choice is untouched');
     await h.ctx.close();
   });
 
-  await step('375x560 phone: canvas, a flood stays at or under 120', async () => {
+  await step('375x560 phone: the sleigh follows the route, no canvas', async () => {
     const h = await open(browser, { viewport: { width: 375, height: 560 }, touch: true });
     await h.goto();
-    await h.page.waitForFunction(() => !!document.getElementById('liveSeasonalCanvas'), null, { timeout: 5000 });
-    const max = await maxCountWhileFlooding(h, 600, 30);
-    assert(max <= 120 && max >= 80, 'max ' + max);
+    await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
+    const r = await pickRoute(h.page);
+    await startTrack(h.page);
+    await flyRoute(h, r);
+    const tr = await endTrack(h.page);
+    await checkFollows(h.page, tr, r);
+    assert(!(await h.page.evaluate(state)).canvas, 'no canvas');
     assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
     await h.ctx.close();
   });

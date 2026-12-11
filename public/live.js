@@ -2406,9 +2406,10 @@
   let liveDragMgr = null;
   let momentsListening = false; // the customizer-change listener is on window
   // Seasonal overlay (live-seasonal.js): the effect of this mount, null
-  // outside the date window, while the viewer has it off or under reduced
-  // motion. Outside the window nothing is created at all.
+  // when the operator has it off, while the viewer has it off or under
+  // reduced motion. Operator off: nothing is created at all.
   let seasonal = null;
+  let seasonalMq = null; // the reduced-motion query listened to while it is on
   let _momentHl = null; // { layers, timer } of the last fly-to highlight
   // #883 M1 — kiosk mode (#/live?kiosk=1, live-kiosk.js). kioskOn is read
   // from the hash once per mount; body.kiosk (never persisted) hides the
@@ -2589,8 +2590,8 @@
             <span id="matrixDesc" class="sr-only">Animate packet hex bytes flowing along paths like the Matrix</span>
             <label><input type="checkbox" id="liveMatrixRainToggle" aria-describedby="rainDesc"> Rain</label>
             <span id="rainDesc" class="sr-only">Matrix rain overlay — packets fall as hex columns</span>
-            <label id="liveSeasonalLabel" class="live-seasonal-label" style="display:none" title="Seasonal snow: heavier with more traffic"><input type="checkbox" id="liveSeasonalToggle" aria-label="Seasonal snow" aria-describedby="seasonalDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13M2.4 4.75l11.2 6.5M2.4 11.25l11.2-6.5M6.3 2.6 8 4.2l1.7-1.6M6.3 13.4 8 11.8l1.7 1.6"/></svg></label>
-            <span id="seasonalDesc" class="sr-only">Seasonal snow driven by packet activity, and a sleigh that now and then flies a packet's route</span>
+            <label id="liveSeasonalLabel" class="live-seasonal-label" style="display:none" title="Santa: a sleigh follows a packet with a long hop"><input type="checkbox" id="liveSeasonalToggle" aria-label="Santa's sleigh" aria-describedby="seasonalDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 12.5h11a2 2 0 0 0 2-2M4.5 12.5v-2M10.5 12.5v-2M3 10.5V5h4l2 3h4v2.5Z"/></svg></label>
+            <span id="seasonalDesc" class="sr-only">Santa: when a packet takes a long hop, a sleigh follows it along its route</span>
             <label><input type="checkbox" id="liveAudioToggle" aria-describedby="audioDesc"> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-music-note"/></svg> Audio</label>
             <span id="audioDesc" class="sr-only">Sonify packets — turn raw bytes into generative music</span>
             <label><input type="checkbox" id="liveFavoritesToggle" aria-describedby="favDesc"> ⭐ Favorites</label>
@@ -5159,45 +5160,71 @@
   }
 
   // Seasonal overlay. Waits for /api/config/client (window.MC_SEASONAL_CFG).
-  // Outside the date window, or with the operator's enabled:false, it
-  // returns before touching the DOM: no toggle, canvas, loop or listener.
+  // With the operator's live.seasonal.enabled not true it returns before
+  // touching the DOM: no toggle, pane, loop or listener.
+  const SEASONAL_TITLE = 'Santa: a sleigh follows a packet with a long hop';
+  const SEASONAL_DESC = 'Santa: when a packet takes a long hop, a sleigh follows it along its route';
+  const SEASONAL_REDUCED = 'Santa is off because your system asks for reduced motion';
   async function initSeasonal(generation) {
     const S = window.LiveSeasonal;
     try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
-    if (!S || generation !== liveGeneration || !map || seasonal) return;
-    let userOff = false;
-    try { userOff = localStorage.getItem(S.STORAGE_KEY) === 'true'; } catch (_) { /* private mode */ }
-    const d = S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG), date: new Date(), userOff,
-      reducedMotion: S.prefersReducedMotion(window) });
-    if (!d.visible) return;
+    if (!S || generation !== liveGeneration || !map || seasonal || seasonalMq) return;
+    if (!S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG) }).visible) return;
     const label = document.getElementById('liveSeasonalLabel');
     const toggle = document.getElementById('liveSeasonalToggle');
-    if (label && toggle && toggle.dataset.liveWired !== '1') {
-      toggle.dataset.liveWired = '1';
-      label.style.display = '';
-      toggle.checked = !userOff;
-      toggle.addEventListener('change', () => {
-        try { localStorage.setItem(S.STORAGE_KEY, toggle.checked ? 'false' : 'true'); } catch (_) { /* quota */ }
-        if (toggle.checked && !S.prefersReducedMotion(window)) startSeasonal();
-        else stopSeasonal();
-      });
-    }
-    if (d.animate) startSeasonal();
+    if (!label || !toggle || toggle.dataset.liveWired === '1') return;
+    toggle.dataset.liveWired = '1';
+    label.style.display = '';
+    toggle.addEventListener('change', () => {
+      try { localStorage.setItem(S.STORAGE_KEY, toggle.checked ? 'false' : 'true'); } catch (_) { /* quota */ }
+      applySeasonal();
+    });
+    seasonalMq = S.reducedMotionQuery(window);
+    if (seasonalMq && seasonalMq.addEventListener) seasonalMq.addEventListener('change', applySeasonal);
+    applySeasonal();
+  }
+
+  // applySeasonal: the toggle and the effect from the viewer's choice and
+  // the reduced-motion query. Under reduced motion the toggle shows off and
+  // disabled with the reason; the saved choice is kept for later.
+  function applySeasonal() {
+    const S = window.LiveSeasonal;
+    const label = document.getElementById('liveSeasonalLabel');
+    const toggle = document.getElementById('liveSeasonalToggle');
+    const desc = document.getElementById('seasonalDesc');
+    if (!S || !label || !toggle) return;
+    let userOff = false;
+    try { userOff = localStorage.getItem(S.STORAGE_KEY) === 'true'; } catch (_) { /* private mode */ }
+    const d = S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG), userOff, reducedMotion: S.prefersReducedMotion(window) });
+    toggle.disabled = d.reduced;
+    toggle.checked = !d.reduced && !userOff;
+    label.title = d.reduced ? SEASONAL_REDUCED : SEASONAL_TITLE;
+    label.classList.toggle('is-disabled', d.reduced);
+    if (desc) desc.textContent = d.reduced ? SEASONAL_REDUCED : SEASONAL_DESC;
+    if (d.animate) startSeasonal(); else stopSeasonal();
   }
 
   function startSeasonal() {
-    const container = document.getElementById('liveMap');
-    if (seasonal || !container || !map || !window.LiveSeasonal) return;
+    if (seasonal || !map || !window.LiveSeasonal) return;
     seasonal = window.LiveSeasonal.create({
-      container, doc: document, win: window, L, map,
-      coarse: window.LiveSeasonal.touchOnly(window),
-      readVar: cssVar,
+      doc: document, L, map,
+      // In step with the packet's dot (renderAnimations, tickDt).
+      speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
+      paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
+      canAnimate: () => activeAnims < MAX_CONCURRENT_ANIMS,
     });
     seasonal.start();
   }
 
   function stopSeasonal() {
     if (seasonal) { seasonal.stop(); seasonal = null; }
+  }
+
+  // teardownSeasonal: on leaving Live, the effect and the media listener.
+  function teardownSeasonal() {
+    stopSeasonal();
+    if (seasonalMq && seasonalMq.removeEventListener) seasonalMq.removeEventListener('change', applySeasonal);
+    seasonalMq = null;
   }
 
   // #883 M1 — the kiosk controller. Its tour fits the map to one area per
@@ -5546,7 +5573,6 @@
     var allPaths = [];
     var seenPathKeys = new Set();
     var hopMode = oneByteHopsMode(); // #912 M1: once per packet group
-    var seasonalHops = 0; // the longest path's hop count, for Santa
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
@@ -5557,7 +5583,6 @@
       } else {
         hops = qd.path?.hops || [];
       }
-      if (hops.length > seasonalHops) seasonalHops = hops.length;
       var pathKey = hops.join(',');
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
@@ -5580,11 +5605,9 @@
       }
     }
 
-    // --- Seasonal: a snow burst per group; Santa may fly the longest route ---
-    if (seasonal) {
-      if ((decoded.path?.hops || []).length > seasonalHops) seasonalHops = decoded.path.hops.length;
-      seasonal.onPacket(seasonalHops, window.LiveSeasonal.longestRoute(allPaths));
-    }
+    // --- Seasonal: a long hop may send Santa along this packet's route ---
+    // santa = { path, onHop } when he follows allPaths[santa.path].
+    var santa = seasonal ? seasonal.onPacket(window.LiveSeasonal.longestHop(allPaths), allPaths) : null;
 
     // --- Animate all unique paths simultaneously ---
     // First path gets audio sync hook, rest are visual-only
@@ -5602,6 +5625,7 @@
         }
       }
       firstPathDone = true;
+      if (santa && ai === santa.path) onHop = chainOnHop(onHop, santa.onHop);
       // Foreign-origin highlight: the path's own hopPositions[0] is the
       // originating node (see resolveHopPositions' sender-anchor unshift).
       // When it's flagged foreign_advert, override the type color with a
@@ -5794,6 +5818,10 @@
         raw.unshift({ key: payload.pubKey, pos: [payload.lat, payload.lon], name: payload.name || payload.pubKey.slice(0, 8), known: true });
       }
     }
+    // seq: each entry's place on the route, so a reader can tell two
+    // neighbours from two known hops with an unknown one dropped between
+    // them (live-seasonal.js longestHop).
+    for (let i = 0; i < raw.length; i++) raw[i].seq = i;
     // Hide dropped hops: no segment of what is left reads as a direct link
     // (route-render.js does the same, #1689 r1).
     if (filtered.hidden > 0) {
@@ -5827,6 +5855,15 @@
   // true, always draw this path's segments in `color` — suppresses the
   // colorByHash per-segment override below so the foreign flag (or the
   // scope) stays visible even when "Color by hash" is also enabled.
+  // chainOnHop: two animatePath per-hop hooks as one (audio and Santa).
+  function chainOnHop(a, b) {
+    if (!a) return b;
+    return function (i, n, hp) {
+      try { a(i, n, hp); } catch (e) { /* the audio hook must not stop Santa */ }
+      b(i, n, hp);
+    };
+  }
+
   function animatePath(hopPositions, typeName, color, rawHex, onHop, pktMeta, forceColor) {
     if (!animLayer || !pathsLayer) return;
     if (activeAnims >= MAX_CONCURRENT_ANIMS) return;
@@ -5940,7 +5977,8 @@
 
   // === Matrix Rain System ===
   // The canvas, its loop and listeners are LiveCanvasOverlay's
-  // (live-overlay.js): capped at RAIN_MAX_DROPS, idle when no drop falls,
+  // (live-overlay.js): capped at RAIN_MAX_DROPS (at the cap the newest
+  // drop is refused, not an old one evicted), idle when no drop falls,
   // paused while the tab is hidden.
   const RAIN_MAX_DROPS = 200;
   function startMatrixRain() {
@@ -7469,7 +7507,7 @@
     nodesLayer = pathsLayer = animLayer = heatLayer = geoFilterLayer = selectedAreaLayer = clickablePathsLayer = null;
     clickablePaths = [];
     stopMatrixRain();
-    stopSeasonal();
+    teardownSeasonal();
     // #1572 — clear body.live-fullscreen on route exit. The class hides
     // .bottom-nav (the only nav on mobile), so leaking it across SPA
     // routes strands the user. Reset state but DO NOT clear the

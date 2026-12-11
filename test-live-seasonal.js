@@ -1,10 +1,14 @@
 /* test-live-seasonal.js
- * Live seasonal overlay: unit tests for the real public/live-overlay.js
- * (the shared canvas overlay that Matrix Rain and the snow both use) and
- * public/live-seasonal.js (date window, kill switch, reduced motion, snow
- * caps, burst size against packet rate, the Santa trigger and its rate
- * limit). Loaded in a vm sandbox with a fake DOM, a fake rAF and a fake
- * clock. No browser.
+ * Live seasonal overlay (Santa): unit tests for the real
+ * public/live-seasonal.js: activation (live.seasonal.enabled only, off by
+ * default; the old from/to keys ignored), the viewer toggle and reduced
+ * motion, the long-hop trigger (threshold edges, short, unresolved, ghost,
+ * uncertain and non-adjacent hops), the rate limit, and the flight that
+ * follows the packet's route leg by leg in step with animatePath's per-hop
+ * calls (speed, pause, stall watchdog, facing, own pane under the popups,
+ * idle while it waits, removed on landing or stop). Loaded in a vm sandbox
+ * with a fake DOM, a fake Leaflet map, a fake rAF, timers and clock. No
+ * browser. The shared canvas overlay (Matrix Rain) is test-live-overlay.js.
  */
 'use strict';
 const fs = require('fs');
@@ -19,433 +23,511 @@ function test(name, fn) {
 }
 function section(t) { console.log('\n' + t); }
 
+const SRC = fs.readFileSync(path.join(__dirname, 'public/live-seasonal.js'), 'utf8');
 function load() {
   const ctx = { window: {}, console, Date, Math, Number, String, JSON, Array, Object, Set, Map, isFinite, isNaN };
   vm.createContext(ctx);
-  for (const f of ['public/live-overlay.js', 'public/live-seasonal.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
+  vm.runInContext(SRC, ctx, { filename: 'public/live-seasonal.js' });
+  return ctx.window.LiveSeasonal;
+}
+const S = load();
+const near = (a, b, eps) => Math.abs(a - b) <= (eps == null ? 1e-6 : eps);
+
+section('LiveSeasonal — what is left');
+
+test('no snow, no canvas, no date window, no hex colours in the module', () => {
+  for (const k of ['SNOW', 'createSnow', 'flakeCap', 'burstSize', 'createRateMeter', 'touchOnly', 'DEFAULTS',
+    'inWindow', 'screenCrossing', 'planFlight', 'flightMs', 'santaRoute', 'longestRoute']) {
+    assert.strictEqual(S[k], undefined, k + ' still exported');
   }
-  return { O: ctx.window.LiveCanvasOverlay, S: ctx.window.LiveSeasonal };
-}
-const { O, S } = load();
-
-// ── Fake DOM, rAF and clock ───────────────────────────────────────────────
-function listeners() {
-  const map = {};
-  return {
-    map,
-    addEventListener(t, fn) { (map[t] = map[t] || []).push(fn); },
-    removeEventListener(t, fn) { map[t] = (map[t] || []).filter((f) => f !== fn); },
-    fire(t) { (map[t] || []).slice().forEach((fn) => fn({})); },
-    count(t) { return (map[t] || []).length; },
-  };
-}
-function fakeCtx() {
-  const calls = { fill: 0, stroke: 0, clear: 0, arc: 0, text: 0 };
-  return {
-    calls, font: '', fillStyle: '', strokeStyle: '', shadowColor: '', shadowBlur: 0, lineWidth: 1, globalAlpha: 1,
-    clearRect() { calls.clear++; }, beginPath() {}, moveTo() {}, arc() { calls.arc++; },
-    fill() { calls.fill++; }, stroke() { calls.stroke++; }, fillText() { calls.text++; },
-  };
-}
-function env(width, height) {
-  const doc = Object.assign(listeners(), { hidden: false });
-  const win = listeners();
-  let now = 1000, seq = 0;
-  const frames = new Map();
-  const canvases = [];
-  doc.createElement = (tag) => {
-    assert.strictEqual(tag, 'canvas');
-    const c = { tagName: 'CANVAS', id: '', style: {}, width: 0, height: 0, parentNode: null, ctx: fakeCtx(),
-      getContext() { return this.ctx; }, remove() { if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } };
-    canvases.push(c);
-    return c;
-  };
-  const container = { clientWidth: width || 1280, clientHeight: height || 800, children: [],
-    appendChild(c) { c.parentNode = this; this.children.push(c); return c; } };
-  const raf = (fn) => { const id = ++seq; frames.set(id, fn); return id; };
-  const caf = (id) => { frames.delete(id); };
-  return {
-    doc, win, container, canvases, raf, caf,
-    now: () => now,
-    pendingFrames: () => frames.size,
-    // tick runs one animation frame dt ms later (what the browser would do).
-    tick(dt) {
-      now += (dt == null ? 16 : dt);
-      const due = [...frames.entries()];
-      frames.clear();
-      for (const [, fn] of due) fn(now);
-    },
-    advance(ms) { now += ms; },
-  };
-}
-function overlay(e, extra) {
-  return O.create(Object.assign({
-    container: e.container, doc: e.doc, win: e.win, raf: e.raf, caf: e.caf, id: 'testOverlay', zIndex: 5,
-    maxParticles: 10,
-    draw(ctx, W, H, now, list) { for (const p of list) if (now >= p.until) p.dead = true; },
-  }, extra || {}));
-}
-
-// ── Shared canvas overlay ─────────────────────────────────────────────────
-section('LiveCanvasOverlay — lifecycle');
-
-test('start makes one canvas at the container size with pointer-events none', () => {
-  const e = env(900, 500);
-  const ov = overlay(e);
-  ov.start(); ov.start();
-  assert.strictEqual(e.container.children.length, 1);
-  const c = e.container.children[0];
-  assert.strictEqual(c.id, 'testOverlay');
-  assert.strictEqual(c.width, 900); assert.strictEqual(c.height, 500);
-  assert.ok(/pointer-events:\s*none/.test(c.style.cssText));
-  assert.ok(/z-index:\s*5/.test(c.style.cssText));
+  assert.ok(!/snow|❄|LiveCanvasOverlay|getContext|<canvas|createElement\(['"]canvas/i.test(SRC), 'no snow or canvas left');
+  assert.ok(!/\bfrom:\s*'\d\d-\d\d'|getMonth|getDate\(/.test(SRC), 'no date logic');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(SRC), 'colours come from the --seasonal-* CSS variables only');
+  assert.strictEqual(S.STORAGE_KEY, 'live-seasonal-off', 'the toggle keeps its localStorage key');
 });
 
-test('the particle cap holds: extra adds are refused', () => {
-  const e = env();
-  const ov = overlay(e, { maxParticles: 10 });
-  ov.start();
-  let ok = 0;
-  for (let i = 0; i < 500; i++) if (ov.add({ until: Infinity })) ok++;
-  assert.strictEqual(ok, 10);
-  assert.strictEqual(ov.count(), 10);
+// ── Activation ────────────────────────────────────────────────────────────
+section('LiveSeasonal — activation');
+
+test('off by default: no config, an empty block, or anything but true', () => {
+  for (const raw of [null, undefined, {}, { enabled: false }, { enabled: 'true' }, { enabled: 1 }, 'on', []]) {
+    assert.strictEqual(S.resolveConfig(raw).enabled, false, JSON.stringify(raw));
+  }
+  assert.strictEqual(S.resolveConfig({ enabled: true }).enabled, true);
 });
 
-test('a function cap is re-read on every add (resize to a phone lowers it)', () => {
-  const e = env();
-  let cap = 8;
-  const ov = overlay(e, { maxParticles: () => cap });
-  ov.start();
-  for (let i = 0; i < 20; i++) ov.add({ until: Infinity });
-  assert.strictEqual(ov.count(), 8);
-  cap = 3;
-  assert.strictEqual(ov.add({ until: Infinity }), false);
+test('the old from/to keys are ignored, whatever their value', () => {
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ enabled: true, from: '12-01', to: '01-06' }))), { enabled: true });
+  assert.strictEqual(S.resolveConfig({ from: '01-01', to: '12-31' }).enabled, false);
+  const d = S.decide({ cfg: S.resolveConfig({ enabled: true, from: '01-01', to: '01-02' }), userOff: false, reducedMotion: false });
+  assert.strictEqual(d.animate, true, 'no date window decides anything');
 });
 
-test('the rAF loop stops when no particle is left and nothing is due', () => {
-  const e = env();
-  const ov = overlay(e);
-  ov.start();
-  assert.strictEqual(ov.running(), false, 'idle overlay schedules no frame');
-  assert.strictEqual(e.pendingFrames(), 0);
-  ov.add({ until: e.now() + 50 });
-  assert.strictEqual(ov.running(), true);
-  e.tick(16); e.tick(16);
-  assert.strictEqual(ov.running(), true);
-  e.tick(40);
-  assert.strictEqual(ov.count(), 0);
-  assert.strictEqual(ov.running(), false);
-  assert.strictEqual(e.pendingFrames(), 0);
+test('operator off: nothing shows and nothing flies', () => {
+  const d = S.decide({ cfg: S.resolveConfig({ enabled: false }), userOff: false, reducedMotion: false });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: false, animate: false, reduced: false });
+  assert.strictEqual(S.decide({}).visible, false, 'no config at all');
 });
 
-test('isDue keeps the loop alive without particles (base snowfall)', () => {
-  const e = env();
-  let due = true;
-  const ov = overlay(e, { isDue: () => due });
-  ov.start();
-  assert.strictEqual(ov.running(), true);
-  e.tick(); e.tick();
-  assert.strictEqual(ov.running(), true);
-  due = false; e.tick();
-  assert.strictEqual(ov.running(), false);
+test('operator on: the toggle shows and Santa may fly', () => {
+  const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff: false, reducedMotion: false });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: true, animate: true, reduced: false });
 });
 
-test('document.hidden: the loop pauses and adds are dropped, not queued', () => {
-  const e = env();
-  const ov = overlay(e);
-  ov.start();
-  ov.add({ until: Infinity });
-  assert.strictEqual(ov.running(), true);
-  e.doc.hidden = true; e.doc.fire('visibilitychange');
-  assert.strictEqual(ov.running(), false);
-  assert.strictEqual(e.pendingFrames(), 0);
-  assert.strictEqual(ov.add({ until: Infinity }), false);
-  assert.strictEqual(ov.count(), 1);
-  e.doc.hidden = false; e.doc.fire('visibilitychange');
-  assert.strictEqual(ov.running(), true);
+test('the viewer toggle off: the toggle shows, no sleigh', () => {
+  const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff: true, reducedMotion: false });
+  assert.strictEqual(d.visible, true); assert.strictEqual(d.animate, false); assert.strictEqual(d.reduced, false);
 });
 
-test('a frame that fires while hidden schedules no further frame', () => {
-  const e = env();
-  const ov = overlay(e, { isDue: () => true });
-  ov.start();
-  e.doc.hidden = true; // no visibilitychange yet
-  e.tick();
-  assert.strictEqual(e.pendingFrames(), 0);
+test('reduced motion: the toggle shows as disabled (reduced), no sleigh, whatever the saved choice', () => {
+  for (const userOff of [false, true]) {
+    const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff, reducedMotion: true });
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: true, animate: false, reduced: true });
+  }
 });
 
-test('minFrameMs skips draws but keeps the loop', () => {
-  const e = env();
-  let draws = 0;
-  const ov = overlay(e, { isDue: () => true, minFrameMs: 33, draw() { draws++; } });
-  ov.start();
-  for (let i = 0; i < 60; i++) e.tick(16.7); // ~1 s at 60 Hz
-  assert.ok(draws >= 25 && draws <= 31, 'about 30 draws a second, got ' + draws);
-});
-
-test('resize follows the container; stop removes canvas, listeners and rAF', () => {
-  const e = env(800, 600);
-  const ov = overlay(e, { isDue: () => true });
-  ov.start();
-  assert.strictEqual(e.win.count('resize'), 1);
-  assert.strictEqual(e.doc.count('visibilitychange'), 1);
-  e.container.clientWidth = 400; e.container.clientHeight = 300;
-  e.win.fire('resize');
-  assert.strictEqual(ov.canvas().width, 400);
-  ov.stop();
-  assert.strictEqual(e.container.children.length, 0);
-  assert.strictEqual(e.win.count('resize'), 0);
-  assert.strictEqual(e.doc.count('visibilitychange'), 0);
-  assert.strictEqual(e.pendingFrames(), 0);
-  assert.strictEqual(ov.canvas(), null);
-  assert.strictEqual(ov.add({ until: Infinity }), false, 'no add after stop');
-  ov.stop(); // idempotent
-});
-
-// ── Date window and activation ────────────────────────────────────────────
-section('LiveSeasonal — date window');
-
-const DEF = S.resolveConfig(null);
-const d = (y, m, day, h) => new Date(y, m - 1, day, h || 12, 0, 0);
-
-test('defaults: enabled, 12-01 to 01-06', () => {
-  assert.strictEqual(DEF.enabled, true);
-  assert.strictEqual(DEF.from, '12-01');
-  assert.strictEqual(DEF.to, '01-06');
-});
-
-test('the default window wraps the year, both ends inclusive (local date)', () => {
-  const inside = [d(2026, 12, 1, 0), d(2026, 12, 24), d(2026, 12, 31, 23), d(2027, 1, 1, 0), d(2027, 1, 6, 23)];
-  const outside = [d(2026, 11, 30, 23), d(2027, 1, 7, 0), d(2026, 7, 1), d(2026, 3, 15)];
-  for (const t of inside) assert.ok(S.inWindow(t, '12-01', '01-06'), 'inside ' + t);
-  for (const t of outside) assert.ok(!S.inWindow(t, '12-01', '01-06'), 'outside ' + t);
-});
-
-test('a window that does not wrap', () => {
-  assert.ok(S.inWindow(d(2026, 3, 1), '03-01', '03-31'));
-  assert.ok(S.inWindow(d(2026, 3, 31), '03-01', '03-31'));
-  assert.ok(!S.inWindow(d(2026, 4, 1), '03-01', '03-31'));
-  assert.ok(!S.inWindow(d(2026, 2, 28), '03-01', '03-31'));
-  assert.ok(S.inWindow(d(2026, 6, 1), '06-01', '06-01'), 'a one-day window');
-});
-
-test('Feb 29 boundaries do not crash; invalid strings fall back to the defaults', () => {
-  assert.ok(S.inWindow(d(2028, 2, 29), '02-29', '03-01'));
-  const c = S.resolveConfig({ enabled: true, from: '13-01', to: 'Jan 6' });
-  assert.strictEqual(c.from, '12-01'); assert.strictEqual(c.to, '01-06');
-  assert.strictEqual(S.resolveConfig({ from: '02-30' }).from, '12-01');
-  assert.strictEqual(S.resolveConfig({ from: '11-15', to: '01-02' }).from, '11-15');
-});
-
-section('LiveSeasonal — activation, kill switch, reduced motion');
-
-test('inside the window: the toggle shows and snow animates', () => {
-  const r = S.decide({ cfg: DEF, date: d(2026, 12, 11), userOff: false, reducedMotion: false });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { visible: true, animate: true });
-});
-
-test('outside the window: nothing (no toggle, no snow)', () => {
-  const r = S.decide({ cfg: DEF, date: d(2026, 11, 11), userOff: false, reducedMotion: false });
-  assert.strictEqual(r.visible, false); assert.strictEqual(r.animate, false);
-});
-
-test('kill switch: enabled:false hides everything even inside the window', () => {
-  const cfg = S.resolveConfig({ enabled: false, from: '12-01', to: '01-06' });
-  assert.strictEqual(cfg.enabled, false);
-  const r = S.decide({ cfg, date: d(2026, 12, 24), userOff: false, reducedMotion: false });
-  assert.strictEqual(r.visible, false); assert.strictEqual(r.animate, false);
-});
-
-test('only a boolean false is the kill switch', () => {
-  assert.strictEqual(S.resolveConfig({ enabled: 'false' }).enabled, true);
-  assert.strictEqual(S.resolveConfig({ enabled: 0 }).enabled, true);
-});
-
-test('the viewer toggle off: the toggle shows, no snow', () => {
-  const r = S.decide({ cfg: DEF, date: d(2026, 12, 24), userOff: true, reducedMotion: false });
-  assert.strictEqual(r.visible, true); assert.strictEqual(r.animate, false);
-});
-
-test('reduced motion: the toggle shows, no falling snow', () => {
-  const r = S.decide({ cfg: DEF, date: d(2026, 12, 24), userOff: false, reducedMotion: true });
-  assert.strictEqual(r.visible, true); assert.strictEqual(r.animate, false);
-});
-
-test('prefersReducedMotion reads the media query; no matchMedia means no', () => {
-  const win = { matchMedia: (q) => ({ matches: q === '(prefers-reduced-motion: reduce)' }) };
+test('reducedMotionQuery / prefersReducedMotion read the media query; no matchMedia means no', () => {
+  const mq = { matches: true };
+  const win = { matchMedia: (q) => (q === '(prefers-reduced-motion: reduce)' ? mq : { matches: false }) };
+  assert.strictEqual(S.reducedMotionQuery(win), mq, 'the query object, for a change listener');
   assert.strictEqual(S.prefersReducedMotion(win), true);
-  assert.strictEqual(S.prefersReducedMotion({ matchMedia: () => ({ matches: false }) }), false);
+  mq.matches = false;
+  assert.strictEqual(S.prefersReducedMotion(win), false, 'read live');
+  assert.strictEqual(S.reducedMotionQuery({}), null);
   assert.strictEqual(S.prefersReducedMotion({}), false);
 });
 
-// ── Caps, rate and burst size ─────────────────────────────────────────────
-section('LiveSeasonal — caps and bursts');
+// ── Long-hop trigger ──────────────────────────────────────────────────────
+section('LiveSeasonal — long-hop trigger');
 
-test('flake cap: 300 on desktop, 120 on narrow or touch-only screens', () => {
-  assert.strictEqual(S.flakeCap(1280, false), 300);
-  assert.strictEqual(S.flakeCap(375, false), 120);
-  assert.strictEqual(S.flakeCap(640, false), 120);
-  assert.strictEqual(S.flakeCap(1024, true), 120);
+// A route entry as live.js resolveHopPositions returns it.
+const at = (seq, lat, lng, extra) => Object.assign({ key: 'k' + seq, pos: [lat, lng], known: true, seq }, extra || {});
+// Points on the equator: 1 degree of longitude is 111.195 km.
+const KM_PER_DEG = 2 * Math.PI * 6371 / 360;
+const east = (km) => km / KM_PER_DEG;
+
+test('hopKm: great-circle distance (Copenhagen to Aarhus is about 157 km)', () => {
+  const k = S.hopKm([55.6761, 12.5683], [56.1629, 10.2039]);
+  assert.ok(k > 150 && k < 165, k);
+  assert.ok(near(S.hopKm([0, 0], [0, 1]), KM_PER_DEG));
+  assert.strictEqual(S.hopKm([55, 10], [55, 10]), 0);
 });
 
-test('rate meter: steady traffic converges on its rate and decays when quiet', () => {
-  const m = S.createRateMeter(5000);
-  let t = 0, r = 0;
-  for (let i = 0; i < 200; i++) { t += 100; r = m.hit(t); } // 10 pkt/s for 20 s
-  assert.ok(r > 8.5 && r < 11.5, '10 pkt/s measured ' + r);
-  assert.ok(m.rate(t + 20000) < 0.2, 'quiet for 20 s decays');
-  const slow = S.createRateMeter(5000);
-  t = 0; for (let i = 0; i < 30; i++) { t += 2000; r = slow.hit(t); } // 0.5 pkt/s
-  assert.ok(r > 0.3 && r < 0.8, '0.5 pkt/s measured ' + r);
+test('the threshold is 100 km, and the old triggers are gone', () => {
+  assert.strictEqual(S.SANTA.longHopKm, 100);
+  assert.strictEqual(S.SANTA.everyN, undefined);
+  assert.strictEqual(S.SANTA.minHops, undefined);
 });
 
-test('burst size: a few flakes per packet, fewer per packet when busy', () => {
-  assert.strictEqual(S.burstSize(0), 4);
-  assert.strictEqual(S.burstSize(0.5), 4);
-  assert.ok(S.burstSize(20) >= 1);
-  for (let r = 0; r < 30; r += 0.25) assert.ok(S.burstSize(r + 0.25) <= S.burstSize(r), 'non-increasing at ' + r);
+test('longestHop picks the longest resolved link across all paths, with its path', () => {
+  const h = S.longestHop([
+    { hopPositions: [at(0, 0, 0), at(1, 0, east(40)), at(2, 0, east(70))] },
+    { hopPositions: [at(0, 0, east(200)), at(1, 0, east(80))] },
+  ]);
+  assert.ok(near(h.km, 120), h.km);
+  assert.strictEqual(h.path, 1);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify([h.from, h.to])), [[0, east(200)], [0, east(80)]]);
+  assert.strictEqual(S.longestHop([]), null);
+  assert.strictEqual(S.longestHop(null), null);
+  assert.strictEqual(S.longestHop([{ hopPositions: [at(0, 0, 0)] }]), null, 'one position is no link');
 });
 
-test('heavier traffic still gives heavier snow (flakes per second rises)', () => {
-  let prev = 0;
-  for (const r of [0.5, 1, 2, 4, 8, 16, 32]) {
-    const perSec = r * S.burstSize(r);
-    assert.ok(perSec >= prev, r + ' pkt/s gives ' + perSec + ' flakes/s, below ' + prev);
-    prev = perSec;
+test('unresolved, ghost and uncertain ends never make a long hop', () => {
+  const far = east(300);
+  for (const extra of [{ known: false }, { ghost: true }, { uncertain: true }]) {
+    assert.strictEqual(S.longestHop([{ hopPositions: [at(0, 0, 0), at(1, 0, far, extra)] }]), null, JSON.stringify(extra));
+    assert.strictEqual(S.longestHop([{ hopPositions: [at(0, 0, 0, extra), at(1, 0, far)] }]), null, JSON.stringify(extra));
   }
-  assert.ok(20 * S.burstSize(20) > 4 * 0.5 * S.burstSize(0.5));
+  assert.strictEqual(S.longestHop([{ hopPositions: [at(0, 0, 0), { key: 'x', pos: null, known: true, seq: 1 }] }]), null, 'no position');
 });
 
-test('snow controller: injected packets raise the count, never past the cap', () => {
-  const e = env(1280, 800);
-  const snow = S.createSnow({ container: e.container, doc: e.doc, win: e.win, raf: e.raf, caf: e.caf,
-    now: e.now, readVar: () => '#ffffff', coarse: false, overlay: O });
-  snow.start();
-  e.tick(); // first frame: base snowfall
-  const base = snow.count();
-  for (let i = 0; i < 10; i++) { e.advance(500); snow.onPacket(); }
-  assert.ok(snow.count() > base + 10, 'packets added flakes: ' + base + ' -> ' + snow.count());
-  for (let i = 0; i < 3000; i++) { e.advance(10); snow.onPacket(); if (i % 5 === 0) e.tick(16); }
-  assert.ok(snow.count() <= 300, 'cap holds: ' + snow.count());
-  assert.ok(snow.count() >= 250, 'heavy traffic fills toward the cap: ' + snow.count());
-  snow.stop();
-  assert.strictEqual(e.pendingFrames(), 0);
-  assert.strictEqual(e.win.count('resize'), 0);
+test('two known positions with an unknown hop dropped between them are not a link', () => {
+  assert.strictEqual(S.longestHop([{ hopPositions: [at(0, 0, 0), at(2, 0, east(300))] }]), null);
+  assert.strictEqual(S.longestHop([{ hopPositions: [{ key: 'a', pos: [0, 0], known: true }, { key: 'b', pos: [0, 3], known: true }] }]), null, 'no seq: no link');
 });
 
-test('snow controller on a phone: cap 120', () => {
-  const e = env(375, 560);
-  const snow = S.createSnow({ container: e.container, doc: e.doc, win: e.win, raf: e.raf, caf: e.caf,
-    now: e.now, readVar: () => '#ffffff', coarse: true, overlay: O });
-  snow.start();
-  for (let i = 0; i < 2000; i++) { e.advance(10); snow.onPacket(); }
-  assert.ok(snow.count() <= 120 && snow.count() >= 100, 'phone cap: ' + snow.count());
-  snow.stop();
-});
-
-test('snow draws all flakes in one fill per frame and reads the CSS variable', () => {
-  const e = env(800, 600);
-  const asked = [];
-  const snow = S.createSnow({ container: e.container, doc: e.doc, win: e.win, raf: e.raf, caf: e.caf,
-    now: e.now, readVar: (n) => { asked.push(n); return n === '--seasonal-snow' ? '#abcdef' : ''; }, coarse: false, overlay: O });
-  snow.start();
-  for (let i = 0; i < 20; i++) snow.onPacket();
-  const ctx = e.canvases[0].ctx;
-  e.tick(40);
-  assert.strictEqual(ctx.calls.fill, 1);
-  assert.strictEqual(ctx.fillStyle, '#abcdef');
-  assert.ok(asked.includes('--seasonal-snow'));
-  snow.stop();
-});
-
-test('snow flakes leave the bottom and are freed', () => {
-  const e = env(400, 200);
-  const snow = S.createSnow({ container: e.container, doc: e.doc, win: e.win, raf: e.raf, caf: e.caf,
-    now: e.now, readVar: () => '#fff', coarse: false, overlay: O, baseRate: 0 });
-  snow.start();
-  for (let i = 0; i < 10; i++) snow.onPacket();
-  const n = snow.count();
-  assert.ok(n > 0);
-  for (let i = 0; i < 600; i++) e.tick(33); // 20 s
-  assert.strictEqual(snow.count(), 0);
-  assert.strictEqual(e.pendingFrames(), 0, 'without base snowfall the loop stops');
-  snow.stop();
-});
-
-// ── Santa trigger and rate limit ──────────────────────────────────────────
-section('LiveSeasonal — Santa trigger');
-
-test('every 50th packet with a route flies (not before)', () => {
+test('threshold edges: 99.9 km does not fly, 100 km does', () => {
   const g = S.createSantaGate();
-  let t = 0;
-  for (let i = 1; i < 50; i++) assert.strictEqual(g.offer(t += 1000, 2, true), false, 'packet ' + i);
-  assert.strictEqual(g.offer(t += 1000, 2, true), true, 'packet 50');
+  assert.strictEqual(g.offer(1e9, 99.9, true), false);
+  assert.strictEqual(g.offer(1e9, 100, true), true);
+  const g2 = S.createSantaGate();
+  assert.strictEqual(g2.offer(1e9, NaN, true), false);
+  assert.strictEqual(g2.offer(1e9, undefined, true), false);
+  assert.strictEqual(g2.offer(1e9, 450, false), false, 'cannot fly (no map, hidden tab, no route)');
 });
 
-test('a long route (>= 8 hops) flies at once', () => {
-  assert.strictEqual(S.SANTA.minHops, 8);
+test('short hops never fly, however many packets come', () => {
   const g = S.createSantaGate();
-  assert.strictEqual(g.offer(1000, 7, true), false);
-  assert.strictEqual(g.offer(2000, 8, true), true);
+  for (let i = 0; i < 1000; i++) assert.strictEqual(g.offer(1e9 + i * 1000, 60, true), false);
 });
 
-test('no route to fly (fewer than 2 positions): wait for the next one', () => {
+test('one Santa at a time and at least 10 minutes between starts', () => {
+  assert.strictEqual(S.SANTA.minGapMs, 600000);
   const g = S.createSantaGate();
-  let t = 0;
-  for (let i = 0; i < 60; i++) assert.strictEqual(g.offer(t += 100, 12, false), false);
-  assert.strictEqual(g.offer(t += 100, 1, true), true, 'count already past 50');
+  assert.strictEqual(g.offer(0, 150, true), true);
+  assert.strictEqual(g.offer(5000, 150, true), false, 'still flying');
+  g.land();
+  assert.strictEqual(g.offer(599999, 150, true), false, 'just under 10 min');
+  assert.strictEqual(g.offer(600000, 150, true), true, '10 min after the last start');
 });
 
-test('one Santa at a time and at least 30 s between flights', () => {
+test('a burst of long hops flies at most 6 an hour', () => {
   const g = S.createSantaGate();
-  assert.strictEqual(g.offer(0, 10, true), true);
-  assert.strictEqual(g.offer(40000, 10, true), false, 'still flying');
-  g.land(41000);
-  assert.strictEqual(g.offer(41001, 10, true), true, '41 s after the last start');
-  g.land(45000);
-  assert.strictEqual(g.offer(60000, 10, true), false, '19 s after the last start');
-  assert.strictEqual(g.offer(71000, 10, true), false, '29.999 s after');
-  assert.strictEqual(g.offer(71001, 10, true), true, '30 s after');
-});
-
-function flightsIn(minutes, pktPerSec, longShare) {
-  const g = S.createSantaGate();
-  let flights = 0, landAt = null, k = 0;
-  const step = 1000 / pktPerSec;
-  for (let t = 0; t < minutes * 60000; t += step) {
-    if (landAt != null && t >= landAt) { g.land(t); landAt = null; }
-    k++;
-    const hops = longShare && (k % Math.round(1 / longShare) === 0) ? 10 : 2;
-    if (g.offer(t, hops, true)) { flights++; landAt = t + 8000; }
+  let flights = 0, landAt = null;
+  for (let t = 0; t < 3600000; t += 2000) { // a long hop every 2 s for an hour
+    if (landAt != null && t >= landAt) { g.land(); landAt = null; }
+    if (g.offer(t, 120, true)) { flights++; landAt = t + 8000; }
   }
-  return flights;
+  assert.strictEqual(flights, 6);
+});
+
+test('the sleigh faces its direction of travel', () => {
+  assert.strictEqual(S.spriteTransform(0), 'rotate(0.0deg) scaleX(-1)', 'east: mirrored');
+  assert.strictEqual(S.spriteTransform(30), 'rotate(30.0deg) scaleX(-1)', 'east, going down the screen');
+  assert.strictEqual(S.spriteTransform(180), 'rotate(0.0deg)', 'west: as drawn');
+  assert.strictEqual(S.spriteTransform(-150), 'rotate(30.0deg)', 'west, going up: nose up');
+  assert.strictEqual(S.spriteTransform(150), 'rotate(-30.0deg)', 'west, going down: nose down');
+  assert.strictEqual(S.spriteTransform(90), 'rotate(-90.0deg)', 'straight down');
+});
+
+// ── A fake DOM, Leaflet map, rAF, timers and clock ────────────────────────
+// The fake map: 100 px per degree, y down, the view's top-left at
+// (lat 10, lng 0), zoom 7; project() is the same at every zoom.
+function fakeEl(tag) {
+  return { tagName: tag, attrs: {}, children: [], style: {}, className: '',
+    setAttribute(k, v) { this.attrs[k] = String(v); }, appendChild(c) { this.children.push(c); return c; } };
 }
+function flightEnv() {
+  let now = 1e9, seq = 0, tseq = 0;
+  const frames = new Map(), timers = new Map();
+  const created = [];
+  const doc = { hidden: false,
+    createElement(t) { assert.notStrictEqual(t, 'canvas', 'no canvas'); const e = fakeEl(t); created.push(e); return e; },
+    createElementNS(ns, t) { assert.strictEqual(ns, 'http://www.w3.org/2000/svg'); const e = fakeEl(t); created.push(e); return e; } };
+  const panes = {};
+  const layers = new Set();
+  const ll = (x) => (Array.isArray(x) ? { lat: x[0], lng: x[1] } : x);
+  const pt = (x) => (Array.isArray(x) ? { x: x[0], y: x[1] } : x);
+  const map = {
+    getZoom: () => 7,
+    project(x) { x = ll(x); return { x: x.lng * 100, y: -x.lat * 100 }; },
+    unproject(p) { p = pt(p); return { lat: -p.y / 100, lng: p.x / 100 }; },
+    latLngToContainerPoint(x) { x = ll(x); return { x: x.lng * 100, y: (10 - x.lat) * 100 }; },
+    getPane(n) { return panes[n]; },
+    createPane(n) { panes[n] = { style: {} }; return panes[n]; },
+    removeLayer(m) { layers.delete(m); },
+  };
+  const L = {
+    divIcon(o) { return o; },
+    marker(p, o) {
+      const m = { ll: p, o, path: [p], addTo(mp) { assert.strictEqual(mp, map); layers.add(m); return m; }, setLatLng(q) { m.ll = q; m.path.push(q); } };
+      return m;
+    },
+  };
+  const state = { speed: 1, paused: false };
+  const env = {
+    doc, map, L, panes, layers, created, state,
+    raf: (fn) => { const id = ++seq; frames.set(id, fn); return id; },
+    caf: (id) => { frames.delete(id); },
+    setTimeout: (fn, ms) => { const id = ++tseq; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    now: () => now,
+    pending: () => frames.size,
+    timers: () => timers.size,
+    // tick: one animation frame dt ms later, then any timer now due.
+    tick(dt) {
+      now += dt == null ? 16 : dt;
+      const due = [...frames.values()]; frames.clear(); due.forEach((fn) => fn(now));
+      for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); }
+    },
+    deps() {
+      return { doc, map, L, raf: env.raf, caf: env.caf, setTimeout: env.setTimeout, clearTimeout: env.clearTimeout, now: env.now,
+        speed: () => state.speed, paused: () => state.paused };
+    },
+    marker: () => [...layers][0],
+  };
+  return env;
+}
+// A route: east 2 deg, then north 1 deg, then west 3 deg (lat, lng).
+const ROUTE = [[5, 2], [5, 4], [6, 4], [6, 1]];
+const onSegment = (p, a, b) => {
+  const cross = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  const dot = (p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1]);
+  const len2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+  return Math.abs(cross) < 1e-9 && dot >= -1e-9 && dot <= len2 + 1e-9;
+};
+// run: frames of 16 ms for `ms` (16 ms is under the 32 ms frame cap).
+function run(e, ms) { for (let t = 0; t < ms; t += 16) e.tick(16); }
 
-test('busier traffic flies more often, never past 2 a minute', () => {
-  const quiet = flightsIn(10, 0.5, 0);  // every 50th: one per 100 s
-  const busy = flightsIn(10, 5, 0);     // every 50th = 10 s, capped at 30 s
-  const flood = flightsIn(10, 30, 0.2);
-  assert.ok(quiet >= 5 && quiet <= 7, 'quiet ' + quiet);
-  assert.ok(busy > quiet, 'busy ' + busy + ' > quiet ' + quiet);
-  assert.ok(busy <= 20 && flood <= 20, 'cap 30 s: busy ' + busy + ', flood ' + flood);
+section('LiveSeasonal — the flight follows the packet');
+
+test('santaSvg is built with SVG elements (no HTML string), coloured by classes', () => {
+  const e = flightEnv();
+  const svg = S.santaSvg(e.doc);
+  assert.strictEqual(svg.tagName, 'svg');
+  assert.strictEqual(svg.attrs['aria-hidden'], 'true');
+  const cls = new Set(svg.children.map((c) => c.attrs.class));
+  for (const c of ['live-santa-suit', 'live-santa-sleigh', 'live-santa-deer', 'live-santa-nose']) assert.ok(cls.has(c), c);
 });
 
-test('longestRoute picks the path with the most positions', () => {
-  const r = S.longestRoute([{ hopPositions: [1, 2] }, { hopPositions: [1, 2, 3, 4] }, { hopPositions: [1, 2, 3] }]);
-  assert.strictEqual(r.length, 4);
-  assert.strictEqual(S.longestRoute([]), null);
+test('nothing shows before the packet starts; then one marker at its first node, in its own pane under popups', () => {
+  const e = flightEnv();
+  const f = S.flySanta(e.deps(), ROUTE, () => {});
+  assert.strictEqual(e.layers.size, 0, 'no marker before hop 0');
+  assert.strictEqual(e.pending(), 0, 'no rAF before hop 0');
+  f.hop(0, ROUTE.length);
+  const pane = e.panes.seasonalSanta;
+  assert.strictEqual(pane.style.zIndex, '640');
+  assert.ok(Number(pane.style.zIndex) < 650, 'under tooltips (650) and popups (700)');
+  assert.strictEqual(pane.style.pointerEvents, 'none');
+  const m = e.marker();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.path[0])), ROUTE[0]);
+  assert.strictEqual(m.o.pane, 'seasonalSanta');
+  assert.strictEqual(m.o.interactive, false);
+  assert.strictEqual(m.o.keyboard, false);
+  assert.strictEqual(m.o.icon.className, 'live-santa');
 });
 
-test('santaRoute interpolates along the hops with constant speed', () => {
-  const pts = [[55, 9], [55, 10], [56, 10]];
-  const route = S.santaRoute(pts);
-  assert.strictEqual(JSON.stringify(route.at(0)), '[55,9]');
-  assert.strictEqual(JSON.stringify(route.at(1)), '[56,10]');
-  const mid = route.at(0.5);
-  assert.ok(Math.abs(mid[0] - 55) < 1e-9 && Math.abs(mid[1] - 10) < 1e-9, 'half way is the corner: ' + mid);
-  assert.ok(route.duration >= S.SANTA.minFlightMs && route.duration <= S.SANTA.maxFlightMs);
-  assert.strictEqual(route.headingEast(0.25), true);
+test('each leg takes the packet\'s leg time and ends on the next node, then waits idle for the packet', () => {
+  assert.strictEqual(S.SANTA.legMs, 660, 'live.js renderAnimations: progress += dt / 660');
+  const e = flightEnv();
+  const f = S.flySanta(e.deps(), ROUTE, () => {});
+  f.hop(0, 4);
+  const m = e.marker();
+  run(e, 320);
+  const mid = m.ll;
+  assert.ok(mid[1] > 2.8 && mid[1] < 3.2 && near(mid[0], 5), 'about half way at 320 ms: ' + mid);
+  run(e, 400);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.ll)), ROUTE[1], 'at node 1 after 660 ms');
+  assert.strictEqual(e.pending(), 0, 'no rAF while it waits for the packet');
+  run(e, 500);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.ll)), ROUTE[1], 'it does not run ahead of the packet');
+  f.hop(1, 4);
+  run(e, 700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(m.ll)), ROUTE[2]);
+});
+
+test('it stays on the route: every position lies on the current leg (no edge-to-edge path)', () => {
+  const e = flightEnv();
+  const f = S.flySanta(e.deps(), ROUTE, () => {});
+  for (let i = 0; i < ROUTE.length - 1; i++) {
+    f.hop(i, ROUTE.length);
+    const m = e.marker(), from = m.path.length;
+    run(e, 700);
+    for (const p of m.path.slice(from)) assert.ok(onSegment(p, ROUTE[i], ROUTE[i + 1]), 'leg ' + i + ': ' + p);
+  }
+});
+
+test('it faces the direction of travel on each leg', () => {
+  const e = flightEnv();
+  const f = S.flySanta(e.deps(), ROUTE, () => {});
+  const want = ['rotate(0.0deg) scaleX(-1)', 'rotate(90.0deg)', 'rotate(0.0deg)']; // east, north (up), west
+  for (let i = 0; i < 3; i++) {
+    f.hop(i, 4);
+    assert.strictEqual(f.element().style.transform, want[i], 'leg ' + i);
+    run(e, 700);
+  }
+});
+
+test('after the last node it fades out and is removed; onDone once; no rAF or timer left', () => {
+  const e = flightEnv();
+  let landed = 0;
+  const f = S.flySanta(e.deps(), ROUTE, () => { landed++; });
+  for (let i = 0; i < 3; i++) { f.hop(i, 4); run(e, 700); }
+  f.hop(3, 4);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[3]);
+  run(e, 200);
+  const op = Number(f.element().style.opacity);
+  assert.ok(op > 0 && op < 1, 'fading: ' + op);
+  run(e, 300);
+  assert.strictEqual(landed, 1);
+  assert.strictEqual(e.layers.size, 0);
+  assert.strictEqual(e.pending(), 0);
+  assert.strictEqual(e.timers(), 0);
+  f.hop(0, 4);
+  assert.strictEqual(e.layers.size, 0, 'a late hop does nothing');
+});
+
+test('a shorter animated path (TRACE completed part) lands at its own last node', () => {
+  const e = flightEnv();
+  let landed = 0;
+  const f = S.flySanta(e.deps(), ROUTE, () => { landed++; });
+  f.hop(0, 2); run(e, 700);
+  f.hop(1, 2); run(e, 500);
+  assert.strictEqual(landed, 1);
+});
+
+test('in step with the VCR: twice the speed is half the leg time; paused holds still', () => {
+  const e = flightEnv();
+  const f = S.flySanta(e.deps(), ROUTE, () => {});
+  e.state.speed = 2;
+  f.hop(0, 4);
+  run(e, 340);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[1], 'done in 330 ms at 2x');
+  e.state.speed = 1;
+  f.hop(1, 4);
+  run(e, 160);
+  const p = e.marker().ll;
+  e.state.paused = true;
+  run(e, 10000);
+  assert.deepStrictEqual(e.marker().ll, p, 'held while paused');
+  assert.strictEqual(e.layers.size, 1, 'the watchdog does not land it during a pause');
+  e.state.paused = false;
+  run(e, 700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[2]);
+});
+
+test('watchdog: a packet animation that never starts, or stalls, lands it', () => {
+  const e = flightEnv();
+  let landed = 0;
+  S.flySanta(e.deps(), ROUTE, () => { landed++; });
+  run(e, S.SANTA.stallMs + 50);
+  assert.strictEqual(landed, 1, 'never started (animatePath at its cap)');
+  assert.strictEqual(e.created.length, 0, 'and nothing was shown');
+  const e2 = flightEnv();
+  let landed2 = 0;
+  const f2 = S.flySanta(e2.deps(), ROUTE, () => { landed2++; });
+  f2.hop(0, 4);
+  run(e2, S.SANTA.stallMs + 50);
+  assert.strictEqual(landed2, 1, 'stalled after hop 0');
+  assert.strictEqual(e2.layers.size, 0);
+  assert.strictEqual(e2.timers(), 0);
+});
+
+test('cancel removes the marker, the frame and the timer at once; onDone runs once', () => {
+  const e = flightEnv();
+  let landed = 0;
+  const f = S.flySanta(e.deps(), ROUTE, () => { landed++; });
+  f.hop(0, 4);
+  e.tick();
+  f.cancel(); f.cancel();
+  assert.strictEqual(landed, 1);
+  assert.strictEqual(e.layers.size, 0);
+  assert.strictEqual(e.pending(), 0);
+  assert.strictEqual(e.timers(), 0);
+});
+
+section('LiveSeasonal — controller');
+
+const LONG_PATHS = () => [
+  { hopPositions: [at(0, 5, 2), at(1, 5, 2.3)] },
+  { hopPositions: [at(0, 5, 2), at(1, 5, 4), at(2, 6, 4), at(3, 6, 1)] }, // 2 deg at lat 5 = ~221 km
+];
+
+test('nothing flies before start()', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  const paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  assert.strictEqual(s.santaFlying(), false);
+});
+
+test('a long hop: Santa follows the path that holds it, through the per-hop hook', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  const paths = LONG_PATHS();
+  const r = s.onPacket(S.longestHop(paths), paths);
+  assert.strictEqual(r.path, 1, 'the path with the long hop');
+  assert.strictEqual(typeof r.onHop, 'function');
+  assert.strictEqual(s.santaFlying(), true);
+  r.onHop(0, 4, paths[1].hopPositions[0]);
+  run(e, 700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), [5, 4], 'along that route');
+  const other = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(other), other), null, 'one at a time');
+});
+
+test('short and missing hops fly nothing, and make nothing, however many', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  const short = [{ hopPositions: [at(0, 5, 2), at(1, 5, 2.5)] }];
+  for (let i = 0; i < 500; i++) {
+    assert.strictEqual(s.onPacket(S.longestHop(short), short), null);
+    assert.strictEqual(s.onPacket(null, []), null);
+  }
+  assert.strictEqual(s.santaFlying(), false);
+  assert.strictEqual(e.created.length, 0);
+  assert.strictEqual(e.pending(), 0, 'idle: no rAF');
+  assert.strictEqual(e.timers(), 0, 'idle: no timer');
+});
+
+test('after a flight, the next long hop waits 10 minutes', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  let paths = LONG_PATHS();
+  const r = s.onPacket(S.longestHop(paths), paths);
+  for (let i = 0; i < 4; i++) { r.onHop(i, 4); run(e, 700); }
+  assert.strictEqual(s.santaFlying(), false, 'landed');
+  paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'too soon');
+  e.tick(600000);
+  paths = LONG_PATHS();
+  assert.ok(s.onPacket(S.longestHop(paths), paths), '10 min later');
+});
+
+test('no flight without a map or while the tab is hidden', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  e.doc.hidden = true;
+  let paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  e.doc.hidden = false;
+  const noMap = S.create(Object.assign(e.deps(), { map: null }));
+  noMap.start();
+  paths = LONG_PATHS();
+  assert.strictEqual(noMap.onPacket(S.longestHop(paths), paths), null);
+  paths = LONG_PATHS();
+  assert.ok(s.onPacket(S.longestHop(paths), paths), 'the hidden tab did not use up the gap');
+});
+
+test('a packet whose path will not be drawn (animation cap) sends no sleigh', () => {
+  const e = flightEnv();
+  let room = false;
+  const s = S.create(Object.assign(e.deps(), { canAnimate: () => room }));
+  s.start();
+  let paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
+  room = true;
+  paths = LONG_PATHS();
+  assert.ok(s.onPacket(S.longestHop(paths), paths), 'the gap was not used up');
+});
+
+test('a flight that never starts gives its gap back; one that flew does not', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  let paths = LONG_PATHS();
+  assert.ok(s.onPacket(S.longestHop(paths), paths));
+  run(e, S.SANTA.stallMs + 50); // the packet never reached hop 0
+  assert.strictEqual(s.santaFlying(), false);
+  paths = LONG_PATHS();
+  const r = s.onPacket(S.longestHop(paths), paths);
+  assert.ok(r, 'refunded: it may fly at once');
+  r.onHop(0, 4);
+  run(e, S.SANTA.stallMs + 50); // stalls after starting
+  paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'a flight that showed keeps the gap');
+});
+
+test('stop() lands a sleigh in flight and stops packets sending another', () => {
+  const e = flightEnv();
+  const s = S.create(e.deps());
+  s.start();
+  let paths = LONG_PATHS();
+  s.onPacket(S.longestHop(paths), paths).onHop(0, 4);
+  assert.strictEqual(e.layers.size, 1);
+  s.stop();
+  assert.strictEqual(s.santaFlying(), false);
+  assert.strictEqual(e.layers.size, 0, 'marker removed');
+  assert.strictEqual(e.pending(), 0, 'no rAF left');
+  assert.strictEqual(e.timers(), 0, 'no timer left');
+  e.tick(3600000);
+  paths = LONG_PATHS();
+  assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'stopped: no flight');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
