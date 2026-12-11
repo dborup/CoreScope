@@ -16,7 +16,7 @@ The screenshots below are examples inherited from upstream CoreScope. They illus
 
 ### Live Trace Map
 
-Watch packet routes on an animated map, or use the VCR controls to replay recorded activity and move through the timeline. **Follow a packet** replays how one packet spread across the mesh. Optional **Moments** cards point out notable events, such as a node back online or a record distance ([docs/moments.md](docs/moments.md)). Packets can be coloured by scope and filtered by area.
+Watch packet routes on an animated map, or use the VCR controls to replay recorded activity and move through the timeline. **Follow a packet** replays how one packet spread across the mesh. Optional **Moments** cards point out notable events, such as a node back online or a record distance ([docs/user-guide/moments.md](docs/user-guide/moments.md)). Packets can be coloured by scope and filtered by area.
 
 **TV mode** builds a kiosk link (`#/live?kiosk=1`) for a wall screen or TV: a full-screen map with large number tiles and an optional tour of configured areas. The operator can set defaults for all kiosk screens ([kiosk preset](docs/CUSTOMIZATION.md#live-kiosk-preset-operator-configjson)).
 
@@ -74,7 +74,7 @@ Pick a kommune, landsdel, region or postnummer to filter the Nodes, Packets, Map
 - **Predicted reach:** pick a node or a map point and see where a radio there is predicted to be heard, shaded by signal margin.
 - **Skråfoto:** oblique aerial photos of a node's site or a map point, from four directions and straight down.
 - **Antenna sites** from Mastedatabasen, with a hint when a cellular transmitter close by may desensitise an 868 MHz receiver.
-- **Protected ancient monuments** and their protection zones, with a warning on the terrain profile ([docs/ancient-monuments.md](docs/ancient-monuments.md)).
+- **Protected ancient monuments** and their protection zones, with a warning on the terrain profile ([docs/user-guide/ancient-monuments.md](docs/user-guide/ancient-monuments.md)).
 
 The Danish layers and services cover Denmark only and are off by default. See [Danish map features](#danish-map-features-optional) for the keys they need.
 

@@ -436,7 +436,7 @@
         // still leaves messages untouched, as before.
         var hadPendingLoad = messageLoadPending !== 0 && messageLoadPending === messageRequestId;
         selectedHash = remapped.hash;
-        history.replaceState(null, '', `#/channels/${encodeURIComponent(selectedHash)}`);
+        history.replaceState(null, '', channelsUrl(`#/channels/${encodeURIComponent(selectedHash)}`));
         renderChannelList();
         if (hadPendingLoad) selectChannel(selectedHash);
         return false;
@@ -444,7 +444,7 @@
     }
     selectedHash = null;
     messages = [];
-    history.replaceState(null, '', '#/channels');
+    history.replaceState(null, '', channelsUrl('#/channels'));
     renderChannelList();
     const header = document.getElementById('chHeader');
     if (header) header.querySelector('.ch-header-text').textContent = 'Select a channel';
@@ -533,7 +533,7 @@
     const node = await lookupNode(name);
     selectedNode = name;
     var _chBase = _capturedHash ? '#/channels/' + encodeURIComponent(_capturedHash) : '#/channels';
-    history.replaceState(null, '', _chBase + '?node=' + encodeURIComponent(name));
+    history.replaceState(null, '', channelsUrl(_chBase, 'node=' + encodeURIComponent(name)));
 
     let panel = document.getElementById('chNodePanel');
     if (!panel) {
@@ -596,7 +596,7 @@
     if (panel) panel.classList.remove('open');
     selectedNode = null;
     var _chRestoreUrl = selectedHash ? '#/channels/' + encodeURIComponent(selectedHash) : '#/channels';
-    history.replaceState(null, '', _chRestoreUrl);
+    history.replaceState(null, '', channelsUrl(_chRestoreUrl));
     if (_nodePanelTrigger && typeof _nodePanelTrigger.focus === 'function') {
       _nodePanelTrigger.focus();
       _nodePanelTrigger = null;
@@ -882,7 +882,7 @@
       if (selectedHash === channelHash) {
         selectedHash = null;
         messages = [];
-        history.replaceState(null, '', '#/channels');
+        history.replaceState(null, '', channelsUrl('#/channels'));
         var msgEl2 = document.getElementById('chMessages');
         if (msgEl2) msgEl2.innerHTML = '<div class="ch-empty">Choose a channel from the sidebar to view messages</div>';
         var header2 = document.getElementById('chHeader');
@@ -1146,6 +1146,24 @@
     return merged;
   }
 
+  // #1033: a Channels URL carries the region selection as ?region=, as the
+  // Packets URL does, so a copied link or a reload keeps the filter. `query`
+  // is the page's own parameters ('node=…'), already encoded.
+  function channelsUrl(path, query) {
+    var rp = RegionFilter.getRegionParam();
+    var parts = query ? [query] : [];
+    if (rp) parts.push('region=' + encodeURIComponent(rp));
+    return path + (parts.length ? '?' + parts.join('&') : '');
+  }
+
+  // #1033: put the current selection in the hash (removed for all regions),
+  // keeping the route and any other parameter. Runs on the page's first
+  // render and after each change in the control; the route check covers a
+  // region load that finishes after the user has left Channels.
+  function syncRegionInUrl() {
+    if (/^#\/channels(?:[/?]|$)/.test(String(location.hash || ''))) RegionFilter.syncUrlRegion({ add: true });
+  }
+
   function init(app, routeParam) {
     var _initUrlParams = getHashParams();
     var _pendingNode = _initUrlParams.get('node');
@@ -1263,7 +1281,8 @@
       </div>
     </div>`;
 
-    RegionFilter.init(document.getElementById('chRegionFilter'));
+    // After the region list loads: it drops saved codes no observer has.
+    Promise.resolve(RegionFilter.init(document.getElementById('chRegionFilter'))).then(syncRegionInUrl);
 
     // #1409: Do NOT force-enable encrypted-channel visibility on init. The
     // operator-facing toggle (read at the includeEncrypted gate in
@@ -1272,6 +1291,7 @@
     // writes the flag explicitly.
 
     regionChangeHandler = RegionFilter.onChange(function () {
+      syncRegionInUrl();
       loadChannels(true).then(async function () {
         if (!selectedHash) return;
         var selCh = channels.find(function (c) { return c.hash === selectedHash; });
@@ -1655,7 +1675,7 @@
         // Mobile slide-back: return to the channel list view.
         selectedHash = null;
         messages = [];
-        history.replaceState(null, '', '#/channels');
+        history.replaceState(null, '', channelsUrl('#/channels'));
         document.querySelector('.ch-layout')?.classList.remove('ch-detail-open');
         var headerT = document.querySelector('#chHeader .ch-header-text');
         if (headerT) headerT.textContent = 'Select a channel';
@@ -2736,7 +2756,7 @@
     // Clear unread badge on the channel we're about to view (#1029).
     var __selCh = channels.find(function (c) { return c.hash === hash; });
     if (__selCh && __selCh.unread) { __selCh.unread = 0; }
-    history.replaceState(null, '', `#/channels/${encodeURIComponent(hash)}`);
+    history.replaceState(null, '', channelsUrl(`#/channels/${encodeURIComponent(hash)}`));
     // #1367: mobile slide-in — flip the layout into detail mode so CSS
     // can swap the visible pane. Desktop is a no-op (rule matches mobile).
     document.querySelector('.ch-layout')?.classList.add('ch-detail-open');

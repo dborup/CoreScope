@@ -6,6 +6,7 @@ package main
 // TestTableRetentionLeavesPingTriggers.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -317,7 +318,7 @@ func TestTableRetentionLeavesPingTriggers(t *testing.T) {
 	if n, err := store.PruneOldPackets(cfg.PacketDaysOrZero()); err != nil || n != 1 {
 		t.Fatalf("PruneOldPackets = %d, %v; want the ping's transmission pruned", n, err)
 	}
-	runTableRetention(store, cfg.TableRetention(), "test")
+	runTableRetention(context.Background(), store, cfg.TableRetention(), "test")
 
 	for _, table := range []string{"inactive_nodes", "node_changes", "observers"} {
 		if got := countRows(t, store, table); got != 1 {
@@ -352,7 +353,7 @@ func TestRunTableRetentionUnsetChangesNothing(t *testing.T) {
 	store := newTestStore(t)
 	seedTableRetentionRows(t, store)
 
-	runTableRetention(store, TableRetention{}, "test")
+	runTableRetention(context.Background(), store, TableRetention{}, "test")
 
 	for _, table := range []string{"inactive_nodes", "node_changes", "observers"} {
 		if got := countRows(t, store, table); got != 2 {
@@ -376,7 +377,7 @@ func TestRunTableRetentionEachKnob(t *testing.T) {
 			store := newTestStore(t)
 			seedTableRetentionRows(t, store)
 
-			runTableRetention(store, c.r, "test")
+			runTableRetention(context.Background(), store, c.r, "test")
 
 			for _, table := range []string{"inactive_nodes", "node_changes", "observers"} {
 				want := 2

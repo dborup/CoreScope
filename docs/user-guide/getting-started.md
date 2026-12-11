@@ -83,6 +83,11 @@ On a phone, the bottom bar has **Home**, **Packets**, **Live**, **Map** and **Ch
 
 To change colours, timestamps, distance units and more in your browser, see [Customization](customization.md).
 
+More guides:
+
+- [Live Moments](moments.md): the short cards on the Live map for a new node, a repeater back online, a record link or the busiest repeater.
+- [Protected ancient monuments](ancient-monuments.md): the Denmark-only map layer and its Path profile warning.
+
 ## Running your own instance
 
 Installing and running a CoreScope server is covered in the deployment guides:
