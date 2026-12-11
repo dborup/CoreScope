@@ -584,7 +584,7 @@ func TestContentHashMigration_StartsAfterBufferReady_215(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := string(src)
-	ready := strings.Index(m, "ingestBuffer.Ready()")
+	ready := strings.Index(m, "= openIngest(") // opens ingestBuffer (#1253)
 	start := strings.Index(m, "store.StartContentHashMigration(")
 	shutdown := strings.Index(m, `log.Println("Shutting down...")`)
 	stop := strings.LastIndex(m, "stopContentHashMigration()")
