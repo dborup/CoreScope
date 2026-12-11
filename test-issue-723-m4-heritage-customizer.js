@@ -405,8 +405,8 @@ test('the customizer and the overlay share one rule (no second copy of the bound
 
 // ── 5. Docs ─────────────────────────────────────────────────────────────────
 
-test('docs/ancient-monuments.md: the credit, the settings and the caveat', () => {
-  const doc = fs.readFileSync(path.join(__dirname, 'docs', 'ancient-monuments.md'), 'utf8');
+test('docs/user-guide/ancient-monuments.md: the credit, the settings and the caveat', () => {
+  const doc = fs.readFileSync(path.join(__dirname, 'docs', 'user-guide', 'ancient-monuments.md'), 'utf8');
   const go = fs.readFileSync(path.join(__dirname, 'cmd', 'server', 'heritage_overlay.go'), 'utf8');
   const credit = go.match(/heritageAttribution\s*=\s*"([^"]+)"/)[1];
   assert(doc.indexOf(credit) >= 0, 'the credit ' + credit + ' is not in the docs');
@@ -416,7 +416,7 @@ test('docs/ancient-monuments.md: the credit, the settings and the caveat', () =>
   assert(/100 m/.test(doc) && /§\s*18/.test(doc), 'the 100 m line and its caveat');
   assert(/not .*all-clear|never .*all-clear/i.test(doc), 'silence is never an all-clear');
   assert(/harvest/i.test(doc), 'the no-harvesting rule');
-  assert(fs.readFileSync(path.join(__dirname, 'docs', 'CUSTOMIZATION.md'), 'utf8').indexOf('ancient-monuments.md') >= 0, 'not linked from CUSTOMIZATION.md');
+  assert(fs.readFileSync(path.join(__dirname, 'docs', 'CUSTOMIZATION.md'), 'utf8').indexOf('user-guide/ancient-monuments.md') >= 0, 'not linked from CUSTOMIZATION.md');
 });
 
 // ── Run ─────────────────────────────────────────────────────────────────────
