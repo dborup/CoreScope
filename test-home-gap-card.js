@@ -360,6 +360,83 @@ test('a second mount (Home re-rendered) drops the first one\'s answer', async ()
   assert.strictEqual(b.hidden, false);
 });
 
+/* ---------- refresh (#1248: theme-refresh patches, never rebuilds) ---------- */
+
+// A drawn card whose gap links the test can change, as a config change would.
+async function refreshWorld(links) {
+  const { doc, win } = sandbox();
+  const el = doc.createElement('div');
+  const box = { links };
+  const dagi = Object.assign(fakeDagi(win, true, links), { gapLinks: () => box.links });
+  const calls = [];
+  const api = (p) => { calls.push(p); return Promise.resolve(cmpResp()); };
+  await win.HomeGapCard.mount(el, { doc, dagi, api, ttl: 300000 });
+  await flush();
+  const links_ = () => el.all().filter((e) => e.tagName === 'A').map((a) => [a.textContent, a.href]);
+  return { doc, win, el, box, calls, links: links_ };
+}
+
+test('refresh with unchanged links: nothing is rebuilt and nothing is asked', async () => {
+  const w = await refreshWorld(LINKS);
+  const before = w.el.all();
+  w.win.HomeGapCard.refresh(w.el);
+  const after = w.el.all();
+  assert.strictEqual(after.length, before.length);
+  after.forEach((e, i) => assert.strictEqual(e, before[i], 'element replaced: ' + e.tagName + '.' + e.className));
+  assert.strictEqual(w.calls.length, 1);
+});
+
+test('refresh with changed links: only the recruiting links change, in place; no request', async () => {
+  const w = await refreshWorld(LINKS);
+  const title = w.el.find('home-gap-title')[0];
+  const items = w.el.find('home-gap-item');
+  const view = w.el.find('home-gap-view');
+  const row = w.el.find('home-gap-links')[0];
+  w.box.links = { observerGuideUrl: '/observer-v2/', hardwareUrl: '' };
+  w.win.HomeGapCard.refresh(w.el);
+  assert.strictEqual(w.el.hidden, false);
+  assert.strictEqual(w.el.find('home-gap-title')[0], title, 'title rebuilt');
+  assert.deepStrictEqual(w.el.find('home-gap-item'), items, 'top list rebuilt');
+  assert.deepStrictEqual(w.el.find('home-gap-view'), view, 'view links rebuilt');
+  assert.strictEqual(w.el.find('home-gap-links')[0], row, 'link row rebuilt');
+  assert.deepStrictEqual(w.links(), [
+    ['See them', '#/analytics?tab=dagi-areas&layer=kommune&gap=repeater'],
+    ['See all gaps', '#/analytics?tab=dagi-areas&layer=kommune&gap=observer'],
+    ['Set up an observer', '/observer-v2/'],
+  ]);
+  assert.strictEqual(w.calls.length, 1);
+  // And back: a second change patches the patched card.
+  w.box.links = LINKS;
+  w.win.HomeGapCard.refresh(w.el);
+  assert.deepStrictEqual(w.links().slice(2), [['Set up an observer', '/observer/'], ['Recommended hardware', 'https://example.org/hardware/']]);
+});
+
+test('refresh to only unsafe links: the card hides, as mount would leave it', async () => {
+  const w = await refreshWorld(LINKS);
+  w.box.links = { observerGuideUrl: 'javascript:alert(1)', hardwareUrl: '' };
+  w.win.HomeGapCard.refresh(w.el);
+  assert.strictEqual(w.el.hidden, true);
+  assert.strictEqual(w.el.children.length, 0);
+});
+
+test('refresh of a card not drawn, another element, or after stop(): nothing happens', async () => {
+  const w = await refreshWorld(LINKS);
+  const other = w.doc.createElement('div');
+  w.box.links = { observerGuideUrl: '/x/', hardwareUrl: '' };
+  w.win.HomeGapCard.refresh(other);
+  assert.strictEqual(other.children.length, 0);
+  assert.strictEqual(w.links()[2][1], '/observer/', 'another element patched this card');
+  w.win.HomeGapCard.stop();
+  w.win.HomeGapCard.refresh(w.el);
+  assert.strictEqual(w.links()[2][1], '/observer/', 'patched after stop()');
+  // Hidden (DAGI off): refresh draws nothing.
+  const off = mountWorld({ on: false, links: LINKS });
+  await off.p; await flush();
+  off.win.HomeGapCard.refresh(off.el);
+  assert.strictEqual(off.el.hidden, true);
+  assert.strictEqual(off.el.children.length, 0);
+});
+
 (async () => {
   for (const [name, fn] of queue) {
     try { await fn(); passed++; console.log('  ✓ ' + name); }

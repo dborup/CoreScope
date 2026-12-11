@@ -36,7 +36,7 @@
  *   4. Desktop 1280x800: the lookup, the Live and Area analytics chips land
  *      on #/live?postnr=8000 and #/analytics?tab=dagi-areas&postnr=8000; a
  *      7620 card lists every gap, links the observer guide and drops the
- *      javascript: hardware link; a page re-render (theme-refresh) asks
+ *      javascript: hardware link; a Home re-render (the level toggle) asks
  *      nothing again; deep links #/home?postnr=9999 and ?postnr=abc show the
  *      error, lose postnr and send nothing.
  *   5. Light and dark at 375x560 and 1280x800: axe (wcag2a, wcag2aa) finds
@@ -365,16 +365,21 @@ async function main() {
       await page.goto('/#/home');
       await page.waitForSelector('#homeAreaInput');
       await typeCode(page, '8000', false);
-      // Review: a re-render right after Find (theme-refresh) keeps the lookup.
+      // Review: a Home re-render right after Find keeps the lookup. The level
+      // toggle rebuilds Home (theme-refresh no longer does, #1248); the
+      // lookup comes back from the hash and the in-flight request.
       await page.evaluate(() => {
+        window.__areaSlot1039 = document.getElementById('homeAreaSlot');
         document.querySelector('.home-area-form').requestSubmit();
-        window.dispatchEvent(new Event('theme-refresh'));
+        document.getElementById('toggleLevel').click();
       });
       await waitCard(page, '8000 Aarhus C');
       assert.equal(await hintText(page), 'Showing 8000 Aarhus C', 'the result is announced');
-      // theme-refresh rebuilds Home; the lookup comes back from the hash and the cache.
-      await page.evaluate(() => window.dispatchEvent(new Event('theme-refresh')));
+      // A second re-render (the toggle back to the guides): the lookup comes
+      // back from the hash and the cache.
+      await page.evaluate(() => document.getElementById('toggleLevel').click());
       await waitCard(page, '8000 Aarhus C');
+      assert.equal(await page.evaluate(() => window.__areaSlot1039.isConnected), false, 'Home was not re-rendered');
       await settle(page, 300);
       assert.deepEqual(t.area, ['?postnr=8000'], 'one request across a re-render');
       assert.equal(t.config, 1);

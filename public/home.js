@@ -6,6 +6,10 @@
   let miniMap = null;
   let searchAbort = null; // AbortController for document-level listeners
   let _themeRefreshHandler = null;
+  // #1248: the config-driven markup on screen, so a theme-refresh replaces
+  // only what changed (refreshHome).
+  let shownChecklist = '';
+  let shownFooterLinks = '';
   let _myNodesUnsub = null;
   // #1018 decision 14: the grid renders MyNodes.GRID_PAGE cards (one health
   // request each), and "Show more" adds the next page.
@@ -74,9 +78,8 @@
   }
 
   // #1076: the cards whose advert settings check the user opened. A grid
-  // re-render (theme-refresh rebuilds the whole page shortly after load,
-  // MyNodes.onChange) must not close it again. Keys are My Mesh pubkeys, so
-  // the set is bounded by the My Mesh list.
+  // re-render (MyNodes.onChange, the level toggle) must not close it again.
+  // Keys are My Mesh pubkeys, so the set is bounded by the My Mesh list.
   const openRecAdverts = new Set();
   function keepRecAdvertsOpen(grid) {
     grid.querySelectorAll('.my-node-card').forEach(card => {
@@ -128,10 +131,7 @@
     } else {
       renderHome(container);
     }
-    _themeRefreshHandler = function() {
-      if (!localStorage.getItem(PREF_KEY)) showChooser(container);
-      else renderHome(container);
-    };
+    _themeRefreshHandler = function() { refreshHome(container); };
     window.addEventListener('theme-refresh', _themeRefreshHandler);
   }
 
@@ -139,7 +139,7 @@
     container.innerHTML = `
       <div class="home-area-slot" id="homeAreaSlot"></div>
       <section class="home-chooser">
-        <h1>Welcome to ${escapeHtml(window.SITE_CONFIG?.branding?.siteName || 'CoreScope')}</h1>
+        <h1>${escapeHtml(chooserTitle())}</h1>
         <p>How familiar are you with MeshCore?</p>
         <div class="chooser-options">
           <button class="chooser-btn new" id="chooseNew">
@@ -161,12 +161,88 @@
     mountArea(document.getElementById('homeAreaSlot'), true);
   }
 
+  // #1248: theme-refresh comes once on every cold load (~0.3–0.4 s after the
+  // first paint, when the server theme and config arrive) and again on each
+  // customizer change. Rebuilding Home for it threw away what the visitor
+  // was doing: an open card, typed text, an open dialog. Nothing on Home
+  // needs a rebuild for it. Colours are CSS variables and follow on their
+  // own, and timeAgo does not depend on the timestamp mode. What the refresh
+  // can change is the config text: the hero title and subtitle, the
+  // checklist, the footer links, the recruiting card's links (#1034 M3) and
+  // the chooser's site name. Those are updated in place, each only when it
+  // changed, so the boot refresh still brings the server's home and
+  // branding config to a Home first rendered without it.
+  function refreshHome(container) {
+    if (!localStorage.getItem(PREF_KEY)) {
+      const h1 = container.querySelector('.home-chooser > h1');
+      if (h1) setText(h1, chooserTitle()); else showChooser(container);
+      return;
+    }
+    const hero = container.querySelector('.home-hero');
+    if (!hero) { renderHome(container); return; }
+    const homeCfg = window.SITE_CONFIG?.home || null;
+    // With nodes the hero says "My Mesh", which no config changes.
+    if (!getMyNodes().length) {
+      setText(hero.querySelector(':scope > h1'), heroTitle(homeCfg));
+      setText(hero.querySelector(':scope > p'), heroSubtitle(homeCfg));
+    }
+    const list = container.querySelector('.home-checklist');
+    const listHtml = checklistSection(homeCfg);
+    if (list && listHtml !== shownChecklist) {
+      list.outerHTML = listHtml;
+      shownChecklist = listHtml;
+      wireChecklist(container);
+    }
+    // #1034 M3: the recruiting card patches its own links (config text).
+    const gap = container.querySelector('#homeGapCard');
+    if (gap && window.HomeGapCard) window.HomeGapCard.refresh(gap);
+    const links = container.querySelector('.home-footer-links');
+    const linksHtml = footerLinks(homeCfg);
+    if (links && linksHtml !== shownFooterLinks) {
+      links.innerHTML = linksHtml;
+      shownFooterLinks = linksHtml;
+    }
+  }
+  function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+  function siteName() { return window.SITE_CONFIG?.branding?.siteName || 'CoreScope'; }
+  function chooserTitle() { return 'Welcome to ' + siteName(); }
+  function heroTitle(homeCfg) { return homeCfg?.heroTitle || siteName(); }
+  function heroSubtitle(homeCfg) { return homeCfg?.heroSubtitle || 'Find your nodes to start monitoring them.'; }
+  function checklistSection(homeCfg) {
+    return `<section class="home-checklist">
+        <h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> Getting on the mesh${homeCfg?.steps ? '' : ' — SF Bay Area'}</h2>
+        ${checklist(homeCfg)}
+      </section>`;
+  }
+  function footerLinks(homeCfg) {
+    return homeCfg?.footerLinks ? homeCfg.footerLinks.map(footerLinkHtml).join('') : `
+          <a href="#/packets" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packets</a>
+          <a href="#/map" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> Network Map</a>
+          <a href="#/live" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Live</a>
+          <a href="#/nodes" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> All Nodes</a>
+          <a href="#/channels" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chats"/></svg> Channels</a>`;
+  }
+  function wireChecklist(container) {
+    container.querySelectorAll('.checklist-q').forEach(q => {
+      const toggle = () => {
+        const item = q.parentElement;
+        item.classList.toggle('open');
+        q.setAttribute('aria-expanded', item.classList.contains('open'));
+      };
+      q.addEventListener('click', toggle);
+      q.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+  }
+
   function renderHome(container) {
     const exp = isExperienced();
     const myNodes = getMyNodes();
     const hasNodes = myNodes.length > 0;
     const homeCfg = window.SITE_CONFIG?.home || null;
-    const siteName = window.SITE_CONFIG?.branding?.siteName || 'CoreScope';
+    shownChecklist = checklistSection(homeCfg);
+    shownFooterLinks = footerLinks(homeCfg);
 
     container.innerHTML = `
       <section class="home-hero">
@@ -183,8 +259,8 @@
 <circle cx="540" cy="130" r="13" fill="var(--logo-accent)"/>
 <circle cx="660" cy="130" r="13" fill="var(--logo-accent-hi)"/>
 <text x="426.20" y="161.68" font-family="Aldrich, monospace" font-size="88" text-anchor="end" dominant-baseline="alphabetic" font-weight="700" letter-spacing="4.4" fill="var(--logo-accent)">CORE</text><text x="773.80" y="161.68" font-family="Aldrich, monospace" font-size="88" text-anchor="start" dominant-baseline="alphabetic" font-weight="700" letter-spacing="4.4" fill="var(--logo-accent-hi)">SCOPE</text><text x="604.00" y="279.20" font-family="Aldrich, monospace" font-size="20" text-anchor="middle" dominant-baseline="alphabetic" font-weight="500" letter-spacing="8" fill="var(--logo-muted)">MESH ANALYZER</text></svg>
-        <h1>${hasNodes ? 'My Mesh' : escapeHtml(homeCfg?.heroTitle || siteName)}</h1>
-        <p>${hasNodes ? 'Your nodes at a glance. Add more by searching below.' : escapeHtml(homeCfg?.heroSubtitle || 'Find your nodes to start monitoring them.')}</p>
+        <h1>${hasNodes ? 'My Mesh' : escapeHtml(heroTitle(homeCfg))}</h1>
+        <p>${hasNodes ? 'Your nodes at a glance. Add more by searching below.' : escapeHtml(heroSubtitle(homeCfg))}</p>
         <div class="home-search-wrap">
           <input type="text" id="homeSearch" placeholder="Search by node name or public key…" autocomplete="off" aria-label="Search nodes" role="combobox" aria-expanded="false" aria-owns="homeSuggest" aria-autocomplete="list" aria-activedescendant="">
           <div class="home-suggest" id="homeSuggest" role="listbox"></div>
@@ -216,20 +292,11 @@
 
       <section class="home-gap-card" id="homeGapCard" aria-label="Missing observers and repeaters" hidden></section>
 
-      ${exp ? '' : `
-      <section class="home-checklist">
-        <h2><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-rocket"/></svg> Getting on the mesh${homeCfg?.steps ? '' : ' — SF Bay Area'}</h2>
-        ${checklist(homeCfg)}
-      </section>`}
+      ${exp ? '' : shownChecklist}
 
       <section class="home-footer">
         <div class="home-footer-links">
-          ${homeCfg?.footerLinks ? homeCfg.footerLinks.map(footerLinkHtml).join('') : `
-          <a href="#/packets" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-package"/></svg> Packets</a>
-          <a href="#/map" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-map-trifold"/></svg> Network Map</a>
-          <a href="#/live" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> Live</a>
-          <a href="#/nodes" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-broadcast"/></svg> All Nodes</a>
-          <a href="#/channels" class="home-footer-link"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-chats"/></svg> Channels</a>`}
+          ${shownFooterLinks}
         </div>
         <div class="home-level-toggle">
           <small>${exp ? 'Want setup guides? ' : 'Already know MeshCore? '}
@@ -258,18 +325,7 @@
       if (document.getElementById('myNodesGrid')) loadMyNodes();
     });
 
-    // Checklist accordion
-    container.querySelectorAll('.checklist-q').forEach(q => {
-      const toggle = () => {
-        const item = q.parentElement;
-        item.classList.toggle('open');
-        q.setAttribute('aria-expanded', item.classList.contains('open'));
-      };
-      q.addEventListener('click', toggle);
-      q.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
-      });
-    });
+    wireChecklist(container);
   }
 
   function setupSearch(container) {
@@ -373,11 +429,11 @@
 
   // ==================== FIND YOUR AREA (#1039 M1) ====================
   // One GET /api/analytics/dagi-area per lookup (a slot lookup in the
-  // background pass, ~2 KB), cached by the api helper for AREA_TTL_MS so a page
-  // re-render (theme-refresh) asks nothing again. /api/config/dagi (29 KB,
-  // once per page session, shared with the DAGI filter) is fetched on the
-  // first focus or keystroke, or for a #/home?postnr= link; never on a
-  // plain Home render. The block is shown only when /api/config/client
+  // background pass, ~2 KB), cached by the api helper for AREA_TTL_MS so a
+  // Home re-render (the level toggle, a My Mesh change) asks nothing again.
+  // /api/config/dagi (29 KB, once per page session, shared with the DAGI
+  // filter) is fetched on the first focus or keystroke, or for a
+  // #/home?postnr= link; never on a plain Home render. The block is shown only when /api/config/client
   // says DAGI is on. Everything is built with createElement and
   // textContent: no area name, code or node name reaches an HTML sink.
   const AREA_TTL_MS = 60000;
@@ -516,7 +572,7 @@
     const p = HomeArea.parse(raw);
     if (p.state === 'ok') {
       areaHint(ui, 'Looking up ' + p.code + '…', false);
-      // In the hash at once, so a re-render (theme-refresh) during the
+      // In the hash at once, so a re-render (the level toggle) during the
       // request mounts the same lookup again; an unknown code leaves it below.
       writeAreaHash(p.code);
     }

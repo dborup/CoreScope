@@ -35,6 +35,10 @@
   var DEFAULT_TTL = 300000;
 
   var _token = 0; // the latest mount; an older answer is dropped
+  // #1248: the card on screen (its element, link row, recruiting links and
+  // the deps it was drawn with), so a theme-refresh patches the links in
+  // place instead of rebuilding the card. null while nothing is drawn.
+  var _shown = null;
 
   /** DAGI on/off and the gap links from /api/config/client (roles.js sets
    *  MC_DAGI and MC_DAGI_GAP_LINKS), and the real Danish name order. */
@@ -90,8 +94,13 @@
 
   function areas(n) { return helpers().plural(n, LAYER, helpers().LAYER_MANY[LAYER]); }
 
-  /** The card's content for select()'s `s` and the checked links. */
-  function build(doc, s, links) {
+  function recruitLinks(doc, row, links) {
+    return links.map(function (l) { return row.appendChild(link(doc, 'home-gap-recruit btn', l[0], l[1])); });
+  }
+
+  /** The card's content for select()'s `s` and the checked links; `out.row`
+   *  is set to the link row. */
+  function build(doc, s, links, out) {
     var H = helpers();
     var frag = doc.createDocumentFragment();
     var obs = s.observer.count > 0;
@@ -114,7 +123,8 @@
     }
     var row = make(doc, 'div', 'home-gap-links');
     row.appendChild(link(doc, 'home-gap-view btn', 'See all gaps', H.gapViewHash(LAYER, lead)));
-    links.forEach(function (l) { row.appendChild(link(doc, 'home-gap-recruit btn', l[0], l[1])); });
+    out.recruit = recruitLinks(doc, row, links);
+    out.row = row;
     frag.appendChild(row);
     return frag;
   }
@@ -131,6 +141,7 @@
   function mount(el, deps) {
     deps = deps || {};
     var my = ++_token;
+    _shown = null;
     var doc = deps.doc || document;
     var dagi = deps.dagi || (window.DagiFilter ? clientDagi() : null);
     /* global api, CLIENT_TTL */
@@ -147,19 +158,39 @@
         if (my !== _token) return;
         var s = select(resp && resp.rows, dagi.compareNames);
         if (!s.observer.count && !s.repeater.count) return;
-        el.appendChild(build(doc, s, links));
+        var out = {};
+        el.appendChild(build(doc, s, links, out));
         el.hidden = false;
+        _shown = { el: el, doc: doc, dagi: dagi, row: out.row, recruit: out.recruit, key: JSON.stringify(links) };
       });
     }).catch(function () {
       if (my === _token) clear(el);
     });
   }
 
+  /** #1248: a theme-refresh on Home. The card is not rebuilt (and asks
+   *  nothing); only its config text, the recruiting links, is replaced, and
+   *  only when it changed. With no safe link left the card hides, as mount
+   *  would. A card not drawn (yet) is left to its mount. */
+  function refresh(el) {
+    var c = _shown;
+    var H = helpers();
+    if (!c || c.el !== el || !H) return;
+    var links = H.gapLinkList(c.dagi.gapLinks());
+    var key = JSON.stringify(links);
+    if (key === c.key) return;
+    if (!links.length) { _shown = null; clear(el); return; }
+    c.recruit.forEach(function (a) { c.row.removeChild(a); });
+    c.recruit = recruitLinks(c.doc, c.row, links);
+    c.key = key;
+  }
+
   /** Leaving Home: an answer still on its way is dropped. */
-  function stop() { _token++; }
+  function stop() { _token++; _shown = null; }
 
   window.HomeGapCard = {
     mount: mount,
+    refresh: refresh,
     stop: stop,
     _test: { select: select },
   };

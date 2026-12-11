@@ -452,8 +452,7 @@ function accountBody(rec) {
     // My nodes: + Claim on Home, then back to Account by SPA navigation.
     await page.evaluate(() => { location.hash = '#/home'; });
     await page.waitForSelector('[data-testid="home-account"]', { timeout: 10000 });
-    // Home draws itself again on the theme-refresh that follows the
-    // navigation, which empties the search: type again until it answers.
+    // Type until the search answers (the node list may still be loading).
     const claim = '.suggest-claim[data-key="' + fixtureRepeater + '"]';
     for (let i = 0; i < 5; i++) {
       await tapWhenSettled(page, '#homeSearch');
