@@ -439,6 +439,9 @@ type Config struct {
 	// canonical keys only in applyCanonicalKeys. nil ⇒ no preset.
 	Kiosk *KioskConfig `json:"-"`
 
+	// Seasonal is live.seasonal (seasonal_config.go); nil means the default.
+	Seasonal *SeasonalClientConfig `json:"-"`
+
 	// RecommendedAdverts is the #1076 nodes.recommendedAdverts block
 	// (recommended_adverts_config.go), read by canonical keys at load. nil
 	// when absent or off.
@@ -1313,6 +1316,7 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	}
 	c.applyTimestampKeys(keys)
 	c.Kiosk = readKioskConfig(keys, c.logf)
+	c.Seasonal = readSeasonalConfig(keys, c.logf)
 	c.RecommendedAdverts = readRecommendedAdverts(keys, c.logf)
 	c.ObserverScore = readObserverScoreConfig(keys, c.logf)
 	if c.Compression != nil {

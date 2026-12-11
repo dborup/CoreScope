@@ -652,6 +652,14 @@
     "maxNodes": 2000,
     "_comment_maxNodes": "Maximum nodes the /live map fetches (and renders) in one page. Default 2000. Raise this on deployments that have measured perf headroom on mid-range mobile (heap + frame-time). Server clamps to [100, 20000]: misconfigured values are coerced silently. Also caps the matching /api/packets?limit fetch the live VCR-rewind code uses. Reporter: #1574."
   },
+  "live": {
+    "seasonal": {
+      "enabled": true,
+      "from": "12-01",
+      "to": "01-06"
+    },
+    "_comment_seasonal": "Live page seasonal overlay: snow that grows heavier with packet traffic, and now and then a sleigh flying a real packet's hop route. On for every viewer from 'from' to 'to' (MM-DD, both inclusive, by the viewer's local date; a 'to' before 'from' wraps the new year). Default 12-01 to 01-06. enabled: false switches it off for everyone (the kill switch). Inside the window each viewer can still turn it off with the snowflake toggle in Live's options; viewers who prefer reduced motion get no animation. Keys are case-sensitive; an invalid value logs a warning and takes the default."
+  },
   "timestamps": {
     "defaultMode": "ago",
     "timezone": "local",

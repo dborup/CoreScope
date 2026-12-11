@@ -606,7 +606,7 @@
   }
   const _savedSpeed = parseFloat(localStorage.getItem('live-vcr-speed'));
   const _initialSpeed = [0.25, 0.5, 1, 2, 4, 8].includes(_savedSpeed) ? _savedSpeed : 1;
-  let rainCanvas = null, rainCtx = null, rainDrops = [], rainRAF = null;
+  let rainOverlay = null; // LiveCanvasOverlay while Rain is on
   const propagationBuffer = new Map(); // hash -> {timer, packets[]}
   function clearPropagationBuffer() {
     for (const entry of propagationBuffer.values()) clearTimeout(entry.timer);
@@ -2405,6 +2405,10 @@
   // window._liveDragMgr, which keeps the last mount's manager after destroy().
   let liveDragMgr = null;
   let momentsListening = false; // the customizer-change listener is on window
+  // Seasonal overlay (live-seasonal.js): the effect of this mount, null
+  // outside the date window, while the viewer has it off or under reduced
+  // motion. Outside the window nothing is created at all.
+  let seasonal = null;
   let _momentHl = null; // { layers, timer } of the last fly-to highlight
   // #883 M1 — kiosk mode (#/live?kiosk=1, live-kiosk.js). kioskOn is read
   // from the hash once per mount; body.kiosk (never persisted) hides the
@@ -2585,6 +2589,8 @@
             <span id="matrixDesc" class="sr-only">Animate packet hex bytes flowing along paths like the Matrix</span>
             <label><input type="checkbox" id="liveMatrixRainToggle" aria-describedby="rainDesc"> Rain</label>
             <span id="rainDesc" class="sr-only">Matrix rain overlay — packets fall as hex columns</span>
+            <label id="liveSeasonalLabel" class="live-seasonal-label" style="display:none" title="Seasonal snow: heavier with more traffic"><input type="checkbox" id="liveSeasonalToggle" aria-label="Seasonal snow" aria-describedby="seasonalDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13M2.4 4.75l11.2 6.5M2.4 11.25l11.2-6.5M6.3 2.6 8 4.2l1.7-1.6M6.3 13.4 8 11.8l1.7 1.6"/></svg></label>
+            <span id="seasonalDesc" class="sr-only">Seasonal snow driven by packet activity, and a sleigh that now and then flies a packet's route</span>
             <label><input type="checkbox" id="liveAudioToggle" aria-describedby="audioDesc"> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-music-note"/></svg> Audio</label>
             <span id="audioDesc" class="sr-only">Sonify packets — turn raw bytes into generative music</span>
             <label><input type="checkbox" id="liveFavoritesToggle" aria-describedby="favDesc"> ⭐ Favorites</label>
@@ -3124,6 +3130,7 @@
     connectWS();
     initMoments(generation);
     initKiosk(generation);
+    initSeasonal(generation);
     initResizeHandler();
     initVCRHeightTracker();
     initLegendScrollRail();
@@ -4956,6 +4963,7 @@
   window._liveWSHandler = function() { return wsHandler; };
   // #881 M2 E2E: the moments controller and the map a card click moves.
   window._liveMoments = function() { return moments; };
+  window._liveSeasonal = function() { return seasonal; };
   // #883 M1 E2E: the kiosk controller (stats() only).
   window._liveKiosk = function() { return kiosk; };
   window._liveGetMap = function() { return map; };
@@ -5148,6 +5156,48 @@
       else stopMoments();
     }
     if (moments) moments.onSettingsChanged();
+  }
+
+  // Seasonal overlay. Waits for /api/config/client (window.MC_SEASONAL_CFG).
+  // Outside the date window, or with the operator's enabled:false, it
+  // returns before touching the DOM: no toggle, canvas, loop or listener.
+  async function initSeasonal(generation) {
+    const S = window.LiveSeasonal;
+    try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
+    if (!S || generation !== liveGeneration || !map || seasonal) return;
+    let userOff = false;
+    try { userOff = localStorage.getItem(S.STORAGE_KEY) === 'true'; } catch (_) { /* private mode */ }
+    const d = S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG), date: new Date(), userOff,
+      reducedMotion: S.prefersReducedMotion(window) });
+    if (!d.visible) return;
+    const label = document.getElementById('liveSeasonalLabel');
+    const toggle = document.getElementById('liveSeasonalToggle');
+    if (label && toggle && toggle.dataset.liveWired !== '1') {
+      toggle.dataset.liveWired = '1';
+      label.style.display = '';
+      toggle.checked = !userOff;
+      toggle.addEventListener('change', () => {
+        try { localStorage.setItem(S.STORAGE_KEY, toggle.checked ? 'false' : 'true'); } catch (_) { /* quota */ }
+        if (toggle.checked && !S.prefersReducedMotion(window)) startSeasonal();
+        else stopSeasonal();
+      });
+    }
+    if (d.animate) startSeasonal();
+  }
+
+  function startSeasonal() {
+    const container = document.getElementById('liveMap');
+    if (seasonal || !container || !map || !window.LiveSeasonal) return;
+    seasonal = window.LiveSeasonal.create({
+      container, doc: document, win: window, L, map,
+      coarse: window.LiveSeasonal.touchOnly(window),
+      readVar: cssVar,
+    });
+    seasonal.start();
+  }
+
+  function stopSeasonal() {
+    if (seasonal) { seasonal.stop(); seasonal = null; }
   }
 
   // #883 M1 — the kiosk controller. Its tour fits the map to one area per
@@ -5496,6 +5546,7 @@
     var allPaths = [];
     var seenPathKeys = new Set();
     var hopMode = oneByteHopsMode(); // #912 M1: once per packet group
+    var seasonalHops = 0; // the longest path's hop count, for Santa
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
@@ -5506,6 +5557,7 @@
       } else {
         hops = qd.path?.hops || [];
       }
+      if (hops.length > seasonalHops) seasonalHops = hops.length;
       var pathKey = hops.join(',');
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
@@ -5526,6 +5578,12 @@
       } else if (fallbackPositions.length === 1) {
         pulseNode(fallbackPositions[0].key, fallbackPositions[0].pos, typeName);
       }
+    }
+
+    // --- Seasonal: a snow burst per group; Santa may fly the longest route ---
+    if (seasonal) {
+      if ((decoded.path?.hops || []).length > seasonalHops) seasonalHops = decoded.path.hops.length;
+      seasonal.onPacket(seasonalHops, window.LiveSeasonal.longestRoute(allPaths));
     }
 
     // --- Animate all unique paths simultaneously ---
@@ -5881,98 +5939,74 @@
   }
 
   // === Matrix Rain System ===
+  // The canvas, its loop and listeners are LiveCanvasOverlay's
+  // (live-overlay.js): capped at RAIN_MAX_DROPS, idle when no drop falls,
+  // paused while the tab is hidden.
+  const RAIN_MAX_DROPS = 200;
   function startMatrixRain() {
     const container = document.getElementById('liveMap');
-    if (!container || rainCanvas) return;
-    rainCanvas = document.createElement('canvas');
-    rainCanvas.id = 'matrixRainCanvas';
-    rainCanvas.style.cssText = 'position:absolute;inset:0;z-index:9998;pointer-events:none;';
-    rainCanvas.width = container.clientWidth;
-    rainCanvas.height = container.clientHeight;
-    container.appendChild(rainCanvas);
-    rainCtx = rainCanvas.getContext('2d');
-    rainDrops = [];
+    if (!container || rainOverlay) return;
+    rainOverlay = window.LiveCanvasOverlay.create({
+      container, id: 'matrixRainCanvas', zIndex: 9998, maxParticles: RAIN_MAX_DROPS, draw: renderRain,
+    });
+    rainOverlay.start();
+  }
 
-    // Resize handler
-    rainCanvas._resizeHandler = () => {
-      if (rainCanvas) {
-        rainCanvas.width = container.clientWidth;
-        rainCanvas.height = container.clientHeight;
-      }
-    };
-    window.addEventListener('resize', rainCanvas._resizeHandler);
+  function renderRain(rainCtx, W, H, now, rainDrops) {
+    for (let i = rainDrops.length - 1; i >= 0; i--) { // newest first, as before
+      const drop = rainDrops[i];
+      const elapsed = now - drop.startTime;
+      const progress = Math.min(1, elapsed / drop.duration);
 
-    function renderRain(now) {
-      if (!rainCanvas || !rainCtx) return;
-      const W = rainCanvas.width, H = rainCanvas.height;
-      rainCtx.clearRect(0, 0, W, H);
+      // Head position
+      const headY = progress * drop.maxY;
+      // Trail shows all packet bytes, scrolling through them
+      const CHAR_H = 18;
+      const VISIBLE_CHARS = drop.bytes.length; // show all bytes
 
-      for (let i = rainDrops.length - 1; i >= 0; i--) {
-        const drop = rainDrops[i];
-        const elapsed = now - drop.startTime;
-        const progress = Math.min(1, elapsed / drop.duration);
+      // Scroll offset — cycles through all bytes over the drop lifetime
+      const scrollOffset = Math.floor(progress * drop.bytes.length);
 
-        // Head position
-        const headY = progress * drop.maxY;
-        // Trail shows all packet bytes, scrolling through them
-        const CHAR_H = 18;
-        const VISIBLE_CHARS = drop.bytes.length; // show all bytes
-        const trailPx = VISIBLE_CHARS * CHAR_H;
+      for (let c = 0; c < VISIBLE_CHARS; c++) {
+        const charY = headY - c * CHAR_H;
+        if (charY < -CHAR_H || charY > H) continue;
 
-        // Scroll offset — cycles through all bytes over the drop lifetime
-        const scrollOffset = Math.floor(progress * drop.bytes.length);
+        const byteIdx = (scrollOffset + c) % drop.bytes.length;
 
-        for (let c = 0; c < VISIBLE_CHARS; c++) {
-          const charY = headY - c * CHAR_H;
-          if (charY < -CHAR_H || charY > H) continue;
+        // Fade: head is bright, tail fades
+        const fadeFactor = 1 - (c / VISIBLE_CHARS);
+        // Also fade entire drop near end of life
+        const lifeFade = progress > 0.7 ? 1 - (progress - 0.7) / 0.3 : 1;
+        const alpha = Math.max(0, fadeFactor * lifeFade);
 
-          const byteIdx = (scrollOffset + c) % drop.bytes.length;
-
-          // Fade: head is bright, tail fades
-          const fadeFactor = 1 - (c / VISIBLE_CHARS);
-          // Also fade entire drop near end of life
-          const lifeFade = progress > 0.7 ? 1 - (progress - 0.7) / 0.3 : 1;
-          const alpha = Math.max(0, fadeFactor * lifeFade);
-
-          if (c === 0) {
-            rainCtx.font = 'bold 16px "Courier New", monospace';
-            rainCtx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-            rainCtx.shadowColor = '#00ff41';
-            rainCtx.shadowBlur = 12;
-          } else {
-            rainCtx.font = '14px "Courier New", monospace';
-            rainCtx.fillStyle = `rgba(0, 255, 65, ${alpha * 0.8})`;
-            rainCtx.shadowColor = '#00ff41';
-            rainCtx.shadowBlur = 4;
-          }
-
-          rainCtx.fillText(drop.bytes[byteIdx], drop.x, charY);
+        if (c === 0) {
+          rainCtx.font = 'bold 16px "Courier New", monospace';
+          rainCtx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+          rainCtx.shadowColor = '#00ff41';
+          rainCtx.shadowBlur = 12;
+        } else {
+          rainCtx.font = '14px "Courier New", monospace';
+          rainCtx.fillStyle = `rgba(0, 255, 65, ${alpha * 0.8})`;
+          rainCtx.shadowColor = '#00ff41';
+          rainCtx.shadowBlur = 4;
         }
 
-        // Remove finished drops
-        if (progress >= 1) {
-          rainDrops.splice(i, 1);
-        }
+        rainCtx.fillText(drop.bytes[byteIdx], drop.x, charY);
       }
 
-      rainCtx.shadowBlur = 0; // reset
-      rainRAF = requestAnimationFrame(renderRain);
+      // Finished drops are dropped by the overlay after the frame.
+      if (progress >= 1) drop.dead = true;
     }
-    rainRAF = requestAnimationFrame(renderRain);
+
+    rainCtx.shadowBlur = 0; // reset
   }
 
   function stopMatrixRain() {
-    if (rainRAF) { cancelAnimationFrame(rainRAF); rainRAF = null; }
-    if (rainCanvas) {
-      window.removeEventListener('resize', rainCanvas._resizeHandler);
-      rainCanvas.remove();
-      rainCanvas = null;
-      rainCtx = null;
-    }
-    rainDrops = [];
+    if (rainOverlay) { rainOverlay.stop(); rainOverlay = null; }
   }
 
   function addRainDrop(pkt, hopOverride) {
+    const rainCanvas = rainOverlay && rainOverlay.canvas();
     if (!rainCanvas || !matrixRain) return;
     const rawHex = pkt.raw || pkt.raw_hex || (pkt.packet && pkt.packet.raw_hex) || '';
     if (!rawHex) return;
@@ -5995,7 +6029,7 @@
     // Random x position, avoid edges
     const x = 20 + Math.random() * (W - 40);
 
-    rainDrops.push({
+    rainOverlay.add({
       x,
       maxY,
       duration,
@@ -7435,6 +7469,7 @@
     nodesLayer = pathsLayer = animLayer = heatLayer = geoFilterLayer = selectedAreaLayer = clickablePathsLayer = null;
     clickablePaths = [];
     stopMatrixRain();
+    stopSeasonal();
     // #1572 — clear body.live-fullscreen on route exit. The class hides
     // .bottom-nav (the only nav on mobile), so leaking it across SPA
     // routes strands the user. Reset state but DO NOT clear the
