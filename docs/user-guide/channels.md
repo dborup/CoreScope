@@ -1,61 +1,98 @@
 # Channels
 
-The Channels page shows decrypted MeshCore channel messages — like a group chat viewer for your mesh.
-
-[Screenshot: channels page with message list]
+The Channels page shows MeshCore group messages, laid out like a chat app. On the left is the list of channels. On the right are the messages of the channel you pick.
 
 ## What are channels?
 
-MeshCore nodes can send messages on named channels (like `#LongFast` or `#test`). These are group messages broadcast through the mesh. Any observer that hears the packet captures it.
+A MeshCore channel is a group chat. Every message on it is encrypted with the channel's key and flooded through the mesh. Any observer that hears the packet uploads it. CoreScope can show the text only when it knows the key:
 
-CoreScope can decrypt and display these messages if you provide the channel encryption key.
+- **Hashtag channels** (for example `#test` or `#wardriving`) take their key from the name. Anyone who knows the name can read them.
+- **Private channels** use a random 16-byte key (a "PSK") that the members share between them.
+- The default MeshCore **public** channel uses a well-known key, so most sites decrypt it.
 
-## How it works
+The server decrypts about 320 common hashtag names out of the box, plus the channels its operator configured. An operator adds keys with `channelKeys` and hashtag names with `hashChannels` in `config.json` (see [Configuration](configuration.md#channel-decryption)). You can add more in your own browser with [**+ Add**](#adding-a-channel).
 
-1. Observers capture encrypted channel packets from the mesh
-2. CoreScope matches the packet's channel hash to a known channel name
-3. If a decryption key is configured, the message content is decrypted and displayed
-4. Without a key, you'll see the packet metadata but not the message text
+## The channel list
 
-## Viewing messages
+The list header holds the region filter and the **+ Add** button. Below them, on a desktop or tablet, the channels are grouped into sections:
 
-Select a channel from the list on the left. Messages appear in chronological order on the right.
+| Section | What it holds |
+|---|---|
+| **My Channels (this browser)** | Channels you added with **+ Add**. They are saved only in this browser on this device. Only shown once you have added one. |
+| **Network** | Channels the server decrypts, newest activity first. Shared channels approved for everyone carry a **Shared** label (see [Shared channels](#shared-channels)). |
+| **Encrypted (N)** | Channels the server hears but has no key for. Collapsed by default; click the header to open it. See [Encrypted channels](#encrypted-channels). |
+| **Known channels (catalogue)** | A community list of hashtag channels, each with a region and a description. Collapsed by default. **+ Add** on a row adds that channel to My Channels. When the site has no catalogue, it says "No catalogue entries". |
 
-Each message shows:
-- **Sender** — node name or hash
-- **Text** — decrypted message content
-- **Observer** — which observer captured it
-- **Time** — when it was received
+Each row shows the channel name, how long ago it was last active, and a preview of the last message ("sender: text"). A number badge counts new messages that arrived since you last looked at that channel.
 
-The message list auto-scrolls to show new messages as they arrive via WebSocket.
+Other controls on a row:
 
-## Channel keys
+- **Colour dot**: click it to give the channel your own colour (**Change channel color**). The colour shows as a stripe on the row; the small × beside the dot clears it (**Clear color**).
+- **⋮ (Channel actions)**: only on channels you added. It opens a menu with **Share** and **Remove**. **Share** shows the channel's hex key with a **Copy** button and a QR code, so someone else can add it. **Remove** deletes the channel and its saved key from this browser.
 
-To decrypt messages, add channel keys to your `config.json`:
+On a desktop you can drag the right edge of the list to make it wider. The width is remembered.
 
-```json
-{
-  "channelKeys": {
-    "public": "8b3387e9c5cdea6ac9e5edbaa115cd72"
-  }
-}
-```
+## Reading messages
 
-The key name (e.g., `"public"`) is a label for your reference. The value is the 16-byte hex encryption key for that channel.
+Click a channel to open it. The header says how many messages it has and since when, for example "#bot — 14 messages since Dec 11". Hover over the header to see how many days this site keeps messages.
 
-See [Configuration](configuration.md) for details on `channelKeys` and `hashChannels`.
+Each message shows the sender's name (with a coloured letter avatar), the text, and a line of details under it. The details line can hold:
 
-## Hash channels
+| Item | Meaning |
+|---|---|
+| **Sent with: N-byte** | The path hash size in the sender's packet header. A 1-byte size has a warning icon: 1-byte prefixes are shared by many nodes, so the hops of that message can be ambiguous. Hover for the recommended setting. |
+| Date and time | When the message was first heard. |
+| **N× heard** | The same message was received N times (by several observers, or over several paths). |
+| **N observers** | How many observers heard it, when more than one did. |
+| **N hops** | How many repeaters relayed it before an observer heard it. |
+| **SNR** | The signal-to-noise ratio of the reception, in dB. |
+| **scope: …** | The region scope the message was sent with. **scope: unknown** means it carried a scope, but CoreScope could not tell which one (no configured region matched it for certain). |
+| **no scope** | The message was flooded without a scope. Hover for what that means and how to set a default scope in the companion app. |
+| **area: …** | The area of the first repeater that relayed the message, which is roughly where the sender was. Only shown when that repeater is known for certain and has a position. |
+| **View packet →** | Opens the packet on the [Packets](packets.md) page. |
+| **View path →** | Opens the **Relay Path** map: how far and how wide this packet spread. It draws the farthest-travelled route, every other station that heard it, and marks the first one to hear it. Click a marker to open that node's page. The link icon in the map's corner copies a link to this view. |
 
-The `hashChannels` config lists channel names that CoreScope should try to match by hash:
+Hover over a sender's name or avatar to see its role and when it was last seen. Click it to open a small panel about that node: its role, when it was last seen, how many adverts it sent, its position, its public key and its recent adverts. **View full node detail →** opens its [node page](nodes.md#the-node-page). A sender that has never sent an advert has no node record, and the panel says so.
 
-```json
-{
-  "hashChannels": ["#LongFast", "#test", "#sf"]
-}
-```
+New messages arrive live. When you have scrolled up, a **↓ New messages** button appears instead of jumping you to the bottom.
 
-CoreScope computes the hash of each name and matches incoming packets to identify which channel they belong to.
+Some sites run a ping bot: a message with a trigger word (such as "ping") gets an extra reply from **CoreScopeBot** under it. That reply is only shown on this site, never sent to the mesh, as its label "Not sent to the mesh — CoreScope-only reply" says. It links to the path of the original message and to the **Ping Scores** page.
+
+### Links to a channel
+
+When you open a channel, the address bar changes to `#/channels/<channel>`, for example `#/channels/%23bot` for `#bot`. Copy it to share that channel.
+
+## Encrypted channels
+
+The **Encrypted** section lists channels this site hears but cannot read. They have no name, only the first byte of the channel hash, for example "Encrypted (0x6E)". Opening one says "This channel is encrypted and no decryption key is configured".
+
+The list asks the server for these channels only when **Show encrypted channels** is on. It is off by default, so the section says "Encrypted (0)". Turn it on in the customizer (the palette button in the top bar), on the **Display** tab under **Channels**. The setting is saved in your browser and the list updates at once.
+
+If you know the key of one of these channels, add it with [**+ Add**](#adding-a-channel).
+
+## Adding a channel
+
+**+ Add** opens the **Add Channel** dialog. Everything in it is saved in **this browser only**: other devices and browsers do not see it, and clearing your browser data removes it. CoreScope only listens; it cannot send anything over the radio.
+
+| Section | What it does |
+|---|---|
+| **Generate PSK Channel** | Makes a new private channel with a random key. Type a name and click **Generate & Show QR**. Share the QR code so others can add the channel in their MeshCore app. |
+| **Add Private Channel (PSK)** | Paste a 32-character hex key that someone shared with you, or click **Scan QR** to read a `meshcore://` channel QR code with your camera. A display name is optional. Click **Add**. |
+| **Monitor Hashtag Channel** | Type a hashtag name without the `#` and click **Monitor**. The key is derived from the name. Names are case-sensitive: `#meshcore` and `#MeshCore` are different channels. |
+| **Suggest a Shared Channel** | Only shown when the site accepts suggestions. See [Shared channels](#shared-channels). |
+
+After you add a channel, CoreScope looks for its messages among the packets this site keeps and decrypts them in your browser. A status line under the list header says how many it found, or that the key matched no packets. The channel then appears under **My Channels**. A private channel without a display name is listed as "Private Channel".
+
+## Region filter
+
+The region filter limits the list and the messages to what observers in the chosen regions heard. Channels that nothing in those regions heard drop out of the list. An open channel with no messages there says "Channel not available in selected region".
+
+- With **4 regions or fewer**, the filter is a row of buttons: **All** and one per region. From **All**, a click on a region shows only that region. After that, each click adds or removes one region. **All** goes back to every region.
+- With **more than 4 regions**, it is a dropdown that reads **All Regions** (or the chosen regions). Its menu has an **All** checkbox and one checkbox per region. From **All**, ticking a region shows only that region. After that, each tick adds or removes one region. The menu closes after each click, so open it again for the next region.
+
+If the operator defined region groups, quick-pick buttons under the filter select a whole group at once.
+
+Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is not part of the page address, so a copied channel link does not carry it.
 
 ## Shared channels
 
@@ -80,30 +117,34 @@ CoreScope already decrypts about 320 common hashtag channels out of the box (the
 
 ### Revoking an approved channel
 
-An administrator can undo a previous approval from the same **Pending / Approved / Rejected / Revoked** review dialog: switch to the **Approved** tab and click **Remove** on a channel. A confirmation prompt names the channel before anything happens — nothing is sent until you confirm.
+An administrator can undo a previous approval from the same review dialog: switch to the **Approved** tab and click **Remove** on a channel. A confirmation prompt names the channel before anything happens; nothing is sent until you confirm.
 
 Removing a channel:
 
-- Stops the ingestor from decrypting new traffic on it (unless it is a [built-in name](#built-in-names) — in the rainbow table or configured via `channelKeys`/`hashChannels` in `config.json` — in which case that key keeps working; see [Configuration](configuration.md#channel-decryption)).
-- Takes it out of everyone's **Network** section and out of the channel list, even if messages were already decoded while it was approved. The channel page reloads its list when it opens, when you change the region or the encrypted toggle, and in the tab where the administrator removed the channel; there is no periodic reload. Another tab that has the channel open keeps showing it until its list reloads (for example after a page reload), and a conversation open on it closes then.
-- Does **not** delete any message that was already decoded — the history stays stored and comes back with the channel if the name is approved again. A [built-in name](#built-in-names) is never hidden, because its key keeps decrypting.
+- Stops the ingestor from decrypting new traffic on it, unless it is a [built-in name](#built-in-names) (in the rainbow table, or configured through `channelKeys`/`hashChannels` in `config.json`). That key keeps working; see [Configuration](configuration.md#channel-decryption).
+- Takes it out of everyone's **Network** section and out of the channel list, even if messages were already decoded while it was approved. The channel page reloads its list when it opens, when you change the region or the **Show encrypted channels** setting, and in the tab where the administrator removed the channel; there is no periodic reload. Another tab that has the channel open keeps showing it until its list reloads (for example after a page reload), and a conversation open on it closes then.
+- Does **not** delete any message that was already decoded. The history stays stored and comes back with the channel if the name is approved again. A [built-in name](#built-in-names) is never hidden, because its key keeps decrypting.
 
 Letter case matters: `#HelloWorld` and `#helloworld` are different channels with different keys, so they are separate suggestions. When a suggestion differs from another one (or from a built-in name) only by case, the review dialog says "Same name in different case" so the administrator can decide.
 
-A removed channel shows up under the **Revoked** tab. Suggesting the same name again later starts a fresh review from **Pending** — it is never auto-approved just because it was approved before. The channel stays out of the list while that suggestion is pending and if you reject it; only **Approve** lists it again, with its history. The analytics page still counts messages of removed channels (counts only, no text), and a removed channel's history stays readable by its name.
+A removed channel shows up under the **Revoked** tab. Suggesting the same name again later starts a fresh review from **Pending**; it is never auto-approved just because it was approved before. The channel stays out of the list while that suggestion is pending and if you reject it; only **Approve** lists it again, with its history. The analytics page still counts messages of removed channels (counts only, no text), and a removed channel's history stays readable by its name.
 
-The hidden set is the same for every region, and another open tab keeps the set it last loaded until its list reloads — also after you approve a channel again, so live messages do not bring its row back in that tab until then.
+The hidden set is the same for every region, and another open tab keeps the set it last loaded until its list reloads. That also applies after you approve a channel again, so live messages do not bring its row back in that tab until then.
 
-Because the rule is "not approved" rather than "was approved before", a pending suggestion can also take out a channel you never reviewed: one whose messages were decrypted through a `channelKeys`/`hashChannels` entry you have since removed from `config.json`. Such a channel is listed until someone suggests its name. Nothing is deleted, its history stays readable, a name your configuration still decrypts is never hidden, and you see the suggestion under **Pending** — approving it lists the channel again.
+Because the rule is "not approved" rather than "was approved before", a pending suggestion can also take out a channel you never reviewed: one whose messages were decrypted through a `channelKeys`/`hashChannels` entry you have since removed from `config.json`. Such a channel is listed until someone suggests its name. Nothing is deleted, its history stays readable, a name your configuration still decrypts is never hidden, and you see the suggestion under **Pending**. Approving it lists the channel again.
 
-The local **Add Channel** tools (PSK channels, **Monitor Hashtag Channel**) are unchanged and still only affect your browser.
+The local **Add Channel** tools (the PSK sections and **Monitor Hashtag Channel**) are unchanged and still only affect your browser.
 
-## Region filter
+## On a phone
 
-Channels respect the region filter. Select a region to see only messages captured by observers in that area.
+On a narrow screen (up to 767 px wide) the page works like a chat app:
+
+- The list is one flat list, newest activity first, with no section headers. The **Known channels** catalogue is not shown. Encrypted channels are mixed into the list when **Show encrypted channels** is on.
+- Tapping a channel opens its messages over the whole screen. The **‹** button at the top goes back to the list.
+- Channels you added have no ⋮ menu on a phone. Use a wider screen to share or remove them.
 
 ## Tips
 
-- The default MeshCore "public" channel key is well-known — most community meshes use it
-- If messages appear but show garbled text, your key may be wrong
-- Not all packets are channel messages — only type "Channel Msg" (GRP_TXT) appears here
+- If a channel shows messages but the text is garbled, the key you added is probably wrong.
+- Only group text messages (GRP_TXT) appear here. Other packets are on the [Packets](packets.md) page.
+- A message heard many times by many observers usually travelled far. **View path →** shows how far.

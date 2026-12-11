@@ -1,74 +1,179 @@
 # Nodes
 
-The Nodes page lists every node your mesh has seen — repeaters, companions, rooms, and sensors.
+The Nodes page lists every node this site has heard: repeaters, rooms, companions and sensors. Click a node to see its details in a side pane, or open its full node page.
 
-[Screenshot: nodes list with status indicators]
+## The list
 
-## What you see
+The top of the page holds:
 
-Each row shows:
+- **Search** ("Search by name or pubkey prefix…"): filters as you type. It matches part of a name or the start of a public key.
+- **Role counts**: one coloured pill each for **Repeaters**, **Rooms**, **Companions** and **Sensors**.
+- **Export JSON (N)**: downloads the nodes you see, in the order you see them, as a contacts file for the MeshCore companion app.
+- **Region filter**: shows only nodes heard by observers in the chosen regions. It works as on the [Channels](channels.md#region-filter) page, and the choice is shared between pages.
+- **Area and Danish area filters**, when the site has them: see [Area Filter](area-filter.md) and [Danish areas](area-filter.md#danish-areas-dagi).
 
-- **Name** — the node's advertised name (or public key if unnamed)
-- **Role** — Repeater, Companion, Room, or Sensor
-- **Status** — color-coded health indicator
-- **Last seen** — when the node was last heard
-- **Advert count** — how many advertisements this node has sent
+Below that:
 
-## Status indicators
+- **Role tabs**: **All**, **Repeaters**, **Rooms**, **Companions**, **Sensors**.
+- **Status**: **All**, **Active**, **Stale** (see [Status](#status)).
+- **All / Domestic / Foreign**: **Domestic** keeps nodes inside the site's geographic filter, plus nodes without a position. **Foreign** keeps the nodes outside it. On a site without a geographic filter every node counts as domestic.
+- **Last Heard**: only nodes heard within the chosen time, from **1 hour** to **30 days**. **Last Heard: Any** shows all.
 
-| Indicator | Meaning |
-|-----------|---------|
-| 🟢 Active | Heard recently (within threshold for its role) |
-| 🟡 Degraded | Not heard for a while but not yet silent |
-| 🔴 Silent | Not heard for an extended period |
+The table columns are **Name**, **Public Key**, **Role**, **Scope** (the region scope the node itself uses), **Last Seen**, **First Seen** and **Adverts** (how many adverts it sent). On a narrow screen, less important columns are hidden first; a **+N hidden** button on the header shows them again, and **hide** collapses them.
 
-Thresholds differ by role. Infrastructure nodes (repeaters, rooms) have longer grace periods than companions. See [Configuration](configuration.md) for `healthThresholds`.
+Click a column header to sort, and click it again to reverse the order. The sort is remembered in your browser. The default is **Last Seen**, newest first.
 
-## Filtering
+Your own nodes (the ones you claimed under My Mesh on the Home page) and your favourites always come first, in that order. Click the ☆ at the start of a row to add a node to your favourites; claimed nodes are added automatically. The ★ button in the top bar lists your favourites.
 
-### Role tabs
+A row can also carry badges after the name, for example **No Clock** (the node's clock is not set; see [Clock skew](#clock-skew)).
 
-Click **All**, **Repeaters**, **Rooms**, **Companions**, or **Sensors** to filter by role.
+### Status
 
-### Search
+The status is **Active** or **Stale**:
 
-Type in the search box to filter by name or public key. The filter applies instantly.
+| Status | Meaning |
+|---|---|
+| **Active** | The node showed activity recently, such as an advert, or a relayed hop that points to it with certainty. |
+| **Stale** | No activity for longer than the limit for its role. |
 
-### Status filter
+The limit is 72 hours for repeaters and rooms and 24 hours for companions and sensors, unless the operator changed `healthThresholds.infraSilentHours` or `healthThresholds.nodeSilentHours` (see [Health thresholds](configuration.md#health-thresholds)). Hover over the status to see the exact limit and why a node may be stale. Companions only advertise when their user does something, so a stale companion is often normal.
 
-Filter to show only active, degraded, or silent nodes.
+### Links to the list
 
-### Area filter
+The page address keeps the role tab, the search and the sort, for example `#/nodes?tab=repeater&search=repeater&sort=name:asc`. Copy it to share the same view.
 
-If [areas are configured](area-filter.md), an area pill bar appears above the list. Selecting an area shows only nodes whose GPS position falls within that area.
+## The side pane
 
-### Last heard filter
+Click a row to open the side pane on the right. The address changes to `#/nodes?node=<public key>`, so a reload or a shared link opens the same pane. The **×** closes it.
 
-Filter nodes by how recently they were heard (e.g., last hour, last 24h).
+The pane shows a short version of the [node page](#the-node-page): the name and badges, the status with its last activity, a map, the public key with **Copy URL**, an **Overview** of the main facts, **Recent Adverts**, **Heard By**, **Neighbors** and **Paths Through This Node**.
 
-## Sorting
+Three buttons at the top go further: **Details** opens the full node page, **Analytics** the node's charts and **Reach** the node's links map.
 
-Click any column header to sort. Click again to reverse the order. Your sort preference is saved across sessions.
+On a phone there is no side pane: tapping a row opens the full node page.
 
-## Node detail
+## The node page
 
-Click a node row to open the **detail pane** on the right. It shows:
+The node page (`#/nodes/<public key>`) has everything CoreScope knows about one node. A link with only the first 8 characters of the key works too, as long as no other node starts with them.
 
-- Full public key
-- Role and status explanation
-- Location (if known)
-- Recent packets involving this node
-- Neighbor nodes
-- Signal statistics
+### Header
 
-Click the node name in the detail pane to open the **full node page** with complete history, analytics, and health data.
+The node's name and its badges:
 
-## Favorites
+- The **role** (REPEATER, ROOM, COMPANION, SENSOR).
+- Its **hash prefix**: the first bytes of its public key, as they appear in packet paths.
+- **Multibyte: N-byte** when it uses a path hash of 2 or 3 bytes.
+- **Recommended: 2- or 3-byte path hash** when it uses 1 byte. Hover for how to change it.
+- **variable hash size** when its adverts were seen with different sizes. The link jumps to its adverts.
+- Its status, **Active** or **Stale**.
 
-Nodes you've claimed on the Home page appear as favorites. You can also star nodes directly from the Nodes page.
+Under the full public key are the buttons **Copy URL**, **Copy short URL** (an 8-character link that is easier to send over the mesh), **Analytics**, **Reach** and **Observer →** (the same device's page as an observer). If two nodes share the name, "Also known as" links to the others.
+
+Next comes a map with the node's position, and a QR code that adds the node as a contact in the MeshCore app. When CoreScope estimated a position from its neighbours, the map shows that too, with a dashed marker.
+
+### Overview
+
+The table under the map can hold:
+
+| Row | Meaning |
+|---|---|
+| **Status** | Active or Stale, with when the node was last active. |
+| **Last Heard (advert)** | When its last advert was heard. |
+| **Last Relayed** | Repeaters and rooms: when it last relayed a packet, and how many in the last hour and 24 hours. Only hops that point to this node with certainty count. |
+| **Traffic share** | Repeaters and rooms: the share of all non-advert traffic in memory that passed through this node, with a label from **Critical** to **Redundant**. |
+| **Bridge score** | Repeaters and rooms: how often this node lies on the shortest path between two other nodes, from 0 to 100 %, labelled **Critical bridge**, **Important**, **Some role**, **Marginal** or **No bridge role**. A high bridge score with a low traffic share means a quiet node the mesh still depends on. |
+| **Own scope** | The region scope the node itself sends with. A green check means the node confirmed it itself. |
+| **Transported scopes** | Repeaters and rooms: the region scopes of the traffic it has relayed for others. |
+| **Configured scope** | The scopes the node reported as configured, when an observer asked it. |
+| **First Seen** | When this site first heard it. |
+| **Total Packets** | How many packets involve this node; hover the ⓘ for what counts. |
+| **Packets Today**, **Avg Hops** | Today's packets, and the average number of hops its packets took. |
+| **Location** / **Neighbor Estimate** | The position it advertises, and the position estimated from its neighbours, with the distance between them. |
+| **Hash Prefix** | Its prefix and size, with a warning when the size varies. |
+
+### Owners and antenna
+
+For repeaters and rooms, two optional cards can follow: verified owners of the node, and its antenna details. They only appear when the site has these features on and an owner took part. See the [Owner guide](owner-guide.md) and [Antenna height claims](antenna-height-claims.md).
+
+### Recent Adverts
+
+The adverts this node sent, newest first. The counts show how many were heard in the last 24 hours and 7 days, per kind of route:
+
+- **Flood**: relayed across the mesh.
+- **Zero-hop**: sent only to nodes in direct range.
+- **Mixed**: the same advert was seen both ways.
+
+The tabs **All**, **Flood**, **Zero-hop** and **Mixed** filter the list. Under the counts, CoreScope estimates how often the node sends each kind of advert; with too few adverts it says so. Each advert says which node it was heard through, and **Analyze →** opens it on the Packets page.
+
+### Heard By
+
+The observers that heard this node, in two groups:
+
+- **Heard directly**: observers that received this node's own transmission over the air. Only adverts can prove that, so the list may be short. SNR and RSSI here are this node's signal.
+- **Heard via relay**: observers that saw traffic from, to or through this node, but not its own transmission. They show only a packet count.
+
+An empty **Heard directly** list means there is no proof yet, not that the node is out of range. Hover the ⓘ next to each heading for the exact rules.
+
+### Neighbors
+
+The nodes this node exchanges packets with directly, worked out from the paths of packets over time. The columns:
+
+| Column | Meaning |
+|---|---|
+| **Neighbor**, **Role** | The neighbouring node. |
+| **Score** | How strong the link is; hover for the observations behind it and the average SNR. |
+| **Obs** | How many times the link was seen. |
+| **Last Seen** | When it was last seen. |
+| **Distance** | Between the two nodes, when both have a position. |
+| **Conf** | The confidence of the link: green (high), yellow (medium) or red (low). Low means the link was seen only once, or only through hash prefixes that other nodes share; it grows as more clear sightings come in. |
+
+**Map** opens the neighbour on the map. In the side pane a long list shows its first rows, with **Show all N neighbors** for the rest.
+
+### Paths Through This Node
+
+The routes that packets took through this node, with how often each was seen and when last, and **View example packet →**. The **Path symbols** legend explains the marks on a hop, such as a warning when a hop's name is a best guess.
+
+### Clock skew
+
+How far the node's clock is off, over time, when the node has sent timestamps. **No Clock** means its clock was never set.
+
+### Recommended scopes
+
+On sites with the Danish areas on: for repeaters and rooms with a position, the region scopes that meshguide.dk recommends for that place, next to the scopes the node uses. This is information only.
+
+### Affinity Debug
+
+A technical card about how neighbour links were worked out. It only appears when the operator turned it on.
+
+### Links to a section
+
+Add `?section=` to a node page link to open the page scrolled to one section:
+
+| Section | Link ending |
+|---|---|
+| Overview | `?section=node-stats` |
+| Recent Adverts | `?section=node-packets` |
+| Heard By | `?section=node-observers` |
+| Neighbors | `?section=node-neighbors` |
+| Paths Through This Node | `?section=fullPathsSection` |
+| Clock skew | `?section=node-clock-skew` |
+| Owners | `?section=node-owners` |
+| Antenna | `?section=node-antenna` |
+| Recommended scopes | `?section=node-scope-check` |
+
+For example `#/nodes/<public key>?section=node-neighbors`. A section the node does not have is ignored. `?adverts=flood`, `?adverts=zero_hop` or `?adverts=mixed` opens the Recent Adverts tab of that name.
+
+### A node that is not listed
+
+A link to a node that no longer advertises shows **Inactive node**: when its last advert was heard, and that nodes without an advert inside the retention window leave the list until they advertise again. A device that only uploads as an observer shows **No node record**, with a link to its observer page.
+
+## Analytics and Reach
+
+- **Analytics** (`#/nodes/<public key>/analytics`) has charts for one node, such as its signal over time, its activity by hour and its hop counts.
+- **Reach** (`#/nodes/<public key>/reach`) has a map of the node's radio links in both directions and a table of them.
 
 ## Tips
 
-- Use the search box for quick lookups — it matches partial names and keys
-- Sort by "Last seen" descending to find the most active nodes
-- The status explanation tells you exactly why a node is marked degraded or silent
+- Sort by **Last Seen** to find the most recently active nodes, or by **First Seen** to find new ones.
+- Compare **Traffic share** and **Bridge score** to find repeaters that matter more than their traffic suggests.
+- Send a node to someone with **Copy short URL**; it is short enough for a mesh message.
