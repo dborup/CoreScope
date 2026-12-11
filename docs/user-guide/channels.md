@@ -43,9 +43,9 @@ Each message shows the sender's name (with a coloured letter avatar), the text, 
 | Item | Meaning |
 |---|---|
 | **Sent with: N-byte** | The path hash size in the sender's packet header. A 1-byte size has a warning icon: 1-byte prefixes are shared by many nodes, so the hops of that message can be ambiguous. Hover for the recommended setting. |
-| Date and time | When the message was last heard (its most recent reception). |
+| Date and time | When the message was last heard (its most recent reception). In a channel this browser decrypts with a key you added, it is when the message was first heard instead, and later receptions do not change it. |
 | **N× heard** | The same message was received N times (by several observers, or over several paths). |
-| **N observers** | How many observers heard it, when more than one did. Only receptions that arrive live while the channel is open are counted, so messages loaded from history do not show it. |
+| **N observers** | How many observers heard it, when more than one did. A message loaded from history starts with at most one observer. Each other observer that hears it again live, while the channel is open, is added to the count. |
 | **N hops** | How many repeaters relayed it before an observer heard it. |
 | **SNR** | The signal-to-noise ratio of the reception, in dB. |
 | **scope: …** | The region scope the message was sent with. **scope: unknown** means it carried a scope, but CoreScope could not tell which one (no configured region matched it for certain). |
@@ -147,6 +147,6 @@ On a narrow screen (up to 767 px wide) the page works like a chat app:
 
 ## Tips
 
-- If a channel you added says "Key does not match — no messages could be decrypted", the key is wrong. CoreScope checks each message against the key, so a wrong key gives no messages rather than garbled text.
+- If a channel you added says "Key does not match — no messages could be decrypted", the key is wrong. CoreScope checks each message against the key, so a wrong key gives no messages rather than garbled text. That message only appears after at least 10 packets for that channel failed the check. With fewer packets, a wrong key just gives "Added … — no messages found yet".
 - Only group text messages (GRP_TXT) appear here. Other packets are on the [Packets](packets.md) page.
 - **View path →** shows how far and how wide a message spread.

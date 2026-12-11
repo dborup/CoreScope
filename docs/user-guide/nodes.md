@@ -128,7 +128,7 @@ The nodes this node exchanges packets with directly, worked out from the paths o
 | **Obs** | How many times the link was seen. |
 | **Last Seen** | When it was last seen. |
 | **Distance** | Between the two nodes, when both have a position. |
-| **Conf** | The confidence of the link, as a coloured dot: red (low) means the link was seen only once; green (high) needs at least three sightings plus either a score of 0.5 or more, or enough sightings through longer hash prefixes; yellow (medium) is everything in between. A warning sign instead of a dot means the link is ambiguous: its hash prefix matches more than one node, so the neighbour may be a different node. Hover the mark for its label. |
+| **Conf** | The confidence of the link, as a coloured dot: red (low) means the link was seen only once, and not through a 3-byte hash prefix; green (high) needs either at least three sightings plus a score of 0.5 or more, or enough sightings weighted by hash prefix size (for example three through 3-byte prefixes, four through 2-byte prefixes, or six whose prefix size is unknown); yellow (medium) is everything in between. A warning sign instead of a dot means the link is ambiguous: its hash prefix matches more than one node, so the neighbour may be a different node. Hover the mark for its label. |
 
 **Map** opens the neighbour on the map. In the side pane a long list shows its first rows, with **Show all N neighbors** for the rest.
 

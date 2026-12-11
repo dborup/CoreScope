@@ -22,7 +22,9 @@ function test(name, fn) {
 // file → [pattern, why it is stale]
 const STALE = {
   'docs/user-guide/channels.md': [
-    [/\*\*Observer\*\*/, 'a message has no single "Observer" field; the details line shows "N observers"'],
+    // Bold anywhere, or a list or table row that starts with the field name
+    // (bold, italic or plain). "observer" alone is a normal word in this guide.
+    [/\*\*Observer\*\*|^\s*[-*|]\s*\**Observer\**\s*[|—:–-]/, 'a message has no single "Observer" field; the details line shows "N observers"'],
   ],
   'docs/user-guide/nodes.md': [
     [/Advert count/i, 'the column is "Adverts"'],
@@ -44,6 +46,18 @@ console.log('\n📄 #1033 — stale statements stay out of the user guide\n');
 test('the checker finds a stale string and skips the config key', () => {
   assert.deepStrictEqual(hits('a\n| 🟡 Degraded | x |', /\bDegraded\b/i), ['line 2: | 🟡 Degraded | x |']);
   assert.deepStrictEqual(hits('`healthThresholds.infraSilentHours`', /\bSilent\b/i), []);
+});
+
+test('the Observer check catches the list and table forms', () => {
+  const re = STALE['docs/user-guide/channels.md'][0][0];
+  for (const line of [
+    '- **Observer** — which observer captured it',
+    '| Observer | Which observer captured it |',
+    '| **Observer** | Which observer captured it |',
+    '- *Observer*: which observer captured it',
+  ]) assert.deepStrictEqual(hits(line, re), ['line 1: ' + line], line);
+  for (const line of ['| **N observers** | How many observers heard it |', 'the observer that heard it'])
+    assert.deepStrictEqual(hits(line, re), [], line);
 });
 
 for (const [file, patterns] of Object.entries(STALE)) {
