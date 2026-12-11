@@ -68,13 +68,13 @@ func derefSource(p *ObserverRoleSource) string {
 func TestObserverRoleRulesConfig1247(t *testing.T) {
 	agent := "meshmaster-agent 0.7.10"
 	// nil: the default rule. An explicit empty list switches rules off.
-	if got := (&Config{}).ObserverRoleForFirmware(agent); got != ObserverRoleExitNode {
+	if got := (&Config{}).ObserverRoleFor(agent, ""); got != ObserverRoleExitNode {
 		t.Errorf("default rules: %q, want exitnode", got)
 	}
-	if got := (*Config)(nil).ObserverRoleForFirmware(agent); got != ObserverRoleExitNode {
+	if got := (*Config)(nil).ObserverRoleFor(agent, ""); got != ObserverRoleExitNode {
 		t.Errorf("nil config: %q, want the default rule", got)
 	}
-	if got := (&Config{ObserverRoleRules: []ObserverRoleRule{}}).ObserverRoleForFirmware(agent); got != "" {
+	if got := (&Config{ObserverRoleRules: []ObserverRoleRule{}}).ObserverRoleFor(agent, ""); got != "" {
 		t.Errorf("empty rule list: %q, want none", got)
 	}
 	// Custom rules replace the default. An empty prefix (would match every
@@ -94,7 +94,7 @@ func TestObserverRoleRulesConfig1247(t *testing.T) {
 		"":                        "",
 		"prefix my-bridge/ later": "",
 	} {
-		if got := cfg.ObserverRoleForFirmware(fw); got != want {
+		if got := cfg.ObserverRoleFor(fw, ""); got != want {
 			t.Errorf("custom rules, %q: %q, want %q", fw, got, want)
 		}
 	}
@@ -102,7 +102,7 @@ func TestObserverRoleRulesConfig1247(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"observerRoleRules":[{"firmwarePrefix":"x-agent","role":"exitnode"}]}`), &fromJSON); err != nil {
 		t.Fatal(err)
 	}
-	if got := fromJSON.ObserverRoleForFirmware("x-agent 1"); got != ObserverRoleExitNode {
+	if got := fromJSON.ObserverRoleFor("x-agent 1", ""); got != ObserverRoleExitNode {
 		t.Errorf("config JSON key observerRoleRules: %q, want exitnode", got)
 	}
 }
@@ -113,14 +113,14 @@ func TestObserverRoleRuleCache1247(t *testing.T) {
 	cfg := &Config{}
 	m := cfg.observerRoleMatcher()
 	for i := 0; i < 5; i++ {
-		cfg.ObserverRoleForFirmware("meshmaster-agent 0.7.10")
-		cfg.ObserverRoleForFirmware("meshcoretomqtt/1.1.0.0")
+		cfg.ObserverRoleFor("meshmaster-agent 0.7.10", "")
+		cfg.ObserverRoleFor("meshcoretomqtt/1.1.0.0", "")
 	}
 	if got := m.matches.Load(); got != 2 {
 		t.Fatalf("rule matched %d times for 2 firmware strings over 10 lookups, want 2", got)
 	}
 	for i := 0; i < observerRoleCacheMax*3; i++ {
-		cfg.ObserverRoleForFirmware(fmt.Sprintf("fw-%d", i))
+		cfg.ObserverRoleFor(fmt.Sprintf("fw-%d", i), "")
 	}
 	m.mu.Lock()
 	n := len(m.cache)
@@ -129,7 +129,7 @@ func TestObserverRoleRuleCache1247(t *testing.T) {
 		t.Fatalf("cache holds %d entries, want at most %d", n, observerRoleCacheMax)
 	}
 	// Still correct after evictions.
-	if got := cfg.ObserverRoleForFirmware("meshmaster-agent 0.7.10"); got != ObserverRoleExitNode {
+	if got := cfg.ObserverRoleFor("meshmaster-agent 0.7.10", ""); got != ObserverRoleExitNode {
 		t.Fatalf("after eviction: %q, want exitnode", got)
 	}
 }

@@ -415,7 +415,8 @@ type Config struct {
 	obsBlacklistSetCached map[string]bool
 	obsBlacklistOnce      sync.Once
 
-	// ObserverRoleRules label observers by their firmware string (#1247),
+	// ObserverRoleRules label observers by their firmware or client_version
+	// string (#1247, #1293),
 	// e.g. [{"firmwarePrefix": "meshmaster-agent", "role": "exitnode"}].
 	// They apply only to an observer that never reported a role itself.
 	// Absent: the default rule (defaultObserverRoleRules); []: none.
