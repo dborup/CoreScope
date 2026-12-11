@@ -32,6 +32,17 @@ const STALE = {
     [/\bDegraded\b/i, 'the status is only Active or Stale'],
     [/\bSilent\b/i, 'the status is only Active or Stale'],
   ],
+  'docs/user-guide/customization.md': [
+    [/Tools → Customization/, 'the customizer opens from the Customize (palette) button, or More → Customize on a phone'],
+    [/Export JSON|Import JSON/, 'the Export tab buttons are Download JSON, Import File and Copy'],
+    [/Reset to Defaults/, 'the button is "Reset All Customizations"'],
+    [/yellow \(degraded\)/i, 'the status colours are labelled Healthy, Warning and Error'],
+  ],
+  // Home still says Active / Degraded / Silent (roles.js getHealthLabel), so
+  // only the old card contents are stale here.
+  'docs/user-guide/getting-started.md': [
+    [/SNR, hops/i, 'the My Mesh card shows All traffic · 24 h, Direct observers and Direct SNR; hops are only in Full health'],
+  ],
 };
 
 // Returns "line N: text" for every line of md that matches re.

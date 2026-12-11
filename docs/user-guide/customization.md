@@ -1,57 +1,96 @@
 # Customization
 
-CoreScope includes a built-in theme customizer. Access it from **Tools → Customization** in the navigation menu.
+The customizer changes how CoreScope looks and behaves in your browser: colours, colour-blind palettes, timestamps, distance units and more.
 
-[Screenshot: theme customizer panel with color pickers]
+## Opening the customizer
 
-## What you can customize
+- **On a computer:** click the palette button (**Customize**) at the top right, next to search and favorites.
+- **On a phone:** tap **More** in the bottom bar, then **Customize**.
 
-### Branding
+The first time, the panel opens on the **Theme** tab. After that it opens on the tab you used last, until you reload the page. Close it with the **×** in its header.
 
-- **Site name** — displayed in the nav bar and browser tab
-- **Tagline** — shown on the home page
-- **Logo URL** — replace the default logo
-- **Favicon URL** — custom browser tab icon
+Your changes show at once and are kept in this browser only. Other visitors do not see them, and another browser or device starts from the site's own settings.
 
-### Theme colors (Light & Dark)
+## Tabs
 
-Every color in the UI is customizable:
+A visitor sees four tabs: **Theme**, **Colors**, **Display** and **Export**. A number on a tab shows that you have changed settings there. A small dot next to a changed setting is **Reset to server default**: click it to undo that one setting.
 
-- **Accent** — primary color for links, buttons, highlights
-- **Navigation** — nav bar background, text, and muted text colors
-- **Background** — page background and content area
-- **Surfaces** — cards, panels, input fields, detail panes
-- **Status** — green (healthy), yellow (degraded), red (silent)
-- **Text** — primary text, muted text, borders
-- **Tables** — row stripe, hover, and selected row colors
-- **Terrain profile chart** — the Path profile's chart colours, and the
-  **Owner Height Badge** on an antenna height a node's owner set (Path
-  profile and the node page's antenna section)
+The operator can hide tabs for everyone (see [For operators](#for-operators)). Three more tabs, **Branding**, **Home** and **GeoFilter**, are operator settings and appear only after [Site admin](#site-admin) is unlocked.
 
-Both light and dark themes are independently configurable.
+## Theme
 
-### Node colors
+### Theme presets
 
-Set the color for each role: repeater, companion, room, sensor, observer. These colors appear on the map, in node badges, and throughout the UI.
+Eight ready-made themes: **Default** (MeshCore blue), **Ocean**, **Forest**, **Sunset**, **Monochrome**, **High Contrast**, **Midnight** and **Ember**. The one in use is highlighted.
 
-### Packet type colors
+A preset sets the page colours for light and dark mode together. **High Contrast** also sets the [node role colours](#node-role-colours) and the packet type colours. Picking one **replaces most of your other customizer changes**, including Display settings such as timestamps and the distance unit. **Default** removes them. Your [colour-blind pick](#colour-blind-palettes), base map, **Show encrypted channels** and **Path Display** choices stay. To keep your changes, [download them](#export) first.
 
-Customize the color for each packet type: Advert, Channel Msg, Direct Msg, ACK, Request, Response, Trace, Path.
+### Colours
 
-### Home page
+The tab edits the mode you are in. Its heading says **Light Mode** or **Dark Mode**; switch the dark mode toggle at the top of the page to edit the other one.
 
-Customize the onboarding experience:
+The main colours are **Brand Color**, **Navigation**, **Nav Text**, **Background**, **Text**, and the three status colours **Healthy**, **Warning** and **Error**. Below them, folded groups hold the rest:
 
-- Hero title and subtitle
-- Getting-started steps (emoji, title, description for each)
-- FAQ items
-- Footer links
+- **Advanced**: more page colours (hover, borders, cards, panels, inputs, table rows, the 1-byte path hash warning and the observer score colours).
+- **Terrain profile chart**: the colours of the Map's Path profile chart.
+- **Owner badge**: the badge on an antenna height that a node's owner set (in the Path profile and the node page's antenna section).
+- **Antenna sites map layer**, **Heat map**, **Areas (DAGI) map** and **Map shown area**.
+- **Live moments cards**, **Live kiosk tiles**, **Live follow a packet** and **Live scope colours**.
+- **Analytics hardware and power cut** and **Analytics propagation**.
+- **Fonts**.
 
-### Timestamps
+## Colors
 
-- **Display mode** — relative ("5 min ago") or absolute
-- **Timezone** — local or UTC
-- **Format preset** — ISO or other presets
+### Node role colours
+
+One colour per role: **Repeater**, **Companion**, **Room Server**, **Sensor** and **Observer**. They are used on the [Map](map.md), the [Live](live.md) page and in node badges.
+
+### Colour-blind palettes
+
+Under **Optional: Colorblind-Safe Preset** you can swap the map and chart colours for a palette made for colour vision deficiency: the five node role colours, the confirmed / suspected / unknown colours of multi-byte paths, the route and heat map ramps, and the Live moments, follow and scope colours. The page's **Healthy**, **Warning** and **Error** colours stay as they are.
+
+- **No preset (use operator / custom colors)**: the default.
+- **Default (Wong 2011)**
+- **Deuteranopia-tuned**
+- **Protanopia-tuned**
+- **Tritanopia-tuned**
+- **Achromatopsia (monochrome)**: shades of grey only. Nodes are then told apart by marker shape and letter.
+
+Your pick is kept in this browser after a reload. If a palette has a role colour with less than 3:1 contrast against the map in the current mode, a warning under it names that role.
+
+**Reset to default Wong** applies the Wong 2011 palette and clears your saved pick.
+
+**Simulation overlay** shows the whole page as a person with **Deuteranopia**, **Protanopia**, **Tritanopia** or **Achromatopsia** would see it. It is a preview only: it is not saved, and a reload turns it off.
+
+### Packet type colours, heat map and markers
+
+- **Packet Type Colors**: one colour per packet type.
+- **Heatmap Opacity**: the heat map's strength on the Map page (**Nodes Map**) and on the Live page (**Live Map**).
+- **Marker Stroke**: the outline around each map marker. **Color**, **Width** (0 removes the outline) and **Opacity**.
+
+## Display
+
+The Display tab holds settings for how data is shown. Some sections appear only where the server offers the feature behind them.
+
+Always shown:
+
+- **Timestamps**: **Relative** ("3m ago") or **Absolute**, in **Local time** or **UTC**. With Absolute, pick the **Format**: ISO, ISO + ms, or your browser's locale. A **Custom Format** field appears only if the operator allows it.
+- **Distances**: **Default (km)**, **Kilometers (km)** or **Miles (mi)**.
+- **Gesture Hints**: **Reset gesture hints** shows the first-visit swipe hints on a phone again.
+- **Channels**: **Show encrypted channels** also lists channels with no known key, as "Encrypted (0xAB)" with no name. Off by default.
+- **Path Display**: what to do with short (1-byte) path-hash hops, which often match several nodes. **Show**, **Mark uncertain hops** or **Hide**.
+- **Live Map**: how the Live page replays one packet when you follow it (speed, length, and how long it waits for late reports).
+- **Live kiosk**: text size and screen-edge margin for a TV or wall screen showing the Live page in kiosk mode.
+- **Live scope legend**: how long a scope stays listed on the Live page, and how many are listed at most.
+- **Observer score**: read-only, see [below](#observer-score-display-tab).
+
+Shown only where the server offers the feature:
+
+- **Map Tiles**: the base map for light and dark mode, when the site has base maps set up.
+- **Terrain Profile** and **Share previews**: see [below](#terrain-profile-display-tab).
+- **Antenna Sites**, **DHM Map Overlays**, **Ancient Monuments**, **Oblique Photos** and **Predicted reach**: your defaults for these map features.
+- **Danish Areas**: see [below](#danish-areas-display-tab).
+- **Live Moments**: whether the Live page shows [Moments](live.md) by default, and which kinds.
 
 ### Terrain Profile (Display tab)
 
@@ -114,37 +153,48 @@ defaults (no usable `observerScore` section). A viewer cannot change them,
 and they are not part of an export. See
 [Observer score](owner-guide.md#observer-score).
 
-## Live preview
+## Export
 
-Changes apply instantly as you edit. You see the result in real time without saving.
+The **Export** tab saves and restores your changes.
 
-## Exporting a theme
+- **Download JSON** saves your changes as `corescope-theme.json`.
+- **Import File** loads such a file. It replaces your current changes and applies the file at once. A file that is not valid shows the problem on the button for a few seconds.
+- **Copy** copies the same JSON to the clipboard.
+- **Raw JSON** (folded) shows it.
+- **Reset All Customizations** appears when the file holds something (favorites and My Mesh nodes count too), or you have picked a base map. After a confirmation it removes all your changes, including your colour-blind pick, **Show encrypted channels**, **Path Display**, your base map choice and the map layer choices you made on the Map page. Your favorites and My Mesh nodes stay.
 
-Click **Export JSON** to download your customizations as a JSON file. This produces a config-compatible block you can paste into your `config.json`.
+The file holds the settings you changed, not the full theme, plus your favorites and the My Mesh nodes kept in this browser. Importing a file brings those back too. Your colour-blind pick, **Show encrypted channels** and **Path Display** are not in it.
 
-## Importing a theme
+### Site admin
 
-Click **Import JSON** and paste a previously exported theme. The customizer loads all values and applies them immediately.
+At the bottom of the Export tab, the operator can unlock **Branding**, **Home** and **GeoFilter** with the admin API key. The server checks the key and it is not kept: **Lock**, or a reload, hides the tabs again. An admin also sees a **Tools** link to the GeoFilter Builder here.
 
-## Resetting
+## For operators
 
-Click **Reset to Defaults** to restore all settings to the built-in defaults.
+### Site-wide defaults in config.json
 
-## GeoFilter (admin only)
+The customizer only changes one browser. To change the defaults every visitor gets, set them in `config.json`:
 
-The **🗺️ GeoFilter** tab lets operators configure geographic filtering directly from the customizer. It shows the active polygon on a Leaflet map and — on servers with a write-capable `apiKey` — allows editing the polygon and saving back to `config.json` without a restart.
+- `theme` and `themeDark`: page colours for light and dark mode.
+- `nodeColors` and `typeColors`: role and packet type colours.
+- `branding`: site name, tagline, logo, home link and favicon (the **Branding** tab).
+- `home`: the Home page's hero text, steps, FAQ and footer links (the **Home** tab).
+- `timestamps`: the default timestamp display.
+- `customizer.disabledTabs`: tabs to hide from everyone, for example `["display"]`.
 
-The editing controls are only revealed after the server confirms write access. On public deployments without an `apiKey`, the tab is read-only.
+A downloaded file uses the same section names for these keys, so you can style the site in the customizer, download the file and copy its sections into `config.json`. See [Configuration](configuration.md) for each key.
+
+### Branding and Home tabs
+
+After unlocking Site admin:
+
+- **Branding**: **Site Name**, **Tagline**, **Logo URL**, **Home URL** and **Favicon URL**.
+- **Home**: **Hero Title**, **Hero Subtitle**, **Steps**, **FAQ / Checklist** and **Footer Links** for the [Home page](getting-started.md#home).
+
+Changes made here are still kept in your own browser only, like any other customizer change. Download them and copy them into `config.json` to give them to every visitor.
+
+### GeoFilter tab
+
+**Geographic Filter** shows the active polygon on a small map. Its edit controls (buffer, **Server API Key**, **Save to server**, **Remove filter** and pruning) stay hidden until the server confirms write access.
 
 See [Geographic Filtering](geofilter.md) for the full guide, including the API, the prune script, and the standalone GeoFilter Builder.
-
-## How it works
-
-The customizer writes CSS custom properties (variables) to override the defaults. Exported JSON maps directly to the `theme`, `nodeColors`, `branding`, and `home` sections of [config.json](configuration.md).
-
-## Tips
-
-- Start with the accent color — it cascades through buttons, links, and highlights
-- Dark mode has its own color set (`themeDark`), independent of light mode
-- Node colors affect the [Map](map.md), [Live](live.md) page, and node badges everywhere
-- Export your theme before upgrading CoreScope, then re-import it after
