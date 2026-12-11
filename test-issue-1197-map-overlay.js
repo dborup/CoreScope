@@ -113,7 +113,7 @@ console.log('\n=== #1197 M3 observer-approx-overlay ===');
 
 t('module loads and exports its API', () => {
   assert.ok(O, 'window.ObserverApproxOverlay missing');
-  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'chooseFit', 'circleExtent', 'fitPadding', 'useSheet', 'sheetMode', 'sidePadding', 'sheetOffset', 'deepLinkTarget', 'create', 'requestPath']) {
+  for (const k of ['findSet', 'build', 'popupRow', 'addPopupRow', 'colors', 'draw', 'chooseFit', 'circleExtent', 'fitPadding', 'useSheet', 'sheetMode', 'sidePadding', 'sheetOffset', 'sheetBox', 'coversAny', 'deepLinkTarget', 'create', 'requestPath']) {
     assert.strictEqual(typeof O[k] === 'function' || typeof O[k] === 'object', true, k);
   }
 });
@@ -340,6 +340,32 @@ t('sheetOffset with sideW: the popup goes to the map\'s right edge, SHEET_EDGE p
   assert.strictEqual(300 + ox, 497, 'right edge');
   assert.strictEqual(120 - 12 + oy, 229, 'bottom at the gap');
   assert.deepStrictEqual(Array.from(O.sheetOffset(640, 250, { x: 300, y: 120 }, null, 0, 0)), [20, 130], 'sideW 0: centred');
+});
+
+t('sheetBox: where sheetOffset docks the sheet, centred or at the right edge (#1271)', () => {
+  // Centred: a 375x450 map, the sheet 359x200, gap 24.
+  assert.deepStrictEqual({ ...O.sheetBox(375, 450, 359, 200, 24, false) }, { left: 8, top: 226, right: 367, bottom: 426 });
+  // Side: a 740x300 map, the sheet 270x250, gap 21: right edge 740 - 8.
+  assert.deepStrictEqual({ ...O.sheetBox(740, 300, 270, 250, 21, true) }, { left: 462, top: 29, right: 732, bottom: 279 });
+  // The same centre as sheetOffset puts the popup's bottom centre at.
+  const [ox] = O.sheetOffset(740, 300, { x: 100, y: 100 }, null, 21, 270);
+  assert.strictEqual(100 + ox, (462 + 732) / 2);
+});
+
+t('coversAny: a box overlapping the sheet covers it; none, an empty one or one at its edge does not (#1271)', () => {
+  const sheet = { left: 462, top: 29, right: 732, bottom: 279 };
+  // The open Map Controls panel at 740x360 (top right), over the sheet's x.
+  assert.strictEqual(O.coversAny(sheet, [{ left: 540, top: 12, right: 728, bottom: 300 }]), true);
+  // The zoom buttons top left: clear.
+  assert.strictEqual(O.coversAny(sheet, [{ left: 10, top: 10, right: 44, bottom: 74 }]), false);
+  // A collapsed panel (display: none) has no box.
+  assert.strictEqual(O.coversAny(sheet, [{ left: 0, top: 0, right: 0, bottom: 0 }, { left: 600, top: 50, right: 600, bottom: 90 }]), false);
+  // Touching an edge is not overlapping.
+  assert.strictEqual(O.coversAny(sheet, [{ left: 732, top: 29, right: 760, bottom: 279 }, { left: 462, top: 0, right: 732, bottom: 29 }]), false);
+  // Any one of several is enough.
+  assert.strictEqual(O.coversAny(sheet, [{ left: 10, top: 10, right: 44, bottom: 74 }, { left: 700, top: 270, right: 740, bottom: 290 }]), true);
+  assert.strictEqual(O.coversAny(sheet, []), false);
+  assert.strictEqual(O.coversAny(sheet, null), false);
 });
 
 t('sheetMode: side on a short wide map, full on a phone, centre on a desktop (review N2)', () => {

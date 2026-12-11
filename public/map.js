@@ -3200,7 +3200,6 @@
     o.maxHeight = s.saved.maxHeight;
     popup._updateLayout();
     s.mode = O.sheetMode(size.x, size.y, el.offsetWidth, el.offsetHeight + s.gap, O.useSheet(window));
-    setApproxSideSheet(s.mode === 'side');
     if (s.mode === 'full') {
       // The wrapper's padding and the content's margins, as laid out now.
       var chrome = popup._wrapper.offsetWidth - popup._contentNode.offsetWidth;
@@ -3215,6 +3214,7 @@
     popup._updateLayout();
     s.w = el.offsetWidth;
     s.h = el.offsetHeight;
+    stepApproxChromeAside(s);
   }
   // fitApproxSheet fits the overlay beside the docked sheet and places it.
   function fitApproxSheet() {
@@ -3249,19 +3249,35 @@
     Object.assign(s.popup.options, s.saved);
     var el = s.popup.getElement();
     if (el) el.classList.remove('obs-approx-sheet');
-    setApproxSideSheet(false);
+    setApproxChromeAside(false);
   }
-  /* #1271: the map's chrome (the Map Controls panel, its gear and the
-   * other map buttons) sits above Leaflet's container in #map-wrap's
-   * stacking (.map-controls z-index 1000, the container 1), so no popup
-   * can stack above it. On a landscape phone wider than 640 px the panel
-   * starts open and #982's hiding (max-width: 640px) does not apply, and
-   * a side sheet's x lay under the panel. #map-wrap is marked while a side
-   * sheet is docked, and on a touch screen the chrome steps aside
-   * (style.css) until it closes or turns into a bottom sheet. */
-  function setApproxSideSheet(on) {
+  /* #1271: the map's chrome (the Map Controls panel, its gear, the other
+   * map buttons) sits above Leaflet's container in #map-wrap's stacking
+   * (.map-controls z-index 1000, the container 1), so no popup can stack
+   * above it, and a docked sheet under any of it had its x covered: under
+   * the open panel on a landscape phone wider than 640 px (where #982's
+   * hiding does not apply), after a turn to portrait with the panel still
+   * open, or in a short desktop window. Each time the sheet is laid out
+   * (docked, a turn, a resize), where it will dock (sheetBox) is checked
+   * against the chrome as laid out now; where they overlap, #map-wrap is
+   * marked and the chrome steps aside (style.css) until the sheet closes
+   * or a layout finds it clear. A visibility-hidden control keeps its box,
+   * so a later layout measures the same. The user opening the panel over
+   * a sheet is not undone: only a layout looks. */
+  var APPROX_SHEET_CHROME = '.map-controls, .map-controls-toggle, .map-profile-toggle, .map-reach-toggle, .leaflet-top .leaflet-control';
+  function stepApproxChromeAside(s) {
     var wrap = document.getElementById('map-wrap');
-    if (wrap) wrap.classList.toggle('has-approx-side-sheet', on);
+    if (!wrap || !map) return;
+    var size = map.getSize(), at = map.getContainer().getBoundingClientRect();
+    var b = window.ObserverApproxOverlay.sheetBox(size.x, size.y, s.w, s.h, s.gap, s.mode === 'side');
+    var sheet = { left: at.left + b.left, top: at.top + b.top, right: at.left + b.right, bottom: at.top + b.bottom };
+    var boxes = [], els = wrap.querySelectorAll(APPROX_SHEET_CHROME);
+    for (var i = 0; i < els.length; i++) boxes.push(els[i].getBoundingClientRect());
+    setApproxChromeAside(window.ObserverApproxOverlay.coversAny(sheet, boxes));
+  }
+  function setApproxChromeAside(on) {
+    var wrap = document.getElementById('map-wrap');
+    if (wrap) wrap.classList.toggle('has-approx-sheet-overlap', on);
   }
   // placeApproxSheet keeps the docked popup at the map's bottom (or its
   // right edge): after the fit and after every pan or zoom (moveend), as

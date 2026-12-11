@@ -396,6 +396,7 @@ const PLAIN = { offset: [0, 7], maxWidth: 280, maxHeight: null, autoPan: true, c
 
 async function clusterPathCase(page, base, theme, label, mode) {
   await openViaClusters(page, base);
+  const clusters = (await chromeState(page)).clusters;
   const g = await overlayGeometry(page);
   assertSheetClear(g, label, mode);
   assert.deepEqual(await page.$eval('[data-testid="obs-approx-placed-from"]', e => e.textContent), '3 neighbours');
@@ -420,9 +421,9 @@ async function clusterPathCase(page, base, theme, label, mode) {
   await closePopup(page, true);
   await waitShapes(page, 0);
   assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
-  // The map chrome that stepped aside for a side sheet is back (#1271).
-  assert.deepEqual(await page.evaluate(() => [document.getElementById('map-wrap').classList.contains('has-approx-side-sheet'),
-    getComputedStyle(document.getElementById('mapControls')).visibility]), [false, 'visible'], 'the map controls did not come back');
+  // The map chrome that stepped aside for the sheet is back (#1271), and
+  // the tap toggled no option.
+  assertChromeBack(await chromeState(page), clusters, label);
   assert.equal(await page.$$eval('.obs-approx-spread-label, .obs-approx-nb-label, path.obs-approx-spread', l => l.length), 0);
   assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
 }
@@ -435,6 +436,62 @@ async function settled(page, fn, ms = 4000) {
     try { return await fn(); }
     catch (e) { if (Date.now() > end) throw e; await page.waitForTimeout(150); }
   }
+}
+
+// #1271: whether #map-wrap is marked for a sheet under the map's chrome,
+// and the Map Controls panel's and the zoom buttons' visibility, and the
+// "Cluster markers" option (a tap that landed on the panel toggled it).
+function chromeState(page) {
+  return page.evaluate(() => {
+    const vis = (sel) => { const e = document.querySelector(sel); return e ? getComputedStyle(e).visibility : null; };
+    return { aside: document.getElementById('map-wrap').classList.contains('has-approx-sheet-overlap'),
+      panel: vis('#mapControls'), zoom: vis('#leaflet-map .leaflet-control-zoom'), clusters: document.getElementById('mcClusters').checked };
+  });
+}
+function assertChromeBack(st, clusters, tag) {
+  assert.deepEqual(st, { aside: false, panel: 'visible', zoom: 'visible', clusters }, tag + ': the map controls did not come back unchanged');
+}
+
+// #1271 (review N2, N1): a mouse, no touch. The chrome steps aside only
+// where the docked sheet overlaps it, on any pointer. In a short window
+// (900x400) the side sheet lies under the open Map Controls panel: the
+// chrome steps aside and a real click on the x closes the sheet. At
+// 1280x800 the centred sheet clears it, and the panel and the zoom stay.
+// With `then`, the window is resized with the sheet open, and the sheet
+// is checked again for the new size (so a stale mark is caught).
+async function mouseCase(page, base, vp, mode, aside, then) {
+  const tag = 'mouse ' + vp.width + 'x' + vp.height;
+  await mapReady(page, base);
+  await page.waitForTimeout(500);
+  const before = await chromeState(page);
+  assert.equal(before.panel, 'visible', tag + ': the Map Controls panel does not start open');
+  page._stage = 'open';
+  await openAarhus(page, false);
+  await waitShapes(page, 3);
+  let g = await overlayGeometry(page);
+  assertSheetClear(g, tag, mode);
+  const want = aside ? { aside: true, panel: 'hidden', zoom: 'hidden' } : { aside: false, panel: 'visible', zoom: 'visible' };
+  assert.deepEqual(await chromeState(page), Object.assign({ clusters: before.clusters }, want), tag + ': the chrome while the sheet is docked');
+  if (then) {
+    page._stage = 'resize';
+    await page.setViewportSize(then.vp);
+    await settled(page, async () => {
+      g = await overlayGeometry(page);
+      assertSheetClear(g, tag + ' -> ' + then.vp.width + 'x' + then.vp.height, then.mode);
+      const st = await chromeState(page);
+      assert.equal(st.aside, then.aside, 'after the resize the mark is ' + st.aside);
+      assert.equal(st.panel, then.aside ? 'hidden' : 'visible');
+    });
+  }
+  // A real click at the x's centre (page.click would wait for a covered x).
+  page._stage = 'close';
+  await settleTaps(page);
+  const c = centreOf(g.close);
+  await page.mouse.click(c.x, c.y);
+  await page.waitForFunction(() => !document.querySelector('.leaflet-popup'), null, { timeout: 5000 });
+  await waitShapes(page, 0);
+  assertChromeBack(await chromeState(page), before.clusters, tag);
+  assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
 }
 
 // A docked sheet when the phone turns (review N1, the review's repro):
@@ -450,6 +507,7 @@ async function settled(page, fn, ms = 4000) {
 async function rotateCase(page, base, theme, from, to, shrink, short) {
   const tag = (vp, m) => vp.width + 'x' + vp.height + ' ' + m;
   await openViaClusters(page, base);
+  const clusters = (await chromeState(page)).clusters;
   assertSheetClear(await overlayGeometry(page), tag(from.vp, from.mode), from.mode);
   await shot(page, 'turn-' + from.vp.width + 'x' + from.vp.height + '-' + theme);
 
@@ -491,6 +549,9 @@ async function rotateCase(page, base, theme, from, to, shrink, short) {
   await closePopup(page, true);
   await waitShapes(page, 0);
   assert.deepEqual(await aarhusPopupOptions(page), PLAIN, 'the popup kept its sheet options');
+  // #1271: the tap landed on the x, not on the Map Controls panel (it
+  // toggled no option), and the chrome is back.
+  assertChromeBack(await chromeState(page), clusters, 'turn');
   assert.deepEqual(page._errors || [], [], 'page errors: ' + (page._errors || []).join(' | '));
 }
 
@@ -673,15 +734,38 @@ async function main() {
       });
     }
     // A docked sheet when the phone turns (review N1, N2): the review's
-    // repro, landscape to portrait, and back the other way.
+    // repro, landscape to portrait, and back the other way. From 740x360
+    // the Map Controls panel is open, and after the turn to portrait it
+    // lay over the whole bottom sheet (#1271, PR#1272 review F1).
     for (const [theme, from, to, shrink, short] of [
       ['light', { vp: { width: 640, height: 360 }, mode: 'side' }, { vp: { width: 360, height: 640 }, mode: 'full' }, 60, null],
+      ['light', { vp: { width: 740, height: 360 }, mode: 'side' }, { vp: { width: 360, height: 740 }, mode: 'full' }, 0, null],
       ['dark', { vp: { width: 375, height: 560 }, mode: 'full' }, { vp: { width: 560, height: 375 }, mode: 'side' }, 0, { width: 560, height: 280 }],
     ]) {
       const label = from.vp.width + 'x' + from.vp.height + ' -> ' + to.vp.width + 'x' + to.vp.height;
       await step('turn ' + label + ' ' + theme + ': the docked sheet is laid out again (' + from.mode + ' -> ' + to.mode + '), the x on screen', async () => {
         const page = await newPage(browser, theme, from.vp, true, true);
         try { await rotateCase(page, srv.base, theme, from, to, shrink, short); }
+        catch (e) {
+          const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), size: m.getSize(), hash: location.hash }; }).catch(() => null);
+          e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;
+          throw e;
+        }
+        finally { await page.context().close(); }
+      });
+    }
+    // #1271 (PR#1272 review N2, N1): a mouse; the chrome steps aside by
+    // the overlap, not by the pointer. 900x400 is turned to 1280x800 with
+    // the sheet open: it docks centred, clear of the chrome, which is back.
+    for (const [theme, vp, mode, aside, then] of [
+      ['light', { width: 900, height: 400 }, 'side', true, null],
+      ['dark', { width: 900, height: 400 }, 'side', true, { vp: { width: 1280, height: 800 }, mode: 'centre', aside: false }],
+      ['light', { width: 1280, height: 800 }, 'centre', false, null],
+    ]) {
+      const label = 'mouse ' + vp.width + 'x' + vp.height + (then ? ' -> ' + then.vp.width + 'x' + then.vp.height : '');
+      await step(label + ' ' + theme + ': the chrome steps aside only where the sheet overlaps it, a click on the x closes it', async () => {
+        const page = await newPage(browser, theme, vp, false, false);
+        try { await mouseCase(page, srv.base, vp, mode, aside, then); }
         catch (e) {
           const sc = await page.evaluate(() => { const m = window.__mc_map; return m && { c: m.getCenter(), z: m.getZoom(), size: m.getSize(), hash: location.hash }; }).catch(() => null);
           e.message = '[stage: ' + page._stage + ', map ' + JSON.stringify(sc) + '] ' + e.message;

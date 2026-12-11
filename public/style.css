@@ -8624,20 +8624,19 @@ p.scope-check-note { margin: 6px 0 0; }
  * there) and no margin under it, so its measured height is all it covers. */
 .leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
 .leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
-/* #1271: a side sheet (a landscape phone) docks at the map's right edge,
- * where the Map Controls panel (open by default over 640 px wide) and the
- * map buttons lie. They stack above the map (#map-wrap .leaflet-container
- * is z-index 1, the panel 1000), so the sheet's x lay under the panel. On
- * a touch screen they step aside while the side sheet is docked (map.js
- * setApproxSideSheet), as #982 does for any popup on a narrower phone, and
- * come back when it closes. A mouse (a desktop) keeps them. */
-@media (pointer: coarse) {
-  .has-approx-side-sheet .map-controls,
-  .has-approx-side-sheet .map-controls-toggle,
-  .has-approx-side-sheet .map-profile-toggle,
-  .has-approx-side-sheet .map-reach-toggle,
-  .has-approx-side-sheet .leaflet-top .leaflet-control { visibility: hidden; }
-}
+/* #1271: the map's chrome stacks above every popup (#map-wrap
+ * .leaflet-container is z-index 1, the panel 1000), so a docked sheet
+ * under it had its x covered: under the open Map Controls panel on a
+ * landscape phone, after a turn to portrait, or in a short desktop window.
+ * Where the sheet overlaps any of it (map.js stepApproxChromeAside), it
+ * steps aside while the sheet is docked, as #982 does for any popup on a
+ * phone, and comes back when it closes. Where they do not overlap (a
+ * desktop's centred sheet), it stays. */
+.has-approx-sheet-overlap .map-controls,
+.has-approx-sheet-overlap .map-controls-toggle,
+.has-approx-sheet-overlap .map-profile-toggle,
+.has-approx-sheet-overlap .map-reach-toggle,
+.has-approx-sheet-overlap .leaflet-top .leaflet-control { visibility: hidden; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the
