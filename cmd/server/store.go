@@ -10562,11 +10562,13 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 			if tx.RawHex == "" || len(tx.RawHex) < 4 {
 				continue
 			}
-			// Skip TRACE packets (payload_type 8) — they carry hash size in
-			// TRACE flags, not the repeater's compile-time PATH_HASH_SIZE.
+			// Skip TRACE packets (PayloadTRACE, firmware src/Packet.h
+			// PAYLOAD_TYPE_TRACE 0x09) — they carry hash size in TRACE
+			// flags, not the repeater's compile-time PATH_HASH_SIZE.
 			// Pre-1.14 repeaters can forward multi-byte TRACEs, creating
 			// false positives for "suspected" capability. See #714.
-			if tx.PayloadType != nil && *tx.PayloadType == 8 {
+			// PATH (0x08) is not skipped (#1250).
+			if tx.PayloadType != nil && *tx.PayloadType == PayloadTRACE {
 				continue
 			}
 			_, actualPathByte, ok := packetpath.PathByte(tx.RawHex)
