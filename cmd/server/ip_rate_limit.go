@@ -41,21 +41,35 @@ const ipLimiterMaxClients = 4096
 // proxy whose X-Forwarded-For we are not allowed to believe, so every
 // visitor looks identical and per-IP limits would punish the wrong people.
 func clientAddr(r *http.Request, trustedProxies []*net.IPNet) (ip net.IP, distinct bool) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer := net.ParseIP(strings.TrimSpace(host))
+	return clientAddrFrom(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), trustedProxies)
+}
+
+// clientAddrFrom is clientAddr over the two request fields it reads, the
+// peer (http.Request.RemoteAddr) and the X-Forwarded-For lines, so a caller
+// that copied them off the request (the access log's writer, #1283) resolves
+// the client exactly as the limits do.
+func clientAddrFrom(remoteAddr string, xff []string, trustedProxies []*net.IPNet) (ip net.IP, distinct bool) {
+	peer := peerIP(remoteAddr)
 	if peer == nil {
 		return nil, false
 	}
 	if ipInAny(peer, trustedProxies) {
-		return forwardedClient(r.Header.Values("X-Forwarded-For"), peer, trustedProxies), true
+		return forwardedClient(xff, peer, trustedProxies), true
 	}
 	if peer.IsLoopback() || peer.IsPrivate() || peer.IsLinkLocalUnicast() {
 		return peer, false
 	}
 	return peer, true
+}
+
+// peerIP parses http.Request.RemoteAddr ("host:port", or a bare host); nil
+// when it is not an IP address.
+func peerIP(remoteAddr string) net.IP {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	return net.ParseIP(strings.TrimSpace(host))
 }
 
 // forwardedClient finds the client behind a trusted peer (#691). It walks

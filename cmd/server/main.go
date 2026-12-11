@@ -581,16 +581,18 @@ func main() {
 		log.Fatalf("[server] /api routes registered after the API fallback are unreachable: %v (register them in RegisterRoutes)", shadowed)
 	}
 
+	// #1283: the optional access log. Off by default: no file, no goroutine.
+	accessLog, err := startAccessLog(cfg, resolvedDB)
+	if err != nil {
+		log.Fatalf("[access-log] %v", err)
+	}
+	srv.accessLog = accessLog
+
 	// Graceful shutdown
-	var handler http.Handler = router
 	if cfg.GZipEnabled() {
-		handler = gzipMiddlewareWithConfig(cfg.Compression, router)
 		log.Printf("[server] HTTP gzip compression enabled")
 	}
-	// #1009: stamp X-CoreScope-Load-Status on every response so probes
-	// and dashboards can see when the chunked Load is still in flight.
-	// Outermost wrap so the header is set regardless of gzip/etc.
-	handler = loadStatusMiddleware(store, handler)
+	handler := wrapHTTPHandler(cfg, store, router, accessLog)
 	if cfg.WSCompressionEnabled() {
 		log.Printf("[server] WebSocket permessage-deflate compression enabled")
 	}
@@ -638,6 +640,13 @@ func main() {
 		// 3. Close WebSocket hub
 		stopWSHistory()
 		hub.Close()
+
+		// 3a. Write what the access log still holds (#1283). The sockets
+		// the hub just closed are torn down by their own pumps, so their
+		// close lines usually arrive after this and count as dropped.
+		if err := accessLog.Close(); err != nil {
+			log.Printf("[access-log] close error: %v", err)
+		}
 
 		// 3b. Stop the ping-score-history worker (fase 5G). MUST happen
 		// before dbClose: a Cycle in flight reads through s.db (the same
@@ -718,6 +727,21 @@ func main() {
 		log.Printf("[server] shutdown did not complete within %v; exiting", shutdownTimeout)
 		os.Exit(1) // skips main's deferred stops: one of them may be what hangs
 	}
+}
+
+// wrapHTTPHandler is the production middleware chain around the router:
+// gzip (when enabled), the load-status header (#1009) and, outermost, the
+// access log (#1283), so it sees the status and the bytes on the wire. A nil
+// accessLog adds nothing.
+func wrapHTTPHandler(cfg *Config, store *PacketStore, router http.Handler, accessLog *accessLogger) http.Handler {
+	handler := router
+	if cfg.GZipEnabled() {
+		handler = gzipMiddlewareWithConfig(cfg.Compression, router)
+	}
+	// #1009: stamp X-CoreScope-Load-Status on every response so probes
+	// and dashboards can see when the chunked Load is still in flight.
+	handler = loadStatusMiddleware(store, handler)
+	return accessLog.wrap(handler)
 }
 
 // newHTTPRouter builds the production router: the API routes (ending in the
