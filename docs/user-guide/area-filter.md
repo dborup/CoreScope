@@ -119,7 +119,8 @@ Live packets follow the same rule. When you pick an area, the page fetches that 
 The control sits in the map controls panel. It filters the node markers, and draws the selected area's outline (in the geo-filter colour) with the DAGI credit in the map's attribution.
 
 - **A pick** in the control zooms the map to the area.
-- **A link** (or a return to the Map with a saved choice) draws the outline where the map already is, and does not move it: a link may carry its own view.
+- **A link that names an area** (for example `#/map?kommune=0751`) zooms the map to the area once its outline has loaded, also over the view you left. When the link carries a view of its own (`lat`, `lon` and `zoom`, a node, a packet's route or a terrain profile), that view wins and the outline is drawn without moving the map.
+- **A saved choice** that is not in the link (a return to the Map) draws the outline where the map already is, and does not move it.
 - The outline is fetched once per area and cached by the browser for a day; panning and zooming fetch nothing. ✕ removes it.
 
 ### Analytics › Areas (DAGI)

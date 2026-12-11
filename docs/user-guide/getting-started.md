@@ -76,7 +76,10 @@ On a phone, the bottom bar has **Home**, **Packets**, **Live**, **Map** and **Ch
 | [Home](#home) | Your nodes at a glance, your area, and network totals |
 | [Nodes](nodes.md) | Browse all nodes with status, role, and filters |
 | [Packets](packets.md) | Inspect every packet — grouped or raw, with hex breakdown |
-| [Map](map.md) | See node locations on a map |
+| [Map](map.md) | See node locations, packet routes and map layers |
+| [Terrain profile](terrain-profile.md) | Map tool (Denmark): hills, buildings and trees between two points |
+| [Oblique photos](oblique-photos.md) | Aerial photos of a node's position from four sides and straight down (Denmark) |
+| [Antenna sites](antenna-sites.md) | Map layer (Denmark): mobile and broadcast antennas from Mastedatabasen |
 | [Live](live.md) | Watch packets flow in real time with map animations |
 | [Analytics](analytics.md) | Charts and tables about the radio, the network, routes and areas |
 | [Channels](channels.md) | Read channel messages |
