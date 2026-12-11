@@ -2799,9 +2799,10 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
-    // #1273: on a short landscape screen the VCR bar and the map credit
-    // (data-map-yield) give way to a map popup they would cover, until the
-    // popup closes; on a taller one they pad the popup as chrome.
+    // #1273, #1280: on a short landscape screen the feed, the VCR bar and
+    // the map credit (data-map-yield) give way to a map popup they would
+    // cover, until the popup closes; on a taller one nothing gives way, and
+    // the bar pads the popup as chrome.
     if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
