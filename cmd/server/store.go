@@ -10555,10 +10555,17 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 		}
 	}
 
+	// The largest hash size a valid header path byte can encode: bits 11
+	// (size 4) are reserved and rejected by isValidPathLen.
+	const maxPathHashSize = 3
 	suspected := make(map[string]int) // pubkey → max hash size from path appearances
 	for pfx, entries := range nodePrefixes {
-		txList := s.byPathHop[pfx]
-		for _, tx := range txList {
+		// byPathHop is keyed by the hop string of tx.PathJSON (best
+		// observation), while the size below comes from tx.RawHex, so one
+		// key's list can mix header sizes. Take the maximum, not the first
+		// match, so the result does not depend on list order (#1290).
+		prefixMax := 0
+		for _, tx := range s.byPathHop[pfx] {
 			if tx.RawHex == "" || len(tx.RawHex) < 4 {
 				continue
 			}
@@ -10572,20 +10579,24 @@ func (s *PacketStore) computeMultiByteCapability(adopterHashSizes map[string]int
 				continue
 			}
 			_, actualPathByte, ok := packetpath.PathByte(tx.RawHex)
-			if !ok {
+			if !ok || !isValidPathLen(actualPathByte) {
 				continue
 			}
-			hs := int((actualPathByte>>6)&0x3) + 1
-			if hs < 2 {
-				continue
-			}
-			// This packet uses multi-byte hashes and contains this prefix as a hop
-			for _, e := range entries {
-				if hs > suspected[e.pubkey] {
-					suspected[e.pubkey] = hs
+			if hs := int(actualPathByte>>6) + 1; hs > prefixMax {
+				prefixMax = hs
+				if hs == maxPathHashSize {
+					break // nothing larger is possible
 				}
 			}
-			break // one match is enough per prefix
+		}
+		if prefixMax < 2 {
+			continue
+		}
+		// Packets with multi-byte hashes contain this prefix as a hop
+		for _, e := range entries {
+			if prefixMax > suspected[e.pubkey] {
+				suspected[e.pubkey] = prefixMax
+			}
 		}
 	}
 	s.mu.RUnlock()
