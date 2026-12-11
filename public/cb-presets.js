@@ -259,29 +259,16 @@
   ];
 
   // ── WCAG helpers ────────────────────────────────────────────────────────
-  function _hexToRgb(hex) {
-    if (!hex || hex[0] !== '#' || hex.length !== 7) return null;
-    return {
-      r: parseInt(hex.slice(1, 3), 16),
-      g: parseInt(hex.slice(3, 5), 16),
-      b: parseInt(hex.slice(5, 7), 16)
-    };
-  }
-  function _channelLin(c) {
-    var s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  }
+  // #1265 — thin wrappers over the one shared WCAG implementation,
+  // window.MCContrast (roles.js, loaded before this file). Resolved at call
+  // time. An unparsable colour counts as luminance 0, as before.
   function relativeLuminance(hex) {
-    var rgb = _hexToRgb(hex);
-    if (!rgb) return 0;
-    return 0.2126 * _channelLin(rgb.r) + 0.7152 * _channelLin(rgb.g) + 0.0722 * _channelLin(rgb.b);
+    return window.MCContrast.luminance(hex) || 0;
   }
   function contrast(fg, bg) {
     var L1 = relativeLuminance(fg);
     var L2 = relativeLuminance(bg);
-    var hi = Math.max(L1, L2);
-    var lo = Math.min(L1, L2);
-    return (hi + 0.05) / (lo + 0.05);
+    return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
   }
   // Canonical map tile backgrounds for validation (Carto Positron / Dark Matter)
   var TILE_LIGHT = '#f2efe9';

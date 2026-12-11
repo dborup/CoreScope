@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -124,7 +125,7 @@ func TestStartupPruneChannelDaysKeepsChannelMessages(t *testing.T) {
 	seedRetentionMix(t, store)
 
 	cfg := retentionConfig(t, `{"retention":{"packetDays":14,"channelDays":90}}`)
-	got := runTransmissionRetention(store, cfg, "startup")
+	got := runTransmissionRetention(context.Background(), store, cfg, "startup")
 
 	want := []string{"advert-5d", "chan-30d", "chan-5d"}
 	if have := remainingHashes(t, store); !equalStrings(have, want) {
@@ -168,7 +169,7 @@ func TestStartupPruneChannelDaysOffMatchesPacketDays(t *testing.T) {
 			cfg := retentionConfig(t, raw)
 
 			ResetWriterStatsForTest()
-			got := runTransmissionRetention(store, cfg, "startup")
+			got := runTransmissionRetention(context.Background(), store, cfg, "startup")
 
 			if got.ChannelMessages != 0 {
 				t.Fatalf("channel prune reported %d, want 0", got.ChannelMessages)

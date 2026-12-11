@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -78,7 +79,7 @@ func TestTableRetentionTiming(t *testing.T) {
 	}
 	tables := func(days int) step {
 		return step{"#329 table retention", func() error {
-			runTableRetention(store, TableRetention{InactiveNodeDays: days, NodeChangeDays: days, ObserverPurgeDays: days}, "perf")
+			runTableRetention(context.Background(), store, TableRetention{InactiveNodeDays: days, NodeChangeDays: days, ObserverPurgeDays: days}, "perf")
 			if strings.Contains(logBuf.String(), "table retention error") {
 				return fmt.Errorf("%s", logBuf.String())
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -205,8 +206,11 @@ func queryStrings(tx *sql.Tx, q string, args ...any) ([]string, error) {
 // names the pass in the log ("startup", "daily"). The observer purge runs
 // last, after the caller's RemoveStaleObservers, so a row crossing both
 // thresholds is finalised in one pass. Each prune logs its own count; an
-// error is logged and does not stop the others.
-func runTableRetention(store *Store, r TableRetention, when string) {
+// error is logged and does not stop the others. A done ctx (shutdown during
+// the startup pass, #1253) skips the prunes not yet started; the one running
+// finishes its batches, which are bounded by retentionBatchRows over tables
+// of O(100)-O(10k) rows, and the daily pass picks up the rest.
+func runTableRetention(ctx context.Context, store *Store, r TableRetention, when string) {
 	for _, p := range []struct {
 		days  int
 		prune func(int) (int64, error)
@@ -215,6 +219,9 @@ func runTableRetention(store *Store, r TableRetention, when string) {
 		{r.NodeChangeDays, store.PruneNodeChanges},
 		{r.ObserverPurgeDays, store.PurgeStaleObservers},
 	} {
+		if ctx.Err() != nil {
+			return
+		}
 		if _, err := p.prune(p.days); err != nil {
 			log.Printf("[prune] %s table retention error: %v", when, err)
 		}

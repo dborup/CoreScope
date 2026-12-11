@@ -61,6 +61,11 @@ Search for your node by name or public key, then click **+ Claim** to add it to 
 | [Analytics](analytics.md) | Deep-dive charts: RF, topology, routes, hash stats |
 | [Channels](channels.md) | Read decrypted channel messages |
 
+More guides:
+
+- [Live Moments](moments.md): the short cards on the Live map for a new node, a repeater back online, a record link or the busiest repeater.
+- [Protected ancient monuments](ancient-monuments.md): the Denmark-only map layer and its Path profile warning.
+
 ## Home page features
 
 - **Claim nodes** — search and add nodes to "My Mesh" for at-a-glance status cards

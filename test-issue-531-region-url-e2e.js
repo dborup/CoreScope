@@ -484,7 +484,9 @@ const hashRegions = (page) => page.evaluate(() => new URLSearchParams(location.h
     eq(await shown(page, 'chRegionFilter'), ['SJC'], 'channels control');
     await page.waitForTimeout(SETTLE_MS);
     await switchRegion(page, 'chRegionFilter', 'SJC', 'OAK');
-    eq(await page.evaluate(() => location.hash), '#/channels', 'channels hash untouched');
+    // #1033: the Channels URL carries the selection, so a copied link or a
+    // reload keeps it.
+    eq(await page.evaluate(() => location.hash), '#/channels?region=OAK', 'channels hash follows the selection');
     await page.waitForTimeout(SETTLE_MS);
     let m = mark(page);
     await page.goBack();

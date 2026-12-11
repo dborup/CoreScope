@@ -256,11 +256,11 @@ test('within a preset the four accents are distinct (the icon carries the rest)'
 
 test('the docs name every viewer setting, every theme token and the default', () => {
   const custom = fs.readFileSync(path.join(__dirname, 'docs/CUSTOMIZATION.md'), 'utf8');
-  const guide = fs.readFileSync(path.join(__dirname, 'docs/moments.md'), 'utf8');
+  const guide = fs.readFileSync(path.join(__dirname, 'docs/user-guide/moments.md'), 'utf8');
   const { api } = load();
   api.momentsSettings({}) && Object.keys(DEFAULTS).forEach((k) => assert.ok(custom.includes(k), 'CUSTOMIZATION.md misses ' + k));
   Object.keys(TOKENS).forEach((k) => assert.ok(custom.includes(k), 'CUSTOMIZATION.md misses ' + k));
-  assert.ok(custom.includes('moments.md') && /moments\.md/.test(fs.readFileSync(path.join(__dirname, 'docs/user-guide/live.md'), 'utf8')), 'guide not linked');
+  assert.ok(custom.includes('user-guide/moments.md') && /moments\.md/.test(fs.readFileSync(path.join(__dirname, 'docs/user-guide/live.md'), 'utf8')), 'guide not linked');
   assert.ok(/retained history/.test(guide) && /first ever/i.test(guide), 'the "first ever" caveat is gone from the guide');
   ['New node', 'Back online', 'Record link', 'Busiest repeater'].forEach((k) => assert.ok(guide.includes('**' + k + '**'), k));
 });

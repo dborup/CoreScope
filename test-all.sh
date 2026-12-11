@@ -220,6 +220,7 @@ run test-issue-1030-m1-share-customizer.js
 run test-issue-1030-m3-area-share.js
 run test-issue-1030-m1-docs.js
 run test-docs-stale-strings.js
+run test-issue-1033-d3-analytics-docs.js
 run test-issue-811-m4-node-share.js
 run test-issue-811-m4-share-customizer.js
 run test-issue-811-m4-docs.js
@@ -227,6 +228,7 @@ run test-issue-812-m4-packet-share.js
 run test-issue-812-m4-share-customizer.js
 run test-issue-812-m4-docs.js
 run test-issue-1018-owner-guide-docs.js
+run test-docs-links.js
 run test-issue-727-m4-share-customizer.js
 run test-issue-789-m3-customizer.js
 run test-issue-781-profile-cursor.js
@@ -265,6 +267,7 @@ run test-issue-741-natur-friluft.js
 run test-issue-1065-skaermkort-datafordeler.js
 run test-issue-741-customizer-base-maps.js
 run test-issue-839-map-chrome-fit.js
+run test-issue-1269-popup-room-stack.js
 run test-issue-839-map-polish.js
 run test-issue-845-layer-groups.js
 run test-issue-859-layer-control.js
@@ -334,6 +337,7 @@ run test-channels-merge-1498-unit.js
 run test-issue-1518-home-url.js
 run test-live-region-filter.js
 run test-issue-416-region-quick-picks.js
+run test-issue-1033-region-toggle.js
 run test-issue-1136-observer-iata-map.js
 run test-channel-issue-1101.js
 run test-observer-iata-1188.js
@@ -363,6 +367,7 @@ run test-issue-1364-pill-no-clamp.js
 run test-issue-1375-scope-stats-fetch.js
 run test-issue-1361-cb-presets.js
 run test-issue-1407-cb-preset-propagation.js
+run test-issue-1265-pill-contrast.js
 run test-issue-1412-customizer-no-override.js
 run test-issue-1846-observers-width.js
 run test-issue-1562-observers-summary.js

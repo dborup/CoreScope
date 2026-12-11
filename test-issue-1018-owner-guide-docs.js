@@ -17,6 +17,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { brokenLinks } = require('./test-docs-links');
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -42,15 +43,6 @@ function section(md, title) {
 }
 function has(s, keys) {
   keys.forEach((k) => assert.ok(k instanceof RegExp ? k.test(s) : s.includes(k), 'missing ' + String(k)));
-}
-// GitHub's heading anchor: lower case, punctuation dropped, spaces to dashes.
-function anchors(md) {
-  const out = new Set();
-  md.replace(/^#{1,6} (.+)$/gm, (_, h) => {
-    out.add(h.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replace(/ /g, '-'));
-    return '';
-  });
-  return out;
 }
 let publicSrc = null;
 function publicJs() {
@@ -235,16 +227,8 @@ test('every image exists, every image in the folder is used, and each has alt te
 });
 
 test('every relative link resolves, anchors included', () => {
-  const re = /\]\(([^)#\s]*\.md)?(#[^)\s]+)?\)/g;
-  for (const [file, md] of [[GUIDE, guide], [CHECKLIST, checklist]]) {
-    let m;
-    while ((m = re.exec(md))) {
-      if (!m[1] && !m[2]) continue;
-      const target = m[1] ? path.posix.join(path.posix.dirname(file), m[1]) : file;
-      assert.ok(exists(target), file + ': missing ' + target);
-      if (m[2]) assert.ok(anchors(read(target)).has(m[2].slice(1)), file + ': no anchor ' + m[2] + ' in ' + target);
-    }
-  }
+  const bad = [].concat(brokenLinks(GUIDE, guide), brokenLinks(CHECKLIST, checklist));
+  assert.ok(!bad.length, bad.join('; '));
 });
 
 test('no internal infrastructure names, addresses or private links', () => {
