@@ -18,7 +18,7 @@ func recentTS(hoursAgo int) string {
 }
 
 // setupCapabilityTestDB creates a minimal in-memory DB with nodes table.
-func setupCapabilityTestDB(t *testing.T) *DB {
+func setupCapabilityTestDB(t testing.TB) *DB {
 	t.Helper()
 	conn, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

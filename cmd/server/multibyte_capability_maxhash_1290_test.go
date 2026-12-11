@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
 	"testing"
 )
@@ -73,6 +72,54 @@ func TestMultiByteCapability_SuspectedIgnoresReservedHashSize(t *testing.T) {
 	}
 }
 
+// #1290: a header whose hop count times hash size exceeds the 64-byte path
+// limit is rejected by firmware (Packet::isValidPathLen), so it is not
+// evidence either. The exact limit (64) is still valid.
+func TestMultiByteCapability_SuspectedIgnoresOverlongPath(t *testing.T) {
+	cases := []struct {
+		name       string
+		pathBytes  []string
+		wantStatus string
+		wantMax    int
+	}{
+		// 2-byte x 33 hops = 66 bytes: invalid, so no evidence at all.
+		{"2x33_alone", []string{buildPathByte(2, 33)}, "unknown", 0},
+		// 3-byte x 22 hops = 66 bytes: invalid, must not beat a valid 2-byte header.
+		{"3x22_then_2x1", []string{buildPathByte(3, 22), buildPathByte(2, 1)}, "suspected", 2},
+		// Boundaries: 2-byte x 32 = 64 and 3-byte x 21 = 63 are valid.
+		{"2x32_alone", []string{buildPathByte(2, 32)}, "suspected", 2},
+		{"3x21_alone", []string{buildPathByte(3, 21)}, "suspected", 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupCapabilityTestDB(t)
+			defer db.conn.Close()
+			db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+				"aabbccdd11223344", "RepOverlong", "repeater", recentTS(24))
+			store := NewPacketStore(db, nil)
+			pt := 1
+			for _, pathByte := range tc.pathBytes {
+				addTestPacket(store, &StoreTx{
+					RawHex:      "01" + pathByte + "aabb",
+					PayloadType: &pt,
+					PathJSON:    `["aabb"]`,
+					FirstSeen:   recentTS(24),
+				})
+			}
+
+			caps := store.computeMultiByteCapability(nil)
+			if len(caps) != 1 {
+				t.Fatalf("expected 1 entry, got %d", len(caps))
+			}
+			c := caps[0]
+			if c.Status != tc.wantStatus || (tc.wantMax > 0 && c.MaxHashSize != tc.wantMax) {
+				t.Errorf("got status=%q maxHashSize=%d, want %s/%d",
+					c.Status, c.MaxHashSize, tc.wantStatus, tc.wantMax)
+			}
+		})
+	}
+}
+
 // BenchmarkComputeMultiByteCapability1290 measures computeMultiByteCapability
 // at production scale: 2000 repeaters and 30000 transmissions with 3 hops
 // each, all with the same header hash size.
@@ -89,23 +136,12 @@ func BenchmarkComputeMultiByteCapability1290(b *testing.B) {
 
 func benchMultiByteCapability(b *testing.B, hs int) {
 	const nodes, txs = 2000, 30000
-	conn, err := sql.Open("sqlite", ":memory:")
-	if err != nil {
-		b.Fatal(err)
-	}
-	conn.SetMaxOpenConns(1)
-	db := &DB{conn: conn}
-	defer conn.Close()
-	conn.Exec(`CREATE TABLE nodes (
-		public_key TEXT PRIMARY KEY, name TEXT, role TEXT,
-		lat REAL, lon REAL, last_seen TEXT, first_seen TEXT,
-		advert_count INTEGER DEFAULT 0, battery_mv INTEGER, temperature_c REAL
-	)`)
-	conn.Exec(`CREATE TABLE observers (id TEXT PRIMARY KEY, name TEXT, iata TEXT, last_seen TEXT)`)
+	db := setupCapabilityTestDB(b)
+	defer db.conn.Close()
 	keys := make([]string, nodes)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("%04x%012x", i*31%65536, i)
-		conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+		db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
 			keys[i], fmt.Sprintf("Rep%d", i), "repeater", recentTS(24))
 	}
 	store := NewPacketStore(db, nil)
