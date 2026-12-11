@@ -8675,6 +8675,16 @@ p.scope-check-note { margin: 6px 0 0; }
  * there) and no margin under it, so its measured height is all it covers. */
 .leaflet-popup.obs-approx-sheet { margin-bottom: 0; }
 .leaflet-popup.obs-approx-sheet .leaflet-popup-tip-container { display: none; }
+/* #1271: the map's chrome stacks above every popup (#map-wrap
+ * .leaflet-container is z-index 1, the panel 1000), so a docked sheet
+ * under it had its x covered: under the open Map Controls panel on a
+ * landscape phone, after a turn to portrait, or in a short desktop window.
+ * The chrome the sheet overlaps (map.js stepApproxChromeAside marks it)
+ * steps aside while the sheet is docked, as #982 does for any popup on a
+ * phone, and comes back when it closes. The rest stays (PR#1272 review
+ * I2), as does all of it where the sheet clears it (a desktop's centred
+ * sheet). */
+#map-wrap .approx-sheet-aside { visibility: hidden; }
 
 /* #1182 — the observer Position state (observer-approx.js positionCell):
  * GPS in the normal text colour, the #1122 ≈ chip, and None in the
