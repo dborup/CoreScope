@@ -3249,7 +3249,7 @@
     Object.assign(s.popup.options, s.saved);
     var el = s.popup.getElement();
     if (el) el.classList.remove('obs-approx-sheet');
-    setApproxChromeAside(false);
+    clearApproxChromeAside();
   }
   /* #1271: the map's chrome (the Map Controls panel, its gear, the other
    * map buttons) sits above Leaflet's container in #map-wrap's stacking
@@ -3258,26 +3258,34 @@
    * the open panel on a landscape phone wider than 640 px (where #982's
    * hiding does not apply), after a turn to portrait with the panel still
    * open, or in a short desktop window. Each time the sheet is laid out
-   * (docked, a turn, a resize), where it will dock (sheetBox) is checked
-   * against the chrome as laid out now; where they overlap, #map-wrap is
-   * marked and the chrome steps aside (style.css) until the sheet closes
-   * or a layout finds it clear. A visibility-hidden control keeps its box,
-   * so a later layout measures the same. The user opening the panel over
-   * a sheet is not undone: only a layout looks. */
-  var APPROX_SHEET_CHROME = '.map-controls, .map-controls-toggle, .map-profile-toggle, .map-reach-toggle, .leaflet-top .leaflet-control';
+   * (docked, a turn, a resize), where it will dock (sheetBox, in page px
+   * like the chrome's boxes) is checked against the chrome as laid out
+   * now. Only the chrome it overlaps steps aside (.approx-sheet-aside,
+   * style.css; PR#1272 review I2), until the sheet closes or a layout
+   * finds it clear: the zoom buttons left of a side sheet stay. The panel
+   * and its gear step aside together (a gear left over a hidden panel
+   * would toggle nothing to see). A visibility-hidden control keeps its
+   * box, so a later layout measures the same. The user opening the panel
+   * over a sheet is not undone: only a layout looks. */
+  var APPROX_SHEET_CHROME = '.map-profile-toggle, .map-reach-toggle, .leaflet-top .leaflet-control';
   function stepApproxChromeAside(s) {
     var wrap = document.getElementById('map-wrap');
     if (!wrap || !map) return;
-    var size = map.getSize(), at = map.getContainer().getBoundingClientRect();
-    var b = window.ObserverApproxOverlay.sheetBox(size.x, size.y, s.w, s.h, s.gap, s.mode === 'side');
+    var O = window.ObserverApproxOverlay, size = map.getSize(), at = map.getContainer().getBoundingClientRect();
+    var b = O.sheetBox(size.x, size.y, s.w, s.h, s.gap, s.mode === 'side');
     var sheet = { left: at.left + b.left, top: at.top + b.top, right: at.left + b.right, bottom: at.top + b.bottom };
-    var boxes = [], els = wrap.querySelectorAll(APPROX_SHEET_CHROME);
-    for (var i = 0; i < els.length; i++) boxes.push(els[i].getBoundingClientRect());
-    setApproxChromeAside(window.ObserverApproxOverlay.coversAny(sheet, boxes));
+    var groups = [Array.prototype.slice.call(wrap.querySelectorAll('.map-controls, .map-controls-toggle'))];
+    var els = wrap.querySelectorAll(APPROX_SHEET_CHROME), i, j;
+    for (i = 0; i < els.length; i++) groups.push([els[i]]);
+    // Every box is read before any class changes.
+    var aside = groups.map(function (g) { return O.coversAny(sheet, g.map(function (e) { return e.getBoundingClientRect(); })); });
+    for (i = 0; i < groups.length; i++) {
+      for (j = 0; j < groups[i].length; j++) groups[i][j].classList.toggle('approx-sheet-aside', aside[i]);
+    }
   }
-  function setApproxChromeAside(on) {
-    var wrap = document.getElementById('map-wrap');
-    if (wrap) wrap.classList.toggle('has-approx-sheet-overlap', on);
+  function clearApproxChromeAside() {
+    var els = document.querySelectorAll('#map-wrap .approx-sheet-aside');
+    for (var i = 0; i < els.length; i++) els[i].classList.remove('approx-sheet-aside');
   }
   // placeApproxSheet keeps the docked popup at the map's bottom (or its
   // right edge): after the fit and after every pan or zoom (moveend), as
