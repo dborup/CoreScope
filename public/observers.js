@@ -227,10 +227,11 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     // last-updated pill and the table rows — live inside .observers-page,
     // so delegation here still catches every event it did on #app.
     var pageEl = app.querySelector('.observers-page');
-    // #1247 M3: the Exit node badge's text follows its colour (MCContrast).
+    // #1247 M3: the Exit node badge's text follows its colour, through the
+    // shared roles.js syncTextColorVar (MCContrast, CSS colour names too).
     // Once now, then on a customizer edit, a preset or a light/dark switch.
-    if (window.ObserverRole) {
-      badgeTextSync = function () { window.ObserverRole.syncBadgeText(pageEl); };
+    if (typeof window.syncTextColorVar === 'function') {
+      badgeTextSync = function () { window.syncTextColorVar('--obs-exitnode'); };
       badgeTextSync();
       ['theme-changed', 'theme-refresh', 'cb-preset-changed'].forEach(function (ev) { window.addEventListener(ev, badgeTextSync); });
       if (typeof MutationObserver === 'function') {

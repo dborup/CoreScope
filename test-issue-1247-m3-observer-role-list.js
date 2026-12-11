@@ -7,7 +7,8 @@
  *   ObserverRole.rolePass(list, filter)     -> { rows, counts: { exitnode } }
  *   ObserverRole.badge(o)                   -> badge HTML (constants only) or ""
  *   ObserverRole.summaryHtml({exitnode, filter}) -> the summary link + Clear chip
- *   ObserverRole.syncBadgeText(el)          -> the badge text through MCContrast
+ * and the badge text through roles.js syncTextColorVar('--obs-exitnode')
+ * (#1265's MCContrast; the PR's own syncBadgeText copy is gone).
  */
 'use strict';
 const vm = require('vm');
@@ -113,50 +114,70 @@ test('summaryHtml: the Clear chip while the filter is on, also with 0 exit nodes
   assert.strictEqual(R.summaryHtml({ exitnode: 0, filter: 'gateway' }), '', 'an unknown filter shows nothing');
 });
 
-function fakeEl(bg) {
-  const props = {};
-  return {
-    props,
-    style: { setProperty: (k, v) => { props[k] = v; }, removeProperty: k => { delete props[k]; } },
-    _bg: bg,
+// roles.js in a vm context with just enough DOM for syncTextColorVar:
+// <body> sees `vars` unless an inline body value overrides it, and a probe
+// element resolves CSS colour names through `named`.
+function loadRoles(vars, named) {
+  const mkStyle = () => {
+    const p = {};
+    return { p, setProperty: (k, v) => { p[k] = v; }, removeProperty: k => { delete p[k]; }, getPropertyValue: k => p[k] || '' };
   };
-}
-function gcs(el) { return { getPropertyValue: n => (n === '--obs-exitnode' ? ' ' + el._bg + ' ' : '') }; }
-
-test('syncBadgeText: the text colour comes from MCContrast.readableTextOn(the badge colour)', () => {
-  const calls = [];
-  const MC = { readableTextOn: (bg, fb) => { calls.push([bg, fb]); return bg === '#fde047' ? '#000000' : '#ffffff'; } };
-  const R2 = load({ getComputedStyle: gcs });
-  R2._setContrast(MC);
-  const el = fakeEl('#fde047');
-  assert.strictEqual(R2.syncBadgeText(el), '#000000');
-  assert.strictEqual(el.props['--obs-exitnode-text'], '#000000');
-  assert.deepStrictEqual(calls[0], ['#fde047', null], 'the trimmed computed colour, no fallback');
-  el._bg = '#0e7490';
-  assert.strictEqual(R2.syncBadgeText(el), '#ffffff');
-  assert.strictEqual(el.props['--obs-exitnode-text'], '#ffffff');
-});
-
-test('syncBadgeText: without MCContrast or with an unreadable colour the stylesheet default applies', () => {
-  const R2 = load({ getComputedStyle: gcs });
-  const el = fakeEl('#123456');
-  el.props['--obs-exitnode-text'] = '#000000';
-  assert.strictEqual(R2.syncBadgeText(el), null, 'no MCContrast on this page');
-  assert.ok(!('--obs-exitnode-text' in el.props), 'a stale inline value is dropped');
-  R2._setContrast({ readableTextOn: () => null });
-  el.props['--obs-exitnode-text'] = '#000000';
-  assert.strictEqual(R2.syncBadgeText(el), null);
-  assert.ok(!('--obs-exitnode-text' in el.props));
-  assert.strictEqual(R2.syncBadgeText(null), null, 'no element: no throw');
-});
-
-test('syncBadgeText: uses window.MCContrast (roles.js) when no override is set', () => {
-  const ctx = { window: {}, console, URLSearchParams, getComputedStyle: gcs };
+  const body = { style: mkStyle(), appendChild() {}, removeChild() {} };
+  const document = {
+    readyState: 'complete', body, documentElement: { style: mkStyle() }, head: { appendChild() {} },
+    createElement: () => ({ style: {} }), addEventListener() {},
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+  };
+  const getComputedStyle = el => (el === body || el === document.documentElement
+    ? { getPropertyValue: n => body.style.p[n] || vars[n] || '' }
+    : { color: named[el.style.color] || '' });
+  const ctx = {
+    window: { addEventListener() {} }, document, getComputedStyle, console,
+    fetch: () => new Promise(() => {}),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(__dirname + '/public/observer-role.js', 'utf8'), ctx);
-  ctx.window.MCContrast = { readableTextOn: () => '#000000' };
-  const el = fakeEl('#eeeeee');
-  assert.strictEqual(ctx.window.ObserverRole.syncBadgeText(el), '#000000');
+  vm.runInContext(fs.readFileSync(__dirname + '/public/roles.js', 'utf8'), ctx, { filename: 'roles.js' });
+  return { win: ctx.window, body };
+}
+
+test('roles.js syncTextColorVar: black or white text for --obs-exitnode, written inline on <body>', () => {
+  const vars = { '--obs-exitnode': ' #fde047 ' };
+  const { win, body } = loadRoles(vars, {});
+  assert.strictEqual(win.syncTextColorVar('--obs-exitnode'), '#000000');
+  assert.strictEqual(body.style.p['--obs-exitnode-text'], '#000000', 'black on a light fill');
+  vars['--obs-exitnode'] = '#0e7490';
+  assert.strictEqual(win.syncTextColorVar('--obs-exitnode'), '#ffffff');
+  assert.strictEqual(body.style.p['--obs-exitnode-text'], '#ffffff', 'white on the default fill');
+});
+
+test('roles.js syncTextColorVar: a CSS colour name resolves (the case syncBadgeText missed)', () => {
+  const { win, body } = loadRoles({ '--obs-exitnode': 'yellow' }, { yellow: 'rgb(255, 255, 0)' });
+  assert.strictEqual(win.syncTextColorVar('--obs-exitnode'), '#000000');
+  assert.strictEqual(body.style.p['--obs-exitnode-text'], '#000000', 'not white at 1.07:1');
+});
+
+test('roles.js syncTextColorVar: an unreadable colour drops the inline value (stylesheet default)', () => {
+  const vars = { '--obs-exitnode': '#fde047' };
+  const { win, body } = loadRoles(vars, {});
+  win.syncTextColorVar('--obs-exitnode');
+  vars['--obs-exitnode'] = 'not-a-colour';
+  assert.strictEqual(win.syncTextColorVar('--obs-exitnode'), null);
+  assert.ok(!('--obs-exitnode-text' in body.style.p), 'a stale inline value is dropped');
+});
+
+test('roles.js: syncRoleTextColors goes through the same syncTextColorVar (one implementation)', () => {
+  const roles = fs.readFileSync(__dirname + '/public/roles.js', 'utf8');
+  const fn = /function syncRoleTextColors\(\) \{([\s\S]*?)\n  \}/.exec(roles);
+  assert.ok(fn, 'syncRoleTextColors');
+  assert.ok(/syncTextColorVar\('--mc-role-' \+ PILL_ROLES\[i\]\)/.test(fn[1]), fn[1]);
+  assert.ok(!/readableTextOn/.test(fn[1]), 'no second contrast pick');
+});
+
+test('observer-role.js: no contrast code of its own (DRY with roles.js)', () => {
+  const src = fs.readFileSync(__dirname + '/public/observer-role.js', 'utf8');
+  assert.ok(!/syncBadgeText|readableTextOn|MCContrast|getComputedStyle/.test(src));
+  assert.strictEqual(R.syncBadgeText, undefined);
 });
 
 // ── Wiring and theming, read from the production files ──
@@ -176,6 +197,23 @@ test('observers.js: the ?role= deep link is read in init and applied in render',
   assert.ok(/dataset\.action === 'obs-role-filter'/.test(obs) && /'obs-role-clear'/.test(obs), 'click wiring');
   assert.ok(/function setRoleFilter\(/.test(obs) && /history\.replaceState\(history\.state, '', next\)/.test(obs));
   assert.ok(/roleFilter = null;/.test(obs), 'destroy resets the filter');
+});
+
+test('observers.js: the badge text syncs through roles.js syncTextColorVar on the theme events', () => {
+  assert.ok(/badgeTextSync = function \(\) \{ window\.syncTextColorVar\('--obs-exitnode'\); \};/.test(obs));
+  assert.ok(/\['theme-changed', 'theme-refresh', 'cb-preset-changed'\]\.forEach\(function \(ev\) \{ window\.addEventListener\(ev, badgeTextSync\); \}\)/.test(obs));
+});
+
+test('observers.js destroy(): removes the three theme listeners and disconnects the observer', () => {
+  const d = /function destroy\(\) \{([\s\S]*?)\n  \}\n/.exec(obs);
+  assert.ok(d, 'destroy()');
+  assert.ok(/\['theme-changed', 'theme-refresh', 'cb-preset-changed'\]\.forEach\(function \(ev\) \{ window\.removeEventListener\(ev, badgeTextSync\); \}\)/.test(d[1]), d[1]);
+  assert.ok(/themeObserver\.disconnect\(\)/.test(d[1]));
+  assert.ok(/badgeTextSync = null;/.test(d[1]));
+});
+
+test('observers.js render(): the empty state keeps the summary header while the role filter is on', () => {
+  assert.ok(/\(\(positionFilter && positionSummary\) \|\| roleFilter\s*\?\s*window\.ObserversSummary\.renderHeader\(/.test(obs), 'empty-state header condition');
 });
 
 test('style.css: the badge uses CSS variables, AA by default', () => {
@@ -202,6 +240,7 @@ test('customizer: obsExitNode maps --obs-exitnode in THEME_CSS_MAP, with a label
   assert.ok(/obsExitNode: '--obs-exitnode'/.test(cz));
   assert.ok(/obsExitNode: 'Exit Node Badge'/.test(cz));
   assert.ok(/obsExitNode: '[^']*Exit node[^']*#1247[^']*'/.test(cz));
+  assert.ok(!/obsExitNode: '[^']*white text[^']*'/.test(cz), 'the description no longer promises white text only');
   assert.ok(/var ADVANCED_KEYS = \[[^\]]*'obsExitNode'/.test(cz));
 });
 

@@ -520,7 +520,7 @@
     obsScoreGood: 'Observer score bar at 90 % or more (#1183)',
     obsScoreWarn: 'Observer score bar from 60 to 89 % (#1183)',
     obsScoreBad: 'Observer score bar below 60 % (#1183)',
-    obsExitNode: 'Exit node badge on the Observers list (#1247); pick a fill with readable white text',
+    obsExitNode: 'Exit node badge on the Observers list (#1247); its text turns black or white to stay readable',
     obsApproxLine: 'Map: the dashed lines from an estimated observer to the neighbours it was placed from (#1197)',
     obsApproxSpread: 'Map: the circle showing how far apart an estimated observer’s neighbours are (#1197)',
     terrainFill: 'Path profile: the bare ground from the terrain model',

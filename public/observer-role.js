@@ -108,30 +108,9 @@
     return html;
   }
 
-  // The badge's text colour: black or white, whichever is AA on the badge
-  // colour in effect (style.css default, the customizer's obsExitNode, a
-  // server theme), through the shared MCContrast helper (roles.js). Written
-  // as --obs-exitnode-text on `el`; without the helper, or for a colour it
-  // cannot read, the inline value is dropped and the stylesheet default
-  // applies. One getComputedStyle read per call.
-  var contrastOverride = null;
-  function syncBadgeText(el) {
-    if (!el || !el.style) return null;
-    var mc = contrastOverride || window.MCContrast;
-    var text = null;
-    if (mc && typeof mc.readableTextOn === 'function' && typeof getComputedStyle === 'function') {
-      var bg = String(getComputedStyle(el).getPropertyValue('--obs-exitnode') || '').trim();
-      text = bg ? mc.readableTextOn(bg, null) : null;
-    }
-    if (text) el.style.setProperty('--obs-exitnode-text', text);
-    else el.style.removeProperty('--obs-exitnode-text');
-    return text;
-  }
-
   window.ObserverRole = {
     info: info, renderCard: renderCard,
     matchesRole: matchesRole, parseRoleFilter: parseRoleFilter, withRoleFilter: withRoleFilter,
-    rolePass: rolePass, badge: badge, summaryHtml: summaryHtml, syncBadgeText: syncBadgeText,
-    _setContrast: function (mc) { contrastOverride = mc || null; },
+    rolePass: rolePass, badge: badge, summaryHtml: summaryHtml,
   };
 })();

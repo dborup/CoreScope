@@ -14,10 +14,15 @@
  *      removes it;
  *   3. the deep link opened cold shows the filtered list;
  *   4. no sideways scroll on the page.
- * At 1280x800 light: after theme-changed, a customizer fill (--obs-exitnode)
- * gets its text colour from window.MCContrast.readableTextOn. On a master
- * without that helper (#1265) the test stubs it, so this proves the wiring
- * (event, read, inline variable), not the contrast pick.
+ * At 1280x800 light:
+ *   5. after theme-changed, a customizer fill (--obs-exitnode) gets its text
+ *      colour from roles.js syncTextColorVar (MCContrast, #1265): black on a
+ *      light hex fill and on a CSS colour name;
+ *   6. with the role filter on in a region without exit nodes, the summary
+ *      row and its Clear chip stay above "No observers found.", and Clear
+ *      brings the region's observers back (review nit 1);
+ *   7. after leaving the page, theme-changed no longer re-derives the badge
+ *      text: destroy() removed its listeners (review nit 4).
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -193,23 +198,85 @@ async function main() {
         });
       }
     }
-    await step('1280x800 light: on theme-changed the badge text is re-derived from the fill through window.MCContrast (stubbed where roles.js has none yet)', async () => {
+    await step('1280x800 light: on theme-changed the badge text is re-derived from the fill through roles.js syncTextColorVar (hex and a CSS colour name)', async () => {
       const page = await newPage(browser, 'light', { width: 1280, height: 800 }, false);
       try {
         await page.goto(srv.base + '/#/observers');
         await snapshot(page, DEVICE);
-        const r = await page.evaluate(() => {
-          // roles.js provides MCContrast (#1265); stand in where it does not yet.
-          if (!window.MCContrast) {
-            window.MCContrast = { readableTextOn: bg => (bg.trim().toLowerCase() === '#fde047' ? '#000000' : '#ffffff') };
-          }
-          document.documentElement.style.setProperty('--obs-exitnode', '#fde047');
+        const read = fill => page.evaluate(f => {
+          document.documentElement.style.setProperty('--obs-exitnode', f);
           window.dispatchEvent(new CustomEvent('theme-changed'));
           const b = document.querySelector('#obsTable .badge-exitnode');
           return { bg: getComputedStyle(b).backgroundColor, fg: getComputedStyle(b).color };
-        });
+        }, fill);
+        let r = await read('#fde047');
         assert.equal(r.bg, 'rgb(253, 224, 71)');
         assert.equal(r.fg, 'rgb(0, 0, 0)', 'black text on the light fill');
+        r = await read('yellow');
+        assert.equal(r.bg, 'rgb(255, 255, 0)');
+        assert.equal(r.fg, 'rgb(0, 0, 0)', 'black text on a CSS colour name (resolved through the probe)');
+        r = await read('#0e7490');
+        assert.equal(r.fg, 'rgb(255, 255, 255)', 'white text back on the default fill');
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
+    });
+
+    // A region with observers but no exit node (the seed puts both in CPH).
+    const exitRegions = new Set(list.filter(o => o.role === 'exitnode').map(o => o.iata));
+    const counts = {};
+    for (const o of list) if (o.iata && !exitRegions.has(o.iata)) counts[o.iata] = (counts[o.iata] || 0) + 1;
+    const emptyRegion = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))[0];
+    for (const phoneView of [false, true]) {
+      const size = phoneView ? '375x560 touch' : '1280x800';
+      await step(size + ' light: role filter in a region without exit nodes keeps the summary and its Clear chip above the empty list', async () => {
+        assert.ok(emptyRegion, 'the fixture has a region without exit nodes');
+        const page = await newPage(browser, 'light', phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView);
+        try {
+          await page.context().addInitScript(r => localStorage.setItem('meshcore-region-filter', JSON.stringify([r])), emptyRegion);
+          await page.goto(srv.base + '/#/observers?role=exitnode');
+          await page.waitForFunction(() => /No observers found/.test((document.getElementById('obsContent') || {}).textContent || ''), null, { timeout: 20000 });
+          const s = await page.evaluate(() => {
+            const stat = document.querySelector('#obsContent [data-testid="obs-role-stat"]');
+            return {
+              stat: stat && stat.textContent.trim(),
+              clear: !!document.querySelector('#obsContent [data-testid="obs-role-clear"]'),
+              rows: document.querySelectorAll('#obsTable tbody tr[data-observer-id]').length,
+            };
+          });
+          assert.equal(s.rows, 0, 'no rows');
+          assert.equal(s.stat, '0 exit nodes', 'the summary stays, with the region count');
+          assert.ok(s.clear, 'the Clear chip stays, so the user can leave the empty state');
+          if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1247-m3-empty-' + (phoneView ? '375' : '1280') + '.png') });
+          await press(page, '[data-testid="obs-role-clear"]', phoneView);
+          await page.waitForFunction(() => !/role=/.test(location.hash), null, { timeout: 5000 });
+          await page.waitForSelector('#obsTable tbody tr[data-observer-id]', { timeout: 20000 });
+          const n = await page.locator('#obsTable tbody tr[data-observer-id]').count();
+          assert.equal(n, counts[emptyRegion], 'Clear shows the region\'s observers');
+          assert.deepEqual(page._errors, []);
+        } finally { await page.context().close(); }
+      });
+    }
+
+    await step('1280x800 light: after leaving the page, theme-changed no longer touches the badge text (destroy removed the listeners)', async () => {
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 }, false);
+      try {
+        await page.goto(srv.base + '/#/observers');
+        await snapshot(page, DEVICE);
+        const live = await page.evaluate(() => {
+          document.documentElement.style.setProperty('--obs-exitnode', '#fde047');
+          window.dispatchEvent(new CustomEvent('theme-changed'));
+          return document.body.style.getPropertyValue('--obs-exitnode-text');
+        });
+        assert.equal(live, '#000000', 'the listener is live on the page');
+        await page.evaluate(() => { location.hash = '#/nodes'; });
+        await page.waitForFunction(() => !document.querySelector('.observers-page'), null, { timeout: 10000 });
+        const after = await page.evaluate(() => {
+          document.body.style.removeProperty('--obs-exitnode-text');
+          document.documentElement.style.setProperty('--obs-exitnode', '#0e7490');
+          ['theme-changed', 'theme-refresh', 'cb-preset-changed'].forEach(ev => window.dispatchEvent(new CustomEvent(ev)));
+          return document.body.style.getPropertyValue('--obs-exitnode-text');
+        });
+        assert.equal(after, '', 'a left page must not keep re-deriving the badge text');
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });

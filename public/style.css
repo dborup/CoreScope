@@ -420,9 +420,9 @@
   --obs-score-bad: var(--status-red);
   /* #1247 M3 — the "Exit node" badge on the Observers list. One fill for
      both themes; the text is white, 5.36:1 on it (WCAG AA). Themeable via the
-     customizer (obsExitNode); observers.js then re-derives the text through
-     MCContrast (roles.js) where that helper is loaded, so a custom fill keeps
-     AA text. */
+     customizer (obsExitNode); observers.js then re-derives the text (black
+     or white) through roles.js syncTextColorVar, so a custom fill keeps AA
+     text. */
   --obs-exitnode: #0e7490;
   --obs-exitnode-text: #ffffff;
   /* #1197 M3 — the Map's dashed lines from an approximate observer to its

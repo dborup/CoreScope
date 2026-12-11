@@ -103,18 +103,24 @@
   // one drops the inline value so the style.css default applies again.
   // Five getComputedStyle reads, run only when role colours change.
   function syncRoleTextColors() {
-    if (typeof document === 'undefined' || !document.body) return;
+    for (var i = 0; i < PILL_ROLES.length; i++) syncTextColorVar('--mc-role-' + PILL_ROLES[i]);
+  }
+  // syncTextColorVar('--x') -> '#ffffff' | '#000000' | null: the single-var
+  // step of syncRoleTextColors, also used by other fills known only at run
+  // time (#1247 M3: the Observers list's --obs-exitnode badge). Reads `name`
+  // as <body> sees it and writes `name`-text inline on <body>, or drops it
+  // for an unreadable colour so the style.css default applies.
+  function syncTextColorVar(name) {
+    if (typeof document === 'undefined' || !document.body) return null;
     var style = document.body.style;
-    if (!style || typeof style.setProperty !== 'function' || typeof style.removeProperty !== 'function') return;
-    for (var i = 0; i < PILL_ROLES.length; i++) {
-      var name = '--mc-role-' + PILL_ROLES[i];
-      var bg = _readCssVar(name, '');
-      var text = readableTextOn(bg) || readableTextOn(_resolveNamedColor(bg));
-      // A plain inline declaration on <body> already beats the
-      // body[data-cb-preset="X"] rules (none of them is !important).
-      if (text) style.setProperty(name + '-text', text);
-      else style.removeProperty(name + '-text');
-    }
+    if (!style || typeof style.setProperty !== 'function' || typeof style.removeProperty !== 'function') return null;
+    var bg = _readCssVar(name, '');
+    var text = readableTextOn(bg) || readableTextOn(_resolveNamedColor(bg));
+    // A plain inline declaration on <body> already beats the
+    // body[data-cb-preset="X"] rules (none of them is !important).
+    if (text) style.setProperty(name + '-text', text);
+    else style.removeProperty(name + '-text');
+    return text;
   }
   function _resolveNamedColor(c) {
     if (!c || typeof getComputedStyle !== 'function' || !document.createElement) return null;
@@ -130,6 +136,7 @@
     } catch (e) { return null; }
   }
   window.syncRoleTextColors = syncRoleTextColors;
+  window.syncTextColorVar = syncTextColorVar;
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('cb-preset-changed', syncRoleTextColors);
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
