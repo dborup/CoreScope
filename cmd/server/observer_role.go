@@ -28,11 +28,12 @@ const (
 )
 
 // ObserverRoleRule maps observers whose firmware or client_version string
-// starts with FirmwarePrefix to Role: case-insensitive, leading spaces and
-// one leading "meshcore/" part ignored. Both fields are checked because
-// agents moved their name between them (#1293): meshmaster-agent 0.7.10
-// sends it in firmware, 0.7.12 only in client_version (its firmware is the
-// radio's own).
+// starts with FirmwarePrefix to Role: case-insensitive, leading spaces
+// ignored, matched both as sent and without one leading "meshcore/" part
+// (so a prefix that names "meshcore/..." still matches). Both fields are
+// checked because agents moved their name between them (#1293):
+// meshmaster-agent 0.7.10 sends it in firmware, 0.7.12 only in
+// client_version (its firmware is the radio's own).
 type ObserverRoleRule struct {
 	FirmwarePrefix string `json:"firmwarePrefix"`
 	Role           string `json:"role"`
@@ -85,11 +86,14 @@ func newObserverRoleMatcher(rules []ObserverRoleRule) *observerRoleMatcher {
 	return m
 }
 
-// observerRoleField is a firmware or client_version string as the rules
-// see it: lower-cased, leading spaces and one "meshcore/" part dropped.
-func observerRoleField(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	return strings.TrimPrefix(s, "meshcore/")
+// observerRoleMatches reports whether a firmware or client_version string
+// starts with prefix (lower-cased) as sent, or after one leading
+// "meshcore/" part (#1293). Matching the string as sent first keeps a rule
+// whose prefix itself names "meshcore/..." working as it did before.
+func observerRoleMatches(field, prefix string) bool {
+	f := strings.ToLower(strings.TrimSpace(field))
+	return f != "" && (strings.HasPrefix(f, prefix) ||
+		strings.HasPrefix(strings.TrimPrefix(f, "meshcore/"), prefix))
 }
 
 // roleFor returns the role of the first rule whose prefix the firmware or
@@ -106,10 +110,9 @@ func (m *observerRoleMatcher) roleFor(firmware, clientVersion string) string {
 		return role
 	}
 	m.matches.Add(1)
-	fw, cv := observerRoleField(firmware), observerRoleField(clientVersion)
 	for _, r := range m.rules {
-		if (fw != "" && strings.HasPrefix(fw, r.FirmwarePrefix)) ||
-			(cv != "" && strings.HasPrefix(cv, r.FirmwarePrefix)) {
+		if observerRoleMatches(firmware, r.FirmwarePrefix) ||
+			observerRoleMatches(clientVersion, r.FirmwarePrefix) {
 			role = r.Role
 			break
 		}

@@ -1841,8 +1841,8 @@ in its MQTT `/status` JSON. It wins over every rule, also when it sent
 `"role": ""` to withdraw it (then `role` is null), and a value other than
 `exitnode` is served as null. `"rule"`: the device never sent the key and its
 `firmware` or `client_version` starts with a `firmwarePrefix` of the server's
-`observerRoleRules` (default `meshmaster-agent`; case-insensitive, an optional
-leading `meshcore/` ignored; #1293). Both keys are always present. A label only: it
+`observerRoleRules` (default `meshmaster-agent`; case-insensitive; as sent or
+after one leading `meshcore/`; #1293). Both keys are always present. A label only: it
 grants no access and does not change how packets are trusted.
 
 ### Response `404`
