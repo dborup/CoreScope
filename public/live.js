@@ -4896,6 +4896,8 @@
   // Expose for testing
   window._livePruneStaleNodes = pruneStaleNodes;
   window._liveNodeHealthView = liveNodeHealthView;
+  // #1265: the node detail panel, rendered by the role-badge contrast test.
+  window._liveShowNodeDetail = showNodeDetail;
   window._liveBuildClickablePathPopupHtml = buildClickablePathPopupHtml;
   window._livePruneClickablePaths = pruneClickablePaths;
   window._liveClickablePaths = clickablePaths;

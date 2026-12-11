@@ -375,18 +375,139 @@ test('syncRoleTextColors writes without !important; no --mc-role-* rule in style
   assert.deepStrictEqual(imp, [], 'an !important --mc-role-* declaration would beat the inline value');
 });
 
-test('popup and detail role badges no longer hard-code white text on a role colour', () => {
-  for (const f of ['public/map.js', 'public/live.js']) {
-    const hits = read(f).match(/background:\$\{(?:ROLE_COLORS|roleColor|roleBg)[^}]*\};color:#fff/g) || [];
-    assert.deepStrictEqual(hits, [], f);
+// #1265 nit 1: the 8 % loop used to check the ratio on the float colour
+// and round to hex afterwards, so a step at 4.50 could be painted at 4.49.
+// Search for such a boundary colour with the float rule (the witness), then
+// check the badge the code paints for it on its painted hex.
+function floatStepWitness() {
+  const W = '#ffffff', D = '#1a1a2e';
+  const lumRgb = (c) => lum('#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join(''));
+  const linF = (v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); };
+  const lumF = (c) => 0.2126 * linF(c[0]) + 0.7152 * linF(c[1]) + 0.0722 * linF(c[2]);
+  const rF = (l1, l2) => (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  for (let r = 255; r >= 200; r--) for (let g = 0; g < 64; g++) for (let b = 0; b < 96; b++) {
+    const hex = '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+    const fg = ratio(W, hex) > ratio(D, hex) ? W : D;
+    if (ratio(fg, hex) >= 4.5) continue;
+    const lf = lum(fg);
+    let bg = [r, g, b];
+    for (let i = 0; i < 12 && rF(lf, lumF(bg)) < 4.5; i++) bg = bg.map((v) => (fg === W ? v * 0.92 : v + (255 - v) * 0.08));
+    if (rF(lf, lumF(bg)) >= 4.5 && rF(lf, lumRgb(bg)) < 4.5) return hex;
   }
-  assert(!/\(ROLE_COLORS\[nb\.role\] \|\| 'var\(--surface-2\)'\) \+ ';color:#fff/.test(read('public/nodes.js')), 'nodes.js neighbour badge');
-  // the server-default observer badge (white was 4.23:1) gets AA text
+  return null;
+}
+test('aaBadgeStyle checks 4.5:1 on the painted hex, not on the unrounded step', () => {
+  const witness = floatStepWitness();
+  assert(witness, 'the search found no colour whose float step clears 4.5 but rounds under it');
   const env = makeEnv('dark');
-  const t = env.win.MCContrast.readableTextOn(SERVER_NODE_COLORS.observer, '#fff');
-  assert(ratio(t, SERVER_NODE_COLORS.observer.toLowerCase()) >= 4.5);
+  const b = parseBadge(env.win.aaBadgeStyle(witness));
+  assert(ratio(b.fg, b.bg) >= 4.5, witness + ' → ' + b.fg + ' on ' + b.bg + ' = ' + ratio(b.fg, b.bg).toFixed(4));
+  // and nowhere on a 15-step RGB lattice (4,913 colours)
+  const bad = [];
+  for (let r = 0; r < 256; r += 15) for (let g = 0; g < 256; g += 15) for (let bl = 0; bl < 256; bl += 15) {
+    const c = '#' + [r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('');
+    const p = parseBadge(env.win.aaBadgeStyle(c));
+    if (ratio(p.fg, p.bg) < 4.5) bad.push(c + ' ' + ratio(p.fg, p.bg).toFixed(4));
+  }
+  assert.deepStrictEqual(bad, []);
+});
+
+test('nodes.js neighbour badge no longer hard-codes white text; readableTextOn keeps its fallback', () => {
+  assert(!/\(ROLE_COLORS\[nb\.role\] \|\| 'var\(--surface-2\)'\) \+ ';color:#fff/.test(read('public/nodes.js')), 'nodes.js neighbour badge');
+  const env = makeEnv('dark');
   assert.strictEqual(env.win.MCContrast.readableTextOn('var(--x)', '#fff'), '#fff', 'fallback for an unparsable colour');
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+// #1265 nit 2: the map popups and the Live node detail, rendered by the
+// real map.js / live.js with the server-default role colours. Each role
+// badge must read ≥ 4.5:1 on the colour it is painted on.
+function pageCtx(files, extra) {
+  const els = {};
+  const el = () => ({
+    id: '', innerHTML: '', textContent: '', style: {}, dataset: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    setAttribute() {}, getAttribute() { return null; }, appendChild() {},
+    addEventListener() {}, removeEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+  });
+  const cssStyle = { setProperty() {}, removeProperty() {}, getPropertyValue() { return ''; } };
+  const doc = {
+    readyState: 'complete',
+    documentElement: { style: cssStyle, dataset: {}, getAttribute() { return null; }, setAttribute() {} },
+    body: Object.assign(el(), { style: cssStyle }),
+    head: { appendChild() {} },
+    createElement: el, createElementNS: el,
+    getElementById: (id) => (els[id] = els[id] || el()),
+    querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {},
+  };
+  const ctx = Object.assign({
+    document: doc,
+    console: { log() {}, warn() {}, info() {}, error: console.error },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '', color: '' }),
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    requestAnimationFrame: () => 0, performance: { now: () => 0 },
+    fetch: () => new Promise(() => {}),
+    navigator: { userAgent: '' }, location: { hash: '', search: '', pathname: '/' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+    MutationObserver: class { observe() {} disconnect() {} }, CustomEvent: class {},
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    L: {}, registerPage() {}, onWS() {}, offWS() {},
+    escapeHtml: (x) => String(x == null ? '' : x),
+  }, extra || {});
+  vm.createContext(ctx);
+  ctx.window = vm.runInContext('this', ctx); // window is the global, as in a browser
+  for (const f of files) vm.runInContext(read(f), ctx, { filename: f });
+  ctx.ROLE_COLORS = Object.assign({}, SERVER_NODE_COLORS); // the server-config merge path
+  return { ctx, els };
+}
+const BADGE_RE = /<span style="display:inline-block;[^"]*background:([^;"]+);color:([^;"]+);">([A-Z ]+)<\/span>/g;
+function badgesIn(html) {
+  return Array.from(html.matchAll(BADGE_RE), (m) => ({ bg: toHex(m[1]), fg: toHex(m[2]), label: m[3] }));
+}
+function assertBadgesAA(badges, where) {
+  const bad = badges.filter((b) => !(ratio(b.fg, b.bg) >= 4.5))
+    .map((b) => b.label + ' ' + b.fg + ' on ' + b.bg + ' = ' + ratio(b.fg, b.bg).toFixed(2));
+  assert.deepStrictEqual(bad, [], where);
+}
+const BADGE_ROLES = ROLES.concat(['unknown']);
+
+test('map popups: node, combined node+observer and observer badges are ≥ 4.5:1 on the server-default colours', () => {
+  const { ctx } = pageCtx(['public/roles.js', 'public/map.js'], { api: () => new Promise(() => {}), CLIENT_TTL: {} });
+  ctx.truncate = (x, n) => String(x).slice(0, n);
+  ctx.timeAgo = () => '1h ago';
+  const I = ctx.__meshcoreMapInternals;
+  I.setObserverIndexForTesting([{ id: 'AABB' }]);
+  for (const role of BADGE_ROLES) {
+    const badges = badgesIn(I.buildPopup({ public_key: 'aabb', role, name: 'N' }));
+    assert.deepStrictEqual(badges.map((b) => b.label), [role.toUpperCase(), 'OBSERVER'], role + ' popup badges');
+    if (SERVER_NODE_COLORS[role]) assert.strictEqual(badges[0].bg, SERVER_NODE_COLORS[role].toLowerCase(), role + ' badge background');
+    assertBadgesAA(badges, role + ' node popup');
+  }
+  const obs = badgesIn(I.buildObserverPopup({ id: 'o1', name: 'O', lat: 55, lon: 12 }));
+  assert.deepStrictEqual(obs.map((b) => b.label), ['OBSERVER'], 'observer popup badge');
+  assert.strictEqual(obs[0].bg, SERVER_NODE_COLORS.observer.toLowerCase());
+  assertBadgesAA(obs, 'observer popup');
+});
+
+async function liveDetailBadgesAA() {
+  const { ctx, els } = pageCtx(['public/payload-labels.js', 'public/roles.js', 'public/my-nodes.js',
+    'public/heard-by.js', 'public/my-mesh-observers.js', 'public/live-heard-filter.js',
+    'public/packet-helpers.js', 'public/live.js'], { CLIENT_TTL: { observers: 1 } });
+  for (const role of BADGE_ROLES) {
+    ctx.api = (u) => Promise.resolve(/\/health$/.test(u) ? {} : /^\/observers/.test(u) ? []
+      : /\/paths$/.test(u) ? { paths: [] } : { node: { public_key: 'aa', name: 'N', role } });
+    await ctx._liveShowNodeDetail('aa');
+    const badges = badgesIn(els.nodeDetailContent.innerHTML);
+    assert.strictEqual(badges.length, 1, role + ': one role badge in ' + els.nodeDetailContent.innerHTML.slice(0, 200));
+    if (SERVER_NODE_COLORS[role]) assert.strictEqual(badges[0].bg, SERVER_NODE_COLORS[role].toLowerCase(), role + ' badge background');
+    assertBadgesAA(badges, role + ' Live node detail');
+  }
+}
+
+(async () => {
+  try { await liveDetailBadgesAA(); passed++; console.log('  ✅ Live node detail: the role badge is ≥ 4.5:1 on every server-default role colour'); }
+  catch (e) { failed++; console.log('  ❌ Live node detail role badge: ' + e.message); }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

@@ -4302,6 +4302,8 @@
       nodePassesByteSizeFilter: nodePassesByteSizeFilter,
       // #807: label + popup rendering for unknown hash sizes.
       makeRepeaterLabelIcon: makeRepeaterLabelIcon, buildPopup: buildPopup,
+      // #1265: the observer popup badge, rendered by the contrast unit test.
+      buildObserverPopup: buildObserverPopup,
       nodePassesScopeFilter: nodePassesScopeFilter, buildScopeOptions: buildScopeOptions,
       nodePassesRelayedScopeFilter: nodePassesRelayedScopeFilter, buildRelayedScopeOptions: buildRelayedScopeOptions,
       nodePassesConfiguredScopeFilter: nodePassesConfiguredScopeFilter, buildConfiguredScopeOptions: buildConfiguredScopeOptions,
@@ -4321,6 +4323,8 @@
       getTopRoutesGenerationForTesting: function () { return topRoutesGeneration; },
       setMapForTesting: function (m) { map = m; },
       setNodesForTesting: function (n) { nodes = n; },
+      // #1265: the observers a node popup looks up for its OBSERVER badge.
+      setObserverIndexForTesting: function (list) { _observerByPubkey = new Map(list.map(function (o) { return [o.id.toLowerCase(), o]; })); },
       setFiltersForTesting: function (f) { Object.assign(filters, f); },
       destroyForTesting: function () { return destroy(); },
       // #608: the real loadRouteFromDeepLink raw_hex slicing, not a replica.

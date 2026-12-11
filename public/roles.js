@@ -289,19 +289,26 @@
   // (the shared WCAG pick above); if even that stays under 4.5:1 the badge
   // background — never the source colour — is darkened (white text) or
   // lightened (dark text) in 8% steps until it clears AA. Preserves hue.
+  // The ratio is checked on the rounded colour that is painted, not on the
+  // float step: a step at 4.50 as floats can round to 4.49 (#1265 nit).
   // An unparsable colour badges as mid-grey.
   var _BADGE_DARK = [26, 26, 46];
+  function _roundRgb(rgb) {
+    return rgb.map(function(v){ return Math.max(0, Math.min(255, Math.round(v))); });
+  }
   function _rgbToHex(rgb) {
-    return '#' + rgb.map(function(v){ var s = Math.max(0,Math.min(255,Math.round(v))).toString(16); return s.length===1?'0'+s:s; }).join('');
+    return '#' + _roundRgb(rgb).map(function(v){ var s = v.toString(16); return s.length===1?'0'+s:s; }).join('');
   }
   function _aaBadgePair(color) {
     var bg = _parseColor(color) || [128, 128, 128];
     var fg = _pickTextRgb(bg, _BADGE_DARK);
     var darkening = fg === _WHITE;
-    for (var i = 0; i < 12 && _contrastRgb(fg, bg) < 4.5; i++) {
+    var painted = bg;
+    for (var i = 0; i < 12 && _contrastRgb(fg, painted) < 4.5; i++) {
       bg = bg.map(function(v){ return darkening ? v*0.92 : v + (255-v)*0.08; });
+      painted = _roundRgb(bg);
     }
-    return { bg: _rgbToHex(bg), fg: 'rgb(' + fg.join(',') + ')' };
+    return { bg: _rgbToHex(painted), fg: 'rgb(' + fg.join(',') + ')' };
   }
 
   // Generate badge CSS from TYPE_COLORS — single source of truth. The
