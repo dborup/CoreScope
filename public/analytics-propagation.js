@@ -254,7 +254,10 @@
   // only when it falls on the start's calendar day in the viewer's timezone
   // (tz: 'utc' | 'local' or a getter for it, the app's
   // getTimestampTimezone); otherwise it keeps its date. Without the app's
-  // formatter the fallback is UTC, so the day is the UTC day.
+  // formatter the fallback is UTC, so the day is the UTC day. fmt reads the
+  // zone setting itself (formatChartAxisLabel), so the caller must pass the
+  // same setting as tz, as render() does; a formatter in another zone would
+  // decide the day differently from the text it prints (#1296 review N3).
   function rangeText(startIso, endIso, fmt, tz) {
     var f = fmtTimeWith(fmt);
     var zone = typeof tz === 'function' ? tz() : tz;
@@ -747,7 +750,11 @@
       if (!o) { s.hidden = true; return; }
       var c = openingCard(o, fmt, tz);
       s.hidden = false;
-      s.appendChild(h('span', 'prop-an-selected-text', (st.range ? 'Showing the links heard in the opening ' : 'Loading the opening ') + c.when));
+      // The range is one unbreakable unit (#1296 review N2): at 360 px the
+      // line wraps before it, never inside it.
+      var txt = h('span', 'prop-an-selected-text', st.range ? 'Showing the links heard in the opening ' : 'Loading the opening ');
+      txt.appendChild(h('span', 'prop-an-range', c.when));
+      s.appendChild(txt);
       var clr = h('button', 'prop-an-clear', 'Show the whole window');
       clr.type = 'button';
       clr.addEventListener('click', function () { selectOpening(''); });

@@ -154,5 +154,83 @@ test('one helper: the timeline band title uses the same range text', () => {
   eq(ranges.length, 1, 'one place joins a range');
 });
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+// ── render() passes the timezone on (#1296 review N1) ──
+// The opening 16:00Z–23:00Z (shown end 00:00Z) crosses UTC midnight but is
+// one day in UTC-5, so the card text shows which zone decided the day.
+const { El, makeDoc, flush } = require('./tests/fake-dom');
+const URLState = (() => {
+  const c = { window: {}, globalThis: {}, URLSearchParams, encodeURIComponent, decodeURIComponent, Object, Array, String };
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'url-state.js'), 'utf8'), c, { filename: 'public/url-state.js' });
+  return c.window.URLState;
+})();
+function renderResp() {
+  const endHour = Date.UTC(2026, 11, 6, 12, 0, 0);
+  const buckets = [];
+  for (let i = 0; i < 168; i++) {
+    const hour = new Date(endHour - (167 - i) * 3600000).toISOString().replace('.000Z', 'Z');
+    const on = hour >= '2026-12-04T16:00:00Z' && hour <= '2026-12-04T23:00:00Z';
+    buckets.push({ hour, uniquePackets: on ? 12 : 1, edges: on ? 6 : 0, persistentEdges: 0, maxKm: on ? 340 : 0, hubEdges: on ? 6 : 0, lifted: on });
+  }
+  return {
+    hours: 168, from: buckets[0].hour, to: buckets[167].hour, indexFrom: '2026-11-01T00:00:00Z', generatedAt: '2026-12-06T12:30:00Z',
+    rules: {}, buckets, openings: [opening('2026-12-04T16:00:00Z', '2026-12-04T23:00:00Z', 8)],
+    topEdges: [], suspectEdges: [], persistentEdges: [], withheldEdges: 0, trackedEdges: 0, evictedEdges: 0,
+  };
+}
+async function renderCard(depsTz) {
+  const doc = makeDoc();
+  doc.createElementNS = (_ns, t) => {
+    const e = new El(t);
+    const set = e.setAttribute.bind(e);
+    e.setAttribute = (k, v) => { set(k, v); if (k === 'class') e.className = String(v); };
+    return e;
+  };
+  doc.visibilityState = 'visible';
+  const el = doc.createElement('div');
+  let hash = '#/analytics?tab=propagation';
+  const m = { clear() {}, addEdge: (e) => e, setClass() {}, focus() {}, fit() {}, home() {}, resize() {}, destroy() {} };
+  const deps = {
+    doc, narrow: false, coarse: false, now: () => Date.UTC(2026, 11, 6, 12, 30, 0), fmt: label, makeMap: () => m,
+    watchMedia: () => () => {}, getHash: () => hash, setHash: (x) => { hash = x; }, urlState: URLState,
+    setTimeout: () => 0, clearTimeout() {},
+  };
+  if (depsTz !== undefined) deps.tz = depsTz;
+  await P.render(el, () => Promise.resolve(renderResp()), () => true, deps).then(flush);
+  const cards = el.find('prop-an-card-when').map((e) => e.textContent);
+  el.find('prop-an-card')[0].click();
+  await flush(); await flush();
+  return { cards, range: el.find('prop-an-range').map((e) => e.textContent) };
+}
+async function renderTests() {
+  async function t(name, fn) {
+    try { await fn(); passed++; console.log('  ✅ ' + name); } catch (e) { failed++; console.log('  ❌ ' + name + '\n     ' + e.message); }
+  }
+  // render() reads the app's getTimestampTimezone from its root (window).
+  ctx.window.getTimestampTimezone = ctx.getTimestampTimezone;
+  await t('render: deps.tz "utc" decides the day in UTC, even in a UTC-5 browser', async () => {
+    settings('utc', 'iso');
+    const r = await renderCard('utc');
+    assert.deepStrictEqual(r.cards, ['12-04 16:00 – 12-05 00:00']);
+    assert.deepStrictEqual(r.range, ['12-04 16:00 – 12-05 00:00'], 'selected line: the range in its own nowrap span');
+  });
+  await t('render: deps.tz "local" decides the day in the viewer\'s zone', async () => {
+    settings('local', 'iso');
+    eq((await renderCard('local')).cards[0], '12-04 11:00 – 19:00');
+  });
+  await t('render: without deps.tz it follows the app\'s timezone setting', async () => {
+    settings('local', 'iso');
+    eq((await renderCard()).cards[0], '12-04 11:00 – 19:00');
+    settings('utc', 'iso');
+    eq((await renderCard()).cards[0], '12-04 16:00 – 12-05 00:00');
+  });
+  await t('render: the selected range does not wrap (nowrap in style.css)', async () => {
+    const css = fs.readFileSync(path.join(__dirname, 'public', 'style.css'), 'utf8');
+    assert.ok(/\.prop-an-range\s*\{[^}]*white-space:\s*nowrap/.test(css), '.prop-an-range { white-space: nowrap }');
+  });
+}
+
+renderTests().then(() => {
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+});
