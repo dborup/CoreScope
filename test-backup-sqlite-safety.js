@@ -311,12 +311,12 @@ function fixture(fn, options = {}) {
       if (state.stopAt) sleep(state.stopAt - Date.now() + 5);
       settle(state); return state.running;
     },
-    backup:(extra={}, {target=snapshots, cwd=dir, group=false, helper=HELPER}={}) => {
+    backup:(extra={}, {target=snapshots, cwd=dir, group=false, helper=HELPER, timeout=10000}={}) => {
       // group: run in a new session so the mock can signal the helper's whole
       // process group, like a terminal hangup, Ctrl-C or a supervisor would.
       const argv = ['sh', helper, 'corescope-test', target];
       if (group) argv.unshift(gated('setsid'), '-w');
-      return spawnSync(argv[0], argv.slice(1), {env:{...env,...extra}, cwd, encoding:'utf8', timeout:10000});
+      return spawnSync(argv[0], argv.slice(1), {env:{...env,...extra}, cwd, encoding:'utf8', timeout});
     },
     restore:(extra={}) => {
       const docs = fs.readFileSync(path.join(root, 'docs/deployment.md'), 'utf8');
@@ -848,7 +848,9 @@ test('a signal during a stale-lock reclaim waits until the lock state is consist
 // that logs each requested delay and returns at once. The bound is then the
 // helper's own count of waited seconds, not wall-clock time, which a loaded
 // host stretches. A wait that never gives up is stopped after 100 sleeps.
+// Like the ls(1) and id(1) stubs, it needs a sh that runs commands from PATH.
 function sleepClock(f) {
+  need('PATH stubs');
   const dir = fs.mkdtempSync(path.join(f.dir, 'clock-')), log = path.join(dir, 'slept');
   fs.writeFileSync(path.join(dir, 'sleep'), `#!/bin/sh\necho "$*" >>${quote(log)}\n` +
     `n=0; while read -r _; do n=$((n + 1)); done <${quote(log)}; [ "$n" -le 100 ] || kill -TERM "$PPID"\n`, {mode:0o700});
@@ -860,11 +862,17 @@ function sleepClock(f) {
 for (const [who, owner] of [['this user', process.pid], ['PID 1', 1], ['an unknown owner', undefined]])
   test('a mkdir lock held by ' + who + ' is never reclaimed and the wait is bounded', () => fixture(f => {
     plantLock(f, owner);
+    // Three waited seconds, so a wrong step (2 s per sleep) or an off-by-one
+    // shows up in the count. The clock costs no real time, and the shim stops
+    // a runaway wait, so the bound is not wall-clock time: the spawn timeout is
+    // only a backstop for a hung helper, kept well above a loaded host's
+    // start-up rather than the suite-wide 10 s.
     const clock = sleepClock(f);
-    const result = f.backup({PATH:clock.dir + path.delimiter + pathWithout(f, ['flock']), CORESCOPE_BACKUP_LOCK_WAIT:'1'});
-    assert.deepStrictEqual(clock.slept(), ['1'], 'the wait is not bounded by CORESCOPE_BACKUP_LOCK_WAIT=1');
+    const result = f.backup({PATH:clock.dir + path.delimiter + pathWithout(f, ['flock']), CORESCOPE_BACKUP_LOCK_WAIT:'3'},
+      {timeout:60000});
+    assert.deepStrictEqual(clock.slept(), ['1', '1', '1'], 'the wait is not bounded by CORESCOPE_BACKUP_LOCK_WAIT=3');
     assert.strictEqual(result.status, 75, result.stderr);
-    assert.match(result.stderr, /Waiting up to 1s for another backup of corescope-test/);
+    assert.match(result.stderr, /Waiting up to 3s for another backup of corescope-test/);
     assert.match(result.stderr, /still holds .*nothing was stopped/);
     assert.deepStrictEqual(touched(f), [], 'the running state was read or the container touched');
     assert.deepStrictEqual(fs.readdirSync(f.lock), owner === undefined ? [] : ['pid']);
@@ -1189,10 +1197,10 @@ if (!process.env.CORESCOPE_TEST_MISSING_TOOLS) test('the suite is green and skip
   // Minus the deliberate SKIP that the runner self-check above produces.
   const skips = result.stdout.split('\n')
     .filter(line => line.startsWith('SKIP ') && !line.includes(SELF_CHECK));
-  assert.strictEqual(skips.length, 62, 'expected the 62 tool-dependent cases to skip, got ' + skips.length);
+  assert.strictEqual(skips.length, 65, 'expected the 65 tool-dependent cases to skip, got ' + skips.length);
   for (const line of skips) assert.match(line, new RegExp('needs (' + keys.join('|') + '): \\S'), line);
   assert.match(result.stdout, /\b0 failed\b/);
-  assert.match(result.stdout, /\b63 skipped\b/);
+  assert.match(result.stdout, /\b66 skipped\b/);
 });
 
 console.log(`${passed} passed, ${failed} failed` + (skipped ? `, ${skipped} skipped` : ''));
