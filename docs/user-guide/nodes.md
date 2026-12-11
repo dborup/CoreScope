@@ -9,7 +9,7 @@ The top of the page holds:
 - **Search** ("Search by name or pubkey prefix…"): filters as you type. It matches part of a name or the start of a public key.
 - **Role counts**: one coloured pill each for **Repeaters**, **Rooms**, **Companions** and **Sensors**.
 - **Export JSON (N)**: downloads the nodes you see, in the order you see them, as a contacts file for the MeshCore companion app. Only nodes with a name, a valid public key, a known role and a position (not 0,0) can be exported, so N can be smaller than the number of rows. With nothing to export the button is disabled.
-- **Region filter**: shows only nodes heard by observers in the chosen regions. It works as on the [Channels](channels.md#region-filter) page, and the choice is shared between pages.
+- **Region filter**: shows only nodes heard by observers in the chosen regions. It works as on the [Channels](channels.md#region-filter) page, and the choice is shared between pages. Unlike on Channels, the Nodes address only carries `?region=` when you opened the page from a link that has it; your changes then update it.
 - **Area and Danish area filters**, when the site has them: see [Area Filter](area-filter.md) and [Danish areas](area-filter.md#danish-areas-dagi).
 
 Below that:
@@ -19,7 +19,7 @@ Below that:
 - **All / Domestic / Foreign**: **Domestic** keeps nodes inside the site's geographic filter, plus nodes without a position. **Foreign** keeps the nodes outside it. On a site without a geographic filter every node counts as domestic.
 - **Last Heard**: only nodes heard within the chosen time, from **1 hour** to **30 days**. **Last Heard: Any** shows all.
 
-The table columns are **Name**, **Public Key**, **Role**, **Scope** (the region scope the node itself uses), **Last Seen**, **First Seen** and **Adverts** (how many adverts it sent). On a narrow screen, less important columns are hidden first; a **+N hidden** button on the header shows them again, and **hide** collapses them.
+The table columns are **Name**, **Public Key**, **Role**, **Scope** (the region scope the node itself uses), **Last Seen**, **First Seen** and **Adverts** (how many adverts it sent). In a browser window 1280 px wide or less, **Role** and **Adverts** are hidden. At 1024 px or less, **Public Key**, **Scope** and **First Seen** are hidden too. A **+N hidden** button on the header shows them again, and **hide** collapses them.
 
 Click a column header to sort, and click it again to reverse the order. The sort is remembered in your browser. The default is **Last Seen**, newest first.
 

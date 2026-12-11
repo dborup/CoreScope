@@ -90,11 +90,11 @@ After you add a channel, CoreScope looks for its messages among the packets this
 The region filter limits the list and the messages to what observers in the chosen regions heard. Channels that nothing in those regions heard drop out of the list; channels you added and shared channels stay. An open channel with no messages there says "Channel not available in selected region".
 
 - With **4 regions or fewer**, the filter is a row of buttons: **All** and one per region. From **All**, a click on a region shows only that region. After that, each click adds or removes one region. **All** goes back to every region.
-- With **more than 4 regions**, it is a dropdown that reads **All Regions**, the chosen regions (up to two), or **N Regions**. Its menu has an **All** checkbox and one checkbox per region. From **All**, ticking a region shows only that region. After that, each tick adds or removes one region. The menu closes after each click, so open it again for the next region.
+- With **more than 4 regions**, it is a dropdown that reads **All Regions**, the chosen regions (up to two), or **N Regions**. Its menu has an **All** checkbox and one checkbox per region, all ticked while every region is shown. Each region checkbox adds or removes only that region, so unticking one from **All** keeps all the others. **Only this**, beside each region, shows just that region. Unticking the last region, ticking every region, or ticking **All** goes back to every region. The menu stays open while you tick, so you can change several regions in a row. Click outside it, or on the dropdown button again, to close it.
 
 If the operator defined region groups, quick-pick buttons under the filter select a whole group at once.
 
-Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is not part of the page address, so a copied channel link does not carry it.
+Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is also part of the page address: with some regions chosen, the address ends in `?region=` and their codes, for example `#/channels?region=SJC`. With every region chosen there is no `?region=`. A copied channel link therefore opens with the same regions, and opening it makes them your saved choice.
 
 ## Shared channels
 

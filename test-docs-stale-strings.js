@@ -22,9 +22,15 @@ function test(name, fn) {
 // file → [pattern, why it is stale]
 const STALE = {
   'docs/user-guide/channels.md': [
-    // Bold anywhere, or a list or table row that starts with the field name
-    // (bold, italic or plain). "observer" alone is a normal word in this guide.
-    [/\*\*Observer\*\*|^\s*[-*|]\s*\**Observer\**\s*[|—:–-]/, 'a message has no single "Observer" field; the details line shows "N observers"'],
+    // Bold anywhere, or a line that starts with the field name (bold, italic
+    // or plain), bare or as a list item (-, *, 1. or 1)) or table cell.
+    // "observer" alone is a normal word in this guide.
+    [/\*\*Observer\*\*|^\s*(?:[-*|]|\d+[.)])?\s*\**Observer\**\s*[|—:–-]/, 'a message has no single "Observer" field; the details line shows "N observers"'],
+    // #1267: the region dropdown's checkboxes toggle one region each, the
+    // menu stays open, and Channels carries the selection as ?region=.
+    [/ticking a region shows only that region/i, 'in the dropdown, unticking a region from All keeps the others (region-filter.js nextSelection)'],
+    [/menu closes after each/i, 'the dropdown menu stays open between ticks (region-filter.js applySelection → refresh)'],
+    [/not part of the (?:page )?address/i, 'the Channels address carries ?region= (channels.js channelsUrl / syncRegionInUrl)'],
   ],
   'docs/user-guide/nodes.md': [
     [/Advert count/i, 'the column is "Adverts"'],
@@ -66,9 +72,28 @@ test('the Observer check catches the list and table forms', () => {
     '| Observer | Which observer captured it |',
     '| **Observer** | Which observer captured it |',
     '- *Observer*: which observer captured it',
+    '1. Observer: which observer captured it',
+    '2) **Observer** — which observer captured it',
+    'Observer: which observer captured it',
   ]) assert.deepStrictEqual(hits(line, re), ['line 1: ' + line], line);
-  for (const line of ['| **N observers** | How many observers heard it |', 'the observer that heard it'])
-    assert.deepStrictEqual(hits(line, re), [], line);
+  for (const line of [
+    '| **N observers** | How many observers heard it |',
+    'the observer that heard it',
+    'Observers: how many heard it',
+    '1. Observers heard it twice',
+  ]) assert.deepStrictEqual(hits(line, re), [], line);
+});
+
+test('the region checks catch the text from before #1267', () => {
+  const md = [
+    '- With **more than 4 regions**, it is a dropdown that reads **All Regions**, the chosen regions (up to two), or **N Regions**. Its menu has an **All** checkbox and one checkbox per region. From **All**, ticking a region shows only that region. After that, each tick adds or removes one region. The menu closes after each click, so open it again for the next region.',
+    'Your choice is saved in this browser and shared with the other pages that have a region filter. On the Channels page it is not part of the page address, so a copied channel link does not carry it.',
+  ].join('\n');
+  const res = STALE['docs/user-guide/channels.md'].slice(1).map(([re]) => re);
+  assert.strictEqual(res.length, 3);
+  assert.deepStrictEqual(res.map((re) => hits(md, re).length), [1, 1, 1]);
+  // The pill bar keeps its gesture: a click from All shows only that region.
+  assert.deepStrictEqual(res.map((re) => hits('From **All**, a click on a region shows only that region.', re).length), [0, 0, 0]);
 });
 
 for (const [file, patterns] of Object.entries(STALE)) {
