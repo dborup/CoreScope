@@ -57,6 +57,12 @@ func addTestPacket(store *PacketStore, tx *StoreTx) {
 	addTxToPathHopIndex(store.byPathHop, tx)
 }
 
+// testHeaderHex returns the 2-char hex header byte for a payload type and
+// route type (firmware src/Packet.h: PH_TYPE_SHIFT 2, PH_ROUTE_MASK 0x03).
+func testHeaderHex(payloadType, routeType int) string {
+	return fmt.Sprintf("%02x", byte(payloadType<<2|routeType))
+}
+
 // buildPathByte returns a 2-char hex string for the path byte with given
 // hashSize (1-3) and hopCount.
 func buildPathByte(hashSize, hopCount int) string {
@@ -219,8 +225,8 @@ func TestMultiByteCapability_PrefixCollision(t *testing.T) {
 	}
 }
 
-// TestMultiByteCapability_TraceExcluded tests that TRACE packets (payload_type 8)
-// do NOT contribute to "suspected" multi-byte capability. TRACE packets carry
+// TestMultiByteCapability_TraceExcluded tests that TRACE packets (payload_type 9,
+// firmware src/Packet.h PAYLOAD_TYPE_TRACE) do NOT contribute to "suspected" multi-byte capability. TRACE packets carry
 // hash size in their own flags, so pre-1.14 repeaters can forward multi-byte
 // TRACEs without actually supporting multi-byte hashes. See #714.
 func TestMultiByteCapability_TraceExcluded(t *testing.T) {
@@ -232,10 +238,12 @@ func TestMultiByteCapability_TraceExcluded(t *testing.T) {
 
 	store := NewPacketStore(db, nil)
 
-	// TRACE packet (payload_type 8) with 2-byte hash in path
+	// TRACE packet (payload_type 9, DIRECT route as firmware sends it) with
+	// 2-byte hash in path. Before #1250 the skip tested type 8 (PATH), so
+	// this TRACE counted as "suspected".
 	pathByte := buildPathByte(2, 1)
-	rawHex := "01" + pathByte + "aabb"
-	pt := 8
+	rawHex := testHeaderHex(PayloadTRACE, RouteDirect) + pathByte + "aabb"
+	pt := PayloadTRACE
 	pkt := &StoreTx{
 		RawHex:      rawHex,
 		PayloadType: &pt,
@@ -285,6 +293,39 @@ func TestMultiByteCapability_NonTraceStillSuspected(t *testing.T) {
 	}
 }
 
+// TestMultiByteCapability_PathPacketCounts is the #1250 regression: a PATH
+// packet (payload_type 8) is not a TRACE, so a multi-byte PATH hop is
+// "suspected" evidence like any other non-TRACE type. Before #1250 the TRACE
+// skip tested type 8 and dropped every PATH packet.
+func TestMultiByteCapability_PathPacketCounts(t *testing.T) {
+	db := setupCapabilityTestDB(t)
+	defer db.conn.Close()
+
+	db.conn.Exec("INSERT INTO nodes (public_key, name, role, last_seen) VALUES (?, ?, ?, ?)",
+		"aabbccdd11223344", "RepPath", "repeater", recentTS(48))
+
+	store := NewPacketStore(db, nil)
+
+	pathByte := buildPathByte(2, 1)
+	rawHex := testHeaderHex(PayloadPATH, RouteFlood) + pathByte + "aabb"
+	pt := PayloadPATH
+	addTestPacket(store, &StoreTx{
+		RawHex:      rawHex,
+		PayloadType: &pt,
+		PathJSON:    `["aabb"]`,
+		FirstSeen:   recentTS(48),
+	})
+
+	caps := store.computeMultiByteCapability(nil)
+	if len(caps) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(caps))
+	}
+	if caps[0].Status != "suspected" || caps[0].Evidence != "path" || caps[0].MaxHashSize != 2 {
+		t.Errorf("PATH packet: got status=%q evidence=%q maxHashSize=%d, want suspected/path/2",
+			caps[0].Status, caps[0].Evidence, caps[0].MaxHashSize)
+	}
+}
+
 // TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion verifies that
 // "confirmed" status from adverts is not affected by the TRACE exclusion.
 func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
@@ -301,8 +342,8 @@ func TestMultiByteCapability_ConfirmedUnaffectedByTraceExclusion(t *testing.T) {
 
 	// TRACE packet also present — should not downgrade confirmed status
 	pathByte := buildPathByte(2, 1)
-	rawHex := "01" + pathByte + "aabb"
-	pt := 8
+	rawHex := testHeaderHex(PayloadTRACE, RouteDirect) + pathByte + "aabb"
+	pt := PayloadTRACE
 	pkt := &StoreTx{
 		RawHex:      rawHex,
 		PayloadType: &pt,
