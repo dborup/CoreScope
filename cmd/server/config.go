@@ -400,6 +400,10 @@ type Config struct {
 	// means: rate limit at its default, connection cap off, no deny list.
 	WebSocket *WebSocketConfig `json:"webSocket,omitempty"`
 
+	// AccessLog is the optional, privacy-preserving HTTP access log
+	// (#1283, access_log.go). Off unless accessLog.enabled is exactly true.
+	AccessLog *AccessLogConfig `json:"accessLog,omitempty"`
+
 	DebugAffinity bool `json:"debugAffinity,omitempty"`
 
 	// MapDarkTileProvider selects the default dark-mode basemap provider for
@@ -1287,6 +1291,9 @@ func (c *Config) applyCanonicalKeys(keys *configkey.Doc) error {
 	}
 	if c.ClientRxCoverage != nil {
 		c.ClientRxCoverage.Enabled = keys.On("clientRxCoverage", "enabled")
+	}
+	if c.AccessLog != nil {
+		c.AccessLog.Enabled = keys.On("accessLog", "enabled")
 	}
 	if c.Moments != nil {
 		c.Moments.Enabled = keys.On("moments", "enabled")

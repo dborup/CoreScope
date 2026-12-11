@@ -754,6 +754,8 @@ type PerfResponse struct {
 	// MemoryBreakdownNote documents the accounting scope of MemoryBreakdown.
 	// It lives here (one occurrence) rather than repeating in every breakdown.
 	MemoryBreakdownNote string `json:"memoryBreakdownNote,omitempty"`
+	// AccessLog counts the access log's lines (#1283); absent when it is off.
+	AccessLog *AccessLogStats `json:"accessLog,omitempty"`
 }
 
 // StoreMemoryBreakdown is the opt-in /api/perf?mem=1 diagnostic: the

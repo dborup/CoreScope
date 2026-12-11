@@ -446,6 +446,14 @@ Requests without `mem=1` are never limited.
     "numGoroutine": number,         // active goroutines
     "numGC":        number,         // completed GC cycles
     "gcPauseMs":    number          // last GC pause in ms
+  },
+  "accessLog": {                    // only when accessLog.enabled is true (#1283)
+    "written":     number,          // lines written to the access log
+    "dropped":     number,          // lines dropped because the queue was full (or after shutdown)
+    "writeErrors": number,          // lines lost to a write error, plus failed roll/gzip/prune steps
+    "rotations":   number,          // times the file rolled at accessLog.maxSizeMB
+    "queued":      number,          // lines waiting for the writer right now
+    "queueCap":    number           // the queue's size (8192)
   }
 }
 ```

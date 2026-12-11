@@ -33,6 +33,9 @@ const memBreakdownNote = "Per-component *MB count string content + one Go string
 
 // Server holds shared state for route handlers.
 type Server struct {
+	// accessLog is the HTTP access log (#1283); nil when it is off.
+	accessLog *accessLogger
+
 	db        *DB
 	cfg       *Config
 	hub       *Hub
@@ -1556,6 +1559,7 @@ func (s *Server) handlePerf(w http.ResponseWriter, r *http.Request) {
 		Sqlite:              sqliteStats,
 		MemoryBreakdown:     memBreakdown,
 		MemoryBreakdownNote: breakdownNote,
+		AccessLog:           s.accessLog.Stats(),
 		GoRuntime: func() *GoRuntimeStats {
 			ms := s.getMemStats()
 			return &GoRuntimeStats{

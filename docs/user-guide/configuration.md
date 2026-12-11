@@ -417,6 +417,55 @@ Display). Full reference, including every range, in [Live Moments](../moments.md
 | `moments.maxPerMinute` | `6` | Global rate limit (burst 3) |
 | `moments.historySize` | `50` | Moments kept for `/api/moments` (in memory) |
 
+## Access log
+
+An optional HTTP access log written by the server itself (#1283). Use it when no reverse proxy in front of CoreScope keeps one, for example a CDN that talks straight to the server port. It is **off by default**: with it off there is no file and no extra goroutine.
+
+```json
+"accessLog": {
+  "enabled": true,
+  "path": "",
+  "maskIPv4Bits": 24,
+  "maskIPv6Bits": 48,
+  "maxSizeMB": 50,
+  "keepDays": 14,
+  "clientIPHeader": ""
+}
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `false` | Turns the log on. Read by its exact spelling only. |
+| `path` | `access.log` next to the database | The log file. |
+| `maskIPv4Bits` | `24` | Leading bits of an IPv4 client address that are kept, 0-24. A v4-mapped IPv6 address counts as IPv4. |
+| `maskIPv6Bits` | `48` | Leading bits of an IPv6 client address that are kept, 0-64. |
+| `maxSizeMB` | `50` | The file rolls at this size, 1-1024, and in any case once a day. Rolled files are named `access.log.<UTC time>` and gzipped in the background. |
+| `keepDays` | `14` | Rolled files are deleted this many days after they rolled, 1-366. Checked at startup, after every roll and hourly. Because the file also rolls daily, no line is kept much longer than `keepDays` plus one day. |
+| `clientIPHeader` | empty | A header with the client address set by a CDN, such as `CF-Connecting-IP`. |
+
+A value outside its range warns at startup and uses the default.
+
+Each request is one JSON line:
+
+```json
+{"ts":"2026-12-11T09:15:02.123Z","ip":"203.0.113.0/24","method":"GET","host":"mesh.example","uri":"/api/nodes?limit=50","status":200,"bytes":5120,"dur_ms":3.412,"ua":"Mozilla/5.0 ...","referer":"https://mesh.example/","proto":"HTTP/1.1"}
+```
+
+A WebSocket upgrade has `"ws":true` and two lines. The first is written when the upgrade is answered, with status 101 or the refusal. The second has `"ws_event":"close"` and is written when the socket closes: `ts` is then the close time, `dur_ms` the connection's lifetime and `bytes` what the server sent over it.
+
+**Client address.** The client is resolved exactly as for the per-IP limits: `X-Forwarded-For` is believed only from an address in `webSocket.trustedProxies`, and is walked from the right. `clientIPHeader` follows the same rule. It is believed only from a trusted proxy and ignored from anyone else, and it wins over `X-Forwarded-For` when it holds one valid address. Behind a proxy that is not listed, every line shows the proxy's masked address.
+
+**Privacy.**
+
+- The address is masked before the line is encoded, so the full address never reaches the disk. The defaults keep a /24 for IPv4 and a /48 for IPv6. A 6to4 address (`2002::/16`) carries an IPv4 address in bits 16-47, so it keeps at most `16 + maskIPv4Bits` bits.
+- Of the request headers only `Host`, `User-Agent` and `Referer` are written. `X-Forwarded-For` and `clientIPHeader` are read only to find the address, which is then masked. `Upgrade` is read only to set `ws`. `Cookie`, `Authorization` and `Sec-WebSocket-Key` are never read. Response headers and request and response bodies are never logged.
+- The values of secret query keys are written as `REDACTED`, in `uri` and `referer` alike. These keys are `token`, `key`, `apikey`, `secret`, `password`, `sig` and `code`, plus any key ending in `token`, `apikey`, `secret` or `password`, such as `access_token`. Case, `-` and `_` are ignored. Request paths are kept as sent.
+- The log is still personal data: a masked address, the user agent, and what was viewed when. Mention it in your privacy notice and keep `keepDays` as short as you need.
+
+**Performance.** A request never waits for the disk. It hands a fixed-size entry to a queue of 8,192 entries. One writer goroutine masks, encodes and writes the lines through a buffer that is flushed every second. When the queue is full, the line is dropped rather than delay the request. After a write error, such as a full disk, the file is reopened for the next line, so the log recovers by itself. When the file cannot be renamed for a roll, lines keep going to the live file and the roll is retried later. WebSocket close lines of sockets still open at shutdown usually arrive after the log has closed and are counted as dropped. `/api/perf` shows `accessLog.written`, `dropped`, `writeErrors`, `rotations` and `queued` while the log is on.
+
+The log is a plain file. The server still never writes to SQLite.
+
 ## HTTPS
 
 ```json

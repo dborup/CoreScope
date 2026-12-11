@@ -91,6 +91,22 @@
     "deny": [],
     "_comment_deny": "#1794 - addresses or CIDRs refused at the /ws upgrade, before the handshake. Accepts both \"1.2.3.4\" and \"1.2.3.0/24\". Applies even behind an unconfigured proxy, since it is your explicit instruction. Rejections are counted in /api/stats under websocket.rejectedDeny."
   },
+  "accessLog": {
+    "enabled": false,
+    "_comment_enabled": "#1283 - an optional HTTP access log written by the server itself, for when no reverse proxy in front of it keeps one (e.g. a CDN straight to the server port). OFF by default; read by its exact spelling only. When off there is no file and no extra goroutine. One JSON line per request: ts, ip (masked), method, host, uri, status, bytes, dur_ms, ua, referer, proto, and ws: true for WebSocket upgrades, which get a second line (ws_event: close) when the socket closes, with its lifetime in dur_ms and the bytes sent. Of the request headers only Host, User-Agent and Referer are written; X-Forwarded-For and clientIPHeader are read only to find the address, which is then masked. Never logged: Cookie, Authorization, Sec-WebSocket-Key, response headers, bodies. The values of secret query keys (token, key, apikey, secret, password, sig, code; and keys ending in token, apikey, secret or password, like access_token) are written as REDACTED, in uri and referer. Request paths are kept as sent. Counters in /api/perf under accessLog; a line is dropped (and counted) rather than slow a request down. Privacy: the log still holds personal data (a masked address, the user agent, what was viewed and when). Say so in your privacy notice and keep keepDays as short as you need.",
+    "path": "",
+    "_comment_path": "Log file; empty = access.log next to the database. Rolled files sit next to it as access.log.<UTC time>.gz.",
+    "maskIPv4Bits": 24,
+    "_comment_maskIPv4Bits": "Leading bits of a client's IPv4 address that are kept (0-24, default 24, written like 203.0.113.0/24). The full address is masked before the line is encoded and never reaches the disk. A v4-mapped IPv6 address counts as IPv4, and a 6to4 address (2002::/16) keeps at most 16 + maskIPv4Bits bits. 0 keeps nothing. Out of range warns and uses the default.",
+    "maskIPv6Bits": 48,
+    "_comment_maskIPv6Bits": "Leading bits of a client's IPv6 address that are kept (0-64, default 48: the site, not the subscriber /64). Out of range warns and uses the default.",
+    "maxSizeMB": 50,
+    "_comment_maxSizeMB": "The file rolls when it reaches this size (1-1024 MB, default 50), and in any case once a day; rolled files are gzipped in the background.",
+    "keepDays": 14,
+    "_comment_keepDays": "Rolled files are deleted this many days after they rolled (1-366, default 14). Checked at startup, after every roll and hourly. With the daily roll, no line is kept much longer than keepDays plus one day.",
+    "clientIPHeader": "",
+    "_comment_clientIPHeader": "Optional header with the client address set by a CDN, e.g. CF-Connecting-IP. Believed ONLY when the request comes from an address in webSocket.trustedProxies, the same rule as X-Forwarded-For; from anyone else it is ignored. Without it, the client is resolved like the per-IP limits: X-Forwarded-For from a trusted proxy, walked from the right."
+  },
   "https": {
     "cert": "/path/to/cert.pem",
     "key": "/path/to/key.pem",
