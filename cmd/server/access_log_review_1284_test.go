@@ -313,3 +313,61 @@ func TestAccessLogGzipStopsWhenClosing(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// N1 (#1284 review): the two write paths that lose a line because the file
+// cannot be (re)opened. Removing the log's directory makes every open fail,
+// for root too, while a file that is still open keeps taking writes.
+
+// write after the file was dropped, when reopening it fails: the line is lost.
+func TestAccessLogFileReopenFailureCountsLost(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "access.log")
+	a, err := openAccessLogFile(path, 1<<30, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.close(); err != nil || a.f != nil {
+		t.Fatalf("close: err %v, f %v", err, a.f)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.write([]byte(`{"ts":"x"}` + "\n")); err == nil {
+		t.Fatal("write with no directory to reopen the file in succeeded")
+	}
+	if a.lost.Load() != 1 || a.written.Load() != 0 || a.pending != 0 {
+		t.Errorf("failed reopen: lost %d, written %d, pending %d; want 1, 0, 0", a.lost.Load(), a.written.Load(), a.pending)
+	}
+}
+
+// A roll whose rename fails and whose reopen of the old file fails too: the
+// buffered line still reached the file, the line that triggered the roll is
+// lost.
+func TestAccessLogFileRollReopenFailureCountsLost(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "access.log")
+	a, err := openAccessLogFile(path, 100, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	line := []byte(`{"ts":"x","pad":"` + strings.Repeat("p", 40) + `"}` + "\n") // 60 bytes
+	if _, err := a.write(line); err != nil || a.pending != 1 {
+		t.Fatalf("first line: err %v, pending %d", err, a.pending)
+	}
+	// The open file still takes the flush; the rename and the reopen fail.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := a.write(line) // 120 bytes > 100: rolls first
+	if err == nil || rotated {
+		t.Fatalf("roll without a directory: rotated %v, err %v; want a failed roll", rotated, err)
+	}
+	if a.f != nil {
+		t.Fatal("the file is still open after a failed reopen")
+	}
+	if a.written.Load() != 1 || a.lost.Load() != 1 || a.pending != 0 || a.rotations.Load() != 0 {
+		t.Errorf("failed roll: written %d, lost %d, pending %d, rotations %d; want 1, 1, 0, 0",
+			a.written.Load(), a.lost.Load(), a.pending, a.rotations.Load())
+	}
+}
