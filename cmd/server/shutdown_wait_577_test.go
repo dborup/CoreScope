@@ -17,7 +17,7 @@ import (
 	"github.com/meshcore-analyzer/dbschema"
 )
 
-// Process contract of the graceful shutdown (#577). ListenAndServe returns
+// Process contract of the graceful shutdown (#577). Serve returns
 // ErrServerClosed as soon as Shutdown closes the listener, before the drain,
 // the hub close, the ping-score history stop and dbClose have run. main must
 // wait for the shutdown goroutine, bounded by shutdownTimeout.
@@ -70,7 +70,7 @@ func (h *heldRequest) finish(t *testing.T) int {
 }
 
 // waitListenerClosed waits until the port refuses connections: Shutdown has
-// started, and ListenAndServe has returned in main (bounded ticker poll).
+// started, and Serve has returned in main (bounded ticker poll).
 func (p *serverProc) waitListenerClosed(t *testing.T) {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)

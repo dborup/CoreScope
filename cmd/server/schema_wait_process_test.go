@@ -45,12 +45,19 @@ func TestSchemaWaitServerProcess(t *testing.T) {
 			}
 		}
 	}
-	// #1254: the server binds a free loopback port itself and reports it, so
-	// no port is free between a parent's probe and the server's bind.
-	listenHTTP = func(network, _ string) (net.Listener, error) {
-		l, err := net.Listen(network, "127.0.0.1:0")
+	// #1254: the server binds a free port itself and reports it, so no port
+	// is free between a parent's probe and the server's bind. Only the port
+	// changes: the host part of main's address is kept, so the helper binds
+	// on every interface, as production does (":port").
+	listenHTTP = func(network, addr string) (net.Listener, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		l, err := net.Listen(network, net.JoinHostPort(host, "0"))
 		if err == nil {
-			fmt.Fprintf(os.Stderr, "%s%d\n", helperPortLine, l.Addr().(*net.TCPAddr).Port)
+			fmt.Fprintf(os.Stderr, "%s%d (addr %q; main logs the configured port, not this one)\n",
+				helperPortLine, l.Addr().(*net.TCPAddr).Port, l.Addr().String())
 		}
 		return l, err
 	}
@@ -62,10 +69,15 @@ func TestSchemaWaitServerProcess(t *testing.T) {
 }
 
 // helperPortLine starts the line the helper process writes once its HTTP
-// listener is bound; the port follows.
+// listener is bound; the port and the bound address follow. No -port flag is
+// passed, so cfg.Port falls back to 3000 and main logs "listening on
+// http://localhost:3000"; the port on this line is the one actually bound.
 const helperPortLine = "[schema-wait-helper] bound port "
 
-var helperPortRe = regexp.MustCompile(regexp.QuoteMeta(helperPortLine) + `(\d+)\n`)
+var (
+	helperPortRe = regexp.MustCompile(regexp.QuoteMeta(helperPortLine) + `(\d+) `)
+	helperAddrRe = regexp.MustCompile(regexp.QuoteMeta(helperPortLine) + `\d+ \(addr "([^"]+)"`)
+)
 
 // boundPort is the port the server reported binding, or 0 before it has.
 func (p *serverProc) boundPort() int {
@@ -348,9 +360,11 @@ func TestServerProcess_NormalStartDoesNotWait(t *testing.T) {
 
 // #1254: startServerProc must not hand out a port before the server has
 // bound it. Anything on the machine may take a port between a parent's
-// probe and the child's bind; here the test takes it itself, at once, on
-// every interface as the server binds. The server must still start and
-// answer on a port it bound itself.
+// probe and the child's bind. With the fix p.port is 0 here, so the check
+// is structural; only on a regression (a port handed out early) does the
+// test squat that port itself, on every interface as the server binds, to
+// reproduce the collision. The server must start and answer on a port it
+// bound itself, on every interface as production binds.
 func TestStartServerProc_PortTakenBeforeServerBinds_1254(t *testing.T) {
 	p := startServerProc(t, fullSchemaDB(t), time.Minute)
 	if p.port != 0 {
@@ -362,6 +376,15 @@ func TestStartServerProc_PortTakenBeforeServerBinds_1254(t *testing.T) {
 	p.waitReady(t)
 	if code, err := p.healthz(); err != nil || code != http.StatusOK {
 		t.Fatalf("healthz on port %d: %d, %v", p.port, code, err)
+	}
+	// Production binds ":port", every interface; so must the helper ("[::]"
+	// on a dual-stack host, "0.0.0.0" without IPv6).
+	m := helperAddrRe.FindStringSubmatch(p.out.String())
+	if m == nil {
+		t.Fatalf("no bound address in the helper's line:\n%s", p.out.String())
+	}
+	if host, _, err := net.SplitHostPort(m[1]); err != nil || !net.ParseIP(host).IsUnspecified() {
+		t.Errorf("server bound %s, want every interface like production (\":port\")", m[1])
 	}
 	p.cmd.Process.Signal(syscall.SIGTERM)
 	if code, _ := p.waitExit(t, 30*time.Second); code != 0 {
