@@ -56,7 +56,10 @@ Search for your node by name or public key, then click **+ Claim** to add it to 
 | [Home](getting-started.md) | Your personal mesh dashboard — claimed nodes, health, stats |
 | [Nodes](nodes.md) | Browse all nodes with status, role, and filters |
 | [Packets](packets.md) | Inspect every packet — grouped or raw, with hex breakdown |
-| [Map](map.md) | See node locations on a live map |
+| [Map](map.md) | See node locations, packet routes and map layers |
+| [Terrain profile](terrain-profile.md) | Map tool (Denmark): hills, buildings and trees between two points |
+| [Oblique photos](oblique-photos.md) | Aerial photos of a node's position from four sides and straight down (Denmark) |
+| [Antenna sites](antenna-sites.md) | Map layer (Denmark): mobile and broadcast antennas from Mastedatabasen |
 | [Live](live.md) | Watch packets flow in real time with map animations |
 | [Analytics](analytics.md) | Deep-dive charts: RF, topology, routes, hash stats |
 | [Channels](channels.md) | Read decrypted channel messages |

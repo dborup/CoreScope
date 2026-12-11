@@ -69,8 +69,8 @@ Pick a kommune, landsdel, region or postnummer to filter the Nodes, Packets, Map
 ### Maps, Terrain and Reach
 
 - **Danish base maps:** Skærmkort, Natur- og Friluftskort and a spring orthophoto, besides the OpenStreetMap defaults and other optional tile providers.
-- **Terrain overlays** from Danmarks Højdemodel (DHM): hillshade of the terrain and of the surface, contour lines, and colour by elevation.
-- **Terrain profile** between two nodes or map points, with line of sight, Fresnel clearance, buildings and the owners' antenna heights. Profiles that cross into Germany or Sweden can optionally be filled with Copernicus terrain data ([below](#cross-border-terrain-profiles-optional)).
+- **Terrain overlays** from Danmarks Højdemodel (DHM): hillshade of the terrain and of the surface, contour lines, and colour by elevation ([docs/user-guide/map.md](docs/user-guide/map.md#height-model-layers)).
+- **Terrain profile** between two nodes or map points, with line of sight, Fresnel clearance, buildings and the owners' antenna heights. Profiles that cross into Germany or Sweden can optionally be filled with Copernicus terrain data ([below](#cross-border-terrain-profiles-optional)). See [docs/user-guide/terrain-profile.md](docs/user-guide/terrain-profile.md).
 - **Predicted reach:** pick a node or a map point and see where a radio there is predicted to be heard, shaded by signal margin.
 - **Skråfoto:** oblique aerial photos of a node's site or a map point, from four directions and straight down.
 - **Antenna sites** from Mastedatabasen, with a hint when a cellular transmitter close by may desensitise an 868 MHz receiver.
