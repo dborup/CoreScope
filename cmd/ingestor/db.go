@@ -116,6 +116,12 @@ type Store struct {
 	firstSeenLowMu sync.Mutex
 	firstSeenLow   string
 
+	// ingestBusy reports whether the ingest path has work waiting (#1253:
+	// IngestBuffer.Busy). The transmission prune yields the writer to it
+	// between batches (yieldToIngest); nil: it never yields. Set by
+	// openIngest before any prune runs next to ingest.
+	ingestBusy func() bool
+
 	// prefixIdx holds the prefix → pubkey index used by the
 	// resolved_path writer (#1547). Rebuilt on startup and once per
 	// neighbor-edges builder tick (60s).

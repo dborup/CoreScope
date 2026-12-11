@@ -162,7 +162,7 @@ The layer button sits under the zoom buttons, in the top-left corner. On a deskt
 | **Hillshade: surface, buildings and trees** | Shaded relief including buildings and trees | [Height model layers](#height-model-layers) |
 | **Contour lines** (zoom 14+) | Height contours | [Height model layers](#height-model-layers) |
 | **Colour by elevation** (zoom 9+) | The ground coloured by height above sea level | [Height model layers](#height-model-layers) |
-| **Protected ancient monuments** (zoom 12+) | Protected monuments and their protection zones | [Ancient monuments](../ancient-monuments.md) |
+| **Protected ancient monuments** (zoom 12+) | Protected monuments and their protection zones | [Ancient monuments](ancient-monuments.md) |
 | **Antenna sites (mast, tower or rooftop)** (zoom 13+) | Mobile and broadcast antenna sites from Mastedatabasen | [Antenna sites](antenna-sites.md) |
 | **Nearby transmitters (interference)** | Rings around sites that may disturb an 868 MHz receiver | [Antenna sites](antenna-sites.md) |
 

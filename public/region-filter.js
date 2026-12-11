@@ -205,11 +205,12 @@
   /** #531: after a change in the control, a `region` parameter already in the
    *  hash follows the selection (removed for all regions), with replaceState
    *  and the other parameters kept, so a stale link value cannot override the
-   *  choice on Back or reload. A hash without one is left alone. */
-  function syncUrlRegion() {
+   *  choice on Back or reload. A hash without one is left alone, unless
+   *  `opts.add` is set (#1033: Channels always carries its selection). */
+  function syncUrlRegion(opts) {
     if (!window.URLState || !window.location || !window.history) return;
     var hash = window.location.hash;
-    if (!Object.prototype.hasOwnProperty.call(URLState.parseHash(hash).params, 'region')) return;
+    if (!(opts && opts.add) && !Object.prototype.hasOwnProperty.call(URLState.parseHash(hash).params, 'region')) return;
     var next = URLState.updateHashParams({ region: getRegionParam() }, hash);
     if (next === hash) return;
     try { window.history.replaceState(window.history.state, '', next); } catch (e) { /* Safari throttles replaceState */ }
@@ -260,16 +261,41 @@
     // #556: every user choice counts, changed or not, so an older entry's
     // link cannot override it on Back.
     noteChoice();
-    if (sameSelection(_selected, next)) {
-      render(container);
-      return false;
-    }
-    _selected = next;
-    saveToStorage();
-    render(container);
-    syncUrlRegion();
-    notify();
-    return true;
+    return holdMenuDuring(container, function () {
+      if (sameSelection(_selected, next)) {
+        refresh(container);
+        return false;
+      }
+      _selected = next;
+      saveToStorage();
+      refresh(container);
+      syncUrlRegion();
+      notify();
+      return true;
+    });
+  }
+
+  /**
+   * #1033: keep an open dropdown menu where it is on the screen while a
+   * change made in it runs. The change can move the trigger: the trigger
+   * label changes width (Channels' trigger is right-aligned, so the menu
+   * slid sideways), and a page's listener can re-lay out around it
+   * (Packets shows its "Clear" button, which pushed the menu 48 px down).
+   * Either way the rows moved under the finger, and a quick second tap hit
+   * the wrong row. The page listeners re-lay out synchronously, so the menu
+   * is put back right after the change, before the next paint. A resize
+   * still re-places it from scratch (watchMenu).
+   */
+  function holdMenuDuring(container, change) {
+    var menu = container && container.querySelector ? container.querySelector('.region-dropdown-menu') : null;
+    var before = menu && !menu.hidden && menu.getBoundingClientRect ? menu.getBoundingClientRect() : null;
+    var result = change();
+    if (!before || menu.hidden || !container.contains(menu)) return result;
+    var now = menu.getBoundingClientRect();
+    var cs = getComputedStyle(menu);
+    if (Math.abs(now.left - before.left) > 0.5) menu.style.left = (parseFloat(cs.left) + before.left - now.left) + 'px';
+    if (Math.abs(now.top - before.top) > 0.5) menu.style.top = (parseFloat(cs.top) + before.top - now.top) + 'px';
+    return result;
   }
 
   /** #416: what picking `group` selects — its codes, or all regions (null)
@@ -306,36 +332,51 @@
     return p ? '&region=' + encodeURIComponent(p) : '';
   }
 
-  /** Handle a region toggle (shared logic for both pill and dropdown modes) */
-  function toggleRegion(region, codes, container) {
+  /**
+   * What a click on `region` selects (null = all regions).
+   *
+   * #1033: in the dropdown every region is a real checkbox. With all regions
+   * selected every box is ticked, so unticking one keeps all the others;
+   * after that each click ticks or unticks that one code. A pill bar keeps
+   * its own gesture: from "All", a pill click selects only that region.
+   * Unticking the last code, or ticking every code, is all regions in both.
+   */
+  function nextSelection(region, codes, pillMode) {
+    if (region === '__all__') return null;
     var next;
-    if (region === '__all__') {
-      next = null;
-    } else if (!_selected) {
-      next = new Set([region]);
+    if (!_selected) {
+      if (pillMode) return new Set([region]);
+      next = new Set(codes);
+      next.delete(region);
     } else {
       next = new Set(_selected);
-      if (next.has(region)) {
-        next.delete(region);
-        if (next.size === 0) next = null;
-      } else {
-        next.add(region);
-      }
-      if (next && next.size === codes.length) next = null;
+      if (next.has(region)) next.delete(region);
+      else next.add(region);
     }
-    applySelection(next, container);
+    return next.size === 0 || next.size >= codes.length ? null : next;
+  }
+
+  /** Handle a region toggle (shared logic for both pill and dropdown modes) */
+  function toggleRegion(region, codes, container, pillMode) {
+    applySelection(nextSelection(region, codes, pillMode), container);
+  }
+
+  /** #1033: the dropdown row's "Only this" shortcut. */
+  function onlyRegion(region, codes, container) {
+    applySelection(codes.length > 1 ? new Set([region]) : null, container);
   }
 
   // #333: region codes include observer IATA values from MQTT, so every code
   // and label is escaped for its attribute or text slot. dataset.region hands
   // toggleRegion() the decoded code, so selection still matches _regions.
 
-  /** Build summary label for dropdown trigger (HTML-escaped) */
-  function dropdownLabel(codes) {
+  /** Summary label for the dropdown trigger, as plain text: escaped for the
+   *  markup, set as textContent by refresh(). */
+  function dropdownLabel() {
     if (!_selected) return 'All Regions';
     var sel = Array.from(_selected);
     if (sel.length === 0) return 'All Regions';
-    if (sel.length <= 2) return escapeHtml(sel.join(', '));
+    if (sel.length <= 2) return sel.join(', ');
     return sel.length + ' Regions';
   }
 
@@ -361,7 +402,7 @@
     var allSelected = !_selected;
     var html = '<div class="region-dropdown-wrap" role="group" aria-label="Region filter">';
     html += '<button class="region-dropdown-trigger" aria-haspopup="listbox" aria-expanded="false">' +
-      dropdownLabel(codes) + ' ▾</button>';
+      escapeHtml(dropdownLabel()) + ' ▾</button>';
     html += '<div class="region-dropdown-menu" role="listbox" aria-label="Select regions" hidden>';
     html += '<label class="region-dropdown-item"><input type="checkbox" data-region="__all__"' +
       (allSelected ? ' checked' : '') + '> <strong>All</strong></label>';
@@ -370,8 +411,12 @@
       var cityName = configLabel || (window.IATA_CITIES && window.IATA_CITIES[code]);
       var label = cityName ? (code + ' - ' + cityName) : code;
       var active = allSelected || (_selected && _selected.has(code));
-      html += '<label class="region-dropdown-item"><input type="checkbox" data-region="' + escapeHtml(code) + '"' +
-        (active ? ' checked' : '') + '> ' + escapeHtml(label) + '</label>';
+      // #1033: the "Only this" button sits beside the label, not inside it,
+      // so a tap on it never also toggles the checkbox.
+      html += '<div class="region-dropdown-row"><label class="region-dropdown-item"><input type="checkbox" data-region="' +
+        escapeHtml(code) + '"' + (active ? ' checked' : '') + '> ' + escapeHtml(label) + '</label>' +
+        '<button type="button" class="region-only-btn" data-region-only="' + escapeHtml(code) +
+        '" aria-label="Only ' + escapeHtml(code) + '">Only this</button></div>';
     });
     html += '</div></div>';
     return html;
@@ -389,27 +434,80 @@
     return isNaN(g) ? 8 : g;
   }
 
-  function placeMenu(menu) {
+  /** #1033: the box of the nearest ancestor that clips horizontally (the
+   *  Channels sidebar is overflow: hidden), or null when only the viewport
+   *  does. */
+  function clipBox(el) {
+    for (var a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX !== 'visible') return a.getBoundingClientRect();
+    }
+    return null;
+  }
+
+  /** #1033: the band of the viewport a menu may use vertically: below the
+   *  sticky top nav and above the phone bottom nav, each with the gutter. */
+  function verticalBand(gutter) {
+    var top = gutter;
+    var bottom = window.innerHeight - gutter;
+    var nav = document.querySelector('.top-nav');
+    var bn = document.querySelector('[data-bottom-nav]');
+    var r;
+    if (nav && (r = nav.getBoundingClientRect()).height > 0) top = Math.max(top, r.bottom + gutter);
+    if (bn && (r = bn.getBoundingClientRect()).height > 0 && r.top < window.innerHeight) bottom = Math.min(bottom, r.top - gutter);
+    return { top: top, bottom: bottom };
+  }
+
+  /** #1033: with `fitHeight`, a menu that would run under the bottom nav or
+   *  off the screen moves up (over its trigger if it must) and scrolls
+   *  inside only when it is taller than the whole band. The region dropdown
+   *  passes it; a menu that fits is left where CSS puts it. */
+  function fitMenuHeight(menu, wrap, gutter) {
+    var band = verticalBand(gutter);
+    var m = menu.getBoundingClientRect();
+    if (m.bottom <= band.bottom) return;
+    var room = band.bottom - band.top;
+    if (room <= 0) return;
+    if (m.height > room) menu.style.maxHeight = room + 'px';
+    var top = Math.max(band.top, band.bottom - Math.min(m.height, room));
+    menu.style.top = (top - wrap.getBoundingClientRect().top) + 'px';
+  }
+
+  function placeMenu(menu, opts) {
     if (!menu || !menu.parentNode || !menu.getBoundingClientRect) return;
     var wrap = menu.parentNode;
     menu.style.left = '';
+    if (opts && opts.fitHeight) {
+      menu.style.top = '';
+      menu.style.maxHeight = '';
+    }
     var vw = document.documentElement.clientWidth;
     var gutter = menuGutter();
     var w = wrap.getBoundingClientRect();
     var m = menu.getBoundingClientRect();
-    var left = Math.min(w.left, vw - gutter - m.width);
-    left = Math.max(left, gutter);
+    var lo = gutter;
+    var hi = vw - gutter;
+    var clip = clipBox(wrap);
+    if (clip) {
+      // The gutter inside the clip box too, when the menu fits with it; a
+      // menu as wide as the box (Live's Area menu) keeps the box's edges.
+      var g = clip.right - clip.left - m.width >= 2 * gutter ? gutter : 0;
+      lo = Math.max(lo, clip.left + g);
+      hi = Math.min(hi, clip.right - g);
+    }
+    var left = Math.min(w.left, hi - m.width);
+    left = Math.max(left, lo);
     menu.style.left = (left - w.left) + 'px';
+    if (opts && opts.fitHeight) fitMenuHeight(menu, wrap, gutter);
   }
 
   /** #620: re-place an open menu when the viewport changes under it (window
    *  resize, device rotation). Debounced, so a drag-resize costs one layout
    *  read; a closed menu is left alone. Returns the disposer. */
-  function watchMenu(menu) {
+  function watchMenu(menu, opts) {
     var timer = null;
     function onViewportChange() {
       clearTimeout(timer);
-      timer = setTimeout(function () { if (!menu.hidden) placeMenu(menu); }, 100);
+      timer = setTimeout(function () { if (!menu.hidden) placeMenu(menu, opts); }, 100);
     }
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('orientationchange', onViewportChange);
@@ -420,6 +518,8 @@
     };
   }
 
+  var REGION_MENU_PLACEMENT = { fitHeight: true };
+
   /** Wire the dropdown control after its markup is in the container. */
   function wireDropdown(container, codes) {
     var trigger = container.querySelector('.region-dropdown-trigger');
@@ -429,7 +529,7 @@
       var open = !menu.hidden;
       menu.hidden = open;
       trigger.setAttribute('aria-expanded', String(!open));
-      if (!open) placeMenu(menu);
+      if (!open) placeMenu(menu, REGION_MENU_PLACEMENT);
     };
 
     menu.onchange = function (e) {
@@ -446,7 +546,7 @@
       }
     }
     document.addEventListener('click', onDocClick, true);
-    var unwatch = watchMenu(menu);
+    var unwatch = watchMenu(menu, REGION_MENU_PLACEMENT);
     container._regionCleanup = function () {
       document.removeEventListener('click', onDocClick, true);
       unwatch();
@@ -481,10 +581,15 @@
         pickGroup(Number(index), container);
         return;
       }
-      if (!pillMode) return;
+      if (!pillMode) {
+        // #1033: "Only this" in a dropdown row.
+        var only = e.target.closest('[data-region-only]');
+        if (only && only.dataset) onlyRegion(only.dataset.regionOnly, codes, container);
+        return;
+      }
       var btn = e.target.closest('[data-region]');
       if (!btn) return;
-      toggleRegion(btn.dataset.region, codes, container);
+      toggleRegion(btn.dataset.region, codes, container, true);
     };
   }
 
@@ -515,6 +620,37 @@
     if (dropdown) wireDropdown(container, codes);
     wireClicks(container, codes, !dropdown);
     setQuickPickClass(container, _groups.length > 0);
+  }
+
+  /**
+   * #1033: show the current selection without closing an open dropdown. A
+   * full render() rebuilds the menu hidden, so every pick closed it (and
+   * dropped keyboard focus). When the container holds the dropdown for the
+   * same region list, the checks, the trigger label and the quick picks are
+   * updated in place; anything else (a pill bar, a changed region list)
+   * renders afresh.
+   */
+  function refresh(container) {
+    var codes = Object.keys(_regions);
+    var menu = container.querySelector ? container.querySelector('.region-dropdown-menu') : null;
+    var trigger = container.querySelector ? container.querySelector('.region-dropdown-trigger') : null;
+    var inputs = menu && menu.querySelectorAll ? menu.querySelectorAll('input[data-region]') : null;
+    if (!trigger || !inputs || inputs.length !== codes.length + 1) {
+      render(container);
+      return;
+    }
+    Array.prototype.forEach.call(inputs, function (input) {
+      var code = input.dataset.region;
+      input.checked = code === '__all__' ? !_selected : (!_selected || _selected.has(code));
+    });
+    trigger.textContent = dropdownLabel() + ' ▾';
+    var picks = container.querySelectorAll('[data-region-group]');
+    Array.prototype.forEach.call(picks, function (btn) {
+      var g = _groups[Number(btn.dataset.regionGroup)];
+      var active = !!g && sameSelection(_selected, groupSelection(g));
+      btn.classList.toggle('region-quick-pick-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
   }
 
   /** #883 M3: drop a container's document/window listeners (outside click,
@@ -612,6 +748,7 @@
     fetchRegions: fetchRegions,
     setSelected: setSelected,
     syncFromUrl: syncFromUrl,
+    syncUrlRegion: syncUrlRegion,
     getGroups: getGroups,
     placeMenu: placeMenu,
     watchMenu: watchMenu
