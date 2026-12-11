@@ -242,6 +242,68 @@
     popup.options.maxHeight = room.maxHeight;
   }
 
+  // ── Overlays that give way to a popup (#1280) ──────────────────────────
+  //
+  // Some page overlays are too big to fit a popup beside: on a landscape
+  // phone Live's feed takes the left 300 px of a 740x302 map whose right
+  // half is the control row and the legend, so a popup placed clear of the
+  // feed shrank to MIN_POPUP under the controls. Such an overlay is marked
+  // data-map-yield instead of data-map-chrome: while an open popup overlaps
+  // it, it gets data-map-yielded (the page hides it) until the popup closes.
+
+  var YIELD = '[data-map-yield]', YIELDED = 'data-map-yielded';
+
+  /* Indexes of the rectangles in `rects` that overlap `box` (viewport
+   * rectangles, {left, top, right, bottom}); an empty rectangle overlaps
+   * nothing. */
+  function covering(box, rects) {
+    var out = [];
+    if (box.right <= box.left || box.bottom <= box.top) return out;
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (r.right > r.left && r.bottom > r.top &&
+          r.left < box.right && box.left < r.right && r.top < box.bottom && box.top < r.bottom) out.push(i);
+    }
+    return out;
+  }
+
+  /* Makes every data-map-yield overlay give way to an open popup on `map`
+   * that it overlaps. Checked when the popup opens, when its content
+   * changes and after the map moves (Leaflet's auto-pan); an overlay that
+   * gave way stays hidden until the popup closes, so it cannot flicker as
+   * the popup moves. */
+  function yieldToPopups(map) {
+    if (!map || map._mcYield) return map;
+    map._mcYield = true;
+    var doc = map.getContainer().ownerDocument, open = null;
+    function check() {
+      var el = open && open.isOpen() && open.getElement();
+      if (!el) return;
+      var els = doc.querySelectorAll(YIELD), rects = [];
+      for (var i = 0; i < els.length; i++) rects.push(els[i].getBoundingClientRect());
+      var hit = covering(el.getBoundingClientRect(), rects);
+      for (var j = 0; j < hit.length; j++) els[hit[j]].setAttribute(YIELDED, '');
+    }
+    function restore() {
+      var els = doc.querySelectorAll('[' + YIELDED + ']');
+      for (var i = 0; i < els.length; i++) els[i].removeAttribute(YIELDED);
+    }
+    map.on('popupopen', function (e) {
+      if (open) open.off('contentupdate', check);
+      open = e.popup;
+      open.on('contentupdate', check);
+      check();
+    });
+    map.on('popupclose', function (e) {
+      if (e.popup !== open) return;
+      open.off('contentupdate', check);
+      open = null;
+      restore();
+    });
+    map.on('moveend zoomend resize', check);
+    return map;
+  }
+
   global.MapChromeFit = {
     GAP: GAP,
     MIN_LIST: MIN_LIST,
@@ -253,6 +315,8 @@
     fitLayerControl: fitLayerControl,
     fitList: fitList,
     fitPopup: fitPopup,
-    popupRoomAt: popupRoomAt
+    popupRoomAt: popupRoomAt,
+    covering: covering,
+    yieldToPopups: yieldToPopups
   };
 })(typeof window !== 'undefined' ? window : this);

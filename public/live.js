@@ -2679,7 +2679,7 @@
         </div>
           <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
-        <div class="live-overlay live-feed" id="liveFeed">
+        <div class="live-overlay live-feed" id="liveFeed" data-map-yield>
           <div class="panel-header">
             <button class="panel-corner-btn" data-panel="liveFeed" title="Move panel to next corner" aria-label="Move panel to next corner">◫</button>
             <span id="liveFeedHeld" class="live-feed-held" title="Feed paused while the pointer is over it; new packets show when it leaves" hidden></span>
@@ -2799,6 +2799,9 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    // #1280: the feed (data-map-yield) gives way to a map popup it would
+    // cover, such as on a landscape phone, until the popup closes.
+    if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');

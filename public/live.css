@@ -1461,6 +1461,10 @@ body.live-fullscreen #liveFullscreenToggle:hover,
 /* Feed hide/show */
 .live-feed { transition: opacity 0.3s, transform 0.3s; }
 .live-feed.hidden { opacity: 0; transform: translateX(-100%); pointer-events: none; visibility: hidden; }
+/* #1280: while an open map popup overlaps the feed (on a landscape phone the
+   feed takes the left 300px of the map), the feed gives way to it
+   (MapChromeFit.yieldToPopups marks it) and comes back when the popup closes. */
+.live-feed[data-map-yielded] { opacity: 0; pointer-events: none; visibility: hidden; }
 
 .feed-hide-btn {
   position: absolute; top: 6px; right: 6px;
