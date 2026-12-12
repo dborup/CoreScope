@@ -273,7 +273,10 @@ run test-issue-1065-skaermkort-datafordeler.js
 run test-issue-741-customizer-base-maps.js
 run test-issue-839-map-chrome-fit.js
 run test-issue-1269-popup-room-stack.js
+run test-issue-1280-map-yield.js
 run test-issue-839-map-polish.js
+run test-issue-1273-vcr-chrome-room.js
+run test-issue-1273-map-yield.js
 run test-issue-845-layer-groups.js
 run test-issue-859-layer-control.js
 run test-issue-873-base-deep-link.js

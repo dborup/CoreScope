@@ -2690,7 +2690,7 @@
         </div>
           <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
-        <div class="live-overlay live-feed" id="liveFeed">
+        <div class="live-overlay live-feed" id="liveFeed" data-map-yield>
           <div class="panel-header">
             <button class="panel-corner-btn" data-panel="liveFeed" title="Move panel to next corner" aria-label="Move panel to next corner">◫</button>
             <span id="liveFeedHeld" class="live-feed-held" title="Feed paused while the pointer is over it; new packets show when it leaves" hidden></span>
@@ -2741,7 +2741,7 @@
 
         <!-- VCR Bar -->
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
-        <div class="vcr-bar" id="vcrBar">
+        <div class="vcr-bar" id="vcrBar" data-map-chrome data-map-yield>
           <div class="vcr-controls">
             <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>
@@ -2810,6 +2810,11 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    // #1273, #1280: on a short landscape screen the feed, the VCR bar and
+    // the map credit (data-map-yield) give way to a map popup they would
+    // cover, until the popup closes; on a taller one nothing gives way, and
+    // the bar pads the popup as chrome.
+    if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');
@@ -3014,6 +3019,11 @@
     // #723 M2: click-for-info on the monuments overlay. Live has no map
     // click mode of its own; markers and clickable paths win by target.
     if (window.HeritageInfo) window.HeritageInfo.attach(map);
+    // #1273: the map credit sits on the VCR bar; on a short landscape
+    // screen it gives way to a popup it would cover, like the bar (a
+    // fitted popup carries its own credit line).
+    var liveCredit = map.attributionControl && map.attributionControl.getContainer();
+    if (liveCredit) liveCredit.setAttribute('data-map-yield', '');
 
     // Add custom Leaflet Control for Fullscreen
     const LiveFullscreenControl = L.Control.extend({

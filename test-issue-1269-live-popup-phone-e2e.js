@@ -26,8 +26,9 @@
  *      control column, the feed) is where and as it was before;
  *   2. Map at 375x560 and 360x640 is unchanged: its popup box is the room
  *      between the zoom/layers column and the credit, as before;
- *   3. 1280x800, Live and Map (mouse): the popup in the middle is padded
- *      by nothing but GAP, as before;
+ *   3. Map at 1280x800 (mouse): the popup in the middle is padded by
+ *      nothing but GAP, as before (Live's popup there ends above its VCR
+ *      bar since #1273: test-issue-1273-live-vcr-chrome-e2e.js);
  *   4. no console errors.
  *
  * Usage:
@@ -268,9 +269,10 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     });
   }
 
-  // Desktop, unchanged: a popup in the middle of either map is padded by
-  // GAP alone, top and bottom.
-  for (const pg of [{ name: 'Live', hash: '#/live' }, { name: 'Map', hash: '#/map' }]) {
+  // Desktop Map, unchanged: a popup in the middle of the map is padded by
+  // GAP alone, top and bottom. (Live's VCR bar pads it from below since
+  // #1273; test-issue-1273-live-vcr-chrome-e2e.js.)
+  for (const pg of [{ name: 'Map', hash: '#/map' }]) {
     await step(`${pg.name} 1280x800: the popup in the middle is padded by GAP alone, as before`, async () => {
       const { ctx, page, rec } = await newCtx({ viewport: { width: 1280, height: 800 } });
       try {

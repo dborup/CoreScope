@@ -1461,6 +1461,11 @@ body.live-fullscreen #liveFullscreenToggle:hover,
 /* Feed hide/show */
 .live-feed { transition: opacity 0.3s, transform 0.3s; }
 .live-feed.hidden { opacity: 0; transform: translateX(-100%); pointer-events: none; visibility: hidden; }
+/* #1280: on a short landscape screen (the feed takes the left 300px of the
+   map there) the feed gives way to a map popup it would cover, like the VCR
+   bar (#1273, MapChromeFit.yieldToPopups marks it), and fades back in when
+   the popup closes. On a taller screen it never gives way. */
+.live-feed[data-map-yielded] { opacity: 0; pointer-events: none; visibility: hidden; }
 
 .feed-hide-btn {
   position: absolute; top: 6px; right: 6px;
@@ -1652,6 +1657,11 @@ body.live-fullscreen #liveFullscreenToggle:hover,
   align-items: center;
   gap: 10px;
 }
+/* #1273: on a short landscape screen the bar and the map credit give way to
+   a map popup they would cover (MapChromeFit.yieldToPopups marks them) until
+   the popup closes. */
+.vcr-bar[data-map-yielded],
+#liveMap .leaflet-control-attribution[data-map-yielded] { visibility: hidden; pointer-events: none; }
 
 @supports (padding-bottom: env(safe-area-inset-bottom)) {
   .vcr-bar { padding-bottom: calc(8px + env(safe-area-inset-bottom, 34px)); }
