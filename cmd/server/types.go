@@ -1765,6 +1765,9 @@ type ClientConfigResponse struct {
 	// Kiosk is the #968 operator kiosk preset for #/live?kiosk=1 links
 	// (resolved, every member present). Omitted when config.json has none.
 	Kiosk *KioskConfig `json:"kiosk,omitempty"`
+	// Seasonal is the Live seasonal overlay: master switch, Santa and snow
+	// (config.json live.seasonal, resolved; always present).
+	Seasonal SeasonalClientConfig `json:"seasonal"`
 	// GeoFilter is the configured geo_filter box/polygon (#730), exposed
 	// for client-side domestic/foreign classification — see
 	// nodePassesGeoFilter (public/app.js) and geo_filter.go. Omitted when

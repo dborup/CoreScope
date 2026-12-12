@@ -817,6 +817,7 @@ func (s *Server) handleConfigClient(w http.ResponseWriter, r *http.Request) {
 		ClientRxCoverage:    s.cfg.ClientRxCoverageEnabled(),
 		Moments:             s.cfg.momentsClientConfig(),
 		Kiosk:               s.cfg.kioskClientConfig(),
+		Seasonal:            s.cfg.seasonalClientConfig(),
 		GeoFilter:           s.getGeoFilter(),
 		Privacy:             privacy,
 		Retention:           s.cfg.retentionClientConfig(),

@@ -668,6 +668,24 @@
     "maxNodes": 2000,
     "_comment_maxNodes": "Maximum nodes the /live map fetches (and renders) in one page. Default 2000. Raise this on deployments that have measured perf headroom on mid-range mobile (heap + frame-time). Server clamps to [100, 20000]: misconfigured values are coerced silently. Also caps the matching /api/packets?limit fetch the live VCR-rewind code uses. Reporter: #1574."
   },
+  "live": {
+    "seasonal": {
+      "enabled": false,
+      "santa": {
+        "enabled": true,
+        "minGapMinutes": 10,
+        "minHopKm": 100
+      },
+      "snow": {
+        "enabled": false,
+        "mode": "activity",
+        "flakesPerPacket": 2,
+        "baseRate": 2,
+        "maxFlakes": 150
+      }
+    },
+    "_comment_seasonal": "Live page seasonal overlay: Santa and snow. enabled is the master switch, off by default: false creates nothing at all for any viewer (no toggle, canvas or animation); set it to true to switch on the effects enabled below it. santa: when a packet takes a long hop (a resolved link of at least minHopKm between two consecutive known positions), a small sleigh with Santa follows that packet along its route on the map, leg by leg in step with the packet; one at a time, at least minGapMinutes apart. santa.enabled defaults to true. minGapMinutes (default 10, 0.5-120, fractions allowed) sets how often Santa comes; measured on busy Danish traffic with minHopKm 100: 5 min is about 8-10 flights an hour, 10 about 4, 15 about 3, 30 about 2. minHopKm (default 100, 20-1000) sets what counts as a long hop; a lower value makes more packets qualify, but the gap still caps the rate. snow (default off): snowfall over the map, under popups and tooltips. mode \"activity\" (default) snows only from packets, flakesPerPacket (default 2, 0-10) per packet, and stops completely when packets stop; mode \"constant\" keeps a steady snowfall of baseRate flakes a second (default 2, 0-10, used only in this mode) plus the packet flakes; any other mode is \"activity\" with one warning. maxFlakes (default 150, 20-400) caps the flakes on screen. A value outside its bounds is clamped to the nearest bound with one warning; a value of the wrong type logs one warning and keeps the default; flakesPerPacket and maxFlakes are rounded to whole numbers. Each viewer can still turn Santa and snow off with their own toggles in Live's options; under reduced motion both show off and disabled. minGapMinutes and minHopKm directly under seasonal (an earlier draft) are still read as santa.* with one warning; the old from/to keys are ignored with one warning. The keys are case-sensitive; an enabled value that is not true or false logs a warning and keeps its default. Customizer settings for these values come in a later milestone."
+  },
   "timestamps": {
     "defaultMode": "ago",
     "timezone": "local",
