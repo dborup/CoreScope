@@ -342,6 +342,9 @@ test('render: one request opens the tab; status, timeline, cards, rows and the m
   eq(h.find('prop-an-card').length, 2);
   eq(h.find('prop-an-bar-lifted').length, 3);
   eq(h.find('prop-an-band').length, 2);
+  // #1295: the band's title is the same range text as its card.
+  eq(h.find('prop-an-band').map((b) => b.children[0].textContent),
+    [resp().openings[0], resp().openings[1]].map((o) => 'Opening period ' + P.openingCard(o, null).when));
   eq(h.find('prop-an-row').map((r) => r.getAttribute('data-edge')), [A + '-' + B, A + '-' + C]);
   eq(h.text('prop-an-list-btn'), ['Openings (2)', 'Suspect (1)', 'Persistent (1)']);
   eq(h.maps.length, 1);
