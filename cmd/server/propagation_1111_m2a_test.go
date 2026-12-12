@@ -223,7 +223,9 @@ func TestPropagation_OpeningPeriods_1111(t *testing.T) {
 }
 
 // Plan: from/to as an alternative to hours. Whole UTC hours, inclusive,
-// within the last 336 hours, to >= from; anything else is 400. The lists
+// within the last s.propMaxHours() hours (#1258: 744 without a config;
+// TestPropagationHistory_HoursClamp_1258 covers retention.packetDays), to
+// >= from; anything else is 400. The lists
 // hold only edges with an hour inside the range.
 func TestPropagation_FromToRange_1111(t *testing.T) {
 	nodes := propM2aNodes(0, 4)
@@ -271,15 +273,15 @@ func TestPropagation_FromToRange_1111(t *testing.T) {
 		t.Fatalf("336-hour range: %d %d", rec.Code, resp.Hours)
 	}
 	for _, q := range []string{
-		"from=" + at(-time.Hour) + "&to=" + at(-3*time.Hour),          // to < from
-		"from=" + at(-336*time.Hour) + "&to=" + at(-time.Hour),        // older than 336 h
-		"from=" + at(-time.Hour) + "&to=" + at(time.Hour),             // in the future
-		"from=" + at(-90*time.Minute) + "&to=" + at(-time.Hour),       // not a whole hour
-		"from=" + at(-3*time.Hour) + "&to=2026-12-04T11:00:00.5Z",     // fraction
-		"from=yesterday&to=" + at(-time.Hour),                         // not RFC3339
-		"from=" + at(-3*time.Hour),                                    // to missing
-		"to=" + at(-time.Hour),                                        // from missing
-		"hours=24&from=" + at(-3*time.Hour) + "&to=" + at(-time.Hour), // both forms
+		"from=" + at(-time.Hour) + "&to=" + at(-3*time.Hour),            // to < from
+		"from=" + at(-propMaxHours*time.Hour) + "&to=" + at(-time.Hour), // older than the window
+		"from=" + at(-time.Hour) + "&to=" + at(time.Hour),               // in the future
+		"from=" + at(-90*time.Minute) + "&to=" + at(-time.Hour),         // not a whole hour
+		"from=" + at(-3*time.Hour) + "&to=2026-12-04T11:00:00.5Z",       // fraction
+		"from=yesterday&to=" + at(-time.Hour),                           // not RFC3339
+		"from=" + at(-3*time.Hour),                                      // to missing
+		"to=" + at(-time.Hour),                                          // from missing
+		"hours=24&from=" + at(-3*time.Hour) + "&to=" + at(-time.Hour),   // both forms
 	} {
 		if rec, _ := get(q); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", q, rec.Code)
@@ -351,7 +353,7 @@ func TestPropagation_IndexFrom_1111(t *testing.T) {
 		t.Fatalf("indexFrom after an older live observation: %v", got)
 	}
 	// Older than the ring: clipped to the ring's first hour.
-	s.prop.addTx(r, propTx(5, RouteFlood, propTestNow.Add(-20*24*time.Hour), propObs("x", `["E5F6"]`)))
+	s.prop.addTx(r, propTx(5, RouteFlood, propTestNow.Add(-40*24*time.Hour), propObs("x", `["E5F6"]`)))
 	want := time.Unix((propTestNow.Unix()/3600-propRingHours+1)*3600, 0).UTC().Format(time.RFC3339)
 	if got := s.GetPropagation(24).IndexFrom; got == nil || *got != want {
 		t.Fatalf("indexFrom past the ring: %v, want %s", got, want)

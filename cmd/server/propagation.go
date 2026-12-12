@@ -35,13 +35,15 @@ import (
 //   - an edge is long at >= propLongHopKm and dropped above propMaxKm.
 //
 // Classification runs at ingest, inside the store's existing write lock
-// (bulk loads per transmission, live polls per observation), never per
-// request. Paths are walked in place (propHopIter: no encoding/json, no
+// (bulk loads per transmission, live polls per observation), and in the
+// history walk after a restart (propagation_history.go, #1258: the window's
+// days from the DB, without s.mu), never per request. Paths are walked in place (propHopIter: no encoding/json, no
 // allocation) and prefixes are packed into a uint64 for the lookup. The
 // state is bounded: propEdgeCap edges with batch LRU by lastSeen, a ring of
-// propRingHours hourly buckets, at most propNodeCap short-neighbour node
-// rows of at most propNbrCap named neighbours each, and propTxMarkCap
-// per-transmission dedup entries.
+// propRingHours hourly buckets (32 days: the longest window, #1258), at
+// most propNodeCap short-neighbour node rows of at most propNbrCap named
+// neighbours each (16-day rings: only the judged 14 days are read), and
+// propTxMarkCap per-transmission dedup entries.
 //
 // GET /api/analytics/propagation copies that state under propagationIndex.mu
 // only (no s.mu, no SQL): the hour ring and a fixed-size value per edge last
@@ -66,8 +68,9 @@ import (
 //
 // Memory with every cap filled (5,000 edges with SNR histograms, 5,000
 // short-neighbour rows of 16 neighbours, 2,048 per-tx marks) is about
-// 10.0 MiB (8.1 MiB of it the rows), plus about 0.36 MiB for the resolver
-// at 1,695 nodes (BenchmarkPropagation_1111_MemoryAtCap, _ResolverMemory).
+// 10.3 MiB (8.2 MiB of it the rows; the 32-day edge ring added 235 KiB to
+// the 14-day one, #1258), plus about 0.36 MiB for the resolver at 1,695
+// nodes (BenchmarkPropagation_1111_MemoryAtCap, _ResolverMemory).
 
 const (
 	propLongHopKm      = 150.0
@@ -75,7 +78,8 @@ const (
 	propShortNbrKm     = 100.0 // a "neighbour" for the suspect rule
 	propEdgeCap        = 5000
 	propEdgeEvictBatch = propEdgeCap / 10
-	propRingHours      = 384  // 16 days: 14 persistent days plus the current one
+	propRingHours      = 768  // 32 days: the longest window (propMaxWindowDays) plus the current day, in whole words (#1258)
+	propNbrRingHours   = 384  // 16 days: a neighbour row is read for the 14 judged days only, plus the current one
 	propNodeCap        = 5000 // short-neighbour rows (~3x today's node count)
 	propNbrCap         = 16   // neighbours kept per row, least recently heard dropped (#1225)
 	propTxMarkCap      = 2048 // per-tx dedup entries; a miss is recomputed
@@ -94,8 +98,12 @@ const (
 	propSuspectShareDen = 5
 
 	propDefaultHours = 168
-	propMaxHours     = propPersistWindowDays * 24
-	propListLimit    = 50
+	// The longest window the API serves follows retention.packetDays
+	// (propWindowDays): at least the 14 judged days, at most
+	// propMaxWindowDays (#1258).
+	propMaxWindowDays = 31
+	propMaxHours      = propMaxWindowDays * 24
+	propListLimit     = 50
 
 	propSNRMin  = -24 // 1 dB bins, -24..+23 dB
 	propSNRBins = 48
@@ -112,33 +120,53 @@ const (
 	propOpeningGapHours = 2
 )
 
-// propHourBits is a 384-hour presence ring: bit h%384 is hour h, valid for
-// hours in (last-384, last]. Hours are UTC hours since the Unix epoch.
-type propHourBits struct {
-	w    [propRingHours / 64]uint64
+// propRingWords is the word array of a presence ring: an edge's
+// (propRingHours, every hour of the longest window) or a neighbour row's
+// (propNbrRingHours, the judged days only).
+type propRingWords interface {
+	[propRingHours / 64]uint64 | [propNbrRingHours / 64]uint64
+}
+
+// propRing is an hour presence ring of n = 64*len(w) hours: bit h%n is
+// hour h, valid for hours in (last-n, last]. Hours are UTC hours since the
+// Unix epoch.
+type propRing[W propRingWords] struct {
+	w    W
 	last int32
 }
 
+// propHourBits is an edge's ring, propNbrHours a neighbour row's (#1258:
+// the rows keep 16 days, so the 32-day edge ring does not double them).
+type (
+	propHourBits = propRing[[propRingHours / 64]uint64]
+	propNbrHours = propRing[[propNbrRingHours / 64]uint64]
+)
+
+// hours is the ring's length.
+func (b *propRing[W]) hours() int32 { return int32(len(b.w)) * 64 }
+
 // set marks hour h and reports whether the bit was newly set. An hour older
 // than the ring holds is ignored.
-func (b *propHourBits) set(h int32) bool {
+func (b *propRing[W]) set(h int32) bool {
+	n := b.hours()
 	switch {
 	case b.last == 0:
 		b.last = h
 	case h > b.last:
-		if h-b.last >= propRingHours {
-			b.w = [propRingHours / 64]uint64{}
+		if h-b.last >= n {
+			var z W
+			b.w = z
 		} else {
 			for x := b.last + 1; x <= h; x++ {
-				i := uint32(x) % propRingHours
+				i := uint32(x) % uint32(n)
 				b.w[i/64] &^= 1 << (i % 64)
 			}
 		}
 		b.last = h
-	case h <= b.last-propRingHours:
+	case h <= b.last-n:
 		return false
 	}
-	i := uint32(h) % propRingHours
+	i := uint32(h) % uint32(n)
 	if b.w[i/64]&(1<<(i%64)) != 0 {
 		return false
 	}
@@ -146,44 +174,49 @@ func (b *propHourBits) set(h int32) bool {
 	return true
 }
 
-// each calls fn for every set hour in [from, to], oldest first.
-func (b *propHourBits) each(from, to int32, fn func(h int32)) {
+// each calls fn for every set hour in [from, to], oldest first, a word at
+// a time: one division per word, and only set hours cost a call.
+func (b *propRing[W]) each(from, to int32, fn func(h int32)) {
 	if b.last == 0 {
 		return
 	}
+	n := b.hours()
 	if to > b.last {
 		to = b.last
 	}
-	if lo := b.last - propRingHours + 1; from < lo {
+	if lo := b.last - n + 1; from < lo {
 		from = lo
 	}
-	for h := from; h <= to; h++ {
-		i := uint32(h) % propRingHours
-		w := b.w[i/64]
-		if w == 0 {
-			// skip to the next word boundary
-			h += int32(63 - i%64)
-			continue
+	for h := from; h <= to; {
+		i := uint32(h) % uint32(n) // n is a multiple of 64: a word never wraps
+		w := b.w[i/64] >> (i % 64)
+		k := int32(64 - i%64)
+		if rem := to - h + 1; rem < k {
+			w &= 1<<uint(rem) - 1
+			k = rem
 		}
-		if w&(1<<(i%64)) != 0 {
-			fn(h)
+		for w != 0 {
+			fn(h + int32(bits.TrailingZeros64(w)))
+			w &= w - 1
 		}
+		h += k
 	}
 }
 
 // anyIn reports whether a set hour lies in [from, to], a word at a time.
-func (b *propHourBits) anyIn(from, to int32) bool {
+func (b *propRing[W]) anyIn(from, to int32) bool {
 	if b.last == 0 {
 		return false
 	}
+	n := b.hours()
 	if to > b.last {
 		to = b.last
 	}
-	if lo := b.last - propRingHours + 1; from < lo {
+	if lo := b.last - n + 1; from < lo {
 		from = lo
 	}
 	for h := from; h <= to; {
-		i := uint32(h) % propRingHours // propRingHours is a multiple of 64: a word never wraps
+		i := uint32(h) % uint32(n) // n is a multiple of 64: a word never wraps
 		w := b.w[i/64] >> (i % 64)
 		n := int32(64 - i%64)
 		if rem := to - h + 1; rem < n {
@@ -249,13 +282,22 @@ type propagationIndex struct {
 	judged    atomic.Pointer[propJudged]
 	judgeSlot chan struct{}
 	judgeRuns atomic.Int64 // propJudge runs (tests, benches)
+	// observers is every observer id the index was told of: the store's
+	// (byObserver, merged when its size changes) and the history walk's
+	// rows (#1258). The resolver knows all of them, so the store and the
+	// walk resolve alike. At most one entry per row of the observers table.
+	observers map[string]struct{}
+	storeObsN int // len(s.byObserver) when it was last merged
+	hist      propHistory
+	refs      []propObsRef // scratch (addTxAfter)
 }
 
 func newPropagationIndex() *propagationIndex {
 	return &propagationIndex{
-		edges: make(map[propEdgeKey]*propEdge, 256),
-		short: make(map[propNodeKey]*propNbrRow, 256),
-		marks: make(map[int][]propEdgeKey, 256),
+		edges:     make(map[propEdgeKey]*propEdge, 256),
+		short:     make(map[propNodeKey]*propNbrRow, 256),
+		marks:     make(map[int][]propEdgeKey, 256),
+		observers: make(map[string]struct{}, 64),
 
 		judgeSlot: make(chan struct{}, 1),
 	}
@@ -428,11 +470,32 @@ func propHexNibble(c byte) (byte, bool) {
 	return 0, false
 }
 
-// propResolverLocked returns the resolver for nodes, rebuilt when the node
-// snapshot, the observer set, the hidden-identity snapshot or the config
-// visibility changed. nil without a node snapshot. Caller holds s.mu (it
-// reads byObserver) and prop.mu.
+// propResolverLocked returns the resolver for nodes, with the store's
+// observers merged into the index's. Caller holds s.mu (it reads
+// byObserver) and prop.mu.
 func (s *PacketStore) propResolverLocked(nodes []nodeInfo) *propResolver {
+	ix := s.prop
+	if n := len(s.byObserver); n != ix.storeObsN {
+		ix.storeObsN = n
+		for id := range s.byObserver {
+			ix.addObserver(id)
+		}
+	}
+	return s.propResolverFor(nodes)
+}
+
+func (ix *propagationIndex) addObserver(id string) {
+	if id != "" {
+		ix.observers[id] = struct{}{}
+	}
+}
+
+// propResolverFor returns the resolver for nodes and every observer the
+// index knows, rebuilt when the node snapshot, the observer set, the
+// hidden-identity snapshot or the config visibility changed. nil without a
+// node snapshot. Caller holds prop.mu; it does not need s.mu (the history
+// walk calls it without).
+func (s *PacketStore) propResolverFor(nodes []nodeInfo) *propResolver {
 	if len(nodes) == 0 {
 		return nil
 	}
@@ -447,15 +510,13 @@ func (s *PacketStore) propResolverLocked(nodes []nodeInfo) *propResolver {
 	if s.config != nil {
 		vis = currentVisibilityGen(s.config)
 	}
-	if r := ix.r; r != nil && r.first == &nodes[0] && r.nNodes == len(nodes) && r.nObs == len(s.byObserver) &&
+	if r := ix.r; r != nil && r.first == &nodes[0] && r.nNodes == len(nodes) && r.nObs == len(ix.observers) &&
 		r.hidEpoch == hidEpoch && r.hidKeys == hidKeys && r.vis == vis && r.hasConfig == (s.config != nil) {
 		return r
 	}
-	ids := make([]string, 0, len(s.byObserver))
-	for id := range s.byObserver {
-		if id != "" {
-			ids = append(ids, id)
-		}
+	ids := make([]string, 0, len(ix.observers))
+	for id := range ix.observers {
+		ids = append(ids, id)
 	}
 	extra := make(map[string]struct{}, len(hidPK))
 	for k := range hidPK {
@@ -465,7 +526,7 @@ func (s *PacketStore) propResolverLocked(nodes []nodeInfo) *propResolver {
 		hiddenConfigKeys(s.config, extra)
 	}
 	r := newPropResolver(nodes, ids, extra)
-	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(s.byObserver), hidEpoch, hidKeys, vis, s.config != nil
+	r.nObs, r.hidEpoch, r.hidKeys, r.vis, r.hasConfig = len(ix.observers), hidEpoch, hidKeys, vis, s.config != nil
 	ix.r = r
 	ix.gen++ // positions and identities may have changed
 	return r
@@ -770,7 +831,7 @@ func propNear(km float64) bool { return km < propShortNbrKm }
 // propNbr is one relay neighbour of a node and the hours it was adjacent.
 type propNbr struct {
 	k     propNodeKey
-	hours propHourBits
+	hours propNbrHours
 }
 
 // propNbrRow is a node's relay neighbours under propShortNbrKm (#1225):
@@ -780,7 +841,7 @@ type propNbr struct {
 // pfx[i] is the first 8 bytes of nbrs[i].k, so the ingest-side lookup scans
 // one small array and compares a full key only on a prefix match.
 type propNbrRow struct {
-	any  propHourBits
+	any  propNbrHours
 	pfx  [propNbrCap]uint64
 	ord  [propNbrCap]uint8
 	nbrs []propNbr
@@ -937,7 +998,21 @@ func propTxTime(tx *StoreTx) (hour int32, ts int64, ok bool) {
 }
 
 // addTx classifies a complete transmission (bulk load).
-func (ix *propagationIndex) addTx(r *propResolver, tx *StoreTx) {
+func (ix *propagationIndex) addTx(r *propResolver, tx *StoreTx) { ix.classifyTx(r, tx, true) }
+
+// addTxWalked classifies the history walk's observations of a transmission
+// (#1258): its mark, if live ingest made one, gets the walk's edges, but no
+// mark is made (review D2). A mark lets a later live observation skip
+// recomputing the edges already counted from the store's observations; one
+// holding only the walk's edges would hide those live ingest counted
+// before its mark was evicted.
+func (ix *propagationIndex) addTxWalked(r *propResolver, tx *StoreTx) { ix.classifyTx(r, tx, false) }
+
+// classifyTx classifies tx's observations. The edges it counts join any the
+// transmission's mark already holds: live ingest may have counted others
+// for it first (the walk's observations are never in a live poll). newMark
+// makes a mark when there is none.
+func (ix *propagationIndex) classifyTx(r *propResolver, tx *StoreTx, newMark bool) {
 	hour, ts, ok := propTxTime(tx)
 	if !ok {
 		return
@@ -954,9 +1029,36 @@ func (ix *propagationIndex) addTx(r *propResolver, tx *StoreTx) {
 		if b := ix.bucket(hour); b != nil {
 			b.packets++
 		}
-		ix.remember(tx.ID, append([]propEdgeKey(nil), edges...))
+		if prior, ok := ix.marks[tx.ID]; ok || newMark {
+			mark := append([]propEdgeKey(nil), edges...)
+			for _, k := range prior {
+				if !propHasKey(mark, k) {
+					mark = append(mark, k)
+				}
+			}
+			ix.remember(tx.ID, mark)
+		}
 	}
 	ix.txEdges = edges[:0]
+}
+
+// addTxAfter classifies the observations of tx with an id above after, as
+// one live poll (#1258): the history walk classifies the others, from the
+// DB. A transmission's mark, or its other observations, keep an edge one
+// side counted from being counted again by the other.
+func (ix *propagationIndex) addTxAfter(r *propResolver, tx *StoreTx, after int64) {
+	refs := ix.refs[:0]
+	for _, o := range tx.Observations {
+		if int64(o.ID) > after {
+			refs = append(refs, propObsRef{tx, o})
+		}
+	}
+	if len(refs) > 0 {
+		ix.hist.keep(refs)
+		ix.addObsBatch(r, refs)
+	}
+	clear(refs)
+	ix.refs = refs[:0]
 }
 
 // addObs classifies one new observation of tx (live ingest). The long edges
@@ -1026,8 +1128,13 @@ func (s *PacketStore) propIngestTxsLocked(nodes []nodeInfo, txs []*StoreTx) {
 	if r == nil {
 		return
 	}
+	after := s.prop.hist.obsMax
 	for _, tx := range txs {
-		s.prop.addTx(r, tx)
+		if after > 0 {
+			s.prop.addTxAfter(r, tx, after)
+		} else {
+			s.prop.addTx(r, tx)
+		}
 	}
 }
 
@@ -1048,7 +1155,28 @@ func (s *PacketStore) propIngestObsLocked(nodes []nodeInfo, added []propObsRef) 
 	if r == nil {
 		return
 	}
+	if after := s.prop.hist.obsMax; after > 0 {
+		added = propObsAfter(added, after)
+		s.prop.hist.keep(added)
+	}
 	s.prop.addObsBatch(r, added)
+}
+
+// propObsAfter is added without the observations whose id is at most
+// after: the history walk's (#1258). A copy only when one is dropped.
+func propObsAfter(added []propObsRef, after int64) []propObsRef {
+	for i, a := range added {
+		if int64(a.obs.ID) <= after {
+			out := append(make([]propObsRef, 0, len(added)-1), added[:i]...)
+			for _, b := range added[i+1:] {
+				if int64(b.obs.ID) > after {
+					out = append(out, b)
+				}
+			}
+			return out
+		}
+	}
+	return added
 }
 
 // addObsBatch classifies the observations one live poll added. They are
@@ -1087,6 +1215,17 @@ type PropagationResponse struct {
 	TrackedEdges    int                  `json:"trackedEdges"`
 	EvictedEdges    uint64               `json:"evictedEdges"`
 	Judgement       PropagationJudgement `json:"judgement"`
+	History         PropagationHistory   `json:"history"`
+}
+
+// PropagationHistory is the history walk's progress (#1258): while it runs
+// the index does not yet hold the days before the restart, and the answer
+// is not final. days is the walk's length (0 when none ran), daysLoaded
+// the whole days of it walked.
+type PropagationHistory struct {
+	Loading    bool `json:"loading"`
+	DaysLoaded int  `json:"daysLoaded"`
+	Days       int  `json:"days"`
 }
 
 // PropagationJudgement tells whether the suspect rule's judgement behind a
@@ -1113,6 +1252,7 @@ type PropagationRules struct {
 	LiftedMinHubEdges    int     `json:"liftedMinHubEdges"`
 	HubDrop              int     `json:"hubDrop"`
 	OpeningGapHours      int     `json:"openingGapHours"`
+	MaxHours             int     `json:"maxHours"`
 }
 
 // PropagationHour is one UTC hour of the window.
@@ -1168,7 +1308,7 @@ type PropagationEdge struct {
 	Suspect       bool                `json:"suspect"`
 }
 
-func propRules() PropagationRules {
+func propRules(maxHours int) PropagationRules {
 	return PropagationRules{
 		LongHopKm: propLongHopKm, MaxKm: propMaxKm, MinPrefixBytes: 2,
 		PersistentMinDays: propPersistMinDays, PersistentWindowDays: propPersistWindowDays,
@@ -1177,18 +1317,35 @@ func propRules() PropagationRules {
 		EdgeCap:          propEdgeCap,
 		LiftedMinPackets: propLiftedMinPackets, LiftedMinHubEdges: propLiftedMinHubEdges,
 		HubDrop: propLiftedHubDrop, OpeningGapHours: propOpeningGapHours,
+		MaxHours: maxHours,
 	}
 }
 
-func propClampHours(h int) int {
+func propClampHours(h, maxHours int) int {
 	if h < 1 {
 		return 1
 	}
-	if h > propMaxHours {
-		return propMaxHours
+	if h > maxHours {
+		return maxHours
 	}
 	return h
 }
+
+// propWindowDays is the longest window the API serves, in days (#1258): the
+// days the DB keeps (retention.packetDays), at least the 14 judged days (a
+// window an older client asks for) and at most propMaxWindowDays, which the
+// edge ring holds. packetDays 0 (keep forever), a negative value or no
+// config is propMaxWindowDays.
+func propWindowDays(cfg *Config) int {
+	d := propMaxWindowDays
+	if cfg != nil && cfg.Retention != nil && cfg.Retention.PacketDays > 0 {
+		d = min(max(cfg.Retention.PacketDays, propPersistWindowDays), propMaxWindowDays)
+	}
+	return d
+}
+
+// propMaxHours is the longest window of this store's API, in hours.
+func (s *PacketStore) propMaxHours() int { return propWindowDays(s.config) * 24 }
 
 func (s *PacketStore) propNow() time.Time {
 	if s.propClock != nil {
@@ -1214,7 +1371,7 @@ type propSnapEdge struct {
 // propSnapRow is a request's copy of one propNbrRow: its neighbours are
 // propSnapshot.nbrs[lo:hi].
 type propSnapRow struct {
-	any    propHourBits
+	any    propNbrHours
 	lo, hi int32
 	ord    [propNbrCap]uint8 // nbrs[lo+ord[i]] in key order
 }
@@ -1362,8 +1519,8 @@ func (ix *propagationIndex) copyEdges(snap *propSnapshot, fromUnix int64, row fu
 // ---- the suspect rule (#1225) ----
 
 // propWinBits is a set of hours of the 14 judged days: bit i is hour
-// persistFrom+i (at most 14*24 hours).
-type propWinBits [propRingHours / 64]uint64
+// persistFrom+i (at most 14*24 hours, so a neighbour row's ring holds them).
+type propWinBits [propNbrRingHours / 64]uint64
 
 func (b *propWinBits) empty() bool { return *b == propWinBits{} }
 
@@ -1390,42 +1547,48 @@ func (b *propWinBits) andCount(o *propWinBits) int {
 	return n
 }
 
-// window returns b's hours in [from, to] (to-from < propRingHours) as bit
-// h-from, a word at a time: the ring rotated to start at from, with the
-// hours the ring does not hold (after last, or before last-propRingHours+1)
+// window returns b's hours in [from, to] (to-from < 64*len(propWinBits))
+// as bit h-from, a word at a time: the ring rotated to start at from, with
+// the hours the ring does not hold (after last, or before last-n+1)
 // cleared.
-func (b *propHourBits) window(from, to int32) propWinBits {
+func (b *propRing[W]) window(from, to int32) propWinBits {
 	return b.windowAnd(from, to, &propWinAll)
 }
 
-var propWinAll = propWinBits{^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0)}
+var propWinAll = func() (all propWinBits) {
+	for i := range all {
+		all[i] = ^uint64(0)
+	}
+	return all
+}()
 
 // windowAnd is window(from, to) & mask; words where mask is zero are not
 // computed.
-func (b *propHourBits) windowAnd(from, to int32, mask *propWinBits) propWinBits {
+func (b *propRing[W]) windowAnd(from, to int32, mask *propWinBits) propWinBits {
 	var out propWinBits
 	if b.last == 0 {
 		return out
 	}
+	n := uint32(b.hours())
 	hi, lo := to, from
 	if b.last < hi {
 		hi = b.last
 	}
-	if l := b.last - propRingHours + 1; l > lo {
+	if l := b.last - int32(n) + 1; l > lo {
 		lo = l
 	}
 	if hi < lo {
 		return out
 	}
-	const nw = uint32(len(b.w))
-	off := uint32(from) % propRingHours
+	nw := uint32(len(b.w))
+	off := uint32(from) % n
 	a, z := uint32(lo-from), uint32(hi-from) // keep bits a..z
 	for j := range out {
 		base := uint32(j) * 64
 		if mask[j] == 0 || base+63 < a || base > z {
 			continue
 		}
-		pos := (off + base) % propRingHours
+		pos := (off + base) % n
 		wi, sh := pos/64, pos%64
 		v := b.w[wi] >> sh
 		if sh != 0 {
@@ -1877,15 +2040,15 @@ func (ix *propagationIndex) serve(ctx context.Context, w propWindow) (propSnapsh
 }
 
 // propNewResponse is the empty response and the hour window of a request
-// for the last hours UTC hours (clamped to 1..propMaxHours) at now.
-func propNewResponse(hours int, now time.Time) (PropagationResponse, propWindow) {
+// for the last hours UTC hours (clamped to 1..maxHours) at now.
+func propNewResponse(hours, maxHours int, now time.Time) (PropagationResponse, propWindow) {
 	nowHour := int32(now.Unix() / 3600)
-	return propNewRangeResponse(nowHour-int32(propClampHours(hours))+1, nowHour, now)
+	return propNewRangeResponse(nowHour-int32(propClampHours(hours, maxHours))+1, nowHour, maxHours, now)
 }
 
 // propNewRangeResponse is the empty response and window for the UTC hours
 // [fromHour, toHour] (validated by the caller: propParseRange).
-func propNewRangeResponse(fromHour, toHour int32, now time.Time) (PropagationResponse, propWindow) {
+func propNewRangeResponse(fromHour, toHour int32, maxHours int, now time.Time) (PropagationResponse, propWindow) {
 	now = now.UTC()
 	var w propWindow
 	w.nowHour = int32(now.Unix() / 3600)
@@ -1895,7 +2058,7 @@ func propNewRangeResponse(fromHour, toHour int32, now time.Time) (PropagationRes
 	hours := int(toHour - fromHour + 1)
 	resp := PropagationResponse{
 		Hours: hours, From: propHourString(fromHour), To: propHourString(toHour),
-		GeneratedAt: now.Format(time.RFC3339), Rules: propRules(),
+		GeneratedAt: now.Format(time.RFC3339), Rules: propRules(maxHours),
 		Buckets: make([]PropagationHour, hours), Openings: []PropagationOpening{},
 		TopEdges: []PropagationEdge{}, PersistentEdges: []PropagationEdge{}, SuspectEdges: []PropagationEdge{},
 		Judgement: PropagationJudgement{WorkBudget: propJudgeBudget},
@@ -1908,7 +2071,7 @@ func propHourString(h int32) string {
 }
 
 // GetPropagation answers GET /api/analytics/propagation for the last hours
-// UTC hours (clamped to 1..propMaxHours). It copies the index under its
+// UTC hours (clamped to 1..s.propMaxHours()). It copies the index under its
 // read lock (no s.mu, no SQL) and builds the response after releasing it.
 func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 	resp, _ := s.GetPropagationCtx(context.Background(), hours)
@@ -1918,7 +2081,7 @@ func (s *PacketStore) GetPropagation(hours int) PropagationResponse {
 // GetPropagationCtx is GetPropagation for a request context: it returns
 // ctx's error when ctx ends while the request waits for a judgement.
 func (s *PacketStore) GetPropagationCtx(ctx context.Context, hours int) (PropagationResponse, error) {
-	resp, w := propNewResponse(hours, s.propNow())
+	resp, w := propNewResponse(hours, s.propMaxHours(), s.propNow())
 	return s.propServe(ctx, resp, w)
 }
 
@@ -1932,7 +2095,7 @@ func (s *PacketStore) GetPropagationRange(fromHour, toHour int32) PropagationRes
 
 // GetPropagationRangeCtx is GetPropagationRange for a request context.
 func (s *PacketStore) GetPropagationRangeCtx(ctx context.Context, fromHour, toHour int32) (PropagationResponse, error) {
-	resp, w := propNewRangeResponse(fromHour, toHour, s.propNow())
+	resp, w := propNewRangeResponse(fromHour, toHour, s.propMaxHours(), s.propNow())
 	return s.propServe(ctx, resp, w)
 }
 
@@ -1941,6 +2104,7 @@ func (s *PacketStore) propServe(ctx context.Context, resp PropagationResponse, w
 		propFillHours(resp.Buckets, w.fromHour)
 		return resp, nil
 	}
+	resp.History = s.prop.history()
 	hidden := s.hiddenRowPredicate()
 	snap, jd, err := s.prop.serve(ctx, w)
 	if err != nil {
@@ -2274,9 +2438,9 @@ func propOpenings(buckets []PropagationHour, views []propEdgeView, l propHourLis
 }
 
 // propParseRange validates a from/to request (#1111 M2a): RFC3339 whole
-// UTC hours, inclusive, to >= from, both within the last propMaxHours
-// hours at now. It returns the hours since the epoch or an error message.
-func propParseRange(fromS, toS string, now time.Time) (fromHour, toHour int32, errMsg string) {
+// UTC hours, inclusive, to >= from, both within the last maxHours hours at
+// now. It returns the hours since the epoch or an error message.
+func propParseRange(fromS, toS string, maxHours int, now time.Time) (fromHour, toHour int32, errMsg string) {
 	if fromS == "" || toS == "" {
 		return 0, 0, "from and to must be given together"
 	}
@@ -2296,8 +2460,8 @@ func propParseRange(fromS, toS string, now time.Time) (fromHour, toHour int32, e
 		return 0, 0, "from and to must be whole UTC hours in RFC3339 with the Z suffix, e.g. 2026-12-04T09:00:00Z"
 	}
 	nowHour := int32(now.Unix() / 3600)
-	if toHour < fromHour || fromHour < nowHour-propMaxHours+1 || toHour > nowHour {
-		return 0, 0, "from..to must lie within the last " + strconv.Itoa(propMaxHours) + " hours, with to >= from"
+	if toHour < fromHour || fromHour < nowHour-int32(maxHours)+1 || toHour > nowHour {
+		return 0, 0, "from..to must lie within the last " + strconv.Itoa(maxHours) + " hours, with to >= from"
 	}
 	return fromHour, toHour, ""
 }
@@ -2315,7 +2479,7 @@ func (s *Server) handleAnalyticsPropagation(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusBadRequest, "use either hours or from/to")
 			return
 		}
-		from, to, msg := propParseRange(q.Get("from"), q.Get("to"), store.propNow())
+		from, to, msg := propParseRange(q.Get("from"), q.Get("to"), store.propMaxHours(), store.propNow())
 		if msg != "" {
 			writeError(w, http.StatusBadRequest, msg)
 			return

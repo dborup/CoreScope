@@ -210,7 +210,7 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	}
 	want, _ := json.Marshal(s.GetPropagation(propDefaultHours))
 
-	resp, w := propNewResponse(propDefaultHours, s.propNow())
+	resp, w := propNewResponse(propDefaultHours, propMaxHours, s.propNow())
 	// copied and judged (or reused) before ingest takes the lock
 	snap, jd, err := s.prop.serve(context.Background(), w)
 	if err != nil {

@@ -147,7 +147,7 @@ func TestPropagation_BudgetIndependentOfIngestOrder_1228(t *testing.T) {
 	// first-heard order did in "local first") spends a different amount of
 	// work than walking N first (key order: f001 < f003).
 	walkWork := func(s *PacketStore, lFirst bool) int64 {
-		_, w := propNewResponse(propMaxHours, s.propNow())
+		_, w := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 		snap := s.prop.snapshot(w.snapFrom(), true)
 		row := &snap.b.rowData[snap.b.rows[propNodeKeyOf(t, "f000")]]
 		nb := snap.b.nbrs[row.lo:row.hi]

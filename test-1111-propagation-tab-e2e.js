@@ -30,7 +30,14 @@
  *      scrolls the page and does not pan the map;
  *   5. the empty state on the plain fixture;
  *   6. axe: the CI ruleset (test-a11y-axe-1668.js) on the drawn tab at
- *      1200x900 and 375x812, light and dark.
+ *      1200x900 and 375x812, light and dark;
+ *   7. history (#1258): A keeps retention.packetDays 30 and B 14. Both walk
+ *      their DB at startup (the suite waits for it). A serves and offers 30
+ *      days (hours=720, rules.maxHours 720, the 30-day button and a
+ *      720-hour timeline), still serves an old client's 336; while the walk
+ *      runs the status reads "Loading history… (N of 30 days)" (A's own
+ *      answer with history.loading set, as the walk of this small DB ends
+ *      in milliseconds). B offers at most 14 days.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -67,7 +74,7 @@ async function main() {
   const serverBin = requiredFile('CORESCOPE_SERVER_BIN');
   requiredFile('CORESCOPE_MIGRATE_BIN');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1111-'));
-  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY] });
+  const A = await startServer(serverBin, path.join(tmp, 'a'), undefined, SEED, { nodeBlacklist: [HIDDEN_KEY], retention: { packetDays: 30 } });
   // The plain fixture: a seed that inserts nothing.
   const emptySeed = path.join(tmp, 'empty.sql');
   fs.writeFileSync(emptySeed, 'SELECT 1;\n');
@@ -76,10 +83,19 @@ async function main() {
   // would then reach A.
   const portBase = Number(process.env.E2E_PORT_BASE || 13900);
   process.env.E2E_PORT_BASE = String(portBase + 100);
-  const B = await startServer(serverBin, path.join(tmp, 'b'), undefined, path.relative(path.join(__dirname), emptySeed));
+  const B = await startServer(serverBin, path.join(tmp, 'b'), undefined, path.relative(path.join(__dirname), emptySeed), { retention: { packetDays: 14 } });
   process.env.E2E_PORT_BASE = String(portBase);
   assert.notEqual(A.base, B.base);
   const browser = await chromium.launch();
+  // #1258: the index is complete once the server's history walk is done.
+  for (const srv of [A, B]) {
+    for (let n = 0; ; n++) {
+      const h = (await (await fetch(srv.base + '/api/analytics/propagation?hours=1')).json()).history;
+      if (!h.loading) break;
+      assert(n < 300, 'the history walk did not end: ' + JSON.stringify(h));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
   const api = await (await fetch(A.base + '/api/analytics/propagation?hours=168')).json();
 
   async function newCtx(o) {
@@ -366,6 +382,53 @@ async function main() {
       assert.equal(await page.locator('.prop-an-bar-lifted').count(), 0);
       await shot(page, 'empty');
       assert.deepEqual(errors, []);
+      await ctx.close();
+    });
+
+    // ── 7. History (#1258) ──
+    await step('history (#1258): 30 days served and offered; "Loading history… (N of 30 days)" while the walk runs; 14 days on B', async () => {
+      const full = await (await fetch(A.base + '/api/analytics/propagation?hours=720')).json();
+      assert.equal(full.hours, 720);
+      assert.equal(full.rules.maxHours, 720);
+      assert.deepEqual(full.history, { loading: false, daysLoaded: 30, days: 30 });
+      assert.equal((await (await fetch(A.base + '/api/analytics/propagation?hours=336')).json()).hours, 336, 'an old client');
+      assert.equal((await (await fetch(A.base + '/api/analytics/propagation?hours=5000')).json()).hours, 720);
+
+      const ctx = await newCtx();
+      const { page, errors, props } = await newPage(ctx);
+      const isProp = (u) => u.pathname === '/api/analytics/propagation';
+      const walking = async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        body.history = { loading: true, daysLoaded: 12, days: 30 };
+        await route.fulfill({ response: res, json: body });
+      };
+      await page.route(isProp, walking);
+      await page.goto(A.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
+      await shown(page);
+      assert.equal(await page.textContent('.prop-an-status'), 'Loading history… (12 of 30 days)');
+      assert.equal(await page.isVisible('.prop-an-caveat'), false);
+      await shot(page, 'history-loading');
+      await page.unroute(isProp, walking);
+      const offered = await page.$$eval('.prop-an-win-btn', (bs) => bs.filter((b) => !b.hidden).map((b) => b.getAttribute('data-win')));
+      assert.deepEqual(offered, ['24h', '72h', '7d', '14d', '30d']);
+      await page.click('.prop-an-win-btn[data-win="30d"]');
+      await page.waitForFunction(() => /30 days/.test(document.querySelector('.prop-an-status').textContent));
+      assert.equal(await page.getAttribute('.prop-an-win-btn[data-win="30d"]', 'aria-pressed'), 'true');
+      assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 30 days · longest link 397 km');
+      assert(/^Long links per hour, 720 hours/.test(await page.getAttribute('.prop-an-svg', 'aria-label')));
+      assert.equal((await hashParams(page)).pwin, '30d');
+      assert.deepEqual(props, ['?hours=168', '?hours=720']);
+      await shot(page, 'history-30d');
+      assert.deepEqual(errors, []);
+
+      const b = await newPage(ctx);
+      await b.page.goto(B.base + '/#/analytics?tab=propagation', { waitUntil: 'domcontentloaded' });
+      await shown(b.page);
+      const offeredB = await b.page.$$eval('.prop-an-win-btn', (bs) => bs.filter((x) => !x.hidden).map((x) => x.getAttribute('data-win')));
+      assert.deepEqual(offeredB, ['24h', '72h', '7d', '14d']);
+      assert.equal((await (await fetch(B.base + '/api/analytics/propagation?hours=720')).json()).hours, 336);
+      assert.deepEqual(b.errors, []);
       await ctx.close();
     });
 

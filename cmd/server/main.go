@@ -264,6 +264,12 @@ func main() {
 		log.Printf("[neighbor] loaded persisted neighbor graph")
 	}
 
+	// #1258: the propagation index's history walk. It takes the observations
+	// in the DB now, so it must start before the load below (which then
+	// classifies only newer ones), and walks them once that load is done.
+	stopPropHistory := store.StartPropagationHistory()
+	defer stopPropHistory()
+
 	// #1009: chunked Load with early HTTP readiness. RunStartupLoad runs
 	// asynchronously and signals FirstChunkReady after the first chunk
 	// is merged so the HTTP listener can bind without waiting for the
@@ -622,6 +628,9 @@ func main() {
 		// 1d. Stop the region index warmer (#618) for the same reason: it
 		// cancels a scan in flight and returns once the goroutine has.
 		stopRegionIndex()
+		// 1e. Stop the propagation history walk (#1258): it cancels a query
+		// in flight and returns once the goroutine has, before dbClose.
+		stopPropHistory()
 
 		// 2. Gracefully drain HTTP connections (up to shutdownDrainTimeout)
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
