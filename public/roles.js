@@ -1088,7 +1088,7 @@
     // when the server has none (undefined until this fetch resolves).
     window.MC_KIOSK_CFG = cfg.kiosk || null;
     // Live seasonal overlay (public/live-seasonal.js): config.json
-    // live.seasonal { enabled, minGapMinutes, minHopKm }, resolved by the server.
+    // live.seasonal { enabled, santa: {...}, snow: {...} }, resolved by the server.
     window.MC_SEASONAL_CFG = cfg.seasonal || null;
     // #1076 — the recommended advert settings check (public/recommended-adverts.js);
     // absent unless nodes.recommendedAdverts.enabled is on.

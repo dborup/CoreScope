@@ -1,5 +1,5 @@
 /**
- * E2E: Live seasonal overlay, Santa (live-seasonal.js).
+ * E2E: Live seasonal overlay, Santa and snow (live-seasonal.js).
  *
  * The server's live.seasonal block is replaced per context through a route
  * on /api/config/client (the fixture server has none, so it is off). The
@@ -25,10 +25,11 @@
  *   6. The toggle off removes a sleigh in flight and its rAF; it is saved,
  *      so a reload starts off and a long hop flies nothing.
  *   7. Leaving Live with a sleigh in flight removes it; no page error.
- *   8. The default (no live.seasonal; served as enabled:false with
- *      minGapMinutes 10 and minHopKm 100) and enabled:false: no toggle, no
- *      controller, no pane, no sleigh. The old from/to keys are ignored.
- *  8b. A configured frequency (minGapMinutes 0.5, minHopKm 40): a 45-90 km
+ *   8. The default (no live.seasonal; served as the master switch off with
+ *      santa { enabled, minGapMinutes 10, minHopKm 100 } and snow off) and
+ *      enabled:false: no toggle, no controller, no pane, no sleigh, no snow.
+ *      The old from/to keys are ignored.
+ *  8b. A configured frequency (santa.minGapMinutes 0.5, minHopKm 40): a 45-90 km
  *      hop, which the default 100 km ignores, flies; a second one right
  *      after it waits; one 30 s after the first start flies again, inside
  *      the 10 min the default would block.
@@ -36,6 +37,27 @@
  *      nothing flies; switching the media query off and on again turns
  *      Santa on and off live.
  *  10. A 375x560 touch phone: the sleigh follows the route, no canvas.
+ *
+ * Snow (live.seasonal.snow):
+ *  11. "activity": the Snow toggle next to Santa's, a canvas in the
+ *      seasonalSnow pane, no flake and no rAF before a packet; packets
+ *      bring flakes; when the packets stop the flakes fall out and the loop
+ *      stops (no rAF from live-seasonal.js).
+ *  12. "constant": it keeps snowing with no packets; maxFlakes holds under
+ *      a burst of packets.
+ *  13. The two toggles are independent, each with its own saved choice.
+ *  14. The snow sits under a popup: its pane is a sibling of the popup and
+ *      tooltip panes with a lower z-index, never interactive; a canvas
+ *      painted with --seasonal-snow shows on the map but not inside an
+ *      open popup (pixels of a screenshot).
+ *  15. The master switch off with both effects on: no toggle, controller,
+ *      pane, canvas or rAF.
+ *  16. Santa still flies with constant snow on; the two share one rAF per
+ *      frame.
+ *  17. Reduced motion: both toggles off and disabled with the reason; the
+ *      media query is followed live for both.
+ *  18. A 375x560 touch phone: the canvas takes the map's size and snows;
+ *      a window resize resizes it.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-seasonal-overlay-e2e.js
  */
@@ -135,6 +157,9 @@ function state() {
     controller: !!s, flying: s ? s.santaFlying() : false,
     santas: document.querySelectorAll('.live-santa').length,
     pane: !!(window._liveGetMap && window._liveGetMap() && window._liveGetMap().getPane('seasonalSanta')),
+    snowLabel: !!document.getElementById('liveSnowLabel') && getComputedStyle(document.getElementById('liveSnowLabel')).display !== 'none',
+    snow: !!(window._liveSnow && window._liveSnow()),
+    snowPane: !!(window._liveGetMap && window._liveGetMap() && window._liveGetMap().getPane('seasonalSnow')),
   };
 }
 
@@ -251,7 +276,7 @@ async function checkFollows(page, tr, r) {
 
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
-  console.log('Live seasonal overlay (Santa) E2E against ' + BASE);
+  console.log('Live seasonal overlay (Santa and snow) E2E against ' + BASE);
 
   const d = await open(browser, {});
   await d.goto();
@@ -403,10 +428,12 @@ async function checkFollows(page, tr, r) {
     const h = await open(browser, { seasonal: null });
     await h.goto();
     const cfg = await h.page.evaluate(() => window.MC_SEASONAL_CFG);
-    assert(cfg && cfg.enabled === false && cfg.minGapMinutes === 10 && cfg.minHopKm === 100,
-      'the server serves enabled:false with the default frequency: ' + JSON.stringify(cfg));
+    assert(JSON.stringify(cfg) === JSON.stringify({ enabled: false,
+      santa: { enabled: true, minGapMinutes: 10, minHopKm: 100 },
+      snow: { enabled: false, mode: 'activity', flakesPerPacket: 2, baseRate: 2, maxFlakes: 150 } }),
+    'the server serves the master switch off with every default: ' + JSON.stringify(cfg));
     const s = await longHopFliesNothing(h);
-    assert(!s.label && !s.controller && !s.santas && !s.pane && !s.canvas, JSON.stringify(s));
+    assert(!s.label && !s.snowLabel && !s.controller && !s.snow && !s.santas && !s.pane && !s.snowPane && !s.canvas, JSON.stringify(s));
     assert(await h.page.evaluate(() => window.__santaRaf) === 0, 'no rAF');
     await h.ctx.close();
   });
@@ -428,7 +455,7 @@ async function checkFollows(page, tr, r) {
   });
 
   await step('a configured short gap and low threshold: two flights 30 s apart on a sub-100 km hop', async () => {
-    const h = await open(browser, { seasonal: { enabled: true, minGapMinutes: 0.5, minHopKm: 40 } });
+    const h = await open(browser, { seasonal: { enabled: true, santa: { minGapMinutes: 0.5, minHopKm: 40 } } });
     await h.goto();
     await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
     await h.spy();
@@ -480,6 +507,222 @@ async function checkFollows(page, tr, r) {
     const tr = await endTrack(h.page);
     await checkFollows(h.page, tr, r);
     assert(!(await h.page.evaluate(state)).canvas, 'no canvas');
+    assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
+    await h.ctx.close();
+  });
+
+  // ── Snow ───────────────────────────────────────────────────────────────
+  const SNOW_ON = (snow, santa) => ({ enabled: true, santa: santa || { enabled: true }, snow: Object.assign({ enabled: true }, snow || {}) });
+  const snowState = () => window._liveSnow && window._liveSnow()
+    ? { count: window._liveSnow().count(), running: window._liveSnow().running(), mode: window._liveSnow().mode() } : null;
+  async function waitSnow(h) {
+    await h.page.waitForFunction(() => !!(window._liveSnow && window._liveSnow()), null, { timeout: 5000 });
+  }
+  // rafIn: rAF calls from live-seasonal.js during ms.
+  async function rafIn(h, ms) {
+    const a = await h.page.evaluate(() => window.__santaRaf);
+    await h.page.waitForTimeout(ms);
+    return (await h.page.evaluate(() => window.__santaRaf)) - a;
+  }
+  // shortPackets: n packets on a short route (no long hop: Santa stays home).
+  async function shortPackets(h, n) {
+    const r = await pickShort(h.page);
+    const frames = [];
+    for (let i = 0; i < n; i++) frames.push(packet(r.hops));
+    await h.send(frames);
+  }
+
+  await step('snow, activity: no flake and no rAF before packets; packets snow; it stops when they stop', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'activity', flakesPerPacket: 3 }) });
+    await h.goto();
+    await waitSnow(h);
+    const s = await h.page.evaluate(state);
+    assert(s.label && s.snowLabel && s.controller && s.snow && s.snowPane && s.canvas, 'both toggles, both controllers: ' + JSON.stringify(s));
+    const labels = await h.page.evaluate(() => ['liveSeasonalLabel', 'liveSnowLabel'].map((id) => document.getElementById(id).textContent.trim()));
+    assert(labels[0] === 'Santa' && labels[1] === 'Snow', 'labels ' + JSON.stringify(labels));
+    assert(await h.page.evaluate(() => document.getElementById('liveSnowToggle').checked), 'snow on by default');
+    assert(await h.page.evaluate(() => document.getElementById('liveSeasonalCanvas').parentElement === window._liveGetMap().getPane('seasonalSnow')), 'the canvas is in the snow pane');
+    assert(await rafIn(h, 1000) === 0, 'idle before packets: no rAF');
+    assert((await h.page.evaluate(snowState)).count === 0, 'no flake before packets');
+    await shortPackets(h, 10);
+    await h.page.waitForFunction(() => window._liveSnow().count() >= 3, null, { timeout: 5000 });
+    assert((await h.page.evaluate(snowState)).running, 'snowing');
+    assert(await rafIn(h, 500) > 5, 'it animates');
+    await h.page.waitForFunction(() => window._liveSnow().count() === 0 && !window._liveSnow().running(), null, { timeout: 60000 });
+    assert(await rafIn(h, 1500) === 0, 'the packets stopped: no rAF');
+    assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
+    await h.ctx.close();
+  });
+
+  await step('snow, constant: it keeps snowing without packets; maxFlakes holds in a burst', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'constant', baseRate: 10, flakesPerPacket: 10, maxFlakes: 40 }) });
+    await h.goto();
+    await waitSnow(h);
+    assert((await h.page.evaluate(snowState)).mode === 'constant');
+    await h.page.waitForFunction(() => window._liveSnow().count() >= 10, null, { timeout: 5000 });
+    await h.page.waitForTimeout(3000);
+    const s = await h.page.evaluate(snowState);
+    assert(s.running && s.count > 0, 'still snowing: ' + JSON.stringify(s));
+    assert(await rafIn(h, 500) > 5, 'the loop runs');
+    await shortPackets(h, 50);
+    await h.page.waitForTimeout(400);
+    const n = await h.page.evaluate(() => { const c = []; for (let i = 0; i < 5; i++) c.push(window._liveSnow().count()); return Math.max.apply(null, c); });
+    assert(n <= 40, 'the cap: ' + n);
+    await h.ctx.close();
+  });
+
+  await step('the Santa and Snow toggles are independent and saved apart', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'constant' }) });
+    await h.goto();
+    await waitSnow(h);
+    await h.page.click('#liveSnowToggle', { force: true }).catch(() => h.page.evaluate(() => document.getElementById('liveSnowToggle').click()));
+    let s = await h.page.evaluate(state);
+    assert(!s.snow && !s.canvas && s.controller, 'snow off, Santa on: ' + JSON.stringify(s));
+    assert(await h.page.evaluate(() => document.getElementById('liveSeasonalToggle').checked), 'the Santa toggle untouched');
+    assert(await h.page.evaluate(() => [localStorage.getItem('live-seasonal-snow-off'), localStorage.getItem('live-seasonal-off')].join()) === 'true,', 'only snow saved off');
+    await h.page.evaluate(() => { document.getElementById('liveSeasonalToggle').click(); document.getElementById('liveSnowToggle').click(); });
+    s = await h.page.evaluate(state);
+    assert(s.snow && s.canvas && !s.controller, 'snow on, Santa off: ' + JSON.stringify(s));
+    assert(await h.page.evaluate(() => [localStorage.getItem('live-seasonal-snow-off'), localStorage.getItem('live-seasonal-off')].join()) === 'false,true', 'saved apart');
+    await h.goto();
+    await waitSnow(h);
+    s = await h.page.evaluate(state);
+    assert(s.snow && !s.controller && s.label && !s.checked, 'a reload keeps both choices: ' + JSON.stringify(s));
+    await h.ctx.close();
+  });
+
+  await step('the snow sits under an open popup and never takes a click', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'activity' }) });
+    await h.goto();
+    await waitSnow(h);
+    const z = await h.page.evaluate(() => {
+      const map = window._liveGetMap();
+      const snow = map.getPane('seasonalSnow'), pop = map.getPane('popupPane'), tip = map.getPane('tooltipPane');
+      const zi = (e) => Number(getComputedStyle(e).zIndex);
+      return { sibling: snow.parentElement === pop.parentElement && snow.parentElement === tip.parentElement,
+        snow: zi(snow), tip: zi(tip), pop: zi(pop), pe: getComputedStyle(document.getElementById('liveSeasonalCanvas')).pointerEvents };
+    });
+    assert(z.sibling && z.snow < z.tip && z.tip < z.pop && z.pe === 'none', 'under tooltips and popups: ' + JSON.stringify(z));
+    // Idle in activity mode, so no frame clears it: paint the whole canvas
+    // with the snow colour, then open a popup in the middle of the map.
+    const g = await h.page.evaluate(() => {
+      const map = window._liveGetMap();
+      const c = document.getElementById('liveSeasonalCanvas');
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--seasonal-snow').trim();
+      ctx.fillRect(0, 0, c.width, c.height);
+      const div = document.createElement('div');
+      div.id = 'snowPopupBody'; div.style.width = '160px'; div.style.height = '90px';
+      const size = map.getSize();
+      window.L.popup({ autoPan: false }).setLatLng(map.containerPointToLatLng([size.x / 2, size.y / 2])).setContent(div).openOn(map);
+      const b = div.getBoundingClientRect(), m = map.getContainer().getBoundingClientRect();
+      const inMap = (x, y) => { const e = document.elementFromPoint(x, y); return !!e && map.getContainer().contains(e) && !e.closest('.leaflet-popup, .leaflet-control'); };
+      const outside = [[m.left + 40, m.top + m.height / 2], [m.right - 40, m.top + m.height / 2], [m.left + m.width / 2, m.bottom - 30],
+        [m.left + m.width / 4, m.top + m.height / 4], [m.left + 3 * m.width / 4, m.top + 3 * m.height / 4]].filter((p) => inMap(p[0], p[1]));
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return { box: { x: b.left + 10, y: b.top + 10, width: b.width - 20, height: b.height - 20 }, outside, hit: hit && hit.id };
+    });
+    assert(g.hit === 'snowPopupBody', 'the popup is on top for the pointer: ' + g.hit);
+    assert(g.outside.length > 0, 'a map point outside the popup');
+    // Leaflet fades a popup in: wait until it is fully opaque.
+    await h.page.waitForFunction(() => getComputedStyle(document.querySelector('.leaflet-popup')).opacity === '1', null, { timeout: 3000 });
+    const shot = await h.page.screenshot();
+    const px = await h.page.evaluate(async (o) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + o.b64;
+      await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+      const snow = getComputedStyle(document.documentElement).getPropertyValue('--seasonal-snow').trim();
+      ctx.fillStyle = snow; ctx.fillRect(0, 0, 1, 1);
+      const ref = Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+      ctx.drawImage(img, 0, 0);
+      const at = (x, y) => Array.from(ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data).slice(0, 3);
+      const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
+      const out = o.outside.map((p) => near(at(p[0], p[1]), ref));
+      const b = o.box, data = ctx.getImageData(Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)).data;
+      let snowy = 0, first = null, uniform = true;
+      for (let i = 0; i < data.length; i += 4) {
+        const p = [data[i], data[i + 1], data[i + 2]];
+        if (near(p, ref)) snowy++;
+        if (!first) first = p; else if (!near(p, first)) uniform = false;
+      }
+      return { ref, out, snowy, uniform, first };
+    }, { b64: shot.toString('base64'), box: g.box, outside: g.outside });
+    assert(px.out.some(Boolean), 'the snow canvas shows on the map: ' + JSON.stringify(px));
+    assert(px.snowy === 0 && px.uniform, 'not one snow pixel inside the popup: ' + JSON.stringify(px));
+    await h.ctx.close();
+  });
+
+  await step('master switch off with both effects on: nothing at all', async () => {
+    const h = await open(browser, { seasonal: { enabled: false, santa: { enabled: true }, snow: { enabled: true, mode: 'constant' } } });
+    await h.goto();
+    await shortPackets(h, 10);
+    const s = await longHopFliesNothing(h);
+    assert(!s.label && !s.snowLabel && !s.controller && !s.snow && !s.pane && !s.snowPane && !s.canvas && !s.santas, JSON.stringify(s));
+    assert(await rafIn(h, 1000) === 0 && await h.page.evaluate(() => window.__santaRaf) === 0, 'no rAF');
+    await h.ctx.close();
+  });
+
+  await step('Santa still flies with constant snow; one rAF per frame for both', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'constant', baseRate: 10 }) });
+    await h.goto();
+    await waitSnow(h);
+    await h.page.waitForFunction(() => !!(window._liveSeasonal && window._liveSeasonal()), null, { timeout: 5000 });
+    const r = await pickRoute(h.page, { visible: true });
+    await startTrack(h.page);
+    await flyRoute(h, r);
+    const n = await h.page.evaluate(() => new Promise((res) => {
+      const a = window.__santaRaf; let frames = 0; const t0 = performance.now();
+      (function f() { frames++; if (performance.now() - t0 < 800) requestAnimationFrame(f); else res({ seasonal: window.__santaRaf - a, frames }); })();
+    }));
+    assert(n.seasonal <= n.frames + 2, 'Santa and snow share the frame: ' + JSON.stringify(n));
+    const tr = await endTrack(h.page);
+    await checkFollows(h.page, tr, r);
+    assert((await h.page.evaluate(snowState)).running, 'still snowing after the flight');
+    assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
+    await h.ctx.close();
+  });
+
+  await step('reduced motion: both toggles off and disabled with the reason, followed live', async () => {
+    const h = await open(browser, { seasonal: SNOW_ON({ mode: 'constant' }), reducedMotion: true });
+    await h.goto();
+    const read = () => h.page.evaluate(() => ['liveSeasonal', 'liveSnow'].map((k) => {
+      const t = document.getElementById(k + 'Toggle'), l = document.getElementById(k + 'Label');
+      return { shown: getComputedStyle(l).display !== 'none', checked: t.checked, disabled: t.disabled, title: l.title };
+    }));
+    let t = await read();
+    assert(t.every((x) => x.shown && !x.checked && x.disabled && /reduced motion/i.test(x.title)), JSON.stringify(t));
+    assert(/reduced motion/i.test(await h.page.evaluate(() => document.getElementById('snowDesc').textContent)), 'for screen readers too');
+    let s = await h.page.evaluate(state);
+    assert(!s.snow && !s.canvas && !s.controller, 'nothing runs: ' + JSON.stringify(s));
+    await h.page.emulateMedia({ reducedMotion: 'no-preference' });
+    await waitSnow(h);
+    t = await read();
+    assert(t.every((x) => x.checked && !x.disabled && !/reduced/i.test(x.title)), 'both back: ' + JSON.stringify(t));
+    await h.page.emulateMedia({ reducedMotion: 'reduce' });
+    await h.page.waitForTimeout(300);
+    s = await h.page.evaluate(state);
+    assert(!s.snow && !s.canvas && !s.controller, 'off again: ' + JSON.stringify(s));
+    assert(await h.page.evaluate(() => localStorage.getItem('live-seasonal-snow-off')) === null, 'the saved choice is untouched');
+    await h.ctx.close();
+  });
+
+  await step('375x560 phone: the snow canvas takes the map size and snows; resize follows', async () => {
+    const h = await open(browser, { viewport: { width: 375, height: 560 }, touch: true, seasonal: SNOW_ON({ mode: 'constant' }) });
+    await h.goto();
+    await waitSnow(h);
+    await h.page.waitForFunction(() => window._liveSnow().count() > 0, null, { timeout: 5000 });
+    const size = () => h.page.evaluate(() => {
+      const c = document.getElementById('liveSeasonalCanvas'), m = window._liveGetMap().getContainer();
+      return { cw: c.width, ch: c.height, mw: m.clientWidth, mh: m.clientHeight };
+    });
+    let z = await size();
+    assert(z.cw === z.mw && z.ch === z.mh, 'canvas = map: ' + JSON.stringify(z));
+    await h.page.setViewportSize({ width: 560, height: 375 });
+    await h.page.waitForTimeout(500);
+    z = await size();
+    assert(z.cw === z.mw && z.ch === z.mh, 'after a resize: ' + JSON.stringify(z));
     assert(h.errors.length === 0, 'page errors: ' + h.errors.join(' || '));
     await h.ctx.close();
   });

@@ -13,11 +13,13 @@ import (
 )
 
 // Live seasonal overlay: config.json live.seasonal → the `seasonal` block
-// of /api/config/client. Always served, resolved: off unless enabled is
-// true; a non-boolean logs one warning and stays off; the old from/to keys
-// are ignored with one warning, never an error. minGapMinutes and minHopKm
-// are always served: the default when missing or not a number (one warning
-// for the latter), clamped to their bounds with one warning.
+// of /api/config/client. Always served, resolved: off unless the master
+// enabled is true; a non-boolean logs one warning and keeps the default;
+// the old from/to keys are ignored with one warning, never an error.
+// santa.* and snow.* are always served: the default when missing or of the
+// wrong type (one warning for the latter), clamped to their bounds with one
+// warning. The flat minGapMinutes/minHopKm of an earlier draft are read as
+// santa.* with one warning.
 
 func seasonalClientFor(t *testing.T, cfgJSON string) (SeasonalClientConfig, string) {
 	t.Helper()
@@ -55,28 +57,49 @@ func seasonalWarnings(logs string) int {
 	return strings.Count(logs, "[config] live.seasonal.")
 }
 
+// seasonalDefaults is the block with every default (master off).
+func seasonalDefaults() SeasonalClientConfig {
+	return SeasonalClientConfig{
+		Santa: SeasonalSantaConfig{Enabled: true, MinGapMinutes: 10, MinHopKm: 100},
+		Snow:  SeasonalSnowConfig{Mode: "activity", FlakesPerPacket: 2, BaseRate: 2, MaxFlakes: 150},
+	}
+}
+
 func TestSeasonalConfigDefaultsOff(t *testing.T) {
 	for name, body := range map[string]string{
 		"no config.json": "",
 		"no live block":  `{}`,
 		"empty seasonal": `{"live":{"seasonal":{}}}`,
+		"empty children": `{"live":{"seasonal":{"santa":{},"snow":{}}}}`,
 	} {
 		got, logs := seasonalClientFor(t, body)
-		if got != (SeasonalClientConfig{MinGapMinutes: 10, MinHopKm: 100}) {
-			t.Errorf("%s: got %+v, want off with the default frequency", name, got)
+		if got != seasonalDefaults() {
+			t.Errorf("%s: got %+v, want the defaults", name, got)
 		}
 		if n := seasonalWarnings(logs); n != 0 {
 			t.Errorf("%s: %d warnings: %s", name, n, logs)
 		}
 	}
 	for _, c := range []*Config{nil, {}} {
-		if got := c.seasonalClientConfig(); got != (SeasonalClientConfig{MinGapMinutes: 10, MinHopKm: 100}) {
-			t.Fatalf("a Config without LoadConfig must be off with the default frequency: %+v", got)
+		if got := c.seasonalClientConfig(); got != seasonalDefaults() {
+			t.Fatalf("a Config without LoadConfig must be the defaults: %+v", got)
 		}
 	}
 }
 
-func TestSeasonalConfigEnabled(t *testing.T) {
+func TestSeasonalConfigServedShape(t *testing.T) {
+	srv, router := setupTestServer(t)
+	srv.cfg = &Config{}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
+	want := `"seasonal":{"enabled":false,"santa":{"enabled":true,"minGapMinutes":10,"minHopKm":100},` +
+		`"snow":{"enabled":false,"mode":"activity","flakesPerPacket":2,"baseRate":2,"maxFlakes":150}}`
+	if !strings.Contains(w.Body.String(), want) {
+		t.Fatalf("served block: %s", w.Body.String())
+	}
+}
+
+func TestSeasonalConfigMasterSwitch(t *testing.T) {
 	for body, want := range map[string]bool{
 		`{"live":{"seasonal":{"enabled":true}}}`:  true,
 		`{"live":{"seasonal":{"enabled":false}}}`: false,
@@ -89,16 +112,33 @@ func TestSeasonalConfigEnabled(t *testing.T) {
 			t.Errorf("%s: %d warnings: %s", body, n, logs)
 		}
 	}
+	// Master off with both effects on: the effects' own switches are still
+	// served as set; the master switch alone keeps the client from creating
+	// anything (live.js, live-seasonal.js decide).
+	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":false,"santa":{"enabled":true},"snow":{"enabled":true,"mode":"constant"}}}}`)
+	if got.Enabled || !got.Santa.Enabled || !got.Snow.Enabled || got.Snow.Mode != "constant" {
+		t.Fatalf("master off: got %+v", got)
+	}
 }
 
-func TestSeasonalConfigInvalidEnabledWarnsOnceAndStaysOff(t *testing.T) {
-	for _, v := range []string{`"true"`, `1`, `"yes"`} {
-		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":`+v+`}}}`)
-		if got.Enabled {
-			t.Errorf("enabled %s switched it on", v)
+func TestSeasonalConfigEffectSwitches(t *testing.T) {
+	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":true,"santa":{"enabled":false},"snow":{"enabled":true}}}}`)
+	if !got.Enabled || got.Santa.Enabled || !got.Snow.Enabled {
+		t.Fatalf("got %+v", got)
+	}
+	if n := seasonalWarnings(logs); n != 0 {
+		t.Fatalf("%d warnings: %s", n, logs)
+	}
+}
+
+func TestSeasonalConfigInvalidBooleansWarnOnceAndKeepDefault(t *testing.T) {
+	for _, v := range []string{`"true"`, `1`, `"yes"`, `null`} {
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":`+v+`,"santa":{"enabled":`+v+`},"snow":{"enabled":`+v+`}}}}`)
+		if got.Enabled || !got.Santa.Enabled || got.Snow.Enabled {
+			t.Errorf("%s: got %+v, want master off, santa on, snow off", v, got)
 		}
-		if n := seasonalWarnings(logs); n != 1 {
-			t.Errorf("enabled %s: want 1 warning, got %d: %s", v, n, logs)
+		if n := strings.Count(logs, "is not true or false"); n != 3 || seasonalWarnings(logs) != 3 {
+			t.Errorf("%s: want 3 warnings, got %d: %s", v, n, logs)
 		}
 	}
 }
@@ -117,113 +157,141 @@ func TestSeasonalConfigOldWindowKeysIgnoredWithOneWarning(t *testing.T) {
 			t.Errorf("%s: want one 'ignored' warning, got %d: %s", body, n, logs)
 		}
 	}
-	w := httptest.NewRecorder()
-	_, router := setupTestServer(t)
-	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	if strings.Contains(w.Body.String(), `"from"`) {
-		t.Fatalf("the served block still carries from: %s", w.Body.String())
-	}
 }
 
 func TestSeasonalConfigCanonicalKeysOnly(t *testing.T) {
-	// A case variant of the gate is ignored (#884): it stays off.
-	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"Enabled":true}}}`)
-	if got.Enabled {
-		t.Fatalf("a case-variant key switched it on: %+v", got)
+	// A case variant of a gate is ignored (#884).
+	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"Enabled":true,"snow":{"Enabled":true},"Santa":{"enabled":false}}}}`)
+	if got.Enabled || got.Snow.Enabled || !got.Santa.Enabled {
+		t.Fatalf("a case-variant key switched something: %+v", got)
 	}
 }
 
-func TestSeasonalConfigFrequencyServed(t *testing.T) {
-	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":true,"minGapMinutes":5,"minHopKm":60}}}`)
-	if got != (SeasonalClientConfig{Enabled: true, MinGapMinutes: 5, MinHopKm: 60}) {
-		t.Fatalf("got %+v", got)
+func TestSeasonalConfigValuesServed(t *testing.T) {
+	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":true,`+
+		`"santa":{"enabled":true,"minGapMinutes":2.25,"minHopKm":60},`+
+		`"snow":{"enabled":true,"mode":"constant","flakesPerPacket":0,"baseRate":0.5,"maxFlakes":400}}}}`)
+	want := SeasonalClientConfig{
+		Enabled: true,
+		Santa:   SeasonalSantaConfig{Enabled: true, MinGapMinutes: 2.25, MinHopKm: 60},
+		Snow:    SeasonalSnowConfig{Enabled: true, Mode: "constant", FlakesPerPacket: 0, BaseRate: 0.5, MaxFlakes: 400},
+	}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	if n := seasonalWarnings(logs); n != 0 {
 		t.Fatalf("%d warnings: %s", n, logs)
 	}
-	// Both keys are in the served JSON next to enabled.
-	srv, router := setupTestServer(t)
-	srv.cfg = &Config{Seasonal: &got}
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest("GET", "/api/config/client", nil))
-	if !strings.Contains(w.Body.String(), `"seasonal":{"enabled":true,"minGapMinutes":5,"minHopKm":60}`) {
-		t.Fatalf("served block: %s", w.Body.String())
-	}
 }
 
-func TestSeasonalConfigFractionalMinutes(t *testing.T) {
-	for body, want := range map[string]float64{
-		`{"live":{"seasonal":{"minGapMinutes":0.5}}}`:  0.5,
-		`{"live":{"seasonal":{"minGapMinutes":2.25}}}`: 2.25,
-		`{"live":{"seasonal":{"minGapMinutes":120}}}`:  120,
-	} {
-		got, logs := seasonalClientFor(t, body)
-		if got.MinGapMinutes != want || got.MinHopKm != 100 {
-			t.Errorf("%s: got %+v", body, got)
-		}
-		if n := seasonalWarnings(logs); n != 0 {
-			t.Errorf("%s: %d warnings: %s", body, n, logs)
-		}
-	}
-}
-
-func TestSeasonalConfigFrequencyClampedWithOneWarning(t *testing.T) {
+func TestSeasonalConfigClampedWithOneWarning(t *testing.T) {
 	for _, tc := range []struct {
-		body       string
-		gap, hopKm float64
+		body string
+		want func(*SeasonalClientConfig)
 	}{
-		{`{"live":{"seasonal":{"minGapMinutes":0.1}}}`, 0.5, 100},
-		{`{"live":{"seasonal":{"minGapMinutes":0}}}`, 0.5, 100},
-		{`{"live":{"seasonal":{"minGapMinutes":-3}}}`, 0.5, 100},
-		{`{"live":{"seasonal":{"minGapMinutes":121}}}`, 120, 100},
-		{`{"live":{"seasonal":{"minGapMinutes":1e9}}}`, 120, 100},
-		{`{"live":{"seasonal":{"minHopKm":19.9}}}`, 10, 20},
-		{`{"live":{"seasonal":{"minHopKm":5000}}}`, 10, 1000},
+		{`{"santa":{"minGapMinutes":0.1}}`, func(c *SeasonalClientConfig) { c.Santa.MinGapMinutes = 0.5 }},
+		{`{"santa":{"minGapMinutes":-3}}`, func(c *SeasonalClientConfig) { c.Santa.MinGapMinutes = 0.5 }},
+		{`{"santa":{"minGapMinutes":1e9}}`, func(c *SeasonalClientConfig) { c.Santa.MinGapMinutes = 120 }},
+		{`{"santa":{"minHopKm":19.9}}`, func(c *SeasonalClientConfig) { c.Santa.MinHopKm = 20 }},
+		{`{"santa":{"minHopKm":5000}}`, func(c *SeasonalClientConfig) { c.Santa.MinHopKm = 1000 }},
+		{`{"snow":{"flakesPerPacket":-1}}`, func(c *SeasonalClientConfig) { c.Snow.FlakesPerPacket = 0 }},
+		{`{"snow":{"flakesPerPacket":11}}`, func(c *SeasonalClientConfig) { c.Snow.FlakesPerPacket = 10 }},
+		{`{"snow":{"flakesPerPacket":2.6}}`, func(c *SeasonalClientConfig) { c.Snow.FlakesPerPacket = 3 }},
+		{`{"snow":{"baseRate":-0.5}}`, func(c *SeasonalClientConfig) { c.Snow.BaseRate = 0 }},
+		{`{"snow":{"baseRate":99}}`, func(c *SeasonalClientConfig) { c.Snow.BaseRate = 10 }},
+		{`{"snow":{"maxFlakes":5}}`, func(c *SeasonalClientConfig) { c.Snow.MaxFlakes = 20 }},
+		{`{"snow":{"maxFlakes":1000}}`, func(c *SeasonalClientConfig) { c.Snow.MaxFlakes = 400 }},
 	} {
-		got, logs := seasonalClientFor(t, tc.body)
-		if got.MinGapMinutes != tc.gap || got.MinHopKm != tc.hopKm || got.Enabled {
-			t.Errorf("%s: got %+v, want gap %g hop %g", tc.body, got, tc.gap, tc.hopKm)
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":`+tc.body+`}}`)
+		want := seasonalDefaults()
+		tc.want(&want)
+		if got != want {
+			t.Errorf("%s: got %+v, want %+v", tc.body, got, want)
 		}
 		if n := seasonalWarnings(logs); n != 1 {
 			t.Errorf("%s: want 1 warning, got %d: %s", tc.body, n, logs)
 		}
 	}
-	// Both out of range: one warning each.
-	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"minGapMinutes":0.01,"minHopKm":1}}}`)
-	if got.MinGapMinutes != 0.5 || got.MinHopKm != 20 {
-		t.Errorf("both low: got %+v", got)
+	// Two out of range: one warning each.
+	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"santa":{"minGapMinutes":0.01},"snow":{"maxFlakes":1}}}}`)
+	if got.Santa.MinGapMinutes != 0.5 || got.Snow.MaxFlakes != 20 {
+		t.Errorf("two low: got %+v", got)
 	}
 	if n := seasonalWarnings(logs); n != 2 {
-		t.Errorf("both low: want 2 warnings, got %d: %s", n, logs)
+		t.Errorf("two low: want 2 warnings, got %d: %s", n, logs)
 	}
 }
 
-func TestSeasonalConfigFrequencyWrongTypeWarnsOnceAndKeepsDefault(t *testing.T) {
+func TestSeasonalConfigWrongTypeWarnsOnceAndKeepsDefault(t *testing.T) {
 	for _, v := range []string{`"5"`, `true`, `null`, `[5]`, `{"m":5}`} {
-		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":true,"minGapMinutes":`+v+`,"minHopKm":`+v+`}}}`)
-		if got != (SeasonalClientConfig{Enabled: true, MinGapMinutes: 10, MinHopKm: 100}) {
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"enabled":true,`+
+			`"santa":{"minGapMinutes":`+v+`,"minHopKm":`+v+`},`+
+			`"snow":{"flakesPerPacket":`+v+`,"baseRate":`+v+`,"maxFlakes":`+v+`}}}}`)
+		want := seasonalDefaults()
+		want.Enabled = true
+		if got != want {
 			t.Errorf("%s: got %+v, want the defaults", v, got)
 		}
-		if n := seasonalWarnings(logs); n != 2 || strings.Count(logs, "not a number") != 2 {
+		if n := seasonalWarnings(logs); n != 5 || strings.Count(logs, "not a number") != 5 {
 			t.Errorf("%s: want one warning per key, got %d: %s", v, n, logs)
 		}
 	}
 }
 
-func TestSeasonalConfigFrequencyMissingKeepsDefault(t *testing.T) {
-	for body, want := range map[string]SeasonalClientConfig{
-		`{"live":{"seasonal":{"enabled":true,"minHopKm":50}}}`:      {Enabled: true, MinGapMinutes: 10, MinHopKm: 50},
-		`{"live":{"seasonal":{"enabled":true,"minGapMinutes":15}}}`: {Enabled: true, MinGapMinutes: 15, MinHopKm: 100},
-		// A case variant is not the key (#884): it is missing (configkey
-		// reports it as ignored; no frequency warning).
-		`{"live":{"seasonal":{"MinGapMinutes":1,"minhopkm":30}}}`: {MinGapMinutes: 10, MinHopKm: 100},
+func TestSeasonalConfigUnknownModeFallsBackToActivity(t *testing.T) {
+	for _, v := range []string{`"Constant"`, `"blizzard"`, `""`, `1`, `null`, `true`} {
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"snow":{"enabled":true,"mode":`+v+`}}}}`)
+		if got.Snow.Mode != "activity" || !got.Snow.Enabled {
+			t.Errorf("mode %s: got %+v", v, got.Snow)
+		}
+		if n := seasonalWarnings(logs); n != 1 || !strings.Contains(logs, "snow.mode") {
+			t.Errorf("mode %s: want 1 warning, got %d: %s", v, n, logs)
+		}
+	}
+	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"snow":{"mode":"constant"}}}}`)
+	if got.Snow.Mode != "constant" || seasonalWarnings(logs) != 0 {
+		t.Fatalf("constant: got %+v: %s", got.Snow, logs)
+	}
+}
+
+func TestSeasonalConfigFlatKeysMigrateWithOneWarning(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		gap, hopKm float64
+		warnings   int
+	}{
+		// Both flat keys: read as santa.*, one migration warning.
+		{`{"enabled":true,"minGapMinutes":5,"minHopKm":60}`, 5, 60, 1},
+		{`{"minGapMinutes":15}`, 15, 100, 1},
+		// A santa.* key wins over its flat twin; still one warning.
+		{`{"minGapMinutes":5,"santa":{"minGapMinutes":20}}`, 20, 100, 1},
+		// A flat key out of range: the migration warning and the clamp.
+		{`{"minHopKm":5}`, 10, 20, 2},
 	} {
-		got, logs := seasonalClientFor(t, body)
-		if got != want {
-			t.Errorf("%s: got %+v, want %+v", body, got, want)
+		got, logs := seasonalClientFor(t, `{"live":{"seasonal":`+tc.body+`}}`)
+		if got.Santa.MinGapMinutes != tc.gap || got.Santa.MinHopKm != tc.hopKm {
+			t.Errorf("%s: got %+v, want gap %g hop %g", tc.body, got.Santa, tc.gap, tc.hopKm)
 		}
-		if n := seasonalWarnings(logs) - strings.Count(logs, configkey.IgnoredNote); n != 0 {
-			t.Errorf("%s: %d seasonal warnings: %s", body, n, logs)
+		if n := seasonalWarnings(logs); n != tc.warnings || strings.Count(logs, "belong under live.seasonal.santa") != 1 {
+			t.Errorf("%s: want %d warnings with one migration note, got %d: %s", tc.body, tc.warnings, n, logs)
 		}
+	}
+	// The served block has no flat keys.
+	got, _ := seasonalClientFor(t, `{"live":{"seasonal":{"minGapMinutes":5}}}`)
+	b, _ := json.Marshal(got)
+	if strings.Contains(string(b), `"seasonal":{"minGapMinutes"`) || strings.Count(string(b), "minGapMinutes") != 1 {
+		t.Fatalf("served: %s", b)
+	}
+}
+
+func TestSeasonalConfigMissingKeepsDefault(t *testing.T) {
+	// A case variant is not the key (#884): it is missing (configkey reports
+	// it as ignored; no value warning).
+	got, logs := seasonalClientFor(t, `{"live":{"seasonal":{"santa":{"MinGapMinutes":1},"snow":{"maxflakes":30}}}}`)
+	if got != seasonalDefaults() {
+		t.Errorf("got %+v", got)
+	}
+	if n := seasonalWarnings(logs) - strings.Count(logs, configkey.IgnoredNote); n != 0 {
+		t.Errorf("%d seasonal warnings: %s", n, logs)
 	}
 }

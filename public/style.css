@@ -555,6 +555,10 @@
    * light theme. Dark theme override is set in both dark-mode blocks below. */
   --shadow: rgba(0,0,0,0.3);
   --trace-ghost-color: #94a3b8;
+  /* Live seasonal snow (live-seasonal.js createSnow): on light tiles white
+   * alone vanishes, so light flakes are pale slate with a dark slate edge. */
+  --seasonal-snow: #e2e8f0;
+  --seasonal-snow-edge: rgba(51, 65, 85, 0.9);
   /* The sleigh (live-seasonal.js santaSvg); the same in both themes, with a
    * drop shadow for contrast. */
   --seasonal-deer: #8b5a2b;
@@ -755,6 +759,8 @@
     --hover-bg: rgba(255,255,255, 0.06);
     --shadow: rgba(0,0,0,0.5);
     --trace-ghost-color: #94a3b8;
+    --seasonal-snow: #f8fafc;
+    --seasonal-snow-edge: rgba(15, 23, 42, 0.35);
     /* #882 — Live scope palette, dark (keep both dark blocks in sync). */
     --scope-1: var(--mc-scope-dark-1, #3d8bfd);
     --scope-2: var(--mc-scope-dark-2, #3fd7a5);
@@ -884,6 +890,8 @@
   --hover-bg: rgba(255,255,255, 0.06);
   --shadow: rgba(0,0,0,0.5);
   --trace-ghost-color: #94a3b8;
+  --seasonal-snow: #f8fafc;
+  --seasonal-snow-edge: rgba(15, 23, 42, 0.35);
   /* #882 — Live scope palette, dark (keep both dark blocks in sync). */
   --scope-1: var(--mc-scope-dark-1, #3d8bfd);
   --scope-2: var(--mc-scope-dark-2, #3fd7a5);

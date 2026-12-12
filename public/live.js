@@ -2405,10 +2405,12 @@
   // window._liveDragMgr, which keeps the last mount's manager after destroy().
   let liveDragMgr = null;
   let momentsListening = false; // the customizer-change listener is on window
-  // Seasonal overlay (live-seasonal.js): the effect of this mount, null
-  // when the operator has it off, while the viewer has it off or under
-  // reduced motion. Operator off: nothing is created at all.
-  let seasonal = null;
+  // Seasonal overlay (live-seasonal.js): Santa and snow of this mount, each
+  // null when the operator has it off, while the viewer has it off or under
+  // reduced motion. Master switch off: nothing is created at all.
+  let seasonal = null;      // Santa
+  let seasonalSnow = null;
+  let seasonalFrames = null; // their shared rAF (createFrameBus)
   let seasonalMq = null; // the reduced-motion query listened to while it is on
   let _momentHl = null; // { layers, timer } of the last fly-to highlight
   // #883 M1 — kiosk mode (#/live?kiosk=1, live-kiosk.js). kioskOn is read
@@ -2590,8 +2592,10 @@
             <span id="matrixDesc" class="sr-only">Animate packet hex bytes flowing along paths like the Matrix</span>
             <label><input type="checkbox" id="liveMatrixRainToggle" aria-describedby="rainDesc"> Rain</label>
             <span id="rainDesc" class="sr-only">Matrix rain overlay — packets fall as hex columns</span>
-            <label id="liveSeasonalLabel" class="live-seasonal-label" style="display:none" title="Santa: a sleigh follows a packet with a long hop"><input type="checkbox" id="liveSeasonalToggle" aria-label="Santa's sleigh" aria-describedby="seasonalDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 12.5h11a2 2 0 0 0 2-2M4.5 12.5v-2M10.5 12.5v-2M3 10.5V5h4l2 3h4v2.5Z"/></svg></label>
+            <label id="liveSeasonalLabel" class="live-seasonal-label" style="display:none" title="Santa: a sleigh follows a packet with a long hop"><input type="checkbox" id="liveSeasonalToggle" aria-label="Santa's sleigh" aria-describedby="seasonalDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 12.5h11a2 2 0 0 0 2-2M4.5 12.5v-2M10.5 12.5v-2M3 10.5V5h4l2 3h4v2.5Z"/></svg> Santa</label>
             <span id="seasonalDesc" class="sr-only">Santa: when a packet takes a long hop, a sleigh follows it along its route</span>
+            <label id="liveSnowLabel" class="live-seasonal-label" style="display:none" title="Snow: snowfall over the map"><input type="checkbox" id="liveSnowToggle" aria-label="Snow" aria-describedby="snowDesc"> <svg class="live-seasonal-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13M2.4 4.75l11.2 6.5M2.4 11.25l11.2-6.5M6.3 2.6 8 4.2l1.7-1.6M6.3 13.4 8 11.8l1.7 1.6"/></svg> Snow</label>
+            <span id="snowDesc" class="sr-only">Snow: snowfall over the map</span>
             <label><input type="checkbox" id="liveAudioToggle" aria-describedby="audioDesc"> <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-music-note"/></svg> Audio</label>
             <span id="audioDesc" class="sr-only">Sonify packets — turn raw bytes into generative music</span>
             <label><input type="checkbox" id="liveFavoritesToggle" aria-describedby="favDesc"> ⭐ Favorites</label>
@@ -4965,6 +4969,7 @@
   // #881 M2 E2E: the moments controller and the map a card click moves.
   window._liveMoments = function() { return moments; };
   window._liveSeasonal = function() { return seasonal; };
+  window._liveSnow = function() { return seasonalSnow; };
   // #883 M1 E2E: the kiosk controller (stats() only).
   window._liveKiosk = function() { return kiosk; };
   window._liveGetMap = function() { return map; };
@@ -5160,56 +5165,93 @@
   }
 
   // Seasonal overlay. Waits for /api/config/client (window.MC_SEASONAL_CFG).
-  // With the operator's live.seasonal.enabled not true it returns before
-  // touching the DOM: no toggle, pane, loop or listener.
-  const SEASONAL_TITLE = 'Santa: a sleigh follows a packet with a long hop';
-  const SEASONAL_DESC = 'Santa: when a packet takes a long hop, a sleigh follows it along its route';
-  const SEASONAL_REDUCED = 'Santa is off because your system asks for reduced motion';
+  // With the operator's master switch (live.seasonal.enabled) not true it
+  // returns before touching the DOM: no toggle, pane, canvas, loop or
+  // listener. Under it, Santa and snow each have their own toggle, shown
+  // only when the operator has that effect on.
+  const SEASONAL_FX = {
+    santa: {
+      label: 'liveSeasonalLabel', toggle: 'liveSeasonalToggle', desc: 'seasonalDesc',
+      title: 'Santa: a sleigh follows a packet with a long hop',
+      text: 'Santa: when a packet takes a long hop, a sleigh follows it along its route',
+      reduced: 'Santa is off because your system asks for reduced motion',
+    },
+    snow: {
+      label: 'liveSnowLabel', toggle: 'liveSnowToggle', desc: 'snowDesc',
+      title: 'Snow: snowfall over the map',
+      text: 'Snow: snowfall over the map',
+      reduced: 'Snow is off because your system asks for reduced motion',
+    },
+  };
   async function initSeasonal(generation) {
     const S = window.LiveSeasonal;
     try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
-    if (!S || generation !== liveGeneration || !map || seasonal || seasonalMq) return;
-    if (!S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG) }).visible) return;
-    const label = document.getElementById('liveSeasonalLabel');
-    const toggle = document.getElementById('liveSeasonalToggle');
-    if (!label || !toggle || toggle.dataset.liveWired === '1') return;
-    toggle.dataset.liveWired = '1';
-    label.style.display = '';
-    toggle.addEventListener('change', () => {
-      try { localStorage.setItem(S.STORAGE_KEY, toggle.checked ? 'false' : 'true'); } catch (_) { /* quota */ }
-      applySeasonal();
-    });
+    if (!S || generation !== liveGeneration || !map || seasonal || seasonalSnow || seasonalMq) return;
+    const cfg = S.resolveConfig(window.MC_SEASONAL_CFG);
+    if (!cfg.enabled) return;
+    let shown = 0;
+    for (const fx of Object.keys(SEASONAL_FX)) {
+      if (!S.decide({ cfg, effect: fx }).visible) continue;
+      const label = document.getElementById(SEASONAL_FX[fx].label);
+      const toggle = document.getElementById(SEASONAL_FX[fx].toggle);
+      if (!label || !toggle || toggle.dataset.liveWired === '1') continue;
+      toggle.dataset.liveWired = '1';
+      label.style.display = '';
+      toggle.addEventListener('change', () => {
+        try { localStorage.setItem(S.STORAGE_KEYS[fx], toggle.checked ? 'false' : 'true'); } catch (_) { /* quota */ }
+        applySeasonal();
+      });
+      shown++;
+    }
+    if (!shown) return;
     seasonalMq = S.reducedMotionQuery(window);
     if (seasonalMq && seasonalMq.addEventListener) seasonalMq.addEventListener('change', applySeasonal);
     applySeasonal();
   }
 
-  // applySeasonal: the toggle and the effect from the viewer's choice and
-  // the reduced-motion query. Under reduced motion the toggle shows off and
-  // disabled with the reason; the saved choice is kept for later.
+  // applySeasonal: each shown toggle and its effect from the viewer's choice
+  // and the reduced-motion query. Under reduced motion a toggle shows off
+  // and disabled with the reason; the saved choice is kept for later.
   function applySeasonal() {
     const S = window.LiveSeasonal;
-    const label = document.getElementById('liveSeasonalLabel');
-    const toggle = document.getElementById('liveSeasonalToggle');
-    const desc = document.getElementById('seasonalDesc');
-    if (!S || !label || !toggle) return;
-    let userOff = false;
-    try { userOff = localStorage.getItem(S.STORAGE_KEY) === 'true'; } catch (_) { /* private mode */ }
-    const d = S.decide({ cfg: S.resolveConfig(window.MC_SEASONAL_CFG), userOff, reducedMotion: S.prefersReducedMotion(window) });
-    toggle.disabled = d.reduced;
-    toggle.checked = !d.reduced && !userOff;
-    label.title = d.reduced ? SEASONAL_REDUCED : SEASONAL_TITLE;
-    label.classList.toggle('is-disabled', d.reduced);
-    if (desc) desc.textContent = d.reduced ? SEASONAL_REDUCED : SEASONAL_DESC;
-    if (d.animate) startSeasonal(); else stopSeasonal();
+    if (!S) return;
+    const cfg = S.resolveConfig(window.MC_SEASONAL_CFG);
+    const reducedMotion = S.prefersReducedMotion(window);
+    for (const fx of Object.keys(SEASONAL_FX)) {
+      const t = SEASONAL_FX[fx];
+      const label = document.getElementById(t.label);
+      const toggle = document.getElementById(t.toggle);
+      const desc = document.getElementById(t.desc);
+      if (!label || !toggle || toggle.dataset.liveWired !== '1') continue;
+      let userOff = false;
+      try { userOff = localStorage.getItem(S.STORAGE_KEYS[fx]) === 'true'; } catch (_) { /* private mode */ }
+      const d = S.decide({ cfg, effect: fx, userOff, reducedMotion });
+      toggle.disabled = d.reduced;
+      toggle.checked = !d.reduced && !userOff;
+      label.title = d.reduced ? t.reduced : t.title;
+      label.classList.toggle('is-disabled', d.reduced);
+      if (desc) desc.textContent = d.reduced ? t.reduced : t.text;
+      if (fx === 'santa') { if (d.animate) startSeasonal(cfg); else stopSeasonal(); }
+      else if (d.animate) startSnow(cfg); else stopSnow();
+    }
   }
 
-  function startSeasonal() {
+  // seasonalFrameBus: one rAF per frame shared by Santa and snow.
+  function seasonalFrameBus() {
+    if (!seasonalFrames) {
+      seasonalFrames = window.LiveSeasonal.createFrameBus(
+        (fn) => requestAnimationFrame(fn), (id) => cancelAnimationFrame(id));
+    }
+    return seasonalFrames;
+  }
+
+  function startSeasonal(cfg) {
     if (seasonal || !map || !window.LiveSeasonal) return;
-    seasonal = window.LiveSeasonal.create({
-      doc: document, L, map,
-      // The operator's long-hop threshold and gap (live.seasonal).
-      cfg: window.LiveSeasonal.resolveConfig(window.MC_SEASONAL_CFG),
+    const bus = seasonalFrameBus();
+    seasonal = window.LiveSeasonal.createSanta({
+      doc: document, L, map, raf: bus.raf, caf: bus.caf,
+      // The operator's long-hop threshold and gap (live.seasonal.santa).
+      cfg: cfg.santa,
       // In step with the packet's dot (renderAnimations, tickDt).
       speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
@@ -5222,9 +5264,27 @@
     if (seasonal) { seasonal.stop(); seasonal = null; }
   }
 
-  // teardownSeasonal: on leaving Live, the effect and the media listener.
+  function startSnow(cfg) {
+    if (seasonalSnow || !map || !window.LiveSeasonal || !window.LiveCanvasOverlay) return;
+    const bus = seasonalFrameBus();
+    const rootStyle = () => getComputedStyle(document.documentElement);
+    seasonalSnow = window.LiveSeasonal.createSnow({
+      doc: document, win: window, L, map, raf: bus.raf, caf: bus.caf,
+      cfg: cfg.snow,
+      readVar: (name) => rootStyle().getPropertyValue(name),
+    });
+    seasonalSnow.start();
+  }
+
+  function stopSnow() {
+    if (seasonalSnow) { seasonalSnow.stop(); seasonalSnow = null; }
+  }
+
+  // teardownSeasonal: on leaving Live, both effects and the media listener.
   function teardownSeasonal() {
     stopSeasonal();
+    stopSnow();
+    seasonalFrames = null;
     if (seasonalMq && seasonalMq.removeEventListener) seasonalMq.removeEventListener('change', applySeasonal);
     seasonalMq = null;
   }
@@ -5607,8 +5667,9 @@
       }
     }
 
-    // --- Seasonal: a long hop may send Santa along this packet's route ---
+    // --- Seasonal: snow flakes; a long hop may send Santa along this route ---
     // santa = { path, onHop } when he follows allPaths[santa.path].
+    if (seasonalSnow) seasonalSnow.onPacket();
     var santa = seasonal ? seasonal.onPacket(window.LiveSeasonal.longestHop(allPaths), allPaths) : null;
 
     // --- Animate all unique paths simultaneously ---

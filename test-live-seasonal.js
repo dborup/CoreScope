@@ -1,15 +1,20 @@
 /* test-live-seasonal.js
- * Live seasonal overlay (Santa): unit tests for the real
- * public/live-seasonal.js: activation (live.seasonal.enabled only, off by
- * default; the old from/to keys ignored), the configurable Santa frequency
- * (minHopKm / minGapMinutes, SANTA's values as the fallback), the viewer
- * toggle and reduced motion, the long-hop trigger (threshold edges, short, unresolved, ghost,
- * uncertain and non-adjacent hops), the rate limit, and the flight that
- * follows the packet's route leg by leg in step with animatePath's per-hop
- * calls (speed, pause, stall watchdog, facing, own pane under the popups,
- * idle while it waits, removed on landing or stop). Loaded in a vm sandbox
- * with a fake DOM, a fake Leaflet map, a fake rAF, timers and clock. No
- * browser. The shared canvas overlay (Matrix Rain) is test-live-overlay.js.
+ * Live seasonal overlay (Santa and snow): unit tests for the real
+ * public/live-seasonal.js (and the real live-overlay.js under the snow):
+ * activation (the master switch live.seasonal.enabled, off by default;
+ * santa and snow each switched under it; the old from/to keys ignored), the
+ * configurable Santa frequency (santa.minHopKm / minGapMinutes, SANTA's
+ * values as the fallback), the two viewer toggles and reduced motion, the
+ * long-hop trigger (threshold edges, short, unresolved, ghost, uncertain
+ * and non-adjacent hops), the rate limit, the flight that follows the
+ * packet's route leg by leg in step with animatePath's per-hop calls
+ * (speed, pause, stall watchdog, facing, own pane under the popups, idle
+ * while it waits, removed on landing or stop), the shared frame bus, and
+ * the snow (activity vs constant, the cap at a 1000-packet burst, no rAF
+ * while idle in activity mode, its pane under tooltips and popups, hidden
+ * tab, resize). Loaded in a vm sandbox with a fake DOM, a fake Leaflet map,
+ * a fake rAF, timers and clock. No browser. The shared canvas overlay on
+ * its own (Matrix Rain) is test-live-overlay.js.
  */
 'use strict';
 const fs = require('fs');
@@ -34,76 +39,116 @@ function load() {
 const S = load();
 const near = (a, b, eps) => Math.abs(a - b) <= (eps == null ? 1e-6 : eps);
 
-section('LiveSeasonal — what is left');
+section('LiveSeasonal — the module');
 
-test('no snow, no canvas, no date window, no hex colours in the module', () => {
-  for (const k of ['SNOW', 'createSnow', 'flakeCap', 'burstSize', 'createRateMeter', 'touchOnly', 'DEFAULTS',
-    'inWindow', 'screenCrossing', 'planFlight', 'flightMs', 'santaRoute', 'longestRoute']) {
+test('no hex colours, no date window, no canvas of its own in the module', () => {
+  // Comments may name a colour; the code may not. Strip comments first.
+  const code = SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(code), 'colours come from the --seasonal-* CSS variables only');
+  assert.ok(!/\b(rgb|rgba|hsl|hsla)\(|['"](white|black)['"]/.test(code), 'no colour literals of any kind');
+  assert.ok(!/getMonth|getDate\(/.test(code), 'no date logic');
+  assert.ok(!/createElement\(['"]canvas/.test(code), 'the snow canvas is LiveCanvasOverlay\'s');
+  for (const k of ['DEFAULTS', 'inWindow', 'santaRoute', 'longestRoute', 'burstSize', 'createRateMeter', 'create']) {
     assert.strictEqual(S[k], undefined, k + ' still exported');
   }
-  assert.ok(!/snow|❄|LiveCanvasOverlay|getContext|<canvas|createElement\(['"]canvas/i.test(SRC), 'no snow or canvas left');
-  assert.ok(!/\bfrom:\s*'\d\d-\d\d'|getMonth|getDate\(/.test(SRC), 'no date logic');
-  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(SRC), 'colours come from the --seasonal-* CSS variables only');
-  assert.strictEqual(S.STORAGE_KEY, 'live-seasonal-off', 'the toggle keeps its localStorage key');
+  assert.strictEqual(S.STORAGE_KEY, 'live-seasonal-off', 'Santa keeps its localStorage key');
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.STORAGE_KEYS)), { santa: 'live-seasonal-off', snow: 'live-seasonal-snow-off' }, 'one key per toggle');
 });
 
 // ── Activation ────────────────────────────────────────────────────────────
 section('LiveSeasonal — activation');
 
-test('off by default: no config, an empty block, or anything but true', () => {
-  for (const raw of [null, undefined, {}, { enabled: false }, { enabled: 'true' }, { enabled: 1 }, 'on', []]) {
-    assert.strictEqual(S.resolveConfig(raw).enabled, false, JSON.stringify(raw));
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const DEFAULT_CFG = {
+  enabled: false,
+  santa: { enabled: true, longHopKm: 100, minGapMs: 600000 },
+  snow: { enabled: false, mode: 'activity', flakesPerPacket: 2, baseRate: 2, maxFlakes: 150 },
+};
+
+test('defaults: master off, Santa on and snow off under it', () => {
+  for (const raw of [null, undefined, {}, 'on', [], { santa: null, snow: [] }, { santa: 'x', snow: 5 }]) {
+    assert.deepStrictEqual(plain(S.resolveConfig(raw)), DEFAULT_CFG, JSON.stringify(raw));
   }
+});
+
+test('master switch: only a boolean true switches it on', () => {
+  for (const v of [false, 'true', 1, null]) assert.strictEqual(S.resolveConfig({ enabled: v }).enabled, false, String(v));
   assert.strictEqual(S.resolveConfig({ enabled: true }).enabled, true);
 });
 
+test('master off: neither toggle shows and nothing runs, whatever the effects say', () => {
+  const cfg = S.resolveConfig({ enabled: false, santa: { enabled: true }, snow: { enabled: true, mode: 'constant' } });
+  for (const effect of ['santa', 'snow']) {
+    const d = S.decide({ cfg, effect, userOff: false, reducedMotion: false });
+    assert.deepStrictEqual(plain(d), { visible: false, animate: false, reduced: false }, effect);
+  }
+  assert.strictEqual(S.decide({}).visible, false, 'no config at all');
+  assert.strictEqual(S.decide({ effect: 'snow' }).visible, false, 'no config at all');
+});
+
+test('each effect has its own switch under the master', () => {
+  const both = S.resolveConfig({ enabled: true, snow: { enabled: true } });
+  assert.strictEqual(S.decide({ cfg: both, effect: 'santa' }).visible, true);
+  assert.strictEqual(S.decide({ cfg: both, effect: 'snow' }).visible, true);
+  const snowOnly = S.resolveConfig({ enabled: true, santa: { enabled: false }, snow: { enabled: true } });
+  assert.strictEqual(S.decide({ cfg: snowOnly, effect: 'santa' }).visible, false);
+  assert.strictEqual(S.decide({ cfg: snowOnly, effect: 'snow' }).visible, true);
+  const santaOnly = S.resolveConfig({ enabled: true });
+  assert.strictEqual(S.decide({ cfg: santaOnly, effect: 'santa' }).visible, true);
+  assert.strictEqual(S.decide({ cfg: santaOnly, effect: 'snow' }).visible, false, 'snow is off by default');
+  for (const v of ['true', 1]) {
+    assert.strictEqual(S.resolveConfig({ enabled: true, snow: { enabled: v } }).snow.enabled, false, 'snow needs a boolean true');
+  }
+});
+
 test('the old from/to keys are ignored, whatever their value', () => {
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ enabled: true, from: '12-01', to: '01-06' }))),
-    { enabled: true, longHopKm: 100, minGapMs: 600000 });
-  assert.strictEqual(S.resolveConfig({ from: '01-01', to: '12-31' }).enabled, false);
-  const d = S.decide({ cfg: S.resolveConfig({ enabled: true, from: '01-01', to: '01-02' }), userOff: false, reducedMotion: false });
+  const c = S.resolveConfig({ enabled: true, from: '12-01', to: '01-06' });
+  assert.deepStrictEqual(plain(c), Object.assign({}, DEFAULT_CFG, { enabled: true }));
+  const d = S.decide({ cfg: S.resolveConfig({ enabled: true, from: '01-01', to: '01-02' }), effect: 'santa', userOff: false, reducedMotion: false });
   assert.strictEqual(d.animate, true, 'no date window decides anything');
 });
 
-test('frequency: the served minHopKm and minGapMinutes (fractions too) are used', () => {
-  const c = S.resolveConfig({ enabled: true, minGapMinutes: 0.5, minHopKm: 40 });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { enabled: true, longHopKm: 40, minGapMs: 30000 });
-  assert.strictEqual(S.resolveConfig({ enabled: true, minGapMinutes: 2.25 }).minGapMs, 135000);
+test('Santa frequency: the served santa.minHopKm and minGapMinutes (fractions too) are used', () => {
+  const c = S.resolveConfig({ enabled: true, santa: { minGapMinutes: 0.5, minHopKm: 40 } });
+  assert.deepStrictEqual(plain(c.santa), { enabled: true, longHopKm: 40, minGapMs: 30000 });
+  assert.strictEqual(S.resolveConfig({ santa: { minGapMinutes: 2.25 } }).santa.minGapMs, 135000);
 });
 
-test('frequency: a missing or unusable value falls back to SANTA', () => {
-  for (const raw of [null, undefined, {}, { enabled: true }, 'on', [],
-    { minGapMinutes: '5', minHopKm: '40' }, { minGapMinutes: null, minHopKm: null },
+test('Santa frequency: a missing or unusable value falls back to SANTA', () => {
+  for (const sa of [undefined, {}, { minGapMinutes: '5', minHopKm: '40' }, { minGapMinutes: null, minHopKm: null },
     { minGapMinutes: 0, minHopKm: -1 }, { minGapMinutes: NaN, minHopKm: Infinity }]) {
-    const c = S.resolveConfig(raw);
-    assert.strictEqual(c.longHopKm, S.SANTA.longHopKm, JSON.stringify(raw));
-    assert.strictEqual(c.minGapMs, S.SANTA.minGapMs, JSON.stringify(raw));
+    const c = S.resolveConfig({ enabled: true, santa: sa }).santa;
+    assert.strictEqual(c.longHopKm, S.SANTA.longHopKm, JSON.stringify(sa));
+    assert.strictEqual(c.minGapMs, S.SANTA.minGapMs, JSON.stringify(sa));
   }
-  // One value missing: only that one falls back.
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ minHopKm: 250 }))), { enabled: false, longHopKm: 250, minGapMs: 600000 });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(S.resolveConfig({ minGapMinutes: 15 }))), { enabled: false, longHopKm: 100, minGapMs: 900000 });
+  assert.deepStrictEqual(plain(S.resolveConfig({ santa: { minHopKm: 250 } }).santa), { enabled: true, longHopKm: 250, minGapMs: 600000 });
 });
 
-test('operator off: nothing shows and nothing flies', () => {
-  const d = S.decide({ cfg: S.resolveConfig({ enabled: false }), userOff: false, reducedMotion: false });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: false, animate: false, reduced: false });
-  assert.strictEqual(S.decide({}).visible, false, 'no config at all');
+test('snow values: served values are used; unusable ones are the defaults', () => {
+  const c = S.resolveConfig({ enabled: true, snow: { enabled: true, mode: 'constant', flakesPerPacket: 0, baseRate: 0.5, maxFlakes: 400 } });
+  assert.deepStrictEqual(plain(c.snow), { enabled: true, mode: 'constant', flakesPerPacket: 0, baseRate: 0.5, maxFlakes: 400 });
+  for (const bad of [{ mode: 'blizzard', flakesPerPacket: 11, baseRate: -1, maxFlakes: 19 },
+    { mode: 'Constant', flakesPerPacket: '2', baseRate: null, maxFlakes: 401 },
+    { mode: 1, flakesPerPacket: NaN, baseRate: Infinity, maxFlakes: '150' }]) {
+    assert.deepStrictEqual(plain(S.resolveConfig({ snow: bad }).snow), DEFAULT_CFG.snow, JSON.stringify(bad));
+  }
 });
 
-test('operator on: the toggle shows and Santa may fly', () => {
-  const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff: false, reducedMotion: false });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: true, animate: true, reduced: false });
+test('the viewer toggles: each effect off on its own', () => {
+  const cfg = S.resolveConfig({ enabled: true, snow: { enabled: true } });
+  const santaOff = S.decide({ cfg, effect: 'santa', userOff: true, reducedMotion: false });
+  const snowOn = S.decide({ cfg, effect: 'snow', userOff: false, reducedMotion: false });
+  assert.deepStrictEqual(plain(santaOff), { visible: true, animate: false, reduced: false });
+  assert.deepStrictEqual(plain(snowOn), { visible: true, animate: true, reduced: false });
 });
 
-test('the viewer toggle off: the toggle shows, no sleigh', () => {
-  const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff: true, reducedMotion: false });
-  assert.strictEqual(d.visible, true); assert.strictEqual(d.animate, false); assert.strictEqual(d.reduced, false);
-});
-
-test('reduced motion: the toggle shows as disabled (reduced), no sleigh, whatever the saved choice', () => {
-  for (const userOff of [false, true]) {
-    const d = S.decide({ cfg: S.resolveConfig({ enabled: true }), userOff, reducedMotion: true });
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(d)), { visible: true, animate: false, reduced: true });
+test('reduced motion: both toggles show as disabled (reduced), nothing runs, whatever the saved choice', () => {
+  const cfg = S.resolveConfig({ enabled: true, snow: { enabled: true } });
+  for (const effect of ['santa', 'snow']) {
+    for (const userOff of [false, true]) {
+      const d = S.decide({ cfg, effect, userOff, reducedMotion: true });
+      assert.deepStrictEqual(plain(d), { visible: true, animate: false, reduced: true }, effect);
+    }
   }
 });
 
@@ -437,7 +482,7 @@ const LONG_PATHS = () => [
 
 test('nothing flies before start()', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   const paths = LONG_PATHS();
   assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
   assert.strictEqual(s.santaFlying(), false);
@@ -445,7 +490,7 @@ test('nothing flies before start()', () => {
 
 test('a long hop: Santa follows the path that holds it, through the per-hop hook', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   const paths = LONG_PATHS();
   const r = s.onPacket(S.longestHop(paths), paths);
@@ -461,7 +506,7 @@ test('a long hop: Santa follows the path that holds it, through the per-hop hook
 
 test('short and missing hops fly nothing, and make nothing, however many', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   const short = [{ hopPositions: [at(0, 5, 2), at(1, 5, 2.5)] }];
   for (let i = 0; i < 500; i++) {
@@ -476,7 +521,7 @@ test('short and missing hops fly nothing, and make nothing, however many', () =>
 
 test('after a flight, the next long hop waits 10 minutes', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
   const r = s.onPacket(S.longestHop(paths), paths);
@@ -491,13 +536,13 @@ test('after a flight, the next long hop waits 10 minutes', () => {
 
 test('no flight without a map or while the tab is hidden', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   e.doc.hidden = true;
   let paths = LONG_PATHS();
   assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
   e.doc.hidden = false;
-  const noMap = S.create(Object.assign(e.deps(), { map: null }));
+  const noMap = S.createSanta(Object.assign(e.deps(), { map: null }));
   noMap.start();
   paths = LONG_PATHS();
   assert.strictEqual(noMap.onPacket(S.longestHop(paths), paths), null);
@@ -508,7 +553,7 @@ test('no flight without a map or while the tab is hidden', () => {
 test('a packet whose path will not be drawn (animation cap) sends no sleigh', () => {
   const e = flightEnv();
   let room = false;
-  const s = S.create(Object.assign(e.deps(), { canAnimate: () => room }));
+  const s = S.createSanta(Object.assign(e.deps(), { canAnimate: () => room }));
   s.start();
   let paths = LONG_PATHS();
   assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null);
@@ -519,7 +564,7 @@ test('a packet whose path will not be drawn (animation cap) sends no sleigh', ()
 
 test('a flight that never starts gives its gap back; one that flew does not', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
   assert.ok(s.onPacket(S.longestHop(paths), paths));
@@ -547,19 +592,19 @@ function flyAndLand(e, s, paths) {
 
 test('a custom threshold is honoured: 40.5 km flies, 39.9 km does not', () => {
   const e = flightEnv();
-  const s = S.create(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, minHopKm: 40 }) }));
+  const s = S.createSanta(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, santa: { minHopKm: 40 } }).santa }));
   s.start();
   assert.strictEqual(s.onPacket(S.longestHop(hopPath(39.9)), hopPath(39.9)), null);
   flyAndLand(e, s, hopPath(40.5));
-  const dflt = S.create(e.deps());
+  const dflt = S.createSanta(e.deps());
   dflt.start();
   assert.strictEqual(dflt.onPacket(S.longestHop(hopPath(60)), hopPath(60)), null, 'the default threshold (100 km) blocks 60 km');
 });
 
 test('a custom gap is honoured: 30 s instead of 10 min', () => {
   const e = flightEnv();
-  const s = S.create(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, minGapMinutes: 0.5 }) }));
-  const dflt = S.create(e.deps());
+  const s = S.createSanta(Object.assign(e.deps(), { cfg: S.resolveConfig({ enabled: true, santa: { minGapMinutes: 0.5 } }).santa }));
+  const dflt = S.createSanta(e.deps());
   s.start(); dflt.start();
   const t0 = e.now();
   flyAndLand(e, s, LONG_PATHS());
@@ -574,9 +619,9 @@ test('a custom gap is honoured: 30 s instead of 10 min', () => {
 });
 
 test('no cfg (or an incomplete one): the SANTA defaults', () => {
-  for (const cfg of [undefined, { enabled: true }, { longHopKm: 0, minGapMs: NaN }]) {
+  for (const cfg of [undefined, { enabled: true }, { longHopKm: 0, minGapMs: NaN }, S.resolveConfig(null).santa]) {
     const e = flightEnv();
-    const s = S.create(Object.assign(e.deps(), { cfg }));
+    const s = S.createSanta(Object.assign(e.deps(), { cfg }));
     s.start();
     assert.strictEqual(s.onPacket(S.longestHop(hopPath(99.9)), hopPath(99.9)), null, JSON.stringify(cfg) + ': under 100 km');
     const t0 = e.now();
@@ -590,7 +635,7 @@ test('no cfg (or an incomplete one): the SANTA defaults', () => {
 
 test('stop() lands a sleigh in flight and stops packets sending another', () => {
   const e = flightEnv();
-  const s = S.create(e.deps());
+  const s = S.createSanta(e.deps());
   s.start();
   let paths = LONG_PATHS();
   s.onPacket(S.longestHop(paths), paths).onHop(0, 4);
@@ -603,6 +648,294 @@ test('stop() lands a sleigh in flight and stops packets sending another', () => 
   e.tick(3600000);
   paths = LONG_PATHS();
   assert.strictEqual(s.onPacket(S.longestHop(paths), paths), null, 'stopped: no flight');
+});
+
+// ── Frame bus ─────────────────────────────────────────────────────────────
+section('LiveSeasonal — one rAF for Santa and snow');
+
+function realFrames() {
+  let id = 0, calls = 0;
+  const frames = new Map();
+  return {
+    raf: (fn) => { calls++; frames.set(++id, fn); return id; },
+    caf: (k) => { frames.delete(k); },
+    tick: (t) => { const due = [...frames.values()]; frames.clear(); due.forEach((fn) => fn(t)); },
+    pending: () => frames.size,
+    calls: () => calls,
+  };
+}
+
+test('createFrameBus: several loops, one real rAF per frame; none while nothing waits', () => {
+  const r = realFrames();
+  const bus = S.createFrameBus(r.raf, r.caf);
+  assert.strictEqual(r.calls(), 0, 'nothing asked yet');
+  const seen = [];
+  const a = () => { seen.push('a'); bus.raf(a); };
+  const b = () => { seen.push('b'); };
+  bus.raf(a); bus.raf(b);
+  assert.strictEqual(r.calls(), 1, 'two loops, one request');
+  r.tick(16);
+  assert.deepStrictEqual(seen, ['a', 'b']);
+  assert.strictEqual(r.calls(), 2, 'a asked again: one more');
+  const k = bus.raf(b);
+  bus.caf(k);
+  assert.strictEqual(r.pending(), 1, 'a still waits: the real frame stays');
+  assert.strictEqual(bus.pending(), 1);
+});
+
+test('createFrameBus: cancelling the last waiting callback cancels the real frame', () => {
+  const r = realFrames();
+  const bus = S.createFrameBus(r.raf, r.caf);
+  const k = bus.raf(() => { throw new Error('cancelled'); });
+  bus.caf(k);
+  assert.strictEqual(r.pending(), 0);
+  assert.strictEqual(bus.pending(), 0);
+  r.tick(16);
+});
+
+// ── Snow ──────────────────────────────────────────────────────────────────
+section('LiveSeasonal — snow');
+
+const OVERLAY_SRC = fs.readFileSync(path.join(__dirname, 'public/live-overlay.js'), 'utf8');
+function loadOverlay() {
+  const ctx = { window: {}, console, Math, Number, String, Array, Object };
+  vm.createContext(ctx);
+  vm.runInContext(OVERLAY_SRC, ctx, { filename: 'public/live-overlay.js' });
+  return ctx.window.LiveCanvasOverlay;
+}
+const OVERLAY = loadOverlay();
+
+function snowEnv(snowCfg, opts) {
+  opts = opts || {};
+  const r = realFrames();
+  const bus = S.createFrameBus(r.raf, r.caf);
+  const listeners = { doc: {}, win: {} };
+  const on = (bag) => ({
+    addEventListener(t, fn) { (bag[t] = bag[t] || new Set()).add(fn); },
+    removeEventListener(t, fn) { if (bag[t]) bag[t].delete(fn); },
+  });
+  const ops = { fill: 0, stroke: 0, arcs: 0, fillStyle: [], strokeStyle: [] };
+  const ctx2d = {
+    clearRect() {}, beginPath() {}, moveTo() {}, arc() { ops.arcs++; },
+    fill() { ops.fill++; ops.fillStyle.push(this.fillStyle); }, stroke() { ops.stroke++; ops.strokeStyle.push(this.strokeStyle); },
+  };
+  const canvases = [];
+  const doc = Object.assign({ hidden: false,
+    createElement(t) {
+      assert.strictEqual(t, 'canvas');
+      const c = { tagName: t, width: 0, height: 0, style: {}, attrs: {}, removed: false,
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getContext() { return ctx2d; },
+        remove() { this.removed = true; if (this.parent) this.parent.children = this.parent.children.filter((x) => x !== this); } };
+      canvases.push(c);
+      return c;
+    } }, on(listeners.doc));
+  const win = on(listeners.win);
+  const container = { clientWidth: 800, clientHeight: 600 };
+  const panes = {};
+  let offset = { x: 0, y: 0 };
+  const map = {
+    getContainer: () => container,
+    getPane: (n) => panes[n],
+    createPane: (n) => { panes[n] = { style: {}, children: [], appendChild(c) { c.parent = this; this.children.push(c); return c; } }; return panes[n]; },
+    containerPointToLayerPoint: (p) => ({ x: p[0] - offset.x, y: p[1] - offset.y }),
+  };
+  const L = { DomUtil: { setPosition(el, p) { el.pos = { x: p.x, y: p.y }; } } };
+  const vars = Object.assign({ '--seasonal-snow': 'var-snow', '--seasonal-snow-edge': 'var-edge' }, opts.vars || {});
+  let t = 1000;
+  const env = {
+    r, bus, doc, win, listeners, container, panes, canvases, ops, map,
+    cfg: Object.assign({}, S.resolveConfig({ snow: Object.assign({ enabled: true }, snowCfg || {}) }).snow),
+    pan(x, y) { offset = { x, y }; },
+    tick(dt) { t += dt; r.tick(t); },
+    run(ms, dt) { dt = dt || 34; for (let i = 0; i < ms; i += dt) env.tick(dt); },
+    fire(bag, type) { for (const fn of [...(listeners[bag][type] || [])]) fn(); },
+  };
+  env.snow = S.createSnow({ map, L, doc, win, raf: bus.raf, caf: bus.caf, cfg: env.cfg, overlay: OVERLAY,
+    readVar: (n) => (n in vars ? vars[n] : '') });
+  return env;
+}
+
+test('activity: no packet, no flake, no rAF; packets bring flakesPerPacket each', () => {
+  const e = snowEnv({ mode: 'activity', flakesPerPacket: 3 });
+  e.snow.start();
+  assert.strictEqual(e.snow.mode(), 'activity');
+  assert.ok(e.snow.canvas(), 'a canvas');
+  e.run(5000);
+  assert.strictEqual(e.r.calls(), 0, 'no rAF before a packet');
+  assert.strictEqual(e.snow.count(), 0);
+  e.snow.onPacket(); e.snow.onPacket();
+  assert.strictEqual(e.snow.count(), 6, '3 per packet');
+  assert.strictEqual(e.r.pending(), 1, 'one frame asked');
+});
+
+test('activity: the loop stops when the last flake has fallen; idle means no rAF at all', () => {
+  const e = snowEnv({ mode: 'activity' });
+  e.snow.start();
+  for (let i = 0; i < 20; i++) e.snow.onPacket();
+  e.run(2000);
+  assert.ok(e.snow.count() > 0 && e.snow.running(), 'falling');
+  e.run(60000, 100); // the slowest flake (20 px/s) falls 600 px in 30 s
+  assert.strictEqual(e.snow.count(), 0, 'all fallen');
+  assert.strictEqual(e.snow.running(), false);
+  assert.strictEqual(e.r.pending(), 0, 'no frame waiting');
+  const calls = e.r.calls();
+  e.run(30000, 100);
+  assert.strictEqual(e.r.calls(), calls, 'idle: not one rAF more');
+  e.snow.onPacket();
+  assert.strictEqual(e.r.pending(), 1, 'a packet wakes it');
+});
+
+test('constant: it keeps snowing at baseRate with no packets at all', () => {
+  const e = snowEnv({ mode: 'constant', baseRate: 2, flakesPerPacket: 0 });
+  e.snow.start();
+  assert.strictEqual(e.snow.mode(), 'constant');
+  assert.strictEqual(e.r.pending(), 1, 'it runs from the start');
+  e.run(10000);
+  const n10 = e.snow.count();
+  assert.ok(n10 >= 17 && n10 <= 21, '2 a second for 10 s: ' + n10);
+  e.run(120000, 100);
+  assert.ok(e.snow.running() && e.snow.count() > 0, 'still snowing after 2 minutes');
+  e.snow.onPacket();
+  assert.ok(e.snow.count() > 0);
+});
+
+test('constant: packets add flakesPerPacket on top of the steady snow', () => {
+  const e = snowEnv({ mode: 'constant', baseRate: 1, flakesPerPacket: 5 });
+  e.snow.start();
+  const before = e.snow.count();
+  e.snow.onPacket();
+  assert.strictEqual(e.snow.count(), before + 5);
+});
+
+test('constant with baseRate 0 is activity: it idles with no packets', () => {
+  const e = snowEnv({ mode: 'constant', baseRate: 0 });
+  e.snow.start();
+  assert.strictEqual(e.snow.mode(), 'activity');
+  e.run(5000);
+  assert.strictEqual(e.r.calls(), 0);
+});
+
+test('the cap holds at a 1000-packet burst, in both modes', () => {
+  for (const mode of ['activity', 'constant']) {
+    const e = snowEnv({ mode, flakesPerPacket: 10, baseRate: 10, maxFlakes: 150 });
+    e.snow.start();
+    for (let i = 0; i < 1000; i++) e.snow.onPacket();
+    assert.strictEqual(e.snow.count(), 150, mode + ': at the cap');
+    for (let k = 0; k < 200; k++) {
+      for (let i = 0; i < 5; i++) e.snow.onPacket();
+      e.tick(34);
+      assert.ok(e.snow.count() <= 150, mode + ': over the cap: ' + e.snow.count());
+    }
+  }
+  const big = snowEnv({ flakesPerPacket: 10, maxFlakes: 400 });
+  big.snow.start();
+  for (let i = 0; i < 1000; i++) big.snow.onPacket();
+  assert.strictEqual(big.snow.count(), 400);
+});
+
+test('flakesPerPacket 0: packets bring no snow and no rAF', () => {
+  const e = snowEnv({ flakesPerPacket: 0 });
+  e.snow.start();
+  for (let i = 0; i < 100; i++) e.snow.onPacket();
+  assert.strictEqual(e.snow.count(), 0);
+  assert.strictEqual(e.r.calls(), 0);
+});
+
+test('its own pane under tooltips (650) and popups (700), never interactive; the canvas is in it', () => {
+  const e = snowEnv({});
+  e.snow.start();
+  const pane = e.panes.seasonalSnow;
+  assert.ok(pane, 'a seasonalSnow pane');
+  assert.ok(Number(pane.style.zIndex) < 650 && Number(pane.style.zIndex) > 600, 'above markers, under tooltips: ' + pane.style.zIndex);
+  assert.ok(Number(pane.style.zIndex) < 640, 'under the sleigh');
+  assert.strictEqual(pane.style.pointerEvents, 'none');
+  const c = e.snow.canvas();
+  assert.strictEqual(pane.children[0], c, 'the canvas is in the pane');
+  assert.ok(/pointer-events:none/.test(c.style.cssText));
+  assert.strictEqual(c.attrs['aria-hidden'], 'true');
+  assert.strictEqual(c.width, 800); assert.strictEqual(c.height, 600);
+});
+
+test('the canvas stays on the map container when the map pans', () => {
+  const e = snowEnv({});
+  e.snow.start();
+  e.pan(120, -40);
+  e.snow.onPacket();
+  e.tick(34);
+  assert.deepStrictEqual(e.snow.canvas().pos, { x: -120, y: 40 });
+});
+
+test('resize: the canvas follows the map container', () => {
+  const e = snowEnv({});
+  e.snow.start();
+  e.container.clientWidth = 375; e.container.clientHeight = 560;
+  e.fire('win', 'resize');
+  assert.strictEqual(e.snow.canvas().width, 375);
+  e.container.clientWidth = 500; // a panel resize: no window event
+  e.snow.onPacket(); e.tick(34);
+  assert.strictEqual(e.snow.canvas().width, 500);
+  assert.strictEqual(e.snow.canvas().height, 560);
+});
+
+test('a hidden tab: no frame, and packets add nothing', () => {
+  const e = snowEnv({ mode: 'constant' });
+  e.snow.start();
+  e.run(1000);
+  e.doc.hidden = true; e.fire('doc', 'visibilitychange');
+  assert.strictEqual(e.r.pending(), 0, 'paused');
+  const n = e.snow.count();
+  e.snow.onPacket();
+  assert.strictEqual(e.snow.count(), n, 'dropped, not queued');
+  e.doc.hidden = false; e.fire('doc', 'visibilitychange');
+  assert.strictEqual(e.r.pending(), 1, 'resumed');
+});
+
+test('colours from --seasonal-snow / --seasonal-snow-edge; one fill and one stroke per frame', () => {
+  const e = snowEnv({});
+  e.snow.start();
+  for (let i = 0; i < 10; i++) e.snow.onPacket();
+  e.tick(34);
+  assert.strictEqual(e.ops.fill, 1); assert.strictEqual(e.ops.stroke, 1);
+  assert.strictEqual(e.ops.fillStyle[0], 'var-snow');
+  assert.strictEqual(e.ops.strokeStyle[0], 'var-edge');
+  const bare = snowEnv({}, { vars: { '--seasonal-snow': '', '--seasonal-snow-edge': '' } });
+  bare.snow.start(); bare.snow.onPacket(); bare.tick(34);
+  assert.strictEqual(bare.ops.fill, 0, 'no variable, nothing painted (no colour of its own)');
+});
+
+test('stop: canvas, frame and listeners gone; packets after stop add nothing', () => {
+  const e = snowEnv({ mode: 'constant' });
+  e.snow.start();
+  e.run(1000);
+  const c = e.snow.canvas();
+  e.snow.stop();
+  assert.ok(c.removed, 'canvas removed');
+  assert.strictEqual(e.panes.seasonalSnow.children.length, 0);
+  assert.strictEqual(e.r.pending(), 0, 'no frame');
+  for (const bag of ['doc', 'win']) for (const k of Object.keys(e.listeners[bag])) assert.strictEqual(e.listeners[bag][k].size, 0, bag + ' ' + k);
+  e.snow.onPacket();
+  assert.strictEqual(e.snow.count(), 0);
+  assert.strictEqual(e.snow.canvas(), null);
+  e.snow.start();
+  assert.ok(e.snow.canvas(), 'it can start again');
+  e.snow.stop();
+});
+
+test('Santa and snow share one rAF per frame', () => {
+  const e = snowEnv({ mode: 'constant' });
+  const f = flightEnv();
+  const santa = S.createSanta(Object.assign(f.deps(), { raf: e.bus.raf, caf: e.bus.caf }));
+  e.snow.start(); santa.start();
+  const paths = LONG_PATHS();
+  santa.onPacket(S.longestHop(paths), paths).onHop(0, 4);
+  assert.ok(e.bus.pending() >= 2, 'both wait for a frame');
+  assert.strictEqual(e.r.pending(), 1, 'one real rAF');
+  const before = e.r.calls();
+  for (let i = 0; i < 10; i++) e.tick(16);
+  assert.strictEqual(e.r.calls() - before, 10, 'one real rAF per frame for both');
+  santa.stop(); e.snow.stop();
+  assert.strictEqual(e.r.pending(), 0);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

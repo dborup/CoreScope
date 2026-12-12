@@ -1,6 +1,8 @@
 /* === CoreScope — live-overlay.js === */
 /* A full-container canvas for Live's particle effects (Matrix Rain in
- * live.js).
+ * live.js, the seasonal snow in live-seasonal.js). The canvas takes the
+ * size of `container` and goes into `parent` (default: the container; the
+ * snow puts it into a Leaflet pane so it stays under the popups).
  *
  * What it owns, so no effect has to get it right on its own:
  *   - a hard particle cap (maxParticles, a number or a function read on
@@ -30,6 +32,7 @@
     var raf = opts.raf || function (fn) { return win.requestAnimationFrame(fn); };
     var caf = opts.caf || function (id) { win.cancelAnimationFrame(id); };
     var container = opts.container;
+    var parent = opts.parent || container;
     var minFrameMs = opts.minFrameMs || 0;
     var canvas = null, ctx = null, rafId = null, lastDraw = 0, drawing = false;
     var particles = [];
@@ -83,7 +86,7 @@
         canvas.style.cssText = 'position:absolute;inset:0;z-index:' + (opts.zIndex == null ? 1 : opts.zIndex) + ';pointer-events:none;';
         if (canvas.setAttribute) canvas.setAttribute('aria-hidden', 'true');
         fit();
-        container.appendChild(canvas);
+        parent.appendChild(canvas);
         ctx = canvas.getContext('2d');
         particles = [];
         lastDraw = 0;

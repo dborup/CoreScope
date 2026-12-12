@@ -1,46 +1,64 @@
 /* === CoreScope — live-seasonal.js === */
-/* Live's seasonal overlay: now and then a small sleigh with Santa follows a
- * packet with a long hop along that packet's route on the map.
+/* Live's seasonal overlay: Santa (now and then a small sleigh follows a
+ * packet with a long hop along that packet's route on the map) and snow.
  *
- * Activation: config.json live.seasonal { enabled, minGapMinutes, minHopKm }
- * (served as /api/config/client `seasonal`, window.MC_SEASONAL_CFG), off
- * unless the operator sets enabled to true. minHopKm and minGapMinutes
- * (validated and clamped by the server) become this mount's long-hop
- * threshold and gap (resolveConfig); SANTA's values are only the fallback
- * when a value is missing. Off: live.js creates nothing at all (no toggle,
- * pane, rAF or listener). On: the sleigh toggle shows and the viewer may
- * turn Santa off (localStorage live-seasonal-off). Under reduced motion the
- * toggle shows off and disabled, with the reason, and nothing flies; live.js
- * follows changes of the media query.
+ * Activation: config.json live.seasonal { enabled, santa: { enabled,
+ * minGapMinutes, minHopKm }, snow: { enabled, mode, flakesPerPacket,
+ * baseRate, maxFlakes } } (validated and clamped by the server, served as
+ * /api/config/client `seasonal`, window.MC_SEASONAL_CFG; resolveConfig
+ * fills a missing or unusable value with the default). The top-level
+ * enabled is the master switch, off unless the operator sets it to true.
+ * Master off: live.js creates nothing at all (no toggle, pane, canvas, rAF
+ * or listener). Under it, each effect has its own switch (santa on, snow off
+ * by default), and an effect that is on gets its own viewer toggle in
+ * Live's options ("Santa", localStorage live-seasonal-off; "Snow",
+ * live-seasonal-snow-off). Under reduced motion both toggles show off and
+ * disabled, with the reason, and nothing moves; live.js follows changes of
+ * the media query.
  *
- * Trigger: only a packet group with a long hop, a resolved link between
- * two consecutive known positions on its route (longestHop: both ends known,
- * neither a ghost nor an uncertain 1-byte hop, adjacent on the route by the
- * `seq` live.js resolveHopPositions puts on each entry) of at least
- * the configured long-hop threshold (default SANTA.longHopKm). One sleigh at
- * a time, at least the configured gap (default SANTA.minGapMs) between
- * starts. On staging (72 h, Denmark) long links come in bursts: >= 100 km
- * is a median 14 packets an hour but 80 at p90, so the gap is what sets
- * the rate: 5 min about 8-10 flights an hour, 10 min about 4, 15 min about
- * 3, 30 min about 2.
+ * Santa's trigger: only a packet group with a long hop, a resolved link
+ * between two consecutive known positions on its route (longestHop: both
+ * ends known, neither a ghost nor an uncertain 1-byte hop, adjacent on the
+ * route by the `seq` live.js resolveHopPositions puts on each entry) of at
+ * least santa.minHopKm. One sleigh at a time, at least santa.minGapMinutes
+ * between starts. On staging (72 h, Denmark) long links come in bursts:
+ * >= 100 km is a median 14 packets an hour but 80 at p90, so the gap is
+ * what sets the rate: 5 min about 8-10 flights an hour, 10 min about 4,
+ * 15 min about 3, 30 min about 2.
  *
- * Flight: the sleigh follows the packet. onPacket returns { path, onHop }
- * and live.js passes onHop to animatePath for that path (the one with the
- * long hop), so the sleigh starts each leg when the packet does and takes
- * the packet's own leg time (SANTA.legMs, scaled by the VCR speed, held
- * while paused), straight in projected space as the packet's dot is. On
- * each leg the sprite is mirrored and rotated to face its way. After the
- * last hop it fades out. It only takes a packet whose path will be drawn
- * (deps.canAnimate: animatePath skips a path past its concurrency cap); a
- * watchdog lands it if the animation never starts (the gap is then given
- * back) or stalls. A Leaflet marker in its own pane under the tooltip and popup panes,
- * never interactive; our own small inline SVG (santaSvg), coloured by the
- * --seasonal-* CSS variables only.
+ * Santa's flight: the sleigh follows the packet. onPacket returns { path,
+ * onHop } and live.js passes onHop to animatePath for that path (the one
+ * with the long hop), so the sleigh starts each leg when the packet does
+ * and takes the packet's own leg time (SANTA.legMs, scaled by the VCR
+ * speed, held while paused), straight in projected space as the packet's
+ * dot is. On each leg the sprite is mirrored and rotated to face its way.
+ * After the last hop it fades out. It only takes a packet whose path will
+ * be drawn (deps.canAnimate: animatePath skips a path past its concurrency
+ * cap); a watchdog lands it if the animation never starts (the gap is then
+ * given back) or stalls. A Leaflet marker in its own pane (640) under the
+ * tooltip (650) and popup (700) panes, never interactive; our own small
+ * inline SVG (santaSvg), coloured by the --seasonal-* CSS variables only.
  *
- * Cost: no canvas, and no loop while no sleigh flies. Per packet group
- * onPacket is one pass over that group's resolved positions (already built
- * for the packet animation) and a few comparisons. A flight moves one marker
- * with one rAF, at most once per gap: one DOM node at a time.
+ * Snow (createSnow): one canvas in its own Leaflet pane (620: above the
+ * markers, under the sleigh, the tooltips and the popups; pointer-events
+ * none), kept on the map's container each frame, so it never paints over a
+ * popup. "activity": snow.flakesPerPacket flakes per packet group and
+ * nothing else; with no flake left the loop stops (no rAF, no timer).
+ * "constant": a steady snow.baseRate flakes a second plus the packet
+ * flakes. Hard cap snow.maxFlakes (a new flake past it is dropped, O(1)).
+ * The canvas, the cap, the idle loop, the resize and visibilitychange
+ * listeners (paused while the tab is hidden) are LiveCanvasOverlay's
+ * (live-overlay.js). Colours from --seasonal-snow and --seasonal-snow-edge,
+ * read at most once a second; no colour in this file.
+ *
+ * Frames: createFrameBus gives Santa and snow one requestAnimationFrame per
+ * frame between them, and none while neither has a frame due.
+ *
+ * Cost: master off, nothing. Per packet group Santa's onPacket is one pass
+ * over that group's resolved positions (already built for the packet
+ * animation) and a few comparisons; snow's is at most flakesPerPacket
+ * pushes. A flight moves one marker, at most once per gap. Snow draws all
+ * flakes as one path, one fill and one stroke, at most ~30 fps.
  *
  * Every dependency is injected so the logic runs in a vm sandbox
  * (test-live-seasonal.js). Customizer settings for these values come later
@@ -51,25 +69,43 @@
 (function () {
   var SANTA = { longHopKm: 100, minGapMs: 600000, legMs: 660, landMs: 400, stallMs: 4000 };
 
+  var SNOW = { mode: 'activity', flakesPerPacket: 2, baseRate: 2, maxFlakes: 150, minFrameMs: 33, colorMs: 1000 };
+  var STORAGE_KEYS = { santa: 'live-seasonal-off', snow: 'live-seasonal-snow-off' };
+
   // ── Activation ───────────────────────────────────────────────────────────
-  // resolveConfig: only a boolean true switches it on. longHopKm and
-  // minGapMs from the served minHopKm and minGapMinutes; a missing value
-  // (or one that is not a positive number) falls back to SANTA's.
+  // resolveConfig: the served block with every value usable. Only a boolean
+  // true switches the master or snow on; Santa is on unless santa.enabled is
+  // false. A missing or unusable value is the default (the server has
+  // already clamped and warned).
   function positive(v) { return typeof v === 'number' && isFinite(v) && v > 0; }
+  function inRange(v, lo, hi) { return typeof v === 'number' && isFinite(v) && v >= lo && v <= hi; }
+  function obj(v) { return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
   function resolveConfig(raw) {
-    var o = raw && typeof raw === 'object' ? raw : {};
+    var o = obj(raw), sa = obj(o.santa), sn = obj(o.snow);
     return {
       enabled: o.enabled === true,
-      longHopKm: positive(o.minHopKm) ? o.minHopKm : SANTA.longHopKm,
-      minGapMs: positive(o.minGapMinutes) ? o.minGapMinutes * 60000 : SANTA.minGapMs,
+      santa: {
+        enabled: sa.enabled !== false,
+        longHopKm: positive(sa.minHopKm) ? sa.minHopKm : SANTA.longHopKm,
+        minGapMs: positive(sa.minGapMinutes) ? sa.minGapMinutes * 60000 : SANTA.minGapMs,
+      },
+      snow: {
+        enabled: sn.enabled === true,
+        mode: sn.mode === 'constant' ? 'constant' : 'activity',
+        flakesPerPacket: inRange(sn.flakesPerPacket, 0, 10) ? Math.round(sn.flakesPerPacket) : SNOW.flakesPerPacket,
+        baseRate: inRange(sn.baseRate, 0, 10) ? sn.baseRate : SNOW.baseRate,
+        maxFlakes: inRange(sn.maxFlakes, 20, 400) ? Math.round(sn.maxFlakes) : SNOW.maxFlakes,
+      },
     };
   }
 
-  // decide: visible = the toggle shows; animate = Santa may fly;
-  // reduced = the toggle shows off and disabled.
+  // decide for one effect ('santa' or 'snow'): visible = its toggle shows
+  // (the master and the effect are on); animate = it may run; reduced = the
+  // toggle shows off and disabled.
   function decide(o) {
     var cfg = o.cfg || resolveConfig(null);
-    var visible = cfg.enabled;
+    var fx = cfg[o.effect === 'snow' ? 'snow' : 'santa'];
+    var visible = !!(cfg.enabled && fx && fx.enabled);
     return { visible: visible, animate: visible && !o.userOff && !o.reducedMotion, reduced: visible && !!o.reducedMotion };
   }
 
@@ -278,11 +314,11 @@
     };
   }
 
-  // create: the effect for one Live mount. Nothing flies before start() or
+  // createSanta: Santa for one Live mount. Nothing flies before start() or
   // after stop(); stop() lands a sleigh that is in the air. deps.cfg is
-  // resolveConfig's result: its longHopKm and minGapMs (SANTA's without).
-  function create(deps) {
-    var cfg = deps.cfg || resolveConfig(null);
+  // resolveConfig(...).santa: its longHopKm and minGapMs (SANTA's without).
+  function createSanta(deps) {
+    var cfg = deps.cfg || resolveConfig(null).santa;
     var longHopKm = positive(cfg.longHopKm) ? cfg.longHopKm : SANTA.longHopKm;
     var minGapMs = positive(cfg.minGapMs) ? cfg.minGapMs : SANTA.minGapMs;
     var now = deps.now || function () { return performance.now(); };
@@ -319,11 +355,143 @@
     };
   }
 
+
+  // ── Frames ───────────────────────────────────────────────────────────────
+  // createFrameBus: raf/caf for several loops that share one real
+  // requestAnimationFrame per frame. No callback waiting, no frame asked.
+  function createFrameBus(raf, caf) {
+    var queue = new Map(), seq = 0, id = null;
+    function run(t) {
+      id = null;
+      var q = queue;
+      queue = new Map();
+      q.forEach(function (fn) { fn(t); });
+    }
+    return {
+      raf: function (fn) {
+        var k = ++seq;
+        queue.set(k, fn);
+        if (id == null) id = raf(run);
+        return k;
+      },
+      caf: function (k) {
+        queue.delete(k);
+        if (!queue.size && id != null) { caf(id); id = null; }
+      },
+      pending: function () { return queue.size; },
+    };
+  }
+
+  // ── Snow ─────────────────────────────────────────────────────────────────
+  // createSnow: snow for one Live mount. deps: { map, L, doc, win, raf, caf,
+  // cfg (resolveConfig(...).snow), readVar(name), overlay }. The canvas sits
+  // in the map's seasonalSnow pane and is moved onto the map container's
+  // top-left each frame (the pane pans with the map).
+  function createSnow(deps) {
+    var O = deps.overlay || window.LiveCanvasOverlay;
+    var cfg = deps.cfg || resolveConfig(null).snow;
+    var map = deps.map, L = deps.L;
+    var constant = cfg.mode === 'constant' && cfg.baseRate > 0;
+    var color = '', edge = '', colorAt = -Infinity, acc = 0;
+    var ov = null, container = map.getContainer();
+
+    function pane() {
+      var p = map.getPane('seasonalSnow') || map.createPane('seasonalSnow');
+      p.style.zIndex = '620'; // above markers (600), under the sleigh (640), tooltips (650) and popups (700)
+      p.style.pointerEvents = 'none';
+      return p;
+    }
+    function place(canvas) {
+      if (canvas.width !== container.clientWidth || canvas.height !== container.clientHeight) {
+        canvas.width = container.clientWidth;
+        canvas.height = container.clientHeight;
+      }
+      L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+    }
+    function flake(W, fromPacket) {
+      var r = 1.4 + Math.random() * 2.4;
+      return {
+        x: Math.random() * W,
+        y: -r - Math.random() * (fromPacket ? 40 : 10),
+        r: r,
+        vy: 20 + Math.random() * 28 + r * 4, // px/s
+        drift: 6 + Math.random() * 14,       // px/s of sideways sway
+        phase: Math.random() * 6.283,
+        wave: 30 + Math.random() * 40,
+      };
+    }
+    // The colours are read at most once a second, not per frame, so a theme
+    // switch shows within a second without a getComputedStyle per frame.
+    function readColors(t) {
+      if (t - colorAt < SNOW.colorMs) return;
+      colorAt = t;
+      color = String(deps.readVar('--seasonal-snow') || '').trim();
+      edge = String(deps.readVar('--seasonal-snow-edge') || '').trim();
+    }
+    function draw(ctx, W, H, t, list, dt) {
+      place(ov.canvas());
+      if (constant) {
+        acc += cfg.baseRate * dt / 1000;
+        while (acc >= 1) { acc -= 1; ov.add(flake(W, false)); }
+      }
+      readColors(t);
+      var s = dt / 1000;
+      ctx.beginPath();
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        p.y += p.vy * s;
+        p.x += Math.sin(p.phase + p.y / p.wave) * p.drift * s;
+        if (p.y - p.r > H) { p.dead = true; continue; }
+        ctx.moveTo(p.x + p.r, p.y);
+        ctx.arc(p.x, p.y, p.r, 0, 6.283);
+      }
+      if (!color) return; // no --seasonal-snow: nothing to paint with
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = color;
+      ctx.fill();
+      if (edge) { ctx.lineWidth = 0.75; ctx.strokeStyle = edge; ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+
+    return {
+      start: function () {
+        if (ov) return;
+        acc = 0; colorAt = -Infinity;
+        ov = O.create({
+          container: container, parent: pane(), doc: deps.doc, win: deps.win, raf: deps.raf, caf: deps.caf,
+          id: 'liveSeasonalCanvas', zIndex: 0, minFrameMs: SNOW.minFrameMs,
+          maxParticles: cfg.maxFlakes,
+          // activity: nothing is ever due, so the loop stops with the last flake.
+          isDue: function () { return constant; },
+          draw: draw,
+        });
+        ov.start();
+        if (ov.canvas()) place(ov.canvas());
+      },
+      stop: function () {
+        if (ov) ov.stop();
+        ov = null; acc = 0;
+      },
+      // onPacket: once per packet group. Stops at the cap: O(flakesPerPacket).
+      onPacket: function () {
+        var c = ov && ov.canvas();
+        if (!c) return;
+        for (var i = 0; i < cfg.flakesPerPacket; i++) if (!ov.add(flake(c.width, true))) break;
+      },
+      count: function () { return ov ? ov.count() : 0; },
+      running: function () { return !!ov && ov.running(); },
+      canvas: function () { return ov ? ov.canvas() : null; },
+      mode: function () { return constant ? 'constant' : 'activity'; },
+    };
+  }
+
   window.LiveSeasonal = {
-    SANTA: SANTA, STORAGE_KEY: 'live-seasonal-off',
+    SANTA: SANTA, SNOW: SNOW, STORAGE_KEY: STORAGE_KEYS.santa, STORAGE_KEYS: STORAGE_KEYS,
     resolveConfig: resolveConfig, decide: decide,
     prefersReducedMotion: prefersReducedMotion, reducedMotionQuery: reducedMotionQuery,
     createSantaGate: createSantaGate, hopKm: hopKm, longestHop: longestHop,
-    spriteTransform: spriteTransform, santaSvg: santaSvg, flySanta: flySanta, create: create,
+    spriteTransform: spriteTransform, santaSvg: santaSvg, flySanta: flySanta,
+    createSanta: createSanta,
+    createFrameBus: createFrameBus, createSnow: createSnow,
   };
 })();
