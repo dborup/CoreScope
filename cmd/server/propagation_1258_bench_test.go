@@ -68,7 +68,8 @@ func BenchmarkPropagationHistory_Chunk_1258(b *testing.B) {
 			b.StartTimer()
 		}
 		t0 := time.Now()
-		rows, err := db.conn.QueryContext(context.Background(), q, int64(c*propHistChunk), from, int64(1<<62))
+		// chunk c, newest first: ids (c+1)*propHistChunk down to c*propHistChunk+1
+		rows, err := db.conn.QueryContext(context.Background(), q, int64((c+1)*propHistChunk+1), int64(1), from, int64(1<<62))
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -324,8 +325,8 @@ func TestPropagationHistory_WalkLargeDB_1258(t *testing.T) {
 	defer db.conn.Close()
 	s := NewPacketStore(db, &PacketStoreConfig{RetentionHours: 168})
 	s.config = &Config{Retention: &RetentionConfig{PacketDays: 30}}
-	var obsMax, txN, obsN int64
-	if err := db.conn.QueryRow(`SELECT MAX(id), (SELECT COUNT(*) FROM observations) FROM observations`).Scan(&obsMax, &obsN); err != nil {
+	var obsMax, txMax, txN, obsN int64
+	if err := db.conn.QueryRow(`SELECT MAX(id), (SELECT COUNT(*) FROM observations), (SELECT MAX(id) FROM transmissions) FROM observations`).Scan(&obsMax, &obsN, &txMax); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.conn.QueryRow(`SELECT COUNT(*) FROM transmissions`).Scan(&txN)
@@ -339,7 +340,7 @@ func TestPropagationHistory_WalkLargeDB_1258(t *testing.T) {
 	days := 30
 	fromUnix := (time.Now().Unix()/3600 - int64(days)*24 + 1) * 3600
 	t0 := time.Now()
-	nTx, nObs, err := s.propWalkHistory(context.Background(), fromUnix, obsMax, days)
+	nTx, nObs, _, err := s.propWalkHistory(context.Background(), fromUnix, obsMax, txMax, days)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +366,7 @@ func TestPropagationHistory_WalkLargeDB_1258(t *testing.T) {
 	_ = db.conn.QueryRow(`SELECT COALESCE(MIN(id), 0), COALESCE(MAX(id), 0) FROM transmissions WHERE first_seen >= ?`, from).Scan(&lo, &hi)
 	var locked []time.Duration
 	for i := 0; i < 50; i++ {
-		rows, err := db.conn.Query(q, lo+(hi-lo)*int64(i)/50, from, obsMax)
+		rows, err := db.conn.Query(q, lo+(hi-lo)*int64(i)/50+propHistChunk+1, lo, from, obsMax)
 		if err != nil {
 			t.Fatal(err)
 		}

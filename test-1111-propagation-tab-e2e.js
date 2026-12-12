@@ -412,8 +412,15 @@ async function main() {
       await page.unroute(isProp, walking);
       const offered = await page.$$eval('.prop-an-win-btn', (bs) => bs.filter((b) => !b.hidden).map((b) => b.getAttribute('data-win')));
       assert.deepEqual(offered, ['24h', '72h', '7d', '14d', '30d']);
+      // #1298 review F2: wait for the hours=720 answer drawn, not for "30
+      // days", which the loading text "(12 of 30 days)" already contains.
+      const answered = page.waitForResponse((res) => isProp(new URL(res.url())) && new URL(res.url()).searchParams.get('hours') === '720');
       await page.click('.prop-an-win-btn[data-win="30d"]');
-      await page.waitForFunction(() => /30 days/.test(document.querySelector('.prop-an-status').textContent));
+      await answered;
+      await page.waitForFunction(() => {
+        const t = document.querySelector('.prop-an-status').textContent;
+        return !/Loading/.test(t) && /in the last 30 days/.test(t);
+      });
       assert.equal(await page.getAttribute('.prop-an-win-btn[data-win="30d"]', 'aria-pressed'), 'true');
       assert.equal(await page.textContent('.prop-an-status'), '2 openings in the last 30 days · longest link 397 km');
       assert(/^Long links per hour, 720 hours/.test(await page.getAttribute('.prop-an-svg', 'aria-label')));

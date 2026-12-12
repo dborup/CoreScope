@@ -475,10 +475,10 @@ func TestPropagationHistory_StopDuringWalk_1258(t *testing.T) {
 	if len(applied) != 4 {
 		t.Fatalf("chunks after the cancel: %v", applied)
 	}
-	// Chunks 0..2 (25, 20 and 15 days back) were classified, chunk 3 (10
-	// days back) was not.
-	if h := s.GetPropagation(720).History; !h.Loading || h.DaysLoaded != 14 {
-		t.Fatalf("a cancelled walk: %+v, want loading with 14 days", h)
+	// Newest first: chunks 0..2 (1 hour, 5 and 10 days back) were
+	// classified, chunk 3 (15 days back) was not.
+	if h := s.GetPropagation(720).History; !h.Loading || h.DaysLoaded != 10 {
+		t.Fatalf("a cancelled walk: %+v, want loading with 10 days", h)
 	}
 	if e := propEdgeOf(s.GetPropagation(720), s.GetPropagation(720).TopEdges, "a1b2", "c3d4"); e == nil || e.Packets != 3 {
 		t.Fatalf("the chunk read when stop came was classified: %+v", s.GetPropagation(720).TopEdges)
@@ -509,9 +509,10 @@ func TestPropagationHistory_StatusWhileLoading_1258(t *testing.T) {
 		seen = append(seen, s.GetPropagation(24).History)
 	}
 	propHistStart(t, s)
-	// from is 719 hours before now's hour: day 25 back is 4 whole days in.
-	// The hour before now is 29 whole days in; 30 only once the walk is done.
-	want := []int{0, 4, 9, 14, 19, 24, 29}
+	// Newest first, from the window's end (the end of now's hour, 30
+	// minutes on): 10 minutes and 1 hour back are no whole day yet, day 5
+	// back is 5 whole days, and so on; 30 only once the walk is done.
+	want := []int{0, 0, 0, 5, 10, 15, 20}
 	if len(seen) != len(want) {
 		t.Fatalf("status per chunk: %+v", seen)
 	}
@@ -668,18 +669,18 @@ func TestPropagationHistory_LockSlices_1258(t *testing.T) {
 	propHistTx(t, db, 3, 2000, RouteFlood, now.Add(-2*time.Hour), paths(300)...)
 	propHistTx(t, db, 4, 3000, RouteFlood, now.Add(-2*time.Hour), paths(100)...)
 	s := propHistStore(db, 48, 30, now)
-	rows, err := db.conn.Query(propHistQuery(db, propHistChunk), 0, "2000-01-01T00:00:00", 1<<40)
+	rows, err := db.conn.Query(propHistQuery(db, propHistChunk), 1<<40, 0, "2000-01-01T00:00:00", 1<<40)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := &propHistBatch{observers: map[string]struct{}{}}
 	n, last, err := b.read(rows)
 	rows.Close()
-	if err != nil || n != 4 || last != 4 {
+	if err != nil || n != 4 || last != 1 { // newest first: 4, 3, 2, 1
 		t.Fatalf("read: %d %d %v", n, last, err)
 	}
 	obs, slices := s.propApplyHistory(b)
-	if obs != propHistLockObs+800 || slices != 3 { // [612] [300] [300 100]
+	if obs != propHistLockObs+800 || slices != 3 { // [100 300] [300] [612]
 		t.Fatalf("classified %d observations in %d slices, want %d in 3", obs, slices, propHistLockObs+800)
 	}
 	if s.prop.hist.maxHold.Load() <= 0 {

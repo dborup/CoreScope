@@ -253,7 +253,7 @@ Long links heard in lifted conditions (temperature inversions, tropospheric duct
 
 This tab covers the whole network: the filters above do not apply. Pick the period with its own buttons: **24 h**, **72 h**, **7 days** (the default), **14 days** or **30 days**. The tab looks back as far as the site keeps packets in its database (`retention.packetDays`), at least 14 and at most 31 days; **30 days** is only offered when the site keeps that many.
 
-**The status line** says how many openings there were and the longest link. After a restart the site reads its history from the database in the background; until it is done the status line says **Loading history… (N of 30 days)** and the tab checks every 15 seconds. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
+**The status line** says how many openings there were and the longest link. After a restart the site reads its history from the database in the background, newest days first, so the recent days are complete early and the older ones fill in behind them; until it is done the status line says **Loading history… (N of 30 days)** and the tab checks every 15 seconds. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
 
 **Hours:** one bar per hour.
 - Bar height is the number of distinct long links in that hour, leaving out the 2 busiest nodes.

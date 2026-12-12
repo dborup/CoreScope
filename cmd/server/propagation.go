@@ -283,13 +283,13 @@ type propagationIndex struct {
 	judgeSlot chan struct{}
 	judgeRuns atomic.Int64 // propJudge runs (tests, benches)
 	// observers is every observer id the index was told of: the store's
-	// (byObserver, merged when its size changes) and the history walk's
+	// (byObserver, merged when byObserverGen changes) and the history walk's
 	// rows (#1258). The resolver knows all of them, so the store and the
 	// walk resolve alike. At most one entry per row of the observers table.
-	observers map[string]struct{}
-	storeObsN int // len(s.byObserver) when it was last merged
-	hist      propHistory
-	refs      []propObsRef // scratch (addTxAfter)
+	observers   map[string]struct{}
+	storeObsGen uint64 // s.byObserverGen when byObserver was last merged
+	hist        propHistory
+	refs        []propObsRef // scratch (addTxAfter)
 }
 
 func newPropagationIndex() *propagationIndex {
@@ -298,6 +298,9 @@ func newPropagationIndex() *propagationIndex {
 		short:     make(map[propNodeKey]*propNbrRow, 256),
 		marks:     make(map[int][]propEdgeKey, 256),
 		observers: make(map[string]struct{}, 64),
+		// Not a generation the store has: the first hook merges whatever
+		// byObserver holds, also when a test filled it directly.
+		storeObsGen: ^uint64(0),
 
 		judgeSlot: make(chan struct{}, 1),
 	}
@@ -475,8 +478,10 @@ func propHexNibble(c byte) (byte, bool) {
 // byObserver) and prop.mu.
 func (s *PacketStore) propResolverLocked(nodes []nodeInfo) *propResolver {
 	ix := s.prop
-	if n := len(s.byObserver); n != ix.storeObsN {
-		ix.storeObsN = n
+	// A generation, not len(byObserver): an observer that replaces an
+	// evicted one keeps the length (review F1).
+	if g := s.byObserverGen; g != ix.storeObsGen {
+		ix.storeObsGen = g
 		for id := range s.byObserver {
 			ix.addObserver(id)
 		}
@@ -737,19 +742,27 @@ func (r *propResolver) edgeKey(a, b int32) (propEdgeKey, bool) {
 	return propEdgeKey{pb, pa}, true
 }
 
-func propHasKey(list []propEdgeKey, k propEdgeKey) bool {
-	for _, x := range list {
+func propHasKey(list []propEdgeKey, k propEdgeKey) bool { return propKeyIndex(list, k) >= 0 }
+
+// propKeyIndex is k's index in list, -1 if it is not there.
+func propKeyIndex(list []propEdgeKey, k propEdgeKey) int {
+	for i, x := range list {
 		if x == k {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // applyPairs folds one observation's pairs into the index. txEdges holds
 // the long edges already counted for this transmission; a new one is
 // appended and counted. Returns the updated list.
-func (ix *propagationIndex) applyPairs(r *propResolver, pairs []propPair, hour int32, ts int64, txEdges []propEdgeKey) []propEdgeKey {
+//
+// revive is how many of txEdges' first keys were counted already: one of
+// them whose edge has no packets (the LRU dropped it) gets its packet back.
+// The others are counted by someone else later (the history walk, #1258
+// review round 1).
+func (ix *propagationIndex) applyPairs(r *propResolver, pairs []propPair, hour int32, ts int64, txEdges []propEdgeKey, revive int) []propEdgeKey {
 	for _, p := range pairs {
 		if propNear(p.km) {
 			if !p.obsEdge {
@@ -804,10 +817,10 @@ func (ix *propagationIndex) applyPairs(r *propResolver, pairs []propPair, hour i
 				}
 			}
 		}
-		if !propHasKey(txEdges, k) {
+		if i := propKeyIndex(txEdges, k); i < 0 {
 			txEdges = append(txEdges, k)
 			e.packets++
-		} else if e.packets == 0 {
+		} else if e.packets == 0 && i < revive {
 			e.packets = 1 // the LRU dropped it after this transmission counted it
 		}
 	}
@@ -871,7 +884,6 @@ func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
 			return
 		}
 	}
-	ix.gen++ // a new neighbour, or one replacing the least recently heard
 	i, replaced := len(row.nbrs), false
 	if i < propNbrCap {
 		row.nbrs = append(row.nbrs, propNbr{k: nbr})
@@ -883,8 +895,17 @@ func (ix *propagationIndex) markShort(pk, nbr propNodeKey, hour int32) {
 				i = j
 			}
 		}
+		// A neighbour heard before every kept one was last heard does not
+		// replace one: the row keeps the propNbrCap most recently heard in
+		// any ingest order, also when the history walk goes newest first
+		// (#1258 review F3). Live ingest comes in time order and gets here
+		// only for a late reception.
+		if hour < row.nbrs[i].hours.last {
+			return
+		}
 		row.nbrs[i] = propNbr{k: nbr}
 	}
+	ix.gen++ // a new neighbour, or one replacing the least recently heard
 	row.pfx[i] = p
 	row.nbrs[i].hours.set(hour)
 	row.order(i, replaced)
@@ -1022,7 +1043,7 @@ func (ix *propagationIndex) classifyTx(r *propResolver, tx *StoreTx, newMark boo
 	for _, o := range tx.Observations {
 		ix.pairs = ix.classifyObs(r, tx, o, ix.pairs[:0])
 		if len(ix.pairs) > 0 {
-			edges = ix.applyPairs(r, ix.pairs, hour, ts, edges)
+			edges = ix.applyPairs(r, ix.pairs, hour, ts, edges, len(edges))
 		}
 	}
 	if len(edges) > 0 {
@@ -1076,26 +1097,48 @@ func (ix *propagationIndex) addObs(r *propResolver, tx *StoreTx, o *StoreObs, pe
 		return
 	}
 	prior, marked := ix.marks[tx.ID]
+	revive := len(prior)
+	if marked && ix.hist.walkPending(tx) {
+		// A mark live ingest made before the walk reached tx holds the
+		// walk's keys too, uncounted: nothing in it is revived (#1258
+		// review round 1, a second live observation).
+		revive = 0
+	}
 	if !marked && propHasLong(ix.pairs) {
-		for _, other := range tx.Observations {
-			if other == o {
-				continue
-			}
-			if _, later := pending[other]; later {
-				continue // added by the same poll, classified after o
-			}
-			ix.pairs2 = ix.classifyObs(r, tx, other, ix.pairs2[:0])
-			for _, p := range ix.pairs2 {
-				if p.km >= propLongHopKm {
-					if k, _ := r.edgeKey(p.a, p.b); !propHasKey(prior, k) {
-						prior = append(prior, k)
+		// The observations the history walk has still to classify count
+		// as counted (the walk counts them), but come last: their edges
+		// may not exist yet, and are not revived (#1258 review round 1).
+		walk := ix.hist.walkPending(tx)
+		for pass := 0; pass < 2; pass++ {
+			for _, other := range tx.Observations {
+				if other == o {
+					continue
+				}
+				if _, later := pending[other]; later {
+					continue // added by the same poll, classified after o
+				}
+				if (walk && int64(other.ID) <= ix.hist.obsMax) != (pass == 1) {
+					continue
+				}
+				ix.pairs2 = ix.classifyObs(r, tx, other, ix.pairs2[:0])
+				for _, p := range ix.pairs2 {
+					if p.km >= propLongHopKm {
+						if k, _ := r.edgeKey(p.a, p.b); !propHasKey(prior, k) {
+							prior = append(prior, k)
+						}
 					}
 				}
+			}
+			if pass == 0 {
+				revive = len(prior)
+			}
+			if !walk {
+				break
 			}
 		}
 	}
 	before := len(prior)
-	edges := ix.applyPairs(r, ix.pairs, hour, ts, prior)
+	edges := ix.applyPairs(r, ix.pairs, hour, ts, prior, revive)
 	if len(edges) > before || (!marked && len(edges) > 0) {
 		if before == 0 && len(edges) > 0 {
 			if b := ix.bucket(hour); b != nil {

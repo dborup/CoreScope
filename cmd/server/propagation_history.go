@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,8 +18,13 @@ import (
 // The index is fed by the packet store's ingest, so after a restart it
 // knew only the store's retentionHours. The walk seeds it from the DB
 // instead: every transmission first seen in the window (propWindowDays,
-// from retention.packetDays, at most 31 days), in id order and in chunks of
-// propHistChunk transmissions, through the same addTx as a bulk load.
+// from retention.packetDays, at most 31 days), newest first and in chunks
+// of propHistChunk transmissions, through the same addTx as a bulk load.
+// Newest first, so the recent days (the default 7-day view, the store's
+// own window) are complete after the first chunks and the older days fill
+// in behind them (review F3). If a read fails, the store's in-memory
+// observations stand in for the part of the window not walked yet
+// (propHistFallback, review F4).
 //
 // Who classifies what is decided by observation id, so nothing is counted
 // twice and no lock is needed to decide it. StartPropagationHistory reads
@@ -61,6 +67,7 @@ const (
 type propHistory struct {
 	obsMax  int64               // observations up to this id are the walk's; 0 = no walk. Under prop.mu
 	txMax   int64               // the largest transmission id when obsMax was read. Under prop.mu
+	below   int64               // the walk has classified the window's transmissions from this id up. Under prop.mu
 	kept    map[uint64]struct{} // keep's record while the walk runs, nil after. Under prop.mu
 	seed    maphash.Seed
 	days    atomic.Int32
@@ -70,6 +77,7 @@ type propHistory struct {
 	done    chan struct{}                        // closed when the walk has ended (set by StartPropagationHistory)
 	chunk   int                                  // transmissions per chunk; 0 = propHistChunk (tests)
 	hook    func(ctx context.Context, chunk int) // tests: called once a chunk is read, before it is classified
+	readErr func(chunk int) error                // tests: a non-nil error fails the read of that chunk
 }
 
 // keepKey identifies an observation of transmission txID by observer and
@@ -98,6 +106,14 @@ func (h *propHistory) keep(refs []propObsRef) {
 			h.kept[h.keepKey(a.tx.ID, a.obs)] = struct{}{}
 		}
 	}
+}
+
+// walkPending reports whether the walk (or its fallback) has still to
+// classify tx's observations up to obsMax: it runs and has not reached tx
+// (review round 1: live ingest must not revive an edge only those
+// observations have, as if it had been counted). Caller holds prop.mu.
+func (h *propHistory) walkPending(tx *StoreTx) bool {
+	return h.kept != nil && int64(tx.ID) < h.below
 }
 
 // dropKept removes from tx (a walked one) the observations the store's
@@ -156,7 +172,7 @@ func (s *PacketStore) StartPropagationHistory() (stop func()) {
 	}
 	days := propWindowDays(s.config)
 	ix.mu.Lock()
-	ix.hist.obsMax, ix.hist.txMax = obsMax, txMax
+	ix.hist.obsMax, ix.hist.txMax, ix.hist.below = obsMax, txMax, txMax+1
 	ix.hist.kept, ix.hist.seed = make(map[uint64]struct{}, 64), maphash.MakeSeed()
 	ix.mu.Unlock()
 	ix.hist.days.Store(int32(days))
@@ -175,15 +191,20 @@ func (s *PacketStore) StartPropagationHistory() (stop func()) {
 		}
 		t0 := time.Now()
 		fromUnix := (s.propNow().Unix()/3600 - int64(days)*24 + 1) * 3600
-		txs, obs, err := s.propWalkHistory(ctx, fromUnix, obsMax, days)
+		txs, obs, below, err := s.propWalkHistory(ctx, fromUnix, obsMax, txMax, days)
+		if err != nil && ctx.Err() == nil {
+			// What was walked stays. The rest of the window is classified
+			// from the store's memory: its retentionHours, what a start
+			// without the walk had. Older days are missing until they age
+			// out; the next start walks again.
+			ftx, fobs := s.propHistFallback(ctx, fromUnix, obsMax, below)
+			log.Printf("[propagation] history: walk failed after %d transmissions: %v; classified %d transmissions (%d observations) from memory instead", txs, err, ftx, fobs)
+		}
 		switch {
 		case ctx.Err() != nil:
 			log.Printf("[propagation] history: stopped after %d transmissions (%d observations), %v", txs, obs, time.Since(t0).Round(time.Millisecond))
 		case err != nil:
-			// What was walked stays; the rest of the window is missing
-			// until it ages out. Not retried: the next start walks again.
 			ix.hist.loading.Store(false)
-			log.Printf("[propagation] history: walk failed after %d transmissions: %v", txs, err)
 		default:
 			ix.hist.loaded.Store(int32(days))
 			ix.hist.loading.Store(false)
@@ -194,10 +215,11 @@ func (s *PacketStore) StartPropagationHistory() (stop func()) {
 	return stop
 }
 
-// propHistQuery reads one chunk of the walk: the transmissions after a
-// transmission id first seen from a bound on, with their observations up
-// to obsMax, in the store's order (newest observation first, so a
-// duplicate observation is dropped as the store drops it).
+// propHistQuery reads one chunk of the walk: the transmissions below a
+// transmission id (newest first) and from the window's first one on, first
+// seen from a bound on, with their observations up to obsMax, in the
+// store's order (newest observation first, so a duplicate observation is
+// dropped as the store drops it).
 func propHistQuery(db *DB, chunk int) string {
 	observer, join := "o.observer_id", ""
 	if db.isV3() {
@@ -208,12 +230,16 @@ func propHistQuery(db *DB, chunk int) string {
 		rawHex = ", o.raw_hex"
 	}
 	// +t2.first_seen: walk the rowid range, not the first_seen index (the
-	// whole window), which would sort every chunk.
+	// whole window), which would sort every chunk. The range is bounded on
+	// both sides: below by the window's first transmission, so a chunk
+	// never scans the older table, above by the cursor, which starts above
+	// txMax (transmissions after obsMax was read have no observation the
+	// walk owns, review N3).
 	return `SELECT t.id, t.first_seen, t.route_type, o.id, ` + observer + `, o.snr, o.path_json` + rawHex + `
 		FROM (SELECT id, first_seen, route_type FROM transmissions t2
-			WHERE t2.id > ? AND +t2.first_seen >= ? ORDER BY t2.id LIMIT ` + fmt.Sprint(chunk) + `) AS t
+			WHERE t2.id < ? AND t2.id >= ? AND +t2.first_seen >= ? ORDER BY t2.id DESC LIMIT ` + fmt.Sprint(chunk) + `) AS t
 		LEFT JOIN observations o ON o.transmission_id = t.id AND o.id <= ?` + join + `
-		ORDER BY t.id ASC, o.timestamp DESC`
+		ORDER BY t.id DESC, o.timestamp DESC`
 }
 
 // propHistBatch holds one chunk: its transmissions and observations are
@@ -223,66 +249,57 @@ type propHistBatch struct {
 	obs       []StoreObs
 	snr       []float64
 	observers map[string]struct{}
-	maxTs     int64
+	minTs     int64 // the chunk's oldest first_seen, unix seconds; 0 = none
+	obsOf     []int // per transmission: its observations' start in obs
 }
 
-// read scans one chunk of rows into b. It returns the transmissions read
-// and the last transmission id.
-func (b *propHistBatch) read(rows *sql.Rows) (int, int64, error) {
-	b.txs, b.obs, b.snr = b.txs[:0], b.obs[:0], b.snr[:0]
+// reset empties b for the next chunk.
+func (b *propHistBatch) reset() {
+	b.txs, b.obs, b.snr, b.obsOf = b.txs[:0], b.obs[:0], b.snr[:0], b.obsOf[:0]
 	clear(b.observers)
-	var (
-		txID                              int64
-		firstSeen, observer, path, rawHex sql.NullString
-		route, obsID                      sql.NullInt64
-		snr                               sql.NullFloat64
-		last                              int64
-		obsOf                             []int // per transmission: its observations' start in b.obs
-	)
-	for rows.Next() {
-		if err := rows.Scan(&txID, &firstSeen, &route, &obsID, &observer, &snr, &path, &rawHex); err != nil {
-			return 0, 0, err
-		}
-		if len(b.txs) == 0 || int64(b.txs[len(b.txs)-1].ID) != txID {
-			b.txs = append(b.txs, StoreTx{ID: int(txID), FirstSeen: firstSeen.String, RouteType: nullIntPtr(route)})
-			obsOf = append(obsOf, len(b.obs))
-			last = txID
-			if ts, ok := propParseUnix(firstSeen.String); ok && ts > b.maxTs {
-				b.maxTs = ts
-			}
-		}
-		if !obsID.Valid {
-			continue
-		}
-		b.obs = append(b.obs, StoreObs{})
-		o := &b.obs[len(b.obs)-1]
-		o.ID, o.TransmissionID, o.ObserverID = int(obsID.Int64), int(txID), observer.String
-		o.PathJSON, o.wireRoute = path.String, wireRouteFromRawHex(rawHex.String)
-		if snr.Valid {
-			b.snr = append(b.snr, snr.Float64)
-			o.SNR = &propHistHasSNR // pointed at its value in b.snr below
-		}
-		if observer.String != "" {
-			b.observers[observer.String] = struct{}{}
-		}
+	b.minTs = 0
+}
+
+// addTx starts transmission tx in b.
+func (b *propHistBatch) addTx(id int, firstSeen string, route *int) {
+	b.txs = append(b.txs, StoreTx{ID: id, FirstSeen: firstSeen, RouteType: route})
+	b.obsOf = append(b.obsOf, len(b.obs))
+	if ts, ok := propParseUnix(firstSeen); ok && (b.minTs == 0 || ts < b.minTs) {
+		b.minTs = ts
 	}
-	if err := rows.Err(); err != nil {
-		return 0, 0, err
+}
+
+// addObs adds an observation of the last transmission; snr, if not nil,
+// is copied.
+func (b *propHistBatch) addObs(id, txID int, observer, path string, wire uint8, snr *float64) {
+	b.obs = append(b.obs, StoreObs{})
+	o := &b.obs[len(b.obs)-1]
+	o.ID, o.TransmissionID, o.ObserverID = id, txID, observer
+	o.PathJSON, o.wireRoute = path, wire
+	if snr != nil {
+		b.snr = append(b.snr, *snr)
+		o.SNR = &propHistHasSNR // pointed at its value in b.snr by link
 	}
-	// The slices are complete: point the transmissions at their
-	// observations (an append may have moved them), dropping a duplicate
-	// observer and path as the store's load does.
-	obsOf = append(obsOf, len(b.obs))
+	if observer != "" {
+		b.observers[observer] = struct{}{}
+	}
+}
+
+// link points the transmissions at their observations, now that the
+// slices are complete (an append may have moved them), dropping a
+// duplicate observer and path as the store's load does, and the SNR
+// pointers at b.snr.
+func (b *propHistBatch) link() {
+	b.obsOf = append(b.obsOf, len(b.obs))
 	for i := range b.txs {
 		tx := &b.txs[i]
-		for j := obsOf[i]; j < obsOf[i+1]; j++ {
+		for j := b.obsOf[i]; j < b.obsOf[i+1]; j++ {
 			o := &b.obs[j]
 			if dup, known := tx.lookupObservation(o.ObserverID, o.PathJSON); !dup {
 				tx.addObservation(o, known)
 			}
 		}
 	}
-	// SNR pointers, now that b.snr has stopped moving.
 	k := 0
 	for j := range b.obs {
 		if b.obs[j].SNR != nil {
@@ -290,64 +307,167 @@ func (b *propHistBatch) read(rows *sql.Rows) (int, int64, error) {
 			k++
 		}
 	}
+}
+
+// read scans one chunk of rows into b. It returns the transmissions read
+// and the last (smallest) transmission id.
+func (b *propHistBatch) read(rows *sql.Rows) (int, int64, error) {
+	b.reset()
+	var (
+		txID                              int64
+		firstSeen, observer, path, rawHex sql.NullString
+		route, obsID                      sql.NullInt64
+		snr                               sql.NullFloat64
+		last                              int64
+	)
+	for rows.Next() {
+		if err := rows.Scan(&txID, &firstSeen, &route, &obsID, &observer, &snr, &path, &rawHex); err != nil {
+			return 0, 0, err
+		}
+		if len(b.txs) == 0 || int64(b.txs[len(b.txs)-1].ID) != txID {
+			b.addTx(int(txID), firstSeen.String, nullIntPtr(route))
+			last = txID
+		}
+		if !obsID.Valid {
+			continue
+		}
+		var p *float64
+		if snr.Valid {
+			p = &snr.Float64
+		}
+		b.addObs(int(obsID.Int64), int(txID), observer.String, path.String, wireRouteFromRawHex(rawHex.String), p)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	b.link()
 	return len(b.txs), last, nil
 }
 
 // propHistHasSNR marks an observation with an SNR while its chunk is read.
 var propHistHasSNR float64
 
-// propWalkHistory walks the window from fromUnix on, chunk by chunk (see
-// the top of the file), and returns the transmissions and observations it
-// classified. It ends early with ctx's error, or with a read error.
-func (s *PacketStore) propWalkHistory(ctx context.Context, fromUnix, obsMax int64, days int) (nTx, nObs int, err error) {
+// propWalkHistory walks the window from fromUnix on, chunk by chunk and
+// newest first (see the top of the file), and returns the transmissions and
+// observations it classified, and below: every transmission of the window
+// with an id from below on has been walked. It ends early with ctx's
+// error, or with a read error.
+func (s *PacketStore) propWalkHistory(ctx context.Context, fromUnix, obsMax, txMax int64, days int) (nTx, nObs int, below int64, err error) {
 	ix := s.prop
 	chunk := ix.hist.chunk
 	if chunk <= 0 {
 		chunk = propHistChunk
 	}
+	below = txMax + 1
 	// first_seen is stored as RFC3339 text; a bound without a zone suffix
 	// sorts before every time in its second, with or without fractions.
 	from := time.Unix(fromUnix, 0).UTC().Format("2006-01-02T15:04:05")
-	var cursor int64
-	if err := s.db.conn.QueryRowContext(ctx, `SELECT COALESCE(MIN(id), 0) - 1 FROM transmissions WHERE first_seen >= ?`, from).Scan(&cursor); err != nil {
-		return 0, 0, err
+	var first int64
+	if err := s.db.conn.QueryRowContext(ctx, `SELECT COALESCE(MIN(id), 0) FROM transmissions WHERE first_seen >= ?`, from).Scan(&first); err != nil {
+		return 0, 0, below, err
 	}
+	if first == 0 {
+		return 0, 0, below, nil
+	}
+	end := fromUnix + int64(days)*86400
 	q := propHistQuery(s.db, chunk)
 	b := &propHistBatch{observers: make(map[string]struct{}, 16)}
 	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
-			return nTx, nObs, err
+			return nTx, nObs, below, err
 		}
-		rows, err := s.db.conn.QueryContext(ctx, q, cursor, from, obsMax)
+		if f := ix.hist.readErr; f != nil {
+			if err := f(i); err != nil {
+				return nTx, nObs, below, err
+			}
+		}
+		rows, err := s.db.conn.QueryContext(ctx, q, below, first, from, obsMax)
 		if err != nil {
-			return nTx, nObs, err
+			return nTx, nObs, below, err
 		}
 		n, last, err := b.read(rows)
 		rows.Close()
 		if err != nil {
-			return nTx, nObs, err
+			return nTx, nObs, below, err
 		}
 		if n == 0 {
-			return nTx, nObs, nil
+			return nTx, nObs, below, nil
 		}
 		if ix.hist.hook != nil {
 			ix.hist.hook(ctx, i)
 		}
 		if err := ctx.Err(); err != nil {
-			return nTx, nObs, err
+			return nTx, nObs, below, err
 		}
 		classified, _ := s.propApplyHistory(b)
 		nObs += classified
 		nTx += n
-		cursor = last
-		// Whole days walked; the last one counts once the walk is done.
-		if d := int32((b.maxTs - fromUnix) / 86400); d > ix.hist.loaded.Load() && d < int32(days) {
-			ix.hist.loaded.Store(d)
+		below = last
+		// Whole days walked back from the window's end; the last one
+		// counts once the walk is done.
+		if b.minTs > 0 {
+			if d := int32((end - b.minTs) / 86400); d > ix.hist.loaded.Load() && d < int32(days) {
+				ix.hist.loaded.Store(d)
+			}
 		}
 		if n < chunk {
-			return nTx, nObs, nil
+			return nTx, nObs, below, nil
 		}
 	}
+}
+
+// propHistFallback classifies, after a walk that failed on a read, the
+// store's in-memory observations up to obsMax of the window's transmissions
+// the walk had not reached (an id below below): what the walk would have
+// read of them, so the store's window is complete, as it was without the
+// walk (review F4). It takes s.mu for reading only to copy one chunk at a
+// time, and classifies the copy like a walked chunk, without s.mu.
+func (s *PacketStore) propHistFallback(ctx context.Context, fromUnix, obsMax, below int64) (nTx, nObs int) {
+	ix := s.prop
+	chunk := ix.hist.chunk
+	if chunk <= 0 {
+		chunk = propHistChunk
+	}
+	from := time.Unix(fromUnix, 0).UTC().Format("2006-01-02T15:04:05")
+	s.mu.RLock()
+	ids := make([]int, 0, len(s.packets))
+	for _, tx := range s.packets {
+		if int64(tx.ID) < below && tx.FirstSeen >= from {
+			ids = append(ids, tx.ID)
+		}
+	}
+	s.mu.RUnlock()
+	slices.SortFunc(ids, func(a, b int) int { return b - a }) // newest first, as the walk
+	b := &propHistBatch{observers: make(map[string]struct{}, 16)}
+	for len(ids) > 0 && ctx.Err() == nil {
+		part := ids[:min(chunk, len(ids))]
+		ids = ids[len(part):]
+		b.reset()
+		s.mu.RLock()
+		for _, id := range part {
+			tx := s.byTxID[id]
+			if tx == nil { // evicted meanwhile
+				continue
+			}
+			var route *int
+			if tx.RouteType != nil {
+				v := *tx.RouteType
+				route = &v
+			}
+			b.addTx(tx.ID, tx.FirstSeen, route)
+			for _, o := range tx.Observations {
+				if int64(o.ID) <= obsMax {
+					b.addObs(o.ID, tx.ID, o.ObserverID, o.PathJSON, o.wireRoute, o.SNR)
+				}
+			}
+		}
+		s.mu.RUnlock()
+		b.link()
+		n, _ := s.propApplyHistory(b)
+		nTx += len(b.txs)
+		nObs += n
+	}
+	return nTx, nObs
 }
 
 // propApplyHistory classifies one chunk through addTx, under prop.mu in
@@ -374,6 +494,9 @@ func (s *PacketStore) propApplyHistory(b *propHistBatch) (nObs, slices int) {
 			tx := &b.txs[i]
 			ix.hist.dropKept(tx)
 			ix.addTxWalked(r, tx)
+			if id := int64(tx.ID); id < ix.hist.below { // newest first
+				ix.hist.below = id
+			}
 			n += len(tx.Observations)
 			nObs += len(tx.Observations)
 		}

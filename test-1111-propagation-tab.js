@@ -221,6 +221,11 @@ test('statusText: openings in the window and the longest listed link', () => {
   eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link 455 km');
   eq(P.statusText({ openings: [], topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
   eq(P.statusText({ openings: [], persistentEdges: [edge(D, E, { persistent: true })] }, '72h'), 'No openings in the last 72 hours');
+  // #1298 review N2: the hours the server served when it clamped the picked window.
+  eq(P.statusText(resp({ hours: 336 }), '30d'), '2 openings in the last 14 days · longest link 455 km');
+  eq(P.statusText(resp({ hours: 480 }), '30d'), '2 openings in the last 20 days · longest link 455 km');
+  eq(P.statusText(resp({ hours: 100 }), '7d'), '2 openings in the last 100 hours · longest link 455 km');
+  eq(P.statusText(resp({ hours: 720 }), '30d'), '2 openings in the last 30 days · longest link 455 km');
 });
 
 test('indexCaveat: only when the index is younger than the persistence window', () => {

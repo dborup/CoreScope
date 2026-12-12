@@ -300,6 +300,17 @@
   // restart (#1258); the answer is not final yet.
   function historyLoading(resp) { return obj(obj(resp).history).loading === true; }
 
+  // servedSpan names the window the server answered: the picked one, or
+  // fewer hours when the server clamped them (a 30d deep link to a server
+  // that keeps 14 days, #1298 review N2).
+  function servedSpan(r, w) {
+    var h = pos(r.hours);
+    if (!h || h >= w.hours) return w.long;
+    var same = WINDOWS.filter(function (x) { return x.hours === h; })[0];
+    if (same) return same.long;
+    return 'the last ' + (h % 24 ? plural(h, 'hour', 'hours') : plural(h / 24, 'day', 'days'));
+  }
+
   // statusText is the line above the timeline.
   function statusText(resp, winKey) {
     var r = obj(resp), w = windowOf(winKey) || windowOf(DEFAULT_WINDOW);
@@ -310,7 +321,8 @@
     var n = list(r.openings).length;
     var longest = 0;
     list(r.topEdges).concat(list(r.suspectEdges)).forEach(function (e) { longest = Math.max(longest, pos(obj(e).km)); });
-    var head = n ? plural(n, 'opening', 'openings') + ' in ' + w.long : 'No openings in ' + w.long;
+    var span = servedSpan(r, w);
+    var head = n ? plural(n, 'opening', 'openings') + ' in ' + span : 'No openings in ' + span;
     if (!longest && !list(r.persistentEdges).length) return head + ' · no long links in this window';
     return longest ? head + ' · longest link ' + kmText(longest) : head;
   }
