@@ -13,14 +13,18 @@
  *
  * Requests (AGENTS.md rule 0): one per window, one per selected opening
  * (?from=&to=, whole UTC hours in Z), and a refresh every REFRESH_MS while
- * the tab is shown and the page visible. Never one per link or node: names
- * and positions come in the edge payload.
+ * the tab is shown and the page visible (every LOADING_REFRESH_MS while the
+ * server still walks its history after a restart, #1258). Never one per
+ * link or node: names and positions come in the edge payload.
+ *
+ * Windows: up to rules.maxHours, the server's longest window, which
+ * follows its retention.packetDays (14 to 31 days, #1258).
  *
  * Privacy: hidden and blacklisted identities never reach this payload
  * (server, #1111 M1/M2a). withheldEdges is not shown: a count of hidden
  * long links would itself be a hint.
  *
- * Deep links: #/analytics?tab=propagation&pwin=24h|72h|7d|14d
+ * Deep links: #/analytics?tab=propagation&pwin=24h|72h|7d|14d|30d
  * &popen=YYYY-MM-DDTHH&plist=top|suspect|persistent&pedge=<hex64>-<hex64>
  * &pnoise=show|hide&pmap=1. Values are only compared with ===; they never
  * go into a selector or markup (#193).
@@ -36,7 +40,10 @@
     { key: '72h', hours: 72, label: '72 h', long: 'the last 72 hours' },
     { key: '7d', hours: 168, label: '7 days', long: 'the last 7 days' },
     { key: '14d', hours: 336, label: '14 days', long: 'the last 14 days' },
+    { key: '30d', hours: 720, label: '30 days', long: 'the last 30 days' },
   ];
+  // The longest window of a server without rules.maxHours (before #1258).
+  var OLD_MAX_HOURS = 336;
   var DEFAULT_WINDOW = '7d';
   var LISTS = [
     { key: 'top', label: 'Openings', field: 'topEdges' },
@@ -45,6 +52,7 @@
   ];
   var URL_PARAMS = ['pwin', 'popen', 'plist', 'pedge', 'pnoise', 'pmap'];
   var REFRESH_MS = 5 * 60 * 1000;
+  var LOADING_REFRESH_MS = 15 * 1000;
   var CACHE_TTL_MS = 60000;
   var NARROW_QUERY = '(max-width: 640px)';
   var COARSE_QUERY = '(pointer: coarse)';
@@ -70,6 +78,12 @@
   function windowOf(key) {
     for (var i = 0; i < WINDOWS.length; i++) if (WINDOWS[i].key === key) return WINDOWS[i];
     return null;
+  }
+  // offeredWindows are the windows the server serves whole: hours up to
+  // rules.maxHours.
+  function offeredWindows(resp) {
+    var max = pos(obj(obj(resp).rules).maxHours) || OLD_MAX_HOURS;
+    return WINDOWS.filter(function (w) { return w.hours <= max; });
   }
   function listOf(key) {
     for (var i = 0; i < LISTS.length; i++) if (LISTS[i].key === key) return LISTS[i];
@@ -282,13 +296,33 @@
     };
   }
 
+  // historyLoading: the server is still walking the days before its
+  // restart (#1258); the answer is not final yet.
+  function historyLoading(resp) { return obj(obj(resp).history).loading === true; }
+
+  // servedSpan names the window the server answered: the picked one, or
+  // fewer hours when the server clamped them (a 30d deep link to a server
+  // that keeps 14 days, #1298 review N2).
+  function servedSpan(r, w) {
+    var h = pos(r.hours);
+    if (!h || h >= w.hours) return w.long;
+    var same = WINDOWS.filter(function (x) { return x.hours === h; })[0];
+    if (same) return same.long;
+    return 'the last ' + (h % 24 ? plural(h, 'hour', 'hours') : plural(h / 24, 'day', 'days'));
+  }
+
   // statusText is the line above the timeline.
   function statusText(resp, winKey) {
     var r = obj(resp), w = windowOf(winKey) || windowOf(DEFAULT_WINDOW);
+    if (historyLoading(r)) {
+      var hist = obj(r.history);
+      return 'Loading history… (' + pos(hist.daysLoaded) + ' of ' + plural(pos(hist.days), 'day', 'days') + ')';
+    }
     var n = list(r.openings).length;
     var longest = 0;
     list(r.topEdges).concat(list(r.suspectEdges)).forEach(function (e) { longest = Math.max(longest, pos(obj(e).km)); });
-    var head = n ? plural(n, 'opening', 'openings') + ' in ' + w.long : 'No openings in ' + w.long;
+    var span = servedSpan(r, w);
+    var head = n ? plural(n, 'opening', 'openings') + ' in ' + span : 'No openings in ' + span;
     if (!longest && !list(r.persistentEdges).length) return head + ' · no long links in this window';
     return longest ? head + ' · longest link ' + kmText(longest) : head;
   }
@@ -298,6 +332,7 @@
   // yet. '' when the index reaches back far enough.
   function indexCaveat(resp, nowMs, fmt) {
     var r = obj(resp), rules = obj(r.rules);
+    if (historyLoading(r)) return '';
     var winDays = pos(rules.persistentWindowDays) || 14, minDays = pos(rules.persistentMinDays) || 7;
     var need = plural(minDays, 'day', 'days');
     if (r.indexFrom == null) return 'No history yet; persistent links need ' + need + ' of data';
@@ -495,10 +530,12 @@
     // selected and loaded, else the window's.
     function listData() { return st.view.open && st.range ? st.range : st.data; }
 
-    function fetchWindow() {
+    // fetchWindow: bust skips the cached answer (a refresh while the
+    // server is still loading its history).
+    function fetchWindow(bust) {
       var my = ++st.gen;
       return Promise.resolve().then(function () {
-        return fetchJSON(requestPath(st.view), { ttl: CACHE_TTL_MS });
+        return fetchJSON(requestPath(st.view), bust ? { ttl: CACHE_TTL_MS, bust: true } : { ttl: CACHE_TTL_MS });
       }).then(function (d) { return my === st.gen && live() ? d : null; });
     }
 
@@ -617,11 +654,15 @@
 
     // ── drawing ──
 
+    // drawWindowButtons: only the windows the server serves whole, and
+    // the selected one in any case (a deep link to a longer one).
     function drawWindowButtons() {
+      var offered = offeredWindows(st.data).map(function (w) { return w.key; });
       st.ui.winBtns.forEach(function (b) {
-        var on = b.getAttribute('data-win') === st.view.win;
+        var key = b.getAttribute('data-win'), on = key === st.view.win;
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
         b.classList.toggle('active', on);
+        b.hidden = !on && offered.indexOf(key) < 0;
       });
     }
 
@@ -1025,7 +1066,7 @@
 
     function schedule() {
       if (st.timer) clearT(st.timer);
-      st.timer = setT(refresh, REFRESH_MS);
+      st.timer = setT(refresh, historyLoading(st.data) ? LOADING_REFRESH_MS : REFRESH_MS);
     }
 
     function refresh() {
@@ -1033,10 +1074,11 @@
       if (!live()) { unwatchAll(); if (st.map) st.map.destroy(); return; }
       var hidden = doc && doc.visibilityState === 'hidden';
       if (hidden) { schedule(); return; }
-      fetchWindow().then(function (d) {
+      fetchWindow(historyLoading(st.data)).then(function (d) {
         if (!d) return;
         st.data = d;
         if (st.view.open && !findOpening(d.openings, st.view.open)) { st.view.open = ''; st.range = null; writeUrl(); }
+        drawWindowButtons();
         drawStatus();
         drawTimeline();
         drawCards();
@@ -1134,7 +1176,8 @@
 
   root.AnalyticsPropagation = {
     WINDOWS: WINDOWS, LISTS: LISTS, URL_PARAMS: URL_PARAMS, DEFAULT_WINDOW: DEFAULT_WINDOW,
-    REFRESH_MS: REFRESH_MS, STROKE_MIN: STROKE_MIN, STROKE_MAX: STROKE_MAX,
+    REFRESH_MS: REFRESH_MS, LOADING_REFRESH_MS: LOADING_REFRESH_MS, STROKE_MIN: STROKE_MIN, STROKE_MAX: STROKE_MAX,
+    offeredWindows: offeredWindows, historyLoading: historyLoading,
     parseView: parseView, viewParams: viewParams, requestPath: requestPath, rangePath: rangePath,
     openingKey: openingKey, findOpening: findOpening,
     edgeKey: edgeKey, mergeEdges: mergeEdges, edgeIndex: edgeIndex, listEdges: listEdges, mapEdges: mapEdges, findEdge: findEdge,

@@ -18,6 +18,9 @@
  *      request per opening, deep links restored or dropped, empty and error
  *      states, the refresh timer (visible only, stops when the tab is left
  *      or mounted again), markup names as text;
+ *  11. #1258: the 30-day window, the windows offered up to rules.maxHours,
+ *      "Loading history… (N of D days)" while the server walks its history
+ *      after a restart, refreshed every LOADING_REFRESH_MS past the cache;
  *  10. wiring: analytics.js, index.html, .eslintrc.json; colours: the
  *      --prop-* tokens in :root and both dark blocks, mapped in the
  *      customizer outside preset detection; no HTML strings, no literal
@@ -218,6 +221,11 @@ test('statusText: openings in the window and the longest listed link', () => {
   eq(P.statusText(resp({ openings: [resp().openings[0]] }), '24h'), '1 opening in the last 24 hours · longest link 455 km');
   eq(P.statusText({ openings: [], topEdges: [], suspectEdges: [], persistentEdges: [] }, '14d'), 'No openings in the last 14 days · no long links in this window');
   eq(P.statusText({ openings: [], persistentEdges: [edge(D, E, { persistent: true })] }, '72h'), 'No openings in the last 72 hours');
+  // #1298 review N2: the hours the server served when it clamped the picked window.
+  eq(P.statusText(resp({ hours: 336 }), '30d'), '2 openings in the last 14 days · longest link 455 km');
+  eq(P.statusText(resp({ hours: 480 }), '30d'), '2 openings in the last 20 days · longest link 455 km');
+  eq(P.statusText(resp({ hours: 100 }), '7d'), '2 openings in the last 100 hours · longest link 455 km');
+  eq(P.statusText(resp({ hours: 720 }), '30d'), '2 openings in the last 30 days · longest link 455 km');
 });
 
 test('indexCaveat: only when the index is younger than the persistence window', () => {
@@ -283,13 +291,15 @@ function harness(o) {
   const el = doc.createElement('div');
   let hash = o.hash || '#/analytics?tab=propagation';
   const requests = [];
+  const opts = [];
   const timers = [];
   let active = true;
   const maps = [];
   const watchers = {}, unwatched = [];
   const answers = o.answers || {};
-  const fetchJSON = (p) => {
+  const fetchJSON = (p, op) => {
     requests.push(p);
+    opts.push(op);
     const a = typeof answers[p] === 'function' ? answers[p]() : answers[p];
     if (a === undefined) {
       if (o.fail) return Promise.reject(new Error('HTTP 500'));
@@ -319,7 +329,7 @@ function harness(o) {
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
   };
   const h = {
-    doc, el, requests, timers, maps, deps, watchers, unwatched,
+    doc, el, requests, opts, timers, maps, deps, watchers, unwatched,
     get hash() { return hash; },
     params: () => Object.fromEntries(Array.from(new URLSearchParams(hash.split('?')[1] || '')).sort((x, y) => (x[0] < y[0] ? -1 : 1))),
     current: () => active,
@@ -610,6 +620,63 @@ test('render: the map toggle follows a rotation across the phone breakpoint (#12
   h.leave();
   h.watchers[q](false);
   assert.ok(h.unwatched.length >= 2, 'listeners not removed');
+});
+
+// ── 11. the 30-day window and the history walk (#1258) ──
+test('30d: a deep link and its request; offered windows follow rules.maxHours', () => {
+  eq(P.parseView({ pwin: '30d' }).win, '30d');
+  eq(P.requestPath({ win: '30d' }), '/analytics/propagation?hours=720');
+  const keys = (r) => P.offeredWindows(r).map((w) => w.key);
+  eq(keys(resp({ rules: Object.assign({}, RULES, { maxHours: 720 }) })), ['24h', '72h', '7d', '14d', '30d']);
+  eq(keys(resp({ rules: Object.assign({}, RULES, { maxHours: 744 }) })), ['24h', '72h', '7d', '14d', '30d']);
+  eq(keys(resp({ rules: Object.assign({}, RULES, { maxHours: 336 }) })), ['24h', '72h', '7d', '14d']);
+  eq(keys(resp()), ['24h', '72h', '7d', '14d'], 'a server without maxHours serves 14 days');
+  eq(keys(null), ['24h', '72h', '7d', '14d']);
+});
+
+test('statusText / indexCaveat: "Loading history… (N of D days)" while the server walks its history', () => {
+  const loading = resp({ history: { loading: true, daysLoaded: 3, days: 30 }, indexFrom: '2026-12-04T05:00:00Z' });
+  eq(P.historyLoading(loading), true);
+  eq(P.statusText(loading, '30d'), 'Loading history… (3 of 30 days)');
+  eq(P.statusText(resp({ history: { loading: true, daysLoaded: 0, days: 1 } }), '7d'), 'Loading history… (0 of 1 day)');
+  eq(P.indexCaveat(loading, NOW, null), '', 'no caveat while loading: the status says it');
+  const done = resp({ history: { loading: false, daysLoaded: 30, days: 30 } });
+  eq(P.historyLoading(done), false);
+  eq(P.statusText(done, '7d'), '2 openings in the last 7 days · longest link 455 km');
+  eq(P.historyLoading(resp({ history: { loading: 'yes' } })), false);
+});
+
+test('render: while loading, the status says so and refreshes every LOADING_REFRESH_MS past the cache; then REFRESH_MS', async () => {
+  const rules = Object.assign({}, RULES, { maxHours: 720 });
+  let n = 0;
+  const h = harness({ answers: { '/analytics/propagation?hours=168': () => resp({ rules, history: { loading: ++n < 3, daysLoaded: 4 * n, days: 30 } }) } });
+  await h.run();
+  eq(h.text('prop-an-status'), ['Loading history… (4 of 30 days)']);
+  eq(h.find('prop-an-caveat')[0].hidden, true);
+  eq(h.find('prop-an-win-btn').filter((b) => !b.hidden).map((b) => b.getAttribute('data-win')), ['24h', '72h', '7d', '14d', '30d']);
+  eq(h.timers.filter((t) => t.fn).map((t) => t.ms), [P.LOADING_REFRESH_MS]);
+  assert.ok(P.LOADING_REFRESH_MS < P.REFRESH_MS);
+  eq(h.opts[0].bust, undefined, 'the first request may come from the cache');
+  await h.fireTimer();
+  eq(h.text('prop-an-status'), ['Loading history… (8 of 30 days)']);
+  eq(h.opts[1].bust, true, 'a refresh while loading skips the cache');
+  eq(h.timers.filter((t) => t.fn).map((t) => t.ms), [P.LOADING_REFRESH_MS]);
+  await h.fireTimer();
+  eq(h.text('prop-an-status'), ['2 openings in the last 7 days · longest link 455 km']);
+  eq(h.timers.filter((t) => t.fn).map((t) => t.ms), [P.REFRESH_MS]);
+  await h.fireTimer();
+  eq(h.opts[3].bust, undefined, 'once loaded, refreshes use the cache again');
+});
+
+test('render: a server with a 14-day maximum offers no 30-day window; a deep link to it keeps its button', async () => {
+  const rules = Object.assign({}, RULES, { maxHours: 336 });
+  const h = harness({ data: resp({ rules }) });
+  await h.run();
+  eq(h.find('prop-an-win-btn').filter((b) => !b.hidden).map((b) => b.getAttribute('data-win')), ['24h', '72h', '7d', '14d']);
+  const g = harness({ hash: '#/analytics?tab=propagation&pwin=30d', data: resp({ rules }) });
+  await g.run();
+  eq(g.requests, ['/analytics/propagation?hours=720']);
+  eq(g.find('prop-an-win-btn').filter((b) => !b.hidden).map((b) => b.getAttribute('data-win')), ['24h', '72h', '7d', '14d', '30d']);
 });
 
 test('edgeIndex: one key -> edge map, the same edges as mergeEdges (#1202 N5)', () => {

@@ -435,7 +435,7 @@ func TestPropagation_WindowMatchesEach_1225(t *testing.T) {
 				b.set(h - int32(rnd(400))) // late hour, possibly older than the ring
 			}
 		}
-		span := int32(1 + rnd(propRingHours))
+		span := int32(1 + rnd(64*len(propWinBits{}))) // what a window holds: the judged days
 		from := b.last - int32(rnd(2*propRingHours)) + int32(rnd(propRingHours/2))
 		to := from + span - 1
 		got := b.window(from, to)
