@@ -12,9 +12,12 @@
  *     above it, like Live's header (#1269);
  *   - on a short landscape screen (MapChromeFit.SHORT_SCREEN) padding it
  *     would leave less than one zone of room (115 px at 568x320), so there
- *     the bar and the map credit on top of it are data-map-yield: they take
- *     no room from the popup and give way (hidden, not hit-testable) while
- *     an open popup overlaps them, and come back when the popup closes.
+ *     the bar is data-map-yield: it takes no room from the popup and gives
+ *     way (hidden, not hit-testable) while an open popup overlaps it, and
+ *     comes back when the popup closes.
+ * The base map's credit on the bar never gives way (provider terms, #1273
+ * review F1): while the bar is away it drops to the map's bottom edge, and
+ * a fitted popup ends above it there.
  *
  * Setup as in test-issue-1269-live-popup-phone-e2e.js: /api/config/client
  * gets the `heritage` block, GET /api/terrain/heritage answers five
@@ -35,17 +38,23 @@
  *      tap on bare map:
  *      1. the scroll box is at least as tall as the tallest zone;
  *      2. the bar gives way (hidden, not hit-testable) while the popup
- *         overlaps it, and so does the map credit on top of it when the
- *         popup overlaps that too (a fitted popup has its own credit line);
+ *         overlaps it; the map credit drops to the map's bottom edge,
+ *         stays visible and hit-testable, and the popup does not overlap it;
  *      3. every zone, scrolled to the top of the box, lies whole inside it
  *         and is hit at its left, middle and right and just above its
  *         bottom edge; scrolled to the end, a grid over the whole popup
  *         (down to 3 px above its bottom edge) hits the popup;
  *      4. the close button is hit, and a real tap on it brings the bar
- *         back, hit-testable where it was, and the credit with it.
+ *         back, hit-testable where it was, with the credit on it again.
  *      At 740x360 Live's feed overlaps the popup too and gives way by the
  *      same rule (#1280), so every point counts there as well.
- *   C. no console errors.
+ *   C. the credit is never hidden: at 568x320 and 740x360, and in kiosk
+ *      at 800x480 (a 7" panel, also a short screen), an unfitted popup
+ *      opened right over the credit leaves it visible: on Live the bar
+ *      gives way and the credit drops clear of the popup, hit-testable; in
+ *      kiosk (no bar) it stays where it is, drawn over the popup. Also
+ *      after the map moves.
+ *   D. no console errors.
  * Portrait phones (375x560, 360x640) and Map stay covered by the #1269
  * suite: the popup ends above the credit there, so nothing gives way.
  *
@@ -319,12 +328,15 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           const bar = await barState(page);
           assert(g.wrapperBottom > bar.rect.top, `the popup (bottom ${g.wrapperBottom}) does not reach the VCR bar (top ${bar.rect.top}): the give-way path went untested`);
           assert(bar.yielded && bar.visibility === 'hidden' && !bar.hit, 'the VCR bar did not give way: ' + JSON.stringify(bar));
-          // The credit sits on the bar: it gives way too when the popup
-          // covers it, and is left alone when it does not.
+          // The credit never gives way: while the bar is away it lies at the
+          // map's bottom edge, and the popup ends above it (#1273 review F1).
           const credit = await barState(page, CREDIT);
           const wr = await page.$eval(WRAPPER, el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
           const covers = wr.left < credit.rect.right && credit.rect.left < wr.right && wr.top < credit.rect.bottom && credit.rect.top < wr.bottom;
-          assert(credit.yielded === covers && (credit.visibility === 'hidden') === covers, `credit yielded ${credit.yielded}, popup covers it ${covers}: ${JSON.stringify(credit)}`);
+          assert(!credit.yielded && credit.visibility === 'visible' && credit.hit, 'the credit is hidden while the popup is open: ' + JSON.stringify(credit));
+          assert(!covers, `the popup ${JSON.stringify(wr)} overlaps the credit ${JSON.stringify(credit.rect)}`);
+          const mapBottom = await page.$eval('#liveMap', el => el.getBoundingClientRect().bottom);
+          assert(Math.abs(credit.rect.bottom - mapBottom) <= 1, `the credit (bottom ${credit.rect.bottom}) is not at the map's bottom edge (${mapBottom})`);
           const zones = await zonesScrolled(page);
           assert(zones.length === ZONES.length && zones.every(z => z === 'ok'), 'zones ' + JSON.stringify(zones));
           const misses = await popupMisses(page);
@@ -337,12 +349,86 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
           assert(!after.yielded && after.visibility === 'visible' && after.hit, 'the VCR bar did not come back: ' + JSON.stringify(after));
           assert(JSON.stringify(after.rect) === JSON.stringify(bar.rect), `the VCR bar moved: ${JSON.stringify(bar.rect)} -> ${JSON.stringify(after.rect)}`);
           const creditAfter = await barState(page, CREDIT);
-          assert(!creditAfter.yielded && creditAfter.visibility === 'visible', 'the credit did not come back: ' + JSON.stringify(creditAfter));
+          assert(!creditAfter.yielded && creditAfter.visibility === 'visible' && creditAfter.hit, 'the credit is hidden after close: ' + JSON.stringify(creditAfter));
+          assert(Math.abs(creditAfter.rect.bottom - after.rect.top) <= 1, `the credit (bottom ${creditAfter.rect.bottom}) is not back on the bar (top ${after.rect.top})`);
           assert(!await page.$('[data-map-yielded]'), 'something is still marked data-map-yielded after close');
           assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
         } finally { await ctx.close(); }
       });
     }
+  }
+
+  // C. The credit is never hidden (#1273 review F1). A popup that is not
+  // fitted (a raw L.popup, like a path popup) is opened with its box right
+  // over the credit: the credit must stay visible and on top.
+  const creditOver = (page) => page.evaluate(() => {
+    const map = window._liveGetMap && window._liveGetMap();
+    const cr = document.querySelector('#liveMap .leaflet-control-attribution').getBoundingClientRect();
+    const mr = map.getContainer().getBoundingClientRect();
+    // The tip 40 px under the credit's middle (or the map's bottom edge):
+    // the 20 px tip margin plus the wrapper's bottom reach over the credit.
+    const x = (cr.left + cr.right) / 2 - mr.left, y = Math.min(cr.bottom - mr.top + 30, mr.height - 1);
+    L.popup({ className: 'path-info-popup', autoPan: false, maxWidth: 220 })
+      .setLatLng(map.containerPointToLatLng([x, y]))
+      .setContent('<div style="height:160px">1273 credit probe</div>')
+      .openOn(map);
+  });
+  for (const o of [
+    { viewport: { width: 568, height: 320 }, touch: true, q: '' },
+    { viewport: { width: 740, height: 360 }, touch: true, q: '' },
+    { viewport: { width: 800, height: 480 }, touch: false, q: 'kiosk=1&' },
+  ]) {
+    const name = `${o.q ? 'kiosk ' : 'Live '}${o.viewport.width}x${o.viewport.height}: a popup over the map credit leaves it visible`;
+    await step(name, async () => {
+      const { ctx, page, rec } = await newCtx({ viewport: o.viewport, theme: 'dark', touch: o.touch });
+      try {
+        await page.goto(`${BASE}/#/live?${o.q}lat=${DK.lat}&lon=${DK.lon}&zoom=${DK.zoom}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => window._liveGetMap && window._liveGetMap() && document.querySelector('#liveMap .leaflet-control-attribution'), null, { timeout: 20000 });
+        await page.waitForTimeout(900);
+        const g = await page.evaluate(() => ({
+          kiosk: document.body.classList.contains('kiosk'),
+          short: window.matchMedia(window.MapChromeFit.SHORT_SCREEN).matches,
+          text: document.querySelector('#liveMap .leaflet-control-attribution').textContent,
+        }));
+        assert(g.kiosk === !!o.q, 'kiosk ' + g.kiosk);
+        assert(g.short, 'not a short screen: the give-way path went untested');
+        assert(/OpenStreetMap|CARTO|Esri/.test(g.text), 'no base map credit: ' + g.text);
+        const before = (await barState(page, CREDIT)).rect;
+        await creditOver(page);
+        await page.waitForSelector('.path-info-popup', { timeout: 3000 });
+        await page.waitForTimeout(100); // the deferred check (microtask) and a frame
+        for (const when of ['open', 'after a pan']) {
+          if (when !== 'open') {
+            await page.evaluate(() => window._liveGetMap().panBy([1, 0], { animate: false }));
+            await page.waitForTimeout(100);
+          }
+          const c = await barState(page, CREDIT);
+          const st = await page.$eval(CREDIT, el => { const cs = getComputedStyle(el); return { opacity: cs.opacity, display: cs.display }; });
+          const wr = await page.$eval('.path-info-popup .leaflet-popup-content-wrapper', el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; });
+          const over = (r) => wr.left < r.right && r.left < wr.right && wr.top < r.bottom && r.top < wr.bottom;
+          assert(over(before), `${when}: the popup ${JSON.stringify(wr)} does not reach where the credit was ${JSON.stringify(before)}: nothing tested`);
+          const bar = o.q ? null : await barState(page);
+          if (bar) {
+            assert(bar.yielded, `${when}: the VCR bar did not give way to a popup over the credit on it`);
+            assert(!over(c.rect), `${when}: the credit ${JSON.stringify(c.rect)} did not drop clear of the popup ${JSON.stringify(wr)}`);
+          }
+          assert(!c.yielded && c.visibility === 'visible' && st.opacity === '1' && st.display !== 'none',
+            `${when}: the credit is hidden: ${JSON.stringify(Object.assign(c, st))}`);
+          // Kiosk's transparent "Start fullscreen" catcher lies over the
+          // whole page, so the stack is checked: the credit above the popup.
+          const stack = await page.$eval(CREDIT, (el) => {
+            const r = el.getBoundingClientRect();
+            const all = document.elementsFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            return { credit: all.findIndex(e => el.contains(e)), popup: all.findIndex(e => !!e.closest('.leaflet-popup')) };
+          });
+          assert(stack.credit >= 0 && (stack.popup < 0 || stack.credit < stack.popup),
+            `${when}: the popup is drawn over the credit at its middle: ${JSON.stringify(stack)}`);
+          if (o.q) assert(over(c.rect) && stack.popup >= 0, `${when}: kiosk: the popup no longer overlaps the credit: nothing tested`);
+          if (!o.q) assert(c.hit, `${when}: the credit is covered at its middle`);
+        }
+        assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
+      } finally { await ctx.close(); }
+    });
   }
 
   await browser.close();
