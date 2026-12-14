@@ -13,7 +13,8 @@
  *      gear → TV mode → "One Danish area" → type "Aarhus" → tap the
  *      kommune hit → "Start here" lands in a kiosk on exactly
  *      #/live?kiosk=1&tour=&every=60&theme=dark&kommune=0751, one step
- *      named Aarhus, the map fitted to the Aarhus outline. Opening the
+ *      named Aarhus, the map fitted to the Aarhus outline. Before the pick
+ *      the link line says "Pick an area first." (no link). Opening the
  *      dialog and searching makes no request at all (the DAGI config is
  *      the one Live's control has loaded). The panel fits the viewport,
  *      no sideways scroll, every target in it (the hits too) is at least
@@ -26,7 +27,12 @@
  *      generator's code for exactly that URL. Back to "Tour of areas"
  *      leaves the area out of the link. No request while the dialog is
  *      used.
- *   3. No page errors.
+ *   3. Danish areas off (/api/config/dagi answers enabled:false, 375x560
+ *      touch): the dialog is the #998 one: no "What to show" choice, no
+ *      area field, the tour intro, and the tour link with no area param
+ *      (review PR#1310 N1: a live.js gate that ignores enabled() shows the
+ *      choice here).
+ *   4. No page errors.
  *
  * Usage:
  *   (cd cmd/server && go build -o ../../corescope-server .)
@@ -149,6 +155,9 @@ async function main() {
           await assertPanelFits(page);
           await tapInPlace(page, '.live-tv-show-row:has(input[value="area"])');
           assert(await page.isHidden('.live-tv-tour'), 'the tour list stays shown');
+          // No pick yet: the link line is a hint, not the whole-mesh link.
+          assert.equal(await dialogUrl(page), 'Pick an area first.');
+          assert.match(await page.textContent('.live-tv-intro'), /showing the one Danish area you pick\.$/);
           await tapInPlace(page, '.live-tv-dagi-input');
           await page.keyboard.type('Aarhus');
           await page.waitForSelector('.live-tv-hit', { state: 'visible' });
@@ -253,6 +262,39 @@ async function main() {
       assert.deepEqual(reqs, [], 'the dialog made requests');
       await page.keyboard.press('Escape');
       await page.waitForSelector('[data-live-tv-dialog]', { state: 'detached' });
+      await ctx.close();
+    });
+
+    await step('375x560 touch, Danish areas off: no "What to show" choice and the tour link as before', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 375, height: 560 }, hasTouch: true, isMobile: true });
+      await offline(ctx, BASE);
+      let dagiAsked = 0;
+      await ctx.route(BASE + '/api/config/dagi', (route) => {
+        dagiAsked++;
+        return route.fulfill({ status: 200, contentType: 'application/json', body: '{"enabled":false}' });
+      });
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => errors.push('dagi off: ' + e.message));
+      await page.goto(BASE + '/#/live', { waitUntil: 'domcontentloaded' });
+      await liveReady(page);
+      await tapInPlace(page, '#liveControlsToggle');
+      await tapInPlace(page, '#liveTvModeBtn');
+      await page.waitForSelector('[data-live-tv-dialog] .live-tv-panel', { state: 'visible', timeout: 5000 });
+      assert(dagiAsked >= 1, 'the DAGI config was never asked for: the case tests nothing');
+      const seen = await page.evaluate(() => ({
+        show: document.querySelectorAll('.live-tv-show').length,
+        field: document.querySelectorAll('.live-tv-dagi-input').length,
+        tourShown: !document.querySelector('.live-tv-tour').hidden,
+        intro: document.querySelector('.live-tv-intro').textContent,
+        actions: [...document.querySelectorAll('.live-tv-action')].map((b) => b.disabled),
+      }));
+      assert.deepEqual(seen, { show: 0, field: 0, tourShown: true,
+        intro: 'A link for a TV or wall screen: Live in full screen with big numbers, touring the areas you pick.',
+        actions: [false, false, false] });
+      await tapInPlace(page, '.live-tv-area-row:has(input[data-area="ODENSE"])');
+      assert.equal(await dialogUrl(page), BASE + '/#/live?kiosk=1&tour=ODENSE&every=60&theme=dark');
+      await assertPanelFits(page);
+      await shot(page, 'phone-dagi-off');
       await ctx.close();
     });
 

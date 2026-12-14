@@ -432,6 +432,11 @@ test('resolveChoice: an area only with a kiosk param and a code; the code is per
   eq(T.resolveChoice({ area: { param: 'kommune', code: '  ' } }, AREAS, K).area, null);
   eq(T.resolveChoice({ area: null, tour: ['fyn'] }, AREAS, K).area, null);
   eq(T.resolveChoice({ tour: ['fyn'] }, AREAS, K).tour, ['fyn'], 'no area: the tour as before');
+  // Review PR#1310 N4: an area the kiosk cannot read is no area, so it
+  // does not drop the tour of the same choice (the AREA_PARAMS whitelist).
+  const bad = T.resolveChoice({ area: { param: 'nope', code: '0751' }, tour: ['fyn', 'sj'] }, AREAS, K);
+  eq([bad.tour, bad.area], [['fyn', 'sj'], null]);
+  assert.strictEqual(build({ area: { param: 'nope', code: '0751' }, tour: ['fyn'] }), '#/live?kiosk=1&tour=fyn&every=60&theme=dark');
   assert.ok(build({ area: { param: 'postnr', code: 'a&b c' } }).endsWith('&postnr=a%26b%20c'));
 });
 
@@ -499,7 +504,8 @@ test('dialog: One Danish area: type, the hits as a listbox (textContent), a tap 
   showArea(h);
   assert.ok(h.one('live-tv-tour').hidden && !h.one('live-tv-dagi').hidden, 'the tour list stays shown');
   assert.ok(h.one('live-tv-every').parentNode.hidden, 'seconds per area is for a tour');
-  assert.ok(h.url().endsWith('#/live?kiosk=1&tour=&every=60&theme=dark'), 'no pick yet: one fixed view, not the tour: ' + h.url());
+  assert.ok(h.ctl.hash().endsWith('#/live?kiosk=1&tour=&every=60&theme=dark'), 'no pick yet: one fixed view, not the tour: ' + h.ctl.hash());
+  assert.strictEqual(h.url(), 'Pick an area first.', 'no pick yet: the link line shows no link');
   const field = h.one('live-tv-dagi-input');
   const list = h.one('live-tv-hits');
   assert.strictEqual(list.getAttribute('role'), 'listbox');
@@ -537,7 +543,8 @@ test('dialog: a hit\'s name is text, never markup; typing again drops the pick u
   o.click();
   assert.ok(h.url().endsWith('&dkregion=1082'), h.url());
   typeIn(h, 'Odens');
-  assert.ok(h.url().endsWith('&theme=dark'), 'a stale pick: ' + h.url());
+  assert.strictEqual(h.url(), 'Pick an area first.', 'a stale pick: ' + h.url());
+  assert.ok(h.ctl.hash().endsWith('&theme=dark'), 'a stale pick: ' + h.ctl.hash());
   assert.strictEqual(h.one('live-tv-dagi-picked').textContent, 'Pick an area from the list.');
   typeIn(h, 'nowhere');
   eq(hits(h), []);
@@ -642,6 +649,36 @@ test('dialog: review: a tap pick refocuses the field, Tab and the tour close the
   key(h, 'Enter');
   assert.ok(!/kommune=|postnr=/.test(h.url()), h.url());
   h.ctl.close();
+});
+
+test('dialog: review PR#1310: the link line shows no link before a pick (a hint, not selectable as a link); the intro fits the mode', () => {
+  const tourIntro = 'A link for a TV or wall screen: Live in full screen with big numbers, touring the areas you pick.';
+  const areaIntro = 'A link for a TV or wall screen: Live in full screen with big numbers, showing the one Danish area you pick.';
+  const off = openDialog();
+  assert.strictEqual(off.one('live-tv-intro').textContent, tourIntro, 'DAGI off: as before');
+  assert.ok(!off.one('live-tv-url').classList.contains('live-tv-url-none'));
+  off.ctl.close();
+  const h = openDialog({ dagi: fakeDagi(), preset: { tour: ['fyn'] } });
+  const line = h.one('live-tv-url');
+  assert.strictEqual(h.one('live-tv-intro').textContent, tourIntro);
+  showArea(h);
+  assert.strictEqual(h.one('live-tv-intro').textContent, areaIntro);
+  assert.strictEqual(line.textContent, 'Pick an area first.');
+  assert.ok(line.classList.contains('live-tv-url-none'));
+  assert.ok(!/https?:|#\//.test(line.textContent), 'a link without the area: ' + line.textContent);
+  typeIn(h, 'aar');
+  assert.strictEqual(line.textContent, 'Pick an area first.', 'typing is no pick');
+  hits(h)[0].click();
+  assert.strictEqual(line.textContent, 'https://mesh.example/#/live?kiosk=1&tour=&every=60&theme=dark&kommune=0751');
+  assert.ok(!line.classList.contains('live-tv-url-none'));
+  showTour(h);
+  assert.strictEqual(h.one('live-tv-intro').textContent, tourIntro);
+  assert.strictEqual(line.textContent, 'https://mesh.example/#/live?kiosk=1&tour=fyn&every=60&theme=dark');
+  h.ctl.close();
+  // A prefill opens on the area: its intro from the start.
+  const p = openDialog({ dagi: fakeDagi({ selected: AARHUS }) });
+  assert.strictEqual(p.one('live-tv-intro').textContent, areaIntro);
+  p.ctl.close();
 });
 
 test('dialog: the first focus is the shown choice (the area with a prefill, else the tour)', () => {

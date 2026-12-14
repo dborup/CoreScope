@@ -31,6 +31,10 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var QR_QUIET = 4;            // modules of white around the code (the QR spec)
   var THEME_LABELS = { dark: 'Dark', light: 'Light', auto: 'The screen’s own' };
+  var INTRO = 'A link for a TV or wall screen: Live in full screen with big numbers, ';
+  var INTRO_TOUR = INTRO + 'touring the areas you pick.';
+  var INTRO_AREA = INTRO + 'showing the one Danish area you pick.';
+  var NO_LINK = 'Pick an area first.';
   var seq = 0;
 
   // The areas the dialog offers: a key the link can carry (no comma, which
@@ -168,8 +172,8 @@
     head.appendChild(title);
     head.appendChild(closeBtn);
     panel.appendChild(head);
-    panel.appendChild(el('p', 'live-tv-intro',
-      'A link for a TV or wall screen: Live in full screen with big numbers, touring the areas you pick.'));
+    var intro = el('p', 'live-tv-intro', INTRO_TOUR);
+    panel.appendChild(intro);
 
     // #1040 M3: "What to show", only with Danish areas on. The area mode
     // starts with Live's own Danish area when it has one.
@@ -446,6 +450,7 @@
         everyField.hidden = showArea;
         dagiField.hidden = !showArea;
         pickedLine.textContent = r.area ? 'Shows ' + picked.label + ' (' + picked.title + ').' : 'Pick an area from the list.';
+        intro.textContent = showArea ? INTRO_AREA : INTRO_TOUR;
       }
       // The area mode offers no link before a pick: it would show the whole
       // mesh, not the area the viewer typed.
@@ -466,8 +471,10 @@
         row.num.textContent = at === -1 ? '' : String(at + 1);
         row.box.disabled = at === -1 && order.length >= K.MAX_STEPS;
       });
+      // Nor shows one: a link without the area could still be copied by hand.
       var text = fullUrl();
-      url.textContent = text;
+      url.textContent = noLink ? NO_LINK : text;
+      url.classList.toggle('live-tv-url-none', noLink);
       if (qrShown) drawQr(text);
       status.textContent = '';
     }

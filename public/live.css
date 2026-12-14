@@ -2821,6 +2821,11 @@ select.live-heard-select {
   font-family: var(--mono); font-size: 12px; word-break: break-all;
   -webkit-user-select: all; user-select: all;
 }
+/* #1040 M3: before an area is picked the line is a hint, not a link. */
+.live-tv-url.live-tv-url-none {
+  font-family: inherit; font-size: 13px; color: var(--text-muted);
+  -webkit-user-select: text; user-select: text;
+}
 .live-tv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .live-tv-action {
   flex: 1 1 auto; min-height: 44px; min-width: 44px; padding: 0 14px;
