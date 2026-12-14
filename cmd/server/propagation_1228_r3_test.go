@@ -220,7 +220,7 @@ func TestPropagation_RequestsDuringIngest_1228(t *testing.T) {
 					case <-stop:
 						return
 					default:
-						_, w := propNewResponse(propMaxHours, st.propNow())
+						_, w := propNewResponse(propMaxHours, propMaxHours, st.propNow())
 						snap, j, err := st.prop.serve(context.Background(), w)
 						if err != nil || snap.gen != j.gen {
 							t.Errorf("a copy of generation %d served with verdicts of %d (%v)", snap.gen, j.gen, err)

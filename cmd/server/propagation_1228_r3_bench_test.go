@@ -105,7 +105,7 @@ func BenchmarkPropagation_1228_JudgePrecompute(b *testing.B) {
 	}
 	cases = append(cases, tc{"realisticM0", &PacketStore{prop: ix, propClock: func() time.Time { return propTestNow }}})
 	for _, c := range cases {
-		_, w := propNewResponse(propMaxHours, c.s.propNow())
+		_, w := propNewResponse(propMaxHours, propMaxHours, c.s.propNow())
 		b.Run(c.name, func(b *testing.B) {
 			var j *propJudged
 			b.ReportAllocs()

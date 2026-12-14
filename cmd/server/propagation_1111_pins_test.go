@@ -69,6 +69,7 @@ func TestPropagation_NewObserverKeyRebuildsResolver_1111(t *testing.T) {
 	}
 
 	s.byObserver[strings.ToUpper(propKey("c3d4ff"))] = nil // observer-only key, prefix C3D4
+	s.byObserverGen++                                      // as addByObserver does for a new key
 	s.propIngestTxsLocked(nodes, []*StoreTx{propTx(2, RouteFlood, at, propObs("x", `["A1B2","C3D4"]`))})
 	if s.prop.r == r0 || s.prop.r.nObs != 1 {
 		t.Fatalf("resolver not rebuilt after the observer set changed")
@@ -210,7 +211,7 @@ func TestPropagation_RequestBuildRunsOutsideIndexLock_1111(t *testing.T) {
 	}
 	want, _ := json.Marshal(s.GetPropagation(propDefaultHours))
 
-	resp, w := propNewResponse(propDefaultHours, s.propNow())
+	resp, w := propNewResponse(propDefaultHours, propMaxHours, s.propNow())
 	// copied and judged (or reused) before ingest takes the lock
 	snap, jd, err := s.prop.serve(context.Background(), w)
 	if err != nil {

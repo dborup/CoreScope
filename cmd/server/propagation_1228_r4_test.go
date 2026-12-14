@@ -95,7 +95,7 @@ func propCoMovingTriangleStore(m int, d float64) *PacketStore {
 func propServeFresh(t testing.TB, s *PacketStore) (propSnapshot, *propJudged) {
 	t.Helper()
 	s.prop.judged.Store(nil)
-	_, w := propNewResponse(propMaxHours, s.propNow())
+	_, w := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 	snap, j, err := s.prop.serve(context.Background(), w)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func propServeFresh(t testing.TB, s *PacketStore) (propSnapshot, *propJudged) {
 // propJudgeOnce judges a fresh copy of the index (with the rows) at the
 // given budget.
 func propJudgeOnce(s *PacketStore, budget int64) ([]propVerdict, propJudgeStats, propSnapshot) {
-	_, w := propNewResponse(propMaxHours, s.propNow())
+	_, w := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 	snap := s.prop.snapshot(w.snapFrom(), true)
 	vs, st := propJudge(&snap, w, budget)
 	return vs, st, snap
@@ -291,7 +291,7 @@ func TestPropagation_JudgeBudgetFallbackDeterministic_1228(t *testing.T) {
 func TestPropagation_JudgeBudgetZeroIsMasterRule_1228(t *testing.T) {
 	s := feedCoMovingCluster1225(t, nil)
 	vs, st, snap := propJudgeOnce(s, 0)
-	_, w := propNewResponse(propMaxHours, s.propNow())
+	_, w := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 	r := snap.r
 	own := map[propNodeKey]propWinBits{}
 	for i := range snap.edges {
@@ -390,7 +390,7 @@ func TestPropagation_FitsExactGeneration_1228(t *testing.T) {
 func TestPropagation_ServePinsGenerationUnderIngest_1228(t *testing.T) {
 	s := feedCoMovingCluster1225(t, nil)
 	ix := s.prop
-	_, w := propNewResponse(propMaxHours, s.propNow())
+	_, w := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 	ix.judged.Store(nil)
 	ix.judgeSlot <- struct{}{} // a judgement in progress
 	runs := ix.judgeRuns.Load()
@@ -410,7 +410,7 @@ func TestPropagation_ServePinsGenerationUnderIngest_1228(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			resp, _ := propNewResponse(propMaxHours, s.propNow())
+			resp, _ := propNewResponse(propMaxHours, propMaxHours, s.propNow())
 			propBuild(&resp, &snap, j, s.hiddenRowPredicate(), w)
 			out[i] = res{snap.gen, j.gen, propJSON(t, resp)}
 		}(i)
