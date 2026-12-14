@@ -13,6 +13,9 @@
  *
  *   N2: while a sleigh flies or the gap runs, a packet group with a long
  *       hop costs no longest-hop pass.
+ *   N3: with the master switch off (the default), and while Santa cannot
+ *       fly, resolveHopPositions numbers no route entry: no extra work per
+ *       packet.
  *
  * Runs via: node test-1305-seasonal-followups.js
  */
@@ -148,6 +151,14 @@ function harness(opts) {
         decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: {}, path: { hops: r } },
       })), true);
     },
+    // sendFallback: one observation whose own path resolves to one node,
+    // so renderPacketTree falls back to the decoded path.
+    sendFallback(obsRoute, decodedRoute) {
+      ctx.renderPacketTree([{
+        hash: 'hf', raw: '00', path_json: JSON.stringify(obsRoute),
+        decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: {}, path: { hops: decodedRoute } },
+      }], true);
+    },
     // tick: one frame dt ms later, then the timers now due.
     tick(dt) {
       clock += dt;
@@ -205,6 +216,46 @@ test('ready Santa, short hops only: the route is read and nothing flies', () => 
   h.send(SHORT);
   assert.ok(h.count.seqReads > 0, 'the one pass Santa needs');
   assert.ok(!h.flying());
+});
+
+section('#1305 N3: no route numbering unless Santa could fly');
+
+test('master switch off: 1000 packet groups write and read no seq', () => {
+  const h = harness();
+  for (let i = 0; i < 1000; i++) h.send(i % 2 ? LONG : SHORT, ['EE', 'FF', 'GG']);
+  assert.strictEqual(h.santa(), null, 'no Santa');
+  assert.strictEqual(h.count.seqWrites, 0, 'seq writes with seasonal off: ' + h.count.seqWrites);
+  assert.strictEqual(h.count.seqReads, 0);
+});
+
+test('a sleigh in the air, then the gap: no seq written', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(LONG);
+  assert.ok(h.flying());
+  h.resetCounts();
+  for (let i = 0; i < 200; i++) h.send(LONG);
+  assert.strictEqual(h.count.seqWrites, 0, 'while flying: ' + h.count.seqWrites);
+  h.finishPackets();
+  h.resetCounts();
+  for (let i = 0; i < 200; i++) h.send(LONG);
+  assert.strictEqual(h.count.seqWrites, 0, 'during the gap: ' + h.count.seqWrites);
+});
+
+test('Santa ready: every entry of every path is numbered, once', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(SHORT, ['CC', 'BB', 'AA']);
+  assert.strictEqual(h.count.seqWrites, 6, 'two paths of three entries');
+  assert.ok(!h.flying(), 'short hops only');
+});
+
+test('the decoded-path fallback is numbered too: its long hop still sends Santa', () => {
+  const h = harness();
+  h.startSanta();
+  h.sendFallback(['AA'], LONG);
+  assert.strictEqual(h.count.seqWrites, 4, 'one node of the observation, three of the fallback');
+  assert.ok(h.flying(), 'C-D on the fallback route flies');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

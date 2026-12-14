@@ -5635,6 +5635,10 @@
     var allPaths = [];
     var seenPathKeys = new Set();
     var hopMode = oneByteHopsMode(); // #912 M1: once per packet group
+    // Santa could fly now (live-seasonal.js ready(), O(1)). Only then are
+    // the route entries numbered for his long-hop search: with seasonal off,
+    // a sleigh in the air or the gap running, no extra work (#1305 N2/N3).
+    var santaReady = !!(seasonal && seasonal.ready());
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
@@ -5648,7 +5652,7 @@
       var pathKey = hops.join(',');
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
-      var hopPositions = resolveHopPositions(hops, qp, window.getResolvedPath ? getResolvedPath(qpkt) : null, hopMode);
+      var hopPositions = resolveHopPositions(hops, qp, window.getResolvedPath ? getResolvedPath(qpkt) : null, hopMode, santaReady);
       if (hopPositions.length >= 2) {
         allPaths.push({ hopPositions: hopPositions, raw: qpkt.raw || first.raw });
       } else if (hopPositions.length === 1) {
@@ -5659,7 +5663,7 @@
     // If no multi-hop paths found, try the decoded path as fallback
     if (allPaths.length === 0) {
       var fallbackHops = decoded.path?.hops || [];
-      var fallbackPositions = resolveHopPositions(fallbackHops, payload, null, hopMode);
+      var fallbackPositions = resolveHopPositions(fallbackHops, payload, null, hopMode, santaReady);
       if (fallbackPositions.length >= 2) {
         allPaths.push({ hopPositions: fallbackPositions, raw: first.raw });
       } else if (fallbackPositions.length === 1) {
@@ -5670,7 +5674,7 @@
     // --- Seasonal: snow flakes; a long hop may send Santa along this route ---
     // santa = { path, onHop } when he follows allPaths[santa.path].
     if (seasonalSnow) seasonalSnow.onPacket();
-    var santa = seasonal ? seasonal.onPacket(allPaths) : null;
+    var santa = santaReady ? seasonal.onPacket(allPaths) : null;
 
     // --- Animate all unique paths simultaneously ---
     // First path gets audio sync hook, rest are visual-only
@@ -5861,8 +5865,9 @@
   }
 
   // mode: the 1-byte hop setting (#912 M1); anything but 'hide' / 'mark'
-  // draws every hop unmarked.
-  function resolveHopPositions(hops, payload, resolvedPath, mode) {
+  // draws every hop unmarked. withSeq: number the entries (`seq`) for
+  // Santa's long-hop search; false when he cannot fly (#1305 N3).
+  function resolveHopPositions(hops, payload, resolvedPath, mode, withSeq) {
     // Hoist sender GPS guard once — reject (0,0) as "no GPS"
     const hasValidGps = payload.lat != null && payload.lon != null
       && !(payload.lat === 0 && payload.lon === 0);
@@ -5884,7 +5889,7 @@
     // seq: each entry's place on the route, so a reader can tell two
     // neighbours from two known hops with an unknown one dropped between
     // them (live-seasonal.js longestHop).
-    for (let i = 0; i < raw.length; i++) raw[i].seq = i;
+    if (withSeq) for (let i = 0; i < raw.length; i++) raw[i].seq = i;
     // Hide dropped hops: no segment of what is left reads as a direct link
     // (route-render.js does the same, #1689 r1).
     if (filtered.hidden > 0) {
