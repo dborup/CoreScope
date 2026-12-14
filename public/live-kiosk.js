@@ -41,6 +41,16 @@
  * area comes from the link only (DagiFilter saves nothing in kiosk), and
  * exiting strips the DAGI param too.
  *
+ * #1040 M2, its numbers: packets/min counts only the packets that pass the
+ * area's member filter (live.js keeps a second 60 s window for it, handed
+ * in on the same 2 s tick with the time of the last one); the area part of
+ * the active tile and the busiest record are the area's own 24 h numbers
+ * from /api/analytics/dagi-area, which replaces the analytics/areas read,
+ * so an area kiosk still makes 2 bulk reads per 60 s and none while
+ * hidden. A quiet line says so when no packet has passed for QUIET_MS
+ * ("Quiet in Aarhus · 37 packets heard here in 24 h"), or at once when the
+ * area has no node. Moments (live.js) show only those of the area's nodes.
+ *
  * #883 M3, running for days: every 6 h (owner decision 6) the controller
  * asks live.js to remount Live in place (destroy() + init() in the same
  * document, so browser fullscreen stays), at a step boundary with no Moments
@@ -70,7 +80,12 @@
   var NOTE_MS = 10000;         // "Skipped: …" stays this long
   var RESUME_MIN_MS = 60000;
   var RESUME_MAX_MS = 300000;
-  var NUMBERS_POLL_MS = 60000; // network-status + analytics/areas, while visible
+  var NUMBERS_POLL_MS = 60000; // network-status + analytics/areas (or dagi-area), while visible
+  // #1040 M2: an area kiosk with no packet in the area for this long says
+  // it is quiet. Hardcoded for now (AGENTS.md rule 8: a customizer
+  // setting later).
+  var QUIET_MS = 5 * 60000;
+  var RATE_WINDOW_MS = 60000; // packets/min
   // A read this recent is not repeated on a socket reopen: live.js reads
   // through api()'s 30 s client cache, so it would get the same answer.
   var NUMBERS_FRESH_MS = 30000;
@@ -312,13 +327,29 @@
   }
   var NO_RECORD = { value: '—', detail: 'since restart' };
 
+  // #1040 M2: the row of a /api/analytics/dagi-area answer, or null.
+  function overviewRow(o) {
+    return o && typeof o === 'object' && o.row && typeof o.row === 'object' ? o.row : null;
+  }
+  // The area's name: the server's, else the step label.
+  function areaName(row, label) {
+    return (row && typeof row.name === 'string' && row.name) || (typeof label === 'string' ? label : '');
+  }
+
   /* in: { rate, status ({active}), density ([{areaKey,label,active}]),
    *       area ({key,label} of the tour step, or null), momentsOn,
-   *       link, busiest (LiveMoments.normalize() moments), now }
-   * out: strings only — { rate, active, area, records: null | {link, busiest} } */
+   *       link, busiest (LiveMoments.normalize() moments), now,
+   *       dagi (#1040 M2: an area kiosk's /api/analytics/dagi-area answer) }
+   * out: strings only — { rate, active, area, records: null | {link, busiest} }
+   * With dagi, the area part is its row's name and active count and the
+   * busiest record its busiestRepeaters[0] (24 h); density and the
+   * busiest moment are not read. */
   function numbersModel(i) {
     var area = '';
-    if (i.area && Array.isArray(i.density)) {
+    var row = overviewRow(i.dagi);
+    if (i.dagi) {
+      if (row && count(row.active) !== null) area = areaName(row, i.area && i.area.label) + ' ' + fmtCount(row.active);
+    } else if (i.area && Array.isArray(i.density)) {
       for (var k = 0; k < i.density.length; k++) {
         var d = i.density[k];
         if (d && d.areaKey === i.area.key && count(d.active) !== null) {
@@ -335,11 +366,64 @@
     out.records = {
       link: l ? { label: 'Longest link (24 h)', value: fmtKm(l.link.distanceKm), detail: nodeName(l.link.a) + ' ↔ ' + nodeName(l.link.b) }
         : { label: 'Longest link (24 h)', value: NO_RECORD.value, detail: NO_RECORD.detail },
-      busiest: b ? { label: (win !== null ? 'Busiest (' + fmtCount(win) + ' min)' : 'Busiest repeater') + ' · ' + ageText(b.at, i.now), value: nodeName(b.node),
-        detail: count(b.relays) !== null ? fmtCount(b.relays) + ' relays' : '' }
-        : { label: 'Busiest repeater', value: NO_RECORD.value, detail: NO_RECORD.detail }
+      busiest: i.dagi ? areaBusiest(i.dagi)
+        : b ? { label: (win !== null ? 'Busiest (' + fmtCount(win) + ' min)' : 'Busiest repeater') + ' · ' + ageText(b.at, i.now), value: nodeName(b.node),
+          detail: count(b.relays) !== null ? fmtCount(b.relays) + ' relays' : '' }
+          : { label: 'Busiest repeater', value: NO_RECORD.value, detail: NO_RECORD.detail }
     };
     return out;
+  }
+
+  // #1040 M2 (owner decision 2): the area's busiest repeater of its 24 h;
+  // "—" alone until the area's numbers are read.
+  function areaBusiest(o) {
+    var list = o && Array.isArray(o.busiestRepeaters) ? o.busiestRepeaters : [];
+    var r = list[0] && typeof list[0] === 'object' ? list[0] : null;
+    if (!r) return { label: 'Busiest repeater (24 h)', value: '—', detail: overviewRow(o) ? 'none in 24 h' : '' };
+    return { label: 'Busiest repeater (24 h)', value: nodeName(r),
+      detail: count(r.relayed) !== null ? fmtCount(r.relayed) + ' relays' : '' };
+  }
+
+  /* #1040 M2: the quiet line of an area kiosk, '' for none.
+   * in: { name (the step label), overview (the dagi-area answer or null),
+   *       lastAt (the last packet in the area, ms, or null), since (the
+   *       mount), now }
+   * An area with no node can pass no packet: it says so at once. Otherwise
+   * the line shows after QUIET_MS without a packet in the area, counted
+   * from the later of the mount and the last packet. */
+  function quietLine(i) {
+    var row = overviewRow(i.overview);
+    var name = areaName(row, i.name);
+    if (!name) return '';
+    if (row && count(row.nodes) === 0) return 'No nodes in ' + name + ' yet';
+    var from = Math.max(typeof i.lastAt === 'number' && isFinite(i.lastAt) ? i.lastAt : 0, i.since);
+    if (i.now - from < QUIET_MS) return '';
+    var heard = row ? count(row.heard) : null;
+    if (heard === null) return 'Quiet in ' + name;
+    var o = i.overview;
+    var hours = o.partialWindow && count(o.coveredHours) ? Math.max(1, Math.round(o.coveredHours)) : 24;
+    return 'Quiet in ' + name + ' · ' + fmtCount(heard) + (Math.round(heard) === 1 ? ' packet' : ' packets') +
+      ' heard here in ' + hours + ' h';
+  }
+
+  /* #1040 M2: the times of the last windowMs, oldest first: add(t) one
+   * packet, count(now) prunes and counts, last() the newest time ever
+   * added (kept after it ages out), size() the times held. Pruned from the
+   * front on every add and count: count() (Live's 2 s tick) compacts, so
+   * it holds one window plus one tick of traffic; add() compacts once half
+   * the array is pruned, so without a tick it holds two windows at most. */
+  function createRateWindow(windowMs) {
+    var times = [], head = 0, newest = null;
+    function prune(now, compact) {
+      while (head < times.length && now - times[head] >= windowMs) head++;
+      if (head && (compact || head * 2 >= times.length)) { times = times.slice(head); head = 0; }
+    }
+    return {
+      add: function (t) { times.push(t); newest = t; prune(t, false); },
+      count: function (now) { prune(now, true); return times.length; },
+      last: function () { return newest; },
+      size: function () { return times.length; }
+    };
   }
 
   // ── Geometry ────────────────────────────────────────────────────────────
@@ -516,9 +600,15 @@
    *                       params' (#968 M1 preset remountHours)
    *   fetchStatus()       → Promise<{active,…}> (/api/nodes/network-status), optional
    *   fetchAreaStats()    → Promise<{density:[…]}> (/api/analytics/areas), optional
+   *   fetchDagiArea(area) → Promise<{row,busiestRepeaters,…}> (#1040 M2:
+   *                       /api/analytics/dagi-area?<area.param>=<area.code>),
+   *                       optional; read in place of fetchAreaStats when the
+   *                       link names an area
    *   momentsOn()         bool: Live has a Moments controller (records tile)
-   * Live calls setRate(n) on its 2 s rate tick and onMoment(m) for every
-   * moment its Moments controller takes (LiveMoments.normalize() shape).
+   * Live calls setRate(n, lastAt) on its 2 s rate tick (#1040 M2: in an
+   * area kiosk n is the area's count and lastAt the time of its last
+   * packet, else null) and onMoment(m) for every moment its Moments
+   * controller takes (LiveMoments.normalize() shape).
    */
   var liveCount = 0; // controllers not yet destroyed (leak check)
 
@@ -561,11 +651,18 @@
     var tiles = null;          // { el, records, slots: {name: el}, last: {name: text} }
     var rate = null, status = null, density = null, rec = { link: null, busiest: null };
     var pollTimer = null, lastPoll = 0, polls = 0, tileWrites = 0;
-    // #968 M1: the tiles the preset lists. Both bulk reads feed only the
-    // active tile (whole mesh and tour area), so without it nothing polls.
+    // #1040 M2: an area kiosk's dagi-area answer, its last packet, its
+    // quiet line and the timer that shows the line on time.
+    var overview = null, lastAt = null, quietEl = null, quietTextEl = null, quietText = null, quietTimer = null, quietDue = 0;
+    // #968 M1: the tiles the preset lists. network-status and the areas
+    // analytics feed only the active tile (whole mesh and tour area), so
+    // without it they are not read. #1040 M2: an area kiosk always reads
+    // dagi-area (the area part, the busiest record and the quiet line).
     var shown = Array.isArray(params.tiles) && params.tiles.length ? TILES.filter(function (t) { return params.tiles.indexOf(t) !== -1; }) : TILES.slice();
     if (!shown.length) shown = TILES.slice();
-    var polling = shown.indexOf('active') !== -1;
+    var readStatus = shown.indexOf('active') !== -1;
+    var readDagi = !!(params.area && deps.fetchDagiArea);
+    var polling = readStatus || readDagi;
     liveCount++;
 
     function later(fn, ms) {
@@ -757,6 +854,7 @@
       steps = [{ key: params.area.param + '=' + params.area.code, label: String(a.label || params.area.code), bounds: a.bounds }];
       if (tour) showStep(0);
       else startSteps();
+      renderNumbers(); // #1040 M2: the quiet line has a name now
     }
     // The map's container changed size (fullscreen, a rotated phone, a
     // resized window): fit the area again once the burst is over, without
@@ -899,6 +997,15 @@
           slot(v, k + 'Detail', 'live-kiosk-record-detail');
         });
       }
+      if (params.area) {
+        // #1040 M2: its own row of the group (live.css), above the tiles on
+        // a TV and below them on a phone; the text, in its pill, is written
+        // with textContent only.
+        quietEl = box.appendChild(el('p', 'live-kiosk-quiet'));
+        quietEl.setAttribute('role', 'status');
+        quietEl.hidden = true;
+        quietTextEl = quietEl.appendChild(el('span', 'live-kiosk-quiet-text'));
+      }
       tiles = { el: box, records: recs, slots: slots, last: {}, recordsHidden: null };
     }
     // put writes a text only when it changed (the rate ticks every 2 s),
@@ -913,7 +1020,9 @@
       if (!tiles || destroyed) return;
       var step = tour && steps[tour.stats().step];
       var m = numbersModel({ rate: rate, status: status, density: density, area: step ? { key: step.key, label: step.label } : null,
-        momentsOn: !!(deps.momentsOn && deps.momentsOn()), link: rec.link, busiest: rec.busiest, now: deps.now() });
+        momentsOn: !!(deps.momentsOn && deps.momentsOn()), link: rec.link, busiest: rec.busiest, now: deps.now(),
+        dagi: params.area ? overview || {} : null });
+      renderQuiet();
       put('rate', m.rate);
       put('active', m.active);
       put('area', m.area);
@@ -927,9 +1036,32 @@
         put(k + 'Detail', m.records[k].detail);
       });
     }
-    function setRate(n) {
+    // #1040 M2: the quiet line, written only when its text changes. A timer
+    // shows it on time when no rate tick comes (Live's tab busy).
+    function renderQuiet() {
+      if (!quietEl) return;
+      var now = deps.now();
+      var name = steps.length ? steps[0].label : '';
+      var text = quietLine({ name: name, overview: overview, lastAt: lastAt, since: mountedAt, now: now });
+      if (text !== quietText) {
+        quietText = text;
+        quietTextEl.textContent = text;
+        quietEl.hidden = !text;
+      }
+      // One timer for the time the line is due; re-armed only when a packet
+      // moves that time (not on every 2 s tick). No name yet (no outline, no
+      // overview: an unknown code, DAGI off) is no line and no timer, or it
+      // would re-arm at 0 ms once due; a later showArea or read renders.
+      var due = text || !(name || overviewRow(overview)) ? 0 : Math.max(typeof lastAt === 'number' ? lastAt : 0, mountedAt) + QUIET_MS;
+      if (due === quietDue && (quietTimer != null || !due)) return;
+      quietTimer = cancel(quietTimer);
+      quietDue = due;
+      if (due) quietTimer = later(function () { quietTimer = null; quietDue = 0; renderNumbers(); }, Math.max(0, due - now));
+    }
+    function setRate(n, last) {
       if (destroyed) return;
       rate = n;
+      if (typeof last === 'number' && isFinite(last)) lastAt = last;
       renderNumbers();
     }
     // Keeps the newest record of each kind, whatever order the socket and
@@ -943,8 +1075,9 @@
       renderNumbers();
     }
     // One bulk read of each source per NUMBERS_POLL_MS while visible; the
-    // areas analytics only with a tour. A failed or odd answer keeps the
-    // last number rather than blank the screen.
+    // areas analytics only with a tour, dagi-area in its place with an area
+    // (#1040 M2). A failed or odd answer keeps the last number rather than
+    // blank the screen.
     function read(fn, take) {
       if (!fn) return;
       var p;
@@ -960,8 +1093,10 @@
       if (destroyed || doc.hidden || !polling) return;
       lastPoll = deps.now();
       polls++;
-      read(deps.fetchStatus, function (b) { status = b; });
-      if (params.tour.length && !params.area) read(deps.fetchAreaStats, function (b) { if (Array.isArray(b.density)) density = b.density; });
+      if (readStatus) read(deps.fetchStatus, function (b) { status = b; });
+      if (readDagi) read(function () { return deps.fetchDagiArea({ param: params.area.param, code: params.area.code }); },
+        function (b) { if (overviewRow(b)) overview = b; });
+      else if (readStatus && params.tour.length && !params.area) read(deps.fetchAreaStats, function (b) { if (Array.isArray(b.density)) density = b.density; });
       pollTimer = later(poll, NUMBERS_POLL_MS);
     }
     function pollOnShow() {
@@ -1024,9 +1159,9 @@
       listeners.splice(0).forEach(unbind);
       timers.forEach(function (id) { deps.clearTimeout(id); });
       timers.clear();
-      idleTimer = overlayTimer = beatTimer = pollTimer = refitTimer = null;
+      idleTimer = overlayTimer = beatTimer = pollTimer = refitTimer = quietTimer = null;
       ui.splice(0).forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
-      overlay = stepEl = labelEl = countEl = progressEl = exitBtn = hud = tiles = null;
+      overlay = stepEl = labelEl = countEl = progressEl = exitBtn = hud = tiles = quietEl = quietTextEl = null;
       setIdle(false);
     }
 
@@ -1095,6 +1230,8 @@
     remountDelayMs: remountDelayMs,
     NUMBERS_POLL_MS: NUMBERS_POLL_MS,
     NUMBERS_FRESH_MS: NUMBERS_FRESH_MS,
+    QUIET_MS: QUIET_MS,
+    RATE_WINDOW_MS: RATE_WINDOW_MS,
     RECORD_WINDOW_MS: RECORD_WINDOW_MS,
     THEMES: THEMES,
     SETTINGS: SETTINGS,
@@ -1113,6 +1250,8 @@
     fmtCount: fmtCount,
     fmtKm: fmtKm,
     numbersModel: numbersModel,
+    quietLine: quietLine,
+    createRateWindow: createRateWindow,
     create: create,
     liveCount: function () { return liveCount; },
     // In-place remounts asked for since the page loaded (soak test).
