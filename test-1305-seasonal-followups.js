@@ -18,6 +18,9 @@
  *       packet.
  *   N5: near animatePath's concurrency cap, the sleigh only takes a packet
  *       whose long-hop path k will still get a slot after paths 0..k-1.
+ *   N6: in Matrix mode each sleigh leg takes as long as live.js's own
+ *       drawMatrixLine leg (run here with a fake clock), at 1x and in a
+ *       2x replay; outside it, the packet dot's leg.
  *
  * Runs via: node test-1305-seasonal-followups.js
  */
@@ -132,6 +135,7 @@ function harness(opts) {
     matrixMode: !!opts.matrixMode,
     seasonal: null, seasonalSnow: null, seasonalFrames: null,
   };
+  Object.assign(ctx, matrixConsts());
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(SEASONAL, ctx, { filename: 'public/live-seasonal.js' });
@@ -295,6 +299,97 @@ test('one slot left, long hop in path 0: it flies; no slot left: nothing', () =>
   none.startSanta();
   none.send(LONG);
   assert.ok(!none.flying());
+});
+
+section('#1305 N6: the sleigh keeps the Matrix leg time');
+
+// The constants drawMatrixLine reads, when live.js has them.
+function matrixConsts() {
+  const out = {};
+  const re = /\n  const (MATRIX_LEG_MS|PACKET_LEG_MS) = (\d+);/g;
+  let m;
+  while ((m = re.exec(LIVE))) out[m[1]] = Number(m[2]);
+  return out;
+}
+
+// matrixLineMs: when live.js's drawMatrixLine calls onComplete for one leg,
+// on 16 ms frames.
+function matrixLineMs(vcr) {
+  let clock = 0, doneAt = null;
+  const frames = [];
+  const layer = { addLayer() {}, removeLayer() {} };
+  const stub = () => ({ addTo() { return this; }, setLatLngs() {}, setStyle() {}, getElement: () => null });
+  const ctx = Object.assign({
+    Math, String, performance: { now: () => clock },
+    requestAnimationFrame: (fn) => { frames.push(fn); }, setTimeout: () => 0,
+    VCR: vcr, animLayer: layer, pathsLayer: layer,
+    L: { polyline: stub, marker: stub, divIcon: (o) => o },
+  }, matrixConsts());
+  vm.createContext(ctx);
+  vm.runInContext(liveFn('drawMatrixLine'), ctx, { filename: 'public/live.js#drawMatrixLine' });
+  ctx.drawMatrixLine([55.2, 10], [55.2, 12], '#0f0', () => { if (doneAt == null) doneAt = clock; }, '00ff');
+  while (doneAt == null && clock < 10000) {
+    clock += 16;
+    const due = frames.splice(0);
+    due.forEach((fn) => fn(clock));
+  }
+  return doneAt;
+}
+
+// sleighLegMs: how long after now the sleigh reaches C, the end of the
+// first leg of LONG (B -> C -> D).
+function sleighLegMs(h) {
+  const target = POS.CC;
+  const t0 = h.now();
+  for (let i = 0; i < 1000; i++) {
+    h.tick(16);
+    const m = [...h.layers][0];
+    const ll = Array.isArray(m.ll) ? m.ll : [m.ll.lat, m.ll.lng];
+    if (Math.abs(ll[0] - target[0]) < 1e-9 && Math.abs(ll[1] - target[1]) < 1e-9) return h.now() - t0;
+  }
+  return null;
+}
+
+for (const vcr of [{ mode: 'LIVE', speed: 1 }, { mode: 'REPLAY', speed: 2 }]) {
+  test('Matrix on, ' + vcr.mode + ' ' + vcr.speed + 'x: the sleigh leg ends with the matrix line\'s', () => {
+    const line = matrixLineMs(Object.assign({}, vcr));
+    assert.ok(line > 0, 'drawMatrixLine completes');
+    const h = harness({ matrixMode: true });
+    Object.assign(h.ctx.VCR, vcr);
+    h.startSanta();
+    h.send(LONG);
+    assert.ok(h.flying());
+    const leg = sleighLegMs(h);
+    assert.ok(leg != null && Math.abs(leg - line) <= 32, 'sleigh ' + leg + ' ms vs matrix line ' + line + ' ms');
+  });
+}
+
+test('Matrix off: the sleigh leg is the packet dot\'s (renderAnimations)', () => {
+  const k = matrixConsts();
+  assert.strictEqual(k.PACKET_LEG_MS, 660, 'live.js PACKET_LEG_MS');
+  assert.ok(/anim\.progress \+= scaledDt \/ PACKET_LEG_MS;/.test(liveFn('renderAnimations')), 'renderAnimations steps the dot by PACKET_LEG_MS');
+  const h = harness();
+  h.startSanta();
+  h.send(LONG);
+  const leg = sleighLegMs(h);
+  assert.ok(leg != null && Math.abs(leg - k.PACKET_LEG_MS) <= 32, 'sleigh ' + leg + ' ms');
+});
+
+test('Matrix switched on mid-flight: the next leg takes the Matrix time', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(LONG);
+  const first = sleighLegMs(h);
+  h.ctx.matrixMode = true;
+  h.legs.shift()(); // the packet reaches C: hop 1 starts C -> D
+  const t0 = h.now();
+  let at = null;
+  for (let i = 0; i < 1000 && at == null; i++) {
+    h.tick(16);
+    const m = [...h.layers][0];
+    if (Math.abs(m.ll[1] - POS.DD[1]) < 1e-9) at = h.now() - t0;
+  }
+  assert.ok(Math.abs(first - 660) <= 32 && Math.abs(at - matrixLineMs({ mode: 'LIVE', speed: 1 })) <= 32, first + ' then ' + at);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

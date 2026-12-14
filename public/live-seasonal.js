@@ -29,9 +29,10 @@
  * Santa's flight: the sleigh follows the packet. onPacket returns { path,
  * onHop } and live.js passes onHop to animatePath for that path (the one
  * with the long hop), so the sleigh starts each leg when the packet does
- * and takes the packet's own leg time (SANTA.legMs, scaled by the VCR
- * speed, held while paused), straight in projected space as the packet's
- * dot is. On each leg the sprite is mirrored and rotated to face its way.
+ * and takes the packet's own leg time (deps.legMs(), read as the leg
+ * starts: live.js answers the Matrix leg in Matrix mode; SANTA.legMs
+ * without it; scaled by the VCR speed, held while paused), straight in
+ * projected space as the packet's dot is. On each leg the sprite is mirrored and rotated to face its way.
  * After the last hop it fades out. It only takes a packet whose path will
  * be drawn (deps.canAnimate: animatePath skips a path past its concurrency
  * cap); a watchdog lands it if the animation never starts (the gap is then
@@ -230,7 +231,7 @@
   // flySanta: one flight along a packet's route (`points`, [lat, lng], the
   // same positions animatePath walks). hop(i, n) is animatePath's per-hop
   // call: the packet is at point i of n; the sleigh then flies leg i -> i+1
-  // in SANTA.legMs (x speed(), held while paused()), or fades out after the
+  // in legMs() (x speed(), held while paused()), or fades out after the
   // last point. No hop within SANTA.stallMs (not paused) lands it.
   // onDone(started) when it has landed or was cancelled; started is false
   // when the packet never reached its first hop.
@@ -242,6 +243,7 @@
     var unlater = deps.clearTimeout || function (id) { clearTimeout(id); };
     var speed = deps.speed || function () { return 1; };
     var paused = deps.paused || function () { return false; };
+    var legMs = deps.legMs || function () { return SANTA.legMs; };
     var el = null, marker = null, rafId = null, timer = null, done = false;
     var leg = null, landing = null, last = null;
 
@@ -285,7 +287,7 @@
       var dt = last == null ? 0 : Math.min(32, now - last);
       last = now;
       if (!paused()) {
-        if (leg) leg.f = Math.min(1, leg.f + dt * speed() / SANTA.legMs);
+        if (leg) leg.f = Math.min(1, leg.f + dt * speed() / leg.ms);
         if (landing) landing.f = Math.min(1, landing.f + dt / SANTA.landMs);
       }
       if (leg) place(leg.a, leg.b, leg.f);
@@ -308,7 +310,7 @@
           marker.setLatLng(points[i]);
           landing = { f: 0 };
         } else {
-          leg = { a: points[i], b: points[i + 1], f: 0 };
+          leg = { a: points[i], b: points[i + 1], f: 0, ms: legMs() };
           var pa = map.latLngToContainerPoint(leg.a), pb = map.latLngToContainerPoint(leg.b);
           el.style.transform = spriteTransform(Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI);
           marker.setLatLng(leg.a);

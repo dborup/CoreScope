@@ -355,7 +355,7 @@ test('nothing shows before the packet starts; then one marker at its first node,
 });
 
 test('each leg takes the packet\'s leg time and ends on the next node, then waits idle for the packet', () => {
-  assert.strictEqual(S.SANTA.legMs, 660, 'live.js renderAnimations: progress += dt / 660');
+  assert.strictEqual(S.SANTA.legMs, 660, 'live.js PACKET_LEG_MS (renderAnimations: progress += dt / PACKET_LEG_MS)');
   const e = flightEnv();
   const f = S.flySanta(e.deps(), ROUTE, () => {});
   f.hop(0, 4);
@@ -393,6 +393,22 @@ test('it faces the direction of travel on each leg', () => {
     assert.strictEqual(f.element().style.transform, want[i], 'leg ' + i);
     run(e, 700);
   }
+});
+
+test('deps.legMs sets each leg\'s time, read as the leg starts (#1305 N6: Matrix 1100 ms)', () => {
+  const e = flightEnv();
+  let ms = 1100;
+  const f = S.flySanta(Object.assign(e.deps(), { legMs: () => ms }), ROUTE, () => {});
+  f.hop(0, 4);
+  run(e, 672);
+  const mid = e.marker().ll;
+  assert.ok(mid[1] > 3.1 && mid[1] < 3.4, 'about 61 % of the way at 672 ms: ' + JSON.stringify(mid));
+  run(e, 448);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[1], 'there by 1120 ms');
+  ms = 660;
+  f.hop(1, 4);
+  run(e, 700);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(e.marker().ll)), ROUTE[2], 'the next leg takes the new time');
 });
 
 test('after the last node it fades out and is removed; onDone once; no rAF or timer left', () => {

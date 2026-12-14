@@ -42,6 +42,10 @@
   let packetCount = 0;
   let activeAnims = 0;
   const MAX_CONCURRENT_ANIMS = 20;
+  // One packet leg: the dot (renderAnimations) and, in Matrix mode, the hex
+  // trail (drawMatrixLine); Santa's sleigh takes the same (#1305 N6).
+  const PACKET_LEG_MS = 660;
+  const MATRIX_LEG_MS = 1100;
   // #912 M1: an uncertain segment is lighter than a certain one (0.8), as the
   // route view's redacted edges are (route-render.js: 0.6 against 0.92).
   const UNCERTAIN_SEGMENT_OPACITY = 0.5;
@@ -5258,6 +5262,8 @@
       // Path k is animated after paths 0..k-1, each of which takes a slot
       // while one is free (#1305 N5).
       canAnimate: (k) => activeAnims + k < MAX_CONCURRENT_ANIMS,
+      // The packet's leg time, read as each leg starts (#1305 N6).
+      legMs: () => (matrixMode ? MATRIX_LEG_MS : PACKET_LEG_MS),
     });
     seasonal.start();
   }
@@ -6213,7 +6219,7 @@
 
     const matrixGreen = '#00ff41';
     const TRAIL_LEN = Math.min(6, bytes.length);
-    const DURATION_MS = VCR.mode === 'REPLAY' ? 1100 / VCR.speed : 1100;
+    const DURATION_MS = VCR.mode === 'REPLAY' ? MATRIX_LEG_MS / VCR.speed : MATRIX_LEG_MS;
     const CHAR_INTERVAL = 0.06; // spawn a char every 6% of progress
     const charMarkers = [];
     let nextCharAt = CHAR_INTERVAL;
@@ -6417,7 +6423,7 @@
 
       // Advance progress only if we are not paused
       if (!isPaused) {
-        anim.progress += scaledDt / 660;
+        anim.progress += scaledDt / PACKET_LEG_MS;
       }
 
       const t = Math.min(1, anim.progress);
