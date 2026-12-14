@@ -2831,6 +2831,8 @@ select.live-heard-select {
 .live-tv-action.live-tv-start {
   border-color: var(--accent-strong); background: var(--accent-strong); color: var(--text-on-accent); font-weight: 600;
 }
+/* #1040 M3: no link before an area is picked. */
+.live-tv-action:disabled { opacity: 0.45; cursor: not-allowed; }
 .live-tv-btn:focus-visible,
 .live-tv-close:focus-visible,
 .live-tv-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -2840,6 +2842,33 @@ select.live-heard-select {
 .live-tv-qr-svg { display: inline-block; width: min(240px, 70vw); height: auto; border-radius: 4px; background: var(--palette-gray-50); }
 .live-tv-qr-svg path { fill: var(--palette-gray-900); }
 .live-tv-status { min-height: 1.2em; margin: 8px 0 0; font-size: 13px; color: var(--text-muted); }
+/* #1040 M3: "What to show" (only with Danish areas on) and the area search,
+ * a combobox with its hits as a listbox under the field. A hidden part of
+ * the panel stays hidden whatever its own display (.live-tv-field is flex). */
+.live-tv-panel [hidden] { display: none; }
+.live-tv-show { min-width: 0; margin: 8px 0 0; padding: 0; border: 0; }
+.live-tv-show-row { padding: 0 6px; border-radius: 6px; }
+.live-tv-show-row:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.live-tv-dagi-input {
+  box-sizing: border-box; width: 100%; min-height: 44px; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--input-bg); color: var(--text);
+  font: inherit; font-size: 16px; /* 16 px: no zoom on focus in iOS Safari */
+}
+.live-tv-hits {
+  max-height: 264px; overflow-y: auto; overscroll-behavior: contain;
+  margin: 0; padding: 2px; list-style: none;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg);
+}
+.live-tv-hit {
+  display: flex; flex-direction: column; justify-content: center; min-height: 44px;
+  padding: 2px 8px; border-radius: 4px; cursor: pointer;
+}
+.live-tv-hit:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.live-tv-hit[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); outline: 1px solid var(--accent); }
+.live-tv-hit-label { overflow-wrap: anywhere; }
+.live-tv-hit-meta { font-size: 12px; color: var(--text-muted); }
+.live-tv-dagi-picked,
+.live-tv-dagi-empty { margin: 0; }
 
 /* Live seasonal overlay (live-seasonal.js): the sleigh is a Leaflet marker
    in its own pane under tooltips and popups; never interactive. Its SVG

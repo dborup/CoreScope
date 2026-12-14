@@ -5364,6 +5364,15 @@
     let areas = [];
     try { areas = await AreaFilter.list(); } catch (_) { /* none configured */ }
     try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
+    // #1040 M3: one Danish area, searched in the DAGI config that Live's
+    // control has already loaded (enabled() shares that request). Never
+    // the control's own init: that writes the page's selection.
+    let dagi = null;
+    try {
+      if (window.DagiFilter && DagiFilter.controlShown() && await DagiFilter.enabled()) {
+        dagi = { search: DagiFilter.search, entryFor: DagiFilter.entryFor, selected: DagiFilter.getSelected() };
+      }
+    } catch (_) { /* no Danish areas */ }
     if (tvDialog || generation !== liveGeneration || !document.querySelector('.live-page')) return;
     tvDialog = window.LiveTvMode.open({
       doc: document,
@@ -5371,6 +5380,7 @@
       K: window.LiveKiosk,
       areas: areas,
       preset: window.MC_KIOSK_CFG,
+      dagi: dagi,
       momentsAvailable: !!window.MC_MOMENTS_CFG,
       location: location,
       qrcode: typeof window.qrcode === 'function' ? window.qrcode : null,

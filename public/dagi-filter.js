@@ -203,8 +203,9 @@
     return null;
   }
 
-  /** Search every layer: [{layer, title, hits: [{code, label, note}], more}]
-   *  for the layers with a hit, at most SEARCH_CAP hits each. */
+  /** Search every layer: [{layer, param, title, hits: [{code, label, note}],
+   *  more}] for the layers with a hit, at most SEARCH_CAP hits each. param
+   *  is the layer's link param (the TV mode dialog writes it, #1040 M3). */
   function search(query) {
     var q = normalize(query);
     if (!q || !_config) return [];
@@ -217,7 +218,7 @@
         total++;
         if (hits.length < SEARCH_CAP) hits.push({ code: e.code, label: e.label, note: note });
       });
-      if (total) out.push({ layer: l.layer, title: l.title, hits: hits, more: total - hits.length });
+      if (total) out.push({ layer: l.layer, param: l.param, title: l.title, hits: hits, more: total - hits.length });
     });
     return out;
   }
