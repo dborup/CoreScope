@@ -52,5 +52,59 @@ test('public/live.css hides the feed while it gives way (not hit-testable)', () 
   }
 });
 
+// #1280 review N1: "Show feed" while a popup is open re-runs the check.
+test('public/live.js: "Show feed" re-checks the give-way rule while a popup is open, measured without the slide-in', () => {
+  const h = LIVE_JS.match(/feedShowBtn\.addEventListener\('click', \(\) => \{([\s\S]*?)\n    \}\);/);
+  assert.ok(h, 'no #feedShowBtn click handler');
+  const body = h[1];
+  assert.ok(/MapChromeFit/.test(body) && /\.popupYields\(map\)/.test(body), 'the handler does not ask popupYields(map)');
+  const show = body.indexOf("feedEl.classList.remove('hidden')"), off = body.indexOf("style.transition = 'none'"),
+    re = body.indexOf('recheckYield(map)'), back = body.indexOf("style.transition = ''");
+  assert.ok(off >= 0 && off < show && show < re && re < back, 'order: transition off, show, recheck, transition back');
+  assert.strictEqual((body.slice(show, back).match(/void feedEl\.offsetWidth/g) || []).length, 2, 'a reflow before and after the recheck');
+});
+
+const vm = require('vm');
+const F = (() => {
+  const ctx = { window: {}, Math, Array, Promise };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'map-chrome-fit.js'), 'utf8'), ctx);
+  return ctx.window.MapChromeFit;
+})();
+
+test('MapChromeFit.popupYields / recheckYield: a feed shown while a popup is open gives way on the recheck', () => {
+  const box = (l, t, r, b) => ({ left: l, top: t, right: r, bottom: b, width: r - l, height: b - t });
+  const attrs = { 'data-map-yield': '' };
+  let feedRect = box(-268, 133, 12, 222); // collapsed, slid out
+  const feed = {
+    classList: { contains: () => false }, getBoundingClientRect: () => feedRect,
+    hasAttribute: k => k in attrs, setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: k => { delete attrs[k]; },
+  };
+  const view = { matchMedia: () => ({ matches: true }) };
+  const doc = { defaultView: view, querySelectorAll: sel => (sel === '[data-map-yield]' ? [feed] : []) };
+  const container = { ownerDocument: doc, querySelectorAll: () => [], getBoundingClientRect: () => box(0, 0, 740, 302) };
+  const h = {};
+  const map = { getContainer: () => container,
+    on: (t, fn) => { t.split(' ').forEach(x => (h[x] = h[x] || []).push(fn)); return map; },
+    fire: (t, e) => (h[t] || []).forEach(fn => fn(e)) };
+  assert.strictEqual(F.popupYields(map), false, 'without yieldToPopups');
+  F.recheckYield(map); // a no-op
+  F.yieldToPopups(map);
+  assert.strictEqual(F.popupYields(map), false, 'no popup open');
+  let open = true;
+  const popup = { isOpen: () => open, getElement: () => ({ getBoundingClientRect: () => box(165, 35, 426, 268) }), on() {}, off() {} };
+  map.fire('popupopen', { popup });
+  assert.strictEqual(F.popupYields(map), true);
+  assert(!('data-map-yielded' in attrs), 'the collapsed feed gave way');
+  feedRect = box(12, 133, 292, 222); // shown
+  F.recheckYield(map);
+  assert('data-map-yielded' in attrs, 'the shown feed did not give way on the recheck');
+  view.matchMedia = () => ({ matches: false });
+  assert.strictEqual(F.popupYields(map), false, 'a taller screen');
+  open = false;
+  view.matchMedia = () => ({ matches: true });
+  assert.strictEqual(F.popupYields(map), false, 'the popup closed');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

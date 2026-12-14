@@ -3541,7 +3541,20 @@
       localStorage.setItem('live-feed-hidden', 'true');
     });
     feedShowBtn.addEventListener('click', () => {
+      // #1280 review N1: with a map popup open on a short screen, the feed
+      // gives way at once if it would cover the popup. It is measured
+      // where it lands, so its slide-in is skipped (mid-slide it is still
+      // off-screen); both reflows land before the transition comes back,
+      // so neither the slide nor a fade-out plays.
+      const fit = window.MapChromeFit, yieldNow = !!(map && fit && fit.popupYields(map));
+      if (yieldNow) feedEl.style.transition = 'none';
       feedEl.classList.remove('hidden'); feedShowBtn.classList.add('hidden');
+      if (yieldNow) {
+        void feedEl.offsetWidth;
+        fit.recheckYield(map);
+        void feedEl.offsetWidth;
+        feedEl.style.transition = '';
+      }
       localStorage.setItem('live-feed-hidden', 'false');
     });
 

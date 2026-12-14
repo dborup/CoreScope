@@ -9,8 +9,9 @@
  * in MapChromeFit (#1281 merges after #1292): on a short landscape screen
  * a data-map-yield overlay gives way (hidden, not hit-testable) while an
  * open popup overlaps it, until the popup closes; on a taller screen
- * nothing gives way. The VCR bar and the credit on it follow the same
- * rule, so the popup's bottom strip is not under the bar either.
+ * nothing gives way. The VCR bar follows the same rule, so the popup's
+ * bottom strip is not under the bar either; the map credit on the bar
+ * never gives way, it drops to the map's bottom edge (#1273 review F1).
  *
  * Same stubs as test-issue-1269-live-popup-phone-e2e.js: the `heritage`
  * client-config block is injected, GET /api/terrain/heritage answers five
@@ -300,6 +301,57 @@ function pkt(i) {
         return { hash: el.getAttribute('data-hash'), hit: !!t && el.contains(t) };
       });
       assert(top.hash === hashOf(14) && top.hit, 'the newest packet is not the first, hit-testable row: ' + JSON.stringify(top));
+      assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
+    } finally { await ctx.close(); }
+  });
+
+  // #1280 review N1: the feed was collapsed before the popup opened; a tap
+  // on "Show feed" while the popup is open makes it give way at once (it
+  // used to come back over the popup until the map next moved).
+  await step('Live 740x360, touch: "Show feed" while the popup is open gives way at once, no slide or fade over the popup; × brings the feed back', async () => {
+    const { ctx, page, rec } = await newCtx({ viewport: { width: 740, height: 360 }, touch: true });
+    try {
+      await openPage(page, '#/live');
+      const tapOn = async (sel) => {
+        const b = await page.$eval(sel, (el) => {
+          const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, t = document.elementFromPoint(x, y);
+          return { x, y, hit: !!t && el.contains(t), what: t ? (t.id || String(t.className)).slice(0, 40) : 'null' };
+        });
+        assert(b.hit, `${sel} is covered (by ${b.what})`);
+        await page.touchscreen.tap(b.x, b.y);
+      };
+      await tapOn('#feedHideBtn');
+      await page.waitForFunction(() => {
+        const f = document.getElementById('liveFeed');
+        return f.classList.contains('hidden') && getComputedStyle(f).visibility === 'hidden' && getComputedStyle(f).transform === `matrix(1, 0, 0, 1, -${f.offsetWidth}, 0)`;
+      }, null, { timeout: 3000 }); // slid all the way out
+      await openPopup(page, true);
+      assert(!(await state(page, '#liveFeed')).yielded, 'the collapsed feed gave way (it covers nothing)');
+      // Watch the feed from the tap on: it must never be hit or drawn.
+      await page.evaluate(() => {
+        const f = document.getElementById('liveFeed'), seen = window.__feedSeen = [];
+        const tick = () => {
+          const cs = getComputedStyle(f), r = f.getBoundingClientRect();
+          const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!f.classList.contains('hidden')) seen.push({ op: cs.opacity, vis: cs.visibility, left: Math.round(r.left), hit: !!t && f.contains(t) });
+          if (seen.length < 30) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      await tapOn('#feedShowBtn');
+      const now = await state(page, '#liveFeed');
+      assert(now.yielded && now.visibility === 'hidden' && now.opacity === '0' && !now.hit, 'the feed did not give way at once: ' + JSON.stringify(now));
+      await page.waitForTimeout(450);
+      const seen = await page.evaluate(() => window.__feedSeen);
+      const drawn = seen.filter(x => x.vis !== 'hidden' || x.op !== '0' || x.hit);
+      assert(seen.length > 0 && drawn.length === 0, 'the feed showed over the popup: ' + JSON.stringify(drawn.slice(0, 3)));
+      assert(await page.$eval('#liveFeed', el => el.style.transition) === '', 'the feed\'s transition was not given back');
+      const h = await popupMisses(page);
+      assert(h.misses.length === 0, 'popup covered at ' + JSON.stringify(h.misses));
+      await closePopup(page);
+      const after = await state(page, '#liveFeed');
+      assert(shown(after) && after.hit && !after.yielded, 'feed not back after close: ' + JSON.stringify(after));
+      assert(await page.evaluate(() => localStorage.getItem('live-feed-hidden')) === 'false', 'the shown feed was not remembered');
       assert(rec.consoleErrors.length === 0, 'console errors: ' + rec.consoleErrors.join(' | '));
     } finally { await ctx.close(); }
   });
