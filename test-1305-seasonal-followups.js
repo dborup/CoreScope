@@ -16,6 +16,8 @@
  *   N3: with the master switch off (the default), and while Santa cannot
  *       fly, resolveHopPositions numbers no route entry: no extra work per
  *       packet.
+ *   N5: near animatePath's concurrency cap, the sleigh only takes a packet
+ *       whose long-hop path k will still get a slot after paths 0..k-1.
  *
  * Runs via: node test-1305-seasonal-followups.js
  */
@@ -256,6 +258,43 @@ test('the decoded-path fallback is numbered too: its long hop still sends Santa'
   h.sendFallback(['AA'], LONG);
   assert.strictEqual(h.count.seqWrites, 4, 'one node of the observation, three of the fallback');
   assert.ok(h.flying(), 'C-D on the fallback route flies');
+});
+
+section('#1305 N5: the animation cap and the path that holds the long hop');
+
+const CAP = liveConst('MAX_CONCURRENT_ANIMS');
+
+test('two slots left, long hop in path 2: paths 0 and 1 take them, so no sleigh and no gap used', () => {
+  const h = harness({ activeAnims: CAP - 2 });
+  h.startSanta();
+  h.send(SHORT, ['CC', 'BB', 'AA'], LONG);
+  assert.strictEqual(h.ctx.activeAnims, CAP, 'paths 0 and 1 animate; path 2 is past the cap');
+  assert.ok(!h.flying(), 'no sleigh for a path that is not drawn');
+  assert.strictEqual(h.layers.size, 0);
+  h.finishPackets();
+  assert.strictEqual(h.ctx.activeAnims, CAP - 2, 'the two animations ended');
+  h.send(LONG);
+  assert.ok(h.flying(), 'the gap was not used up: the next long hop flies at once');
+});
+
+test('two slots left, long hop in path 1: it gets the last slot and the sleigh flies with it', () => {
+  const h = harness({ activeAnims: CAP - 2 });
+  h.startSanta();
+  h.send(SHORT, LONG);
+  assert.strictEqual(h.ctx.activeAnims, CAP);
+  assert.ok(h.flying());
+  assert.strictEqual(h.layers.size, 1, 'shown at the packet\'s first hop');
+});
+
+test('one slot left, long hop in path 0: it flies; no slot left: nothing', () => {
+  const one = harness({ activeAnims: CAP - 1 });
+  one.startSanta();
+  one.send(LONG, SHORT);
+  assert.ok(one.flying() && one.layers.size === 1);
+  const none = harness({ activeAnims: CAP });
+  none.startSanta();
+  none.send(LONG);
+  assert.ok(!none.flying());
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

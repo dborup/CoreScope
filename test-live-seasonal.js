@@ -621,6 +621,18 @@ test('a packet whose path will not be drawn (animation cap) sends no sleigh', ()
   assert.ok(s.onPacket(paths), 'the gap was not used up');
 });
 
+test('canAnimate is asked about the path that holds the long hop (#1305 N5)', () => {
+  const e = flightEnv();
+  const asked = [];
+  const s = S.createSanta(Object.assign(e.deps(), { canAnimate: (k) => { asked.push(k); return k < 1; } }));
+  s.start();
+  assert.strictEqual(s.onPacket(LONG_PATHS()), null, 'path 1 holds it and gets no slot');
+  assert.deepStrictEqual(asked, [1]);
+  const first = [LONG_PATHS()[1], LONG_PATHS()[0]];
+  assert.ok(s.onPacket(first), 'the same hop in path 0 flies');
+  assert.deepStrictEqual(asked, [1, 0]);
+});
+
 test('a flight that never starts gives its gap back; one that flew does not', () => {
   const e = flightEnv();
   const s = S.createSanta(e.deps());

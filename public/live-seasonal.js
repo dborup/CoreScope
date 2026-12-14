@@ -328,8 +328,9 @@
     var longHopKm = positive(cfg.longHopKm) ? cfg.longHopKm : SANTA.longHopKm;
     var minGapMs = positive(cfg.minGapMs) ? cfg.minGapMs : SANTA.minGapMs;
     var now = deps.now || function () { return performance.now(); };
-    // canAnimate: the packet's path will be drawn (animatePath skips a path
-    // past its concurrency cap, and the sleigh only moves with the packet).
+    // canAnimate(k): the group's path k will be drawn (animatePath skips a
+    // path past its concurrency cap, and the sleigh only moves with the
+    // packet); live.js animates paths 0..k-1 first (#1305 N5).
     var canAnimate = deps.canAnimate || function () { return true; };
     var gate = createSantaGate({ longHopKm: longHopKm, minGapMs: minGapMs });
     var flight = null, on = false;
@@ -356,7 +357,7 @@
         var hp = paths[hop.path].hopPositions;
         var points = [];
         for (var i = 0; i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
-        var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate();
+        var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate(hop.path);
         if (!gate.offer(now(), hop.km, canFly)) return null;
         var f = flySanta(deps, points, function (started) {
           if (flight === f) flight = null;

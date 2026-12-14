@@ -5255,7 +5255,9 @@
       // In step with the packet's dot (renderAnimations, tickDt).
       speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
-      canAnimate: () => activeAnims < MAX_CONCURRENT_ANIMS,
+      // Path k is animated after paths 0..k-1, each of which takes a slot
+      // while one is free (#1305 N5).
+      canAnimate: (k) => activeAnims + k < MAX_CONCURRENT_ANIMS,
     });
     seasonal.start();
   }
