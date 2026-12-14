@@ -21,6 +21,10 @@
  *   N6: in Matrix mode each sleigh leg takes as long as live.js's own
  *       drawMatrixLine leg (run here with a fake clock), at 1x and in a
  *       2x replay; outside it, the packet dot's leg.
+ *   N4: every --seasonal-* colour of style.css is in the customizer's
+ *       THEME_CSS_MAP (the real customize-v2.js in tests/customizer-
+ *       sandbox.js), outside preset detection, in its own Theme tab group,
+ *       and an override reaches the page in light and dark.
  *
  * Runs via: node test-1305-seasonal-followups.js
  */
@@ -390,6 +394,64 @@ test('Matrix switched on mid-flight: the next leg takes the Matrix time', () => 
     if (Math.abs(m.ll[1] - POS.DD[1]) < 1e-9) at = h.now() - t0;
   }
   assert.ok(Math.abs(first - 660) <= 32 && Math.abs(at - matrixLineMs({ mode: 'LIVE', speed: 1 })) <= 32, first + ' then ' + at);
+});
+
+section('#1305 N4: the seasonal colours in the customizer');
+
+const STYLE = fs.readFileSync(path.join(__dirname, 'public/style.css'), 'utf8');
+// SEASONAL_VARS: every --seasonal-* variable style.css defines, as
+// { themeKey: '--seasonal-x' } with the key in camelCase.
+const SEASONAL_VARS = {};
+for (const m of STYLE.matchAll(/^\s*(--seasonal-[a-z-]+):/gm)) {
+  const key = m[1].slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  SEASONAL_VARS[key] = m[1];
+}
+const loadCust = (theme) => require('./tests/customizer-sandbox').loadCustomizer({ theme });
+
+test('style.css defines the seasonal colours (the sleigh and the snow)', () => {
+  assert.deepStrictEqual(Object.values(SEASONAL_VARS).sort(), [
+    '--seasonal-antler', '--seasonal-deer', '--seasonal-face', '--seasonal-fur', '--seasonal-nose',
+    '--seasonal-rein', '--seasonal-runner', '--seasonal-sleigh', '--seasonal-snow', '--seasonal-snow-edge',
+    '--seasonal-suit']);
+});
+
+test('THEME_CSS_MAP maps every --seasonal-* variable, outside preset detection', () => {
+  const { api } = loadCust();
+  for (const [k, v] of Object.entries(SEASONAL_VARS)) assert.strictEqual(api.THEME_CSS_MAP[k], v, k);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(api.SEASONAL_COLOR_KEYS)).sort(), Object.keys(SEASONAL_VARS).sort());
+  for (const k of Object.keys(SEASONAL_VARS)) {
+    assert.ok(api.THEME_COLOR_KEYS.indexOf(k) === -1, k + ' is in preset detection (no preset defines it)');
+  }
+});
+
+test('Theme tab: a "Live seasonal" group with a labelled, hinted row per colour', () => {
+  const html = loadCust().api.renderTheme();
+  const m = html.match(/<details class="cust-seasonal-colors"[\s\S]*?<\/details>/);
+  assert.ok(m, 'no cust-seasonal-colors group');
+  const n = Object.keys(SEASONAL_VARS).length;
+  assert.ok(m[0].includes('(' + n + ' options)'), 'summary counts ' + n);
+  for (const k of Object.keys(SEASONAL_VARS)) {
+    const row = m[0].split('<div class="cust-color-row">').find((r) => r.includes('data-cv2-field="theme.' + k + '"'));
+    assert.ok(row, k + ' row');
+    const label = /<label>([^<]*)/.exec(row)[1];
+    assert.ok(label && label !== k, k + ' has a label: ' + label);
+    assert.ok(/<div class="cust-hint">Live seasonal/.test(row), k + ' has a hint');
+  }
+  assert.ok(loadCust('dark').api.renderTheme().includes('data-cv2-field="themeDark.seasonalSnow"'), 'dark mode edits themeDark');
+});
+
+test('an override reaches the page as its variable: light theme, dark themeDark', () => {
+  const light = loadCust();
+  light.api.init({});
+  light.api.writeOverrides({ theme: { seasonalSuit: '#112233', seasonalSnow: '#223344' }, themeDark: { seasonalSnow: '#445566' } });
+  light.api.applyCSS(light.api.computeEffective({}, light.api.readOverrides()), light.api.readOverrides());
+  assert.strictEqual(light.rootStyle._props['--seasonal-suit'], '#112233');
+  assert.strictEqual(light.rootStyle._props['--seasonal-snow'], '#223344');
+  const dark = loadCust('dark');
+  dark.api.init({});
+  dark.api.writeOverrides({ theme: { seasonalSnow: '#223344' }, themeDark: { seasonalSnow: '#445566' } });
+  dark.api.applyCSS(dark.api.computeEffective({}, dark.api.readOverrides()), dark.api.readOverrides());
+  assert.strictEqual(dark.rootStyle._props['--seasonal-snow'], '#445566');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
