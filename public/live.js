@@ -2799,9 +2799,11 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
-    // #1273: on a short landscape screen the VCR bar and the map credit
-    // (data-map-yield) give way to a map popup they would cover, until the
-    // popup closes; on a taller one they pad the popup as chrome.
+    // #1273: on a short landscape screen the VCR bar (data-map-yield) gives
+    // way to a map popup it would cover, until the popup closes; on a
+    // taller one it pads the popup as chrome. The map credit on the bar
+    // never gives way (provider terms): it drops to the map's bottom edge
+    // while the bar is away (live.css), and a fitted popup ends above it.
     if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
@@ -3007,11 +3009,6 @@
     // #723 M2: click-for-info on the monuments overlay. Live has no map
     // click mode of its own; markers and clickable paths win by target.
     if (window.HeritageInfo) window.HeritageInfo.attach(map);
-    // #1273: the map credit sits on the VCR bar; on a short landscape
-    // screen it gives way to a popup it would cover, like the bar (a
-    // fitted popup carries its own credit line).
-    var liveCredit = map.attributionControl && map.attributionControl.getContainer();
-    if (liveCredit) liveCredit.setAttribute('data-map-yield', '');
 
     // Add custom Leaflet Control for Fullscreen
     const LiveFullscreenControl = L.Control.extend({

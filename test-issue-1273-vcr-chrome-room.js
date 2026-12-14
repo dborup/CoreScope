@@ -8,7 +8,9 @@
  * by GAP alone and its 736 px scroll box ended 45 px under the bar. The
  * bar is now marked data-map-chrome in public/live.js, so the page glue
  * passes it in. (On a short landscape screen it is data-map-yield instead
- * and gives way; test-issue-1273-map-yield.js.)
+ * and gives way; test-issue-1273-map-yield.js. The map credit on it never
+ * does: it drops to the map's bottom edge while the bar is away, #1273
+ * review F1.)
  *
  * Only the markup check is red on master: popupRoom and listRoom already
  * handled a full-width bar at the bottom, and the other cases pin how
@@ -98,14 +100,27 @@ test('public/live.js marks #vcrBar as map chrome that gives way on a short scree
   assert.ok(/\sdata-map-chrome(\s|>|=)/.test(tag[0]), 'no data-map-chrome on ' + tag[0]);
   assert.ok(/\sdata-map-yield(\s|>|=)/.test(tag[0]), 'no data-map-yield on ' + tag[0]);
   assert.ok(/MapChromeFit\.yieldToPopups\(map\)/.test(src), 'yieldToPopups(map) is not installed on the Live map');
-  assert.ok(/liveCredit\.setAttribute\('data-map-yield', ''\)/.test(src), 'the Live map credit is not marked data-map-yield');
+  // #1273 review F1: the base map's credit must always show.
+  assert.ok(!/attribution[\s\S]{0,200}data-map-yield/.test(src), 'the Live map credit is marked data-map-yield');
 });
 
-test('public/live.css hides the bar and the credit while they give way', () => {
+test('public/live.css hides the bar while it gives way, never the credit', () => {
   const css = fs.readFileSync(path.join(__dirname, 'public', 'live.css'), 'utf8');
-  const rule = css.match(/\.vcr-bar\[data-map-yielded\],\s*#liveMap \.leaflet-control-attribution\[data-map-yielded\]\s*\{([^}]*)\}/);
-  assert.ok(rule, 'no [data-map-yielded] rule for the bar and the credit');
-  assert.ok(/visibility:\s*hidden/.test(rule[1]) && /pointer-events:\s*none/.test(rule[1]), rule[1]);
+  const rule = css.match(/(^|\n)\.vcr-bar\[data-map-yielded\]\s*\{([^}]*)\}/);
+  assert.ok(rule, 'no .vcr-bar[data-map-yielded] rule');
+  assert.ok(/visibility:\s*hidden/.test(rule[2]) && /pointer-events:\s*none/.test(rule[2]), rule[2]);
+  // No rule may hide the credit (#1273 review F1; the kiosk rule says so too).
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*\}/g) || [];
+  const bad = rules.filter(x => /leaflet-control-attribution|leaflet-bottom/.test(x.split('{')[0]) && /data-map-yielded/.test(x.split('{')[0]) &&
+    /visibility:\s*hidden|display:\s*none|opacity:\s*0(\.0*)?\s*[;}]/.test(x.split('{')[1]));
+  assert.deepStrictEqual(bad, [], 'a [data-map-yielded] rule hides the credit');
+});
+
+test('public/live.css drops the map credit to the map\'s bottom edge while the bar gives way (not hidden with it)', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'live.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = css.match(/\.live-page:has\(\.vcr-bar\[data-map-yielded\]\) #liveMap \.leaflet-bottom\s*\{([^}]*)\}/);
+  assert.ok(rule, 'no rule dropping the credit corner while the bar gives way');
+  assert.ok(/^\s*bottom:\s*env\(safe-area-inset-bottom, 0px\);?\s*$/.test(rule[1]), rule[1]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

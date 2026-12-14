@@ -1652,11 +1652,17 @@ body.live-fullscreen #liveFullscreenToggle:hover,
   align-items: center;
   gap: 10px;
 }
-/* #1273: on a short landscape screen the bar and the map credit give way to
-   a map popup they would cover (MapChromeFit.yieldToPopups marks them) until
-   the popup closes. */
-.vcr-bar[data-map-yielded],
-#liveMap .leaflet-control-attribution[data-map-yielded] { visibility: hidden; pointer-events: none; }
+/* #1273: on a short landscape screen (MapChromeFit.SHORT_SCREEN) the bar
+   gives way to a map popup it would cover (MapChromeFit.yieldToPopups marks
+   it) until the popup closes. The map credit on it never gives way: the
+   base map's terms require it to show at all times (map-tile-providers.js;
+   the kiosk rule above). While the bar is away the credit drops to the
+   map's bottom edge, where MapChromeFit counted it as chrome, so a fitted
+   popup ends above it; a popup over the credit makes the bar give way
+   too, so the credit drops clear of it. Above the home indicator on a
+   phone whose map reaches the screen's edge. */
+.vcr-bar[data-map-yielded] { visibility: hidden; pointer-events: none; }
+.live-page:has(.vcr-bar[data-map-yielded]) #liveMap .leaflet-bottom { bottom: env(safe-area-inset-bottom, 0px); }
 
 @supports (padding-bottom: env(safe-area-inset-bottom)) {
   .vcr-bar { padding-bottom: calc(8px + env(safe-area-inset-bottom, 34px)); }
