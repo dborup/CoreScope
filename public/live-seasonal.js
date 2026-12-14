@@ -359,13 +359,18 @@
   // ── Frames ───────────────────────────────────────────────────────────────
   // createFrameBus: raf/caf for several loops that share one real
   // requestAnimationFrame per frame. No callback waiting, no frame asked.
+  // A callback that throws is reported and the rest of the frame still runs:
+  // the queue is swapped out first, so a throw would lose the others' frame
+  // and stop their loops for good.
   function createFrameBus(raf, caf) {
     var queue = new Map(), seq = 0, id = null;
     function run(t) {
       id = null;
       var q = queue;
       queue = new Map();
-      q.forEach(function (fn) { fn(t); });
+      q.forEach(function (fn) {
+        try { fn(t); } catch (e) { console.error('[seasonal] frame callback failed', e); }
+      });
     }
     return {
       raf: function (fn) {

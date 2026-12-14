@@ -693,6 +693,33 @@ test('createFrameBus: cancelling the last waiting callback cancels the real fram
   r.tick(16);
 });
 
+// #1305 N7: run() swaps the queue out before it calls anything, so before
+// the fix a throw lost every callback after it in that frame for good (the
+// snow overlay then waited forever on a frame it never got).
+test('createFrameBus: a throwing callback neither drops the others nor stops the loop', () => {
+  const r = realFrames();
+  const bus = S.createFrameBus(r.raf, r.caf);
+  const errors = [];
+  const origError = console.error;
+  console.error = (...a) => { errors.push(a); };
+  try {
+    const seen = [];
+    const loop = (name) => { const fn = (t) => { seen.push(name + t); bus.raf(fn); }; return fn; };
+    bus.raf(loop('a'));
+    bus.raf(() => { throw new Error('boom'); });
+    bus.raf(loop('b'));
+    r.tick(16);
+    assert.deepStrictEqual(seen, ['a16', 'b16'], 'the callback after the throwing one still ran');
+    assert.strictEqual(errors.length, 1, 'the error is reported once, not swallowed');
+    assert.strictEqual(bus.pending(), 2, 'both loops asked for the next frame');
+    assert.strictEqual(r.pending(), 1, 'one real frame is pending');
+    r.tick(32);
+    assert.deepStrictEqual(seen, ['a16', 'b16', 'a32', 'b32'], 'the loop goes on');
+  } finally {
+    console.error = origError;
+  }
+});
+
 // ── Snow ──────────────────────────────────────────────────────────────────
 section('LiveSeasonal — snow');
 
