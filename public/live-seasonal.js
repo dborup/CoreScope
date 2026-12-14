@@ -56,9 +56,11 @@
  *
  * Cost: master off, nothing. Per packet group Santa's onPacket is one pass
  * over that group's resolved positions (already built for the packet
- * animation) and a few comparisons; snow's is at most flakesPerPacket
- * pushes. A flight moves one marker, at most once per gap. Snow draws all
- * flakes as one path, one fill and one stroke, at most ~30 fps.
+ * animation) and a few comparisons, and only when Santa is ready() (no
+ * sleigh in the air, the gap over); otherwise O(1). Snow's is at most
+ * flakesPerPacket pushes. A flight moves one marker, at most once per gap.
+ * Snow draws all flakes as one path, one fill and one stroke, at most
+ * ~30 fps.
  *
  * Every dependency is injected so the logic runs in a vm sandbox
  * (test-live-seasonal.js). Customizer settings for these values come later
@@ -119,13 +121,17 @@
 
   // ── Trigger ──────────────────────────────────────────────────────────────
   // createSantaGate: offer() once per packet group with its longest hop in
-  // km; true = fly now. opts { longHopKm, minGapMs } override SANTA's.
+  // km; true = fly now. ready(now): no sleigh in the air and the gap is
+  // over, i.e. a long hop now could fly. opts { longHopKm, minGapMs }
+  // override SANTA's.
   function createSantaGate(opts) {
     var o = Object.assign({}, SANTA, opts || {});
     var flying = false, lastStart = -Infinity, prevStart = -Infinity;
+    function ready(now) { return !flying && now - lastStart >= o.minGapMs; }
     return {
+      ready: ready,
       offer: function (now, km, canFly) {
-        if (flying || !canFly || !(km >= o.longHopKm) || now - lastStart < o.minGapMs) return false;
+        if (!ready(now) || !canFly || !(km >= o.longHopKm)) return false;
         flying = true; prevStart = lastStart; lastStart = now;
         return true;
       },
@@ -327,6 +333,7 @@
     var canAnimate = deps.canAnimate || function () { return true; };
     var gate = createSantaGate({ longHopKm: longHopKm, minGapMs: minGapMs });
     var flight = null, on = false;
+    function ready() { return on && gate.ready(now()); }
     return {
       start: function () { on = true; },
       stop: function () {
@@ -334,14 +341,21 @@
         if (flight) flight.cancel();
         flight = null;
       },
-      // onPacket: once per packet group, with longestHop(paths) and the
-      // paths. Returns { path, onHop } when the sleigh is to follow
-      // paths[path]: live.js passes onHop to that path's animatePath.
-      onPacket: function (hop, paths) {
-        if (!on || !hop || !(hop.km >= longHopKm) || gate.flying()) return null;
-        var hp = paths && paths[hop.path] && paths[hop.path].hopPositions;
+      // ready: started, no sleigh in the air and the gap over, so a long hop
+      // now could fly. O(1).
+      ready: ready,
+      // onPacket: once per packet group, with its paths. Returns { path,
+      // onHop } when the sleigh is to follow paths[path]: live.js passes
+      // onHop to that path's animatePath. The routes are only searched for
+      // a long hop when ready(): while a sleigh flies or the gap runs a
+      // packet costs no pass over them (#1305 N2).
+      onPacket: function (paths) {
+        if (!ready()) return null;
+        var hop = longestHop(paths);
+        if (!hop || !(hop.km >= longHopKm)) return null;
+        var hp = paths[hop.path].hopPositions;
         var points = [];
-        for (var i = 0; hp && i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
+        for (var i = 0; i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
         var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate();
         if (!gate.offer(now(), hop.km, canFly)) return null;
         var f = flySanta(deps, points, function (started) {

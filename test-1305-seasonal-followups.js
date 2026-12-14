@@ -1,0 +1,211 @@
+/* test-1305-seasonal-followups.js
+ * #1305: review follow-ups to the Live seasonal overlay (#1299), tested
+ * through the real code path a packet takes in live.js.
+ *
+ * The harness runs live.js's own renderPacketTree, resolveHopPositions,
+ * chainOnHop, animatePath, seasonalFrameBus and startSeasonal (cut out of
+ * the file by name, nothing copied) with the real public/live-seasonal.js,
+ * in a vm sandbox. Hop resolution, the 1-byte hop filter, the feed, the
+ * canvas line drawing and the Leaflet map are fakes. Each route entry
+ * counts the reads and writes of its `seq` (the route position that only
+ * Santa's longestHop reads), so the work done for Santa per packet group
+ * is counted, not timed.
+ *
+ *   N2: while a sleigh flies or the gap runs, a packet group with a long
+ *       hop costs no longest-hop pass.
+ *
+ * Runs via: node test-1305-seasonal-followups.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); passed++; console.log('  ✓ ' + name); }
+  catch (e) { failed++; console.error('  ✗ ' + name + '\n    ' + (e && e.stack || e).toString().split('\n').slice(0, 4).join('\n    ')); }
+}
+function section(t) { console.log('\n' + t); }
+
+const LIVE = fs.readFileSync(path.join(__dirname, 'public/live.js'), 'utf8');
+const SEASONAL = fs.readFileSync(path.join(__dirname, 'public/live-seasonal.js'), 'utf8');
+
+// liveFn: one top-level function of live.js's IIFE, by name (as in
+// test-1055-live-dagi.js).
+function liveFn(name) {
+  const re = new RegExp('\\n  (?:async )?function ' + name + '\\(');
+  const m = re.exec(LIVE);
+  assert.ok(m, 'live.js has no function ' + name);
+  const rest = LIVE.slice(m.index + 1);
+  const next = /\n  (?:async )?function \w+\(|\n  \/\/ ===|\n  window\._live/.exec(rest.slice(10));
+  return (next ? rest.slice(0, next.index + 10) : rest) + '\n';
+}
+// liveConst: a numeric `const NAME = n;` at the top of live.js's IIFE.
+function liveConst(name) {
+  const m = new RegExp('\\n  const ' + name + ' = (\\d+);').exec(LIVE);
+  assert.ok(m, 'live.js has no const ' + name);
+  return Number(m[1]);
+}
+
+// Node positions (lat, lng). A-B and B-C are short (~11 km); C-D is long
+// (2 deg of longitude at lat 55, ~128 km); E-F is long and apart.
+const POS = {
+  AA: [55.0, 10.0], BB: [55.1, 10.0], CC: [55.2, 10.0], DD: [55.2, 12.0],
+  EE: [56.0, 9.0], FF: [56.0, 11.0], GG: [56.1, 11.0],
+};
+
+function harness(opts) {
+  opts = opts || {};
+  const count = { seqReads: 0, seqWrites: 0 };
+  let clock = 1e9, rafSeq = 0, timerSeq = 0;
+  const frames = new Map(), timers = new Map();
+  const legs = []; // drawAnimatedLine calls not yet completed
+  // entry: a resolved hop whose `seq` counts its reads and writes.
+  function entry(hop) {
+    const e = { key: hop, pos: POS[hop].slice(), name: hop, known: true };
+    let seq;
+    Object.defineProperty(e, 'seq', {
+      enumerable: true, configurable: true,
+      get() { count.seqReads++; return seq; },
+      set(v) { count.seqWrites++; seq = v; },
+    });
+    return e;
+  }
+  const el = () => ({ style: {}, textContent: '', className: '', children: [], attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); }, appendChild(c) { this.children.push(c); return c; } });
+  const panes = {};
+  const layers = new Set();
+  const ll = (x) => (Array.isArray(x) ? { lat: x[0], lng: x[1] } : x);
+  const pt = (x) => (Array.isArray(x) ? { x: x[0], y: x[1] } : x);
+  // 100 px per degree, y down.
+  const map = {
+    getZoom: () => 7,
+    project(x) { x = ll(x); return { x: x.lng * 100, y: -x.lat * 100 }; },
+    unproject(p) { p = pt(p); return { lat: -p.y / 100, lng: p.x / 100 }; },
+    latLngToContainerPoint(x) { x = ll(x); return { x: x.lng * 100, y: (60 - x.lat) * 100 }; },
+    getPane(n) { return panes[n]; },
+    createPane(n) { panes[n] = { style: {} }; return panes[n]; },
+    removeLayer(m) { layers.delete(m); },
+  };
+  const L = {
+    divIcon(o) { return o; },
+    marker(p, o) {
+      const m = { ll: p, o, addTo() { layers.add(m); return m; }, setLatLng(q) { m.ll = q; } };
+      return m;
+    },
+  };
+  const ctx = {
+    console, Object, Array, Math, Number, String, JSON, Map, Set, Date, isFinite, isNaN,
+    performance: { now: () => clock },
+    setTimeout: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, at: clock + ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    requestAnimationFrame: (fn) => { const id = ++rafSeq; frames.set(id, fn); return id; },
+    cancelAnimationFrame: (id) => { frames.delete(id); },
+    document: { hidden: false, createElement: el, createElementNS: (_ns, t) => el(t), getElementById: () => el() },
+    map, L,
+    // renderPacketTree's filters, all passing (a replay skips the feed).
+    VCR: { mode: 'LIVE', speed: 1 },
+    multibyteOnly: false, showOnlyFavorites: false, nodeFilterKeys: [], followArmed: false,
+    PAYLOAD_ICONS: {}, TYPE_COLORS: {}, nodeMarkers: {}, nodeData: {}, observerIataMap: {},
+    isScopedHidden: () => false, mineMatchFor: () => null, mineActive: () => false,
+    passesLiveMemberFilters: () => true, scopeColorFor: () => null,
+    addRainDrop() {}, pulseNode() {}, drawDashedPath() {}, registerClickablePath() {},
+    highlightForeign: false, foreignPathColor: () => '#000',
+    getParsedPath: (p) => JSON.parse(p.path_json),
+    oneByteHopsMode: () => 'show',
+    applyOneByteHopsMode: (hops, rp) => ({ hops, resolvedPath: rp, hidden: 0 }),
+    resolveHopEntries: (hops) => hops.map(entry),
+    isUncertainSegment: () => false,
+    showGhostHops: false,
+    // animatePath's state; drawAnimatedLine is the canvas engine's entry.
+    animLayer: {}, pathsLayer: {}, activeGhosts: [], isAnimating: false,
+    activeAnims: opts.activeAnims || 0,
+    MAX_CONCURRENT_ANIMS: liveConst('MAX_CONCURRENT_ANIMS'),
+    drawAnimatedLine: (from, to, color, onComplete) => { legs.push(onComplete); },
+    matrixMode: !!opts.matrixMode,
+    seasonal: null, seasonalSnow: null, seasonalFrames: null,
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(SEASONAL, ctx, { filename: 'public/live-seasonal.js' });
+  for (const fn of ['renderPacketTree', 'resolveHopPositions', 'chainOnHop', 'animatePath', 'seasonalFrameBus', 'startSeasonal']) {
+    vm.runInContext(liveFn(fn), ctx, { filename: 'public/live.js#' + fn });
+  }
+  const h = {
+    ctx, count, legs, layers,
+    S: ctx.LiveSeasonal,
+    now: () => clock,
+    // startSanta: live.js's startSeasonal with the operator's config.
+    startSanta(cfg) { ctx.startSeasonal(ctx.LiveSeasonal.resolveConfig(Object.assign({ enabled: true }, cfg))); },
+    santa: () => ctx.seasonal,
+    flying: () => !!(ctx.seasonal && ctx.seasonal.santaFlying()),
+    // send: one packet group, one observation per route (hop names).
+    send(...routes) {
+      ctx.renderPacketTree(routes.map((r, i) => ({
+        hash: 'h' + i, raw: '00', path_json: JSON.stringify(r),
+        decoded: { header: { payloadTypeName: 'GRP_TXT' }, payload: {}, path: { hops: r } },
+      })), true);
+    },
+    // tick: one frame dt ms later, then the timers now due.
+    tick(dt) {
+      clock += dt;
+      const due = [...frames.values()]; frames.clear(); due.forEach((fn) => fn(clock));
+      for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.fn(); }
+    },
+    run(ms) { for (let t = 0; t < ms; t += 16) h.tick(16); },
+    // finishPackets: every packet line completes, one 700 ms leg at a time,
+    // and the sleigh (if any) lands.
+    finishPackets() {
+      while (legs.length) { h.run(700); legs.shift()(); }
+      h.run(1000);
+    },
+    resetCounts() { count.seqReads = 0; count.seqWrites = 0; },
+  };
+  return h;
+}
+
+const LONG = ['BB', 'CC', 'DD'];   // B-C short, C-D long
+const SHORT = ['AA', 'BB', 'CC'];
+
+section('#1305 N2: no longest-hop pass while Santa cannot fly');
+
+test('a sleigh in the air: 200 more long-hop groups read no route position', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(LONG);
+  assert.ok(h.flying(), 'the first long hop sends a sleigh');
+  h.resetCounts();
+  for (let i = 0; i < 200; i++) h.send(LONG);
+  assert.strictEqual(h.count.seqReads, 0, 'longest-hop reads of seq while flying: ' + h.count.seqReads);
+});
+
+test('the gap after a flight: 200 long-hop groups read no route position; after it, Santa flies again', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(LONG);
+  assert.ok(h.flying());
+  h.finishPackets();
+  assert.ok(!h.flying(), 'landed');
+  h.resetCounts();
+  for (let i = 0; i < 200; i++) h.send(LONG);
+  assert.strictEqual(h.count.seqReads, 0, 'longest-hop reads of seq during the gap: ' + h.count.seqReads);
+  h.finishPackets();
+  h.tick(10 * 60000);
+  h.resetCounts();
+  h.send(LONG);
+  assert.ok(h.flying(), 'the gap is over: it flies');
+  assert.ok(h.count.seqReads > 0, 'and the route was read to find the long hop');
+});
+
+test('ready Santa, short hops only: the route is read and nothing flies', () => {
+  const h = harness();
+  h.startSanta();
+  h.send(SHORT);
+  assert.ok(h.count.seqReads > 0, 'the one pass Santa needs');
+  assert.ok(!h.flying());
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+if (failed) process.exit(1);

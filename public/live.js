@@ -5670,7 +5670,7 @@
     // --- Seasonal: snow flakes; a long hop may send Santa along this route ---
     // santa = { path, onHop } when he follows allPaths[santa.path].
     if (seasonalSnow) seasonalSnow.onPacket();
-    var santa = seasonal ? seasonal.onPacket(window.LiveSeasonal.longestHop(allPaths), allPaths) : null;
+    var santa = seasonal ? seasonal.onPacket(allPaths) : null;
 
     // --- Animate all unique paths simultaneously ---
     // First path gets audio sync hook, rest are visual-only

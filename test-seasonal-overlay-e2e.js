@@ -131,12 +131,14 @@ async function open(browser, opts) {
     await page.waitForTimeout(300); // initSeasonal runs after the config promise
   };
   // spy records onPacket calls of the current controller: the long hop's
-  // km (0 for none) and the VCR mode.
+  // km (0 for none; onPacket gets the paths and looks for it itself) and
+  // the VCR mode.
   h.spy = () => page.evaluate(() => {
     const s = window._liveSeasonal();
     window.__seasonalCalls = [];
     const orig = s.onPacket;
-    s.onPacket = function (hop) {
+    s.onPacket = function (paths) {
+      const hop = window.LiveSeasonal.longestHop(paths);
       window.__seasonalCalls.push({ km: hop ? hop.km : 0, mode: window._liveVCR().mode });
       return orig.apply(this, arguments);
     };
