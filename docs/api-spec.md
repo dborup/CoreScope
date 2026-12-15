@@ -648,24 +648,33 @@ per step.
 
 ### Response `200`
 
+Columnar: one array per field, and entry `i` of every array is node `i`.
+Nodes are sorted by `f`, then full key. An empty network gives empty arrays,
+never `null`.
+
 ```jsonc
 {
-  "today":       number,   // current UTC day number (days since 1970-01-01)
-  "generatedAt": string,   // RFC 3339
-  "nodes": [               // sorted by f, then k
-    {
-      "k":  string,        // full public key, lower case
-      "n":  string,        // name ("" when unknown)
-      "r":  string,        // role, lower case (repeater, companion, room, sensor, ...)
-      "la": number,        // latitude, 5 decimals
-      "lo": number,        // longitude, 5 decimals
-      "f":  number,        // UTC day number of first_seen
-      "l":  number,        // UTC day number of last_seen; l >= f
-      "x":  true           // only when the node is foreign (foreign_advert)
-    }
-  ]
+  "today":       number,    // current UTC day number (days since 1970-01-01)
+  "generatedAt": string,    // RFC 3339
+  "k":  [string],           // key: see below
+  "n":  [string],           // name ("" when unknown)
+  "r":  [string],           // role, lower case (repeater, companion, room, sensor, ...)
+  "la": [number],           // latitude, 4 decimals (about 11 m)
+  "lo": [number],           // longitude, 4 decimals
+  "f":  [number],           // UTC day number of first_seen
+  "l":  [number],           // UTC day number of last_seen; l >= f
+  "x":  [0 | 1]             // 1 when the node is outside Denmark
 }
 ```
+
+The key `k`:
+
+- For a node in `nodes`, it is the shortest prefix of at least 8 hex
+  characters that no other `nodes` row shares. Hidden and unpositioned rows
+  count too, so `GET /api/nodes/{k}` (the #772 short URL) always resolves to
+  this node and never answers `409`.
+- A node only in `inactive_nodes` keeps its full key: the prefix lookup reads
+  `nodes` only, and the inactive node page wants the exact key.
 
 What the days mean:
 
@@ -675,17 +684,31 @@ What the days mean:
   ingestor updates it on adverts and direct upserts, so a node that only
   relays can look silent earlier than it was.
 - A key in both tables (a node that went silent and came back) is one entry:
-  the earlier `f`, the later `l`, and the current row's name, role, position
-  and foreign flag (the inactive row's position when the current row has
-  none). A missing date falls back to the other one; `l` is never before `f`.
+  the earlier `f`, the later `l`, and the current row's name, role and
+  position (the inactive row's position when the current row has none). A
+  missing date falls back to the other one; `l` is never before `f`.
+
+Foreign `x` is by position:
+
+- `x` is `1` when the node's position is in no Danish kommune of the embedded
+  DAGI boundaries and more than 0.5 km from one. The 0.5 km keeps a Danish
+  node on a pier, a small islet or just off the simplified coast Danish. It
+  also means a German node less than 0.5 km south of the land border counts
+  as Danish. The nearest Swedish shore is about 4 km away.
+- With DAGI off (`dagi.enabled: false`, or the asset does not load) the ingest
+  flag `foreign_advert` is used instead. It is set only when an advert fell
+  outside the geofilter at ingest, so it misses older and in-filter foreign
+  nodes.
 
 Left out: nodes without a position (NULL or 0, as the map treats it) or
 without any date, and hidden identities (both blacklists, hidden-name
 prefixes, hidden adverts).
 
 Cached for 5 minutes per visibility generation (a blacklist or hidden-prefix
-change is never served from an older entry). About 500 KB raw and 80 KB
-gzipped at 3,000 nodes.
+change is never served from an older entry). For a realistic 5,100-node
+network (random keys, 10% only in `inactive_nodes`) it is about 400 KB raw
+and 110 KB gzipped; the earlier row format with full keys was about 290 KB
+gzipped on the same set.
 
 ---
 

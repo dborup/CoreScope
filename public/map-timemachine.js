@@ -5,9 +5,10 @@
  * and fades when it went silent.
  *
  * Data: one GET /api/nodes/timeline when the mode first opens on a map
- * mount (cmd/server/node_timeline.go): per node its key, name, role,
- * position and the UTC day numbers f (first heard) and l (last heard).
- * Nothing is requested per step.
+ * mount (cmd/server/node_timeline.go), columnar: per node its short key
+ * (a unique prefix the node page resolves, #772), name, role, position,
+ * the UTC day numbers f (first heard) and l (last heard), and x (1: the
+ * position is outside Denmark). Nothing is requested per step.
  *
  * A step shows a period: a day, an ISO week (Monday to Sunday) or a
  * calendar month. A node's state in a period [lo, hi]:
@@ -199,15 +200,22 @@
     return r;
   }
 
-  // decode: the /api/nodes/timeline response as parallel arrays. A row
-  // without a finite position or day is dropped; l is clamped to >= f.
+  // decode: the columnar /api/nodes/timeline response as typed arrays. Only
+  // the entries every column has are read; one without a string key, a
+  // finite position or finite days is dropped; l is clamped to >= f.
   function decode(resp) {
-    var rows = resp && Array.isArray(resp.nodes) ? resp.nodes : [];
+    var cols = ['k', 'n', 'r', 'la', 'lo', 'f', 'l', 'x'], len = Infinity;
+    for (var c = 0; c < cols.length; c++) {
+      var col = resp && resp[cols[c]];
+      len = Math.min(len, Array.isArray(col) ? col.length : 0);
+    }
     var today = resp && isFinite(resp.today) ? Math.floor(resp.today) : Math.floor(Date.now() / DAY_MS);
-    var ok = rows.filter(function (r) {
-      return r && typeof r.k === 'string' && isFinite(r.la) && isFinite(r.lo) && isFinite(r.f) && isFinite(r.l)
-        && typeof r.la === 'number' && typeof r.lo === 'number';
-    });
+    var ok = [];
+    for (var j = 0; j < len; j++) {
+      var la = resp.la[j], lo = resp.lo[j], f = resp.f[j], l = resp.l[j];
+      if (typeof resp.k[j] === 'string' && resp.k[j] && typeof la === 'number' && typeof lo === 'number'
+        && isFinite(la) && isFinite(lo) && isFinite(f) && isFinite(l)) ok.push(j);
+    }
     var n = ok.length;
     var data = {
       n: n, today: today, minDay: today,
@@ -216,15 +224,15 @@
       first: new Int32Array(n), last: new Int32Array(n), foreign: new Uint8Array(n),
     };
     for (var i = 0; i < n; i++) {
-      var r = ok[i];
-      data.key[i] = r.k;
-      data.name[i] = typeof r.n === 'string' ? r.n : '';
-      data.role[i] = roleKey(r.r);
-      data.lat[i] = r.la;
-      data.lon[i] = r.lo;
-      data.first[i] = Math.floor(r.f);
-      data.last[i] = Math.max(data.first[i], Math.floor(r.l));
-      data.foreign[i] = r.x ? 1 : 0;
+      var s = ok[i];
+      data.key[i] = resp.k[s];
+      data.name[i] = typeof resp.n[s] === 'string' ? resp.n[s] : '';
+      data.role[i] = roleKey(resp.r[s]);
+      data.lat[i] = resp.la[s];
+      data.lon[i] = resp.lo[s];
+      data.first[i] = Math.floor(resp.f[s]);
+      data.last[i] = Math.max(data.first[i], Math.floor(resp.l[s]));
+      data.foreign[i] = resp.x[s] ? 1 : 0;
       if (data.first[i] < data.minDay) data.minDay = data.first[i];
     }
     return data;

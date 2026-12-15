@@ -7,13 +7,33 @@ package main
 // was last heard, and whether it is foreign. The client scrubs through time
 // on this one response; nothing is requested per step.
 //
+// Shape: columnar, one array per field (k, n, r, la, lo, f, l, x), index i
+// of every array is node i. With row objects every node repeated its field
+// names; the arrays are about a fifth smaller gzipped.
+//
 // Semantics (honest, documented in docs/api-spec.md):
+//   - k is the shortest prefix of at least 8 hex characters that is unique
+//     among ALL nodes rows (hidden and unpositioned ones too), so the node
+//     page's short-URL lookup (GET /api/nodes/{prefix}, #772) resolves it to
+//     this node and never answers 409. A node only in inactive_nodes keeps
+//     its full key: that lookup reads nodes only, and the inactive node page
+//     (#199) wants the exact key. The full 64-character key made up about
+//     60% of the gzipped payload (it does not compress).
 //   - f is first_seen: the day MeshView first heard the node, not the day it
 //     was installed. More observers also make nodes "appear".
 //   - l is last_seen, the best last-heard field the DB has: the ingestor
 //     updates it on adverts and direct upserts, and /api/nodes serves the
 //     same value as last_heard. A node that only relays without advertising
 //     can look silent earlier than it was.
+//   - x is 1 for a foreign node: its position is in no Danish kommune of
+//     the embedded DAGI index (#740) and more than timelineCoastKm from one.
+//     The tolerance keeps a Danish node on a pier, a small islet or with a
+//     position a little off the 60 m simplified coast Danish; the nearest
+//     Swedish shore (Helsingborg) is about 4 km from Denmark. Within it, a
+//     German node up to 0.5 km south of the land border counts as Danish.
+//     Only when DAGI is off (dagi.enabled false, or the asset does not load)
+//     is foreign_advert used: the ingest flag set when an advert fell outside
+//     the geofilter, which older and in-filter foreign nodes never carry.
 //   - A key in both tables (a node that went silent and came back; its
 //     inactive row is never removed) is one entry: the earlier first heard,
 //     the later last heard, and the current row's name, role, position and
@@ -22,20 +42,25 @@ package main
 //   - A missing first heard falls back to the last heard and vice versa; a
 //     last heard before the first heard is clamped to it. A row with
 //     neither date, or without a position (NULL or 0, as the map treats
-//     it), is left out.
+//     it), is left out. Positions are rounded to 4 decimals (about 11 m).
 //   - Hidden identities (#1023: both blacklists, hidden-name prefixes and
 //     hidden adverts, through hiddenIdentities) are left out, by the name
 //     the shared rule uses: the current name, or the inactive name while
-//     the node has no named current row.
+//     the node has no named current row. A hidden node still counts when
+//     the key prefixes are made unique; that tells at most that some node
+//     shares 8 or more leading hex digits with a visible one.
 //
 // Cost: two full reads of small tables (a few thousand rows), merged in a
-// map, sorted once, encoded once. The encoded bytes are cached for
-// nodeTimelineTTL and keyed by the visibility generation and the hidden-key
-// epoch, so a blacklist or hidden-prefix change is never served from an
-// older entry. Concurrent misses share one build. Read-only: the server
-// never writes (#1283). The global gzip middleware compresses it.
+// map, sorted once (twice with the key prefixes), one DAGI point lookup
+// per node (about 1.5 ms for 5,100 nodes), encoded once. The encoded bytes
+// are cached for nodeTimelineTTL and keyed by the visibility generation and
+// the hidden-key epoch, so a blacklist or hidden-prefix change is never
+// served from an older entry. Concurrent misses share one build.
+// Read-only: the server never writes (#1283). The global gzip middleware
+// compresses it.
 //
-// Customizer later (AGENTS.md rule 8): none; nodeTimelineTTL is internal.
+// Customizer later (AGENTS.md rule 8): none; nodeTimelineTTL and
+// timelineCoastKm are internal.
 
 import (
 	"database/sql"
@@ -58,27 +83,45 @@ var nodeTimelineTTL = 5 * time.Minute
 // count builds with it).
 var nodeTimelineBuildHook func()
 
-// NodeTimelineResponse is GET /api/nodes/timeline.
+// nodeTimelineForeignHook, when set, gets the time a build spent on its
+// DAGI lookups (the size test reports it).
+var nodeTimelineForeignHook func(time.Duration)
+
+// timelineCoastKm is how far outside every Danish kommune a position may
+// lie and still be Danish (see the file comment).
+const timelineCoastKm = 0.5
+
+// timelineMinKey is the shortest key prefix sent: the short-URL lookup
+// (GetNodeByPrefix) ignores anything shorter.
+const timelineMinKey = 8
+
+// NodeTimelineResponse is GET /api/nodes/timeline: parallel arrays, entry i
+// of each is node i, sorted by first heard, then full key. Never null: an
+// empty network is empty arrays.
 type NodeTimelineResponse struct {
 	// Today is the current UTC day number (days since 1970-01-01).
 	Today       int    `json:"today"`
 	GeneratedAt string `json:"generatedAt"`
-	// Nodes are sorted by first heard, then key.
-	Nodes []NodeTimelineEntry `json:"nodes"`
-}
-
-// NodeTimelineEntry is one node. The short keys keep ~3K nodes small.
-type NodeTimelineEntry struct {
-	Key  string  `json:"k"`  // full public key, lower case
-	Name string  `json:"n"`  // node name ("" when unknown)
-	Role string  `json:"r"`  // normalizeRole's role
-	Lat  float64 `json:"la"` // rounded to 5 decimals
-	Lon  float64 `json:"lo"`
+	// Keys: the shortest unique prefix (>= 8 hex) of a nodes row's key, the
+	// full key of a node only in inactive_nodes; lower case.
+	Keys  []string  `json:"k"`
+	Names []string  `json:"n"`  // "" when unknown
+	Roles []string  `json:"r"`  // normalizeRole's role
+	Lats  []float64 `json:"la"` // rounded to 4 decimals
+	Lons  []float64 `json:"lo"`
 	// First and Last are UTC day numbers (days since 1970-01-01) of the
 	// first and last heard; Last >= First.
-	First   int  `json:"f"`
-	Last    int  `json:"l"`
-	Foreign bool `json:"x,omitempty"` // foreign_advert set
+	First   []int  `json:"f"`
+	Last    []int  `json:"l"`
+	Foreign []int8 `json:"x"` // 1: outside Denmark (see the file comment)
+}
+
+// nodeTimelineEntry is one node while the response is built.
+type nodeTimelineEntry struct {
+	Key, Name, Role string // Key is the full key, lower case
+	Lat, Lon        float64
+	First, Last     int
+	Foreign         bool // the foreign_advert flag until the build decides
 }
 
 // nodeTimelineKey says which visibility a cached response was built under.
@@ -186,14 +229,10 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 		}
 	}
 	hidden := s.hiddenIdentities()
-	resp := &NodeTimelineResponse{
-		Today:       timelineDay(now),
-		GeneratedAt: now.Format(time.RFC3339),
-		Nodes:       make([]NodeTimelineEntry, 0, len(current)+len(inactive)),
-	}
+	entries := make([]nodeTimelineEntry, 0, len(current)+len(inactive))
 	add := func(pk string, cur, old *nodeTimelineRow) {
 		if e, ok := mergeNodeTimeline(pk, cur, old); ok && !hidden.hidesIdentity(pk, e.Name) {
-			resp.Nodes = append(resp.Nodes, e)
+			entries = append(entries, e)
 		}
 	}
 	for pk := range current {
@@ -211,21 +250,113 @@ func (s *Server) buildNodeTimeline(now time.Time) (*NodeTimelineResponse, error)
 		old := inactive[pk]
 		add(pk, nil, &old)
 	}
-	sort.Slice(resp.Nodes, func(i, j int) bool {
-		a, b := &resp.Nodes[i], &resp.Nodes[j]
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := &entries[i], &entries[j]
 		if a.First != b.First {
 			return a.First < b.First
 		}
 		return a.Key < b.Key
 	})
+
+	// Foreign by position; the ingest flag only without DAGI.
+	if idx := s.dagiIndex(); idx != nil {
+		start := time.Now()
+		for i := range entries {
+			entries[i].Foreign = !idx.timelineDanish(entries[i].Lat, entries[i].Lon)
+		}
+		if nodeTimelineForeignHook != nil {
+			nodeTimelineForeignHook(time.Since(start))
+		}
+	}
+
+	all := make([]string, 0, len(current))
+	for pk := range current {
+		all = append(all, pk)
+	}
+	short := timelineKeyPrefixes(all)
+
+	size := len(entries)
+	resp := &NodeTimelineResponse{
+		Today:       timelineDay(now),
+		GeneratedAt: now.Format(time.RFC3339),
+		Keys:        make([]string, size),
+		Names:       make([]string, size),
+		Roles:       make([]string, size),
+		Lats:        make([]float64, size),
+		Lons:        make([]float64, size),
+		First:       make([]int, size),
+		Last:        make([]int, size),
+		Foreign:     make([]int8, size),
+	}
+	for i, e := range entries {
+		resp.Keys[i] = e.Key
+		if k, ok := short[e.Key]; ok {
+			resp.Keys[i] = k
+		}
+		resp.Names[i], resp.Roles[i] = e.Name, e.Role
+		resp.Lats[i], resp.Lons[i] = e.Lat, e.Lon
+		resp.First[i], resp.Last[i] = e.First, e.Last
+		if e.Foreign {
+			resp.Foreign[i] = 1
+		}
+	}
 	return resp, nil
+}
+
+// timelineDanish reports whether a WGS84 position is in a Danish kommune or
+// at most timelineCoastKm outside one (DAGI's own lookups: find, then
+// nearest within the cap).
+func (idx *dagiIndex) timelineDanish(lat, lon float64) bool {
+	x, y, ok := idx.units(lat, lon)
+	if !ok {
+		return false
+	}
+	li := &idx.layers[DagiKommune]
+	return li.find(x, y) >= 0 || li.nearest(lat, lon, x, y, timelineCoastKm, idx.quantum) >= 0
+}
+
+// timelineKeyPrefixes maps each key of keys (lower case, all nodes rows) to
+// its shortest prefix of at least timelineMinKey characters that no other
+// key shares: one past the longest common prefix with its neighbours in
+// sorted order. A key that is not lower-case hex keeps its full form (the
+// short-URL lookup takes hex only). O(n log n).
+func timelineKeyPrefixes(keys []string) map[string]string {
+	sorted := append([]string(nil), keys...)
+	sort.Strings(sorted)
+	out := make(map[string]string, len(sorted))
+	for i, k := range sorted {
+		need := 0
+		if i > 0 {
+			need = max(need, commonPrefixLen(k, sorted[i-1]))
+		}
+		if i+1 < len(sorted) {
+			need = max(need, commonPrefixLen(k, sorted[i+1]))
+		}
+		n := max(timelineMinKey, need+1)
+		if n >= len(k) || !isHexLower(k) {
+			out[k] = k
+			continue
+		}
+		out[k] = k[:n]
+	}
+	return out
+}
+
+func commonPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
 }
 
 // mergeNodeTimeline is one entry from a key's current and inactive rows
 // (either may be nil); ok is false when it has no position or no date.
 // The name returned is the one the hidden-identity rule reads.
-func mergeNodeTimeline(pk string, cur, old *nodeTimelineRow) (NodeTimelineEntry, bool) {
-	e := NodeTimelineEntry{Key: strings.ToLower(pk)}
+func mergeNodeTimeline(pk string, cur, old *nodeTimelineRow) (nodeTimelineEntry, bool) {
+	e := nodeTimelineEntry{Key: strings.ToLower(pk)}
 	first, last := math.MaxInt, math.MinInt
 	for _, r := range []*nodeTimelineRow{cur, old} {
 		if r == nil {
@@ -266,11 +397,12 @@ func mergeNodeTimeline(pk string, cur, old *nodeTimelineRow) (NodeTimelineEntry,
 	default:
 		return e, false
 	}
-	e.Lat, e.Lon = round5(e.Lat), round5(e.Lon)
+	e.Lat, e.Lon = timelineRound(e.Lat), timelineRound(e.Lon)
 	return e, true
 }
 
-func round5(v float64) float64 { return math.Round(v*1e5) / 1e5 }
+// timelineRound rounds a coordinate to 4 decimals (about 11 m).
+func timelineRound(v float64) float64 { return math.Round(v*1e4) / 1e4 }
 
 // readNodeTimelineRows reads the columns the timeline needs from table
 // (nodes or inactive_nodes), keyed by lower-case key.

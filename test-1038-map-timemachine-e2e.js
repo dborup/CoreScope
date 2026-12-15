@@ -3,7 +3,7 @@
  *
  * At 1280x800 (mouse) and 375x560 (touch), each in light and dark, from a
  * cold start on Home with real taps (Map in the nav, then the time machine
- * button under zoom and layers):
+ * button beside the zoom buttons):
  *   - it opens at the latest month, with the honesty note, and the deep
  *     link gets time=YYYY-MM;
  *   - scrubbing (a tap on the slider's start, then arrow keys) moves the
@@ -16,7 +16,9 @@
  *     machine button): each is the topmost element at its centre;
  *   - /api/nodes/timeline is requested once, never per step.
  * Deep links: time=YYYY-MM, YYYY-MM-DD, speed=week, foreign=1, play=1.
- * One case runs against the real endpoint (the CI fixture) for its shape.
+ * One case runs against the real endpoint (the CI fixture) for its
+ * columnar shape; the fixture's nodes are in California, so all of them
+ * are foreign (outside every Danish kommune) and show only with Foreign on.
  *
  * The other cases answer /api/nodes/timeline with a small hand-made
  * history (today = 2026-12-15) whose numbers are worked out below.
@@ -32,12 +34,20 @@ let failures = 0;
 function assert(c, m) { if (!c) { failures++; console.log('  ❌ ' + m); } else console.log('  ✅ ' + m); }
 
 const day = (s) => Math.floor(Date.parse(s + 'T00:00:00Z') / 86400000);
-const K = (c) => c.repeat(64);
+// Short keys, as the server sends for a nodes row (#772 prefix).
+const K = (c) => c.repeat(8);
+// The response is columnar (cmd/server/node_timeline.go): the history is
+// written as rows and turned into one array per field.
+function columns(rows) {
+  const c = { k: [], n: [], r: [], la: [], lo: [], f: [], l: [], x: [] };
+  rows.forEach((e) => { for (const f of Object.keys(c)) c[f].push(f === 'x' ? (e.x ? 1 : 0) : e[f]); });
+  return c;
+}
 // Around the fixture's map centre (37.45, -122), far enough apart to tap.
-const HISTORY = {
+const HISTORY = Object.assign({
   today: day('2026-12-15'),
   generatedAt: '2026-12-15T12:00:00Z',
-  nodes: [
+}, columns([
     { k: K('1'), n: 'TM Repeater June', r: 'repeater', la: 37.45, lo: -122.30, f: day('2026-06-10'), l: day('2026-12-15') },
     { k: K('2'), n: 'TM Repeater Silent', r: 'repeater', la: 37.60, lo: -122.10, f: day('2026-07-05'), l: day('2026-08-20') },
     { k: K('3'), n: 'TM Repeater September', r: 'repeater', la: 37.30, lo: -121.90, f: day('2026-09-02'), l: day('2026-12-14') },
@@ -45,10 +55,9 @@ const HISTORY = {
     { k: K('5'), n: 'TM Room', r: 'room', la: 37.70, lo: -122.35, f: day('2026-07-20'), l: day('2026-12-15') },
     { k: K('6'), n: 'TM Foreign', r: 'repeater', la: 37.20, lo: -122.25, f: day('2026-09-10'), l: day('2026-12-15'), x: true },
   ].concat(Array.from({ length: 20 }, (_, i) => ({
-    k: K('a').slice(0, 62) + String(10 + i), n: 'TM October ' + i, r: 'repeater',
+    k: K('a').slice(0, 6) + String(10 + i), n: 'TM October ' + i, r: 'repeater',
     la: 37.80 + (i % 5) * 0.03, lo: -121.70 + Math.floor(i / 5) * 0.03, f: day('2026-10-01') + i, l: day('2026-12-15'),
-  }))).sort((a, b) => a.f - b.f),
-};
+  }))).sort((a, b) => a.f - b.f)));
 // Worked out by hand from the history (foreign hidden unless said):
 //   September (1-30):  June, September, Companion, Room active; Silent faded
 //                      (last heard 20 Aug); September + Companion new.
@@ -238,16 +247,27 @@ async function realEndpoint(browser) {
   const { ctx, page, errors, timeline } = await newPage(browser, 1280, 800, false, 'dark', false);
   const res = await page.request.get(BASE + '/api/nodes/timeline');
   const body = await res.json();
-  const n0 = body.nodes && body.nodes[0];
-  assert(res.status() === 200 && Number.isInteger(body.today) && Array.isArray(body.nodes) && body.nodes.length > 0, `200 with ${body.nodes && body.nodes.length} nodes`);
-  assert(n0 && /^[0-9a-f]{64}$/.test(n0.k) && typeof n0.n === 'string' && typeof n0.r === 'string' && typeof n0.la === 'number' && typeof n0.lo === 'number' && Number.isInteger(n0.f) && Number.isInteger(n0.l) && n0.l >= n0.f, 'entry shape {k,n,r,la,lo,f,l}');
-  assert(body.nodes.every((e, i) => i === 0 || body.nodes[i - 1].f <= e.f), 'sorted by first heard');
+  const n = Array.isArray(body.k) ? body.k.length : -1;
+  assert(res.status() === 200 && Number.isInteger(body.today) && n > 0 && !('nodes' in body), `200, columnar, ${n} nodes`);
+  assert(['n', 'r', 'la', 'lo', 'f', 'l', 'x'].every((f) => Array.isArray(body[f]) && body[f].length === n), 'every column has one entry per node');
+  assert(body.k.every((k) => /^[0-9a-f]{8,64}$/.test(k)) && body.k.filter((k) => k.length < 64).length > 0, 'short hex keys (8+), full keys only for inactive nodes');
+  assert(body.k.every((k, i) => typeof body.n[i] === 'string' && typeof body.r[i] === 'string' && typeof body.la[i] === 'number' && typeof body.lo[i] === 'number'
+    && Number.isInteger(body.f[i]) && Number.isInteger(body.l[i]) && body.l[i] >= body.f[i]), 'entry types; l >= f');
+  assert(body.f.every((f, i) => i === 0 || body.f[i - 1] <= f), 'sorted by first heard');
+  assert(body.x.every((x) => x === 1), 'the fixture is in California: every node is foreign (outside every Danish kommune)');
+  // A short key opens its node through the node page's lookup (#772).
+  const short = body.k.find((k) => k.length < 64);
+  const nodeRes = await page.request.get(BASE + '/api/nodes/' + short);
+  assert(nodeRes.status() === 200 && String(((await nodeRes.json()).node || {}).public_key || '').startsWith(short), `GET /api/nodes/${short} resolves the short key`);
   await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 15000 });
   await page.click('[data-testid="tm-toggle"]');
   await page.waitForFunction(() => /\d+ active/.test((document.querySelector('[data-testid="tm-counter"]') || {}).textContent || ''), null, { timeout: 8000 });
+  assert(/^0 active/.test(await counter(page)) && await tmMarkers(page) === 0, `foreign hidden by default: ${await counter(page)}`);
+  await page.click('.tm-foreign');
+  await page.waitForFunction(() => !/^0 active/.test((document.querySelector('[data-testid="tm-counter"]') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
   const active = Number((await counter(page)).split(' ')[0].replace(/,/g, ''));
-  assert(active > 0 && await tmMarkers(page) >= active, `real data: ${await counter(page)}, ${await tmMarkers(page)} markers`);
+  assert(active > 0 && await tmMarkers(page) >= active, `real data with Foreign on: ${await counter(page)}, ${await tmMarkers(page)} markers`);
   assert(timeline.length === 1 && errors.length === 0, 'one request from the page, no errors');
   await ctx.close();
 }

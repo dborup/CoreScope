@@ -158,12 +158,19 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 // A seeded PRNG so a failure reproduces.
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 
-// A /api/nodes/timeline-shaped response.
-function response(nodes, today) {
-  return { today, generatedAt: '2026-12-15T00:00:00Z', nodes };
+// A /api/nodes/timeline-shaped response: columnar, one array per field
+// (cmd/server/node_timeline.go). The tests write rows and turn them here.
+function columns(rows) {
+  const c = { k: [], n: [], r: [], la: [], lo: [], f: [], l: [], x: [] };
+  rows.forEach((e) => { for (const f of Object.keys(c)) c[f].push(f === 'x' ? (e.x ? 1 : 0) : e[f]); });
+  return c;
 }
+function response(nodes, today) {
+  return Object.assign({ today, generatedAt: '2026-12-15T00:00:00Z' }, columns(nodes));
+}
+// k is a short key, as the server sends for a nodes row (#772 prefix).
 function node(k, r, f, l, x) {
-  const e = { k: k.padEnd(64, '0'), n: 'Node ' + k, r, la: 55 + k.length / 100, lo: 10.5, f, l };
+  const e = { k: k.padEnd(8, '0'), n: 'Node ' + k, r, la: 55 + k.length / 100, lo: 10.5, f, l };
   if (x) e.x = true;
   return e;
 }
@@ -301,26 +308,33 @@ test('withLinkParams: writes the canonical params, keeps the others, removes the
 
 section('=== decode ===');
 
-test('decode reads the compact response; roles as the map keys them; bad rows dropped; last >= first', () => {
-  const data = TM.decode(response([
+test('decode reads the columnar response; roles as the map keys them; bad entries dropped; last >= first', () => {
+  const resp = response([
     node('a', 'repeater', 100, 120),
     node('b', 'room_server', 90, 95, true),
     node('c', 'unknown', 95, 90),
     node('d', '', 80, 81),
     { k: 'bad', n: 'x', r: 'repeater', la: 'n/a', lo: 1, f: 1, l: 2 },
-    null,
-  ], 200));
+    { k: null, n: 'no key', r: 'repeater', la: 55, lo: 10, f: 1, l: 2 },
+  ], 200);
+  const data = TM.decode(resp);
   assert.strictEqual(data.n, 4);
   assert.strictEqual(data.today, 200);
   assert.deepStrictEqual(Array.from(data.role), ['repeater', 'room', 'companion', 'companion']);
   assert.strictEqual(data.minDay, 80);
-  const c = data.key.indexOf('c'.padEnd(64, '0'));
+  const c = data.key.indexOf('c'.padEnd(8, '0'));
   assert.strictEqual(data.last[c], 95, 'clamped to the first day');
-  assert.strictEqual(data.foreign[data.key.indexOf('b'.padEnd(64, '0'))], 1);
-  const none = TM.decode({ today: 5, nodes: [] });
+  assert.strictEqual(data.foreign[data.key.indexOf('b'.padEnd(8, '0'))], 1);
+  assert.strictEqual(data.foreign[data.key.indexOf('a'.padEnd(8, '0'))], 0);
+  // A column shorter than k (a truncated or foreign response) reads only
+  // the entries every column has.
+  const short = Object.assign({}, resp, { la: resp.la.slice(0, 2) });
+  assert.strictEqual(TM.decode(short).n, 2);
+  const none = TM.decode({ today: 5, k: [], n: [], r: [], la: [], lo: [], f: [], l: [], x: [] });
   assert.strictEqual(none.n, 0);
   assert.strictEqual(none.minDay, 5, 'no data starts today');
   assert.strictEqual(TM.decode(null).n, 0);
+  assert.strictEqual(TM.decode({ today: 5, nodes: [{ k: 'a', la: 1, lo: 1, f: 1, l: 1 }] }).n, 0, 'the old row format is not read');
 });
 
 section('=== visible at time t ===');
@@ -647,7 +661,33 @@ test('a speed change keeps the moment; markers use the role colours; a click ope
   const pop = h.L.popups[h.L.popups.length - 1];
   assert.ok(pop.content.textContent.includes(data.name[m.tmIdx]));
   assert.ok(pop.content.textContent.includes('First heard by MeshView'));
+  // The link is the server's short key, which the node page resolves (#772).
+  const link = pop.content.find('tm-popup-link')[0];
+  assert.strictEqual(link.href, '#/nodes/' + data.key[m.tmIdx]);
+  assert.strictEqual(data.key[m.tmIdx].length, 8);
   assert.strictEqual(htmlWrites, 0);
+});
+
+test('the slider starts at the earliest first heard in the data, not a fixed date', async () => {
+  const today = D('2026-12-15');
+  const rows = [node('a', 'repeater', D('2026-07-14'), today), node('b', 'repeater', D('2026-09-01'), today), node('c', 'companion', D('2026-11-20'), today)];
+  const h = harness(response(rows, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const slider = h.panel().one('tm-slider');
+  assert.strictEqual(Number(slider.min), 0);
+  assert.strictEqual(Number(slider.max), 5, 'July to December: 6 months');
+  slider.value = '0';
+  slider.fire('input');
+  h.frame();
+  assert.strictEqual(h.panel().one('tm-date').textContent, 'July 2026');
+  assert.strictEqual(h.panel().one('tm-counter').textContent, '1 active, 1 new this month');
+  const older = harness(response([node('z', 'repeater', D('2026-05-02'), today)].concat(rows), today));
+  older.tm.open(null);
+  await flush();
+  older.frame();
+  assert.strictEqual(Number(older.panel().one('tm-slider').max), 7, 'May to December: 8 months');
 });
 
 test('a failed request shows an error and the next open retries; destroy removes everything', async () => {
