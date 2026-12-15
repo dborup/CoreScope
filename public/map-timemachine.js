@@ -32,6 +32,9 @@
  *     loop and stops by itself (a hidden tab runs no frames).
  *   - The markers are circle markers on one canvas renderer in their own
  *     pane, made the first time each node is shown and kept for reuse.
+ *     Their size follows the zoom (markerRadius): 6-7 px dots at country
+ *     zoom, up to the static map's 16 px; a zoom restyles the shown
+ *     markers once (O(shown), one event per zoom).
  *   - The deep link is written at most once per LINK_WRITE_MS while
  *     playing (Safari refuses more than 100 replaceState calls in 30 s).
  *
@@ -238,6 +241,31 @@
     return data;
   }
 
+  // ── Marker size ──────────────────────────────────────────────────────
+  // A dot is 2 * radius + its 1 px border wide: 7 px at zoom 7 (all of
+  // Denmark on a laptop) and 6 px from zoom 6 out (Denmark on a phone), so
+  // thousands of nodes stay apart. It grows by 2/3 px of radius per zoom
+  // level, in half pixels, up to 15 px from zoom 13: the static map's node
+  // icon (about 16 px: roles.js ROLE_STYLE radius 8, map.js
+  // makeMarkerIcon). Customizer later (AGENTS.md rule 8): the sizes.
+  var MARKER_ZOOM0 = 7, MARKER_R0 = 3, MARKER_RMIN = 2.5, MARKER_RMAX = 7, MARKER_GROWTH = 2 / 3;
+  function markerRadius(zoom) {
+    if (!isFinite(zoom)) zoom = MARKER_ZOOM0;
+    var r = MARKER_R0 + (zoom - MARKER_ZOOM0) * MARKER_GROWTH;
+    return Math.max(MARKER_RMIN, Math.min(MARKER_RMAX, Math.round(r * 2) / 2));
+  }
+  // markerStyle: the circle marker style of a node in state s at zoom.
+  // colours: { text, stroke } (--text, --mc-marker-stroke-color). A half-
+  // transparent 1 px border in the static map's marker stroke keeps
+  // touching dots apart; a new node is 1 px larger with a 1 px ring in the
+  // text colour, so a month with many new nodes does not turn a town dark.
+  function markerStyle(s, fill, zoom, colours) {
+    var r = markerRadius(zoom);
+    if (s === NEW) return { radius: r + 1, color: colours.text, weight: 1, opacity: 0.75, fillColor: fill, fillOpacity: 1 };
+    if (s === FADED) return { radius: r, color: fill, weight: 1, opacity: 0.3, fillColor: fill, fillOpacity: 0.2 };
+    return { radius: r, color: colours.stroke, weight: 1, opacity: 0.5, fillColor: fill, fillOpacity: 0.85 };
+  }
+
   // ── Visible at time t ────────────────────────────────────────────────
 
   function stateOf(f, l, p, fade) {
@@ -365,24 +393,22 @@
     var pendingCursor = null, frameId = null, lastTick = 0;
     var linkTimer = null, lastLinkWrite = -Infinity;
     var group = null, renderer = null, panel = null, ui = {}, toggle = null, toggleBtn = null, unwatch = null;
-    var colours = null;
+    var colours = null, zoom = MARKER_ZOOM0;
     var stats = { frames: 0, adds: 0, removes: 0, restyles: 0, examined: 0 };
 
     function cssVar(name) {
       try { return String(root.getComputedStyle(doc.documentElement).getPropertyValue(name) || '').trim(); } catch (_) { return ''; }
     }
     function readColours() {
-      colours = { text: cssVar('--text') || 'currentColor', muted: cssVar('--text-muted') || 'gray', role: {} };
+      colours = { text: cssVar('--text') || 'currentColor', muted: cssVar('--text-muted') || 'gray',
+        stroke: cssVar('--mc-marker-stroke-color') || cssVar('--surface-1') || 'white', role: {} };
     }
     function roleColour(r) {
       if (!(r in colours.role)) colours.role[r] = (opts.roleColor && opts.roleColor(r)) || colours.muted;
       return colours.role[r];
     }
     function styleFor(id, s) {
-      var c = roleColour(data.role[id]);
-      if (s === NEW) return { radius: 7, color: colours.text, weight: 2, opacity: 1, fillColor: c, fillOpacity: 0.95 };
-      if (s === FADED) return { radius: 5, color: c, weight: 1, opacity: 0.3, fillColor: c, fillOpacity: 0.15 };
-      return { radius: 5, color: c, weight: 1, opacity: 0.9, fillColor: c, fillOpacity: 0.8 };
+      return markerStyle(s, roleColour(data.role[id]), zoom, colours);
     }
     function marker(id) {
       var m = markers[id];
@@ -607,7 +633,17 @@
     function restyle() {
       if (!isOpen || !data) return;
       readColours();
+      restyleShown();
+    }
+    function restyleShown() {
       for (var i = 0; i < data.n; i++) if (states[i] !== ABSENT) markers[i].setStyle(styleFor(i, states[i]));
+    }
+    // onZoom: the markers take the new zoom's size; O(shown), once per zoom.
+    function onZoom() {
+      var z = map.getZoom ? map.getZoom() : MARKER_ZOOM0;
+      if (!isOpen || !data || markerRadius(z) === markerRadius(zoom)) { zoom = z; return; }
+      zoom = z;
+      restyleShown();
     }
 
     // ── popup ──
@@ -644,6 +680,8 @@
         group.on('click', function (e) { if (e && e.layer && e.layer.tmIdx != null) showPopup(e.layer.tmIdx); });
       }
       group.addTo(map);
+      zoom = map.getZoom ? map.getZoom() : MARKER_ZOOM0;
+      if (map.on) map.on('zoomend', onZoom);
     }
     function open(link) {
       if (isOpen) return;
@@ -666,7 +704,7 @@
         states = new Uint8Array(d.n);
         readColours();
         if (!unwatch && root.ThemeWatch && root.ThemeWatch.watch) {
-          unwatch = root.ThemeWatch.watch(function () { return cssVar('--text') + '|' + SPEEDS.length + '|' + (opts.roleColor ? ['repeater', 'companion', 'room', 'sensor'].map(opts.roleColor).join(',') : ''); }, restyle);
+          unwatch = root.ThemeWatch.watch(function () { return cssVar('--text') + '|' + cssVar('--mc-marker-stroke-color') + '|' + SPEEDS.length + '|' + (opts.roleColor ? ['repeater', 'companion', 'room', 'sensor'].map(opts.roleColor).join(',') : ''); }, restyle);
         }
         range = buildRange(d.minDay, d.today, st.speed);
         if (!link) st.cursor = range.end;
@@ -692,6 +730,7 @@
       st.play = false;
       // The markers leave the map with the group; their states restart.
       if (group) { group.clearLayers(); map.removeLayer(group); }
+      if (map.off) map.off('zoomend', onZoom);
       if (states) states.fill(0);
       period = null;
       if (panel) { panel.remove(); panel = null; ui = {}; }
@@ -759,7 +798,8 @@
     buildRange: buildRange, cursorAt: cursorAt, indexOf: indexOf,
     labelFor: labelFor, counterText: counterText,
     parseLink: parseLink, withLinkParams: withLinkParams,
-    decode: decode, stateOf: stateOf, buildIndex: buildIndex, countsAt: countsAt,
+    decode: decode, markerRadius: markerRadius, markerStyle: markerStyle,
+    stateOf: stateOf, buildIndex: buildIndex, countsAt: countsAt,
     diffStep: diffStep, diffAll: diffAll,
     create: create,
   };

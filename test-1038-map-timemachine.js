@@ -138,6 +138,11 @@ function makeMap() {
     removeLayer(g) { this.layers.delete(g); g.map = null; },
     hasLayer(g) { return this.layers.has(g); },
     closePopup() { this.closed++; },
+    zoom: 7, handlers: {},
+    getZoom() { return this.zoom; },
+    on(t, fn) { (this.handlers[t] = this.handlers[t] || []).push(fn); return this; },
+    off(t, fn) { this.handlers[t] = (this.handlers[t] || []).filter((f) => f !== fn); return this; },
+    zoomTo(z) { this.zoom = z; (this.handlers.zoomend || []).slice().forEach((fn) => fn({ type: 'zoomend' })); },
   };
 }
 
@@ -337,6 +342,50 @@ test('decode reads the columnar response; roles as the map keys them; bad entrie
   assert.strictEqual(TM.decode({ today: 5, nodes: [{ k: 'a', la: 1, lo: 1, f: 1, l: 1 }] }).n, 0, 'the old row format is not read');
 });
 
+section('=== marker size ===');
+
+// The owner's finding: 22 px dots with a thick white border ran together
+// into blobs at country zoom. The static map's node icons are the
+// reference: about 16 px (roles.js ROLE_STYLE radius 8, map.js
+// makeMarkerIcon). Leaflet draws a stroke centred on the circle, so the
+// dot's width on screen is 2 * radius + weight.
+test('markerRadius: 6-8 px dots at country zoom, growing with the zoom, capped at the static map size', () => {
+  const width = (z) => 2 * TM.markerRadius(z) + 1;
+  for (const z of [4, 5, 6, 7]) assert.ok(width(z) >= 6 && width(z) <= 8, 'zoom ' + z + ': ' + width(z) + ' px');
+  let prev = 0;
+  for (let z = 0; z <= 20; z += 0.5) {
+    const r = TM.markerRadius(z);
+    assert.ok(r >= prev, 'never shrinks as you zoom in (zoom ' + z + ')');
+    prev = r;
+  }
+  assert.ok(TM.markerRadius(11) > TM.markerRadius(7) + 1, 'grows when you zoom in');
+  assert.ok(width(20) <= 16, 'capped at the static map marker size: ' + width(20));
+  assert.strictEqual(TM.markerRadius(14), TM.markerRadius(20), 'capped from zoom 14');
+  assert.strictEqual(TM.markerRadius(NaN), TM.markerRadius(7), 'no zoom: country size');
+});
+
+test('markerStyle: 1 px borders; a new node has a 1 px ring in the text colour, larger by at most 1 px', () => {
+  const colours = { text: '#111111', stroke: '#ffffff' };
+  for (const z of [6, 10, 16]) {
+    const r = TM.markerRadius(z);
+    const active = TM.markerStyle(TM.ACTIVE, '#dc2626', z, colours);
+    const faded = TM.markerStyle(TM.FADED, '#dc2626', z, colours);
+    const fresh = TM.markerStyle(TM.NEW, '#dc2626', z, colours);
+    assert.strictEqual(active.radius, r);
+    assert.strictEqual(active.weight, 1);
+    assert.strictEqual(active.color, '#ffffff', 'the static map marker stroke');
+    assert.strictEqual(active.fillColor, '#dc2626');
+    assert.strictEqual(faded.radius, r);
+    assert.strictEqual(faded.weight, 1);
+    assert.ok(faded.fillOpacity < active.fillOpacity && faded.opacity < active.opacity, 'faded is faint');
+    assert.strictEqual(fresh.color, '#111111', 'the ring is in the text colour');
+    assert.strictEqual(fresh.weight, 1, 'a 1 px ring, not a thick border');
+    assert.ok(fresh.opacity > active.opacity, 'the ring stands out more than a plain border');
+    assert.ok(fresh.radius > r && fresh.radius <= r + 1, 'at most 1 px larger: ' + fresh.radius);
+    assert.strictEqual(fresh.fillColor, '#dc2626');
+  }
+});
+
 section('=== visible at time t ===');
 
 test('stateOf: absent before the first heard, new in its first period, active, faded after, then gone', () => {
@@ -468,7 +517,7 @@ function harness(resp, opts) {
     document: doc,
     requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
     cancelAnimationFrame: () => {},
-    getComputedStyle: () => ({ getPropertyValue: (v) => ({ '--text': '#111111', '--text-muted': '#777777' })[v] || '' }),
+    getComputedStyle: () => ({ getPropertyValue: (v) => ({ '--text': '#111111', '--text-muted': '#777777', '--mc-marker-stroke-color': ' #fafafa' })[v] || '' }),
   };
   const T = load(ctx);
   const map = makeMap();
@@ -666,6 +715,35 @@ test('a speed change keeps the moment; markers use the role colours; a click ope
   assert.strictEqual(link.href, '#/nodes/' + data.key[m.tmIdx]);
   assert.strictEqual(data.key[m.tmIdx].length, 8);
   assert.strictEqual(htmlWrites, 0);
+});
+
+test('zooming restyles the shown markers to the new size, once per zoom, and stops when closed', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(500, 12, today));
+  h.tm.open({ cursor: D('2026-10-31'), speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  const shown = [...h.group().layers];
+  assert.ok(shown.length > 50, 'enough markers to see: ' + shown.length);
+  const fresh = shown.filter((m) => m.options.color === '#111111');
+  const plainOnes = shown.filter((m) => m.options.color !== '#111111');
+  assert.ok(fresh.length && plainOnes.length, 'both new and other markers');
+  assert.ok(plainOnes.every((m) => m.options.radius === h.T.markerRadius(7) && m.options.weight === 1), 'country size at zoom 7');
+  assert.ok(plainOnes.every((m) => m.options.color === '#fafafa' || m.options.opacity < 0.5), 'stroke from --mc-marker-stroke-color');
+  const before = h.L.ops.setStyle;
+  h.map.zoomTo(12);
+  assert.strictEqual(h.L.ops.setStyle - before, shown.length, 'one restyle per shown marker');
+  assert.ok(plainOnes.every((m) => m.options.radius === h.T.markerRadius(12)), 'bigger at zoom 12');
+  assert.ok(fresh.every((m) => m.options.radius > h.T.markerRadius(12) && m.options.radius <= h.T.markerRadius(12) + 1));
+  // A marker shown after the zoom is made at the new size.
+  h.tm.seek(D('2026-12-15'));
+  h.frame();
+  assert.ok([...h.group().layers].every((m) => m.options.radius >= h.T.markerRadius(12)));
+  h.tm.close();
+  const after = h.L.ops.setStyle;
+  h.map.zoomTo(5);
+  assert.strictEqual(h.L.ops.setStyle, after, 'no restyle while closed');
+  assert.strictEqual((h.map.handlers.zoomend || []).length, 0, 'the zoom listener is removed');
 });
 
 test('the slider starts at the earliest first heard in the data, not a fixed date', async () => {

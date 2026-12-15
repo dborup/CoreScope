@@ -14,7 +14,9 @@
  *   - a tap on a marker opens its popup with the node's name;
  *   - the panel covers no map control (zoom, layers, the gear, the time
  *     machine button): each is the topmost element at its centre;
- *   - /api/nodes/timeline is requested once, never per step.
+ *   - /api/nodes/timeline is requested once, never per step;
+ *   - the dots are small at country zoom (6-8 px) and grow when you zoom
+ *     in, capped at the static map's marker size.
  * Deep links: time=YYYY-MM, YYYY-MM-DD, speed=week, foreign=1, play=1.
  * One case runs against the real endpoint (the CI fixture) for its
  * columnar shape; the fixture's nodes are in California, so all of them
@@ -93,6 +95,19 @@ const dateText = (page) => page.textContent('[data-testid="tm-date"]');
 const hash = (page) => page.evaluate(() => location.hash);
 // The time machine's markers on the map (each has its node index).
 const tmMarkers = (page) => page.evaluate(() => { let n = 0; window.__mc_map.eachLayer((l) => { if (l.tmIdx != null) n++; }); return n; });
+// The widest time machine dot on screen in px (2 * radius + stroke), the
+// zoom, and the ring width of the new ones.
+// A new node's dot is the one whose ring is more opaque than a plain
+// border (markerStyle).
+const dotSizes = (page) => page.evaluate(() => {
+  const out = { zoom: window.__mc_map.getZoom(), plain: 0, fresh: 0, ring: 0 };
+  window.__mc_map.eachLayer((l) => {
+    if (l.tmIdx == null) return;
+    const w = 2 * l.options.radius + l.options.weight;
+    if (l.options.opacity > 0.5) { out.fresh = Math.max(out.fresh, w); out.ring = Math.max(out.ring, l.options.weight); } else out.plain = Math.max(out.plain, w);
+  });
+  return out;
+});
 const tap = async (page, touch, sel) => (touch ? page.tap(sel) : page.click(sel));
 async function waitText(page, sel, text, ms) {
   await page.waitForFunction(([s, t]) => { const e = document.querySelector(s); return e && e.textContent === t; }, [sel, text], { timeout: ms || 8000 }).catch(() => {});
@@ -148,6 +163,11 @@ async function walk(browser, w, h, touch, theme) {
   for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
   assert(await waitText(page, '[data-testid="tm-date"]', 'September 2026') === 'September 2026', `${label}: three steps right is September`);
   assert(await waitText(page, '[data-testid="tm-counter"]', SEPT) === SEPT, `${label}: September counter "${await counter(page)}"`);
+  // A new dot: radius at most 1 px more and a 1 px ring, so at most 2 px
+  // wider than the others (markerStyle; unit-tested).
+  const sizes = await dotSizes(page);
+  assert(sizes.plain > 0 && sizes.plain <= 16 && sizes.fresh > 0 && sizes.ring === 1 && sizes.fresh <= sizes.plain + 2,
+    `${label}: zoom ${sizes.zoom}, dots ${sizes.plain} px, new ones ${sizes.fresh} px with a ${sizes.ring} px ring`);
   await page.waitForTimeout(100);
   assert(/time=2026-09(&|$)/.test(await hash(page)), `${label}: link follows the scrub (${await hash(page)})`);
   assert(await tmMarkers(page) === 5, `${label}: 5 markers in September (4 active + 1 faded): ${await tmMarkers(page)}`);
@@ -268,6 +288,15 @@ async function realEndpoint(browser) {
   await page.waitForFunction(() => !/^0 active/.test((document.querySelector('[data-testid="tm-counter"]') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
   const active = Number((await counter(page)).split(' ')[0].replace(/,/g, ''));
   assert(active > 0 && await tmMarkers(page) >= active, `real data with Foreign on: ${await counter(page)}, ${await tmMarkers(page)} markers`);
+  // Dot size against the zoom: small at country zoom, bigger zoomed in.
+  await page.evaluate(() => { window.__mc_map.setZoom(6, { animate: false }); }); // returns nothing: the map itself does not serialize
+  await page.waitForTimeout(400);
+  const far = await dotSizes(page);
+  assert(far.plain >= 6 && far.plain <= 8, `zoom ${far.zoom}: dots ${far.plain} px wide (6-8)`);
+  await page.evaluate(() => { window.__mc_map.setZoom(12, { animate: false }); }); // returns nothing: the map itself does not serialize
+  await page.waitForTimeout(400);
+  const near = await dotSizes(page);
+  assert(near.plain > far.plain && near.plain <= 16, `zoom ${near.zoom}: dots ${near.plain} px wide (bigger, at most the static map's 16)`);
   assert(timeline.length === 1 && errors.length === 0, 'one request from the page, no errors');
   await ctx.close();
 }
