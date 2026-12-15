@@ -252,7 +252,7 @@ section('=== #1040 M2 create(): an area kiosk ===');
 
 function harness(hash, opts) {
   opts = opts || {};
-  const clock = makeClock();
+  const clock = opts.clock || makeClock();
   const doc = makeDoc();
   if (opts.hidden) doc.hidden = true;
   const root = new El('div');
@@ -268,6 +268,9 @@ function harness(hash, opts) {
     fly: () => {}, reducedMotion: () => true, getMode: () => 'LIVE',
     requestFullscreen: () => Promise.resolve(), exitFullscreen: () => Promise.resolve(), exit: () => {}, warn: () => {},
     now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+    hash: opts.remount ? () => '#/live?' + hash : undefined,
+    remount: opts.remount ? () => opts.remount(h) : undefined,
+    remountMs: opts.remount ? 3600000 : undefined,
   });
   h.text = (cls) => root.find(cls).map((e) => e.textContent).join('|');
   h.quiet = () => root.find('live-kiosk-quiet')[0];
@@ -403,6 +406,63 @@ test('destroy() removes the quiet line and its timer', async () => {
   h.c.destroy();
   assert.ok(!h.root.contains(line), "the line is still on the page");
   assert.strictEqual(h.c.stats().timers, 0);
+});
+
+// #1307 review F3: the in-place remount (every remountHours, here 1 h)
+// builds a new controller. A quiet area's line must not go away for 5 min.
+function remounting(hash) {
+  const clock = makeClock();
+  const r = { mounts: [] };
+  const mount = () => {
+    const h = harness(hash, { clock, remount: (old) => { old.c.destroy(); mount(); } });
+    r.mounts.push(h);
+    r.h = h;
+  };
+  mount();
+  r.clock = clock;
+  return r;
+}
+
+test('the in-place remount keeps a quiet area\'s line on screen (review F3)', async () => {
+  const r = remounting('kiosk=1&tour=&kommune=0751');
+  await flush();
+  r.clock.advance(10 * MIN); await flush();
+  assert.strictEqual(r.h.quiet().hidden, false, 'quiet before the remount');
+  r.clock.advance(51 * MIN); await flush();
+  assert.strictEqual(r.mounts.length, 2, 'no remount after 1 h');
+  const h = r.h;
+  h.c.setRate(0, null); // Live's area window is new and empty
+  assert.strictEqual(h.quiet().hidden, false, 'the line went away at the remount');
+  assert.strictEqual(h.quiet().textContent, 'Quiet in Aarhus · 37 packets heard here in 24 h');
+  h.c.destroy();
+});
+
+test('the in-place remount carries the last packet: the line comes QUIET_MS after it, not after the remount', async () => {
+  const r = remounting('kiosk=1&tour=&kommune=0751');
+  await flush();
+  r.clock.advance(59 * MIN);
+  r.h.c.setRate(1, r.clock.now()); // a packet one minute before the remount
+  r.clock.advance(2 * MIN); await flush();
+  assert.strictEqual(r.mounts.length, 2, 'no remount after 1 h');
+  const h = r.h;
+  h.c.setRate(0, null);
+  assert.strictEqual(h.quiet().hidden, true, 'shown less than 5 min after the last packet');
+  r.clock.advance(3 * MIN); await flush();
+  assert.strictEqual(h.quiet().hidden, false, 'not shown 5 min after the last packet');
+  h.c.destroy();
+});
+
+test('a fresh mount of another link carries nothing: the line waits QUIET_MS', async () => {
+  const r = remounting('kiosk=1&tour=&kommune=0751');
+  await flush();
+  r.clock.advance(61 * MIN); await flush();
+  assert.strictEqual(r.mounts.length, 2);
+  r.h.c.destroy();
+  const other = harness('kiosk=1&tour=&kommune=0461', { clock: r.clock });
+  await flush();
+  other.c.setRate(0, null);
+  assert.strictEqual(other.quiet().hidden, true);
+  other.c.destroy();
 });
 
 section('=== #1040 M2 live.js ===');

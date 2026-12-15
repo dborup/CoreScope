@@ -184,7 +184,7 @@
   };
 
   // Module state, so it survives an in-place remount (not a reload).
-  var carry = null;            // { hash, step, at } from the mount that remounted
+  var carry = null;            // { hash, step, at, quiet } from the mount that remounted
   var remountOverrideMs = null; // test-only: the soak test's short interval
   var remounts = 0;
 
@@ -646,6 +646,7 @@
     // shown at the start; an unattended screen would get them every 6 h).
     var fromRemount = !!(carry && mountHash != null && carry.hash === mountHash && mountedAt - carry.at < CARRY_MS);
     if (fromRemount) startStep = carry.step;
+    var carried = fromRemount ? carry.quiet : null;
     carry = null;
     var hud = null;            // top-left on a phone: step label, then tiles
     var tiles = null;          // { el, records, slots: {name: el}, last: {name: text} }
@@ -654,6 +655,13 @@
     // #1040 M2: an area kiosk's dagi-area answer, its last packet, its
     // quiet line and the timer that shows the line on time.
     var overview = null, lastAt = null, quietEl = null, quietTextEl = null, quietText = null, quietTimer = null, quietDue = 0;
+    // The quiet line counts from the mount, unless an in-place remount of
+    // this link hands over its area state (review F3): then from the old
+    // mount's start, with its last packet and its overview, so a quiet
+    // area's line does not go away for QUIET_MS every 6 h. Live's area
+    // window starts empty again, and setRate keeps lastAt until a packet.
+    var quietSince = mountedAt;
+    if (carried) { quietSince = carried.since; lastAt = carried.lastAt; overview = carried.overview; }
     // #968 M1: the tiles the preset lists. network-status and the areas
     // analytics feed only the active tile (whole mesh and tour area), so
     // without it they are not read. #1040 M2: an area kiosk always reads
@@ -884,7 +892,7 @@
       if (!remountDue() || (deps.momentsVisible && deps.momentsVisible())) return false;
       remounting = true;
       remounts++;
-      carry = { hash: mountHash, step: step, at: deps.now() };
+      carry = { hash: mountHash, step: step, at: deps.now(), quiet: { since: quietSince, lastAt: lastAt, overview: overview } };
       // Out of the tour's own call stack: the router destroys this controller.
       later(function () { deps.remount(); }, 0);
       return true;
@@ -1042,7 +1050,7 @@
       if (!quietEl) return;
       var now = deps.now();
       var name = steps.length ? steps[0].label : '';
-      var text = quietLine({ name: name, overview: overview, lastAt: lastAt, since: mountedAt, now: now });
+      var text = quietLine({ name: name, overview: overview, lastAt: lastAt, since: quietSince, now: now });
       if (text !== quietText) {
         quietText = text;
         quietTextEl.textContent = text;
@@ -1052,7 +1060,7 @@
       // moves that time (not on every 2 s tick). No name yet (no outline, no
       // overview: an unknown code, DAGI off) is no line and no timer, or it
       // would re-arm at 0 ms once due; a later showArea or read renders.
-      var due = text || !(name || overviewRow(overview)) ? 0 : Math.max(typeof lastAt === 'number' ? lastAt : 0, mountedAt) + QUIET_MS;
+      var due = text || !(name || overviewRow(overview)) ? 0 : Math.max(typeof lastAt === 'number' ? lastAt : 0, quietSince) + QUIET_MS;
       if (due === quietDue && (quietTimer != null || !due)) return;
       quietTimer = cancel(quietTimer);
       quietDue = due;
