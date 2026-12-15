@@ -5626,7 +5626,9 @@
     // replay and VCR all pass through it.
     if (!passesLiveMemberFilters(packets)) return;
     // #1040 M2: an area kiosk's packets/min counts what passed the area.
-    if (kioskAreaRate && !isReplay) kioskAreaRate.add(Date.now());
+    // typeof guard: kioskAreaRate is kiosk-only init state, so harnesses that
+    // load renderPacketTree on its own (test-1305) need not define it.
+    if (!isReplay && typeof kioskAreaRate !== 'undefined' && kioskAreaRate) kioskAreaRate.add(Date.now());
 
     // #882 — scope colour for this transmission (registers the scope for the
     // legend in every colour mode); null unless "Color by scope" is on.
