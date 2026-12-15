@@ -818,6 +818,7 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
       '<p style="margin-top:14px"><a class="btn-primary" href="' + hashHref + '">Open full detail →</a></p>';
     appendPositionDetail(content.querySelector('dl'), o);
     appendScoreDetail(content.querySelector('dl'), o);
+    appendRoleDetail(content.querySelector('dl'), o);
     // The link goes #/observers -> #/observers/<id>; SlideOver's hashchange
     // cleanup only closes on a first-segment change, so close it here or it
     // stays over the full page.
@@ -841,6 +842,37 @@ window.preserveCompareSelection = function preserveCompareSelection(prevIds, tbo
     }));
     dl.insertBefore(dd, dl.children[2] || null);
     dl.insertBefore(dt, dd);
+  }
+
+  // #1329 N2: the Exit node role and the exit-node hint right after Status,
+  // as DOM. The list shows both as badges with a title, which a touch user
+  // never sees; here the source and the hint's counts are spelled out.
+  function appendRoleDetail(dl, o) {
+    if (!dl) return;
+    var at = dl.children[2] || null;
+    var R = window.ObserverRole, info = R ? R.info(o) : null;
+    if (info) {
+      var dd = document.createElement('dd');
+      dd.setAttribute('data-testid', 'obs-role-detail');
+      var b = document.createElement('span');
+      b.className = 'badge-exitnode';
+      b.textContent = info.label;
+      dd.appendChild(b);
+      if (info.source) dd.appendChild(document.createTextNode(' ' + info.source));
+      insertRow(dl, 'Role', dd, at);
+    }
+    var hint = window.ExitNodeHint ? window.ExitNodeHint.slideOverDetail(o, document) : null;
+    if (hint) {
+      var hd = document.createElement('dd');
+      hd.appendChild(hint);
+      insertRow(dl, 'Exit-node hint', hd, at);
+    }
+  }
+  function insertRow(dl, label, dd, before) {
+    var dt = document.createElement('dt');
+    dt.textContent = label;
+    dl.insertBefore(dt, before);
+    dl.insertBefore(dd, before);
   }
 
   // #633 M2: the slide-over's Neighbors row, "3h ago · 12 of 34 listed"

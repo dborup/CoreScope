@@ -20,9 +20,15 @@ const fs = require('fs');
 const assert = require('assert');
 
 let passed = 0, failed = 0;
+const pending = [];
 function test(name, fn) {
-  try { fn(); passed++; console.log('  ✅ ' + name); }
-  catch (e) { failed++; console.log('  ❌ ' + name + ': ' + e.message); }
+  const ok = () => { passed++; console.log('  ✅ ' + name); };
+  const bad = e => { failed++; console.log('  ❌ ' + name + ': ' + e.message); };
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') pending.push(r.then(ok, bad));
+    else ok();
+  } catch (e) { bad(e); }
 }
 
 // A minimal DOM: elements with className, attributes, textContent and
@@ -183,7 +189,9 @@ test('hintShown: only role_hint "exitnode" while neither device nor rule set a r
 
 test('tooltipText: the counts, fixed formatting, no locale', () => {
   assert.strictEqual(H.tooltipText(FLAGGED),
-    'Behaves like an exit node: 254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.0 days present (96 h counted). A hint from its traffic, not its role (#1282).');
+    'Behaves like an exit node: 254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.00 days present (96 h counted). A hint from its traffic, not its role (#1282).');
+  // #1329 N3: days present with M1a's two decimals (one hour is 0.04, not 0.0).
+  assert.match(H.tooltipText(Object.assign({}, FLAGGED, { daysPresent: 0.04 })), /over 0\.04 days present/);
   assert.match(H.tooltipText(null), /^Behaves like an exit node: — session requests a day in — of 24 hours/);
   assert.match(H.tooltipText({ sessionReqPerDay: '1354' }), /1,354\.0 session requests/);
 });
@@ -192,8 +200,11 @@ test('badge: a span with constant text and the tooltip; nothing without the hint
   const b = H.badge({ id: 'a', role: null, role_source: null, role_hint: 'exitnode', role_hint_basis: FLAGGED }, doc);
   assert.strictEqual(b.tagName, 'SPAN');
   assert.strictEqual(b.className, 'badge-exitnode-hint');
-  assert.strictEqual(b.textContent, 'Behaves like an exit node');
+  // #1329 N1: a one-line list label; the full wording and the counts are in
+  // the tooltip, the slide-over and the detail page.
+  assert.strictEqual(b.textContent, '≈ Exit node');
   assert.strictEqual(b.getAttribute('title'), H.tooltipText(FLAGGED));
+  assert.strictEqual(b.getAttribute('aria-label'), 'Behaves like an exit node');
   assert.strictEqual(b.getAttribute('data-observer-role-hint'), 'exitnode');
   assert.strictEqual(H.badge({ role: 'exitnode', role_source: 'rule', role_hint: 'exitnode', role_hint_basis: FLAGGED }, doc), null);
   assert.strictEqual(H.badge({ role_hint: null, role_hint_basis: FLAGGED }, doc), null);
@@ -209,7 +220,7 @@ test('rows: value, threshold and pass/fail/off per condition, then the context r
   assert.deepStrictEqual([by.activeHours.value, by.activeHours.threshold, by.activeHours.state], ['19 of 24', '≥ 20', 'fail']);
   assert.deepStrictEqual([by.anonReqPerDay.value, by.anonReqPerDay.threshold, by.anonReqPerDay.state], ['441.2', 'off', 'off']);
   assert.deepStrictEqual([by.medianAnonGapSec.value, by.medianAnonGapSec.threshold, by.medianAnonGapSec.state], ['42 s', '≤ 600 s', 'pass']);
-  assert.deepStrictEqual([by.sessionDestinations.value, by.daysPresent.value, by.coverageHours.value], ['12', '4.0', '96 of 168']);
+  assert.deepStrictEqual([by.sessionDestinations.value, by.daysPresent.value, by.coverageHours.value], ['12', '4.00', '96 of 168']);
   assert.strictEqual(by.daysPresent.state, '');
   assert.strictEqual(r.flagged, false);
   const gap = H.rows(Object.assign({}, FLAGGED, { medianAnonGapSec: null }), H.resolveConfig(SERVER, null)).rows[4];
@@ -259,7 +270,7 @@ test('section: a rule exit below the threshold shows its measured exit traffic u
   assert.deepStrictEqual(by.sessionReqPerDay, ['Session requests a day', '135.6', '≥ 160', 'Fail']);
   assert.deepStrictEqual(by.activeHours, ['Hours of the day with session requests', '24 of 24', '≥ 20', 'Pass']);
   assert.deepStrictEqual(by.sessionDestinations, ['Session destinations', '12', '', '']);
-  assert.deepStrictEqual(by.daysPresent, ['Days present', '4.0', '', '']);
+  assert.deepStrictEqual(by.daysPresent, ['Days present', '4.00', '', '']);
 });
 
 test('section: a device exit says the device defined it; a hint observer gets no precedence line', () => {
@@ -271,6 +282,30 @@ test('section: a device exit says the device defined it; a hint observer gets no
   assert.strictEqual(all(s, e => e.tagName === 'H4')[0].textContent, 'Exit-node hint');
   assert.strictEqual(all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-precedence').length, 0);
   assert.strictEqual(all(s, e => e.tagName === 'CAPTION')[0].textContent, 'Exit-node hint: each measurement against its threshold');
+});
+
+// #1329 N4: a device that withdrew the role (Q2) is not an exit, so its
+// table is "Measured traffic", under the device precedence line.
+test('section: a withdrawn device role gets "Measured traffic", not "Measured exit traffic"', () => {
+  const s = H.section({ id: 'w', role: null, role_source: 'device', role_hint: null, role_hint_basis: Object.assign({}, FLAGGED, { suppressedBy: 'device' }) }, H.resolveConfig(SERVER, null), doc);
+  assert.strictEqual(all(s, e => e.tagName === 'H4')[0].textContent, 'Measured traffic');
+  assert.strictEqual(all(s, e => e.tagName === 'CAPTION')[0].textContent, "Measured traffic: each measurement against the hint's threshold");
+  assert.match(all(s, e => e.getAttribute('data-testid') === 'obs-exit-hint-precedence')[0].textContent, /^The device reports its own role/);
+  assert.strictEqual(all(s, e => e.getAttribute('data-hint-row') != null).length, 8, 'the whole table');
+});
+
+// #1329 N2: the phone slide-over spells the hint and its counts out (touch
+// has no title tooltip).
+test('slideOverDetail: the label and the counts as text; nothing without the hint', () => {
+  const d = H.slideOverDetail({ id: 'a', role: null, role_source: null, role_hint: 'exitnode', role_hint_basis: FLAGGED }, doc);
+  assert.ok(d, 'content for a hint observer');
+  assert.strictEqual(d.getAttribute('data-testid'), 'obs-hint-detail');
+  assert.strictEqual(d.children[0].textContent, 'Behaves like an exit node');
+  assert.strictEqual(d.children[1].textContent,
+    '254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.00 days present (96 h counted). A hint from its traffic, not its role.');
+  assert.strictEqual(d.getAttribute('title'), null, 'no tooltip: the text is on the page');
+  assert.strictEqual(H.slideOverDetail({ role: 'exitnode', role_source: 'rule', role_hint: 'exitnode', role_hint_basis: FLAGGED }, doc), null, 'precedence');
+  assert.strictEqual(H.slideOverDetail({ role_hint: null, role_hint_basis: FLAGGED }, doc), null);
 });
 
 test('section: the table with text marks (no emoji), the deep-link heading id', () => {
@@ -310,8 +345,44 @@ test('.eslintrc.json registers ExitNodeHint as a readonly global', () => {
   assert.strictEqual(JSON.parse(read('.eslintrc.json')).globals.ExitNodeHint, 'readonly');
 });
 
-test('roles.js keeps the client config block as window.EXIT_NODE_HINT_CONFIG', () => {
-  assert.ok(/window\.EXIT_NODE_HINT_CONFIG = cfg\.exitNodeHint \|\| null;/.test(read('public/roles.js')), String(/window\.EXIT_NODE_HINT_CONFIG = cfg\.exitNodeHint \|\| null;/));
+// #1329 N5: the real roles.js in a browser-shaped sandbox, its
+// /api/config/client fetch answered here; then ExitNodeHint.currentConfig()
+// in the same window reads what roles.js kept.
+function rolesWindow(client) {
+  const ctx = {
+    window: { addEventListener() {}, dispatchEvent() {} },
+    document: {
+      readyState: 'loading', head: { appendChild() {} }, addEventListener() {},
+      createElement: () => ({ setAttribute() {}, appendChild() {}, style: {} }),
+      getElementById: () => null, querySelectorAll: () => [], querySelector: () => null,
+    },
+    console, Promise, JSON, Math, Date, Object, Array, String, Number, RegExp, Error, Map, Set,
+    isNaN, isFinite, parseInt, parseFloat, encodeURIComponent, decodeURIComponent,
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { hash: '' }, addEventListener() {}, dispatchEvent() {}, CustomEvent: class {},
+    fetch: url => (String(url).indexOf('/api/config/client') === 0
+      ? Promise.resolve({ json: () => Promise.resolve(client) })
+      : Promise.reject(new Error('offline'))),
+  };
+  vm.createContext(ctx);
+  for (const f of ['roles.js', 'exit-node-hint.js']) {
+    vm.runInContext(read('public/' + f), ctx, { filename: f });
+    for (const k of Object.keys(ctx.window)) ctx[k] = ctx.window[k];
+  }
+  return ctx.window;
+}
+
+test('roles.js keeps the served exitNodeHint block; currentConfig() reads it', async () => {
+  let w = rolesWindow({ exitNodeHint: Object.assign({}, SERVER, { minSessionReqPerDay: 200, minActiveHours: 22 }) });
+  await w.MeshConfigReady;
+  assert.strictEqual(w.EXIT_NODE_HINT_CONFIG.minSessionReqPerDay, 200);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 200);
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minActiveHours, 22);
+  w = rolesWindow({});
+  await w.MeshConfigReady;
+  assert.strictEqual(w.EXIT_NODE_HINT_CONFIG, null, 'a server without #1282');
+  assert.strictEqual(w.ExitNodeHint.currentConfig().minSessionReqPerDay, 160, 'the defaults');
 });
 
 test('customizer: obsExitNodeHint maps --obs-exitnode-hint, with a label, a description and an Advanced slot', () => {
@@ -343,5 +414,7 @@ test('observer-detail.js: ?section=exit-hint targets the section heading', () =>
   assert.ok(/var H = window\.ExitNodeHint;[\s\S]*?H\.section\(obs, H\.currentConfig\(\), document\)/.test(src), 'observer-detail.js builds the section through ExitNodeHint.section');
 });
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-if (failed) process.exit(1);
+Promise.all(pending).then(() => {
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) process.exit(1);
+});

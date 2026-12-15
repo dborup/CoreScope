@@ -34,6 +34,18 @@
  *      them the hint badge;
  *   5. an observer with no basis says "node role unknown";
  *   6. no sideways scroll, no page errors.
+ * The #1329 review round:
+ *   F1  on the real M1a + M1b stack, no page.route: a repeater observer's
+ *       detail says "the node role is repeater", not "unknown";
+ *   F2  a server with exitNodeHint.minSessionReqPerDay 200 and a slow
+ *       /api/config/client: the detail never shows the built-in 160's
+ *       verdict (a 4 s delay: it waits; a 9.5 s delay, past the 8 s wait:
+ *       re-evaluated once the config lands);
+ *   N1  the list badge is one line ("≈ Exit node") at 1280 and at 375;
+ *   N2  at 375 touch the slide-over shows the hint with its counts and the
+ *       Exit node role with its source, as text;
+ *   N3  days present with two decimals; N4 a withdrawn device role reads
+ *       "Measured traffic".
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, E2E_PORT_BASE, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -55,7 +67,7 @@ const WITHDRAWN = '1247e30000000000000000000000000000000000000000000000000000000
 const PLAIN = '1247e40000000000000000000000000000000000000000000000000000000004';
 const SEED = 'test-fixtures/seed-1247-observer-role.sql';
 
-const TOOLTIP = 'Behaves like an exit node: 254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.0 days present (96 h counted). A hint from its traffic, not its role (#1282).';
+const TOOLTIP = 'Behaves like an exit node: 254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.00 days present (96 h counted). A hint from its traffic, not its role (#1282).';
 
 function basis(over) {
   return Object.assign({
@@ -98,19 +110,34 @@ async function step(name, fn) {
   catch (e) { failed++; console.error('  ❌ ' + name + ': ' + (e && e.stack || e)); }
 }
 
-async function newPage(browser, theme, viewport, touch, other) {
+async function newPage(browser, theme, viewport, touch, other, opts) {
+  const o = opts || {};
   const context = await browser.newContext({ viewport, hasTouch: !!touch, isMobile: !!touch, serviceWorkers: 'block' });
   await context.addInitScript(t => {
     localStorage.setItem('meshcore-theme', t);
     ['row-swipe', 'tab-swipe', 'edge-drawer', 'pull-refresh']
       .forEach(k => localStorage.setItem('meshcore-gesture-hints-' + k, 'seen'));
   }, theme);
+  if (o.configDelayMs) {
+    await context.route(/\/api\/config\/client(\?.*)?$/, async route => {
+      const res = await route.fetch();
+      await new Promise(r => setTimeout(r, o.configDelayMs));
+      await route.fulfill({ response: res });
+    });
+  }
+  if (o.real) { // F1: the real M1a responses, untouched
+    const page = await context.newPage();
+    page._errors = [];
+    page.on('pageerror', e => page._errors.push(String(e)));
+    return page;
+  }
+  const hint = o.withHint || withHint;
   // The list and the detail; not /analytics, /neighbors or other sub-paths.
   await context.route(/\/api\/observers(\/[^/?]+)?(\?.*)?$/, async route => {
     const res = await route.fetch();
     let body = await res.json();
-    if (Array.isArray(body.observers)) body.observers = body.observers.map(o => withHint(o, other));
-    else if (body && body.id) body = withHint(body, other);
+    if (Array.isArray(body.observers)) body.observers = body.observers.map(x => hint(x, other));
+    else if (body && body.id) body = hint(body, other);
     await route.fulfill({ response: res, json: body });
   });
   const page = await context.newPage();
@@ -156,6 +183,8 @@ async function listSnapshot(page, mustShow) {
         shown: r.width > 0 && r.height > 0 && r.left >= td.left - 0.5 && r.right <= td.right + 0.5 &&
           b.scrollWidth <= b.clientWidth + 1 && !!hit && b.contains(hit),
         rect: [Math.round(r.left), Math.round(r.right), Math.round(td.left), Math.round(td.right), b.scrollWidth, b.clientWidth],
+        lines: b.getClientRects().length,
+        height: r.height,
         border: getComputedStyle(b).borderTopStyle,
         fill: getComputedStyle(b).backgroundColor,
         ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05),
@@ -179,7 +208,9 @@ async function listCase(page, base, other, tag, touch) {
   assert.ok(s.ids.includes(other), 'the not-flagged candidate is listed');
   assert.deepEqual(s.hints.map(h => h.id), [PLAIN], 'the hint badge only on the flagged observer without a role');
   const h = s.hints[0];
-  assert.equal(h.text, 'Behaves like an exit node');
+  assert.equal(h.text, '≈ Exit node');
+  // #1329 N1: one line, as tall as the Exit node badge (10 px text).
+  assert.ok(h.lines === 1 && h.height < 20, 'the hint badge is one line: ' + h.lines + ' box(es), ' + h.height + ' px');
   assert.equal(h.cell, 'obs-cell-name');
   assert.equal(h.title, TOOLTIP, 'the tooltip gives the counts');
   assert.ok(h.shown, 'the hint badge is visible and not cut off: ' + JSON.stringify(h.rect));
@@ -200,6 +231,60 @@ async function listCase(page, base, other, tag, touch) {
   s = await listSnapshot(page, DEVICE);
   assert.deepEqual(s.ids.slice().sort(), [DEVICE, RULE].sort(), '?role=exitnode does not match the hint');
   assert.deepEqual(s.hints, []);
+}
+
+// #1329 N2: at phone width a row tap opens the slide-over (not the detail
+// page); it must show the hint with its counts and the role with its
+// source as text, since a touch user never sees a title.
+async function slideOverCase(page, base, tag) {
+  await page.goto(base + '/#/observers');
+  await listSnapshot(page, PLAIN);
+  const read = () => page.evaluate(() => {
+    const vis = el => {
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 20), r.top + Math.min(r.height / 2, 8));
+      return { text: el.innerText.replace(/\s+/g, ' ').trim(), title: el.getAttribute('title'),
+        dt: el.closest('dd') && el.closest('dd').previousElementSibling.textContent,
+        rect: [r.left, r.right, r.top, r.bottom, innerWidth, innerHeight].map(Math.round),
+        hit: hit && (hit.className || hit.tagName),
+        shown: r.width > 0 && r.left >= -0.5 && r.right <= innerWidth + 0.5 && r.top >= 0 && r.bottom <= innerHeight && !!hit && el.contains(hit) };
+    };
+    return { hint: vis(document.querySelector('[data-testid="obs-hint-detail"]')), role: vis(document.querySelector('[data-testid="obs-role-detail"]')) };
+  });
+  const open = async id => {
+    await press(page, '#obsTable tr[data-observer-id="' + id + '"] [data-testid="obs-cell-name"]', true);
+    await page.waitForFunction(() => window.SlideOver && window.SlideOver.isOpen(), null, { timeout: 5000 });
+    await page.waitForSelector('.slide-over-dl', { timeout: 5000 });
+    // Settled: the panel slides in from the right.
+    await page.waitForFunction(() => {
+      const r = document.querySelector('.slide-over-dl').getBoundingClientRect();
+      const key = r.left + ',' + r.right + ',' + getComputedStyle(document.querySelector('.slide-over-dl').closest('[class]').parentElement).opacity;
+      const same = window.__soLast === key;
+      window.__soLast = key;
+      return same && r.right <= innerWidth + 0.5;
+    }, null, { timeout: 5000, polling: 150 });
+  };
+  await open(PLAIN);
+  let d = await read();
+  assert.ok(d.hint, 'the slide-over has the hint row');
+  assert.equal(d.hint.dt, 'Exit-node hint');
+  assert.equal(d.hint.text, 'Behaves like an exit node 254.1 session requests a day in 24 of 24 hours, 1,783 logins heard by other observers, over 4.00 days present (96 h counted). A hint from its traffic, not its role.');
+  assert.equal(d.hint.title, null, 'not behind a title');
+  assert.ok(d.hint.shown, 'the hint row is visible: ' + JSON.stringify([d.hint.rect, d.hint.hit]));
+  assert.equal(d.role, null, 'no role row without a role');
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1282-m1b-slideover-hint-' + tag + '.png') });
+  await page.evaluate(() => window.SlideOver.close());
+  await page.waitForFunction(() => !window.SlideOver.isOpen(), null, { timeout: 5000 });
+  await open(RULE);
+  d = await read();
+  assert.equal(d.hint, null, 'precedence: no hint row on a rule exit');
+  assert.ok(d.role, 'the slide-over has the role row');
+  assert.equal(d.role.dt, 'Role');
+  assert.equal(d.role.text, 'Exit node by firmware rule');
+  assert.ok(d.role.shown, 'the role row is visible: ' + JSON.stringify([d.role.rect, d.role.hit]));
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1282-m1b-slideover-role-' + tag + '.png') });
 }
 
 // A full load: a hash change inside the SPA would leave the previous
@@ -301,7 +386,7 @@ async function definedExitCase(page, base, tag) {
     loginsHeardByOthers: ['Logins heard by other observers', '1,783'],
     activeHours: ['Hours of the day with session requests', '24 of 24'],
     sessionDestinations: ['Session destinations', '12'],
-    daysPresent: ['Days present', '4.0'],
+    daysPresent: ['Days present', '4.00'],
   };
   for (const [id, who, sessionReq, summary] of [
     [RULE, /^Defined as an exit node by a firmware rule, which comes before the hint: no hint badge is shown\.$/,
@@ -327,6 +412,52 @@ async function definedExitCase(page, base, tag) {
       await page.screenshot({ path: path.join(SHOTS, '1282-m1b-defined-' + (id === RULE ? 'rule' : 'device') + '-' + tag + '.png') });
     }
   }
+  // #1329 N4: the device withdrew the role (role null, role_source device).
+  await openDetail(page, base, WITHDRAWN, '?section=exit-hint');
+  const w = await detailSnapshot(page);
+  assert.equal(w.heading, 'Measured traffic', 'not an exit: no "exit" in the heading');
+  assert.match(w.precedence || '', /^The device reports its own role, which comes before the hint/);
+}
+
+// #1329 F2: the PLAIN observer at 180 session requests a day against a
+// server threshold of 200: M1a says not flagged. The client's built-in
+// 160 must never show "every enabled check passes".
+const SLOW_SUMMARY = 'Not flagged: 1 of 3 enabled checks fail.';
+function slowHint(o) {
+  if (o.id !== PLAIN) return Object.assign(o, { role_hint: null });
+  return Object.assign(o, {
+    role_hint: null,
+    role_hint_basis: basis({ sessionReqPerDay: 180, checks: { loginsHeardByOthers: true, sessionReqPerDay: false, activeHours: true, anonReqPerDay: null, medianAnonGapSec: null }, flagged: false }),
+  });
+}
+async function slowConfigCase(browser, base, delayMs) {
+  const page = await newPage(browser, 'light', { width: 1280, height: 800 }, false, null, { configDelayMs: delayMs, withHint: slowHint });
+  try {
+    // Every summary the page ever shows, from the first paint on.
+    await page.context().addInitScript(() => {
+      window.__hintSummaries = [];
+      new MutationObserver(() => {
+        const s = document.querySelector('[data-testid="obs-exit-hint-summary"]');
+        const t = s && s.textContent;
+        if (t && window.__hintSummaries[window.__hintSummaries.length - 1] !== t) window.__hintSummaries.push(t);
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    });
+    const t0 = Date.now();
+    await page.goto(base + '/#/observers/' + PLAIN);
+    await page.waitForFunction(s => {
+      const el = document.querySelector('[data-testid="obs-exit-hint-summary"]');
+      return el && el.textContent === s;
+    }, SLOW_SUMMARY, { timeout: delayMs + 15000 }).catch(async e => {
+      throw new Error('the summary never agreed with the server; it showed ' + JSON.stringify(await page.evaluate(() => window.__hintSummaries)) + ' (' + e.message.split('\n')[0] + ')');
+    });
+    assert.ok(Date.now() - t0 >= delayMs - 500, 'the config was delayed');
+    const d = await detailSnapshot(page);
+    assert.deepEqual(d.rows.find(r => r.key === 'sessionReqPerDay').cells, ['Session requests a day', '180.0', '≥ 200', 'Fail']);
+    const seen = await page.evaluate(() => window.__hintSummaries);
+    if (delayMs < 8000) assert.deepEqual(seen, [SLOW_SUMMARY], 'it waited for the config: never the built-in verdict');
+    else assert.equal(seen[seen.length - 1], SLOW_SUMMARY, 're-evaluated once the config landed: ' + JSON.stringify(seen));
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
 }
 
 async function main() {
@@ -341,11 +472,28 @@ async function main() {
     // A non-seeded observer in the same region, so the region filter
     // default cannot hide it.
     const other = (list.find(o => !seeded.has(o.id) && o.iata === 'CPH') || list.find(o => !seeded.has(o.id)) || {}).id;
-    const none = list.find(o => !seeded.has(o.id) && o.id !== other);
+    // No basis and no node role: "node role unknown".
+    const none = list.find(o => !seeded.has(o.id) && o.id !== other && !o.nodeRole);
+    const repeater = list.find(o => !seeded.has(o.id) && o.nodeRole === 'repeater');
     await step('API: the seed and a not-flagged candidate are there', async () => {
       for (const id of seeded) assert.ok(list.some(o => o.id === id), id + ' listed');
       assert.ok(other, 'a fixture observer for the not-flagged candidate');
       assert.ok(none, 'a fixture observer with no basis');
+      assert.ok(repeater, 'a fixture repeater observer');
+    });
+    // #1329 F1: the real M1a responses, no page.route.
+    await step('real M1a stack, 1280x800 light: a repeater observer\'s detail says its node role, not "unknown"', async () => {
+      const api = await (await fetch(srv.base + '/api/observers/' + encodeURIComponent(repeater.id))).json();
+      assert.equal(api.nodeRole, 'repeater', 'the detail response serves nodeRole (M1a)');
+      const page = await newPage(browser, 'light', { width: 1280, height: 800 }, false, null, { real: true });
+      try {
+        await openDetail(page, srv.base, repeater.id);
+        const d = await detailSnapshot(page);
+        assert.equal(d.note, 'Not a candidate: the node role is repeater, and the hint looks only at companion.');
+        assert.ok(!/unknown/.test(d.note));
+        assert.equal(d.rows.length, 0);
+        assert.deepEqual(page._errors, []);
+      } finally { await page.context().close(); }
     });
     for (const theme of ['light', 'dark']) {
       for (const phoneView of [false, true]) {
@@ -358,6 +506,15 @@ async function main() {
             assert.deepEqual(page._errors, []);
           } finally { await page.context().close(); }
         });
+        if (phoneView) {
+          await step(size + theme + ': the slide-over spells out the hint and the Exit node role (#1329 N2)', async () => {
+            const page = await newPage(browser, theme, { width: 375, height: 560 }, true, other);
+            try {
+              await slideOverCase(page, srv.base, tag);
+              assert.deepEqual(page._errors, []);
+            } finally { await page.context().close(); }
+          });
+        }
         await step(size + theme + ': ?section=exit-hint shows the table in view', async () => {
           const page = await newPage(browser, theme, phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView, other);
           try {
@@ -388,6 +545,30 @@ async function main() {
         assert.deepEqual(page._errors, []);
       } finally { await page.context().close(); }
     });
+    // #1329 F2: a server whose threshold is not the built-in one.
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-1282-m1b-cfg-'));
+    // Above the first server's port: on macOS freePort's 127.0.0.1 probe
+    // succeeds on a port the first server holds on the wildcard address.
+    const portBase = process.env.E2E_PORT_BASE;
+    process.env.E2E_PORT_BASE = String(Number(new URL(srv.base).port) + 1);
+    let srv2;
+    try { srv2 = await startServer(serverBin, dir2, {}, SEED, { exitNodeHint: { minSessionReqPerDay: 200 } }); }
+    finally { if (portBase === undefined) delete process.env.E2E_PORT_BASE; else process.env.E2E_PORT_BASE = portBase; }
+    try {
+      await step('API: the second server serves minSessionReqPerDay 200', async () => {
+        const c = await (await fetch(srv2.base + '/api/config/client')).json();
+        assert.equal(c.exitNodeHint.minSessionReqPerDay, 200);
+      });
+      await step('slow /api/config/client (4 s): the detail waits for it and agrees with the server (#1329 F2)', async () => {
+        await slowConfigCase(browser, srv2.base, 4000);
+      });
+      await step('hanging /api/config/client (9.5 s, past the 8 s wait): re-evaluated once it lands (#1329 F2)', async () => {
+        await slowConfigCase(browser, srv2.base, 9500);
+      });
+    } finally {
+      await stop(srv2.child);
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
   } finally {
     await browser.close();
     await stop(srv.child);

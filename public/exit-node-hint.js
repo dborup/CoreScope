@@ -16,12 +16,16 @@
  *   hintShown(obs) -> whether the list shows the hint badge: the server's
  *     role_hint, and only while neither the device nor a rule gave a role
  *     (precedence: device > rule > hint).
- *   badge(obs, doc) / tooltipText(basis) -> the muted list badge.
+ *   badge(obs, doc) / tooltipText(basis) -> the muted list badge: a
+ *     one-line "≈ Exit node" (#1329 N1), the full wording in its tooltip.
+ *   slideOverDetail(obs, doc) -> the phone slide-over's hint row, the
+ *     counts spelled out (touch has no tooltip, #1329 N2).
  *   precedenceText(basis, role) -> for an exit the rule or the device
  *     defined (the server's suppressedBy), the line that says so.
  *   section(obs, cfg, doc) -> the detail page's "Exit-node hint" table;
  *     for a defined exit, its "Measured exit traffic" under the
- *     precedence line (owner request on #1282, 2026-12-15).
+ *     precedence line (owner request on #1282, 2026-12-15); "Measured
+ *     traffic" when the device withdrew the role (#1329 N4).
  *
  * Every string here is a constant or a number formatted here; the DOM is
  * built with createElement/textContent, never HTML strings.
@@ -55,6 +59,10 @@
   var THRESHOLD_KEYS = CHECKS.map(function (c) { return c.cfg; });
 
   var LABEL = 'Behaves like an exit node';
+  // The list's one-line label (#1329 N1): "≈" is the list's estimate mark
+  // (the ≈ position chip, #1182); the dashed outline keeps it apart from
+  // the filled Exit node badge.
+  var LIST_LABEL = '≈ Exit node';
 
   function has(o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k); }
 
@@ -142,13 +150,21 @@
     return (check.atMost ? '≤ ' : '≥ ') + fmt(t, t === Math.floor(t) ? 0 : 1) + (check.unit || '');
   }
 
-  function tooltipText(basis) {
+  // M1a serves daysPresent with two decimals (one hour is 0.04, not 0).
+  var DAYS_DECIMALS = 2;
+
+  // "254.1 session requests a day in 24 of 24 hours, …(96 h counted)".
+  function countsText(basis) {
     var b = basis || {};
-    var text = LABEL + ': ' + fmt(b.sessionReqPerDay, 1) + ' session requests a day in ' +
+    var text = fmt(b.sessionReqPerDay, 1) + ' session requests a day in ' +
       fmt(b.activeHours, 0) + ' of 24 hours, ' + fmt(b.loginsHeardByOthers, 0) + ' logins heard by other observers, over ' +
-      fmt(b.daysPresent, 1) + ' days present';
+      fmt(b.daysPresent, DAYS_DECIMALS) + ' days present';
     if (!isNaN(num(b.coverageHours))) text += ' (' + fmt(b.coverageHours, 0) + ' h counted)';
-    return text + '. A hint from its traffic, not its role (#1282).';
+    return text;
+  }
+
+  function tooltipText(basis) {
+    return LABEL + ': ' + countsText(basis) + '. A hint from its traffic, not its role (#1282).';
   }
 
   function badge(obs, doc) {
@@ -157,8 +173,21 @@
     span.className = 'badge-exitnode-hint';
     span.setAttribute('data-observer-role-hint', 'exitnode');
     span.setAttribute('title', tooltipText(obs.role_hint_basis));
-    span.textContent = LABEL;
+    span.setAttribute('aria-label', LABEL);
+    span.textContent = LIST_LABEL;
     return span;
+  }
+
+  // The slide-over's hint row content (#1329 N2): the label, then the
+  // counts as text. null when the list shows no hint badge.
+  function slideOverDetail(obs, doc) {
+    if (!hintShown(obs)) return null;
+    var box = el(doc, 'div', 'obs-hint-detail');
+    box.setAttribute('data-testid', 'obs-hint-detail');
+    box.appendChild(el(doc, 'span', 'badge-exitnode-hint', LABEL));
+    box.appendChild(el(doc, 'div', 'text-muted obs-hint-detail-counts',
+      countsText(obs.role_hint_basis) + '. A hint from its traffic, not its role.'));
+    return box;
   }
 
   // The detail table's rows: one per condition, then the context rows.
@@ -175,7 +204,7 @@
       };
     });
     out.push({ key: 'sessionDestinations', label: 'Session destinations', value: fmt(basis.sessionDestinations, 0), threshold: '', state: '' });
-    out.push({ key: 'daysPresent', label: 'Days present', value: fmt(basis.daysPresent, 1), threshold: '', state: '' });
+    out.push({ key: 'daysPresent', label: 'Days present', value: fmt(basis.daysPresent, DAYS_DECIMALS), threshold: '', state: '' });
     out.push({ key: 'coverageHours', label: 'Hours counted', value: fmt(basis.coverageHours, 0) + ' of ' + fmt(cfg.windowDays * 24, 0), threshold: '', state: '' });
     return { rows: out, flagged: ev.flagged };
   }
@@ -224,8 +253,11 @@
   function section(obs, cfg, doc) {
     if (!obs || !has(obs, 'role_hint') || !cfg || !cfg.enabled) return null;
     var basis = obs.role_hint_basis;
-    var defined = !!suppressedBy(basis);
-    var title = defined ? 'Measured exit traffic' : 'Exit-node hint';
+    var by = suppressedBy(basis);
+    var defined = !!by;
+    // A device that withdrew the role (Q2) is not an exit (#1329 N4).
+    var title = !defined ? 'Exit-node hint'
+      : (by === 'rule' || obs.role === 'exitnode' ? 'Measured exit traffic' : 'Measured traffic');
     var card = el(doc, 'div', 'node-full-card obs-exit-hint');
     card.setAttribute('data-testid', 'obs-exit-hint');
     var h = el(doc, 'h4', 'obs-exit-hint-heading', title);
@@ -253,7 +285,7 @@
     card.appendChild(summary);
     var wrap = el(doc, 'div', 'obs-exit-hint-wrap');
     var table = el(doc, 'table', 'obs-exit-hint-table');
-    table.appendChild(el(doc, 'caption', 'sr-only', defined ? 'Measured exit traffic: each measurement against the hint\'s threshold'
+    table.appendChild(el(doc, 'caption', 'sr-only', defined ? title + ': each measurement against the hint\'s threshold'
       : 'Exit-node hint: each measurement against its threshold'));
     var thead = doc.createElement('thead');
     var trh = doc.createElement('tr');
@@ -289,9 +321,9 @@
   }
 
   window.ExitNodeHint = {
-    DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL,
+    DEFAULTS: DEFAULTS, THRESHOLD_KEYS: THRESHOLD_KEYS, LABEL: LABEL, LIST_LABEL: LIST_LABEL,
     resolveConfig: resolveConfig, currentConfig: currentConfig, evaluate: evaluate,
-    hintShown: hintShown, tooltipText: tooltipText, badge: badge,
+    hintShown: hintShown, tooltipText: tooltipText, badge: badge, slideOverDetail: slideOverDetail,
     rows: rows, summaryText: summaryText, precedenceText: precedenceText, section: section,
   };
 })();

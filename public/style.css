@@ -1945,10 +1945,10 @@ body.scroll-locked { overflow: hidden; }
   display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
   margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis;
 }
-/* #1282 M1b: the muted "Behaves like an exit node" hint (exit-node-hint.js
- * badge()): the Exit node badge's shape, but a dashed outline and text in
- * --obs-exitnode-hint and no fill. In the Name cell it gets its own line
- * and may wrap, so the whole label stays readable in a narrow column. */
+/* #1282 M1b: the muted exit-node hint (exit-node-hint.js badge()): the Exit
+ * node badge's shape, but a dashed outline and text in --obs-exitnode-hint
+ * and no fill. In the Name cell it gets its own line, like the Exit node
+ * badge: the short "≈ Exit node" label stays on one line (#1329 N1). */
 .badge-exitnode-hint {
   display: inline-block; padding: 0 5px; border-radius: 4px;
   border: 1px dashed var(--obs-exitnode-hint); color: var(--obs-exitnode-hint);
@@ -1957,8 +1957,11 @@ body.scroll-locked { overflow: hidden; }
 }
 .obs-table td[data-testid="obs-cell-name"] .badge-exitnode-hint {
   display: block; width: fit-content; max-width: 100%; box-sizing: border-box;
-  margin: 2px 0 0; white-space: normal; overflow-wrap: anywhere;
+  margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* #1329 N2: the slide-over's hint row: the badge, then its counts. */
+.obs-hint-detail .badge-exitnode-hint { margin-left: 0; }
+.obs-hint-detail-counts { margin-top: 4px; font-size: 12px; }
 /* #1282 M1b: the observer detail page's "Exit-node hint" table. */
 .obs-exit-hint { margin-bottom: 20px; padding: 12px; }
 .obs-exit-hint-heading { margin: 0 0 6px; scroll-margin-top: 72px; }
