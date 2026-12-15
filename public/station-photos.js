@@ -93,7 +93,7 @@
   }
 
   // popupPhoto (#1146) is the photo the Map popup shows: the cover photo a
-  // /station answer names (coverPhotoId, the newest approved; the server's
+  // /station answer names (coverPhotoId, the node's primary photo, #1304; the server's
   // shownPhotos decides it, so the popup and the share card agree), when it
   // is one of the photos stationPhotos keeps. Null otherwise.
   function popupPhoto(r) {
@@ -289,8 +289,8 @@
     var title = el('h5', 'ac-photo-title', 'Photos of the installation (optional)');
     title.id = titleId;
     wrap.appendChild(title);
-    wrap.appendChild(el('p', 'ac-hint', 'Add a photo of the mast, the antenna or the view; up to 3 are shown on the node page. ' +
-      'An administrator of this site reviews every photo before it is shown, and a new photo replaces one still waiting for review.'));
+    wrap.appendChild(el('p', 'ac-hint', 'Add photos of the mast, the antenna or the view. ' +
+      'An administrator of this site reviews each photo on its own before it is shown.'));
     wrap.appendChild(el('p', 'ac-hint ac-photo-rules', 'Leave out people, house numbers, number plates and screens. ' +
       'The photo is made smaller in your browser, and its location data is removed before it is sent.'));
     var input = el('input', 'ac-photo-file');

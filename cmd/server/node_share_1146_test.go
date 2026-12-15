@@ -1,8 +1,9 @@
 package main
 
 // #1146 M2 — the station photo on the node share card: the card draws the
-// cover photo /station names (shownPhotos, owner decision 4: the newest
-// approved), v changes with it, a hidden node never reaches a photo, and a
+// cover photo /station names (shownPhotos: the primary photo, #1304; the
+// newest approved on a migrated site, as twoApproved builds it), v changes
+// with it, a hidden node never reaches a photo, and a
 // photo that cannot be read is drawn without and never cached.
 
 import (
@@ -117,14 +118,14 @@ func (e *photoCardEnv) twoPhotoNode(t *testing.T) string {
 
 var coverSize = image.Pt(300, 200)
 
-// With a photo the card draws the cover, the newest approved photo, and v
+// With a photo the card draws the cover, the primary photo, and v
 // is not the photo-less v.
 func TestNodeShare1146_DrawsTheCover(t *testing.T) {
 	e := newPhotoCardEnv(t, nil)
 	pk := e.twoPhotoNode(t)
 	ns := e.share(t, pk)
 	if ns.photoID != photoIDNewer {
-		t.Fatalf("photoID %q, want the newest approved %s", ns.photoID, photoIDNewer)
+		t.Fatalf("photoID %q, want the primary %s", ns.photoID, photoIDNewer)
 	}
 	if code, _ := e.card(t, pk); code != 200 {
 		t.Fatalf("card %d", code)
@@ -230,6 +231,7 @@ func TestNodeShare1146_ReplacedPhotoIsNeverServedFromCache(t *testing.T) {
 	rejectPhoto(t, e.claim789Env, photoIDNewer)
 	e.now = e.now.Add(time.Minute)
 	e.storePhoto(t, replacement, photoClaim, pk, antennaclaim.PhotoApproved)
+	setPosition(t, e.claim789Env, replacement, -2) // approved as "make primary when approved" (#1304)
 	e.writeThumb(t, replacement, 120, 90)
 	if _, c := e.card(t, pk); c != "miss" {
 		t.Fatalf("after the replacement: %s, want a miss", c)
