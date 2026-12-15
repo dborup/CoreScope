@@ -448,6 +448,54 @@
     return { values: values };
   }
 
+  // #1300: owners type the mAh printed on their cells into the Wh field.
+  // One factor turns mAh into Wh, for the hint and the suggestion alike:
+  // the 3.6 V Seeed gives for an 18650 cell (plan #1300 D1).
+  var LIION_NOMINAL_V = 3.6;
+  var MAH_SOFT_MIN = 500;
+  function mahToWh(mah) { return Math.round(mah * LIION_NOMINAL_V / 100) / 10; }
+  var BATTERY_WH_HINT = 'Wh, not mAh. For Li-ion: mAh \u00d7 ' + LIION_NOMINAL_V + ' V \u00f7 1000 \u2248 Wh (13400 mAh \u2248 ' +
+    mahToWh(13400).toFixed(1) + ' Wh).';
+  var BATTERY_WH_MAX = STATION_FIELDS.filter(function (f) { return f[0] === 'batteryWh'; })[0][4];
+
+  // mahSuggestion reads the battery input as mAh where it looks like mAh:
+  // → {mah, wh, blocking[, savesWh]} or null. blocking is exactly whether
+  // Save refuses the field (parseStationFields), so the note and Save agree
+  // (review PR#1323 N2): a whole number above the field's 5000 Wh, one
+  // typed with "mAh" and a space digit group ("13 400", "2 000") block. A
+  // whole number from 500 to 5000 saves as typed and only gets a note; so
+  // does a dot or comma thousands group ("13.400", "13,400"), which Save
+  // takes as 13.4 Wh: savesWh says what Save takes (review PR#1323 N1, the
+  // D5 soft note). A zero decimal ("13400,0") is read; nothing else is.
+  // Advice only: the field changes when the owner takes it.
+  function mahSuggestion(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    var unit = /\s*mah$/i.test(s);
+    if (unit) s = s.replace(/\s*mah$/i, '');
+    var digits;
+    if (/^[0-9]{1,3}(?:\.[0-9]{3})+$/.test(s) || /^[0-9]{1,3}(?:,[0-9]{3})+$/.test(s)) {
+      digits = s;
+    } else {
+      var m = /^([0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)(?:[.,]([0-9]+))?$/.exec(s);
+      if (!m || (m[2] && !/^0+$/.test(m[2]))) return null;
+      digits = m[1];
+    }
+    var mah = Number(digits.replace(/[^0-9]/g, ''));
+    var saved = parseStationFields({ batteryWh: raw });
+    var blocking = !!saved.error;
+    if (!blocking && mah < MAH_SOFT_MIN) return null;
+    var wh = mahToWh(mah);
+    if (!(wh >= 0.1 && wh <= BATTERY_WH_MAX)) return null;
+    return blocking ? { mah: mah, wh: wh, blocking: true } : { mah: mah, wh: wh, blocking: false, savesWh: saved.values.batteryWh };
+  }
+
+  function mahSuggestionText(sg) {
+    if (!sg) return '';
+    if (sg.blocking) return sg.mah + ' looks like mAh. At ' + LIION_NOMINAL_V + ' V that is about ' + sg.wh.toFixed(1) + ' Wh.';
+    if (sg.savesWh !== sg.mah) return 'Saves as ' + sg.savesWh.toFixed(1) + ' Wh. If you meant ' + sg.mah + ' mAh, that is about ' + sg.wh.toFixed(1) + ' Wh.';
+    return 'If ' + sg.mah + ' is mAh, that is about ' + sg.wh.toFixed(1) + ' Wh.';
+  }
+
   // stationFieldsShown is which of the M3 inputs apply to the form's other
   // choices: the direction and beamwidth for yagi or panel, the battery with
   // power battery, the solar panel with power solar (the server's
@@ -901,6 +949,8 @@
   function setStatus(line, info) {
     line.textContent = info.text;
     line.setAttribute('data-kind', info.kind);
+    if (info.field) line.setAttribute('data-field', info.field);
+    else line.removeAttribute('data-field');
   }
   // focusQuietly moves the focus to a line the page just put in place of
   // the control that had it (a re-render took that control away), so a
@@ -1595,6 +1645,39 @@
     };
   }
 
+  // mahOffer is the #1300 suggestion under the battery input: what the
+  // typed number gives in Wh if it is mAh, and a button that puts that in
+  // the field. It never changes the field by itself. Returns its update.
+  function mahOffer(row, inp) {
+    var box = el('div', 'ac-mah');
+    box.id = inp.id + 'Mah';
+    box.setAttribute('data-testid', 'ac-battery-mah');
+    box.setAttribute('aria-live', 'polite');
+    var text = el('span', 'ac-mah-text');
+    var use = button('', 'btn btn-secondary ac-mah-use', { 'data-testid': 'ac-battery-mah-use' });
+    box.appendChild(text);
+    box.appendChild(use);
+    row.appendChild(box);
+    inp.setAttribute('aria-describedby', (inp.getAttribute('aria-describedby') || '') + ' ' + box.id);
+    var sg = null;
+    function update() {
+      sg = mahSuggestion(inp.value);
+      box.hidden = !sg;
+      box.setAttribute('data-kind', sg && sg.blocking ? 'warn' : 'info');
+      text.textContent = mahSuggestionText(sg);
+      use.textContent = sg ? 'Use ' + sg.wh.toFixed(1) + ' Wh' : '';
+    }
+    inp.addEventListener('input', update);
+    use.addEventListener('click', function () {
+      if (!sg) return;
+      inp.value = sg.wh.toFixed(1);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.focus({ preventScroll: true });
+    });
+    update();
+    return update;
+  }
+
   // detailsFields builds the details "Set" fields. The public values are
   // pre-filled from /station once it answers, each unless the owner has
   // already touched it; the administrator contact always starts empty (N5).
@@ -1630,12 +1713,17 @@
     // where the server's rules let it apply.
     var radio = el('fieldset', 'ac-fieldset ac-radio');
     radio.appendChild(el('legend', 'ac-label', 'Radio and power (optional)'));
-    var sfInputs = {}, sfRows = {};
+    var sfInputs = {}, sfRows = {}, syncMah = null;
     STATION_FIELDS.forEach(function (f) {
       var inp = textInput('ac-' + f[0], { inputmode: f[3] < 0 ? 'text' : (f[5] === 1 ? 'numeric' : 'decimal'), placeholder: f[6] });
       inp.className = 'input ac-num';
       var id = 'ac' + f[0].charAt(0).toUpperCase() + f[0].slice(1);
-      var row = field(f[1] + ' (' + f[2] + ')', inp, null, id);
+      var battery = f[0] === 'batteryWh';
+      var row = field(f[1] + ' (' + f[2] + ')', inp, battery ? BATTERY_WH_HINT : null, id);
+      if (battery) {
+        row.appendChild(row.querySelector('.ac-field-hint')); // under the input
+        syncMah = mahOffer(row, inp);
+      }
       sfInputs[f[0]] = inp;
       sfRows[f[0]] = row;
       radio.appendChild(row);
@@ -1708,6 +1796,7 @@
         var v = kept[f[0]];
         sfInputs[f[0]].value = isNum(v) ? (f[5] === 1 ? String(v) : v.toFixed(1)) : '';
       });
+      syncMah();
       syncShown();
     });
     return {
@@ -1839,6 +1928,13 @@
     heightModes.on(sync);
     if (detailModes) detailModes.on(sync);
     sync();
+    function fieldInput(name) { return name === 'height' ? input : fields && fields.focus[name]; }
+    // An error about one field leaves the line once that field changes,
+    // typed or filled by "Use … Wh" (review PR#1323 N3).
+    form.addEventListener('input', function (e) {
+      var f = status.getAttribute('data-field');
+      if (f && status.getAttribute('data-kind') === 'error' && e.target === fieldInput(f)) setStatus(status, { text: '', kind: 'info' });
+    });
     if (view.flash) {
       setStatus(status, view.flash);
       status.setAttribute('data-testid', 'ac-form-status');
@@ -1871,8 +1967,8 @@
       e.preventDefault();
       var built = buildClaimBody(choice());
       if (built.error) {
-        setStatus(status, { text: built.error, kind: 'error' });
-        var f = built.field === 'height' ? input : fields && fields.focus[built.field];
+        setStatus(status, { text: built.error, kind: 'error', field: built.field });
+        var f = fieldInput(built.field);
         if (f) f.focus();
         return;
       }
@@ -1921,7 +2017,7 @@
         // ones (review PR#1095 L1).
         var built2 = buildClaimBody(choice());
         if (built2.error) {
-          setStatus(status, { text: built2.error, kind: 'error' });
+          setStatus(status, { text: built2.error, kind: 'error', field: built2.field });
           return;
         }
         var claim = built2.body;
@@ -2606,6 +2702,10 @@
     parseStationFields: parseStationFields,
     stationFieldsShown: stationFieldsShown,
     STATION_FIELDS: STATION_FIELDS,
+    LIION_NOMINAL_V: LIION_NOMINAL_V,
+    BATTERY_WH_HINT: BATTERY_WH_HINT,
+    mahSuggestion: mahSuggestion,
+    mahSuggestionText: mahSuggestionText,
     stationHardwareKey: stationHardwareKey,
     checkHardwareModel: checkHardwareModel,
     INSTALLATION_GROUPS: INSTALLATION_GROUPS,

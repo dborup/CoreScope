@@ -61,7 +61,8 @@ func (e *claim789Env) approvedStation(t *testing.T, id, pk string) {
 }
 
 // storePhoto writes a photo as the ingestor leaves it: the files under
-// PhotoDir/<id>/ and the row.
+// PhotoDir/<id>/ and the row; an approved photo goes last in the node's
+// order (#1304 M1), as the ingestor's approvePhoto places it.
 func (e *claim789Env) storePhoto(t *testing.T, id, claimID, pk, status string) (full, thumb []byte) {
 	t.Helper()
 	full, thumb = encodeTestJPEG(t, quadImage(160, 120)), encodeTestJPEG(t, quadImage(48, 36))
@@ -76,8 +77,10 @@ func (e *claim789Env) storePhoto(t *testing.T, id, claimID, pk, status string) (
 		reviewed = e.now.UnixMilli()
 	}
 	sha := strings.Repeat("a", 64)
-	if _, err := e.srv.db.conn.Exec(`INSERT INTO node_claim_photos (photo_id, request_id, pubkey, status, sha256, thumb_sha256, bytes, width, height, created_at, reviewed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 160, 120, ?, ?)`, id, claimID, pk, status, sha, sha, len(full)+len(thumb), e.now.UnixMilli(), reviewed); err != nil {
+	if _, err := e.srv.db.conn.Exec(`INSERT INTO node_claim_photos (photo_id, request_id, pubkey, status, sha256, thumb_sha256, bytes, width, height, created_at, reviewed_at, position)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 160, 120, ?7, ?8, CASE WHEN ?4 = 'approved'
+			THEN COALESCE((SELECT MAX(position) + 1 FROM node_claim_photos WHERE pubkey = ?3 AND status = 'approved'), 0) ELSE 0 END)`,
+		id, claimID, pk, status, sha, len(full)+len(thumb), e.now.UnixMilli(), reviewed); err != nil {
 		t.Fatal(err)
 	}
 	e.svc.invalidateOwners()

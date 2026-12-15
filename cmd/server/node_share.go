@@ -38,7 +38,7 @@ package main
 //     an equivalent pair of its own.
 //   - The station photo (#1146 M2): the card draws the cover photo the
 //     node's /station names (shownPhotos: photos and station details on,
-//     approved and in force, not stale; the newest approved), so the card
+//     approved and in force, not stale; the primary photo, #1304), so the card
 //     never shows a photo /station does not list. A hidden node is refused
 //     before any photo lookup. v hashes the photo's id, so a rejected or
 //     replaced photo is never served from the cache. The thumbnail is read

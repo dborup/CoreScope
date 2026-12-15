@@ -12,7 +12,7 @@
  *        verified owner, no window: 403 not one · 409 no details in force,
  *        or while an owner's details edit waits for the administrator
  *   GET  /api/antenna-claims/photos/{photoId} → {status: queued|pending|
- *        approved|error, error?}; 404 once rejected, replaced or, still
+ *        approved|error, error?}; 404 once rejected, removed or, still
  *        pending, deleted after the upload window (M5 N1)
  *   GET  /api/nodes/{pk}/station → {…, photos: [{id, width, height,
  *        approvedAt}]}   (approved photos of the shown details only)
@@ -93,7 +93,7 @@
   }
 
   // popupPhoto (#1146) is the photo the Map popup shows: the cover photo a
-  // /station answer names (coverPhotoId, the newest approved; the server's
+  // /station answer names (coverPhotoId, the node's primary photo, #1304; the server's
   // shownPhotos decides it, so the popup and the share card agree), when it
   // is one of the photos stationPhotos keeps. Null otherwise.
   function popupPhoto(r) {
@@ -151,14 +151,15 @@
 
   // photoStatusInfo is the owner's line for GET /api/antenna-claims/photos/{id}
   // (`gone`: the poller's name for the 404 of a photo that was rejected,
-  // replaced, or deleted after waiting the upload window unreviewed, M5 N1).
+  // removed (#1304: an approved one at the cap), or deleted after waiting
+  // the upload window unreviewed, M5 N1).
   function photoStatusInfo(st) {
     switch (st && st.status) {
       case 'queued': return { text: 'Uploaded. The site is storing the photo…', kind: 'info' };
       case 'pending': return { text: 'Waiting for review: an administrator looks at every photo before it is shown.', kind: 'info' };
       case 'approved': return { text: 'Approved: the photo is shown on the node page.', kind: 'success' };
       case 'error': return { text: 'Not stored: ' + ((st && st.error) || 'the site refused the photo') + '.', kind: 'error' };
-      case 'gone': return { text: 'This photo is no longer here: it was rejected, replaced, or not reviewed in time. You can upload it again while the claim is open for photos.', kind: 'info' };
+      case 'gone': return { text: 'This photo is no longer here: it was rejected, removed, or not reviewed in time. You can upload it again while the claim is open for photos.', kind: 'info' };
     }
     return { text: '', kind: 'info' };
   }
@@ -290,8 +291,8 @@
     var title = el('h5', 'ac-photo-title', 'Photos of the installation (optional)');
     title.id = titleId;
     wrap.appendChild(title);
-    wrap.appendChild(el('p', 'ac-hint', 'Add a photo of the mast, the antenna or the view; up to 3 are shown on the node page. ' +
-      'An administrator of this site reviews every photo before it is shown, and a new photo replaces one still waiting for review.'));
+    wrap.appendChild(el('p', 'ac-hint', 'Add photos of the mast, the antenna or the view. ' +
+      'An administrator of this site reviews each photo on its own before it is shown.'));
     wrap.appendChild(el('p', 'ac-hint ac-photo-rules', 'Leave out people, house numbers, number plates and screens. ' +
       'The photo is made smaller in your browser, and its location data is removed before it is sent.'));
     var input = el('input', 'ac-photo-file');

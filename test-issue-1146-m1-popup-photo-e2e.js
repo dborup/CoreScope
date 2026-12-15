@@ -5,8 +5,9 @@
  * The CI server runs with antenna claims off, so GET /api/antenna-claims/
  * config, GET /api/nodes/{pk}/station and the thumbnails are answered by
  * Playwright routes in the shapes of cmd/server (NodeStationResponse with
- * coverPhotoId; which photo the server names, the newest approved, and the
- * hidden node's 404 are pinned by cmd/server/station_photos_1146_test.go).
+ * coverPhotoId; which photo the server names, the primary photo (#1304), and
+ * the hidden node's 404 are pinned by cmd/server/station_photos_1146_test.go
+ * and station_photos_1304_m1_test.go).
  * Nothing is written.
  *
  * Asserts:

@@ -124,7 +124,7 @@ test('photoStatusInfo follows the photo from the queue to the node page', () => 
   const err = SP.photoStatusInfo({ status: 'error', error: 'photo storage is full' });
   assert.strictEqual(err.kind, 'error');
   assert.ok(err.text.indexOf('photo storage is full') >= 0, err.text);
-  assert.ok(/rejected, replaced, or not reviewed in time/i.test(SP.photoStatusInfo({ status: "gone" }).text));
+  assert.ok(/rejected, removed, or not reviewed in time/i.test(SP.photoStatusInfo({ status: "gone" }).text));
 });
 
 test('keepPolling: only while the photo waits for the ingestor or the review', () => {
