@@ -58,7 +58,12 @@ test('effectiveView: list only when wide; the Overview below 769 px', () => {
   eq(V.effectiveView({ view: 'list' }, false), 'overview');
   eq(V.effectiveView({ view: 'overview' }, true), 'overview');
   eq(V.effectiveView(null, true), 'overview');
-  eq(V.WIDE_QUERY, '(min-width: 769px)');
+  // review 7: the List's query is the exact complement of the CSS query
+  // that hides the toggle, so no fractional width falls into neither.
+  eq(V.NARROW_QUERY, '(max-width: 768px)');
+  eq(V.WIDE_QUERY, 'not all and ' + V.NARROW_QUERY);
+  const css = fs.readFileSync(path.join(__dirname, 'public', 'home.css'), 'utf8');
+  assert.ok(new RegExp('@media ' + V.NARROW_QUERY.replace(/[()]/g, '\\$&') + ' \\{\\s*\\.mm-view-toggle \\{ display: none; \\}').test(css), 'home.css hides the toggle under NARROW_QUERY');
 });
 
 test('the List keys survive on a phone: view=list stays in the URL state', () => {
@@ -81,8 +86,29 @@ const entries = [
 const att = { split: true, owned: [{ key: K('d'), severity: 'high' }], watched: [{ key: K('c'), severity: 'high' }, { key: K('e'), severity: 'medium' }] };
 const order = (sort) => L.order(entries, att, sort, deps).map((e) => e.name);
 
-test('order: attention — worst item, then status, then name (owned and watched together)', () => {
-  eq(order('attention'), ['bravo', 'Mike', 'Echo', 'alpha', 'Zulu']);
+test('order: attention — owned nodes first, then watched; each by worst item, status, name (owner decision, PR #1336 finding 5)', () => {
+  eq(order('attention'), ['bravo', 'alpha', 'Mike', 'Echo', 'Zulu']);
+});
+test('order: attention — a watched node\'s high item stays below an owned node\'s medium item', () => {
+  const two = [E(K('1'), 'Watched', 'silent', null, null), E(K('2'), 'Owned', 'healthy', '2026-12-15T10:00:00Z', null, true)];
+  const a2 = { split: true, owned: [{ key: K('2'), severity: 'medium' }], watched: [{ key: K('1'), severity: 'high' }] };
+  eq(L.order(two, a2, 'attention', deps).map((e) => e.name), ['Owned', 'Watched']);
+  // With nothing owned (signed out, Q4) there is no split: severity alone.
+  const none = two.map((e) => Object.assign({}, e, { owned: false }));
+  eq(L.order(none, { split: false, owned: a2.watched.concat(a2.owned), watched: [] }, 'attention', deps).map((e) => e.name), ['Watched', 'Owned']);
+});
+test('order: Name, Last heard and Score mix owned and watched nodes', () => {
+  // The order does not depend on who owns what...
+  const flipped = entries.map((e) => Object.assign({}, e, { owned: !e.owned }));
+  const attFlipped = { split: true, owned: att.watched, watched: att.owned };
+  for (const sort of ['name', 'heard', 'score']) {
+    eq(L.order(flipped, attFlipped, sort, deps).map((e) => e.name), order(sort), sort + ' ignores ownership');
+  }
+  // ...so owned and watched interleave (alpha owned, Zulu watched, bravo owned).
+  eq(L.order(entries, att, 'heard', deps).map((e) => e.owned), [true, false, true, false, false]);
+  eq(L.order(entries, att, 'score', deps).map((e) => e.owned), [false, true, false, true, false]);
+  // The attention sort does depend on it.
+  assert.notDeepStrictEqual(L.order(flipped, attFlipped, 'attention', deps).map((e) => e.name), order('attention'));
 });
 test('order: name — A to Z, case-insensitive', () => {
   eq(order('name'), ['alpha', 'bravo', 'Echo', 'Mike', 'Zulu']);
@@ -111,6 +137,22 @@ test('rowSig: changes with the score, the worst item and the summary; not with u
   assert.notStrictEqual(L.rowSig(e, s, 'high', 1), base, 'worst');
   assert.notStrictEqual(L.rowSig(e, s, 'low', 2), base, 'item count');
   assert.notStrictEqual(L.rowSig(e, Object.assign({}, s, { days7: { days: [] } }), 'low', 1), base, 'summary');
+});
+
+test('rowSig (review F1 of #1332): two real consecutive summaries give equal row signatures', () => {
+  const PAIR = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-fixtures', 'my-mesh-summary-pair-1303.json'), 'utf8'));
+  ctx.SKEW_SEVERITY_COLORS = {}; // (roles.js is not loaded here)
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'public', 'my-mesh-overview.js'), 'utf8'), ctx, { filename: 'my-mesh-overview.js' });
+  const stable = ctx.MyMeshOverview.parts.stableSig;
+  const e = E(K('1'), 'One', 'healthy', '2026-12-15T10:00:00Z', 70);
+  PAIR.a.nodes.forEach((n, i) => {
+    assert.notStrictEqual(JSON.stringify(n), JSON.stringify(PAIR.b.nodes[i]), 'raw entries differ');
+    assert.strictEqual(L.rowSig(e, stable(n), 'low', 1, false, '5m ago'), L.rowSig(e, stable(PAIR.b.nodes[i]), 'low', 1, false, '5m ago'), n.key.slice(0, 8));
+  });
+  const b = JSON.parse(JSON.stringify(PAIR.b.nodes[0]));
+  b.days7.days[6].count += 1;
+  assert.notStrictEqual(L.rowSig(e, stable(PAIR.a.nodes[0]), 'low', 1, false, '5m ago'), L.rowSig(e, stable(b), 'low', 1, false, '5m ago'), 'a changed day count');
+  assert.notStrictEqual(L.rowSig(e, stable(PAIR.a.nodes[0]), 'low', 1, false, '5m ago'), L.rowSig(e, stable(PAIR.a.nodes[0]), 'low', 1, false, '6m ago'), 'the Last heard text');
 });
 
 test('matchKey: node= (lower-case in the URL) finds a key stored upper-case; no match is empty', () => {

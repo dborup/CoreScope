@@ -30,7 +30,12 @@
   var KEY_RE = /^[0-9a-f]{64}$/;
   // #1303 M3 / Q6: the List view needs a desktop width. Below it (home.css's
   // 768 px breakpoint) view=list shows the Overview and stays in the URL.
-  var WIDE_QUERY = '(min-width: 769px)';
+  // The List needs a wide screen (Q6). WIDE_QUERY is the exact complement
+  // of NARROW_QUERY, the home.css query that hides the toggle, so a
+  // fractional width under browser zoom (768.5 px) falls into one of them,
+  // never neither (PR #1336 review 7).
+  var NARROW_QUERY = '(max-width: 768px)';
+  var WIDE_QUERY = 'not all and ' + NARROW_QUERY;
 
   function pick(v, allowed, dflt) {
     var s = v == null ? '' : String(v).trim().toLowerCase();
@@ -99,7 +104,10 @@
    * sorted(entries, sort, worst) -> a new array. entries are
    * MyMeshAttention.entryOf results; worst (optional) maps key -> the
    * node's worst attention severity. Ties are broken by name, then key.
-   *   attention: worst item first, then silent, degraded, healthy, unknown;
+   *   attention: the owned nodes first, then the watched ones (owner
+   *     decision, PR #1336 finding 5: a watched node never sorts above an
+   *     owned one); within each, worst item first, then silent, degraded,
+   *     healthy, unknown. With nothing owned, that is severity alone;
    *   heard: newest status time first (never heard last);
    *   score: lowest observer score first (no score last);
    *   name: A to Z.
@@ -123,7 +131,7 @@
     };
     else cmp = function (a, b) {
       var sa = STATUS_RANK[a.status], sb = STATUS_RANK[b.status];
-      return (rank(a) - rank(b)) ||
+      return ((a.owned ? 0 : 1) - (b.owned ? 0 : 1)) || (rank(a) - rank(b)) ||
         ((sa === undefined ? 3 : sa) - (sb === undefined ? 3 : sb)) || byName(a, b);
     };
     return list.sort(cmp);
@@ -147,6 +155,7 @@
     VIEWS: VIEWS,
     SORTS: SORTS,
     WIDE_QUERY: WIDE_QUERY,
+    NARROW_QUERY: NARROW_QUERY,
     effectiveView: effectiveView,
     parse: parse,
     toParams: toParams,

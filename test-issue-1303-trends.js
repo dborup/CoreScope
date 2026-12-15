@@ -13,7 +13,12 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const ctx = { console, Date, Math, Number, JSON };
+// Intl counts its DateTimeFormat constructions (PR #1336 review 2).
+let dtfMade = 0;
+const CountingIntl = Object.assign(Object.create(Intl), {
+  DateTimeFormat: function (...a) { dtfMade++; return new Intl.DateTimeFormat(...a); },
+});
+const ctx = { console, Date, Math, Number, JSON, Intl: CountingIntl };
 ctx.window = ctx;
 vm.createContext(ctx);
 for (const f of ['my-mesh-activity.js', 'my-mesh-trends.js']) {
@@ -209,18 +214,31 @@ test('barsSvg: one rect per slot with its class and a <title> per bar; no innerH
   const svg = T.barsSvg(doc, g, { cls: 'home-spark', barClass: 'home-spark-bar', label: 'Last 24 h', titles: true });
   eq(svg.tagName, 'svg');
   eq(svg.ns, 'http://www.w3.org/2000/svg');
-  eq(svg.getAttribute('role'), 'img');
+  eq(svg.getAttribute('role'), 'group', 'the card\'s chart is a group of per-bar images (review 6)');
   eq(svg.getAttribute('aria-label'), 'Last 24 h');
   eq(svg.getAttribute('viewBox'), '0 0 ' + T.W + ' ' + T.H);
   const rects = all(svg, 'rect');
   eq(rects.map((r) => r.getAttribute('class')), ['home-spark-bar is-zero', 'home-spark-bar', 'home-spark-bar is-gap']);
   eq(rects.map((r) => all(r, 'title')[0].textContent), ['a: 0', '<b>x</b>', 'gap'], 'labels are text');
+  eq(rects.map((r) => [r.getAttribute('role'), r.getAttribute('aria-label')]), [['img', 'a: 0'], ['img', '<b>x</b>'], ['img', 'gap']],
+    'each hour is read by a screen reader');
 });
 
 test('barsSvg: titles off (the dense List rows) draws no per-bar title', () => {
   const doc = fakeDoc();
   const svg = T.barsSvg(doc, T.bars([{ count: 1, label: 'x' }]), { label: 'L', titles: false });
   eq(all(svg, 'title').length, 1, 'only the whole chart\'s title');
+  eq(svg.getAttribute('role'), 'img', 'one image');
+  eq(all(svg, 'rect').map((r) => [r.getAttribute('role'), r.getAttribute('aria-label')]), [[null, null]]);
+});
+
+test('day labels: one cached Intl.DateTimeFormat for every call, same text as toLocaleDateString (review 2)', () => {
+  const d = days7([{}, {}, {}, {}, {}, {}, {}].map((x, i) => ({ count: i, complete: true, snrMean: i, snrN: 1 })));
+  const before = dtfMade;
+  for (let i = 0; i < 50; i++) { T.days(d); T.snr(d); }
+  assert.ok(dtfMade - before <= 1, 'formatters built: ' + (dtfMade - before));
+  const want = new Date(d.days[2].start).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  assert.ok(T.days(d).bars[2].label.startsWith(want + ': '), T.days(d).bars[2].label + ' vs ' + want);
 });
 
 test('lineSvg: a polyline per segment of 2+ points and a dot per point', () => {

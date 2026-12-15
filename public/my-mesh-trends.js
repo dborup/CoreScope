@@ -37,9 +37,13 @@
     return Number.isFinite(n) ? n : null;
   }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  // One formatter for every day label (PR #1336 review 2): toLocaleDateString
+  // with options builds a new Intl.DateTimeFormat per call, and a 200-row
+  // first draw makes 2,800 of them.
+  var dayFmt = null;
   function dayText(iso) {
-    var d = new Date(iso);
-    return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    if (!dayFmt) dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+    return dayFmt.format(new Date(iso));
   }
 
   /**
@@ -191,12 +195,17 @@
 
   /**
    * barsSvg(doc, geometry, { cls, barClass, label, titles, stretch }).
-   * Each rect gets barClass plus is-zero / is-gap; titles adds a <title>
-   * per bar (the card's hover text; the dense rows leave it out).
+   * Each rect gets barClass plus is-zero / is-gap. titles (the card) makes
+   * every bar its own image with its text, as an aria-label for screen
+   * readers and a <title> for hover, inside a labelled group (PR #1336
+   * review 6: the M2 card read each hour). The dense rows leave it out:
+   * one image with the summary label.
    */
   function barsSvg(doc, g, opts) {
     opts = opts || {};
-    var svg = frame(doc, opts.cls, opts.label || g.label || '', opts.stretch);
+    var label = opts.label || g.label || '';
+    var svg = frame(doc, opts.cls, label, opts.stretch);
+    if (opts.titles) svg.setAttribute('role', 'group');
     var base = opts.barClass || 'mm-spark-bar';
     g.bars.forEach(function (b) {
       var r = svgEl(doc, 'rect', {
@@ -204,7 +213,11 @@
         'class': base + (b.kind === 'zero' ? ' is-zero' : b.kind === 'gap' ? ' is-gap' : '')
       });
       if (b.kind === 'bar') r.setAttribute('fill-opacity', String(round(0.4 + b.ratio * 0.6)));
-      if (opts.titles) titled(doc, r, b.label);
+      if (opts.titles) {
+        r.setAttribute('role', 'img');
+        r.setAttribute('aria-label', b.label);
+        titled(doc, r, b.label);
+      }
       svg.appendChild(r);
     });
     return svg;

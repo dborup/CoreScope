@@ -20,7 +20,13 @@
  *      URL; no sideways scroll.
  *   3. The width crossing the breakpoint swaps the views live (one
  *      media-query listener, no reload, no request).
- *   4. Perf bound: 200 rows sorted and redrawn in under 100 ms.
+ *   4. Perf bound: 200 rows sorted and redrawn in under 100 ms; the step
+ *      proves the sort happened (the name-first node is not first by
+ *      attention, PR #1336 review 1).
+ *   5. Real fixture data, nothing stubbed (review 4): 200 real nodes, the
+ *      real /observers and clock-skew answers: 4 requests per render
+ *      (summary, observers, clock-skew, stats), and the Score and Last heard
+ *      sorts, an expand and a collapse ask nothing.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m3-list-e2e.js
  */
@@ -117,11 +123,23 @@ async function newCtx(browser, o) {
     apply();
     document.addEventListener('DOMContentLoaded', apply);
   }, [o.theme || 'light', o.local || null]);
-  const rec = { summary: 0, health: 0, other: [] };
+  const rec = { summary: 0, health: 0, observers: 0, skew: 0, stats: 0, approx: 0, other: [] };
   const json = (r, body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   await ctx.route((u) => pathOf(u).startsWith('/api/'), async (r) => {
     const req = r.request();
     const p = pathOf(req.url());
+    if (o.real) {
+      // Nothing stubbed: count what reaches the server.
+      if (p === '/api/my-mesh/summary') rec.summary++;
+      else if (p === '/api/observers') rec.observers++;
+      else if (p === '/api/observers/clock-skew') rec.skew++;
+      else if (p === '/api/observers/approx-neighbors') rec.approx++;
+      else if (p === '/api/stats') rec.stats++;
+      else if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
+      else rec.other.push(p + new URL(req.url()).search);
+      if (p.startsWith('/api/account')) return r.fulfill({ status: 404, body: '' });
+      return r.continue();
+    }
     if (p === '/api/my-mesh/summary') { rec.summary++; return json(r, summaryFor(postedKeys(req), SIX)); }
     if (o.observersFail && p === '/api/observers') return r.fulfill({ status: 500, body: 'down' });
     if (/^\/api\/nodes\/[^/]+\/health$/.test(p)) rec.health++;
@@ -139,6 +157,9 @@ async function newCtx(browser, o) {
 }
 async function newPage(ctx) {
   const page = await ctx.newPage();
+  // A fixed client clock (timers run): a row's "30s ago" must not tick
+  // between two reads, or the row is honestly rebuilt (PR #1332 F1 sig).
+  await page.clock.setFixedTime(new Date(NOW));
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
@@ -179,9 +200,12 @@ async function main() {
         eq(await page.locator('#myMeshOverview .mm-attention').count(), 0, 'the attention list gives way to the rows\' markers');
         assert(await page.locator('#myMeshOverview .mm-strip').isVisible(), 'the strip stays');
         eq(await page.$$eval('.mm-view-btn', (bs) => bs.map((b) => b.getAttribute('aria-pressed'))), ['false', 'true']);
-        // Attention order: high items (K2 clock, K3 silent: by status, silent
-        // first), then K1's low item, then the rest by status and name.
-        eq(await rowKeys(page), [K(3), K(2), K(1), K(5), K(4), K(6)], 'attention order');
+        // Attention order (owner decision, PR #1336 finding 5): the owned
+        // nodes first (K2's high clock item, then K1's low item), then the
+        // watched ones (K3's high silent item above K5, K4, K6): a watched
+        // high item never sorts above an owned one.
+        eq(await rowKeys(page), [K(2), K(1), K(3), K(5), K(4), K(6)], 'attention order: owned first');
+        eq(await page.locator('#myMeshList tr.mm-row .mm-att-owner').count(), 2, 'owned rows show the owner badge');
         eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'other');
         eq(await page.locator(`tr.mm-row[data-key="${K(2)}"] .mm-row-att`).getAttribute('title'), '1 item needs attention, worst high');
         // Sparklines from the summary.
@@ -206,6 +230,7 @@ async function main() {
         await page.waitForFunction(() => location.hash.includes('sort=name'));
         // K6 is unknown: its name is its key's prefix ("b6b6…").
         eq(await rowKeys(page), [K(1), K(5), K(6), K(2), K(3), K(4)], 'name order (the markup name sorts first)');
+        // The Name sort mixes owned (K1, K2) and watched nodes.
         eq(await page.$$eval('#myMeshList tr.mm-row', (rs) => rs.filter((r) => !r.__mark).length), 0, 'a sort only moves rows');
         eq(await page.locator('#myMeshList th.is-sorted').getAttribute('aria-sort'), 'ascending');
         // Expand a row in place.
@@ -236,6 +261,9 @@ async function main() {
         await tap(page, row(K(5)).locator('.mm-row-name'), false);
         await page.waitForFunction(() => !location.hash.includes('node='));
         eq(await page.locator('#myMeshList tr.mm-row-detail').count(), 0, 'collapsed');
+        // review 3: the row that WAS expanded controls nothing any more.
+        eq(await row(K(5)).locator('.mm-row-name').getAttribute('aria-controls'), null, 'aria-controls removed on collapse');
+        eq(await row(K(5)).locator('.mm-row-name').getAttribute('aria-expanded'), 'false');
         await tap(page, page.locator('.mm-view-btn[data-view="overview"]'), false);
         await page.waitForFunction(() => !location.hash.includes('view='));
         assert(await page.locator('#myNodesGrid').isVisible(), 'the cards are back');
@@ -308,12 +336,78 @@ async function main() {
       await ctx.close();
     });
 
+    await step('real data, nothing stubbed (review 4): 4 requests per render; Score / Last heard sorts, expand and collapse ask nothing', async () => {
+      const res = await fetch(BASE + '/api/nodes?limit=200');
+      const keys = (await res.json()).nodes.map((n) => n.public_key);
+      const obs = (await (await fetch(BASE + '/api/observers')).json()).observers.map((x) => String(x.id).toLowerCase());
+      const observerKeys = keys.filter((k) => obs.includes(k));
+      assert(observerKeys.length > 0, 'some fixture nodes are observers');
+      // Warm the server: its advert scans (Q7 budget; a pending answer is
+      // asked again by design) and, on a freshly started server, its
+      // background route backfill, which changes real data. Wait until two
+      // answers in a row are equal apart from the clock fields.
+      const CLOCK = new Set(['windowStart', 'windowEnd', 'start', 'end', 'generatedAt']);
+      let prev = null;
+      for (let i = 0; i < 40; i++) {
+        const r = await fetch(BASE + '/api/my-mesh/summary', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: BASE }, body: JSON.stringify({ keys }) });
+        const body = await r.json();
+        const stable = JSON.stringify(body.nodes, (k, v) => (CLOCK.has(k) ? undefined : v));
+        if (body.nodes && !body.nodes.some((n) => n.pending) && stable === prev) break;
+        prev = stable;
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+      const { ctx, rec } = await newCtx(browser, { local: keys, real: true });
+      const { page, errors } = await newPage(ctx);
+      await page.goto(BASE + '/#/nodes-none', { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(500);
+      Object.assign(rec, { summary: 0, health: 0, observers: 0, skew: 0, stats: 0, approx: 0, other: [] });
+      await page.evaluate(() => { window.__mark = _apiPerf.log.length; location.hash = '#/home?view=list'; });
+      await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 200, null, { timeout: 20000 });
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('#myMeshList tr.mm-row .mm-col-score')).some((c) => /^\d+$/.test(c.textContent)), null, { timeout: 20000 });
+      await page.waitForTimeout(500);
+      const statsAsked = await page.evaluate(() => _apiPerf.log.slice(window.__mark).filter((e) => e.path === '/stats').length);
+      eq({ summary: rec.summary, observers: rec.observers, skew: rec.skew, stats: statsAsked, health: rec.health },
+        { summary: 1, observers: 1, skew: 1, stats: 1, health: 0 }, 'requests per render');
+      const perNode = rec.other.filter((u) => keys.some((k) => u.includes(k)));
+      eq(perNode, [], 'no per-node request');
+      // A ≈ observer would add the 5th (approx-neighbors, #1197 M4).
+      console.log('    real data: 200 nodes, ' + observerKeys.length + ' observers; requests ' + (rec.summary + rec.observers + rec.skew + statsAsked) + ' (+' + rec.approx + ' approx-neighbors)');
+      eq(rec.summary + rec.observers + rec.skew + statsAsked + rec.approx, 4 + rec.approx, 'the budget');
+      const before = { ...rec, other: rec.other.length };
+      const firstScore = async () => page.locator('#myMeshList tr.mm-row .mm-col-score').first().innerText();
+      await tap(page, page.locator('.mm-sort[data-sort="score"]'), false);
+      await page.waitForFunction(() => location.hash.includes('sort=score'));
+      assert(/^\d+$/.test(await firstScore()), 'the Score sort puts a real score first: ' + await firstScore());
+      await tap(page, page.locator('.mm-sort[data-sort="heard"]'), false);
+      await page.waitForFunction(() => location.hash.includes('sort=heard'));
+      const k0 = await page.locator('#myMeshList tr.mm-row').first().getAttribute('data-key');
+      await tap(page, page.locator('#myMeshList tr.mm-row').first().locator('.mm-row-name'), false);
+      await page.waitForSelector('#myMeshList tr.mm-row-detail .my-node-card[data-key="' + k0 + '"]');
+      await tap(page, page.locator('#myMeshList tr.mm-row').first().locator('.mm-row-name'), false);
+      await page.waitForFunction(() => !document.querySelector('#myMeshList tr.mm-row-detail'));
+      await page.waitForTimeout(300);
+      eq({ ...rec, other: rec.other.length }, before, 'the interactions asked nothing');
+      // PR #1332 F1 in the List: a fresh real answer (new window bounds on
+      // every node) after a node is removed keeps every other row.
+      await page.evaluate(() => document.querySelectorAll('#myMeshList tr.mm-row').forEach((r) => { r.__mark = 1; }));
+      const gone = keys[keys.length - 1];
+      await page.evaluate((k) => MyNodes.remove(k), gone);
+      await page.waitForFunction(() => document.querySelectorAll('#myMeshList tr.mm-row').length === 199, null, { timeout: 20000 });
+      await page.waitForTimeout(500);
+      eq(rec.summary, before.summary + 1, 'one fresh summary');
+      eq(await page.$$eval('#myMeshList tr.mm-row', (rs) => rs.filter((r) => !r.__mark).length), 0, 'no row rebuilt by the new answer');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
     await step('perf: 200 rows sorted and redrawn < ' + PERF_BOUND_MS + ' ms', async () => {
       const { ctx } = await newCtx(browser, {});
       const { page, errors } = await newPage(ctx);
       await openHome(page);
       const keys = Array.from({ length: 200 }, (_, i) => (i + 0x1000).toString(16).padStart(4, '0').repeat(16));
-      const nodes = keys.map((k, i) => entry(k, 'Node ' + String(199 - i).padStart(3, '0'), i % 2 ? 'repeater' : 'room', 60e3 + i * 7e6,
+      // review 1: "Node 000" is the most recently heard node, so the
+      // attention order does not put it first; only a real name sort does.
+      const nodes = keys.map((k, i) => entry(k, 'Node ' + String(i).padStart(3, '0'), i % 2 ? 'repeater' : 'room', 60e3 + i * 7e6,
         { clockSkew: i % 5 ? null : { severity: 'warning' }, days7: days7(i % 3, i % 7) }));
       const out = await page.evaluate(({ keys, nodes }) => {
         const deps = {
@@ -338,14 +432,17 @@ async function main() {
           void host.offsetHeight;
           build.push(performance.now() - t);
           const rows = list.querySelectorAll('tr.mm-row').length;
+          const firstBefore = list.querySelector('tr.mm-row .mm-row-name-text').textContent;
           t = performance.now();
           list.querySelector('.mm-sort[data-sort="name"]').click();
           void host.offsetHeight;
           sort.push(performance.now() - t);
-          const first = list.querySelector('tr.mm-row .mm-row-name-text').textContent;
+          const names = Array.from(list.querySelectorAll('tr.mm-row .mm-row-name-text'), (e) => e.textContent);
           host.remove();
           if (rows !== 200) return { error: 'rows ' + rows };
-          if (first !== 'Node 000') return { error: 'first after sort ' + first };
+          if (firstBefore === 'Node 000') return { error: 'Node 000 is already first by attention: the step would prove no sort' };
+          if (names[0] !== 'Node 000') return { error: 'first after sort ' + names[0] };
+          if (names.some((n, j) => j && names[j - 1] > n)) return { error: 'not in name order after the sort' };
         }
         const med = (a) => a.slice().sort((x, y) => x - y)[2];
         return { build: [med(build), Math.max(...build)], sort: [med(sort), Math.max(...sort)] };

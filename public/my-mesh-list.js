@@ -50,11 +50,17 @@
     return '';
   }
 
-  /** rowSig(entry, summaryNode, worst, items) -> equal when the row can be reused. */
-  function rowSig(e, s, worst, items, observer) {
+  /**
+   * rowSig(entry, stableSummary, worst, items, observer, heardText) ->
+   * equal when the row can be reused. stableSummary is
+   * MyMeshOverview.parts.stableSig(summary node): the entry without the
+   * window bounds the server rebuilds from its clock on every answer
+   * (PR #1332 review F1); heardText is the "Last heard" text the row shows.
+   */
+  function rowSig(e, s, worst, items, observer, heardText) {
     var ev = e.evidence;
     return JSON.stringify([e.name, e.role, e.found, e.status, e.statusAt, e.quiet, e.score, e.owned, e.tier,
-      ev ? [ev.cls, ev.glyph, ev.text] : null, worst || '', items || 0, s || null, !!observer]);
+      ev ? [ev.cls, ev.glyph, ev.text] : null, worst || '', items || 0, s || null, !!observer, heardText || '']);
   }
 
   function create(opts) {
@@ -203,7 +209,7 @@
       ordered.forEach(function (e) {
         var s = sOf.get(e.key) || {};
         var obs = obsOf.get(e.key);
-        var sig = rowSig(e, s, worst[e.key], counts[e.key], obs);
+        var sig = rowSig(e, P.stableSig(s), worst[e.key], counts[e.key], obs, e.statusAt ? deps.timeAgo(e.statusAt) : '');
         var have = rows.get(e.key);
         var tr = have && have.sig === sig ? have.tr : null;
         var refocus = false;
