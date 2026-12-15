@@ -400,12 +400,101 @@ test('style.css defines --obs-exitnode-hint in light and in both dark blocks', (
   assert.ok(/\.badge-exitnode-hint\s*\{[^}]*var\(--obs-exitnode-hint\)/.test(css), String(/\.badge-exitnode-hint\s*\{[^}]*var\(--obs-exitnode-hint\)/));
 });
 
-test('observers.js: the hint badge is DOM-built, and the role filter/count still read only `role`', () => {
+test('observers.js and observer-role.js: the hint badge is DOM-built; nobody but ExitNodeHint reads role_hint', () => {
   const src = read('public/observers.js');
   assert.ok(/var H = window\.ExitNodeHint;[\s\S]*?H\.badge\(list\[i\], document\)/.test(src), 'observers.js builds the badge through ExitNodeHint.badge');
   assert.ok(!/role_hint/.test(src), 'observers.js never reads role_hint itself: the helper owns precedence');
   const role = read('public/observer-role.js');
-  assert.ok(!/role_hint/.test(role), 'the ?role=exitnode filter and "N exit nodes" ignore the hint');
+  assert.ok(!/role_hint/.test(role), 'observer-role.js reuses ExitNodeHint.hintShown, no copy of the predicate');
+  assert.ok(/H\.hintShown\(o\)/.test(role), 'roleRank goes through ExitNodeHint.hintShown');
+});
+
+// ── Owner request on #1329: ?role=exitnode and ?sort=role take the hint ──
+// observer-approx.js, exit-node-hint.js, observer-role.js and table-sort.js
+// in one context, as in index.html.
+function loadList() {
+  const ctx = { window: {}, console, URLSearchParams };
+  vm.createContext(ctx);
+  for (const f of ['observer-approx.js', 'exit-node-hint.js', 'observer-role.js', 'table-sort.js']) {
+    vm.runInContext(read('public/' + f), ctx, { filename: f });
+  }
+  return ctx.window;
+}
+const LW = loadList();
+const OR = LW.ObserverRole;
+const L_DEVICE = { id: 'dev', role: 'exitnode', role_source: 'device', role_hint: null };
+const L_RULE = { id: 'rule', role: 'exitnode', role_source: 'rule', role_hint: null };
+const L_HINT = { id: 'hint', role: null, role_source: null, role_hint: 'exitnode', role_hint_basis: FLAGGED };
+const L_HINT2 = { id: 'hint2', role_hint: 'exitnode' }; // role fields absent
+const L_BOTH = { id: 'both', role: 'exitnode', role_source: 'rule', role_hint: 'exitnode' };
+const L_WITHDRAWN = { id: 'wd', role: null, role_source: 'device', role_hint: 'exitnode' };
+const L_PLAIN = { id: 'plain', role: null, role_source: null, role_hint: null };
+const L_OLD = { id: 'old' };
+
+test('roleRank: 2 defined, 1 measured (the hint), 0 for the rest', () => {
+  assert.strictEqual(typeof OR.roleRank, 'function', 'ObserverRole.roleRank');
+  assert.deepStrictEqual([L_DEVICE, L_RULE, L_BOTH, L_HINT, L_HINT2, L_WITHDRAWN, L_PLAIN, L_OLD, null].map(OR.roleRank),
+    [2, 2, 2, 1, 1, 0, 0, 0, 0]);
+});
+
+test('rolePass with hints: ?role=exitnode keeps defined and measured exits, in list order', () => {
+  const list = [L_PLAIN, L_HINT, L_DEVICE, L_WITHDRAWN, L_HINT2, L_RULE, L_OLD];
+  const on = OR.rolePass(list, 'exitnode');
+  assert.deepStrictEqual(Array.from(on.rows, o => o.id), ['hint', 'dev', 'hint2', 'rule']);
+  assert.deepStrictEqual(Object.assign({}, on.counts), { exitnode: 4, defined: 2, measured: 2 });
+  const off = OR.rolePass(list, null);
+  assert.strictEqual(off.rows, list, 'no filter: the same array, no copy');
+  assert.deepStrictEqual(Object.assign({}, off.counts), { exitnode: 4, defined: 2, measured: 2 });
+});
+
+test('rolePass: role and hint together count once, as defined', () => {
+  const on = OR.rolePass([L_BOTH, L_HINT], 'exitnode');
+  assert.deepStrictEqual(Array.from(on.rows, o => o.id), ['both', 'hint']);
+  assert.deepStrictEqual(Object.assign({}, on.counts), { exitnode: 2, defined: 1, measured: 1 });
+});
+
+test('rolePass: a withdrawn device role with a hint is neither filtered in nor counted', () => {
+  const on = OR.rolePass([L_WITHDRAWN, L_PLAIN], 'exitnode');
+  assert.strictEqual(on.rows.length, 0);
+  assert.deepStrictEqual(Object.assign({}, on.counts), { exitnode: 0, defined: 0, measured: 0 });
+  assert.strictEqual(OR.matchesRole(L_WITHDRAWN, 'exitnode'), false);
+  assert.strictEqual(OR.matchesRole(L_HINT, 'exitnode'), true);
+  assert.strictEqual(OR.matchesRole(L_HINT, 'gateway'), false, 'only the exitnode filter takes the hint');
+});
+
+test('summaryHtml: the count shows the split once there are measured exits', () => {
+  const html = OR.summaryHtml({ exitnode: 6, defined: 2, measured: 4, filter: null }).replace(/<svg[\s\S]*?<\/svg>/, '');
+  assert.ok(/>\s*6 exit nodes \(2 defined, 4 measured\)<\/a>/.test(html), html);
+  assert.ok(/href="#\/observers\?role=exitnode"/.test(html), 'the deep link stays ?role=exitnode');
+  const one = OR.summaryHtml({ exitnode: 1, defined: 0, measured: 1, filter: null }).replace(/<svg[\s\S]*?<\/svg>/, '');
+  assert.ok(/>\s*1 exit node \(0 defined, 1 measured\)<\/a>/.test(one), one);
+  const defOnly = OR.summaryHtml({ exitnode: 2, defined: 2, measured: 0, filter: null });
+  assert.ok(/2 exit nodes<\/a>/.test(defOnly), 'no split without measured exits: ' + defOnly);
+});
+
+test('sort by role: defined, then measured, then the rest; list order inside each group', () => {
+  // The list arrives in the API order (last_seen DESC, the default sort).
+  // TableSort sorts the cells' data-value (roleRank) with its numeric
+  // comparator, descending for a numeric ?sort=role without ?dir=.
+  const list = [L_PLAIN, L_HINT, L_DEVICE, L_OLD, L_WITHDRAWN, L_HINT2, L_RULE];
+  const cmp = LW.TableSort.comparators.numeric;
+  const sorted = list.map(o => ({ o, v: String(OR.roleRank(o)) })).sort((a, b) => -1 * cmp(a.v, b.v)).map(x => x.o.id);
+  assert.deepStrictEqual(sorted, ['dev', 'rule', 'hint', 'hint2', 'plain', 'old', 'wd']);
+});
+
+test('rankCell: "Defined", "Measured" or a muted dash, constants only', () => {
+  assert.ok(/>Defined</.test(OR.rankCell(2)) && />Measured</.test(OR.rankCell(1)), OR.rankCell(2) + OR.rankCell(1));
+  assert.ok(/title="Defined: [^"<>]+"/.test(OR.rankCell(2)) && /title="Measured: [^"<>]+"/.test(OR.rankCell(1)), 'the full word in a title');
+  assert.ok(/text-muted/.test(OR.rankCell(0)) && /text-muted/.test(OR.rankCell(undefined)));
+  assert.ok(/text-muted/.test(OR.rankCell('constructor')) && /text-muted/.test(OR.rankCell(3)), 'no other rank prints anything');
+});
+
+test('observers.js: an "Exit node" column sorted by ?sort=role, its cells carry roleRank', () => {
+  const src = read('public/observers.js');
+  assert.ok(/<th scope="col" data-priority="\d" data-sort-key="role" data-type="numeric"[^>]*>Exit node<\/th>/.test(src), 'role <th>');
+  assert.ok(/const _roleRank = R \? R\.roleRank\(o\) : 0;/.test(src));
+  assert.ok(/<td data-testid="obs-cell-role" data-value="\$\{_roleRank\}">\$\{R \? R\.rankCell\(_roleRank\) : ''\}<\/td>/.test(src));
+  assert.ok(/defined: roleCounts\.defined, measured: roleCounts\.measured/.test(src), 'the summary gets the split');
 });
 
 test('observer-detail.js: ?section=exit-hint targets the section heading', () => {

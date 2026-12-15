@@ -22,8 +22,11 @@
  *   1. the muted hint badge only on PLAIN, in the Name cell, visible, with
  *      its tooltip counts and AA text; DEVICE and RULE keep the Exit node
  *      badge and get no hint badge;
- *   2. "N exit nodes" counts 2 and ?role=exitnode lists DEVICE and RULE
- *      only: the hint is not the role;
+ *   2. owner request on #1329: "3 exit nodes (2 defined, 1 measured)";
+ *      a tap on it (?role=exitnode) lists DEVICE, RULE and PLAIN, not
+ *      WITHDRAWN; then the "Exit node" column sorts them (?sort=role):
+ *      defined, then measured, the list order kept inside each group, and
+ *      a fresh load of that deep link gives the same order;
  *   3. #/observers/PLAIN?section=exit-hint opens the detail with the
  *      "Exit-node hint" table (Pass/Fail/Off as text) scrolled into view;
  *   4. the defined exits (owner request on #1282, 2026-12-15): RULE's and
@@ -218,19 +221,59 @@ async function listCase(page, base, other, tag, touch) {
   assert.equal(h.fill, 'rgba(0, 0, 0, 0)', 'muted: no fill, unlike the Exit node badge');
   assert.ok(h.ratio >= 4.5, 'hint text contrast ' + h.ratio.toFixed(2) + ' (' + h.colors + ')');
   assert.deepEqual(s.exits.slice().sort(), [DEVICE, RULE].sort(), 'precedence: the device and rule roles keep the Exit node badge');
-  assert.equal(s.stat, '2 exit nodes', 'the hint is not counted as an exit node');
+  assert.equal(s.stat, '3 exit nodes (2 defined, 1 measured)', 'the count shows the split; WITHDRAWN is not counted');
   assert.ok(!s.sideways, 'sideways scroll');
   if (SHOTS) {
     await page.locator('#obsTable tr[data-observer-id="' + PLAIN + '"]').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(SHOTS, '1282-m1b-list-' + tag + '.png') });
   }
 
-  // The role filter: the hint is not the role.
+  // The role filter (owner request on #1329): defined and measured exits.
   await press(page, '[data-testid="obs-role-stat"]', touch);
   await page.waitForFunction(() => /[?&]role=exitnode\b/.test(location.hash), null, { timeout: 5000 });
   s = await listSnapshot(page, DEVICE);
-  assert.deepEqual(s.ids.slice().sort(), [DEVICE, RULE].sort(), '?role=exitnode does not match the hint');
-  assert.deepEqual(s.hints, []);
+  assert.deepEqual(s.ids.slice().sort(), [DEVICE, RULE, PLAIN].sort(), '?role=exitnode matches the defined exits and the hint');
+  assert.ok(!s.ids.includes(WITHDRAWN), 'a withdrawn device role is not an exit');
+  assert.deepEqual(s.hints.map(h => h.id), [PLAIN], 'the measured exit keeps its hint badge');
+  assert.equal(s.stat, '3 exit nodes (2 defined, 1 measured)');
+  await sortCase(page, tag, touch, s.ids);
+}
+
+// The rows' ids and Exit node cells, in table order.
+function roleCells(page) {
+  return page.evaluate(() => [...document.querySelectorAll('#obsTable tbody tr[data-observer-id]')].map(tr => {
+    const td = tr.querySelector('[data-testid="obs-cell-role"]');
+    return { id: tr.getAttribute('data-observer-id'), rank: td && td.getAttribute('data-value'), text: td && td.textContent.trim() };
+  }));
+}
+
+// #1329 owner request: sort by role, from the "Exit node" header (at 375
+// behind the "+N hidden" pill), deep-linkable as ?sort=role.
+async function sortCase(page, tag, touch, before) {
+  const th = '#obsTable thead th[data-sort-key="role"]';
+  if (await page.locator(th).evaluate(el => el.classList.contains('col-hidden'))) {
+    await press(page, '#obsTable .col-hidden-pill', touch);
+  }
+  await press(page, th, touch);
+  await page.waitForFunction(() => /[?&]sort=role\b/.test(location.hash) && /[?&]role=exitnode\b/.test(location.hash), null, { timeout: 5000 });
+  const rows = await roleCells(page);
+  const want = { [DEVICE]: ['2', 'Defined'], [RULE]: ['2', 'Defined'], [PLAIN]: ['1', 'Measured'] };
+  for (const r of rows) assert.deepEqual([r.rank, r.text], want[r.id], r.id);
+  const ids = rows.map(r => r.id);
+  const keep = ids2 => before.filter(id => ids2.includes(id));
+  assert.deepEqual(ids, keep([DEVICE, RULE]).concat([PLAIN]), 'defined, then measured; the list order inside each group: ' + ids);
+  assert.equal(await page.locator(th).getAttribute('aria-sort'), 'descending');
+  assert.ok(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), 'sideways scroll');
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1329-role-sort-' + tag + '.png') });
+  // The deep link alone gives the same order on a fresh load (a reload of
+  // the page at that hash).
+  const hash = await page.evaluate(() => location.hash);
+  await page.reload();
+  await page.waitForFunction(() => {
+    const t = document.querySelector('#obsTable thead th[data-sort-key="role"]');
+    return t && t.getAttribute('aria-sort') === 'descending' && document.querySelectorAll('#obsTable tbody tr[data-observer-id]').length === 3;
+  }, null, { timeout: 20000 });
+  assert.deepEqual((await roleCells(page)).map(r => r.id), ids, 'the deep link ' + hash + ' sorts the same way');
 }
 
 // #1329 N2: at phone width a row tap opens the slide-over (not the detail
@@ -499,7 +542,7 @@ async function main() {
       for (const phoneView of [false, true]) {
         const size = phoneView ? '375x560 touch ' : '1280x800 ';
         const tag = theme + (phoneView ? '-375' : '-1280');
-        await step(size + theme + ': hint badge on the flagged observer only; Exit node badges and the role filter unchanged', async () => {
+        await step(size + theme + ': hint badge on the flagged observer only; the role filter and the role sort take the hint (#1329 owner request)', async () => {
           const page = await newPage(browser, theme, phoneView ? { width: 375, height: 560 } : { width: 1280, height: 800 }, phoneView, other);
           try {
             await listCase(page, srv.base, other, tag, phoneView);

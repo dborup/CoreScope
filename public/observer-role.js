@@ -2,11 +2,14 @@
  * the Observers list (M3), the "Exit node" badge and the ?role=exitnode
  * filter.
  *
- * Reads only the API's two fields: role ("exitnode" or null) and
+ * The card and the badge read only the API's two fields: role ("exitnode" or null) and
  * role_source ("device", "rule" or null); the server owns the precedence
  * (the device's own status `role` wins over the operator's firmware rule).
  * Every string in the card is a constant here, never observer data, so the
  * card is safe to interpolate into the detail page's HTML.
+ *
+ * The list's filter, count and role sort also take the #1282 exit-node
+ * hint as a "measured" exit, through ExitNodeHint.hintShown (roleRank).
  *
  * The role is a label only, independent of the Relay card (can_relay).
  */
@@ -41,11 +44,24 @@
 
   // ── #1247 M3: the Observers list ──
 
-  // The filter predicate. Only the API's resolved `role` counts, so an
-  // unknown device value or a withdrawn role never passes.
+  // roleRank(o) -> 2 for a defined exit (the API's resolved `role`, from
+  // the device or a rule), 1 for a measured exit (#1282: ExitNodeHint
+  // .hintShown, the hint's own precedence check: the server's hint and
+  // no role or role source, so a withdrawn device role is not one), 0 for
+  // the rest. The ?role=exitnode filter, its count and the ?sort=role
+  // order all read it (owner request on #1329).
+  function roleRank(o) {
+    if (!o) return 0;
+    if (o.role === 'exitnode') return 2;
+    var H = typeof window !== 'undefined' ? window.ExitNodeHint : null;
+    return H && H.hintShown(o) ? 1 : 0;
+  }
+
+  // The filter predicate: a defined or a measured exit passes the
+  // exitnode filter; an unknown device value or a withdrawn role never.
   function matchesRole(o, filter) {
     if (!filter) return true;
-    return !!o && o.role === filter;
+    return filter === 'exitnode' && roleRank(o) > 0;
   }
 
   function hashParam(hash, name) {
@@ -68,14 +84,21 @@
     return window.ObserverPosition.withHashParams(hash, { role: known ? role : null });
   }
 
-  // rolePass(list, filter) -> { rows, counts: { exitnode } }. The count is
-  // over the whole list, so the summary link keeps its number while the
-  // filter is on. One pass; no copy without a filter.
+  // rolePass(list, filter) -> { rows, counts: { exitnode, defined, measured } }.
+  // The counts are over the whole list, so the summary link keeps its
+  // number while the filter is on. One pass; no copy without a filter.
   function rolePass(list, filter) {
     var arr = list || [];
-    var n = 0;
-    for (var i = 0; i < arr.length; i++) if (matchesRole(arr[i], 'exitnode')) n++;
-    return { rows: filter ? arr.filter(function (o) { return matchesRole(o, filter); }) : arr, counts: { exitnode: n } };
+    var on = filter === 'exitnode';
+    var rows = filter ? [] : arr;
+    var defined = 0, measured = 0;
+    for (var i = 0; i < arr.length; i++) {
+      var r = roleRank(arr[i]);
+      if (r === 2) defined++;
+      else if (r === 1) measured++;
+      if (on && r > 0) rows.push(arr[i]);
+    }
+    return { rows: rows, counts: { exitnode: defined + measured, defined: defined, measured: measured } };
   }
 
   // The badge in the list's Name cell, next to listener/repeater. Constants
@@ -87,20 +110,36 @@
       (i.source ? ': ' + i.source : '') + '. A label only; it changes nothing else (#1247).">' + i.label + '</span>';
   }
 
+  // The list's "Exit node" column (#1329, sorted by ?sort=role): the rank
+  // as a word. Constants only.
+  var RANK_TEXT = ['', 'Measured', 'Defined'];
+  var RANK_TITLE = ['', 'Measured: behaves like an exit node, from its traffic (#1282)',
+    'Defined: an exit node by the device or a firmware rule (#1247)'];
+  function rankCell(rank) {
+    var t = rank === 1 || rank === 2 ? RANK_TEXT[rank] : '';
+    return t ? '<span data-role-rank="' + rank + '" title="' + RANK_TITLE[rank] + '">' + t + '</span>' : '<span class="text-muted">—</span>';
+  }
+
   var GLOBE = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-globe"></use></svg>';
   var X = '<svg class="ph-icon" aria-hidden="true" focusable="false"><use href="/icons/phosphor-sprite.svg#ph-x"></use></svg>';
 
+  function count(v) { return Math.max(0, Math.floor(Number(v) || 0)); }
+
   // The Observers summary's "N exit nodes" link (to #/observers?role=exitnode)
-  // and, while the filter is on, its Clear chip. `role` is {exitnode, filter}.
-  // Nothing on an instance without exit nodes unless the filter is on.
+  // and, while the filter is on, its Clear chip. `role` is {exitnode,
+  // defined, measured, filter}; with measured exits the count shows the
+  // split: "6 exit nodes (2 defined, 4 measured)". Nothing on an instance
+  // without exit nodes unless the filter is on.
   function summaryHtml(role) {
     if (!role) return '';
-    var n = Math.max(0, Math.floor(Number(role.exitnode) || 0));
+    var n = count(role.exitnode);
+    var measured = count(role.measured);
+    var split = measured ? ' (' + count(role.defined) + ' defined, ' + measured + ' measured)' : '';
     var f = typeof role.filter === 'string' && Object.prototype.hasOwnProperty.call(LABELS, role.filter) ? role.filter : null;
     if (!n && !f) return '';
     var html = '<a class="obs-stat obs-role-stat" href="#/observers?role=exitnode" data-action="obs-role-filter"' +
-      ' data-testid="obs-role-stat" title="Show only the exit nodes">' + GLOBE + ' ' +
-      n + ' exit node' + (n === 1 ? '' : 's') + '</a>';
+      ' data-testid="obs-role-stat" title="Show only the exit nodes: defined by the device or a firmware rule, or measured from their traffic">' +
+      GLOBE + ' ' + n + ' exit node' + (n === 1 ? '' : 's') + split + '</a>';
     if (f) {
       html += '<button type="button" class="obs-position-chip obs-role-chip" data-action="obs-role-clear" data-testid="obs-role-clear"' +
         ' aria-label="Type: ' + LABELS[f] + ' — clear the filter">Type: ' + LABELS[f] + ' ' + X + ' Clear</button>';
@@ -110,7 +149,7 @@
 
   window.ObserverRole = {
     info: info, renderCard: renderCard,
-    matchesRole: matchesRole, parseRoleFilter: parseRoleFilter, withRoleFilter: withRoleFilter,
-    rolePass: rolePass, badge: badge, summaryHtml: summaryHtml,
+    roleRank: roleRank, matchesRole: matchesRole, parseRoleFilter: parseRoleFilter, withRoleFilter: withRoleFilter,
+    rolePass: rolePass, rankCell: rankCell, badge: badge, summaryHtml: summaryHtml,
   };
 })();
