@@ -71,7 +71,6 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/gorilla/mux"
-	"github.com/meshcore-analyzer/channelregistry"
 	"github.com/meshcore-analyzer/channelregistry/account"
 )
 
@@ -742,13 +741,13 @@ func (a *accountService) queuePasskeyUse(aid string, gen int64, credID string, c
 		return
 	}
 	n := int64(count)
-	cmd := account.Command{RequestID: channelregistry.NewID(), Op: account.OpPasskeyUsed, AccountID: aid, Gen: gen,
+	cmd := account.Command{RequestID: a.newRequestID(), Op: account.OpPasskeyUsed, AccountID: aid, Gen: gen,
 		CredentialID: credID, SignCount: &n, CreatedAt: nowMs}
 	if cmd.Validate() != nil {
 		return
 	}
 	if err := a.queue.EnqueueValue(cmd.RequestID, cmd, a.limits.MaxQueuedRequests); err != nil {
-		log.Printf("[accounts] recording a passkey's use skipped: %v", err)
+		log.Printf("[accounts] recording a passkey's use skipped: %s", capErr(err, cmd.RequestID))
 	}
 }
 

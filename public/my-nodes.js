@@ -44,7 +44,9 @@
     try { s.setItem(key, JSON.stringify(v)); } catch (e) { /* quota or private mode */ }
   }
 
-  function keyOf(pk) { return String(pk || '').toLowerCase(); }
+  // Keys compare without case and without surrounding whitespace, so the
+  // trimmed key a My Mesh card carries finds a padded stored entry (#1332 N3).
+  function keyOf(pk) { return String(pk || '').trim().toLowerCase(); }
 
   // normalize keeps the entries with a pubkey, one per key (first wins),
   // in the {pubkey, name, addedAt} shape; anything that is not a list is [].
