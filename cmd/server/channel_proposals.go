@@ -487,7 +487,7 @@ func (s *Server) enqueueProposalCommand(w http.ResponseWriter, p *channelProposa
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return false
 		}
-		log.Printf("[channel-proposals] enqueue %s failed: %v", cmd.Op, err)
+		log.Printf("[channel-proposals] enqueue %s failed: %s", cmd.Op, capErr(err, cmd.RequestID))
 		writeError(w, http.StatusInternalServerError, "could not queue the request")
 		return false
 	}
@@ -516,7 +516,7 @@ func (s *Server) handleChannelProposalRequest(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		log.Printf("[channel-proposals] lookup %s failed: %v", id, err)
+		log.Printf("[channel-proposals] lookup %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 		return
 	}
@@ -622,7 +622,7 @@ func (s *Server) loadAdminProposal(w http.ResponseWriter, r *http.Request, p *ch
 	}
 	proposal, found, err := channelregistry.GetProposal(r.Context(), p.db, id)
 	if err != nil {
-		log.Printf("[channel-proposals] get %s failed: %v", id, err)
+		log.Printf("[channel-proposals] get %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the suggestion")
 		return channelregistry.Proposal{}, false
 	}

@@ -459,7 +459,7 @@ func (s *Server) handleAccountLinkStatus(w http.ResponseWriter, r *http.Request)
 	rows, err := a.db.QueryContext(r.Context(), `SELECT pubkey, status, COALESCE(refusal, ''), expires_at FROM account_proofs
 		WHERE batch_id = ? AND account_id = ? AND kind = 'link' ORDER BY rowid LIMIT ?`, id, sess.claims.AccountID, account.HardMaxNodesPerCode)
 	if err != nil && !isMissingAccountTable(err) {
-		log.Printf("[accounts] link status %s failed: %v", id, err)
+		log.Printf("[accounts] link status %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 		return
 	}
@@ -471,7 +471,7 @@ func (s *Server) handleAccountLinkStatus(w http.ResponseWriter, r *http.Request)
 			var n AccountLinkStatusNode
 			var exp int64
 			if err := rows.Scan(&n.PubKey, &n.Status, &n.Refusal, &exp); err != nil {
-				log.Printf("[accounts] link status %s failed: %v", id, err)
+				log.Printf("[accounts] link status %s failed: %s", capTag(id), capErr(err, id))
 				writeError(w, http.StatusInternalServerError, "could not read the request status")
 				return
 			}
