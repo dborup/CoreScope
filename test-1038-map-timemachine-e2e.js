@@ -16,7 +16,11 @@
  *     machine button): each is the topmost element at its centre;
  *   - /api/nodes/timeline is requested once, never per step;
  *   - the dots are small at country zoom (6-8 px) and grow when you zoom
- *     in, capped at the static map's marker size.
+ *     in, capped at the static map's marker size;
+ *   - the legend under the counter names the roles shown, in the dots' own
+ *     colours, and "new" / "fading"; it follows the role filter and the
+ *     step; on a phone it is closed behind a Legend button in the header
+ *     and, opened, still covers no map control.
  * Deep links: time=YYYY-MM, YYYY-MM-DD, speed=week, foreign=1, play=1.
  * One case runs against the real endpoint (the CI fixture) for its
  * columnar shape; the fixture's nodes are in California, so all of them
@@ -109,6 +113,46 @@ const dotSizes = (page) => page.evaluate(() => {
   return out;
 });
 const tap = async (page, touch, sel) => (touch ? page.tap(sel) : page.click(sel));
+// The legend: shown or not, its labels, each swatch's fill, the fill of a
+// time machine dot per role, its place under the counter and its rows.
+const legend = (page) => page.evaluate(() => {
+  const lg = document.querySelector('[data-testid="tm-legend"]');
+  const btn = document.querySelector('[data-testid="tm-legend-btn"]');
+  const dots = {};
+  window.__mc_map.eachLayer((l) => { if (l.tmIdx != null && l.options.opacity <= 0.5 && l.options.fillOpacity > 0.5) dots[l.options.fillColor] = 1; });
+  const items = [...lg.querySelectorAll('.tm-legend-item')];
+  const now = document.querySelector('.tm-now');
+  return {
+    shown: !!(lg.getClientRects().length),
+    labels: items.map((li) => li.textContent),
+    fills: items.filter((li) => li.dataset.role).map((li) => li.querySelector('circle').getAttribute('fill')),
+    roleColours: items.filter((li) => li.dataset.role).map((li) => window.ROLE_COLORS[li.dataset.role]),
+    dotFills: Object.keys(dots),
+    under: now.nextElementSibling === lg,
+    rows: [...lg.querySelectorAll('.tm-legend-row')].map((r) => Math.round(r.getBoundingClientRect().height)),
+    btnShown: !!(btn && btn.getClientRects().length),
+    btnInHead: !!(btn && btn.closest('.tm-head')),
+    expanded: btn && btn.getAttribute('aria-expanded'),
+  };
+});
+// Each map control must be the topmost element at its centre, and the panel
+// inside the map; small lists the panel's controls under 44 px.
+const coverCheck = (page) => page.evaluate(() => {
+  const sels = ['.leaflet-control-zoom-in', '.leaflet-control-zoom-out', '.leaflet-control-layers-toggle', '.map-controls-toggle', '[data-testid="tm-toggle"]'];
+  const out = [];
+  for (const s of sels) {
+    const e = document.querySelector(s);
+    if (!e) { out.push(s + ' missing'); continue; }
+    const r = e.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!(top === e || e.contains(top) || (top && top.contains(e)))) out.push(s + ' covered by ' + (top && (top.className || top.tagName)));
+  }
+  const p = document.querySelector('[data-testid="tm-panel"]').getBoundingClientRect();
+  const m = document.getElementById('leaflet-map').getBoundingClientRect();
+  if (p.left < m.left || p.right > m.right + 0.5 || p.top < m.top || p.bottom > m.bottom + 0.5) out.push('panel outside the map ' + JSON.stringify([p.left, p.top, p.right, p.bottom]));
+  const small = [...document.querySelectorAll('.tm-panel button, .tm-panel .tm-foreign')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.height < 44 || r.width < 44); }).map((b) => b.className);
+  return { out, small, panel: { top: Math.round(p.top), height: Math.round(p.height) } };
+});
 async function waitText(page, sel, text, ms) {
   await page.waitForFunction(([s, t]) => { const e = document.querySelector(s); return e && e.textContent === t; }, [sel, text], { timeout: ms || 8000 }).catch(() => {});
   return page.textContent(sel);
@@ -134,24 +178,36 @@ async function walk(browser, w, h, touch, theme) {
   assert(await page.evaluate(() => document.getElementById('map-wrap').classList.contains('tm-active')), `${label}: the map's own markers are hidden`);
 
   // No map control is covered, and the panel fits the map.
-  const cover = await page.evaluate(() => {
-    const sels = ['.leaflet-control-zoom-in', '.leaflet-control-zoom-out', '.leaflet-control-layers-toggle', '.map-controls-toggle', '[data-testid="tm-toggle"]'];
-    const out = [];
-    for (const s of sels) {
-      const e = document.querySelector(s);
-      if (!e) { out.push(s + ' missing'); continue; }
-      const r = e.getBoundingClientRect();
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      if (!(top === e || e.contains(top) || (top && top.contains(e)))) out.push(s + ' covered by ' + (top && (top.className || top.tagName)));
-    }
-    const p = document.querySelector('[data-testid="tm-panel"]').getBoundingClientRect();
-    const m = document.getElementById('leaflet-map').getBoundingClientRect();
-    if (p.left < m.left || p.right > m.right + 0.5 || p.top < m.top || p.bottom > m.bottom + 0.5) out.push('panel outside the map ' + JSON.stringify([p.left, p.top, p.right, p.bottom]));
-    const small = [...document.querySelectorAll('.tm-panel button, .tm-panel .tm-foreign')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).map((b) => b.className);
-    return { out, small };
-  });
+  const cover = await coverCheck(page);
   assert(cover.out.length === 0, `${label}: no map control covered (${cover.out.join('; ') || 'ok'})`);
   if (touch) assert(cover.small.length === 0, `${label}: every panel control is at least 44px (${cover.small.join(',') || 'ok'})`);
+
+  // The legend: the roles in the data, in the dots' colours, then the states.
+  const LEGEND = ['Repeaters', 'Companions', 'Room Servers', 'New this month', 'Fading: silent > 30 days'];
+  let lg = await legend(page);
+  assert(JSON.stringify(lg.labels) === JSON.stringify(LEGEND), `${label}: legend labels ${JSON.stringify(lg.labels)}`);
+  assert(lg.under, `${label}: the legend is right under the counter`);
+  // December shows no companion (silent since September), so the dots have
+  // two of the three role colours; each is the legend's.
+  assert(lg.fills.length === 3 && JSON.stringify(lg.fills) === JSON.stringify(lg.roleColours) && lg.dotFills.length === 2 && lg.dotFills.every((f) => lg.fills.includes(f)),
+    `${label}: legend swatches are the role colours the dots use (${lg.fills.join(',')}; dots ${lg.dotFills.join(',')})`);
+  if (touch) {
+    assert(!lg.shown && lg.btnShown && lg.btnInHead && lg.expanded === 'false', `${label}: on a phone the legend is closed behind a Legend button in the header`);
+    const closedHeight = cover.panel.height;
+    await tap(page, touch, '[data-testid="tm-legend-btn"]');
+    lg = await legend(page);
+    assert(lg.shown && lg.expanded === 'true', `${label}: the Legend button opens it`);
+    const opened = await coverCheck(page);
+    assert(opened.out.length === 0, `${label}: opened, the legend covers no map control (${opened.out.join('; ') || 'ok'}); panel ${closedHeight} -> ${opened.panel.height} px, top ${opened.panel.top}`);
+    assert(lg.rows.every((hgt) => hgt <= 44), `${label}: legend rows ${lg.rows.join(',')} px`);
+    await tap(page, touch, '[data-testid="tm-legend-btn"]');
+    lg = await legend(page);
+    assert(!lg.shown && lg.expanded === 'false', `${label}: and closes it again`);
+    assert((await coverCheck(page)).panel.height === closedHeight, `${label}: closed, the panel is its old height`);
+  } else {
+    assert(lg.shown && !lg.btnShown, `${label}: on a wide screen the legend is open, no button`);
+    assert(lg.rows.length === 2 && lg.rows.every((hgt) => hgt <= 20), `${label}: two one-line rows (${lg.rows.join(',')} px)`);
+  }
 
   // Scrub: a tap at the slider's start is the first month (June).
   const box = await page.locator('[data-testid="tm-slider"]').boundingBox();
@@ -196,8 +252,10 @@ async function walk(browser, w, h, touch, theme) {
   await tap(page, touch, 'label[for="mcRole_repeater"]');
   assert(await waitText(page, '[data-testid="tm-counter"]', SEPT_NO_REPEATERS) === SEPT_NO_REPEATERS, `${label}: repeaters off: "${await counter(page)}"`);
   assert(await tmMarkers(page) === 2, `${label}: 2 markers without repeaters: ${await tmMarkers(page)}`);
+  assert(!(await legend(page)).labels.includes('Repeaters'), `${label}: the legend drops Repeaters (${(await legend(page)).labels.join(', ')})`);
   await tap(page, touch, 'label[for="mcRole_repeater"]');
   assert(await waitText(page, '[data-testid="tm-counter"]', SEPT) === SEPT, `${label}: repeaters back`);
+  assert((await legend(page)).labels[0] === 'Repeaters', `${label}: and in the legend again`);
   if (!controlsOpen) await tap(page, touch, '#mapControlsToggle');
 
   // Play, then pause.
@@ -217,6 +275,7 @@ async function walk(browser, w, h, touch, theme) {
   await page.waitForTimeout(200);
   assert(/^\d+ \w{3} 2026$/.test(await dateText(page)), `${label}: Day speed shows a day (${await dateText(page)})`);
   assert(/time=2026-\d\d-\d\d/.test(await hash(page)), `${label}: link has a day (${await hash(page)})`);
+  assert((await legend(page)).labels.includes('New this day'), `${label}: the legend says "New this day"`);
 
   // Close.
   await tap(page, touch, '.tm-close');
@@ -270,7 +329,7 @@ async function realEndpoint(browser) {
   const n = Array.isArray(body.k) ? body.k.length : -1;
   assert(res.status() === 200 && Number.isInteger(body.today) && n > 0 && !('nodes' in body), `200, columnar, ${n} nodes`);
   assert(['n', 'r', 'la', 'lo', 'f', 'l', 'x'].every((f) => Array.isArray(body[f]) && body[f].length === n), 'every column has one entry per node');
-  assert(body.k.every((k) => /^[0-9a-f]{8,64}$/.test(k)) && body.k.filter((k) => k.length < 64).length > 0, 'short hex keys (8+), full keys only for inactive nodes');
+  assert(body.k.every((k) => /^[0-9a-f]{8,63}$/.test(k)), 'every key is a short hex prefix (8+), inactive nodes too');
   assert(body.k.every((k, i) => typeof body.n[i] === 'string' && typeof body.r[i] === 'string' && typeof body.la[i] === 'number' && typeof body.lo[i] === 'number'
     && Number.isInteger(body.f[i]) && Number.isInteger(body.l[i]) && body.l[i] >= body.f[i]), 'entry types; l >= f');
   assert(body.f.every((f, i) => i === 0 || body.f[i - 1] <= f), 'sorted by first heard');
@@ -279,6 +338,16 @@ async function realEndpoint(browser) {
   const short = body.k.find((k) => k.length < 64);
   const nodeRes = await page.request.get(BASE + '/api/nodes/' + short);
   assert(nodeRes.status() === 200 && String(((await nodeRes.json()).node || {}).public_key || '').startsWith(short), `GET /api/nodes/${short} resolves the short key`);
+  // An inactive-only node's short key opens its inactive page (#199): the
+  // lookup falls back to inactive_nodes (the #199 seed's node).
+  const GONE = '0d3b3f382173a49eb0e3bb01ab2ea9b28601d9039e4bd52c55b91a8000cc092d';
+  const goneRes = await page.request.get(BASE + '/api/nodes/' + GONE.slice(0, 11));
+  const gone = await goneRes.json().catch(() => ({}));
+  assert(goneRes.status() === 404 && gone.inactive_node && gone.inactive_node.public_key === GONE, `GET /api/nodes/${GONE.slice(0, 11)}: the inactive node (${goneRes.status()})`);
+  await page.goto(BASE + '/#/nodes/' + GONE.slice(0, 11), { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => /Inactive node/.test(document.body.textContent), null, { timeout: 10000 }).catch(() => {});
+  const goneText = await page.evaluate(() => document.body.textContent);
+  assert(/Inactive node/.test(goneText) && goneText.includes(GONE), 'its node page is the inactive page, with the full key');
   await page.goto(BASE + '/#/map', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-testid="tm-toggle"]', { state: 'visible', timeout: 15000 });
   await page.click('[data-testid="tm-toggle"]');

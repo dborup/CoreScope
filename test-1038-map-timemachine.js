@@ -506,7 +506,7 @@ test('buildIndex for 3,000 nodes (a filter change) is cheap', () => {
 
 section('=== create(): the controller on the map ===');
 
-function harness(resp, opts) {
+function harness(resp, opts, env) {
   const doc = makeDoc();
   const frames = [];
   let now = 0, fetches = 0;
@@ -519,6 +519,7 @@ function harness(resp, opts) {
     cancelAnimationFrame: () => {},
     getComputedStyle: () => ({ getPropertyValue: (v) => ({ '--text': '#111111', '--text-muted': '#777777', '--mc-marker-stroke-color': ' #fafafa' })[v] || '' }),
   };
+  Object.assign(ctx, env || {});
   const T = load(ctx);
   const map = makeMap();
   const mount = new El('div');
@@ -529,7 +530,8 @@ function harness(resp, opts) {
     L, map, mount,
     fetchData: () => { fetches++; return Promise.resolve(resp); },
     roleEnabled: (r) => filters[r] !== false,
-    roleColor: (r) => ({ repeater: '#dc2626', companion: '#2563eb', room: '#15803d', sensor: '#b45309' })[r],
+    roleColor: (r) => ({ repeater: '#dc2626', companion: '#2563eb', room: '#15803d', sensor: '#b45309', observer: '#7c3aed' })[r],
+    roleLabel: (r) => ({ repeater: 'Repeaters', companion: 'Companions', room: 'Room Servers', sensor: 'Sensors', observer: 'Observers' })[r],
     writeLink: (st) => links.push(st && plain(st)),
     onOpen: () => opened++,
     onClose: () => closed++,
@@ -803,6 +805,129 @@ test('the toggle button opens and closes it, and says so', async () => {
   btn.fire('click');
   assert.strictEqual(h.tm.isOpen(), false);
   assert.strictEqual(btn.getAttribute('aria-pressed'), 'false');
+});
+
+section('=== the legend ===');
+
+// A fake matchMedia: one query list whose matches the test flips.
+function fakeMedia(matches) {
+  const mq = new Target();
+  mq.matches = matches;
+  mq.media = '(max-width: 640px)';
+  const media = (q) => (q === '(max-width: 640px)' ? mq : { matches: false, addEventListener() {}, removeEventListener() {} });
+  media.mq = mq;
+  return media;
+}
+const legendItems = (h) => h.panel().one('tm-legend').find('tm-legend-item');
+const legendText = (h) => legendItems(h).map((li) => li.textContent);
+const swatch = (li) => li.all().find((e) => e.tagName === 'CIRCLE');
+
+test('legendRoles: the roles in the data and the filter, in the map legend\'s order, unknown ones last', () => {
+  const on = () => true;
+  assert.deepStrictEqual(plain(TM.legendRoles(['sensor', 'companion', 'repeater', 'companion'], on)), ['repeater', 'companion', 'sensor']);
+  assert.deepStrictEqual(plain(TM.legendRoles(['unknown', 'observer', 'room', 'zz', 'repeater'], on)), ['repeater', 'room', 'observer', 'unknown', 'zz']);
+  assert.deepStrictEqual(plain(TM.legendRoles(['repeater', 'companion'], (r) => r !== 'repeater')), ['companion']);
+  assert.deepStrictEqual(plain(TM.legendRoles([], on)), []);
+});
+
+test('the legend: the roles shown in their colours, then new and fading, drawn as the dots are; text only', async () => {
+  const today = D('2026-12-15');
+  const rows = [node('a', 'repeater', D('2026-07-14'), today), node('b', 'companion', D('2026-09-01'), today),
+    node('c', 'observer', D('2026-11-20'), today), node('d', 'companion', D('2026-11-21'), today)];
+  const h = harness(response(rows, today));
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const legend = h.panel().one('tm-legend');
+  assert.strictEqual(legend.hidden, false, 'open on a wide screen');
+  const kids = h.panel().children.map((c) => c.className);
+  assert.strictEqual(kids.indexOf('tm-legend'), kids.indexOf('tm-now') + 1, 'right under the counter: ' + kids.join(', '));
+  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Observers', 'New this month', 'Fading: silent > 30 days']);
+  const items = legendItems(h);
+  assert.deepStrictEqual(items.map((li) => li.getAttribute('data-role') || li.getAttribute('data-state')), ['repeater', 'companion', 'observer', 'new', 'faded']);
+  const colours = { text: '#111111', muted: '#777777', stroke: '#fafafa' };
+  const want = [
+    h.T.markerStyle(h.T.ACTIVE, '#dc2626', h.T.LEGEND_ZOOM, colours),
+    h.T.markerStyle(h.T.ACTIVE, '#2563eb', h.T.LEGEND_ZOOM, colours),
+    h.T.markerStyle(h.T.ACTIVE, '#7c3aed', h.T.LEGEND_ZOOM, colours),
+    h.T.markerStyle(h.T.NEW, '#dc2626', h.T.LEGEND_ZOOM, colours),
+    h.T.markerStyle(h.T.FADED, '#dc2626', h.T.LEGEND_ZOOM, colours),
+  ];
+  items.forEach((li, i) => {
+    const c = swatch(li), w = want[i];
+    assert.ok(c, 'a swatch circle in ' + li.textContent);
+    assert.deepStrictEqual([c.getAttribute('r'), c.getAttribute('fill'), c.getAttribute('fill-opacity'), c.getAttribute('stroke'), c.getAttribute('stroke-width'), c.getAttribute('stroke-opacity')],
+      [String(w.radius), w.fillColor, String(w.fillOpacity), w.color, String(w.weight), String(w.opacity)], li.textContent);
+  });
+  assert.ok(items.every((li) => li.all().filter((e) => e.tagName === 'SVG').every((svg) => svg.getAttribute('aria-hidden') === 'true')), 'swatches are decoration');
+  assert.strictEqual(htmlWrites, 0, 'no innerHTML');
+});
+
+test('the legend follows the role filter and the step, and is not rebuilt per frame', async () => {
+  const today = D('2026-12-15');
+  const h = harness(synthetic(300, 3, today));
+  h.tm.open({ cursor: D('2026-06-30'), speed: 'month', play: false, foreign: true });
+  await flush();
+  h.frame();
+  assert.deepStrictEqual(legendText(h), ['Repeaters', 'Companions', 'Room Servers', 'Sensors', 'New this month', 'Fading: silent > 30 days']);
+  const first = legendItems(h)[0];
+  h.tm.seek(D('2026-08-31'));
+  h.frame();
+  assert.strictEqual(legendItems(h)[0], first, 'a step keeps the legend');
+  h.filters.repeater = false;
+  h.filters.sensor = false;
+  h.tm.refilter();
+  assert.deepStrictEqual(legendText(h), ['Companions', 'Room Servers', 'New this month', 'Fading: silent > 30 days']);
+  assert.strictEqual(swatch(legendItems(h)[2]).getAttribute('fill'), '#2563eb', 'the states take the first role shown');
+  for (const r of ['companion', 'room']) h.filters[r] = false;
+  h.tm.refilter();
+  assert.deepStrictEqual(legendText(h), ['New this month', 'Fading: silent > 30 days']);
+  assert.strictEqual(swatch(legendItems(h)[0]).getAttribute('fill'), '#777777', 'no role shown: --text-muted');
+  for (const r of ['companion', 'room']) h.filters[r] = true;
+  h.tm.refilter();
+  h.panel().find('tm-speed-btn').find((b) => b.getAttribute('data-speed') === 'week').fire('click');
+  h.frame();
+  assert.deepStrictEqual(legendText(h).slice(-2), ['New this week', 'Fading: silent > 30 days']);
+});
+
+test('on a phone the legend is closed behind a Legend button in the header, and opens and closes', async () => {
+  const today = D('2026-12-15');
+  const media = fakeMedia(true);
+  const h = harness(synthetic(100, 5, today), null, { matchMedia: media });
+  h.tm.open(null);
+  await flush();
+  h.frame();
+  const legend = h.panel().one('tm-legend');
+  const btn = h.panel().one('tm-head').one('tm-legend-btn');
+  assert.strictEqual(legend.hidden, true, 'closed by default on a phone');
+  assert.strictEqual(btn.hidden, false);
+  assert.strictEqual(btn.textContent, 'Legend');
+  assert.strictEqual(btn.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(btn.getAttribute('aria-controls'), legend.getAttribute('id'));
+  assert.ok(legend.getAttribute('id'), 'the legend has an id');
+  btn.fire('click');
+  assert.strictEqual(legend.hidden, false);
+  assert.strictEqual(btn.getAttribute('aria-expanded'), 'true');
+  btn.fire('click');
+  assert.strictEqual(legend.hidden, true);
+  // Turned to a wide screen: always shown, no button; and back.
+  media.mq.matches = false;
+  media.mq.fire('change');
+  assert.strictEqual(legend.hidden, false);
+  assert.strictEqual(btn.hidden, true);
+  media.mq.matches = true;
+  media.mq.fire('change');
+  assert.strictEqual(legend.hidden, true);
+  assert.strictEqual(btn.hidden, false);
+  h.tm.close();
+  assert.strictEqual((media.mq.listeners.change || []).length, 0, 'the media listener is removed');
+  // A wide screen: no button, the legend open.
+  const w = harness(synthetic(100, 5, today), null, { matchMedia: fakeMedia(false) });
+  w.tm.open(null);
+  await flush();
+  w.frame();
+  assert.strictEqual(w.panel().one('tm-legend').hidden, false);
+  assert.strictEqual(w.panel().one('tm-legend-btn').hidden, true);
 });
 
 (async () => {

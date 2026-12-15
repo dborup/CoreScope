@@ -17,6 +17,12 @@
  *   active  f < lo and l >= lo (heard in or after this period)
  *   faded   l < lo and l >= lo - FADE_DAYS (gone silent)
  * The counter is "N active, M new this <period>" (active includes new).
+ * Under it a legend: the roles in the data and the role filter, in their
+ * colours, then "new" and "fading", each swatch drawn with the dots' own
+ * markerStyle so it cannot differ from the map. (The static map legend's
+ * makeRoleMarkerSVG draws role shapes, which these dots do not have.) On
+ * a phone it is closed behind a Legend button in the header row, so the
+ * panel is no taller until asked.
  *
  * Perf (AGENTS.md rule 0), at ~3K nodes:
  *   - buildIndex sorts the included node ids by f and by l once per filter
@@ -63,6 +69,14 @@
   var NOTE = 'First heard by MeshView: more observers also make nodes appear.';
   var SPEED_LABEL = { day: 'Day', week: 'Week', month: 'Month' };
   var LINK_KEYS = { time: 1, speed: 1, play: 1, foreign: 1 };
+  // The legend: roles in the static map legend's order (roles.js
+  // ROLE_LABELS); a role the data has beyond these follows, by name. Its
+  // swatches are drawn at LEGEND_ZOOM's size (a 10 px dot, a 12 px new
+  // one). Below LEGEND_NARROW (a phone) it is closed behind a button.
+  var LEGEND_ORDER = ['repeater', 'companion', 'room', 'sensor', 'observer'];
+  var LEGEND_ZOOM = 10;
+  var LEGEND_NARROW = '(max-width: 640px)';
+  var legendSeq = 0;
 
   // ── Dates: UTC day numbers (days since 1970-01-01) ───────────────────
 
@@ -266,6 +280,20 @@
     return { radius: r, color: colours.stroke, weight: 1, opacity: 0.5, fillColor: fill, fillOpacity: 0.85 };
   }
 
+  // legendRoles: the roles of the legend, from the roles in the data
+  // (repeats allowed) and the map's role filter.
+  function legendRoles(present, enabled) {
+    var seen = {}, extra = [];
+    for (var i = 0; i < present.length; i++) {
+      var r = present[i];
+      if (seen[r]) continue;
+      seen[r] = 1;
+      if (LEGEND_ORDER.indexOf(r) < 0) extra.push(r);
+    }
+    return LEGEND_ORDER.filter(function (r) { return seen[r]; }).concat(extra.sort())
+      .filter(function (r) { return !enabled || enabled(r); });
+  }
+
   // ── Visible at time t ────────────────────────────────────────────────
 
   function stateOf(f, l, p, fade) {
@@ -374,6 +402,7 @@
    *   fetchData()      a Promise of the /api/nodes/timeline response
    *   roleEnabled(r)   the map's role filter
    *   roleColor(r)     the role's colour (ROLE_COLORS)
+   *   roleLabel(r)     the role's legend label (ROLE_LABELS)
    *   writeLink(st)    the deep link changed (null: closed)
    *   onOpen, onClose  the mode opened / closed (the map hides its markers)
    *   now, setTimeout, clearTimeout   injectable clock (tests) */
@@ -394,6 +423,8 @@
     var linkTimer = null, lastLinkWrite = -Infinity;
     var group = null, renderer = null, panel = null, ui = {}, toggle = null, toggleBtn = null, unwatch = null;
     var colours = null, zoom = MARKER_ZOOM0;
+    var roles = [], legendSig = '', legendOpen = false;
+    var narrowMq = root.matchMedia ? root.matchMedia(LEGEND_NARROW) : null;
     var stats = { frames: 0, adds: 0, removes: 0, restyles: 0, examined: 0 };
 
     function cssVar(name) {
@@ -439,6 +470,11 @@
       close.setAttribute('aria-label', 'Close the time machine');
       close.appendChild(icon(doc, 'x'));
       close.addEventListener('click', function () { closeMode(); });
+      ui.legendBtn = el(doc, 'button', 'tm-legend-btn', 'Legend');
+      ui.legendBtn.type = 'button';
+      ui.legendBtn.setAttribute('data-testid', 'tm-legend-btn');
+      ui.legendBtn.addEventListener('click', function () { legendOpen = !legendOpen; syncLegendOpen(); });
+      head.appendChild(ui.legendBtn);
       head.appendChild(close);
       panel.appendChild(head);
 
@@ -451,6 +487,16 @@
       now1.appendChild(ui.date);
       now1.appendChild(ui.counter);
       panel.appendChild(now1);
+
+      ui.legend = el(doc, 'div', 'tm-legend');
+      ui.legend.setAttribute('id', 'tm-legend-' + (++legendSeq));
+      ui.legend.setAttribute('data-testid', 'tm-legend');
+      ui.legendBtn.setAttribute('aria-controls', ui.legend.getAttribute('id'));
+      panel.appendChild(ui.legend);
+      legendOpen = false;
+      legendSig = '';
+      if (narrowMq && narrowMq.addEventListener) narrowMq.addEventListener('change', syncLegendOpen);
+      syncLegendOpen();
 
       ui.slider = el(doc, 'input', 'tm-slider');
       ui.slider.type = 'range';
@@ -500,6 +546,65 @@
       if (L.DomEvent) { L.DomEvent.disableClickPropagation(panel); L.DomEvent.disableScrollPropagation(panel); }
       opts.mount.appendChild(panel);
     }
+    // ── legend ──
+    // syncLegendOpen: a wide screen always shows it; a phone shows it while
+    // the Legend button is pressed.
+    function syncLegendOpen() {
+      if (!ui.legend) return;
+      var narrow = !!(narrowMq && narrowMq.matches);
+      var shown = !narrow || legendOpen;
+      ui.legend.hidden = !shown;
+      ui.legendBtn.hidden = !narrow;
+      ui.legendBtn.setAttribute('aria-expanded', shown ? 'true' : 'false');
+    }
+    // syncLegend: rebuilt only when what it shows changed (roles, step,
+    // colours), so a play frame costs one string compare.
+    function syncLegend() {
+      if (!ui.legend || !colours) return;
+      var shown = legendRoles(roles, opts.roleEnabled);
+      var sig = st.speed + '|' + colours.text + '|' + colours.muted + '|' + colours.stroke + '|' +
+        shown.map(function (r) { return r + ':' + roleColour(r); }).join(',');
+      if (sig === legendSig) return;
+      legendSig = sig;
+      ui.legend.textContent = '';
+      var list = el(doc, 'ul', 'tm-legend-row');
+      shown.forEach(function (r) {
+        var item = legendItem(ACTIVE, roleColour(r), (opts.roleLabel && opts.roleLabel(r)) || r);
+        item.setAttribute('data-role', r);
+        list.appendChild(item);
+      });
+      ui.legend.appendChild(list);
+      // The states in the first role's colour: a grey dot would hide the
+      // new one's ring, which is what tells it apart on the map.
+      var fill = shown.length ? roleColour(shown[0]) : colours.muted;
+      var stateRow = el(doc, 'ul', 'tm-legend-row');
+      stateRow.appendChild(legendItem(NEW, fill, 'New this ' + st.speed)).setAttribute('data-state', 'new');
+      stateRow.appendChild(legendItem(FADED, fill, 'Fading: silent > ' + FADE_DAYS + ' days')).setAttribute('data-state', 'faded');
+      ui.legend.appendChild(stateRow);
+    }
+    // legendItem: a swatch drawn with the dots' own style, and its label.
+    function legendItem(s, fill, label) {
+      var item = el(doc, 'li', 'tm-legend-item');
+      var ns = 'http://www.w3.org/2000/svg';
+      var svg = doc.createElementNS(ns, 'svg');
+      svg.setAttribute('class', 'tm-legend-swatch');
+      svg.setAttribute('viewBox', '0 0 14 14');
+      svg.setAttribute('aria-hidden', 'true');
+      var c = doc.createElementNS(ns, 'circle');
+      var m = markerStyle(s, fill, LEGEND_ZOOM, colours);
+      c.setAttribute('cx', '7');
+      c.setAttribute('cy', '7');
+      c.setAttribute('r', String(m.radius));
+      c.setAttribute('fill', m.fillColor);
+      c.setAttribute('fill-opacity', String(m.fillOpacity));
+      c.setAttribute('stroke', m.color);
+      c.setAttribute('stroke-width', String(m.weight));
+      c.setAttribute('stroke-opacity', String(m.opacity));
+      svg.appendChild(c);
+      item.appendChild(svg);
+      item.appendChild(el(doc, 'span', null, label));
+      return item;
+    }
     function setStatus(text) {
       ui.status.textContent = text || '';
       ui.status.hidden = !text;
@@ -523,6 +628,7 @@
       var label = labelFor(st.cursor, st.speed);
       ui.date.textContent = label;
       ui.counter.textContent = counterText(countsAt(index, period, FADE_DAYS), st.speed);
+      syncLegend();
       ui.slider.max = String(range.count - 1);
       ui.slider.value = String(indexOf(range, st.cursor));
       ui.slider.setAttribute('aria-valuetext', label);
@@ -634,6 +740,7 @@
       if (!isOpen || !data) return;
       readColours();
       restyleShown();
+      syncLegend();
     }
     function restyleShown() {
       for (var i = 0; i < data.n; i++) if (states[i] !== ABSENT) markers[i].setStyle(styleFor(i, states[i]));
@@ -700,11 +807,12 @@
       load().then(function (d) {
         if (gen !== generation || !isOpen) return;
         data = d;
+        roles = legendRoles(d.role, null);
         if (markers.length !== d.n) markers = new Array(d.n);
         states = new Uint8Array(d.n);
         readColours();
         if (!unwatch && root.ThemeWatch && root.ThemeWatch.watch) {
-          unwatch = root.ThemeWatch.watch(function () { return cssVar('--text') + '|' + cssVar('--mc-marker-stroke-color') + '|' + SPEEDS.length + '|' + (opts.roleColor ? ['repeater', 'companion', 'room', 'sensor'].map(opts.roleColor).join(',') : ''); }, restyle);
+          unwatch = root.ThemeWatch.watch(function () { return cssVar('--text') + '|' + cssVar('--mc-marker-stroke-color') + '|' + SPEEDS.length + '|' + (opts.roleColor ? LEGEND_ORDER.map(opts.roleColor).join(',') : ''); }, restyle);
         }
         range = buildRange(d.minDay, d.today, st.speed);
         if (!link) st.cursor = range.end;
@@ -733,6 +841,7 @@
       if (map.off) map.off('zoomend', onZoom);
       if (states) states.fill(0);
       period = null;
+      if (narrowMq && narrowMq.removeEventListener) narrowMq.removeEventListener('change', syncLegendOpen);
       if (panel) { panel.remove(); panel = null; ui = {}; }
     }
     function closeMode() {
@@ -799,6 +908,7 @@
     labelFor: labelFor, counterText: counterText,
     parseLink: parseLink, withLinkParams: withLinkParams,
     decode: decode, markerRadius: markerRadius, markerStyle: markerStyle,
+    LEGEND_ZOOM: LEGEND_ZOOM, legendRoles: legendRoles,
     stateOf: stateOf, buildIndex: buildIndex, countsAt: countsAt,
     diffStep: diffStep, diffAll: diffAll,
     create: create,

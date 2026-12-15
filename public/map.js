@@ -4315,6 +4315,7 @@
       fetchData: function () { return api('/nodes/timeline', { ttl: 60000 }); },
       roleEnabled: function (role) { return filters[role] !== false; },
       roleColor: function (role) { return ROLE_COLORS[role]; },
+      roleLabel: function (role) { return ROLE_LABELS[role]; },
       writeLink: function (st) {
         try {
           history.replaceState(history.state, '', location.pathname + location.search + TM.withLinkParams(location.hash, st));

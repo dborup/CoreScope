@@ -7422,9 +7422,31 @@ body.embed .warmup-pills { display: none !important; }
 .tm-status { margin: 4px 0 0; }
 .tm-status[hidden] { display: none; }
 .tm-note { margin: 2px 0 0; color: var(--text-muted); font-size: 0.85em; }
+/* The legend: two compact rows under the counter (roles; new and fading).
+ * On a phone its button sits in the header row, so it costs no height
+ * until opened. */
+.tm-legend { margin: 2px 0 0; font-size: 0.85em; }
+.tm-legend[hidden] { display: none; }
+.tm-legend-row { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 0; padding: 0; list-style: none; }
+.tm-legend-item { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.tm-legend-swatch { width: 14px; height: 14px; flex: none; }
+.tm-legend-btn {
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tm-legend-btn[hidden] { display: none; }
+.tm-legend-btn[aria-expanded="true"] { background: var(--selected-bg); }
+.tm-legend-btn:focus-visible { outline: 2px solid var(--accent, var(--link-color)); outline-offset: 2px; }
 @media (pointer: fine) {
   .tm-close, .tm-play { min-width: 32px; min-height: 32px; }
-  .tm-speed-btn, .tm-foreign { min-height: 32px; }
+  .tm-speed-btn, .tm-foreign, .tm-legend-btn { min-height: 32px; }
 }
 .tm-popup-body { display: grid; gap: 2px; }
 .tm-popup-role { color: var(--text-muted); text-transform: capitalize; }
