@@ -112,11 +112,14 @@ type MyMeshDay struct {
 }
 
 // MyMeshHeard is the node's Heard By, hidden observers removed: the counts of
-// both lists and the top direct observers (most packets first).
+// both lists, the direct receptions over every direct observer (the card's
+// "Direct SNR · N receptions", which top alone undercounts past 5 rows) and
+// the top direct observers (most packets first).
 type MyMeshHeard struct {
-	DirectCount int                   `json:"directCount"`
-	RelayCount  int                   `json:"relayCount"`
-	Top         []MyMeshHeardObserver `json:"top"`
+	DirectCount      int                   `json:"directCount"`
+	RelayCount       int                   `json:"relayCount"`
+	DirectReceptions int                   `json:"directReceptions"`
+	Top              []MyMeshHeardObserver `json:"top"`
 }
 
 // MyMeshHeardObserver is one direct observer. LastHeard is the first_seen of
@@ -571,6 +574,9 @@ func (s *Server) myMeshSummary(ctx context.Context, keys []string, now time.Time
 
 func myMeshHeardOf(direct []HeardDirectObserver, relay []HeardRelayObserver) *MyMeshHeard {
 	h := &MyMeshHeard{DirectCount: len(direct), RelayCount: len(relay), Top: make([]MyMeshHeardObserver, 0, min(len(direct), myMeshTopObservers))}
+	for _, o := range direct {
+		h.DirectReceptions += o.PacketCount
+	}
 	for _, o := range direct[:min(len(direct), myMeshTopObservers)] {
 		h.Top = append(h.Top, MyMeshHeardObserver{ID: o.ObserverID, Name: o.ObserverName, SNR: o.AvgSnr, Count: o.PacketCount,
 			LastHeard: timestampPointer(o.lastHeard), CanRelay: o.CanRelay})
@@ -725,8 +731,9 @@ func myMeshSummarySchemas() map[string]*openAPISchema {
 			Type:        "object",
 			Description: "Heard By (#76) with hidden observers removed.",
 			Properties: map[string]*openAPISchema{
-				"directCount": count("Observers that received the node's own transmission."),
-				"relayCount":  count("Observers that saw only other evidence."),
+				"directCount":      count("Observers that received the node's own transmission."),
+				"relayCount":       count("Observers that saw only other evidence."),
+				"directReceptions": count("Direct receptions summed over every direct observer (not only top)."),
 				"top": {Type: "array", Description: "At most 5 direct observers, most packets first.", Items: &openAPISchema{Type: "object", Properties: map[string]*openAPISchema{
 					"id": str(""), "name": str(""), "snr": {Type: "number", Nullable: true}, "count": count(""),
 					"lastHeard": nstr("first_seen of the newest transmission it received directly."),

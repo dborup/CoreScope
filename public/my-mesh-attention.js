@@ -23,16 +23,19 @@
 
 (function (root) {
   // Clock skew: the fleet snapshot's severity (the Nodes page's scale) to
-  // an attention severity. 'ok' and anything unknown is not an item.
-  // no_clock (an RTC never set, common on repeaters) is medium: the node
-  // works, its timestamps do not; a set clock that is hours off is high.
+  // an attention severity. 'ok' and anything unknown is not an item; a set
+  // clock that is hours off is high. no_clock (an RTC never set, common on
+  // repeaters) is not an item either (owner decision, PR #1332 F3): it is
+  // muted information, as on the Nodes page and in Analytics (clockInfo).
   var SKEW_SEVERITY = {
     warning: 'medium',
     bimodal_clock: 'medium',
-    no_clock: 'medium',
     critical: 'high',
     absurd: 'high'
   };
+  // roles.js SKEW_SEVERITY_COLORS: a severity drawn in this colour there is
+  // information, not a problem.
+  var MUTED = 'var(--text-muted)';
   // Observer score floor (Q3: "below a threshold"): under the Observers
   // list's warn band (ObserverScoreUI.band: < 60 is 'bad').
   var SCORE_FLOOR = 60;
@@ -140,6 +143,19 @@
     return out;
   }
 
+  /**
+   * clockInfo(entry) -> { severity, label, color, text } for a clock
+   * severity that the shared roles.js mapping (SKEW_SEVERITY_COLORS /
+   * SKEW_SEVERITY_LABELS) draws muted, today no_clock; null otherwise (a
+   * real problem is an attention item instead).
+   */
+  function clockInfo(e) {
+    var sev = e && e.skewSeverity;
+    var colors = root && root.SKEW_SEVERITY_COLORS, labels = root && root.SKEW_SEVERITY_LABELS;
+    if (!sev || SKEW_SEVERITY[sev] || !colors || colors[sev] !== MUTED) return null;
+    return { severity: sev, label: (labels && labels[sev]) || sev, color: colors[sev], text: SKEW_TEXT[sev] || '' };
+  }
+
   function compare(a, b) {
     return (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) ||
       (RULE_RANK[a.rule] - RULE_RANK[b.rule]) ||
@@ -176,16 +192,20 @@
   /**
    * strip(entries) -> the summary strip's counts, from the same statuses
    * as the cards: { total, healthy, degraded, quiet, silent, unknown,
-   * lastHeardAt }. quiet is the degraded status of a quiet role (shown as
-   * "Quiet" on its card); unknown is a node the server does not know.
+   * failed, lastHeardAt }. quiet is the degraded status of a quiet role
+   * (shown as "Quiet" on its card); unknown is a node the server does not
+   * know; failed is one whose data did not load (entry.loadError: the
+   * request failed, or the key was not sent), which says nothing about
+   * whether it was heard (#1303 M2 review F2).
    */
   function strip(entries) {
-    var c = { total: 0, healthy: 0, degraded: 0, quiet: 0, silent: 0, unknown: 0, lastHeardAt: null };
+    var c = { total: 0, healthy: 0, degraded: 0, quiet: 0, silent: 0, unknown: 0, failed: 0, lastHeardAt: null };
     var newest = null;
     (Array.isArray(entries) ? entries : []).forEach(function (e) {
       if (!e) return;
       c.total++;
-      if (e.status === 'healthy') c.healthy++;
+      if (e.loadError) c.failed++;
+      else if (e.status === 'healthy') c.healthy++;
       else if (e.status === 'degraded') { if (e.quiet) c.quiet++; else c.degraded++; }
       else if (e.status === 'silent') c.silent++;
       else c.unknown++;
@@ -201,6 +221,7 @@
     if (c.quiet) parts.push(c.quiet + ' quiet');
     parts.push(c.silent + ' silent');
     if (c.unknown) parts.push(c.unknown + ' not heard yet');
+    if (c.failed) parts.push(c.failed + ' could not load');
     return parts;
   }
 
@@ -210,6 +231,7 @@
     TITLES: TITLES,
     entryOf: entryOf,
     itemsOf: itemsOf,
+    clockInfo: clockInfo,
     build: build,
     strip: strip,
     stripParts: stripParts

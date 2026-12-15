@@ -166,10 +166,9 @@ async function render(page, responses, width, height) {
       await page.mouse.move(0, 0); // keep :hover off the border-colour probe
       const labels = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-lbl').allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim());
       const vals = async i => (await cards.nth(i).locator('.mnc-metrics .mnc-val').allInnerTexts()).map(t => t.trim());
-      // #1303 M2: the summary lists the top 5 direct observers and the
-      // count; with 51 the reception total is not known, so the label states
-      // no count rather than an undercount (directRows in my-mesh-overview.js).
-      assert.deepEqual(await labels(0), ['All traffic · 24 h', 'Direct observers', 'Direct SNR']);
+      // #1303 M2 (PR #1332 review F5): the summary lists the top 5 of the 51
+      // direct observers, and heard.directReceptions keeps the total.
+      assert.deepEqual(await labels(0), ['All traffic · 24 h', 'Direct observers', 'Direct SNR · 30 receptions']);
       assert.deepEqual(await vals(0), ['35 +25%', '51', '-3.3 dB']);
       assert.deepEqual(await labels(1), ['All traffic · 24 h', 'Direct observers', 'Direct SNR']);
       assert.deepEqual(await vals(1), ['≥ 35', '1', '-3.3 dB'], 'an incomplete window is a lower bound, and an unknown sample size prints no n=');

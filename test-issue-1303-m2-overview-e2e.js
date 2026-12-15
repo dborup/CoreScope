@@ -20,12 +20,19 @@
  *   4. Requests per render: 4 (summary, observers, clock-skew, stats) for
  *      24 and for 200 nodes; "Show more" asks nothing.
  *   5. Keyed re-render: adding a node touches only the new card
- *      (MutationObserver count).
+ *      (MutationObserver count), with the stub AND with the real server,
+ *      whose every answer has new window bounds (PR #1332 review F1).
  *   6. Review fixes: a later observer card gets its own score (F1), an
  *      opened advert check survives the level toggle (F3), and pending
  *      advert intervals are asked for again until filled (F2).
- *   7. Perf bound: building and drawing 200 nodes takes < 150 ms.
- *   8. The real fixture summary draws a card per key with no /health call.
+ *   7. PR #1332 review round: 201 local keys send 200 and the 201st card
+ *      alone fails (F2a); a key that is not 64 hex fails alone (F2b); a long
+ *      attention group pages and "Show all" asks nothing (F4); a focused
+ *      attention item keeps focus over a re-render (N2).
+ *   8. Perf bound: building and drawing 200 nodes takes < PERF_BOUND_MS,
+ *      and 200 nodes cost less than RATIO_BOUND x 24 nodes (both draw one
+ *      page of cards, so the extra is the model and the attention list).
+ *   9. The real fixture summary draws a card per key with no /health call.
  *
  * Usage: BASE_URL=http://localhost:13581 node test-issue-1303-m2-overview-e2e.js
  */
@@ -36,7 +43,12 @@ const { RULES_DESKTOP, RULES_MOBILE } = require('./test-a11y-axe-1668.js');
 const { summaryFor, postedKeys } = require('./tests/e2e-my-mesh-summary.js');
 
 const BASE = process.env.BASE_URL || 'http://localhost:13581';
-const PERF_BOUND_MS = 150;
+// review F4: measured (median of 9) 7.7 ms here and 154 ms under a 20x CPU
+// throttle, the profile of the slow review VM (374 ms before the fix).
+const PERF_BOUND_MS = 250;
+// 24 and 200 nodes both draw one page of cards: 1.2-1.4 after the fix,
+// 2.2-2.4 when the whole attention list (or every card's sig) is built.
+const RATIO_BOUND = 1.8;
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -87,14 +99,15 @@ const DEVIATING = {
 //   K1 owned repeater, no position          → owned, low
 //   K2 owned room, clock critical           → owned, high
 //   K3 watched repeater, silent 10 days     → watched, high
-//   K4 watched companion, an observer       (the clock-skew request)
+//   K4 watched companion, an observer, no_clock (muted info, no item)
 //   K5 watched repeater, clock warning, adverts off → watched, medium ×2
 //   K6 watched, unknown to the server       → "not heard yet"
 const SIX = {
   [K(1)]: entry(K(1), XSS_NODE, 'repeater', 60e3, { hasPosition: false }),
   [K(2)]: entry(K(2), 'Club room', 'room', 120e3, { clockSkew: { severity: 'critical', skewSec: 7200, sampleCount: 9 } }),
   [K(3)]: entry(K(3), 'Hill', 'repeater', 10 * 86400e3),
-  [K(4)]: entry(K(4), 'Pocket', 'companion', 30e3),
+  // PR #1332 F3: no_clock is muted card information, never an item.
+  [K(4)]: entry(K(4), 'Pocket', 'companion', 30e3, { clockSkew: { severity: 'no_clock', skewSec: -2e7, sampleCount: 3 } }),
   [K(5)]: entry(K(5), 'Harbour', 'repeater', 90e3, { clockSkew: { severity: 'warning', skewSec: 600, sampleCount: 9 }, advertIntervals: DEVIATING, advertRouteBackfill: { status: 'complete' } }),
 };
 const SIX_KEYS = [1, 2, 3, 4, 5, 6].map(K);
@@ -118,7 +131,8 @@ async function newCtx(browser, o) {
     apply();
     document.addEventListener('DOMContentLoaded', apply);
   }, [o.theme || 'light', o.local || null]);
-  const rec = { summary: [], health: 0, observers: 0, skew: 0, stats: 0, other: [] };
+  const rec = { summary: [], health: 0, observers: 0, skew: 0, stats: 0, other: [], summaryStatus: [] };
+  ctx.on('response', (res) => { if (pathOf(res.url()) === '/api/my-mesh/summary') rec.summaryStatus.push(res.status()); });
   const json = (r, body, status) => r.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
   const byKey = o.entries || SIX;
   await ctx.route((u) => pathOf(u).startsWith('/api/'), async (r) => {
@@ -155,8 +169,11 @@ async function newCtx(browser, o) {
   });
   return { ctx, rec };
 }
-async function newPage(ctx) {
+async function newPage(ctx, o) {
   const page = await ctx.newPage();
+  // A fixed client clock: every "… ago" text stays the same during a step,
+  // while timers run (the real server keeps its own clock).
+  if (o && o.fixedClock) await page.clock.setFixedTime(new Date());
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|tile/i.test(m.text())) errors.push(m.text()); });
@@ -213,6 +230,11 @@ async function main() {
           await page.waitForFunction(() => location.hash.includes('watched=1'));
           eq(await page.locator('.mm-watched').evaluate((d) => d.open), true, 'opened by the tap');
           eq(await itemsOf(page, 'watched'), ['silent:' + K(3).slice(0, 2), 'clock:' + K(5).slice(0, 2), 'adverts:' + K(5).slice(0, 2)], 'watched order');
+          // F3: K4's never-set clock is a muted line on its card, not an item.
+          const clk = page.locator('.my-node-card[data-key="' + K(4) + '"] .mnc-clock');
+          eq(await clk.innerText(), 'Clock: No Clock · clock never set', 'muted clock info on the card');
+          eq(await clk.evaluate((e) => getComputedStyle(e).color === getComputedStyle(document.documentElement).getPropertyValue('--text-muted').trim()
+            || e.style.color === 'var(--text-muted)'), true, 'the roles.js muted colour');
           // 44 px targets.
           const small = await page.$$eval('.mm-att-link, .mm-watched-summary', (els) => els.map((e) => e.getBoundingClientRect()).filter((r) => r.height < 44 || r.width < 44).length);
           eq(small, 0, 'targets under 44 px');
@@ -309,41 +331,130 @@ async function main() {
       });
     }
 
-    await step('keyed re-render: adding a node touches only the new card', async () => {
-      const local = [1, 3, 4, 5].map(K);
-      const { ctx, rec } = await newCtx(browser, { local });
+    for (const real of [false, true]) {
+      await step('keyed re-render' + (real ? ' (real server, review F1)' : '') + ': adding a node touches only the new card', async () => {
+        let local = [1, 3, 4, 5].map(K), added = K(2), addedName = 'Club room';
+        if (real) {
+          const res = await fetch(BASE + '/api/nodes?limit=5');
+          const keys = (await res.json()).nodes.map((n) => n.public_key);
+          local = keys.slice(0, 4); added = keys[4]; addedName = 'Fifth';
+        }
+        const { ctx, rec } = await newCtx(browser, { local, realSummary: real });
+        const { page, errors } = await newPage(ctx, { fixedClock: real });
+        await openHome(page);
+        await page.waitForFunction((n) => document.querySelectorAll('.my-node-card').length === n, local.length);
+        await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });
+        await page.waitForTimeout(300);
+        await page.evaluate(() => {
+          window.__muts = [];
+          const grid = document.getElementById('myNodesGrid');
+          window.__before = Array.from(grid.querySelectorAll('.my-node-card'));
+          new MutationObserver((ms) => ms.forEach((m) => window.__muts.push(m))).observe(grid, { childList: true, subtree: true, attributes: true, characterData: true });
+        });
+        await page.evaluate(([k, n]) => MyNodes.add(k, n), [added, addedName]);
+        await page.waitForSelector('.my-node-card[data-key="' + added + '"]', { timeout: 15000 });
+        await page.waitForTimeout(500);
+        const r = await page.evaluate((k) => {
+          const grid = document.getElementById('myNodesGrid');
+          const now = Array.from(grid.querySelectorAll('.my-node-card'));
+          const fresh = now.find((c) => c.dataset.key === k);
+          const old = window.__before;
+          return {
+            sameNodes: old.every((c) => c.isConnected),
+            touchedOld: window.__muts.filter((m) => old.some((c) => c.contains(m.target) || c === m.target)).length,
+            added: window.__muts.reduce((n, m) => n + Array.from(m.addedNodes).filter((x) => x.nodeType === 1).length, 0),
+            removed: window.__muts.reduce((n, m) => n + m.removedNodes.length, 0),
+            addedIsFresh: window.__muts.every((m) => Array.from(m.addedNodes).every((x) => x === fresh || fresh.contains(x))),
+            order: now.map((c) => c.dataset.key),
+          };
+        }, added);
+        eq({ sameNodes: r.sameNodes, touchedOld: r.touchedOld, removed: r.removed, addedIsFresh: r.addedIsFresh },
+          { sameNodes: true, touchedOld: 0, removed: 0, addedIsFresh: true }, 'mutations');
+        // The new card, and (real server) its own "Full names" reveal at most.
+        assert(r.added >= 1, 'the new card was added');
+        eq(r.order, local.concat([added]), 'card order');
+        eq(rec.summary.length, 2, 'the changed key set asked once more');
+        eq(rec.health, 0);
+        eq(errors, [], 'page errors');
+        await ctx.close();
+      });
+    }
+
+    await step('review F2a: 201 local keys send 200 (no 413); only the 201st card fails, and the strip says so', async () => {
+      const res = await fetch(BASE + '/api/nodes?limit=200');
+      const keys = (await res.json()).nodes.map((n) => n.public_key);
+      assert(keys.length === 200, 'the fixture has 200 nodes: ' + keys.length);
+      const extra = 'f0'.repeat(32);
+      const { ctx, rec } = await newCtx(browser, { local: keys.concat([extra]), realSummary: true });
       const { page, errors } = await newPage(ctx);
       await openHome(page);
-      await page.waitForFunction(() => !document.querySelector('[data-mnc-score-slot][aria-busy]'), null, { timeout: 15000 });
-      await page.waitForTimeout(300);
-      await page.evaluate(() => {
-        window.__muts = [];
-        const grid = document.getElementById('myNodesGrid');
-        window.__before = Array.from(grid.querySelectorAll('.my-node-card'));
-        new MutationObserver((ms) => ms.forEach((m) => window.__muts.push(m))).observe(grid, { childList: true, subtree: true, attributes: true, characterData: true });
-      });
+      await page.waitForFunction(() => /could not load/.test(document.querySelector('.mm-strip-counts').textContent), null, { timeout: 15000 });
+      eq(rec.summary[0].length, 200, 'the first 200 keys are sent');
+      assert(!rec.summary[0].includes(extra), 'the 201st key is not sent');
+      eq(rec.summaryStatus.filter((st) => st !== 200), [], 'every summary answer is 200');
+      const strip = await page.locator('.mm-strip-counts').innerText();
+      assert(/ of 201 active/.test(strip) && /· 1 could not load$/.test(strip) && !/not heard yet/.test(strip), 'strip: ' + strip);
+      // The first page's cards loaded (each fixture node has a role).
+      eq(await page.locator('.my-node-card .mnc-role').count(), 24, 'the first page loaded');
+      const card = await page.evaluate((k) => {
+        let more;
+        while (!document.querySelector('.my-node-card[data-key="' + k + '"]') && (more = document.getElementById('myNodesMore'))) more.click();
+        const c = document.querySelector('.my-node-card[data-key="' + k + '"]');
+        return c && c.querySelector('.mnc-status-text').textContent;
+      }, extra);
+      eq(card, 'Could not load data: My nodes holds more than 200 nodes', 'the 201st card');
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    await step('review F2b: a key that is not 64 hex fails alone; the real card loads', async () => {
+      const res = await fetch(BASE + '/api/nodes?limit=1');
+      const key = (await res.json()).nodes[0].public_key;
+      const { ctx, rec } = await newCtx(browser, { local: [key, 'kpabap'], realSummary: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      await page.waitForFunction(() => document.querySelectorAll('.my-node-card').length === 2);
+      eq(rec.summary, [[key]], 'only the valid key is sent');
+      eq(rec.summaryStatus, [200], 'no 400');
+      eq(await page.locator('.my-node-card[data-key="' + key + '"] .mnc-role').count(), 1, 'the real card loaded');
+      eq(await page.locator('.my-node-card[data-key="kpabap"] .mnc-status-text').innerText(), 'Could not load data: not a 64-character node public key');
+      const strip = await page.locator('.mm-strip-counts').innerText();
+      assert(/^\d of 2 active/.test(strip) && /· 1 could not load$/.test(strip), 'strip: ' + strip);
+      eq(errors, [], 'page errors');
+      await ctx.close();
+    });
+
+    await step('review F4/N2: a long attention group pages ("Show all" asks nothing); a focused item keeps focus over a re-render', async () => {
+      const keys = Array.from({ length: 60 }, (_, i) => (i.toString(16).padStart(4, '0')).repeat(16));
+      const entries = {};
+      keys.forEach((k, i) => { entries[k] = entry(k, 'Silent ' + String(i).padStart(2, '0'), 'repeater', 10 * 86400e3 + i * 1000); });
+      entries[K(2)] = SIX[K(2)];
+      const { ctx, rec } = await newCtx(browser, { local: keys, entries, viewport: { width: 375, height: 560 }, touch: true });
+      const { page, errors } = await newPage(ctx);
+      await openHome(page);
+      const items = () => page.locator('.mm-att-list[data-group="all"] .mm-att-item');
+      eq(await items().count(), 24, 'the first 24 items');
+      eq(await page.locator('.mm-att-more').innerText(), 'Show all 60 (36 more)');
+      const box = await page.locator('.mm-att-more').boundingBox();
+      assert(box.height >= 44, 'Show all is a 44 px target: ' + box.height);
+      const asked = rec.summary.length;
+      await tap(page, page.locator('.mm-att-more'), true);
+      await page.waitForFunction(() => document.querySelectorAll('.mm-att-list[data-group="all"] .mm-att-item').length === 60);
+      eq(await page.locator('.mm-att-more').isVisible(), false, 'the button is gone');
+      eq(await page.evaluate(() => document.activeElement === document.querySelectorAll('.mm-att-list .mm-att-link')[24]), true, 'focus on the first revealed item');
+      eq(rec.summary.length, asked, 'Show all made no request');
+      // N2: focus the 3rd item, add a node (a full re-render), keep focus.
+      await page.locator('.mm-att-link').nth(2).focus();
+      await page.evaluate(() => { window.__focused = document.activeElement; });
       await page.evaluate((k) => MyNodes.add(k, 'Club room'), K(2));
-      await page.waitForSelector('.my-node-card[data-key="' + K(2) + '"]', { timeout: 15000 });
-      await page.waitForTimeout(500);
-      const r = await page.evaluate((k) => {
-        const grid = document.getElementById('myNodesGrid');
-        const now = Array.from(grid.querySelectorAll('.my-node-card'));
-        const fresh = now.find((c) => c.dataset.key === k);
-        const old = window.__before;
-        return {
-          sameNodes: old.every((c) => c.isConnected),
-          touchedOld: window.__muts.filter((m) => old.some((c) => c.contains(m.target) || c === m.target)).length,
-          added: window.__muts.reduce((n, m) => n + Array.from(m.addedNodes).filter((x) => x.nodeType === 1).length, 0),
-          removed: window.__muts.reduce((n, m) => n + m.removedNodes.length, 0),
-          addedIsFresh: window.__muts.every((m) => Array.from(m.addedNodes).every((x) => x === fresh || fresh.contains(x))),
-          order: now.map((c) => c.dataset.key.slice(0, 2)),
-        };
-      }, K(2));
-      eq({ sameNodes: r.sameNodes, touchedOld: r.touchedOld, added: r.added, removed: r.removed, addedIsFresh: r.addedIsFresh },
-        { sameNodes: true, touchedOld: 0, added: 1, removed: 0, addedIsFresh: true }, 'mutations');
-      eq(r.order, [1, 3, 4, 5, 2].map((i) => K(i).slice(0, 2)), 'card order');
-      eq(rec.summary.length, 2, 'the changed key set asked once more');
-      eq(rec.health, 0);
+      await page.waitForFunction(() => /^Needs attention \(61\)$/.test(document.querySelector('.mm-attention-title').textContent), null, { timeout: 15000 });
+      eq(await page.evaluate(() => document.activeElement === window.__focused && window.__focused.isConnected), true, 'the same item keeps focus');
+      eq(await items().count(), 61, '"Show all" stays in force for the group');
+      // A focused item whose node goes (resolved) hands focus to the item in its place.
+      const gone = await page.evaluate(() => window.__focused.closest('.mm-att-item').getAttribute('data-key'));
+      await page.evaluate((k) => MyNodes.remove(k), gone);
+      await page.waitForFunction(() => /^Needs attention \(60\)$/.test(document.querySelector('.mm-attention-title').textContent), null, { timeout: 15000 });
+      eq(await page.evaluate(() => document.activeElement === document.querySelectorAll('.mm-att-list .mm-att-link')[2]), true, 'focus moved to the next item');
       eq(errors, [], 'page errors');
       await ctx.close();
     });
@@ -394,7 +505,7 @@ async function main() {
       await ctx.close();
     });
 
-    await step('perf: building and drawing 200 nodes < ' + PERF_BOUND_MS + ' ms (24 and 200 measured)', async () => {
+    await step('perf: building and drawing 200 nodes < ' + PERF_BOUND_MS + ' ms and < ' + RATIO_BOUND + 'x 24 nodes', async () => {
       const { ctx } = await newCtx(browser, { local: [K(1)] });
       const { page, errors } = await newPage(ctx);
       await openHome(page);
@@ -410,7 +521,7 @@ async function main() {
             timeAgo: window.timeAgo, truncate: window.truncate,
           };
           const times = [];
-          for (let run = 0; run < 5; run++) {
+          for (let run = 0; run < 9; run++) {
             const host = document.createElement('div');
             const grid = document.createElement('div');
             grid.className = 'my-nodes-grid';
@@ -426,11 +537,13 @@ async function main() {
             host.remove();
           }
           times.sort((a, b) => a - b);
-          return { median: Math.round(times[2] * 10) / 10, max: Math.round(times[4] * 10) / 10 };
+          return { median: Math.round(times[4] * 10) / 10, max: Math.round(times[8] * 10) / 10 };
         }, { keys, summary });
       }
-      console.log('    render ms (median/max of 5): 24 nodes ' + out[24].median + '/' + out[24].max + ', 200 nodes ' + out[200].median + '/' + out[200].max);
+      const ratio = Math.round((out[200].median / out[24].median) * 100) / 100;
+      console.log('    render ms (median/max of 9): 24 nodes ' + out[24].median + '/' + out[24].max + ', 200 nodes ' + out[200].median + '/' + out[200].max + ', ratio ' + ratio);
       assert(out[200].median < PERF_BOUND_MS, '200 nodes took ' + out[200].median + ' ms');
+      assert(ratio < RATIO_BOUND, '200 nodes cost ' + ratio + 'x 24 nodes');
       eq(errors, [], 'page errors');
       await ctx.close();
     });

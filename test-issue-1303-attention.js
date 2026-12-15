@@ -54,6 +54,16 @@ const rules = e => A.itemsOf(e).map(i => i.rule);
 
 console.log('\n=== #1303 M2: my-mesh-attention.js ===');
 
+test('F3: no_clock is muted information from the shared roles.js mapping (severity label and colour)', () => {
+  assert.strictEqual(A.SKEW_SEVERITY.no_clock, undefined, 'no attention severity of its own');
+  const info = A.clockInfo(entry(node(K('e'), 'repeater', 1000, { clockSkew: { severity: 'no_clock', skewSec: -2e7 } })));
+  eq(info, { severity: 'no_clock', label: ctx.SKEW_SEVERITY_LABELS.no_clock, color: ctx.SKEW_SEVERITY_COLORS.no_clock, text: 'clock never set' });
+  assert.strictEqual(info.color, 'var(--text-muted)', 'muted, as the Nodes page shows it');
+  // A real problem is an item, not information; no skew is neither.
+  assert.strictEqual(A.clockInfo(entry(node(K('e'), 'repeater', 1000, { clockSkew: { severity: 'critical', skewSec: 7200 } }))), null);
+  assert.strictEqual(A.clockInfo(entry(node(K('e'), 'repeater', 1000))), null);
+});
+
 test('silent: just under the role threshold is no item, at it is one (repeater and companion)', () => {
   for (const role of ['repeater', 'companion']) {
     const t = ctx.getHealthThresholds(role);
@@ -85,13 +95,15 @@ test('silent: no evidence at all is silent; an unknown key is no item and status
   eq(A.itemsOf(missing), []);
 });
 
-test('clock: ok and unknown severities are no item; warning/bimodal/no_clock medium; critical/absurd high', () => {
+test('clock: ok, unknown and no_clock severities are no item; warning/bimodal medium; critical/absurd high', () => {
   const sev = s => A.itemsOf(entry(node(K('e'), 'repeater', 1000, { clockSkew: { severity: s, skewSec: '400' } })));
   eq(sev('ok'), []);
   eq(sev('nonsense'), []);
   assert.strictEqual(sev('warning')[0].severity, 'medium');
   assert.strictEqual(sev('bimodal_clock')[0].severity, 'medium');
-  assert.strictEqual(sev('no_clock')[0].severity, 'medium', 'an RTC never set: the node works');
+  // PR #1332 F3 (owner decision): no_clock is muted information, as on the
+  // Nodes page and in Analytics, never an attention item.
+  eq(sev('no_clock'), [], 'an RTC never set is not an attention item');
   for (const s of ['critical', 'absurd']) assert.strictEqual(sev(s)[0].severity, 'high', s);
   assert.strictEqual(sev('WARNING')[0].rule, 'clock', 'severity is case-folded');
   assert.strictEqual(sev('warning')[0].link.href, '#/nodes/' + K('e') + '?section=node-clock-skew');
@@ -225,7 +237,7 @@ console.log('\n=== #1303 M2: my-mesh-overview.js model (no DOM) ===');
 const O = ctx.MyMeshOverview;
 const odeps = {
   attention: A, activity: ctx.MyMeshActivity, observers: ctx.MyMeshObservers, recommended: ctx.RecommendedAdverts,
-  truncate: (s, n) => String(s).slice(0, n) + '…',
+  truncate: (s, n) => String(s).slice(0, n) + '…', timeAgo: (iso) => (iso ? String(iso) : '—'),
 };
 
 test('directRows: SNR sample counts only when the top list is the whole direct list', () => {
