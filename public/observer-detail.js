@@ -797,6 +797,10 @@ window.ObserverDetailNaiveBanner = {
   function appendPositionCard(el, obs) {
     var P = window.ObserverPosition;
     if (!P || !el || typeof el.querySelector !== 'function') return;
+    // #1197 M4: this record is the detail's own; the ≈ help (from this card
+    // or the score breakdown) uses its approxNeighbors, or knows the list is
+    // withheld when it is absent, and makes no request.
+    if (typeof P.markDetailRecord === 'function') P.markDetailRecord(obs);
     var grid = el.querySelector('.obs-info-grid');
     if (!grid) return;
     var card = document.createElement('div');

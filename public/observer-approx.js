@@ -799,10 +799,23 @@
     sec.appendChild(a);
   }
 
+  // markDetailRecord(o) -> o. The detail page marks its GET
+  // /api/observers/{id} record: the server sends approxNeighbors there, and
+  // leaves it out only when the list is withheld (#1197 M1). So the help
+  // on a marked record never asks; a marked record without a list is the
+  // withheld state. A WeakSet: nothing is added to the record, and a
+  // record that is gone is not kept.
+  var _detailRecords = typeof WeakSet === 'function' ? new WeakSet() : null;
+  function markDetailRecord(o) {
+    if (_detailRecords && o && typeof o === 'object') _detailRecords.add(o);
+    return o;
+  }
+
   // helpNeighbours(o, doc, cache?) -> the help's neighbour section for a ≈
-  // observer. The detail record already carries the full list
-  // (approxNeighbors) and needs no request; a fresh cache entry is drawn at
-  // once; else it shows Loading… and asks once.
+  // observer. The detail record carries the full list (approxNeighbors) or,
+  // when it is withheld, none: either way it needs no request (plan §7,
+  // "the detail uses its existing request"). A fresh cache entry is drawn
+  // at once; else it shows Loading… and asks once.
   function helpNeighbours(o, doc, cache) {
     var d = doc || document;
     var c = cache || _neighbourCache;
@@ -811,6 +824,10 @@
     sec.setAttribute('data-testid', 'obs-help-neighbours');
     if (Array.isArray(o.approxNeighbors)) {
       fillHelpNeighbours(sec, { neighbors: o.approxNeighbors, neighborCount: o.approxNeighborCount }, o, d);
+      return sec;
+    }
+    if (_detailRecords && _detailRecords.has(o)) {
+      fillHelpNeighbours(sec, null, o, d);
       return sec;
     }
     var hit = c.peek(o.id);
@@ -831,7 +848,7 @@
   var api = {
     placementList: placementList, placementSummary: placementSummary,
     approxNeighborsPath: approxNeighborsPath, findNeighbourSet: findNeighbourSet, neighbourName: neighbourName, topNeighbours: topNeighbours,
-    placedFromText: placedFromText, neighbourCache: neighbourCache, neighbourSets: neighbourSets, helpNeighbours: helpNeighbours,
+    placedFromText: placedFromText, neighbourCache: neighbourCache, neighbourSets: neighbourSets, helpNeighbours: helpNeighbours, markDetailRecord: markDetailRecord,
     HELP_NEIGHBOURS: HELP_NEIGHBOURS, NEIGHBOUR_TTL_MS: NEIGHBOUR_TTL_MS, NEIGHBOUR_CACHE_MAX: NEIGHBOUR_CACHE_MAX, _neighbourCache: _neighbourCache,
     hasPlacement: hasPlacement, fillSlots: fillSlots, isApprox: isApprox, label: label, neighbours: neighbours, tooltip: tooltip, estimateNote: estimateNote, badge: badge, markerElement: markerElement, popupElement: popupElement, mapEntries: mapEntries,
     positionState: positionState, positionRank: positionRank, positionCounts: positionCounts, matchesPosition: matchesPosition, positionPass: positionPass,

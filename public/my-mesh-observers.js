@@ -197,11 +197,32 @@
     }).catch(function () { return new Map(); });
   }
 
+  // loadPlacements(observers) -> Promise<Map(lowercase id -> neighbour set
+  // or null)>. #1197 M4: the "Placed from" rows. ONE bulk approx-neighbors
+  // request (ObserverPosition.neighbourSets, the ≈ help's 60 s cache) for
+  // the estimated (≈) observers only; a GPS or None observer is never in
+  // it, and there is no request when no card is ≈. It never rejects: a
+  // failure is an empty Map (the rows stay hidden).
+  function loadPlacements(observers) {
+    var P = root && root.ObserverPosition;
+    if (!P || !Array.isArray(observers)) return Promise.resolve(new Map());
+    var ids = [];
+    for (var i = 0; i < observers.length; i++) {
+      var o = observers[i];
+      if (o && P.positionState(o) === 'approx') ids.push(o.id);
+    }
+    if (!ids.length) return Promise.resolve(new Map());
+    try {
+      return Promise.resolve(P.neighbourSets(ids)).catch(function () { return new Map(); });
+    } catch (e) { return Promise.resolve(new Map()); }
+  }
+
   root.MyMeshObservers = {
     SCORE_ROW_LABEL: SCORE_ROW_LABEL,
     SCORE_TIP: SCORE_TIP,
     SCORE_LOADING: SCORE_LOADING,
     loadScores: loadScores,
+    loadPlacements: loadPlacements,
     PRIMARY_BADGE: PRIMARY_BADGE,
     OBSERVER_SECTION_LABEL: OBSERVER_SECTION_LABEL,
     NODE_SECTION_LABEL: NODE_SECTION_LABEL,

@@ -36,6 +36,14 @@
  *   8. Privacy: the hidden-prefix and blacklisted neighbours are in no
  *      /api/* body and not on the page (list + help, My Mesh + help).
  *   9. axe (the CI ruleset) on the help with its top 3, desktop and phone.
+ *  10. The detail page (review N1): its record carries the list, so the ≈
+ *      help there makes no request; with the list withheld (approxNeighbors
+ *      left out) it shows the withheld state, still with no request.
+ *  11. My Mesh with a non-≈ observer (review N2): alone, no approx-neighbors
+ *      request; beside 1197c1, only 1197c1 is in ids=.
+ *  12. The neighbour beyond 30 km (1197e4, "E2E 1197 Faraway", plan §5) is
+ *      dropped: not in 1197e1's served list, top 3 or "Placed from", and
+ *      the privacy scan looks for it too.
  *
  * Env: CORESCOPE_SERVER_BIN, CORESCOPE_MIGRATE_BIN (built binaries),
  * optional E2E_FIXTURE_DB, SCREENSHOT_DIR, CHROMIUM_PATH.
@@ -56,6 +64,8 @@ const C1 = '1197c10000000000000000000000000000000000000000000000000000000001';
 const E1 = '1197e10000000000000000000000000000000000000000000000000000000001';
 const HIDDEN = { key: '1197d10000000000000000000000000000000000000000000000000000000001', name: 'HIDE1197 Secret' };
 const BANNED = { key: '1197d20000000000000000000000000000000000000000000000000000000002', name: 'E2E 1197 Banned' };
+// 1197e1's neighbour beyond 30 km of the anchor: dropped by the estimator.
+const FAR = { key: '1197e40000000000000000000000000000000000000000000000000000000004', name: 'E2E 1197 Faraway' };
 const SERVER_CONFIG = { hiddenNamePrefixes: ['HIDE1197'], nodeBlacklist: [BANNED.key] };
 const SEEDS = ['test-fixtures/seed-1197-placement-list.sql', 'test-fixtures/seed-1197-estimate-neighbours.sql'];
 const DLG = 'dialog[data-testid="obs-position-help"]';
@@ -189,6 +199,7 @@ async function survivesRefresh(page, base, sets) {
   assert.equal(s.state, 'ready');
   assert.equal(s.names, 'Strongest neighbours: ' + topNames(sets[E1]).join(', '));
   assert.equal(s.link, 'All 5 neighbours →');
+  assert.ok(!s.names.includes(FAR.name), 'the neighbour beyond 30 km is in the top 3');
   assert.equal(nbCalls(page).length, 1, 'the refresh asked for neighbours');
   console.log('    the table re-rendered after ' + Math.round((Date.now() - t0) / 1000) + ' s; the help stayed open');
   assert.deepEqual(page._errors, []);
@@ -301,6 +312,7 @@ async function myMesh(page, base, sets, theme, phoneView) {
   const by = Object.fromEntries(rows.map(r => [r.key, r]));
   assert.equal(by[C1].text, 'Placed from ' + topNames(sets[C1]).join(', '));
   assert.equal(by[E1].text, 'Placed from ' + topNames(sets[E1]).join(', ') + ' and 2 more');
+  assert.ok(!by[E1].text.includes(FAR.name), 'the neighbour beyond 30 km is in "Placed from"');
   assert.ok(rows.every(r => r.label === 'Placed from' && r.afterPosition && r.inCard), JSON.stringify(rows));
   assert.deepEqual(await page.evaluate(() => [window.__xss1197 === 1, !!document.querySelector('#myNodesGrid img')]), [false, false], 'markup parsed');
   await noSideways(page, 'My Mesh');
@@ -341,7 +353,8 @@ async function privacy(browser, base) {
       if (!new URL(r.url()).pathname.startsWith('/api/')) return;
       bodies.push(r.text().then(t => ({ url: r.url(), t }), () => ({ url: r.url(), t: '' })));
     });
-    const needles = [HIDDEN.key, HIDDEN.key.slice(0, 8), HIDDEN.name, BANNED.key, BANNED.key.slice(0, 8), BANNED.name];
+    const needles = [HIDDEN.key, HIDDEN.key.slice(0, 8), HIDDEN.name, BANNED.key, BANNED.key.slice(0, 8), BANNED.name,
+      FAR.key, FAR.key.slice(0, 8), FAR.name];
     const pageHits = async where => {
       const html = await page.evaluate(() => document.documentElement.outerHTML + '\n' + document.body.innerText);
       return needles.filter(n => html.includes(n)).map(n => where + ': ' + n);
@@ -365,6 +378,70 @@ async function privacy(browser, base) {
     for (const b of all) for (const n of needles) if (b.t.includes(n)) hits.push(new URL(b.url).pathname + ': ' + n);
     assert.deepEqual(hits, [], 'hidden or blacklisted neighbour leaked');
     console.log('    scanned ' + all.length + ' /api/* bodies and 3 pages');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+}
+
+// Review N1: the detail record is the help's data. It carries the list, or
+// (withheld) leaves approxNeighbors out; either way no request.
+const DETAIL_CHIP = '[data-testid="obs-detail-position"] .obs-position-approx-btn';
+async function detailHelp(browser, base, sets, withheld) {
+  const page = await newPage(browser, 'light', vp(false));
+  try {
+    let stripped = 0;
+    if (withheld) {
+      await page.route('**/api/observers/' + C1, async route => {
+        const r = await route.fetch();
+        const j = await r.json();
+        assert.ok(Array.isArray(j.approxNeighbors), 'the detail record carries the list');
+        delete j.approxNeighbors;
+        delete j.approxSpreadKm;
+        stripped++;
+        await route.fulfill({ response: r, json: j });
+      });
+    }
+    await page.goto(base + '/#/observers/' + C1);
+    await page.waitForSelector(DETAIL_CHIP, { timeout: 20000 });
+    assert.equal(!!(await page.$('details[data-testid="obs-placement"]')), !withheld, 'the placement list follows the record');
+    await page.click(DETAIL_CHIP);
+    await sectionState(page, withheld ? 'withheld' : 'ready');
+    const s = await readSection(page);
+    if (withheld) {
+      assert.equal(stripped, 1, 'the detail record was served without its list');
+      assert.deepEqual([s.visible, s.text], [false, ''], 'a withheld list shows nothing');
+      assert.ok((await page.$eval(DLG, d => d.textContent)).includes('This is an estimate from 3 neighbours'), 'the count line stays');
+    } else {
+      assert.equal(s.names, 'Strongest neighbours: ' + topNames(sets[C1]).join(', '));
+      assert.equal(s.link, 'All 3 neighbours →');
+    }
+    await page.waitForTimeout(1000);
+    assert.deepEqual(nbCalls(page), [], 'the detail page asked for neighbours');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+}
+
+// Review N2: a My Mesh observer card that is not ≈ is never asked for.
+async function myMeshNotApprox(browser, base, other) {
+  const ready = async (page, keys) => {
+    await page.goto(base + '/#/home');
+    await page.waitForFunction(ks => ks.every(k => document.querySelector('.my-node-card[data-key="' + k + '"] .mnc-observer-position')), keys, { timeout: 20000 });
+  };
+  let page = await newPage(browser, 'light', vp(false), false, [other.id]);
+  try {
+    await ready(page, [other.id]);
+    await page.waitForTimeout(1500);
+    assert.equal(await page.$$eval('.mnc-observer-placed', e => e.length), 0, 'a "Placed from" slot on a non-≈ card');
+    assert.deepEqual(nbCalls(page), [], 'My Mesh asked for a non-≈ observer\'s neighbours');
+    assert.deepEqual(page._errors, []);
+  } finally { await page.context().close(); }
+  page = await newPage(browser, 'light', vp(false), false, [other.id, C1]);
+  try {
+    await ready(page, [other.id, C1]);
+    await page.waitForSelector(CARD(C1) + ' .mnc-observer-placed:not([hidden])', { timeout: 20000 });
+    const calls = nbCalls(page);
+    assert.equal(calls.length, 1, JSON.stringify(calls));
+    const q = new URLSearchParams(calls[0].split('?')[1]);
+    assert.deepEqual([q.get('ids'), q.get('limit')], [C1, '3'], 'only the ≈ card is in ids=');
     assert.deepEqual(page._errors, []);
   } finally { await page.context().close(); }
 }
@@ -406,6 +483,19 @@ async function main() {
       const keys = [...sets[C1].neighbors, ...sets[E1].neighbors].map(n => n.pubkey);
       assert.ok(!keys.includes(HIDDEN.key) && !keys.includes(BANNED.key), 'hidden or blacklisted neighbour served');
     });
+    await step('API: the neighbour beyond 30 km is dropped from 1197e1\'s full list (limit 20) and its count', async () => {
+      const full = await (await fetch(srv.base + NB_PATH + '?ids=' + E1 + '&limit=20')).json();
+      const e1 = (full.observers || [])[0];
+      assert.ok(e1, JSON.stringify(full));
+      assert.equal(e1.neighborCount, 5);
+      assert.deepEqual(e1.neighbors.map(n => n.name).sort(),
+        ['E2E 1197 Fifth', 'E2E 1197 Fourth', 'E2E 1197 Middle', topNames(sets[E1])[0], 'E2E 1197 Weak'].sort());
+      assert.ok(!e1.neighbors.some(n => n.pubkey === FAR.key || n.name === FAR.name), 'the neighbour beyond 30 km was served');
+      // The node itself is real and positioned: it is the 30 km rule that drops it.
+      const node = await (await fetch(srv.base + '/api/nodes/' + FAR.key)).json();
+      const nd = node.node || node;
+      assert.ok(Number.isFinite(nd.lat) && Number.isFinite(nd.lon), 'the far neighbour has a position: ' + JSON.stringify(node).slice(0, 200));
+    });
     await step('the Observers list makes exactly the requests it made before M4', async () => {
       const page = await newPage(browser, 'light', vp(false));
       try { await listRequests(page, srv.base); }
@@ -445,7 +535,18 @@ async function main() {
       try { await myMeshWithheld(page, srv.base); }
       finally { await page.context().close(); }
     });
-    await step('privacy: the hidden-prefix and blacklisted neighbours are in no /api/* body and not on the page', () => privacy(browser, srv.base));
+    await step('privacy: the hidden-prefix, blacklisted and beyond-30 km neighbours are in no /api/* body and not on the page', () => privacy(browser, srv.base));
+    for (const withheld of [false, true]) {
+      await step('detail page: the ≈ help makes no request' + (withheld ? ', with the list withheld' : ', its record carries the list'), () => detailHelp(browser, srv.base, sets, withheld));
+    }
+    await step('My Mesh: a non-≈ observer card makes no request, and is not in ids= beside a ≈ one', async () => {
+      const list = await (await fetch(srv.base + '/api/observers')).json();
+      const rows = Array.isArray(list) ? list : (list.observers || []);
+      const other = rows.find(o => o && o.id && o.positionSource !== 'postnummer' && !o.id.toLowerCase().startsWith('1197'));
+      assert.ok(other, 'a non-≈ observer in the fixture');
+      console.log('    non-≈ observer: positionSource ' + JSON.stringify(other.positionSource || null) + ', hasPosition ' + !!other.hasPosition);
+      await myMeshNotApprox(browser, srv.base, other);
+    });
     for (const phoneView of [false, true]) {
       await step('axe on the help with its top 3, ' + (phoneView ? '375x560 dark' : '1280x800 light'), () => axe(browser, srv.base, phoneView ? 'dark' : 'light', phoneView));
     }

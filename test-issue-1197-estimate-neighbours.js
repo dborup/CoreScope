@@ -68,15 +68,17 @@ const calls = [];
 let reply = null; // (path) -> Promise
 const ctx = {
   window: { addEventListener() {}, removeEventListener() {} },
-  document: fakeDoc(), Number, Math, String, WeakMap, Map, Set, Promise, Date, Array, Object, JSON,
+  document: fakeDoc(), Number, Math, String, WeakMap, WeakSet, Map, Set, Promise, Date, Array, Object, JSON,
   encodeURIComponent, decodeURIComponent, URLSearchParams,
 };
 ctx.window.api = (p, opts) => { calls.push({ path: p, opts }); return reply(p); };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/observer-approx.js'), 'utf8'), ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/observer-approx-overlay.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, 'public/my-mesh-observers.js'), 'utf8'), ctx);
 const P = ctx.window.ObserverPosition;
 const O = ctx.window.ObserverApproxOverlay;
+const MMO = ctx.window.MyMeshObservers;
 const doc = ctx.document;
 
 const HOSTILE = '<img src=x onerror=alert(1)>';
@@ -340,6 +342,46 @@ t('help: the detail record already carries the list (approxNeighbors): no reques
   assert.strictEqual(all(sec, n => n.tagName === 'A')[0].textContent, 'All 4 neighbours →');
 });
 
+// Review N1: the detail record is GET /api/observers/{id}. The server
+// leaves approxNeighbors out there only when the list is withheld, so the
+// help on the detail page shows the withheld state and asks nothing (plan
+// §7: "the detail uses its existing request").
+t('help: a detail record whose list is withheld (no approxNeighbors): withheld at once, no request', async () => {
+  reset();
+  answer([set(ID, 3, ['A', 'B', 'C'])]);
+  const o = approxObs();
+  const before = JSON.stringify(o);
+  assert.strictEqual(P.markDetailRecord(o), o, 'returns the record');
+  assert.strictEqual(JSON.stringify(o), before, 'nothing is added to the record');
+  const body = P.helpContent(o, doc);
+  const sec = byTestId(body, 'obs-help-neighbours')[0];
+  assert.strictEqual(sec.getAttribute('data-state'), 'withheld', 'no Loading… either');
+  assert.strictEqual(sec.hidden, true);
+  assert.strictEqual(sec.textContent, '');
+  assert.ok(body.textContent.includes('This is an estimate from 5 neighbours'), 'the count line stays');
+  const dlg = P.openPositionHelp(null, o);
+  assert.strictEqual(byTestId(dlg, 'obs-help-neighbours')[0].getAttribute('data-state'), 'withheld');
+  dlg.close();
+  await tick();
+  assert.strictEqual(calls.length, 0, 'the detail asked for neighbours');
+  // The same fields on a list record (not marked) still ask once.
+  const sec2 = section(approxObs());
+  assert.strictEqual(sec2.getAttribute('data-state'), 'loading');
+  await tick();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(sec2.getAttribute('data-state'), 'ready');
+});
+
+t('help: a detail record with its list is drawn from it even when marked; a fresh cache entry does not override it', () => {
+  reset();
+  const full = ['A', 'B', 'C', 'D'].map((n, i) => nb(i, n, 9 - i));
+  const o = P.markDetailRecord(approxObs({ approxNeighbors: full, approxNeighborCount: 4 }));
+  const sec = section(o);
+  assert.strictEqual(sec.getAttribute('data-state'), 'ready');
+  assert.strictEqual(all(sec, n => n.tagName === 'A')[0].textContent, 'All 4 neighbours →');
+  assert.strictEqual(calls.length, 0);
+});
+
 t('help: no section and no request for a GPS or a None observer, or with the placement switched off', () => {
   reset();
   assert.strictEqual(section(none), null);
@@ -386,13 +428,43 @@ t('neighbourSets: the shared loader (help and My Mesh) asks once for many ids, t
 const homeJs = fs.readFileSync(path.join(__dirname, 'public/home.js'), 'utf8');
 const mmo = fs.readFileSync(path.join(__dirname, 'public/my-mesh-observers.js'), 'utf8');
 
-t('My Mesh: one neighbourSets call per grid render, for the approximate observers only', () => {
+t('My Mesh: one loadPlacements call per grid render, with every matched observer, never per card', () => {
   const load = homeJs.slice(homeJs.indexOf('async function loadMyNodes'), homeJs.indexOf('function observerBadgeHtml'));
-  assert.strictEqual((load.match(/neighbourSets\(/g) || []).length, 1, 'one call site');
+  assert.strictEqual((load.match(/loadPlacements\(/g) || []).length, 1, 'one call site');
+  assert.ok(!load.includes('neighbourSets('), 'home.js asks only through MyMeshObservers.loadPlacements');
   const cards = load.slice(load.indexOf('const cards'), load.indexOf('grid.innerHTML'));
-  assert.ok(!cards.includes('neighbourSets('), 'never per card');
-  assert.match(load, /positionState\(o\) === 'approx'/);
+  assert.ok(!cards.includes('loadPlacements('), 'never per card');
   assert.match(load, /renderId !== myNodesRenderId \|\| !grid\.isConnected/);
+});
+
+// Review N2: the real MyMeshObservers.loadPlacements, which home.js uses.
+t('My Mesh loadPlacements: only the ≈ observers are asked for; a GPS or None card is never in ids=', async () => {
+  reset();
+  answer([set(ID, 3, ['A', 'B', 'C'])]);
+  const m = await MMO.loadPlacements([gps, approxObs(), none, null]);
+  assert.deepStrictEqual(calls.map(c => c.path), ['/observers/approx-neighbors?ids=' + ID.toLowerCase() + '&limit=3']);
+  assert.strictEqual(P.placedFromText(m.get(ID.toLowerCase())), 'A, B, C');
+});
+
+t('My Mesh loadPlacements: no request when no card is ≈ (GPS, None, empty, or the placement switched off)', async () => {
+  reset();
+  answer([]);
+  for (const list of [[gps], [none], [gps, none], [], null]) {
+    const m = await MMO.loadPlacements(list);
+    assert.strictEqual(m.size, 0);
+  }
+  ctx.window.EstimatedPositions = { observersEnabled: () => false };
+  try { assert.strictEqual((await MMO.loadPlacements([approxObs()])).size, 0); }
+  finally { delete ctx.window.EstimatedPositions; }
+  assert.strictEqual(calls.length, 0, JSON.stringify(calls));
+});
+
+t('My Mesh loadPlacements: a failed request is an empty Map, never a rejection', async () => {
+  reset();
+  reply = () => Promise.reject(new Error('boom'));
+  const m = await MMO.loadPlacements([approxObs()]);
+  assert.strictEqual(m.size, 0);
+  assert.strictEqual(calls.length, 1);
 });
 
 t('My Mesh: the "Placed from" template line escapes on the same line', () => {

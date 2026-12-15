@@ -758,12 +758,9 @@
     // every ≈ observer card, through the ≈ help's 60 s cache (so the help
     // on such a card opens from it); none when no card is one. The grid
     // does not wait for it: the rows appear when the answer lands.
-    const observerPlacementsPromise = observerIndexPromise.then(idx => {
-      const P = window.ObserverPosition;
-      const ids = P ? myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey))
-        .filter(o => o && P.positionState(o) === 'approx').map(o => o.id) : [];
-      return ids.length ? P.neighbourSets(ids) : new Map();
-    }).catch(() => new Map());
+    const observerPlacementsPromise = observerIndexPromise.then(idx =>
+      MyMeshObservers.loadPlacements(myNodes.map(mn => MyMeshObservers.match(idx, mn.pubkey))))
+      .catch(() => new Map());
     // #1076: the recommended advert settings come with the client config;
     // read once per grid render, after it has landed (or failed).
     const recAdvertsCfgPromise = recommendedAdvertsConfig();
