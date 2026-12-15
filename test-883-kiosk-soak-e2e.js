@@ -39,6 +39,16 @@
  * Writes a JSON report (SOAK_REPORT, default in the OS temp dir) and prints
  * the metrics table.
  *
+ * An area kiosk (#1040 M2, opt-in): SOAK_AREA=kommune=0751 adds the DAGI
+ * area to the link, which replaces the tour with that one step (the remount
+ * then comes on the heartbeat), and SOAK_AREA_KEYS (comma-separated keys of
+ * the area's nodes) makes a quarter of the packet frames adverts of those
+ * nodes and every other moment theirs, in 6 min on / 6 min off phases, so
+ * the area's packet window fills and empties and the quiet line comes and
+ * goes. The server needs DAGI data with members in the area: the #1055
+ * seed (tests/e2e-1055-live.js startServer) has kommune 0751. Off by
+ * default; the CI run is the plain touring kiosk.
+ *
  * Usage: BASE_URL=http://localhost:13581 [SOAK_MINUTES=240] node test-883-kiosk-soak-e2e.js
  */
 'use strict';
@@ -69,7 +79,11 @@ const AREAS = [
   { key: 'AAA', label: 'Soak Area A', latMin: 37.2, latMax: 37.45, lonMin: -122.05, lonMax: -121.75 },
   { key: 'BBB', label: 'Soak Area B', polygon: [[37.70, -122.52], [37.83, -122.52], [37.83, -122.35], [37.70, -122.35]] },
 ];
-const KIOSK = '#/live?kiosk=1&tour=aaa,bbb,ccc&every=15&moments=1';
+const AREA = /^(kommune|region|landsdel)=\d+$/.test(process.env.SOAK_AREA || '') ? process.env.SOAK_AREA : '';
+const AREA_KEYS = AREA ? (process.env.SOAK_AREA_KEYS || '').split(',').map((k) => k.trim()).filter(Boolean) : [];
+const AREA_PHASE_MS = 6 * 60000;
+const KIOSK = '#/live?kiosk=1&tour=aaa,bbb,ccc&every=15&moments=1' + (AREA ? '&' + AREA : '');
+const STEPS = AREA ? 1 : 3;   // a DAGI area replaces the tour with its one step
 
 function nodeMoment(id, at, pk, lat, lon) {
   return { id, kind: 'new_node', at, node: { publicKey: pk, name: 'Soak ' + id, role: 'repeater', lat, lon } };
@@ -89,11 +103,11 @@ const MB = 1024 * 1024;
 const fmtMB = (b) => (b / MB).toFixed(2);
 
 (async () => {
-  console.log('\n=== #883 M3 kiosk soak: ' + MINUTES + ' min ===');
+  console.log('\n=== #883 M3 kiosk soak: ' + MINUTES + ' min' + (AREA ? ', area kiosk ' + AREA + ' (' + AREA_KEYS.length + ' area keys)' : '') + ' ===');
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const ctx = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
   const errors = [];
-  const counters = { sockets: 0, closes: 0, packets: 0, moments: 0, momentRequests: 0 };
+  const counters = { sockets: 0, closes: 0, packets: 0, moments: 0, momentRequests: 0, areaPackets: 0 };
   const history = [];
   let socket = null;
 
@@ -110,7 +124,7 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(String(e.message)));
   await page.goto(BASE + '/' + KIOSK);
-  await page.waitForFunction(() => window._liveKiosk && window._liveKiosk() && window._liveKiosk().stats().steps === 3, null, { timeout: 30000 });
+  await page.waitForFunction((n) => window._liveKiosk && window._liveKiosk() && window._liveKiosk().stats().steps === n, STEPS, { timeout: 30000 });
   await page.evaluate((ms) => window.LiveKiosk._setRemountOverrideMs(ms), REMOUNT_MS);
 
   // Fullscreen from the start overlay (a real click: the API needs a gesture).
@@ -147,12 +161,25 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   let seq = 0;
   let quiet = false;   // the load paused for a quiet sample
   const send = (frame) => { if (socket) { try { socket.send(JSON.stringify(frame)); return true; } catch (_) {} } return false; };
+  // SOAK_AREA_KEYS: the area's own traffic, on for AREA_PHASE_MS, then off.
+  const loadStart = Date.now();
+  const areaOn = () => AREA_KEYS.length > 0 && Math.floor((Date.now() - loadStart) / AREA_PHASE_MS) % 2 === 0;
+  const areaAdvert = (pk, hash, at) => ({ id: 883000000 + seq, hash, raw_hex: '11', path_json: '[]', observer_id: 'soak-observer',
+    observer_name: 'soak observer', timestamp: at, first_seen: at, snr: 5, rssi: -90,
+    decoded: { header: { payloadTypeName: 'ADVERT' }, payload: { pubKey: pk, name: 'soak ' + pk.slice(0, 8) }, path: { hops: [] } } });
   const pktTimer = setInterval(() => {
     if (quiet) return;
     for (let i = 0; i < PKT_PER_S / 2; i++) {
       const b = base[seq % base.length];
       seq++;
       const hash = 'soak' + seq.toString(16).padStart(12, '0');
+      if (areaOn() && seq % 4 === 0) {
+        const data = areaAdvert(AREA_KEYS[seq % AREA_KEYS.length], hash, new Date().toISOString());
+        data.packet = Object.assign({}, data);
+        delete data.packet.decoded;
+        if (send({ type: 'packet', data })) { counters.packets++; counters.areaPackets++; }
+        continue;
+      }
       const data = Object.assign({}, b, { hash, timestamp: new Date().toISOString(), first_seen: new Date().toISOString() });
       data.packet = Object.assign({}, data);
       delete data.packet.decoded;
@@ -161,7 +188,8 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   }, 500);
   const momentTimer = setInterval(() => {
     if (quiet) return;
-    const n = nodes[counters.moments % nodes.length];
+    const n = areaOn() && counters.moments % 2 === 0
+      ? [AREA_KEYS[counters.moments % AREA_KEYS.length], 56.157, 10.21] : nodes[counters.moments % nodes.length];
     const m = nodeMoment('soak-' + counters.moments, new Date().toISOString(), n[0], n[1], n[2]);
     history.unshift(m);
     if (history.length > 50) history.length = 50;
@@ -175,14 +203,14 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   const carryTimer = setInterval(async () => {
     try {
       const s = await page.evaluate(() => ({ remounts: window.LiveKiosk.remounts(), k: window._liveKiosk() && window._liveKiosk().stats() }));
-      if (!s.k || s.k.steps !== 3 || s.k.step < 0) { tour.step = null; tour.since = Date.now(); return; }   // mid-remount, or the tour not loaded yet
+      if (!s.k || s.k.steps !== STEPS || s.k.step < 0) { tour.step = null; tour.since = Date.now(); return; }   // mid-remount, or the tour not loaded yet
       if (s.k.step !== tour.step) { tour.step = s.k.step; tour.since = Date.now(); }
       if (s.remounts !== carry.remounts) tour.mountedAt = Date.now();
       tour.remountIn = s.k.remountInMs;
       if (s.remounts !== carry.remounts && carry.last) {
         // The mount that remounted was at step `last`; it handed over the
         // next one, and the new mount may have stepped once since.
-        const want = (carry.last.step + 1) % 3, next = (want + 1) % 3;
+        const want = (carry.last.step + 1) % STEPS, next = (want + 1) % STEPS;
         if (s.k.step !== want && s.k.step !== next) carry.wrong.push({ before: carry.last.step, after: s.k.step });
         carry.checked++;
       }
@@ -197,8 +225,8 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   // A sample is of a complete mount: an in-place remount has a short gap
   // between destroy() and the new mount's kiosk controller (init() waits
   // for the node list first), where there is no map or controller to count.
-  const mounted = () => page.evaluate(() => !!(window._liveGetMap && window._liveGetMap() && window._liveKiosk &&
-    window._liveKiosk() && window._liveKiosk().stats().steps === 3 && window.LiveMoments.liveCount() === 1));
+  const mounted = () => page.evaluate((n) => !!(window._liveGetMap && window._liveGetMap() && window._liveKiosk &&
+    window._liveKiosk() && window._liveKiosk().stats().steps === n && window.LiveMoments.liveCount() === 1), STEPS);
   let midMountWaits = 0;
   async function sample(tMs) {
     for (let i = 0; i < 30 && !(await mounted()); i++) { midMountWaits++; await page.waitForTimeout(500); }
@@ -215,7 +243,8 @@ const fmtMB = (b) => (b / MB).toFixed(2);
       return { layers, kiosks: window.LiveKiosk.liveCount(), moments: window.LiveMoments.liveCount(),
         kioskTimers: ks ? ks.timers : null, step: ks ? ks.step : null, remounts: window.LiveKiosk.remounts(),
         wsListeners: (typeof wsListeners !== 'undefined') ? wsListeners.length : null,
-        fullscreen: !!document.fullscreenElement, kiosk: document.body.classList.contains('kiosk') };
+        fullscreen: !!document.fullscreenElement, kiosk: document.body.classList.contains('kiosk'),
+        quietLine: !!document.querySelector('.live-kiosk-quiet:not([hidden])') };
     });
     return Object.assign({ t: Math.round(tMs / 1000), heap: g('JSHeapUsedSize'), nodes: g('Nodes'), listeners: g('JSEventListeners') }, p);
   }
@@ -312,7 +341,7 @@ const fmtMB = (b) => (b / MB).toFixed(2);
   check('CDP metric names (JSHeapUsedSize, Nodes, JSEventListeners)', ['JSHeapUsedSize', 'Nodes', 'JSEventListeners'].every((n) => metricNames.includes(n)), 'present');
 
   const report = {
-    issue: 883, milestone: 'M3', startedAt: new Date(start).toISOString(), minutes: MINUTES,
+    issue: 883, milestone: 'M3', area: AREA || null, areaKeys: AREA_KEYS.length, startedAt: new Date(start).toISOString(), minutes: MINUTES,
     load: { packetsPerSecond: PKT_PER_S, momentEveryS: MOMENT_EVERY_MS / 1000, socketCloseEveryS: CLOSE_EVERY_MS / 1000, every: 15, remountS: REMOUNT_MS / 1000 },
     counters, midMountWaits, carry: { checked: carry.checked, wrong: carry.wrong }, metricNames,
     baseline: baseS, end: last, heapSlopeMBPer10Min: slopeMeasured ? slope : null, slopeLimit: SLOPE_LIMIT, cycleLows: lows.map((s) => ({ t: s.t, heap: s.heap })),
@@ -328,7 +357,8 @@ const fmtMB = (b) => (b / MB).toFixed(2);
     console.log('    | ' + label + ' | ' + f(baseS[k]) + ' | ' + f(last[k]) + ' | ' + f(Math.max(...all.map((s) => s[k] || 0))) + ' |');
   });
   console.log('    packets sent ' + counters.packets + ', moments ' + counters.moments + ', socket closes ' + counters.closes +
-    ', remounts ' + last.remounts + '; report ' + REPORT + '\n');
+    ', remounts ' + last.remounts + (AREA ? '; area ' + AREA + ': ' + counters.areaPackets + ' area packets, quiet line in ' +
+    samples.filter((s) => s.quietLine).length + '/' + samples.length + ' samples' : '') + '; report ' + REPORT + '\n');
   let failed = 0;
   results.forEach((r) => { if (r.ok) console.log('  ✓ ' + r.name + ' — ' + r.detail); else { failed++; console.error('  ✗ ' + r.name + ' — ' + r.detail); } });
   await browser.close();

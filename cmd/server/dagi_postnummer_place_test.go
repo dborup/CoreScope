@@ -8,6 +8,7 @@ package main
 import (
 	"math"
 	"math/rand"
+	"reflect"
 	"testing"
 )
 
@@ -324,5 +325,20 @@ func TestDagiNearestMatchesFullScan(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The owner guide (#1197 M5, #1318 review N1) names the grouped postnumre
+// and quotes "≈ 1050 København K": the asset's street-postcode groups are
+// exactly these three names, keyed by their lowest code.
+func TestDagiStreetGroupNames(t *testing.T) {
+	li := &dagiTestIndex(t).layers[DagiPostnummer]
+	got := map[string]string{}
+	for key, members := range li.groups {
+		got[key] = li.features[members[0]].area.Name
+	}
+	want := map[string]string{"1050": "København K", "1550": "København V", "1800": "Frederiksberg C"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("street-postcode groups = %v, want %v (update docs/user-guide/owner-guide.md)", got, want)
 	}
 }

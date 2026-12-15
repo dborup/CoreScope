@@ -588,7 +588,7 @@ func main() {
 	}
 
 	// #1283: the optional access log. Off by default: no file, no goroutine.
-	accessLog, err := startAccessLog(cfg, resolvedDB)
+	accessLog, err := startAccessLog(cfg, resolvedDB, router)
 	if err != nil {
 		log.Fatalf("[access-log] %v", err)
 	}
