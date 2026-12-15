@@ -29,9 +29,10 @@
  * Santa's flight: the sleigh follows the packet. onPacket returns { path,
  * onHop } and live.js passes onHop to animatePath for that path (the one
  * with the long hop), so the sleigh starts each leg when the packet does
- * and takes the packet's own leg time (SANTA.legMs, scaled by the VCR
- * speed, held while paused), straight in projected space as the packet's
- * dot is. On each leg the sprite is mirrored and rotated to face its way.
+ * and takes the packet's own leg time (deps.legMs(), read as the leg
+ * starts: live.js answers the Matrix leg in Matrix mode; SANTA.legMs
+ * without it; scaled by the VCR speed, held while paused), straight in
+ * projected space as the packet's dot is. On each leg the sprite is mirrored and rotated to face its way.
  * After the last hop it fades out. It only takes a packet whose path will
  * be drawn (deps.canAnimate: animatePath skips a path past its concurrency
  * cap); a watchdog lands it if the animation never starts (the gap is then
@@ -56,9 +57,11 @@
  *
  * Cost: master off, nothing. Per packet group Santa's onPacket is one pass
  * over that group's resolved positions (already built for the packet
- * animation) and a few comparisons; snow's is at most flakesPerPacket
- * pushes. A flight moves one marker, at most once per gap. Snow draws all
- * flakes as one path, one fill and one stroke, at most ~30 fps.
+ * animation) and a few comparisons, and only when Santa is ready() (no
+ * sleigh in the air, the gap over); otherwise O(1). Snow's is at most
+ * flakesPerPacket pushes. A flight moves one marker, at most once per gap.
+ * Snow draws all flakes as one path, one fill and one stroke, at most
+ * ~30 fps.
  *
  * Every dependency is injected so the logic runs in a vm sandbox
  * (test-live-seasonal.js). Customizer settings for these values come later
@@ -119,13 +122,17 @@
 
   // ── Trigger ──────────────────────────────────────────────────────────────
   // createSantaGate: offer() once per packet group with its longest hop in
-  // km; true = fly now. opts { longHopKm, minGapMs } override SANTA's.
+  // km; true = fly now. ready(now): no sleigh in the air and the gap is
+  // over, i.e. a long hop now could fly. opts { longHopKm, minGapMs }
+  // override SANTA's.
   function createSantaGate(opts) {
     var o = Object.assign({}, SANTA, opts || {});
     var flying = false, lastStart = -Infinity, prevStart = -Infinity;
+    function ready(now) { return !flying && now - lastStart >= o.minGapMs; }
     return {
+      ready: ready,
       offer: function (now, km, canFly) {
-        if (flying || !canFly || !(km >= o.longHopKm) || now - lastStart < o.minGapMs) return false;
+        if (!ready(now) || !canFly || !(km >= o.longHopKm)) return false;
         flying = true; prevStart = lastStart; lastStart = now;
         return true;
       },
@@ -224,7 +231,7 @@
   // flySanta: one flight along a packet's route (`points`, [lat, lng], the
   // same positions animatePath walks). hop(i, n) is animatePath's per-hop
   // call: the packet is at point i of n; the sleigh then flies leg i -> i+1
-  // in SANTA.legMs (x speed(), held while paused()), or fades out after the
+  // in legMs() (x speed(), held while paused()), or fades out after the
   // last point. No hop within SANTA.stallMs (not paused) lands it.
   // onDone(started) when it has landed or was cancelled; started is false
   // when the packet never reached its first hop.
@@ -236,6 +243,7 @@
     var unlater = deps.clearTimeout || function (id) { clearTimeout(id); };
     var speed = deps.speed || function () { return 1; };
     var paused = deps.paused || function () { return false; };
+    var legMs = deps.legMs || function () { return SANTA.legMs; };
     var el = null, marker = null, rafId = null, timer = null, done = false;
     var leg = null, landing = null, last = null;
 
@@ -279,7 +287,7 @@
       var dt = last == null ? 0 : Math.min(32, now - last);
       last = now;
       if (!paused()) {
-        if (leg) leg.f = Math.min(1, leg.f + dt * speed() / SANTA.legMs);
+        if (leg) leg.f = Math.min(1, leg.f + dt * speed() / leg.ms);
         if (landing) landing.f = Math.min(1, landing.f + dt / SANTA.landMs);
       }
       if (leg) place(leg.a, leg.b, leg.f);
@@ -302,7 +310,7 @@
           marker.setLatLng(points[i]);
           landing = { f: 0 };
         } else {
-          leg = { a: points[i], b: points[i + 1], f: 0 };
+          leg = { a: points[i], b: points[i + 1], f: 0, ms: legMs() };
           var pa = map.latLngToContainerPoint(leg.a), pb = map.latLngToContainerPoint(leg.b);
           el.style.transform = spriteTransform(Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI);
           marker.setLatLng(leg.a);
@@ -322,11 +330,13 @@
     var longHopKm = positive(cfg.longHopKm) ? cfg.longHopKm : SANTA.longHopKm;
     var minGapMs = positive(cfg.minGapMs) ? cfg.minGapMs : SANTA.minGapMs;
     var now = deps.now || function () { return performance.now(); };
-    // canAnimate: the packet's path will be drawn (animatePath skips a path
-    // past its concurrency cap, and the sleigh only moves with the packet).
+    // canAnimate(k): the group's path k will be drawn (animatePath skips a
+    // path past its concurrency cap, and the sleigh only moves with the
+    // packet); live.js animates paths 0..k-1 first (#1305 N5).
     var canAnimate = deps.canAnimate || function () { return true; };
     var gate = createSantaGate({ longHopKm: longHopKm, minGapMs: minGapMs });
     var flight = null, on = false;
+    function ready() { return on && gate.ready(now()); }
     return {
       start: function () { on = true; },
       stop: function () {
@@ -334,15 +344,22 @@
         if (flight) flight.cancel();
         flight = null;
       },
-      // onPacket: once per packet group, with longestHop(paths) and the
-      // paths. Returns { path, onHop } when the sleigh is to follow
-      // paths[path]: live.js passes onHop to that path's animatePath.
-      onPacket: function (hop, paths) {
-        if (!on || !hop || !(hop.km >= longHopKm) || gate.flying()) return null;
-        var hp = paths && paths[hop.path] && paths[hop.path].hopPositions;
+      // ready: started, no sleigh in the air and the gap over, so a long hop
+      // now could fly. O(1).
+      ready: ready,
+      // onPacket: once per packet group, with its paths. Returns { path,
+      // onHop } when the sleigh is to follow paths[path]: live.js passes
+      // onHop to that path's animatePath. The routes are only searched for
+      // a long hop when ready(): while a sleigh flies or the gap runs a
+      // packet costs no pass over them (#1305 N2).
+      onPacket: function (paths) {
+        if (!ready()) return null;
+        var hop = longestHop(paths);
+        if (!hop || !(hop.km >= longHopKm)) return null;
+        var hp = paths[hop.path].hopPositions;
         var points = [];
-        for (var i = 0; hp && i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
-        var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate();
+        for (var i = 0; i < hp.length; i++) points.push([Number(hp[i].pos[0]), Number(hp[i].pos[1])]);
+        var canFly = points.length >= 2 && !!(deps.map && deps.L) && !deps.doc.hidden && canAnimate(hop.path);
         if (!gate.offer(now(), hop.km, canFly)) return null;
         var f = flySanta(deps, points, function (started) {
           if (flight === f) flight = null;
@@ -359,13 +376,18 @@
   // ── Frames ───────────────────────────────────────────────────────────────
   // createFrameBus: raf/caf for several loops that share one real
   // requestAnimationFrame per frame. No callback waiting, no frame asked.
+  // A callback that throws is reported and the rest of the frame still runs:
+  // the queue is swapped out first, so a throw would lose the others' frame
+  // and stop their loops for good.
   function createFrameBus(raf, caf) {
     var queue = new Map(), seq = 0, id = null;
     function run(t) {
       id = null;
       var q = queue;
       queue = new Map();
-      q.forEach(function (fn) { fn(t); });
+      q.forEach(function (fn) {
+        try { fn(t); } catch (e) { console.error('[seasonal] frame callback failed', e); }
+      });
     }
     return {
       raf: function (fn) {

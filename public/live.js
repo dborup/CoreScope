@@ -42,6 +42,10 @@
   let packetCount = 0;
   let activeAnims = 0;
   const MAX_CONCURRENT_ANIMS = 20;
+  // One packet leg: the dot (renderAnimations) and, in Matrix mode, the hex
+  // trail (drawMatrixLine); Santa's sleigh takes the same (#1305 N6).
+  const PACKET_LEG_MS = 660;
+  const MATRIX_LEG_MS = 1100;
   // #912 M1: an uncertain segment is lighter than a certain one (0.8), as the
   // route view's redacted edges are (route-render.js: 0.6 against 0.92).
   const UNCERTAIN_SEGMENT_OPACITY = 0.5;
@@ -5275,7 +5279,11 @@
       // In step with the packet's dot (renderAnimations, tickDt).
       speed: () => (VCR.mode === 'REPLAY' ? (VCR.speed || 1) : 1),
       paused: () => VCR.mode === 'PAUSED' || VCR.speed === 0,
-      canAnimate: () => activeAnims < MAX_CONCURRENT_ANIMS,
+      // Path k is animated after paths 0..k-1, each of which takes a slot
+      // while one is free (#1305 N5).
+      canAnimate: (k) => activeAnims + k < MAX_CONCURRENT_ANIMS,
+      // The packet's leg time, read as each leg starts (#1305 N6).
+      legMs: () => (matrixMode ? MATRIX_LEG_MS : PACKET_LEG_MS),
     });
     seasonal.start();
   }
@@ -5665,6 +5673,10 @@
     var allPaths = [];
     var seenPathKeys = new Set();
     var hopMode = oneByteHopsMode(); // #912 M1: once per packet group
+    // Santa could fly now (live-seasonal.js ready(), O(1)). Only then are
+    // the route entries numbered for his long-hop search: with seasonal off,
+    // a sleigh in the air or the gap running, no extra work (#1305 N2/N3).
+    var santaReady = !!(seasonal && seasonal.ready());
     for (var qi = 0; qi < packets.length; qi++) {
       var qpkt = packets[qi];
       var qd = qpkt.decoded || {};
@@ -5678,7 +5690,7 @@
       var pathKey = hops.join(',');
       if (seenPathKeys.has(pathKey)) continue;
       seenPathKeys.add(pathKey);
-      var hopPositions = resolveHopPositions(hops, qp, window.getResolvedPath ? getResolvedPath(qpkt) : null, hopMode);
+      var hopPositions = resolveHopPositions(hops, qp, window.getResolvedPath ? getResolvedPath(qpkt) : null, hopMode, santaReady);
       if (hopPositions.length >= 2) {
         allPaths.push({ hopPositions: hopPositions, raw: qpkt.raw || first.raw });
       } else if (hopPositions.length === 1) {
@@ -5689,7 +5701,7 @@
     // If no multi-hop paths found, try the decoded path as fallback
     if (allPaths.length === 0) {
       var fallbackHops = decoded.path?.hops || [];
-      var fallbackPositions = resolveHopPositions(fallbackHops, payload, null, hopMode);
+      var fallbackPositions = resolveHopPositions(fallbackHops, payload, null, hopMode, santaReady);
       if (fallbackPositions.length >= 2) {
         allPaths.push({ hopPositions: fallbackPositions, raw: first.raw });
       } else if (fallbackPositions.length === 1) {
@@ -5700,7 +5712,7 @@
     // --- Seasonal: snow flakes; a long hop may send Santa along this route ---
     // santa = { path, onHop } when he follows allPaths[santa.path].
     if (seasonalSnow) seasonalSnow.onPacket();
-    var santa = seasonal ? seasonal.onPacket(window.LiveSeasonal.longestHop(allPaths), allPaths) : null;
+    var santa = santaReady ? seasonal.onPacket(allPaths) : null;
 
     // --- Animate all unique paths simultaneously ---
     // First path gets audio sync hook, rest are visual-only
@@ -5891,8 +5903,9 @@
   }
 
   // mode: the 1-byte hop setting (#912 M1); anything but 'hide' / 'mark'
-  // draws every hop unmarked.
-  function resolveHopPositions(hops, payload, resolvedPath, mode) {
+  // draws every hop unmarked. withSeq: number the entries (`seq`) for
+  // Santa's long-hop search; false when he cannot fly (#1305 N3).
+  function resolveHopPositions(hops, payload, resolvedPath, mode, withSeq) {
     // Hoist sender GPS guard once — reject (0,0) as "no GPS"
     const hasValidGps = payload.lat != null && payload.lon != null
       && !(payload.lat === 0 && payload.lon === 0);
@@ -5914,7 +5927,7 @@
     // seq: each entry's place on the route, so a reader can tell two
     // neighbours from two known hops with an unknown one dropped between
     // them (live-seasonal.js longestHop).
-    for (let i = 0; i < raw.length; i++) raw[i].seq = i;
+    if (withSeq) for (let i = 0; i < raw.length; i++) raw[i].seq = i;
     // Hide dropped hops: no segment of what is left reads as a direct link
     // (route-render.js does the same, #1689 r1).
     if (filtered.hidden > 0) {
@@ -6236,7 +6249,7 @@
 
     const matrixGreen = '#00ff41';
     const TRAIL_LEN = Math.min(6, bytes.length);
-    const DURATION_MS = VCR.mode === 'REPLAY' ? 1100 / VCR.speed : 1100;
+    const DURATION_MS = VCR.mode === 'REPLAY' ? MATRIX_LEG_MS / VCR.speed : MATRIX_LEG_MS;
     const CHAR_INTERVAL = 0.06; // spawn a char every 6% of progress
     const charMarkers = [];
     let nextCharAt = CHAR_INTERVAL;
@@ -6440,7 +6453,7 @@
 
       // Advance progress only if we are not paused
       if (!isPaused) {
-        anim.progress += scaledDt / 660;
+        anim.progress += scaledDt / PACKET_LEG_MS;
       }
 
       const t = Math.min(1, anim.progress);

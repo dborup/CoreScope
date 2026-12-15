@@ -105,10 +105,20 @@ test('owner name: "Owned by" only when the server sent one', () => {
   assert.ok(OB.ownerName(Object.assign({}, verified, { ownerName: 'Alice' })).includes('Owned by Alice'));
 });
 
-test('XSS: the name, the date and the key are escaped or encoded', () => {
+test('#1301: "Contact: …" only when the server sent a separate contact', () => {
+  assert.strictEqual(OB.ownerContact(verified), '');
+  assert.strictEqual(OB.ownerContact(Object.assign({}, verified, { ownerContact: '  ' })), '');
+  assert.strictEqual(OB.ownerContact(Object.assign({}, verified, { ownerContact: 42 })), '', 'a non-string is no contact');
+  const n = Object.assign({}, verified, { ownerName: 'Anna', ownerContact: ' anna@example.org ' });
+  assert.ok(OB.ownerName(n).includes('>Owned by Anna<'), OB.ownerName(n));
+  assert.strictEqual(OB.ownerContact(n), '<span class="owner-contact" data-testid="owner-contact">Contact: anna@example.org</span>');
+});
+
+test('XSS: the name, the contact, the date and the key are escaped or encoded', () => {
   const evil = '"><img src=x onerror=alert(1)>';
-  const n = { public_key: evil, role: 'repeater', ownerTier: 'verified', ownerSince: evil, ownerName: evil };
-  for (const h of [OB.header(n), OB.compact(n), OB.ownerName(n), OB.claimLink({ public_key: evil, role: 'room' }),
+  const n = { public_key: evil, role: 'repeater', ownerTier: 'verified', ownerSince: evil, ownerName: evil, ownerContact: evil };
+  assert.ok(OB.ownerContact(n).includes('Contact: &quot;&gt;&lt;img'), 'the contact is escaped, not dropped');
+  for (const h of [OB.header(n), OB.compact(n), OB.ownerName(n), OB.ownerContact(n), OB.claimLink({ public_key: evil, role: 'room' }),
     OB.upgradeHint(Object.assign({}, n, { ownerTier: 'self_reported' }))]) {
     assert.ok(!/<img/i.test(h), 'raw tag in ' + h);
     assert.ok(!/"\s*>\s*<img/.test(h), 'attribute break-out in ' + h);

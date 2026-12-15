@@ -87,6 +87,12 @@
     // the unreliable-clock flag.
     followRing: '--follow-ring', followRelay: '--follow-relay',
     followObserver: '--follow-observer', followFlag: '--follow-flag',
+    // #1305 — the Live seasonal overlay (public/live-seasonal.js): the
+    // sleigh's parts and the snow.
+    seasonalSuit: '--seasonal-suit', seasonalFur: '--seasonal-fur', seasonalFace: '--seasonal-face',
+    seasonalSleigh: '--seasonal-sleigh', seasonalRunner: '--seasonal-runner', seasonalRein: '--seasonal-rein',
+    seasonalDeer: '--seasonal-deer', seasonalAntler: '--seasonal-antler', seasonalNose: '--seasonal-nose',
+    seasonalSnow: '--seasonal-snow', seasonalSnowEdge: '--seasonal-snow-edge',
     // #1002 M3 — the Analytics Areas (DAGI) choropleth: five quantile steps,
     // low to high, and the no-data fill (public/dagi-choropleth.js).
     dagiChoro1: '--dagi-choro-1', dagiChoro2: '--dagi-choro-2', dagiChoro3: '--dagi-choro-3',
@@ -171,6 +177,9 @@
   // #880 M3 — likewise: the relay and observer colours follow the
   // colourblind preset (cb-presets.js followAccents), not the theme preset.
   var FOLLOW_COLOR_KEYS = ['followRing', 'followRelay', 'followObserver', 'followFlag'];
+  // #1305 — likewise outside preset detection: no preset defines them.
+  var SEASONAL_COLOR_KEYS = ['seasonalSuit', 'seasonalFur', 'seasonalFace', 'seasonalSleigh', 'seasonalRunner',
+    'seasonalRein', 'seasonalDeer', 'seasonalAntler', 'seasonalNose', 'seasonalSnow', 'seasonalSnowEdge'];
   // #1002 M3 — likewise outside preset detection: no preset defines them.
   var DAGI_CHORO_COLOR_KEYS = ['dagiChoro1', 'dagiChoro2', 'dagiChoro3', 'dagiChoro4', 'dagiChoro5', 'dagiChoroNone', 'dagiGap'];
   // #1017 M7 — likewise outside preset detection: no preset defines them.
@@ -191,7 +200,8 @@
     return k !== 'font' && k !== 'mono' && TERRAIN_COLOR_KEYS.indexOf(k) === -1 && MASTS_COLOR_KEYS.indexOf(k) === -1 &&
       OWNER_COLOR_KEYS.indexOf(k) === -1 &&
       HEAT_COLOR_KEYS.indexOf(k) === -1 && MOMENTS_COLOR_KEYS.indexOf(k) === -1 && KIOSK_COLOR_KEYS.indexOf(k) === -1 &&
-      FOLLOW_COLOR_KEYS.indexOf(k) === -1 && DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
+      FOLLOW_COLOR_KEYS.indexOf(k) === -1 && SEASONAL_COLOR_KEYS.indexOf(k) === -1 &&
+      DAGI_CHORO_COLOR_KEYS.indexOf(k) === -1 &&
       STATION_AN_COLOR_KEYS.indexOf(k) === -1 && PROP_COLOR_KEYS.indexOf(k) === -1 &&
       MAP_AREA_COLOR_KEYS.indexOf(k) === -1;
   });
@@ -487,6 +497,9 @@
     momentRecordLink: 'Record Link', momentBusiest: 'Busiest Repeater',
     kioskTileBg: 'Tile Fill', kioskNumber: 'Numbers',
     followRing: 'Rings and Card', followRelay: 'Relays', followObserver: 'Observers', followFlag: 'Clock Flag',
+    seasonalSuit: 'Santa\'s Suit', seasonalFur: 'Fur Trim', seasonalFace: 'Face', seasonalSleigh: 'Sleigh',
+    seasonalRunner: 'Runners', seasonalRein: 'Reins', seasonalDeer: 'Reindeer', seasonalAntler: 'Antlers',
+    seasonalNose: 'Lead Reindeer\'s Nose', seasonalSnow: 'Snowflakes', seasonalSnowEdge: 'Snowflake Edge',
     dagiChoro1: 'Step 1 (lowest)', dagiChoro2: 'Step 2', dagiChoro3: 'Step 3', dagiChoro4: 'Step 4',
     dagiChoro5: 'Step 5 (highest)', dagiChoroNone: 'No Data', dagiGap: 'Gap Areas',
     hwEsp: 'ESP32', hwNrf: 'nRF52', hwOther: 'Other Chip', hwUnknown: 'Hardware Not Given',
@@ -551,6 +564,17 @@
     followRelay: 'Live, Follow a packet: a relay that retransmitted the packet',
     followObserver: 'Live, Follow a packet: an observer that heard the packet',
     followFlag: 'Live, Follow a packet: the flag on an observer with an unreliable clock',
+    seasonalSuit: 'Live seasonal overlay: Santa\'s suit and hat',
+    seasonalFur: 'Live seasonal overlay: the white trim of the suit and the hat\'s bobble',
+    seasonalFace: 'Live seasonal overlay: Santa\'s face',
+    seasonalSleigh: 'Live seasonal overlay: the sleigh\'s body',
+    seasonalRunner: 'Live seasonal overlay: the sleigh\'s runners',
+    seasonalRein: 'Live seasonal overlay: the reins from the sleigh to the reindeer',
+    seasonalDeer: 'Live seasonal overlay: the reindeer\'s bodies and legs',
+    seasonalAntler: 'Live seasonal overlay: the reindeer\'s antlers',
+    seasonalNose: 'Live seasonal overlay: the lead reindeer\'s nose',
+    seasonalSnow: 'Live seasonal overlay: the snowflakes (light and dark mode differ by default)',
+    seasonalSnowEdge: 'Live seasonal overlay: the thin outline that keeps a snowflake visible on pale tiles',
     dagiChoro1: 'Analytics, Areas (DAGI) map: the lowest of five quantile steps',
     dagiChoro2: 'Analytics, Areas (DAGI) map: quantile step 2',
     dagiChoro3: 'Analytics, Areas (DAGI) map: quantile step 3 (also a single step)',
@@ -2601,6 +2625,11 @@
       var fck = FOLLOW_COLOR_KEYS[fci];
       followRows += _renderColorRow(fck, section, current[fck] || _cssVarValue(fck), serverCurrent[fck]);
     }
+    var seasonalRows = '';
+    for (var sni = 0; sni < SEASONAL_COLOR_KEYS.length; sni++) {
+      var snk = SEASONAL_COLOR_KEYS[sni];
+      seasonalRows += _renderColorRow(snk, section, current[snk] || _cssVarValue(snk), serverCurrent[snk]);
+    }
     var stationAnRows = '';
     for (var sai = 0; sai < STATION_AN_COLOR_KEYS.length; sai++) {
       var sak = STATION_AN_COLOR_KEYS[sai];
@@ -2642,6 +2671,7 @@
       '<details class="cust-moments-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live moments cards (' + MOMENTS_COLOR_KEYS.length + ' options)</summary>' + momentsRows + '</details>' +
       '<details class="cust-kiosk-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live kiosk tiles (' + KIOSK_COLOR_KEYS.length + ' options)</summary>' + kioskRows + '</details>' +
       '<details class="cust-follow-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live follow a packet (' + FOLLOW_COLOR_KEYS.length + ' options)</summary>' + followRows + '</details>' +
+      '<details class="cust-seasonal-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Live seasonal: Santa and snow (' + SEASONAL_COLOR_KEYS.length + ' options)</summary>' + seasonalRows + '</details>' +
       '<details class="cust-dagi-choro-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Areas (DAGI) map (' + DAGI_CHORO_COLOR_KEYS.length + ' options)</summary>' + choroRows + '</details>' +
       '<details class="cust-map-area-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Map shown area (' + MAP_AREA_COLOR_KEYS.length + ' option)</summary>' + mapAreaRows + '</details>' +
       '<details class="cust-station-an-colors" style="margin-top:12px"><summary style="font-size:12px;font-weight:600;cursor:pointer;color:var(--text-muted);margin:12px 0 8px">Analytics hardware and power cut (' + STATION_AN_COLOR_KEYS.length + ' options)</summary>' + stationAnRows + '</details>' +
@@ -5485,6 +5515,8 @@
     // #880 M3 — exposed for tests; see test-880-m3-follow-customizer.js. A
     // getter: public/live-follow.js loads after this file (index.html).
     FOLLOW_COLOR_KEYS: FOLLOW_COLOR_KEYS,
+    // #1305 — exposed for tests; see test-1305-seasonal-followups.js.
+    SEASONAL_COLOR_KEYS: SEASONAL_COLOR_KEYS,
     DAGI_CHORO_COLOR_KEYS: DAGI_CHORO_COLOR_KEYS,
     STATION_AN_COLOR_KEYS: STATION_AN_COLOR_KEYS,
     PROP_COLOR_KEYS: PROP_COLOR_KEYS,

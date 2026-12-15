@@ -12,13 +12,22 @@
  *                   approved station details saved through the link, whose
  *                   public contact carries markup;
  *   P1127 Self      an active self-reported link only;
- *   P1127 Unclaimed no active link (one that was left).
+ *   P1127 Unclaimed no active link (one that was left);
+ *   P1301 Named     a verified link of a second account opted in to the
+ *                   owner list and to show its display name (#1186), with
+ *                   station details saved through the link: "Owned by" is
+ *                   the display name and the contact is "Contact: …"
+ *                   (#1301). The first account has a display name without
+ *                   that opt-in, so P1127 Verified stays named by contact.
  *
  *   phone 375x560, light and dark, real taps, cold start:
  *     1. Verified: the filled "Verified owner" badge with the advert
  *        tooltip and its date, "Owned by" with the contact as text (no
- *        element, no script); a tap goes to ?section=node-antenna and
- *        brings the owner section into view;
+ *        element, no script) and no separate contact; a tap goes to
+ *        ?section=node-antenna and brings the owner section into view;
+ *     1b. Named (#1301): "Owned by" the display name and "Contact: …"
+ *        beside it, both as text (no element, no script), inside the
+ *        screen;
  *     2. Self: the outlined "Owner" badge with the admin-login tooltip,
  *        never the verified style; the "Make it verified" hint links to the
  *        claim flow and is a 44 px target;
@@ -72,10 +81,16 @@ const DAY = 86400000;
 
 const AID = 'a1127e2e'.repeat(4);
 const CONTACT = 'Al <img src=x onerror=__x1127=1>'; // contact_public holds up to 32 chars
+// #1301: the first account's display name, never shown (no opt-in).
+const UNSHOWN_NAME = 'Unshown Name 1301';
+const AID_NAMED = 'a1301e2e'.repeat(4);
+const DISPLAY_NAME = 'An <img src=x onerror=__n1301=1>'; // display_name holds up to 32 chars
+const NAMED_CONTACT = '<b onclick=x>an@example.org</b>';
 const REP = {
   ver: { pk: '5f' + '11'.repeat(31), name: 'P1127 Verified', lat: 55.721, lon: 12.521 },
   self: { pk: '5f' + '22'.repeat(31), name: 'P1127 Self', lat: 55.781, lon: 12.611 },
   none: { pk: '5f' + '33'.repeat(31), name: 'P1127 Unclaimed', lat: 55.841, lon: 12.701 },
+  named: { pk: '5f' + '44'.repeat(31), name: 'P1301 Named', lat: 55.901, lon: 12.791 },
 };
 const VERIFIED_AT = Date.UTC(2026, 10, 30, 8, 15); // 2026-11-30
 // F2 (review PR#1174): every accent a shipped customizer preset sets (the
@@ -133,15 +148,16 @@ async function main() {
     // signs in).
     const iso = new Date().toISOString();
     const now = Date.now();
-    sql(`INSERT INTO accounts (account_id, created_at, last_login_at) VALUES ('${AID}', ${now - 40 * DAY}, ${now - DAY})`);
+    sql(`INSERT INTO accounts (account_id, display_name, show_name_public, created_at, last_login_at) VALUES ('${AID}', '${UNSHOWN_NAME}', 0, ${now - 40 * DAY}, ${now - DAY})`);
+    sql(`INSERT INTO accounts (account_id, display_name, show_name_public, created_at, last_login_at) VALUES ('${AID_NAMED}', '${DISPLAY_NAME}', 1, ${now - 40 * DAY}, ${now - DAY})`);
     for (const r of Object.values(REP)) {
       sql(`INSERT INTO nodes (public_key, name, role, lat, lon, last_seen, first_seen, advert_count) VALUES ('${r.pk}', '${r.name}', 'repeater', ${r.lat}, ${r.lon}, '${iso}', '${iso}', 1)`);
     }
-    const link = (n, pk, tier, status, created, extra) => {
+    const link = (n, pk, tier, status, created, extra, aid) => {
       const id = String(n).padStart(32, 'f');
       const verified = tier === 'verified';
       sql(`INSERT INTO account_node_links (link_id, account_id, pubkey, tier, method, status, proof_hash, created_at, ended_at, ended_by, show_public, show_public_consent)
-           VALUES ('${id}', '${AID}', '${pk}', '${tier}', '${verified ? 'manual' : 'admin_login'}', '${status}', ${verified ? "'ab12cd34ef567890'" : 'NULL'},
+           VALUES ('${id}', '${aid || AID}', '${pk}', '${tier}', '${verified ? 'manual' : 'admin_login'}', '${status}', ${verified ? "'ab12cd34ef567890'" : 'NULL'},
              ${created}, ${status === 'active' ? 'NULL' : created + DAY}, ${status === 'active' ? 'NULL' : status === 'upgraded' ? "'upgrade'" : "'owner'"}, ${extra || '0, 0'})`);
       return id;
     };
@@ -149,12 +165,17 @@ async function main() {
     const verLink = link(2, REP.ver.pk, 'verified', 'active', VERIFIED_AT, '1, 1');
     link(3, REP.self.pk, 'self_reported', 'active', now - 2 * DAY);
     link(4, REP.none.pk, 'verified', 'left', now - 9 * DAY);
+    const namedLink = link(5, REP.named.pk, 'verified', 'active', VERIFIED_AT, '1, 1', AID_NAMED);
     // Approved station details saved through the verified link, at the
     // node's position: their public contact is the owner's public name.
     sql(`INSERT INTO node_antenna_claims (request_id, pubkey, code, status, created_at, expires_at, proven_at, proof_lat, proof_lon,
            reviewed_at, approved_by, details_op, details_in_force, antenna_type, installation, contact_public, via, account_id, link_id)
          VALUES ('c1127e2e00000001', '${REP.ver.pk}', 'ABC234', 'approved', ${now - 60000}, ${now + DAY}, ${now - 50000}, ${REP.ver.lat}, ${REP.ver.lon},
            ${now - 40000}, 'admin', 'set', 1, 'omni', 'mast', '${CONTACT.replace(/'/g, "''")}', 'link', '${AID}', '${verLink}')`);
+    sql(`INSERT INTO node_antenna_claims (request_id, pubkey, code, status, created_at, expires_at, proven_at, proof_lat, proof_lon,
+           reviewed_at, approved_by, details_op, details_in_force, antenna_type, installation, contact_public, via, account_id, link_id)
+         VALUES ('c1301e2e00000001', '${REP.named.pk}', 'ABC235', 'approved', ${now - 60000}, ${now + DAY}, ${now - 50000}, ${REP.named.lat}, ${REP.named.lon},
+           ${now - 40000}, 'admin', 'set', 1, 'omni', 'mast', '${NAMED_CONTACT}', 'link', '${AID_NAMED}', '${namedLink}')`);
 
     const server = procs.start('server', SERVER_BIN, ['-port', String(port), '-db', db, '-public', PUBLIC_DIR, '-config-dir', serverDir]);
     await waitFor('server health', async () => {
@@ -170,9 +191,22 @@ async function main() {
       assert.strictEqual(v.ownerTier, 'verified');
       assert.strictEqual(v.ownerSince, new Date(VERIFIED_AT).toISOString().replace('.000Z', 'Z'));
       assert.strictEqual(v.ownerName, CONTACT);
+      assert.strictEqual(v.ownerContact, undefined, '#1301: a contact apart from the name without the opt-in');
       assert.strictEqual(s.ownerTier, 'self_reported');
       assert.strictEqual(s.ownerName, undefined);
       assert.strictEqual(u.ownerTier, undefined, 'a left link still counts');
+      // #1301: the opted-in display name is the name, the contact apart;
+      // the name of an account that did not opt in is never served.
+      const named = await get(REP.named.pk);
+      assert.strictEqual(named.ownerTier, 'verified');
+      assert.strictEqual(named.ownerName, DISPLAY_NAME);
+      assert.strictEqual(named.ownerContact, NAMED_CONTACT);
+      for (const r of Object.values(REP)) {
+        const body = await (await fetch(base + '/api/nodes/' + r.pk)).text();
+        assert.ok(!body.includes(UNSHOWN_NAME), 'a display name without the opt-in is served on ' + r.name);
+      }
+      const list = await (await fetch(base + '/api/nodes?limit=2000')).text();
+      assert.ok(!list.includes('ownerContact') && !list.includes('ownerName'), 'the node list carries the owner name or contact');
     });
 
     async function newPage(o) {
@@ -255,6 +289,7 @@ async function main() {
         const name = await p.page.$eval('[data-testid="owner-name"]', (el) => ({ text: el.textContent, els: el.querySelectorAll('*').length }));
         assert.strictEqual(name.text, 'Owned by ' + CONTACT);
         assert.strictEqual(name.els, 0, 'the contact made an element');
+        assert.strictEqual(await p.page.$('[data-testid="owner-contact"]'), null, '#1301: a separate contact without the opt-in');
         assert.strictEqual(await p.page.evaluate(() => window.__x1127), undefined, 'the contact ran script');
         assert.strictEqual(await p.page.$('[data-testid="owner-claim"]'), null, 'an owned node offers a claim');
         await p.shot(`1127-phone-${theme}-verified`, '.node-full-card');
@@ -266,6 +301,26 @@ async function main() {
         await sectionInView(p);
         await retapScrollsAgain(p, BADGE);
         await noSidewaysScroll(p, 'verified');
+      });
+      await step(`phone ${theme}: #1301 named — "Owned by" the opted-in display name, "Contact: …" apart, both as text`, async () => {
+        await openNode(p, REP.named);
+        await p.page.waitForSelector(BADGE);
+        const line = await p.page.$eval('.node-full-card .owner-line', (el) => {
+          const name = el.querySelector('[data-testid="owner-name"]');
+          const contact = el.querySelector('[data-testid="owner-contact"]');
+          const r = contact && contact.getBoundingClientRect();
+          return { name: name && name.textContent, contact: contact && contact.textContent,
+            els: (name ? name.querySelectorAll('*').length : 0) + (contact ? contact.querySelectorAll('*').length : 0),
+            inside: !!r && r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth };
+        });
+        assert.strictEqual(line.name, 'Owned by ' + DISPLAY_NAME);
+        assert.strictEqual(line.contact, 'Contact: ' + NAMED_CONTACT);
+        assert.strictEqual(line.els, 0, 'the display name or the contact made an element');
+        assert.ok(line.inside, 'the contact is not rendered inside the screen');
+        assert.strictEqual(await p.page.evaluate(() => window.__n1301), undefined, 'the display name ran script');
+        assert.strictEqual(await p.page.$('.node-full-card .owner-line b, .node-full-card .owner-line img'), null, 'markup rendered in the owner line');
+        await p.shot(`1301-phone-${theme}-named`, '.node-full-card');
+        await noSidewaysScroll(p, 'named');
       });
       await step(`phone ${theme}: self-reported — outlined "Owner", admin-login tooltip, the make-it-verified hint`, async () => {
         await openNode(p, REP.self);

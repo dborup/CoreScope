@@ -400,6 +400,34 @@ Lower values = fresher data but more server load.
 |-------|---------|-------------|
 | `liveMap.propagationBufferMs` | `5000` | How long to buffer observations before animating |
 
+### Seasonal overlay
+
+Santa and snow on the Live map. **Off by default**: with `live.seasonal.enabled`
+not `true`, Live creates nothing at all for any viewer (no toggle, canvas or
+animation). With it on, each effect has its own switch, and an effect that is
+on gets a toggle in Live's options (**Santa**, **Snow**) that each viewer can
+turn off; under reduced motion both show off and disabled. Their colours are in
+Customize → Theme → *Live seasonal: Santa and snow*.
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `live.seasonal.enabled` | `false` | Master switch for the whole overlay |
+| `live.seasonal.santa.enabled` | `true` | Santa, under the master switch: when a packet takes a long hop (a resolved link between two consecutive known positions), a small sleigh follows that packet along its route, leg by leg in step with it. One at a time |
+| `live.seasonal.santa.minGapMinutes` | `10` | Least time between two flights, 0.5 to 120 (fractions allowed). This sets how often Santa comes: on busy Danish traffic with `minHopKm` 100, 5 min is about 8-10 flights an hour, 10 about 4, 15 about 3, 30 about 2 |
+| `live.seasonal.santa.minHopKm` | `100` | What counts as a long hop, 20 to 1000 km. Lower makes more packets qualify; the gap still caps the rate |
+| `live.seasonal.snow.enabled` | `false` | Snow, under the master switch: snowfall over the map, under popups and tooltips |
+| `live.seasonal.snow.mode` | `"activity"` | `"activity"` snows only from packets and stops completely when they stop; `"constant"` keeps a steady snowfall of `baseRate` plus the packet flakes. Any other value falls back to `"activity"` and logs one warning |
+| `live.seasonal.snow.flakesPerPacket` | `2` | Flakes per packet, 0 to 10 (a whole number) |
+| `live.seasonal.snow.baseRate` | `2` | Flakes a second in `"constant"` mode, 0 to 10 (not used in `"activity"`) |
+| `live.seasonal.snow.maxFlakes` | `150` | Most flakes on screen, 20 to 400 (a whole number); a new flake past it is dropped |
+
+A value outside its bounds is clamped to the nearest bound with one warning; a
+value of the wrong type logs one warning and keeps the default; a fraction for
+`flakesPerPacket` or `maxFlakes` is rounded with one warning. The keys are
+case-sensitive. `minGapMinutes` and `minHopKm` directly under `live.seasonal`
+(an earlier draft) are still read as `santa.*` with one warning, and the old
+`from`/`to` keys are ignored with one warning.
+
 ## Moments
 
 Off by default. The detection thresholds, the rate limit and the history size

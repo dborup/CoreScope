@@ -133,6 +133,44 @@ async function main() {
     const t = document.querySelector('.prop-an-status');
     return t && t.textContent.length > 0 && !document.querySelector('.prop-an[aria-busy]');
   }, null, { timeout: 20000 });
+  // #1314 N4: page.click that says why when it fails. One review machine
+  // saw the first click of step 1 hang at "waiting for element to be
+  // visible, enabled and stable"; 32 runs on macOS, linux/arm64 and
+  // linux/amd64 (CPU throttled and contended, tile servers unreachable)
+  // never did, and the button's box held still in every animation frame.
+  // Playwright's stable check needs animation frames, so on a failure the
+  // error carries what tells the causes apart: whether frames still run,
+  // the box per frame, and what is at its middle.
+  async function click(page, sel) {
+    try {
+      await page.click(sel);
+    } catch (e) {
+      const d = await Promise.race([
+        page.evaluate((s) => new Promise((resolve) => {
+          const el = document.querySelector(s), boxes = [];
+          let frames = 0;
+          const done = () => {
+            if (el) el.scrollIntoView({ block: 'center' }); // elementFromPoint reads the viewport only
+            const r = el && el.getBoundingClientRect();
+            const at = r && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            resolve({ frames, boxes, attached: !!el, hit: at ? at.tagName + '.' + at.className : null,
+              visibility: document.visibilityState, scrollY: window.scrollY, busy: !!document.querySelector('[aria-busy]') });
+          };
+          const timer = setTimeout(done, 1000); // fewer than 10 frames in 1 s: frames are not running
+          (function tick() {
+            if (el) { const r = el.getBoundingClientRect(); boxes.push([r.x, r.y, r.width, r.height].map(Math.round).join()); }
+            if (++frames < 10) requestAnimationFrame(tick);
+            else { clearTimeout(timer); done(); }
+          })();
+        }), sel),
+        new Promise((resolve) => setTimeout(() => resolve('the page did not answer in 5 s (main thread blocked?)'), 5000)),
+      ]).catch((x) => 'diagnosis failed: ' + x);
+      const note = '#1314 diagnosis of ' + sel + ': ' + JSON.stringify(d);
+      e.message += '\n' + note;
+      e.stack = note + '\n' + e.stack; // step() prints the stack, fixed when e was made
+      throw e;
+    }
+  }
   const hashParams = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || '')));
   const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(SHOTS, '1111-' + name + '.png'), fullPage: true }); } };
   const rowKeys = (page) => page.$$eval('.prop-an-row', (rs) => rs.map((r) => r.getAttribute('data-edge')));
@@ -186,11 +224,11 @@ async function main() {
         // A theme token reaches the drawn line.
         const css = await page.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--prop-edge-suspect)'; document.body.appendChild(p); const c = getComputedStyle(p).color; p.remove(); return c; });
         assert.equal(await page.$eval('.prop-an-map path.prop-an-edge-suspect', (p) => getComputedStyle(p).stroke), css);
-        await page.click('.prop-an-list-btn[data-list="persistent"]');
+        await click(page, '.prop-an-list-btn[data-list="persistent"]');
         assert.deepEqual(await rowKeys(page), [persistentKey]);
-        await page.click('.prop-an-list-btn[data-list="suspect"]');
+        await click(page, '.prop-an-list-btn[data-list="suspect"]');
         assert.equal((await rowKeys(page)).length, 6);
-        await page.click('.prop-an-list-btn[data-list="top"]');
+        await click(page, '.prop-an-list-btn[data-list="top"]');
         await page.check('.prop-an-noise-input');
         assert.equal(await page.locator('.prop-an-row .prop-an-badge-suspect').count(), 0);
         assert.equal(await page.locator('.prop-an-map path.prop-an-edge-suspect').count(), 0);
@@ -203,7 +241,7 @@ async function main() {
         assert.equal(await page.evaluate(() => window.__xss1111), undefined);
         await shot(page, 'desktop-' + theme + '-window');
         // One opening → exactly one from/to request, with Z hours.
-        await page.click('.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]');
+        await click(page, '.prop-an-card[data-open="' + opening2h.start.slice(0, 13) + '"]');
         await page.waitForFunction(() => /Showing the links heard/.test((document.querySelector('.prop-an-selected') || {}).textContent || ''));
         assert.deepEqual(props, ['?hours=168', '?from=' + encodeURIComponent(opening2h.start) + '&to=' + encodeURIComponent(opening2h.end)]);
         assert.deepEqual((await rowKeys(page)).slice().sort(), westKeys.slice().sort());
@@ -212,7 +250,7 @@ async function main() {
         await shot(page, 'desktop-' + theme + '-opening');
         // A row highlights its line on the map.
         const k = westKeys[2];
-        await page.click('.prop-an-row[data-edge="' + k + '"] .prop-an-show');
+        await click(page, '.prop-an-row[data-edge="' + k + '"] .prop-an-show');
         assert.equal((await hashParams(page)).pedge, k);
         assert.equal(await page.locator('.prop-an-map path.prop-an-edge-selected').count(), 1);
         assert.equal(await page.locator('.prop-an-row.selected').count(), 1);
@@ -222,7 +260,7 @@ async function main() {
         await page.waitForFunction(() => !document.querySelector('.prop-an-map path.prop-an-edge-selected'));
         assert.equal((await hashParams(page)).pedge, undefined);
         // Opening the explainer: it names the rules.
-        await page.click('.prop-an-how-sum');
+        await click(page, '.prop-an-how-sum');
         assert(/at least 2 bytes/.test(await page.textContent('.prop-an-how-body')));
         assert.equal(props.length, 2, 'more requests than the window and one opening: ' + props.join(' '));
         await noHidden(page, bodies, 'desktop ' + theme);
