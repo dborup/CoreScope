@@ -716,6 +716,13 @@
   const PENDING_RETRIES = 10;
   let pendingTimer = null;
   let pendingRetries = 0;
+  // The observer scores of the last render, by observer id (bounded by the
+  // observers). A new render starts from them, so a score item and a
+  // node's score do not vanish and come back while this render's bulk
+  // clock-skew answer is on its way: an unchanged node keeps its attention
+  // item and its List row (PR #1332 review F1/N2). The cards' Score rows
+  // still wait for their own render's answer (setScores).
+  let lastScores = null;
 
   function loadSummary(keys, bust) {
     if (!keys.length) return Promise.resolve({ nodes: [] });
@@ -885,7 +892,7 @@
     if (renderId !== myNodesRenderId || !grid.isConnected) return;
     shownObserverIndex = observerIndex;
     const deps = overviewDeps();
-    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: null, skipped: req.skipped, keyLimit };
+    const input = { myNodes, summary, observerIndex, recCfg, linkFor: ownedLink, scores: lastScores, skipped: req.skipped, keyLimit };
     view.render(MyMeshOverview.buildModel(input, deps));
     if (summary && Array.isArray(summary.nodes) && summary.nodes.some(n => n && n.pending) && pendingRetries < PENDING_RETRIES) {
       pendingRetries++;
@@ -899,6 +906,7 @@
     MyMeshObservers.loadScores(api, observers).catch(() => new Map()).then(scores => {
       if (renderId !== myNodesRenderId || !grid.isConnected) return;
       view.setScores(scores);
+      lastScores = scores;
       if (!observers.length) return;
       input.scores = scores;
       view.renderOverview(MyMeshOverview.buildModel(input, deps));
