@@ -25,7 +25,7 @@ func BenchmarkPropagation_1228_JudgeBudget(b *testing.B) {
 		{"triangle/d=100.0003/3x1666", propCoMovingTriangleStore(1666, 100.0003)},
 	}
 	for _, c := range cases {
-		_, w := propNewResponse(propMaxHours, c.s.propNow())
+		_, w := propNewResponse(propMaxHours, propMaxHours, c.s.propNow())
 		b.Run(c.name+"/quiet", func(b *testing.B) {
 			var j *propJudged
 			b.ReportAllocs()

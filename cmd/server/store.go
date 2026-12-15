@@ -253,7 +253,8 @@ type PacketStore struct {
 	byObsID          map[int]*StoreObs      // observation_id → *StoreObs
 	maxTxID          int                    // highest transmission_id in store
 	maxObsID         int                    // highest observation_id in store
-	byObserver       map[string][]*StoreObs // observer_id → observations
+	byObserver       map[string][]*StoreObs // observer_id → observations; keys added and removed only by addByObserver/dropByObserver
+	byObserverGen    uint64                 // bumped when a byObserver key is added or removed (propagation's observer set, #1258)
 	obsStrPool       *obsStringPool         // shared observer metadata strings (#489); nil = disabled
 	byNode           map[string][]*StoreTx  // pubkey → transmissions
 	nodeTxIDs        map[string]*nodeTxSet  // pubkey → IDs of the transmissions byNode[pubkey] lists (#534)
@@ -1267,7 +1268,7 @@ func (s *PacketStore) Load() error {
 			}
 
 			if obsIDStr != "" {
-				s.byObserver[obsIDStr] = append(s.byObserver[obsIDStr], obs)
+				s.addByObserver(obsIDStr, obs)
 			}
 
 			s.totalObs++
@@ -1724,7 +1725,7 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 		for observerID, obsList := range batchByObserver {
 			for _, o := range obsList {
 				if newObsIDs[o.ID] {
-					s.byObserver[observerID] = append(s.byObserver[observerID], o)
+					s.addByObserver(observerID, o)
 				}
 			}
 		}
@@ -3759,7 +3760,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 				s.maxObsID = oid
 			}
 			if r.strs.observerID != "" {
-				s.byObserver[r.strs.observerID] = append(s.byObserver[r.strs.observerID], obs)
+				s.addByObserver(r.strs.observerID, obs)
 			}
 			s.totalObs++
 			s.trackedBytes += estimateStoreObsBytes(obs)
@@ -4138,7 +4139,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 			s.maxObsID = r.obsID
 		}
 		if r.strs.observerID != "" {
-			s.byObserver[r.strs.observerID] = append(s.byObserver[r.strs.observerID], obs)
+			s.addByObserver(r.strs.observerID, obs)
 		}
 		s.totalObs++
 		s.trackedBytes += estimateStoreObsBytes(obs)
@@ -5942,6 +5943,24 @@ func (s *PacketStore) trackedMemoryMB() float64 {
 	return float64(s.accountedBytes()) / 1048576.0
 }
 
+// addByObserver appends obs to observer id's list in byObserver. A new key
+// bumps byObserverGen, which tells the propagation index its observer set
+// may have changed (#1258). Caller holds s.mu for writing.
+func (s *PacketStore) addByObserver(id string, obs *StoreObs) {
+	l, ok := s.byObserver[id]
+	if !ok {
+		s.byObserverGen++
+	}
+	s.byObserver[id] = append(l, obs)
+}
+
+// dropByObserver removes observer id from byObserver and bumps
+// byObserverGen. Caller holds s.mu for writing.
+func (s *PacketStore) dropByObserver(id string) {
+	delete(s.byObserver, id)
+	s.byObserverGen++
+}
+
 // EvictStale removes packets older than the retention window and/or exceeding
 // the memory cap, with every in-memory membership they have. It runs no SQL.
 // Must be called with s.mu held (Lock). Returns the number of packets evicted.
@@ -6065,7 +6084,7 @@ func (s *PacketStore) EvictStale() int {
 			return evicted
 		})
 		if len(filtered) == 0 {
-			delete(s.byObserver, obsID)
+			s.dropByObserver(obsID)
 		} else {
 			s.byObserver[obsID] = filtered
 		}

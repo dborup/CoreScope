@@ -2694,7 +2694,7 @@
         </div>
           <div id="liveMemberLoading" class="live-member-loading" role="status" hidden></div>
         </div><!-- /#liveHeader -->
-        <div class="live-overlay live-feed" id="liveFeed">
+        <div class="live-overlay live-feed" id="liveFeed" data-map-yield>
           <div class="panel-header">
             <button class="panel-corner-btn" data-panel="liveFeed" title="Move panel to next corner" aria-label="Move panel to next corner">◫</button>
             <span id="liveFeedHeld" class="live-feed-held" title="Feed paused while the pointer is over it; new packets show when it leaves" hidden></span>
@@ -2745,7 +2745,7 @@
 
         <!-- VCR Bar -->
         <div class="sr-only" id="panelPositionAnnounce" aria-live="polite"></div>
-        <div class="vcr-bar" id="vcrBar">
+        <div class="vcr-bar" id="vcrBar" data-map-chrome data-map-yield>
           <div class="vcr-controls">
             <button id="vcrRewindBtn" class="vcr-btn" title="Rewind" aria-label="Rewind">⏪</button>
             <button id="vcrPauseBtn" class="vcr-btn" title="Pause/Play" aria-label="Pause">⏸</button>
@@ -2814,6 +2814,13 @@
       preferCanvas: true
     }).setView(mapCenter, mapZoom);
     observeMapContainer();
+    // #1273, #1280: on a short landscape screen the feed and the VCR bar
+    // (data-map-yield) give way to a map popup they would cover, until the
+    // popup closes; on a taller one nothing gives way, and the bar pads the
+    // popup as chrome. The map credit on the bar never gives way (provider
+    // terms): it drops to the map's bottom edge while the bar is away
+    // (live.css), and a fitted popup ends above it.
+    if (window.MapChromeFit) window.MapChromeFit.yieldToPopups(map);
 
     // 1. Create a custom pane for high-performance canvas animations
     map.createPane('animationsPane');
@@ -3550,7 +3557,20 @@
       localStorage.setItem('live-feed-hidden', 'true');
     });
     feedShowBtn.addEventListener('click', () => {
+      // #1280 review N1: with a map popup open on a short screen, the feed
+      // gives way at once if it would cover the popup. It is measured
+      // where it lands, so its slide-in is skipped (mid-slide it is still
+      // off-screen); both reflows land before the transition comes back,
+      // so neither the slide nor a fade-out plays.
+      const fit = window.MapChromeFit, yieldNow = !!(map && fit && fit.popupYields(map));
+      if (yieldNow) feedEl.style.transition = 'none';
       feedEl.classList.remove('hidden'); feedShowBtn.classList.add('hidden');
+      if (yieldNow) {
+        void feedEl.offsetWidth;
+        fit.recheckYield(map);
+        void feedEl.offsetWidth;
+        feedEl.style.transition = '';
+      }
       localStorage.setItem('live-feed-hidden', 'false');
     });
 
@@ -5398,6 +5418,15 @@
     let areas = [];
     try { areas = await AreaFilter.list(); } catch (_) { /* none configured */ }
     try { if (window.MeshConfigReady) await window.MeshConfigReady; } catch (_) {}
+    // #1040 M3: one Danish area, searched in the DAGI config that Live's
+    // control has already loaded (enabled() shares that request). Never
+    // the control's own init: that writes the page's selection.
+    let dagi = null;
+    try {
+      if (window.DagiFilter && DagiFilter.controlShown() && await DagiFilter.enabled()) {
+        dagi = { search: DagiFilter.search, entryFor: DagiFilter.entryFor, selected: DagiFilter.getSelected() };
+      }
+    } catch (_) { /* no Danish areas */ }
     if (tvDialog || generation !== liveGeneration || !document.querySelector('.live-page')) return;
     tvDialog = window.LiveTvMode.open({
       doc: document,
@@ -5405,6 +5434,7 @@
       K: window.LiveKiosk,
       areas: areas,
       preset: window.MC_KIOSK_CFG,
+      dagi: dagi,
       momentsAvailable: !!window.MC_MOMENTS_CFG,
       location: location,
       qrcode: typeof window.qrcode === 'function' ? window.qrcode : null,

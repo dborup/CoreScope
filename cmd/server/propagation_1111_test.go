@@ -507,14 +507,15 @@ func TestPropagation_HopIterAndTime_1111(t *testing.T) {
 	}
 }
 
-// The handler: default 168 h, 400 on a non-integer, no store -> empty.
+// The handler: default 168 h, 400 on a non-integer, no store -> empty,
+// clamped to the longest window (31 days without a config, #1258).
 func TestPropagation_Handler_1111(t *testing.T) {
 	srv := &Server{}
 	for _, c := range []struct {
 		q    string
 		code int
 		h    int
-	}{{"", 200, 168}, {"?hours=24", 200, 24}, {"?hours=abc", 400, 0}, {"?hours=9999", 200, 336}} {
+	}{{"", 200, 168}, {"?hours=24", 200, 24}, {"?hours=abc", 400, 0}, {"?hours=9999", 200, propMaxHours}} {
 		rec := httptest.NewRecorder()
 		srv.handleAnalyticsPropagation(rec, httptest.NewRequest(http.MethodGet, "/api/analytics/propagation"+c.q, nil))
 		if rec.Code != c.code {

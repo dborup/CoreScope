@@ -445,7 +445,7 @@ func (s *PacketStore) finishHashMerge(m *hashMerge, metadata pathNodeSnapshot) i
 			return dropped
 		})
 		if len(kept) == 0 {
-			delete(s.byObserver, obsID)
+			s.dropByObserver(obsID)
 		} else {
 			s.byObserver[obsID] = kept
 		}

@@ -548,6 +548,8 @@ test('search: a word start in any layer, æ/aa-insensitive', async () => {
   const r = s.DF.search('aar');
   same(labels(r, 'kommune'), ['Aarhus']);
   same(labels(r, 'postnummer'), ['8000 Aarhus C', '8200 Aarhus N']);
+  // #1040 M3: each layer names its link param (the TV mode dialog writes it).
+  same(r.map((l) => l.layer + ':' + l.param).sort(), ['kommune:kommune', 'postnummer:postnr']);
   same(labels(s.DF.search('århus'), 'kommune'), ['Aarhus']);
   same(labels(s.DF.search('aero'), 'kommune'), ['Ærø']);
   same(labels(s.DF.search('ÆRØ'), 'kommune'), ['Ærø']);

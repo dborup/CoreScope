@@ -251,9 +251,9 @@ Distances are in kilometres by default. Change it with **Distance Unit** under C
 
 Long links heard in lifted conditions (temperature inversions, tropospheric ducting). At 869 MHz radio normally reaches a few tens of kilometres; in lifted conditions a hop of 150 km or more can be real. The tab shows when that happened, which links opened, and how sure we are of each link.
 
-This tab covers the whole network: the filters above do not apply. Pick the period with its own buttons: **24 h**, **72 h**, **7 days** (the default) or **14 days**.
+This tab covers the whole network: the filters above do not apply. Pick the period with its own buttons: **24 h**, **72 h**, **7 days** (the default), **14 days** or **30 days**. The tab looks back as far as the site keeps packets in its database (`retention.packetDays`), at least 14 and at most 31 days; **30 days** is only offered when the site keeps that many.
 
-**The status line** says how many openings there were and the longest link. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
+**The status line** says how many openings there were and the longest link. After a restart the site reads its history from the database in the background, newest days first, so the recent days are complete early and the older ones fill in behind them; until it is done the status line says **Loading history… (N of 30 days)** and the tab checks every 15 seconds. While the site has less than 14 days of history, a second line says since when it has history: persistent links need 7 days of data.
 
 **Hours:** one bar per hour.
 - Bar height is the number of distinct long links in that hour, leaving out the 2 busiest nodes.
@@ -278,7 +278,7 @@ This tab covers the whole network: the filters above do not apply. Pick the peri
 - **Persistent:** heard on at least 7 of the last 14 days. Most likely a mobile node or a node with a stale position, not an opening. These are left out of the bars and openings.
 - **Suspect:** in at least 80 % of at least 4 hours, one end had no neighbour under 100 km. Often a moved or ship-borne node, sometimes a real far node.
 
-The tab reloads every 5 minutes while it is open.
+The tab reloads every 5 minutes while it is open (every 15 seconds while the history is loading).
 
 ## Neighbor Graph
 
