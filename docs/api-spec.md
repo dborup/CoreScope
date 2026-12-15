@@ -2722,11 +2722,13 @@ SQLite:
 - **Foreign.** An identity is foreign when its position lies in no DAGI
   kommune and more than 0.5 km from one (the map time machine's rule; the
   margin keeps piers, islets and the simplified coast Danish, and the nearest
-  Swedish shore is about 4 km out). An observer takes its node's position.
-  Only an identity without a usable position, or a server/ingestor with DAGI
-  off, falls back to the ingest flag `foreign_advert`, which marks nodes whose
-  advert fell outside the geofilter and misses older and in-filter foreign
-  nodes.
+  Swedish shore is about 4 km out). A node in both node tables takes its
+  `nodes` row's position, else its `inactive_nodes` row's (a position is
+  non-NULL with neither coordinate 0, the map's rule), as the map time
+  machine does. An observer takes its node's position. Only an identity
+  without a usable position, or a server/ingestor with DAGI off, falls back
+  to the ingest flag `foreign_advert`, which marks nodes whose advert fell
+  outside the geofilter and misses older and in-filter foreign nodes.
 - **`firstHeardByMonth`: the whole history.** Every node of `nodes` and
   `inactive_nodes` by the UTC month of its earliest `first_seen` ("first heard
   by MeshView", not when it was installed), per node role, domestic and

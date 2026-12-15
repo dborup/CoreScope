@@ -25,10 +25,11 @@ package main
 //     says when it was first heard (the New Nodes rule, #1166). Observers
 //     by observers.first_seen;
 //   - region and area are the DAGI region and kommune of the node's position
-//     (internal/dagi, the lookup the server's DAGI filter uses). An observer
+//     (internal/dagi, the lookup the server's DAGI filter uses): the nodes
+//     row's, else the inactive_nodes row's (netgrowth.Node). An observer
 //     is placed by its node row, as the server places observers. Unplaced
 //     identities count only in scope all;
-//   - foreign is where the node is (dagi.Places.Foreign, the rule of the map
+//   - foreign is where the node is (dagi.IsForeign, the rule of the map
 //     time machine, #1038 M5): a position in no Danish kommune and more than
 //     dagi.DanishCoastKm (0.5 km) from one. foreign_advert (#730), the ingest
 //     flag set when an advert fell outside the geofilter, which older and
@@ -208,12 +209,16 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		return p.Kommune, p.Region
 	}
 
+	var isForeign func(lat, lon float64) (bool, bool)
+	if nc.places != nil {
+		isForeign = nc.places.IsForeign
+	}
 	dir := &ndDirectory{nodes: make(map[string]*ndIdentity, len(raw)), observers: make(map[int64]*ndIdentity, len(observers))}
 	for pk, n := range raw {
 		if n.Role == "" || hidden(pk, n) {
 			continue
 		}
-		id := &ndIdentity{role: n.Role, foreign: nc.places.Foreign(n.Lat, n.Lon, n.HasPos, n.Foreign), firstDay: n.FirstDay}
+		id := &ndIdentity{role: n.Role, foreign: n.ForeignBy(isForeign), firstDay: n.FirstDay}
 		id.kommune, id.region = place(n)
 		dir.nodes[pk] = id
 	}
@@ -224,7 +229,7 @@ func (s *Store) loadNetworkDirectory(ctx context.Context, nc networkDailyConfig)
 		}
 		id := &ndIdentity{role: "observer", firstDay: o.first}
 		if n != nil {
-			id.foreign = nc.places.Foreign(n.Lat, n.Lon, n.HasPos, n.Foreign)
+			id.foreign = n.ForeignBy(isForeign)
 			id.kommune, id.region = place(n)
 		}
 		dir.observers[o.rowid] = id

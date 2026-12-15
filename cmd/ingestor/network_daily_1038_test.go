@@ -421,7 +421,7 @@ func TestNetworkDailyForeignSplit1038(t *testing.T) {
 }
 
 // #1038: foreign is where the node is, the rule of the map time machine
-// (#1339, dagi.Places.Danish): a position in no Danish kommune and more
+// (#1339, dagi.IsForeign): a position in no Danish kommune and more
 // than 0.5 km from one. The ingest flag is set the wrong way round on
 // purpose and must not decide; it decides only for a node without a
 // position. An observer takes its node's position.
@@ -496,8 +496,8 @@ func TestNetworkDailyForeignByPosition1038(t *testing.T) {
 	// Each point alone, so a miss names the place.
 	nc := f.config(nil, nil, nil, 0)
 	for _, p := range points {
-		if got := nc.places.Foreign(p.lat, p.lon, true, !p.foreign); got != p.foreign {
-			t.Errorf("%s (%v, %v): foreign %v, want %v", p.name, p.lat, p.lon, got, p.foreign)
+		if got, decided := nc.places.IsForeign(p.lat, p.lon); !decided || got != p.foreign {
+			t.Errorf("%s (%v, %v): foreign %v (decided %v), want %v", p.name, p.lat, p.lon, got, decided, p.foreign)
 		}
 	}
 }

@@ -42,10 +42,11 @@ package main
 //
 // firstHeardByMonth's foreign split is geographic, like the snapshot's: a
 // position in no Danish kommune and more than dagi.DanishCoastKm (0.5 km)
-// from one (dagiIndex.danish); foreign_advert only without a position or
-// without DAGI. The table follows the snapshot generation, so a node first
-// heard this month counts once the next snapshot is written (at most about
-// an hour after the day closes) or the visibility changes.
+// from one (dagi.IsForeign, netgrowth.Node.ForeignBy); foreign_advert only
+// without a position or without DAGI. The table follows the snapshot
+// generation, so a node first heard this month counts once the next
+// snapshot is written (at most about an hour after the day closes) or the
+// visibility changes.
 //
 // A missing table (a server running against a database the new ingestor
 // has not migrated yet) answers available: false with no days; the probe
@@ -223,8 +224,11 @@ type growthGen struct {
 // and no part of it ahead of h's. Every part only grows (the ingestor never
 // deletes a network_daily_days row; the visibility generations and the
 // hidden-key epoch are counters), so a generation that is not older than the
-// cached one is the newer one, or one the cache cannot order (a replaced
-// database), which replaces it as before.
+// cached one is the newer one, or one the cache cannot order, which replaces
+// it. A database replaced by an older copy (fewer days, an earlier
+// taken_at) compares as older: its answers are served but not cached until
+// its days pass the cached count. That costs only time, and a mode=ro
+// server rarely sees it.
 func (g growthGen) olderThan(h growthGen) bool {
 	return g != h && (!g.available || h.available) && g.days <= h.days && g.takenAt <= h.takenAt &&
 		g.vis.blacklist <= h.vis.blacklist && g.vis.hiddenPrefixes <= h.vis.hiddenPrefixes && g.hidden <= h.hidden
@@ -316,6 +320,10 @@ func (s *Server) growthFirstHeardTable(ctx context.Context) ([]growthFirstHeard,
 		return nil, err
 	}
 	idx := s.dagiIndex()
+	var isForeign func(lat, lon float64) (bool, bool)
+	if idx != nil {
+		isForeign = idx.isForeign
+	}
 	out := make([]growthFirstHeard, 0, len(dir))
 	for pk, n := range dir {
 		if n.Role == "" || n.FirstDay == netgrowth.NoDay {
@@ -324,9 +332,8 @@ func (s *Server) growthFirstHeardTable(ctx context.Context) ([]growthFirstHeard,
 		if _, h := hidden[pk]; h {
 			continue
 		}
-		fh := growthFirstHeard{month: netgrowth.MonthKey(n.FirstDay), role: n.Role, foreign: n.Foreign}
-		if idx != nil && n.HasPos && isValidNodePosition(n.Lat, n.Lon) {
-			fh.foreign = !idx.danish(n.Lat, n.Lon)
+		fh := growthFirstHeard{month: netgrowth.MonthKey(n.FirstDay), role: n.Role, foreign: n.ForeignBy(isForeign)}
+		if idx != nil && n.HasPos {
 			at := idx.locate(n.Lat, n.Lon)
 			fh.kommune, _ = idx.memberKey(at, DagiKommune)
 			fh.region, _ = idx.memberKey(at, DagiRegion)

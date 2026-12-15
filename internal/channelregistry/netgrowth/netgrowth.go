@@ -61,10 +61,15 @@ type Node struct {
 	Name         string // the nodes row's name
 	InactiveName string // the inactive_nodes row's name
 	Role         string // network role (Role), "" when not counted
-	Lat, Lon     float64
-	HasPos       bool
-	// Foreign is the ingest flag (foreign_advert). The growth series split
-	// by position (dagi.Places.Foreign) and use it only without one.
+	// Lat and Lon are the node's position when HasPos (else 0): the nodes
+	// row's, or the inactive_nodes row's when the nodes row has none, as
+	// the map's time machine (#1339) places a node. A row has a position
+	// when lat and lon are both non-NULL and neither is 0 (the map's rule).
+	Lat, Lon float64
+	HasPos   bool
+	// Foreign is the ingest flag (foreign_advert) of the nodes row, else
+	// of the inactive_nodes row. The growth series split by position
+	// (ForeignBy) and use it only without one.
 	Foreign bool
 	// FirstDay is the UTC midnight (ms) of the earliest first_seen of the
 	// two rows, NoDay when neither parses. A node that returns after being
@@ -75,8 +80,9 @@ type Node struct {
 }
 
 // Directory folds node rows by key: the earliest first day of all rows,
-// and the attributes of the nodes row when there is one, else of the
-// inactive_nodes row.
+// the attributes of the nodes row when there is one, else of the
+// inactive_nodes row, and the nodes row's position when it has one, else
+// the inactive_nodes row's (Node.Lat).
 type Directory map[string]*Node
 
 // Add folds one row in.
@@ -95,11 +101,26 @@ func (d Directory) Add(r Row) {
 		n.Name = r.Name
 	} else {
 		n.InactiveName = r.Name
-		if n.current {
-			return
+	}
+	if r.Current || !n.current {
+		n.Role, n.Foreign, n.current = Role(r.Role), r.Foreign, r.Current
+	}
+	if r.HasPos && r.Lat != 0 && r.Lon != 0 && (r.Current || !n.HasPos) {
+		n.Lat, n.Lon, n.HasPos = r.Lat, r.Lon, true
+	}
+}
+
+// ForeignBy is the node's side of the foreign split (#1038): its position
+// decides, by isForeign (dagi.IsForeign over a kommune layer, nil without
+// DAGI), and its ingest flag only when that does not (no position, or no
+// DAGI). The server and the ingestor both split with it.
+func (n *Node) ForeignBy(isForeign func(lat, lon float64) (foreign, decided bool)) bool {
+	if n.HasPos && isForeign != nil {
+		if foreign, decided := isForeign(n.Lat, n.Lon); decided {
+			return foreign
 		}
 	}
-	n.Role, n.Lat, n.Lon, n.HasPos, n.Foreign, n.current = Role(r.Role), r.Lat, r.Lon, r.HasPos, r.Foreign, r.Current
+	return n.Foreign
 }
 
 // Names are the node's names that can hide it: its name, and its inactive

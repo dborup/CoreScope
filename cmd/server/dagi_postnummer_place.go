@@ -131,17 +131,12 @@ func (li *dagiLayerIndex) nearest(lat, lon, x, y, capKm, quantum float64) int32 
 		func(a, b int32) bool { return dagiPrecedes(&li.features[a], &li.features[b]) })
 }
 
-// danish reports whether a WGS84 position is in a Danish kommune or at most
-// dagi.DanishCoastKm outside one: the foreign rule of the growth series and
-// the ingestor's snapshot (dagi.Places.Danish), with the server's index.
-// false for no real position.
-func (idx *dagiIndex) danish(lat, lon float64) bool {
-	x, y, ok := idx.units(lat, lon)
-	if !ok {
-		return false
-	}
+// isForeign is dagi.IsForeign over the server's kommune layer: the foreign
+// rule of the growth series, the ingestor's snapshot (dagi.Places.IsForeign)
+// and the map time machine.
+func (idx *dagiIndex) isForeign(lat, lon float64) (foreign, decided bool) {
 	li := &idx.layers[DagiKommune]
-	return li.find(x, y) >= 0 || li.nearest(lat, lon, x, y, dagi.DanishCoastKm, idx.quantum) >= 0
+	return dagi.IsForeign(&li.Grid, func(i int32) *dagi.Shape { return &li.features[i].Shape }, idx.quantum, lat, lon)
 }
 
 // postnummerPlacement is the postnummer a WGS84 estimate is placed in, as

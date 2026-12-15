@@ -387,6 +387,45 @@ func TestGrowthColdRequestsShareOneBuild1038(t *testing.T) {
 	}
 }
 
+// #1038 N4: the build is shared per generation. A cold request of a newer
+// generation (a blacklist change) while an older build is in flight starts
+// its own build; with one key for every generation it would join the older
+// build and cache its table under the newer generation.
+func TestGrowthNewerGenDoesNotJoinOlderBuild1038(t *testing.T) {
+	g := newGrowth1038(t, &Config{})
+	g.snapshot(map[string]bool{"2026-12-14": false})
+	g.node("nodes", "bb01", "A", "repeater", 57.048, 9.919, "2026-12-01T00:00:00Z", false)
+	var builds atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	growthBuildHook = func() {
+		if builds.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+	}
+	t.Cleanup(func() { growthBuildHook = nil })
+	req := growthRequest{kind: "all", from: "2026-12-01", to: "2026-12-14"}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); g.srv.computeGrowth(context.Background(), req, growthNow()) }()
+	<-started
+	g.srv.cfg.SetNodeBlacklist([]string{"BB01"}) // a newer generation
+	done := make(chan struct{})
+	go func() { defer wg.Done(); g.srv.computeGrowth(context.Background(), req, growthNow()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(release)
+		wg.Wait()
+		t.Fatalf("the newer generation's request waited on the older build (%d builds)", builds.Load())
+	}
+	close(release)
+	wg.Wait()
+	if n := builds.Load(); n != 2 {
+		t.Fatalf("%d builds, want 2", n)
+	}
+}
+
 // #1038 F8: an answer computed under an older generation is served but
 // does not replace a newer cache; a newer one does.
 func TestGrowthOlderGenerationKeepsNewerCache1038(t *testing.T) {
@@ -441,12 +480,19 @@ func TestGrowthGenOlderThan1038(t *testing.T) {
 			t.Errorf("%s: olderThan = %v, want %v", c.name, got, c.want)
 		}
 	}
+	// #1038 N5: the tables appearing with no day yet is newer than an
+	// answer from before them, though every counter is equal.
+	before := growthGen{vis: base.vis, hidden: base.hidden}
+	if after := (growthGen{available: true, vis: base.vis, hidden: base.hidden}); after.olderThan(before) {
+		t.Error("available with 0 days is older than unavailable")
+	}
 }
 
 // #1038: firstHeardByMonth's foreign split is where the node is (the rule
 // of the snapshot and of the map time machine, #1339): in no Danish
 // kommune and more than 0.5 km from one. The ingest flag is set the wrong
-// way round on purpose and decides only for a node without a position.
+// way round on purpose and decides only for a node without a position; the
+// split is uneven (5 domestic, 7 foreign), so the flag's would not match.
 func TestGrowthFirstHeardForeignByPosition1038(t *testing.T) {
 	g := newGrowth1038(t, nil)
 	points := []struct {
@@ -464,6 +510,8 @@ func TestGrowthFirstHeardForeignByPosition1038(t *testing.T) {
 		{"Malmö", 55.6050, 13.0038, true},
 		{"Oslo", 59.9139, 10.7522, true},
 		{"Flensburg", 54.7937, 9.4470, true},
+		{"Stockholm", 59.3000, 18.0000, true},
+		{"Sylt", 54.9000, 8.3200, true},
 	}
 	wantForeign := 0
 	for i, p := range points {
@@ -490,8 +538,8 @@ func TestGrowthFirstHeardForeignByPosition1038(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range points {
-		if got := !idx.danish(p.lat, p.lon); got != p.foreign {
-			t.Errorf("%s (%v, %v): foreign %v, want %v", p.name, p.lat, p.lon, got, p.foreign)
+		if got, decided := idx.isForeign(p.lat, p.lon); !decided || got != p.foreign {
+			t.Errorf("%s (%v, %v): foreign %v (decided %v), want %v", p.name, p.lat, p.lon, got, decided, p.foreign)
 		}
 	}
 }

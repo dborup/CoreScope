@@ -86,3 +86,34 @@ func TestDirectoryPositionFromInactive(t *testing.T) {
 		}
 	}
 }
+
+// The position decides when the rule decides it; the flag only without a
+// position, without a rule (DAGI off), or when the rule cannot decide.
+func TestNodeForeignBy(t *testing.T) {
+	calls := 0
+	rule := func(foreign, decided bool) func(lat, lon float64) (bool, bool) {
+		return func(lat, lon float64) (bool, bool) {
+			calls++
+			if lat != 55.6 || lon != 12.5 {
+				t.Errorf("rule called with %v/%v", lat, lon)
+			}
+			return foreign, decided
+		}
+	}
+	for _, flag := range []bool{false, true} {
+		placed := &Node{Lat: 55.6, Lon: 12.5, HasPos: true, Foreign: flag}
+		if got := placed.ForeignBy(rule(!flag, true)); got != !flag {
+			t.Errorf("flag %v, decided %v: %v", flag, !flag, got)
+		}
+		if got := placed.ForeignBy(rule(!flag, false)); got != flag {
+			t.Errorf("flag %v, undecided: %v, want the flag", flag, got)
+		}
+		if got := placed.ForeignBy(nil); got != flag {
+			t.Errorf("flag %v, no rule: %v, want the flag", flag, got)
+		}
+		before := calls
+		if got := (&Node{Foreign: flag}).ForeignBy(rule(!flag, true)); got != flag || calls != before {
+			t.Errorf("flag %v, no position: %v (rule called %d times), want the flag", flag, got, calls-before)
+		}
+	}
+}

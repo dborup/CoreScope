@@ -451,7 +451,7 @@ func (l *Layer) Nearest(lat, lon, x, y, capKm, quantum float64) int32 {
 // islet or a little off the simplified coast Danish, while the nearest
 // Swedish shore (Helsingborg) is about 4 km from Denmark. Within it, a
 // German node up to 0.5 km south of the land border counts as Danish too.
-// The growth series (M1) and the map time machine (M5) use this one rule.
+// IsForeign is the one rule that reads it.
 const DanishCoastKm = 0.5
 
 // SameBuild reports whether b comes from the same build of the same DAGI
@@ -551,31 +551,30 @@ func (p *Places) Locate(lat, lon float64) (Place, bool) {
 	return out, true
 }
 
-// Danish reports whether a position counts as in Denmark: in a kommune, or
-// at most DanishCoastKm outside one. ok is false for a position that is no
-// real position (ValidPosition), which the caller decides by other means.
-func (p *Places) Danish(lat, lon float64) (danish, ok bool) {
+// IsForeign is where the node is (#1038), for the kommune layer whose grid
+// is kommuner and whose feature i has shape(i): foreign when the position
+// is in no kommune and more than DanishCoastKm outside every one (find,
+// then nearest within the cap). decided is false for a position that is no
+// real position (ValidPosition), which the caller decides by other means
+// (netgrowth.Node.ForeignBy: the ingest flag). It runs on the raw position:
+// rounding first moves a point near the cap across it. The growth series
+// (M1), the daily snapshot and the map time machine (M5) all split with it.
+func IsForeign(kommuner *Grid, shape func(i int32) *Shape, quantum, lat, lon float64) (foreign, decided bool) {
 	if !ValidPosition(lat, lon) {
 		return false, false
 	}
-	x, y := lon/p.quantum, lat/p.quantum
-	return p.kommune.Find(x, y) >= 0 || p.kommune.Nearest(lat, lon, x, y, DanishCoastKm, p.quantum) >= 0, true
+	x, y := lon/quantum, lat/quantum
+	if kommuner.Find(x, y, func(i int32) bool { return shape(i).Contains(x, y) }) >= 0 {
+		return false, true
+	}
+	// Any feature within the cap will do, so the grid's order breaks ties.
+	first := func(a, b int32) bool { return a < b }
+	return kommuner.Nearest(lat, lon, x, y, DanishCoastKm, quantum, shape, first) < 0, true
 }
 
-// Foreign is the foreign split of the growth series (#1038): a node whose
-// position lies outside Denmark (not Danish), and only for a node without a
-// real position, or without places (DAGI off), its ingest flag
-// (foreign_advert, set when an advert fell outside the geofilter, which
-// older and in-filter foreign nodes never carry).
-func (p *Places) Foreign(lat, lon float64, hasPos, flag bool) bool {
-	if p == nil || !hasPos {
-		return flag
-	}
-	danish, ok := p.Danish(lat, lon)
-	if !ok {
-		return flag
-	}
-	return !danish
+// IsForeign is IsForeign over the places' kommune layer.
+func (p *Places) IsForeign(lat, lon float64) (foreign, decided bool) {
+	return IsForeign(&p.kommune.Grid, func(i int32) *Shape { return &p.kommune.Features[i].Shape }, p.quantum, lat, lon)
 }
 
 // Kommuner is the kommune codes in code order.

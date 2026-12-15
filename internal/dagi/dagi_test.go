@@ -123,10 +123,11 @@ func TestLayerFindPrecedence(t *testing.T) {
 	}
 }
 
-// #1038: foreign by position, the rule the growth series and the map time
-// machine (#1339) share: in no Danish kommune and more than DanishCoastKm
-// (0.5 km) from one. The points are #1339's, plus a few of the sea.
-func TestPlacesDanish(t *testing.T) {
+// #1038: foreign by position, the rule the growth series, the snapshot and
+// the map time machine (#1339) share: in no Danish kommune and more than
+// DanishCoastKm (0.5 km) from one. The points are #1339's, plus a few of
+// the sea.
+func TestIsForeign(t *testing.T) {
 	p, err := DefaultPlaces()
 	if err != nil {
 		t.Fatal(err)
@@ -156,43 +157,57 @@ func TestPlacesDanish(t *testing.T) {
 		{"Sylt", 54.9000, 8.3200, false},
 		{"North Sea", 56.0, 6.0, false},
 	} {
-		danish, ok := p.Danish(c.lat, c.lon)
-		if !ok || danish != c.danish {
-			t.Errorf("%s (%v, %v): Danish = %v (ok %v), want %v", c.name, c.lat, c.lon, danish, ok, c.danish)
+		foreign, decided := p.IsForeign(c.lat, c.lon)
+		if !decided || foreign == c.danish {
+			t.Errorf("%s (%v, %v): foreign %v (decided %v), want %v", c.name, c.lat, c.lon, foreign, decided, !c.danish)
 		}
-		if got := p.Foreign(c.lat, c.lon, true, c.danish); got == c.danish {
-			t.Errorf("%s: Foreign follows the flag, not the position", c.name)
-		}
-	}
-	if _, ok := p.Danish(0, 0); ok {
-		t.Error("0/0 is a position")
 	}
 }
 
-// The ingest flag decides only without a real position, or without places.
-func TestPlacesForeignFallsBackToTheFlag(t *testing.T) {
+// The cap is DanishCoastKm: on parallels off Kronborg, Copenhagen and Ærø
+// the answer turns where the nearest kommune border is 0.5 km away.
+func TestIsForeignCapIsHalfAKilometre(t *testing.T) {
 	p, err := DefaultPlaces()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []bool{false, true} {
-		if got := p.Foreign(0, 0, false, flag); got != flag {
-			t.Errorf("no position, flag %v: %v", flag, got)
+	for _, c := range []struct{ lat, lonIn, lonOut float64 }{
+		{56.04, 12.6260, 12.6900}, // Kronborg to Helsingborg
+		{55.70, 12.60, 12.80},     // Copenhagen into the Øresund
+		{54.85, 10.50, 10.70},     // Ærø into the Baltic
+	} {
+		in, out := c.lonIn, c.lonOut
+		for i := 0; i < 50; i++ {
+			m := (in + out) / 2
+			if foreign, _ := p.IsForeign(c.lat, m); foreign {
+				out = m
+			} else {
+				in = m
+			}
 		}
-		// A NULL lat with a lon (netgrowth.Row: HasPos false, Lat 0) is
-		// no position, though (0, 12.5) would pass ValidPosition.
-		if got := p.Foreign(0, 12.5, false, flag); got != flag {
-			t.Errorf("half a position, flag %v: %v", flag, got)
+		x, y := in/p.quantum, c.lat/p.quantum
+		kmY := 110.574 * p.quantum
+		kmX := 111.320 * p.quantum * math.Cos(c.lat*math.Pi/180)
+		d := math.Inf(1)
+		for i := range p.kommune.Features {
+			d = math.Min(d, p.kommune.Features[i].BorderKm(x, y, 2/kmX, 2/kmY, kmX, kmY))
 		}
-		if got := p.Foreign(0, 0, true, flag); got != flag {
-			t.Errorf("0/0, flag %v: %v", flag, got)
+		if math.Abs(d-DanishCoastKm) > 0.002 {
+			t.Errorf("lat %v: the answer turns at lon %.6f, %.4f km from the nearest kommune border, want %v", c.lat, in, d, DanishCoastKm)
 		}
-		if got := p.Foreign(math.NaN(), 10, true, flag); got != flag {
-			t.Errorf("NaN, flag %v: %v", flag, got)
-		}
-		var none *Places
-		if got := none.Foreign(55.6761, 12.5683, true, flag); got != flag {
-			t.Errorf("no places, flag %v: %v", flag, got)
+	}
+}
+
+// A position that is no real position is not decided: the caller falls
+// back to the ingest flag (netgrowth.Node.ForeignBy).
+func TestIsForeignUndecided(t *testing.T) {
+	p, err := DefaultPlaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]float64{{0, 0}, {math.NaN(), 10}, {55.6, math.Inf(1)}, {91, 10}, {55.6, 181}} {
+		if foreign, decided := p.IsForeign(c[0], c[1]); decided || foreign {
+			t.Errorf("%v: foreign %v, decided %v", c, foreign, decided)
 		}
 	}
 }
