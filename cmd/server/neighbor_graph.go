@@ -170,6 +170,11 @@ type NeighborGraph struct {
 	// 2-vCPU host. A fresh NeighborGraph is built on every rebuild cycle,
 	// so this map naturally resets to "log once per unique edge per build".
 	loggedGeoFarRejects map[edgeKey]bool
+
+	// unmatched holds hop prefixes that match no known node until they
+	// have enough evidence to become an edge (#1340 M1). It lives only
+	// while a build runs; the builder drops it before publishing.
+	unmatched *unmatchedHops
 }
 
 // nodeGeoInfo is the minimal geo slice cached on the graph for upsertEdge.
@@ -371,6 +376,12 @@ func buildFromStoreWithNodes(store *PacketStore, opts BuildOptions, allNodes []n
 		}
 	}
 
+	// Unmatched prefixes still held have not met the #1340 rule: they
+	// add no edge, and the pending set is not kept on the published graph.
+	g.mu.Lock()
+	g.unmatched = nil
+	g.mu.Unlock()
+
 	// Phase 1.5: Resolve ambiguous edges using full graph context.
 	resolveAmbiguousEdges(pm, g)
 
@@ -488,12 +499,25 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 		return
 	}
 
-	// Ambiguous or orphan: use prefix-based key
-	pseudoB := "prefix:" + prefix
-	key := makeEdgeKey(knownPK, pseudoB)
+	// A prefix that matches no node at all waits for corroboration (#1340).
+	if len(candidates) == 0 {
+		g.mu.Lock()
+		g.upsertUnmatchedLocked(knownPK, prefix, observer, snr, ts)
+		g.mu.Unlock()
+		return
+	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.upsertPrefixEdgeLocked(knownPK, prefix, filtered, observer, snr, ts)
+	g.mu.Unlock()
+}
+
+// upsertPrefixEdgeLocked adds a sighting to the prefix-keyed edge between
+// knownPK and an ambiguous (candidates ≥ 2) or unmatched (no candidate)
+// hop. Must be called with g.mu held.
+func (g *NeighborGraph) upsertPrefixEdgeLocked(knownPK, prefix string, candidates []string, observer string, snr *float64, ts time.Time) {
+	pseudoB := "prefix:" + prefix
+	key := makeEdgeKey(knownPK, pseudoB)
 
 	e, exists := g.edges[key]
 	if !exists {
@@ -503,7 +527,7 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 			Prefix:       prefix,
 			Observers:    make(map[string]bool),
 			Ambiguous:    true,
-			Candidates:   filtered,
+			Candidates:   candidates,
 			FirstSeen:    ts,
 			LastSeen:     ts,
 			CountsByMode: make(map[int]int),
@@ -527,6 +551,61 @@ func (g *NeighborGraph) upsertEdgeWithCandidates(knownPK, prefix string, candida
 	if observer != "" {
 		e.Observers[observer] = true
 	}
+}
+
+// upsertUnmatchedLocked handles one sighting of a prefix that matches no
+// known node (#1340 M1). The sighting is held until the prefix has been
+// seen unmatchedHopMinSightings times or by unmatchedHopMinObservers
+// distinct observers; then every held sighting and this one become edges,
+// and later sightings go straight to their edge. O(1) per sighting. Must
+// be called with g.mu held.
+func (g *NeighborGraph) upsertUnmatchedLocked(knownPK, prefix, observer string, snr *float64, ts time.Time) {
+	u := g.unmatched
+	if u == nil {
+		u = newUnmatchedHops()
+		g.unmatched = u
+	}
+	if _, ok := u.promoted[prefix]; ok {
+		g.upsertPrefixEdgeLocked(knownPK, prefix, nil, observer, snr, ts)
+		return
+	}
+
+	p := u.pending[prefix]
+	if p == nil {
+		p = &pendingHop{}
+		if old := u.ring[u.head]; old != "" {
+			if _, held := u.pending[old]; held {
+				delete(u.pending, old)
+				u.evicted++
+			}
+		}
+		u.ring[u.head] = prefix
+		u.head = (u.head + 1) % len(u.ring)
+		u.pending[prefix] = p
+	}
+
+	if p.n+1 < unmatchedHopMinSightings && p.observers(observer) < unmatchedHopMinObservers {
+		h := heldSighting{knownPK: knownPK, observer: observer, ts: ts}
+		if snr != nil {
+			h.snr, h.hasSNR = *snr, true
+		}
+		p.held[p.n] = h
+		p.n++
+		return
+	}
+
+	// Promote: replay the held sightings, then this one.
+	delete(u.pending, prefix)
+	u.promoted[prefix] = struct{}{}
+	for i := 0; i < p.n; i++ {
+		h := &p.held[i]
+		var hs *float64
+		if h.hasSNR {
+			hs = &h.snr
+		}
+		g.upsertPrefixEdgeLocked(h.knownPK, prefix, nil, h.observer, hs, h.ts)
+	}
+	g.upsertPrefixEdgeLocked(knownPK, prefix, nil, observer, snr, ts)
 }
 
 // ─── Phase 1.5: Context-based resolution of ambiguous edges ────────────────────
