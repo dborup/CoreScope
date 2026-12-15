@@ -264,6 +264,9 @@ jobs:
           # internal/configkey (#884): exact-case config gate reader.
           (cd internal/configkey && go test ./...)
           (cd internal/pprofbind && go test ./...)
+          # scripts/dk-polygon (#1342): the Denmark geo_filter polygon
+          # generator; its tests check scripts/out/dk-polygon.json is current.
+          (cd scripts/dk-polygon && go test ./...)
           # internal/dhm (#680): shared DHM upstream client, allow-list and cache.
           (cd internal/dhm && go test -race ./...)
           # internal/mastedb (#724): Mastedatabasen WFS client and GML parser.
