@@ -209,6 +209,10 @@ type accountService struct {
 	db      *sql.DB                // read-only; nil without a database
 	now     func() time.Time
 	readKey func() ([]byte, error)
+	// requestID draws the request id of a command the server queues on its
+	// own (sign-in touch, passkey use); nil is channelregistry.NewID. A test
+	// sets it to know the id in advance (#1317).
+	requestID func() string
 
 	logins     submissionWindow // global sign-in cap
 	writes     submissionWindow // global account-write cap

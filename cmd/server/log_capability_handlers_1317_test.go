@@ -25,7 +25,9 @@ import (
 // a Scan error quoting the value) and checks that the id is absent and its
 // tag present: the tag proves the line under test was written.
 
-// assertCapLogged fails when logs hold id, or lack the line's tag.
+// assertCapLogged fails when logs hold id, or any 8 hex characters of it in
+// a row (a truncated id such as id[:8] is still half the key), or lack the
+// line's tag.
 func assertCapLogged(t *testing.T, logs, line, id string) {
 	t.Helper()
 	if !strings.Contains(logs, line) {
@@ -34,10 +36,19 @@ func assertCapLogged(t *testing.T, logs, line, id string) {
 	if strings.Contains(logs, id) {
 		t.Fatalf("the log holds the capability id %s…:\n%s", id[:4], logs)
 	}
+	for i := 0; i+capWindow1317 <= len(id); i++ {
+		if strings.Contains(logs, id[i:i+capWindow1317]) {
+			t.Fatalf("the log holds characters %d-%d of the capability id:\n%s", i, i+capWindow1317-1, logs)
+		}
+	}
 	if !strings.Contains(logs, capTag(id)) {
 		t.Fatalf("the log lacks the tag %s:\n%s", capTag(id), logs)
 	}
 }
+
+// capWindow1317 is the shortest run of an id's hex characters that
+// assertCapLogged rejects.
+const capWindow1317 = 8
 
 // assertLogHas fails unless logs hold s: the error came from where the
 // case meant it to.
@@ -413,6 +424,35 @@ func TestServerLog1317_Accounts(t *testing.T) {
 		// The same words as the query's line: the row's Scan error tells
 		// them apart.
 		assertLogHas(t, logs, "Scan error")
+	})
+}
+
+// The commands the server queues on its own draw their request id
+// (newRequestID); with it fixed, the command file can be blocked first, and
+// the enqueue error names it.
+func TestServerLog1317_AccountsOwnCommands(t *testing.T) {
+	blockCmd := func(t *testing.T, e *acc1018Env, id string) {
+		t.Helper()
+		e.svc.requestID = func() string { return id }
+		if err := os.MkdirAll(filepath.Join(e.svc.queue.Dir(), "cmd-"+id+".json", "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("sign-in touch", func(t *testing.T) {
+		const id = "d1e2f3a4b5c6d7e8"
+		e := newPasskeyEnv(t, nil)
+		blockCmd(t, e, id)
+		logs := captureLog(func() { e.svc.touchLastSignIn(signInTouch{aid: accAID, gen: 1}, e.now.UnixMilli()) })
+		assertCapLogged(t, logs, "[accounts] the sign-in touch was skipped: ", id)
+		assertLogHas(t, logs, "cmd-"+capTag(id)+".json")
+	})
+	t.Run("passkey use", func(t *testing.T) {
+		const id = "e8d7c6b5a4f3e2d1"
+		e := newPasskeyEnv(t, nil)
+		blockCmd(t, e, id)
+		logs := captureLog(func() { e.svc.queuePasskeyUse(accAID, 1, "QUJDREVGR0hJSktMTU5PUA", 3, e.now.UnixMilli()) })
+		assertCapLogged(t, logs, "[accounts] recording a passkey's use skipped: ", id)
+		assertLogHas(t, logs, "cmd-"+capTag(id)+".json")
 	})
 }
 
