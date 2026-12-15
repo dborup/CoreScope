@@ -318,6 +318,8 @@ func routeDescriptions() map[string]routeMeta {
 			QueryParams: []paramMeta{
 				{Name: "sample_limit", Description: "Trims samples to at most the N most-recent entries, chronological order preserved. Omitted, non-numeric, or negative: unchanged, every sample returned (legacy default). 0: samples is omitted from the response entirely. N at or above the current sample count: unchanged, every sample returned. sampleCount and every other field are unaffected regardless of sample_limit.", Type: "integer"},
 			}},
+		"POST /api/my-mesh/summary": {Summary: "My Mesh summary", Description: "Body {keys: [pubkey, …]}: everything the My Mesh cards need, for up to accounts.maxMyNodes (200) distinct keys in one read-only request (#1303 M1), instead of one /api/nodes/{pubkey}/health call per card. Keys are 64 hex characters, any case; duplicates are collapsed and the answer keeps the request order. An unknown, blacklisted, hidden-prefix or otherwise hidden key answers exactly {key, found:false}. stats, activity24h and the Heard By counts are those of /health; heard.top lists at most 5 direct observers, hidden observers removed. advertIntervals is set for repeaters and rooms; at most 24 cold advert scans run per request and the rest answer pending:true (ask again). Same-origin JSON only.", Tag: "nodes", Response: schemaRef("MyMeshSummaryResponse"),
+			Errors: []routeError{{Status: "403", Description: "Not a same-origin JSON request."}, {Status: "413", Description: "More distinct keys than accounts.maxMyNodes."}, {Status: "500", Description: "A visibility or node lookup failed; nothing unfiltered is returned."}}},
 		"GET /api/nodes/{pubkey}/health":    {Summary: "Get node health", Description: "Health of one node: stats, recent packets, the rolling 24 h activity and its Heard By lists. directObservers received the node's own transmission; relayObservers saw only other evidence (see HeardDirectObserver). Both lists describe observed routing evidence, not radio range.", Tag: "nodes", Response: schemaRef("NodeHealthResponse")},
 		"GET /api/nodes/{pubkey}/paths":     {Summary: "Get node routing paths", Tag: "nodes"},
 		"GET /api/nodes/{pubkey}/analytics": {Summary: "Get node analytics", Description: "Per-node packet counts, timing, and RF stats. timeRange is the requested range; coverage describes the effective UTC retained-history interval, partial/loading status and reason (late_evicted_observations counts observations of evicted transmissions heard more than 1 h after their first_seen, which never move coverage.from). Rates and packet arrays use that interval; zero supported duration yields zero rates. This is not radio uptime.", Tag: "nodes"},
@@ -1864,6 +1866,9 @@ func componentSchemas() map[string]interface{} {
 		schemas[name] = schema
 	}
 	for name, schema := range ownerTrendSchemas() {
+		schemas[name] = schema
+	}
+	for name, schema := range myMeshSummarySchemas() {
 		schemas[name] = schema
 	}
 	return schemas

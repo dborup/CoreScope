@@ -10854,78 +10854,21 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 	}
 
 	_, pm := s.getCachedNodesAndPM()
-	nonRelaySet := map[string]struct{}{}
-	seenSet := map[string]struct{}{}
-	if s.db != nil && s.db.conn != nil {
-		if pks, err := s.db.GetNonRelayObserverPubkeys(); err == nil {
-			for _, pk := range pks {
-				nonRelaySet[strings.ToLower(pk)] = struct{}{}
-			}
-		}
-		if pks, err := s.db.GetCanRelaySeenObserverPubkeys(); err == nil {
-			for _, pk := range pks {
-				seenSet[strings.ToLower(pk)] = struct{}{}
-			}
-		}
-	}
+	canRelay := s.observerCanRelay()
 
 	s.mu.RLock()
 	var jobs []resolvedPathJob
 	defer func() { s.mu.RUnlock(); s.applyResolvedPathJobs(jobs) }()
 
 	packets := s.byNode[pubkey]
-	activityKey := strings.ToLower(pubkey)
-	todayStart := now.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
-	activity := newNodeActivity24h(now, s.nodeActivityCoverageStartLocked(now))
-
-	var packetsToday int
-	var lastHeard, lastAdvert string
-	heard := newHeardByAccumulator(pubkey, pm)
-	totalObservations := 0
-
-	for _, pkt := range packets {
-		activity.add(pkt)
-		totalObservations += pkt.ObservationCount
-		if pkt.FirstSeen > todayStart {
-			packetsToday++
-		}
-		updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
-		heard.add(pkt)
-	}
-	s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, make(map[int]struct{}))
 	// #848: an advert older than the window comes from SQLite. The snapshot is
 	// keyed by nodes.public_key, which the DB row carries.
 	knownKey := pubkey
 	if pk, _ := node["public_key"].(string); pk != "" {
 		knownKey = pk
 	}
-	advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, s.LastKnownAdverts()[knownKey].LastAdvert)
-
-	// Issue #1290: surface listener/repeater hint on node detail by
-	// looking up can_relay for each observer that heard this node.
-	// One-shot fetch of the non-relay set keeps this O(observers) on
-	// rare events; nil on error degrades to "neither badge" client-side.
-	// Issue #1290: keep this set lowercase to match the convention used
-	// by the resolver (cmd/server/store.go pm.nonRelay) and by
-	// GetNonRelayObserverPubkeys (which already returns LOWER(id)).
-	// Two case conventions on the same upstream string would be a
-	// latent regression waiting for any refactor that touches the
-	// observer-id normalization layer.
-	// PR #1624 MAJOR-2: tri-state badge needs to distinguish "confirmed
-	// repeater" (seen=1, can_relay=1) from "unknown" (seen=0). Build
-	// the set of observers we have NO repeat-field record for so the
-	// badge is nil/omitted for them — matches nodes.js:679 tri-state.
-	direct, relay := heard.lists(func(id string) *bool {
-		idLower := strings.ToLower(id)
-		if _, seen := seenSet[idLower]; !seen {
-			return nil // unknown: no repeat field ever
-		}
-		_, isListener := nonRelaySet[idLower]
-		canRelay := !isListener
-		return &canRelay
-	})
-
-	avgHops, _ := avgHopsOf(packets)
+	core := s.nodeHealthCoreLocked(pubkey, knownKey, now, pm, newHeardByAccumulator(pubkey, pm),
+		s.LastKnownAdverts(), make(map[int]struct{}), canRelay, nil)
 
 	// Recent packets (up to 20, newest first — read from tail of oldest-first slice)
 	recentLimit := 20
@@ -10945,17 +10888,99 @@ func (s *PacketStore) GetNodeHealth(pubkey string, now time.Time) (map[string]in
 
 	return map[string]interface{}{
 		"node":            node,
-		"directObservers": direct,
-		"relayObservers":  relay,
-		"stats": NodeHealthStats{
+		"directObservers": core.direct,
+		"relayObservers":  core.relay,
+		"stats":           core.stats,
+		"recentPackets":   recentPackets,
+		"activity24h":     core.activity,
+	}, nil
+}
+
+// nodeHealthCore is the per-node part of GetNodeHealth that the My Mesh
+// summary (#1303 M1) shares, so the two cannot drift apart.
+type nodeHealthCore struct {
+	stats    NodeHealthStats
+	activity NodeActivity24h
+	direct   []HeardDirectObserver
+	relay    []HeardRelayObserver
+}
+
+// nodeHealthCoreLocked walks pubkey's byNode slice once: the 24 h activity,
+// the stats and the Heard By lists. heard is reset here, so a bulk caller can
+// reuse one accumulator; relaySeen is request-local scratch (cleared by
+// updateIndexedRelayActivityLocked). visit, when set, sees every transmission
+// just before heard does. knownKey keys the #848 last-known-advert snapshot.
+// The caller holds s.mu (read).
+func (s *PacketStore) nodeHealthCoreLocked(pubkey, knownKey string, now time.Time, pm *prefixMap, heard *heardByAccumulator,
+	lastKnown map[string]LastKnownAdvert, relaySeen map[int]struct{}, canRelay func(id string) *bool, visit func(*StoreTx)) nodeHealthCore {
+	packets := s.byNode[pubkey]
+	activityKey := strings.ToLower(pubkey)
+	todayStart := now.UTC().Truncate(24 * time.Hour).Format(time.RFC3339)
+	activity := newNodeActivity24h(now, s.nodeActivityCoverageStartLocked(now))
+
+	var packetsToday int
+	var lastHeard, lastAdvert string
+	heard.reset(pubkey)
+	totalObservations := 0
+
+	for _, pkt := range packets {
+		activity.add(pkt)
+		totalObservations += pkt.ObservationCount
+		if pkt.FirstSeen > todayStart {
+			packetsToday++
+		}
+		updateOwnAdvertActivity(pkt, activityKey, &lastHeard, &lastAdvert)
+		if visit != nil {
+			visit(pkt)
+		}
+		heard.add(pkt)
+	}
+	s.updateIndexedRelayActivityLocked(activityKey, pm, &lastHeard, relaySeen)
+	advertSource := applyLastKnownAdvert(&lastHeard, &lastAdvert, lastKnown[knownKey].LastAdvert)
+	direct, relay := heard.lists(canRelay)
+	avgHops, _ := avgHopsOf(packets)
+	return nodeHealthCore{
+		stats: NodeHealthStats{
 			TotalTransmissions: len(packets), TotalObservations: totalObservations,
 			TotalPackets: len(packets), PacketsToday: packetsToday, AvgSnr: heard.avgSnr(),
 			AvgHops: &avgHops, LastHeard: timestampPointer(lastHeard), LastAdvert: timestampPointer(lastAdvert),
 			LastAdvertSource: advertSource,
 		},
-		"recentPackets": recentPackets,
-		"activity24h":   activity,
-	}, nil
+		activity: activity,
+		direct:   direct,
+		relay:    relay,
+	}
+}
+
+// observerCanRelay reads the two observer-wide relay sets once and returns
+// the tri-state Heard By badge lookup (#1290, PR #1624 MAJOR-2): nil for an
+// observer with no repeat-field record, otherwise whether it can relay.
+// Both sets are lowercase, matching pm.nonRelay and GetNonRelayObserverPubkeys
+// (which already returns LOWER(id)). A failed read degrades to "unknown".
+func (s *PacketStore) observerCanRelay() func(id string) *bool {
+	nonRelaySet := map[string]struct{}{}
+	seenSet := map[string]struct{}{}
+	if s.db != nil && s.db.conn != nil {
+		if pks, err := s.db.GetNonRelayObserverPubkeys(); err == nil {
+			for _, pk := range pks {
+				nonRelaySet[strings.ToLower(pk)] = struct{}{}
+			}
+		}
+		if pks, err := s.db.GetCanRelaySeenObserverPubkeys(); err == nil {
+			for _, pk := range pks {
+				seenSet[strings.ToLower(pk)] = struct{}{}
+			}
+		}
+	}
+	return func(id string) *bool {
+		idLower := strings.ToLower(id)
+		if _, seen := seenSet[idLower]; !seen {
+			return nil // unknown: no repeat field ever
+		}
+		_, isListener := nonRelaySet[idLower]
+		canRelay := !isListener
+		return &canRelay
+	}
 }
 
 // avgHopsOf is the health stats' avgHops: the rounded mean path length of
