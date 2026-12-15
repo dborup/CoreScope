@@ -6,8 +6,9 @@
  *
  * The browser flow (map → marker → popup thumbnail → Station block, phone
  * and desktop) is test-issue-1146-m1-popup-photo-e2e.js; which photo the
- * server names as the cover (the newest approved) and the hidden node's 404
- * are pinned in cmd/server/station_photos_1146_test.go. */
+ * server names as the cover (the primary photo, #1304) and the hidden node's
+ * 404 are pinned in cmd/server/station_photos_1146_test.go and
+ * station_photos_1304_m1_test.go. */
 'use strict';
 
 const assert = require('assert');
@@ -109,7 +110,7 @@ const CFG_URL = '/api/antenna-claims/config';
 const stationUrl = (pk) => '/api/nodes/' + pk + '/station';
 const tick = () => new Promise(r => setImmediate(r));
 
-// ── popupPhoto: the server's cover photo, the newest approved ────────────
+// ── popupPhoto: the server's cover photo (the primary, #1304) ────────────
 test('popupPhoto is the cover photo the server names (the newest), not the first listed', () => {
   const { SP } = load({});
   const p = SP.popupPhoto(ANSWER);
