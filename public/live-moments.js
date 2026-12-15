@@ -141,6 +141,14 @@
     return n.name || n.publicKey.slice(0, 8);
   }
 
+  // #1040 M2: whether a normalized moment is about a node that has(key)
+  // accepts: its node, or either end of a record link.
+  function inScope(m, has) {
+    if (!m) return false;
+    if (m.kind === 'record_link') return !!m.link && (has(m.link.a.publicKey) || has(m.link.b.publicKey));
+    return !!m.node && has(m.node.publicKey);
+  }
+
   function fmtNum(v, digits) {
     return v === null ? '?' : Number(v).toFixed(digits);
   }
@@ -250,6 +258,9 @@
    *                  card or the drawer shows (#883 kiosk: 30 s)
    *   onMoment(m)    optional: every valid moment, normalized, from the
    *                  socket and the seed (the #883 kiosk record tiles)
+   *   accepts(m)     optional (#1040 M2): false drops a normalized moment
+   *                  before anything sees it (no card, no history, no
+   *                  onMoment); asked again when it comes back in a seed
    *   panelId        optional: makes the window a Live drag panel (#958):
    *                  this id, .live-overlay, the bar as its .panel-header
    *                  and a corner button. live.js registers it; not in kiosk.
@@ -596,9 +607,13 @@
 
     // ingest takes one raw moment from the WS: history always, a card only
     // when the stream is showing.
+    function admit(raw) {
+      var m = normalize(raw);
+      return m && (!deps.accepts || deps.accepts(m)) ? m : null;
+    }
     function ingest(raw) {
       if (destroyed) return false;
-      var m = normalize(raw);
+      var m = admit(raw);
       if (m) tell(m);
       if (!m || !kindShown(m.kind, settings()) || !remember(m.id)) return false;
       addHistory(m);
@@ -615,7 +630,7 @@
       if (destroyed || !Array.isArray(list)) return;
       var add = [], s = settings();
       for (var i = 0; i < list.length && add.length < DRAWER_LEN; i++) {
-        var m = normalize(list[i]);
+        var m = admit(list[i]);
         if (m) tell(m);
         if (m && kindShown(m.kind, s) && remember(m.id)) add.push(m);
       }
@@ -715,6 +730,7 @@
     KIND_SETTING: KIND_SETTING,
     DRAWER_LEN: DRAWER_LEN,
     normalize: normalize,
+    inScope: inScope,
     describe: describe,
     detailsHref: detailsHref,
     flyTarget: flyTarget,

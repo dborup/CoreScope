@@ -574,6 +574,8 @@ function treeCtx(o) {
     console, Object, Date,
     multibyteOnly: false, showOnlyFavorites: false, nodeFilterKeys: [],
     packetCount: 0, pktTimestamps: [],
+    // #1040 M2: an area kiosk's packet window, when the test gives one.
+    kioskAreaRate: o.areaRate ? { add: (t) => { calls.push('areaRate'); o.areaRate.push(t); } } : null,
     PAYLOAD_ICONS: {}, TYPE_COLORS: {},
     document: { getElementById: () => null },
     isScopedHidden: () => false,
@@ -618,6 +620,17 @@ test('rule order: the member sets come after region and before scope colour and 
 
 test('rule order: a packet the member sets drop arms no follow and is not drawn', () => {
   assert.deepStrictEqual(treeCtx({ region: true, member: false }).run(pkt()), ['region', 'member:hA1']);
+});
+
+test('#1040 M2: an area kiosk counts a packet only once the member sets pass it, and never a replay', () => {
+  const dropped = [], passed = [], replay = [];
+  assert.deepStrictEqual(treeCtx({ region: true, member: false, areaRate: dropped }).run(pkt()), ['region', 'member:hA1']);
+  assert.deepStrictEqual(dropped, []);
+  assert.deepStrictEqual(treeCtx({ region: true, member: true, areaRate: passed }).run(pkt()),
+    ['region', 'member:hA1', 'areaRate', 'scopeColor', 'follow']);
+  assert.strictEqual(passed.length, 1);
+  assert.deepStrictEqual(treeCtx({ region: true, member: true, areaRate: replay, regionSel: [] }).run(pkt(), true), ['member:hA1', 'scopeColor']);
+  assert.deepStrictEqual(replay, []);
 });
 
 test('rule order: with no region selected the member sets still apply', () => {
