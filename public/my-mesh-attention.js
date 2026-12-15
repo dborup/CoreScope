@@ -1,4 +1,4 @@
-/* === CoreScope — my-mesh-attention.js (#1303 M2) ===
+/* === CoreScope — my-mesh-attention.js (#1303 M2, M3) ===
  *
  * The My Mesh attention list and summary strip, as pure functions over the
  * POST /api/my-mesh/summary entries. No DOM, no request: my-mesh-overview.js
@@ -204,6 +204,32 @@
     return parts;
   }
 
+  // Every item of a build() result, owned and watched.
+  function eachItem(att, fn) {
+    if (!att) return;
+    [att.owned, att.watched].forEach(function (l) { (Array.isArray(l) ? l : []).forEach(fn); });
+  }
+
+  /**
+   * worstByKey(build()) -> { key: 'high' | 'medium' | 'low' }: each node's
+   * worst item, the input of the List view's "attention" sort (#1303 M3).
+   */
+  function worstByKey(att) {
+    var out = {};
+    eachItem(att, function (it) {
+      var have = out[it.key];
+      if (have === undefined || SEVERITY_RANK[it.severity] < SEVERITY_RANK[have]) out[it.key] = it.severity;
+    });
+    return out;
+  }
+
+  /** countByKey(build()) -> { key: number of items } (the row's marker). */
+  function countByKey(att) {
+    var out = {};
+    eachItem(att, function (it) { out[it.key] = (out[it.key] || 0) + 1; });
+    return out;
+  }
+
   root.MyMeshAttention = {
     SCORE_FLOOR: SCORE_FLOOR,
     SKEW_SEVERITY: SKEW_SEVERITY,
@@ -212,6 +238,8 @@
     itemsOf: itemsOf,
     build: build,
     strip: strip,
-    stripParts: stripParts
+    stripParts: stripParts,
+    worstByKey: worstByKey,
+    countByKey: countByKey
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -1,4 +1,4 @@
-/* === CoreScope — my-mesh-view-state.js (#1303 M2) ===
+/* === CoreScope — my-mesh-view-state.js (#1303 M2, M3) ===
  *
  * The My Mesh deep link, sorting and paging, as pure functions (no DOM, no
  * request; test-issue-1303-view-state.js runs them in Node).
@@ -28,6 +28,9 @@
   // already loaded (#1303 M2: paging is DOM only, never a request).
   var PAGE = 24;
   var KEY_RE = /^[0-9a-f]{64}$/;
+  // #1303 M3 / Q6: the List view needs a desktop width. Below it (home.css's
+  // 768 px breakpoint) view=list shows the Overview and stays in the URL.
+  var WIDE_QUERY = '(min-width: 769px)';
 
   function pick(v, allowed, dflt) {
     var s = v == null ? '' : String(v).trim().toLowerCase();
@@ -126,6 +129,11 @@
     return list.sort(cmp);
   }
 
+  /** effectiveView(state, wide) -> the view drawn: 'list' only when wide. */
+  function effectiveView(state, wide) {
+    return state && state.view === 'list' && wide ? 'list' : 'overview';
+  }
+
   /** page(list, shown) -> { visible, more }: at least PAGE items. */
   function page(list, shown) {
     var all = Array.isArray(list) ? list : [];
@@ -138,6 +146,8 @@
     DEFAULTS: DEFAULTS,
     VIEWS: VIEWS,
     SORTS: SORTS,
+    WIDE_QUERY: WIDE_QUERY,
+    effectiveView: effectiveView,
     parse: parse,
     toParams: toParams,
     fromHash: fromHash,

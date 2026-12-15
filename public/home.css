@@ -523,6 +523,65 @@
   .my-mesh-overview { padding: 0 12px; }
 }
 
+/* === My Mesh List view (#1303 M3) ===
+   The "Overview | List" toggle above the strip and the List table. The
+   List needs a desktop width (Q6): at 768 px and below the toggle is gone
+   and home.js draws the Overview, so nothing here applies to a phone.
+   Theme variables only. */
+.mm-view-toggle { display: inline-flex; margin: 0 0 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.mm-view-btn {
+  min-height: 44px; min-width: 88px; padding: 0 16px; border: 0; cursor: pointer;
+  background: var(--surface-1); color: var(--text); font: 600 .85rem var(--font);
+}
+.mm-view-btn + .mm-view-btn { border-left: 1px solid var(--border); }
+.mm-view-btn[aria-pressed="true"] { background: var(--accent-strong); color: var(--text-on-accent); }
+.mm-view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 768px) {
+  .mm-view-toggle { display: none; }
+}
+.my-nodes-grid[hidden], .my-mesh-list[hidden], .my-mesh-list .my-nodes-observer-notice[hidden] { display: none; }
+.my-mesh-list .my-nodes-observer-notice { margin-bottom: 8px; }
+.my-mesh-overview.is-list { max-width: 1100px; }
+.my-mesh-list { max-width: 1100px; margin: 0 auto; padding: 0 20px 20px; box-sizing: border-box; }
+.mm-list { width: 100%; border-collapse: collapse; font: 400 .85rem var(--font); color: var(--text); }
+.mm-list th {
+  text-align: left; font-weight: 600; color: var(--text-muted); font-size: .75rem;
+  border-bottom: 1px solid var(--border); padding: 0 6px; white-space: nowrap;
+}
+.mm-sort {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px;
+  border: 0; background: none; cursor: pointer; color: inherit; font: inherit;
+}
+.mm-sort-caret { visibility: hidden; }
+.mm-list th.is-sorted { color: var(--text); }
+.mm-list th.is-sorted .mm-sort-caret { visibility: visible; }
+.mm-sort:focus-visible, .mm-row-name:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mm-row { cursor: pointer; border-bottom: 1px solid var(--border); }
+.mm-row:hover { background: var(--surface-1); }
+.mm-row.is-expanded { background: var(--surface-1); }
+.mm-row td { padding: 0 6px; height: 44px; vertical-align: middle; }
+.mm-row .mm-col-status { white-space: nowrap; }
+.mm-row-att { display: inline-flex; margin-left: 4px; vertical-align: middle; }
+.mm-row-name {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 44px; padding: 0;
+  border: 0; background: none; cursor: pointer; text-align: left; color: var(--text); font: 600 .85rem var(--font);
+}
+.mm-row-name-text { overflow-wrap: anywhere; }
+.mm-row .mm-col-role, .mm-row .mm-col-heard, .mm-row .mm-col-score { color: var(--text-muted); white-space: nowrap; }
+.mm-row .mm-col-score { text-align: right; }
+.mm-list th.mm-col-score { text-align: right; }
+.mm-spark { display: block; width: 96px; height: 24px; }
+.mm-spark rect { fill: var(--accent); }
+.mm-spark rect.is-zero { fill: var(--border); }
+.mm-spark rect.is-gap, .home-spark-bar.is-gap {
+  fill: none; stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke;
+}
+.mm-snr-line { stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.mm-snr-dot { fill: var(--accent); }
+.mm-spark-na { color: var(--text-muted); }
+.mm-row-detail > td { padding: 8px 0 16px; border-bottom: 1px solid var(--border); }
+.mm-row-detail .my-node-card { max-width: 640px; }
+
 /* My Nodes Grid */
 .my-nodes-grid {
   max-width: 900px;
