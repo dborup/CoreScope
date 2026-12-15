@@ -711,7 +711,7 @@ func (a *accountService) enqueueMax(w http.ResponseWriter, cmd account.Command, 
 			writeError(w, http.StatusServiceUnavailable, "the account queue is full, please try again later")
 			return false
 		}
-		log.Printf("[accounts] enqueue %s failed: %v", cmd.Op, err)
+		log.Printf("[accounts] enqueue %s failed: %s", cmd.Op, capErr(err, cmd.RequestID))
 		writeError(w, http.StatusInternalServerError, "could not queue the request")
 		return false
 	}
@@ -740,7 +740,7 @@ func (s *Server) handleAccountLoginStatus(w http.ResponseWriter, r *http.Request
 			writeJSON(w, AccountRequestStatusResponse{Status: status, ExpiresAt: exp})
 			return
 		case err != sql.ErrNoRows && !isMissingAccountTable(err):
-			log.Printf("[accounts] status %s failed: %v", id, err)
+			log.Printf("[accounts] status %s failed: %s", capTag(id), capErr(err, id))
 			writeError(w, http.StatusInternalServerError, "could not read the request status")
 			return
 		}
@@ -762,7 +762,7 @@ func (s *Server) writeQueuedAccountStatus(w http.ResponseWriter, id string) {
 	case errors.Is(err, channelregistry.ErrUnknownRequest):
 		writeError(w, http.StatusNotFound, "Not found")
 	case err != nil:
-		log.Printf("[accounts] lookup %s failed: %v", id, err)
+		log.Printf("[accounts] lookup %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 	case queued:
 		writeJSON(w, AccountRequestStatusResponse{Status: account.RequestQueued})
@@ -842,7 +842,7 @@ func (s *Server) handleAccountSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("[accounts] redeem %s failed: %v", body.RequestID, err)
+		log.Printf("[accounts] redeem %s failed: %s", capTag(body.RequestID), capErr(err, body.RequestID))
 		writeError(w, http.StatusInternalServerError, "could not read the sign-in")
 		return
 	}
