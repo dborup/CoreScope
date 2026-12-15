@@ -19,20 +19,23 @@ package main
 // self-reported owner, nor the reverse. The name is that account's display
 // name when it opted in to show it (#1301; accounts.show_name_public,
 // #1186) and the name is not blank, with the claim's public contact then a
-// separate ownerContact; otherwise it is the contact itself, as before.
+// separate ownerContact (left out when it is the name, ignoring case);
+// otherwise it is the contact itself, as before.
 //
 // Performance: one indexed query (idx_links_node_active) reads every node's
 // tier into a snapshot refreshed every ownerHeightsTTL; the node list joins
 // it in memory, so a page of any size costs no query, and the node page
 // one map lookup. When any link is on the owner list, the refresh reads the
-// opted-in display names in one more SELECT (readShownOwnerNames, #1186). Hidden identities (#1023: node and observer blacklist,
-// hidden-name prefixes on stored, inactive and observer names) never get
-// the fields; the check runs on every answer with the names the snapshot
-// read, so a blacklist or a new hidden prefix applies at once.
+// opted-in display names in one more SELECT (readShownOwnerNames, #1186).
+// Hidden identities (#1023: node and observer blacklist, hidden-name
+// prefixes on stored, inactive and observer names) never get the fields;
+// the check runs on every answer with the names the snapshot read, so a
+// blacklist or a new hidden prefix applies at once.
 
 import (
 	"context"
 	"database/sql"
+	"log"
 	"strings"
 	"time"
 
@@ -108,9 +111,7 @@ func (s *Server) readOwnerBadges(ctx context.Context) (map[string]nodeOwnerBadge
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.joinShownOwnerNames(ctx, out); err != nil {
-		return nil, err
-	}
+	s.joinShownOwnerNames(ctx, out)
 	hidden, err := s.lookupHiddenIdentityNames(ctx, keys)
 	if err != nil {
 		return nil, err
@@ -142,8 +143,10 @@ func parseListedLinks(s string) map[string]string {
 
 // joinShownOwnerNames gives each node of snap the display names of its
 // listed accounts that opted in to show them (#1301): one SELECT, only
-// when some link is listed.
-func (s *Server) joinShownOwnerNames(ctx context.Context, snap map[string]nodeOwnerBadge) error {
+// when some link is listed. A failed read joins no names and is logged
+// once: every badge then names the owner by its contact, and a cleared
+// name is never served from an older snapshot.
+func (s *Server) joinShownOwnerNames(ctx context.Context, snap map[string]nodeOwnerBadge) {
 	listed := false
 	for _, b := range snap {
 		if len(b.listed) > 0 {
@@ -152,11 +155,12 @@ func (s *Server) joinShownOwnerNames(ctx context.Context, snap map[string]nodeOw
 		}
 	}
 	if !listed {
-		return nil
+		return
 	}
 	names, err := readShownOwnerNames(ctx, s.accountsSvc().db)
-	if err != nil || len(names) == 0 {
-		return err
+	if err != nil {
+		log.Printf("[owner-badge] reading the shown display names failed, naming owners by contact: %v", err)
+		return
 	}
 	for pk, b := range snap {
 		for aid := range b.listed {
@@ -169,7 +173,6 @@ func (s *Server) joinShownOwnerNames(ctx context.Context, snap map[string]nodeOw
 		}
 		snap[pk] = b
 	}
-	return nil
 }
 
 // ownerBadges is the snapshot, or nil with accounts off.
@@ -237,8 +240,9 @@ func (s *Server) enrichNodeDetailWithOwnerBadge(ctx context.Context, node jsonOb
 // public owner list and has the tier the badge shows (owner decision
 // 2026-12-05: a "Verified owner" badge names only a verified owner, an
 // "Owner" badge only a self-reported one); "" otherwise. The name is the
-// author's shown display name with the claim's contact apart (#1301), or
-// else the contact with no separate contact.
+// author's shown display name with the claim's contact apart (#1301; no
+// contact when it equals the name, ignoring case), or else the contact
+// with no separate contact.
 func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string, b nodeOwnerBadge) (name, contact string) {
 	if len(b.listed) == 0 {
 		return "", ""
@@ -261,6 +265,9 @@ func (s *Server) ownerPublicName(ctx context.Context, node jsonObject, pk string
 	}
 	contact = strings.TrimSpace(st.details.ContactPublic)
 	if shown := b.shownNames[st.accountID]; shown != "" {
+		if strings.EqualFold(shown, contact) {
+			return shown, ""
+		}
 		return shown, contact
 	}
 	return contact, ""

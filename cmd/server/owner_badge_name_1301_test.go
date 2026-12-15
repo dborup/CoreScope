@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,14 @@ const claim1301 = "b000000000001301"
 // that link with contact as the public contact.
 func badgeNameEnv1301(t *testing.T, contact string) (*acc1018Env, string) {
 	t.Helper()
-	e, _ := stationEnv(t, nil, detailsOn(nil))
+	e, pk, _ := badgeNameEnvTok1301(t, contact)
+	return e, pk
+}
+
+// badgeNameEnvTok1301 is badgeNameEnv1301 with accAID's session cookie.
+func badgeNameEnvTok1301(t *testing.T, contact string) (*acc1018Env, string, string) {
+	t.Helper()
+	e, tok := stationEnv(t, nil, detailsOn(nil))
 	pk := pk789("1")
 	e.addPlacedNode(pk, "Hilltop", true)
 	e.linkFixture(lnkID(1), accAID, pk, account.TierVerified, e.now)
@@ -35,7 +43,7 @@ func badgeNameEnv1301(t *testing.T, contact string) (*acc1018Env, string) {
 		reviewedAt: e.now.UnixMilli(), provenAt: e.now.UnixMilli()})
 	mustExec(t, e.srv.db, `UPDATE node_antenna_claims SET via = 'link', account_id = ?, link_id = ? WHERE request_id = ?`, accAID, lnkID(1), claim1301)
 	e.srv.antennaClaims().invalidateOwners()
-	return e, pk
+	return e, pk, tok
 }
 
 // setName1301 sets an account's display name and opt-in as the ingestor
@@ -241,5 +249,101 @@ func TestOwnerBadge1301_DisplayNamesAreOneQueryPerSnapshot(t *testing.T) {
 	}
 	if got := nameQueries(); got != 0 {
 		t.Fatalf("the list and %d details within the TTL ran %d display-name queries, want 0", n, got)
+	}
+}
+
+// #1312 review N1: the badge falls back to the contact at once. A profile
+// write that clears the display name or turns the opt-in off drops the
+// badge snapshot when its "done" is read, so the next badge read, within
+// the TTL, names the owner by contact.
+func TestOwnerBadge1301_ProfileWriteFallsBackAtOnce(t *testing.T) {
+	for label, c := range map[string]struct{ body, dn string }{
+		"clear the name": {`{"displayName":""}`, ""},
+		"opt out":        {`{"displayName":"Anna","showNamePublic":false}`, "Anna"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			e, pk, tok := badgeNameEnvTok1301(t, "Alice")
+			e.setName1301(accAID, "Anna", true)
+			if name, contact := e.ownerFields1301(pk); name != "Anna" || contact != "Alice" {
+				t.Fatalf("opted in: ownerName %v ownerContact %v", name, contact)
+			}
+			w := e.req("POST", "/api/account/profile", c.body, withCookie(tok))
+			if w.Code != http.StatusAccepted {
+				t.Fatalf("profile: %d %s", w.Code, w.Body)
+			}
+			id := acceptedID(t, w.Body.String())
+			// As the ingestor applies it (#1193: a cleared name is opted out).
+			var dn interface{}
+			if c.dn != "" {
+				dn = c.dn
+			}
+			e.setName1301(accAID, dn, false)
+			if err := e.svc.queue.CompleteValue(id, account.Result{RequestID: id, Status: account.RequestDone}); err != nil {
+				t.Fatal(err)
+			}
+			if n := e.nodeDetail1127(pk); n[nodeFieldOwnerName] != "Anna" {
+				t.Fatalf("rebuilt before the done was read: %v", n[nodeFieldOwnerName])
+			}
+			if w := e.req("GET", "/api/account/requests/"+id, ""); !strings.Contains(w.Body.String(), `"done"`) {
+				t.Fatalf("status %s", w.Body)
+			}
+			if n := e.nodeDetail1127(pk); n[nodeFieldOwnerName] != "Alice" || n[nodeFieldOwnerContact] != nil {
+				t.Fatalf("after the write was applied: ownerName %v ownerContact %v", n[nodeFieldOwnerName], n[nodeFieldOwnerContact])
+			}
+		})
+	}
+}
+
+// #1312 review N2: a display name that is the contact (ignoring case and
+// surrounding space) is not repeated as a "Contact:" line.
+func TestOwnerBadge1301_ContactEqualToNameLeftOut(t *testing.T) {
+	for _, contact := range []string{"Anna", " anna ", "ANNA"} {
+		t.Run(contact, func(t *testing.T) {
+			e, pk := badgeNameEnv1301(t, contact)
+			e.setName1301(accAID, "Anna", true)
+			if name, got := e.ownerFields1301(pk); name != "Anna" || got != nil {
+				t.Fatalf("contact %q: ownerName %v ownerContact %v", contact, name, got)
+			}
+		})
+	}
+	e, pk := badgeNameEnv1301(t, "Anna B")
+	e.setName1301(accAID, "Anna", true)
+	if name, got := e.ownerFields1301(pk); name != "Anna" || got != "Anna B" {
+		t.Fatalf("a different contact: ownerName %v ownerContact %v", name, got)
+	}
+}
+
+// #1312 review N3: a failed read of the display names does not fail the
+// badge refresh. The snapshot is built without names, so the badge stays
+// and names the owner by contact (a name cleared meanwhile is not served
+// from the older snapshot), and the failure is logged once per refresh.
+func TestOwnerBadge1301_NamesReadFailureFallsBackToContact(t *testing.T) {
+	e, pk := badgeNameEnv1301(t, "Alice")
+	e.setName1301(accAID, "Anna", true)
+	// A second listed node: one log line per refresh, not per node.
+	e.addPlacedNode(pk789("2"), "Valley", true)
+	e.linkFixture(lnkID(2), accAID, pk789("2"), account.TierVerified, e.now)
+	mustExec(t, e.srv.db, `UPDATE account_node_links SET show_public = 1, show_public_consent = ? WHERE link_id = ?`, account.ConsentOwnerList, lnkID(2))
+	if name, contact := e.ownerFields1301(pk); name != "Anna" || contact != "Alice" {
+		t.Fatalf("opted in: ownerName %v ownerContact %v", name, contact)
+	}
+	// Test fixture only: a column the names read needs is gone, so that
+	// read fails while the badge query still works.
+	mustExec(t, e.srv.db, `ALTER TABLE accounts RENAME COLUMN display_name TO display_name_1301`)
+	var n jsonObject
+	out := captureLog(func() {
+		e.refresh1127()
+		n = e.nodeDetail1127(pk)
+		e.nodeList1127()
+		e.nodeDetail1127(pk)
+	})
+	if tier, _ := badgeOf(n); tier != account.TierVerified || n[nodeFieldOwnerName] != "Alice" || n[nodeFieldOwnerContact] != nil {
+		t.Fatalf("names read failed: tier %q ownerName %v ownerContact %v", tier, n[nodeFieldOwnerName], n[nodeFieldOwnerContact])
+	}
+	if got := strings.Count(out, "reading the shown display names failed"); got != 1 {
+		t.Fatalf("logged %d times in one refresh, want 1:\n%s", got, out)
+	}
+	if strings.Contains(out, "reading owner badges failed") {
+		t.Fatalf("the badge refresh failed:\n%s", out)
 	}
 }
