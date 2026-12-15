@@ -158,7 +158,8 @@ func TestPhotoOwner1145_Refusals(t *testing.T) {
 }
 
 // The pending and storage caps apply to an owner's upload as to any; the
-// per-node approved cap replaces the oldest approved photo.
+// per-node approved cap replaces the oldest approved photo (with a single
+// slot, #1304 M1: the primary itself).
 func TestPhotoOwner1145_CapsStillApply(t *testing.T) {
 	t.Run("pending in all", func(t *testing.T) {
 		r := newClaimRig(t, photosOn(func(c *antennaclaim.Config) { c.Photos = &antennaclaim.PhotoConfig{MaxPending: 1} }))
