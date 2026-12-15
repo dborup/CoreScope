@@ -711,7 +711,7 @@ func (c *antennaClaimService) enqueue(w http.ResponseWriter, cmd antennaclaim.Co
 			writeError(w, http.StatusServiceUnavailable, "the claim queue is full, please try again later")
 			return false
 		}
-		log.Printf("[antenna-claims] enqueue %s failed: %v", cmd.Op, err)
+		log.Printf("[antenna-claims] enqueue %s failed: %s", cmd.Op, capErr(err, cmd.RequestID))
 		writeError(w, http.StatusInternalServerError, "could not queue the request")
 		return false
 	}
@@ -874,7 +874,7 @@ func (s *Server) handleAntennaClaimRequest(w http.ResponseWriter, r *http.Reques
 	}
 	row, ok, err := s.visibleClaim(r.Context(), id)
 	if err != nil {
-		log.Printf("[antenna-claims] status %s failed: %v", id, err)
+		log.Printf("[antenna-claims] status %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 		return
 	}
@@ -892,7 +892,7 @@ func (s *Server) handleAntennaClaimRequest(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, channelregistry.ErrUnknownRequest):
 		writeError(w, http.StatusNotFound, "Not found")
 	case err != nil:
-		log.Printf("[antenna-claims] lookup %s failed: %v", id, err)
+		log.Printf("[antenna-claims] lookup %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the request status")
 	case queued:
 		writeJSON(w, AntennaClaimStatusResponse{Status: antennaclaim.RequestQueued})
@@ -985,7 +985,7 @@ func (s *Server) handleAdminAntennaClaimDecision(op string) http.HandlerFunc {
 		}
 		row, ok, err := s.visibleClaim(r.Context(), id)
 		if err != nil {
-			log.Printf("[antenna-claims] get %s failed: %v", id, err)
+			log.Printf("[antenna-claims] get %s failed: %s", capTag(id), capErr(err, id))
 			writeError(w, http.StatusInternalServerError, "could not read the claim")
 			return
 		}
@@ -1005,7 +1005,7 @@ func (s *Server) handleAdminAntennaClaimDecision(op string) http.HandlerFunc {
 			var newer bool
 			if err := c.db.QueryRowContext(r.Context(), antennaclaim.NewerApprovedQuery, row.PubKey, id, *row.ProvenAt,
 				row.HeightOp != "", row.DetailsOp != "").Scan(&newer); err != nil {
-				log.Printf("[antenna-claims] newer-claim check %s failed: %v", id, err)
+				log.Printf("[antenna-claims] newer-claim check %s failed: %s", capTag(id), capErr(err, id))
 				writeError(w, http.StatusInternalServerError, "could not read the claim")
 				return
 			}

@@ -405,7 +405,7 @@ func (s *Server) handleStationPhotoUpload(w http.ResponseWriter, r *http.Request
 	}
 	row, ok, err := s.visibleClaim(r.Context(), id)
 	if err != nil {
-		log.Printf("[antenna-claims] photo upload %s failed: %v", id, err)
+		log.Printf("[antenna-claims] photo upload %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the claim")
 		return
 	}
@@ -500,7 +500,7 @@ func (s *Server) acceptStationPhoto(w http.ResponseWriter, r *http.Request, targ
 	}
 	photoID := channelregistry.NewID()
 	if err := writePhotoInbox(p.root, photoID, out); err != nil {
-		log.Printf("[antenna-claims] writing photo %s failed: %v", photoID, err)
+		log.Printf("[antenna-claims] writing photo %s failed: %s", capTag(photoID), capErr(err, photoID))
 		return http.StatusInternalServerError, "could not store the photo", none, true
 	}
 	files := antennaclaim.PhotoFiles{FullSHA256: sha256Hex(out.full), ThumbSHA256: sha256Hex(out.thumb),
@@ -584,7 +584,7 @@ func (s *Server) handleStationPhotoStatus(w http.ResponseWriter, r *http.Request
 	}
 	row, ok, err := s.visiblePhoto(r.Context(), id)
 	if err != nil {
-		log.Printf("[antenna-claims] photo status %s failed: %v", id, err)
+		log.Printf("[antenna-claims] photo status %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the photo status")
 		return
 	}
@@ -602,7 +602,7 @@ func (s *Server) handleStationPhotoStatus(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, channelregistry.ErrUnknownRequest):
 		writeError(w, http.StatusNotFound, "Not found")
 	case err != nil:
-		log.Printf("[antenna-claims] photo lookup %s failed: %v", id, err)
+		log.Printf("[antenna-claims] photo lookup %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the photo status")
 	case queued:
 		writeJSON(w, StationPhotoStatusResponse{Status: antennaclaim.RequestQueued})
@@ -729,7 +729,7 @@ func (s *Server) handleAdminStationPhotoImage(w http.ResponseWriter, r *http.Req
 	}
 	_, found, _, err := s.loadPhoto(r.Context(), id)
 	if err != nil {
-		log.Printf("[antenna-claims] admin photo %s failed: %v", id, err)
+		log.Printf("[antenna-claims] admin photo %s failed: %s", capTag(id), capErr(err, id))
 		writeError(w, http.StatusInternalServerError, "could not read the photo")
 		return
 	}
@@ -761,7 +761,7 @@ func (s *Server) handleAdminStationPhotoDecision(op string) http.HandlerFunc {
 		}
 		row, found, hidden, err := s.loadPhoto(r.Context(), id)
 		if err != nil {
-			log.Printf("[antenna-claims] photo %s failed: %v", id, err)
+			log.Printf("[antenna-claims] photo %s failed: %s", capTag(id), capErr(err, id))
 			writeError(w, http.StatusInternalServerError, "could not read the photo")
 			return
 		}

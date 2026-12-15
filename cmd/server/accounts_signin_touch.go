@@ -52,7 +52,7 @@ func (a *accountService) touchLastSignIn(st signInTouch, nowMs int64) {
 	if a.queue == nil || !due {
 		return
 	}
-	cmd := account.Command{RequestID: channelregistry.NewID(), Op: account.OpSignInTouch, AccountID: st.aid, Gen: st.gen, IdentityID: st.iid, CreatedAt: nowMs}
+	cmd := account.Command{RequestID: a.newRequestID(), Op: account.OpSignInTouch, AccountID: st.aid, Gen: st.gen, IdentityID: st.iid, CreatedAt: nowMs}
 	if cmd.Validate() != nil {
 		return
 	}
@@ -70,7 +70,7 @@ func (a *accountService) touchLastSignIn(st signInTouch, nowMs int64) {
 	// concurrent sign-in of the same account from queuing a second one.
 	if err := a.queue.EnqueueValue(cmd.RequestID, cmd, max(1, a.limits.MaxQueuedRequests/2)); err != nil {
 		if err != channelregistry.ErrQueueFull {
-			log.Printf("[accounts] the sign-in touch was skipped: %v", err)
+			log.Printf("[accounts] the sign-in touch was skipped: %s", capErr(err, cmd.RequestID))
 		}
 		a.claimMu.Lock()
 		if a.signInTouched[key] == nowMs {
@@ -110,4 +110,12 @@ func (a *accountService) reserveSignInTouch(key string, nowMs, interval int64) (
 	}
 	a.signInTouched[key] = nowMs
 	return prev, had, true
+}
+
+// newRequestID is the request id of a command the server queues on its own.
+func (a *accountService) newRequestID() string {
+	if a.requestID != nil {
+		return a.requestID()
+	}
+	return channelregistry.NewID()
 }
