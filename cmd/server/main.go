@@ -248,6 +248,7 @@ func main() {
 	// In-memory packet store
 	store := NewPacketStore(database, cfg.PacketStore, cfg.CacheTTL)
 	store.config = cfg
+	store.exitHint = newExitHintCounter(cfg.exitNodeHintConfig()) // #1282: windowDays, enabled
 	// #740 M2: build the DAGI membership once at startup; node snapshot
 	// rebuilds keep it current. In the background: it reads the nodes
 	// table, not the packets the startup load below is reading.

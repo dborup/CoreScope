@@ -366,6 +366,10 @@ type PacketStore struct {
 
 	// Full server config — needed for Areas map in resolveAreaNodes.
 	config *Config
+	// exitHint counts the #1282 exit-node hint's traffic at ingest (its own
+	// lock; nil when the hint is off). main.go replaces the default one
+	// with the config's before Load.
+	exitHint *exitHintCounter
 	// Cached node list + prefix map (rebuilt on demand, shared across analytics)
 	nodeCache     []nodeInfo
 	nodePM        *prefixMap
@@ -922,6 +926,7 @@ func NewPacketStore(db *DB, cfg *PacketStoreConfig, cacheTTLs ...map[string]inte
 		byObsID:       make(map[int]*StoreObs, 65536),
 		byObserver:    make(map[string][]*StoreObs),
 		obsStrPool:    newObsStringPool(),
+		exitHint:      newExitHintCounter(defaultExitNodeHintConfig()),
 		byNode:        make(map[string][]*StoreTx),
 		byPathHop:     make(map[string][]*StoreTx),
 		nodeTxIDs:     newNodeTxIndex(),
@@ -1257,6 +1262,7 @@ func (s *PacketStore) Load() error {
 
 			tx.mergeObservedPathHashSize(obsPJ)
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
+			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 			s.analyticsHistory.observedFrom = earlierNodeAnalyticsEvidence(s.analyticsHistory.observedFrom, obs.Timestamp)
 			if obs.Timestamp > tx.LatestSeen {
 				tx.LatestSeen = obs.Timestamp
@@ -1715,6 +1721,11 @@ func (s *PacketStore) loadChunkWhere(where string, qArgs []interface{}, label st
 				s.applyParkedRouteMask(v)
 				s.queueUnknownRouteMask(v)
 				propNew = append(propNew, v)
+				// #1282: only a transmission new to the store is merged,
+				// so its observations are fed here, never at the scan.
+				for i := range v.Observations {
+					s.exitHint.observe(v, i)
+				}
 			}
 		}
 		for k, v := range batchObsIDs {
@@ -3749,6 +3760,7 @@ func (s *PacketStore) IngestNewFromDB(sinceID, limit int) ([]map[string]interfac
 			}
 
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
+			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 			tx.mergeObservedPathHashSize(r.pathJSON)
 			propAdded = append(propAdded, propObsRef{tx, obs}) // #1111 M1
 			s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
@@ -4128,6 +4140,7 @@ func (s *PacketStore) IngestNewObservations(sinceObsID, limit int) []map[string]
 		}
 
 		s.trackedBytes += tx.addObservation(obs, knownObserver)
+		s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 		tx.mergeObservedPathHashSize(r.pathJSON)
 		s.observeNodeAnalyticsLiveLocked(obs.Timestamp)
 		newObs = append(newObs, obs)

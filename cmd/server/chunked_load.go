@@ -709,6 +709,7 @@ func (s *PacketStore) scanAndMergeChunk(rows *sql.Rows, relayPM *prefixMap, cold
 
 			tx.mergeObservedPathHashSize(obsPJ)
 			s.trackedBytes += tx.addObservation(obs, knownObserver)
+			s.exitHint.observe(tx, len(tx.Observations)-1) // #1282
 			s.analyticsHistory.observedFrom = earlierNodeAnalyticsEvidence(s.analyticsHistory.observedFrom, obs.Timestamp)
 			if obs.Timestamp > tx.LatestSeen {
 				tx.LatestSeen = obs.Timestamp

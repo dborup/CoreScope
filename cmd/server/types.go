@@ -756,6 +756,8 @@ type PerfResponse struct {
 	MemoryBreakdownNote string `json:"memoryBreakdownNote,omitempty"`
 	// AccessLog counts the access log's lines (#1283); absent when it is off.
 	AccessLog *AccessLogStats `json:"accessLog,omitempty"`
+	// ExitNodeHint is the #1282 counter's size; absent when the hint is off.
+	ExitNodeHint *ExitNodeHintPerfStats `json:"exitNodeHint,omitempty"`
 }
 
 // StoreMemoryBreakdown is the opt-in /api/perf?mem=1 diagnostic: the
@@ -1599,6 +1601,12 @@ type ObserverResp struct {
 	// A label only; independent of CanRelay.
 	Role       *string             `json:"role"`
 	RoleSource *ObserverRoleSource `json:"role_source"`
+	// #1282: "exitnode" when the observer behaves like an exit node and
+	// neither the device nor a rule gave it a role, else null; always
+	// sent. role_hint_basis is the measurements and checks behind it, for
+	// every observer whose node role is a candidate while the hint is on.
+	RoleHint      *string            `json:"role_hint"`
+	RoleHintBasis *ExitNodeHintBasis `json:"role_hint_basis,omitempty"`
 	// #1017: the hardware catalogue key the reported model matches, absent
 	// when none does. A pre-fill for the owner's claim, never a claim.
 	Hardware string `json:"hardware,omitempty"`
@@ -1834,6 +1842,11 @@ type ClientConfigResponse struct {
 	// ObserverScoreSet is whether config.json has a usable observerScore
 	// section; false means observerScore is the defaults (#1243 N1).
 	ObserverScoreSet bool `json:"observerScoreSet"`
+	// ExitNodeHint is the #1282 exit-node hint's thresholds, resolved:
+	// config.json exitNodeHint or the defaults. ExitNodeHintSet is whether
+	// config.json has a usable section.
+	ExitNodeHint    ExitNodeHintConfig `json:"exitNodeHint"`
+	ExitNodeHintSet bool               `json:"exitNodeHintSet"`
 	// Dagi is whether the DAGI endpoints answer: dagi.enabled (missing:
 	// on) and an embedded asset that loads (Server.dagiIndex). Home's
 	// "Find your area" (#1039) hides on false without fetching the 29 KB
