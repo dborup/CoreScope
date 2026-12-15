@@ -41,6 +41,9 @@ const (
 	nodeFieldOwnerTier  = "ownerTier"
 	nodeFieldOwnerSince = "ownerSince"
 	nodeFieldOwnerName  = "ownerName"
+	// nodeFieldOwnerContact is the station claim's public contact when
+	// ownerName is the owner's display name (#1301).
+	nodeFieldOwnerContact = "ownerContact"
 )
 
 // nodeOwnerBadge is one node of the owner-badge snapshot.
@@ -52,6 +55,9 @@ type nodeOwnerBadge struct {
 	// public owner list (account.ConsentOwnerList), each with its own
 	// link's tier. Internal only.
 	listed map[string]string
+	// shownNames: the display names of the listed accounts that opted in
+	// to show them (#1186, accounts.show_name_public), by account id.
+	shownNames map[string]string
 }
 
 // ownerBadgesSQL is the snapshot's one query (?1 the row cap, ?2
